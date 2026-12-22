@@ -1313,6 +1313,67 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
   without citations, `accepted` with a citation the model wrongly kept). How
   often the model does this is not measured.
 
+<a id="excerpt-numbers"></a>
+**Excerpt numbers** (off by default; `answer_excerpt_numbers_enabled`, a
+[site tunable](deploy.md#excerpt-numbers); `agent/excerpt_numbers.py`; prompt wording
+approved by the maintainer on 2026-12-22). With it on, one fixed text (`TAIL_EXCERPT_NUMBERS`) stands at the start of the closing
+block, the last thing the model reads in both block orders, whenever retrieval returned a hit: write
+the excerpt's number, `[n]`, after each statement taken from it, and still write the `Citations:`
+section. It is priced with that block, is the same for ordinary, coding and SPL turns and for every
+language, and nothing else in the prompt changes. Code decides what a reader sees of a number, the
+same in a stream, a buffered chat and `/v1/answer`:
+- In a reference (below), a number that labels a supplied excerpt is shown as `[#n]`. The `#` is there
+  because Open WebUI turns a bare `[n]` into a link to the n-th entry of its own source list, which is
+  another source.
+- Any other number of a reference is shown in words, `[17: not a supplied excerpt]`, and counted in
+  the answer log as `excerpt_numbers_unsupplied` when not 0.
+- A chat answer lists what the shown numbers name, one line per citation, under "Excerpt numbers in
+  the text (placed by the model, not checked)", before the currency line and the validated list;
+  in a stream that is a delta of its own. `/v1/answer` has no such list:
+  `supplied_evidence[].index` is the number. A decline lists nothing.
+
+Citations, `verification_state` and the rejection counts are computed from the text as the model
+wrote it, so they are what they would be with the key off for the same text. Only that a number names a
+supplied excerpt is checked; that the excerpt supports the statement is not. Numbers label the
+excerpts of one request, so they are taken out of earlier answers, and of a chat's
+[summary](#chat-auto-compact), before those enter a chat prompt, whichever model wrote them,
+or a [state of play](#state-of-play). An earlier answer that held only numbers is left out of the
+prompt; a state of play keeps it.
+
+*What is a reference.* One rule (`References`) serves the stream, the finished answer and history, key
+on or off. The marker's own position decides, so that a wrong guess about what is code does no harm:
+- `[n]` or `[n, m]` (up to 16 ASCII numbers, one blank or tab after a comma) is a reference at the
+  start of a line, after a blank, after a `(` that itself follows one of these, or directly after
+  another reference.
+- After anything else it stays as written, in every layout: `TBL[1]`, `X(2)[1]`, `DSN=SYS1.[1]`, and
+  also `text.[1]`. So does one after an equals sign and blanks, `N = [1]`.
+- Beside that, a coarse guard leaves as written what may be code: a line indented by four or more
+  (or a tab), everything from a run of three or more backticks or tildes, whatever stands before it,
+  to a line of its closing run, and inline code up to its closing run or the line's end. A block that
+  is never closed leaves the rest of the answer as written.
+
+A bare `[n]` left as written may still be a link in Open WebUI, and stays in history.
+
+<a id="plain-excerpt-numbers"></a>
+*With the key off* nothing is asked of the model, but it sometimes writes `[n]` anyway. Open WebUI
+v0.13.4 turns a bracket of ASCII numbers, `[3]`, `[3, 5]`, `[3,5]` or `[3#x]`, in any text that is
+not code into a link to the n-th entry of its own source list (the validated citations), whatever
+excerpt n was, and shows nothing for a number past the end of that list. So in a chat answer
+(`/v1/chat`, `/v1/chat/completions`, streamed or buffered) a [reference](#excerpt-numbers) whose every
+number labels a supplied excerpt is shown with a `#`, `[#3]` or `[#3, #5]` (`PlainNumbers`), which is no
+link. Everything else stays as written, also where Open WebUI makes a link of it: `[40]` or `[3, 40]`
+with no excerpt 40, and an index such as `TBL[3]`.
+
+No list, no words and no log field go with it; the source panel of Open WebUI shows `[3]` before a
+source whose first supplied excerpt it is. Citations, `verification_state` and the source cards
+are unchanged. `/v1/answer` keeps the model's text, because Open WebUI does not show it. A feedback
+record holds a chat answer as it was shown.
+Before any prompt is built from a chat request, key on or off, the numbers of its earlier answers go
+back to the form the model wrote (`as_written`), so prompts hold what they held before and the
+model has no `[#n]` to copy. The list and the words of an answer written with the key on, by another
+[served model](#served-models) or before a change of the key, are taken out there too; a `[#3]` that the model itself wrote in a reference's place becomes
+`[3]` too.
+
 <a id="the-currency-line"></a>
 **The currency line** (off by default; `answer_currency_line_enabled`, a
 [site tunable](deploy.md#currency-line); `agent/currency.py`). With it on, a
@@ -1712,6 +1773,7 @@ readers:
 | `answer_hit_limit` | 16 (1..100) | hits one answer retrieval returns: `/v1/answer`, `/v1/chat*` and the fused cut of an anchored follow-up's two legs (`AgentResources.retrieve`, `_fuse_by_rank`); `/v1/search` and MCP search keep the caller's `limit` (default 8, max 100 and 40). Operator input `ANSWER_HIT_LIMIT` (unset renders no variable); [which depth settings to try, in what order and at what cost](deploy.md#evidence-supply). The pool (`retrieve_prefetch_limit` per leg, 40 by default, or `rerank_candidates` with rerank on) and the per-page/per-doc caps may return fewer. Every hit is offered to packing: under the default window and reserves, the estimator fits 16 excerpts at the 4000-character cap (above the 3500-character ingest section cap), and a denser server count trims or drops from the tail; 32 need about a 65,536-token window. The supplied-evidence text total scales as `max(48000, 6000 x answer_hit_limit)` (with neighbour expansion, research mode or tool-directed research on, the hits offered when more), so excerpts at the 4000-character cap keep their text ([supplied evidence](#supplied-excerpts)) |
 | `tool_research_without_excerpts_enabled` | `false` | [tool-directed research](#tool-research-without-excerpts): with a source tool in the catalogue, a tool-research turn with no usable excerpt makes step 0 and plans, a fruitless follow-up search is withdrawn instead of ending the loop while a source can still be called, and a turn that read something is answered from it. Needs `answer_observation_evidence_enabled` (start-up refuses it without). Default off (byte-identical when off). [Site tunable](deploy.md#tool-research-without-excerpts) |
 | `answer_observation_evidence_enabled` | `false` | [live evidence](#live-evidence): an answer prompt holding a live observation states the excerpts and the observations together as its evidence (system prompt, instruction line, closing line). Default off (byte-identical when off, and when on with no observation in the prompt). [Site tunable](deploy.md#live-evidence) |
+| `answer_excerpt_numbers_enabled` | `false` | [excerpt numbers](#excerpt-numbers): the answer prompt asks for the excerpt's number after each statement, and code decides how each number is shown. Default off (byte-identical when off). [Site tunable](deploy.md#excerpt-numbers) |
 | `answer_currency_line_enabled` | `false` | [the currency line](#the-currency-line): a chat answer citing a document with a stored header ends with one code-written line per such document (version, owner, status). Default off (byte-identical when off). [Site tunable](deploy.md#currency-line) |
 | `identifier_lookups_enabled` / `identifier_lookups_max` / `identifier_lookups_concurrency` / `identifier_lookups_budget_s` / `identifier_lookups_packed_excerpts` | `false` / 24 (1..64) / 4 (1..16) / 10.0 (0..60) / 32 (1..64) | [long messages](#long-messages): one exact lookup per distinct identifier of a long pasted message, appended hits under their own packed cap, and the fixed line naming the looked-up identifiers no supplied excerpt has an entry for and counting those not checked. No start-up rule compares the budget with `request_deadline_s`. Default off (byte-identical when off). [Site tunables](deploy.md#identifier-lookups), each with an operator key of its own name |
 | `zos_tool_groups` / `splunk_tool_groups` / `gitlab_tool_groups` / `zowe_mcp_security_product_decides` | empty / empty / empty / empty | who may use a live source, and whether the bridge has a list of its own ([which live tools](#tool-groups)); the first three are `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS` in `airgap.env` |
@@ -1931,7 +1993,7 @@ timings, citation counts, script presence, finish reason, the finalized
 `chat_answer`, `chat_stream`, and the answer log also carries the citation
 WHY telemetry (`inline_bracket_present`, `citations_header_present`,
 `cites_rejected_shape_bad`, `cites_rejected_unmapped`,
-`cites_rejected_fragment`, and `cites_repaired` when not 0; the answer
+`cites_rejected_fragment`, and `cites_repaired` and `excerpt_numbers_unsupplied` when not 0; the answer
 evaluation's rows carry the same fields) and the supplied
 `evidence` count (counts only; the gap to `hits` is packing
 omission). Errors log error types server-side only. **Never query text,
@@ -3191,7 +3253,8 @@ tokenizer share; a later named profile can carry its own instance.
     exactly the cut-off line (surrounding spaces and up to two line ends before
     it included), and states a ledger line of `plan_length` as the
     `malformed_reply` one, so every prompt holds what it held without these
-    keys. An assistant message that held nothing but the cut-off line is left
+    keys. Its [excerpt numbers](#plain-excerpt-numbers) go back to `[n]` there
+    too. An assistant message that held nothing but the cut-off line is left
     out.
 - **Discovery:** `probe_gateway.py --probe-args`, run in the agent pod, sends
   one fixed synthetic prompt under each candidate argument set (no arguments,

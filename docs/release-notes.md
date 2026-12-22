@@ -2674,11 +2674,67 @@ release refuses to run a source without them.
 - removed `chart_values:mainframe-rag:teamTools.gitlab.approvedRoles`; replaced by `tunables.agent.GITLAB_TOOL_GROUPS`; migration: refusal in `scripts/airgap/map_values.py`
 - removed `chart_values:mainframe-rag:teamTools.groupId`; replaced by `tunables.agent.SPLUNK_TOOL_GROUPS`; migration: refusal in `scripts/airgap/map_values.py`
 
+## 2026-12-22 Excerpt numbers in the answer text, off by default
+
+With the key unset, prompts are unchanged, and chat answers change only as the next entry says; the
+settings digest in logs, metrics and feedback records changes, because the settings it covers have
+one more key.
+`ANSWER_EXCERPT_NUMBERS_ENABLED` (new, measured, `true`/`false`, default false) is a site tunable of
+the agent
+([agent](agent.md#excerpt-numbers), [deploy](deploy.md#excerpt-numbers)). With it on:
+
+- The closing block of the answer prompt asks for the excerpt's number after each statement and
+  still asks for the `Citations:` section, which is made and validated as before.
+- A reader sees `[#3]`. A number that names no supplied excerpt is shown as
+  `[17: not a supplied excerpt]` and counted in the answer log (`excerpt_numbers_unsupplied`).
+- A chat answer lists what its numbers name, marked as not checked, before the `Citations:` list.
+- The numbers are taken out of earlier answers in a chat prompt and in a state of play.
+- Only a number that stands as a reference changes; an index such as `TBL[3]` and what looks like code
+  stay as the model wrote them.
+- An earlier answer that held nothing but numbers is left out of the next prompt.
+
+To try it, set it in a development deployment and ask the same questions with and without it, or
+list `ANSWER_EXCERPT_NUMBERS_ENABLED:true` in `SITE_EVAL_ARMS`; that comparison shows whether citing
+suffers, not whether the numbers are right ([eval](eval.md#excerpt-number-arm)). To back it out,
+remove the line and re-run `airgap:deploy`. A release before this one does not know the key: take
+it out before going back.
+
+The answer evaluation now reads `[#3]` in an answer as `[3]`; only an answer that holds the shown
+form with the key off is read differently than before. The Open WebUI function also hides a line of
+the model's own `Citations:` section that opens with the shown form, as it hides one with `[3]`.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 A plain excerpt number no longer links to another source
+
+This changes some chat answers with no key set. A model sometimes writes the number of an excerpt,
+`[3]`, after a statement. Open WebUI linked it to the third entry of its own source list, which can be
+another source, and hid a number past the end of that list
+([agent](agent.md#plain-excerpt-numbers)). In a chat answer now:
+
+- A number that stands as a reference and labels a supplied excerpt is shown as `[#3]`, or
+  `[#3, #5]` for two, and is no link. A reference stands at the start of a line, after a blank or an
+  opening bracket, or after another reference.
+- Everything else stays as the model wrote it: code, an index such as `TBL[3]`, a number directly
+  after a word or a full stop, a number on a line indented by four or more blanks (a nested list),
+  and a number that labels no supplied excerpt. Open WebUI may still link these.
+- A list of small numbers in plain text outside code marks, such as `steps: [1, 2]`, reads like a
+  reference and is shown as `steps: [#1, #2]` when both label a supplied excerpt.
+
+A number that linked to the right source is no link now either. The `Citations:` list, its check, the
+source cards, the rating and `/v1/answer` are unchanged. Prompts are unchanged, but for a `[#3]` that
+the model itself wrote in an earlier answer, which enters the next prompt as `[3]`. The answer
+text does not say what `[#3]` names; the source panel shows `[3]` before a source whose first
+supplied excerpt it is, and `ANSWER_EXCERPT_NUMBERS_ENABLED` adds a list. Answers already stored in
+a chat keep their old form and links. There is nothing to set; to go back, deploy the release before.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-22 With several models, long chats and live tools follow the model that is asked
 
-- With `LLM_MODELS_FILE` set, `CHAT_COMPACT_AT_TOKENS`, `LLM_LARGE_PROMPT_BUDGET_ENABLED` and
-  `ANSWER_DOCUMENT_FRONT_CHUNKS` are fields of a model (`compact_at`, `request.large_prompt_budget`,
-  `evidence.document_front`) and are refused in `airgap.env`.
+- With `LLM_MODELS_FILE` set, `CHAT_COMPACT_AT_TOKENS`, `LLM_LARGE_PROMPT_BUDGET_ENABLED`,
+  `ANSWER_DOCUMENT_FRONT_CHUNKS` and `ANSWER_EXCERPT_NUMBERS_ENABLED` are fields of a model (`compact_at`,
+  `request.large_prompt_budget`, `evidence.document_front`, `evidence.excerpt_numbers`) and are refused in `airgap.env`.
 - Each model summarises a long chat at its own `compact_at`, and writes the summary itself. The size limit
   of a chat, for every model with `compact_at`, follows the largest one.
 - A chat changed to a model with a smaller threshold is answered from the newest messages that fit, says that earlier ones
@@ -2688,9 +2744,13 @@ release refuses to run a source without them.
   exchanges carries their number as `turns_omitted`, and Open WebUI shows "Earlier messages in this chat were not sent".
 - A live tool needs both the model's `tools` and the user's groups ([agent](agent.md#tool-groups)). The line "Live tools
   are not permitted for your account" is shown only where the model has a live tool.
+- Excerpt numbers can be on for one model and off for another in the same chat. A model with them on gets
+  the earlier answers and the summary without numbers; one with them off gets the earlier answers as their models wrote them,
+  without the list and the words of the option ([agent](agent.md#excerpt-numbers)).
 
-With neither key set, nothing in this entry applies.
+With none of these keys set, nothing in this entry applies, except that a list or words of the excerpt-number
+option that an earlier answer still holds no longer enter the next prompt.
 
-To back it out, remove `compact_at` from the models and deploy again.
+To back it out, remove `compact_at` and `excerpt_numbers` from the models and deploy again.
 
 Nothing is removed from the extension surface.

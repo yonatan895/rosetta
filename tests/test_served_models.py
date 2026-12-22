@@ -21,6 +21,7 @@ from scripts.airgap import operator_keys, served_window
 from rosetta.agent import answer_research, answer_tools, chat_compact
 from rosetta.agent import app as app_mod
 from rosetta.agent.answer import SYSTEM_PROMPT_CODING_EXTENSION
+from rosetta.agent.excerpt_numbers import NUMBERS_HEADING
 from rosetta.agent.served_models import listed_state, other_model_settings
 from rosetta.agent.tokenizer import estimate_tokens
 from rosetta.answer_settings import answer_settings_digest
@@ -67,6 +68,7 @@ def model(index: int) -> dict[str, str]:
         # Fits the window above with both reserves.
         "CHAT_COMPACT_AT_TOKENS": str(32000 + index), "ANSWER_DOCUMENT_FRONT_CHUNKS": str(7 + index),
         "LLM_LARGE_PROMPT_BUDGET_ENABLED": ("false", "true")[index % 2],
+        "ANSWER_EXCERPT_NUMBERS_ENABLED": ("true", "false")[index % 2],
     }
 
 
@@ -96,6 +98,7 @@ class Gateway:
         self.count_gates: dict[str, threading.Event] = {}  # model -> until when its counts wait
         self.summarising = lambda: None  # called while a chat's summary is being written
         self.count = lambda _body: 50  # the prompt size a count request gets
+        self.says = ""  # the end of every answer's text
         gateway = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -140,7 +143,7 @@ class Gateway:
                 if summary:
                     gateway.summarising()
                 text = '{"done": true}' if planning else f"Goal: {SUMMARY} by {body['model']}." if summary else (
-                    f"Written by {body['model']}.\n\nCitations:\n- {agent_hit().cite}\n")
+                    f"Written by {body['model']}.{gateway.says}\n\nCitations:\n- {agent_hit().cite}\n")
                 frames = [{"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]},
                           {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
                 if effort_of(body) in gateway.cut_at and not planning:
@@ -522,10 +525,11 @@ class Switching:
     first) summarises at 400,000 tokens, `small` at 32,000. `through` is the docs Pipe, with the
     thresholds the chart gives it, or a client that sends the whole chat every time."""
 
-    def __init__(self, monkeypatch, gateway: Gateway, through: str) -> None:
+    def __init__(self, monkeypatch, gateway: Gateway, through: str, *, numbers: str = "") -> None:
         def settings(name: str, window: int, at: int) -> dict[str, str]:
             return {"LLM_MODEL_REASONING": f"gateway-{name}", "LLM_MAX_MODEL_LEN": str(window),
-                    "CHAT_COMPACT_AT_TOKENS": str(at), "LLM_TOKEN_COUNT_SOURCE": "completion_usage"}
+                    "CHAT_COMPACT_AT_TOKENS": str(at), "LLM_TOKEN_COUNT_SOURCE": "completion_usage",
+                    "ANSWER_EXCERPT_NUMBERS_ENABLED": "true" if name == numbers else "false"}
 
         gateway.count = lambda body: sum(estimate_tokens(str(m["content"])) for m in body["messages"])
 
@@ -641,3 +645,30 @@ def test_a_summary_is_written_by_the_model_that_answered_in_its_slot_and_with_it
         assert chat.ask("small")[2]
         assert set(seen) == {(1, 0)} and {call["key"] for call in gateway.calls} == {"key-of-small"}
         assert app_mod.other_models["small"].admission.active == 0
+
+
+@pytest.mark.parametrize("through", ["pipe", "client"])
+@pytest.mark.parametrize("first", ["large", "small"])
+def test_each_model_gets_the_earlier_answers_in_its_own_form_of_the_excerpt_numbers(
+    monkeypatch, gateway, servable_representation_gate, through, first
+):
+    """The option is on for `large` alone. Its answers show [#1], words for a number of no excerpt,
+    and a list; those of `small` a plain [#1]. The next prompt of `small` holds what the models wrote,
+    and that of `large` no number of an earlier request, whichever model wrote it."""
+    gateway.says = " Restart the region [1]. See the log [40]."
+    second = {"large": "small", "small": "large"}[first]
+    shown = {"large": " Restart the region [#1]. See the log [40: not a supplied excerpt].",
+             "small": " Restart the region [#1]. See the log [40]."}
+    with Switching(monkeypatch, gateway, through, numbers="large") as chat:
+        for name in (first, second, first, second):
+            chat.ask(name)
+            content = chat.messages[-1]["content"]
+            assert content.startswith(f"Written by gateway-{name}.{shown[name]}")
+            assert (NUMBERS_HEADING in content) is (name == "large")
+            (*_, body) = gateway.bodies(f"gateway-{name}")
+            earlier = [m["content"] for m in body["messages"][1:-1] if m["role"] == "assistant"]
+            assert len(earlier) == (len(chat.messages) - 2) // 2
+            left = gateway.says if name == "small" else " Restart the region. See the log."
+            for text in earlier:
+                assert text.split("\n")[0].partition(".")[2] == left
+                assert "[#" not in text and NUMBERS_HEADING not in text and "not a supplied excerpt" not in text

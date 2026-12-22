@@ -42,6 +42,7 @@ models:
     #   window_budget: 256  # ANSWER_WINDOW_BUDGET: 0 to 1024
     #   document_front: 0  # ANSWER_DOCUMENT_FRONT_CHUNKS: 0 to 128
     #   research_excerpts: 24  # RESEARCH_MAX_PACKED_EXCERPTS: 1 to 256
+    #   excerpt_numbers: false  # ANSWER_EXCERPT_NUMBERS_ENABLED: true, false
     #   identifier_excerpts: 32  # IDENTIFIER_LOOKUPS_PACKED_EXCERPTS: 1 to 64
     #   whole_read_tokens: 65536  # READ_WHOLE_TOKEN_BUDGET: 1024 to 786432
     # images:
@@ -95,6 +96,7 @@ models:
     #   window_budget: 256  # ANSWER_WINDOW_BUDGET: 0 to 1024
     #   document_front: 0  # ANSWER_DOCUMENT_FRONT_CHUNKS: 0 to 128
     #   research_excerpts: 24  # RESEARCH_MAX_PACKED_EXCERPTS: 1 to 256
+    #   excerpt_numbers: false  # ANSWER_EXCERPT_NUMBERS_ENABLED: true, false
     #   identifier_excerpts: 32  # IDENTIFIER_LOOKUPS_PACKED_EXCERPTS: 1 to 64
     #   whole_read_tokens: 65536  # READ_WHOLE_TOKEN_BUDGET: 1024 to 786432
     # images:

@@ -66,6 +66,7 @@ from rosetta.agent.core_ports import (
     Retriever,
     StoredChunkReader,
 )
+from rosetta.agent.excerpt_numbers import ExcerptNumbers, PlainNumbers, as_written
 from rosetta.agent.images import TurnImages, image_count
 from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.tokenizer import prompt_token_upper_bound as _prompt_token_upper_bound
@@ -588,6 +589,10 @@ class AnswerCoreOutput:
     turns_omitted: int = 0
     # Some of the chat's summary did not reach the prompt: the transports say so (SUMMARY_CUT_LINE).
     summary_cut: bool = False
+    # With ANSWER_EXCERPT_NUMBERS_ENABLED: what each number shown in `answer` names, one line per
+    # citation, and how many numbers named no supplied excerpt (docs/agent.md#excerpt-numbers).
+    excerpt_numbers: tuple[str, ...] = ()
+    excerpt_numbers_unsupplied: int = 0
 
 
 class CoreToken(TypedDict):
@@ -820,11 +825,16 @@ def _finalize_answer(
     ttft_ms: int | None,
     reasoning_effort: str | None = None,
     observations_only: bool = False,
+    numbers: ExcerptNumbers | None = None,
 ) -> AnswerCoreOutput:
-    """One finalize owner for both executors: citation parsing and the verification state."""
+    """One finalize owner for both executors: citation parsing and the verification state, both
+    from the text as the model wrote it; `numbers` then decides how the shown answer spells its
+    excerpt numbers."""
     parsed = parse_answer(content, prepared.evidence)
+    shown = parsed.answer if numbers is None else numbers.finished(
+        content, parsed.answer, lambda text: parse_answer(text, prepared.evidence).answer)
     return AnswerCoreOutput(
-        answer=parsed.answer,
+        answer=shown,
         citations=parsed.citations,
         citations_inferred=parsed.citations_inferred,
         inferred_indices=parsed.inferred_indices,
@@ -860,7 +870,29 @@ def _finalize_answer(
         prompt_tokens=prepared.prompt_tokens,
         turns_omitted=prepared.turns_omitted,
         summary_cut=prepared.summary_cut,
+        # A decline cites nothing, so it lists nothing either.
+        excerpt_numbers=() if numbers is None or parsed.abstained else numbers.lines(),
+        excerpt_numbers_unsupplied=0 if numbers is None else numbers.unsupplied,
     )
+
+
+def _excerpt_numbers(
+    settings: Settings, prepared: PreparedPrompt, is_chat: bool
+) -> ExcerptNumbers | None:
+    """A fresh reader of the markers in one text. With the key off only a chat answer has one, and
+    only with an excerpt supplied: without any, Open WebUI gets no source to link a number to."""
+    cites = {entry.prompt_index: entry.cite for entry in prepared.evidence.entries}
+    if settings.answer_excerpt_numbers_enabled:
+        return ExcerptNumbers(cites)
+    return PlainNumbers(cites) if is_chat and cites else None
+
+
+def _shown_event(event: CoreEvent, numbers: ExcerptNumbers | None) -> CoreEvent:
+    """A token event with its excerpt numbers as the reader sees them; an undecided end is held
+    for the next one, so an event may carry no text and still report the first token's time."""
+    if numbers is None or event["type"] != "token":
+        return event
+    return {"type": "token", "delta": numbers.feed(event["delta"]), "ttft_ms": event["ttft_ms"]}
 
 
 def _join_notice(first: str | None, second: str | None) -> str | None:
@@ -1095,8 +1127,10 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
     message loses each line that is exactly the agent's cut-off line (CUT_OFF_LINE) or its line on
     a shortened summary (SUMMARY_CUT_LINE), with the line ends before it, and states the ledger's plan_length stop line as the malformed_reply
     one, so neither text of length recovery reaches a prompt: a prompt holds what it held before
-    them. An assistant message left blank, one that held nothing but the cut-off line, is left
-    out. Any other message is returned as it is."""
+    them. Its excerpt numbers go back to the form the model wrote, without the words and the list
+    that code added (`as_written`): the next model may have the option off. An assistant
+    message left blank, one that held nothing but the cut-off line, is left out. Any other
+    message is returned as it is."""
     kept: list[ChatMessage] = []
     for message in messages:
         content = message.content
@@ -1107,6 +1141,7 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
                     continue
             if _PLAN_LENGTH_STOP in content:
                 content = _PLAN_LENGTH_IN_HISTORY.sub(lambda m: m.group(1) + _MALFORMED_STOP, content)
+            content = as_written(content)
         if content != message.content:
             message = message.model_copy(update={"content": content})
         kept.append(message)
@@ -1340,6 +1375,7 @@ async def execute_answer_core(
         llm_ms=llm_ms,
         ttft_ms=chat_res.ttft_ms,
         observations_only=observed,
+        numbers=_excerpt_numbers(settings, prepared, input_data.is_chat),
     )
     if retry or _cut_off(output):
         output = replace(output, length_retry=retry, cut_off=_cut_off(output))
@@ -1418,6 +1454,7 @@ async def execute_answer_core_stream(
     t0 = time.monotonic()
     cap = _output_cap(settings, complexity, prepared)
     call = _StreamCall()
+    streamed = _excerpt_numbers(settings, prepared, input_data.is_chat)
 
     if on_answer is not None:
         on_answer()
@@ -1426,7 +1463,7 @@ async def execute_answer_core_stream(
         async with aclosing(_stream_call(deps, prepared, effort, temperature, cap, llm_model,
                                          root_ctx, t0, call)) as first_events:
             async for event in first_events:
-                yield event
+                yield _shown_event(event, streamed)
     except httpx2.HTTPStatusError as exc:
         shorter = None if call.content_parts else await _shorter_prompt(
             input_data, deps, prepared, exc, rebuilt)
@@ -1435,10 +1472,11 @@ async def execute_answer_core_stream(
         prepared = shorter
         cap = _output_cap(settings, complexity, prepared)
         call = _StreamCall()
+        streamed = _excerpt_numbers(settings, prepared, input_data.is_chat)  # the numbers of this prompt
         async with aclosing(_stream_call(deps, prepared, effort, temperature, cap, llm_model,
                                          root_ctx, t0, call)) as shorter_events:
             async for event in shorter_events:
-                yield event
+                yield _shown_event(event, streamed)
     finish_reason = call.finish_reason
     # Only a call that ended on length before any of its text reached the client is asked again;
     # blank deltas are no text, as for the buffered answer.
@@ -1464,7 +1502,7 @@ async def execute_answer_core_stream(
                             event = await anext(events)
                     except StopAsyncIteration:
                         break
-                    yield event
+                    yield _shown_event(event, streamed)
         except Exception as exc:  # noqa: BLE001 — any retry failure leaves the first answer
             # A failed or cut-short retry never leaves less than the first call: what it showed
             # ends as a cut answer; with nothing shown the first call's answer stands.
@@ -1478,6 +1516,8 @@ async def execute_answer_core_stream(
     if call.finish_reason is None:
         raise TruncatedStreamError(len(call.content_parts), REASON_MISSING_FINISH)
 
+    if streamed is not None and (rest := streamed.close()):
+        yield {"type": "token", "delta": rest, "ttft_ms": None}
     full_content = "".join(call.content_parts)
     llm_ms = int((time.monotonic() - t0) * 1000)
     output = _finalize_answer(
@@ -1493,6 +1533,7 @@ async def execute_answer_core_stream(
         llm_ms=llm_ms,
         ttft_ms=call.ttft_ms,
         observations_only=observed,
+        numbers=_excerpt_numbers(settings, prepared, input_data.is_chat),
     )
     if retry or _cut_off(output):
         output = replace(output, length_retry=retry, cut_off=_cut_off(output))

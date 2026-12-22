@@ -60,6 +60,39 @@ def test_default_assembly_is_exact():
     assert messages[0].role == "system" and messages[0].content
 
 
+_NUMBERS_TEXT = (
+    "After each statement you take from an excerpt, write that excerpt's number in square "
+    "brackets: [n], or [n, m] for two excerpts, where n is the number that labels the excerpt "
+    "above. Use only numbers that label an excerpt of this request. Write no number inside a code "
+    "block, after general guidance, after a live observation, or when you decline per rule 4. The "
+    "numbers do not replace the 'Citations:' section.\n"
+)
+
+
+@pytest.mark.parametrize(("added", "question", "order", "hits"), [
+    (_NUMBERS_TEXT, "Do the thing?", "retrieval", 1),
+    (_NUMBERS_TEXT, "Write a JCL job that copies a data set", "stable_cache", 1),
+    ("", "Do the thing?", "retrieval", 0),
+], ids=["ordinary", "a coding request, question last", "no excerpt to number"])
+def test_the_excerpt_number_key_adds_its_text_before_the_closing_block_and_nothing_else(
+        added, question, order, hits):
+    """Byte pin: with the key on, the prompt is the prompt without it plus the key's text just before
+    the closing instruction, the last thing the model reads; the system prompt never changes."""
+    from rosetta.config import Settings
+
+    def built(**on):
+        excerpts = [_hit("SA22-0000-00 Ref, Chapter 2 > IEA500I, p. 1-6", "First body.")][:hits]
+        settings = Settings(_env_file=None, **on)
+        return [m.content for m in build_messages(question, excerpts, settings=settings, order=order).messages]
+
+    system, *off = built()
+    system_on, *on = built(answer_excerpt_numbers_enabled=True)
+    assert system_on == system
+    head, closing, rest = "\n\n".join(off).rpartition("Please answer ")
+    assert closing
+    assert "\n\n".join(on) == head + added + closing + rest
+
+
 def test_retrieval_order_shape():
     # Rank order is preserved even when cites sort otherwise.
     hits = [

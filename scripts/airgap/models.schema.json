@@ -295,6 +295,11 @@
         "minimum": 1,
         "maximum": 256
        },
+       "excerpt_numbers": {
+        "x-key": "ANSWER_EXCERPT_NUMBERS_ENABLED",
+        "description": "The answer prompt asks for the excerpt's number after each statement; the reader sees [#n] for a supplied excerpt and plain words for any other number, and a chat answer lists what each number names. The closing citation list and its check are unchanged.",
+        "type": "boolean"
+       },
        "identifier_excerpts": {
         "x-key": "IDENTIFIER_LOOKUPS_PACKED_EXCERPTS",
         "description": "Retrieved excerpts a turn holds once identifier lookups have added theirs; the ordinary retrieval's are never dropped.",

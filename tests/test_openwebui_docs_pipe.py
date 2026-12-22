@@ -1033,6 +1033,39 @@ def test_the_agents_currency_line_before_its_list_is_shown_as_answer_text():
     assert [s["source"]["name"] for s in _sources(events)] == [CITE_A]
 
 
+def test_the_agents_excerpt_numbers_are_shown_and_never_become_a_source():
+    """With ANSWER_EXCERPT_NUMBERS_ENABLED (docs/agent.md#excerpt-numbers) the agent sends its list
+    of numbers before the validated one: it is shown as answer text, no text holds a bare [n] that
+    Open WebUI would link to its own n-th source, and the source panel is the validated list's."""
+    from rosetta.agent.excerpt_numbers import ExcerptNumbers, numbers_text
+
+    numbers = ExcerptNumbers({1: CITE_A, 2: CITE_B})
+    shown = numbers.feed(PROSE + f" [2] [9]\n\nCitations:\n{CITE_A}\n") + numbers.close()
+    block = numbers_text(numbers.lines())
+    content, events = run_pipe(FakeAgent(_frames(shown, block, AGENT_LIST_A)))
+    assert content.startswith(PROSE + " [#2] [9: not a supplied excerpt]")
+    assert content.endswith(block + SHOWN_LIST_A) and f"- [#2] {CITE_B}" in block
+    assert re.search(r"\[\d[\d, ]*\]", content) is None
+    assert [s["source"]["name"] for s in _sources(events)] == [CITE_A]
+
+
+@pytest.mark.parametrize(("reader", "unknown"), [
+    ("ExcerptNumbers", "[9: not a supplied excerpt]"), ("PlainNumbers", "[9]")])
+def test_the_models_own_section_stays_hidden_when_its_lines_open_with_shown_excerpt_numbers(reader, unknown):
+    """The agent shows a leading [1] as [#1], and an unknown [9] in words with the excerpt-number
+    key and as written without it; the section's lines are hidden as they are with the model's own
+    form, the rejected citation among them."""
+    from rosetta.agent import excerpt_numbers
+
+    written = PROSE + f"\n\nCitations:\n[1]\n[9] Some Reference\n{REJECTED}\n{CITE_A}\n"
+    numbers = getattr(excerpt_numbers, reader)({1: CITE_A})
+    shown = numbers.feed(written) + numbers.close()
+    assert f"\n[#1]\n{unknown} Some" in shown
+    for text in (written, shown):
+        content, _events = run_pipe(FakeAgent(_frames(text, AGENT_LIST_A)))
+        assert content.startswith(PROSE) and content[len(PROSE):].strip() == SHOWN_LIST_A.strip()
+
+
 def test_delta_that_differs_from_the_validated_list_still_shows_the_list():
     meta = _final_meta(citations=[CITE_A, CITE_B])
     rendering = docs_pipe._validated_list(meta)
@@ -1140,9 +1173,11 @@ def test_header_and_marker_patterns_equal_the_agents():
     from rosetta.agent import cites
 
     for copied, owner in ((docs_pipe._CITATIONS_HEADER, cites.CITATIONS_HEADER_RE),
-                          (docs_pipe._ALIAS_HEADER, cites._CITATION_ALIAS_HEADER_RE),
-                          (docs_pipe._LIST_MARKER, cites._MARKER_RE)):
+                          (docs_pipe._ALIAS_HEADER, cites._CITATION_ALIAS_HEADER_RE)):
         assert (copied.pattern, copied.flags) == (owner.pattern, owner.flags)
+    # The list marker also takes a number as the agent shows it (rosetta.agent.excerpt_numbers).
+    shown = cites._MARKER_RE.pattern.replace(r"\[\d+\]", r"\[(?:#?\d+|\d+: not a supplied excerpt)\]")
+    assert (docs_pipe._LIST_MARKER.pattern, docs_pipe._LIST_MARKER.flags) == (shown, cites._MARKER_RE.flags)
 
 
 SECTION_CASES = {
