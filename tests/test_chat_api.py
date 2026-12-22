@@ -1160,11 +1160,10 @@ def zos(chat_client, monkeypatch):
     from tests.test_mcp_ftp_bridge import FakeFTP
     from tests.test_mcp_ftp_bridge import _config as bridge_config
 
-    now = [100.0]
     ftp = SimpleNamespace(
         files={"'SYS1.PARMLIB(IEASYS00)'": _MEMBER_TEXT.replace("\n", "\r\n").encode("latin-1"),
                "'BIG.DATA.SET'": b"GDGBASE=1\r\n"},
-        logon_fails=False, sessions=[], logons=0, clock=now,
+        logon_fails=False, sessions=[], logons=0,
     )
 
     def connect(_cfg):
@@ -1176,7 +1175,7 @@ def zos(chat_client, monkeypatch):
         ftp.sessions.append(session)
         return session
 
-    ftp.breaker = LogonBreaker(threshold=1, cooldown_s=60.0, clock=lambda: now[0])
+    ftp.breaker = LogonBreaker()
     bridge_app = server.create_app(
         bridge_config(dataset_allowlist=(
             _MEMBER, "BIG.DATA(MEMBER)", "GONE.DATA(MEMBER)", "BIG.DATA.SET")),
@@ -1328,9 +1327,9 @@ def test_zos_failed_read_is_stated_and_the_next_ordinary_requests_succeed(
     assert not {"zos_observation", "feedback_suppressed"} & set(final)
     assert [r.query for r in zos.feedback.records] == ["What is IEA500I?"]
 
-    # The fault cleared (cool-down passed, token fixed): the next read completes.
+    # The fault cleared (an operator let logons start again, token fixed): the next read completes.
     zos.ftp.logon_fails = False
-    zos.ftp.clock[0] += 61.0
+    zos.ftp.breaker.reset()
     monkeypatch.setattr(app_mod.zowe_mcp, "_auth_token", "bridge-tok")
     text, final = _ask(zos, _ZOS_QUESTION, stream)
     assert text.startswith(_ZOS_NOTICE) and final["zos_observation"]["outcome"] == "complete"

@@ -1,7 +1,7 @@
 {{- /*
 Read-only z/OS FTP bridge (ADR-0012). No Route and no EgressIP: cluster-admin
 scopes the EgressIP to the label app: rag-mcp-ftp (D4), so the label is site
-contract. One replica, Recreate: the logon breaker (D9) is per process and the
+contract. One replica, Recreate: the logon breaker (D9) is per pod and the
 site's security product permits the ID from one source address. Without an
 EgressIP that address is normally the node's (ADR-0012's proposed node-address
 topology): MCP_NODE_IP (status.hostIP) lets the probes print it, and
@@ -148,6 +148,9 @@ spec:
             - name: MCP_JES_OWNER_PREFIXES
               value: {{ join "," . | replace "$" "$$" | quote }}
             {{- end }}
+            # Survives a container restart, so a crash loop adds no refused logon.
+            - name: MCP_FTP_LOGON_STATE_FILE
+              value: /tmp/ftp-logon-count
             - name: MCP_FTP_USER
               valueFrom:
                 secretKeyRef:
@@ -168,9 +171,11 @@ spec:
                 fieldRef:
                   apiVersion: v1
                   fieldPath: status.hostIP
+          # Not Ready while logons are stopped after a refused one (ADR-0012 D9); the
+          # Service keeps the address, so the agent still gets the bridge's own answer.
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: http
             periodSeconds: 10
           startupProbe:
@@ -214,6 +219,7 @@ metadata:
     app: rag-mcp-ftp
 spec:
   type: ClusterIP
+  publishNotReadyAddresses: true
   selector:
     app: rag-mcp-ftp
   ports:

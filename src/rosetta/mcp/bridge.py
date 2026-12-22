@@ -22,6 +22,7 @@ import unicodedata
 from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal
 
 from rosetta.agent.prompt_frames import (
@@ -32,6 +33,7 @@ from rosetta.agent.prompt_frames import (
 )
 from rosetta.mcp.backend import (
     DEFAULT_ZOS_BACKEND,
+    PASSWORD_SENT,
     SUPPORTED_ZOS_BACKENDS,
     ZOS_BACKEND_ENV,
     DatasetAttributes,
@@ -405,8 +407,6 @@ class FTPConfig:
     # The kinds of name with no list here on purpose: what the z/OS user may read is then the
     # security product's to say. An empty list alone still denies, so a lost value never widens.
     security_product_decides: tuple[str, ...] = ()
-    logon_breaker_cooldown_s: float = 900.0
-    logon_breaker_threshold: int = 1
     # jes_spool_read stream ceilings: past either, the read stops head-only.
     spool_stream_max_bytes: int = 16 * 1024 * 1024
     spool_stream_max_s: float = 8.0
@@ -440,10 +440,6 @@ class FTPConfig:
             raise ValueError("timeout_s must be positive")
         if self.max_bytes <= 0:
             raise ValueError("max_bytes must be positive")
-        if self.logon_breaker_cooldown_s <= 0:
-            raise ValueError("logon_breaker_cooldown_s must be positive")
-        if self.logon_breaker_threshold < 1:
-            raise ValueError("logon_breaker_threshold must be >= 1")
         if self.spool_stream_max_bytes < self.max_bytes:
             raise ValueError("spool_stream_max_bytes must be at least max_bytes")
         if not 0 < self.spool_stream_max_s < AGENT_CALL_TIMEOUT_DEFAULT_S:
@@ -492,83 +488,108 @@ class FTPConfig:
         return render(self.member_form if member else self.dataset_form, dsn, member or None)
 
 
+# One refused logon stops all further ones. A password that went out and got no reply may have been
+# counted by the security product, so the second in a row stops them too.
+_LOGON_STOP = 2
+LOGON_STOPPED = (
+    "mcp bridge: the z/OS FTP logon was refused, so no further logon is sent until an operator acts: correct the "
+    "user's Secret and replace the pod (docs/deploy.md#zos-logon-stop)"
+)
+
+
+def _logon_count(exc: Exception) -> int:
+    """What a failed session setup adds to the count: 0 when no password went out, or the server
+    answered that its service is not available."""
+    if isinstance(exc, LogonFailed):
+        return _LOGON_STOP
+    link: BaseException | None = exc
+    while link is not None:
+        if PASSWORD_SENT in getattr(link, "__notes__", ()):
+            return 1 if isinstance(link, (OSError, EOFError)) else _LOGON_STOP
+        link = link.__cause__
+    return 0
+
+
 class LogonBreaker:
-    """Logon-failure breaker, bounded under concurrency (ADR-0012 D9): a logon is admitted
-    only while `failures + in_flight < threshold` (default 1, so a wrong password cannot
-    revoke the site ID); once tripped, none until `cooldown_s` passes or `reset()`."""
+    """Stops logons before the security product suspends the shared user (ADR-0012 D9). One logon
+    is under way at a time. After a refused one, or two in a row that got no reply to the password,
+    none is sent until an operator acts: `reset()`, or a new pod. Time never starts them again.
+    `state_file` keeps the count over a restart of the container and shares it with the site
+    probe run beside the bridge."""
 
-    def __init__(
-        self,
-        *,
-        threshold: int = 1,
-        cooldown_s: float = 900.0,
-        clock: Callable[[], float] = time.monotonic,
-    ) -> None:
-        if threshold < 1:
-            raise ValueError("threshold must be >= 1")
-        if cooldown_s <= 0:
-            raise ValueError("cooldown_s must be positive")
-        self._threshold = threshold
-        self._cooldown_s = cooldown_s
-        self._clock = clock
+    def __init__(self, *, state_file: Path | None = None) -> None:
+        self._state_file = state_file
         self._cond = threading.Condition(threading.Lock())
-        self._failures = 0
-        self._in_flight = 0
-        self._opened_until: float | None = None
+        self._count = 0
+        self._in_flight = False
 
-    def _expire_locked(self) -> None:
-        if self._opened_until is not None and self._clock() >= self._opened_until:
-            self._opened_until = None
-            self._failures = 0
+    def _stopped_locked(self) -> bool:
+        if self._state_file is not None:
+            try:
+                self._count = max(self._count, int(self._state_file.read_text(encoding="ascii")))
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):  # it was written, and does not say how far
+                self._count = _LOGON_STOP
+        return self._count >= _LOGON_STOP
+
+    def _keep_locked(self, count: int) -> None:
+        self._count = count
+        if self._state_file is None:
+            return
+        try:
+            if count:
+                self._state_file.write_text(str(count), encoding="ascii")
+            else:
+                self._state_file.unlink(missing_ok=True)
+        except OSError:
+            print("mcp bridge: the count of refused logons could not be saved; a container restart forgets it",
+                  file=sys.stderr, flush=True)
 
     @contextlib.contextmanager
     def logon_slot(self, *, wait_s: float) -> Iterator[None]:
         """Admit one logon attempt; record its outcome when the block exits.
 
-        Raises `_LogonBreakerOpen` while open, `TimeoutError` after `wait_s`; only a
-        `LogonFailed` counts."""
+        Raises `_LogonBreakerOpen` once stopped, `TimeoutError` after `wait_s`."""
         deadline = time.monotonic() + wait_s
         with self._cond:
             while True:
-                self._expire_locked()
-                if self._opened_until is not None:
+                if self._stopped_locked():
                     raise _LogonBreakerOpen("FTP logon breaker is open")
-                if self._failures + self._in_flight < self._threshold:
-                    self._in_flight += 1
+                if not self._in_flight:
+                    self._in_flight = True
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("no logon slot within the FTP timeout")
                 self._cond.wait(remaining)
-        outcome: Literal["success", "failure", "neutral"] = "neutral"
+        added: int | None = 0  # None: the logon succeeded
         try:
             yield
-            outcome = "success"
+            added = None
         except Exception as exc:
-            if isinstance(exc, LogonFailed):
-                outcome = "failure"
+            added = _logon_count(exc)
             raise
         finally:
             with self._cond:
-                self._in_flight -= 1
-                if outcome == "success":
-                    self._failures = 0
-                elif outcome == "failure":
-                    self._failures += 1
-                    if self._failures >= self._threshold:
-                        self._opened_until = self._clock() + self._cooldown_s
+                self._in_flight = False
+                if added is None:
+                    if self._count:
+                        self._keep_locked(0)
+                elif added:
+                    self._keep_locked(min(_LOGON_STOP, self._count + added))
+                    if self._count >= _LOGON_STOP:
+                        print(LOGON_STOPPED, file=sys.stderr, flush=True)
                 self._cond.notify_all()
 
     def reset(self) -> None:
         with self._cond:
-            self._failures = 0
-            self._opened_until = None
+            self._keep_locked(0)
             self._cond.notify_all()
 
     def is_open(self) -> bool:
         with self._cond:
-            self._expire_locked()
-            return self._opened_until is not None
+            return self._stopped_locked()
 
 
 class SessionCap:

@@ -2223,9 +2223,8 @@ def test_logon_free_connectivity_probe_never_sends_credentials(tmp_path: Path) -
 # ------------------------------------------- D9: FTP 530 logon-failure breaker
 
 
-def test_logon_530_breaker_trips_blocks_repeats_and_recovers_on_cooldown_or_reset() -> None:
-    now = [100.0]
-    breaker = LogonBreaker(threshold=1, cooldown_s=60.0, clock=lambda: now[0])
+def test_a_refused_logon_stops_every_further_one_until_an_operator_resets_it() -> None:
+    breaker = LogonBreaker()
     connect_attempts = 0
     should_fail_530 = [True]
 
@@ -2260,29 +2259,19 @@ def test_logon_530_breaker_trips_blocks_repeats_and_recovers_on_cooldown_or_rese
     assert r2["result"]["content"][0]["text"].startswith("logon_failed:")
     assert connect_attempts == 1
 
-    # Advance clock past cooldown -> next ordinary call succeeds
-    should_fail_530[0] = False
-    now[0] += 61.0
-    assert breaker.is_open() is False
-    r3 = server.handle_request(call_msg, cfg, connect, breaker=breaker)
-    assert r3["result"]["isError"] is False
-    assert "OK" in r3["result"]["content"][0]["text"]
-    assert connect_attempts == 2
-
-    # Trip again and recover via operator HTTP reset endpoint
-    should_fail_530[0] = True
-    server.handle_request(call_msg, cfg, connect, breaker=breaker)
-    assert breaker.is_open() is True
+    # The password works again: the bridge cannot know that, so only the operator's reset helps.
     should_fail_530[0] = False
     app = server.create_app(cfg, connect, auth_token="bridge-tok", breaker=breaker)
     client = TestClient(app)
     assert client.get("/healthz").json() == {"status": "ok", "logon_breaker_open": True}
+    assert client.get("/readyz").status_code == 503
     assert client.post("/admin/reset-logon-breaker").status_code == 401
     reset = client.post(
         "/admin/reset-logon-breaker", headers={"Authorization": "Bearer bridge-tok"}
     )
     assert reset.status_code == 200 and reset.json() == {"status": "reset"}
     assert client.get("/healthz").json() == {"status": "ok", "logon_breaker_open": False}
+    assert client.get("/readyz").status_code == 200 and connect_attempts == 1
     recovered = client.post(
         "/mcp", json=call_msg, headers={"Authorization": "Bearer bridge-tok"}
     )
@@ -2298,6 +2287,50 @@ _READ_CALL = {
 }
 
 
+@pytest.mark.parametrize(("reply", "passwords"), [
+    (b"530 PASS command failed\r\n", 1),
+    (b"530 \xf9\xe2\xe9\xe0\xe4\r\n", 1),  # a refusal in the site's own language
+    (b"501 invalid password\r\n", 1),
+    (b"430 try later\r\n", 1),
+    (b"", 2),  # no reply: it may have been counted, so one more and no further
+    (b"421 service not available\r\n", 4),
+], ids=["530", "530-undecodable", "501", "430", "no-reply", "421"])
+def test_a_password_the_server_may_have_refused_is_sent_twice_at_most(reply: bytes, passwords: int) -> None:
+    with _MiniFTPSServer(pass_replies=[reply] * 4) as srv:
+        cfg = _config(host="127.0.0.1", port=srv.port, timeout_s=0.3)
+        breaker = LogonBreaker()
+        for _ in range(4):
+            assert server.handle_request(_READ_CALL, cfg, ftp_backend.connect_backend, breaker=breaker)["result"]["isError"]
+        sent = [c for c in srv.received_commands if c.startswith("PASS ")]
+    assert len(sent) == passwords and breaker.is_open() is (passwords < 4)
+
+
+def test_a_container_restart_and_the_site_probe_keep_the_count_of_refused_logons(monkeypatch, tmp_path: Path, capsys) -> None:
+    from rosetta.mcp import __main__ as mcp_main
+
+    state = tmp_path / "count"
+    monkeypatch.setenv("MCP_FTP_LOGON_STATE_FILE", str(state))
+    logons = 0
+
+    def refused(_cfg: FTPConfig) -> FakeFTP:
+        nonlocal logons
+        logons += 1
+        raise ftplib.error_perm("530 PASS command failed")
+
+    for _ in range(3):  # each start of the container makes its own breaker, as main does
+        breaker = mcp_main._logon_breaker()
+        server.handle_request(_READ_CALL, _config(), refused, breaker=breaker)
+    assert logons == 1 and capsys.readouterr().err.count(bridge.LOGON_STOPPED) == 1
+    probe = ProbeFTP()
+    assert _probe(probe, breaker=mcp_main._logon_breaker())[1]["zos.control_connect"]["reason"] == "breaker_open"
+    assert probe.commands == []
+
+    state.write_text("", encoding="ascii")  # cut while it was written: still a stop
+    assert mcp_main._logon_breaker().is_open()
+    breaker.reset()
+    assert not mcp_main._logon_breaker().is_open() and not state.exists()
+
+
 def _burst(n: int, call) -> list:
     with ThreadPoolExecutor(max_workers=n) as pool:
         return list(pool.map(lambda _i: call(), range(n)))
@@ -2305,7 +2338,7 @@ def _burst(n: int, call) -> list:
 
 class _CountingLogon:
     """Counts logons; each parks on a barrier sized for the whole burst, so an unbounded
-    breaker fills it while a bounded one admits only `threshold` (the barrier times out)."""
+    breaker fills it while a bounded one admits only one (the barrier times out)."""
 
     def __init__(self, n: int) -> None:
         self.n = n
@@ -2324,11 +2357,9 @@ class _CountingLogon:
         raise ftplib.error_perm("530 PASS command failed secret-detail")
 
 
-@pytest.mark.parametrize("threshold", [1, 2])
-def test_logon_breaker_bounds_concurrent_530_logons_to_threshold(threshold: int) -> None:
+def test_concurrent_calls_with_a_refused_password_make_one_logon() -> None:
     n = 6
-    now = [100.0]
-    breaker = LogonBreaker(threshold=threshold, cooldown_s=60.0, clock=lambda: now[0])
+    breaker = LogonBreaker()
     logon = _CountingLogon(n)
     cfg = _config()
 
@@ -2336,7 +2367,7 @@ def test_logon_breaker_bounds_concurrent_530_logons_to_threshold(threshold: int)
         return server.handle_request(_READ_CALL, cfg, logon, breaker=breaker)
 
     replies = _burst(n, call)
-    assert logon.attempts == threshold
+    assert logon.attempts == 1
     for reply in replies:
         text = reply["result"]["content"][0]["text"]
         assert reply["result"]["isError"] is True
@@ -2344,20 +2375,19 @@ def test_logon_breaker_bounds_concurrent_530_logons_to_threshold(threshold: int)
         assert "secret-detail" not in text
     assert breaker.is_open() is True
 
-    # Half-open after the cooldown: the next burst is bounded the same way.
-    now[0] += 61.0
+    # After an operator's reset the next burst is bounded the same way.
+    breaker.reset()
     logon.rearm()
     _burst(n, call)
-    assert logon.attempts == 2 * threshold
+    assert logon.attempts == 2
     assert breaker.is_open() is True
 
 
 def test_http_concurrent_wrong_password_burst_makes_one_logon() -> None:
-    # Through the real HTTP transport (asyncio.to_thread offload) at default threshold 1.
+    # Through the real HTTP transport (asyncio.to_thread offload).
     n = 6
     logon = _CountingLogon(n)
     cfg = _config()
-    assert cfg.logon_breaker_threshold == 1
     app = server.create_app(cfg, logon, auth_token="tok")
     headers = {"Authorization": "Bearer tok"}
     with TestClient(app) as client:
@@ -2380,7 +2410,7 @@ def test_logon_breaker_keeps_successful_reads_concurrent() -> None:
             read_barrier.wait()
             return _FakeDataConn(b"PARALLEL-OK\n")
 
-    breaker = LogonBreaker(threshold=1, cooldown_s=60.0)
+    breaker = LogonBreaker()
     replies = _burst(
         n,
         lambda: server.handle_request(
@@ -2396,7 +2426,7 @@ def test_logon_breaker_keeps_successful_reads_concurrent() -> None:
 def test_logon_slot_released_on_non_530_failure_and_bounded_wait_times_out() -> None:
     # A non-530 failure frees the slot; a caller queued behind a hung logon gives up
     # after the FTP timeout with the fixed `timeout` code.
-    breaker = LogonBreaker(threshold=1, cooldown_s=60.0)
+    breaker = LogonBreaker()
     cfg = _config(timeout_s=0.3)
     outcomes = iter([OSError("connection reset secret-detail"), None])
 
@@ -2711,7 +2741,7 @@ def test_a_logon_refused_after_the_deadline_is_still_read_and_trips_the_breaker(
     with _MiniFTPSServer(pass_replies=[b"530 PASS command failed\r\n"], pass_delay_s=1.0) as srv:
         cfg = _config(host="127.0.0.1", port=srv.port, timeout_s=2.0, call_timeout_s=0.6,
                       spool_stream_max_s=0.1)
-        breaker = LogonBreaker(threshold=1, cooldown_s=60.0)
+        breaker = LogonBreaker()
         texts = [server.handle_request(_READ_CALL, cfg, ftp_backend.connect_backend, breaker=breaker)
                  ["result"]["content"][0]["text"] for _ in range(2)]
         sent = list(srv.received_commands)
@@ -3396,7 +3426,7 @@ def test_site_probe_truncated_dataset_read_stops_before_jes() -> None:
 
 def test_site_probe_failing_password_makes_one_logon_and_respects_the_breaker() -> None:
     fake = ProbeFTP(login_error=ftplib.error_perm("530 MRK530Q PASSWORD NOT AUTHORIZED"))
-    breaker = LogonBreaker(threshold=1, cooldown_s=900.0)
+    breaker = LogonBreaker()
     receipt, checks = _probe(fake, breaker=breaker)
     assert fake.logins == 1
     assert fake.commands == ["CONNECT mrkhostq.example:21", "LOGIN"]
@@ -3445,7 +3475,7 @@ def test_site_probe_cli_receipt_is_text_free_and_0600(monkeypatch, capsys, tmp_p
     monkeypatch.delenv("MCP_MOCK_DIR", raising=False)
     monkeypatch.setattr(
         mcp_main, "run_zos_probe",
-        lambda cfg, targets: site_probe.run_zos_probe(cfg, targets, factory=lambda: fake),
+        lambda cfg, targets, **_kw: site_probe.run_zos_probe(cfg, targets, factory=lambda: fake),
     )
     out_file = tmp_path / "receipt.jsonl"
     rc = mcp_main.main(["--site-probe", "--dataset", PROBE_DATASET.lower(), "--job-id",
@@ -3515,7 +3545,7 @@ def test_probes_print_the_pods_node_address_before_connecting(
         before.append(capsys.readouterr().err)
         return bridge.TransportProbeResult(host=host, port=port, outcome="plain_only", recommended_mode="plain")
 
-    def fake_site(cfg: bridge.FTPConfig, targets: object) -> object:
+    def fake_site(cfg: bridge.FTPConfig, targets: object, **_kw: object) -> object:
         before.append(capsys.readouterr().err)
         return site_probe.run_zos_probe(cfg, targets, factory=lambda: ProbeFTP())  # type: ignore[arg-type]
 
@@ -4512,7 +4542,7 @@ def test_site_probe_with_auto_reads_as_the_bridge_would_and_names_the_form_that_
     fake = ProbeFTP()
     fake.files[f"'{library}'(MRKMEMQ)"] = fake.files.pop(f"'{library}(MRKMEMQ)'")
     real = mcp_main.run_zos_probe
-    monkeypatch.setattr(mcp_main, "run_zos_probe", lambda cfg, targets: real(cfg, targets, factory=lambda: fake))
+    monkeypatch.setattr(mcp_main, "run_zos_probe", lambda cfg, targets, **_kw: real(cfg, targets, factory=lambda: fake))
     mcp_main.main(["--site-probe", "--dataset", PROBE_DATASET])
     err = capsys.readouterr().err.splitlines()
     assert err[-2:] == [("mcp bridge site probe: the name form is auto and this known form read the target; "
@@ -4603,7 +4633,7 @@ def test_site_probe_cli_prints_the_key_line_of_a_known_name_form_that_worked(mon
     fake = ProbeFTP()
     fake.files[f"'{library}'(MRKMEMQ)"] = fake.files.pop(f"'{library}(MRKMEMQ)'")
     real = mcp_main.run_zos_probe
-    monkeypatch.setattr(mcp_main, "run_zos_probe", lambda cfg, targets: real(cfg, targets, factory=lambda: fake))
+    monkeypatch.setattr(mcp_main, "run_zos_probe", lambda cfg, targets, **_kw: real(cfg, targets, factory=lambda: fake))
     assert mcp_main.main(["--site-probe", "--dataset", PROBE_DATASET]) == 1  # the configured form failed
     err = capsys.readouterr().err.splitlines()
     assert err[-1] == "ZOS_FTP_MEMBER_FORM=\"'{dsn}'({member})\""
@@ -5278,8 +5308,7 @@ def test_mock_zos_backend_typed_errors_map_to_stable_codes_and_trip_logon_breake
     assert "secret-upstream-detail" not in out["content"][0]["text"]
 
     if exc_cls == "LogonFailed":
-        now = [10.0]
-        breaker = LogonBreaker(threshold=1, cooldown_s=60.0, clock=lambda: now[0])
+        breaker = LogonBreaker()
         attempts = 0
         fail_logon = [True]
 
@@ -5301,7 +5330,7 @@ def test_mock_zos_backend_typed_errors_map_to_stable_codes_and_trip_logon_breake
         r2 = server.handle_request(msg, cfg, open_backend, breaker=breaker)
         assert r2["result"]["content"][0]["text"].startswith("logon_failed:") and attempts == 1
         fail_logon[0] = False
-        now[0] += 61.0
+        breaker.reset()
         r3 = server.handle_request(msg, cfg, open_backend, breaker=breaker)
         assert r3["result"]["isError"] is False and "RECOVERED" in r3["result"]["content"][0]["text"]
         assert attempts == 2

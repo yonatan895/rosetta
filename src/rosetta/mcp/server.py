@@ -467,10 +467,7 @@ def serve_stdio(
 ) -> None:
     """Newline-delimited JSON-RPC loop. stdout carries replies only;
     everything else (including tracebacks) goes to stderr."""
-    active_breaker = breaker or LogonBreaker(
-        threshold=config.logon_breaker_threshold,
-        cooldown_s=config.logon_breaker_cooldown_s,
-    )
+    active_breaker = breaker or LogonBreaker()
     for raw in sys.stdin:
         line = raw.strip()
         if not line:
@@ -531,18 +528,16 @@ def create_app(
     breaker: LogonBreaker | None = None,
 ) -> FastAPI:
     """Streamable-HTTP transport: unary JSON-RPC POSTs at /mcp, run in a worker thread.
-    With `auth_token`, constant-time bearer auth on every path but `GET /healthz`;
-    `POST /admin/reset-logon-breaker` resets the logon breaker."""
+    With `auth_token`, constant-time bearer auth on every path but `GET /healthz` and
+    `GET /readyz`, which answers 503 while logons are stopped, so the pod shows it;
+    `POST /admin/reset-logon-breaker` lets logons start again."""
     expected_auth: bytes | None = None
     if auth_token is not None:
         if not auth_token.strip():
             raise RuntimeError("MCP_BRIDGE_AUTH_TOKEN must not be empty")
         expected_auth = _expected_bearer(auth_token)
 
-    active_breaker = breaker or LogonBreaker(
-        threshold=config.logon_breaker_threshold,
-        cooldown_s=config.logon_breaker_cooldown_s,
-    )
+    active_breaker = breaker or LogonBreaker()
     sessions = bridge.session_cap(config)
     app = FastAPI(
         title="mainframe-ftp-bridge",
@@ -568,7 +563,7 @@ def create_app(
 
         @app.middleware("http")
         async def authorize(request: Request, call_next):  # type: ignore[no-untyped-def]
-            if request.url.path == "/healthz" and request.method == "GET":
+            if request.url.path in ("/healthz", "/readyz") and request.method == "GET":
                 return await call_next(request)
             supplied = request.headers.get("authorization", "")
             if not _valid_bearer(supplied, expected_bytes):
@@ -581,6 +576,11 @@ def create_app(
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
         return {"status": "ok", "logon_breaker_open": active_breaker.is_open()}
+
+    @app.get("/readyz")
+    async def readyz() -> JSONResponse:
+        stopped = active_breaker.is_open()
+        return JSONResponse({"status": "logons_stopped" if stopped else "ok"}, status_code=503 if stopped else 200)
 
     @app.post("/admin/reset-logon-breaker")
     async def reset_logon_breaker() -> dict[str, str]:

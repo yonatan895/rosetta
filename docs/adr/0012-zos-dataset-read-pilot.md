@@ -100,6 +100,7 @@
   - **Content & feedback boundary (D6):** `TYPE A` text (`latin-1` default), trailing-blank strip, 256 KiB cap (head/tail windowing for job logs with open-key redaction), screened and delimited as `[z/OS observation]`. Product code never writes read content to logs, traces, Qdrant or feedback (`_record_feedback` suppressed and `Answer reference:` omitted on observation turns/histories; `STATE_OF_PLAY_ZOS_STRIP_ENABLED=false` by default, confirmed 2026-12-19).
 - **Still proposed (off by default; not yet accepted by the maintainer):**
   - **Tool groups and no name lists (proposed 2026-12-22, built):** `ZOS_TOOL_GROUPS` replaces `ZOS_READ_APPROVED_ROLES`, and the word `security-product` may stand in place of a list ([amendment](#amendment-proposed-2026-12-22-tool-groups-and-no-name-lists)).
+  - **Logon stop (proposed 2026-12-22, built):** after a refused logon none is sent until an operator acts; the former cool-down let one more through every 15 minutes ([amendment](#amendment-proposed-2026-12-22-a-refused-logon-stops-all-logons)).
   - **Worker-node egress topology (proposed 2026-12-11):** worker-node addresses as a second topology beside `EgressIP` (`ZOS_BRIDGE_NODES` node affinity, empty by default).
   - **Spool read by DD name (proposed 2026-12-20):** `jes_spool_read` takes `ddname` (`JESMSGLG` or `JESYSMSG`) in place of `spool_id`; same scope (ADR-0017's job tools).
   - **Library member listing & dataset attributes (proposed 2026-12-12):** `member_list` fifth operation (off unless named in `ZOS_READ_ENABLED_TOOLS`) and `ZOS_READ_DATASET_ATTRIBUTES` (`MCP_DATASET_ATTRIBUTES`, default `false`).
@@ -517,6 +518,8 @@
    cool-down passes, so repeated failures cannot revoke the ID. The breaker
    is per process: the D8(c) site probe holds its own and is bounded to one
    logon per run instead.
+   **Proposed amendment (2026-12-22, built):** no cool-down; [a refused logon stops all logons until an operator
+   acts](#amendment-proposed-2026-12-22-a-refused-logon-stops-all-logons), and the probe shares the bridge's count.
 
 ## Shared credentials (replaces ADR-0011's z/OS row for the pilot)
 
@@ -869,3 +872,28 @@ above with no open point remaining. The maintainer accepted this record on
 - **Rejected:** *an empty list means no list* (a lost line would widen); *one limit for the whole bridge* (one
   person's typing errors would stop everybody); *a separate switch* (one more key that can contradict the
   list).
+
+## Amendment (proposed 2026-12-22): a refused logon stops all logons
+
+- **Status:** proposed, pending the maintainer. It replaces D9's cool-down and D8(c)'s separate count for the probe.
+- **Why.** After a refused logon D9 let one more through every 15 minutes. A wrong or expired password with
+  people asking so added a refusal each time, until the security product suspended the user that everybody
+  reads with. A reply that could not be decoded, or a refusal other than 530, was not counted at all.
+- **Decision.**
+  1. After one refused logon the bridge sends none until an operator acts. Time never starts them again.
+  2. Any reply to the user name or password other than success is a refusal, except `421`. The replies do not
+     tell a wrong password from an address that is not permitted, so both stop.
+  3. A password that went out and got no reply counts half: the second in a row stops. One alone
+     does not, so a single lost connection does not switch the reads off.
+  4. The count is on the pod's own `/tmp` volume, so a container restart keeps it, and the site probe in
+     that pod reads and writes the same count.
+  5. The stop is visible: the pod is not Ready (`GET /readyz`), and the log has one fixed line. The Service
+     keeps the address, so the agent still gets the code `logon_failed` and the user the same text as before.
+- **Guarantee.** One pod sends a refused password once; twice when a logon without a reply came before it. Who
+  can change that: an operator, with a new pod or `POST /admin/reset-logon-breaker`, which needs the bridge's bearer.
+- **Limits.** A new pod starts at zero, so each replacement with the same password adds one at the first
+  read. Keeping the count beyond the pod needs a volume or a cluster API permission, and the bridge has neither by
+  design. The [procedure](../deploy.md#zos-logon-stop) has the operator ask for the user's limit and correct the password before a new pod.
+- **Rejected:** *a longer cool-down* (it only spreads the refusals); *one automatic second attempt* (it can only succeed
+  if someone acted, and that person can start the logons); *a digest of the password in the file, so that a new
+  password starts the logons by itself* (a short password can be found from its digest).

@@ -3545,12 +3545,11 @@ trap queries stay on the manuals path.
   prints a text-free JSON-lines receipt (`mcp/site_probe.py`, ADR-0012 D8(c)).
   Every session sets explicit passive mode (`ftp.set_pasv(True)`). HTTP mode
   offloads blocking FTP I/O via `asyncio.to_thread`, enforces bearer caller auth
-  (`MCP_BRIDGE_AUTH_TOKEN`, except `GET /healthz`), and bounds logons with an
-  FTP 530 breaker (`logon_failed`): at most the breaker threshold (default 1) of failing logons
-  can be in flight however many calls arrive at once, later callers are refused
-  without contacting the server, and none logs on until the cooldown
-  (`MCP_FTP_LOGON_COOLDOWN_S`) passes or an operator resets it
-  (`POST /admin/reset-logon-breaker`); only session setup is bounded, reads
+  (`MCP_BRIDGE_AUTH_TOKEN`, except `GET /healthz` and `GET /readyz`), and stops logons after a
+  refused one (`logon_failed`): one logon is under way at a time however many calls arrive at once,
+  and after a refusal later callers are refused without contacting the server until an operator acts
+  ([a new pod or `POST /admin/reset-logon-breaker`](deploy.md#zos-logon-stop)); time never starts them
+  again, and `GET /readyz` answers 503 meanwhile. Only session setup is bounded, reads
   run concurrently. `MCP_FTP_MAX_SESSIONS` (site key `ZOS_FTP_MAX_SESSIONS`;
   unset or 0: no limit and nothing changes) caps the FTP sessions the HTTP
   bridge process has open at once (`bridge.SessionCap`): a call takes a slot

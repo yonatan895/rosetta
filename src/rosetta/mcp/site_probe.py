@@ -692,7 +692,7 @@ def run_zos_probe(
     `probe_error` (class name only), never raised."""
     run = _ZosRun(config, targets, clock)
     try:
-        active = breaker or LogonBreaker(threshold=1, cooldown_s=config.logon_breaker_cooldown_s)
+        active = breaker or LogonBreaker()
         progress: list[str] = []
         try:
             ftp = ftp_backend.connect(config, factory, breaker=active, progress=progress)

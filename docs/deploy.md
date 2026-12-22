@@ -4836,7 +4836,7 @@ repeats the refusals for a direct `helm` render in
   that its pod runs the verified agent digest (role `zos_bridge`). It has
   `/healthz` probes and is hardened like the agent (`restricted-v2`, read-only
   root, no service-account token, `/tmp` emptyDir). Replicas are fixed at 1
-  with `Recreate`, because the logon-failure breaker (D9) is per process and
+  with `Recreate`, because the logon-failure breaker (D9) is per pod and
   the site's security product permits the ID from the bridge's source address
   ([below](#zos-source-address)). Environment: `MCP_FTP_HOST`,
   `MCP_FTP_PORT`, `MCP_FTP_TRANSPORT_MODE`, `MCP_FTP_PLAIN_ACCEPTED` (plain
@@ -4970,9 +4970,8 @@ the bridge keeps no limit and no request, answer or log line changes.
   rest. Leave more room where the server is slow to end sessions that were
   closed on it: until it ends them it counts them on top of the N the bridge
   opened since. Too little room does not make a call wait: the server refuses
-  the next logon, and when it answers that with `530` the logon breaker (D9)
-  pauses every read for its cooldown (`MCP_FTP_LOGON_COOLDOWN_S`) or until
-  an operator resets it. Against the agent: each agent replica has at most
+  the next logon, and when it answers that with anything but `421` the bridge
+  [stops all logons](#zos-logon-stop) until an operator acts. Against the agent: each agent replica has at most
   `TOOL_RESEARCH_ZOS_IN_FLIGHT` further reads and one first read for each
   request in flight (`REQUEST_MAX_CONCURRENT`), so with N at or above that
   sum over the agent replicas no read waits for a slot while the server
@@ -5009,8 +5008,8 @@ read's [name form](#zos-name-forms) under `auto` is learned when the server
 accepts its `RETR`, before any cut. The reply to a `PASS` already sent is still
 read past the deadline, up to the deadline plus one `MCP_FTP_TIMEOUT_S` in all,
 so a refused logon is counted by the logon breaker (D9) and later calls send no
-credentials; the cut is obeyed at the next command or at that bound, and a cut
-logon that got no reply is not counted as a failure. A listing under `auto` still
+credentials; the cut is obeyed at the next command or at that bound, and of cut
+logons that got no reply the second in a row [stops further ones](#zos-logon-stop). A listing under `auto` still
 learns only from a listing it read (see name forms). A connection attempt under way at the deadline is
 not cut: it ends within its own wait and logs on to nothing. A stdio bridge
 started with the value runs each call under it from when it reads the call;
@@ -5042,12 +5041,46 @@ it is not in effect until the maintainer accepts it.
 
 Without `ZOS_BRIDGE_NODES` a permitted set narrower than every schedulable
 worker fails the first time the pod lands elsewhere. **Symptom of a node missing
-from the permitted set:** the z/OS side refuses the logon (FTP 530), the
-bridge's logon breaker (D9) opens for its cool-down (`MCP_FTP_LOGON_COOLDOWN_S`,
-900 s by default), and every read until then reports the logon failure
-instead of trying again. Compare the node address the probes print (step 4)
-with the permitted set, and fix the set or the pin before the cool-down ends;
-each further refused logon counts towards the ID's revocation threshold.
+from the permitted set:** the z/OS side refuses the logon (FTP 530), and the bridge
+[stops all logons](#zos-logon-stop). Compare the node address the probes print (step 4)
+with the permitted set, fix the set or the pin, and only then let logons start again.
+
+<a id="zos-logon-stop"></a>
+**A refused logon stops all logons (D9).** Security products suspend a user after a few refused passwords in a
+row, and everybody reads with this one user. So the bridge sends no logon after a refused one, however long it
+waits, until an operator acts. Every reply to the user name or password other than success counts as a refusal,
+an address that is not permitted included; only `421` (service not available) does not. A password that got no
+reply at all may have been counted, so the second in a row stops the logons too.
+
+*What you see.* The pod `rag-mcp-ftp` is running and not Ready (`0/1`), its log has one line that starts
+`mcp bridge: the z/OS FTP logon was refused`, and `GET /healthz` answers `"logon_breaker_open": true`. Users read
+"the z/OS logon is blocked" and get the documentation answer. `airgap:deploy` reports the bridge as not
+Ready if it did not replace the pod.
+
+*What to do.* Do not restart the pod to try again: each new pod sends the password once more. Ask the
+security team why the logon was refused and whether the user is suspended. Then:
+1. correct the Secret in `ZOS_READ_SECRET` if the password was wrong or had expired;
+2. `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`, which also reads the new Secret;
+3. run the site probe once, at once (step 4 below). Its one logon is the test of the password. The probe and the bridge in
+   that pod keep one count: a refusal stops both.
+
+Do the same after every password change, and before you turn `ZOS_READ_DRY_RUN` off for the first time.
+Change the password in the Secret at the same time as on z/OS, and before it expires.
+
+*How many refused passwords there can be.* Ask the security team for the limit of this user and what resets its count.
+What this release sends must stay fewer than that limit:
+
+| Event | Passwords sent |
+|---|---|
+| Bridge pod with a refused password, whatever users ask and however often the container restarts | 1 |
+| The same after one logon that got no reply | 2 |
+| Each new pod with the same password: a restart, a deploy that changes the pod, a drained node | 1 more, at the first read |
+| `POST /admin/reset-logon-breaker` | 1 more, at the next read |
+| The site probe run in the same moment as a user's first read | 1 more |
+| `--probe`, start-up, validate, deploy, the tool qualification, the other name forms of one read | 0 |
+
+A second release that uses the same z/OS user counts for itself. If the pod can move to another node by itself
+while the limit is that low, set `ZOS_READ_ENABLED=false` until the password is corrected.
 
 **What the bridge may read (D2, as amended 2026-12-09).** Two lists, both empty
 by default; reads on need at least one, or the word that [leaves it to the security product](#zos-no-lists).
@@ -5216,9 +5249,9 @@ and turn tool research off with its tool list cleared.
 probes do: `--probe` connects without a logon, `--site-probe` logs on once.
 1. Get the written approvals from the source owner and the security owner,
    and record which transport is accepted. Record the premise review (D3(a)):
-   every sign-in and admin role holder is on the mainframe team and can read
-   every allowlisted dataset with their own ID. Repeat it whenever the sign-in
-   groups, the allowlists or the team change. JES tools stay out of
+   every member of the groups in `ZOS_TOOL_GROUPS` may read, with their own ID, all that
+   the z/OS user can through the bridge. Repeat it whenever the
+   groups, the allowlists or the z/OS user's permissions change. JES tools stay out of
    `ZOS_READ_ENABLED_TOOLS` until the site has recorded D4's JES guardrails.
    Record the [source-address topology](#zos-source-address). A: cluster-admin
    creates the `EgressIP` scoped to `app: rag-mcp-ftp`, and the site binds
@@ -5244,7 +5277,7 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    `ZOS_READ_DRY_RUN=true` first. Then run `airgap:validate` and `airgap:deploy`.
    `deploy.sh` waits up to 180 s for `deploy/rag-mcp-ftp`. The bridge connects
    to z/OS per call, never at start, so a bridge that is not Ready is a pod or
-   setting fault (its `mcp bridge:` log line names the setting).
+   setting fault, or its [logons are stopped](#zos-logon-stop); its `mcp bridge:` log line says which.
 4. In the bridge pod, run the logon-free transport probe
    (`python -m rosetta.mcp --probe`), then the read-only site probe
    (`--site-probe --dataset <allowlisted member> --receipt /tmp/receipt.jsonl`; with `member_list` in `ZOS_READ_ENABLED_TOOLS` add `--library <allowlisted library>`, with a JES tool `--job-id <JOBnnnnn>` of a job the JES prefix allowlists admit).

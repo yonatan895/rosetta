@@ -3774,7 +3774,10 @@ def test_zos_bridge_workload_contract(zos_chart):
                             "--host", "0.0.0.0", "--port", "8081"]
     assert "--mock" not in yaml.safe_dump(dep) and "MCP_MOCK_DIR" not in yaml.safe_dump(dep)
     assert c["ports"] == [{"containerPort": 8081, "name": "http"}]
-    for probe in ("readinessProbe", "livenessProbe"):
+    # A stop of the logons shows as not Ready, never as a restart, which would forget nothing
+    # (the count is on the pod's own /tmp) and help nobody.
+    assert c["readinessProbe"]["httpGet"] == {"path": "/readyz", "port": "http"}
+    for probe in ("startupProbe", "livenessProbe"):
         assert c[probe]["httpGet"] == {"path": "/healthz", "port": "http"}
     assert c["resources"] == {"requests": {"cpu": "50m", "memory": "128Mi"},
                               "limits": {"cpu": "500m", "memory": "512Mi"}}
@@ -3786,6 +3789,8 @@ def test_zos_bridge_workload_contract(zos_chart):
         "MCP_ENABLED_TOOLS": "dataset_read",
         # The agent's wait (its default here): each call's total deadline.
         "MCP_FTP_CALL_TIMEOUT_S": "15",
+        # On the /tmp volume, which outlives the container and not the pod.
+        "MCP_FTP_LOGON_STATE_FILE": "/tmp/ftp-logon-count",
     }
     # Credentials are references only: the READ-only ID and the caller bearer.
     assert {n: e["valueFrom"] for n, e in env.items() if "valueFrom" in e} == {
@@ -3801,6 +3806,7 @@ def test_zos_bridge_workload_contract(zos_chart):
     assert "affinity" not in pod and "nodeSelector" not in pod
     svc = docs["Service", "rag-mcp-ftp"]
     assert svc["spec"]["type"] == "ClusterIP" and svc["spec"]["selector"] == {"app": "rag-mcp-ftp"}
+    assert svc["spec"]["publishNotReadyAddresses"] is True  # a stopped bridge still answers the agent
     assert svc["spec"]["ports"] == [{"name": "http", "port": 8081, "targetPort": "http", "protocol": "TCP"}]
 
 
