@@ -17,7 +17,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from rosetta.config import Settings
+from rosetta.config import Settings, StagingSettings
 from rosetta.ingest.build import (
     BUILD_SCHEMA,
     BuildBinding,
@@ -1089,7 +1089,7 @@ class RebuildCopy:
 
 
 def ensure_staging(
-    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str | None,
+    client: QdrantPoints, settings: Settings, staging_settings: StagingSettings, live: str | None,
     *, rebuild: RebuildCopy | None = None,
 ) -> str:
     """Prepare staging; returns sealed | reused | repaired | cloned | uncopied | fresh. Reuse is
@@ -1202,7 +1202,7 @@ def finish_interrupted_copy(
 
 
 def _transfer_staging_metadata(
-    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str
+    client: QdrantPoints, settings: Settings, staging_settings: StagingSettings, live: str
 ) -> None:
     """Copy live's completions into staging and re-key the manifest verbatim, then verify
     it equals live's (a pending live must not become a committed staging); raises otherwise."""
@@ -1213,7 +1213,7 @@ def _transfer_staging_metadata(
 
 
 def _transfer_controls(
-    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str, live_record: Any
+    client: QdrantPoints, settings: Settings, staging_settings: StagingSettings, live: str, live_record: Any
 ) -> None:
     """`_transfer_staging_metadata` given live's manifest record as its caller read it."""
     from rosetta.ingest.qdrant_io import clone_collection
@@ -1838,13 +1838,20 @@ def catalog_retirement_approvals(
 
 def apply_approved_removals(
     client: QdrantPoints,
-    staging_settings: Settings,
+    staging_settings: StagingSettings,
     plan: dict[str, dict[str, set[str] | bool]],
 ) -> dict[str, int]:
     """Delete approved revisions (markers and points) from staging; returns
-    {doc_id: revision count} for the run log."""
+    {doc_id: revision count} for the run log. The aliases are read once before the first delete:
+    a target that is an alias, or that an alias points at, is refused."""
     from rosetta.ingest.qdrant_io import delete_by_revision
 
+    pair = {staging_settings.qdrant_collection, completion_collection_name(staging_settings)}
+    if any(pair & {a.alias_name, a.collection_name} for a in client.get_aliases().aliases):
+        raise RuntimeError(
+            f"{staging_settings.qdrant_collection!r} is an alias or a collection an alias points at: approved "
+            "removals delete only from a staging build that serves nobody — nothing was removed."
+        )
     removed: dict[str, int] = {}
     for doc_id in sorted(plan):
         revs = plan[doc_id]["revs"]

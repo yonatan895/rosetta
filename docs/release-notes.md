@@ -2919,3 +2919,14 @@ Nothing is removed from the extension surface.
 There is no key for the sentence: to go back, deploy the release before this one.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 Ingest refuses to delete from the collection that serves
+
+- A publish run with `--retire-doc` (`INGEST_RETIRE_DOCS`) reads the Qdrant aliases once more before it
+  removes the approved documents from the new collection. If that collection is an alias, or an alias
+  points at it, the run stops with a message that ends in `nothing was removed`. A build whose
+  settings do not name its own new collection, or name the served one, stops with `nothing was deleted`.
+- No known run did this; the checks are there so that a later mistake cannot. Nothing to do or set.
+  If you ever see either message, keep the log and do not delete anything by hand.
+
+Nothing is removed from the extension surface.
