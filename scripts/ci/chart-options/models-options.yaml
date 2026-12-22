@@ -1,0 +1,18 @@
+# The served models of the option sets that name LLM_MODELS_FILE.
+models:
+  large:
+    label: Large window
+    model: reasoner-large
+    window: 1048576
+    request:
+      extra_body: {chat_template_kwargs: {enable_thinking: true}}
+    images:
+      enabled: true
+    compact_at: 200000
+  small:
+    label: Small window
+    model: reasoner-small
+    window: 262144
+    tools: [manuals_search]
+    modes: [research]
+    compact_at: 100000

@@ -17,6 +17,8 @@ export PULL_SECRET_SRC
 OPENWEBUI_ENABLED=${OPENWEBUI_ENABLED:-false}
 export OPENWEBUI_ENABLED
 mkdir -p dist
+# Seconds, so first: every object the charts can render, with every option on, put to this API server.
+python3 scripts/ci/chart_options.py admit "$NAMESPACE-options"
 # The installed release must never own the explicit ingest Job.
 OTEL_DEPLOYMENT_ENVIRONMENT=chart-lifecycle-A python3 scripts/airgap/map_values.py \
     --without-ingest-job --out dist/chart-lifecycle-a.yaml

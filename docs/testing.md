@@ -606,6 +606,20 @@ scripts separately exercise live adoption, upgrade/failure/rollback, readiness
 and retained storage. Render tests cannot establish OpenShift admission or
 internal GitLab/Quay/site qualification; missing runs stay explicit in PR evidence.
 
+<a id="chart-options"></a>
+### Every chart option against an API server
+
+A render test reads text, so it accepts an object that a server refuses. The
+`kind-lifecycle-chart` lane therefore starts with `scripts/ci/chart_options.py admit`: a
+strict server dry run of every object of both releases, in an empty namespace under the
+restricted pod security standard, then over an installed release (immutable fields). The
+operator scripts render the objects from the option sets in `scripts/ci/chart-options/`.
+`chart_options.py coverage` (no cluster, about 3 s, also a unit test) fails while a template
+branch that emits something is reached by no set. After adding an optional template or field,
+switch it on in the first set that accepts it; add a set only for options that exclude each
+other. It does not cover what a branch emits per entry of a list or table, what it prints
+as `NOT CHECKED`, OpenShift's own admission, or an upgrade from an older release.
+
 ### Critical historical hazard sensitivity
 
 `tests/hazards/critical.json` maps ten existing historical regressions to concrete

@@ -1,0 +1,4 @@
+# The required inputs and nothing optional: the installed release that the other sets are put over.
+OPENWEBUI_ENABLED=false
+CORPUS_PVC=corpus
+QDRANT_PEER_URLS=http://qdrant-0.qdrant-headless:6333,http://qdrant-1.qdrant-headless:6333,http://qdrant-2.qdrant-headless:6333
