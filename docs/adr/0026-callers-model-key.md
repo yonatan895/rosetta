@@ -38,6 +38,8 @@ request header carries it between two pods.
    refused before a deployment and at the agent's start, without an override: until now one site key
    crossed that connection, and now every user's would. Local runs keep the switch off.
 6. **A caller's refusal stays the caller's.** It changes no state that another caller's turn reads.
+7. **No cookies from the model gateway.** With the switch on, the HTTP clients that carry callers' keys
+   keep and send none, so a proxy's session never passes from one caller to another.
 
 ## Remaining exposure
 

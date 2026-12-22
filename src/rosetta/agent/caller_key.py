@@ -23,6 +23,7 @@ import re
 from collections.abc import Collection, Iterator, MutableMapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -157,6 +158,12 @@ def client_settings(settings: Settings) -> Settings:
     """The Settings a reasoning-model client is built from: without the site's key while each caller
     brings one, so a call that lost its credential is refused and never made as the site."""
     return settings.model_copy(update={"llm_api_key": None}) if settings.caller_model_keys_enabled else settings
+
+
+def cookie_jar(settings: Settings) -> CookieJar | None:
+    """The cookies of an HTTP client that callers share: with the switch on a jar that takes none, so
+    what the gateway sets on one caller's call is on no other's. None is the client's own jar."""
+    return CookieJar(DefaultCookiePolicy(allowed_domains=[])) if settings.caller_model_keys_enabled else None
 
 
 def credential(settings: Settings, groups: Collection[str]) -> ModelCredential:

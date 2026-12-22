@@ -3442,6 +3442,7 @@ key may use; nothing here holds a list of who may use a model.
   `model_key_missing` before any search. There is no fallback: a key that is refused, malformed or
   unreadable ends the turn and is not replaced by the next one, because the user would not learn of
   it and the department would pay. A group that was renamed or is missing matches nobody.
+  `/v1/answer` takes no group statement, so a department key cannot serve it: it needs the user's own.
 - **A department entry** is read from the mounted Secret for each request, so a replaced key is used
   without a restart once the kubelet has refreshed the mount. An entry that is absent, empty or not a
   usable key gives `department_key_unavailable`, and so does one the gateway does not know.

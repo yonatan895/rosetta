@@ -3234,7 +3234,8 @@ changes. It needs OpenShift's service CA; without Open WebUI the agent refuses e
   ends with the "could not be reached" text. Open WebUI reads the service CA for each call.
 - **What does not change.** Open WebUI shows one model list to everybody, whatever a key allows; a user
   whose key does not allow the model is told so. Team models, chat titles and tags use Open WebUI's own
-  connection and the site's key. The scheduled site evaluation, search and ingest use the site's keys.
+  connection and the site's key. The scheduled site evaluation, `airgap:qualify-tools`,
+  search and ingest use the site's keys.
   A client that asks the agent directly, such as the `answer` command of the operations CLI or an
   acceptance check's direct turn, brings no key and gets `model_key_missing`.
 - **Back out.** Remove both keys and re-run `airgap:deploy`; do this before going back to an earlier

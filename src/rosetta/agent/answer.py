@@ -2563,6 +2563,7 @@ class HttpxLLMClient:
             self._cached_sync_client = httpx2.Client(
                 timeout=self._settings.answer_timeout_s,
                 transport=httpx2.HTTPTransport(retries=0, limits=self._pool_limits()),
+                cookies=caller_key.cookie_jar(self._settings),
             )
         return self._cached_sync_client
 
@@ -2573,6 +2574,7 @@ class HttpxLLMClient:
             self._cached_async_client = httpx2.AsyncClient(
                 timeout=self._settings.answer_timeout_s,
                 transport=httpx2.AsyncHTTPTransport(retries=0, limits=self._pool_limits()),
+                cookies=caller_key.cookie_jar(self._settings),
             )
         return self._cached_async_client
 

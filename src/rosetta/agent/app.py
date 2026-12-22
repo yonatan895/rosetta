@@ -1576,6 +1576,7 @@ async def lifespan(_app: FastAPI):
         http_sync_client = httpx2.Client(
             timeout=settings.embed_timeout_s,
             transport=httpx2.HTTPTransport(retries=settings.http_connect_retries, limits=http_limits),
+            cookies=caller_key.cookie_jar(settings),  # the token counts carry a caller's key
         )
         owned.push_async_callback(_close_client, http_sync_client)
         http_sync = http_sync_client

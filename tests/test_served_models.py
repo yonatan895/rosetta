@@ -23,7 +23,7 @@ from rosetta.agent.serve import _TlsMark
 from rosetta.agent.served_models import listed_state, other_model_settings
 from rosetta.answer_settings import answer_settings_digest
 from rosetta.config import Settings
-from rosetta.ports import ChatMessage
+from rosetta.ports import ChatMessage, ModelCredential
 from tests.helpers_agent_local import agent_client, agent_hit, write_certificate
 from tests.test_chat_api import _ENTRY_SECRET, _TOOL_HEADERS
 from tests.test_chat_images import _parts, _png, _url
@@ -79,6 +79,8 @@ class Gateway:
         self.cards: list[dict] | None = []
         self.refuse: dict[str, int] = {}  # bearer key -> the status its counts get
         self.refusal: tuple[int, str] | None = None  # status and error type of every other call
+        self.cookies: dict[str, str] = {}  # bearer key -> the cookie set on each answer to it
+        self.empty_streams = False  # a stream ends without a word; the client asks again without one
         gateway = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -91,6 +93,9 @@ class Gateway:
                 self.send_response(status)
                 self.send_header("content-type", kind)
                 self.send_header("content-length", str(len(body)))
+                key = (self.headers.get("authorization") or "").removeprefix("Bearer ")
+                if key in gateway.cookies:
+                    self.send_header("set-cookie", f"{gateway.cookies[key]}; Path=/")
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -104,7 +109,7 @@ class Gateway:
             def do_POST(self) -> None:
                 body = json.loads(self.rfile.read(int(self.headers["content-length"])))
                 key = (self.headers.get("authorization") or "").removeprefix("Bearer ")
-                gateway.calls.append({"path": self.path, "key": key, "body": body})
+                gateway.calls.append({"path": self.path, "key": key, "body": body, "cookie": self.headers.get("cookie")})
                 if body.get("max_tokens") == 1:
                     status = gateway.refuse.get(key, 200)
                     self.reply(status, json.dumps({"usage": {"prompt_tokens": 50}}).encode())
@@ -120,6 +125,13 @@ class Gateway:
                             or opening == answer_research.PLAN_SYSTEM_PROMPT)
                 text = '{"done": true}' if planning else (
                     f"Written by {body['model']}.\n\nCitations:\n- {agent_hit().cite}\n")
+                if gateway.empty_streams:
+                    if body.get("stream"):
+                        self.reply(200, b"data: [DONE]\n\n", "text/event-stream")
+                    else:
+                        self.reply(200, json.dumps({"choices": [{
+                            "message": {"content": text}, "finish_reason": "stop"}]}).encode())
+                    return
                 frames = [{"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]},
                           {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
                 self.reply(200, ("".join(f"data: {json.dumps(frame)}\n\n" for frame in frames)
@@ -431,3 +443,27 @@ def test_a_refused_key_ends_its_turn_at_the_first_refusal_and_a_rate_limit_does_
             ask(client, mode)
             refused = [n for n, call in enumerate(tls_gateway.calls, 1) if call["body"].get("max_tokens") != 1]
             assert (refused == [len(tls_gateway.calls)]) is ends, mode
+
+
+@pytest.mark.parametrize("on", [True, False], ids=["callers-keys", "switch-off"])
+def test_a_cookie_set_on_one_callers_call_is_sent_on_no_later_call(
+    monkeypatch, tls_gateway, servable_representation_gate, on
+):
+    """Counts, streams, the second request after an empty stream and whole answers of two models, on
+    both of a model's clients. Off, the site's one caller keeps a load balancer's cookie as before."""
+    keys = ("sk-first-callers-own-key", "sk-second-callers-own-key")
+    with agent(monkeypatch, tls_gateway, 1, 3, CALLER_MODEL_KEYS_ENABLED=str(on).lower()) as plain:
+        tls_gateway.cookies = dict.fromkeys((keys[0], "agent-key"), "seat=one")
+        for name, llm in (("m1", app_mod.llm), ("m3", app_mod.other_models["m3"].llm)):
+            tls_gateway.calls.clear()
+            for key in keys:
+                client = with_key(plain, key)
+                for mode, tls_gateway.empty_streams in (("chat-stream", True), ("answer", False)):
+                    assert ask(client, mode, model_id=name).status_code == 200
+            for key in keys:
+                llm.chat([ChatMessage(role="user", content="x")], credential=ModelCredential(key if on else "agent-key"))
+            assert {call["key"] for call in tls_gateway.calls} == ({*keys} if on else {"agent-key"})
+            assert not on or {call["cookie"] for call in tls_gateway.calls} == {None}
+            last = {(call["body"].get("max_tokens") == 1, bool(call["body"].get("stream"))): call["cookie"]
+                    for call in tls_gateway.calls}
+            assert last == dict.fromkeys([(True, False), (False, True), (False, False)], None if on else "seat=one")
