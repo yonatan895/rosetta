@@ -39,6 +39,7 @@ from rosetta.retrieve.filters import (
     build_fallback_filter,
     build_filter,
     build_scope_filter,
+    carries_identifier,
     documented_form_filter,
     parse_query,
     query_kind,
@@ -692,10 +693,11 @@ def _identifier_places(
     max_per_doc: int,
 ) -> list[SearchHit]:
     """An identifier question's result with RETRIEVE_IDENTIFIER_FILL_ENABLED (docs/retrieval.md
-    section 7e). `exact`, the result with the key off, keeps its hits and their order. The places
-    it leaves free go to the `forms` hits (a numbered member's documented form), then to the
-    `relaxed` ones. When it leaves none, `forms` hits replace its last ones, a quarter of
-    `limit` at most; those are not marked, so nothing else is offered their places."""
+    section 7e). `exact`, the hits of the result with the key off that carry a named identifier,
+    come first in their own order. The places they leave free go to the `forms` hits (a numbered
+    member's documented form), then to the `relaxed` ones. When they leave none, `forms` hits
+    replace their last ones, a quarter of `limit` at most; those are not marked, so nothing else
+    is offered their places."""
     free = limit - len(exact)
     lead = exact if free else exact[: limit - limit // 4]
     placed = diversify_hits(forms, limit, max_per_page, max_per_doc, kept=lead)[len(lead):]
@@ -1295,6 +1297,8 @@ async def async_search(
     fill_identifiers = _fills_identifier_places(settings, query, identifiers)
     flt, fallback_flt = _query_filters(identifiers, product, version)
     payload_fields = retrieve_payload_fields(settings)
+    if fill_identifiers:
+        payload_fields = (*payload_fields, "members", "system_codes")  # read by carries_identifier
     phrase_flt = name_phrase_filter(settings, query)
 
     active_reranker, rerank_active, bypass_reason = _resolve_active_reranker(
@@ -1531,15 +1535,22 @@ async def async_search(
                     return []
                 return await _ranked([dense for dense, _, _ in pools], [sparse for _, sparse, _ in pools])
 
-            # Section 7e. When the relaxed filter answered, the identifiers found nothing.
-            exact = [] if filter_fallback else hits
+            # Section 7e. One rule whichever filter answered: the hits so far that carry a named
+            # identifier, then the documented form, then the relaxed filter's (its rest when it answered).
+            pools = [*zip(leg_dense_points, leg_sparse_points, strict=True), *(phrase_prefetched or ())]
+            carrying = {
+                str(p.id) for dense, sparse in pools for p in (*dense, *sparse)
+                if carries_identifier(p.payload or {}, identifiers)
+            }
+            exact = [hit for hit in hits if hit.chunk_id in carrying]
+            exact_ids = {hit.chunk_id for hit in exact}
             relaxed = fused if filter_fallback else []
             form_flt = documented_form_filter(identifiers, product, version)
             forms = await _further(form_flt) if form_flt is not None else []
+            forms = [hit for hit in forms if hit.chunk_id not in exact_ids]
             if not filter_fallback and len(exact) + len(forms) < limit:
                 relaxed = await _further(fallback_flt)
             hits = _identifier_places(exact, forms, relaxed, limit, max_per_page, max_per_doc)
-            exact_ids = {hit.chunk_id for hit in exact}
             if count := sum(hit.chunk_id not in exact_ids for hit in hits):
                 timings["identifier_filled"] = count
             span.set_attribute("rag.identifier_filled", count)

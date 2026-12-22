@@ -1221,7 +1221,7 @@ class Night:
             rerank_depth=_count(answer.get("rerank_depth")) if answered else None,
             reranked_identifiers=_count(answer.get("reranked_identifiers")) if answered else None,
             page_repeats=_count(answer.get("page_repeats")) if answered else None,
-            # Hits an identifier question's identifiers did not find as written.
+            # Hits placed after those that carry an identifier the question names.
             filled=_count(answer.get("filled")) if answered else None,
         )
         assert tuple(sorted(unit)) == tuple(sorted(UNIT_FIELDS))

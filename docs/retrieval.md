@@ -618,9 +618,9 @@ and pool replay):
   questions separately before keeping rerank on.
 
 An identifier question with the identifier fill on (§7e) and `RERANK_IDENTIFIERS_ENABLED=true`
-is reranked in groups, each in a pass of its own: the hits its identifiers found, a numbered
-member's `xx` form, the relaxed fill. The reranker never moves a hit across: the chunks that carry
-the identifiers as written stay first. With the key false every group keeps its fused order.
+has each of its searches reranked in a pass of its own: the question's, a numbered member's `xx`
+form, the relaxed fill. The groups of §7e are formed afterwards, so the reranker orders the hits
+within a group and never moves one into another. With the key false the fused order stands.
 
 A search whose reranker ran reports it beside its times as counts:
 `rerank_passes`, `rerank_scored` (candidates scored over those passes) and
@@ -972,27 +972,36 @@ SB37` returns only chunks that carry both the message and the code, and a word s
 (`retrieve_identifier_fill_enabled`), for a question that names an identifier and is not a
 trap:
 
-- **The hits found as written** come first: the search with the key off, its request, hits and
-  order unchanged. A chunk that carries a named identifier is never left out for one of the
-  groups below, except as the next point states.
-- **Numbered members.** Manuals document `IEASYS00` as `IEASYSxx`. When a named member ends in
-  two digits, one more prefetch per leg asks for its `xx` form in place of the name (the other
-  identifiers and the scope unchanged, chunks that carry the name left out). Its hits take the
-  free places. When the chunks found as written fill every place, they replace the last of them:
-  at most a quarter of the hits asked for, rounded down (2 of 8, 4 of 16, none below 4).
-- **Relaxed fill.** For places still free, one more prefetch per leg runs under the relaxed
-  filter of the empty-filtered recovery (`build_fallback_filter`, §2). A chunk annotated only
-  with other message ids or completion codes is never admitted.
-- **Each group** is ranked, and reranked where §6 says so, by itself, so no weight or cap moves a
-  hit of one group into another; the caps (§8) of a group count the hits already placed. The
-  caller's product and version stay exact.
-- **An empty exact search** is answered by the relaxed filter as without the key, after the
-  hits of a numbered member's form.
-- **Candidate selection** runs on a list whose free places were filled, with the hits found as
-  written pinned ([agent](agent.md#candidate-selection)); any other list bypasses it as before,
-  the one whose last places the `xx` form took included.
-- **Rerank:** §6. **Reported:** `identifier_filled`, the hits the identifiers did not find
-  as written, beside the search's times and as `rag.identifier_filled` on `retrieve.search`.
+1. **First, what the key-off search returned and carries a named identifier:** the hits of the
+   search with the key off whose stored identifiers hold at least one exactly as the question
+   names it (for a form number, a chunk of that manual), in that search's order. The rule is the
+   same when no chunk carries every named identifier and the relaxed filter answered (§2): "What
+   does SC23-1003 say about IEASYS03?" keeps the hits of that manual and the hits that carry the
+   member.
+2. **Then the documented form of a numbered member.** Manuals document `IEASYS00` as `IEASYSxx`.
+   When a named member ends in two digits, one more prefetch per leg asks for its `xx` form in
+   place of the name (the other identifiers and the scope unchanged, chunks that carry the name
+   left out).
+3. **Then the relaxed fill:** the rest of the relaxed filter's hits when it answered the search,
+   else one more prefetch per leg under that filter (`build_fallback_filter`, §2). A chunk
+   annotated only with other message ids or completion codes is never admitted.
+
+Groups 2 and 3 take only places the group before leaves free, with one exception: when group 1
+fills every place, group 2 replaces its last hits, at most a quarter of the hits asked for,
+rounded down (1 of 4, 2 of 8, 4 of 16, none below 4). No other hit of group 1 is left out of the
+search's result. The rule holds for one search: an anchored follow-up interleaves this list with
+that of its own words ([agent](agent.md#candidate-selection)), so near the end of the merged list
+a chunk that carries the identifier can still give way.
+
+- **Ranking.** Each search is ranked, and reranked where §6 says so, by itself, and the groups are
+  formed afterwards, so no weight moves a hit into another group; the caps (§8) of a group count
+  the hits already placed. The caller's product and version stay exact. The requests also read
+  the `members` and `system_codes` payload.
+- **Candidate selection** runs when group 1 left places free and they were filled, with group 1
+  pinned ([agent](agent.md#candidate-selection)); any other list bypasses it as before, the one
+  whose last places the `xx` form took included.
+- **Rerank:** §6. **Reported:** `identifier_filled`, the hits placed after group 1, beside the
+  search's times and as `rag.identifier_filled` on `retrieve.search`.
 
 Off, the requests, the order and the results are those of the sections above. Pool capture
 records the question's own filter only, so replay never shows the fill: measure it live

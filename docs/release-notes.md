@@ -2232,14 +2232,14 @@ Nothing is removed from the extension surface.
 Both keys are off or at today's behaviour by default: a deployment that sets neither sends the
 same requests and returns the same hits, except for the two corrections below.
 - `RETRIEVE_IDENTIFIER_FILL_ENABLED` (measured, default false): a question that names an
-  identifier keeps the hits its identifiers find first, and the places they leave free are filled
-  by the relaxed filter that already answers an empty exact search. A chunk annotated only with
-  other codes is never admitted, and a trap question is never filled. A numbered member
-  (`IEASYS00`) also finds the chunks of its documented form (`IEASYSxx`), in the free places; when
-  chunks that carry the name fill every place, that form takes at most a quarter of them, from the
-  end. No other chunk that carries the name is left out. A list whose free places were filled goes
-  through candidate selection with the identifiers' own hits kept, which adds one search and one
-  selection call to such a turn
+  identifier first keeps, in their order, the hits of the search without the key that carry at
+  least one identifier exactly as the question names it. The places they leave free go to the
+  documented form of a numbered member (`IEASYSxx` for `IEASYS00`), then to the relaxed filter that
+  already answers an empty exact search. Only when those first hits fill every place does the
+  documented form take some of them: at most a quarter of the hits asked for, from the end. A chunk
+  annotated only with other codes is never admitted, and a trap question is never filled. A list
+  whose free places were filled goes through candidate selection with those first hits kept, which
+  adds one search and one selection call to such a turn
   ([retrieval](retrieval.md#identifier-fill), [agent](agent.md#candidate-selection)). To try it,
   set it in a development deployment and ask a question naming a message and its completion code,
   or list `RETRIEVE_IDENTIFIER_FILL_ENABLED:true` in `SITE_EVAL_ARMS`: the terminal response of a

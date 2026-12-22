@@ -85,8 +85,8 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   whole, before the prompt's trim; the answer's own read-whole line counts after it),
   `rerank_passes`, `rerank_scored` and `rerank_identifier_passes` (the turn's rerank passes,
   the candidates they scored and the passes on an identifier question,
-  [retrieval](retrieval.md#rerank-dispatch)) and `identifier_filled` (hits an identifier
-  question's identifiers did not find as written, [retrieval](retrieval.md#identifier-fill)), each
+  [retrieval](retrieval.md#rerank-dispatch)) and `identifier_filled` (hits placed
+  after those that carry a named identifier, [retrieval](retrieval.md#identifier-fill)), each
   only on a turn where its stage ran: integers, never text. Only while
   `ANSWER_SELECT_TIMEOUT_S` is set, a turn whose selection call fell back also adds
   `select_fallback`, the fallback's fixed reason label (`timeout`, `model_error`,
@@ -2380,7 +2380,7 @@ attribute. On, `/v1/answer` and `/v1/chat*` (never
 | Step | Rule |
 |---|---|
 | Bypass before retrieval | The turn's own query names an identifier or abend code (`names_identifier`, the condensation and anchoring predicate; reason `identifier`), or a searched text (the query or an anchored antecedent) screens as a trap, or `answer_select_candidates <= answer_hit_limit`: the usual retrieval at `answer_hit_limit`, no model call |
-| A filled identifier list | With `RETRIEVE_IDENTIFIER_FILL_ENABLED=true` (off by default), when that usual retrieval holds hits in places the question's identifiers left free ([retrieval](retrieval.md#identifier-fill)) and `answer_select_candidates > answer_hit_limit`, the stage runs instead of bypassing: a second retrieval at `answer_select_candidates` adds further candidates after the first list, the hits the identifiers found are pinned, and the model chooses among the rest. A failed call packs the first list |
+| A filled identifier list | With `RETRIEVE_IDENTIFIER_FILL_ENABLED=true` (off by default), when that usual retrieval holds hits in places the question's identifiers left free ([retrieval](retrieval.md#identifier-fill)) and `answer_select_candidates > answer_hit_limit`, the stage runs instead of bypassing: a second retrieval at `answer_select_candidates` adds further candidates after the first list, the first group of that section (the hits that carry a named identifier) is pinned, and the model chooses among the rest. A failed call packs the first list |
 | Candidates | One retrieval at `answer_select_candidates` (each leg of an anchored follow-up, fused literal-first and cut to that count) |
 | Pinned | A filled identifier list pins its own hits (row above). Otherwise only on an anchored follow-up whose antecedent names an identifier (its own query does not): selection runs, but the antecedent leg's hits that the fused list places within `answer_hit_limit` (what the turn packs from that leg with the stage off) are pinned, in the leg's rank order, at most `answer_hit_limit // 2` (`pinned_hits`). A pinned hit is always packed, on every path below, and is never offered to the model; a chunk both legs found is pinned once and is not also a candidate. A plain antecedent pins nothing. The pinned set is read from the wider legs; that it equals the stage-off turn's hits from that leg is not asserted |
 | Nothing to choose | The model chooses `answer_hit_limit` minus the pinned count from the unpinned candidates. No slot left, or no more unpinned candidates than slots: pinned hits, then the rest in retrieval order, no model call (reason `few_candidates`) |

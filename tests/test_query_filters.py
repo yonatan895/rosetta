@@ -1505,15 +1505,18 @@ def test_the_places_an_identifier_leaves_free_are_filled_after_its_own_hits(ques
     assert "fills" not in json.dumps([h.model_dump(mode="json") for h in on])
 
 
-@pytest.mark.parametrize(("named", "general", "limit", "kept", "forms"), [
-    (3, 1, 8, 3, 1),        # free places: the general form, then the relaxed fill
-    (1, 60, 8, 1, 7),       # many general chunks never crowd out the one that carries the name
-    (12, 5, 8, 6, 2),       # no free place: a quarter of them, from the end
-    (12, 1, 8, 7, 1),
-    (5, 5, 3, 3, 0),
-], ids=["free places", "one named, many general", "no free place", "one general", "a quarter is none"])
+@pytest.mark.parametrize(("question", "named", "general", "limit", "kept", "forms"), [
+    ("What does P do in IEASYS00?", 3, 1, 8, 3, 1),        # free places: the general form, then the relaxed fill
+    ("What does P do in IEASYS00?", 1, 60, 8, 1, 7),       # many general chunks never crowd out the one that carries the name
+    ("What does P do in IEASYS00?", 12, 5, 8, 6, 2),       # no free place: a quarter of them, from the end
+    ("What does P do in IEASYS00?", 12, 1, 8, 7, 1),
+    ("What does P do in IEASYS00?", 5, 5, 3, 3, 0),
+    # No chunk of the manual carries the name: the relaxed filter answers, and what carries either stays.
+    ("Does SC23-1003 say when IEASYS00 is read at start?", 1, 20, 8, 6, 2),
+], ids=["free places", "one named, many general", "no free place", "one general", "a quarter is none",
+        "a manual without the name"])
 def test_a_numbered_members_documented_form_never_costs_a_chunk_that_carries_the_name(
-        named, general, limit, kept, forms):
+        question, named, general, limit, kept, forms):
     class PrefersGeneral:
         def score(self, _query, passages):
             return [float("IEASYSxx" in p) + 1 / len(p) for p in passages]
@@ -1524,19 +1527,23 @@ def test_a_numbered_members_documented_form_never_costs_a_chunk_that_carries_the
     texts[900] = "What does P do in a printer definition"
     client, embedder = _coded_collection(texts)
     client.set_payload("c", payload={"doc_id": "SITE-1", "page_label": "1"}, points=list(texts))
+    if "SC23" in question:
+        client.set_payload("c", payload={"doc_id": "SC23-1003-00"}, points=[i for i in texts if 100 <= i < 900])
     for alpha in (None, 0.0, 0.5, 1.0):     # not reranked, then every weight
         rerank = {} if alpha is None else {
             "rerank_enabled": True, "rerank_identifiers_enabled": True, "rerank_fusion_alpha": alpha}
-        off, on = (search(client, embedder, "c", "What does P do in IEASYS00?", limit=limit,
+        off, on = (search(client, embedder, "c", question, limit=limit,
                           reranker=PrefersGeneral() if rerank else None,
                           settings=_settings(retrieve_identifier_fill_enabled=enabled, **rerank))[0]
                    for enabled in (False, True))
         ids = [h.chunk_id for h in on]
-        assert len(off) == min(named, limit) and ids[:kept] == [h.chunk_id for h in off][:kept], alpha
+        carrying = [h.chunk_id for h in off if h.chunk_id != "900"]
+        assert alpha or any(int(i) <= named for i in carrying)     # a weight above 0 may rank it out with the key off too
+        assert ids[:kept] == carrying[:kept], alpha
         assert len({i for i in ids[kept:] if 100 <= int(i) < 900}) == forms, alpha
         assert ids[kept + forms:] == (["900"] if kept + forms < limit else []), alpha
         # Only a place that was free is offered to candidate selection.
-        assert [h.fills_free_place() for h in on] == [named < limit and n >= kept for n in range(len(on))]
+        assert [h.fills_free_place() for h in on] == [len(carrying) < limit and n >= kept for n in range(len(on))]
 
 
 @pytest.mark.parametrize(("question", "product", "expected"), [

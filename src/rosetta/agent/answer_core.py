@@ -392,7 +392,7 @@ async def _widen_filled(
 ) -> tuple[RetrievalResult, list[SearchHit]]:
     """(the candidates, the pinned hits) of an identifier question whose free places other hits
     fill: its ordinary result `found`, then further hits of a search for `wide` of them, so a
-    selection call that fails packs exactly `found`. Pinned are the hits its identifiers found."""
+    selection call that fails packs exactly `found`. Pinned are the hits that carry a named identifier."""
     more = await retrieve_planned(plan, source, deps, wide)
     held = {hit.chunk_id for hit in found.hits}
     hits = (found.hits + [hit for hit in more.hits if hit.chunk_id not in held])[:wide]
@@ -438,7 +438,7 @@ async def _retrieve_selected(
             and any(hit.fills_free_place() for hit in found.hits)
         ):
             # The identifiers left places free and other hits fill them: those are chosen, the
-            # hits the identifiers found are kept (docs/agent.md, candidate selection).
+            # hits that carry a named identifier are kept (docs/agent.md, candidate selection).
             found, pinned = await _widen_filled(plan, source, deps, found, wide)
             reason = None
     if found is not None and reason is not None:

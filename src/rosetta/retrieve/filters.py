@@ -8,6 +8,8 @@ retrieval.md section 2.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from typing import Any
 
 from pydantic import BaseModel, Field
 from qdrant_client import models
@@ -176,6 +178,16 @@ def documented_form_filter(
     flt = build_filter(identifiers.model_copy(update={"members": sorted(forms)}), product, version)
     named = models.FieldCondition(key="members", match=models.MatchAny(any=identifiers.members))
     return models.Filter(must=flt.must if flt else None, must_not=[named])
+
+
+def carries_identifier(payload: Mapping[str, Any], identifiers: QueryIdentifiers) -> bool:
+    """Whether a chunk's stored payload carries at least one identifier exactly as the question
+    names it (its own manual counts for a form number)."""
+    return payload.get("doc_id") in identifiers.doc_ids or any(
+        set(payload.get(field) or ()).intersection(named)
+        for field, named in (("message_ids", identifiers.message_ids), ("members", identifiers.members),
+                             ("system_codes", identifiers.system_codes))
+    )
 
 
 def query_kind(identifiers: QueryIdentifiers) -> str:
