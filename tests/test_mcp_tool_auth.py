@@ -7,11 +7,11 @@ from real signatures; the JWKS endpoint is an `httpx2.MockTransport` (no network
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import dataclasses
 import hashlib
 import json
 import logging
+import random
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -1304,16 +1304,6 @@ def test_handler_failures_are_fixed_codes_and_never_their_text(caplog: pytest.Lo
     assert [f["error_type"] for f in faults] == ["ValueError"]
 
 
-def test_a_hanging_handler_times_out_with_a_fixed_code_and_frees_the_slot():
-    handler = _Handler()
-    handler.gate = asyncio.Event()  # never set
-    limits = gw.Limits(tool_timeout_s=0.05)
-    app = _gateway(handler, limits=limits)
-    first, second = _post_all(app, [_call(), _call(msg_id=2)])
-    assert _error_of(_result(first))["code"] == "upstream_timeout"
-    assert _error_of(_result(second))["code"] == "upstream_timeout"  # not "busy": the slot was released
-
-
 def test_one_call_per_user_at_a_time_and_others_proceed():
     handler = _Handler()
     handler.gate = asyncio.Event()
@@ -1341,73 +1331,109 @@ def test_one_call_per_user_at_a_time_and_others_proceed():
     assert [ctx.principal.sub for ctx, _ in handler.calls] == ["user-1", "user-2", "user-1"]
 
 
-@contextlib.contextmanager
-def _slot(limiter: gw.UserLimiter, sub: str):
-    """A slot taken without waiting, held for the block."""
-    slot = asyncio.run(limiter.acquire(sub))
-    try:
-        yield
-    finally:
-        slot.release()
+class _Watched(gw.UserLimiter):
+    """The real queue, each of its decisions judged by counts of the test's own."""
+
+    def __init__(self, limits: gw.Limits, clock: Callable[[], float]) -> None:
+        super().__init__(limits, clock=clock)
+        self.per, self.total = limits.max_concurrent_per_user, limits.max_concurrent_total or 99
+        self.rate, self.total_rate, self.now = limits.rate_per_minute, limits.rate_per_minute_total or 999, clock
+        self.runs: list[tuple[str, str]] = []
+        self.starts: list[tuple[float, str]] = []
+
+    def count(self, sub: str, turn: str) -> tuple[int, int]:
+        return sum(who[0] == sub for who in self.runs), self.runs.count((sub, turn))
+
+    def holds(self, sub: str, turn: str) -> int:
+        return self.runs.count((sub, turn)) + sum((w.sub, w.turn) == (sub, turn) for w in self._waiting)
+
+    def minute(self, sub: str | None = None) -> int:
+        return sum(at > self.now() - 60.0 and sub in (None, who) for at, who in self.starts)
+
+    def _check_rates(self, sub: str, own: gw.Limits) -> None:
+        try:
+            super()._check_rates(sub, own)
+        except gw.GatewayError:
+            assert (self.minute(sub) + sum(w.sub == sub for w in self._waiting) >= self.rate
+                    or self.minute() + len(self._waiting) >= self.total_rate), "below the rate"
+            raise
+
+    def _take(self, sub: str, turn: str) -> gw.Slot:
+        mine = self.count(sub, turn)
+        assert mine[0] < self.per and len(self.runs) < self.total, "over a cap"
+        for w in self._waiting:  # whoever waits and could run has no fewer calls running
+            assert (its := self.count(w.sub, w.turn))[0] >= self.per or its >= mine, "passed over"
+        self.runs.append((sub, turn))
+        self.starts.append((self.now(), sub))
+        assert self.minute(sub) <= self.rate, "over the rate"
+        assert self.minute() <= self.total_rate, "over the total rate"
+        return super()._take(sub, turn)
+
+    def _released(self, sub: str, turn: str) -> None:
+        self.runs.remove((sub, turn))
+        super()._released(sub, turn)
+
+    def _place(self, sub: str, turn: str, own: gw.Limits) -> bool:
+        def full() -> list[gw._Waiting]:
+            its = [w for w in self._waiting if w.sub == sub]
+            return its if len(its) >= 3 * self.per else self._waiting[:] if len(self._waiting) >= 6 * self.total else []
+
+        rivals, mine, before = full(), self.holds(sub, turn), self._waiting[:]
+        most = max((self.holds(w.sub, w.turn) for w in rivals), default=0)
+        room = super()._place(sub, turn, own)
+        lost = [w for w in before if w not in self._waiting]
+        assert room is (not rivals or most >= mine + 2), "a place refused or given wrongly"
+        assert not room or not full(), "a queue over its bound"
+        assert len(lost) == (room and bool(rivals)), "a place lost for nothing"
+        assert all(self.holds(w.sub, w.turn) == most - 1 for w in lost), "lost by one who held fewer"
+        return room
 
 
-def test_a_free_slot_goes_to_the_caller_then_the_turn_with_the_fewest_calls_running():
-    """Three slots, all held by one turn of the agent, which waits for more; then another turn
-    and another caller ask. Kills: first come, first served, where the turn that asked for the
-    most reads first keeps every slot; a slot free while a call waits."""
-    limiter = gw.UserLimiter(gw.Limits(max_concurrent_per_user=3, max_concurrent_total=3, rate_per_minute=60))
+def test_the_queue_is_bounded_and_fair_and_loses_no_slot_whatever_meets():
+    """Calls of two callers, one of them for several users, wait, run, are given up, cancelled and
+    pushed out in any order. The rules are `UserLimiter.acquire`'s; afterwards every slot is free."""
 
-    async def run() -> list[str]:
-        got: list[str] = []
-        held = [await limiter.acquire("agent", turn="wide", wait_s=60.0) for _ in range(3)]
+    async def turns(draw: random.Random) -> None:
+        loop = asyncio.get_running_loop()
+        limiter = _Watched(gw.Limits(
+            max_concurrent_per_user=draw.choice([1, 2, 3]), max_concurrent_total=draw.choice([None, 1, 3]),
+            rate_per_minute=draw.choice([6, 999]), rate_per_minute_total=draw.choice([None, 9])), loop.time)
 
-        async def ask(sub: str, turn: str) -> None:
-            held.append(await limiter.acquire(sub, turn=turn, wait_s=60.0))
-            got.append(turn)
-
-        asks = [asyncio.ensure_future(ask(*who)) for who in (
-            ("agent", "wide"), ("agent", "wide"), ("agent", "other"), ("team", "team"), ("team", "team"))]
-        await asyncio.sleep(0)
-        for number in range(5):
-            held[number].release()
-            held[number].release()  # a second release of one slot frees nothing
-            await asyncio.sleep(0.01)
-            assert len(got) == number + 1
-        await asyncio.gather(*asks)
-        return got
-
-    assert run_virtual(run()) == ["team", "other", "wide", "team", "wide"]
-
-
-def test_a_full_queue_makes_room_for_a_turn_that_holds_nothing():
-    """One turn fills the slots and every place of its caller's queue; then another turn of the
-    same caller asks once. Its call takes the place of the wide turn's newest one, which is
-    `busy`, and is served next; a thirteenth call of the wide turn is `busy` itself. Kills: a
-    queue whose places go to whoever asked first."""
-    limiter = gw.UserLimiter(gw.Limits(max_concurrent_per_user=3, max_concurrent_total=3, rate_per_minute=60))
-
-    async def run() -> dict[str, tuple[str, float]]:
-        clock = asyncio.get_running_loop().time
-        ended: dict[str, tuple[str, float]] = {}
-
-        async def ask(name: str, turn: str) -> None:
+        async def call() -> None:
+            await asyncio.sleep(draw.choice([0, 0, 1, 2, 5, 60]))
+            gone, wait_s, began = loop.create_future(), draw.choice([0, 1, 5, 30]), loop.time()
+            if draw.random() < 0.3:
+                loop.call_later(draw.choice([0, 1, 2, 5]), gone.set_result, None)
+            sub, turn = draw.choice([("team", "")] + [("agent", t) for t in "aaabc"])
             try:
-                slot = await limiter.acquire("agent", turn=turn, wait_s=60.0)
-            except gw.GatewayError as exc:
-                ended[name] = (exc.code, clock())
+                slot = await limiter.acquire(sub, turn=turn, wait_s=wait_s, gone=gone)
+            except gw.GatewayError, gw._Disconnected:
+                assert loop.time() <= began + wait_s + 0.2
                 return
-            ended[name] = ("started", clock())
-            await asyncio.sleep(10.0)
-            slot.release()
+            try:
+                await asyncio.sleep(draw.choice([0, 1, 1.01, 2, 5]))
+            finally:
+                slot.release()
+                slot.release()  # a second release of one slot frees nothing
 
-        calls = [asyncio.ensure_future(ask(f"wide {n}", "wide")) for n in range(13)]
-        await asyncio.sleep(1.0)
-        await asyncio.gather(ask("other", "other"), *calls)
-        return ended
+        calls = [asyncio.ensure_future(call()) for _ in range(30)]
+        for _ in range(6):
+            await asyncio.sleep(draw.choice([0, 1, 1.01, 2]))
+            draw.choice(calls).cancel()
+        for ended in await asyncio.gather(*calls, return_exceptions=True):
+            assert ended is None or isinstance(ended, asyncio.CancelledError), ended
+        await asyncio.sleep(61.0)
+        assert not limiter.runs
+        fresh = [await limiter.acquire("agent") for _ in range(min(limiter.per, limiter.total))]
+        fresh[0].release()
+        assert set(limiter._calls) == {"agent"}  # idle callers are forgotten
 
-    ended = run_virtual(run())
-    assert ended["other"] == ("started", 10.0)
-    assert {name: at for name, (what, at) in ended.items() if what == "busy"} == {"wide 12": 0.0, "wide 11": 1.0}
+    for seed in range(400):
+        try:
+            run_virtual(turns(random.Random(seed)), busy=random.Random(seed))
+        except Exception as exc:
+            exc.add_note(f"seed {seed}")
+            raise
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1526,53 +1552,8 @@ def test_every_call_ends_in_its_time_and_gives_its_slot_back(
             assert abs(span[1] - stopped) < 1e-6
 
 
-def test_rate_limit_is_per_user_sliding_and_refusals_do_not_count():
-    now = [1000.0]
-    limiter = gw.UserLimiter(gw.Limits(rate_per_minute=2), clock=lambda: now[0])
-    for _ in range(2):
-        with _slot(limiter, "u1"):
-            pass
-    for _ in range(3):  # refused calls are not counted
-        with pytest.raises(gw.GatewayError) as caught, _slot(limiter, "u1"):
-            pass
-        assert caught.value.code == "rate_limited"
-    with _slot(limiter, "u2"):
-        pass
-    now[0] += 59.9
-    with pytest.raises(gw.GatewayError), _slot(limiter, "u1"):
-        pass
-    now[0] += 0.1
-    with _slot(limiter, "u1"):
-        pass
-    now[0] += 120
-    with _slot(limiter, "u3"):
-        pass
-    assert set(limiter._calls) == {"u3"}  # idle users are forgotten
-
-
-def test_gateway_wide_caps_cover_every_caller_and_are_off_by_default():
-    """Kills: a total cap counted per caller; a refused call counted against
-    the total rate; a total cap applied when unset (GitLab's behaviour)."""
+def test_gateway_wide_caps_are_off_by_default_and_positive_integers():
     assert (gw.Limits().max_concurrent_total, gw.Limits().rate_per_minute_total) == (None, None)
-    now = [1000.0]
-    limiter = gw.UserLimiter(gw.Limits(max_concurrent_per_user=5, max_concurrent_total=2, rate_per_minute=100,
-                                       rate_per_minute_total=3), clock=lambda: now[0])
-    with _slot(limiter, "u1"), _slot(limiter, "u2"):
-        with pytest.raises(gw.GatewayError) as caught, _slot(limiter, "u3"):
-            pass
-        assert caught.value.code == "busy"
-    with _slot(limiter, "u3"):
-        pass
-    for _ in range(2):  # refused calls are not counted against the total rate
-        with pytest.raises(gw.GatewayError) as caught, _slot(limiter, "u4"):
-            pass
-        assert caught.value.code == "rate_limited"
-    now[0] += 60
-    with _slot(limiter, "u4"):
-        pass
-    unlimited = gw.UserLimiter(gw.Limits(max_concurrent_per_user=1), clock=lambda: now[0])
-    with _slot(unlimited, "a"), _slot(unlimited, "b"), _slot(unlimited, "c"):
-        pass
     for bad in (0, -1, True, 1.5):
         with pytest.raises(gw.GatewayConfigError, match="limits.max_concurrent_total must be a positive integer"):
             gw.Limits(max_concurrent_total=bad)  # type: ignore[arg-type]
