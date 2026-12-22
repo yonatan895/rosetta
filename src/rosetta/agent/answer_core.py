@@ -63,7 +63,7 @@ from rosetta.agent.core_ports import (
     Retriever,
     StoredChunkReader,
 )
-from rosetta.agent.excerpt_numbers import ExcerptNumbers
+from rosetta.agent.excerpt_numbers import ExcerptNumbers, PlainNumbers, bare_numbers
 from rosetta.agent.images import TurnImages, image_count
 from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.user_message import derive_retrieval_query
@@ -795,8 +795,8 @@ def _finalize_answer(
     numbers: ExcerptNumbers | None = None,
 ) -> AnswerCoreOutput:
     """One finalize owner for both executors: citation parsing and the verification state, both
-    from the text as the model wrote it; `numbers` (its key on) then decides how the shown
-    answer spells its excerpt numbers."""
+    from the text as the model wrote it; `numbers` then decides how the shown answer spells its
+    excerpt numbers."""
     parsed = parse_answer(content, prepared.evidence)
     shown = parsed.answer if numbers is None else numbers.finished(
         content, parsed.answer, lambda text: parse_answer(text, prepared.evidence).answer)
@@ -840,11 +840,15 @@ def _finalize_answer(
     )
 
 
-def _excerpt_numbers(settings: Settings, prepared: PreparedPrompt) -> ExcerptNumbers | None:
-    """A fresh reader of the markers in one text, or None with the key off."""
-    if not settings.answer_excerpt_numbers_enabled:
-        return None
-    return ExcerptNumbers({entry.prompt_index: entry.cite for entry in prepared.evidence.entries})
+def _excerpt_numbers(
+    settings: Settings, prepared: PreparedPrompt, is_chat: bool
+) -> ExcerptNumbers | None:
+    """A fresh reader of the markers in one text. With the key off only a chat answer has one, and
+    only with an excerpt supplied: without any, Open WebUI gets no source to link a number to."""
+    cites = {entry.prompt_index: entry.cite for entry in prepared.evidence.entries}
+    if settings.answer_excerpt_numbers_enabled:
+        return ExcerptNumbers(cites)
+    return PlainNumbers(cites) if is_chat and cites else None
 
 
 def _shown_event(event: CoreEvent, numbers: ExcerptNumbers | None) -> CoreEvent:
@@ -1080,8 +1084,9 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
     message loses each line that is exactly the agent's cut-off line (CUT_OFF_LINE), with the
     line ends before it, and states the ledger's plan_length stop line as the malformed_reply
     one, so neither text of length recovery reaches a prompt: a prompt holds what it held before
-    them. An assistant message left blank, one that held nothing but the cut-off line, is left
-    out. Any other message is returned as it is."""
+    them. Its excerpt numbers go back to the form the model wrote (`bare_numbers`). An assistant
+    message left blank, one that held nothing but the cut-off line, is left out. Any other
+    message is returned as it is."""
     kept: list[ChatMessage] = []
     for message in messages:
         content = message.content
@@ -1092,6 +1097,7 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
                     continue
             if _PLAN_LENGTH_STOP in content:
                 content = _PLAN_LENGTH_IN_HISTORY.sub(lambda m: m.group(1) + _MALFORMED_STOP, content)
+            content = bare_numbers(content)
         if content != message.content:
             message = message.model_copy(update={"content": content})
         kept.append(message)
@@ -1294,7 +1300,7 @@ async def execute_answer_core(
         llm_ms=llm_ms,
         ttft_ms=chat_res.ttft_ms,
         observations_only=observed,
-        numbers=_excerpt_numbers(settings, prepared),
+        numbers=_excerpt_numbers(settings, prepared, input_data.is_chat),
     )
     if retry or _cut_off(output):
         output = replace(output, length_retry=retry, cut_off=_cut_off(output))
@@ -1372,7 +1378,7 @@ async def execute_answer_core_stream(
     t0 = time.monotonic()
     cap = _output_cap(settings, complexity, prepared)
     call = _StreamCall()
-    streamed = _excerpt_numbers(settings, prepared)
+    streamed = _excerpt_numbers(settings, prepared, input_data.is_chat)
 
     if on_answer is not None:
         on_answer()
@@ -1437,7 +1443,7 @@ async def execute_answer_core_stream(
         llm_ms=llm_ms,
         ttft_ms=call.ttft_ms,
         observations_only=observed,
-        numbers=_excerpt_numbers(settings, prepared),
+        numbers=_excerpt_numbers(settings, prepared, input_data.is_chat),
     )
     if retry or _cut_off(output):
         output = replace(output, length_retry=retry, cut_off=_cut_off(output))

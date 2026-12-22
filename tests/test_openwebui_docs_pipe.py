@@ -1047,15 +1047,18 @@ def test_the_agents_excerpt_numbers_are_shown_and_never_become_a_source():
     assert [s["source"]["name"] for s in _sources(events)] == [CITE_A]
 
 
-def test_the_models_own_section_stays_hidden_when_its_lines_open_with_shown_excerpt_numbers():
-    """The agent shows a leading [1] as [#1] and an unknown [9] in words; the section's lines are
-    hidden as they are with the model's own form, the rejected citation among them."""
-    from rosetta.agent.excerpt_numbers import ExcerptNumbers
+@pytest.mark.parametrize(("reader", "unknown"), [
+    ("ExcerptNumbers", "[9: not a supplied excerpt]"), ("PlainNumbers", "[ 9]")])
+def test_the_models_own_section_stays_hidden_when_its_lines_open_with_shown_excerpt_numbers(reader, unknown):
+    """The agent shows a leading [1] as [#1], and an unknown [9] in words with the excerpt-number
+    key and as [ 9] without it; the section's lines are hidden as they are with the model's own
+    form, the rejected citation among them."""
+    from rosetta.agent import excerpt_numbers
 
     written = PROSE + f"\n\nCitations:\n[1]\n[9] Some Reference\n{REJECTED}\n{CITE_A}\n"
-    numbers = ExcerptNumbers({1: CITE_A})
+    numbers = getattr(excerpt_numbers, reader)({1: CITE_A})
     shown = numbers.feed(written) + numbers.close()
-    assert "\n[#1]\n[9: not a supplied excerpt] Some" in shown
+    assert f"\n[#1]\n{unknown} Some" in shown
     for text in (written, shown):
         content, _events = run_pipe(FakeAgent(_frames(text, AGENT_LIST_A)))
         assert content.startswith(PROSE) and content[len(PROSE):].strip() == SHOWN_LIST_A.strip()
@@ -1171,7 +1174,7 @@ def test_header_and_marker_patterns_equal_the_agents():
                           (docs_pipe._ALIAS_HEADER, cites._CITATION_ALIAS_HEADER_RE)):
         assert (copied.pattern, copied.flags) == (owner.pattern, owner.flags)
     # The list marker also takes a number as the agent shows it (rosetta.agent.excerpt_numbers).
-    shown = cites._MARKER_RE.pattern.replace(r"\[\d+\]", r"\[(?:#?\d+|\d+: not a supplied excerpt)\]")
+    shown = cites._MARKER_RE.pattern.replace(r"\[\d+\]", r"\[(?: ?#?\d+|\d+: not a supplied excerpt)\]")
     assert (docs_pipe._LIST_MARKER.pattern, docs_pipe._LIST_MARKER.flags) == (shown, cites._MARKER_RE.flags)
 
 

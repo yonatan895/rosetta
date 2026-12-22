@@ -580,6 +580,57 @@ def test_no_split_of_a_streamed_answer_changes_its_excerpt_numbers():
     assert without_code == 479
 
 
+@pytest.mark.parametrize(("written", "shown"), [
+    ("Do this [1]. Then [2,9], [9][1] or [1,\n2].", "Do this [#1]. Then [#2,9], [ 9][#1] or [#1,\n#2]."),
+    ("Set TBL[1][2] = 5 [1].", "Set TBL[ 1][ 2] = 5 [#1]."),
+    ("Not [1#a] or [" + "1, " * 100 + "1].", "Not [ 1#a] or [ " + "1, " * 100 + "1]."),
+    ("[1-2] [Excerpt 1] [1a] [1 ] (1) [^1] `A[1]`", None),
+    ("1. ```\n   A[1]\n   ```\n\n~~~\nB[1]\n~~~\n\n    C[1]", None),
+], ids=["labels", "an index", "other linked forms", "not linked", "code"])
+def test_with_no_key_a_number_stops_linking_and_history_gets_it_back(written, shown):
+    """Only what Open WebUI would link changes; `None`: nothing does. An earlier answer enters a
+    prompt as the model wrote it (but a list of numbers over 256 characters keeps its blank)."""
+    from rosetta.agent.excerpt_numbers import PlainNumbers, bare_numbers
+
+    numbers = PlainNumbers({1: "cite one", 2: "cite two"})
+    seen = numbers.feed(written) + numbers.close()
+    assert seen == (shown or written)
+    assert numbers.finished(written, written, str) == seen  # a buffered answer shows the same
+    assert (numbers.lines(), numbers.unsupplied) == ((), 0)
+    if len(written) < 256:
+        assert bare_numbers(seen) == written
+
+
+def test_no_text_keeps_a_link_or_loses_a_character_with_no_key():
+    """Generated prose, any split: Open WebUI's own tokenizer pattern (v0.13.4) finds nothing left
+    to link, and taking out each added # and blank gives the text the model wrote."""
+    import random
+    import re
+
+    from rosetta.agent.excerpt_numbers import PlainNumbers, bare_numbers
+
+    tokenizer = re.compile(r"(\[(?:\d+(?:#[^,\]\s]+)?(?:,\s*\d+(?:#[^,\]\s]+)?)*)\])+", re.ASCII)
+    pieces = ["[", "]", "1", "7", ",", " ", "\n", "a", "A", "[2]", "[3, 8]", "[4", "[9,\n1]", "[1#a]", "Step"]
+    rng = random.Random(20261222)
+    linked = 0
+    for _ in range(4000):
+        text = "Text " + "".join(rng.choice(pieces) for _ in range(rng.randint(1, 25)))
+        numbers, parts, at = PlainNumbers({n: "" for n in range(1, 6)}), [], 0
+        while at < len(text):
+            step = rng.randint(1, 6)
+            parts.append(numbers.feed(text[at:at + step]))
+            at += step
+        shown = "".join(parts) + numbers.close()
+        assert tokenizer.search(shown) is None
+        if tokenizer.search(text):
+            linked += 1
+            if "[ " not in text:  # else the model's own blank goes too
+                assert bare_numbers(shown) == text
+        elif not re.search(r"\[[\d,\s]{200}", text):
+            assert shown == text
+    assert linked == 3538
+
+
 class SplitCitingLLM(StreamingCitingLLM):
     async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
         for at in range(0, len(self.content), 3):
@@ -612,6 +663,29 @@ async def test_excerpt_numbers_change_the_shown_text_and_never_the_citations():
     assert off.citations == [_hit(2).cite]
     for field in ("citations", "citations_inferred", "verification_state", "parsed"):
         assert getattr(on, field) == getattr(streamed, field) == getattr(off, field)
+
+
+@pytest.mark.anyio
+async def test_with_no_key_only_a_chat_answer_shows_its_numbers_differently():
+    """The JSON answer, which no Open WebUI shows, keeps the model's text; a chat answer, streamed
+    or finished, has no bare number, and its citations and state are those of the JSON answer."""
+    content = ("Reissue it [2], then [7].\n\n```\nTBL[1] = 5\n```\n\nCitations:\n" + _hit(2).cite)
+    fields = {"query": "IEA500I", "query_kind": "identifier",
+              "hits": [_hit(1, _SUPPLIED_TEXT), _hit(2, _SUPPLIED_TEXT)]}
+    chat = AnswerCoreInput(**fields, is_chat=True, messages=[ChatMessage(role="user", content="IEA500I")])
+    plain = await execute_answer_core(AnswerCoreInput(**fields), _deps(_settings(), CitingLLM(content)))
+    finished = await execute_answer_core(chat, _deps(_settings(), CitingLLM(content)))
+    items = [item async for item in execute_answer_core_stream(chat, _deps(_settings(), SplitCitingLLM(content)))]
+    streamed = items[-1]["output"]
+
+    assert plain.answer == "Reissue it [2], then [7].\n\nTBL[1] = 5"
+    assert finished.answer == streamed.answer == "Reissue it [#2], then [ 7].\n\nTBL[1] = 5"
+    assert "".join(i["delta"] for i in items if i["type"] == "token") == (
+        content.replace("[2]", "[#2]").replace("[7]", "[ 7]"))
+    for output in (finished, streamed):
+        assert (output.excerpt_numbers, output.excerpt_numbers_unsupplied) == ((), 0)
+        for field in ("citations", "citations_inferred", "verification_state", "parsed"):
+            assert getattr(output, field) == getattr(plain, field)
 
 
 @pytest.mark.anyio

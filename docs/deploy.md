@@ -3279,8 +3279,9 @@ remove the line and re-run `airgap:deploy`.
 <a id="excerpt-numbers"></a>
 **Excerpt numbers in the answer text.** Off by default. One optional `airgap.env` key, a
 [site tunable](#site-tunables) of the agent: `ANSWER_EXCERPT_NUMBERS_ENABLED` (`true`/`false`). Unset
-renders no variable: manifests, release values, the output of validate and deploy, every prompt
-and every answer are unchanged. With it on, the answer prompt asks for the excerpt's number after
+renders no variable: manifests, release values, the output of validate and deploy and every prompt
+are unchanged; a number the model writes without being asked is shown in a chat so that it does not
+link to another source ([with the key off](agent.md#plain-excerpt-numbers)). With it on, the answer prompt asks for the excerpt's number after
 each statement. The reader sees `[#3]`, or `[17: not a supplied excerpt]` for a number that names
 none, and a chat answer lists what the numbers name before its `Citations:` list, which is made and
 checked as before. Nothing checks that the numbered excerpt supports the statement

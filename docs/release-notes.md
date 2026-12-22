@@ -2374,8 +2374,9 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-22 Excerpt numbers in the answer text, off by default
 
-With the key unset, prompts, answers and streams are unchanged; the settings digest in logs, metrics
-and feedback records changes, because the settings it covers have one more key.
+With the key unset, prompts are unchanged, and chat answers change only as the next entry says; the
+settings digest in logs, metrics and feedback records changes, because the settings it covers have
+one more key.
 `ANSWER_EXCERPT_NUMBERS_ENABLED` (new, measured, `true`/`false`, default false) is a site tunable of
 the agent
 ([agent](agent.md#excerpt-numbers), [deploy](deploy.md#excerpt-numbers)). With it on:
@@ -2398,5 +2399,25 @@ it out before going back.
 The answer evaluation now reads `[#3]` in an answer as `[3]`; only an answer that holds the shown
 form with the key off is read differently than before. The Open WebUI function also hides a line of
 the model's own `Citations:` section that opens with the shown form, as it hides one with `[3]`.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 A plain excerpt number no longer links to another source
+
+This changes some chat answers with no key set. A model sometimes writes the number of an excerpt,
+`[3]`, after a statement. Open WebUI linked it to the third entry of its own source list, which can be
+another source, and hid a number past the end of that list
+([agent](agent.md#plain-excerpt-numbers)). In a chat answer now:
+
+- A number that labels a supplied excerpt is shown as `[#3]`, or `[#3, #5]` for two, and is no link.
+- Any other number Open WebUI would link, and an index such as `TBL[3]`, gets a blank after the
+  bracket (`[ 40]`, `TBL[ 3]`) and is no link.
+- Code and every other bracket stay as the model wrote them.
+
+A number that linked to the right source is no link now either. The `Citations:` list, its check, the
+source cards, the rating and `/v1/answer` are unchanged. Prompts are unchanged: an earlier answer
+enters the next prompt with its numbers as the model wrote them (its own `[#3]` as `[3]`). Nothing in the answer says what
+`[#3]` names; `ANSWER_EXCERPT_NUMBERS_ENABLED` adds a list that does. Answers already stored in a
+chat keep their old form and links. There is nothing to set; to go back, deploy the release before.
 
 Nothing is removed from the extension surface.

@@ -1338,6 +1338,25 @@ marker over 256 characters; a bracketed number that is no reference (`[3]` in a 
 array) is read as one, so `TBL[3]` outside code is shown as `TBL[#3]` and enters the next prompt
 as `TBL`.
 
+<a id="plain-excerpt-numbers"></a>
+*With the key off* nothing is asked of the model, but it sometimes writes `[n]` anyway. Open WebUI
+v0.13.4 turns a bracket of ASCII numbers, `[3]`, `[3, 5]`, `[3,5]` or `[3#x]`, in any text that is
+not code into a link to the n-th entry of its own source list (the validated citations), whatever
+excerpt n was, and shows nothing for a number past the end of that list. So a chat answer
+(`/v1/chat`, `/v1/chat/completions`, streamed or buffered) that had an excerpt in its prompt shows
+exactly these forms differently (`PlainNumbers`); any other text stays:
+- A number that labels a supplied excerpt gets a `#`: `[#3]`, `[#3, #5]`, `[#3, 40]`.
+- A bracket with no such number, or directly after a name (`TBL[3]`, an index), gets a blank at its
+  start: `[ 40]`, `TBL[ 3]`. So does a list of numbers over 256 characters.
+
+No list, no words and no log field go with it. Citations, `verification_state` and the source cards
+are unchanged. `/v1/answer` keeps the model's text, because Open WebUI does not show it. A feedback
+record holds a chat answer as it was shown. Known limit: a lone backtick that Open WebUI pairs with one
+on a later line moves what it reads as code; a number there may still link or be marked.
+Before any prompt is built from a chat request, key on or off, the numbers of its earlier answers go
+back to the form the model wrote (`bare_numbers`), so prompts hold what they held before and the
+model has no `[#n]` to copy; a `[#3]` or `[ 3]` that the model wrote itself becomes `[3]` too.
+
 <a id="the-currency-line"></a>
 **The currency line** (off by default; `answer_currency_line_enabled`, a
 [site tunable](deploy.md#currency-line); `agent/currency.py`). With it on, a
@@ -3073,7 +3092,7 @@ tokenizer share; a later named profile can carry its own instance.
     exactly the cut-off line (surrounding spaces and up to two line ends before
     it included), and states a ledger line of `plan_length` as the
     `malformed_reply` one, so every prompt holds what it held without these
-    keys. An assistant message that held nothing but the cut-off line is left
+    keys. Its [excerpt numbers](#plain-excerpt-numbers) go back to `[n]` there too. An assistant message that held nothing but the cut-off line is left
     out.
 - **Discovery:** `probe_gateway.py --probe-args`, run in the agent pod, sends
   one fixed synthetic prompt under each candidate argument set (no arguments,

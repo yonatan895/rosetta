@@ -5122,6 +5122,33 @@ def test_a_chat_answer_lists_what_its_excerpt_numbers_name_before_the_validated_
     assert content.startswith(shown) and deltas[-2:] == [block, listed]
 
 
+def test_a_follow_up_prompt_holds_the_numbers_as_the_model_wrote_them(client, monkeypatch):
+    """With no key a chat shows [#1] and [ 4]; the shown answer sent back gives the next prompt the
+    bytes the model's own text gives, so the model sees no [#n] to copy."""
+    cite, prompts = _hit().cite, []
+
+    class Recording(ChatStub):
+        def chat(self, messages, *args, **kwargs):
+            prompts.append([(m.role, m.content) for m in messages])
+            return super().chat(messages, *args, **kwargs)
+
+    written = "Release the jobs [1]. Then wait [4]."
+    monkeypatch.setattr(app_mod, "llm", Recording(f"{written}\n\nCitations:\n- {cite}\n"))
+
+    def ask(*earlier):
+        turns = [{"role": "user", "content": "What is IEA500I?"}, *earlier]
+        if earlier:
+            turns.append({"role": "user", "content": "And IEA500I after that?"})
+        return client.post("/v1/chat/completions", json={"messages": turns, "stream": False}).json()
+
+    shown = ask()["choices"][0]["message"]["content"]
+    listed = f"\n\n**Citations:**\n- {cite}"
+    assert shown == "Release the jobs [#1]. Then wait [ 4]." + listed
+    ask({"role": "assistant", "content": shown})
+    ask({"role": "assistant", "content": written + listed})
+    assert prompts[-1] == prompts[-2] and written in repr(prompts[-1])
+
+
 def _currency_line_of(**header: str) -> str:
     from rosetta.agent.currency import currency_lines
     from rosetta.retrieve.query import hit_from_payload

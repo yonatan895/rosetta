@@ -397,7 +397,8 @@ class Settings(BaseSettings):
     # together as its evidence (docs/agent.md#live-evidence). Off: every prompt is unchanged.
     answer_observation_evidence_enabled: bool = False
     # The end of the answer prompt asks for the excerpt's number after each statement, shown as
-    # [#n] (docs/agent.md#excerpt-numbers). Off: every prompt and answer is unchanged.
+    # [#n] (docs/agent.md#excerpt-numbers). Off: every prompt is unchanged, and a chat answer
+    # only keeps a number the model wrote anyway from linking to another source.
     answer_excerpt_numbers_enabled: bool = False
     # One exact lookup per distinct identifier of a long pasted message, after the ordinary
     # retrieval (docs/agent.md#long-messages): at most _max lookups, _concurrency at a time,

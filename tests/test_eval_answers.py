@@ -2321,5 +2321,6 @@ def test_an_answer_with_excerpt_numbers_is_scored_as_the_model_wrote_it():
     terminal = {"citations": [cite], "supplied_evidence": [{"index": 1, "citation": cite, "doc_id": "SA23-1380-70"}]}
     assert chat_answer_parts(
         shown + section + numbers_text([f"- [#1] {cite}"]) + listed, terminal) == (written, None)
+    assert chat_answer_parts("Do it [#1]. Wait [ 9]." + section + listed, terminal) == (written, None)  # no key
     row = run_query(_StubClient(_answer_payload(answer=shown)), _entry())
     assert row["answer"] == written
