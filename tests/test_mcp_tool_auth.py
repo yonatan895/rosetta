@@ -1340,6 +1340,7 @@ class _Watched(gw.UserLimiter):
         self.rate, self.total_rate, self.now = limits.rate_per_minute, limits.rate_per_minute_total or 999, clock
         self.runs: list[tuple[str, str]] = []
         self.starts: list[tuple[float, str]] = []
+        self.lost = 0
 
     def count(self, sub: str, turn: str) -> tuple[int, int]:
         return sum(who[0] == sub for who in self.runs), self.runs.count((sub, turn))
@@ -1385,6 +1386,7 @@ class _Watched(gw.UserLimiter):
         assert room is (not rivals or most >= mine + 2), "a place refused or given wrongly"
         assert not room or not full(), "a queue over its bound"
         assert len(lost) == (room and bool(rivals)), "a place lost for nothing"
+        self.lost += len(lost)
         assert all(self.holds(w.sub, w.turn) == most - 1 for w in lost), "lost by one who held fewer"
         return room
 
@@ -1393,7 +1395,7 @@ def test_the_queue_is_bounded_and_fair_and_loses_no_slot_whatever_meets():
     """Calls of two callers, one of them for several users, wait, run, are given up, cancelled and
     pushed out in any order. The rules are `UserLimiter.acquire`'s; afterwards every slot is free."""
 
-    async def turns(draw: random.Random) -> None:
+    async def turns(draw: random.Random) -> tuple[int, int]:
         loop = asyncio.get_running_loop()
         limiter = _Watched(gw.Limits(
             max_concurrent_per_user=draw.choice([1, 2, 3]), max_concurrent_total=draw.choice([None, 1, 3]),
@@ -1427,13 +1429,17 @@ def test_the_queue_is_bounded_and_fair_and_loses_no_slot_whatever_meets():
         fresh = [await limiter.acquire("agent") for _ in range(min(limiter.per, limiter.total))]
         fresh[0].release()
         assert set(limiter._calls) == {"agent"}  # idle callers are forgotten
+        return len(limiter.starts), limiter.lost
 
+    played = []
     for seed in range(400):
         try:
-            run_virtual(turns(random.Random(seed)), busy=random.Random(seed))
+            played.append(run_virtual(turns(random.Random(seed)), busy=random.Random(seed)))
         except Exception as exc:
             exc.add_note(f"seed {seed}")
             raise
+    started, lost = map(sum, zip(*played, strict=True))
+    assert started > 4000 and lost > 200  # the turns met the rules, not only ran
 
 
 @dataclasses.dataclass(frozen=True)
