@@ -3633,6 +3633,33 @@ def test_a_retired_control_reserves_its_name_and_is_never_called_unfinished():
     assert fake.collections == before
 
 
+@pytest.mark.parametrize("wrong", [ALIAS, "served"], ids=["the-alias", "the-collection-behind-it"])
+def test_approved_removals_never_delete_from_the_served_collection(wrong):
+    """The real client in local mode: Settings that name the serving alias, or the collection it
+    points at, are refused before a point goes; the staging loses the approved revision only."""
+    from contextlib import closing
+
+    from qdrant_client import QdrantClient
+
+    from rosetta.ingest.publish import apply_approved_removals
+
+    plan: dict = {"D": {"whole": False, "revs": {"old"}}}
+    with closing(QdrantClient(":memory:")) as client:
+        for name in ("served", "staging"):
+            client.create_collection(name, vectors_config=models.VectorParams(
+                size=1, distance=models.Distance.COSINE))
+            client.upsert(name, points=[
+                models.PointStruct(id=n, vector=[1.0], payload={"doc_id": "D", "source_rev": rev})
+                for n, rev in enumerate(["old", "old", "new", "new", "new"])])
+        client.update_collection_aliases([models.CreateAliasOperation(
+            create_alias=models.CreateAlias(collection_name="served", alias_name=ALIAS))])
+        with pytest.raises(RuntimeError, match="nothing was removed"):
+            apply_approved_removals(client, _staging_settings(wrong), plan)
+        assert client.count("served").count == 5
+        assert apply_approved_removals(client, _staging_settings("staging"), plan) == {"D": 1}
+        assert (client.count("staging").count, client.count("served").count) == (3, 5)
+
+
 @pytest.mark.parametrize("record", ["tombstone", "own-receipt"])
 def test_staging_preparation_never_removes_a_published_or_retired_control(record):
     """The one delete of a control collection in publication
@@ -4391,6 +4418,7 @@ import qdrant_client
 from rosetta.config import Settings
 from rosetta.ingest.access_labels import AccessLabels
 from rosetta.ingest.publish import (
+    apply_approved_removals,
     audit_unmarked_residue,
     ensure_staging,
     resolve_publish_staging,
@@ -4425,9 +4453,10 @@ def checks(r: QdrantReader, real: qdrant_client.QdrantClient, s: Settings) -> No
     bad = tmp_path / "bad.py"
     bad.write_text(imports + """
 
-def writes(r: QdrantReader, s: Settings) -> None:
+def writes(r: QdrantReader, real: qdrant_client.QdrantClient, s: Settings) -> None:
     ensure_staging(r, s, s, None)
     delete_by_revision(r, s, "rev")
+    apply_approved_removals(real, s, {})
     swap_alias_to(r, s, "staging", None)
     res = _resolve_publication(r, Path("src"), Path("progress"), s, vendor=None, product=None,
                                version=None, force_reingest=False, prewalked=[],
@@ -4449,7 +4478,8 @@ def writes(r: QdrantReader, s: Settings) -> None:
 
 def test_publication_checks_are_read_only_by_type(_publication_typecheck):
     """qa:typecheck proves resolution and verification helpers take `QdrantReader` and
-    every mutating helper rejects one; receipt backfill is the one writer step."""
+    every mutating helper rejects one; receipt backfill is the one writer step. What deletes
+    also rejects the base Settings, which name the serving alias."""
     import subprocess
 
     process, good = _publication_typecheck
@@ -4465,7 +4495,10 @@ def test_publication_checks_are_read_only_by_type(_publication_typecheck):
     # The placement map: the explicit 1/1/1 profile yields
     # the publisher's own client, so its handles must be readers too.
     assert '"QdrantReader" has no attribute "delete_collection"' in rejected.stdout
-    assert "Found 5 errors" in rejected.stdout
+    for argument, name in ((3, "ensure_staging"), (2, "delete_by_revision"), (2, "apply_approved_removals")):
+        assert (f'Argument {argument} to "{name}" has incompatible type "Settings"; '
+                'expected "StagingSettings"') in rejected.stdout
+    assert "Found 8 errors" in rejected.stdout
 
 
 def test_sealed_build_cannot_serve_until_published():

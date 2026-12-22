@@ -43,7 +43,13 @@ from opentelemetry.trace import Status, StatusCode
 from qdrant_client import models
 from qdrant_client.http.exceptions import UnexpectedResponse
 
-from rosetta.config import Settings, load_settings, qdrant_ingest_headers, qdrant_pool_limits
+from rosetta.config import (
+    Settings,
+    StagingSettings,
+    load_settings,
+    qdrant_ingest_headers,
+    qdrant_pool_limits,
+)
 from rosetta.ingest import access_labels, dense_reuse, server_copy, stage_timing
 from rosetta.ingest.access_labels import AccessLabels
 from rosetta.ingest.bounds import require_document_within, require_embed_inputs_within
@@ -1099,7 +1105,7 @@ def _upsert_one(
     parsed: ParsedDoc,
     chunks: list[Chunk],
     vectors: list[tuple[list[float], SparseVector]],
-    settings: Settings,
+    settings: StagingSettings,
     locks: _DocLocks,
     contexts: dict[str, str] | None = None,
     force_reingest: bool = False,
@@ -1720,7 +1726,7 @@ def _plan(
 
 def _write_carries(
     client: QdrantPoints,
-    settings: Settings,
+    settings: StagingSettings,
     carries: tuple[_Carry, ...],
     *,
     ancestor: str,
@@ -1785,7 +1791,7 @@ def _write_carries(
 
 def _write_carry_chunks(
     client: QdrantPoints,
-    settings: Settings,
+    settings: StagingSettings,
     carries: tuple[_Carry, ...],
     *,
     ancestor: str,
@@ -1929,7 +1935,7 @@ def _execute(
     tasks: list[ParseTask],
     stats: _RunStats,
     *,
-    settings: Settings,
+    settings: StagingSettings,
     progress: Path,
     workers: int,
     dry_run: bool,
@@ -2338,6 +2344,11 @@ def _run_impl(
             "ingest writes only a publication staging generation; in-place ingest "
             "was retired (#360)"
         )
+    elif staging.staging != settings.qdrant_collection or staging.staging == staging.live:
+        raise RuntimeError(
+            f"{settings.qdrant_collection!r} is not this build's staging collection or is the served one: "
+            "a build deletes and writes only in its own staging — nothing was deleted."
+        )
     else:
         with stage_timing.stage("preflight"):
             pre = _preflight(
@@ -2349,6 +2360,8 @@ def _run_impl(
             )
     client, run_lock = pre.client, pre.run_lock
     resume_checkpoints = pre.resume_checkpoints
+    # Checked above for a real run; a dry run has no client and deletes nothing.
+    build_settings = StagingSettings(settings)
     try:
         carry_from = _carry_contract_gate(client, settings, staging, rules_v, force_reingest)
         dense_report = _dense_reuse_report(client, settings, staging, rules_v, force_reingest)
@@ -2440,7 +2453,7 @@ def _run_impl(
             with stage_timing.stage("carry_markers", markers=len(plan.carries)):
                 _write_carries(
                     client,
-                    settings,
+                    build_settings,
                     plan.carries,
                     ancestor=carry_from,
                     rules_v=rules_v,
@@ -2456,7 +2469,7 @@ def _run_impl(
                 _execute(
                     tasks,
                     stats,
-                    settings=settings,
+                    settings=build_settings,
                     progress=progress,
                     workers=workers,
                     dry_run=dry_run,
@@ -2525,7 +2538,7 @@ def _dense_reuse_report(
 def _dense_reuse_attempt(
     client: Any,
     settings: Settings,
-    staging_settings: Settings,
+    staging_settings: StagingSettings,
     *,
     state: dict | None,
     reuse_state: str | None,
@@ -3366,7 +3379,7 @@ def _build_and_cut_over(
     staging, resumed, observed_aliases = res.staging, res.resumed, res.observed_aliases
     retired = frozenset(retire_plan)
     alias = settings.qdrant_collection
-    staging_settings = settings.model_copy(update={"qdrant_collection": staging})
+    staging_settings = StagingSettings(settings.model_copy(update={"qdrant_collection": staging}))
 
     # Distinct staging build: record it before any mutation so an
     # interrupted run resumes this same build (issue #405 R2) instead
