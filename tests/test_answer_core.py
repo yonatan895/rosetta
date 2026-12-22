@@ -21,6 +21,7 @@ from rosetta.agent.answer import (
     PreparedPrompt,
     PromptEvidence,
     TruncatedStreamError,
+    build_chat_messages,
     build_messages,
 )
 from rosetta.agent.answer_core import (
@@ -41,6 +42,7 @@ from rosetta.agent.answer_core import (
 )
 from rosetta.agent.answer_tools import ToolLedger
 from rosetta.agent.core_ports import ModelDone, ModelToken, RetrievalResult
+from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.model_adapter import ModelAdapter
 from rosetta.agent.tokenizer import FallbackTokenizer, VllmTokenizer, build_tokenizer
 from rosetta.config import Settings
@@ -4227,8 +4229,8 @@ _DONE = f"Reissue the command.\nCitations:\n{agent_hit().cite}"
 
 
 class _LengthModel:
-    """An answer model whose calls end as scripted, one (text, finish) per call; a stream gives
-    the text as one token. Records each call's messages, effort and cap; `hold` names a call
+    """An answer model whose calls end as scripted, one (text, finish) or exception per call; a
+    stream gives the text as one token. Records each call's messages, effort and cap; `hold` names a call
     that never ends, `fail` one that raises before any text, `stall` a stream that never ends
     after its text, and `closed` counts the streams the caller closed."""
 
@@ -4244,7 +4246,10 @@ class _LengthModel:
             raise RuntimeError("model failed")
         if len(self.calls) == self.hold:
             await asyncio.Event().wait()
-        return self.script[len(self.calls) - 1]
+        step = self.script[len(self.calls) - 1]
+        if isinstance(step, Exception):
+            raise step
+        return step
 
     async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
         text, finish = await self._next(messages, reasoning_effort, max_tokens)
@@ -4261,12 +4266,12 @@ class _LengthModel:
             self.closed += 1
 
 
-async def _length_turn(model, mode, *, source=None, deadline=None, **settings_overrides):
+async def _length_turn(model, mode, *, source=None, deadline=None, build=None, **settings_overrides):
     """One turn through the core against `model`: the final output and the text tokens shown.
     `deadline` is (seconds left, the request's deadline)."""
     deps = replace(
         _deps(_settings(**settings_overrides), model, lambda *_a, **_k: ([_hit()], "identifier", {})),
-        llm=model, tokenizer=_ConfirmedCount(),
+        llm=model, tokenizer=_ConfirmedCount(), build_chat_messages_fn=build,
     )
     source = source or AnswerCoreInput(query="IEA500I")
     kwargs = {} if deadline is None else {
@@ -4324,16 +4329,43 @@ async def test_a_length_retry_runs_only_with_the_key_a_lower_effort_nothing_show
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(("second", "kept", "effort"), [
-    ("Reissue", "Reissue the command", "medium"),
-    ("Reissue the command now", "Reissue the command now", "low"),
-])
-async def test_when_both_calls_are_cut_the_longer_text_is_kept(second, kept, effort):
-    model = _LengthModel(("Reissue the command", "length"), (second, "length"))
-    output, _ = await _length_turn(model, "json", llm_length_retry_enabled=True)
+@pytest.mark.parametrize(("mode", "first", "second", "kept", "effort"), [
+    ("json", "Reissue the command", ("Reissue", "length"), ("Reissue the command", "length"), "medium"),
+    ("json", "Reissue the command", ("Reissue the command now", "length"),
+     ("Reissue the command now", "length"), "low"),
+    # A stream showed the retry's text, so the turn ends as the retry did, answer text or not.
+    ("stream", "", ("Citations:\n- SA22", "content_filter"), ("", "content_filter"), "low"),
+], ids=["json-shorter", "json-longer", "stream-shown"])
+async def test_of_two_calls_the_longer_text_or_the_text_shown_is_kept(mode, first, second, kept, effort):
+    model = _LengthModel((first, "length"), second)
+    output, _ = await _length_turn(model, mode, llm_length_retry_enabled=True)
     assert (output.answer, output.finish_reason, output.verification_state) == (
-        kept, "length", "generation_incomplete")
-    assert (output.reasoning_effort, output.length_retry, output.cut_off) == (effort, True, True)
+        *kept, "generation_incomplete")
+    assert (output.reasoning_effort, output.length_retry, output.cut_off) == (effort, True, bool(kept[0]))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("mode", "outcome"), [("json", "complete"), ("stream", "truncated")])
+async def test_a_reads_notice_is_the_answered_prompts_or_the_one_already_shown(mode, outcome):
+    """A prompt the endpoint refuses is built again without the older chat, which can leave the read
+    more room. A buffered answer states what the prompt it was written from held; a stream has shown
+    the first prompt's notice, and its final does not contradict it."""
+    asked = httpx2.Request("POST", "http://llm.internal/v1/chat/completions")
+    model = _LengthModel(httpx2.HTTPStatusError(
+        "refused", request=asked, response=httpx2.Response(400, request=asked)), (_DONE, "stop"))
+
+    def build(messages, hits, **kwargs):
+        return replace(build_chat_messages(messages, hits, **kwargs),
+                       zos_omitted_chars=0 if kwargs.get("plain") else 5)
+
+    source = AnswerCoreInput(query="IEA500I", is_chat=True, zos=ZosObservation(
+        target="A.B(C)", outcome="complete", acquired_at="2026-12-10T02:15:00Z", body="LFAREA=2G"),
+        messages=[ChatMessage(role=role, content=text) for role, text in (
+            ("user", "What does IEF450I mean?"), ("assistant", "It says a job ended."), ("user", "Why?"),
+            ("assistant", "It was cancelled."), ("user", "IEA500I"))])
+    output, shown = await _length_turn(model, mode, source=source, build=build, chat_compact_at_tokens=32_000)
+    assert len(model.calls) == 2 and output.zos_observation["outcome"] == outcome
+    assert (f"outcome: {outcome}." in output.answer) and (mode == "json" or f"outcome: {outcome}." in shown[0])
 
 
 @pytest.mark.anyio
