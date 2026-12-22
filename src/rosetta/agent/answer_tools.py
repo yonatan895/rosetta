@@ -701,6 +701,15 @@ def job_named(tool: str, target: str, held: Sequence[str]) -> bool:
     )
 
 
+def dataset_named(target: str, held: Sequence[str]) -> bool:
+    """Whether the data set or library of a target stands in `held` as a whole name, in any case.
+    Asked only while the bridge has no list of data sets: a name the model wrote from nowhere would
+    be a guess against the site's security product. The member may be the model's own choice."""
+    name = re.escape(target.partition("(")[0])
+    pattern = rf"(?<![{_NAME_EDGE}.]){name}(?!\.?[{_NAME_EDGE}])"
+    return any(re.search(pattern, text, re.IGNORECASE | re.ASCII) for text in held)
+
+
 def without_excerpts(settings: Settings, catalogue: Sequence[str]) -> bool:
     """Whether a turn of `catalogue` is investigated and answered when the manuals give it no
     usable excerpt (ADR-0017 D1 as proposed 2026-12-16): TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED on
@@ -1337,8 +1346,9 @@ async def run_tool_research(
             # never repaired, and holds back no other.
             named = action.reads or (action,)
             # A job is named by what the step holds before any of its reads is made.
+            unlisted = settings.zos_names_unlisted("datasets")
             holding = (held_text(searched, held, observations)
-                       if any(name in JOB_TOOLS for name in catalogue) else [])
+                       if unlisted or any(name in JOB_TOOLS for name in catalogue) else [])
             admitted: list[_Read] = []
             turned_down: list[ToolStopReason] = []
             ahead: dict[str, int] = {}
@@ -1350,7 +1360,7 @@ async def run_tool_research(
                 else:
                     tool, target = checked
                     source = SOURCE_TOOLS[tool]
-                    if tool in JOB_TOOLS and not job_named(tool, target, holding):
+                    if tool in JOB_TOOLS and not job_named(tool, target, holding) or unlisted and tool in ("dataset_read", "member_list") and not dataset_named(target, holding):
                         refusal = "invalid_arguments"
                     elif SOURCES[source].lane == "search":
                         refusal = screen_followup_query(

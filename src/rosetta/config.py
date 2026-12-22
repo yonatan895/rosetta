@@ -454,6 +454,11 @@ class Settings(BaseSettings):
     # The secret of the docs Pipe's tool-research entry (ADR-0017 D4): a mode request needs it
     # (32+ of A-Za-z0-9_-) plus an audit tag, whether or not z/OS reads are on. Never logged.
     tool_research_entry_secret: str | None = None
+    # The Open WebUI groups whose members may use each live source (agent/tool_groups.py), comma
+    # separated exact names. Empty: nobody.
+    zos_tool_groups: str = ""
+    splunk_tool_groups: str = ""
+    gitlab_tool_groups: str = ""
     tool_research_max_steps: int = Field(default=6, ge=1, le=12)
     tool_research_max_zos_calls: int = Field(default=2, ge=1, le=6)
     # Member rows one member_list observation keeps, newest first; the planning prompt's head of
@@ -815,6 +820,16 @@ class Settings(BaseSettings):
         names = [name.strip() for name in self.tool_research_tools.split(",") if name.strip()]
         return tuple(dict.fromkeys(names))
 
+    def tool_groups(self, source: str) -> frozenset[str]:
+        """The Open WebUI groups that may use a live source (zos, splunk, gitlab)."""
+        raw: str = getattr(self, f"{source}_tool_groups")
+        return frozenset(name.strip() for name in raw.split(",") if name.strip())
+
+    def zos_names_unlisted(self, kind: str = "") -> bool:
+        """Whether the bridge has no list for `kind` (datasets or jobs), or for any kind."""
+        kinds = {name.strip() for name in self.zowe_mcp_security_product_decides.split(",")} - {""}
+        return kind in kinds if kind else bool(kinds)
+
     @model_validator(mode="after")
     def _tool_research_bounds(self) -> Settings:
         """ADR-0017 D2, D10: a tool needs the mode and its source; the stage budget and the
@@ -995,6 +1010,9 @@ class Settings(BaseSettings):
     zowe_mcp_timeout_s: float = Field(default=15.0, gt=0.0, le=120.0)
     zowe_mcp_max_bytes: int = Field(default=262144, ge=1000, le=1000000)
     zowe_mcp_dry_run: bool = False
+    # The kinds of name the bridge has no list for, as the chart gives them to both (datasets, jobs):
+    # the site's security product alone decides, so the bridge counts refused names per audit tag.
+    zowe_mcp_security_product_decides: str = ""
 
     # One whole chunk per read, never a prefix (larger is 413); deadline bounds the read.
     evidence_max_bytes: int = Field(default=65536, ge=1024, le=1048576)
