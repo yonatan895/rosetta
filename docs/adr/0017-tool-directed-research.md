@@ -37,6 +37,9 @@
   **Amended 2026-12-22 (maintainer):** "yes, raise the Splunk maximum to 4":
   D2's Splunk ceiling becomes 4, in place of the "Splunk left at 2" above; the
   default stays 2 and the total 12. Marked "Amended 2026-12-22" in D2.
+  **Amended 2026-12-22 (maintainer; three outcomes approved, their constants
+  proposed):** "Amendment: a failing search, a full source and a dead source"
+  at the end of this record (S14 to S16).
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -505,10 +508,11 @@
      still write no sentence.
    - *Failures:* a tool call that is refused, not found or unavailable is an
      observation outcome (ADR-0003 decision 6), stated in the ledger, and
-     the loop may continue. A failed manuals search stays the fixed
+     the loop may continue. So is a manuals search of the loop that fails
+     (since 2026-12-22, S14). A failed first retrieval stays the fixed
      retrieval failure (code `upstream_error`, message "retrieval failed";
      ADR-0013 D6) and an expired deadline the fixed `deadline_exceeded`.
-     Each ends the turn. The stage runs inside the response stream (D6), so
+     Each of the two ends the turn. The stage runs inside the response stream (D6), so
      each is carried as the stream's error frame with that code and message,
      followed by the end of the stream; the turn is recorded as failed with
      the same outcome label, span status and log lines as the HTTP error it
@@ -1631,8 +1635,8 @@ It changes these and no other, and only with the key above 1:
   the site's FTP server does); the Splunk
   gateway holds the agent to 3 searches in flight and the GitLab gateway to 4
   calls in flight, for all its users together (ADR-0015 D10, ADR-0014 D4 as
-  amended), and a call over either is an `unavailable` observation that
-  counts and is not retried; a manuals search is an embedding and a Qdrant
+  amended), and a call over either waits there for a short time (S15) and is
+  then an `unavailable` observation that counts and is not retried; a manuals search is an embedding and a Qdrant
   query on services every user shares. Step 0 and the ordinary read are not
   counted. With several agent pods the bound is each pod's. A slot comes back
   when the step stops waiting for its read, except a z/OS read's (the
@@ -1678,7 +1682,7 @@ It changes these and no other, and only with the key above 1:
   disconnect cancels every read of the step and waits for each to end (a
   z/OS read's worker thread cannot be cancelled: the step stops waiting for
   it and its slot, F4, comes back when the thread ends); a search that fails
-  fails the turn as before, after the reads beside it are cancelled.
+  is recorded as unavailable and the reads beside it finish (S14).
 - **F7. What is recorded.** One audit line, one `tool.call` span and one
   entry of the turn's call record per read, with its own duration; the lines
   of one step carry the same step number. The step span carries the number of
@@ -2014,3 +2018,101 @@ member from copying what they read. Access to single documents is a separate dec
 
 Each key goes when the user's own verified token reaches the source (T9): then the source decides. Until
 then the keys are site facts with no default, so none graduates to a default value.
+
+## Amendment: a failing search, a full source and a dead source
+
+- Date: 2026-12-22
+- Status: the maintainer approved the outcomes on 2026-12-22: a failed manuals
+  search no longer loses the turn (S14); one limit per source that counts
+  every read, with a short wait in place of an immediate refusal (S15); and a
+  five-second connection limit in place of a rule that skips a dead source
+  (S16: "yes, approve both the connection limit and the time range line").
+  **Proposed, pending the maintainer:** the constants of S15 and the two of
+  S16's count. No text a user or a model reads is new.
+
+### Why
+
+A turn that reads several sources at once met three faults that threw good
+work away. A follow-up search that raised cancelled the reads beside it and
+lost the whole turn. The agent's keys of reads in flight (F4) do not count a
+step's first read, and no agent pod sees the others, so several turns together
+went over a gateway's cap and the calls above it were refused at once, though
+a slot would have been free seconds later. A source that did not answer the
+connection held a call for the call's whole time.
+
+### Decisions
+
+- **S14. A search of the loop that fails is an unavailable search.** It is one
+  entry of the ledger and one of the list of calls the planner reads, under the
+  words the loop already had for a search it could not use, counts against the
+  search ceiling, and its query cannot be asked again in the turn
+  (`duplicate_query`). The search is then withdrawn for the rest of the turn:
+  embedding and Qdrant serve every search, and one that failed says the next
+  would likely fail too. The reads beside it finish and are kept, and the
+  answer is written from what the turn holds. The first retrieval still fails
+  the turn (D2), research mode is unchanged (ADR-0013 D6), and a client that
+  leaves or an expired deadline ends the turn as before.
+- **S15. The one limit of a source is where every caller meets it.** For Splunk
+  and GitLab that is the gateway's limiter; for z/OS the bridge's session cap,
+  unchanged. A call that finds the caps full waits in a queue at the gateway.
+  - *How long:* at most half of the call's own time
+    (`QUEUE_WAIT_SHARE = 0.5`): the time its caller says it still waits, at most
+    the gateway's `tool_timeout_s`. So a call that waited longest still has as
+    long to run as it waited. After that it is `busy`, as before.
+  - *How many:* at most three waiting calls per slot of the caller's cap
+    (`QUEUE_PER_SLOT = 3`), and twice that per slot of the gateway-wide cap. A call
+    beyond that is `busy` at once.
+  - *Who is next:* the caller with the fewest calls running, then the turn (by its audit tag)
+    with the fewest, then the one that waited longest. So Open WebUI's users and
+    the agent's do not starve each other, nor does one turn of many reads the others.
+  - *Its caller's time:* the agent states it in `X-Rag-Time-Left-Ms`, read
+    from the agent's caller only. The gateway answers half a second before it
+    (`ANSWER_MARGIN_S = 0.5`, or half the time when that is less).
+  - *A caller that left:* a waiting call leaves the queue. A running GitLab read
+    is stopped and gives its slot back. A running Splunk search keeps its slot until
+    the call to Splunk has ended or its time is up, because Splunk may run it on
+    and the quota counts it.
+  - The caps are unchanged and the rates per minute still refuse at once; a waiting
+    call counts as made.
+  - The agent's keys of F4 keep their meaning: a brake of each pod on the further
+    reads of its steps, no longer the thing that keeps a gateway under its cap.
+    A manuals search has no gateway; its key and the admission of turns bound it.
+- **S16. A source that cannot be connected to fails in five seconds**
+  (`CONNECT_TIMEOUT_S = 5`), on the way from the agent to a gateway and from a
+  gateway to Splunk or GitLab. The HTTP client applies the limit to the
+  name lookup with the TCP connection, and once more to the TLS handshake. The
+  call is then `unavailable`, not timed out. There is no rule that skips a source
+  after some failures. The turn record marks the reads such a rule would have
+  skipped (`would_skip`: three reads in a row that found the source unavailable,
+  `SKIP_AFTER_FAULTS = 3`, the last under 30 seconds before, `SKIP_FOR_S = 30`)
+  with what they brought, so that one can be judged later. A z/OS read is never
+  marked: the bridge's logon stop is its only breaker, and nothing here adds a
+  logon or repeats a call.
+
+### The time a Splunk search has
+
+At the defaults the agent waits 60 s for a search, the gateway ends a call at
+60 s and one request to Splunk at 50 s. A search that starts at once has its
+50 s as before. One that waited the longest has under 30 s left. The stage
+budget (20 s) starts no new read after it but does not cut one under way. To
+give a search its full 50 s after the longest wait, the agent's
+`TOOL_RESEARCH_SPLUNK_TIMEOUT_S` and the gateway's `tool_timeout_s` would both
+have to be about 101 s; neither default is changed here.
+
+### Guarantees
+
+- G4 (the loop ends): unchanged bounds. A queue wait is inside the read's own timeout.
+- G6 (the user sees every call): a failed search is a ledger line; every read
+  that was started has exactly one.
+- G8 (a shared quota): the caps hold for every interleaving of callers, turns and
+  pods, because one process counts them; one gateway replica is still required.
+
+### Alternatives
+
+- Counting a step's first read in the agent's own keys: a pod still cannot see
+  the others, and one user's turn would wait for another's.
+- A longer queue: a call that waits past half its time is likely to be cut in Splunk,
+  which costs the quota and answers nobody.
+- Skipping a source after some failures, with one trial call: a rule with a state
+  of its own, which loses reads that would have answered. The connection limit
+  takes most of the cost of a dead source without it.

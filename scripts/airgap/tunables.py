@@ -751,14 +751,14 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_SPLUNK_IN_FLIGHT", "int", 1, _AGENT, "operational",
             "Further Splunk searches of tool-research steps (those after a step's first read) in "
-            "flight at once, for all turns of one agent pod; keep it at or under the gateway's "
-            "limit for the agent divided by the agent pods. Used above one read per step.",
+            "flight at once, for all turns of one agent pod; at most the gateway's limit for the "
+            "agent, where a call over that limit waits for a short time. Used above one read per step.",
             minimum=1, maximum=8,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_GITLAB_IN_FLIGHT", "int", 1, _AGENT, "operational",
             "Further GitLab reads of tool-research steps (those after a step's first read) in "
-            "flight at once, for all turns of one agent pod; keep it at or under the gateway's "
-            "limit for the agent divided by the agent pods. Used above one read per step.",
+            "flight at once, for all turns of one agent pod; at most the gateway's limit for the "
+            "agent, where a call over that limit waits for a short time. Used above one read per step.",
             minimum=1, maximum=8,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_SEARCHES_IN_FLIGHT", "int", 2, _AGENT, "operational",

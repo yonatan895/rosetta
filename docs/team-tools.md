@@ -207,14 +207,23 @@ scoped queries remain the primary control.
 
 **Limits** (config `limits`, defaults in brackets): `rate_per_minute` (30) per
 `sub`, sliding over 60 s, refused calls not counted; `max_concurrent_per_user` (1);
-`tool_timeout_s` (30), after which the handler is cancelled and its slot freed;
+`tool_timeout_s` (30), which counts from the call's arrival, its wait for a slot included,
+and after which the handler is cancelled and its slot freed;
 `max_request_bytes` (64 KiB, else HTTP 413; a client that disconnects mid-body
 gets no reply); `max_result_bytes` (64 KiB; the GitLab gateway defaults it to
 128 KiB); `max_rows` (200); `max_field_chars` (4096; the GitLab gateway defaults it to 32768,
 so a description or note body of 20k characters arrives whole); `max_string_arg_chars` (1024);
 `max_concurrent_total` and `rate_per_minute_total` (unset), optional caps over
 all callers together, for a gateway whose backend credential is shared (the
-Splunk gateway sets them; over a cap is `busy` or `rate_limited`). The
+Splunk gateway sets them). Over a rate a call is `rate_limited` at once. Over a
+concurrency cap it waits for a slot, at most half of its time; `busy` is the answer when
+none came free, or when three calls per slot of the caller's cap (six per slot of the
+gateway-wide one) already wait. A free slot goes to the caller with the fewest calls
+running, then to the audit tag with the fewest, then to the longest wait
+([ADR-0017](adr/0017-tool-directed-research.md) S15). The agent states how long it still waits in
+`X-Rag-Time-Left-Ms`; the header is removed from any other caller's request. A call whose client has left
+is dropped from the queue or, running, is cancelled with its slot freed; a Splunk search
+runs on in its slot until its call to Splunk has ended. Its decision line says `caller_left`. The
 limiter lives in memory, which suits the one replica per gateway: every cap is
 per pod. Idle users are forgotten.
 

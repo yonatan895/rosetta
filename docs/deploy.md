@@ -3657,8 +3657,9 @@ release value or script output changes, whatever the keys below hold.
   ([rounds that fit](agent.md#rounds-that-fit), arithmetic only). The gateway, not the key, protects GitLab: the
   agent is one caller there, held to 4 calls in flight and 120 a minute for all its users
   together, and a turn reads one file or log at a time (with [several reads per step](#reads-per-step)
-  on, a pod reads at most `TOOL_RESEARCH_GITLAB_IN_FLIGHT` at a time). A read over either limit is the
-  `unavailable` observation `busy` or `rate_limited`, counted and not retried, so at six
+  on, `TOOL_RESEARCH_GITLAB_IN_FLIGHT` more). A read over the calls in flight waits for a slot; one that
+  got none in half its time (`busy`), or is over the rate (`rate_limited`), is an `unavailable`
+  observation, counted and not retried, so at six
   reads a turn about 20 turns a minute read before reads come back unavailable. The
   gateway-wide caps count both callers: size them for both. More observations need more of the
   model window: each block's header and frame sit outside the share its text is cut to, so a
@@ -3964,9 +3965,12 @@ until its request ends: they wait, are not made when their stage's time runs out
 under the site FTP server's sessions for one user, with headroom: on a stalled server a session
   outlives its request, and the further reads' sessions were measured at about twice the key,
   briefly three times in one run; the Splunk gateway holds the agent to 3 searches in
-  flight and the GitLab gateway to 4 calls, and a call over a gateway's limit comes back as a
-  `busy` observation that counts and is not retried, so keep each key at or under its gateway's
-  limit divided by the agent pods (1 at the chart's default of 3 pods).
+  flight and the GitLab gateway to 4 calls, for all pods and every read, first or further. A call
+  over that waits at the gateway for at most half its time and then comes back as a
+  `busy` observation that counts and is not retried. So these two keys no longer keep the
+  gateways under their limits; they say how much of a queue one pod may build. Keep each at
+  or under its gateway's limit: with one user at a time 2 or 3 lets the searches of a step run
+  together, with many the default keeps the waits short.
 
 Turn it on: set `TOOL_RESEARCH_READS_PER_STEP=3` (or another value) and re-run `airgap:deploy`.
 Before that, run the [qualification](eval.md#tool-research-qualification) with the key set in the
