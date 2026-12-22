@@ -762,12 +762,12 @@ ANSWER_MARGIN_S: Final = 0.5
 
 @dataclass(eq=False)
 class _Waiting:
-    """One call in the queue; `granted` carries its slot."""
+    """One call in the queue; `granted` carries its slot, or None when the call gave up its place."""
 
     sub: str
     turn: str
     own: Limits
-    granted: asyncio.Future[Slot]
+    granted: asyncio.Future[Slot | None]
 
 
 class Slot:
@@ -815,19 +815,16 @@ class UserLimiter:
         bounds for a caller with limits of its own (the agent at a gateway, ADR-0017 D4); the
         gateway-wide caps are always this limiter's, so every caller shares them. A free slot
         goes to the waiting caller with the fewest calls in flight, within it to the `turn` (the
-        user a call was made for) with the fewest, of these to the longest waiting call: no
-        caller and no turn that asks for many reads at once holds the others out."""
+        user a call was made for) with the fewest, of these to the longest waiting call. A
+        full queue takes a call in the place of the newest waiting call of the turn that holds
+        the most, running and waiting, while that is at least two more than the call's own
+        turn holds: no caller and no turn that asks for many reads at once holds the others
+        out, and the call that gives up its place is `busy`."""
         own = caller_limits or self._limits
         self._check_rates(sub, own)
         if self._free(sub, own):
             return self._take(sub, turn)
-        ahead = sum(1 for w in self._waiting if w.sub == sub)
-        total = self._limits.max_concurrent_total
-        if (
-            wait_s <= 0
-            or ahead >= QUEUE_PER_SLOT * own.max_concurrent_per_user
-            or (total is not None and len(self._waiting) >= 2 * QUEUE_PER_SLOT * total)
-        ):
+        if wait_s <= 0 or not self._place(sub, turn, own):
             raise GatewayError("busy")
         mine = _Waiting(sub, turn, own, asyncio.get_running_loop().create_future())
         self._waiting.append(mine)
@@ -841,15 +838,36 @@ class UserLimiter:
             )
             if gone is not None and gone.done():
                 raise _Disconnected
-            if not mine.granted.done():
+            slot = mine.granted.result() if mine.granted.done() else None
+            if slot is None:
                 raise GatewayError("busy")
             kept = True
-            return mine.granted.result()
+            return slot
         finally:
             if mine in self._waiting:
                 self._waiting.remove(mine)
-            elif not kept:
-                mine.granted.result().release()  # granted as its caller left
+            elif not kept and (left := mine.granted.result()) is not None:
+                left.release()  # granted as its caller left
+
+    def _held(self, sub: str, turn: str) -> int:
+        waiting = sum(1 for w in self._waiting if (w.sub, w.turn) == (sub, turn))
+        return self._turns.get((sub, turn), 0) + waiting
+
+    def _place(self, sub: str, turn: str, own: Limits) -> bool:
+        """Whether the queue has a place for a call, made free when need be (`acquire`)."""
+        full = [w for w in self._waiting if w.sub == sub]
+        if len(full) < QUEUE_PER_SLOT * own.max_concurrent_per_user:
+            full = self._waiting
+            total = self._limits.max_concurrent_total
+            if total is None or len(full) < 2 * QUEUE_PER_SLOT * total:
+                return True
+        most = max(self._held(w.sub, w.turn) for w in full)
+        if most < self._held(sub, turn) + 2:
+            return False
+        last = [w for w in full if self._held(w.sub, w.turn) == most][-1]
+        self._waiting.remove(last)
+        last.granted.set_result(None)
+        return True
 
     def _check_rates(self, sub: str, own: Limits) -> None:
         now = self._clock()

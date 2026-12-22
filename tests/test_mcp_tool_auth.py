@@ -1379,6 +1379,37 @@ def test_a_free_slot_goes_to_the_caller_then_the_turn_with_the_fewest_calls_runn
     assert run_virtual(run()) == ["team", "other", "wide", "team", "wide"]
 
 
+def test_a_full_queue_makes_room_for_a_turn_that_holds_nothing():
+    """One turn fills the slots and every place of its caller's queue; then another turn of the
+    same caller asks once. Its call takes the place of the wide turn's newest one, which is
+    `busy`, and is served next; a thirteenth call of the wide turn is `busy` itself. Kills: a
+    queue whose places go to whoever asked first."""
+    limiter = gw.UserLimiter(gw.Limits(max_concurrent_per_user=3, max_concurrent_total=3, rate_per_minute=60))
+
+    async def run() -> dict[str, tuple[str, float]]:
+        clock = asyncio.get_running_loop().time
+        ended: dict[str, tuple[str, float]] = {}
+
+        async def ask(name: str, turn: str) -> None:
+            try:
+                slot = await limiter.acquire("agent", turn=turn, wait_s=60.0)
+            except gw.GatewayError as exc:
+                ended[name] = (exc.code, clock())
+                return
+            ended[name] = ("started", clock())
+            await asyncio.sleep(10.0)
+            slot.release()
+
+        calls = [asyncio.ensure_future(ask(f"wide {n}", "wide")) for n in range(13)]
+        await asyncio.sleep(1.0)
+        await asyncio.gather(ask("other", "other"), *calls)
+        return ended
+
+    ended = run_virtual(run())
+    assert ended["other"] == ("started", 10.0)
+    assert {name: at for name, (what, at) in ended.items() if what == "busy"} == {"wide 12": 0.0, "wide 11": 1.0}
+
+
 @dataclasses.dataclass(frozen=True)
 class _Ask:
     caller: str
