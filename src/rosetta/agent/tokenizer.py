@@ -13,7 +13,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import httpx2
 
@@ -35,6 +35,9 @@ _TOKEN_PATTERN = re.compile(r"\w+|[^\w\s]", re.UNICODE)
 TOKENIZE_RETRY_AFTER_S = 60.0
 # Window after a refusal (not permanent: a key may rotate).
 TOKENIZE_REFUSED_RETRY_AFTER_S = 600.0
+# With LLM_LARGE_PROMPT_BUDGET_ENABLED, a prompt whose byte bound is at least this (about 32k
+# tokens of ordinary text) is large: its slow count closes counting for large prompts only.
+LARGE_PROMPT_BYTES = 128 * 1024
 # The endpoint answered but is not served: no window can make it usable.
 _ABSENT_STATUSES = frozenset({404, 405, 501})
 
@@ -170,6 +173,26 @@ def estimate_tokens(text: str) -> int:
     return max(1, len(_TOKEN_PATTERN.findall(text)))
 
 
+def prompt_token_upper_bound(messages: list[ChatMessage]) -> int:
+    """A non-undercounting upper bound on the rendered prompt's tokens (UTF-8 bytes
+    plus chat-template overhead); the estimator can undercount dense text several-fold."""
+    return (
+        sum(
+            len(message.role.encode("utf-8")) + len(message.content.encode("utf-8"))
+            for message in messages
+        )
+        + 8 * len(messages)
+        + 16
+    )
+
+
+def proven_count(tokenizer: Tokenizer, messages: list[ChatMessage], limit: int) -> int | None:
+    """The estimate of a large prompt whose byte bound proves that it fits `limit` tokens, so
+    no completion need count it; None: count it (docs/agent.md#large-prompt-budget)."""
+    prove = getattr(tokenizer, "proven_count", None)
+    return prove(messages, limit) if callable(prove) else None
+
+
 class FallbackTokenizer:
     """The in-process estimator as a tokenizer."""
 
@@ -186,12 +209,22 @@ class FallbackTokenizer:
         return sum(estimate_tokens(f"{m.role}\n{m.content}") for m in messages)
 
 
+class _Ask(NamedTuple):
+    """What one count claimed: the retry windows it is the probe of, and its size class."""
+
+    probing: bool
+    large: bool
+    probing_large: bool
+
+
 class _RemoteCount:
     """Pin and retry state for one remote count source.
 
     Not served (404/405/501, or 200 without a count) pins the estimator for the
     instance; transient failures wait ``retry_after_s``, other refusals
     ``refused_retry_after_s``, then one call probes. ``remote_confirmed`` is per thread.
+    With ``split_large`` a large prompt's timeout opens a window for large prompts only, so an
+    endpoint that hangs is asked at most twice per window: once by each size class.
     """
 
     _label = "remote token count"
@@ -207,7 +240,9 @@ class _RemoteCount:
         retry_after_s: float,
         refused_retry_after_s: float,
         clock: Callable[[], float],
+        split_large: bool = False,
     ) -> None:
+        self._split_large = split_large
         self._timeout_s = timeout_s
         self._client = client
         self._api_key = api_key
@@ -219,6 +254,7 @@ class _RemoteCount:
         self._lock = threading.Lock()
         self._pinned = False
         self._retry_at: float | None = None
+        self._large_retry_at: float | None = None
         self._local = threading.local()
 
     @property
@@ -232,14 +268,20 @@ class _RemoteCount:
         payload: dict[str, Any],
         parse: Callable[[Any], int | None],
         *,
+        size: Callable[[], int],
         over_window_check: Callable[[Any], PromptWindowExceededError | None] | None = None,
     ) -> int | None:
         """One count, or None to use the estimator (pinned, in a window, or failed).
 
-        Raises PromptWindowExceededError when ``over_window_check`` matches an HTTP 400.
+        ``size`` gives the text's byte bound. Raises PromptWindowExceededError when
+        ``over_window_check`` matches an HTTP 400.
         """
+        large = self._split_large and size() >= LARGE_PROMPT_BYTES
         with self._lock:
             if self._pinned:
+                return None
+            probing_large = large and self._large_retry_at is not None
+            if large and self._large_retry_at is not None and self._clock() < self._large_retry_at:
                 return None
             retry_at = self._retry_at
             probing = retry_at is not None
@@ -249,14 +291,17 @@ class _RemoteCount:
                     return None
                 # Claim the probe so concurrent counts don't each pay the timeout.
                 self._retry_at = now + self._retry_after_s
+            if probing_large:
+                self._large_retry_at = self._clock() + self._retry_after_s
+        ask = _Ask(probing, large, probing_large)
         headers = bearer_auth_headers(self._api_key)
         # One prompt count in the turn record (agent/turn_record.py): seconds and outcome only.
         with turn_record.prompt_count(cap=self._count_cap) as call:
-            return self._remote_call(url, payload, parse, headers, probing, over_window_check, call)
+            return self._remote_call(url, payload, parse, headers, ask, over_window_check, call)
 
     def _remote_call(
         self, url: str, payload: dict[str, Any], parse: Callable[[Any], int | None],
-        headers: dict[str, str], probing: bool,
+        headers: dict[str, str], ask: _Ask,
         over_window_check: Callable[[Any], PromptWindowExceededError | None] | None,
         call: turn_record.ModelCall | None,
     ) -> int | None:
@@ -269,7 +314,7 @@ class _RemoteCount:
             if status == 200:
                 count = parse(resp.json())
                 if count is not None:
-                    self._recovered(url, probing)
+                    self._recovered(url, ask)
                     turn_record.counted(call, count)
                     return count
                 # A 200 without a count means the route is not really served: pin.
@@ -278,10 +323,8 @@ class _RemoteCount:
             if status == 400 and over_window_check is not None:
                 over_window = over_window_check(resp)
                 if over_window is not None:
-                    if probing:
-                        # Clear the probe claim so the trimmed retry verifies remotely at once.
-                        with self._lock:
-                            self._retry_at = None
+                    # Clear the probe claim so the trimmed retry verifies remotely at once.
+                    self._reopen(ask)
                     log.info(
                         "%s at %s reported prompt over model context window (status 400); "
                         "trimming prompt",
@@ -292,6 +335,8 @@ class _RemoteCount:
                     raise over_window
             if status in _ABSENT_STATUSES:
                 self._downgrade(url, f"status {status}", mode="absent")
+            elif status in (408, 504) and ask.large:
+                self._large_was_slow(url, f"status {status}", ask)
             elif status in (408, 429) or status >= 500:
                 self._downgrade(url, f"status {status}", mode="transient")
             else:
@@ -299,17 +344,42 @@ class _RemoteCount:
         except PromptWindowExceededError:
             raise
         except Exception as exc:  # noqa: BLE001
+            if ask.large and isinstance(exc, (httpx2.ReadTimeout, httpx2.WriteTimeout)):
+                self._large_was_slow(url, type(exc).__name__, ask)
+                return None
             self._downgrade(url, type(exc).__name__, mode="transient")
         return None
 
-    def _recovered(self, url: str, probing: bool) -> None:
+    def _reopen(self, ask: _Ask) -> None:
+        """Close the windows this count is the probe of. Only the probe does: a late success
+        from an in-flight call started before the downgrade must not."""
         with self._lock:
-            # Only the probe closes the window: a late success from an in-flight call
-            # started before the downgrade must not reopen it.
-            if probing or self._retry_at is None:
+            if ask.probing:
                 self._retry_at = None
+            if ask.probing_large:
+                self._large_retry_at = None
+
+    def _large_was_slow(self, url: str, reason: str, ask: _Ask) -> None:
+        """A large prompt's count timed out: large prompts wait, ordinary ones are still counted."""
+        with self._lock:
+            now = self._clock()
+            self._large_retry_at = now + self._retry_after_s
+            if ask.probing:
+                # It says nothing about ordinary prompts: the next of them is their probe.
+                self._retry_at = now
+        log.warning(
+            "%s failed at %s (%s) for a large prompt; in-process token estimation of large "
+            "prompts for %.0f s",
+            self._label,
+            url,
+            reason,
+            self._retry_after_s,
+        )
+
+    def _recovered(self, url: str, ask: _Ask) -> None:
+        self._reopen(ask)
         self._local.remote = True
-        if probing:
+        if ask.probing or ask.probing_large:
             log.info("%s at %s answers again; remote token counting resumed", self._label, url)
 
     def _downgrade(self, url: str, reason: str, *, mode: str) -> None:
@@ -382,6 +452,7 @@ class VllmTokenizer(_RemoteCount):
         refused_retry_after_s: float = TOKENIZE_REFUSED_RETRY_AFTER_S,
         clock: Callable[[], float] = time.monotonic,
         request_args: ModelRequestArgs = DEFAULT_MODEL_REQUEST_ARGS,
+        large_prompt_budget: bool = False,
     ) -> None:
         super().__init__(
             timeout_s=timeout_s,
@@ -390,6 +461,7 @@ class VllmTokenizer(_RemoteCount):
             retry_after_s=retry_after_s,
             refused_retry_after_s=refused_retry_after_s,
             clock=clock,
+            split_large=large_prompt_budget,
         )
         self._base_url = base_url.rstrip("/")
         # vLLM serves /tokenize at the server root; /v1/tokenize is a 404.
@@ -403,7 +475,8 @@ class VllmTokenizer(_RemoteCount):
         if not text:
             return 0
         count = self._remote_count(
-            f"{self._origin}/tokenize", {"model": self._model, "prompt": text}, _tokenize_count
+            f"{self._origin}/tokenize", {"model": self._model, "prompt": text}, _tokenize_count,
+            size=lambda: len(text.encode("utf-8", "surrogatepass")),
         )
         if count is not None:
             return count
@@ -427,7 +500,10 @@ class VllmTokenizer(_RemoteCount):
         template_kwargs = self._request_args.template_kwargs(reasoning_effort)
         if template_kwargs:
             payload["chat_template_kwargs"] = template_kwargs
-        count = self._remote_count(f"{self._origin}/tokenize", payload, _tokenize_count)
+        count = self._remote_count(
+            f"{self._origin}/tokenize", payload, _tokenize_count,
+            size=lambda: prompt_token_upper_bound(messages),
+        )
         if count is not None:
             return count
         return self._fallback.count_messages(messages, reasoning_effort=reasoning_effort)
@@ -475,6 +551,7 @@ class CompletionUsageTokenizer(_RemoteCount):
         clock: Callable[[], float] = time.monotonic,
         request_args: ModelRequestArgs = DEFAULT_MODEL_REQUEST_ARGS,
         temperature: float | None = None,
+        large_prompt_budget: bool = False,
     ) -> None:
         super().__init__(
             timeout_s=timeout_s,
@@ -483,6 +560,7 @@ class CompletionUsageTokenizer(_RemoteCount):
             retry_after_s=retry_after_s,
             refused_retry_after_s=refused_retry_after_s,
             clock=clock,
+            split_large=large_prompt_budget,
         )
         self._url = f"{base_url.rstrip('/')}/chat/completions"
         self._model = model
@@ -508,12 +586,20 @@ class CompletionUsageTokenizer(_RemoteCount):
             clock=clock,
             request_args=settings.model_request_args(),
             temperature=settings.llm_temperature,
+            large_prompt_budget=settings.llm_large_prompt_budget_enabled,
         )
 
     def count_tokens(self, text: str) -> int:
         """Estimator only: packing never sends a completion."""
         self._local.remote = False
         return self._fallback.count_tokens(text)
+
+    def proven_count(self, messages: list[ChatMessage], limit: int) -> int | None:
+        """See the module's `proven_count`; None with the key off."""
+        if not self._split_large or not LARGE_PROMPT_BYTES <= prompt_token_upper_bound(messages) <= limit:
+            return None
+        self._local.remote = False
+        return self._fallback.count_messages(messages)
 
     def count_messages(
         self,
@@ -536,6 +622,7 @@ class CompletionUsageTokenizer(_RemoteCount):
             self._url,
             body,
             usage_prompt_tokens,
+            size=lambda: prompt_token_upper_bound(messages),
             over_window_check=_over_window_from_response,
         )
         if count is not None:
@@ -559,6 +646,7 @@ def _vllm_tokenizer(
         api_key=settings.llm_api_key,
         clock=clock,
         request_args=settings.model_request_args(),
+        large_prompt_budget=settings.llm_large_prompt_budget_enabled,
     )
 
 
@@ -589,6 +677,13 @@ class AutoTokenizer:
     def count_tokens(self, text: str) -> int:
         count = self._tokenize.count_tokens(text) if not self._tokenize._pinned else estimate_tokens(text)
         self._local.remote = not self._tokenize._pinned and self._tokenize.remote_confirmed
+        return count
+
+    def proven_count(self, messages: list[ChatMessage], limit: int) -> int | None:
+        """Only where a completion would count: `/tokenize` does not run the model."""
+        count = self._usage.proven_count(messages, limit) if self._tokenize._pinned else None
+        if count is not None:
+            self._local.remote = False
         return count
 
     def count_messages(

@@ -66,7 +66,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "llm_effort_transport", "llm_max_model_len", "llm_reserved_output_tokens",
     "llm_thinking_reserve_tokens_simple", "llm_thinking_reserve_tokens_complex",
     "llm_answer_output_ceiling", "llm_length_retry_enabled", "llm_token_safety_margin",
-    "llm_max_chunk_tokens_narrative", "llm_token_count_source",
+    "llm_max_chunk_tokens_narrative", "llm_token_count_source", "llm_large_prompt_budget_enabled",
     # Chat history and images.
     "chat_max_turns", "chat_max_prior_turn_chars", "chat_images_enabled",
     "chat_image_read_max_tokens", "chat_image_read_max_chars", "llm_image_token_reserve",

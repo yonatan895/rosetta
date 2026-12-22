@@ -2371,3 +2371,30 @@ To back a key out, remove its line and re-run `airgap:deploy`. A release before 
 know either key: take both out before going back.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-22 A slow count of a large prompt can leave ordinary prompts counted, by key
+
+`LLM_LARGE_PROMPT_BUDGET_ENABLED` (measured, default false) is new. With it unset, every request,
+prompt, timeout and window is as before. With it on ([large prompts](agent.md#large-prompt-budget)):
+- A token count of a prompt of 128 KiB or more that times out stops counting for prompts of that
+  size only, for the same 60 s; smaller prompts are still counted. Any other failure stops
+  counting for all, as before.
+- On an endpoint without `/tokenize`, a prompt of that size is not counted by a completion when
+  its size in bytes proves that it fits with its output cap. The answer request is the one a count
+  would have led to; its `budget_verified` is `false`, because no server measured it.
+- An answer prompt of any size that was not counted, and whose size in bytes leaves less room than
+  the full output cap but at least half of it, is sent with that room as `max_tokens`; before, it
+  was sent with none. An answer longer than that room now ends as `finish_reason: length`. With less
+  room than half it still carries no cap, so on a window that a prompt's bytes nearly fill or
+  exceed, an answer whose count failed still relies on the endpoint's own limit.
+
+`LLM_MAX_MODEL_LEN` must not exceed the window the endpoint serves: a prompt that is not counted is
+not trimmed to a smaller one. To try the key, set it in a development deployment whose endpoint has
+no `/tokenize` and ask a question with a large `ANSWER_HIT_LIMIT`: the count request for a proven
+prompt is gone from the endpoint's log and the answer request keeps its `max_tokens`. It is not a
+`SITE_EVAL_ARMS` key.
+
+To back the key out, remove its line and re-run `airgap:deploy`. A release before this one does not
+know it: take it out before going back.
+
+Nothing is removed from the extension surface.

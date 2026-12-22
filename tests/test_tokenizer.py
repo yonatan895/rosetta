@@ -8,6 +8,7 @@ import httpx2
 import pytest
 
 from rosetta.agent.tokenizer import (
+    LARGE_PROMPT_BYTES,
     TOKENIZE_REFUSED_RETRY_AFTER_S,
     TOKENIZE_RETRY_AFTER_S,
     CompletionUsageTokenizer,
@@ -679,6 +680,72 @@ def test_completion_count_without_a_request_temperature_sends_the_configured_one
     with client:
         counter.count_messages([ChatMessage(role="user", content="q")])
     assert json.loads(calls[0].content)["temperature"] == 0.7
+
+
+# Large prompts (LLM_LARGE_PROMPT_BUDGET_ENABLED).
+
+_LARGE = [ChatMessage(role="user", content="word " * (LARGE_PROMPT_BYTES // 5))]
+_ORDINARY = [ChatMessage(role="user", content="IEA500I?")]
+
+
+def _sized_endpoint(source, slow, **settings):
+    """An endpoint whose count of `slow` sizes fails as told; (tokenizer, clock, sizes asked, client)."""
+    clock, asked = _Clock(), []
+
+    def respond(request):
+        if source == "completion_usage" and request.url.path == "/tokenize":
+            return httpx2.Response(404)
+        size = "large" if len(request.content) >= LARGE_PROMPT_BYTES else "ordinary"
+        asked.append(size)
+        if size in slow:
+            reply = slow[size]
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        return httpx2.Response(200, json={"count": 70}) if source == "tokenize" else _usage_reply(70)
+
+    client = httpx2.Client(transport=httpx2.MockTransport(respond))
+    tokenizer = build_tokenizer(
+        Settings(_env_file=None, **{**_COUNT_SETTINGS, "llm_token_count_source": source, **settings}),
+        client, clock)
+    return tokenizer, clock, asked, client
+
+
+@pytest.mark.parametrize(("source", "slow", "key"), [
+    ("tokenize", httpx2.ReadTimeout("slow"), True),
+    ("completion_usage", httpx2.ReadTimeout("slow"), True),
+    ("completion_usage", httpx2.Response(504), True),
+    ("completion_usage", httpx2.ReadTimeout("slow"), False),
+], ids=["tokenize", "completion", "completion-504", "key-off"])
+def test_a_slow_count_of_a_large_prompt_stops_ordinary_counts_only_with_the_key_off(source, slow, key):
+    tokenizer, clock, asked, client = _sized_endpoint(
+        source, {"large": slow}, llm_large_prompt_budget_enabled=key)
+    with client:
+        tokenizer.count_messages(_LARGE)
+        tokenizer.count_messages(_ORDINARY)
+        assert tokenizer.remote_confirmed is key
+        tokenizer.count_messages(_LARGE)  # its own window is open either way
+        assert asked == ["large", "ordinary"][: 1 + key]
+        clock.now += TOKENIZE_RETRY_AFTER_S
+        tokenizer.count_messages(_LARGE)
+    assert asked[1 + key:] == ["large"]
+
+
+@pytest.mark.parametrize(("failure", "per_window"), [
+    (httpx2.ReadTimeout("hangs"), ["large", "ordinary"]),
+    (httpx2.ConnectError("down"), ["large"]),
+], ids=["hangs", "unreachable"])
+def test_a_down_endpoint_is_asked_at_most_once_per_size_class_in_a_window(failure, per_window):
+    """The second round starts with a large prompt as the probe of both windows."""
+    tokenizer, clock, asked, client = _sized_endpoint(
+        "completion_usage", {"large": failure, "ordinary": failure}, llm_large_prompt_budget_enabled=True)
+    with client:
+        for _ in range(2):
+            for messages in (_LARGE, _ORDINARY, _LARGE, _ORDINARY):
+                tokenizer.count_messages(messages)
+            assert asked == per_window
+            asked.clear()
+            clock.now += TOKENIZE_RETRY_AFTER_S
 
 
 # Source selection. The default is auto.

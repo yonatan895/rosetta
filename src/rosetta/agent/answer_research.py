@@ -30,7 +30,7 @@ from rosetta.agent.prompt_frames import (
     neutralize_frames,
     neutralized_cut,
 )
-from rosetta.agent.tokenizer import PromptWindowExceededError, estimate_tokens
+from rosetta.agent.tokenizer import PromptWindowExceededError, estimate_tokens, proven_count
 from rosetta.agent.user_message import (
     conservative_tokens,
     retrieval_query_limit,
@@ -252,14 +252,11 @@ def _planning_prompt_fits_sync(
 ) -> bool:
     """Whether the planning prompt plus its reply cap fits; never raises PromptBudgetExceeded.
     `reply_cap` (a sibling stage's own cap) replaces `research_plan_max_tokens`."""
-    prompt_limit = (
-        settings.llm_max_model_len
-        - (settings.research_plan_max_tokens if reply_cap is None else reply_cap)
-        - settings.llm_token_safety_margin
-    )
+    reply = settings.research_plan_max_tokens if reply_cap is None else reply_cap
+    prompt_limit = settings.llm_max_model_len - reply - settings.llm_token_safety_margin
     if prompt_limit <= 0:
         return False
-    bound = _planning_prompt_bound_sync(messages, settings, tokenizer, effort)
+    bound = _planning_prompt_bound_sync(messages, settings, tokenizer, effort, prompt_limit)
     return bound is not None and bound <= prompt_limit
 
 
@@ -273,11 +270,12 @@ def plan_retry_cap_sync(
     """The cap a planning call cut by the length limit is asked again with: twice `cap`, at most
     PLAN_RETRY_MAX_TOKENS and the room the prompt leaves in the window (the fit check's bound);
     None when that is not above `cap`."""
-    bound = _planning_prompt_bound_sync(messages, settings, tokenizer, effort)
+    window = settings.llm_max_model_len - settings.llm_token_safety_margin
+    wanted = min(2 * cap, PLAN_RETRY_MAX_TOKENS)
+    bound = _planning_prompt_bound_sync(messages, settings, tokenizer, effort, window - wanted)
     if bound is None:
         return None
-    room = settings.llm_max_model_len - bound - settings.llm_token_safety_margin
-    doubled = min(2 * cap, PLAN_RETRY_MAX_TOKENS, room)
+    doubled = min(wanted, window - bound)
     return doubled if doubled > cap else None
 
 
@@ -291,9 +289,11 @@ def _planning_prompt_bound_sync(
     settings: Settings,
     tokenizer: Tokenizer | None,
     effort: ReasoningEffort | None,
+    limit: int = 0,
 ) -> int | None:
     """The planning prompt's token count as the fit check takes it: the server's count, never
-    below the estimate; None when the window refuses the prompt."""
+    below the estimate; None when the window refuses the prompt. A large prompt proven to fit
+    `limit` takes the conservative bound and no count."""
     conservative = (
         sum(conservative_tokens(f"{m.role}\n{m.content}") for m in messages)
         + 8 * len(messages)
@@ -302,6 +302,9 @@ def _planning_prompt_bound_sync(
     if tokenizer is None:
         return conservative
     try:
+        # The conservative bound prices one line end per message that the byte bound does not.
+        if proven_count(tokenizer, messages, limit - len(messages)) is not None:
+            return conservative
         counted = tokenizer.count_messages(messages, reasoning_effort=effort)
     except PromptWindowExceededError:
         return None
