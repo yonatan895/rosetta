@@ -19,7 +19,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx2
 
@@ -40,6 +40,9 @@ from rosetta.gateways.common import (
     load_config,
 )
 from rosetta.mcp.tool_auth import ASGIApp, JwksCache
+
+if TYPE_CHECKING:
+    from rosetta.gateways.splunk_catalogue import Catalogue
 
 log = logging.getLogger("gateway.splunk")
 
@@ -944,6 +947,8 @@ class SplunkBackend:
     allowed_macros: tuple[str, ...] = ()
     allow_unverified_macros: bool = False
     macro_source: MacroSource = field(default_factory=lambda: MacroSource())
+    # What the general search may ask of which source (splunk_catalogue.py); None offers no such tool.
+    catalogue: Catalogue | None = None
 
 
 _BACKEND_KEYS: Final = frozenset(f.name for f in dataclasses.fields(SplunkBackend))
@@ -1081,6 +1086,12 @@ def backend_from_doc(given: Mapping[str, Any]) -> SplunkBackend:
     for fault in template_set_faults(list(enumerate(built)), doc.get("allow_unverified_macros", False)):
         raise GatewayConfigError(fault)
     doc["templates"] = built
+    if "catalogue" in doc:
+        from rosetta.gateways.splunk_catalogue import catalogue_from_doc
+
+        if doc.get("result_source", "auto") == "text":
+            raise GatewayConfigError("backend.catalogue needs rows: backend.result_source may not be text")
+        doc["catalogue"] = catalogue_from_doc(doc["catalogue"], doc["allowed_indexes"])
     return SplunkBackend(**doc)
 
 
@@ -2327,9 +2338,10 @@ def _agent_caller(
 ) -> tuple[dict[str, Any], Template | None]:
     """The agent's caller (ADR-0017 D4), or nothing while its secret is unset: its secret, its
     SMF tools (smf.py) built from the site names file, then the operator templates marked for it
-    (ADR-0017 S13, proposed), and its own per-caller limits; and the search for any step end. The
+    (ADR-0017 S13, proposed), then the general search of a configuration with a catalogue
+    (splunk_explore.py), and its own per-caller limits; and the search for any step end. The
     secret and the names file come together; neither alone starts."""
-    from rosetta.gateways import smf
+    from rosetta.gateways import smf, splunk_explore
 
     secret = env.get(AGENT_SECRET_ENV, "")
     names_file = env.get(smf.NAMES_FILE_ENV, "")
@@ -2349,7 +2361,7 @@ def _agent_caller(
         own["max_concurrent_per_user"] = limits.max_concurrent_total
     return {
         "agent_secret": secret,
-        "agent_tools": [*smf.smf_tools(client, built), *agent_template_tools(client)],
+        "agent_tools": [*smf.smf_tools(client, built), *agent_template_tools(client), *splunk_explore.explore_tools(client)],
         "agent_limits": dataclasses.replace(limits, **own),
     }, next((tool.step_end for tool in built if tool.step_end is not None), None)
 
@@ -2433,6 +2445,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "templates": len(gateway.backend.templates),
                 "macros": report.macros,
                 **({} if gateway.agent_tools is None else {"agent_tools": gateway.agent_tools}),
+                **({} if gateway.backend.catalogue is None else {"catalogue_sources": len(gateway.backend.catalogue.sources)}),
             }
         )
     )
