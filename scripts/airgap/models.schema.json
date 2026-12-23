@@ -369,7 +369,8 @@
         "read_job_log",
         "member_list",
         "job_status",
-        "jes_spool_read"
+        "jes_spool_read",
+        "splunk_explore"
        ]
       }
      },

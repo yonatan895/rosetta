@@ -259,4 +259,5 @@ def explore_tools(client: SplunkMcpClient, clock: Callable[[], float] = time.tim
         finally:
             log.info(json.dumps({**line, "decision": decision, "searches": call.searches}))
 
-    return [Tool(name=TOOL_NAME, description=describe(catalogue)[0], input_schema=tool_schema(), handler=handler)]
+    return [Tool(name=TOOL_NAME, description=describe(catalogue)[0], input_schema=tool_schema(), handler=handler,
+                 meta={"explore_sources": {s.name: [f.name for f in s.opened] for s in catalogue.sources.values()}})]

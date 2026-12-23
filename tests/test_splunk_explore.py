@@ -17,15 +17,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import pytest
 
-from rosetta.gateways import splunk, splunk_draft
+from rosetta.agent import answer_tools, splunk_explore, splunk_tool
+from rosetta.agent.earlier_reads import parse_line
+from rosetta.agent.splunk_gateway import search
+from rosetta.gateways import splunk, splunk_compose, splunk_draft
 from rosetta.gateways.common import GatewayConfigError
 from rosetta.gateways.splunk_catalogue import catalogue_from_doc
 from rosetta.gateways.splunk_compose import Refused, compose, read_rows
 from tests import spl_model
 from tests.fake_splunk_mcp import FakeSplunkMcp
-from tests.test_gateway_splunk import AGENT_SECRET, BEARER, _agent_env, _agent_run, _listed
+from tests.test_answer_tools import Reads, ScriptedModel, _run, _splunk_settings
+from tests.test_gateway_splunk import AGENT_SECRET, BEARER, TAG, _agent_env, _agent_run, _listed
 
 ZONE = "EST5EDT,M3.2.0,M11.1.0"
 CATALOGUE: dict[str, Any] = {
@@ -508,3 +513,119 @@ def test_the_check_command_names_a_claim_that_splunk_contradicts(
     _operator(tmp_path, monkeypatch, [_step(700 + 60 * n, PGM="PGMA") for n in range(1200)], frozenset())
     assert splunk.main(["--check-catalogue", str(path), "--run"]) == 1
     assert said in capsys.readouterr().out
+
+
+# --- the agent's side ---------------------------------------------------------------------------------
+
+BOTH = ("splunk_search", "splunk_explore")
+
+
+class _Client:
+    """The agent's gateway client over the gateway's own app."""
+
+    def __init__(self, gateway: splunk.Gateway) -> None:
+        self.app, self.sent = gateway.app, list[dict[str, Any]]()
+
+    async def _post(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        headers = {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG}
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=self.app), base_url="http://gw") as client:
+            reply = await client.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        found: dict[str, Any] = reply.json()["result"]
+        return found
+
+    async def offers(self) -> tuple[Any, ...]:
+        listed = (await self._post("tools/list", {}))["tools"]
+        offers, refused = splunk_tool.offers_from_listing({tool["name"]: tool for tool in listed})
+        assert refused == 0
+        return offers
+
+    async def call(self, tool: str, arguments: dict[str, Any], tag: str, timeout_s: float) -> dict[str, Any]:
+        self.sent.append(arguments)
+        return await self._post("tools/call", {"name": tool, "arguments": arguments})
+
+
+def _asked(request: dict[str, Any]) -> str:
+    return json.dumps({"tool": "splunk_explore", "args": request})
+
+
+@pytest.mark.anyio
+async def test_a_request_reaches_the_gateway_unchanged_and_only_its_names_are_shown(tmp_path: Path) -> None:
+    # Kills: a value changed on its way, a value in the ledger, the prompt's head or the audit name, a note lost.
+    gateway, _ = _gateway(tmp_path, [_step(60, JOB="PAY#1", **{"Msg.Text": "DISK IS FULL"}), _step(70, CODE="0")])
+    client = _Client(gateway)
+    offers = await client.offers()
+    request = {"form": "rows", "source": "steps", "show": ["job", "nosuch"], "earliest": "-4h",
+               "filters": [{"field": "text", "op": "word", "values": ["DISK IS"]}, {"field": "job", "op": "is", "values": ["PAY#1"]}]}
+    checked = answer_tools.validated_target(answer_tools.Action("tool", tool="splunk_explore", args=request), BOTH, offers)
+    assert isinstance(checked, tuple)
+    shown = "splunk_explore form=rows source=steps fields=text,job time=-4h..now"
+    assert splunk_tool.audit_name(checked[1]) == f"{shown} (a field the catalogue does not name)"
+    refused = await search(client, offers, checked[1], TAG, 20.0)  # type: ignore[arg-type]
+    assert client.sent == [{"request": request}]
+    assert (refused.outcome, refused.code) == ("denied", "request_refused")
+    assert "The search was not run: show names a field that is not open in source steps;" in refused.ledger_line()
+
+    del request["show"]
+    target = splunk_explore.explore_target(request, offers)
+    assert target is not None
+    found = await search(client, offers, target, TAG, 20.0)  # type: ignore[arg-type]
+    line, (block, _) = found.ledger_line(), found.prompt_block(4000)
+    assert (found.outcome, found.rows, found.tool) == ("complete", 1, "splunk_explore")
+    assert line.startswith(f"[Splunk observation] {shown}: one general search, acquired_at ") and "Time range from " in line
+    assert "PAY#1" not in line and "DISK" not in line and '"job": "PAY#1"' in block and "Time range from " in block
+    assert parse_line(line, offers) is None
+
+
+@pytest.mark.parametrize("change", [
+    {"filters": [{"field": "job", "op": "is", "values": ['A" OR index="x']}]}, {"spl": "x"}, {"source": "owner"}, {"form": "raw"},
+    {"filters": [{"field": "job", "op": "is", "values": ["A"], "search": "x"}]},
+])
+@pytest.mark.anyio
+async def test_the_agent_sends_no_request_outside_the_closed_words(tmp_path: Path, change: dict[str, Any]) -> None:
+    client = _Client(_gateway(tmp_path, [])[0])
+    action = answer_tools.Action("tool", tool="splunk_explore", args={"form": "seen", "source": "steps", **change})
+    assert answer_tools.validated_target(action, BOTH, await client.offers()) == "invalid_arguments"
+
+
+@pytest.mark.anyio
+async def test_a_refused_request_is_corrected_from_the_gateways_own_reason(tmp_path: Path) -> None:
+    # The guidance key's correction: the reason is in the next planning prompt, and the refusal takes no search's place.
+    gateway, fake = _gateway(tmp_path, [])
+    client = _Client(gateway)
+    offers = await client.offers()
+    wide = {"form": "top", "source": "messages", "by": ["msg"], "earliest": "-7d"}
+    model = ScriptedModel(_asked(wide), _asked({**wide, "earliest": "-16h"}), '{"done": true}')
+
+    async def read(tool: str, target: str, step: int, timeout_s: float) -> Any:
+        return await search(client, offers, target, TAG, timeout_s)  # type: ignore[arg-type]
+
+    settings = _splunk_settings(tool_research_tools=",".join(BOTH), zowe_mcp_enabled=False,
+                                tool_research_max_splunk_calls=1, tool_research_guidance_enabled=True)
+    ledger = await _run(model, read, catalogue=BOTH, splunk_offers=offers, settings=settings)  # type: ignore[arg-type]
+    assert [obs.code for obs in ledger.observations] == ["request_refused", None]
+    prompts = ["\n".join(m.content for m in call["messages"]) for call in model.calls]  # type: ignore[attr-defined]
+    assert "\n- splunk_explore: one general search" in prompts[0] and "\n  - messages: One event for each message." in prompts[0]
+    assert "a time range of at most 16 hours" in prompts[1]
+    assert fake.queries[0].startswith('search index="app_other" ')
+
+
+@pytest.mark.anyio
+async def test_the_general_search_is_offered_only_where_it_is_listed_and_a_catalogue_is_there(tmp_path: Path) -> None:
+    offers = await _Client(_gateway(tmp_path, [])[0]).offers()
+    listed = _splunk_settings(tool_research_tools=",".join(BOTH), zowe_mcp_enabled=False)
+    assert answer_tools.start_catalogue_with_reason(listed, None, offers) == (BOTH, None)
+    assert answer_tools.start_catalogue_with_reason(listed, None, offers[:-1]) == ((), "no_splunk_catalogue")
+    assert answer_tools.start_catalogue_with_reason(listed, None, offers[-1:]) == ((), "no_splunk_template")
+    model = ScriptedModel('{"done": true}')
+    await _run(model, Reads(), catalogue=("splunk_search",), splunk_offers=offers, settings=_splunk_settings())
+    assert "splunk_explore" not in str(model.calls[0]["messages"])
+
+
+def test_the_agent_and_the_gateway_agree_on_the_words_of_a_request() -> None:
+    from rosetta.gateways import splunk_catalogue
+    from rosetta.gateways import splunk_explore as at_gateway
+
+    assert (splunk_explore.FORMS, splunk_explore.KEYS) == (splunk_compose.FORMS, splunk_compose.KEYS)
+    assert (splunk_explore.TOOL, splunk_explore.REFUSED_PREFIX) == (at_gateway.TOOL_NAME, at_gateway.REFUSED_PREFIX)
+    assert splunk_explore.DESCRIPTION_MAX == splunk_catalogue.DESCRIPTION_MAX
+    assert splunk_explore.LEFT_OUT[0] in at_gateway.LEFT_LINE and splunk_explore.LEFT_OUT[1] in at_gateway.LEFT_UNKNOWN

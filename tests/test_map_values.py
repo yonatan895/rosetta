@@ -3378,7 +3378,7 @@ def test_zos_tool_and_prefix_rules_are_the_bridges_own():
 TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
 TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log, member_list, job_status, jes_spool_read (ADR-0017 D3); "
+                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore (ADR-0017 D3); "
                    "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read, member_list, job_status or jes_spool_read without "
                    "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
@@ -5152,3 +5152,17 @@ def test_the_research_start_up_rule_is_the_agents_over_rerank_candidates_batch_a
                 mismatches += model_config.research_mode_starts(
                     deadline, 30, rerank, timeout, candidates, batch) is not agent_starts
     assert (rows, mismatches) == (100, 0)
+
+
+def test_the_general_splunk_search_is_mapped_only_beside_the_fixed_one_and_with_a_catalogue(tmp_path):
+    lifted = {"ROUTE_TIMEOUT_S": "600", "TOOL_RESEARCH_DEADLINE_S": "301"}
+    both = {**lifted, "TOOL_RESEARCH_TOOLS": "splunk_search,splunk_explore"}
+    with pytest.raises(ValueError, match="names splunk_explore without a catalogue"):
+        _splunk_tool_config(tmp_path, **both)
+    doc = _smf_gateway_doc()
+    doc["backend"]["catalogue"] = {}
+    (tmp_path / "own.json").write_text(json.dumps(doc))
+    own = {"SPLUNK_GATEWAY_CONFIG_FILE": str(tmp_path / "own.json")}
+    assert _splunk_tool_config(tmp_path, **both, **own)["tools"] == ["splunk_search", "splunk_explore"]
+    with pytest.raises(ValueError, match="names splunk_explore without splunk_search"):
+        _splunk_tool_config(tmp_path, **lifted, **own, TOOL_RESEARCH_TOOLS="splunk_explore")

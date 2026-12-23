@@ -266,12 +266,12 @@ def audit_manuals_search(
 
 def audit_splunk_search(
     request_id: str, audit_tag: str, *, step: int, template: str, byte_count: int,
-    degraded: str | None,
+    degraded: str | None, tool: str = "splunk_search",
 ) -> None:
     """The audit record of one Splunk search of a tool-research turn (ADR-0017 D4): step,
     source, tool, the template's name, outcome, bytes and the tag. Parameter values stay out:
     they are in the gateway's own records under its rules, and no row is ever recorded."""
-    _audit(request_id, "live", ["splunk_search"], byte_count, degraded, targets=(template,),
+    _audit(request_id, "live", [tool], byte_count, degraded, targets=(template,),
            audit_tag=audit_tag, step=step, source="splunk")
 
 

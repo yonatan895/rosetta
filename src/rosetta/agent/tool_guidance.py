@@ -44,6 +44,7 @@ UNSENT: Final[Mapping[str, frozenset[str]]] = MappingProxyType({
     "job_status": frozenset({"invalid_request"}),
     "jes_spool_read": frozenset({"invalid_request", "names_held"}),
     **dict.fromkeys(("splunk_search", "read_file", "read_job_log"), frozenset({"invalid_arguments"})),
+    "splunk_explore": frozenset({"invalid_arguments", "request_refused"}),
 })
 
 NAMES_HEADING: Final = (
@@ -187,6 +188,10 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
         'splunk_search takes "template" and "parameters". Give exactly the parameters the '
         "template lists above, each inside what the template accepts: names exact and in upper "
         "case, whole numbers without quotes, a window within the template's limit."
+    ),
+    "splunk_explore": (
+        "That request was not in the form splunk_explore takes. Use only the keys listed for its form, a source written "
+        "exactly as listed, and values of letters, digits, blanks and _ . : # $ @ / = + - without a wildcard."
     ),
     "read_file": (
         'read_file takes "project" and "file_path", and optionally "ref", each exact: no '

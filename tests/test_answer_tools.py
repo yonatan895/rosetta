@@ -47,6 +47,7 @@ from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.images import ImageRead, TurnImages
 from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.prompt_frames import neutralize_frames
+from rosetta.agent.splunk_explore import ExploreOffer
 from rosetta.agent.user_message import conservative_tokens, derive_retrieval_query
 from rosetta.config import Settings
 from rosetta.gateways import gitlab as gitlab_gw
@@ -343,7 +344,7 @@ def test_ceilings_are_constants_and_settings_can_only_lower_them():
     assert dict(answer_tools.SOURCE_TOOLS) == {
         "dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
         "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-        "job_status": "zos", "jes_spool_read": "zos"}
+        "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk"}
     assert tuple(answer_tools.SOURCE_TOOLS) == config.TOOL_RESEARCH_TOOL_NAMES
     for table in (answer_tools.SOURCE_TOOLS, answer_tools.SOURCE_CALL_CEILINGS):
         assert isinstance(table, MappingProxyType)
@@ -1180,7 +1181,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.agent.answer", "rosetta.agent.answer_research",
         "rosetta.agent.answer_core", "rosetta.agent.core_ports",
         "rosetta.agent.live_state", "rosetta.agent.prompt_frames",
-        "rosetta.agent.splunk_tool", "rosetta.agent.gitlab_tool", "rosetta.agent.source_result",
+        "rosetta.agent.splunk_tool", "rosetta.agent.splunk_explore", "rosetta.agent.gitlab_tool", "rosetta.agent.source_result",
         "rosetta.agent.tool_guidance",   # the planner's fixed texts and the site's names
         "rosetta.agent.turn_record",   # the turn's record of each call (no call of its own)
         "rosetta.config", "rosetta.logs", "rosetta.ports",
@@ -1397,7 +1398,8 @@ def test_every_declared_tool_gets_its_sources_start_up_refusals(monkeypatch: pyt
 # own list, given unread (None) and empty, and what meets it. A source added to the table needs an
 # entry here, which is its decision; the manuals search is the agent's own retrieval.
 def _registrations(tool: str) -> dict[str, tuple[dict[str, object], tuple[dict[str, object], ...]]]:
-    offers = splunk_tool.offers_from_registered({"smf_failed_steps": {"properties": {"days": {"maximum": 30}}}})
+    offers = (*splunk_tool.offers_from_registered({"smf_failed_steps": {"properties": {"days": {"maximum": 30}}}}),
+              ExploreOffer("steps: Steps.", {"steps": frozenset({"job"})}))
     return {
         "zos": ({"registered": [tool]}, ({"registered": None}, {"registered": []})),
         "manuals": ({}, ()),

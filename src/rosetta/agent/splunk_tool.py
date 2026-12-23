@@ -25,7 +25,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from importlib import resources
-from typing import Any, ClassVar, Final
+from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from rosetta.agent.prompt_frames import (
     SPLUNK,
@@ -44,6 +44,9 @@ from rosetta.agent.source_result import (
     stated,
     utc_now,
 )
+
+if TYPE_CHECKING:
+    from rosetta.agent.splunk_explore import ExploreOffer
 
 TOOL: Final = "splunk_search"
 # Ceilings (ADR-0017 D2 sizes the calls; these bound one call's window and result). The window
@@ -276,7 +279,7 @@ class SiteOffer:
         return self.lag_s is not None and time_bounds(latest)[0] < self.lag_s
 
 
-type SplunkOffer = SmfOffer | SiteOffer
+type SplunkOffer = SmfOffer | SiteOffer | ExploreOffer
 
 
 def time_bounds(spec: str) -> tuple[int, int]:
@@ -398,22 +401,26 @@ def site_offer(name: str, entry: object) -> SiteOffer | None:
 def offers_from_listing(listing: Mapping[str, Mapping[str, Any]]) -> tuple[tuple[SplunkOffer, ...], int]:
     """The templates the gateway lists for the agent: the SMF templates as
     `offers_from_registered` reads them, then the site templates in the gateway's order, at most
-    SITE_MAX_TEMPLATES; and how many listed site templates are not offered (not representable,
-    or past that count). Fixed until restart by the caller."""
+    SITE_MAX_TEMPLATES, then the general search; and how many listed site templates are not offered
+    (not representable, or past that count). Fixed until restart by the caller."""
+    from rosetta.agent import splunk_explore
+
     smf_tools = {template["tool"] for template in _data_file()["templates"]}
     smf = offers_from_registered({name: entry.get("inputSchema") or {} for name, entry in listing.items()
                                   if name in smf_tools and isinstance(entry, Mapping)})
     sites: list[SiteOffer] = []
     refused = 0
     for name, entry in listing.items():
-        if name in smf_tools:
+        if name in smf_tools or name == splunk_explore.TOOL:
             continue
         offer = site_offer(name, entry)
         if offer is None or len(sites) >= SITE_MAX_TEMPLATES:
             refused += 1
         else:
             sites.append(offer)
-    return (*smf, *sites), refused
+    explore = splunk_explore.explore_offer(listing.get(splunk_explore.TOOL))
+    refused += splunk_explore.TOOL in listing and explore is None
+    return (*smf, *sites, *([] if explore is None else [explore])), refused
 
 
 def _data_file() -> dict[str, Any]:
@@ -517,20 +524,34 @@ def is_site_target(target: str) -> bool:
 
 def shown_target(target: str) -> str:
     """What the ledger, the prompts, the response and the audit line name of a call: a site
-    template's name and window, never a parameter value; an SMF target as it is."""
+    template's name and window, never a parameter value; an SMF target as it is; of a general
+    search what splunk_explore shows."""
+    from rosetta.agent import splunk_explore
+
+    if splunk_explore.is_explore_target(target):
+        return splunk_explore.shown(target)
     return " ".join(target.split(" ")[:3]) if is_site_target(target) else target
 
 
 def audit_name(target: str) -> str:
     """The audit line's name of a search: an SMF template's name, a site template's name and
-    window (ADR-0017 S13)."""
-    return shown_target(target) if is_site_target(target) else target.partition(" ")[0]
+    window (ADR-0017 S13), a general search's shown target."""
+    from rosetta.agent import splunk_explore
+
+    if is_site_target(target) or splunk_explore.is_explore_target(target):
+        return shown_target(target)
+    return target.partition(" ")[0]
 
 
 def site_window(target: str) -> str:
     """The stated window of a site template's search."""
     _, earliest, latest = (part.partition("=")[2] for part in target.split(" ")[:3])
     return f"the window from {earliest} to {latest}"
+
+
+def _template(name: object, offers: Sequence[SplunkOffer]) -> SmfOffer | SiteOffer | None:
+    """The offered template of this name; the general search is no template."""
+    return next((o for o in offers if isinstance(o, (SmfOffer, SiteOffer)) and o.name == name), None)
 
 
 def validated_target(args: Mapping[str, Any], offers: Sequence[SplunkOffer]) -> str | None:
@@ -541,7 +562,7 @@ def validated_target(args: Mapping[str, Any], offers: Sequence[SplunkOffer]) -> 
     if set(args) != {"template", "parameters"}:
         return None
     name, given = args["template"], args["parameters"]
-    offer = next((o for o in offers if o.name == name), None)
+    offer = _template(name, offers)
     if offer is None or not isinstance(given, dict):
         return None
     if isinstance(offer, SiteOffer):
@@ -561,10 +582,10 @@ def validated_target(args: Mapping[str, Any], offers: Sequence[SplunkOffer]) -> 
 
 def parse_target(
     target: str, offers: Sequence[SplunkOffer]
-) -> tuple[SplunkOffer, dict[str, Any]] | None:
+) -> tuple[SmfOffer | SiteOffer, dict[str, Any]] | None:
     """The offer and the gateway arguments of a canonical target, None for anything else."""
     name, _, rest = target.partition(" ")
-    offer = next((o for o in offers if o.name == name), None)
+    offer = _template(name, offers)
     if offer is None:
         return None
     pairs = [part.partition("=") for part in rest.split(" ")] if rest else []
@@ -712,6 +733,10 @@ class SplunkObservation(SourceResult):
 def failed(target: str, days: int, code: str, acquired_at: str | None = None) -> SplunkObservation:
     """The observation of a search that brought no rows: its fixed outcome for `code`. A site
     template's search is named by its name and window only."""
+    from rosetta.agent import splunk_explore
+
+    if splunk_explore.is_explore_target(target):
+        return splunk_explore.failed(target, code, acquired_at)
     outcome, known = stated(_OUTCOMES, code)
     site = is_site_target(target)
     return SplunkObservation(
@@ -736,6 +761,20 @@ def cut_short(target: str) -> SplunkObservation:
     return failed(target, target_days(target), "timeout")
 
 
+def kept_rows(rows: Sequence[object]) -> list[str]:
+    """The first rows as screened lines, within MAX_ROWS and MAX_BYTES."""
+    lines: list[str] = []
+    used = 0
+    for row in rows[:MAX_ROWS]:
+        line = screened(json.dumps(row, ensure_ascii=False, sort_keys=False))
+        size = len(line.encode("utf-8")) + 1
+        if used + size > MAX_BYTES:
+            break
+        lines.append(line)
+        used += size
+    return lines
+
+
 def observation_from_result(
     target: str, days: int, result: Mapping[str, Any], lag_s: int | None = None, counted: bool = False
 ) -> SplunkObservation:
@@ -753,15 +792,7 @@ def observation_from_result(
         return failed(target, days, "upstream_error", acquired)
     capped = bool(body.get("truncated")) or after.endswith(GATEWAY_ROW_CAP_LINE)
     no_step_ends = not rows and after.endswith(GATEWAY_STEP_ENDS_LINE)
-    lines: list[str] = []
-    used = 0
-    for row in rows[:MAX_ROWS]:
-        line = screened(json.dumps(row, ensure_ascii=False, sort_keys=False))
-        size = len(line.encode("utf-8")) + 1
-        if used + size > MAX_BYTES:
-            break
-        lines.append(line)
-        used += size
+    lines = kept_rows(rows)
     cut = capped or len(lines) < len(rows)
     if not rows:
         shown = f"No rows: not seen in the window ({site_window(target) if site else window_text(days)})."

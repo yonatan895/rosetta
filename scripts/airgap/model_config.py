@@ -1274,7 +1274,7 @@ def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
 # source that has them is covered by them.
 TOOL_RESEARCH_TOOL_SOURCES = {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
                               "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-                              "job_status": "zos", "jes_spool_read": "zos"}
+                              "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk"}
 TOOL_RESEARCH_TOOLS = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools with scenarios in the site qualification command (ADR-0017 D8, D10): a copy of
 # config.TOOL_RESEARCH_QUALIFIED_TOOLS, for the same reason (a test pins the two equal).
@@ -1460,6 +1460,23 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
                              "of SPLUNK_GATEWAY_CONFIG_FILE: the gateway refuses to start otherwise (ADR-0015 D2); "
                              "the value is not shown")
     return {"secretName": secret, "smf": smf}
+
+
+def _tool_research_explore(values: Mapping[str, str], tools: list[str]) -> None:
+    """splunk_explore beside splunk_search, whose guards it shares, and with a catalogue in the gateway's
+    configuration. What the catalogue holds is the gateway's to check (--check-catalogue)."""
+    if "splunk_search" not in tools:
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_explore without splunk_search: the general search is offered "
+                         "beside the fixed ones, whose checks it shares. Add splunk_search to TOOL_RESEARCH_TOOLS, or "
+                         "remove splunk_explore from it")
+    try:
+        catalogue = json.loads(_site_text("SPLUNK_GATEWAY_CONFIG_FILE", values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))["backend"]["catalogue"]
+    except (ValueError, KeyError, TypeError):
+        catalogue = None
+    if not isinstance(catalogue, dict):
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_explore without a catalogue: the general search may read only "
+                         "what backend.catalogue of SPLUNK_GATEWAY_CONFIG_FILE names. Write one "
+                         "(docs/team-tools.md#splunk-explore), or remove splunk_explore from TOOL_RESEARCH_TOOLS")
 
 
 def _tool_research_gitlab(values: Mapping[str, str], secret: str) -> None:
@@ -1703,6 +1720,8 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     operation_deadline = rule["tool_research_deadline_s"] or deadline
     if "splunk" in sources and not (paced_check and operation_deadline > OPERATION_DEADLINE_INTERIM_S):
         raise ValueError(TOOL_RESEARCH_SPLUNK_D6_REFUSAL)
+    if "splunk_explore" in tools:
+        _tool_research_explore(values, tools)
     if any(tool not in TOOL_RESEARCH_QUALIFIED_TOOLS for tool in tools):
         raise ValueError("TOOL_RESEARCH_TOOLS names a tool with no scenarios in the site qualification command "
                          "(ADR-0017 D8, D10): it cannot be listed until its scenarios exist; tool names are not "

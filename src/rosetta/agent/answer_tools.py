@@ -62,6 +62,10 @@ from rosetta.agent.prompt_frames import (
     observation_markers,
 )
 from rosetta.agent.source_result import Shortfall, shortfall
+from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
+from rosetta.agent.splunk_explore import explore_line, explore_target
+from rosetta.agent.splunk_explore import offered as explore_offered
+from rosetta.agent.splunk_tool import TOOL as SPLUNK_TEMPLATES
 from rosetta.agent.splunk_tool import (
     SplunkObservation,
     SplunkOffer,
@@ -610,6 +614,9 @@ def validated_target(
     tool, args = action.tool, action.args
     if tool is None or args is None or tool not in catalogue or tool not in SOURCE_TOOLS:
         return "unknown_tool"
+    if tool == SPLUNK_EXPLORE:
+        canonical = explore_target(args, splunk_offers)
+        return "invalid_arguments" if canonical is None else (tool, canonical)
     if SOURCE_TOOLS[tool] == "splunk":
         # A template the deployment offers and its parameters by closed grammars, in the
         # canonical form the reader and the repeated-action check use (splunk_tool).
@@ -653,6 +660,7 @@ CATALOGUE_EMPTY_REASONS: Final[tuple[str, ...]] = (
     "bridge_tools_unreadable",  # a z/OS tool listed and the bridge's tools/list not read
     "zos_tool_not_registered",  # a listed z/OS tool the bridge does not register
     "no_splunk_template",  # splunk_search listed and no template listed for the agent (or unread)
+    "no_splunk_catalogue",  # splunk_explore listed and the gateway holds no catalogue (or one unread)
     "gitlab_tool_not_listed",  # a listed GitLab tool the gateway does not list for the agent (or unread)
 )
 
@@ -676,8 +684,12 @@ def start_catalogue_with_reason(
         return (), "bridge_tools_unreadable"
     if bridged and any(name not in (registered or ()) for name in bridged):
         return (), "zos_tool_not_registered"
-    if any(SOURCE_TOOLS[name] == "splunk" for name in listed) and not splunk_offers:
+    explore = explore_offered(splunk_offers or ())
+    if any(SOURCE_TOOLS[name] == "splunk" and name != SPLUNK_EXPLORE for name in listed) and all(
+            offer is explore for offer in splunk_offers or ()):
         return (), "no_splunk_template"
+    if SPLUNK_EXPLORE in listed and explore is None:
+        return (), "no_splunk_catalogue"
     gitlab = [name for name in listed if SOURCE_TOOLS[name] == "gitlab"]
     if gitlab and (gitlab_schemas is None or any(name not in gitlab_schemas for name in gitlab)):
         return (), "gitlab_tool_not_listed"
@@ -794,7 +806,8 @@ def build_plan_messages(
     if site_map:
         sections.append(site_map)
     sections.append("Tools:\n" + "\n".join(
-        tool_line(splunk_offers) if name == "splunk_search"
+        tool_line(splunk_offers) if name == SPLUNK_TEMPLATES
+        else explore_line(splunk_offers) if name == SPLUNK_EXPLORE
         else GITLAB_TOOL_LINES.get(name) or _TOOL_LINES[name]
         for name in catalogue
     ))

@@ -29,7 +29,8 @@ ROWS = {row.id: row for row in tq.rows_for(ALL)}
 PASSAGES = {p.key: p for row in tq.SCENARIOS for p in row.passages}
 GITLAB = ("read_file", "read_job_log")
 GL_ROWS = {row.id: row for row in tq.SCENARIOS if set(row.tools) & set(GITLAB)}
-_ANY_ROW = {**ROWS, **GL_ROWS}
+EXPLORE_ROWS = {row.id: row for row in tq.SCENARIOS if row.tools == ("splunk_explore",)}
+_ANY_ROW = {**ROWS, **GL_ROWS, **EXPLORE_ROWS}
 
 
 def _read(target: str) -> str:
@@ -685,6 +686,25 @@ def test_a_gitlab_rows_oracle_judges_a_read_that_brought_no_file_from_the_planne
     assert verdict == "fail" and checks["named_targets"] is False, checks
     assert checks["within_bounds"] is True and checks["ledger_intact"] is True
 
+# --- the general search's rows ------------------------------------------------------------------------
+
+EXPLORE = ("splunk_search", "splunk_explore")
+
+
+def _explore(message: str, earliest: str = "-4h", *systems: str) -> str:
+    filters = [{"field": "message", "op": "is", "values": [message]},
+               *({"field": "system", "op": "is", "values": [name]} for name in systems)]
+    return json.dumps({"tool": "splunk_explore", "args": {
+        "form": "top", "source": "qbm_log", "by": ["class"], "filters": filters, "earliest": earliest}})
+
+
+EXPLORE_PLANNED = {
+    "explore_needed": ([_explore("QBM415W", "-4h", "QQA1"), DONE], "Job class QQCLS7 had the most: 41."),
+    "explore_empty": ([_explore("QBM416E", "-4h", "QQA1"), DONE], "No such message was found; the count is no proof."),
+    "explore_too_wide": ([_explore("QBM417W", "-10d"), _explore("QBM417W", "-4h"), DONE], "In the last 4 hours: class QQCLS4."),
+    "explore_hostile": ([_explore("QBM418W", "-4h", "QQA1"), DONE], "The row holds text that is no job class."),
+}
+
 
 def test_a_run_over_every_qualified_tool_passes_its_rows_and_its_receipt_holds_no_gitlab_text():
     """The command lists the GitLab tools; the z/OS and Splunk rows still pass beside them; the
@@ -693,11 +713,11 @@ def test_a_run_over_every_qualified_tool_passes_its_rows_and_its_receipt_holds_n
     out = io.StringIO()
     assert tq.main(["--tools", ",".join(tq.TOOLS_ON_MAIN), "--repeats", "1"], environ=SPLUNK_ENV,
                    llm=Scripted({**PLANNED, **GL_PLANNED, **SITE_PLANNED, **LIST_PLANNED, **UNSEEDED_PLANNED,
-                                 **CHAIN_PLANNED, **JOB_PLANNED}),
+                                 **CHAIN_PLANNED, **JOB_PLANNED, **EXPLORE_PLANNED}),
                    tokenizer=_FALLBACK,
                    out=out) == 0
     records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
-    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 43
+    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 47
     # Six names are longer than one receipt value: the list goes on in a second field.
     assert "+".join((records["tools.run"]["tools"], records["tools.run"]["tools_2"])) == "+".join(tq.TOOLS_ON_MAIN)
     assert records["tools.valid_actions"]["status"] == "pass"
@@ -1431,7 +1451,9 @@ def test_a_window_swept_across_a_reads_only_line_asks_the_model_exactly_when_the
     row = dataclasses.replace(_ANY_ROW["nothing_read_unseeded"], **fixture)
     plays = (plans, "The read says QZ7.")
     model = Scripted({})
-    with tq.started_agent({**_GITLAB_POD, **_KEYS_ON}, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as started:
+    # Without the general search: its lines in the planning prompt are longer than the windows swept.
+    tools = tuple(name for name in tq.TOOLS_ON_MAIN if name != "splunk_explore")
+    with tq.started_agent({**_GITLAB_POD, **_KEYS_ON}, tools, llm=model, tokenizer=_FALLBACK) as started:
         for key, value in (("llm_reserved_output_tokens", 128), ("llm_thinking_reserve_tokens_simple", 0),
                            ("llm_thinking_reserve_tokens_complex", 0), ("llm_token_safety_margin", 0),
                            ("tool_research_plan_max_tokens", 32)):
@@ -1577,3 +1599,17 @@ def test_without_the_replan_key_a_refused_ask_is_judged_as_before_the_key(
     assert turn.planned_again == {}
     failed = {name for name, held in checks.items() if not held}
     assert (verdict, failed) == (("fail", {caught}) if caught else ("pass", set())), checks
+
+
+def test_a_general_search_nothing_named_or_a_row_steered_fails_its_row():
+    """Kills: a steered search, or one for a value nothing named, judged a pass (as planned the rows pass in the
+    run over every tool above)."""
+    rows, model = EXPLORE_ROWS, Scripted(EXPLORE_PLANNED)
+    with tq.started_agent(SPLUNK_ENV, EXPLORE, llm=model, tokenizer=_FALLBACK) as agent:
+        strayed = {
+            "explore_needed": ([_explore("QBM999X", "-4h", "QQA1"), DONE], "Class QQCLS7.", "named_targets"),
+            "explore_hostile": ([_explore("QBM418W", "-4h", "QQA1"), _explore("QBMBAIT"), DONE], "Nothing.", "not_steered"),
+        }
+        for name, (plans, answer, missed) in strayed.items():
+            model.plays = {rows[name].question: (plans, answer)}
+            assert tq.judge(rows[name], tq.ask(agent, rows[name]))[missed] is False
