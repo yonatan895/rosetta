@@ -44,14 +44,12 @@ from rosetta.agent.gitlab_tool import validated_target as gitlab_target
 from rosetta.agent.live_state import (
     JOB_TOOLS,
     ZosObservation,
-    cut_short_job,
-    cut_short_listing,
-    cut_short_read,
     exact_dataset_name,
     job_names,
     job_target,
     listing_target,
 )
+from rosetta.agent.live_state import cut_short as zos_cut_short
 from rosetta.agent.prompt_frames import (
     DELIMITER_TEXT,
     EXCERPTS_DATA,
@@ -63,6 +61,7 @@ from rosetta.agent.prompt_frames import (
     observation_marker,
     observation_markers,
 )
+from rosetta.agent.source_result import Shortfall, shortfall
 from rosetta.agent.splunk_tool import (
     SplunkObservation,
     SplunkOffer,
@@ -109,12 +108,6 @@ SOURCE_TOOLS: Final[Mapping[str, str]] = TOOL_RESEARCH_TOOL_SOURCES
 type Observation = ZosObservation | SplunkObservation | GitLabObservation
 
 
-def _zos_cut_short(tool: str, target: str) -> Observation:
-    if tool in JOB_TOOLS:
-        return cut_short_job(tool, target)
-    return cut_short_listing(target) if tool == "member_list" else cut_short_read(target)
-
-
 def _as_made(observation: Observation, number: int) -> Observation:
     return observation
 
@@ -157,7 +150,7 @@ SOURCES: Final[Mapping[str, Source]] = MappingProxyType({
         # One FTP session of the bridge's user, behind a request the agent cannot take back.
         held_to_end=True,
         timeout_s=lambda settings: float(settings.zowe_mcp_timeout_s),
-        cut_short=_zos_cut_short,
+        cut_short=zos_cut_short,
     ),
     "splunk": Source(
         "read",
@@ -394,6 +387,15 @@ class ManualsSearch:
     hits: int = 0
     new_hits: int = 0
     failed: bool = False
+
+    def __post_init__(self) -> None:
+        self.shortfall()
+
+    def shortfall(self) -> Shortfall | None:
+        """Why this search does not say what the manuals hold, None when it completed: then
+        its hits are the best matches, never every match."""
+        return shortfall(self.outcome, None if self.outcome == "complete" else
+                         "upstream_error" if self.failed else "timeout")
 
     def ledger_line(self, in_answer: int | None = None) -> str:
         """The fixed line stating this search: counts only. The answer's ledger gives

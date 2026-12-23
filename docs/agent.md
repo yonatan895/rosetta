@@ -2939,11 +2939,13 @@ admitted turn may use),
 search call in the request's own scope, its failure mapping, the hit merge) and
 `app._StepFrames` (the steps a stream states as they start and end),
 `agent/splunk_tool.py` (the Splunk search's templates as offered, parameter grammar,
-canonical target, observation, frame and ledger line), `agent/splunk_gateway.py` (the
-agent's gateway client and one search), `app._splunk_search` (the audited call),
+canonical target, observation, frame and ledger line), `agent/splunk_gateway.py` (one search
+and the codes it can end with), `app._splunk_search` (the audited call),
 `agent/gitlab_tool.py` (the GitLab reads' argument check against the gateway's listed schema,
 path grammar, canonical target, bounds, observation, frame and ledger line),
-`agent/gitlab_gateway.py` (the agent's GitLab gateway client and one read),
+`agent/gitlab_gateway.py` (one read and the codes it can end with), `agent/gateway_client.py`
+(the one client of both gateways), `agent/source_result.py` ([what every source call
+states](#source-result)),
 `app._gitlab_read` (the audited call) and `agent/earlier_reads.py` (the earlier-reads
 list: what history it reads and the grammar it accepts).
 
@@ -4035,6 +4037,22 @@ trap queries stay on the manuals path.
     `upstream_error`). `not_text` and `not_online` come only from a bridge
     with `MCP_DATASET_ATTRIBUTES` on. `partial` and `no_target` are not produced by a
     single planned read.
+    <a id="source-result"></a>The words are one closed type for the z/OS,
+    Splunk, GitLab and manuals-search results (`source_result.Outcome`): a
+    result with any other word, a cut without the code of what cut it, or a
+    call without an answer and without a code cannot be built. A code the
+    agent does not know, or one that is no word, is `upstream_error`, and a cut a
+    bridge or gateway states in words the agent does not know is a cut.
+  - *Completeness:* `shortfall` states why a result does not support "none",
+    "all" or a count, None when it is the whole of what was asked: cut at a row
+    or byte limit or to fit the prompt; timed out, busy, refused, not found,
+    failed or not made; late data or no proof (a Splunk search inside its
+    data's lag, one that counts indexed fields only, or a site with no step
+    end); held back. The last is a z/OS or GitLab job log its bridge or gateway
+    shortened and a member listing with unreadable directory lines: their
+    outcome still reads `complete`, and only a line in the text says that part is
+    missing. No prompt, answer or log shows `shortfall`; a sentence that does is
+    the maintainer's to approve.
   - *Prompt:* a read that returned text adds the z/OS Observation Protocol to
     the system prompt and one context block before the question: a header
     with target, `acquired_at` and outcome, then the text between

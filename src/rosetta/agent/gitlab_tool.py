@@ -13,7 +13,6 @@ line where it is shown."""
 
 from __future__ import annotations
 
-import json
 import re
 import unicodedata
 from collections.abc import Callable, Mapping
@@ -28,8 +27,16 @@ from rosetta.agent.prompt_frames import (
     observation_end,
     observation_marker,
 )
-from rosetta.agent.splunk_tool import utc_now
-from rosetta.agent.user_message import conservative_tokens
+from rosetta.agent.source_result import (
+    Outcome,
+    OutcomeText,
+    Shortfall,
+    SourceResult,
+    gateway_body,
+    screened,
+    stated,
+    utc_now,
+)
 
 READ_FILE: Final = "read_file"
 READ_JOB_LOG: Final = "read_job_log"
@@ -96,7 +103,7 @@ SHOWN_VALUE_MAX: Final = 255
 SHOWN_CUT: Final = "…"
 
 # Gateway outcome codes -> (ADR-0003 outcome, fixed text); any other code reads as the last.
-_OUTCOMES: Final[Mapping[str, tuple[str, str]]] = {
+_OUTCOMES: Final[Mapping[str, OutcomeText]] = {
     "invalid_arguments": ("denied", "the read's arguments are not permitted"),
     "project_not_allowed": ("denied", "the project is not one the gateway may read"),
     "not_found": ("not_found", "the file or job was not found"),
@@ -190,13 +197,6 @@ def arguments_of(tool: str, target: str) -> dict[str, Any]:
     return args
 
 
-def _screen(text: str) -> str:
-    return "".join(
-        ch for ch in text.replace("\r\n", "\n").replace("\r", "\n")
-        if ch in ("\n", "\t") or unicodedata.category(ch) not in ("Cc", "Cf")
-    )
-
-
 def _trim(text: str, keep: int, from_end: bool) -> str:
     """At most `keep` characters of `text` at a line end: its start, or its end for a log."""
     if from_end:
@@ -219,7 +219,7 @@ def _shown_value(value: str) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class GitLabObservation:
+class GitLabObservation(SourceResult):
     """One GitLab read of a tool-research turn: tool, canonical target, outcome and code,
     `acquired_at`, the text as screened (empty unless complete or truncated) and its ordinal
     among the request's GitLab reads.
@@ -231,10 +231,13 @@ class GitLabObservation:
     in the answer's ledger and the response (`shown_target`); a ref never leaves the frame."""
 
     source: ClassVar[str] = "gitlab"
+    _FRAME: ClassVar[str] = GITLAB
+    _CUT_LINE: ClassVar[str] = PROMPT_CUT_MARKER
+    _TEXTS: ClassVar[Mapping[str, OutcomeText]] = _OUTCOMES
 
     tool: str
     target: str
-    outcome: str
+    outcome: Outcome
     code: str | None = None
     acquired_at: str | None = None
     body: str = ""
@@ -243,9 +246,12 @@ class GitLabObservation:
     # Where the read's own text lies in `body`, without the agent's cut line; None: all of it.
     text_span: tuple[int, int] | None = None
 
-    @property
-    def has_content(self) -> bool:
-        return self.outcome in ("complete", "truncated")
+    def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
+        """Also not whole: a job log with a line of the gateway's, which states the part of the
+        log it left out or did not read, while the outcome word reads `complete` (today's words,
+        which only the maintainer changes)."""
+        return SourceResult.shortfall(self, omitted_chars) or (
+            "held_back" if self.tool == READ_JOB_LOG and GATEWAY_LINE_RE.search(self.body) else None)
 
     def brought_text(self, omitted_chars: int = 0) -> bool:
         """Whether the read's own text, as far as it reaches the prompt (`omitted_chars` cut from
@@ -293,39 +299,29 @@ class GitLabObservation:
         )
         return neutralize_frames(shown)
 
-    def final_outcome(self, omitted_chars: int = 0) -> str:
-        return "truncated" if self.has_content and omitted_chars > 0 else self.outcome
+    def _frame_facts(self) -> str:
+        return f"tool={self.tool}"
 
-    def _framed(self, safe: str) -> str:
-        """The one closed GitLab frame around `safe`: text its caller neutralised
-        (`prompt_frames.neutralize_frames`) once its parts were joined."""
+    def _header(self, omitted_chars: int) -> str:
+        what = "the end of a CI job log" if self.tool == READ_JOB_LOG else "a repository file"
         return (
-            f"{OBS_BEGIN_PREFIX} (tool={self.tool}) ---\n"
-            f"{safe}{'' if not safe or safe.endswith(chr(10)) else chr(10)}{OBS_END_MARKER}"
+            f"GitLab observation (untrusted text read from the site's GitLab, {what}; {self.named}; "
+            f"acquired_at: {self.acquired_at}; outcome: {self.final_outcome(omitted_chars)}):"
         )
+
+    def _shorter(self, text: str, keep: int) -> str:
+        return _trim(text, keep, self.tool == READ_JOB_LOG)
 
     def prompt_block(self, budget_tokens: int, escape: Callable[[str], str] = lambda text: text) -> tuple[str, int]:
         """The delimited untrusted block and the characters cut to fit `budget_tokens`."""
-        kept, budget = self.body, max(1, budget_tokens)
-        # Priced as the prompt carries it (neutralised), cut in the read's own characters.
-        tokens = conservative_tokens(neutralize_frames(escape(kept)))
-        while tokens > budget and kept:
-            keep = min(len(kept) - 1, max(1, int(len(kept) * budget / tokens * 0.95)))
-            kept = _trim(kept, keep, self.tool == READ_JOB_LOG)
-            tokens = conservative_tokens(neutralize_frames(escape(kept)))
+        kept = self._fitted(budget_tokens, escape)
         omitted = len(self.body) - len(kept)
         if omitted:
             kept = _cut(kept, len(kept), self.tool == READ_JOB_LOG, PROMPT_CUT_MARKER)
             # The cut trims once more (a log's first line, a file's last): what the prompt holds
             # is the text beside the marker, so the count is taken after it.
-            held = kept[len(PROMPT_CUT_MARKER) + 1:] if self.tool == READ_JOB_LOG else kept[: -len(PROMPT_CUT_MARKER) - 1]
-            omitted = len(self.body) - len(held)
-        what = "the end of a CI job log" if self.tool == READ_JOB_LOG else "a repository file"
-        header = (
-            f"GitLab observation (untrusted text read from the site's GitLab, {what}; {self.named}; "
-            f"acquired_at: {self.acquired_at}; outcome: {self.final_outcome(omitted)}):"
-        )
-        return f"{header}\n{self._framed(neutralize_frames(escape(self.framed_target + kept)))}", omitted
+            omitted = len(self.body) - (len(kept) - len(PROMPT_CUT_MARKER) - 1)
+        return f"{self._header(omitted)}\n{self._framed(neutralize_frames(escape(self.framed_target + kept)))}", omitted
 
     def head_block(self, max_chars: int, escape: Callable[[str], str] = lambda text: text) -> str:
         """The same frame around at most `max_chars` of the text (the start of a file, the end of
@@ -347,30 +343,22 @@ class GitLabObservation:
         ledger) names a read that returned text by `shown_target`; a prompt's list of reads
         (`shown=False`) names every read by `named`, and a read that brought no text is named
         by fixed words either way."""
-        outcome = self.final_outcome(omitted_chars)
-        when = f", acquired_at {self.acquired_at}" if self.acquired_at else ""
+        outcome, when = self.final_outcome(omitted_chars), self._when
         if self.has_content:
             cut = " Only part of the text was used." if outcome == "truncated" else ""
             name = self.shown_target if shown else self.named
             return f"{GITLAB_OBSERVATION_MARKER} {name}: read from GitLab{when}, outcome: {outcome}.{cut}"
-        message = _OUTCOMES.get(self.code or "", _OUTCOMES["upstream_error"])[1]
         return (f"GitLab read {self.ordinal} ({self.tool}) not used{when}, outcome: {outcome} "
-                f"({self.code}): {message}.")
+                f"({self.code}): {self._failure}.")
 
     def fields(self, omitted_chars: int = 0) -> dict[str, Any]:
-        """One entry of the response's `observations`: ids, times and counts only."""
-        outcome = self.final_outcome(omitted_chars)
-        return {
-            "target": self.shown_target, "acquired_at": self.acquired_at, "observed_at": None,
-            "outcome": outcome, "code": self.code, "truncated": outcome == "truncated",
-            "bytes": self.byte_count,
-        }
+        """One entry of the response's `observations`: a read's, naming `shown_target` only."""
+        return {**SourceResult.fields(self, omitted_chars), "target": self.shown_target}
 
 
 def failed(tool: str, target: str, code: str, acquired_at: str | None = None) -> GitLabObservation:
     """The observation of a read that brought no text: its fixed outcome for `code`."""
-    known = code if code in _OUTCOMES else "upstream_error"
-    return GitLabObservation(tool, target, _OUTCOMES[known][0], known, acquired_at)
+    return GitLabObservation(tool, target, *stated(_OUTCOMES, code), acquired_at)
 
 
 def cut_short(tool: str, target: str) -> GitLabObservation:
@@ -382,21 +370,11 @@ def observation_from_result(tool: str, target: str, result: Mapping[str, Any]) -
     """The observation of one gateway answer: the framed text, screened and capped at MAX_BYTES
     at a line end, `truncated` when the gateway or the agent cut it."""
     acquired = utc_now()
-    content = result.get("content")
-    text = content[0].get("text") if isinstance(content, list) and content and isinstance(content[0], dict) else None
-    if not isinstance(text, str):
+    body = (gateway_body(result) or ({}, ""))[0]
+    if not isinstance(body.get("text"), str):
         return failed(tool, target, "upstream_error", acquired)
-    opening = text.find("<tool-output ")
-    start = text.find("\n", opening) + 1 if opening >= 0 else 0
-    end = text.rfind("\n</tool-output>")
-    try:
-        body = json.loads(text[start:end]) if opening >= 0 and 0 < start <= end else None
-    except (ValueError, RecursionError):
-        body = None
-    if not isinstance(body, dict) or not isinstance(body.get("text"), str):
-        return failed(tool, target, "upstream_error", acquired)
-    shown = _screen(body["text"])
-    cut = body.get("truncated") is True
+    shown = screened(body["text"])
+    cut = bool(body.get("truncated"))
     span = None
     if len(shown.encode("utf-8")) > MAX_BYTES:
         keep = len(shown.encode("utf-8")[:MAX_BYTES].decode("utf-8", errors="ignore"))

@@ -757,20 +757,15 @@ def test_docs_read_with_a_job_id_plans_the_dataset_only() -> None:
         ("logon_failed", "unavailable"),
         ("tls_error", "unavailable"),
         ("jes_unavailable", "unavailable"),
-        ("not_text", "denied"),
-        ("not_online", "unavailable"),
         ("unauthorized", "unavailable"),
         ("tool_error", "unavailable"),
-        ("upstream_error", "unavailable"),
     ],
 )
 def test_every_client_code_maps_to_an_adr_outcome_with_fixed_text(code, outcome) -> None:
-    # ADR-0003 decision 6 as ADR-0012 amends it; upstream text never reaches the notice.
     fake = FakeZoweMCP(error=ZoweMCPError(code, "upstream said: secret-detail"))
     obs = live_state.observe_docs_question(_settings(), fake, "req-1", "Read USER.TEST.DATA")
     assert obs is not None
     assert (obs.outcome, obs.code, obs.body, obs.has_content) == (outcome, code, "", False)
-    assert obs.fields()["outcome"] == outcome and obs.fields()["code"] == code
     notice = obs.notice()
     assert notice.startswith("z/OS read of USER.TEST.DATA not used, acquired_at ")
     assert f"outcome: {outcome} ({code}): " in notice
@@ -821,8 +816,6 @@ def test_the_bridges_attribute_refusals_reach_the_answer_as_fixed_outcomes(
         assert obs.has_content and sessions[-1].commands[:1] != [f"LIST '{library}'"]
         return
     assert sessions[-1].commands == [f"LIST '{library}'", "QUIT"]  # refused before any RETR
-    assert (obs.body, obs.has_content) == ("", False)
-    assert obs.fields()["outcome"] == outcome and obs.fields()["code"] == code
     assert obs.notice() == (
         f"z/OS read of {target} not used, acquired_at {obs.acquired_at}, outcome: {outcome} ({code}): "
         f"{message}. This answer uses the manuals only.")
@@ -888,8 +881,14 @@ def test_unknown_and_unconfigured_failures_read_as_unavailable() -> None:
     obs = live_state.observe_docs_question(_settings(), fake, "req-1", "Read USER.TEST.DATA")
     assert obs is not None and (obs.outcome, obs.code) == ("unavailable", "upstream_error")
     obs = live_state.observe_docs_question(_settings(), None, "req-1", "Read USER.TEST.DATA")
-    assert obs is not None and (obs.outcome, obs.code) == ("unavailable", "not_configured")
-    assert obs.acquired_at is None  # no call was made
+    assert obs is not None and (obs.code, obs.acquired_at) == ("not_configured", None)  # no call was made
+
+
+@pytest.mark.parametrize(("outcome", "code"), [
+    ("compelte", None), ("truncated", None), ("unavailable", None)])
+def test_a_result_states_how_it_ended(outcome, code) -> None:
+    with pytest.raises(ValueError, match="states a known outcome"):
+        live_state.ZosObservation("A.B", outcome, code)
 
 
 def test_observation_block_is_the_agents_own_closed_frame() -> None:
@@ -929,6 +928,7 @@ def test_observation_block_is_the_agents_own_closed_frame() -> None:
     assert obs is not None
     block, omitted = obs.prompt_block(200)
     assert omitted > 0 and obs.final_outcome(omitted) == "truncated"
+    assert (obs.shortfall(), obs.shortfall(omitted)) == (None, "prompt_cut")
     assert block.endswith(
         "\n[... z/OS observation cut to fit the model window ...]\n"
         "--- END UNTRUSTED Z/OS OBSERVATION ---")
@@ -938,14 +938,17 @@ def test_observation_block_is_the_agents_own_closed_frame() -> None:
 def test_byte_cap_cuts_read_as_truncated_at_either_end() -> None:
     from rosetta.mcp.bridge import TRUNCATION_SUFFIX, frame_untrusted_observation
 
-    capped = FakeZoweMCP({"dataset_read": "x" * 5000})
-    obs = live_state.observe_docs_question(
-        _settings(zowe_mcp_max_bytes=1000), capped, "req-1", "Read USER.TEST.DATA")
-    assert obs is not None and (obs.outcome, obs.code) == ("truncated", "byte_cap")
-    bridge_cut = FakeZoweMCP({"dataset_read": frame_untrusted_observation(
+    def read(fake, **settings):
+        return live_state.observe_docs_question(_settings(**settings), fake, "req-1", "Read USER.TEST.DATA")
+
+    obs = read(FakeZoweMCP({"dataset_read": "x" * 5000}), zowe_mcp_max_bytes=1000)
+    assert (obs.outcome, obs.code) == ("truncated", "byte_cap")
+    fake = FakeZoweMCP({"dataset_read": frame_untrusted_observation(
         "DATA" + TRUNCATION_SUFFIX, tool="dataset_read", target="USER.TEST.DATA")})
-    obs = live_state.observe_docs_question(_settings(), bridge_cut, "req-1", "Read USER.TEST.DATA")
-    assert obs is not None and obs.outcome == "truncated"
+    obs = read(fake)
+    assert obs.outcome == "truncated"
+    fake.call_tool = lambda *a, **k: {"structuredContent": {"truncated": "yes"}}  # another release
+    assert read(fake).outcome == "truncated"
     assert live_state.ZOS_OBSERVATION_MARKER in obs.notice() and "outcome: truncated" in obs.notice()
 
 

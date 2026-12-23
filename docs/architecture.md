@@ -298,6 +298,8 @@ src/rosetta/
     cites.py          # Citation shape validation & extraction
     metrics.py        # Prometheus counters/gauges (opt-in /metrics)
     live_state.py     # Zowe live-state routing/fetch and the Docs-path observation (ADR-0003, ADR-0012, default-off)
+    source_result.py  # Closed outcomes, completeness and common part of the z/OS, Splunk and GitLab observations
+    gateway_client.py # The one HTTP client of the Splunk and GitLab gateways
     zowe_mcp.py       # Zowe MCP client (read-only tools; mock backend for sim)
     chat_turn.py      # One active-user boundary for chat routes, retrieval and prompts
     chat_topic.py     # Which earlier message a follow-up is about (off by default)
