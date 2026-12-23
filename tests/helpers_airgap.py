@@ -104,6 +104,19 @@ def copy_rule_modules(tree: Path) -> None:
         shutil.copy(path, tree / "src" / "rosetta" / rel)
 
 
+# model_config.py with every module it imports: the least a tree holds whose scripts read the operator's
+# settings. A checkout has all of them; a test that builds only a part of one takes them from here.
+MODEL_CONFIG_FILES = ("scripts/airgap/model_config.py", "scripts/airgap/tunables.py", "scripts/airgap/limits_file.py",
+                      "scripts/airgap/models_file.py", "src/rosetta/limits.py")
+
+
+def copy_repo_files(tree: Path, *paths: str) -> None:
+    """These files of the repository at the same places of `tree`."""
+    for path in paths:
+        (tree / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / path, tree / path)
+
+
 def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
     """Create bin/ + scripts/airgap/ and copy the named scripts from the repo."""
     (tmp_path / "bin").mkdir(exist_ok=True)
@@ -119,15 +132,13 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
         # resolve_observability evaluates the values mapper's decisions;
         # validate.sh and config.sh invoke config_tool.py and operator_keys.py.
         # release_fact reads MANIFEST.txt and SHA256SUMS through release_facts.py.
-        scripts = [*scripts, "model_config.py", "map_values.py", "operator_keys.py", "config_tool.py",
-                   "site_eval_arms.py", "tunables.py", "release_facts.py", "models_file.py", "models.schema.json",
-                   "env_file.py", "limits_file.py"]
+        copy_repo_files(tmp_path, *MODEL_CONFIG_FILES)
+        scripts = [*scripts, "map_values.py", "operator_keys.py", "config_tool.py", "site_eval_arms.py",
+                   "release_facts.py", "models.schema.json", "env_file.py"]
         # site_eval_arms.py loads the arms grammar and allow-list from the package, by path.
         (tmp_path / "src" / "rosetta" / "eval").mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / "src" / "rosetta" / "eval" / "site_arms.py",
                     tmp_path / "src" / "rosetta" / "eval" / "site_arms.py")
-        # limits_file.py loads the table of limits so.
-        shutil.copy(REPO / "src" / "rosetta" / "limits.py", tmp_path / "src" / "rosetta" / "limits.py")
         # model_config.py runs the Splunk gateway's own rules for its file and reads its site field-name rule.
         (tmp_path / "src" / "rosetta" / "gateways").mkdir(parents=True, exist_ok=True)
         for name in ("config_file.py", "splunk_file.py", "splunk_catalogue.py", "smf_templates.json"):

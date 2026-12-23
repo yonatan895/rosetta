@@ -18,8 +18,10 @@ from scripts.airgap import image_manifest
 
 from tests.helpers_airgap import (
     GAP_MANIFEST_LINES,
+    MODEL_CONFIG_FILES,
     REPO,
     copy_gap_tools,
+    copy_repo_files,
     gap_release_anchor,
     gap_release_key,
     gen_other_pub,
@@ -274,10 +276,8 @@ def test_load_succeeds_from_the_parent_dir_and_an_explicit_bundle_dir(load_tree)
     subdir = tmp_path / "clone-dir"
     subdir.mkdir()
     copy_task_tools(subdir)
-    (subdir / "scripts" / "airgap").mkdir(parents=True)
-    for f in ("common.sh", "load.sh", "image_identity.sh", "image_manifest.py", "model_config.py",
-              "tunables.py", "release_facts.py", "env_file.py"):
-        shutil.copy(REPO / "scripts" / "airgap" / f, subdir / "scripts" / "airgap" / f)
+    copy_repo_files(subdir, *MODEL_CONFIG_FILES, *(f"scripts/airgap/{name}" for name in (
+        "common.sh", "load.sh", "image_identity.sh", "image_manifest.py", "release_facts.py", "env_file.py")))
     env = {"PATH": system_path(tmp_path / 'bin'), "SKOPEO_LOG": str(skopeo_log),
            "SKOPEO_STATE": str(tmp_path / "skopeo-state"), "IMAGE_SHA": IMAGE_SHA,
            "INTERNAL_REGISTRY": "reg.internal:5000", "SNEAKERNET_TRUSTED_PUB": str(release_anchor())}

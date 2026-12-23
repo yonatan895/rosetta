@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 from typing import ClassVar
 
+from tests.helpers_airgap import MODEL_CONFIG_FILES, copy_repo_files
 from tests.helpers_simulator import prepare_simulator
 
 REPO = Path(__file__).resolve().parents[1]
@@ -1363,8 +1364,7 @@ class TaskContractsTests(unittest.TestCase):
         from scripts.airgap.model_config import RETIRED_KEYS
 
         self.make_airgap_fixtures({})
-        for module in ("model_config.py", "tunables.py"):  # the second is the first's sibling import
-            shutil.copy(REPO / "scripts/airgap" / module, self.root / "scripts/airgap" / module)
+        copy_repo_files(self.root, *MODEL_CONFIG_FILES)
         self.recorder_env = {"RECORDER_LOG": str(self.log)}
         for script in self.AIRGAP_STAGES.values():
             (self.root / "scripts/airgap" / script).write_text(
