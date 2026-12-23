@@ -948,11 +948,12 @@ the deploy goes away. Unset, nothing differs: the same Helm commands and no new 
   `ARGOCD_PROJECT` needs the way back first.
 - **Way back to Helm**, from the workspace. The pods keep running, and volumes and keys stay. If the first command
   prints a finalizer, stop: with one, a deletion can take the objects with it. The block may be run again.
+  Leave `,servicemonitor` out of `kinds` only if no deploy of this namespace ever had `METRICS_ENABLED=true`.
 
   ```sh
   : "${NAMESPACE:?set it as in airgap.env}" "${QDRANT_RELEASE:?set it as in airgap.env}"
   K="oc -n $NAMESPACE"; mine="app.kubernetes.io/instance=${NAMESPACE}_rosetta"
-  kinds=networkpolicy,service,configmap,serviceaccount,persistentvolumeclaim,deployment,statefulset,cronjob,poddisruptionbudget,route
+  kinds=networkpolicy,service,configmap,serviceaccount,persistentvolumeclaim,deployment,statefulset,cronjob,poddisruptionbudget,route,servicemonitor
   $K get applications.argoproj.io/rosetta -o 'jsonpath={.metadata.finalizers}'
   $K delete applications.argoproj.io/rosetta --cascade=orphan
   $K annotate $kinds -l "$mine,helm.sh/chart" --overwrite \
@@ -965,9 +966,11 @@ the deploy goes away. Unset, nothing differs: the same Helm commands and no new 
   $K delete "statefulset/$QDRANT_RELEASE" --cascade=orphan
   ```
 
-  With `METRICS_ENABLED=true` add `servicemonitor` to the kinds. Then remove `ARGOCD_PROJECT`, keep
-  `QDRANT_OPERATOR_SECRET_ENABLED=true`, and run `airgap:deploy`. The last command deletes only the StatefulSet
-  object: Helm cannot take it over from Argo CD, creates it again, and it adopts the running pods.
+  Then remove `ARGOCD_PROJECT`, keep `QDRANT_OPERATOR_SECRET_ENABLED=true`, and run `airgap:deploy`. The last command
+  deletes only the StatefulSet object: Helm cannot take it over from Argo CD, creates it again, and it adopts the
+  running pods. If that deploy refuses with "deployed by Argo CD", it changed nothing: the message names an object whose
+  kind was left out. Run the block again with that kind ("not found" for the Application and the StatefulSet is
+  expected), then `airgap:deploy`. If the last command ran, nothing recreates a deleted Qdrant pod until that deploy succeeds.
 
 Questions for the platform team before the first use: does the instance watch Applications in this namespace,
 and under which project; does the project allow `oci://` sources from the site registry, and with which credential
