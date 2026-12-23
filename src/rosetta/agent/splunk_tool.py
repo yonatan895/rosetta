@@ -753,6 +753,17 @@ class SplunkObservation(SourceResult):
         event matched is the search's finding, written by the gateway from Splunk's reply."""
         return self.has_content
 
+    @property
+    def records(self) -> range:
+        return range(1, self.rows + 1 if self.received else 1)
+
+    @property
+    def cuttable(self) -> bool:
+        return self.received > 0
+
+    def own_line(self, number: int, line: str, start: int) -> bool:
+        return number in self.records
+
     def _frame_facts(self) -> str:
         return f"tool={TOOL} template={self.target.partition(' ')[0]}"
 

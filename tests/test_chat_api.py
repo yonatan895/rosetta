@@ -3413,6 +3413,38 @@ def searching(tools, monkeypatch):
     return tools
 
 
+def _odd(made: random.Random, depth: int = 0) -> object:
+    """A value a planner could write: words with half surrogate pairs, NUL, control, format and
+    other characters no prompt can carry, numbers of any size, and lists and objects of them."""
+    if depth < 2 and made.random() < 0.3:
+        some = [_odd(made, depth + 1) for _ in range(made.randint(0, 3))]
+        return some if made.random() < 0.5 else {f"k{n}": value for n, value in enumerate(some)}
+    if made.random() < 0.2:
+        return made.choice([None, True, -1, 0, 1.5, 10 ** 90, float("nan")])
+    codes = [0, 7, 9, 10, 0x1B, 0x7F, 0x85, 0x200B, 0x202E, 0x2028, 0xD83D, 0xDE00, 0xDFFF, 0xFFFF, 0x1F600, 0x5D0, 65, 32]
+    return "".join(chr(made.choice(codes)) for _ in range(made.randint(0, 12)))
+
+
+def test_tool_research_nothing_in_a_planners_notes_costs_the_read_beside_them_or_the_answer(tools, monkeypatch):
+    monkeypatch.setattr(app_mod.settings, "tool_research_notes_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "tool_research_max_zos_calls", 6)
+    made = random.Random(11)
+    long = "1" + "0" * 6000  # a number json itself refuses
+    for turn in range(40):
+        notes: object = _odd(made)
+        if turn % 4:
+            notes = [{"read": 1, "line": 1, "note": f"half {chr(0xD83D)} {_odd(made)}", **(
+                {"text": _odd(made)} if turn % 4 == 2 else {})}, {"read": _odd(made), "line": _odd(made), "note": _odd(made)}]
+        read = json.dumps({**json.loads(_tool_ask("BIG.DATA.SET")), "notes": notes})
+        if turn == 0:
+            read = f'{_tool_ask("BIG.DATA.SET")[:-1]}, "notes": [{{"read": {long}, "line": 1, "note": "x"}}]}}'
+        tools.plan(read, '{"done": true}')
+        text, final = _ask(tools, _ZOS_QUESTION, True, tool_research=True)
+        assert "Follow the recovery procedure" in text, read[:300]
+        assert [o["target"] for o in final["observations"]] == [_MEMBER, "BIG.DATA.SET"], read[:300]
+        assert final["tool_research"]["stop_reason"] == "model_done", read[:300]
+
+
 @pytest.mark.parametrize("question, replies, stated, stop", [
     # The model is done at once: one planning call, no call.
     ("What is IEA500I?", ['{"done": true}'], ["planning"], "model_done"),

@@ -615,6 +615,11 @@ class Settings(BaseSettings):
     # with every check of an ordinary read (agent/follow.py; ADR-0017, amendment proposed
     # 2026-12-23). Off: every prompt, request and answer as before.
     tool_research_follow_enabled: bool = False
+    # The planner sees the relevant part of a long read instead of its first characters and the newest
+    # excerpts first, and keeps short notes, each on a line it was shown, that code copies; the answer
+    # shares its room for reads fairly (ADR-0017, proposed amendment of 2026-12-23;
+    # agent/plan_memory.py, agent/read_parts.py). Off: every prompt, request and answer as before.
+    tool_research_notes_enabled: bool = False
     # The Splunk tool (ADR-0017 D3, D4): the agent is a second caller of the Splunk gateway, at
     # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one
     # search at most this long. Both are required while splunk_search is listed; never logged.

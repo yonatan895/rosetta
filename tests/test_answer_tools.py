@@ -1238,6 +1238,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.agent.tool_lines",   # which form of a tool's lines fits a step's prompt
         "rosetta.agent.tool_guidance",   # the planner's fixed texts and the site's names
         "rosetta.agent.follow",   # a member with the members it uses: decides names, reads nothing
+        "rosetta.agent.plan_memory",   # what the planner sees and notes (no call of its own)
         "rosetta.agent.turn_record",   # the turn's record of each call (no call of its own)
         "rosetta.config", "rosetta.logs", "rosetta.ports",
         "rosetta.retrieve.query", "rosetta.retrieve.screen", "rosetta.tracing",
@@ -1269,6 +1270,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "_together",    # a step of several
         "asyncio.to_thread",
         "asyncio.to_thread",   # a read in a worker thread that holds no slot
+        "asyncio.to_thread",   # the notes key: the lines of long reads chosen (memory.view)
         "asyncio.wait", "asyncio.wait",
         "asyncio.wait",        # the wait for a read's worker thread, which the step may stop
         "deps.llm.chat",
@@ -3452,7 +3454,7 @@ async def test_a_permitted_read_reaches_gitlab_as_one_get_of_its_exact_path_with
     ("read_file", {"project": "team/app", "file_path": "a/" + "b" * 254 + ".md"}),  # a segment over 255 bytes
     ("read_file", {"project": "team/app", "file_path": "a/" + "ש" * 128 + ".md"}),  # the same in a 2-byte script
     *[("read_file", {"project": "team/app", "file_path": f"a{ch}b.md"})
-      for ch in "\t\u00a0\u2003\u3000\u200b\u200d\u2066\u202e\ufeff" + _BRACKETS],
+      for ch in chr(0xD83D) + "\t\u00a0\u2003\u3000\u200b\u200d\u2066\u202e\ufeff" + _BRACKETS],
     ("splunk_search", {"template": "job-steps", "parameters": {"days": 1}}),  # not in this catalogue
 ])
 async def test_any_other_gitlab_action_is_refused_before_any_call(tmp_path: Path, tool: str, args: dict):
@@ -4541,6 +4543,7 @@ _ADDED_TEXT = {
     ("rosetta.agent.live_state", "TRUNCATION_SUFFIX"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "OBS_BEGIN_PREFIX"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "OBS_END_MARKER"): "the bridge's, pinned equal",
+    ("rosetta.agent.live_state", "SPOOL_GAP_START"): "jes_spool_read: ZosObservation.own_line",
     ("rosetta.agent.live_state", "LIVE_CAP_MARKER"): "dataset_read: after the text (_source_end)",
     ("rosetta.agent.live_state", "LISTING_NOT_SHOWN_LINE"): "member_list: not a member row",
     ("rosetta.agent.live_state", "ZOS_PROMPT_CUT_MARKER"): "prompt time: after the cut omitted_chars counts",

@@ -168,6 +168,46 @@ class SourceResult:
         """The fixed text of a call that brought nothing."""
         return self._TEXTS.get(self.code or "", self._TEXTS["upstream_error"])[1]
 
+    # What a caller that shows only the relevant part of a read needs of its source
+    # (agent/read_parts.py).
+    @property
+    def lead(self) -> str:
+        """What stands inside the frame before the text."""
+        return ""
+
+    @property
+    def records(self) -> range:
+        """The numbers (from 1) of the lines that are each one record (a search's row, a member),
+        never cut while they fit; empty for a text read line by line."""
+        return range(0)
+
+    @property
+    def cuttable(self) -> bool:
+        """Whether a part of the text may stand for it; the fixed lines of an empty search may not."""
+        return True
+
+    @property
+    def keeps_end(self) -> bool:
+        """Whether a cut keeps the end of the text and not its start."""
+        return False
+
+    def own_line(self, number: int, line: str, start: int) -> bool:
+        """Whether line `number`, which begins at character `start` of the text, is the source's own
+        and not one the agent, the bridge or a gateway wrote."""
+        raise NotImplementedError
+
+    def brought_text(self, omitted_chars: int = 0) -> bool:
+        raise NotImplementedError
+
+    def cut_block(self, safe: str, omitted_chars: int) -> str:
+        """The block of a read shown in part: its header and frame around `safe`, neutralised
+        text that starts with `lead`."""
+        return f"{self._header(omitted_chars)}\n{self._framed(safe)}"
+
+    def framed(self, safe: str) -> str:
+        """The frame alone around neutralised text: what a planning prompt shows."""
+        return self._framed(safe)
+
     def ledger_line(self, omitted_chars: int = 0) -> str:
         raise NotImplementedError
 

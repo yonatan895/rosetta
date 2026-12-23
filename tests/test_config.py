@@ -456,6 +456,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_reads_per_step": 1,
     "tool_research_replan_enabled": False,
     "tool_research_guidance_enabled": False,
+    "tool_research_notes_enabled": False,
     "tool_research_listed_libraries": "",
     "tool_research_listed_datasets": "",
     "tool_research_site_map": "",
