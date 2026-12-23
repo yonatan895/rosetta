@@ -2377,7 +2377,10 @@ to its caller but not recorded: it leaves any earlier entry or failure as it was
 so it never refuses requests by itself, while readiness still reports the fault.
 A fresh validation the store answered for (drift, legacy, pending, or a missing,
 redirected or invalid build control) is recorded and refuses requests for the TTL.
-On the request path a store fault is cached for the TTL as described above. See
+On the request path a store fault is cached for the TTL as described above.
+The TTL counts from the end of a resolution, not from its alias read, so after
+an alias move the former build can be served for one TTL plus the time one
+resolution takes. See
 [metadata outcomes](ingest.md#metadata-contract) for distinctions the reader
 currently collapses and publication checks that remain incomplete.
 
