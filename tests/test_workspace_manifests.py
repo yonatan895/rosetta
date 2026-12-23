@@ -789,6 +789,34 @@ def test_runner_registrations_differ_only_in_name_and_slots():
     assert gate == wip
 
 
+def test_the_runner_volume_is_the_contracts_read_only_claim_and_its_pod_can_only_fill_it():
+    inputs = CONTRACT["runner_inputs"]
+    claim = inputs["claim"]
+    for registration in ("gate", "wip"):
+        text = _runner_text(registration)
+        kubernetes = render_runner(text, RUNNER_PARAMS)["runners"][0]["kubernetes"]
+        assert kubernetes["volumes"] == {"pvc": [claim]} and claim["read_only"] is True
+        # The two project variables the comment gives point into the mount.
+        for variable in ("CI_TASK_ARCHIVE", "CI_BM25_CACHE_DIR"):
+            assert f"{variable}={claim['mount_path']}/" in text
+    template = yaml.safe_load((ROOT / inputs["template"]).read_text(encoding="utf-8"))
+    objects = render(template, {**{k: RUNNER_PARAMS[k] for k in (
+        "CI_NAMESPACE", "PULL_SECRET", "DEVKIT_REPOSITORY", "DEVKIT_DIGEST")}, "RUNNER_INPUTS_STORAGE_CLASS": "nfs"})
+    assert "${" not in json.dumps(objects)
+    assert [o["kind"] for o in objects] == ["PersistentVolumeClaim", "Pod"]
+    assert {o["metadata"]["namespace"] for o in objects} == {RUNNER_PARAMS["CI_NAMESPACE"]}
+    assert objects[0]["metadata"]["name"] == claim["name"]
+    assert objects[0]["spec"]["accessModes"] == ["ReadWriteMany"]
+    spec = objects[1]["spec"]
+    [container] = spec["containers"]
+    assert spec["volumes"] == [{"name": "inputs", "persistentVolumeClaim": {"claimName": claim["name"]}}]
+    assert container["volumeMounts"] == [{"name": "inputs", "mountPath": claim["mount_path"]}]
+    assert secret_references(spec) == {("imagePullSecrets", RUNNER_PARAMS["PULL_SECRET"])}
+    assert spec["automountServiceAccountToken"] is False and spec["activeDeadlineSeconds"] > 0
+    assert _DIGEST_REF.match(container["image"])
+    assert container["securityContext"]["capabilities"] == {"drop": ["ALL"]}
+
+
 # --- negative controls ---------------------------------------------------------
 
 

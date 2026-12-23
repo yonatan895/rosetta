@@ -273,7 +273,9 @@ exception: they apply from the acceptance of this section.
     `*_overwrite_allowed` setting (ServiceAccount, namespace, annotations,
     helper image), restricts `allowed_images` and `allowed_services` to the
     site registry, runs no privileged container, and sets requests and
-    limits on every container (build, helper and services).
+    limits on every container (build, helper and services). It mounts one
+    volume, read-only: the claim `mfr-runner-inputs` with the pinned Task
+    archive and the BM25 cache, which holds no secret.
 - **CI capacity and agent iteration (2026-10-30).** Gap agents reach the CI
   namespace only through GitLab: they push a branch and read the result (on the
   agents VM, through its GitLab broker; see "Agents VM" under Secrets).

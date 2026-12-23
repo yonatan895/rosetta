@@ -7004,8 +7004,10 @@ It records:
   and no runner `pod_labels`;
 - the runner configuration against an allow-list: every key of the file, of each
   `[[runners]]` entry and of `[runners.kubernetes]` (with `pod_security_context`) must be
-  listed and hold an allowed value, so volumes, `pod_spec` patches, annotations, node
-  selectors, `*_overwrite_*` and any unknown key are refused;
+  listed and hold an allowed value, so `pod_spec` patches, annotations, node
+  selectors, `*_overwrite_*` and any unknown key are refused. `volumes` may hold only the
+  read-only claim `mfr-runner-inputs` of the contract, and `environment` only its three
+  Qdrant paths;
 - the egress policies: in the CI namespace exactly the contract's policies, each equal to
   its rendered form, and nothing else; in the production namespace every policy that
   selects the bastion (its contract labels or a live bastion pod's) must be one of its
