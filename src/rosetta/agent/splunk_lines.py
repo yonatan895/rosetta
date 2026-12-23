@@ -13,9 +13,13 @@ import math
 import re
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
-from rosetta.agent.splunk_tool import SITE_FULL_LINES, SiteOffer, SplunkOffer
+from rosetta.agent.answer_research import _planning_prompt_bound_sync
+from rosetta.agent.splunk_tool import SITE_FULL_LINES, TOOL, SiteOffer, SplunkOffer, tool_line
+from rosetta.config import Settings
+from rosetta.ports import ChatMessage, Tokenizer
 
 if TYPE_CHECKING:
     from rosetta.agent.answer_tools import Observation
@@ -35,6 +39,10 @@ _COMMON: Final = frozenset({
     "their", "them", "then", "there", "these", "this", "those", "time", "to", "up", "us", "was", "we", "were",
     "what", "when", "where", "which", "who", "why", "will", "with", "you", "your",
 })
+# What a planning prompt holds beside the Splunk tool's lines before the first read, at the most: the
+# rules, five tools and eight excerpts of dense text. Measured on a full prompt: 3,989 tokens as
+# Qwen3's tokenizer counts them, 7,289 as `conservative_tokens` prices them.
+REST_COUNTED, REST_PRICED = 4000, 7300
 # What a shared word counts for: in the question against in the turn's last read, and in a
 # template's own name, parameters or values against in its prose.
 _ASKED, _READ = 3, 1
@@ -47,6 +55,68 @@ def _words(text: str) -> set[str]:
     found = (w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
              for w in _WORD_RE.findall(text.lower()))
     return {word for word in found if word not in _COMMON}
+
+
+@dataclass(frozen=True)
+class Fitted:
+    """The templates one served model is offered, of those the deployment offers (`given`).
+    `counted` is False when the model's server did not count: the choice is then by the safe price."""
+
+    given: Sequence[SplunkOffer]
+    offers: tuple[SplunkOffer, ...]
+    left_out: int = 0
+    counted: bool = True
+
+
+def _largest_line(offers: Sequence[SplunkOffer]) -> str:
+    """The most the tool's lines can take of a planning prompt: whole, the site templates whose
+    whole line adds most to their short one."""
+    sites = [offer for offer in offers if isinstance(offer, SiteOffer)]
+    if len(sites) <= SITE_FULL_LINES:
+        return tool_line(offers)
+    longest = sorted(sites, key=lambda site: len(site.short_line()) - len(site.line()))
+    return tool_line(offers, {site.name for site in longest[:SITE_FULL_LINES]})
+
+
+def fitting(
+    offers: Sequence[SplunkOffer], settings: Settings, tokenizer: Tokenizer | None, before: Fitted | None = None
+) -> Fitted:
+    """The first site templates, in the operator's order, whose largest section fits a planning
+    prompt of this model's window before its first read. The server is asked only when the safe
+    price does not already fit; while it does not count, `before` (an earlier choice) stands.
+    Never none at all: without a template the tool could not be listed. May send requests."""
+    sites = [offer for offer in offers if isinstance(offer, SiteOffer)]
+    smf = [offer for offer in offers if not isinstance(offer, SiteOffer)]
+    room = settings.llm_max_model_len - settings.tool_research_plan_max_tokens - settings.llm_token_safety_margin
+
+    def fits(count: int, counter: Tokenizer | None) -> tuple[bool, bool]:
+        """Whether the first `count` fit, and whether the server said so."""
+        section = ChatMessage(role="user", content=_largest_line([*smf, *sites[:count]]))
+        taken = _planning_prompt_bound_sync([section], settings, counter, None, room - REST_PRICED)
+        counted = taken is None or bool(getattr(counter, "remote_confirmed", False))
+        return taken is not None and taken <= room - (REST_COUNTED if counted else REST_PRICED), counted
+
+    if not sites or fits(len(sites), None)[0]:
+        return Fitted(offers, tuple(offers))
+    fit, counted = fits(len(sites), tokenizer)
+    if fit:
+        return Fitted(offers, tuple(offers), counted=counted)
+    if not counted and before is not None:
+        return before
+    kept, over = 0, len(sites)
+    while over - kept > 1:
+        middle = (kept + over) // 2
+        if fits(middle, tokenizer if counted else None)[0]:
+            kept = middle
+        else:
+            over = middle
+    kept = kept or int(not smf)
+    return Fitted(offers, (*smf, *sites[:kept]), len(sites) - kept, counted)
+
+
+def _searched_with(observations: Sequence[Observation]) -> set[str]:
+    """The first word of every target read: of a Splunk search, its template."""
+    return {obs.target.partition(" ")[0] for obs in observations}
 
 
 class SiteLines:
@@ -77,13 +147,14 @@ class SiteLines:
         asked = set().union(*(_words(text) for text in searched))
         last = observations[-1] if observations else None
         read = _words(" ".join([last.target, *_COLUMN_RE.findall(last.body)])) if last is not None else set()
-        used = {obs.target.partition(" ")[0] for obs in observations}
+        used = _searched_with(observations)
 
         def score(site: SiteOffer) -> int:
             return sum(self._rare[word] * place * (_ASKED * (word in asked) + _READ * (word in read))
                        for word, place in self._words[site.name].items())
 
-        left = [site for site in self._sites if site not in self._returned]
+        waiting = self._waiting(used)
+        left = [site for site in self._sites if site not in waiting]
         ranked = sorted(left, key=lambda site: (site.name not in used, -score(site)))
         self._full = frozenset(site.name for site in ranked[:SITE_FULL_LINES])
         return self._full
@@ -98,6 +169,12 @@ class SiteLines:
         self._returned.append(site)
         return True
 
-    def section(self) -> str:
-        """The planning prompt's section of the templates brought back, empty when none was."""
-        return "\n".join([RETURNED_HEADING, *(site.line() for site in self._returned)]) if self._returned else ""
+    def _waiting(self, used: Collection[str]) -> list[SiteOffer]:
+        """The templates brought back that no search of the turn has named since: `used` are those named."""
+        return [site for site in self._returned if site.name not in used]
+
+    def section(self, observations: Sequence[Observation], offered: Collection[str]) -> str:
+        """The planning prompt's section of the templates brought back and not searched since, empty
+        when none is, or when this step does not offer the tool that would search them."""
+        waiting = self._waiting(_searched_with(observations)) if TOOL in offered else []
+        return "\n".join([RETURNED_HEADING, *(site.line() for site in waiting)]) if waiting else ""

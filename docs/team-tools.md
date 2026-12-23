@@ -142,7 +142,7 @@ claims other than `sub`, headers and request content are never logged.
 Contract / scope: what every team-tool gateway process does around its tools
 Status: implemented with evidence (runtime; gateways below; chart and Open WebUI registration per gateway, each default off: deploy.md#splunk-gateway-deploy, deploy.md#gitlab-gateway-deploy)
 Source of authority: ADR-0010
-Decision owner: src/rosetta/gateways/common.py (create_gateway_app, render_untrusted, UserLimiter, UpstreamClient, load_config)
+Decision owner: src/rosetta/gateways/common.py (create_gateway_app, render_untrusted, UserLimiter, UpstreamClient, load_config), src/rosetta/gateways/config_file.py (GatewayConfig, Limits, config_from_document)
 Inputs and identities: the verified Principal (caller verification above); GATEWAY_CONFIG_FILE; Secret-fed env vars
 Producers -> persisted state -> consumers: Open WebUI tool call -> in-memory limiter -> tool handler -> backend (read-only) -> framed text to the model
 Evidence: tests/test_mcp_tool_auth.py, section "the shared gateway runtime"
@@ -545,7 +545,7 @@ it, read-only would be only a client-side filter.
 Contract / scope: the read-only Splunk gateway process, templates only, over the site's Splunk MCP Server
 Status: implemented with evidence (process, client, tools and site probe); chart, NetworkPolicy and Open WebUI registration: deploy.md#splunk-gateway-deploy, default off; site checks pending
 Source of authority: ADR-0010 (TD2, TD3, TD5, TD6, TD7), ADR-0015 (approved by the maintainer 2026-11-25 in session, accepted by merging; bearer mode B2 approved as a named exception)
-Decision owner: src/rosetta/gateways/splunk.py (build_gateway, check_backend, SplunkMcpClient, compose_spl, backend_from_config)
+Decision owner: src/rosetta/gateways/splunk.py (build_gateway, check_backend, SplunkMcpClient, compose_spl), src/rosetta/gateways/splunk_file.py (backend_from_document, template_from_doc)
 Inputs and identities: GATEWAY_CONFIG_FILE (backend section below); SPLUNK_MCP_TOKEN; SPLUNK_AUTH_MODE; SPLUNK_GATEWAY_BEARER_SECRET (bearer mode); SPLUNK_GATEWAY_AGENT_SECRET and SPLUNK_SMF_NAMES_FILE (the agent's caller, default unset)
 Producers -> persisted state -> consumers: Open WebUI tool call, or the agent's tool-research Splunk search -> gateway (one in-memory MCP session) -> Splunk MCP Server run-query tool -> framed rows to the model; at start-up, the knowledge-object tool's macro definitions -> the macro check (held in memory only for the check)
 Evidence: tests/test_gateway_splunk.py (fake Splunk MCP Server following MCP 2025-06-18; records each request and the exact SPL; any non-POST is a recorded violation)
@@ -730,12 +730,21 @@ model picks well among many: also ask one question for each new template and rea
   twelve of the file.
 - The model may call any of them. A call of a short-listed template with wrong or missing parameters brings its whole line
   into the next planning step, once per template: no Splunk search is made or counted, and the step counts as one planning call.
-- validate says how many characters and about how many tokens the marked templates take, and the share of the smallest window that reads
-  them. It refuses what cannot fit, a template outside the bounds by its name, and a gateway file above 1,000,000 bytes (one
-  ConfigMap). 200 ordinary templates take about 8,000 tokens; a template with many long values takes far more.
+- validate and deploy run the gateway's own check of its file (`gateways/splunk_file.py`), so a file that would stop the gateway
+  stops the deploy, with the template's name and the failed check. They cannot reach Splunk: the server and the macros' definitions
+  are checked only when the gateway starts, and by `--check-templates`. A file above 1,000,000 bytes (one ConfigMap) is refused too.
+- validate says how many characters the marked templates take and between how many tokens that is, with the share of the smallest
+  window that reads them. The bastion has no tokenizer, so it gives two numbers: at most a token for each character of a value list and for 2.7
+  of other text, at least one for 7.5 and 5.4 (counted with two models' tokenizers: numbers and short codes are the dearest, words the cheapest).
+  It refuses only what cannot fit even at the lower number, and warns when the higher one may not fit.
+  200 ordinary templates take about 8,000 tokens; lists of many codes take far more.
+- The agent counts with the model's own server when it starts. When a model's window does not hold all the templates before the first read, that
+  model is offered the first ones of the file that fit, and one line `tool_research_splunk_templates_do_not_fit` says how many
+  are offered and left out and whether the server counted (`counted_by`: `server`, or `estimate`, a safe high price that is
+  replaced as soon as a later question finds the server counting).
 - The gateway and the agent hold the same number. While one pod is not yet restarted they can differ: an agent with the smaller number offers that many, the first of the file. The agent's start-up line
   `tool_research_splunk_site_templates` names the first 20 templates it does not offer and the check each
-  failed (`failed_checks`), and says when the agent asks for fewer rows (200) than `max_rows` allows (`rows_lowered_to`).
+  failed (`failed_checks`). With more than 12 templates it also says when the agent asks for fewer rows (200) than `max_rows` allows (`rows_lowered_to`); validate says that for any number.
 - The Team model's listing holds every configured template, marked or not, each whole: it has no short lines.
 
 `lag_s` is refused on an unmarked

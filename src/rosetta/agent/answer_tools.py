@@ -1396,7 +1396,7 @@ async def run_tool_research(
         corrections = "\n\n".join(filter(None, (
             *((guide.read_section(observations), guide.corrections_section(observations, offered))
               if guide is not None else ()),
-            site_lines.section(),
+            site_lines.section(observations, offered),
         )))
         splunk_full = site_lines.full(searched, observations)
         candidates = [

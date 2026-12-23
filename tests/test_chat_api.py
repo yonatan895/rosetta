@@ -2845,8 +2845,9 @@ def site_splunking(tools, monkeypatch, tmp_path, caplog):
 
 def test_the_start_up_line_names_each_template_the_agent_leaves_out_and_the_check_it_failed(caplog):
     """Kills: a template that disappears for the agent with only a count to find it by; a value of it in the
-    line; a row limit the agent lowers without a word."""
+    line; a row limit the agent lowers without a word, or a new warning for a site with the number it had."""
     import asyncio
+    from types import SimpleNamespace
 
     from tests.test_answer_tools import _entry
 
@@ -2855,21 +2856,57 @@ def test_the_start_up_line_names_each_template_the_agent_leaves_out_and_the_chec
     listing["good"]["inputSchema"]["properties"]["rows"]["maximum"] = 500
 
     class Gateway:
-        async def listing(self):
-            return listing
+        def __init__(self, listed):
+            self.listed = listed
 
+        async def listing(self):
+            return self.listed
+
+    twelve = {f"t{i:02d}": _entry() for i in range(11)} | {"good": listing["good"]}
+    lines = []
     app_mod.log.addHandler(caplog.handler)  # the agent's logger does not propagate
     try:
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(app_mod.settings, "tool_research_max_splunk_templates", 1)
-            asyncio.run(app_mod._start_splunk_offers(Gateway()))  # type: ignore[arg-type]
+        with pytest.MonkeyPatch.context() as patch, caplog.at_level("INFO", logger=app_mod.log.name):
+            for most, listed in ((1, listing), (12, twelve), (13, {**twelve, "t12": _entry()})):
+                patch.setattr(app_mod, "settings", SimpleNamespace(tool_research_max_splunk_templates=most), raising=False)
+                asyncio.run(app_mod._start_splunk_offers(Gateway(listed)))  # type: ignore[arg-type]
+                line = json.loads(caplog.records[-1].getMessage())
+                assert line.pop("action") == "tool_research_splunk_site_templates"
+                lines.append((caplog.records[-1].levelname, {k: v for k, v in line.items() if k != "request_id"}))
     finally:
         app_mod.log.removeHandler(caplog.handler)
-    line = json.loads(caplog.records[-1].getMessage())
-    assert {k: v for k, v in line.items() if k != "request_id"} == {
-        "action": "tool_research_splunk_site_templates", "offered": 1, "not_offered": 2, "failed_checks": {
-            "wide": "parameter sev: more than 64 values", "more": "past the agent's number of 1"},
-        "rows_lowered_to": 200, "rows_lowered_for": 1}
+    assert lines == [
+        ("WARNING", {"offered": 1, "not_offered": 2, "failed_checks": {
+            "wide": "parameter sev: more than 64 values", "more": "past the agent's number of 1"}}),
+        ("INFO", {"offered": 12, "not_offered": 0}),
+        ("WARNING", {"offered": 13, "not_offered": 0, "rows_lowered_to": 200, "rows_lowered_for": 1})]
+
+
+def test_a_model_whose_window_holds_fewer_templates_is_offered_those_and_one_line_says_so(monkeypatch):
+    """Kills: a small model losing every planning call to the templates, another model losing templates its own
+    window holds, a line for every turn, or a choice of the start that a server which counts later cannot mend."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from rosetta.agent.splunk_tool import read_listing
+    from tests.test_answer_tools import _Counter, _entry, _splunk_settings
+
+    offers = read_listing({f"own_{i:03d}": _entry(description="Records by region and hour " * 8 + "to now.")
+                           for i in range(100)}, 200).offers
+    small = SimpleNamespace(id="small", settings=_splunk_settings(llm_max_model_len=16384, tool_research_plan_max_tokens=4096))
+    monkeypatch.setattr(app_mod, "splunk_offers", offers)
+    monkeypatch.setattr(app_mod, "splunk_fitted", {})
+    silent = _Counter(2, answers=False)
+    said: list[str] = []
+    monkeypatch.setattr(app_mod.log, "warning", said.append)
+    priced = [asyncio.run(app_mod._model_splunk_offers(small, silent)) for _ in range(2)]
+    counted = [asyncio.run(app_mod._model_splunk_offers(small, _Counter(2))) for _ in range(2)]
+    assert priced[0] == priced[1] and counted[0] == counted[1] and 0 < len(priced[0]) < len(counted[0]) < 100
+    lines = [json.loads(one) for one in said]
+    assert {line["action"] for line in lines} == {"tool_research_splunk_templates_do_not_fit"}
+    assert [(line["model_id"], line["window"], line["offered"], line["left_out"], line["counted_by"]) for line in lines] == [
+        ("small", 16384, len(priced[0]), 100 - len(priced[0]), "estimate"),
+        ("small", 16384, len(counted[0]), 100 - len(counted[0]), "server")]
 
 
 def test_a_site_template_search_reaches_splunk_as_rendered_and_lines_name_only_its_template_and_window(

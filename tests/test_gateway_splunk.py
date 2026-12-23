@@ -25,7 +25,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from jwt.algorithms import RSAAlgorithm
 
-from rosetta.gateways import common, smf, splunk, splunk_check, splunk_probe
+from rosetta.gateways import common, smf, splunk, splunk_check, splunk_file, splunk_probe
 from tests.fake_splunk_mcp import (
     CANARY,
     EVENT_TEXT,
@@ -170,7 +170,7 @@ _REAL_BUILD = splunk.build_gateway
 
 
 def _backend(doc: dict[str, Any]) -> splunk.SplunkBackend:
-    return splunk.backend_from_config(common.config_from_document(doc, "splunk", require_auth=False))
+    return splunk_file.backend_from_config(common.config_from_document(doc, "splunk", require_auth=False))
 
 
 def _spl(body: str, *, rows: int, index: str = 'index="app_test"', earliest: str = "-1h",
@@ -190,7 +190,7 @@ def test_the_shipped_example_configuration_loads_and_names_only_synthetic_target
     path = Path(__file__).resolve().parents[1] / "deploy" / "gateways" / "splunk-gateway.example.json"
     text = path.read_text(encoding="utf-8")
     config = common.config_from_document(json.loads(text), "splunk")
-    backend = splunk.backend_from_config(config)
+    backend = splunk_file.backend_from_config(config)
     assert backend.templates and backend.allowed_indexes
     assert re.findall(r"https://[^\"/]+", text) and all(
         host.endswith((".example.test", ".example.test:8089"))
@@ -2275,8 +2275,8 @@ def test_the_sites_number_bounds_the_marked_templates_at_the_start_and_in_the_ch
     """Kills: a template marked past the number served or silently left out, and a check command that passes
     a file the gateway then refuses."""
     more = [_marked(name=f"site_{i}") for i in range(marked - 1)]
-    env = {**_site_env(tmp_path, *more), splunk.AGENT_TEMPLATES_ENV: number}
-    monkeypatch.setenv(splunk.AGENT_TEMPLATES_ENV, number)
+    env = {**_site_env(tmp_path, *more), splunk_file.AGENT_TEMPLATES_ENV: number}
+    monkeypatch.setenv(splunk_file.AGENT_TEMPLATES_ENV, number)
     rc, out = _check_command(tmp_path, capsys, [SITE, *more])
     if message is None:
         assert len(_listed(splunk.build_gateway(env, transport=FakeSplunkMcp().transport()).app, _AGENT)) == 4 + marked

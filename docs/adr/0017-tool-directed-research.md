@@ -1555,7 +1555,11 @@ The maintainer decided all five on 2026-12-03, each as recommended.
    - *Why 200.* Measured with a real tokenizer: 200 ordinary templates take about 7,700 tokens this way
      (41,000 all whole), 200 with a 64-value enum 14,300, against about 21,000 free in a 32,768 window. 200 at every bound
      take 105,000 and fit from 131,072 up, but their file is over the 1 MiB of a ConfigMap. So the size is
-     checked, not only the number: validate states it and refuses what cannot fit the smallest window that reads it.
+     checked, not only the number. validate has no tokenizer: it states a range, refuses what cannot fit even at the
+     lowest price and warns when the highest may not fit. The agent counts at its start and offers each model
+     the first templates its window holds, with one log line, so that a small window never costs every planning call.
+   - *One set of rules for the file.* validate and deploy run the gateway's own reader of its file (a module that runs on
+     the bastion's Python), so no file can pass there and stop the gateway, except for what only Splunk can show.
    - *Qualification.* The run is repeated for each model after templates are added. It plays the repository's
      own templates, so it is no evidence that a model picks well among many of a site's: one question for each new
      template is asked as well. No run with more than 12 templates has been made with any model.

@@ -2750,38 +2750,39 @@ async def test_every_template_the_gateway_accepts_at_its_bounds_is_offered_by_th
     lengths, window, rows, lag, integer range) narrower than the gateway's, which would leave a
     template the gateway accepted silently not offered."""
     from rosetta.gateways import splunk as gw
+    from rosetta.gateways import splunk_file
 
-    values = [f"V{n:02d}" for n in range(gw.AGENT_MAX_ENUM_VALUES)]
+    values = [f"V{n:02d}" for n in range(splunk_file.AGENT_MAX_ENUM_VALUES)]
 
     def template(n: int) -> dict:
         return {
-            "name": f"site_max_{n:02d}", "description": ("D" * 9 + " ") * (gw.AGENT_DESCRIPTION_MAX // 10 - 1)
+            "name": f"site_max_{n:02d}", "description": ("D" * 9 + " ") * (splunk_file.AGENT_DESCRIPTION_MAX // 10 - 1)
             + "D" * 9 + ".", "indexes": ["app_test"], "max_window_s": 366 * 86400, "offer_to_agent": True,
-            "lag_s": gw.AGENT_MAX_LAG_S,
+            "lag_s": splunk_file.AGENT_MAX_LAG_S,
             "search": 'a="{a}" b="{b}" c="{c}" d="{d}" | where x >= {e} AND y <= {f}',
             "params": {
-                **{k: {"type": t, "description": "p" * gw.AGENT_PARAM_DESCRIPTION_MAX}
+                **{k: {"type": t, "description": "p" * splunk_file.AGENT_PARAM_DESCRIPTION_MAX}
                    for k, t in (("a", "mvs_name"), ("b", "mvs_dataset"), ("c", "identifier"))},
                 "d": {"type": "enum", "values": values},
                 "e": {"type": "integer", "minimum": -10**9, "maximum": 10**9},
                 "f": {"type": "integer", "minimum": -10**9, "maximum": 10**9, "default": 10**9}},
             "example": {"a": "PAY#01", "b": "SYS1.A-B.C$", "c": "z", "d": "V15", "e": -10**9, "earliest": "-366d", "latest": "now"},
         }
-    assert len(template(0)["description"]) == gw.AGENT_DESCRIPTION_MAX
-    marked = [template(n) for n in range(gw.AGENT_MAX_TEMPLATES)]
+    assert len(template(0)["description"]) == splunk_file.AGENT_DESCRIPTION_MAX
+    marked = [template(n) for n in range(splunk_file.AGENT_MAX_TEMPLATES)]
     import copy
 
     from tests.test_gateway_splunk import TEMPLATES, _agent_env
 
     env = {**_agent_env(tmp_path, templates=[*copy.deepcopy(TEMPLATES), *marked], max_window_s=366 * 86400),
-           gw.AGENT_TEMPLATES_ENV: str(gw.AGENT_MAX_TEMPLATES)}
+           splunk_file.AGENT_TEMPLATES_ENV: str(splunk_file.AGENT_MAX_TEMPLATES)}
     gateway = gw.build_gateway(env, transport=FakeSplunkMcp().transport())
     client = splunk_gateway.SplunkGateway("http://gw", AGENT_SECRET, transport=httpx2.ASGITransport(app=gateway.app))
-    listed = splunk_tool.read_listing(await client.listing(), gw.AGENT_MAX_TEMPLATES)
+    listed = splunk_tool.read_listing(await client.listing(), splunk_file.AGENT_MAX_TEMPLATES)
     offers = listed.offers
     sites = [o for o in offers if isinstance(o, splunk_tool.SiteOffer)]
-    assert (listed.not_offered, len(sites)) == ((), gw.AGENT_MAX_TEMPLATES)
-    assert (sites[0].max_window_s, sites[0].lag_s) == (366 * 86400, gw.AGENT_MAX_LAG_S)
+    assert (listed.not_offered, len(sites)) == ((), splunk_file.AGENT_MAX_TEMPLATES)
+    assert (sites[0].max_window_s, sites[0].lag_s) == (366 * 86400, splunk_file.AGENT_MAX_LAG_S)
     action = answer_tools.Action("tool", tool="splunk_search", args={"template": "site_max_11", "parameters": {
         "a": "PAY#01", "b": "SYS1.A-B.C$", "c": "z", "d": "V15", "e": -10**9, "earliest": "-366d", "latest": "now"}})
     assert isinstance(answer_tools.validated_target(action, ("splunk_search",), offers), tuple)
@@ -2999,6 +3000,9 @@ async def test_above_twelve_templates_the_fitting_ones_are_whole_and_a_short_one
     assert all(f"  - {name}: " in first for name in lines)
     returned = second.split(splunk_lines.RETURNED_HEADING)[1]
     assert returned.startswith("\n" + lines["feed_040"].line() + "\n\n") and "feed_041" not in returned
+    # Searched since: "nothing was searched for them" would be untrue of it, and its line is whole in its place.
+    assert splunk_lines.RETURNED_HEADING not in prompts[2]
+    assert lines["feed_040"].line() in prompts[2].split(splunk_tool.SITE_SHORT_HEADING)[0]
     assert [target for _, target, _ in reads.calls] == ["feed_040 earliest=-4h latest=now tran=QX01"]
     assert (ledger.stop_reason, ledger.steps, len(ledger.observations)) == ("invalid_arguments", 3, 1)
     assert ledger.refused[0] == (1, "invalid_arguments")
@@ -3026,6 +3030,53 @@ def test_the_whole_lines_follow_the_question_then_the_last_read_then_the_operato
     assert splunk_lines.SiteLines(offers).full(["What is LFAREA?"], [used]) == after
     later = splunk_tool.SplunkObservation(target="job-steps job=PAYJOB1 days=3", days=3, outcome="complete", body="{}")
     assert "feed_025" in chosen.full(["What is LFAREA?"], [used, later])
+    # A line brought back asks for a search: not in a step that no longer offers one.
+    assert chosen.brings_back({"template": "feed_020", "parameters": {}})
+    assert "  - feed_020: " in chosen.section([used, later], ("dataset_read", "splunk_search"))
+    assert chosen.section([used, later], ("dataset_read",)) == ""
+
+
+class _Counter:
+    """A model's server that counts a token for every `chars` characters, or does not answer."""
+
+    def __init__(self, chars: int, answers: bool = True) -> None:
+        self.chars, self.remote_confirmed, self.asked = chars, answers, 0
+
+    def count_messages(self, messages, reasoning_effort=None, temperature=None) -> int:
+        self.asked += 1
+        return sum(len(m.content) for m in messages) // self.chars
+
+
+@pytest.mark.parametrize(("window", "counter", "left_out", "counted"), [
+    (1_000_000, _Counter(1), 0, True),      # the safe price already fits: the server is not asked
+    (20480, _Counter(4), 0, True),          # it fits by the server's count alone
+    (16384, _Counter(2), None, True),       # it does not, by the server's count
+    (16384, _Counter(2, answers=False), None, False),
+])
+def test_the_first_templates_a_models_window_holds_are_offered_and_the_rest_counted(
+        window: int, counter: _Counter, left_out: int | None, counted: bool):
+    """Kills: a site with more templates than a small model holds losing every planning call of it."""
+    from rosetta.agent.answer_research import _planning_prompt_fits_sync
+
+    listing = {f"own_{i:03d}": _entry(description=f"Records of feed {i} " + "by region and hour " * 9 + "to now.") for i in range(100)}
+    offers = splunk_tool.read_listing(listing, 200).offers
+    settings = _splunk_settings(llm_max_model_len=window, tool_research_plan_max_tokens=4096)
+    chosen = splunk_lines.fitting(offers, settings, counter)
+    assert chosen.counted is counted and [*chosen.offers] == [*offers[:len(chosen.offers)]]
+    assert len(chosen.offers) + chosen.left_out == 100 and (counter.asked == 0) is (window == 1_000_000)
+    if left_out is not None:
+        assert chosen.left_out == left_out
+        return
+    assert 12 < len(chosen.offers) < 100
+    full = splunk_lines.SiteLines(chosen.offers).full(["What is LFAREA?"], ())
+    messages = answer_tools.build_plan_messages(searched=["What is LFAREA?"], catalogue=("splunk_search",), observations=(),
+                                                hits=[], splunk_offers=chosen.offers, splunk_full=full)
+    assert _planning_prompt_fits_sync(messages, settings, counter, None, 4096)
+    # A server that still does not count changes nothing; one that does is believed.
+    asked = counter.asked
+    again = splunk_lines.fitting(offers, settings, counter, chosen)
+    assert counted or (again is chosen and counter.asked == asked + 1)
+    assert splunk_lines.fitting(offers, settings, _Counter(100), chosen).left_out == 0
 
 
 @pytest.mark.parametrize(("latest", "lagged"), [("now", True), ("-1h", False)])

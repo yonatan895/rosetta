@@ -659,6 +659,58 @@ def _splunk_gateway_config(text: str, mode: str) -> None:
                          "(the only variable the chart sets, from Secret key token-exchange-client-secret)")
 
 
+def _splunk_file():  # type: ignore[no-untyped-def]
+    """The gateway's own reader of its file (src/rosetta/gateways/splunk_file.py) as a plain module of this
+    checkout, never of a `rosetta` this host has installed. It runs on this host's Python with the
+    standard library alone; the rest of the gateway does not."""
+    beside = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "src", "rosetta", "gateways")
+    sys.path.append(beside)   # searched after the standard library, like the sibling modules above
+    try:
+        import splunk_file
+    except ModuleNotFoundError:
+        raise ValueError("the Splunk gateway's rules for its file (src/rosetta/gateways/splunk_file.py) are "
+                         "missing in this checkout") from None
+    finally:
+        sys.path.remove(beside)
+    return splunk_file
+
+
+def _splunk_backend(values: Mapping[str, str], text: str):  # type: ignore[no-untyped-def]
+    """The site's file as the gateway loads it when it starts, or the gateway's refusal with the name
+    of the template it is about. Not checked here: what only the running gateway sees, the Splunk
+    server and the definitions of the macros."""
+    key, rules = "SPLUNK_GATEWAY_CONFIG_FILE", _splunk_file()
+    if len(text.encode("utf-8")) > SPLUNK_CONFIG_MAX_BYTES:
+        raise ValueError(f"{key} is larger than {SPLUNK_CONFIG_MAX_BYTES} bytes, more than the "
+                         "cluster keeps in one ConfigMap: use fewer templates, or shorter searches and value lists")
+    mode = values.get("SPLUNK_GATEWAY_AUTH_MODE", "") or "oidc"
+    _splunk_gateway_config(text, mode)
+    doc = json.loads(text)
+    try:
+        return rules.backend_from_document(doc, mode, rules.agent_templates_max(values))
+    except rules.GatewayConfigError as exc:
+        said = str(exc)
+    if said.startswith(rules.AGENT_TEMPLATES_ENV):
+        raise ValueError(said)
+    templates = doc["backend"].get("templates")
+    names = [one.get("name") if isinstance(one, dict) else None
+             for one in (templates if isinstance(templates, list) else [])]
+    names = [name if isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name) else None for name in names]
+
+    def named(at: re.Match[str]) -> str:
+        name = names[int(at.group(1))]
+        return at.group() if name is None else f"{at.group()} ({name})"
+
+    said = re.sub(r"backend\.templates\[([0-9]+)\]", named, said)
+    if "names must be unique" in said:
+        said += ": " + ", ".join(sorted({name for name in names if name is not None and names.count(name) > 1}))
+    if "templates to the agent" in said:
+        marked = sum(isinstance(one, dict) and one.get("offer_to_agent") is True for one in templates)
+        said += (f", and {marked} are marked with offer_to_agent: raise splunk.max_templates in the limits file "
+                 f"(at most {rules.AGENT_MAX_TEMPLATES}), or mark fewer")
+    raise ValueError(f"{key}: the gateway refuses to start with this file: {said}")
+
+
 def _gitlab_gateway_config(text: str, mode: str) -> None:
     """The deploy-relevant rules of the site's GitLab gateway configuration."""
     key = "GITLAB_GATEWAY_CONFIG_FILE"
@@ -857,7 +909,7 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
         raise ValueError(f"SPLUNK_GATEWAY_ENABLED=true ({mode} mode) but required inputs are missing: "
                          f"{', '.join(missing)}. Set them, or keep SPLUNK_GATEWAY_ENABLED=false")
     config = _site_text("SPLUNK_GATEWAY_CONFIG_FILE", config_file)
-    _splunk_gateway_config(config, mode)
+    _splunk_backend(values, config)
     if mode == "oidc":
         _require_gateway_groups(config, "SPLUNK", groups)
     ca_bundle = _site_text("SPLUNK_GATEWAY_CA_FILE", ca_file)
@@ -1400,16 +1452,19 @@ def smf_not_offered(values: Mapping[str, str]) -> str | None:
     return str(_smf_data("not_offered")).replace("{keys}", keys) if lacking else None
 
 
-# The operator's own Splunk templates offered to the agent (docs/team-tools.md#splunk-agent-templates): how
-# many the gateway and the agent take, how many a planning prompt shows whole, and what the prompt holds
-# beside them (eight excerpts, the other tools, the SMF templates), measured in tokens. The lines are
-# built here from the gateway's file as the agent writes them (agent/splunk_tool.py, held equal by a test).
-SPLUNK_TEMPLATES_KEY = "TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES"
-SPLUNK_TEMPLATES_DEFAULT, SPLUNK_TEMPLATES_CEILING, SPLUNK_TEMPLATES_WHOLE = 12, 200, 12
-SPLUNK_TEMPLATE_MAX_PARAMS, SPLUNK_TEMPLATE_MAX_VALUES, SPLUNK_TEMPLATE_MAX_DESCRIPTION = 6, 64, 300
-SPLUNK_AGENT_MAX_ROWS = 200  # rows the agent asks for, whatever backend.max_rows allows
-SPLUNK_PLANNING_REST_TOKENS = 3700
-SPLUNK_CHARS_PER_TOKEN = 3
+# The operator's own Splunk templates offered to the agent (docs/team-tools.md#splunk-agent-templates).
+# What each may hold and how many there may be is the gateway's own rule, run here (_splunk_backend). A
+# planning prompt shows SPLUNK_TEMPLATES_WHOLE of them whole; the agent asks for SPLUNK_AGENT_MAX_ROWS
+# rows at most. The lines are built here as the agent writes them (agent/splunk_tool.py, held equal by a test).
+SPLUNK_TEMPLATES_WHOLE = 12
+SPLUNK_AGENT_MAX_ROWS = 200
+# This host has no tokenizer, so a size is two numbers. Characters a token, (fewest, most), counted with the
+# tokenizers of Qwen3 and Gemma: value lists from 1.0 (numbers) and 1.2 (codes such as S0C4 or DB2P01) to 7.5
+# (long words); other text from 2.7 (short lines) to 5.4 (sentences). And the tokens the rest of a planning
+# prompt takes before the first read, (least, most): 2,000 of plain prose to 4,000 of dense excerpts.
+SPLUNK_LIST_CHARS_PER_TOKEN = (1.0, 7.5)
+SPLUNK_TEXT_CHARS_PER_TOKEN = (2.7, 5.4)
+SPLUNK_PLANNING_REST_TOKENS = (2000, 4000)
 # A ConfigMap holds at most 1 MiB, the CA bundle and the SMF names included.
 SPLUNK_CONFIG_MAX_BYTES = 1000 * 1000
 _TEMPLATE_KIND_TEXT = {
@@ -1417,89 +1472,58 @@ _TEMPLATE_KIND_TEXT = {
     "mvs_name": '"<1 to 8 upper-case letters, digits, #, $ or @, starting with a letter, # $ or @>"',
     "mvs_dataset": '"<exact upper-case data set name without a member, for example HLQ.NAME.DATA>"',
 }
+_SENTENCE_END = re.compile(r"[.!?](?= +[A-Z0-9(]|$)")
+_ABBREVIATED = re.compile(
+    r"(?:^|[ (])(?:(?:[a-z]\.){2,}|(?:approx|cf|excl|incl|max|min|nos?|resp|vols?|vs)\.)$", re.IGNORECASE)
 
 
-def _template_lines(template: Mapping[str, object], rows: object, window: object) -> tuple[str, str]:
-    """The whole and the short line of one marked template in the agent's planning prompt."""
+def _template_lines(template, rows: int) -> tuple[str, str]:  # type: ignore[no-untyped-def]
+    """The whole and the short line of one marked template (the gateway's `Template`) in the agent's prompt."""
     required, optional, notes = [], "", []
-    params = template.get("params") or {}
-    for name, spec in params.items():  # type: ignore[attr-defined]
-        kind = spec["type"]
-        text = (f'"<one of {", ".join(spec["values"])}>"' if kind == "enum"
-                else f"<integer from {spec['minimum']} to {spec['maximum']}>" if kind == "integer"
-                else _TEMPLATE_KIND_TEXT[kind])
-        if spec.get("default") is None:
-            required.append(f'"{name}": {text}')
+    for param in template.params:
+        text = (f'"<one of {", ".join(param.values)}>"' if param.kind == "enum"
+                else f"<integer from {param.minimum} to {param.maximum}>" if param.kind == "integer"
+                else _TEMPLATE_KIND_TEXT[param.kind])
+        if param.default is None:
+            required.append(f'"{param.name}": {text}')
         else:
-            optional += f', optionally "{name}": {text}'
-        if spec.get("description"):
-            notes.append(f"{name}: {spec['description']}")
-    head = f"  - {template['name']}: "
-    description = str(template["description"])
-    window = template.get("max_window_s", window)
-    earliest = [f'Use "earliest": "{template["default_earliest"]}" unless the question needs a longer window.'
-                ] if "default_earliest" in template else []
-    lag = [f"Its data can lag by up to {template['lag_s']} seconds."] if template.get("lag_s") else []
-    said = " ".join([f"The window spans at most {window} seconds.", *earliest, *lag,
+            optional += f', optionally "{param.name}": {text}'
+        if param.description:
+            notes.append(f"{param.name}: {param.description}")
+    head, description = f"  - {template.name}: ", template.description
+    earliest = [f'Use "earliest": "{template.default_earliest}" unless the question needs a longer window.'
+                ] if template.earliest_set else []
+    lag = [f"Its data can lag by up to {template.lag_s} seconds."] if template.lag_s else []
+    said = " ".join([f"The window spans at most {template.max_window_s} seconds.", *earliest, *lag,
                      *(["Parameter notes:", *notes] if notes else [])])
     given = ", ".join([*required, '"earliest": "<relative time>"', '"latest": "<relative time>"'])
-    sentence = re.match(r".*?[.!?](?= +[A-Z0-9(]|$)", description)
+    ends = (description[:at.end()] for at in _SENTENCE_END.finditer(description))
+    first = next((one for one in ends if not _ABBREVIATED.search(one)), description)
     return (f'{head}{description} Parameters: {{{given}}}{optional}, optionally "rows": <1 to {rows}>. {said}',
-            head + (sentence.group() if sentence else description))
+            head + first)
 
 
-def _template_fault(template: Mapping[str, object]) -> str | None:
-    """The bound of an offered template that this one is outside, in the agent's words for it."""
-    params = template.get("params") or {}
-    if len(params) > SPLUNK_TEMPLATE_MAX_PARAMS:  # type: ignore[arg-type]
-        return f"more than {SPLUNK_TEMPLATE_MAX_PARAMS} parameters"
-    for name, spec in params.items():  # type: ignore[attr-defined]
-        if len(spec.get("values") or ()) > SPLUNK_TEMPLATE_MAX_VALUES:
-            return f"parameter {name}: more than {SPLUNK_TEMPLATE_MAX_VALUES} values"
-    if not 1 <= len(str(template["description"])) <= SPLUNK_TEMPLATE_MAX_DESCRIPTION:
-        return f"description not 1 to {SPLUNK_TEMPLATE_MAX_DESCRIPTION} permitted characters"
-    return None
-
-
-def _marked_templates(values: Mapping[str, str]) -> tuple[int, int, int]:
-    """(templates marked for the agent, the most characters they take of one planning prompt, the
-    gateway's row limit); zeros without the gateway. A template of a shape the gateway itself would
-    refuse counts with no characters; one outside the agent's bounds is refused here by its name."""
+def _marked_templates(values: Mapping[str, str]) -> tuple[int, int, tuple[int, int], int]:
+    """(templates marked for the agent, the most characters they take of one planning prompt, the tokens
+    those are at the most and at the least characters a token, the gateway's row limit); zeros without
+    the gateway. Refused is what the gateway refuses to start with."""
     if not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
-        return 0, 0, 0
-    text = _site_text("SPLUNK_GATEWAY_CONFIG_FILE", values.get("SPLUNK_GATEWAY_CONFIG_FILE", ""))
-    if len(text.encode("utf-8")) > SPLUNK_CONFIG_MAX_BYTES:
-        raise ValueError(f"SPLUNK_GATEWAY_CONFIG_FILE is larger than {SPLUNK_CONFIG_MAX_BYTES} bytes, more than the "
-                         "cluster keeps in one ConfigMap: use fewer templates, or shorter searches and value lists")
-    try:
-        backend = json.loads(text)["backend"]
-        marked = [t for t in backend["templates"] if t.get("offer_to_agent") is True]
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return 0, 0, 0
-    rows = backend.get("max_rows", 100)
-    rows = rows if type(rows) is int else 0
-    lines = []
+        return 0, 0, (0, 0), 0
+    backend = _splunk_backend(values, _site_text("SPLUNK_GATEWAY_CONFIG_FILE",
+                                                 values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))
+    marked = [template for template in backend.templates if template.offer_to_agent]
+    pairs = []
     for template in marked:
-        try:
-            fault = _template_fault(template)
-            line = _template_lines(template, min(rows, SPLUNK_AGENT_MAX_ROWS), backend.get("max_window_s", 604800))
-        except (KeyError, TypeError, AttributeError):
-            continue
-        if fault is not None:
-            raise ValueError(f"SPLUNK_GATEWAY_CONFIG_FILE template {template['name']!r} is marked with offer_to_agent and "
-                             f"outside what the agent takes ({fault}): the gateway refuses to start with it")
-        lines.append(line)
+        whole, short = _template_lines(template, min(backend.max_rows, SPLUNK_AGENT_MAX_ROWS))
+        pairs.append((whole, short, sum(len(", ".join(param.values)) for param in template.params)))
     # The most a prompt can hold: the templates whose whole line adds most to their short one.
-    lines.sort(key=lambda pair: len(pair[1]) - len(pair[0]))
-    shown = [whole for whole, _ in lines[:SPLUNK_TEMPLATES_WHOLE]] + [short for _, short in lines[SPLUNK_TEMPLATES_WHOLE:]]
-    return len(marked), sum(len(line) + 1 for line in shown), rows
-
-
-def _splunk_templates_most(values: Mapping[str, str]) -> int:
-    raw = values.get(SPLUNK_TEMPLATES_KEY, "") or str(SPLUNK_TEMPLATES_DEFAULT)
-    if not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= SPLUNK_TEMPLATES_CEILING:
-        raise ValueError(f"{SPLUNK_TEMPLATES_KEY} must be an integer in [1, {SPLUNK_TEMPLATES_CEILING}]")
-    return int(raw)
+    pairs.sort(key=lambda pair: len(pair[1]) - len(pair[0]))
+    shown = [(len(whole) + 1, listed) for whole, _, listed in pairs[:SPLUNK_TEMPLATES_WHOLE]]
+    shown += [(len(short) + 1, 0) for _, short, _ in pairs[SPLUNK_TEMPLATES_WHOLE:]]
+    chars, listed = sum(size for size, _ in shown), sum(size for _, size in shown)
+    most, least = (math.ceil(listed / SPLUNK_LIST_CHARS_PER_TOKEN[kind]
+                             + (chars - listed) / SPLUNK_TEXT_CHARS_PER_TOKEN[kind]) for kind in (0, 1))
+    return len(marked), chars, (least, most), backend.max_rows
 
 
 def _plans_splunk(values: Mapping[str, str]) -> bool:
@@ -1515,38 +1539,44 @@ def _model_window(values: Mapping[str, str]) -> int:
     return int(raw) if re.fullmatch(r"[0-9]{1,9}", raw) else int(CHAT_COMPACT_WINDOW_DEFAULTS["LLM_MAX_MODEL_LEN"])
 
 
+def _splunk_room(values: Mapping[str, str]) -> int:
+    """The tokens this model's window leaves a planning prompt beside its reply."""
+    reply = int(tunables.effective(values)["tool_research_plan_max_tokens"])
+    return _model_window(values) - reply - TOKEN_SAFETY_MARGIN
+
+
 def require_splunk_templates_fit(values: Mapping[str, str]) -> None:
-    """The gateway's start-up rule on how many templates are marked for the agent, and that their
-    lines fit the window of this model with the planning reply and the rest of the prompt. Call it
-    after the owners of the keys it reads."""
-    marked, chars, _ = _marked_templates(values)
-    most = _splunk_templates_most(values)
-    if marked > most:
-        raise ValueError(f"SPLUNK_GATEWAY_CONFIG_FILE marks {marked} templates with offer_to_agent and at most {most} "
-                         f"may be (splunk.max_templates in the limits file, at most {SPLUNK_TEMPLATES_CEILING}): the gateway refuses to "
-                         "start otherwise. Raise the number, or mark fewer")
+    """The gateway's own check of its file, then that the marked templates can fit the window of this
+    model: refused only when they cannot even with the most characters a token. Call it after the
+    owners of the keys it reads."""
+    marked, _, (least, _), _ = _marked_templates(values)
     if not marked or not _plans_splunk(values):
         return
-    reply = int(tunables.effective(values)["tool_research_plan_max_tokens"])
-    room = _model_window(values) - reply - TOKEN_SAFETY_MARGIN - SPLUNK_PLANNING_REST_TOKENS
-    if chars > SPLUNK_CHARS_PER_TOKEN * room:
-        raise ValueError(f"the {marked} Splunk templates marked with offer_to_agent take about "
-                         f"{chars // SPLUNK_CHARS_PER_TOKEN} tokens of a planning prompt, and this model's window "
-                         f"(LLM_MAX_MODEL_LEN) leaves about {max(0, room)}: tool research would stop before its first "
-                         "step. Shorten descriptions and value lists, or mark fewer")
+    room = _splunk_room(values) - SPLUNK_PLANNING_REST_TOKENS[0]
+    if least > room:
+        raise ValueError(f"the {marked} Splunk templates marked with offer_to_agent take at least "
+                         f"{least} tokens of a planning prompt, and this model's window "
+                         f"(LLM_MAX_MODEL_LEN) leaves at most {max(0, room)}: the agent would leave some of them out. "
+                         "Shorten descriptions and value lists, or mark fewer")
 
 
 def splunk_templates_size(values: Mapping[str, str]) -> str | None:
     """What validate says of the marked templates' share of the smallest window that reads them."""
-    marked, chars, rows = _marked_templates(values)
-    windows = [_model_window(own) for own in (values, *(own for _, own in other_model_values(values)))
-               if _plans_splunk(own)]
-    if not marked or not windows:
+    marked, chars, (least, most), rows = _marked_templates(values)
+    planning = [own for own in (values, *(own for _, own in other_model_values(values))) if _plans_splunk(own)]
+    if not marked or not planning:
         return None
-    tokens = chars // SPLUNK_CHARS_PER_TOKEN
-    return (f"{marked} Splunk templates are offered to the agent (at most {_splunk_templates_most(values)}). They take up "
-            f"to {chars} characters, about {tokens} tokens, of each planning prompt: {100 * tokens / min(windows):.1f}% of "
-            f"the smallest window that reads them ({min(windows)} tokens). After adding templates, run the tool "
+    window = min(map(_model_window, planning))
+    room = min(map(_splunk_room, planning)) - SPLUNK_PLANNING_REST_TOKENS[1]
+    share = " to ".join(f"{100 * tokens / window:.1f}%" for tokens in (least, most))
+    return (f"{marked} Splunk templates are offered to the agent (at most "
+            f"{_splunk_file().agent_templates_max(values)}). They take up to {chars} characters of each planning "
+            f"prompt, {least} to {most} tokens by the kind of text: {share} of the smallest window that reads them "
+            f"({window} tokens)."
+            + (f" WARNING: they may not fit: that model may have only {max(0, room)} tokens for them. The agent counts "
+               "when it starts, offers the first templates that fit and logs how many it left out" if most > room else "")
+            + (" " if most <= room else ". ")
+            + "After adding templates, run the tool "
             "qualification again for each model and ask one question for each new template"
             + (f". The agent asks for at most {SPLUNK_AGENT_MAX_ROWS} rows of each, fewer than the gateway's max_rows "
                f"({rows}) allows" if rows > SPLUNK_AGENT_MAX_ROWS else ""))
@@ -1595,7 +1625,7 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
         backend = doc["backend"]
         allowed, templates = backend["allowed_indexes"], backend.get("templates")
     except (ValueError, KeyError, TypeError, AttributeError):
-        allowed, templates = [], None
+        backend, allowed, templates = {}, [], None
     own = isinstance(templates, list) and any(
         isinstance(t, dict) and t.get("offer_to_agent") is True for t in templates)
     if not smf and not own:
@@ -1611,6 +1641,9 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
             raise ValueError(f"{TOOL_RESEARCH_SPLUNK_SMF_KEYS[source]} index must be listed in backend.allowed_indexes "
                              "of SPLUNK_GATEWAY_CONFIG_FILE: the gateway refuses to start otherwise (ADR-0015 D2); "
                              "the value is not shown")
+    if smf and isinstance(backend.get("max_window_s"), int) and backend["max_window_s"] < 86400:
+        raise ValueError("SPLUNK_GATEWAY_CONFIG_FILE backend.max_window_s must be at least one day (86400) while a "
+                         "TOOL_RESEARCH_SPLUNK_SMF key is set: the gateway refuses to start otherwise")
     return {"secretName": secret, "smf": smf}
 
 

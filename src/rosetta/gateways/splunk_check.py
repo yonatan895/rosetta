@@ -23,8 +23,9 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from rosetta.gateways import smf, splunk
-from rosetta.gateways.common import GatewayConfigError, GatewayError, Limits, ToolContext, sub_hash
+from rosetta.gateways import smf, splunk, splunk_file
+from rosetta.gateways.common import ToolContext, sub_hash
+from rosetta.gateways.config_file import GatewayConfigError, GatewayError, Limits
 from rosetta.gateways.splunk_probe import EXAMPLE_PACE_S
 from rosetta.mcp.tool_auth import Principal
 
@@ -132,7 +133,7 @@ def bounds_from(backend: Mapping[str, Any]) -> splunk.SplunkBackend:
     """The settings around the templates, checked as the gateway does, without its templates."""
     indexes = backend.get("allowed_indexes")
     stub = {"name": "check", "description": "check", "search": "", "indexes": indexes[:1] if isinstance(indexes, list) else []}
-    return splunk.backend_from_doc({**backend, "templates": [stub]})
+    return splunk_file.backend_from_doc({**backend, "templates": [stub]})
 
 
 def assumed_bounds(candidates: Sequence[Candidate]) -> splunk.SplunkBackend:
@@ -170,7 +171,7 @@ def _fault(message: str, doc: object = None, at: int | None = None) -> None:
 def check(candidate: Candidate, backend: splunk.SplunkBackend) -> bool:
     """Build the template as the gateway would; print its first fault when it cannot."""
     try:
-        candidate.template = splunk.template_from_doc(
+        candidate.template = splunk_file.template_from_doc(
             candidate.doc, 0, allowed_indexes=backend.allowed_indexes, max_window_s=backend.max_window_s,
             max_rows=backend.max_rows, allowed_macros=backend.allowed_macros, where=candidate.label)
     except GatewayConfigError as exc:
@@ -290,14 +291,14 @@ def _compare(fast: Ran, slow: Ran, latest: object) -> bool:
     return True
 
 
-async def _count(client: splunk.SplunkMcpClient, template: splunk.Template, filters: Sequence[splunk.CountFilter],
+async def _count(client: splunk.SplunkMcpClient, template: splunk.Template, filters: Sequence[splunk_file.CountFilter],
                  window: Mapping[str, Any], what: str, *, by_index: bool) -> int | None:
     """How many events of the window pass `filters`: counted from Splunk's index alone (tstats), or by
     an ordinary search, which reads the events and so knows every field. None after saying why
     there is no number."""
     terms = " ".join(one.spl({}) for one in filters)
     asked = dataclasses.replace(
-        template, params=(), count=splunk.IndexedCount(tuple(filters), ()) if by_index else None,
+        template, params=(), count=splunk_file.IndexedCount(tuple(filters), ()) if by_index else None,
         search="" if by_index else f"{terms} | stats count")
     await asyncio.sleep(EXAMPLE_PACE_S)
     ran = await _run(client, asked, window, what, shown=False)
@@ -334,7 +335,7 @@ async def _indexed(client: splunk.SplunkMcpClient, template: splunk.Template, ar
     found: set[str] = set()
     good = True
 
-    async def both(index: str, filters: Sequence[splunk.CountFilter], what: str) -> tuple[int, int] | None:
+    async def both(index: str, filters: Sequence[splunk_file.CountFilter], what: str) -> tuple[int, int] | None:
         one_index = dataclasses.replace(template, indexes=(index,))
         counted = await _count(client, one_index, filters, window, f"{what} in {index}", by_index=True)
         held = await _count(client, one_index, filters, window, f"{what} in {index}, events", by_index=False)
@@ -360,25 +361,25 @@ async def _indexed(client: splunk.SplunkMcpClient, template: splunk.Template, ar
         if base[1]:
             found |= {one.field for one in needed}
         for name in present:
-            pair = await both(index, [*needed, splunk.CountFilter(name)], f"The field {name}")
+            pair = await both(index, [*needed, splunk_file.CountFilter(name)], f"The field {name}")
             if pair is None:
                 good = False
             elif _short(pair):
                 good = False
                 effect = ("an excluding filter over it finds nothing" if name in excluding else
-                          f"counting by it puts them under {splunk.COUNT_NO_VALUE}")
+                          f"counting by it puts them under {splunk_file.COUNT_NO_VALUE}")
                 _say(f"{name} in {index} is NOT an indexed field on the events this template is about: {pair[1]} of them "
                      f"hold it and the index knows it for {pair[0]}, so {effect}. Use an ordinary template, or ask "
                      "the Splunk owner to index it.", 4)
             elif pair[1]:
                 found.add(name)
                 lacking = await _count(client, dataclasses.replace(template, indexes=(index,)),
-                                       [*needed, splunk.CountFilter(name, negated=True)], window,
+                                       [*needed, splunk_file.CountFilter(name, negated=True)], window,
                                        f"Events without {name} in {index}", by_index=True)
                 good = good and lacking is not None
                 _say(f"{name} in {index}: indexed" + (
                     f"; {lacking} of {lacking + pair[0]} events that pass the required filters have no {name} in the index, and "
-                    + ("the template leaves them out" if name in excluding else f"count under {splunk.COUNT_NO_VALUE}")
+                    + ("the template leaves them out" if name in excluding else f"count under {splunk_file.COUNT_NO_VALUE}")
                     if lacking else ""), 4)
     unknown = [name for name in dict.fromkeys([*(one.field for one in needed), *present]) if name not in found]
     if good and unknown:
@@ -414,7 +415,7 @@ async def run_examples(client: splunk.SplunkMcpClient, templates: Sequence[splun
             good = await _indexed(client, template, args) and good and ran.rows is not None
             if (other := uncompared.pop(template.name, None)) is not None:
                 await asyncio.sleep(EXAMPLE_PACE_S)
-                names = {p.name for p in other.params} | set(splunk.BUILTIN_PARAMS)
+                names = {p.name for p in other.params} | set(splunk_file.BUILTIN_PARAMS)
                 same = {"earliest": template.default_earliest, **{k: v for k, v in args.items() if k in names}}
                 good = _compare(ran, await _run(client, other, same, "The slow form"), args.get("latest", "now")) and good
             elif slow:
@@ -434,7 +435,7 @@ def _checked(candidates: Sequence[Candidate], backend: splunk.SplunkBackend, mos
     for candidate in candidates:
         good = check(candidate, backend) and (not shown or show(candidate, backend, many=many)) and good
     built = [(i, c.template) for i, c in enumerate(candidates) if c.template is not None]
-    for fault in splunk.template_set_faults(built, backend.allow_unverified_macros, most):
+    for fault in splunk_file.template_set_faults(built, backend.allow_unverified_macros, most):
         for i, candidate in enumerate(candidates):
             fault = fault.replace(f"backend.templates[{i}]", candidate.label)
         _fault(f"Together: {fault}")
@@ -519,7 +520,7 @@ def main(argv: Sequence[str]) -> int:
     built = [c.template for c in candidates if c.template is not None]
     _say(f"{len(built)} of {len(candidates)} templates are right.")
     if marked := sum(t.offer_to_agent for t in built):
-        _say(f"{marked} are marked for the agent; the site's number is {most} ({splunk.AGENT_TEMPLATES_ENV}).")
+        _say(f"{marked} are marked for the agent; the site's number is {most} ({splunk_file.AGENT_TEMPLATES_ENV}).")
         if backend.max_rows > MAX_ROWS:
             _say(f"The agent asks for at most {MAX_ROWS} rows of each, fewer than backend.max_rows ({backend.max_rows}) allows.")
     if client is not None and good:

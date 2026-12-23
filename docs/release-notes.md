@@ -3466,10 +3466,15 @@ Nothing is removed from the extension surface.
 - An `enum` of a marked template may hold 64 values (was 16), and a gateway file 256 templates (was 64).
 - **After adding templates, run the tool qualification again for each model.** It plays the repository's templates, not yours, so also ask
   one question for each new template and read which one the answer names.
-- validate and `--check-templates` say how many templates are marked. validate also says how much of the smallest model window they take,
-  and refuses what cannot fit, a template outside the agent's bounds by its name, and a gateway file above 1,000,000 bytes.
-- The agent's start-up line `tool_research_splunk_site_templates` now names the templates it leaves out and the check each failed,
-  and says when it asks for fewer rows than `max_rows` allows. That line is then a warning.
+- **validate and deploy now run the gateway's own check of `SPLUNK_GATEWAY_CONFIG_FILE`.** A file that would stop the gateway stops the deploy,
+  with the template's name and the failed check. A file that passed validate before and is refused now would not have started the gateway.
+  The Splunk server and the macros' definitions are still checked only when the gateway starts.
+- validate and `--check-templates` say how many templates are marked. validate also gives the least and the most tokens they can take of the
+  smallest model window, refuses what cannot fit, warns about what may not, and refuses a gateway file above 1,000,000 bytes.
+- When a model's window does not hold all the templates, the agent offers it the first ones that fit and logs
+  `tool_research_splunk_templates_do_not_fit` with the number left out.
+- The agent's start-up line `tool_research_splunk_site_templates` now names the templates it leaves out and the check each failed. With
+  more than 12 templates it also warns when it asks for fewer rows than `max_rows` allows.
 - To try it: raise the number, mark a thirteenth template, run validate, deploy, restart the agent once the gateway is Ready, and ask a
   question that only the new template answers.
 - To go back, unmark templates until 12 are left, cut enums to 16 values and the file to 64 templates, then take the number out.

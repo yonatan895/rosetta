@@ -95,7 +95,7 @@ KIND_TEXT: Final[Mapping[str, str]] = {
 
 # A site template (ADR-0017 S13, proposed): the bounds the gateway checks when the operator marks
 # one, checked again here on what the gateway lists; the relative-time grammar of its window (the
-# gateway's, gateways/splunk.py); the model-visible texts that state it.
+# gateway's, gateways/splunk_file.py); the model-visible texts that state it.
 # How many are offered is the site's number (Settings.tool_research_max_splunk_templates, default
 # SITE_FULL_LINES), at most SITE_MAX_TEMPLATES. Up to SITE_FULL_LINES of them each planning prompt
 # shows whole lines; of more, that many whole and the others short (splunk_lines.py).
@@ -141,8 +141,11 @@ SITE_SHORT_HEADING: Final = (
     'can be used too. To see what one takes, name it with "parameters": {}: nothing is searched, and '
     "its full line comes back for the next step:"
 )
-_SENTENCE_RE: Final = re.compile(r".*?[.!?](?= +[A-Z0-9(]|$)")
-# Stated of every answer of a counting template (the gateway's gateways/splunk.py COUNT_LINE).
+# Where a sentence may end, and the words whose point ends none ("e.g.", "No. 5").
+_SENTENCE_END_RE: Final = re.compile(r"[.!?](?= +[A-Z0-9(]|$)")
+_ABBREVIATED_RE: Final = re.compile(
+    r"(?:^|[ (])(?:(?:[a-z]\.){2,}|(?:approx|cf|excl|incl|max|min|nos?|resp|vols?|vs)\.)$", re.IGNORECASE)
+# Stated of every answer of a counting template (the gateway's gateways/splunk_file.py COUNT_LINE).
 SITE_COUNT_LINE: Final = (
     "This search counts indexed fields only: no row, or a zero, is not proof that nothing matched."
 )
@@ -285,12 +288,17 @@ class SiteOffer:
 
     def short_line(self) -> str:
         """The name and the description's first sentence (all of it when no sentence ends in it)."""
-        sentence = _SENTENCE_RE.match(self.description)
-        return f"  - {self.name}: {neutralize_frames(sentence.group() if sentence else self.description)}"
+        return f"  - {self.name}: {neutralize_frames(first_sentence(self.description))}"
 
     def lags_into(self, latest: str) -> bool:
         """Whether a window ending at `latest` can end inside the declared lag."""
         return self.lag_s is not None and time_bounds(latest)[0] < self.lag_s
+
+
+def first_sentence(text: str) -> str:
+    """`text` up to its first sentence's end, all of it when it has one sentence."""
+    ends = (text[: at.end()] for at in _SENTENCE_END_RE.finditer(text))
+    return next((one for one in ends if not _ABBREVIATED_RE.search(one)), text)
 
 
 type SplunkOffer = SmfOffer | SiteOffer
@@ -298,7 +306,7 @@ type SplunkOffer = SmfOffer | SiteOffer
 
 def time_bounds(spec: str) -> tuple[int, int]:
     """(least, most) seconds before now a relative time can lie, as the gateway reads it
-    (gateways/splunk.py); ValueError outside the grammar."""
+    (gateways/splunk_file.py); ValueError outside the grammar."""
     match = _TIME_RE.fullmatch(spec)
     if match is None:
         raise ValueError("not a relative time")
