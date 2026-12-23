@@ -585,10 +585,18 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         uid = positive_int("OPENOBSERVE_RUN_AS_ID", run_as_id)
         if uid > 65535:
             die(f"OPENOBSERVE_RUN_AS_ID must be at most 65535 (got {run_as_id!r})")
-        oo_values = {"openobserve": {"runAsId": uid}}
+        oo_values["runAsId"] = uid
+    # Unset keeps the chart default; bounds as in operator_keys.py and values.schema.json.
+    keep_days = env("OPENOBSERVE_RETENTION_DAYS")
+    if keep_days:
+        if not (tracing_enabled and not otel_endpoint):
+            die("OPENOBSERVE_RETENTION_DAYS requires the bundled OpenObserve (tracing on, empty OTEL_EXPORTER_OTLP_ENDPOINT)")
+        if not re.fullmatch(r"[0-9]+", keep_days) or not 3 <= int(keep_days) <= 3650:
+            die("OPENOBSERVE_RETENTION_DAYS must be an integer from 3 to 3650")
+        oo_values["retentionDays"] = int(keep_days)
 
     return {
-        **oo_values,
+        **({"openobserve": oo_values} if oo_values else {}),
         "replicaCount": 3,  # rag-agent replicas; no operator key
         "images": {
             **optional_images,

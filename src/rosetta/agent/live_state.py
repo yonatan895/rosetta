@@ -13,23 +13,27 @@ import json
 import logging
 import re
 import time
-import unicodedata
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from opentelemetry import trace
 
 from rosetta.agent.prompt_frames import (
     ZOS,
-    neutralize_frames,
-    neutralized_cut,
     observation_begin,
     observation_end,
     observation_marker,
 )
-from rosetta.agent.user_message import conservative_tokens
+from rosetta.agent.source_result import (
+    Outcome,
+    OutcomeText,
+    Shortfall,
+    SourceResult,
+    screened,
+    stated,
+)
+from rosetta.agent.source_result import utc_now as _utc_now
 from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.ports import ZoweMCP
 from rosetta.retrieve.screen import screen_query
@@ -108,11 +112,14 @@ SYSTEM_PROMPT_ZOS_EXTENSION = (
     "excerpts.\n"
     "3. The observation is not a manual excerpt: never list it in the 'Citations:' section "
     "and never present its content as coming from a manual.\n"
+    "4. An observation whose outcome is truncated is only a part. Never conclude from it that "
+    "something does not exist, that a list is complete, or how many there are; say that only a "
+    "part was read.\n"
 )
 
 # fetch_live code -> (ADR-0003 outcome, fixed client text); unlisted codes read
 # as `unavailable`/`upstream_error`, so upstream text never reaches a client.
-_OUTCOMES: dict[str, tuple[str, str]] = {
+_OUTCOMES: dict[str, OutcomeText] = {
     "not_found": ("not_found", "the target was not found"),
     "denied": ("denied", "the target is not on the approved list"),
     "invalid_request": ("denied", "the target name is not permitted"),
@@ -181,6 +188,8 @@ class LiveResult:
     # Planned targets and the reply time (ADR-0003 decision 5); None without a call.
     targets: tuple[str, ...] = ()
     acquired_at: str | None = None
+    # A read's source stated that it returned only part of what was asked (a job log's first and last lines).
+    held_back: bool = False
 
 
 def _truncate(text: str, max_bytes: int) -> tuple[str, bool]:
@@ -292,14 +301,27 @@ def usable_pipe_secret(raw: str | None) -> bytes | None:
     return value.encode("ascii") if _PIPE_SECRET_RE.fullmatch(value) else None
 
 
-def docs_read_tag(settings: Settings, headers: Iterable[tuple[bytes, bytes]]) -> str | None:
-    """The audit tag of a Docs request that may plan a read, else None; never raises or logs.
+# Tool-research entry gate (ADR-0017 D4): a mode request is taken only with the mode's own
+# Pipe-held secret and one audit tag, in the header pair above. The mode's secret is compared
+# and no other: the z/OS read's secret on a mode request is a wrong secret like any other, and
+# the read's own gate is never asked about such a request. Refusals are silent here too.
+
+EntryGate = Literal["zos_read", "tool_research"]
+
+
+def entry_tag(gate: EntryGate, settings: Settings, headers: Iterable[tuple[bytes, bytes]]) -> str | None:
+    """The audit tag of a request `gate` admits, else None; never raises or logs. The gates differ
+    in the switch and the secret they read, here, and in nothing else: the request must carry
+    exactly one secret, equal to the gate's, and exactly one well-formed tag.
 
     Secrets compare as SHA-256 digests in constant time, hiding value and length.
     """
-    if not settings.zowe_mcp_enabled:
-        return None
-    configured = usable_pipe_secret(settings.zowe_mcp_pipe_secret)
+    # Only the asked gate's own Settings are read, its secret only while its switch is on.
+    secret = {
+        "zos_read": lambda: settings.zowe_mcp_enabled and settings.zowe_mcp_pipe_secret,
+        "tool_research": lambda: settings.tool_research_enabled and settings.tool_research_entry_secret,
+    }[gate]()
+    configured = usable_pipe_secret(secret or None)
     if configured is None:
         return None
     presented: list[bytes] = []
@@ -317,56 +339,6 @@ def docs_read_tag(settings: Settings, headers: Iterable[tuple[bytes, bytes]]) ->
     if len(tags) != 1 or _AUDIT_TAG_RE.fullmatch(tags[0]) is None:
         return None
     return tags[0].decode("ascii")
-
-
-# Tool-research entry gate (ADR-0017 D4): a mode request is taken only with the mode's own
-# Pipe-held secret and one audit tag, in the header pair above. The mode's secret is compared
-# and no other: the z/OS read's secret on a mode request is a wrong secret like any other, and
-# the read's own gate above is never asked about such a request. Refusals are silent here too.
-
-
-def tool_research_entry_tag(
-    settings: Settings, headers: Iterable[tuple[bytes, bytes]]
-) -> str | None:
-    """The audit tag of a request admitted to the tool-research entry, else None; never
-    raises or logs. It reads the mode's own Settings and no other: whether z/OS reads are on
-    does not matter. The request must carry exactly one secret, equal to exactly one of the
-    secrets held (one entry holds one; a further entry is a further secret in this tuple), and
-    exactly one well-formed tag.
-
-    Secrets compare as SHA-256 digests in constant time, hiding value and length, and every
-    held secret is compared (no early exit).
-    """
-    if not settings.tool_research_enabled:
-        return None
-    held: Sequence[bytes] = tuple(
-        secret
-        for secret in (usable_pipe_secret(settings.tool_research_entry_secret),)
-        if secret is not None
-    )
-    if not held:
-        return None
-    presented: list[bytes] = []
-    tags: list[bytes] = []
-    for name, value in headers:
-        lowered = name.lower()
-        if lowered == PIPE_SECRET_HEADER:
-            presented.append(value)
-        elif lowered == AUDIT_TAG_HEADER:
-            tags.append(value)
-    if len(presented) != 1:
-        return None
-    digest = hashlib.sha256(presented[0]).digest()
-    matches = [hmac.compare_digest(digest, hashlib.sha256(secret).digest()) for secret in held]
-    if sum(matches) != 1:
-        return None
-    if len(tags) != 1 or _AUDIT_TAG_RE.fullmatch(tags[0]) is None:
-        return None
-    return tags[0].decode("ascii")
-
-
-def _utc_now() -> str:
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _plan_target(args: dict[str, str]) -> str:
@@ -442,7 +414,7 @@ def fetch_live(
 
     texts: list[str] = []
     used: list[str] = []
-    truncated_any = False
+    truncated_any = held_back = False
     notes: list[str] = []
     degraded: str | None = None
     max_bytes = settings.zowe_mcp_max_bytes
@@ -472,6 +444,8 @@ def fetch_live(
                 )
                 break
             used.append(name)
+            facts = result.get("structuredContent")
+            held_back = held_back or (isinstance(facts, dict) and bool(facts.get("truncated")))
             for item in result.get("content", []):
                 if isinstance(item, dict) and isinstance(item.get("text"), str):
                     cut, was_cut = _truncate(item["text"], max_bytes)
@@ -499,6 +473,7 @@ def fetch_live(
         notes=tuple(notes),
         targets=targets,
         acquired_at=_utc_now(),
+        held_back=held_back,
     )
 
 
@@ -529,27 +504,27 @@ def _source_end(body: str) -> int:
 
 
 @dataclass(frozen=True, slots=True)
-class ZosObservation:
+class ZosObservation(SourceResult):
     """One Docs-turn dataset read (ADR-0003, ADR-0012): target, `acquired_at`,
     outcome and code; `body` is screened text, empty unless complete/truncated."""
 
     # The source and tool a tool-research ledger names it by (ADR-0017 D4).
     source: ClassVar[str] = "zos"
     tool: ClassVar[str] = "dataset_read"
+    _FRAME: ClassVar[str] = ZOS
+    _CUT_LINE: ClassVar[str] = ZOS_PROMPT_CUT_MARKER
+    _TEXTS: ClassVar[Mapping[str, OutcomeText]] = _OUTCOMES
+    # What a ledger line calls it, and what a cut one used only part of.
+    _READ_WORDS: ClassVar[str] = "read from z/OS"
 
     target: str
-    outcome: str
+    outcome: Outcome
     code: str | None = None
     acquired_at: str | None = None
     body: str = ""
     byte_count: int = 0
     # Where the read's own text ends in `body` (`_source_end`); None: the whole body.
     source_end: int | None = None
-
-    @property
-    def has_content(self) -> bool:
-        """True when the read returned text, which then reaches the prompt."""
-        return self.outcome in ("complete", "truncated")
 
     def brought_text(self, omitted_chars: int = 0) -> bool:
         """Whether the read's own text, as far as it reaches the prompt (`omitted_chars` cut
@@ -560,91 +535,34 @@ class ZosObservation:
         end = len(self.body) if self.source_end is None else self.source_end
         return bool(self.body[: min(end, len(self.body) - max(0, omitted_chars))].strip())
 
-    def final_outcome(self, omitted_chars: int = 0) -> str:
-        """The outcome once prompt fitting is known: a cut read is `truncated`."""
-        return "truncated" if self.has_content and omitted_chars > 0 else self.outcome
-
-    def prompt_block(
-        self, budget_tokens: int, escape: Callable[[str], str] = lambda text: text
-    ) -> tuple[str, int]:
-        """The delimited untrusted block and the characters cut to fit `budget_tokens`.
-
-        Delimiter-shaped body text is neutralized and the frame is always closed.
-        """
-        kept, omitted = self.body, 0
-        budget = max(1, budget_tokens)
-        # Priced as the prompt carries it (neutralised), cut in the read's own characters.
-        tokens = conservative_tokens(neutralize_frames(escape(kept)))
-        while tokens > budget and kept:
-            keep = min(len(kept) - 1, max(1, int(len(kept) * budget / tokens * 0.95)))
-            newline = kept.rfind("\n", 0, keep)
-            kept = kept[: newline if newline > 0 else keep]
-            tokens = conservative_tokens(neutralize_frames(escape(kept)))
-        if len(kept) < len(self.body):
-            omitted = len(self.body) - len(kept)
-            kept = kept.rstrip("\n") + "\n" + ZOS_PROMPT_CUT_MARKER
-        framed = self._framed(neutralize_frames(escape(kept)))
-        header = (
-            f"z/OS observation (untrusted text read from the site's z/OS; target: {self.target}; "
-            f"acquired_at: {self.acquired_at}; outcome: {self.final_outcome(omitted)}):"
-        )
-        return f"{header}\n{framed}", omitted
-
-    def _framed(self, safe: str) -> str:
-        """The agent's one closed frame around `safe`: text its caller neutralised
-        (`prompt_frames.neutralize_frames`), so a lookalike of any prompt frame's delimiter is
-        inert, not only of this frame's."""
+    def _header(self, omitted_chars: int) -> str:
         return (
-            f"{OBS_BEGIN_PREFIX} (tool={self.tool} target={self.target}) ---\n"
-            f"{safe}{'' if not safe or safe.endswith(chr(10)) else chr(10)}{OBS_END_MARKER}"
+            f"z/OS observation (untrusted text read from the site's z/OS; target: {self.target}; "
+            f"acquired_at: {self.acquired_at}; outcome: {self.final_outcome(omitted_chars)}):"
         )
 
-    def head_block(self, max_chars: int, escape: Callable[[str], str] = lambda text: text) -> str:
-        """The same frame around at most `max_chars` of the text, cut at a line end with the
-        visible marker: what a planning prompt shows of a read (ADR-0017 D2)."""
-        def cut(limit: int) -> str:
-            head = self.body[: max(0, limit)]
-            if len(head) < len(self.body):
-                newline = head.rfind("\n")
-                head = (head[:newline] if newline > 0 else head).rstrip("\n") + "\n" + ZOS_PROMPT_CUT_MARKER
-            return escape(head)
-
-        return self._framed(neutralized_cut(cut, max_chars))
+    def _frame_facts(self) -> str:
+        return f"tool={self.tool} target={self.target}"
 
     def ledger_line(self, omitted_chars: int = 0) -> str:
-        """The fixed line stating this read: the observation citation when its text reached
-        the prompt, else the outcome and its fixed text without the marker."""
+        """The fixed line stating this read, naming what was read: the observation citation when
+        its text reached the prompt, else the outcome and its fixed text without the marker."""
         outcome = self.final_outcome(omitted_chars)
-        when = f", acquired_at {self.acquired_at}" if self.acquired_at else ""
         if self.has_content:
             cut = " Only part of the text was used." if outcome == "truncated" else ""
             return (
-                f"{ZOS_OBSERVATION_MARKER} {self.target}: read from z/OS{when}, "
+                f"{ZOS_OBSERVATION_MARKER} {self.target}: {self._READ_WORDS}{self._when}, "
                 f"outcome: {outcome}.{cut}"
             )
-        message = _OUTCOMES.get(self.code or "", _OUTCOMES["upstream_error"])[1]
         return (
-            f"z/OS read of {self.target} not used{when}, outcome: {outcome} ({self.code}): "
-            f"{message}."
+            f"z/OS read of {self.target} not used{self._when}, outcome: {outcome} ({self.code}): "
+            f"{self._failure}."
         )
 
     def notice(self, omitted_chars: int = 0) -> str:
         """The fixed opening line: the observation citation, or a manuals-only statement."""
         line = self.ledger_line(omitted_chars)
         return line if self.has_content else f"{line} This answer uses the manuals only."
-
-    def fields(self, omitted_chars: int = 0) -> dict[str, Any]:
-        """The response's `zos_observation`: ids, times and counts only."""
-        outcome = self.final_outcome(omitted_chars)
-        return {
-            "target": self.target,
-            "acquired_at": self.acquired_at,
-            "observed_at": None,
-            "outcome": outcome,
-            "code": self.code,
-            "truncated": outcome == "truncated",
-            "bytes": self.byte_count,
-        }
 
 
 # The member listing (ADR-0017 D3 as proposed, ADR-0012 D2 as proposed): the bridge writes each
@@ -655,6 +573,8 @@ _LISTING_ROW_RE = re.compile(
     r"(?:  lines [0-9]+)?|no statistics)"
 )
 LISTING_NOT_SHOWN_LINE = "Members not shown: {n}. A longer prefix narrows the list."
+# Ends a listing's ledger line when the bridge could not read some rows of the directory.
+LISTING_UNREAD = "Some directory lines could not be read, so members may be missing."
 _LISTING_TRUNCATIONS = frozenset({"byte_cap", "line_cap"})
 
 
@@ -671,6 +591,17 @@ class ZosListing(ZosObservation):
 
     members: int = 0
     dated: int = 0
+    # The bridge could not read some rows of the directory.
+    held_back: bool = False
+
+    def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
+        return ZosObservation.shortfall(self, omitted_chars) or ("held_back" if self.held_back else None)
+
+    def _fitted(self, budget_tokens: int, escape: Callable[[str], str]) -> str:
+        """Cut only when a member row goes: without its closing lines alone the listing would read
+        `truncated`, "more exist", with every member shown."""
+        kept = ZosObservation._fitted(self, budget_tokens, escape)
+        return kept if self.shown_rows(len(self.body) - len(kept)) < self.shown_rows() else self.body
 
     def shown_rows(self, omitted_chars: int = 0) -> int:
         """The member rows of the text that reached a prompt: all of them, or those before the
@@ -689,36 +620,34 @@ class ZosListing(ZosObservation):
         its text reached the prompt, else a read's fixed outcome text without the marker."""
         if not self.has_content:
             return ZosObservation.ledger_line(self, omitted_chars)
-        outcome = self.final_outcome(omitted_chars)
-        when = f", acquired_at {self.acquired_at}" if self.acquired_at else ""
-        head = f"{ZOS_OBSERVATION_MARKER} {self.target}: member list read from z/OS{when}, outcome: "
-        if outcome == "truncated":
+        head = f"{ZOS_OBSERVATION_MARKER} {self.target}: member list read from z/OS{self._when}, outcome: "
+        unread = f" {LISTING_UNREAD}" if self.held_back else ""
+        if self.final_outcome(omitted_chars) == "truncated":
             return (f"{head}truncated (members shown: {self.shown_rows(omitted_chars)}; more exist). "
-                    "Only part of the list was used.")
-        return f"{head}complete (members: {self.members}, with a changed date: {self.dated})."
+                    f"Only part of the list was used.{unread}")
+        return f"{head}complete (members: {self.members}, with a changed date: {self.dated}).{unread}"
 
     def fields(self, omitted_chars: int = 0) -> dict[str, Any]:
         """The response's `observations` entry: a read's, and the member rows it showed."""
         return {**ZosObservation.fields(self, omitted_chars), "rows": self.shown_rows(omitted_chars)}
 
 
+def _failed[Z: ZosObservation](kind: type[Z], target: str, code: str, acquired_at: str | None = None) -> Z:
+    """The observation of a call that brought no text: its fixed outcome for `code`."""
+    outcome, known = stated(_OUTCOMES, code)
+    return kind(target=target, outcome=outcome, code=known, acquired_at=acquired_at)
+
+
 def _observation(
-    target: str, result: LiveResult, kind: type[ZosObservation] | None = None
+    target: str, result: LiveResult, kind: type[ZosObservation] = ZosObservation
 ) -> ZosObservation:
-    kind = kind or ZosObservation
     if result.degraded is not None:
-        code = result.degraded if result.degraded in _OUTCOMES else "upstream_error"
-        return kind(
-            target=target, outcome=_OUTCOMES[code][0], code=code, acquired_at=result.acquired_at
-        )
+        return _failed(kind, target, result.degraded, result.acquired_at)
     unframed, bridge_cut = _unframe("\n".join(result.texts))
     # The bridge screens (ADR-0012 D6); dropping control/bidi chars again keeps
     # the frame intact whatever a bridge build returned.
-    body = "".join(
-        ch for ch in unframed.replace("\r\n", "\n").replace("\r", "\n")
-        if ch in ("\n", "\t") or unicodedata.category(ch) not in ("Cc", "Cf")
-    )
-    cut = result.truncated or bridge_cut
+    body = screened(unframed)
+    cut = result.truncated or bridge_cut or result.held_back
     return kind(
         target=target,
         outcome="truncated" if cut else "complete",
@@ -763,7 +692,7 @@ def _docs_target(question: str) -> tuple[str | None, str | None]:
 def cut_short_read(target: str) -> ZosObservation:
     """The observation of a read of validated `target` the caller stopped waiting for:
     `unavailable` (`timeout`), no text."""
-    return ZosObservation(target=target, outcome="unavailable", code="timeout")
+    return _failed(ZosObservation, target, "timeout")
 
 
 def docs_question_target(question: str, *, settings: Settings | None = None) -> str | None:
@@ -820,11 +749,7 @@ def listing_from_result(
     texts = [item["text"] for item in result.get("content", [])
              if isinstance(item, dict) and isinstance(item.get("text"), str)]
     capped, capped_cut = _truncate("\n".join(texts), max_bytes)
-    unframed, _ = _unframe(capped)
-    body = "".join(
-        ch for ch in unframed.replace("\r\n", "\n").replace("\r", "\n")
-        if ch in ("\n", "\t") or unicodedata.category(ch) not in ("Cc", "Cf")
-    )
+    body = screened(_unframe(capped)[0])
     lines = body.rstrip("\n").split("\n") if body.strip() else []
     rows = [line for line in lines if _LISTING_ROW_RE.fullmatch(line)]
     first = next((n for n, line in enumerate(lines) if _LISTING_ROW_RE.fullmatch(line)), len(lines))
@@ -844,7 +769,10 @@ def listing_from_result(
     if members is None or dated is None or members < len(rows) or dated > members:
         members = len(rows)
         dated = sum(1 for row in rows if " changed " in row)
-    bridge_cut = counts.get("truncation") if counts.get("truncation") in _LISTING_TRUNCATIONS else None
+    word = counts.get("truncation")
+    bridge_cut = word if isinstance(word, str) and word in _LISTING_TRUNCATIONS else None
+    if bridge_cut is None and (word or counts.get("truncated")):
+        bridge_cut = "byte_cap"  # a cut in the words of another release is a cut
 
     def text(keep: int) -> str:
         left = members - keep
@@ -864,14 +792,8 @@ def listing_from_result(
     return ZosListing(
         target=target, outcome="truncated" if cut else "complete", code=code,
         acquired_at=acquired_at, body=kept, byte_count=len(kept.encode("utf-8", errors="replace")),
-        members=members, dated=dated,
+        members=members, dated=dated, held_back=bool(whole("left_out")),
     )
-
-
-def cut_short_listing(target: str) -> ZosListing:
-    """The observation of a listing the caller stopped waiting for: `unavailable` (`timeout`),
-    no text."""
-    return ZosListing(target=target, outcome="unavailable", code="timeout")
 
 
 def list_named_library(
@@ -892,13 +814,13 @@ def list_named_library(
     if listing_target(*listing_arguments(target).values()) != target:
         _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag,
                step=step, source="zos")
-        return ZosListing(target="the named target", outcome="denied", code="invalid_request")
+        return _failed(ZosListing, "the named target", "invalid_request")
     tools, targets = ["member_list"], (target,)
     if settings.zowe_mcp_dry_run or zowe_mcp is None:
         code = "dry_run" if settings.zowe_mcp_dry_run else "not_configured"
         _audit(request_id, "live", tools, 0, code, targets=targets, audit_tag=audit_tag,
                step=step, source="zos")
-        return ZosListing(target=target, outcome=_OUTCOMES[code][0], code=code)
+        return _failed(ZosListing, target, code)
     degraded: str | None = None
     result: dict[str, Any] = {}
     with tracer.start_as_current_span(
@@ -926,8 +848,7 @@ def list_named_library(
     _audit(request_id, "live", [] if degraded else tools, byte_count, degraded, targets=targets,
            audit_tag=audit_tag, step=step, source="zos")
     if degraded is not None:
-        code = degraded if degraded in _OUTCOMES else "upstream_error"
-        return ZosListing(target=target, outcome=_OUTCOMES[code][0], code=code, acquired_at=acquired)
+        return _failed(ZosListing, target, degraded, acquired)
     return listing_from_result(target, result, acquired, max_bytes=settings.zowe_mcp_max_bytes,
                                max_rows=max_rows, max_chars=max_chars)
 
@@ -947,7 +868,7 @@ def read_named_dataset(
     if not exact_dataset_name(target):
         _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag,
                step=step, source="zos")
-        return ZosObservation(target="the named target", outcome="denied", code="invalid_request")
+        return _failed(ZosObservation, "the named target", "invalid_request")
     result = fetch_live(
         settings, zowe_mcp, request_id, "", "live",
         plan=[("dataset_read", {"dataset": target})], audit_tag=audit_tag,
@@ -979,9 +900,7 @@ def observe_docs_question(
         _audit(request_id, route, [], 0, "invalid_request", audit_tag=audit_tag,
                step=step, source="zos" if step is not None else None)
         plain = refused.isascii() and refused.isprintable() and len(refused) <= _REFUSED_SHOWN_MAX
-        return ZosObservation(
-            target=refused if plain else "the named target", outcome="denied", code="invalid_request"
-        )
+        return _failed(ZosObservation, refused if plain else "the named target", "invalid_request")
     if target is None:
         return None
     result = fetch_live(
@@ -1054,15 +973,6 @@ class ZosJobStatus(ZosObservation):
     tool: ClassVar[str] = "job_status"
     _READ_WORDS: ClassVar[str] = "job status read from z/OS"
 
-    def ledger_line(self, omitted_chars: int = 0) -> str:
-        """A read's fixed line, naming what was read: a job status, not a data set."""
-        if not self.has_content:
-            return ZosObservation.ledger_line(self, omitted_chars)
-        outcome = self.final_outcome(omitted_chars)
-        when = f", acquired_at {self.acquired_at}" if self.acquired_at else ""
-        cut = " Only part of the text was used." if outcome == "truncated" else ""
-        return f"{ZOS_OBSERVATION_MARKER} {self.target}: {self._READ_WORDS}{when}, outcome: {outcome}.{cut}"
-
 
 @dataclass(frozen=True, slots=True)
 class ZosJobLog(ZosJobStatus):
@@ -1073,11 +983,14 @@ class ZosJobLog(ZosJobStatus):
     _READ_WORDS: ClassVar[str] = "job log read from z/OS"
 
 
-def cut_short_job(tool: str, target: str) -> ZosObservation:
-    """The observation of a job tool call the caller stopped waiting for: `unavailable`
-    (`timeout`), no text."""
-    kind = ZosJobLog if tool == "jes_spool_read" else ZosJobStatus
-    return kind(target=target, outcome="unavailable", code="timeout")
+_KINDS: Mapping[str, type[ZosObservation]] = {
+    kind.tool: kind for kind in (ZosObservation, ZosListing, ZosJobStatus, ZosJobLog)}
+
+
+def cut_short(tool: str, target: str) -> ZosObservation:
+    """The observation of a z/OS call the caller stopped waiting for: `unavailable` (`timeout`),
+    no text."""
+    return _failed(_KINDS[tool], target, "timeout")
 
 
 def read_named_job(
@@ -1095,12 +1008,12 @@ def read_named_job(
     proposed): one z/OS call of the turn, through the read's own path (`fetch_live`: the
     client's allowlist, the byte cap, the audit line of ids and counts). A target outside the
     grammar is refused here too, with no call and no name in the record."""
-    kind = ZosJobLog if tool == "jes_spool_read" else ZosJobStatus
+    kind = _KINDS[tool]
     args = job_arguments(tool, target)
     if args is None:
         _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag,
                step=step, source="zos")
-        return kind(target="the named target", outcome="denied", code="invalid_request")
+        return _failed(kind, "the named target", "invalid_request")
     result = fetch_live(
         settings, zowe_mcp, request_id, "", "live", plan=[(tool, args)], audit_tag=audit_tag,
         step=step, source="zos", timeout_s=timeout_s,

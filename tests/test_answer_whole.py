@@ -66,13 +66,13 @@ def store():
 
     from rosetta.ingest.chunk import make_chunks
     from rosetta.ingest.ibm_pdf import ParsedDoc
-    from rosetta.ingest.qdrant_io import upsert_chunks
+    from rosetta.ingest.qdrant_io import collection_vector_configs, upsert_chunks
     from rosetta.ingest.text_doc import text_document
 
     client = QdrantClient(":memory:")
     client.create_collection(
         COLLECTION, vectors_config={"dense": models.VectorParams(size=2, distance=models.Distance.COSINE)},
-        sparse_vectors_config={"bm25": models.SparseVectorParams()})
+        sparse_vectors_config=collection_vector_configs(2)[1])
     settings = _settings()
     docs: dict[str, list] = {}
 

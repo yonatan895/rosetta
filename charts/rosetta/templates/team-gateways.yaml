@@ -21,7 +21,7 @@ Secret and agent pods in its ingress. Otherwise nothing here changes.
 {{- $smf := "" }}
 {{- $checksum := printf "%s%s" $g.config $g.caBundle }}
 {{- if $agent }}
-{{- $smf = toJson $.Values.toolResearch.splunk.smf }}
+{{- $smf = toJson ($.Values.toolResearch.splunk.smf | default dict) }}
 {{- $checksum = printf "%s%s" $checksum $smf }}
 {{- end }}
 ---

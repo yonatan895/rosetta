@@ -34,8 +34,9 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, replace
+from functools import cache
 from pathlib import Path
-from typing import Any, NamedTuple, Self
+from typing import Any, NamedTuple, Self, TypedDict, Unpack
 
 from opentelemetry import context as otel_context
 from opentelemetry import trace
@@ -43,8 +44,15 @@ from opentelemetry.trace import Status, StatusCode
 from qdrant_client import models
 from qdrant_client.http.exceptions import UnexpectedResponse
 
-from rosetta.config import Settings, load_settings, qdrant_ingest_headers, qdrant_pool_limits
-from rosetta.ingest import dense_reuse, server_copy, stage_timing
+from rosetta.config import (
+    Settings,
+    StagingSettings,
+    load_settings,
+    qdrant_ingest_headers,
+    qdrant_pool_limits,
+)
+from rosetta.ingest import access_labels, dense_reuse, server_copy, stage_timing
+from rosetta.ingest.access_labels import AccessLabels
 from rosetta.ingest.bounds import require_document_within, require_embed_inputs_within
 from rosetta.ingest.build import (
     BuildBinding,
@@ -58,11 +66,12 @@ from rosetta.ingest.catalog import (
     read_source_catalog,
     write_source_catalog,
 )
-from rosetta.ingest.chrome import strip_chrome
-from rosetta.ingest.chunk import Chunk, make_chunks
+from rosetta.ingest.chrome import printed_page_numbers, strip_chrome
+from rosetta.ingest.chunk import Chunk, index_pages_left_out, make_chunks
 from rosetta.ingest.completion import (
     CompletionRecord,
     CompletionSnapshot,
+    RetirePlan,
     VerificationSnapshot,
     acquire_publish_lock,
     acquire_run_lock,
@@ -74,7 +83,6 @@ from rosetta.ingest.completion import (
     completion_record,
     delete_bound_completions,
     delete_carried_completions,
-    delete_completion,
     delete_revision_completions,
     delete_superseded_completions,
     doc_generation_id,
@@ -112,19 +120,15 @@ from rosetta.ingest.corpus_scan import (
 from rosetta.ingest.dense_reuse import DocReuse, start_report
 from rosetta.ingest.dense_reuse import Report as DenseReuseReport
 from rosetta.ingest.dense_reuse import Reuse as DenseReuse
-from rosetta.ingest.embed import build_embedder, embed_batch
+from rosetta.ingest.embed import build_embedder, embed_batch, with_heading_words
 from rosetta.ingest.embed_text import chunk_embed_text
 from rosetta.ingest.ibm_pdf import (
     FILENAME_DOCNO_RE,
     ParsedDoc,
-    _bounded_toc,
     _extract_page_texts,  # noqa: F401 - re-exported: docs/ingest.md section 2 names it here
-    extract_doc_id,
     extract_page_texts_counted,
-    extract_product_version,
-    extract_title,
+    parse_open_pdf,
     parse_pdf,
-    sha256_file,
 )
 from rosetta.ingest.identity import (
     RevisionCollisionError,
@@ -146,9 +150,8 @@ from rosetta.ingest.inventory import (
 from rosetta.ingest.page_workers import seal_readers
 from rosetta.ingest.publish import (
     OPTIMIZERS_UNSET,
-    PUBLISH_STATE_VERSION,
     RETIRE_CATALOG_REQUIRES_RETIRE_DOC,
-    UNCOPIED_FIELD,
+    BuildAttempt,
     CatalogRetirementRefused,
     RebuildCopy,
     apply_approved_removals,
@@ -215,7 +218,7 @@ from rosetta.ingest.representation import (
 )
 from rosetta.ingest.rules_version import extraction_rules_version
 from rosetta.ingest.text_doc import TextDocument, read_header, read_text_document
-from rosetta.ingest.walk import detect_vendor, infer_from_path, is_text_document
+from rosetta.ingest.walk import is_text_document
 from rosetta.logs import configure_logging, error_type
 from rosetta.ports import QdrantPoints, QdrantReader, SparseVector
 from rosetta.regexes import DOCNO_RE, FRONT_MATTER_RE, SKIP_ALWAYS_RE
@@ -373,7 +376,7 @@ class _StagingBuild:
     live: str | None
     prewalked: list[tuple[str, str]]
     pending_removals: frozenset[str]
-    retire_plan: dict[str, dict[str, set[str] | bool]]
+    retire_plan: RetirePlan
     resume_verified: bool
     carry_from: str | None = None
     before_writes: Callable[[], None] | None = None
@@ -579,43 +582,6 @@ def walked_source_rev(parsed: ParsedDoc) -> str:
     return parsed_source_rev(parsed)
 
 
-def _parse_open_pdf(
-    doc: Any,
-    path: Path,
-    *,
-    vendor: str | None = None,
-    product: str | None = None,
-    version: str | None = None,
-    corpus_root: Path | None = None,
-    sha256: str | None = None,
-) -> ParsedDoc:
-    """Build ParsedDoc from an already-open PyMuPDF document using the exact
-    rule helpers in `ibm_pdf.py`/`walk.py`, avoiding a second open in
-    `_parse_one` without modifying any `rules_version`-hashed module (#1298)."""
-    path = Path(path)
-    doc_id = extract_doc_id(doc, path) or path.stem
-    text_product, text_version = extract_product_version(doc)
-    lp, lver = ("unknown", "")
-    if corpus_root is not None:
-        _, lp, lver = infer_from_path(path, corpus_root)
-    vendor_f = vendor or detect_vendor(path, corpus_root)
-    product_f = product or (lp if lp != "unknown" else text_product)
-    version_f = version or lver or text_version
-    toc, toc_cut = _bounded_toc(doc.get_toc(simple=True))
-    return ParsedDoc(
-        path=path,
-        sha256=sha256 or sha256_file(path),
-        doc_id=doc_id,
-        title=extract_title(doc, doc_id),
-        product=product_f,
-        version=version_f or None,
-        vendor=vendor_f or "unknown",
-        toc=toc,
-        toc_cut=toc_cut,
-        page_count=doc.page_count,
-    )
-
-
 def read_walked_text(
     path: Path,
     sha: str,
@@ -659,7 +625,7 @@ def parse_walked(
             corpus_root=corpus_root,
         ).parsed
     if doc is not None:
-        return _parse_open_pdf(
+        return parse_open_pdf(
             doc, path, vendor=vendor, product=product, version=version,
             corpus_root=corpus_root, sha256=sha,
         )
@@ -726,6 +692,7 @@ def _parse_one(args: ParseTask) -> tuple[Any, ...]:
                 raise ParseScratchError from None
             work_path, work_root = private_verified_copy(path, corpus_root, sha, tmp_dir)
         page_labels: list[str | None] | None
+        printed_pages: list[int | None] | None
         if text_document:
             # The text entry (docs/ingest.md section 2): the reader's pages go to the
             # chunker as they are. No PDF is opened, and chrome stripping is not applied
@@ -747,7 +714,7 @@ def _parse_one(args: ParseTask) -> tuple[Any, ...]:
             # header lines are never read (docs/ingest.md section 2, "Header block fields").
             text = read_header(text)
             parsed = text.parsed
-            stripped, page_labels = list(text.page_texts), None
+            stripped, page_labels, printed_pages = list(text.page_texts), None, None
         else:
             doc = pymupdf.open(work_path)
             try:
@@ -766,8 +733,10 @@ def _parse_one(args: ParseTask) -> tuple[Any, ...]:
                 parsed = replace(parsed, tag_characters_dropped=tags)
             finally:
                 doc.close()
+            printed_pages = printed_page_numbers(page_texts)
             stripped = strip_chrome(page_texts)
-        chunks = make_chunks(parsed, stripped, page_labels)
+            parsed = replace(parsed, index_pages=index_pages_left_out(parsed, stripped))
+        chunks = make_chunks(parsed, stripped, page_labels, printed_pages)
         require_document_within("chunks", len(chunks), settings.ingest_max_doc_chunks)
         # Embed-input bound for the WHOLE document before any embed or
         # context-LLM call (the VllmEmbedder re-checks each remote batch).
@@ -832,6 +801,7 @@ def _parse_one(args: ParseTask) -> tuple[Any, ...]:
                     )
                 )
             taken.clear()
+            chunks = with_heading_words(chunks, vectors, parsed.product, parsed.version, parsed.title, embedder)
         record = InventoryRecord(
             path=path_str,
             sha256=sha,
@@ -1097,7 +1067,7 @@ def _upsert_one(
     parsed: ParsedDoc,
     chunks: list[Chunk],
     vectors: list[tuple[list[float], SparseVector]],
-    settings: Settings,
+    settings: StagingSettings,
     locks: _DocLocks,
     contexts: dict[str, str] | None = None,
     force_reingest: bool = False,
@@ -1176,14 +1146,13 @@ def _upsert_one(
         # exists-check and the delete) is tolerated — real Qdrant failures
         # propagate so the doc errors instead of publishing alongside a
         # stale marker.
-        # Every other revision the plan deletes (lineage, swept residue)
-        # loses its markers with its points, under whichever doc_id they
-        # were recorded (issues #1005/#1006): a swept revision must never
-        # leave a zero-point marker behind.
+        # This revision and every other one the plan deletes (lineage, swept
+        # residue) loses its markers with its points, under whichever doc_id
+        # they were recorded: a deleted revision must never leave a zero-point
+        # marker behind, which would refuse the migration commit.
         others = (set(rev_deletes) | set(lineage_revs)) - {revision}
         try:
-            delete_completion(client, settings, parsed.doc_id, source_rev=revision)
-            for scope in sorted(others):
+            for scope in (revision, *sorted(others)):
                 delete_revision_completions(client, settings, scope)
         except UnexpectedResponse as exc:
             if exc.status_code != 404:
@@ -1496,6 +1465,8 @@ def _plan(
     if prewalked is None:
         scanned = scan_corpus(src, limit=limit, text=_walked_text(settings))
         walk_entries, unreadable = scanned.entries, scanned.unreadable
+        # A dry run checks the file and logs the counts; the prefix --limit walks proves no folder empty.
+        access_labels.read(src, walk_entries, unread=unreadable, partial=bool(limit))
     else:
         if limit is not None:
             raise RuntimeError("pre-hashed walk and --limit are mutually exclusive.")
@@ -1716,7 +1687,7 @@ def _plan(
 
 def _write_carries(
     client: QdrantPoints,
-    settings: Settings,
+    settings: StagingSettings,
     carries: tuple[_Carry, ...],
     *,
     ancestor: str,
@@ -1781,7 +1752,7 @@ def _write_carries(
 
 def _write_carry_chunks(
     client: QdrantPoints,
-    settings: Settings,
+    settings: StagingSettings,
     carries: tuple[_Carry, ...],
     *,
     ancestor: str,
@@ -1925,7 +1896,7 @@ def _execute(
     tasks: list[ParseTask],
     stats: _RunStats,
     *,
-    settings: Settings,
+    settings: StagingSettings,
     progress: Path,
     workers: int,
     dry_run: bool,
@@ -2125,6 +2096,17 @@ def _execute(
                             "action": "hidden_text_dropped",
                             "tag_characters": parsed.tag_characters_dropped,
                         }))
+                    if parsed.index_pages:
+                        # Pages of the book's index the chunker left out: a count and page
+                        # numbers, never the text (docs/ingest.md section 4).
+                        stats.index_pages += len(parsed.index_pages)
+                        log.info(json.dumps({
+                            "doc_id": record.doc_id,
+                            "action": "index_pages_left_out",
+                            "pages": len(parsed.index_pages),
+                            "first_page": parsed.index_pages[0],
+                            "last_page": parsed.index_pages[-1],
+                        }))
 
                     if dry_run and record.chunks == 0:
                         # Same policy as the real run (issue #1043): a
@@ -2323,6 +2305,11 @@ def _run_impl(
             "ingest writes only a publication staging generation; in-place ingest "
             "was retired (#360)"
         )
+    elif staging.staging != settings.qdrant_collection or staging.staging == staging.live:
+        raise RuntimeError(
+            f"{settings.qdrant_collection!r} is not this build's staging collection or is the served one: "
+            "a build deletes and writes only in its own staging — nothing was deleted."
+        )
     else:
         with stage_timing.stage("preflight"):
             pre = _preflight(
@@ -2334,6 +2321,8 @@ def _run_impl(
             )
     client, run_lock = pre.client, pre.run_lock
     resume_checkpoints = pre.resume_checkpoints
+    # Checked above for a real run; a dry run has no client and deletes nothing.
+    build_settings = StagingSettings(settings)
     try:
         carry_from = _carry_contract_gate(client, settings, staging, rules_v, force_reingest)
         dense_report = _dense_reuse_report(client, settings, staging, rules_v, force_reingest)
@@ -2425,7 +2414,7 @@ def _run_impl(
             with stage_timing.stage("carry_markers", markers=len(plan.carries)):
                 _write_carries(
                     client,
-                    settings,
+                    build_settings,
                     plan.carries,
                     ancestor=carry_from,
                     rules_v=rules_v,
@@ -2441,7 +2430,7 @@ def _run_impl(
                 _execute(
                     tasks,
                     stats,
-                    settings=settings,
+                    settings=build_settings,
                     progress=progress,
                     workers=workers,
                     dry_run=dry_run,
@@ -2507,30 +2496,48 @@ def _dense_reuse_report(
     )
 
 
+class _BuildChanges(TypedDict, total=False):
+    """What a run changes in its record after the first write."""
+
+    dense_reuse: str
+    server_copy: bool
+    uncopied: bool
+    deferred_optimizers: int | str | None
+
+
+@dataclass
+class _BuildRecord:
+    """The running build's record: `state` is what the publish state file holds, and `write`,
+    given only the fields that change, the one way to change either."""
+
+    progress: Path
+    state: BuildAttempt
+
+    def write(self, **changes: Unpack[_BuildChanges]) -> None:
+        self.state = replace(self.state, **changes)
+        write_publish_state(self.progress, self.state)
+
+
 def _dense_reuse_attempt(
     client: Any,
     settings: Settings,
-    staging_settings: Settings,
+    staging_settings: StagingSettings,
     *,
-    state: dict | None,
-    reuse_state: str | None,
-    decision: dense_reuse.Decision | None,
+    record: _BuildRecord,
     wants_reuse: bool,
     live: str | None,
     rules_v: str,
-    record: Callable[[str | None], None],
     counts_path: Path,
-) -> tuple[str | None, dense_reuse.Decision | None]:
-    """A resumed attempt of an unsealed build, before planning (docs/ingest.md#dense-reuse):
+) -> dense_reuse.Decision | None:
+    """A later attempt of an unsealed build, before planning (docs/ingest.md#dense-reuse):
     a build recorded `on` keeps taking vectors only while this attempt asks for reuse and
     passes the eligibility check and the guard again; otherwise, and for a recorded
     `revoking`, every marker bound to the staging is dropped and the record becomes `off`,
-    so every document is embedded. `off` (or absent) never turns back on. A new build was
-    decided before its first record (`decision` given). Returns the state and decision."""
+    so every document is embedded. `off` (or absent) never turns back on. The record then
+    holds the state; returns the decision."""
     staging = staging_settings.qdrant_collection
-    if state is None:
-        return reuse_state, decision
-    if reuse_state == dense_reuse.STATE_ON:
+    decision: dense_reuse.Decision | None = None
+    if record.state.dense_reuse == dense_reuse.STATE_ON:
         if not wants_reuse:
             reason: str | None = "key" if settings.ingest_dense_reuse != "reuse" else "not_forced"
         else:
@@ -2539,19 +2546,17 @@ def _dense_reuse_attempt(
             dense_reuse.log_start(decision, live=live)
             reason = decision.reason
         if reason is None:
-            return reuse_state, decision
-        record(dense_reuse.STATE_REVOKING)
+            return decision
+        record.write(dense_reuse=dense_reuse.STATE_REVOKING)
         dense_reuse.log_revoked(staging, reason)
-        reuse_state = dense_reuse.STATE_REVOKING
-    if reuse_state == dense_reuse.STATE_REVOKING:
+    if record.state.dense_reuse == dense_reuse.STATE_REVOKING:
         dropped = delete_bound_completions(client, staging_settings)
         counts_path.unlink(missing_ok=True)
-        record(dense_reuse.STATE_OFF)
+        record.write(dense_reuse=dense_reuse.STATE_OFF)
         log.info(json.dumps({"action": "dense_reuse_markers_dropped", "staging": staging, "markers": dropped}))
-        return dense_reuse.STATE_OFF, None
-    if wants_reuse:
+    elif wants_reuse:
         dense_reuse.log_start(dense_reuse.Decision("recorded_off"), live=live)
-    return reuse_state, None
+    return None
 
 
 def _dense_reuse_receipt(
@@ -2661,7 +2666,7 @@ def _commit_migration_representation(
     inventory: dict[str, InventoryRecord],
     src_labels: str,
     pending_removals: frozenset[str] = frozenset(),
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None = None,
+    retire_plan: RetirePlan | None = None,
     include_catalog_fields: bool = False,
     ancestor: str | None = None,
 ) -> VerificationSnapshot:
@@ -2778,6 +2783,8 @@ def _run_publish(
             "would leave the alias serving an empty generation."
         )
     prewalked = scanned.entries
+    # Before the copies collapse: identical files under two labels refuse.
+    labels = access_labels.read(src, prewalked)
     # Identity gate (issue #361) before the corpus fingerprint and staging:
     # publication certifies the gated corpus — a colliding or duplicated
     # walk must fail here, never after a staging generation was cloned.
@@ -2803,6 +2810,7 @@ def _run_publish(
             prewalked=prewalked,
             retire_docs=retire_docs,
             rules_v=rules_v,
+            access=labels,
             authorize_from_catalog=authorize_from_catalog,
         )
     finally:
@@ -2823,6 +2831,7 @@ def _run_publish_locked(
     prewalked: list[tuple[str, str]],
     retire_docs: tuple[str, ...] | None,
     rules_v: str,
+    access: AccessLabels,
     authorize_from_catalog: bool = False,
 ) -> int:
     """Publication body under the target lock (see _run_publish), in three
@@ -2844,6 +2853,7 @@ def _run_publish_locked(
             prewalked=prewalked,
             retire_docs=retire_docs,
             rules_v=rules_v,
+            access=access,
             authorize_from_catalog=authorize_from_catalog,
         )
     if res.live == res.staging:
@@ -2853,7 +2863,7 @@ def _run_publish_locked(
         )
     if res.forced_published:
         # The re-embed --reingest asked for already serves; the only build left to start here
-        # is the dense quantization key's, which is unforced: clone and carry, nothing embedded.
+        # is an unforced one (dense quantization, phrase index, access labels): clone and carry.
         log.info(json.dumps({"action": "reingest_spent", "alias": settings.qdrant_collection,
                              "live": res.live, "build": res.staging}))
         force_reingest = False
@@ -2890,14 +2900,15 @@ class _Resolution:
     live: str | None
     gen_fp: str
     corp_fp: str
-    state: dict | None
+    state: BuildAttempt | None
     live_binding: BuildBinding | None
     observed_aliases: dict[str, str]
-    retire_plan: dict[str, dict[str, set[str] | bool]]
+    retire_plan: RetirePlan
     staging: str
     resumed: bool
+    access: AccessLabels
     # --reingest whose forced build of these inputs already serves: spent, so a build this
-    # run starts (only the dense quantization key can) is unforced: clone and carry.
+    # run starts (dense quantization, phrase index, access labels) is unforced: clone and carry.
     forced_published: bool = False
 
 
@@ -2924,6 +2935,7 @@ def _resolve_publication(
     prewalked: list[tuple[str, str]],
     retire_docs: tuple[str, ...] | None,
     rules_v: str,
+    access: AccessLabels,
     authorize_from_catalog: bool = False,
 ) -> _Resolution:
     """Read-only resolution: publish-state format and predecessor binding,
@@ -2936,7 +2948,7 @@ def _resolve_publication(
     gen_fp = generation_fingerprint(settings, rules_v, labels)
     corp_fp = corpus_fingerprint(prewalked)
     state = read_publish_state(progress, alias)
-    if state is not None and state["version"] != PUBLISH_STATE_VERSION:
+    if state is not None and state.old_format:
         raise RuntimeError(
             "unfinished old-format build: finish with the matching old release or explicitly "
             "abandon the recorded candidate before starting a new verified build"
@@ -2975,8 +2987,8 @@ def _resolve_publication(
             ) from exc
         except ValueError as exc:
             raise RuntimeError("live build controls or immutable aliases are inconsistent") from exc
-        if state is not None and state["staging"] == live:
-            expected = BuildBinding(state["build_id"], alias, live, gen_fp, corp_fp)
+        if state is not None and state.staging == live:
+            expected = BuildBinding(state.build_id, alias, live, gen_fp, corp_fp)
             if live_binding != expected:
                 raise RuntimeError("published build does not match its recorded identity; refusing finalization")
         # The rules decision comes first, before any write: an ordinary run over a live
@@ -2985,11 +2997,12 @@ def _resolve_publication(
         # after both). A build recorded for these inputs (step 1) still resumes; --reingest is
         # the deliberate override and is unchanged. A live generation of these inputs' fingerprint
         # has these rules (the fingerprint covers them), so a steady run reads nothing more.
-        recorded_here = state is not None and state.get("gen_fp") == gen_fp and state.get("corpus_fp") == corp_fp
+        recorded_here = state is not None and (state.gen_fp, state.corpus_fp) == (gen_fp, corp_fp)
         if not force_reingest and not recorded_here and live_binding is not None and live_binding.gen_fp != gen_fp:
             live_v = stored_rules_version(client, settings.model_copy(update={"qdrant_collection": live}))
             if live_v and live_v != rules_v:
                 raise RuntimeError(_rules_mismatch(alias, live_v, rules_v))
+        access_labels.require_file(client, live, access)
 
     prior_inventory = load_inventory(progress)
     # Check whether an in-flight publish state binds the authorized removal plan (S424-F2):
@@ -2997,9 +3010,9 @@ def _resolve_publication(
     # reuse the bound removal plan rather than re-evaluating against a mutated inventory
     # or an already-retired inventory record on post-cutover retry.
     retire_plan = None
-    if state is not None and state.get("gen_fp") == gen_fp and state.get("corpus_fp") == corp_fp:
-        recorded_retire_docs = state.get("retire_docs")
-        already_swapped = state.get("staging") == live
+    if state is not None and (state.gen_fp, state.corpus_fp) == (gen_fp, corp_fp):
+        recorded_retire_docs = state.retire_docs
+        already_swapped = state.staging == live
         # Retirement scope is a set of documents/revisions: argument order and
         # repeats are not part of the request (issue #1027). The comparison
         # holds before AND after the alias swap (issue #1026): a retry may
@@ -3015,13 +3028,13 @@ def _resolve_publication(
                 else "remove the state file explicitly to abandon the recorded build, then rerun"
             )
             raise RuntimeError(
-                f"publish state records staging {state.get('staging')!r} for different "
+                f"publish state records staging {state.staging!r} for different "
                 f"retirements (recorded {sorted(set(recorded_retire_docs or ()))!r}, requested "
                 f"{requested_retirements!r}): refusing a build the current "
                 f"inputs cannot explain — {remedy}."
             )
         if already_swapped or recorded_retire_docs is not None or retire_docs:
-            retire_plan = state.get("retire_plan")
+            retire_plan = state.retire_plan
     if retire_plan is None:
         catalog_approved = None
         if retire_docs and authorize_from_catalog:
@@ -3058,13 +3071,15 @@ def _resolve_publication(
                 source_rev = walked_source_rev(parsed_walked)
             except DocIdRefused:
                 continue  # refused at ingest (#1022): no key exists to retire
-            doc_id = parsed_walked.doc_id
-            if doc_id and doc_id in retire_plan:
-                entry = retire_plan[doc_id]
+            # The revision too, not only the id: other extraction rules can have read another
+            # number from the same bytes, and the removal deletes by revision.
+            for doc_id, entry in retire_plan.items():
                 revs = entry.get("revs")
+                walked = isinstance(revs, (set, frozenset)) and source_rev in revs
                 if entry.get("whole"):
-                    conflicts.add(doc_id)
-                elif isinstance(revs, (set, frozenset)) and source_rev in revs:
+                    if walked or doc_id == parsed_walked.doc_id:
+                        conflicts.add(doc_id)
+                elif walked:
                     conflicts.add(f"{doc_id}@{source_rev}")
     if conflicts:
         raise RuntimeError(
@@ -3089,6 +3104,11 @@ def _resolve_publication(
         log.info(json.dumps({
             "action": "text_phrase_index", "alias": alias, "live": live, "index": index_state,
         }))
+    # A label changed in the file without a changed document (docs/ingest.md#access-labels). Live
+    # of other inputs is built anew anyway, so it is not asked.
+    labels_differ = (live is not None and live_binding is not None
+                     and (live_binding.gen_fp, live_binding.corpus_fp) == (gen_fp, corp_fp)
+                     and access_labels.differ(client, live, access))
     forced_record = read_forced_record(progress, alias)
     staging, resumed = resolve_publish_staging(
         client,
@@ -3100,6 +3120,7 @@ def _resolve_publication(
         has_retirements=bool(retire_docs),
         quantization_differs=live_form is not None and live_form != settings.dense_quantization,
         text_index_missing=text_index_missing,
+        labels_differ=labels_differ,
         state=state,
         forced_record=forced_record,
     )
@@ -3118,6 +3139,7 @@ def _resolve_publication(
             forced_record, live=live, gen_fp=gen_fp, corpus_fp=corp_fp, force_reingest=force_reingest,
             has_retirements=bool(retire_docs),
         ),
+        access=access,
     )
 
 
@@ -3265,25 +3287,29 @@ def _recertify_live(
         res, client, progress, settings, staging_settings, prewalked=prewalked, rules_v=rules_v
     )
     returned = 0
-    if state is not None and state.get("staging") == live:
+    if state is not None and state.staging == live:
         # A build whose switch ran in a run that stopped before its cleanup: this run finishes
         # the publication, so it says what came back (a stop after the lines repeats them).
         assert live is not None
         returned = _say_returned(client, settings, progress, prewalked, published=live,
-                                 previous=state.get("previous"))
-    if state and state.get("retire_plan"):
-        commit_retired_inventory(progress, load_inventory(progress), state["retire_plan"])
+                                 previous=state.previous)
+        if access_labels.differ(client, live, res.access):
+            # The file changed after that build was sealed. This run only finishes the switch.
+            log.warning(json.dumps({"action": "access_labels", "live": live, "result": "outdated",
+                                    "note": "the next ordinary run builds the labels of the file"}))
+    if state is not None and state.retire_plan:
+        commit_retired_inventory(progress, load_inventory(progress), state.retire_plan)
     if not force_reingest:
         if clear_forced_record(progress, alias):
             log.info(json.dumps({"action": "forced_record_cleared", "alias": alias}))
-    elif state is not None and state.get("staging") == live and (
-        state.get("forced", True) is not False
+    elif state is not None and state.staging == live and (
+        state.forced
         # A key build that switched from the forced build before moving the record.
-        or forced_record_names(read_forced_record(progress, alias), state.get("previous"), res.gen_fp, res.corp_fp)
+        or forced_record_names(read_forced_record(progress, alias), state.previous, res.gen_fp, res.corp_fp)
     ):
         assert live is not None
         write_forced_record(progress, alias, physical=live, gen_fp=res.gen_fp,
-                            corpus_fp=res.corp_fp, build_id=state.get("build_id"))
+                            corpus_fp=res.corp_fp, build_id=state.build_id)
     elif state is None:
         # INGEST_REINGEST still set after the forced build of these inputs published:
         # re-certified, nothing embedded (resolve_publish_staging).
@@ -3332,7 +3358,7 @@ def _build_and_cut_over(
     staging, resumed, observed_aliases = res.staging, res.resumed, res.observed_aliases
     retired = frozenset(retire_plan)
     alias = settings.qdrant_collection
-    staging_settings = settings.model_copy(update={"qdrant_collection": staging})
+    staging_settings = StagingSettings(settings.model_copy(update={"qdrant_collection": staging}))
 
     # Distinct staging build: record it before any mutation so an
     # interrupted run resumes this same build (issue #405 R2) instead
@@ -3342,7 +3368,7 @@ def _build_and_cut_over(
     # reaching here always matches these inputs (resolve fails a
     # foreign record closed), so this write only creates or re-affirms
     # the record.
-    build_id = state["build_id"] if state is not None else str(uuid.uuid4())
+    build_id = state.build_id if state is not None else str(uuid.uuid4())
     candidate_binding = read_build_binding(client, completion_collection_name(staging_settings))
     sealed = candidate_binding is not None
     if not sealed and any(target in (staging, staging + "__completions")
@@ -3363,15 +3389,15 @@ def _build_and_cut_over(
                 raise ValueError("candidate was already published")
         except ValueError as exc:
             raise RuntimeError("candidate immutable aliases are inconsistent; refusing mutation") from exc
-    if state is not None and state["previous"] != live:
+    if state is not None and state.previous != live:
         raise RuntimeError("live target no longer matches the recorded build predecessor")
     # Sticky (issue #1372): once any attempt of this build ran forced, every
     # retry is treated as forced for carry; a sidecar without the field
     # (older release) reads as forced.
-    forced = force_reingest or (state is not None and state.get("forced", True) is not False)
+    forced = force_reingest or (state is not None and state.forced)
     # Dense reuse (docs/ingest.md#dense-reuse, ADR-0023): a new build decides before its first
     # record, so a kill during the clone below keeps the verdict; a recorded build keeps its own.
-    reuse_state: str | None = state.get("dense_reuse") if state is not None else None
+    reuse_state = state.dense_reuse if state is not None else None
     wants_reuse = force_reingest and settings.ingest_dense_reuse == "reuse"
     decision: dense_reuse.Decision | None = None
     counts_path = dense_reuse_counts_path(progress, alias)
@@ -3386,76 +3412,41 @@ def _build_and_cut_over(
                 dense_reuse.log_start(decision, live=live)
             reuse_state = dense_reuse.STATE_ON if decision.reuses else dense_reuse.STATE_OFF
 
-    # A server-side staging copy that an earlier attempt started and did not prove
-    # (docs/ingest.md#server-side-copy): every rewrite of the record keeps the mark.
-    copy_marked = state is not None and "server_copy" in state
-    # A staging created without a copy of live (docs/ingest.md#rebuild-copy): every rewrite of
-    # the record keeps the field until the candidate is sealed, so no earlier release resumes
-    # the build before then.
-    uncopied = state is not None and UNCOPIED_FIELD in state and not sealed
-    recorded_reuse = reuse_state
-    # What restores the staging's optimizers once a run turned them off
-    # (docs/ingest.md#deferred-optimizers): kept by every rewrite of the record until a run
-    # has seen the staging built again, so a rerun restores them whatever the key says by then.
-    deferred_mark: int | str | None = state.get("deferred_optimizers") if state is not None else None
-    deferred_now = False
+    # What this attempt does not replace stays as the recorded attempt left it, so a rerun
+    # finishes an unproven server-side copy and restores deferred optimizers whatever the keys
+    # say by then. A sealed candidate holds every served document: its uncopied mark is over.
+    record = _BuildRecord(progress, replace(
+        state if state is not None else BuildAttempt(
+            alias=alias, staging=staging, gen_fp=gen_fp, corpus_fp=corp_fp, build_id=build_id, previous=live,
+            forced=forced, retire_docs=None, retire_plan=None, dense_reuse=reuse_state,
+            server_copy=False, uncopied=False, deferred_optimizers=None,
+        ),
+        forced=forced, retire_docs=tuple(retire_docs or ()), retire_plan=retire_plan,
+        uncopied=state is not None and state.uncopied and not sealed,
+    ))
 
-    def record(dense_reuse_state: str | None) -> None:
-        nonlocal recorded_reuse
-        recorded_reuse = dense_reuse_state
-        write_publish_state(
-            progress,
-            alias,
-            staging,
-            gen_fp,
-            corp_fp,
-            retire_plan=retire_plan,
-            retire_docs=tuple(retire_docs or ()),
-            build_id=build_id,
-            previous=state["previous"] if state is not None else live,
-            forced=forced,
-            dense_reuse=dense_reuse_state,
-            server_copy=copy_marked,
-            uncopied=uncopied,
-            deferred_optimizers=deferred_mark,
-        )
-
-    def mark_uncopied(marked: bool) -> None:
-        nonlocal uncopied
-        uncopied = marked
-        record(recorded_reuse)
-
-    def mark_server_copy(started: bool) -> None:
-        nonlocal copy_marked
-        copy_marked = started
-        record(reuse_state)
-
-    def mark_deferred(restores: int | str) -> None:
-        nonlocal deferred_mark
-        deferred_mark = restores
-        record(recorded_reuse)
-
+    @cache
     def defer() -> None:
         """Once per run, when staging exists and before the run writes a point into it."""
-        nonlocal deferred_mark, deferred_now
-        if not deferred_now:
-            deferred_mark = defer_optimizers(client, staging, deferred_mark, mark_deferred)
-            deferred_now = True
+        defer_optimizers(client, staging, record.state.deferred_optimizers,
+                         lambda restores: record.write(deferred_optimizers=restores))
 
     def build_indexes() -> None:
         """Optimizers back on and every peer green; the record then drops the restore value."""
-        nonlocal deferred_mark
+        restores = record.state.deferred_optimizers
         with (
             stage_timing.stage("index_build", collection=staging),
             _placement_clients(settings, client) as placement_map,
         ):
             restore_optimizers(
                 client, placement_map or {settings.qdrant_url: client}, staging,
-                deferred_mark if deferred_mark is not None else OPTIMIZERS_UNSET,
+                restores if restores is not None else OPTIMIZERS_UNSET,
             )
-        if deferred_mark is not None:
-            deferred_mark = None
-            record(recorded_reuse)
+        if restores is not None:
+            record.write(deferred_optimizers=None)
+
+    def mark_server_copy(started: bool) -> None:
+        record.write(server_copy=started)
 
     # Every bulk copy into this staging (the staging copy, its points-API fallbacks, the
     # finishing of an interrupted copy) runs the step before its first write; the build
@@ -3463,17 +3454,18 @@ def _build_and_cut_over(
     # calls come before either, with the staging configured as it was created.
     before_writes = defer if settings.ingest_defer_optimizers and not sealed else None
     before_fill(staging, before_writes)
-    record(reuse_state)
+    record.write()
     if resumed:
         log.info(json.dumps({"action": "publish_resume", "alias": alias, "staging": staging}))
     # A forced build over a live generation of another fingerprint: whether live's points are
     # copied is decided once, when this run creates the staging (docs/ingest.md#rebuild-copy).
     rebuild = None
     if forced and not sealed and live is not None and (res.live_binding is None or res.live_binding.gen_fp != gen_fp):
-        rebuild = RebuildCopy(client, staging_settings, live, rules_v, on_skip=lambda: mark_uncopied(True))
+        rebuild = RebuildCopy(client, staging_settings, live, rules_v,
+                              on_skip=lambda: record.write(uncopied=True))
     with stage_timing.stage("copy", collection=staging) as copy_stage:
         server_cloned = server_copied = False
-        if copy_marked:
+        if record.state.server_copy:
             # Before anything else touches staging, whatever the key says now and forced or not:
             # a replica the unproven copy left empty is Active, and no later gate reads per peer.
             if sealed:
@@ -3502,15 +3494,17 @@ def _build_and_cut_over(
                 dropped = delete_carried_completions(client, staging_settings)
                 if dropped:
                     log.info(json.dumps({"action": "carry_revoked", "staging": staging, "markers": dropped}))
-            reuse_state, decision = _dense_reuse_attempt(
-                client, settings, staging_settings, state=state, reuse_state=reuse_state, decision=decision,
-                wants_reuse=wants_reuse, live=live, rules_v=rules_v, record=record, counts_path=counts_path,
-            )
+            if state is not None:  # a new build decided above, before its first record
+                decision = _dense_reuse_attempt(
+                    client, settings, staging_settings, record=record, wants_reuse=wants_reuse, live=live,
+                    rules_v=rules_v, counts_path=counts_path,
+                )
+                reuse_state = record.state.dense_reuse
             reuse = None
             if reuse_state == dense_reuse.STATE_ON:
                 assert live is not None
                 reuse = DenseReuse(live, counts_path=counts_path, build_id=build_id, staging=staging,
-                                   on_revoke=lambda: record(dense_reuse.STATE_REVOKING))
+                                   on_revoke=lambda: record.write(dense_reuse=dense_reuse.STATE_REVOKING))
             elif wants_reuse:
                 # Fell back (logged once at the start): nothing taken, the summary line still counts.
                 reuse = DenseReuse(live, counts_path=counts_path, build_id=build_id, staging=staging,
@@ -3573,7 +3567,11 @@ def _build_and_cut_over(
                     }
                 )
             )
-        if deferred_mark is not None:
+        # Fresh, carried and resumed documents alike, after the last document write and before
+        # the seal: the one place a label other than the default is written.
+        with stage_timing.stage("access_labels", collection=staging) as label_stage:
+            label_stage.count(relabelled=access_labels.apply(client, staging, res.access))
+        if record.state.deferred_optimizers is not None:
             # The build's writes are over. Whatever the key says now, a staging a run ever
             # turned off is restored and fully built on every peer before anything certifies it.
             build_indexes()
@@ -3702,10 +3700,10 @@ def _build_and_cut_over(
                 expected_catalog=built,
             ):
                 raise RuntimeError("new publication lacks its content seal")
-        if uncopied:
+        if record.state.uncopied:
             # Sealed: every served document was walked or retired, and nothing rewrites a sealed
             # candidate, so an earlier release may hold or switch it like one of its own.
-            mark_uncopied(False)
+            record.write(uncopied=False)
     elif not verify_build_catalog(
         client,
         controls,
@@ -3723,6 +3721,10 @@ def _build_and_cut_over(
         # restores before its gates); one found so is restored and built before it is held
         # or switched to, never refused and never served as it is.
         build_indexes()
+    if sealed and access_labels.differ(client, staging, res.access):
+        # Sealed before the labels file changed: it keeps its labels, and the next run builds the
+        # new ones by clone and carry, as for a changed dense quantization key.
+        log.warning(json.dumps({"action": "access_labels", "candidate": staging, "result": "outdated"}))
     if settings.ingest_hold_before_switch or (
         candidate_form is not None and candidate_form != settings.dense_quantization
     ):
@@ -3799,6 +3801,7 @@ class _RunStats:
     parse_seconds: float = 0.0
     upsert_seconds: float = 0.0
     pages: int = 0
+    index_pages: int = 0  # pages left out as a book's index, in the documents parsed
 
 
 def _finish_run(
@@ -3837,7 +3840,7 @@ def _finish_run(
 
 def _log_summary(started: float, stats: _RunStats) -> None:
     """One 'done' summary per run: files ok / failed /
-    chunks upserted / phase seconds / pages_per_s / elapsed_ms. Warning
+    chunks upserted / index pages left out / phase seconds / pages_per_s / elapsed_ms. Warning
     level when anything failed."""
     wall = time.monotonic() - started
     payload = {
@@ -3846,6 +3849,7 @@ def _log_summary(started: float, stats: _RunStats) -> None:
         "files_failed": stats.files_failed,
         "chunks_upserted": stats.chunks_upserted,
         "carried": stats.carried,
+        "index_pages_left_out": stats.index_pages,
         "parse_s": round(stats.parse_seconds, 1),
         "upsert_s": round(stats.upsert_seconds, 1),
         "pages_per_s": round(stats.pages / wall, 1) if wall > 0 and stats.pages else 0.0,

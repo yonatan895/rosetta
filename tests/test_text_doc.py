@@ -12,6 +12,7 @@ import math
 import random
 import re
 import uuid
+import zlib
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ from rosetta.ingest.chunk import SECTION_MAX_CHARS, Chunk, make_chunks
 from rosetta.ingest.identity import parsed_source_rev, prescan_doc_ids
 from rosetta.ingest.text_doc import TextDocumentNotUtf8, read_text_document
 from rosetta.ingest.walk import is_text_document, walk_documents, walk_pdfs
+from rosetta.regexes import find_message_ids
 
 LRM = "\N{LEFT-TO-RIGHT MARK}"
 RLM = "\N{RIGHT-TO-LEFT MARK}"
@@ -187,6 +189,17 @@ def test_plain_text_has_no_structure_one_page_and_its_id_as_title(tmp_path):
     assert (text.parsed.title, text.parsed.toc, text.parsed.page_count) == ("SITE-ESTATE-DASD-1", (), 1)
     assert text.page_texts == (source.rstrip("\n"),)
     assert [(c.heading_path, c.page_start) for c in _chunks(path)] == [("SITE-ESTATE-DASD-1", 0)]
+
+
+@pytest.mark.parametrize("name", ["site-messages.txt", "site-messages.md"])
+def test_a_message_id_never_runs_on_past_its_own_chunk(tmp_path, name):
+    """Nothing in a text document says where a list of entries ends, so a later chunk carries only
+    the identifiers its own text or heading names."""
+    lines = "\n".join(f"The invented widget checks step {i} of the start and records it." for i in range(90))
+    entries = "".join(f"WID{n}I WIDGET FULL\nExplanation: {lines}\nOperator response: Reply {n}.\n\n" for n in (100, 200, 300))
+    chunks = _chunks(_write(tmp_path, name, f"# Site messages\n\n## Messages of the site\n\n{entries}"))
+    assert len(chunks) > 6
+    assert all(chunk.message_ids == find_message_ids(chunk.text) for chunk in chunks)
 
 
 def test_identity_and_labels_never_come_from_the_text(tmp_path):
@@ -377,12 +390,13 @@ def test_hebrew_lines_are_stored_codepoint_for_codepoint_under_their_headings(tm
 
 # Every character the reader does not store as written, and what it stores instead.
 REMOVED = (
-    {chr(c) for c in range(0x09)} | {"\x0b", "\x0c"} | {chr(c) for c in range(0x0E, 0x20)} | {"\x7f"}
+    {chr(c) for c in range(0x09)} | {chr(c) for c in range(0x0E, 0x20)} | {"\x7f"}
     | {chr(c) for c in range(0x202A, 0x202F)} | {chr(c) for c in range(0x2066, 0x206A)}
     | {chr(c) for c in range(0x200B, 0x200E)} | {"\N{ZERO WIDTH NO-BREAK SPACE}"}
     | {chr(c) for c in range(0xE0000, 0xE0080)}
 )
 SPELLED_OUT = dict(zip((chr(c) for c in range(0xFB00, 0xFB07)), ("ff", "fi", "fl", "ffi", "ffl", "st", "st"), strict=True))
+SPELLED_OUT |= {"\x0b": " ", "\x0c": " "}  # between two words; beside a blank they go
 LINE_ENDS = {"\n", "\r", "\x85", "\N{LINE SEPARATOR}", "\N{PARAGRAPH SEPARATOR}"}
 
 
@@ -685,7 +699,7 @@ def test_a_heading_the_outline_rules_skip_by_name_is_refused_not_dropped(tmp_pat
         "reader's comments, bibliography, copyright or index, or exactly contents, figures, tables or "
         "summary of changes); rename them; document refused"
     )
-    run_ingest.require_kept_headings(read_text_document(_write(tmp_path, "SITE-OK-1.md", "# T\n\n## Index of jobs\n\nx\n")).parsed)
+    run_ingest.require_kept_headings(read_text_document(_write(tmp_path, "SITE-OK-1.md", "# T\n\n## Index of jobs\n\nx\n\n## Rebuild the index\n\ny\n")).parsed)
 
 
 # ---------------------------------------------------------- the build path ---
@@ -726,6 +740,61 @@ def test_the_parse_worker_stores_a_text_document_without_a_pdf_step(tmp_path, mo
     from rosetta.retrieve.query import format_citation
 
     assert format_citation(STEM, TITLE, H_RUN, "", 1, 1) == f"{STEM} {TITLE}, {H_RUN}, p. PDF 2"
+
+
+def test_a_heading_without_text_lifts_the_first_passage_below_it_only_with_the_key_on(tmp_path, monkeypatch):
+    """From the file to the search: the parse worker, the stored points, then the same question with
+    the key off and on, on an index with the heading words and on one that never had them."""
+    from contextlib import closing
+
+    from qdrant_client import QdrantClient, models
+
+    from rosetta.config import Settings
+    from rosetta.ingest.qdrant_io import collection_vector_configs, upsert_chunks
+    from rosetta.retrieve.query import search
+
+    class Words:
+        """BM25's document weights over short texts: a word counts more in a shorter one."""
+
+        def dense(self, texts):  # no two alike, so the dense leg has no tie to break
+            return [[1.0, len(t) / 1000] for t in texts]
+
+        def dense_query(self, queries):
+            return [[1.0, 0.0] for _ in queries]
+
+        def sparse(self, texts):
+            return [(sorted(set(ids)), [2.2 / (1 + 1.2 * (0.25 + 0.75 * len(ids) / 20))] * len(set(ids)))
+                    for ids in ([zlib.crc32(w.encode()) for w in re.findall(r"\w+", t.lower())] for t in texts)]
+
+        def sparse_query(self, queries):
+            return [(ids, [1.0] * len(ids)) for ids, _ in self.sparse(queries)]
+
+    _worker_settings(monkeypatch)
+    monkeypatch.setattr(run_ingest, "_get_embedder", lambda _settings: Words())
+    long_body = " ".join(f"word{i}" for i in range(60))
+    path = _write(tmp_path, "SITE-BACKUP-1.md", "# Volume guide\n\n## Appendix\n\nbackup window " + "x " * 20
+                  + f"\n\n## Backup window\n\n### Weekly\n\n{long_body}\n\n### Monthly\n\n{long_body} again\n")
+    _, parsed, chunks, vectors, _ = run_ingest._parse_one(_task(path, tmp_path))
+    with closing(QdrantClient(":memory:")) as client:
+        dense, sparse = collection_vector_configs(2)
+        for name, kept in (("with", sparse), ("without", {"bm25": sparse["bm25"]})):
+            client.create_collection(name, vectors_config=dense, sparse_vectors_config=kept)
+        upsert_chunks(client, Settings(_env_file=None, dense_dim=2, qdrant_collection="with"), parsed, chunks, vectors)
+        points = client.scroll("with", limit=10, with_payload=True, with_vectors=True)[0]
+        client.upsert("without", [models.PointStruct(id=p.id, payload=p.payload, vector={
+            name: vector for name, vector in p.vector.items() if name != "bm25_headings"}) for p in points])
+
+        heading = {str(p.id): p.payload["heading_path"] for p in points}
+
+        def asked(collection, enabled):
+            hits, _, _ = search(client, Words(), collection, "backup window", limit=3, settings=Settings(
+                _env_file=None, rrf_weight_sparse_nl=10.0, retrieve_heading_entries_enabled=enabled))
+            return [(heading[hit.chunk_id], hit.score) for hit in hits]
+
+        off = asked("with", False)
+        assert len(points) == len(chunks) == 3
+        assert off == asked("without", False) and off[0][0] == "Appendix"
+        assert asked("with", True)[0][0] == "Backup window > Weekly"
 
 
 @pytest.mark.parametrize(
@@ -950,14 +1019,13 @@ class _Terms:
         self.words: dict[str, int] = {}
 
     def _vector(self, text: str):
-        from types import SimpleNamespace
+        found = [self.words.setdefault(w, len(self.words)) for w in text.lower().split()]
+        return found, [1.0] * len(found)
 
-        return SimpleNamespace(indices=[self.words.setdefault(w, len(self.words)) for w in text.lower().split()])
-
-    def embed(self, texts):
+    def sparse(self, texts):
         return [self._vector(t) for t in texts]
 
-    def query_embed(self, texts):
+    def sparse_query(self, texts):
         return [self._vector(t) for t in texts]
 
 

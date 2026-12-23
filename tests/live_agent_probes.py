@@ -398,7 +398,7 @@ def test_live_agent_disconnect_closes_upstream_then_next_request(
                 time.sleep(0.2)
         assert len(roots) == 1
         root = roots[0]
-        # OpenObserve v1.1.2/v1.2.0 flatten attributes to underscore column names.
+        # OpenObserve v1.0.4/v1.1.2 flatten attributes to underscore column names.
         assert root["trace_id"] == trace_id and root["duration"] > 0
         assert root["reference_parent_span_id"] == parent_id
         assert root["rag_stream_aborted"] in (True, "true")

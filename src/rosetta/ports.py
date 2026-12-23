@@ -16,6 +16,10 @@ if TYPE_CHECKING:
     from qdrant_client import models
 
 SparseVector = tuple[list[int], list[float]]
+# The word vector a search reads in place of `bm25` with RETRIEVE_HEADING_ENTRIES_ENABLED: the same
+# words on every point, stronger on the first passage below a heading without text
+# (docs/ingest.md#heading-entries).
+BM25_HEADINGS = "bm25_headings"
 
 
 async def maybe_await[T](value: T | Awaitable[T]) -> T:
@@ -178,6 +182,15 @@ class QdrantPoints(QdrantReader, Protocol):
         wait: bool = True,
     ) -> models.UpdateResult: ...
 
+    def set_payload(
+        self,
+        collection_name: str,
+        *,
+        payload: dict[str, Any],
+        points: models.Filter,
+        wait: bool = True,
+    ) -> models.UpdateResult: ...
+
 
 @runtime_checkable
 class QdrantShardRecovery(Protocol):
@@ -215,6 +228,17 @@ class QdrantSnapshotAdmin(QdrantSnapshotReader, Protocol):
     def delete_snapshot(
         self, collection_name: str, snapshot_name: str, *, wait: bool = True
     ) -> bool | None: ...
+
+
+class BatchReader(Protocol):
+    """The one Qdrant call a search makes."""
+
+    async def query_batch_points(
+        self,
+        collection_name: str,
+        *,
+        requests: list[models.QueryRequest],
+    ) -> list[models.QueryResponse]: ...
 
 
 @runtime_checkable

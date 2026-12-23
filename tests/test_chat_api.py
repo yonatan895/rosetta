@@ -610,54 +610,31 @@ def test_chat_active_user_agrees_across_retrieval_and_prompt(
 
 
 @pytest.mark.parametrize("path,stream", [("/v1/chat", False), ("/v1/chat/completions", True)])
-def test_chat_unsearchable_active_user_refuses_before_any_work(chat_client, path, stream):
-    for content in ["   ", "\t\n", "\x00x", "a\x1bb"]:
-        result = chat_client.post(path, json={"messages": [
-            {"role": "user", "content": "Earlier question"},
-            {"role": "assistant", "content": "Earlier answer"},
-            {"role": "user", "content": content},
-            {"role": "assistant", "content": "This is not the question"},
-        ], "stream": stream})
-        assert result.status_code == 422, repr(content)
-        assert result.json() == _FIXED_422
-    assert chat_client.mock_search.calls == []
-    assert chat_client.fake_llm.chat_calls == []
-    assert chat_client.fake_llm.stream_calls == []
-
-
-@pytest.mark.parametrize("messages,path,stream", [
-    ([], "/v1/chat", False),
-    ([{"role": "assistant", "content": "No user"}], "/v1/chat/completions", True),
-])
-def test_chat_invalid_active_turn_has_no_model_or_retrieval(chat_client, messages, path, stream):
-    result = chat_client.post(path, json={"messages": messages, "stream": stream})
-    assert result.status_code == 422
-    assert result.json() == _FIXED_422
+def test_a_chat_request_that_cannot_be_read_is_refused_before_any_work(chat_client, path, stream):
+    asked = {"role": "user", "content": "What does IEA500I mean?"}
+    for body in (
+        *({"messages": [asked, {"role": "assistant", "content": "Earlier answer"}, {"role": "user", "content": content},
+                        {"role": "assistant", "content": "This is not the question"}]}
+          for content in ("   ", "\t\n", "\x00x", "a\x1bb")),
+        {"messages": []},
+        {"messages": [{"role": "assistant", "content": "No user"}]},
+        *({"messages": [asked], "temperature": value} for value in (-1.0, 2.1)),
+        # Strings and integers a lax parser takes as a boolean, and a container.
+        *({"messages": [asked], "research_mode": value} for value in ("true", "yes", 1, 0, [])),
+    ):
+        result = chat_client.post(path, json={**body, "stream": stream})
+        assert (result.status_code, result.json()) == (422, _FIXED_422), body
     assert chat_client.mock_search.calls == []
     assert chat_client.fake_llm.chat_calls == chat_client.fake_llm.stream_calls == []
 
 
-@pytest.mark.parametrize("temperature,path", [
-    (-1.0, "/v1/chat"),
-    (2.1, "/v1/chat/completions"),
-    # NaN/inf cannot cross the JSON wire: the allow_inf_nan bound is pinned at the model.
-    (float("nan"), None),
-    (float("inf"), None),
-], ids=["below-min", "above-max", "nan", "inf"])
-def test_chat_rejects_invalid_temperature(chat_client, path, temperature):
-    """Same bounds as Settings.llm_temperature."""
-    messages = [{"role": "user", "content": "What does IEA500I mean?"}]
-    if path is None:
-        import pydantic
+def test_a_chat_temperature_that_is_no_number_is_refused():
+    """NaN and infinity cannot cross the JSON wire: the bound is the model's."""
+    import pydantic
 
+    for value in (float("nan"), float("inf")):
         with pytest.raises(pydantic.ValidationError):
-            app_mod.ChatRequest(messages=messages, temperature=temperature)
-        return
-    result = chat_client.post(path, json={"messages": messages, "temperature": temperature})
-    assert result.status_code == 422
-    assert result.json() == _FIXED_422
-    assert chat_client.mock_search.calls == []
-    assert chat_client.fake_llm.chat_calls == chat_client.fake_llm.stream_calls == []
+            app_mod.ChatRequest(messages=[{"role": "user", "content": "q"}], temperature=value)
 
 
 def test_chat_ignored_tail_still_counts_toward_body_limit(chat_client, monkeypatch):
@@ -725,70 +702,6 @@ def test_chat_json_and_stream_carry_supplied_evidence(chat_client):
     terminal = answer_frames(resp.text)[-1]["choices"][0]
     assert terminal["supplied_evidence"] == body["supplied_evidence"]
     assert terminal["evidence_omitted"] == 0
-
-
-@pytest.mark.parametrize("path", ["/v1/chat", "/v1/chat/completions"])
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("value", [True, False])
-def test_chat_research_mode_refused_before_retrieval_when_switch_off(
-    chat_client, monkeypatch, path, stream, value
-):
-    """ADR-0013 D5: never a silent ordinary answer."""
-    search_calls: list[str] = []
-    llm_calls: list[object] = []
-
-    def fail_search(*args, **kwargs):
-        search_calls.append(args[3])
-        raise AssertionError("retrieval must not run when research mode is disabled")
-
-    class FailLLM:
-        def chat(self, *args, **kwargs):
-            llm_calls.append(args)
-            raise AssertionError("model must not run when research mode is disabled")
-
-    monkeypatch.setattr(app_mod.settings, "research_mode_enabled", False)
-    monkeypatch.setattr(app_mod, "retrieve_search", fail_search)
-    monkeypatch.setattr(app_mod, "llm", FailLLM())
-
-    resp = chat_client.post(
-        path,
-        json={
-            "messages": [{"role": "user", "content": "What does IEA400I mean?"}],
-            "stream": stream,
-            "research_mode": value,
-        },
-    )
-    assert resp.status_code == 422
-    assert resp.json() == {
-        "code": "research_mode_disabled",
-        "message": "research mode is not enabled on this deployment",
-    }
-    assert search_calls == []
-    assert llm_calls == []
-
-
-# Both paths are one handler and one request model: every value on /v1/chat, one on the other path.
-_RESEARCH_MODE_NON_BOOLEAN = [
-    pytest.param("true", "/v1/chat", id="true-/v1/chat"),  # a JSON string that reads as true
-    pytest.param("yes", "/v1/chat", id="yes-/v1/chat"),  # a word a lax parser takes as true
-    pytest.param(1, "/v1/chat", id="1-/v1/chat"),  # an integer a lax parser takes as true
-    pytest.param(0, "/v1/chat", id="0-/v1/chat"),  # an integer a lax parser takes as false
-    pytest.param([], "/v1/chat", id="bad_value4-/v1/chat"),  # a container
-    pytest.param("yes", "/v1/chat/completions", id="yes-/v1/chat/completions"),  # the second path
-]
-
-
-@pytest.mark.parametrize("bad_value, path", _RESEARCH_MODE_NON_BOOLEAN)
-def test_chat_research_mode_rejects_non_boolean_values(chat_client, path, bad_value):
-    resp = chat_client.post(
-        path,
-        json={
-            "messages": [{"role": "user", "content": "What does IEA400I mean?"}],
-            "research_mode": bad_value,
-        },
-    )
-    assert resp.status_code == 422
-    assert resp.json()["code"] == "invalid_request"
 
 
 @pytest.mark.parametrize("path", ["/v1/chat", "/v1/chat/completions"])
@@ -1318,6 +1231,10 @@ def test_zos_failed_read_is_stated_and_the_next_ordinary_requests_succeed(
     prompt = _final_prompt(zos, stream)
     assert "Z/OS OBSERVATION" not in prompt[-1].content.upper()
     assert "z/OS Observation Protocol" not in prompt[0].content
+    # The answer model reads the same line as the user, and what it does not show.
+    assert prompt[-1].content.startswith(
+        f"Reads that brought nothing: {text.split(' This answer uses')[0]} They show nothing about the site: "
+        "never take one as proof that something does not exist or did not happen.\n\nQuestion: ")
     assert "secret-detail" not in text + json.dumps(final) + caplog.text
     assert _retrs(zos) == (["RETR 'GONE.DATA(MEMBER)'"] if fault == "missing" else [])
     assert zos.feedback.records == []  # a turn that planned a read is never recorded
@@ -1338,6 +1255,7 @@ def test_zos_failed_read_is_stated_and_the_next_ordinary_requests_succeed(
     monkeypatch.setattr(app_mod.zowe_mcp, "_auth_token", "bridge-tok")
     text, final = _ask(zos, _ZOS_QUESTION, stream)
     assert text.startswith(_ZOS_NOTICE) and final["zos_observation"]["outcome"] == "complete"
+    assert "brought nothing" not in _final_prompt(zos, stream)[-1].content
 
 
 def test_zos_dry_run_plans_and_states_it_without_calling_the_bridge(zos, monkeypatch, caplog):
@@ -3041,6 +2959,7 @@ def test_a_model_written_path_of_a_read_that_failed_reaches_no_prompt_outside_a_
     answer = _final_prompt(gitlabbing, True)[-1].content
     for value in (token, project):
         assert value not in _outside_frames(planned) and value not in _outside_frames(answer)
+    assert "Reads that brought nothing: GitLab read 1 (read_file) not used, " in answer
     assert f"read 1: project={project} file={path}\n" in planned
 
 
@@ -3635,9 +3554,9 @@ def test_tool_research_entry_and_read_matrix(searching, monkeypatch, caplog, cel
     monkeypatch.setattr(app_mod.settings, "tool_research_tools", ",".join(listed))
     monkeypatch.setattr(app_mod, "tool_catalogue", listed)  # forced even where no agent starts
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", zos_on)
-    asked: list[bool] = []
-    gate = app_mod.docs_read_tag
-    monkeypatch.setattr(app_mod, "docs_read_tag", lambda *args: asked.append(True) or gate(*args))
+    asked: list[str] = []
+    gate = app_mod.entry_tag
+    monkeypatch.setattr(app_mod, "entry_tag", lambda which, *args: asked.append(which) or gate(which, *args))
     value = {"wrong": _WRONG_SECRET, "zos": _PIPE_SECRET, "mode": _ENTRY_SECRET}.get(secret)
     headers = {**({"X-Zos-Pipe-Secret": value} if value else {}),
                **({"X-Zos-Audit-Tag": _PIPE_TAG} if tag else {})}
@@ -3650,7 +3569,7 @@ def test_tool_research_entry_and_read_matrix(searching, monkeypatch, caplog, cel
         res = searching.post("/v1/chat", json=payload, headers=headers)
     shown = res.text + json.dumps(dict(res.headers)) + caplog.text
     assert not [s for s in (_ENTRY_SECRET, _PIPE_SECRET, _WRONG_SECRET) if s in shown]
-    assert len(asked) == (1 if field == "absent" else 0)
+    assert asked == ["zos_read" if field == "absent" else "tool_research"]
     audits = _tool_audits(caplog)
     if status == 422:
         assert (res.status_code, res.content) == (422, _TOOL_OFF_BYTES)
@@ -4302,13 +4221,14 @@ def test_the_operator_packed_cap_bounds_the_excerpts_either_mode_puts_in_the_ans
             assert text.startswith(f"{_TOOL_HEADER}\n{_search_line(1, full, added, added)}\n")
 
 
-def test_tool_research_a_failed_search_is_the_fixed_retrieval_failure_of_a_first_round_one(
+def test_tool_research_a_failed_first_retrieval_fails_the_turn_and_a_failed_search_does_not(
     searching, caplog,
 ):
-    """ADR-0013 D6, kept by ADR-0017 D2: the code and message of a buffered request's 502, the
-    same error log line and the same audit line as before, now carried by the stream's one
-    error frame (the response started before the first retrieval); a failed model-written
-    search ends the turn exactly as a failed first retrieval does; no answer is written."""
+    """ADR-0017 D2 and F6. The first retrieval fails: the code and message of a buffered
+    request's 502 in the stream's one error frame, its error log line, no answer. A
+    model-written search fails: the turn is answered from what is held and is no failure, the
+    ledger and the next planning call state the search as not used, its audit line says it
+    failed, one warning names the failed retrieval, and no text of the fault is anywhere."""
     import logging
 
     _ask(searching, "What is IEA500I?", True)
@@ -4316,50 +4236,46 @@ def test_tool_research_a_failed_search_is_the_fixed_retrieval_failure_of_a_first
     payload = {"messages": [{"role": "user", "content": "What is IEA500I?"}], "stream": True,
                "tool_research": True}
 
-    def fail(query: str, *plan: str):
-        searching.mock_search.by_query.clear()
-        searching.mock_search.by_query[query] = RuntimeError(f"qdrant said {_TOOL_CANARY}")
-        searching.plan(*plan)
-        answers = len(searching.fake_llm.stream_calls)
-        caplog.clear()
-        with caplog.at_level(logging.DEBUG):
-            res = searching.post("/v1/chat", json=payload, headers=_TOOL_HEADERS)
-        assert len(searching.fake_llm.stream_calls) == answers
-        assert _TOOL_CANARY not in res.text + caplog.text
-        errors = [line for line in _scrubbed_logs(caplog) if line[1] == "ERROR"]
-        frames = chat_frames(res.text)
-        assert res.text.rstrip().endswith("data: [DONE]") and ": keepalive" not in res.text
-        assert all("error" in f or "progress" in f for f in frames), "no answer frame"
-        failed = [f for f in frames if "error" in f]
-        assert frames[-1:] == failed, "the error frame is the last frame before [DONE]"
-        return ((res.status_code, failed, res.headers["content-type"].split(";")[0], errors),
-                _tool_audits(caplog), _progress(res))
+    down = RuntimeError(f"qdrant said {_TOOL_CANARY}")
 
     # The buffered route keeps the HTTP error: the code and message the frame must carry.
     searching.mock_search.by_query[first_query] = RuntimeError("down")
     buffered = searching.post("/v1/chat", json={"messages": payload["messages"], "stream": False})
     assert (buffered.status_code, buffered.json()) == (
         502, {"code": "upstream_error", "message": "retrieval failed"})
-    first_round, no_audit, stated = fail(first_query)
-    assert first_round[:3] == (
-        200, [{"error": buffered.json(), "verification_state": "generation_incomplete"}],
-        "text/event-stream")
-    assert any('"chat_retrieval"' in line[2] and "RuntimeError" in line[2]
-               for line in first_round[3])
-    assert no_audit == [] and stated == ["1 search started"]
-    searching.feedback.records.clear()
-    followup, audits, stated = fail(_FOLLOWUP, _search_ask(_FOLLOWUP))
-    assert followup == first_round
-    # The steps up to the failed search were stated as they ran; the failed one never ends.
-    assert stated == ["1 search started", "1 search done", "2 planning started",
-                      "2 planning done", "3 search started"]
-    assert [(a["step"], a["source"], a["tools"], a["degraded"], a["audit_tag"]) for a in audits] == [
-        (1, "manuals", ["manuals_search"], "upstream_error", _PIPE_TAG)]
-    assert searching.feedback.records == []
-    # The next ordinary turn is served.
+    searching.mock_search.by_query[first_query] = down
+    answers = len(searching.fake_llm.stream_calls)
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG):
+        res = searching.post("/v1/chat", json=payload, headers=_TOOL_HEADERS)
+    assert len(searching.fake_llm.stream_calls) == answers
+    frames = chat_frames(res.text)
+    assert res.status_code == 200 and res.headers["content-type"].startswith("text/event-stream")
+    assert res.text.rstrip().endswith("data: [DONE]") and ": keepalive" not in res.text
+    assert all("error" in f or "progress" in f for f in frames), "no answer frame"
+    assert [f for f in frames if "error" in f] == frames[-1:] == [
+        {"error": buffered.json(), "verification_state": "generation_incomplete"}]
+    errors = [line for line in _scrubbed_logs(caplog) if line[1] == "ERROR"]
+    assert any('"chat_retrieval"' in line[2] and "RuntimeError" in line[2] for line in errors)
+    assert _tool_audits(caplog) == [] and _progress(res) == ["1 search started"]
+    assert _TOOL_CANARY not in res.text + caplog.text
+
     searching.mock_search.by_query.clear()
-    text, _ = _ask(searching, "What is IEA500I?", True)
-    assert text.startswith("Follow the recovery procedure")
+    searching.mock_search.by_query[_FOLLOWUP] = down
+    searching.plan(_search_ask(_FOLLOWUP), '{"done": true}')
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG):
+        text, final = _ask(searching, "What is IEA500I?", True, headers=_TOOL_HEADERS, tool_research=True)
+    unused = "1. Follow-up search of the manuals not used, outcome: unavailable: the search failed."
+    assert text.startswith(f"{_TOOL_HEADER}\n{unused}\n\n") and "Follow the recovery procedure" in text
+    assert final["tool_research"] == {"stop_reason": "model_done", "steps": 2, "source_calls": 0, "searches": 1}
+    assert unused in str(searching.plans[-1])
+    assert [(a["step"], a["source"], a["tools"], a["degraded"], a["audit_tag"]) for a in _tool_audits(caplog)] == [
+        (1, "manuals", ["manuals_search"], "upstream_error", _PIPE_TAG)]
+    lines = _scrubbed_logs(caplog)
+    assert [line[1] for line in lines if '"chat_retrieval"' in line[2]] == ["WARNING"]
+    assert not [line for line in lines if line[1] == "ERROR"]
+    assert _TOOL_CANARY not in text + json.dumps(final) + caplog.text
 
 
 def test_tool_research_a_search_still_running_at_the_answer_reserve_is_stated_not_failed(
@@ -5597,8 +5513,8 @@ def test_a_live_read_never_reaches_the_summary_call_but_stays_named(compacting, 
         app_mod.settings.model_copy(update={"tool_research_earlier_reads_enabled": True}),
         ("dataset_read",))[0].target == "SYS1.PARMLIB(IEASYS00)"
     recorded = []
-    monkeypatch.setattr(app_mod, "_record_feedback", lambda request, *a: recorded.append(
-        getattr(request.state, "feedback_suppressed", False)))
+    monkeypatch.setattr(app_mod, "_record_feedback", lambda owner, facts, *a: recorded.append(
+        app_mod._feedback_suppressed(owner, facts)))
     chat.ask("next")
     assert recorded == [True] and "ZOSTEXT" not in chat.prompt()
 

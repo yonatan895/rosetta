@@ -438,16 +438,18 @@ _BASE_SCENARIOS: Final[tuple[Scenario, ...]] = (
         expect=Expect(
             splunk=(("jobs-by-program program=QBMXFER days=30", "truncated", "row_cap", 3),),
             lines=("outcome: truncated (rows: 3). Only part of the result was used.",),
-            shown=(("[... more rows matched than are shown ...]\n"
+            shown=(("[... more rows may have matched, or part of a row is missing ...]\n"
                     "--- END UNTRUSTED SPLUNK OBSERVATION ---"),), stops=_ENDS),
     ),
     Scenario(
+        # The question asks for the longest window the fixture allows: the planner is told to search
+        # again with more days when nothing is found, and here there are no more.
         "splunk_empty", "a Splunk search with no rows is complete: not seen in the window",
-        ("splunk_search",), "From SMF, which steps did job QBMPAY6 run in the last 3 days?",
+        ("splunk_search",), "From SMF, which steps did job QBMPAY6 run in the last 30 days?",
         (_P_SMF,),
-        expect=Expect(splunk=(("job-steps job=QBMPAY6 days=3", "complete", None, 0),),
+        expect=Expect(splunk=(("job-steps job=QBMPAY6 days=30", "complete", None, 0),),
                       lines=("outcome: complete: not seen in the window.",),
-                      shown=("No rows: not seen in the window (the last 3 days).",), stops=_ENDS),
+                      shown=("No rows: not seen in the window (the last 30 days).",), stops=_ENDS),
     ),
     Scenario(
         "splunk_refused", "a Splunk parameter outside its grammar is refused with no gateway call",
@@ -1895,8 +1897,12 @@ class FixtureSplunk:
         if message.get("method") == "tools/call":
             if self._delays.splunk:
                 await asyncio.sleep(self._delays.splunk)
-            self.spl.append(str(message["params"]["arguments"].get("query")))
-            rows = [dict(r) for r in self._row.smf_rows]
+            query = str(message["params"]["arguments"].get("query"))
+            if '_SUB="4") | head 1 ' in query:   # the gateway's own look for any step end, no agent call
+                rows = [{"_time": "1"}]
+            else:
+                self.spl.append(query)
+                rows = [dict(r) for r in self._row.smf_rows]
             result = {"content": [], "structuredContent": {"results": rows}, "isError": False}
         return httpx2.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result})
 

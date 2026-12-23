@@ -101,8 +101,8 @@ class _Call:
             "raw_path": self.path.encode(),
             "query_string": self.query,
             "root_path": "",
-            "headers": [(b"content-type", self.content_type), *self._framing_headers(),
-                        *self.extra_headers],
+            "headers": [(b"content-type", self.content_type), (b"x-rosetta-chat", b"ordinary"),
+                        *self._framing_headers(), *self.extra_headers],
             "client": ("127.0.0.1", 1),
             "server": ("test", 80),
         }
@@ -1010,9 +1010,9 @@ def test_chat_core_runs_without_the_raw_body_or_parsed_json_on_the_request(env):
     seen: list[tuple[bool, bool]] = []
     real = app_mod._chat_response
 
-    async def spy(req, response, owner):
+    async def spy(req, response, owner, groups):
         seen.append((hasattr(owner.request, "_body"), hasattr(owner.request, "_json")))
-        return await real(req, response, owner)
+        return await real(req, response, owner, groups)
 
     env.setattr(app_mod, "_chat_response", spy)
 
@@ -2376,20 +2376,17 @@ def sse_frames(body: bytes) -> list[dict]:
             if line.startswith("data:") and line[5:].strip() != "[DONE]"]
 
 
-@pytest.mark.parametrize("failure", ["retrieval", "refusal", "deadline", "search", "search-refusal"])
+@pytest.mark.parametrize("failure", ["retrieval", "refusal", "deadline"])
 def test_failed_tool_research_stream_is_the_http_errors_code_message_and_record(env, caplog, failure):
     """A tool-research turn that fails after its response started (the first retrieval fails,
-    is refused by the embedder or outlasts the deadline; a model-written search fails or is
-    refused) ends with exactly one error frame, then [DONE]. The frame carries the code and
+    is refused by the embedder or outlasts the deadline) ends with exactly one error frame, then [DONE]. The frame carries the code and
     message of the HTTP error a buffered request gets for the same failure, and the turn leaves
     the same RED record and label set, the same warning and error log lines and the same root
     span status. No answer call, no feedback record, the slot is free, and the next
     tool-research turn and the next ordinary turn are served."""
     env.setenv("REQUEST_MAX_CONCURRENT", "1")
     env.setenv("REQUEST_DEADLINE_S", "0.4" if failure == "deadline" else "30")
-    then = {"retrieval": "fail", "search": "fail", "refusal": "refuse", "search-refusal": "refuse",
-            "deadline": "block"}[failure]
-    later = failure.startswith("search")
+    then = {"retrieval": "fail", "refusal": "refuse", "deadline": "block"}[failure]
 
     async def main():
         feedback = _Feedback()
@@ -2399,13 +2396,12 @@ def test_failed_tool_research_stream_is_the_http_errors_code_message_and_record(
             # The buffered request: the HTTP error whose code, message and record are the rule.
             buffered = await _Call(*CHAT).start().done()
             expected = take()
-            status = {"retrieval": 502, "search": 502, "refusal": 422, "search-refusal": 422,
-                      "deadline": 504}[failure]
+            status = {"retrieval": 502, "refusal": 422, "deadline": 504}[failure]
             assert buffered.status == status and len(expected["red"]) == 1, buffered.body
             assert set(expected["red"][0][3]) <= {"query_class"}, "no label but the default class"
             assert len(expected["spans"]) == 1 and expected["logs"]
 
-            search = _PhasedSearch(at=2 if later else 1, then=then)
+            search = _PhasedSearch(at=1, then=then)
             llm = _ScriptLLM(SEARCH_ASK, '{"done": true}')
             env.setattr(app_mod, "retrieve_search", search)
             env.setattr(app_mod, "llm", llm)
@@ -2418,11 +2414,10 @@ def test_failed_tool_research_stream_is_the_http_errors_code_message_and_record(
             audits = left.pop("audits")
             expected.pop("audits")
             assert left == expected
-            assert [(a["step"], a["source"], a["degraded"]) for a in audits] == (
-                [(1, "manuals", "upstream_error")] if later else [])
+            assert audits == []
             stated = [f["progress"] for f in _chat_frames(call.body) if "progress" in f]
             assert stated[-1]["state"] == "started", "the failed step is never stated as ended"
-            assert llm.streams == 0 and llm.plans == (1 if later else 0)
+            assert llm.streams == 0 and llm.plans == 0
             assert feedback.records == [] and app_mod.admission.active == 0
             assert b"CANARY" not in call.body and "CANARY" not in json.dumps(left)
 
@@ -2437,6 +2432,27 @@ def test_failed_tool_research_stream_is_the_http_errors_code_message_and_record(
             assert [r[1] for r in after["red"]] == ["ok", "ok"] and len(feedback.records) == 2
             assert [s[0] for s in after["spans"]] == ["UNSET", "UNSET"]
             assert app_mod.admission.active == 0
+
+    _run(main)
+
+
+@pytest.mark.parametrize("then", ["fail", "refuse"])
+def test_a_turn_whose_model_written_search_fails_is_an_ordinary_answered_turn(env, caplog, then):
+    """The search fails, or the embedder refuses its text: the turn is answered and recorded as
+    served, its span is not marked as failed, and its audit line says the search failed."""
+    async def main():
+        async with _serving(env, _PhasedSearch(at=2, then=then), llm := _ScriptLLM(SEARCH_ASK, '{"done": true}')):
+            take = _accounting(env, caplog)
+            headers = _tools_on(env, progress_switch=False)
+            call = await _TimedCall(*_tool_body(), headers=headers).start().done()
+            text, finish = _chat_text(_chat_frames(call.body))
+            assert ANSWER_TEXT in text and finish == "stop" and (llm.plans, llm.streams) == (2, 1)
+            left = take()
+            assert [r[1] for r in left["red"]] == ["ok"]
+            assert [(s[0], s[2]) for s in left["spans"]] == [("UNSET", [])]
+            assert [(a["step"], a["source"], a["degraded"]) for a in left["audits"]] == [
+                (1, "manuals", "upstream_error")]
+            assert "CANARY" not in json.dumps(left) and app_mod.admission.active == 0
 
     _run(main)
 
@@ -2544,13 +2560,13 @@ def test_the_lanes_slow_model_check_passes_the_handlers_tool_stream_and_names_ea
     _run_compressed(main)
 
 
-def test_the_lanes_checks_tell_its_scripted_tool_turn_from_the_one_whose_search_fails(env):
+def test_the_lanes_checks_tell_its_scripted_tool_turn_from_the_one_whose_retrieval_fails(env):
     """The lane's own tool-research turn through the handler (real clock): the question names
     a dataset, the planner asks for one search and then ends the stage. The checks find
     exactly those steps, one complete read and one search, and the docs Pipe shows the texts
-    the lane expects in Open WebUI. The same turn with the model-written search failing is
+    the lane expects in Open WebUI. The same turn with the first retrieval failing is
     the lane's failed turn: one error frame with the fixed code and message, then [DONE];
-    the Pipe shows the steps up to that search. Neither passes as the other, and a failed
+    the Pipe shows that search alone. Neither passes as the other, and a failed
     stream with a second error frame, answer text, a frame after the error, no [DONE],
     another code or message, or the failed step stated as ended does not pass."""
     from tests.test_openwebui_docs_pipe import docs_pipe
@@ -2613,7 +2629,7 @@ def test_the_lanes_checks_tell_its_scripted_tool_turn_from_the_one_whose_search_
             assert not checks.check_stream_steps("t", nothing_new, checks.TOOL_TURN_STEPS).ok
             assert not checks.check_stream_steps("t", answered, fewer).ok
 
-            call, failed = await ask(_PhasedSearch(at=2, then="fail"))
+            call, failed = await ask(_PhasedSearch(at=1, then="fail"))
             verdict = checks.check_stream_failed("t", failed)
             assert verdict.ok, verdict.detail
             assert await shown_by_the_pipe(call) == checks.pipe_step_texts(checks.TOOL_FAILED_STEPS)
@@ -2628,7 +2644,7 @@ def test_the_lanes_checks_tell_its_scripted_tool_turn_from_the_one_whose_search_
             at = lines[error][0]
             text = _frame_line({"choices": [{"index": 0, "delta": {"content": "IEA500I"}, "finish_reason": None}]})
             ended = _frame_line({"id": "x", "object": "chat.completion.chunk", "created": 0, "model": "m",
-                                 "choices": [], "progress": {"step": 4, "kind": "search", "state": "done"}})
+                                 "choices": [], "progress": {"step": 1, "kind": "search", "state": "done"}})
             for number, read in enumerate([
                 [*lines[:error], lines[error], *lines[error:]],
                 [*lines[:error], (at, text), *lines[error:]],
@@ -2688,13 +2704,13 @@ class _QueriedSearch:
         return [hit], "identifier", {"embed_ms": 1, "qdrant_ms": 2}
 
 
-def test_the_stand_ins_planner_makes_the_lanes_tool_turn_and_its_failing_query_reaches_the_embedder(env):
+def test_the_stand_ins_planner_makes_the_lanes_tool_turn_and_the_failing_question_reaches_the_embedder(env):
     """The lane's two tool-research questions through the handler, the model stand-in's own
     planner answering the handler's planning calls. The marked question: one read, the
     stand-in's query to the search as written, the stage ended by the planner; the lane's
-    checks pass. With the fault marker: the search receives the query with the stand-in
-    embedder's refusal token, the retrieval code hands that query to the embedder with the
-    token in it, and the turn is the lane's failed turn. No planning call goes unscripted."""
+    checks pass. With the fault marker in the question: the retrieval code hands the marker to
+    the embedder, which refuses it, and the turn is the lane's failed turn. No planning call
+    goes unscripted."""
     import importlib.util
 
     from rosetta.retrieve import query as retrieve_query
@@ -2708,7 +2724,7 @@ def test_the_stand_ins_planner_makes_the_lanes_tool_turn_and_its_failing_query_r
     assert spec is not None and spec.loader is not None
     stand_in = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(stand_in)
-    token = stand_in.EMBED_FAULT_TOKEN
+    token = stand_in.PACED_FAULT_MARKER
     probe, checks = _lane("stream_probe"), _lane("checks")
     question = f"{TOOL_QUESTION} ZQPACEDSTANDIN"
 
@@ -2731,9 +2747,8 @@ def test_the_stand_ins_planner_makes_the_lanes_tool_turn_and_its_failing_query_r
             steps = checks.check_stream_steps("t", good, checks.TOOL_TURN_STEPS)
             assert steps.ok and checks.check_stream_calls("t", good).ok, steps.detail
 
-            search, llm, failed = await ask(f"{question} ZQFAILSEARCH")
-            assert search.queries[1:] == [f"{stand_in.PLAN_QUERY} {token}"] and llm.plans == 1
-            assert token not in search.queries[0]
+            search, llm, failed = await ask(f"{question} {token}")
+            assert len(search.queries) == 1 and token in search.queries[0] and llm.plans == 0
             verdict = checks.check_stream_failed("t", failed)
             assert verdict.ok, verdict.detail
 
@@ -2750,7 +2765,7 @@ def test_the_stand_ins_planner_makes_the_lanes_tool_turn_and_its_failing_query_r
                     return [([], []) for _ in queries]
 
             with pytest.raises(RuntimeError, match="refused by the stand-in embedder"):
-                await retrieve_query.async_search(None, _Embedder(), "c", search.queries[1], settings=app_mod.settings)
+                await retrieve_query.async_search(None, _Embedder(), "c", search.queries[0], settings=app_mod.settings)
             assert embedded and any(token.lower() in leg.lower() for leg in embedded)
 
     _run(main)
@@ -3489,6 +3504,7 @@ def test_work_that_outlasts_the_stop_wait_adds_nothing_to_the_ended_request(env,
                 assert ['"outcome": "client_disconnect"' in line for _, line in first["logs"]] == [True]
             assert len(first["spans"]) == 1 and first["audits"] == []
             assert app_mod.admission.active == 0
+            planned = llm.plans
             # The next turn is served beside the search that is still unwinding.
             env.setattr(app_mod, "retrieve_search", InstantSearch())
             env.setattr(app_mod, "llm", _ScriptLLM())
@@ -3509,6 +3525,7 @@ def test_work_that_outlasts_the_stop_wait_adds_nothing_to_the_ended_request(env,
             assert [(a["step"], a["source"], a["degraded"]) for a in late["audits"]] == (
                 [(1, "manuals", "upstream_error")] if at == 2 else [])
             assert "CANARY" not in json.dumps(late)
+            assert llm.plans == planned == at - 1, "a turn that ended plans nothing more"
         gc.collect()
         assert [r.getMessage() for r in caplog.records if r.name == "asyncio"] == []
 

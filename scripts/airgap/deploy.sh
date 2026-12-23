@@ -41,6 +41,7 @@ command -v helm >/dev/null 2>&1 || die "helm is required on the air-gap bastion"
 # Optional components: the resolve_* calls above select them; map_values.py
 # refuses invalid selections before any mutation.
 echo "==> NetworkPolicy $(describe_network_policy)"
+echo "==> Qdrant NetworkPolicy $(describe_qdrant_policy)"
 echo "==> Feedback service $(describe_feedback)"
 if [ "$OPENWEBUI_ENABLED" = "true" ]; then
     require_openwebui_pin
@@ -78,6 +79,7 @@ describe_tunables "==> "
 rm -f dist/openobserve-rendered.yaml dist/servicemonitor-rendered.yaml
 if [ "$OTEL_BUNDLED" = "1" ]; then
     cat dist/app-helm-render/rosetta/templates/openobserve-*.yaml > dist/openobserve-rendered.yaml
+    echo "==> OpenObserve keeps traces and metrics for $(sed -n '/ZO_COMPACT_DATA_RETENTION_DAYS/{n;s/[^0-9]//gp;}' dist/openobserve-rendered.yaml) days (OPENOBSERVE_RETENTION_DAYS); older data is deleted"
 fi
 if [ "$SERVICEMONITOR_DEPLOY" = "1" ]; then
     cp dist/app-helm-render/rosetta/templates/servicemonitor.yaml dist/servicemonitor-rendered.yaml
@@ -148,6 +150,7 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     echo "[dryrun] workloads would be checked for readiness"
     echo "[dryrun] chart values kept at dist/rosetta-release-values.yaml"
     echo "[dryrun] rendered manifest kept at dist/agent-rendered.yaml"
+    [ "$OTEL_BUNDLED" != "1" ] || echo "[dryrun] the OpenObserve dashboard would be loaded from the agent pod"
 else
     wait_rollout "statefulset/$QDRANT_RELEASE" 600
     wait_rollout "deploy/rag-agent" 300
@@ -175,6 +178,13 @@ else
         $KC -n "$NAMESPACE" delete -f dist/app-disabled-cleanup.json --ignore-not-found
     fi
     retire_console_serving_secret
+    if [ "$OTEL_BUNDLED" = "1" ]; then
+        if DASHBOARD_LINE=$(load_dashboard); then
+            echo "==> $DASHBOARD_LINE"
+        else
+            echo "WARNING: the OpenObserve dashboard was not loaded: $DASHBOARD_LINE. The release is deployed and does not need it. To load it: sh scripts/airgap/dashboard.sh" >&2
+        fi
+    fi
     if [ "${RETIRED_COOKIE_IN_USE:-0}" = "1" ]; then
         echo "==> Notice: Secret rag-agent-oauth-cookie belonged to the retired console Route and this release no longer mounts it. A rollback to the previous bundle still needs it: once this release is accepted, delete it with '$KC -n $NAMESPACE delete secret rag-agent-oauth-cookie'. The next airgap:validate or airgap:deploy refuses while it exists."
     fi

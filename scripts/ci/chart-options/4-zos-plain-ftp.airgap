@@ -1,0 +1,23 @@
+# z/OS reads the other way: no TLS, and the site's security product alone decides what is read.
+LLM_BASE_URL=https://gateway.example.invalid/v1
+LLM_MODEL_REASONING=reasoner
+OPENWEBUI_ENABLED=true
+OPENWEBUI_SECRET=docs-secrets
+OPENWEBUI_HOST=docs.example.invalid
+OPENWEBUI_OIDC_PROVIDER_URL=https://idp.example.invalid/.well-known/openid-configuration
+OPENWEBUI_OIDC_CLIENT_ID=docs
+OPENWEBUI_OIDC_ALLOWED_ROLES=staff
+OPENWEBUI_OIDC_ADMIN_ROLES=docs-admins
+OPENWEBUI_IDP_EGRESS_CIDRS=192.0.2.0/28
+ZOS_READ_ENABLED=true
+ZOS_READ_SECRET=zos-user
+ZOS_READ_PIPE_SECRET=zos-pipe
+ZOS_READ_AUDIT_SECRET=zos-audit
+ZOS_BRIDGE_TOKEN_SECRET=zos-bridge
+ZOS_TOOL_GROUPS=staff,docs-admins
+ZOS_READ_DATASET_ALLOWLIST=security-product
+ZOS_FTP_HOST=192.0.2.34
+ZOS_FTP_HOST_IP=192.0.2.34
+ZOS_FTP_PASSIVE_PORTS=50000-50100
+ZOS_FTP_TRANSPORT_MODE=plain
+ZOS_FTP_PLAIN_ACCEPTED=true

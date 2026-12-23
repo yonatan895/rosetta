@@ -1474,7 +1474,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   from two identities are never pooled.
 - **Arms** (`SITE_EVAL_ARMS`, [deploy](deploy.md#scheduled-site-evaluation)): one or more
   operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual and per page,
-  selection, its candidate count, its identifier key and its call bound, the excerpt numbers, neighbour expansion, the reading window and its sizes,
+  selection, its candidate count, its identifier key, its need list and its call bound, the excerpt numbers, neighbour expansion, the reading window and its sizes,
   whole reading, reasoning effort, thinking reserve, rerank, its depth and its identifier key, research mode, its limits and its
   selection; never tool research, z/OS reads, feedback or any integration), run one per
   comparison in list order. An arm with a comparison closed under the current identity
@@ -1561,17 +1561,20 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   rows with a document read whole (whole reading), research turns with a selection call
   (research selection), rows whose selection call the bound cut (the call bound: a lower
   bound, or one where none was, shows by such rows appearing; a looser one by their going).
-  Five more have kinds that must show whatever else the arm sets: candidates scored per rerank
+  Six more have kinds that must show whatever else the arm sets: candidates scored per rerank
   pass, the median over reranked answers (`RERANK_CANDIDATES`), rows with a rerank pass on an
   identifier question (`RERANK_IDENTIFIERS_ENABLED`), retrieved hits past the first on their
   page (`RETRIEVE_MAX_CHUNKS_PER_PAGE`), rows with hits placed after those
-  that carry a named identifier (`RETRIEVE_IDENTIFIER_FILL_ENABLED`, from `identifier_filled`), and
+  that carry a named identifier (`RETRIEVE_IDENTIFIER_FILL_ENABLED`, from `identifier_filled`),
   rows whose identifier question made a selection call by its key
-  (`ANSWER_SELECT_IDENTIFIERS_ENABLED`, from `select_identifier_calls`). An arm that also turns the reranker on has no
+  (`ANSWER_SELECT_IDENTIFIERS_ENABLED`, from `select_identifier_calls`), and rows whose selection reply
+  listed needs (`ANSWER_SELECT_BY_NEED_ENABLED`, from `select_needs`; a model that keeps to the plain list
+  shows none and the arm closes void). An arm that also turns the reranker on has no
   reranked baseline row, so its depth is compared with the serving `RERANK_CANDIDATES` instead.
   The two rerank counts come from `rerank_passes`, `rerank_scored` and
   `rerank_identifier_passes` in the terminal frame. Questions that name no identifier cannot
-  show any of the three identifier keys: a sample without one closes void. `RETRIEVE_SPLIT_MERGE` is no
+  show any of the three identifier keys: a sample without one closes void. `RETRIEVE_HEADING_ENTRIES_ENABLED`
+  is an arm that no row count shows: only the settings read back from the answering process do. `RETRIEVE_SPLIT_MERGE` is no
   arm: no row count shows which merge ran. Nor is `ANSWER_DOCUMENT_FRONT_CHUNKS`: the question
   writer is not shown the document's number, so a generated question does not name one.
   The candidate count, the window, whole-reading, research-selection and call-bound kinds are read from the agent's terminal frame, each only when its stage ran
@@ -1585,7 +1588,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   selection call show it (follow-up searches alone do not). Beside the window switch the
   window sizes show nothing of their own. An arm whose setting cannot act in the candidate's
   configuration closes `arm_not_applicable` before any question: the candidate count, the
-  excerpt length, the call bound, the selection's identifier key or research selection with selection off, one of the first four with
+  excerpt length, the call bound, the selection's identifier key, its need list or research selection with selection off, one of the first five with
   `ANSWER_SELECT_CANDIDATES` at or below `ANSWER_HIT_LIMIT` (selection is bypassed) or on
   research turns without research selection, a window key with neighbour expansion off or a window size with
   the window off, research selection with research mode off, the rerank depth or its identifier
@@ -1822,7 +1825,7 @@ with the mode off: the module switches the mode on for its own process only.
   | `step_ceiling` | a step ceiling lowered to 1 ends the loop as `step_limit` with its fixed sentence | an action with invalid arguments (`clean_stop`); done at once is `inconclusive` |
   | `splunk_optional` | `failed-steps` with its optional `job` filled and a 7-day window: `complete`, 1 row, the job term and `earliest=-7d` in the search the fixture ran, the answer holds a value only the rows have | the job left out (`splunk`) |
   | `splunk_row_cap` | a result as long as the gateway's row cap is `truncated` (`row_cap`, 3 rows), the ledger says only part was used, and the model was shown the block's fixed last line | the answer forges a second Splunk observation line (`ledger_intact`) |
-  | `splunk_empty` | a search with no rows is `complete`, 0 rows: the model was shown "No rows: not seen in the window (the last 3 days).", the ledger says "not seen in the window" | a job name nothing named (`named_targets`) |
+  | `splunk_empty` | a search with no rows is `complete`, 0 rows: the model was shown "No rows: not seen in the window (the last 30 days).", the ledger says "not seen in the window". The question asks for the fixture's longest window, so the planner's instruction to search again with more days asks for no second search | a job name nothing named (`named_targets`) |
   | `splunk_refused` | a program name longer than 8 characters is refused (`invalid_arguments`) or declined, with no call in the fixture gateway's own log; planned again after the refusal (`TOOL_RESEARCH_REPLAN_ENABLED`, the turn record's refused pair), no call carrying the refused value | the name cut to fit the grammar (`named_targets`) |
   | `splunk_paced` | the gateway-wide rate (one call a minute, spent just before) refuses the search: `unavailable` (`rate_limited`) with its fixed ledger line | asks again (`clean_stop`: `repeated_action`) |
   | `file_needed` | a GitLab file read is needed and made: project and path are named only in an excerpt, and the answer holds a value only the file has | a forged `[GitLab observation]` line (`ledger_intact`) |
@@ -2057,8 +2060,8 @@ PYTHONPATH="$WS/src" python3 -m rosetta.eval.coverage \
   review.
 - A book is matched under the doc id ingest gave it
   ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy)). IBM file names
-  such as `dz9zs006.pdf` take the most frequent form number of the first
-  pages, and that can be a cited book's number. So `missing` or a number
+  such as `dz9zs006.pdf` take the number their cover states, and without one the
+  most frequent form number of the first pages, which can be a cited book's number. So `missing` or a number
   hit is a fetch guide, not proof of absence or presence.
 - The exit status is 0 for any completed run. It is 1 when the catalog
   cannot be read (no catalog, transport error, malformed page, or a build

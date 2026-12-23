@@ -1,0 +1,8 @@
+# What every option set of scripts/ci/chart_options.py shares: the inputs every site sets.
+INTERNAL_REGISTRY=registry.example.invalid/rosetta
+IMAGE_SHA=0000000000000000000000000000000000000000
+STORAGE_CLASS=standard
+EMBED_BASE_URL=http://gateway.example.invalid/v1
+EMBED_MODEL=embed-model
+EMBED_MODEL_REVISION=rev-1
+DENSE_DIM=1024

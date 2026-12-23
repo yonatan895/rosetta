@@ -402,7 +402,8 @@ the pilot. The console remains the only supported front end.
   chat history may hold question, answer and excerpt text as user session
   state under S1 to S4. It is not a quality-record store. Open WebUI's
   built-in ratings and evaluations are off. Answer records still reach the
-  feedback service through `/v1/chat` as before. Open WebUI ratings wait for a
+  feedback service through `/v1/chat` as before, except those of temporary
+  chats (ADR-0005, amendment 2026-12-22). Open WebUI ratings wait for a
   UI-agnostic rating route, which would amend ADR-0003's POST set. Telemetry
   still holds no content. *(Amended, maintainer decision 2026-11-16:
   that route is `/v1/feedback`, and the repository rating Action posts to it

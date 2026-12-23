@@ -32,14 +32,14 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "rrf_weight_dense_nl", "rrf_weight_sparse_nl", "rrf_weight_dense_identifier",
     "rrf_weight_sparse_identifier", "rrf_sparse_boost_syntax", "rrf_sparse_boost_table",
     "retrieve_max_chunks_per_page", "retrieve_prefetch_limit", "retrieve_max_chunks_per_doc",
-    "retrieve_identifier_fill_enabled", "retrieve_split_merge",
+    "retrieve_identifier_fill_enabled", "retrieve_heading_entries_enabled", "retrieve_split_merge",
     "answer_hit_limit", "chat_followup_anchor_enabled", "chat_followup_topic_enabled",
     # Rerank.
     "rerank_enabled", "rerank_model", "rerank_endpoint_order", "rerank_candidates",
     "rerank_fusion_alpha", "rerank_identifiers_enabled",
     # Selection, expansion, window, lookups, whole reads.
     "answer_select_enabled", "answer_select_candidates", "answer_select_excerpt_chars",
-    "answer_select_identifiers_enabled", "answer_expand_enabled",
+    "answer_select_identifiers_enabled", "answer_select_by_need_enabled", "answer_expand_enabled",
     "answer_expand_budget", "answer_expand_per_hit", "answer_window_enabled",
     "answer_window_per_side", "answer_window_budget", "answer_window_hits",
     "answer_document_front_chunks",

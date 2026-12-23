@@ -114,6 +114,8 @@ rejections, which leave no trace — see below):
 - `v1.answer` and `v1.chat`, on a turn with read whole on and at least one hit (absent otherwise; docs/agent.md#read-whole): `rag.read_whole_mode` (`read` | `fallback`), `rag.read_whole_reason` (`no_reader` | `no_time` | `timeout` | `lookup_error`; on a fallback only), `rag.read_whole_found`, `rag.read_whole_packed`, `rag.read_whole_chunks`, `rag.read_whole_too_long`, `rag.read_whole_unread`, `rag.read_whole_missing`, and their parts `rag.read_whole_not_tried`, `rag.read_whole_unordered`, `rag.read_whole_incomplete`, `rag.read_whole_unresolved` (counts only, never a name)
 - `v1.chat`: `rag.stream`, `rag.followup_mode` on follow-up turns (`literal` | `anchored`; a fixed label, never text; anchored retrieval timings are the two legs' sums) (empty-hit runs also set `rag.query_kind`/`rag.hits: 0` on the root); on opted-in `/v1/chat*` research-mode turns (ADR-0013, absent when off or unrequested), `rag.research_mode` (`searched` | `planned` | `bypass`), `rag.research_rounds` (`0..6`, the Setting's ceiling), `rag.research_searches` (`1..7`), and `rag.research_stop_reason` (closed vocabulary, never text); on opted-in tool-research turns (ADR-0017, absent when off or unrequested), `rag.tool_research_steps` (`0..12`, the code's ceiling), `rag.tool_research_calls` (`0..12`), `rag.tool_research_searches` (`0..4`, the model-written manuals searches) and `rag.tool_research_stop_reason` (closed vocabulary, never text; `packed_cap` and `no_new_hits` are research mode's labels for the same stops; `packed_cap` here: no room is left under the cap and the manuals search is no longer offered, so the loop ended without a planning call because no other tool was left to offer, or the model asked for the search anyway; `search_limit` and `source_call_limit` name the other two ceilings in the same way)
 
+- `v1.answer` and `v1.chat`, once the request's model is chosen: `rag.model_id` and `rag.settings_digest` ([turn record](agent.md#turn-record)), and `rag.verification_state` (one of the four [states](agent.md#answer-contract)) when the turn has one: an answer, a decline, and `generation_incomplete` for a stream that failed or whose client left. A failed request without a stream has none
+
 Stage tags used by the queries: `retrieve.search` (`rag.query_kind`,
 `rag.split_mode`, `rag.hits`, `rag.rerank_active`), `answer.research_round`
 (`rag.research_round`, `rag.research_hits`, `rag.research_new_hits` — counts
@@ -123,7 +125,9 @@ only, never follow-up query text), `answer.tool_step` (`rag.tool_step`,
 `rag.tool_step_new_hits` (the hits appended, after the packed cap) after a manuals search — closed labels and counts
 only, never a target, argument, search query or planning text), `llm.chat`
 (`llm.model`, `llm.ttft_ms`, `llm.{prompt,completion,total}_tokens`,
-`llm.finish_reason`).
+`llm.finish_reason`), `model.call` (one per model call, planning included, prompt counts apart:
+`gen_ai.request.model`, the configured name, and `rag.context_window` beside
+`gen_ai.usage.input_tokens`). The [dashboard](observability.md#model-performance-dashboard) reads these.
 
 ## Error-attribution split (verified)
 
@@ -163,7 +167,7 @@ shape.
 trace lookups, run in the OpenObserve trace search (`type=traces`, stream
 `default`; [ADR-0006](adr/0006-openobserve-traces-metrics-backend.md)):
 
-- J1, trace by request: `SELECT * FROM "default" WHERE http_request_id = '<id>'`, then `SELECT _timestamp, operation_name, span_status, duration FROM "default" WHERE trace_id = '<trace id>'` for the tree (`_timestamp` selectable, verified on v1.1.2)
+- J1, trace by request: `SELECT * FROM "default" WHERE http_request_id = '<id>'`, then `SELECT _timestamp, operation_name, span_status, duration FROM "default" WHERE trace_id = '<trace id>'` for the tree (`_timestamp` selectable, verified on v1.1.2 and v1.2.0)
 - J2, slow answers: `SELECT trace_id, duration FROM "default" WHERE operation_name = 'v1.answer' AND duration > 500000 ORDER BY duration DESC LIMIT 5` (`duration` in microseconds)
 - J3, server errors: `SELECT trace_id FROM "default" WHERE span_status = 'ERROR' LIMIT 5`
 
@@ -172,7 +176,7 @@ These are the qualification trial queries, run against OpenObserve v1.0.4 (J1 10
 truth is unverified: no 5xx occurred, see the
 [trial record](records/2026-10-23-openobserve-oss-qualification.md)). Add
 `service_name = 'rosetta-agent'` to scope them; `scripts/trace_arrival.py`
-filters on it. A re-qualification re-ran them on v1.1.2 with identical results (J2 70=70) and verified the span fields `reference_parent_span_id`, `span_id`, `rag_stream_aborted` and `_timestamp`.
+filters on it. A re-qualification re-ran them on v1.1.2 with identical results (J2 70=70) and verified the span fields `reference_parent_span_id`, `span_id`, `rag_stream_aborted` and `_timestamp`. On v1.2.0 they gave the same results as v1.1.2 on one volume.
 `tests/test_metric_contract.py` pins this whole map in CI:
 instrument names/units/label keys, bucket boundaries, and that every
 `rag_*` name and label key in the PromQL file exists on the wire shape.

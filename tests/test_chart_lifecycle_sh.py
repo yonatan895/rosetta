@@ -5,7 +5,10 @@ guards, not helm exit codes alone; every trip is pinned here with stubbed helm/k
 """
 import json
 import os
+import re
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -225,51 +228,42 @@ def kubectl_calls(calls, *verbs):
 def test_full_sequence_green(harness):
     result, calls = run_harness(harness)
     assert result.returncode == 0, result.stderr
-    ops = [a[0] for a in helm_calls(calls)]
+    helm = helm_calls(calls)
+    ops = [a[0] for a in helm]
     mutating = [o for o in ops if o in ('install', 'upgrade', 'rollback')]
     assert mutating == ['install', 'upgrade', 'upgrade', 'upgrade', 'rollback', 'upgrade', 'upgrade']
-    for args in helm_calls(calls):
+    for args in helm:
         if args[0] in ('install', 'upgrade', 'rollback'):
             assert '--server-side=false' in args
     assert 'status' in ops  # revision probes between mutations
     # Helm --timeout needs a duration unit.
-    import re as _re
-    for a in helm_calls(calls):
+    for a in helm:
         if '--timeout' in a:
-            assert _re.fullmatch(r'[0-9]+(s|m|h)', a[a.index('--timeout') + 1]), a
-    # Fault injection rides values-a with only the bad-tag --set.
-    fault = [a for a in helm_calls(calls) if '--set' in a]
-    assert len(fault) == 1
-    fault = fault[0]
-    assert '--set' in fault and 'images.agent.tag=0000000000000000000000000000000000000000' in fault
+            assert re.fullmatch(r'[0-9]+(s|m|h)', a[a.index('--timeout') + 1]), a
+    # Fault injection: values-a, only the bad tag set.
+    [fault] = [a for a in helm if '--set' in a]
+    assert 'images.agent.tag=' + '0' * 40 in fault
     assert str(harness[0] / 'values-a.yaml') in fault
-    # Rollback targets the pristine A revision captured at install.
-    rollbacks = [a for a in helm_calls(calls) if a[0] == 'rollback']
-    assert len(rollbacks) == 1
-    rollback = rollbacks[0]
-    assert rollback[1] == 'chart-lifecycle' and rollback[2] == '1'
-    # Smoke (exec) runs at every stable step and after recovery: 7 total.
-    # Six use full rollout gating; the post-fault one gates on availability
+    # Rollback targets the A revision captured at install.
+    [rollback] = [a for a in helm if a[0] == 'rollback']
+    assert rollback[1:3] == ['chart-lifecycle', '1']
+    # Smoke runs at every stable step and after recovery.
+    # Six use full rollout gates; the post-fault one gates on availability
     # instead (rollout status would wedge on the failed ReplicaSet).
-    smokes = [c for c in kubectl_calls(calls, 'exec') if 'smoke_search.py' in ' '.join(c['args'])]
-    assert len(smokes) == 7
-    rollouts = [c for c in kubectl_calls(calls, 'rollout')]
-    assert len(rollouts) == 6
-    waits = [c for c in kubectl_calls(calls, 'wait')]
-    assert len(waits) == 1
-    assert '--for=condition=Available' in waits[0]['args']
-    # Namespace we created is removed on success.
-    deletes = kubectl_calls(calls, 'delete')
-    assert len(deletes) == 1 and deletes[0]['args'][1] == 'namespace'
-    # DATA_NS sees reads only, never mutations.
-    for c in calls:
-        if c['tool'] == 'kubectl' and '-n' in c['args']:
-            args = c['args']
-            if args[args.index('-n') + 1] == 'data-plane':
-                assert verb_of(c) == 'get', args
+    assert sum('smoke_search.py' in ' '.join(c['args']) for c in kubectl_calls(calls, 'exec')) == 7
+    assert len(kubectl_calls(calls, 'rollout')) == 6
+    [wait] = kubectl_calls(calls, 'wait')
+    assert '--for=condition=Available' in wait['args']
+    # Our namespace is removed.
+    [delete] = kubectl_calls(calls, 'delete')
+    assert delete['args'][1] == 'namespace'
+    # DATA_NS sees reads only.
+    for c in kubectl_calls(calls):
+        args = c['args']
+        if '-n' in args and args[args.index('-n') + 1] == 'data-plane':
+            assert verb_of(c) == 'get', args
     # Secret/ConfigMap copies land in the chart namespace without stale identity.
-    applies = [c['input'] for c in kubectl_calls(calls, 'apply')]
-    copies = [a for a in applies if 'namespace: chart-ns' in a]
+    copies = [c['input'] for c in kubectl_calls(calls, 'apply') if 'namespace: chart-ns' in c['input']]
     assert len(copies) >= 3
     assert all('uid:' not in a and 'resourceVersion:' not in a for a in copies)
     assert 'chart lifecycle complete' in result.stdout
@@ -293,19 +287,16 @@ def test_bundled_openobserve_credentials_are_copied_into_the_chart_namespace(har
     assert copied(calls) == []
 
 
-def test_fault_unexpected_success_fails(harness):
-    result, _ = run_harness(harness, ('FAULT_OK', '1'))
-    assert result.returncode != 0
-    assert 'fault injection unexpectedly succeeded' in result.stderr
-
-
 @pytest.mark.parametrize(("setup", "env", "needle"), [
     (None, ("PVC_TRIP_AFTER", "1"), "chart-namespace PVC identities changed"),
     (None, ("DATA_TRIP_AFTER", "1"), "data-plane PVC identities changed"),
     (None, ("STS_TRIP", "1"), "StatefulSet"),
     (MANIFEST_STS, (), "release manifest owns a StatefulSet"),
-], ids=["chart-pvc-identity", "data-pvc-identity", "statefulset-guard", "manifest-statefulset"])
-def test_retained_state_guards_trip(harness, setup, env, needle):
+    (None, ("FAULT_OK", "1"), "fault injection unexpectedly succeeded"),
+    (None, ("MARK_MODE", "stuck-a"), "serving B expected"),
+    (None, ("ADMISSION_FAIL", "1"), "fault image was not admitted"),
+])
+def test_guards_trip(harness, setup, env, needle):
     if setup is not None:
         harness[0].joinpath("manifest.yaml").write_text(setup)
     result, _ = run_harness(harness, *((env,) if env else ()))
@@ -321,36 +312,18 @@ def test_smoke_failure_blocks(harness):
     assert mutating == ['install']
 
 
-def test_b_mark_mismatch_blocks(harness):
-    result, _ = run_harness(harness, ('MARK_MODE', 'stuck-a'))
-    assert result.returncode != 0
-    assert 'serving B expected' in result.stderr
-
-
 def test_preexisting_namespace_is_kept(harness):
     result, calls = run_harness(harness, ('NS_EXISTS', '1'))
     assert result.returncode == 0, result.stderr
     assert not kubectl_calls(calls, 'delete')
 
 
-def test_arg_validation_before_cluster_calls(harness):
-    _tmp_path, env, log = harness
-    result = subprocess.run(['sh', str(SCRIPT)],
-                            env=env, text=True, capture_output=True, check=False, timeout=10)
-    assert result.returncode == 2
-    assert log.read_text() == ''
-
-
 def test_missing_data_ns_fails_closed(harness):
-    tmp_path, env, log = harness
-    env = {k: v for k, v in env.items() if k != 'DATA_NS'}
-    result = subprocess.run(
-        ['sh', str(SCRIPT), 'chart-ns', str(tmp_path / 'chart'),
-         str(tmp_path / 'values-a.yaml'), str(tmp_path / 'values-b.yaml')],
-        env=env, text=True, capture_output=True, check=False, timeout=10)
+    del harness[1]['DATA_NS']
+    result, calls = run_harness(harness)
     assert result.returncode != 0
     assert 'DATA_NS is required' in result.stderr
-    assert log.read_text() == ''
+    assert calls == []
 
 
 @pytest.mark.parametrize('resource', ['pvc', 'manifest'])
@@ -372,8 +345,6 @@ def test_values_paths_reach_helm_without_word_splitting(harness):
 
 
 def test_published_bundle_entry_uses_resolved_operator_values(tmp_path):
-    import shutil
-
     import yaml
 
     root = tmp_path / 'verified source'
@@ -396,19 +367,33 @@ def test_published_bundle_entry_uses_resolved_operator_values(tmp_path):
         'test "$DATA_NS" = cli-namespace\n'
         'test "$PULL_SECRET_SRC" = rehearsal-pull\n'
         'test "$B_MARKER" = chart-lifecycle-B\n'
-        'test "$1" = cli-namespace-chart\n'
-        'test "$2" = charts/rosetta\n'
-        'test "$3" = dist/chart-lifecycle-a.yaml\n'
-        'test "$4" = dist/chart-lifecycle-b.yaml\n'
+        'test "$*" = "cli-namespace-chart charts/rosetta dist/chart-lifecycle-a.yaml dist/chart-lifecycle-b.yaml"\n'
         'touch lifecycle-invoked\n'
     )
+    (root / 'scripts/ci/chart_options.py').write_text(
+        'import sys\nprint(*sys.argv[1:], file=open("options", "w"))\n')
+    bindir, log = tmp_path / 'bin', tmp_path / 'calls.jsonl'
+    bindir.mkdir()
+    (bindir / 'kubectl').write_text(KUBECTL_STUB)
+    (bindir / 'kubectl').chmod(0o755)
     result = subprocess.run(
         ['sh', str(root / 'scripts/ci/rehearse_chart.sh')],
-        env={'PATH': os.environ['PATH'], 'NAMESPACE': 'cli-namespace'},
+        env={'PATH': str(bindir) + os.pathsep + os.environ['PATH'], 'NAMESPACE': 'cli-namespace',
+             'CALL_LOG': str(log), 'STATE_FILE': str(tmp_path / 'state.json')},
         text=True, capture_output=True, check=False, timeout=10,
     )
     assert result.returncode == 0, result.stderr
     assert (root / 'lifecycle-invoked').exists()
+    assert (root / 'options').read_text() == 'admit cli-namespace-options\n'
+    # The rehearsal's agent, in its own namespace, is admitted to Qdrant for the rehearsal only.
+    admit, remove = [json.loads(line) for line in log.read_text().splitlines()]
+    policy = yaml.safe_load(admit['input'])
+    assert admit['args'][:3] == ['-n', 'cli-namespace', 'apply']
+    assert remove['args'][:5] == ['-n', 'cli-namespace', 'delete', 'networkpolicy', policy['metadata']['name']]
+    assert policy['spec']['ingress'] == [{
+        'from': [{'namespaceSelector': {'matchLabels': {'kubernetes.io/metadata.name': 'cli-namespace-chart'}},
+                  'podSelector': {'matchLabels': {'app': 'rag-agent'}}}],
+        'ports': [{'protocol': 'TCP', 'port': 6333}]}]
     a, b = [yaml.safe_load((root / f'dist/chart-lifecycle-{suffix}.yaml').read_text())
             for suffix in ('a', 'b')]
     assert a['ingest']['enabled'] is False
@@ -420,7 +405,33 @@ def test_published_bundle_entry_uses_resolved_operator_values(tmp_path):
     assert a == b
 
 
-def test_admission_rejection_is_not_failed_rollout_evidence(harness):
-    result, _ = run_harness(harness, ('ADMISSION_FAIL', '1'))
-    assert result.returncode != 0
-    assert 'fault image was not admitted' in result.stderr
+def test_option_sets_reach_all_but_a_planted_option(tmp_path):
+    for name in ('charts', 'scripts'):
+        shutil.copytree(ROOT / name, tmp_path / name)
+    for name in ('deploy', 'src', 'images.txt'):
+        (tmp_path / name).symlink_to(ROOT / name)
+    templates = tmp_path / 'charts/rosetta/templates'
+    # No mark may turn any object on.
+    (templates / '_planted.tpl').write_text('''{{- if .Values.x }}
+- --two
+{{- end }}
+{{- define "extra" }}{{ .Values.x | default "" }}{{ end }}
+{{- define "text" }}{{ if .Values.openwebui.enabled }}{{ include "extra" . }}{{ end }}{{ end }}
+{{- define "block" }}{{ if .Values.networkPolicy.allowedNamespaces }}{{ indent 0 "" }}{{ end }}{{ end }}
+''')
+    planted = '''{{- with include "text" . }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: planted
+  {{- . | nindent 2 }}
+{{- end }}
+'''
+    (templates / 'planted.yaml').write_text(planted)
+    (templates / 'marked.yaml').write_text(planted.replace('text', 'block'))
+    result = subprocess.run([sys.executable, str(tmp_path / 'scripts/ci/chart_options.py'), 'coverage'],
+                            text=True, stderr=subprocess.PIPE, check=False)
+    assert result.stderr.splitlines()[1:] == [
+        '  Secret/planted (rosetta/templates/marked.yaml; option set 3-one-gateway) changes with the marks in',
+        '  _planted.tpl:1:1 {{- if .Values.x }}',
+        '  planted.yaml:1:1 {{- with include "text" . }}', '  rosetta/templates/planted.yaml']

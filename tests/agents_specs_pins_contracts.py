@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import pytest
 
-from tests.test_specs_agent_prune_conformance import CORE, INTRUDER, World
-from tests.test_specs_agent_start_queue_conformance import LATE, QueueWorld, _probe, _ticket
+from tests.specs_agent_prune_conformance import CORE, INTRUDER, World
+from tests.specs_agent_start_queue_conformance import LATE, QueueWorld, _probe, _ticket
 
 # --- start queue ------------------------------------------------------------------------------
 

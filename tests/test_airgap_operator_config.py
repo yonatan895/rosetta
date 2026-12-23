@@ -640,6 +640,7 @@ def test_config_check_catches_remaining_cross_key_and_plaintext_rules(tmp_path):
             "FEEDBACK_ENABLED": "false",
             "GATEWAY_API_KEY_SECRET_KEY": "api-key",
             "OPENOBSERVE_RUN_AS_ID": "10001",
+            "OPENOBSERVE_RETENTION_DAYS": "2",
             "OTEL_EXPORTER_OTLP_ENDPOINT": "off",
             "QDRANT_SHARD_NUMBER": "6",
             "QDRANT_REPLICATION_FACTOR": "2",
@@ -656,6 +657,8 @@ def test_config_check_catches_remaining_cross_key_and_plaintext_rules(tmp_path):
     assert "OPENWEBUI_RATINGS_ENABLED=true requires FEEDBACK_ENABLED=true" in joined_errors
     assert "GATEWAY_API_KEY_SECRET_KEY requires GATEWAY_API_KEY_SECRET" in joined_errors
     assert "OPENOBSERVE_RUN_AS_ID requires the bundled OpenObserve" in joined_errors
+    assert "OPENOBSERVE_RETENTION_DAYS requires the bundled OpenObserve" in joined_errors
+    assert "OPENOBSERVE_RETENTION_DAYS must be an integer from 3 to 3650" in joined_errors
     assert "QDRANT_WRITE_CONSISTENCY_FACTOR must not exceed QDRANT_REPLICATION_FACTOR" in joined_errors
     assert "REQUEST_QUEUE_WAIT_S must be greater than 0" in joined_errors
     assert "LLM_BASE_URL is required when LLM_MODEL_REASONING is set" in joined_errors

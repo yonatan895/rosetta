@@ -14,7 +14,8 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
@@ -22,7 +23,7 @@ from typing import IO, Any
 from pydantic import BaseModel, Field, ValidationError
 from qdrant_client import models
 
-from rosetta.config import Settings
+from rosetta.config import Settings, StagingSettings
 from rosetta.ingest.chunk import Chunk
 from rosetta.ingest.qdrant_io import (
     check_collection_distribution,
@@ -541,7 +542,7 @@ def completion_point(settings: Settings, record: CompletionRecord) -> models.Poi
 
 
 def write_carried_completions(
-    client: QdrantPoints, settings: Settings, points: list[models.PointStruct]
+    client: QdrantPoints, settings: StagingSettings, points: list[models.PointStruct]
 ) -> None:
     """One chunk of carried markers (built by `completion_point`) in three calls: one waited
     upsert of the chunk, then one read of the control collection restricted to the chunk's
@@ -618,7 +619,7 @@ def carry_marker(
     return marker
 
 
-def delete_carried_completions(client: QdrantPoints, settings: Settings) -> int:
+def delete_carried_completions(client: QdrantPoints, settings: StagingSettings) -> int:
     """Remove carried markers bound to this staging; returns the count. A forced build must
     re-embed what an earlier unforced attempt carried."""
     name = completion_collection_name(settings)
@@ -643,7 +644,7 @@ def delete_carried_completions(client: QdrantPoints, settings: Settings) -> int:
     return len(ids)
 
 
-def delete_bound_completions(client: QdrantPoints, settings: Settings) -> int:
+def delete_bound_completions(client: QdrantPoints, settings: StagingSettings) -> int:
     """Remove every document marker bound to this staging, carried or written; returns the
     count. A revoked dense reuse (docs/ingest.md#dense-reuse) re-embeds every document, so no
     attempt may skip over one an earlier attempt completed. The manifest, the receipt and
@@ -671,7 +672,7 @@ def delete_bound_completions(client: QdrantPoints, settings: Settings) -> int:
 
 
 def delete_superseded_completions(
-    client: QdrantPoints, settings: Settings, doc_id: str, source_rev: str, keep_id: str
+    client: QdrantPoints, settings: StagingSettings, doc_id: str, source_rev: str, keep_id: str
 ) -> None:
     """After a carried marker is written, delete the pair's other markers by id; the ancestor's
     would otherwise accumulate one copy per generation."""
@@ -698,7 +699,7 @@ def delete_superseded_completions(
 
 def delete_completion(
     client: QdrantPoints,
-    settings: Settings,
+    settings: StagingSettings,
     doc_id: str,
     *,
     source_rev: str,
@@ -727,7 +728,7 @@ def delete_completion(
         )
 
 
-def delete_revision_completions(client: QdrantPoints, settings: Settings, source_rev: str) -> None:
+def delete_revision_completions(client: QdrantPoints, settings: StagingSettings, source_rev: str) -> None:
     """Invalidate every marker of one source revision under any doc_id, the companion of
     `delete_by_revision`, so no zero-point marker is left behind."""
     name = completion_collection_name(settings)
@@ -900,7 +901,7 @@ def _is_marker_excluded(
     doc_id: str,
     source_rev: str | None,
     exclude_doc_ids: frozenset[str],
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None,
+    retire_plan: RetirePlan | None,
 ) -> bool:
     if doc_id not in exclude_doc_ids:
         return False
@@ -920,7 +921,7 @@ def stale_completion_markers(
     *,
     sample: int = 3,
     exclude_doc_ids: frozenset[str] = frozenset(),
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None = None,
+    retire_plan: RetirePlan | None = None,
     require_stored_points: bool = False,
     snapshot: VerificationSnapshot | None = None,
     ancestor: str | None = None,
@@ -1051,15 +1052,15 @@ def plan_refresh_deletes(
     *,
     ancestor: str | None = None,
 ) -> set[str]:
-    """Revisions a refresh deletes: the current one, then every stored lineage revision other than
-    the walked one (under any doc_id) or, with no lineage, uncommitted residue; committed coexisting
-    revisions (incl. `ancestor`'s) stay. Raises before any delete (UnsupportedLegacyDataError on
-    sourceless points)."""
+    """Revisions a refresh deletes: the current one (under any doc_id: other extraction rules can
+    have read another from the same bytes), then every other stored lineage revision or, with no
+    lineage, uncommitted residue; committed coexisting revisions (incl. `ancestor`'s) stay. Raises
+    before any delete (UnsupportedLegacyDataError on sourceless points)."""
     present = stored_doc_revisions(client, settings, doc_id)
     if None in present:
         raise UnsupportedLegacyDataError(doc_id, _stray_sha16s(client, settings, doc_id))
     named = {r for r in present if r is not None}
-    dels = {source_rev} if source_rev in named else set()
+    dels = {source_rev} if source_rev in named or _revision_stored(client, settings, source_rev) else set()
     if lineage_revs:
         for rev in sorted(set(lineage_revs) - {source_rev}):
             if rev in named or _revision_stored(client, settings, rev):
@@ -1177,10 +1178,15 @@ def acquire_publish_lock(progress_path: Path, alias: str) -> IO[Any]:
     return handles[0]
 
 
+# {doc_id: {"revs", "whole"}}: what an approved retirement removes. Read-only wherever it is
+# passed on, so nothing between the approval and the delete can widen it.
+type RetirePlan = Mapping[str, Mapping[str, AbstractSet[str] | bool]]
+
+
 def plan_retire_deletes(
     approved_revs: dict[str, set[str | None]],
     requested: dict[str, set[str | None]],
-) -> dict[str, dict[str, set[str] | bool]]:
+) -> RetirePlan:
     """{doc_id: {"revs", "whole"}} for --retire-doc requests (None = whole document) checked
     against approved history. Raises before any delete on an unknown document or revision
     (typo guard) or revision-less approved history."""

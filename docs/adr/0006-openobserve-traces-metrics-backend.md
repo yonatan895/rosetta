@@ -65,22 +65,34 @@
     volume and a required site-side alert on the
     platform's kubelet volume metrics for `openobserve-data`
     ([deploy](../deploy.md#trace-backend)).
-- **Amendment, 2026-12-22: v1.2.0 pin bump (dedicated change, re-qualification is the merge gate).**
-  The pin moves to v1.2.0 (released 2026-11-24), manifest-list digest
-  `sha256:896361d533cac56ef346d940b1ddd6664e04d5f9606bd80b4a2e28069a33020e`,
-  recorded in `images.txt`; the `licenses/inventory.json` bind, chart tag, `load.sh`,
-  `image_identity.sh`, `map_values.py` and the dev `run_local_openobserve.sh` follow it.
-  v1.2.0 is the latest stable release (later tags are pre-releases only). Reason: it carries a
-  batch of published upstream security fixes. The upstream LICENSE at
-  tag v1.2.0 is GNU AGPL-3.0, byte-identical to v1.1.2's, so the licensing posture is unchanged.
-  - **Re-qualification: not run yet; it is the merge gate for this pin.** Upgrade and rollback are
-    unmeasured. The upstream source moves the metadata schema from version 97 to 136, so do not
-    assume that v1.1.2 can reopen a volume v1.2.0 has started on; keep a copy of the volume taken
-    before the upgrade. The run must reopen a v1.1.2-written volume in v1.2.0 and compare a query
-    battery, try v1.1.2 on a copy of the upgraded volume, and repeat the random-uid, read-only-root,
-    no-egress, trace, metric, dashboard, access and weak-password checks. Any regression keeps the
-    pin at v1.1.2. S7 disk-full is not part of it (a documented site check since 2026-10-23).
-
+- **Amendment, 2026-12-22: the pin moves to v1.2.0** (released 2026-11-24; manifest list
+  `sha256:896361d533cac56ef346d940b1ddd6664e04d5f9606bd80b4a2e28069a33020e`, in `images.txt`). Reason: a batch
+  of published upstream security fixes. v1.2.0 is the latest stable release (later tags are pre-releases). The
+  upstream LICENSE at the tag is GNU AGPL-3.0, byte-identical to v1.1.2's.
+- **Amendment, 2026-12-22 (maintainer):** the 14-day target is now set: the chart gives
+  `ZO_COMPACT_DATA_RETENTION_DAYS=14` (`OPENOBSERVE_RETENTION_DAYS`). Until then nothing set it and the
+  product's default of 3650 days applied. The deploy also loads one dashboard of numbers, ids and
+  closed words ([observability](../observability.md#model-performance-dashboard)), through an agent pod:
+  no Route, no wider policy, and no question or answer text.
+- **Amendment, 2026-12-23: v1.2.0 re-qualified on a development host** with invented data, the released images, a
+  random user id, a read-only root and no network; the chart's settings, one container at a time:
+  - **Upgrade:** v1.2.0 opened a volume written by v1.1.2 (schema 97 to 136). The query battery (span count and
+    digest, J1 to J3, metric rows, PromQL, the nine dashboard queries) gave identical results before and after, and
+    again after a restart.
+  - **No way back on the same volume:** v1.1.2 exits at start on a volume that v1.2.0 has opened (it does not know the
+    newer migrations). On a copy taken before the upgrade it starts and answers identically
+    ([going back](../deploy.md#openobserve-going-back)).
+  - Trace export through `rosetta.tracing`, metrics through the pinned collector and `scripts/trace_arrival.py` work.
+    The dashboard is replaced in place and its nine queries return rows.
+  - **Retention:** of days 3, 10, 13, 16 and 20 stored by v1.1.2, v1.2.0 with 14 days removed 16 and 20, traces and
+    metrics, from queries and from disk, and kept the rest. The hourly pass was set to 20 seconds for the test.
+  - No name lookup and no socket to another address with the three `ZO_*` settings below; with their defaults, lookups of
+    `e1.zinclabs.dev`, `geoip.zinclabs.dev` and `raw.githubusercontent.com`. Without a login, search, streams,
+    dashboards and both ingest paths answer 401. A weak root password still stops the start.
+  - After a kill of v1.1.2, v1.2.0 had all 625 spans sent more than 12 s before it and 80 of the 125 sent right before.
+  - Highest process memory in any run: 481 MiB on v1.2.0, 291 MiB on v1.1.2. The runs did different work, and the test
+    container had 1.5 GiB where the chart allows 1 GiB.
+  - **Not run:** S7 disk-full (a site check since 2026-10-23), a cluster, a soak.
 - **Required configuration (the supported deployment must set all of these):**
   - `ZO_TELEMETRY=false`, `ZO_MODEL_PRICING_ENABLED=false` and
     `ZO_MMDB_DISABLE_DOWNLOAD=true`. With `ZO_TELEMETRY=false` alone, the default
@@ -119,8 +131,8 @@
     needs a mitigation: volume-usage alerting and headroom well below the
     retention-sized budget.
   - **Not run:** Phase B (`kind load` failed with "failed to detect containerd
-    snapshotter"), the upgrade of a volume by a release later than v1.1.2, and
-    logs (S3). The 1.0.4 to 1.1.2 upgrade ran and closed that gap (amendment
+    snapshotter"), the upgrade of a volume by a release later than v1.2.0, and
+    logs (S3). The 1.0.4 to 1.1.2 and 1.1.2 to 1.2.0 upgrades ran (amendments
     above).
     Not tested: SSO, RBAC and audit gaps in OSS.
   - AGPL-3.0 is accepted for the unmodified upstream binary as a separate

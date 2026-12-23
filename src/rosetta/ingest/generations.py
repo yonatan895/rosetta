@@ -46,7 +46,7 @@ from rosetta.ingest.generation_errors import (  # noqa: F401 - the module's publ
     Unreadable,
 )
 from rosetta.ingest.placement import member_peer_ids
-from rosetta.ingest.publish import read_publication_record, read_publish_state
+from rosetta.ingest.publish import BuildAttempt, read_publication_record, read_publish_state
 from rosetta.ingest.qdrant_io import (
     dense_quantization_form,
     resolve_live_collection,
@@ -171,7 +171,7 @@ class Registry:
     unmanaged: list[Unmanaged]
     peers: PeerView
     sidecar_state: str  # absent | present | unreadable | not-read
-    sidecar: dict | None
+    sidecar: BuildAttempt | None
     unreadable_listings: set[int] = field(default_factory=set)
 
     @property
@@ -241,7 +241,7 @@ def read_peer_view(
 # --- registry ----------------------------------------------------------------
 
 
-def read_sidecar(progress: Path | None, alias: str) -> tuple[str, dict | None]:
+def read_sidecar(progress: Path | None, alias: str) -> tuple[str, BuildAttempt | None]:
     if progress is None:
         return "not-read", None
     try:
@@ -297,7 +297,7 @@ def read_registry(
     settings: Settings,
     peers: PeerView,
     sidecar_state: str,
-    sidecar: dict | None,
+    sidecar: BuildAttempt | None,
 ) -> Registry:
     """Every publication generation of the configured logical alias, read
     through the entry endpoint; snapshots through each direct peer."""
@@ -373,9 +373,9 @@ def read_registry(
             generation.snapshots = _snapshots(registry, physical)
         generation.control_snapshots = _snapshots(registry, control)
         if sidecar is not None:
-            if sidecar.get("staging") == physical:
+            if sidecar.staging == physical:
                 generation.sidecar_role = "staging"
-            elif sidecar.get("previous") == physical:
+            elif sidecar.previous == physical:
                 generation.sidecar_role = "previous"
         registry.generations.append(generation)
         managed |= {physical, control}
