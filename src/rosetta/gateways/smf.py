@@ -55,8 +55,7 @@ STEP_ENDS_LINE: Final = (
     "No step end of any job could be found in the last day either, so this does not show that nothing ran or "
     "failed: the site's SMF names or the SMF feed may need a check."
 )
-# The same when that second search could not be made or gave no answer. PROPOSED BYTES, PENDING THE
-# MAINTAINER.
+# The same when that second search could not be made or gave no answer.
 STEP_ENDS_UNCHECKED_LINE: Final = (
     "It could not be checked whether the last day holds any step end, so this does not show that nothing ran or "
     "failed."

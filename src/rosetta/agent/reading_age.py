@@ -23,7 +23,6 @@ from rosetta.agent.prompt_frames import observation_marker
 from rosetta.agent.source_result import age_text, seconds_since, utc_now
 from rosetta.ports import ChatMessage
 
-# PROPOSED BYTES, PENDING THE MAINTAINER.
 HEADING: Final = (
     "It is now {now} (UTC; the reader's own time zone is not known). Earlier answers in this chat used "
     "these readings of live systems:"

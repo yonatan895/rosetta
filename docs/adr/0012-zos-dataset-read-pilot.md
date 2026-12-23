@@ -172,7 +172,7 @@
      `JESMSGLG` and `JESYSMSG` only — `JESJCL`, `SYSPRINT` and `SYSOUT` are
      excluded to preserve E3 sensitivity and avoid hitting the 256 KiB cap.
      Any off-allowlist job, prefix or DD is `denied` with no `RETR`.
-     *Proposed 2026-12-23, pending the maintainer:* a job id is `JOB` and five
+     *Amended 2026-12-23, accepted by the maintainer the same day:* a job id is `JOB` and five
      digits or `J` and seven, as the z/OS 2.2 and 3.2 manuals give it (JES2 and
      JES3 choose by the number, JES2 for all jobs of a complex at once), compared
      by number; six or seven digits after `JOB` are sent in the second form.

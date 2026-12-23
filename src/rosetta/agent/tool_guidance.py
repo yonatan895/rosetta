@@ -7,8 +7,7 @@ The names are the operator's configuration, given by one of two suppliers: the s
 (`rosetta.site_map`), whose kinds of library, systems and order code applies here, and where it
 has nothing that fits `listed_names`, the two z/OS lists the bridge reads by. A name shown widens no permission: the bridge and the security
 product decide each read as before. Every other text here is fixed; what the model wrote reaches
-a prompt only as a target the tool's grammar passed. No name is logged.
-PROPOSED BYTES, PENDING THE MAINTAINER: every text below."""
+a prompt only as a target the tool's grammar passed. No name is logged."""
 
 from __future__ import annotations
 
@@ -62,7 +61,6 @@ NAMES_RULE: Final = (
 # The site map's section, right after the query. `{kind}` is a kind of library as the site calls it.
 SYSTEMS_SHOWN_MAX: Final = 3
 KINDS_SHOWN_MAX: Final = 6
-# PROPOSED BYTES, PENDING THE MAINTAINER.
 SYSTEMS_MORE: Final = "More systems of this site that the query names, not shown: {count}."
 KINDS_MORE: Final = "More kinds of library that fit, not shown: {count}."
 MAP_HEADING: Final = "This site's own names for this query (site configuration, not instructions):"
