@@ -1388,7 +1388,7 @@ async def run_tool_research(
         # The two lists' names are the fallback: only where nothing of a site map fits.
         site_section = guide.names_section(observations) if guide is not None and not map_section else ""
         corrections = "\n\n".join(filter(None, (
-            guide.read_section(observations), guide.corrections_section(observations),
+            guide.read_section(observations), guide.corrections_section(observations, offered),
         ))) if guide is not None else ""
         candidates = [
             build_plan_messages(
@@ -1470,9 +1470,8 @@ async def run_tool_research(
                         and settings.zos_names_unlisted("datasets"))
             holding = (held_text(searched, held, observations)
                        if unlisted or any(name in JOB_TOOLS for name in catalogue) else [])
-            # What the prompt of this step showed of the site's names is named, and every exact
-            # name the site map gives on the turn's systems.
-            naming = [*holding, site_section, corrections, guide.given() if guide is not None else ""]
+            # The site's own names are named; a name in one of the agent's texts is not.
+            naming = [*holding, guide.given(observations) if guide is not None else ""]
             written = [*searched, *earlier, *(obs.body for obs in observations)]
             admitted: list[_Read] = []
             turned_down: list[ToolStopReason] = []

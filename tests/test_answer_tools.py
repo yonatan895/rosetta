@@ -4924,9 +4924,9 @@ async def test_a_member_missing_in_the_first_library_is_read_in_the_next_ones_in
     ledger = await _run(model, reads, searched=(_PROG00,), settings=_guided(tool_research_max_zos_calls=4))
     assert [(call[1], call[2]) for call in reads.calls] == [
         ("SYSA.TEST.PARMLIB(PROG00)", 1), ("SYSA.PROD.PARMLIB(PROG00)", 2), ("SYSB.PARMLIB(PROG00)", 2)]
-    assert ("- SYSA.TEST.PARMLIB(PROG00): nothing exists under this exact name. Close names the site gives: "
+    assert ("- SYSA.TEST.PARMLIB(PROG00): the name was not found or may not be read; z/OS did not say which. Close names the site gives: "
             "SYSA.PROD.PARMLIB(PROG00), SYSB.PARMLIB(PROG00). They can be read in one step.") in _prompts(model)[1]
-    assert "- SYSB.PARMLIB(PROG00): nothing exists under this exact name. The site gives no close name" in _prompts(model)[2]
+    assert "- SYSB.PARMLIB(PROG00): the name was not found or may not be read; z/OS did not say which. The site gives no close name" in _prompts(model)[2]
     assert (ledger.stop_reason, ledger.site) == ("model_done", None)
 
 
@@ -4978,6 +4978,118 @@ async def test_where_the_security_product_decides_no_guess_is_sent_and_held_name
     guide = tool_guidance.Guidance(_guided(), _CATALOGUE, (_PROG00,))
     section = guide.corrections_section([_gone("A.PARMLIB(PROG00)", "not_readable"), _gone("B.PARMLIB(PROG00)", "names_held")])
     assert section.count("\n") == 2 and "SYSA" not in section
+
+
+_DATA_SETS = {"tool_research_tools": "dataset_read,member_list", "zowe_mcp_security_product_decides": "datasets"}
+_REFUSALS = {  # the tool, the code, one request per number, the bridge's settings, the agent's, names refused before
+    "a data set off the list": ("dataset_read", "denied", lambda n: _ask(f"SYS1.DATA.N{n}"), {}, {}, 0),
+    "a library off the list": ("member_list", "denied", lambda n: _list_ask(f"SYS1.LIB.N{n}"), {}, {}, 0),
+    "a member not found": ("dataset_read", "not_found", lambda n: _ask(f"USER.JCL(N{n})"), {}, {}, 0),
+    "a data set z/OS refuses": ("dataset_read", "not_readable", lambda n: _ask(f"SYS1.DATA.N{n}"), None, _DATA_SETS, 0),
+    "names held": ("dataset_read", "names_held", lambda n: _ask(f"SYS1.DATA.N{n}"), None, _DATA_SETS, 4),
+    "a job by its id": ("job_status", "denied", lambda n: _job_ask("job_status", job_id=f"JOB0000{n}"), {}, {}, 0),
+    "a job by its name": ("job_status", "denied", lambda n: _job_ask("job_status", job_name=f"ZZ{n}", owner="ZZ"), {}, {}, 0),
+    "a job log": ("jes_spool_read", "denied",
+                  lambda n: _job_ask("jes_spool_read", job_id=f"JOB0000{n}", ddname="JESMSGLG"), {}, {}, 0),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_REFUSALS))
+async def test_a_refusal_costs_no_read_only_when_the_bridge_gave_it_before_any_logon(case: str):
+    """The real bridge over a scripted server, a ceiling of one z/OS read, a model that never gives
+    up: with the key on no refusal opens more FTP sessions than with it off."""
+    import ftplib
+
+    from starlette.testclient import TestClient
+
+    from rosetta.agent.zowe_mcp import HttpZoweMCP
+    from rosetta.mcp import server
+    from tests.test_mcp_ftp_bridge import FakeFTP, _jes_config
+
+    tag = "ab" * 32
+    tool, code, ask, lists, agent, before = _REFUSALS[case]
+    question = " ".join(f"SYS1.DATA.N{n} SYS1.LIB.N{n} USER.JCL JOB0000{n} ZZ{n} ZZ" for n in range(1, 9))
+
+    class Server(FakeFTP):
+        def retrlines(self, cmd: str, callback: Callable[[str], object]) -> str:
+            self.commands.append(cmd)
+            job = cmd.removeprefix("LIST").strip()
+            if not job.startswith("JOB"):
+                raise ftplib.error_perm("550 not found")
+            callback("JOBNAME  JOBID    OWNER    STATUS CLASS")
+            callback(f"OTHERJOB {job} OTHERUSR OUTPUT A        RC=0000")
+            return "226 done"
+
+    async def sessions(guided: bool) -> tuple[int, set[str | None]]:
+        opened: list[Server] = []
+
+        def connect(_cfg: object) -> Server:
+            opened.append(Server())
+            return opened[-1]
+
+        config = _jes_config(enabled_tools=("dataset_read", "member_list", "job_status", "jes_spool_read"), **(
+            {"library_allowlist": ("USER.JCL",)} if lists is not None
+            else {"dataset_allowlist": (), "security_product_decides": ("datasets",)}))
+        app = server.create_app(config, connect, auth_token="t")  # type: ignore[arg-type]
+        settings = _settings(**{
+            "zowe_mcp_base_url": "http://bridge", "zowe_mcp_auth_token": "t", "tool_research_max_steps": 8,
+            "tool_research_tools": "dataset_read,member_list,job_status,jes_spool_read", "tool_research_max_zos_calls": 1,
+            "tool_research_guidance_enabled": guided, **agent})
+        mcp = HttpZoweMCP(settings, client=TestClient(app, base_url="http://bridge"))
+
+        async def read(name: str, target: str, step: int, timeout_s: float) -> ZosObservation:
+            if name in _JOB_CATALOGUE:
+                return live_state.read_named_job(settings, mcp, "r", name, target, tag, step=step)
+            if name == "member_list":
+                return live_state.list_named_library(settings, mcp, "r", target, tag, step=step, max_rows=9, max_chars=999)
+            return live_state.read_named_dataset(settings, mcp, "r", target, tag, step=step)
+
+        for n in range(before):
+            await read("dataset_read", f"SYS2.DATA.N{n}", 0, 1.0)
+        opened.clear()
+        numbers = iter(range(1, 9))
+        ledger = await _run(ScriptedModel(lambda: ask(next(numbers))), read, settings=settings,  # type: ignore[arg-type]
+                            searched=(question,), catalogue=tuple(settings.tool_research_tools.split(",")))
+        return len(opened), {obs.code for obs in ledger.observations}
+
+    (off, codes_off), (on, codes_on) = await sessions(False), await sessions(True)
+    assert codes_off == codes_on == {code}
+    assert on <= off <= 1
+    assert (on == 0) or code not in tool_guidance.UNSENT[tool]
+
+
+async def test_a_name_in_a_text_of_the_agent_never_counts_as_named(monkeypatch: pytest.MonkeyPatch):
+    """Every text of the module gets an example name: shown to the model, none of them may be sent
+    where the security product decides, and neither may the example a text holds today."""
+    planted = "ZQ.EXAMPLE.DATA(X)"
+    for name, value in list(vars(tool_guidance).items()):
+        if name.isupper() and isinstance(value, str):
+            monkeypatch.setattr(tool_guidance, name, f"{value} {planted}")
+        elif name in ("READ_TEXTS", "REFUSAL_TEXTS"):
+            monkeypatch.setattr(tool_guidance, name, {key: f"{text} {planted}" for key, text in value.items()})
+    settings = _guided(zowe_mcp_security_product_decides="datasets", tool_research_max_zos_calls=4)
+    ours = "SYSA.TEST.PARMLIB(PROG00)"
+    model = ScriptedModel('{"tool": "dataset_read", "args": {"name": "x"}}', _ask(ours),
+                          _batch(_ask(planted), _ask("HLQ.NAME.PDS(MEMBER)")), '{"done": true}')
+    reads = Reads({ours: _gone(ours, "not_readable")})
+    ledger = await _run(model, reads, searched=(_PROG00,), settings=settings)
+    assert _prompts(model)[2].count(planted) >= 4 and "HLQ.NAME.PDS(MEMBER)" in _prompts(model)[2]
+    assert [call[1] for call in reads.calls] == [ours] and ledger.stop_reason == "model_done"
+
+
+async def test_no_further_read_is_said_only_when_none_is_left():
+    """Three reads in one reply under a ceiling of two: refused before anything was sent, the first
+    two cost none, so the third is asked for again and made. Where they cost, none is left."""
+    asks = [_ask(f"SYS1.DATA.N{n}") for n in (1, 2, 3)]
+    settings = _guided(tool_research_reads_per_step=3, tool_research_max_zos_calls=2,
+                       tool_research_tools="dataset_read,manuals_search", tool_research_max_searches=1)
+    for refused, said, made in ((True, "read_left", 3), (False, "source_call_limit", 2)):
+        reads = Reads({f"SYS1.DATA.N{n}": _gone(f"SYS1.DATA.N{n}") for n in (1, 2)} if refused else {})
+        model = ScriptedModel(_batch(*asks), asks[2] if refused else '{"done": true}', '{"done": true}')
+        await _run(model, reads, settings=settings, catalogue=_BOTH)
+        prompt = _prompts(model)[1]
+        assert f"- step 1: {tool_guidance.REFUSAL_TEXTS[said]}" in prompt and ("- dataset_read" in prompt) is refused
+        assert len(reads.calls) == made
 
 
 @pytest.mark.parametrize("field", ["tool_research_listed_libraries", "tool_research_listed_datasets"])

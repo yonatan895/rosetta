@@ -2301,12 +2301,17 @@ With the key on, and no others:
   fixed text of its kind (a wildcard, no exact name, a library without a
   member, not on the list, not found, held) and at most three close names of
   the site's lists: the same member in a library with that qualifier. No close
-  name is given while the bridge holds new names. Nothing else of the
+  name is given while the bridge holds new names. A text says only what is
+  known: z/OS answers alike for a name that is missing and one that may not be
+  read, and that no read is left is said only while it holds. Nothing else of the
   model's reply is repeated.
 - **S22. Corrections.** A step that made no call for a reason in R1, and a
   request its source refused before anything was sent, each take one of the
   turn's three corrections: the loop goes on, and the request takes no place
-  under its source's ceiling. It still counts in the total of 12. After the
+  under its source's ceiling. Only a refusal the bridge or gateway can give
+  solely before a logon, a search or an upstream call is such a one, decided per
+  tool and code; any other counts as a read. A job the bridge denies counts,
+  because it learns a job's name from z/OS. It still counts in the total of 12. After the
   third, both are as before this section. No bound of D2 moves.
 - **S23. The answer.** When a data set read brought nothing and no other read
   of the turn brought that member, the answer prompt names the site's fitting
@@ -2315,7 +2320,9 @@ With the key on, and no others:
   ledger. Such a turn stays out of the feedback store.
 - **S24. No new guess.** The bridge's hold on refused names, its logon stop
   and the exact-name rule (`dataset_named`) are unchanged, and no request is
-  made that the planner did not ask for.
+  made that the planner did not ask for. Only the user's words, excerpts,
+  observations and the site's own lists name a data set; an example in one of the
+  agent's texts never does.
 
 ### Guarantees
 
