@@ -16,7 +16,8 @@ import pytest
 from hypothesis import strategies as st
 
 from rosetta.agent import investigation_log as log
-from rosetta.agent.answer_tools import validated_target
+from rosetta.agent.answer_tools import SOURCE_TOOLS, validated_target
+from rosetta.agent.gitlab_tool import GitLabObservation, failed
 from rosetta.agent.investigation import (
     Cause,
     Investigation,
@@ -212,7 +213,7 @@ def test_a_reply_out_of_form_is_not_usable(content):
 def _log(state, *, close=True):
     out = log.open_log(state, "at most 30 reads")
     for number, read in enumerate(state.reads, 1):
-        out += log.read_start(number, read.planned.tool, read.name, read.named_in) + log.read_end(read.observation)
+        out += log.read_start(number, read.planned, read.named_in) + log.read_end(read.observation)
         out += "".join(log.note_line(note) for note in state.notes if note.read == number)
     out += log.so_far_line(state, 30) + "".join(map(log.unread_line, state.unread.values()))
     return out + log.LOG_CLOSE if close else out
@@ -351,10 +352,48 @@ def test_a_third_round_still_has_what_the_first_one_left():
     opening = log.open_log(second, "")
     refused = _zos("LAB1.PROC(NIGHTP)", "", "not_found", "not_readable")
     _step(second, {"next": [_read("LAB1.PROC(NIGHTP)")]}, refused)
-    third = log.read_log(opening + log.read_start(1, "dataset_read", "LAB1.PROC(NIGHTP)") + log.read_end(refused) + log.LOG_CLOSE)
+    third = log.read_log(opening + log.read_start(1, second.reads[0].planned) + log.read_end(refused) + log.LOG_CLOSE)
     assert third.round == 3 and not third.unread and not third.round_before_noted and second.round_before_noted
     assert third.noted_before == second.noted_before and len(third.noted_before) == 4
     assert third.read_before == (*second.read_before, ReadBefore("dataset_read", "LAB1.PROC(NIGHTP)", "not_found"))
+
+
+def test_a_read_is_named_as_the_ledger_names_it_and_a_gitlab_read_only_once_text_came_back():
+    """A project, a path and a search's values are the model's own text: a GitLab read shows its name
+    beside its outcome when GitLab returned the text, never its ref, and a search shows no value."""
+    state = Investigation("q")
+    target = "project=lab/batch file=jcl/a:complete,b.jcl ref=secretref"
+    search = "failed-logons earliest=-24h latest=now user=SECRET1"
+    for planned, observation in (
+        (Planned("read_file", target), GitLabObservation("read_file", target, "complete", None, _AT, "x\ny")),
+        (Planned("read_file", "project=secret/one file=secret.jcl"), failed("read_file", "project=secret/one file=secret.jcl", "not_found", _AT)),
+        (Planned("splunk_search", search), SplunkObservation(
+            target="failed-logons earliest=-24h latest=now", outcome="complete", acquired_at=_AT, body="x", byte_count=1, days=0)),
+    ):
+        state.add_read(planned, observation, named_in=(1, 2))
+    state.notes.append(Note(1, 2, "y", "Z", "for", "here", 1))
+    assert log.read_start(1, state.reads[0].planned) == "1. read_file: "
+    written = _log(state)
+    assert "secret" not in written.lower() and "\n2. read_file (named in read 1, line 2): [GitLab observation] not_found, " in written
+    name = "project=lab/batch file=jcl/a:complete,b.jcl"
+    back = log.read_log(written)
+    assert back.read_before == (ReadBefore("read_file", name, "complete"),
+                                ReadBefore("splunk_search", "failed-logons earliest=-24h latest=now", "complete"))
+    assert back.noted_before == (Pointer("for", "Z", name, 2, "here"),)
+
+
+def test_a_read_line_no_writer_makes_is_passed_over():
+    """Every tool with every marker, named before and after its outcome: only the form its own source
+    is written in is taken."""
+    markers = ("[z/OS observation]", "[Splunk observation]", "[GitLab observation]")
+    head = log.open_log(Investigation("q"), "")
+    taken = {(tool, marker, form) for tool in SOURCE_TOOLS for marker in markers for form, line in (
+        ("before", f"1. {tool} N: {marker} complete, {_AT}"), ("after", f"1. {tool}: {marker} N: complete, {_AT}"),
+    ) if log.read_log(head + line + "\n" + log.LOG_CLOSE).read_before}
+    zos, splunk, gitlab = markers
+    assert taken == {
+        *((tool, zos, "before") for tool in ("dataset_read", "member_list", "job_status", "jes_spool_read")),
+        ("splunk_search", splunk, "before"), ("read_file", gitlab, "after"), ("read_job_log", gitlab, "after")}
 
 
 def test_a_line_of_free_text_is_cut_visibly_and_only_once():

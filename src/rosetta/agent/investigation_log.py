@@ -32,11 +32,14 @@ from rosetta.agent.investigation import (
     Cause,
     Investigation,
     Note,
+    Planned,
     Pointer,
     ReadBefore,
     Side,
     Unread,
     carried,
+    name_after,
+    name_before,
     one_line,
 )
 from rosetta.agent.live_state import exact_dataset_name
@@ -103,17 +106,20 @@ def cause_lines(state: Investigation, letters: Iterable[str]) -> str:
     return "".join(line + "\n" for line in out)
 
 
-def read_start(number: int, tool: str, name: str, named_in: tuple[int, int] | None = None) -> str:
-    """A read's line up to its outcome, to be sent before the read is made."""
+def read_start(number: int, planned: Planned, named_in: tuple[int, int] | None = None) -> str:
+    """A read's line up to its outcome, to be sent before the read is made; without a name when the
+    ledger would not show one yet."""
+    name = name_before(planned.tool, planned.target)
     where = "" if named_in is None else texts.LOG_READ_WHERE.format(read=named_in[0], line=named_in[1])
-    return texts.LOG_READ.format(number=number, tool=tool, name=shown(name), where=where) + " "
+    template = texts.LOG_READ if name else texts.LOG_READ_UNNAMED
+    return template.format(number=number, tool=planned.tool, name=shown(name), where=where) + " "
 
 
 def read_end(observation: SourceResult) -> str:
     """The rest of the line, once the read has ended."""
-    at = observation.acquired_at
-    return texts.LOG_READ_END.format(
-        marker=_MARKERS[observation.source], outcome=observation.final_outcome(),
+    at, name = observation.acquired_at, name_after(observation)
+    return (texts.LOG_READ_NAMED_END if name else texts.LOG_READ_END).format(
+        marker=_MARKERS[observation.source], name=shown(name), outcome=observation.final_outcome(),
         when="" if at is None else texts.LOG_READ_WHEN.format(time=at)) + "\n"
 
 
@@ -141,7 +147,7 @@ def unread_line(unread: Unread) -> str:
 _FIELDS: Final = {
     "round": "[0-9]{1,3}", "text": ".*", "letter": f"[{LETTERS}{OTHER}]", "side": "|".join(SIDES),
     "number": "[1-9][0-9]{0,2}", "read": "[1-9][0-9]{0,2}", "line": "[1-9][0-9]{0,6}",
-    "tool": "|".join(map(re.escape, SOURCE_TOOLS)), "name": rf"[^ ].{{0,{NAME_CHARS}}}?",
+    "tool": "|".join(tool for tool, source in SOURCE_TOOLS.items() if source in _MARKERS), "name": rf"[^ ].{{0,{NAME_CHARS}}}?",
     "place": rf"[^ ].{{0,{NAME_CHARS}}}?", "outcome": "|".join(sorted(_OUTCOMES)),
     "marker": "|".join(map(re.escape, _MARKERS.values())),
     "time": "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z",
@@ -163,13 +169,19 @@ def _ending_in_text(template: str) -> re.Pattern[str]:
     return re.compile(rf"{_form(head)}(?: (?P<text>.*))?")
 
 
+# The tools whose reads are named before their result, and those named after it.
+_BEFORE: Final = "(?P<tool>" + "|".join(t for t, source in SOURCE_TOOLS.items() if source in _MARKERS and name_before(t, "x")) + ")"
+_AFTER: Final = "(?P<tool>" + "|".join(t for t, source in SOURCE_TOOLS.items() if source in _MARKERS and not name_before(t, "x")) + ")"
 _WHERE: Final = "(?:" + _form(texts.LOG_READ_WHERE, read="[0-9]+", line="[0-9]+") + ")?"
 _WHEN: Final = "(?:" + _form(texts.LOG_READ_WHEN) + ")?"
 _TITLE: Final = re.compile("<summary>" + _form(texts.LOG_TITLE) + "</summary>")
 _QUESTION: Final = re.compile(_form(texts.LOG_QUESTION))
 _CAUSE: Final = re.compile(_form(texts.LOG_CAUSE))
 _DROPPED: Final = re.compile(_form(texts.LOG_DROPPED))
-_READ: Final = re.compile(_form(texts.LOG_READ, where=_WHERE) + " " + _form(texts.LOG_READ_END, when=_WHEN))
+_READ: Final = re.compile(_form(texts.LOG_READ, tool=_BEFORE, where=_WHERE) + " " + _form(texts.LOG_READ_END, when=_WHEN))
+# A read that got no name is passed over: it leaves nothing to look at again.
+_READ_NAMED_AFTER: Final = re.compile(
+    _form(texts.LOG_READ_UNNAMED, tool=_AFTER, where=_WHERE) + " " + _form(texts.LOG_READ_NAMED_END, when=_WHEN))
 _NOTE: Final = _ending_in_text(texts.LOG_NOTE)
 _NOT_READ: Final = re.compile(_form(texts.LOG_NOT_READ))
 _PLACE_READ: Final = re.compile(_form(texts.LOG_PLACE_READ))
@@ -206,7 +218,7 @@ def read_log(message: str) -> Investigation | None:
     for line in lines:
         if len(line) > MAX_LINE_CHARS:
             continue
-        if m := _READ.fullmatch(line):
+        if m := _READ.fullmatch(line) or _READ_NAMED_AFTER.fullmatch(line):
             name = _plain(m["name"], NAME_CHARS)
             if _MARKERS[SOURCE_TOOLS[m["tool"]]] == m["marker"]:
                 reads.setdefault(int(m["number"]), ReadBefore(m["tool"], name, m["outcome"]))

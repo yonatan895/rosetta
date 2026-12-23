@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Final, Literal
 
+type End = Literal["source_off", "too_much"]
 type Verdict = Literal["supported", "likely", "not_found"]
 type Reason = Literal[
     "statement_without_line", "line_against", "no_test", "other_fits", "order_unchecked", "began_after"
@@ -24,6 +25,10 @@ LOG_UNDERSTOOD: Final = "- Understood: {text}"
 LOG_CAUSE: Final = "- Cause {letter}: {text}"
 LOG_DROPPED: Final = "- Cause {letter} dropped: {text}"
 LOG_READ: Final = "{number}. {tool} {name}{where}:"
+# A read of a source whose ledger names a read only once it brought text: before the result the tool
+# alone, then the name beside the outcome, and no name when no text came back.
+LOG_READ_UNNAMED: Final = "{number}. {tool}{where}:"
+LOG_READ_NAMED_END: Final = "{marker} {name}: {outcome}{when}"
 LOG_READ_WHERE: Final = " (named in read {read}, line {line})"
 LOG_READ_END: Final = "{marker} {outcome}{when}"
 LOG_READ_WHEN: Final = ", {time}"
@@ -35,6 +40,12 @@ LOG_PLACE_READ: Final = "read {read}"
 # What a later round's log carries of the rounds before it.
 LOG_READ_BEFORE: Final = "- Read before: {tool} {name}, {outcome}"
 LOG_NOTED_BEFORE: Final = "- Noted before {side} {letter}, {name}, line {line}: {text}"
+
+# --- why a round ended ---
+ENDS: Final[Mapping[End, str]] = MappingProxyType({
+    "source_off": "Stopped after {n} of {max} reads: {source} is switched off or may not be used now.",
+    "too_much": "Stopped after {n} of {max} reads: the members hold more statements than one round follows.",
+})
 
 # --- the verdict ---
 VERDICT_LINES: Final[Mapping[Verdict, str]] = MappingProxyType({

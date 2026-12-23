@@ -26,7 +26,8 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple, Protocol
 
-from rosetta.agent.answer_tools import Action, _reject_duplicate_keys
+from rosetta.agent.answer_tools import SOURCE_TOOLS, Action, _reject_duplicate_keys
+from rosetta.agent.gitlab_tool import GitLabObservation
 from rosetta.agent.investigation_texts import (
     FAULT_CAUSE,
     FAULT_NO_READ,
@@ -48,6 +49,7 @@ from rosetta.agent.investigation_texts import (
 from rosetta.agent.live_state import exact_dataset_name
 from rosetta.agent.prompt_frames import neutralize_frames
 from rosetta.agent.source_result import SourceResult
+from rosetta.agent.splunk_tool import shown_target
 
 OTHER: Final = "Z"
 LETTERS: Final = "ABCDEFGHIJKLMNOPQRSTUVWXY"
@@ -98,6 +100,20 @@ def one_line(text: str, limit: int = SHORT_CHARS) -> str:
     return flat if len(flat) <= limit else flat[: limit - 1].rstrip() + "…"
 
 
+def name_before(tool: str, target: str) -> str:
+    """A read's name as it may be shown before its result, by the rule of the answer's ledger: a z/OS
+    target, a search without its parameter values, and "" for every other source, whose target is the
+    model's own text until the source has answered."""
+    source = SOURCE_TOOLS.get(tool)
+    return target if source == "zos" else shown_target(target) if source == "splunk" else ""
+
+
+def name_after(observation: SourceResult) -> str:
+    """The name of a read that had none before its result: what the ledger shows of a GitLab read
+    that brought text, "" for one that brought none."""
+    return observation.shown_target or "" if isinstance(observation, GitLabObservation) else ""
+
+
 @dataclass(frozen=True, slots=True)
 class Cause:
     text: str
@@ -124,8 +140,7 @@ class Planned:
 class Read:
     planned: Planned
     observation: SourceResult
-    # The name the log and the report show: the target, less what its source never shows.
-    name: str
+    name: str  # as the log and the report show it (`name_before`, `name_after`); "" for none
     step: int
     named_in: tuple[int, int] | None = None  # (read, line) of this round
 
@@ -243,11 +258,11 @@ class Investigation:
         return mine.count("for"), mine.count("against")
 
     def add_read(
-        self, planned: Planned, observation: SourceResult, *, name: str = "",
-        named_in: tuple[int, int] | None = None,
+        self, planned: Planned, observation: SourceResult, *, named_in: tuple[int, int] | None = None,
     ) -> int:
         """Take a made read in; its number in this round. Its name is no longer one not read."""
-        self.reads.append(Read(planned, observation, name or planned.target, self.step, named_in))
+        name = name_before(planned.tool, planned.target) or name_after(observation)
+        self.reads.append(Read(planned, observation, name, self.step, named_in))
         self.unread.pop(planned.target, None)
         return len(self.reads)
 
