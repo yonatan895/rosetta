@@ -73,8 +73,8 @@ ERROR_MESSAGES: dict[str, str] = {
     "unsupported_image": "Rosetta could not use this image. Paste a screenshot of an accepted "
                          "type (PNG, JPEG or WebP by default), within the size and count "
                          "limits, in your latest message and retry.",
-    # The research entry reached an agent whose switch is off (rollout skew): never a retry
-    # without the field, never an ordinary answer.
+    # Refusals of the research_mode and tool_research fields, which this Pipe does not send: an agent's
+    # own code is still never shown.
     "research_mode_disabled": "Research mode is not available in this deployment. "
                               "Choose another Rosetta model and retry.",
     # The same for the tool-research entry: the mode off, no tool in its catalogue, or the

@@ -2957,11 +2957,11 @@ def test_the_operator_lane_ends_with_tool_research_under_the_slow_model_and_keep
     assert order == sorted(order) and run.count("airgap:deploy)") == 1 and run.count("airgap:validate)") == 1
     # The summary line the lane reads in the validate log is the operator scripts' own.
     stated = re.search(r"grep -qE '([^']+)' \"\$OWUI_STATE/logs/validate-tools\.log\"", run).group(1)
-    summary = "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read,manuals_search; the docs Pipe"
+    summary = "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read,manuals_search; every answer level"
     validate_sh = (ROOT / "scripts" / "airgap" / "validate.sh").read_text()
     common_sh = (ROOT / "scripts" / "airgap" / "common.sh").read_text()
     assert 'echo "    Tool research:     $(describe_tool_research)"' in validate_sh
-    assert 'printf \'%s\' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; the docs Pipe' in common_sh
+    assert 'printf \'%s\' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; every answer level' in common_sh
     assert re.search(stated, summary) and not re.search(stated, summary.replace(",manuals_search", ""))
     assert "REQUEST_DEADLINE_S" not in run and "sed -i" not in run and "EMBED_MODE" not in run
     mock = next(s for s in steps if s.get("name", "").startswith("Deploy mock vLLM"))

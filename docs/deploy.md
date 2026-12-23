@@ -2944,8 +2944,8 @@ branding stays unmodified (ADR-0007 L1).
 
 Open WebUI is the main docs platform and is **on by default**
 (ADR-0008), the only front end: there is no UI fallback (ADR-0018). It is a front end for the docs corpus and a
-client of the agent: its only models are the repository docs Pipe's answer-depth entries
-over `/v1/chat` ([answer depth](#owui-answer-depth)). It
+client of the agent: its only models are the repository docs Pipe's three answer levels
+over `/v1/chat` ([answer levels](#owui-answer-levels)). It
 holds no gateway key and no model connection (unless a team tool is enabled:
 [Splunk gateway](#splunk-gateway-deploy), [GitLab gateway](#gitlab-gateway-deploy)), and it does no retrieval of its own. The image pin
 is recorded in `images.txt`; the 2026-10-24 Kind trials are interim and partial
@@ -3279,41 +3279,49 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
    `rating Action installed`. Turned off again, the next run deletes it and prints `rating
    Action removed`. Explicit true requires the feedback store.
    Contract: [Open WebUI ratings](agent.md#openwebui-ratings).
-5. Give all signed-in users read access to each Rosetta model (one per answer depth, below) in
+5. Give all signed-in users read access to each Rosetta model (one per answer level, below) in
    the Open WebUI admin UI (the default visibility is an open Kind-trial item). Then sign in as an ordinary user and ask one
    question: citations show as source chips.
 
-<a id="owui-answer-depth"></a>
-**Answer depth.** The docs Pipe is an Open WebUI manifold: one Function whose entries
-v0.13.4 lists as the models `mainframe_rag_docs.standard` "Rosetta", `mainframe_rag_docs.quick`
-"Rosetta – quick" and `mainframe_rag_docs.thorough` "Rosetta – thorough".
-Each sends the agent its symbolic depth, and the agent resolves it from its
-own `LLM_REASONING_EFFORTS` ([Pipe contract](agent.md#openwebui-docs-pipe)): quick is the lowest
-offered effort, thorough the highest (`high` with `low,medium,high`, `xhigh` once the platform
-offers it, with no repackage), and the default entry the configured simple/complex effort, so it
-answers exactly as the single model did. The Pipe and the agent ship together: an agent without
-symbolic depth support refuses a depth as `invalid_request` (the Pipe's fixed text), so upgrade both in one
-deploy. `DEFAULT_MODELS` (chart, fixed) selects the default entry for new
-chats. Upgrading from the single model:
+<a id="owui-answer-depth"></a><a id="owui-answer-levels"></a>
+**Answer levels.** The model picker of Open WebUI holds three Rosetta entries, whatever is switched on and however many
+models are served:
 
-- The model id `mainframe_rag_docs` is gone; its grant row stays in the database unused. Open
-  WebUI shows a model only with its own read grant, so ordinary users see **no** Rosetta model
-  until an admin grants each entry (step 5). Grant all three entries right after the deploy,
-  whatever `LLM_REASONING_EFFORTS` offers, a site without `xhigh` included: every
-  entry answers at an offered effort.
-- A chat started before the upgrade still names `mainframe_rag_docs`. Once the user is granted
-  the entries (previous item), v0.13.4 drops on opening it a model id it does not list and
-  selects `DEFAULT_MODELS` (`Chat.svelte` `loadChat`; source reading, not yet observed live), so
-  the next message, or a regenerated answer, goes through the default entry. With no model
-  granted the old id stays selected and the chat cannot send. "Continue response" on an
-  answer saved before the upgrade looks up that answer's own model id, finds none and does
-  nothing; send a new message instead. API callers must use the new ids: the old one is "Model
-  not found". The dev acceptance check `legacy-chat-answers` covers the server side
-  ([checks](openwebui-dev.md)); the browser's switch is part of the pilot browser trace.
-- Every entry shares the Pipe's `TIMEOUT_S` and the agent's request deadline (270 s, sized at
-  medium effort). A thorough answer (the highest offered effort) may end as the fixed deadline text. Thorough is
-  granted and visible from the upgrade on; the site eval measures how often it hits the deadline
-  afterwards.
+| Entry | Model id in Open WebUI | Description | Earlier name |
+|---|---|---|---|
+| Rosetta – Low | `mainframe_rag_docs.quick` | Short answers to simple questions. | Rosetta – quick |
+| Rosetta – Medium | `mainframe_rag_docs.standard` | For most questions. | Rosetta |
+| Rosetta – High | `mainframe_rag_docs.thorough` | For hard questions. Takes longer. | Rosetta – thorough |
+
+What a level means is the site's setting ([the `levels` block](#answer-levels)); what the agent does with it, live tools
+included, is in the [agent contract](agent.md#answer-levels). The ids are the earlier ones, so grants and chats stay.
+`DEFAULT_MODELS` (chart, fixed) selects Medium for new chats. Names and descriptions are pending maintainer approval.
+
+- **Grants.** Open WebUI shows a model only with its own read grant: grant all three to the docs group. Whoever had the
+  three depth entries needs nothing. A user who was granted only an entry that is gone (research, tool research, State of
+  play, a further model) sees **no** Rosetta model until the three are granted.
+- **What the deploy does by itself.** After it has installed the docs Pipe, the installer brings the Pipe's own rows in Open
+  WebUI's model table up to date and prints a line for each change: an earlier default name becomes the new one, an empty
+  description is filled, and the row of an entry that is gone is deleted with its grants. A name or a description that an
+  admin wrote, the grants, the visibility and the settings of the three stay. It touches no other model, no Team model and
+  no chat. A row, and so the description, exists only once an admin has granted the entry; the next deploy then fills it. A
+  failure here is a line that says so, never a stopped deploy.
+- **Chats of an entry that is gone.** Opened in the browser, such a chat selects the user's own default model or
+  `DEFAULT_MODELS`, and the next message is answered there (v0.13.4 `Chat.svelte` `loadChat`; source reading, not yet
+  observed live). "Continue response" on an old answer looks up that answer's own model, finds none and does nothing: send a
+  new message. A browser tab that was open during the upgrade says "Model not selected" or "Model not found" until it is
+  loaded again. API callers must use one of the three ids.
+- **Hiding or removing further entries.** Team models ([ADR-0010](adr/0010-openwebui-team-tools-mcp.md)) are made by hand,
+  and the deploy never removes one. In Admin Panel → Settings → Models, each model has *Hide*: it leaves the picker, its settings and grants stay, and *Show* brings it
+  back. The switch beside it turns the model off for everybody. *Delete* in Workspace → Models removes the row and its grants, never a
+  chat. In all three cases a chat that used the model selects the default model when it is opened, and its earlier answers stay
+  (source reading of v0.13.4, not observed live). A Team model whose
+  tools are now used at the three levels is no longer needed for them: hide it first, delete it after some weeks. Do not turn
+  off or delete one of the three: a deleted row comes back without its grants when an admin grants it again.
+- **Going back.** An earlier release lists its own entries again under their earlier names, once the names in the model rows are
+  changed back by hand; the entries whose rows were deleted need their grants again.
+- Every level shares the Pipe's `TIMEOUT_S` and the agent's request deadline (270 s, sized at medium effort). An answer at
+  High may end as the fixed deadline text; the site eval measures how often.
 
 **Retention (ADR-0007 S2).** The window is `OPENWEBUI_RETENTION_DAYS` (`openwebui.retentionDays`),
 default **30 days**. An explicit null fails the render.
@@ -3430,13 +3438,10 @@ Nothing is uploaded or stored, and E1 adds no route. A paste in a saved chat sti
 
 <a id="owui-research-mode"></a>
 **Research mode (ADR-0013 D5).** Off by default. One `airgap.env` line,
-`RESEARCH_MODE_ENABLED=true` (chart `models.reasoning.researchModeEnabled`), sets both sides:
+`RESEARCH_MODE_ENABLED=true` (chart `models.reasoning.researchModeEnabled`), sets
 the agent's `RESEARCH_MODE_ENABLED` (its bounded follow-up searches, [agent
-contract](agent.md#research-mode)) and, with Open WebUI on, `RAG_RESEARCH_MODE=true` on the
-Open WebUI pod, which makes the docs Pipe list one more entry, `mainframe_rag_docs.research`
-"Rosetta – research", after the answer depths. Unset (the default) renders no variable on either
-side, so manifests and every Pipe request are unchanged; an explicit `false` renders the agent
-variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
+contract](agent.md#research-mode)), which the [answer level](#owui-answer-levels) High then uses. Unset (the default)
+renders no variable; an explicit `false` renders it as `"false"`. The Open WebUI objects are the same in each case.
 - **Before turning it on.** A site pilot is opt-in use, not measurement: it needs the stand-in
   run that shows the bounds hold and trap and abstain behaviour are unchanged (ADR-0013 point 9).
   The agent refuses to start unless `REQUEST_DEADLINE_S` is above zero and its stage budget plus
@@ -3468,31 +3473,24 @@ variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
     round makes at most one, so the ceiling is the round ceiling plus one.
   - `RESEARCH_PLAN_MAX_EXCERPTS` (1 to 64, default 16): excerpts shown to the planning call.
   - `RESEARCH_PLAN_EXCERPT_CHARS` (100 to 4000, default 2000): characters of each of them.
-- **Grant the entry.** Open WebUI shows a model only with its own read grant: after the deploy an
-  admin grants `mainframe_rag_docs.research` to the docs group, as for the depth entries
-  ([answer depth](#owui-answer-depth)). Model settings as for the other entries: no tools, no
-  knowledge, `citations` on.
-- **What users see.** The entry answers at the standard depth. The final status adds "Research
-  mode: N searches" (the agent's count, first search included); the follow-up queries are never
-  shown. If the agent's switch is off while the entry is listed (rollout skew, a hand-set
-  environment), the user gets the fixed "Research mode is not available in this deployment" text,
-  never an ordinary answer. The wording is pending maintainer approval.
-- **Turning it off.** Remove the line (or set `false`) and re-run `airgap:deploy`. The entry
-  disappears. A chat that names it falls back to `DEFAULT_MODELS` on opening (v0.13.4
-  `Chat.svelte` `loadChat`; source reading, not yet observed live), so its next message is an
-  ordinary answer under the default entry (ADR-0013 point 13 accepts this fallback). The grant row
-  stays unused.
+- **What users see.** Nothing to choose. An answer at High that needed follow-up searches says "Searched the documentation N
+  times" in its final status (the agent's count, first search included); the queries are never shown. The wording is pending
+  maintainer approval.
+- **What it costs.** At High, for a question that does not use live tools: at least one planning call before the first word,
+  and up to `RESEARCH_MAX_ROUNDS` of them, each with a search. Without `RESEARCH_SELECT_ENABLED` they take the place of the candidate selection
+  call. Low and Medium are unchanged. A turn that runs the tool stage does its own manuals searches and never research
+  mode's as well. A site that lists only `manuals_search` has no live source, so its follow-up searches come from research mode.
+- **Turning it off.** Remove the line (or set `false`) and re-run `airgap:deploy`. High then searches once.
 
 <a id="state-of-play"></a>
 **State of play.** Off by default. One site tunable, `STATE_OF_PLAY_ENABLED=true` in
 `airgap.env` (chart `tunables.agent.STATE_OF_PLAY_ENABLED`, [site tunables](#site-tunables)),
 sets both sides: the agent's switch for the `state_of_play` field ([agent
 contract](agent.md#state-of-play)) and, with Open WebUI on, `RAG_STATE_OF_PLAY=true` on the Open
-WebUI pod, which makes the docs Pipe list one more entry, `mainframe_rag_docs.state_of_play`
-"State of play", last. Unset or `false` renders no Open WebUI variable, so the Open WebUI objects
+WebUI pod. A user then types `State of play` as a message of its own, at any level, in the chat to be written up; it is
+not in the model picker. Unset or `false` renders no Open WebUI variable, so the Open WebUI objects
 and every Pipe request are unchanged; `false` renders the agent variable as `"false"`.
-- **Grant the entry.** As for the other entries, an admin grants
-  `mainframe_rag_docs.state_of_play` to the docs group after the deploy.
+- **Tell the users.** Nothing on the screen offers it, so say in the team's own guide what to type.
 - **Answer length.** `STATE_OF_PLAY_MAX_TOKENS` (200..4000, unset 900, the rehearsed value)
   caps the draft's text; the thinking reserve is added to it. It stops a runaway draft; the
   draft's length is the prompt's job.
@@ -3504,7 +3502,7 @@ and every Pipe request are unchanged; `false` renders the agent variable as `"fa
   draft to the team's repository. Turn it on only while every reader of that repository may read
   every allowlisted library ([ADR-0012](adr/0012-zos-dataset-read-pilot.md), amendment of
   2026-12-10). The lines it writes are proposed, pending the maintainer.
-- **Sharing a draft.** The entry does not share anything. Sharing a chat, the draft included, is
+- **Sharing a draft.** The draft is not shared with anybody. Sharing a chat, the draft included, is
   the separate chart value `openwebui.chats.share` ("Share links and temporary chats" above),
   off by default.
 
@@ -3930,19 +3928,20 @@ with no scenarios in the site qualification command (ADR-0017 D8, D10;
 validate, deploy and the agent's start-up refuse it. One chart block
 sets both sides: the agent's `TOOL_RESEARCH_ENABLED` and `TOOL_RESEARCH_TOOLS` ([agent
 contract](agent.md#tool-directed-research)) and, with Open WebUI on, `RAG_TOOL_RESEARCH=true` on
-the Open WebUI pod, which makes the docs Pipe list one more entry, last:
-`mainframe_rag_docs.tool_research` "Rosetta – tool research". With the mode off no manifest,
+the Open WebUI pod, which makes the docs Pipe send the mode's secret with every question. No entry is added: at every
+[answer level](#owui-answer-levels) the agent offers the live sources that the user's groups permit, and answers everybody
+else from the manuals. With the mode off no manifest,
 release value or script output changes, whatever the keys below hold.
 - **The mode's own secret.** The agent takes a tool-research request only with the mode's
   secret and one audit tag, and that secret is not the z/OS read's: `TOOL_RESEARCH_PIPE_SECRET`
   (chart `toolResearch.pipeSecret.secretName`) names an operator-created Secret with data key
   `pipe-secret`, at least 32 of A-Z a-z 0-9 _ - with no newline, required whenever a tool is
   listed. The agent pod reads it as `TOOL_RESEARCH_ENTRY_SECRET` while the mode is on, and the
-  Open WebUI pod as `RAG_TOOL_RESEARCH_ENTRY_SECRET` only while the entry is listed. The docs
+  Open WebUI pod as `RAG_TOOL_RESEARCH_ENTRY_SECRET` only while a tool is listed. The docs
   Pipe sends it in the header pair the z/OS read uses (`X-Zos-Pipe-Secret` beside the audit
-  tag), on this entry's calls only and in the read secret's place; the agent compares a
-  tool-research request with this secret alone, so the read's secret on such a request is
-  refused as a wrong one is (that this also holds for an explicit `false` is the build's rule, pending the maintainer's approval, ADR-0017 D4). So `manuals_search` needs nothing of the z/OS read: no bridge,
+  tag), with every question and in the read secret's place. Without it, or with a wrong one, a question is answered from the
+  manuals. The agent compares a request that carries the `tool_research` field (an API client's) with this secret alone, so
+  the read's secret on such a request is refused as a wrong one is (that this also holds for an explicit `false` is the build's rule, pending the maintainer's approval, ADR-0017 D4). So `manuals_search` needs nothing of the z/OS read: no bridge,
   no z/OS service user, `ZOS_READ_ENABLED` as it is. `dataset_read` still needs z/OS reads
   on with every guard, and those guards and the tool list are all a read in the mode needs:
   the mode's secret admits the request, and a z/OS read inside the turn asks for no second
@@ -3953,7 +3952,7 @@ release value or script output changes, whatever the keys below hold.
   ordinary Docs read only; `ZOS_READ_ENABLED=false` (validate accepts it only once
   `dataset_read`, `member_list`, `job_status` and `jes_spool_read` are off `TOOL_RESEARCH_TOOLS`) or `dataset_read` removed from
   `TOOL_RESEARCH_TOOLS`, each followed by `airgap:deploy`, stops every z/OS read of the
-  mode. Revoking the mode's own secret stops the whole entry, its searches included.
+  mode. Revoking the mode's own secret stops every live read of the docs Pipe's users, and no answer.
 - **The audit-tag key.** Every tool call's audit line carries one tag. With z/OS reads on the
   key is the read's (`ZOS_READ_AUDIT_SECRET`), so a user has the same tag on both paths:
   leave `TOOL_RESEARCH_AUDIT_SECRET` empty (naming the read's Secret and data key again is
@@ -3961,8 +3960,7 @@ release value or script output changes, whatever the keys below hold.
   `TOOL_RESEARCH_AUDIT_SECRET` (chart `toolResearch.auditKey.secretName`; data key
   `TOOL_RESEARCH_AUDIT_SECRET_KEY`, default `audit-key`) is required: printable ASCII from at
   least 32 random bytes, as for the read's key. The Open WebUI pod reads it as
-  `RAG_TOOL_RESEARCH_AUDIT_KEY`, only for this entry's calls; the other entries still send no
-  header.
+  `RAG_TOOL_RESEARCH_AUDIT_KEY`.
 - **The general Splunk search (`splunk_explore`, proposed).** Listed only beside `splunk_search`, whose rules below it shares, and
   with `backend.catalogue` in `SPLUNK_GATEWAY_CONFIG_FILE`; validate, deploy and the chart refuse it otherwise. Writing the catalogue,
   trying it and switching it off: [team tools](team-tools.md#splunk-explore).
@@ -4214,12 +4212,9 @@ release value or script output changes, whatever the keys below hold.
   TOOL_RESEARCH_PIPE_SECRET: ... Create the Secret (key pipe-secret) and set it, or clear
   TOOL_RESEARCH_TOOLS". The guards and the tag stay as they were; what stops a
   tool-research read changes (above), and with `manuals_search` alone listed a
-  tool-research turn no longer makes the read the ordinary entry makes: it reads a dataset
+  tool-research turn no longer makes the read an ordinary turn makes: it reads a dataset
   only while `dataset_read` is listed. This rule is the build's, pending the maintainer's approval (ADR-0017 D4). During that deploy, between the agent's
-  rollout and the install of the new docs Pipe, the entry answers its fixed text ("Tool
-  research is not available in this deployment. Choose another Rosetta model and retry."):
-  the stored Pipe still sends the z/OS read's secret, which the agent now refuses on a
-  tool-research request. Every other entry is unaffected.
+  rollout and the install of the new docs Pipe, questions are answered as before the deploy.
 - **Check after.** In this order:
   1. The agent rollout finishes (`oc -n "$NAMESPACE" rollout status deploy/rag-agent`). A pod
      that does not start names the refused Setting in its log.
@@ -4235,33 +4230,23 @@ release value or script output changes, whatever the keys below hold.
      not register a listed tool (a deployment made outside validate); the mode stays refused until the
      agent restarts (`oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once `rag-mcp-ftp`
      is Ready). With `manuals_search` alone no bridge is asked.
-  4. Grant the entry. Open WebUI shows a model only with its own read grant: an admin grants
-     `mainframe_rag_docs.tool_research` to the docs group, as for the depth entries
-     ([answer depth](#owui-answer-depth)); no tools, no knowledge, `citations` on.
-  5. A signed-in user picks the entry and asks about an allowlisted dataset. The answer starts
-     with the agent's list of calls, and the final status carries the z/OS observation part.
-     With `manuals_search` alone, a question the first search answers only in part: the
-     answer starts with the list when the model asked for a follow-up search, and the agent
-     logs one `live_fetch` line per search with `source: manuals` and an `audit_tag`.
-     The fixed text "Tool research is not available in this deployment" means the agent refused
-     the mode, or the Open WebUI pod has no usable entry secret or audit-tag key: repeat checks
-     1 to 3. The wording is pending maintainer approval.
-- **Rotating the entry's secret.** Both pods read it from their environment at start. Replace
+  4. A signed-in user in a permitted group asks, at any level, about an allowlisted dataset. The answer starts
+     with the agent's list of calls, and the final status carries the z/OS observation part. A user outside the groups gets an
+     answer from the manuals to the same question. When the permitted user does too, repeat checks 1 to 3 and look at
+     [the groups](#tool-groups): the answer itself does not say why nothing was read, the agent's log does
+     (`"action":"tool_permission"` or `"action":"user_groups"`).
+- **Rotating the mode's secret.** Both pods read it from their environment at start. Replace
   the value (same shape, no newline; never the z/OS read's value):
   `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic tools-pipe --from-file=pipe-secret=/dev/stdin --dry-run=client -o yaml | oc -n <ns> apply -f -`,
   then `oc -n <ns> rollout restart deploy/rag-agent deploy/rag-openwebui` and wait for both.
-  Between the two restarts the values differ: the entry returns the fixed "not available"
-  text after one call and makes no tool call; every other entry, and the ordinary z/OS read,
-  is untouched, because neither uses this secret. Run `airgap:validate` after replacing the
+  Between the two restarts the values differ: every question is answered, and nothing live is read. Run `airgap:validate` after replacing the
   value: it refuses the z/OS read's value here. Rotating the z/OS read's Pipe secret
-  ([z/OS reads](#zos-read-deploy)) does not touch this entry: a tool-research turn does not
-  use that secret, so it keeps reading z/OS through that window (above).
-  Rotating the entry's audit-tag key (z/OS reads off) breaks the link to earlier tags; restart
+  ([z/OS reads](#zos-read-deploy)) does not touch tool research: the docs Pipe does not send that secret while a tool is
+  listed, so users keep reading z/OS through that window (above).
+  Rotating the mode's audit-tag key (z/OS reads off) breaks the link to earlier tags; restart
   `deploy/rag-openwebui` only.
 - **Turning it off.** Remove both keys (or set `TOOL_RESEARCH_ENABLED=false` and clear
-  `TOOL_RESEARCH_TOOLS`) and re-run `airgap:deploy`. The entry disappears and the agent refuses
-  the field. A chat that names the entry falls back to `DEFAULT_MODELS` on opening, as for
-  research mode above. The grant row stays unused. Turning z/OS reads off needs
+  `TOOL_RESEARCH_TOOLS`) and re-run `airgap:deploy`. The three levels stay and answer from the manuals. Turning z/OS reads off needs
   `dataset_read` removed from `TOOL_RESEARCH_TOOLS` first, and, when `manuals_search` stays
   listed, `TOOL_RESEARCH_AUDIT_SECRET` set; validate refuses otherwise. Naming the read's
   former audit Secret and data key there keeps each user's tag; a new key starts new tags.
@@ -4835,10 +4820,9 @@ what they read: no setting prevents that. An Open WebUI admin can read the datab
    other name with no group, or with two, grants nothing. A
    group created, renamed or replaced later counts from the next restart, which the check says.
 6. *Test with two accounts*, neither an admin.
-   - Inside the group: the tool-research entry shows its tool calls, and a question naming a data set
-     starts with the `z/OS read of` line.
-   - Outside: the same questions give the documentation answer. The tool-research entry says
-     "Live tools are not permitted for your account." The agent log has
+   - Inside the group: a question about something live shows its tool calls, and one naming a data set
+     starts with the `z/OS read of` line, at every level.
+   - Outside: the same questions give the documentation answer, which does not mention live tools. The agent log has
      `"action":"tool_permission","outcome":"refused"` with reason `not_in_group`. No Team model and no tool server
      is in the account's menus.
    - If the inside account is refused with `no_groups`, read the `user_groups` line beside it: its
@@ -6070,14 +6054,13 @@ environment at start, so a new value takes effect only after a restart:
    `oc -n <ns> rollout status deploy/rag-openwebui`).
 
 Run `airgap:validate` after replacing the value: with tool research on it refuses
-the [tool-research entry](#owui-tool-research)'s value here
+the [tool-research secret](#owui-tool-research)'s value here
 (`E_TOOL_RESEARCH_PIPE_SECRET_REUSED`); the pods themselves start with one value
 in both.
 
 Between the two restarts the values differ, so no ordinary read is planned: Docs
-answers continue as with reads off, and nothing is refused or logged. The
-[tool-research entry](#owui-tool-research) does not use this secret: with
-`dataset_read` listed its turns read through the window. In that
+answers continue as with reads off, and nothing is refused or logged. With [tool research](#owui-tool-research) on and
+`dataset_read` listed the docs Pipe does not use this secret, and users read through the window. In that
 window a follow-up in a chat that already carries a z/OS observation also
 gets the reads-off answer, without the observation marker line; such a turn
 is still kept out of the feedback store while its history holds the marker,
@@ -6556,24 +6539,45 @@ one below `window` is printed for the operator to look at. That, no such field, 
 from the new pod; a window found too large there fails the deploy after the release is in place.
 
 **Several models.** One agent serves them all ([agent](agent.md#served-models)); limits towards z/OS,
-Splunk and GitLab stay single. Open WebUI shows the first model under the usual entries, whose ids do
-not change, and one more entry for each further model, "Rosetta – <label>"
-(`mainframe_rag_docs.model-<id>`), at the standard depth. With N models and none of the optional
-modes a user sees 3 + (N - 1) entries.
+Splunk and GitLab stay single. Users do not choose among models: Open WebUI shows three [answer levels](#owui-answer-levels), and
+the `levels` block below says which model answers at each. Without the block all three use the first model.
 
-- An admin must grant each new entry to the docs group once ([answer depth](#owui-answer-depth)); until
-  then only an admin sees it.
 - A model must be in this file **and** allowed by the gateway key. The file says which models Rosetta
-  offers and how each is run; the key decides who may use one. The entries are the same for everyone,
-  so an entry whose model the key does not allow is listed and its answers fail.
-- After a model is removed, Open WebUI opens a chat that used it with the default entry selected. A
-  request that still names the model gets "This model is not offered any more. Choose another Rosetta
-  model to go on with this chat."
-- When the order changes, the usual entries follow the new first model; the deploy shows this as a
+  offers and how each is run; the key decides who may use one. The levels are the same for everyone,
+  so a level whose model a person's key does not allow is listed and its answers fail.
+- When the order changes, every level that names no model follows the new first model; the deploy shows this as a
   change of `LLM_MODEL_ID`.
 - Validation checks the rules between keys for each model and names the one that breaks a rule. The
   gateway probe of `airgap:prove` and the pipeline asks every model for a chat; `--model-id` limits
   `probe_gateway.py` to one. The smoke test prints what the endpoint lists for each.
+
+<a id="answer-levels"></a>
+**What Low, Medium and High mean.** An optional block beside `models`:
+
+```yaml
+levels:
+  low:    {effort: quick, plan_steps: 2}
+  medium: {effort: standard}
+  high:   {effort: thorough}
+```
+
+This is the default, written out. Each level takes three fields, each optional:
+
+| Field | Sets | Values | Default |
+|---|---|---|---|
+| `model` | the model that answers | the id of a served model of this file | the first one |
+| `effort` | which of the model's `reasoning` settings | quick, standard, thorough | as above |
+| `plan_steps` | planning calls of one question at most, when live tools are used | 1 to 30 | Low 2, else the site's limit |
+
+- `plan_steps` never raises `TOOL_RESEARCH_MAX_STEPS`. The limits on reads per question
+  (`TOOL_RESEARCH_MAX_ZOS_CALLS` and the like) are the same at every level.
+- The effort words are the model's: "thorough" is whatever `reasoning.thorough` of that model says. Two levels with the same
+  model and effort are allowed.
+- Validate, deploy and the agent's start-up refuse a wrong block with the same rule and name the line. A disabled model cannot
+  be named.
+- With several models served, validate and deploy name each model that no level uses: nobody reaches it from the picker. It stays
+  usable by API clients that name it.
+- A changed block takes effect at the next deploy, and the users see no difference in the picker.
 
 To change a model, edit the file (or point the key at another one) and run `airgap:validate` and
 `airgap:deploy`; to go back, restore the former file and deploy again. Nothing of the former
@@ -6637,28 +6641,22 @@ name the model by its id in the file (`model_id`), never by its served name.
 `reasoning.standard: medium` is short for the same effort on a simple and on a complex question.
 
 **A model that is not served.** `enabled: false` keeps a model in the file: its settings are checked like
-the others' (a [window without room](#window-reserves) is only a warning), and it has no Open WebUI entry, no client in the agent and no probe. The first enabled model
-is the default; the deployment names the disabled ones and says when that changes the default. A chat
-that used the model's own entry is told to choose another one, as after its removal. The former default
-is different: its chats are on the standard entries, and the new default answers them without a word. A
-model that becomes the default loses the entries of its own. The deployment prints both. A file in which every model is
+the others' (a [window without room](#window-reserves) is only a warning), and no answer level can name it; it has no client in the agent and no probe. The first enabled model
+is the default; the deployment names the disabled ones and says when that changes the default. The levels that name no model go on
+with the new default without a word. A file in which every model is
 disabled is refused.
 
-**Description.** The deployment prints `description` beside the model. Open WebUI does not show it by
-itself: a Pipe can give an entry a name only, and the text under a model there comes from the model's own
-row, which an administrator edits. Copy it there if you want users to see it.
+**Description.** The deployment prints `description` beside the model. Users do not see it.
 
 **Modes.** `modes` only narrows what `airgap.env` has on: `research` (`RESEARCH_MODE_ENABLED`) and `coding`
 (`ANSWER_CODING_MODE_ENABLED`). Without the field the model has the site's modes; an empty list gives it
-neither. A further model that names `research` has one more entry, "Rosetta – <label> – research". Live
+neither: High then searches once for a model without `research`. Live
 tools are not a mode of this list: `tools: []` is the one way to take them away.
 
 **Tools of a model.** `tools` only narrows what `airgap.env` allows: `TOOL_RESEARCH_TOOLS` with
 `TOOL_RESEARCH_ENABLED=true`, and `dataset_read` with `ZOS_READ_ENABLED=true`. Validate, `airgap:config check` and the deploy refuse a tool that
 is not allowed there; so switching tool research or z/OS reads off also needs the tool taken out of each
-model's list. Ingest and the generations commands do not check it. A further model that names a listed tool has one more entry in Open WebUI,
-"Rosetta – <label> – tool research"; without the field it has the site's tools through the API and
-no such entry. When no tool is left to the first model, its tool-research entry is not listed.
+model's list. Ingest and the generations commands do not check it. A level whose model has no live tool answers from the manuals.
 
 A tool [qualification](eval.md#tool-research-qualification) holds for one model at its efforts. Run it for
 each: `sh scripts/airgap/qualify_tools.sh --model-id <id> --tools <its tools>`. The deployment does not
@@ -6713,7 +6711,7 @@ command below is the supported way to start a run. The deploy starts no run.
 **Credentials.** Of the agent environment's Secret references the pod keeps an
 allow-list only: `QDRANT_API_KEY` (the read-only key) and, when
 `GATEWAY_API_KEY_SECRET` is set, `LLM_API_KEY`, `EMBED_API_KEY` and `RERANK_API_KEY`.
-The feedback token, the z/OS bridge token and Pipe secret, the tool-research entry secret,
+The feedback token, the z/OS bridge token and Pipe secret, the tool-research secret,
 the trace-export headers and any reference added to the agent's list later are not rendered
 into it. Plain values stay:
 they are the serving settings the night compares.

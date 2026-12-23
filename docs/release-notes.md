@@ -3803,3 +3803,30 @@ Nothing is removed from the extension surface.
   `TOOL_RESEARCH_STAGE_BUDGET_S`; `airgap:validate` says which of them still holds an answer back.
 - `INGEST_SWAP_INDEX_WAIT_S` now takes up to 172800 seconds. It must stay below the deadline of the ingest Job, 86400 seconds
   unless `ingest.job_deadline_s` of `limits.yaml` says more.
+
+## 2026-12-24 The model picker holds Low, Medium and High
+
+- Open WebUI lists three Rosetta models and no other, whatever is switched on: "Rosetta – Low" (the former "Rosetta – quick"),
+  "Rosetta – Medium" (the former "Rosetta") and "Rosetta – High" (the former "Rosetta – thorough"). The ids behind them are the
+  same, so grants and chats stay. The entries for research, tool research and State of play, and those of further models, are gone.
+- **Before the deploy:** a user who was granted only an entry that goes away needs a grant on the three, or sees no Rosetta model
+  ([answer levels](deploy.md#owui-answer-levels)). Tell users to load an open browser tab again.
+- **The deploy** renames the three model rows that still have an earlier default name, fills an empty description, and
+  deletes the rows of the entries that are gone, with their grants. Names an admin wrote, Team models and chats are not touched.
+  A chat of an entry that is gone goes on at the user's default model.
+- Live tools need no entry: at every level the agent offers the sources that the user's groups permit (`ZOS_TOOL_GROUPS`,
+  `SPLUNK_TOOL_GROUPS`, `GITLAB_TOOL_GROUPS`) and answers everybody else from the manuals. The proposed texts and rules are in
+  [ADR-0017](adr/0017-tool-directed-research.md).
+- With `RESEARCH_MODE_ENABLED=true`, High makes the follow-up searches of the former research entry.
+- State of play, where it is switched on, is asked for with a message that says only `State of play`.
+- The models file takes an optional `levels` block: model, effort and planning steps of each level
+  ([deploy](deploy.md#answer-levels)). Without it nothing has to be changed. With several models served, `airgap:validate` names each
+  model that no level uses.
+- An answer that could have used a live tool and read nothing is now kept in the feedback store and can be rated.
+- The Open WebUI pod no longer has `RAG_RESEARCH_MODE` and `RAG_MODELS`; `RAG_LEVELS` is new and set by the chart.
+- To go back, deploy the earlier release; the entries it lists again need their grants, and the names of the three model
+  rows are changed back by hand.
+- For the GitLab fork: `src/rosetta/levels.py` runs on the bastion, so it is on the protected list
+  (`python3 -I scripts/gap_codeowners.py refresh` after the import).
+
+Nothing is removed from the extension surface.

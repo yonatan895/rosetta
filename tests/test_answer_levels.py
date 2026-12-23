@@ -33,7 +33,7 @@ def test_a_level_keeps_the_default_of_what_the_block_leaves_out():
     ({"low": {"live_reads": 4}}, "levels.low takes"),
     ({"low": {"model": "absent"}}, "levels.low.model"),
     ({"low": {"effort": "low"}}, "levels.low.effort"),
-    ({"low": {"plan_steps": 13}}, "levels.low.plan_steps"),
+    ({"low": {"plan_steps": 31}}, "levels.low.plan_steps"),
 ], ids=["level", "field", "model", "effort", "steps"])
 def test_a_wrong_block_is_refused_by_the_name_of_its_field(block, named):
     with pytest.raises(ValueError, match=f"^{named}"):
