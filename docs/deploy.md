@@ -900,8 +900,8 @@ the deploy goes away. Unset, nothing differs: the same Helm commands and no new 
 - **Switching a feature off** removes its objects; a kept data claim stays.
 - **Rollback:** the previous release's own `airgap:deploy`, with the same two keys. A release that does not know
   `ARGOCD_PROJECT` needs the way back first.
-- **Way back to Helm.** The pods keep running, and volumes and keys stay. If the first command prints a finalizer,
-  stop: with one, a deletion can take the objects with it.
+- **Way back to Helm**, from the workspace. The pods keep running, and volumes and keys stay. If the first command
+  prints a finalizer, stop: with one, a deletion can take the objects with it. The block may be run again.
 
   ```sh
   : "${NAMESPACE:?set it as in airgap.env}" "${QDRANT_RELEASE:?set it as in airgap.env}"
@@ -912,6 +912,9 @@ the deploy goes away. Unset, nothing differs: the same Helm commands and no new 
   $K annotate $kinds -l "$mine,helm.sh/chart" --overwrite \
     "meta.helm.sh/release-name=$QDRANT_RELEASE" "meta.helm.sh/release-namespace=$NAMESPACE"
   $K label $kinds -l "$mine" app.kubernetes.io/instance-
+  # Makes Helm the owner of the fields Argo CD wrote; without it a later deploy that changes one stops on a conflict:
+  $K get $kinds -o json --show-managed-fields | python3 -I scripts/airgap/argocd_application.py handover |
+    while read -r object patch; do $K patch "$object" --type=merge -p "$patch"; done
   # Only when `helm -n $NAMESPACE list` does not show the Qdrant release (Helm never installed it here):
   $K delete "statefulset/$QDRANT_RELEASE" --cascade=orphan
   ```

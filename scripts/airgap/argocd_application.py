@@ -11,6 +11,9 @@
       Exit 0: that sync ended and applied exactly those sources. Exit 3: not ended yet. Exit 1: it failed.
   argocd_application.py serving DIGEST       stdin: the live Application
       Refuses unless every object is in sync with the charts at DIGEST.
+  argocd_application.py handover             stdin: oc get KINDS -o json --show-managed-fields
+      For the way back to Helm: one line "kind/name PATCH" for each object that still names Argo CD as the
+      owner of its fields. The patch makes Helm the owner and changes no field; a second run prints nothing.
 
 Reads INTERNAL_REGISTRY, NAMESPACE, QDRANT_RELEASE, ARGOCD_PROJECT for build. Never prints a value of the
 Application: only object names and Argo CD's own messages, cut."""
@@ -128,6 +131,26 @@ def serving(live: dict, digest: str) -> None:
                       + (_objects(status.get("resources") or [], ("Synced",)) or _conditions(status) or str(sync.get("status"))))
 
 
+def handover(listing: dict) -> list[str]:
+    lines = []
+    for item in listing["items"]:
+        meta = item["metadata"]
+        fields = meta.get("managedFields") or []
+        if "_" in (meta.get("labels") or {}).get("app.kubernetes.io/instance", ""):
+            continue  # an Application still deploys it
+        kept, helm = [], any((f["manager"], f["operation"]) == ("helm", "Apply") for f in fields)
+        for entry in fields:
+            if entry["manager"] != "argocd-controller":
+                kept.append(entry)
+            elif not helm:  # renamed, not dropped: the API server ignores an empty list
+                kept.append({**entry, "manager": "helm", "operation": "Apply"})
+                helm = True
+        if kept != fields:
+            patch = {"metadata": {"resourceVersion": meta["resourceVersion"], "managedFields": kept}}
+            lines.append(f"{item['kind'].lower()}/{meta['name']} {json.dumps(patch)}")
+    return lines
+
+
 def main(argv: list[str]) -> int:
     try:
         if argv[:1] == ["build"] and len(argv) >= 4:
@@ -149,14 +172,17 @@ def main(argv: list[str]) -> int:
         if argv[:1] == ["serving"] and len(argv) == 2 and live is not None:
             serving(live, argv[1])
             return 0
+        if argv == ["handover"] and live is not None:
+            print("".join(f"{line}\n" for line in handover(live)), end="")
+            return 0
     except Refused as exc:
         print(f"FAIL: {str(exc)[:LIMIT]}", file=sys.stderr)
         return 1
     except (ValueError, KeyError, TypeError, AttributeError, OSError):
         print("FAIL: the Application, or an input to it, could not be read", file=sys.stderr)
         return 2
-    print("usage: argocd_application.py build VALUES DIGEST ID [flags] | idle NAMESPACE | synced APPLICATION | serving DIGEST",
-          file=sys.stderr)
+    print("usage: argocd_application.py build VALUES DIGEST ID [flags] | idle NAMESPACE | synced APPLICATION | serving DIGEST"
+          " | handover", file=sys.stderr)
     return 2
 
 

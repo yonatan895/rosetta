@@ -1158,6 +1158,30 @@ def test_helm_refuses_the_objects_argo_cd_deploys(tree, reader):
         assert _mutations_before_refusal(tree) == []
 
 
+def test_the_way_back_makes_helm_the_owner_of_what_argo_cd_wrote():
+    """Every other owner stays, another Application's object is left alone, and a second run finds nothing."""
+    def owned(name, *owners, **labels):
+        return {"kind": "ConfigMap", "metadata": {"name": name, "resourceVersion": "7", "labels": labels, "managedFields": [
+            {"manager": manager, "operation": operation, "fieldsV1": {f"f:{n}": {}}} for n, (manager, operation) in enumerate(owners)]}}
+
+    argo, helm, person = ("argocd-controller", "Update"), ("helm", "Apply"), ("kubectl-annotate", "Update")
+    items = [owned("only-argo", argo), owned("three", argo, person, helm), owned("none", person),
+             owned("theirs", argo, **{"app.kubernetes.io/instance": "ns_other"})]
+
+    def patches():
+        out = subprocess.run([sys.executable, "-I", str(REPO / "scripts/airgap/argocd_application.py"), "handover"],
+                             input=json.dumps({"kind": "List", "items": items}), check=True, capture_output=True, text=True).stdout
+        return dict(line.split(" ", 1) for line in out.splitlines())
+
+    found = {name: json.loads(patch)["metadata"] for name, patch in patches().items()}
+    assert found == {
+        "configmap/only-argo": {"resourceVersion": "7", "managedFields": owned("", helm)["metadata"]["managedFields"]},
+        "configmap/three": {"resourceVersion": "7", "managedFields": items[1]["metadata"]["managedFields"][1:]}}
+    for item in items[:2]:
+        item["metadata"].update(found[f"configmap/{item['metadata']['name']}"])
+    assert patches() == {}
+
+
 def test_rendered_manifest_substituted_and_written(tree):
     r = _run(tree)
     assert r.returncode == 0, r.stderr
