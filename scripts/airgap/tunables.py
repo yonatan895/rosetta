@@ -474,6 +474,14 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout",
             exit_evidence="the maintainer's approval of the line text and site documents that carry the header",
             review_by="2027-02-01"),
+    Tunable("ANSWER_SCRIPT_CHECK_ENABLED", "bool", False, _AGENT, "measured",
+            "The JCL, REXX, HLASM and C blocks of a coding answer are checked for their form by fixed "
+            "rules, and the answer ends with what was checked and what was found, by line. No script is "
+            "changed, compiled, run or sent (docs/deploy.md#script-check).",
+            lifecycle="rollout",
+            exit_evidence="no false finding in the site's own scripts, and the maintainer's approval of "
+                          "its texts",
+            review_by="2027-02-01"),
     # Live observations as stated evidence in the answer prompt (docs/agent.md#live-evidence).
     Tunable("ANSWER_OBSERVATION_EVIDENCE_ENABLED", "bool", False, _AGENT, "measured",
             "An answer prompt holding a live observation (z/OS, Splunk, GitLab) states the excerpts and "

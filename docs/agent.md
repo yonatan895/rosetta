@@ -1475,6 +1475,61 @@ agent's validated list and shows the lines as answer text. `/v1/answer` is
 unchanged. With the key off, the Qdrant requests, every response, stream frame
 and log line are what they were.
 
+<a id="script-check"></a>
+**The form check of scripts** (off by default; `answer_script_check_enabled`, a
+[site tunable](deploy.md#script-check)). With it on, the fenced JCL, REXX, HLASM and C blocks of a
+coding answer are checked for their form by fixed rules, and the answer ends with what was found.
+The scripts stay as the model wrote them: nothing is corrected, compiled, run, submitted or sent
+anywhere, and there is no further model call.
+
+- *When.* A coding turn whose answer ended by itself (`stop`), is no abstention and holds such a
+  block. A cut answer is not checked, and neither is an SPL answer.
+- *The rules* (`agent/script_check.py`, pure code) report only what is sure from the text alone:
+
+  | Language | Checked |
+  |---|---|
+  | JCL | columns and continuation, statement form and names, quotes and parentheses, duplicate DD names in a step, IF/ENDIF and PROC/PEND pairs |
+  | REXX | comments, quotes, DO/SELECT/END pairs |
+  | HLASM | columns 16, 71 and 72; in a complete module also labels defined twice, names that are not defined, a missing END |
+  | C | comments, quotes, braces and brackets |
+
+  In-stream data (`DD *`, `DD DATA`, `DLM=`), symbols, sequence numbers in columns 73 to 80 and text in
+  strings and comments are read as what they are. A rule that cannot be sure is left out and the
+  answer names it with the reason: a part left out with `...`, a macro or COPY member whose text is
+  not there, a piece of a module, an HLASM operand that was not read to its end, C preprocessor lines
+  that choose between texts. Dots count as a part left out only where the language gives them no
+  meaning: not in a string, in-stream data or a C parameter list. In a comment they count only when it
+  stands alone on its line and begins with them (`/* ... the rest ... */`, not `/* loading... */`). Register saving
+  is not checked: what is right depends on the linkage, which the text does not show.
+- *A finding* has the number of its line in the script and says what the text shows. Where that can
+  come from two faults, such as a comma and a mark before a line that does not continue, it names
+  both: the rule cannot know which was meant.
+- *What the reader sees* (`agent/script_findings.py` has every text but the findings' own). A section
+  `**Form check of the scripts**` at the end of the answer text, before the `**Citations:**` list:
+  what was checked, what was not and why, the findings, at most 10 for each script and the number of the
+  others, and a fixed sentence that nothing was compiled, run, tested or changed. A stream gets it as
+  one more piece after the model's text. A buffered `/v1/chat` answer shows each script in a block of
+  its own with the section behind them, not all scripts in one block as with the key off. So script N
+  is the Nth JCL, REXX, HLASM or C block above the section, and a line number counts in that block,
+  blank lines included. `/v1/answer` has the section at the end of `answer`; its `script` joins the
+  scripts in the same order with a blank line between them, without blank lines at the start of one,
+  so there the numbers count in each script, not in the joined text. Citations,
+  `verification_state`, `script` and `script_review_required` are what they are without it.
+- *A later turn of the chat.* In every prompt the section of an earlier answer is replaced by one
+  short note in brackets with its findings, which says that a program added it
+  (`script_findings.in_history`, key on or off). So "fix this" is an ordinary question whose prompt
+  holds the script and the findings, and the model has no section to imitate. Its answer is checked
+  when the message itself is a coding request ("fix the script"); a bare "fix this" is not one. With nothing found the
+  section goes. Only text of exactly the section's form is replaced, and only in an assistant
+  message. The ordinary cut of an earlier answer (`chat_max_prior_turn_chars`) applies to the note
+  as to the script before it.
+- *The records.* The answer's log line has `script_checks` and `script_findings`, two counts; no name,
+  line or text of a script. A feedback record holds the answer as it was shown. A fault of the check
+  leaves the answer without a section and logs the error's class.
+
+With the key off every prompt, answer, frame, log line and metric is what it was, but for the
+[settings digest](#settings-digest), which counts every setting.
+
 ## 6. Lifespan, pools, timeouts
 
 Everything opened in lifespan is closed in lifespan. The pools: one async
@@ -1819,6 +1874,7 @@ readers:
 | `tool_research_without_excerpts_enabled` | `false` | [tool-directed research](#tool-research-without-excerpts): with a source tool in the catalogue, a tool-research turn with no usable excerpt makes step 0 and plans, a fruitless follow-up search is withdrawn instead of ending the loop while a source can still be called, and a turn that read something is answered from it. Needs `answer_observation_evidence_enabled` (start-up refuses it without). Default off (byte-identical when off). [Site tunable](deploy.md#tool-research-without-excerpts) |
 | `answer_observation_evidence_enabled` | `false` | [live evidence](#live-evidence): an answer prompt holding a live observation states the excerpts and the observations together as its evidence (system prompt, instruction line, closing line). Default off (byte-identical when off, and when on with no observation in the prompt). [Site tunable](deploy.md#live-evidence) |
 | `answer_excerpt_numbers_enabled` | `false` | [excerpt numbers](#excerpt-numbers): the answer prompt asks for the excerpt's number after each statement, and code decides how each number is shown. Default off (byte-identical when off). [Site tunable](deploy.md#excerpt-numbers) |
+| `answer_script_check_enabled` | `false` | [the form check of scripts](#script-check): the JCL, REXX, HLASM and C blocks of a coding answer are checked for their form by fixed rules, and the answer ends with what was found. Default off. [Site tunable](deploy.md#script-check) |
 | `answer_currency_line_enabled` | `false` | [the currency line](#the-currency-line): a chat answer citing a document with a stored header ends with one code-written line per such document (version, owner, status). Default off (byte-identical when off). [Site tunable](deploy.md#currency-line) |
 | `identifier_lookups_enabled` / `identifier_lookups_max` / `identifier_lookups_concurrency` / `identifier_lookups_budget_s` / `identifier_lookups_packed_excerpts` | `false` / 24 (1..64) / 4 (1..16) / 10.0 (0..60) / 32 (1..64) | [long messages](#long-messages): one exact lookup per distinct identifier of a long pasted message, appended hits under their own packed cap, and the fixed line naming the looked-up identifiers no supplied excerpt has an entry for and counting those not checked. No start-up rule compares the budget with `request_deadline_s`. Default off (byte-identical when off). [Site tunables](deploy.md#identifier-lookups), each with an operator key of its own name |
 | `zos_tool_groups` / `splunk_tool_groups` / `gitlab_tool_groups` / `zowe_mcp_security_product_decides` | empty / empty / empty / empty | who may use a live source, and whether the bridge has a list of its own ([which live tools](#tool-groups)); the first three are `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS` in `airgap.env` |
@@ -2042,7 +2098,8 @@ timings, citation counts, script presence, finish reason, the finalized
 `chat_answer`, `chat_stream`, and the answer log also carries the citation
 WHY telemetry (`inline_bracket_present`, `citations_header_present`,
 `cites_rejected_shape_bad`, `cites_rejected_unmapped`,
-`cites_rejected_fragment`, and `cites_repaired` and `excerpt_numbers_unsupplied` when not 0; the answer
+`cites_rejected_fragment`, and `cites_repaired` and `excerpt_numbers_unsupplied` when not 0, and the
+counts of a [form check](#script-check); the answer
 evaluation's rows carry the same fields) and the supplied
 `evidence` count (counts only; the gap to `hits` is packing
 omission). Errors log error types server-side only. **Never query text,
@@ -2591,7 +2648,7 @@ corrects the record, which is why failed partials carry
 `generation_incomplete` rather than reading as accepted.
 `script_review_required`
 is true whenever a script fence was extracted — scripts pass through
-unvalidated on every surface, so a surfaced script is a human-review draft,
+unvalidated on every surface (the [form check](#script-check) changes none), so a surfaced script is a human-review draft,
 never certified-executable guidance; chat surfaces `script`/`script_lang`
 with the same flag. Defaults stay closed: direct constructions read
 `unverified_draft`, never `accepted`. The answer log carries the finalized

@@ -3304,3 +3304,22 @@ Nothing is removed from the extension surface.
 - To try it, and the way back to Helm: [deploy](deploy.md#argo-cd).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 A form check of the scripts in an answer, off by default
+
+A script the model writes can have a fault of form that a reader only finds when the job fails: a missing comma, text past
+column 71, a DO without its END. A new key lets the agent point at such faults before you run the script.
+
+- **New key:** `ANSWER_SCRIPT_CHECK_ENABLED` (`false`). With it on, the JCL, REXX, HLASM and C blocks of a coding answer are checked
+  by fixed rules, and the answer ends with a section **Form check of the scripts**: what was checked, what was not and why, and each
+  finding with its line. There is no further model call.
+- **What it does not do:** it changes no script and does not say that one is right. Nothing is compiled, run or submitted, so review
+  every script as before. A rule that cannot be sure, for example because a macro is not in the answer, is left out and named.
+- **"Fix the script"** in the next message is an ordinary question: the prompt holds the findings as a short note, and the new
+  answer is checked again. The answer to a bare "fix this" is not checked.
+- To try it: set the key to `true` in a development deployment, deploy, and ask for scripts of the kind your team writes
+  ([deploy](deploy.md#script-check)). To go back, take the key out and deploy.
+- With the key off nothing changes in prompts and answers. The `settings_digest` of the log lines has a new value, because it
+  counts every setting that shapes an answer.
+
+Nothing is removed from the extension surface.

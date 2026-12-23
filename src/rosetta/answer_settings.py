@@ -66,6 +66,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "prompt_max_chunk_chars_complex", "prompt_order", "splunk_context_max_chars",
     "answer_coding_mode_enabled", "answer_spl_mode_enabled", "answer_currency_line_enabled",
     "answer_observation_evidence_enabled", "answer_excerpt_numbers_enabled",
+    "answer_script_check_enabled",
     "llm_reasoning_effort_simple", "llm_reasoning_effort_complex", "llm_reasoning_effort_quick",
     "llm_reasoning_effort_thorough", "llm_reasoning_efforts", "llm_temperature", "llm_extra_body",
     "llm_effort_transport", "llm_max_model_len", "llm_reserved_output_tokens",

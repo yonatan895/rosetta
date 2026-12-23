@@ -295,6 +295,31 @@ def test_candidate_selection_records_only_labels_and_counts(
         assert canary not in logs_blob, f"{canary} leaked into stdout JSON"
 
 
+class _ScriptLLM(FakeLLM):
+    """A coding answer with a missing comma in its JCL."""
+
+    def chat(self, messages, reasoning_effort=None, temperature=None):
+        job = (f"```jcl\n//COPY JOB (A),'N',CLASS=A\n//S1 EXEC PGM=IEBGENER\n//* {CANARY_EXC}\n"
+               "//SYSUT1 DD DSN=A.B\n//     DISP=SHR\n```")
+        return ChatResult(content=f"{job}\n\n{super().chat(messages).content}", finish_reason="stop", usage=TokenUsage())
+
+
+def test_a_form_check_is_logged_as_counts_and_stands_before_the_citation_list(client, caplog, monkeypatch):
+    c, exporter = client
+    monkeypatch.setattr(app_mod, "llm", _ScriptLLM())
+    monkeypatch.setattr(app_mod.settings, "answer_script_check_enabled", True)
+    with caplog.at_level(logging.INFO):
+        resp = c.post("/v1/chat", json={"stream": True, "messages": [
+            {"role": "user", "content": f"Write a JCL job that copies a data set. {CANARY_QUERY}"}]})
+    assert resp.status_code == 200
+    assert 0 < resp.text.index("**Form check of the scripts**") < resp.text.index("**Citations:**")
+    logs = [json.loads(line) for line in _formatted_logs(caplog)]
+    assert [{k: v for k, v in line.items() if k.startswith("script_")} for line in logs if "script_checks" in line] == [
+        {"script_checks": 1, "script_findings": 1}]
+    blob = _span_text(exporter.get_finished_spans()) + json.dumps(logs)
+    assert [canary for canary in (*CANARIES, "SYSUT1") if canary in blob] == []
+
+
 class _RecordingLLM(FakeLLM):
     def __init__(self):
         self.prompts: list[str] = []

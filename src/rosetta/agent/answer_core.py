@@ -29,6 +29,7 @@ from rosetta.agent import (
     answer_whole,
     chat_topic,
     identifier_lookups,
+    script_findings,
     turn_record,
 )
 from rosetta.agent.answer import (
@@ -595,6 +596,8 @@ class AnswerCoreOutput:
     # citation, and how many numbers named no supplied excerpt (docs/agent.md#excerpt-numbers).
     excerpt_numbers: tuple[str, ...] = ()
     excerpt_numbers_unsupplied: int = 0
+    # With ANSWER_SCRIPT_CHECK_ENABLED: the check of the scripts, whose section ends `answer`.
+    script_check: script_findings.ScriptFindings | None = None
 
 
 class CoreToken(TypedDict):
@@ -1130,12 +1133,15 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
     one, so neither text of length recovery reaches a prompt: a prompt holds what it held before
     them. Its excerpt numbers go back to the form the model wrote, without the words and the list
     that code added (`as_written`): the next model may have the option off. An assistant
-    message left blank, one that held nothing but the cut-off line, is left out. Any other
+    message left blank, one that held nothing but the cut-off line, is left out. The section of a
+    script check becomes a short note of its findings (`script_findings.in_history`). Any other
     message is returned as it is."""
     kept: list[ChatMessage] = []
     for message in messages:
         content = message.content
         if message.role == "assistant":
+            if script_findings.SECTION in content:
+                content = script_findings.in_history(content)
             if CUT_OFF_LINE in content or SUMMARY_CUT_LINE in content:
                 content = _CUT_OFF_IN_HISTORY.sub("", content)
                 if not content.strip():
@@ -1410,12 +1416,28 @@ async def execute_answer_core_stream(
     )
     if retry or _cut_off(output):
         output = replace(output, length_retry=retry, cut_off=_cut_off(output))
+    if (settings.answer_script_check_enabled and coding and output.script
+            and output.finish_reason == "stop" and not output.parsed.abstained
+            and (found := await _check_scripts(call.text)) is not None):
+        # The scripts stand as the model wrote them; the section comes after the whole text.
+        yield {"type": "token", "delta": f"\n\n{found.section}", "ttft_ms": None}
+        output = replace(output, answer=f"{output.answer}\n\n{found.section}".lstrip("\n"), script_check=found)
     if buffered:
         # Of the prompt that was answered; a stream has already shown its own.
         notice, zos_facts = _answer_notice(input_data, prepared, hits)
     yield {"type": "final", "output": _with_tools(
         _with_notice(output, notice, zos_facts), input_data, prepared
     )}
+
+
+async def _check_scripts(content: str) -> script_findings.ScriptFindings | None:
+    """The form check of an answer's scripts (docs/agent.md#script-check); None without a script. A
+    fault of the check leaves the answer as it is."""
+    try:
+        return await asyncio.to_thread(script_findings.check_answer, content)
+    except Exception as exc:  # noqa: BLE001 — only its type is logged: the text may hold a script
+        log.warning("script check failed (%s)", error_type(exc))
+        return None
 
 
 @dataclass

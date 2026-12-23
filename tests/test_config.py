@@ -391,6 +391,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_window_hits": 8,
     "answer_document_front_chunks": 0,
     "answer_currency_line_enabled": False,
+    "answer_script_check_enabled": False,
     "answer_observation_evidence_enabled": False,
     "answer_excerpt_numbers_enabled": False,
     "identifier_lookups_enabled": False,
