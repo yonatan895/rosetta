@@ -254,6 +254,21 @@ def test_after_a_miss_the_next_library_is_named_and_each_is_tried_once_in_order(
     assert ledger.site.moved == tuple(("SYS1.PARMLIB(PROG00)", name) for name in sent[:2])
 
 
+def test_what_fits_beyond_the_shown_systems_and_kinds_is_counted_and_said():
+    """In the planning prompt and in what the answer is given; nothing is said while all of it is shown."""
+    kinds = {f"kind{n}": {"purpose": "x", "libraries": [f"OPS.&SYSNAME..KIND{n}"]} for n in range(8)}
+    systems = {f"SYS{n}": {"symbols": {"SYSNAME": f"SYS{n}"}} for n in range(5)}
+    data = {"systems": systems, "roles": kinds}
+    for shown_all, asked_systems, asked_kinds in ((False, 5, 8), (True, 3, 6)):
+        _, ledger, prompts = _run(
+            f"compare {' '.join(list(kinds)[:asked_kinds])} on {' '.join(list(systems)[:asked_systems])}", None,
+            settings=_settings(data))
+        for text in (prompts[0], ledger.site.statement()):
+            assert "SYS2.KIND5" in text and "SYS3.KIND" not in text and "SYS0.KIND6" not in text
+            assert ("More systems of this site that the query names, not shown: 2." in text) is not shown_all
+            assert ("More kinds of library that fit, not shown: 2." in text) is not shown_all
+
+
 def test_a_member_list_of_a_kind_lists_the_sites_library():
     sent, _, _ = _run("which PROG members has parmlib on SYST", {"library": "PARMLIB", "prefix": "PROG"},
                       there={"OPS.SYST.PARMLIB(PROG*)": "PROG00"})

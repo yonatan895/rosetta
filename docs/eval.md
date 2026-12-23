@@ -867,7 +867,7 @@ candidate's eval against both builds. Code reaches the site only inside the
 release bundle, so the instrument is the candidate's checkout.
 
 The answer-quality features are on by default: follow-up
-anchoring (`CHAT_FOLLOWUP_ANCHOR_ENABLED`), a 4000-character prior-turn cut
+anchoring (`CHAT_FOLLOWUP_ANCHOR_ENABLED`), a 60000-character prior-turn cut
 (`CHAT_MAX_PRIOR_TURN_CHARS`), the `auto` prompt count
 (`LLM_TOKEN_COUNT_SOURCE`), the 262144-token window default
 (`LLM_MAX_MODEL_LEN`), a retrieval depth of 16 hits and 5 chunks per manual
@@ -1024,7 +1024,7 @@ seams the evaluator drives (`Pipe._transport`, `build_request`, `fit_request`,
   precision/recall, the structural pass rate, `vs_opener` (kept, lost,
   gained, neither per session), `prior_answer_chars` (how many kept answers
   exceed the application's default prior-turn cut,
-  `chat_max_prior_turn_chars`, 4000; without
+  `chat_max_prior_turn_chars`, 60000; without
   `--follow-up` the count always uses that default, so an arm
   that sets the operator input `CHAT_MAX_PRIOR_TURN_CHARS` must read it
   against its own cut) and, with
@@ -1083,7 +1083,7 @@ the run is the anaphoric run above and its output is unchanged.
   evidence holds an opener gold doc. That evidence side is a doc-level
   proxy: `supplied_evidence` carries doc ids, not excerpt text.
 - **Prior-turn cut.** The agent does not report `chat_max_prior_turn_chars`,
-  so `--prior-cap` declares it (200-5000, default the agent default: 4000;
+  so `--prior-cap` declares it (200-200000, default the agent default: 60000;
   recorded as `params.prior_cap`). Exposure per turn-2 row:
   `history_over_cap`, and `citation_list_cut` (`kept`, `partial`, `cut` or
   `absent`): where the Pipe's appended `**Citations:**` list lies against
@@ -1122,7 +1122,7 @@ show() {  # the deployed value of one agent setting (empty = unset, the default)
   oc -n "$NS" get deploy rag-agent -o jsonpath="{.spec.template.spec.containers[0].env[?(@.name==\"$1\")].value}"; echo
 }
 vals() { for v in CHAT_FOLLOWUP_ANCHOR_ENABLED CHAT_MAX_PRIOR_TURN_CHARS LLM_TOKEN_COUNT_SOURCE; do show $v; done; }
-vals   # all empty: the defaults (anchoring on, 4000, auto)
+vals   # all empty: the defaults (anchoring on, 60000, auto)
 run H-baseline chat --all --repeats 2 --turns 2 --follow-up all --arm baseline
 # airgap.env: CHAT_FOLLOWUP_ANCHOR_ENABLED=false; `sh scripts/tools/run-task.sh airgap:deploy`;
 # wait for the rollout; vals, then:
@@ -1158,7 +1158,7 @@ run D-coding-off chat --all --repeats 2
 | `effort` (only if step 0 shows the effort is honoured) | the transport `--probe-args` named | B2 |
 
 - `--prior-cap` must equal the deployed cut: omit it on every arm but
-  `history1000` (the default is the agent default, 4000), and never pass a
+  `history1000` (the default is the agent default, 60000), and never pass a
   value that differs from the deployed one.
 - `count-tokenize` changes only where `/tokenize` is not served (step 0's
   `--probe-count`); where it is served, `auto` already counts with it and the
@@ -1475,7 +1475,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   from two identities are never pooled.
 - **Arms** (`SITE_EVAL_ARMS`, [deploy](deploy.md#scheduled-site-evaluation)): one or more
   operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual and per page,
-  selection, its candidate count, its identifier key, its need list and its call bound, the excerpt numbers, neighbour expansion, the reading window and its sizes,
+  selection, its candidate count, its identifier key, its need list and its call bound, the excerpt numbers, neighbour expansion, the near passages, the reading window and its sizes,
   whole reading, reasoning effort, thinking reserve, rerank, its depth and its identifier key, research mode, its limits and its
   selection; never tool research, z/OS reads, feedback or any integration), run one per
   comparison in list order. An arm with a comparison closed under the current identity
@@ -1562,7 +1562,8 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   rows with a document read whole (whole reading), research turns with a selection call
   (research selection), rows whose selection call the bound cut (the call bound: a lower
   bound, or one where none was, shows by such rows appearing; a looser one by their going).
-  Six more have kinds that must show whatever else the arm sets: candidates scored per rerank
+  Seven more have kinds that must show whatever else the arm sets: near passages per answer
+  (`ANSWER_NEAR_TOKENS`, from `near_added`), candidates scored per rerank
   pass, the median over reranked answers (`RERANK_CANDIDATES`), rows with a rerank pass on an
   identifier question (`RERANK_IDENTIFIERS_ENABLED`), retrieved hits past the first on their
   page (`RETRIEVE_MAX_CHUNKS_PER_PAGE`), rows with hits placed after those
@@ -1593,7 +1594,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   `ANSWER_SELECT_CANDIDATES` at or below `ANSWER_HIT_LIMIT` (selection is bypassed) or on
   research turns without research selection, a window key with neighbour expansion off or a window size with
   the window off, research selection with research mode off, the rerank depth or its identifier
-  key with rerank off in the candidate, and a window key when no point
+  key with rerank off in the candidate, and a window key or `ANSWER_NEAR_TOKENS` when no point
   of the serving generation stores a reading position (one read of one point; unreadable,
   the arm runs and its rows decide). Whole reading reads text documents with no library
   listed, so an empty `READ_WHOLE_LIBRARIES` does not make it not applicable; a site with

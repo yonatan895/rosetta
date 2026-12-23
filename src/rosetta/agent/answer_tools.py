@@ -297,7 +297,7 @@ _TOOL_LINES: Final[Mapping[str, str]] = MappingProxyType({
     "job_status": (
         "- job_status: reads the status of one z/OS batch job (job name, job id, status and "
         'completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 '
-        'digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the '
+        'digits or J and 7 digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the '
         "jobs of that name and owner. Use it for a job named in the query, an excerpt or an "
         "observation. No wildcards, prefixes or partial names. The list may leave out jobs, so it "
         "never shows that no other job exists."
@@ -378,6 +378,10 @@ EARLIER_READS_HEADING: Final = (
 )
 EARLIER_READ_LINE: Final = "- {source} {tool} {target}, outcome: {outcome}{when}"
 EARLIER_READ_WHEN: Final = ", acquired_at {acquired_at}"
+# What a planner cannot know by itself: how old each of those reads is.
+EARLIER_READ_AGE: Final = ", {age} old"
+EARLIER_READ_NO_AGE: Final = ", of unknown age"
+EARLIER_READS_NOW: Final = "It is now {now} (UTC). What a read above brought may have changed since."
 
 
 @dataclass(frozen=True)

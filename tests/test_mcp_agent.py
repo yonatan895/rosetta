@@ -347,6 +347,9 @@ def test_fetch_job_failure_two_calls_and_spool_assumption() -> None:
     assert fake.calls[1][1] == {"job_id": "JOB00023", "spool_id": "2"}
     assert any("spool file 2" in note for note in out.notes)
     assert out.texts == ("PAYROLL JOB00023 OUTPUT RC=0008", "IEF142I RC=8")
+    for job in ("JOB123456", "J0123456"):  # both forms of a number above 99999
+        out = fetch_live(_settings(), fake, "req-1", f"Why did {job} fail?", "hybrid")
+        assert [args["job_id"] for _, args in fake.calls[-2:]] == [job, job]
     explicit = FakeZoweMCP({"job_status": "X", "jes_spool_read": "Y"})
     out = fetch_live(_settings(), explicit, "req-1", "Show spool file 3 of JOB00023.", "live")
     assert explicit.calls[1][1]["spool_id"] == "3"

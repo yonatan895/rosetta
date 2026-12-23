@@ -113,9 +113,10 @@ from rosetta.agent.chat_turn import (
     prepare_chat_turn,
     too_large_message,
 )
+from rosetta.agent.code_follow_up import SAME_CODE_LINE
 from rosetta.agent.core_ports import ModelDone, RetrievalResult
 from rosetta.agent.currency import currency_lines, currency_text
-from rosetta.agent.earlier_reads import earlier_reads
+from rosetta.agent.earlier_reads import dated_lines, earlier_reads
 from rosetta.agent.evidence import (
     PUBLIC_FAILURES,
     SOURCES_LIMIT_MAX,
@@ -167,14 +168,17 @@ from rosetta.agent.metrics import (
 )
 from rosetta.agent.prompt_frames import observation_markers
 from rosetta.agent.read_list import ReadList
+from rosetta.agent.reading_age import Readings, chat_readings
 from rosetta.agent.request_text import BoundedRequestText
 from rosetta.agent.resources import AgentResources
 from rosetta.agent.served_models import (
     ModelDiscovery,
     ServedModel,
     other_model_settings,
+    require_answer_window,
 )
 from rosetta.agent.serving import ServingGate, ServingGeneration
+from rosetta.agent.source_result import utc_now
 from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
 from rosetta.agent.splunk_gateway import search as splunk_search
 from rosetta.agent.splunk_tool import (
@@ -430,9 +434,13 @@ class _RequestSpan:
         self.facts: TurnFacts | None = None
         self.record_endpoint: FeedbackEndpoint = "answer"
         self.answered = False
+        # The manual excerpts the model holds while its answer is not finished: a failed chat
+        # stream's error frame carries them (docs/agent.md#passages-of-a-failed-answer).
+        self.supplied: tuple[SuppliedExcerpt, ...] = ()
         self.reads = ReadList()
         self.sources_refused: tuple[str, ...] = ()
         self.research_searches: int | None = None
+        self.earlier_readings: Readings | None = None
         self.stage_counts: dict[str, object] = {}
 
     def remaining(self) -> float | None:
@@ -482,6 +490,9 @@ class _RequestSpan:
             ticket.release()
             if held:
                 record_admission(self.endpoint, delta=-1)
+
+    def supplies(self, supplied: tuple[SuppliedExcerpt, ...]) -> None:
+        self.supplied = supplied
 
     def answer_begins(self) -> None:
         """The answer core is about to call the model (or to send the fixed text of a turn
@@ -1139,6 +1150,8 @@ def _output_log_fields(
         fields["excerpt_numbers_unsupplied"] = output.excerpt_numbers_unsupplied
     if output.script_check is not None:
         fields |= output.script_check.facts
+    if output.same_code:
+        fields["same_code"] = True
     if facts.key_class is not None:
         fields["model_key"] = facts.key_class
     return fields | _identity_fields(facts)
@@ -1434,12 +1447,12 @@ async def _attach_tool_research(
         # The history's own reads, names only, once per turn; nothing with the key off. Only
         # reads this request could name itself: its tools, offered templates and schemas
         # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
-        earlier=tuple(read.line() for read in earlier_reads(
+        earlier=dated_lines(earlier_reads(
             [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
             settings, catalogue,
             splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
             gitlab_schemas=gitlab_schemas,
-        )),
+        ), utc_now()),
         said=tuple(message.content for message in core_input.messages or [] if message.role == "user"),
     )
     core_input.tool_ledger = ledger
@@ -1531,11 +1544,18 @@ def _keep_stage_counts(owner: _RequestSpan, found: RetrievalResult) -> None:
         "select_needs_empty": found.select_needs_empty,
         "window_added": found.window_added,
         "front_added": found.front_added,
+        "near_added": found.near_added,
         "read_whole_documents": None if found.read_whole is None else len(found.read_whole.units),
         **{key: found.timings.get(key)
            for key in ("rerank_passes", "rerank_scored", "rerank_identifier_passes", "identifier_filled",
                        "select_identifier_calls")},
     }
+
+
+def _reading_fields(owner: _RequestSpan) -> dict:
+    """How many live readings the chat already held and how old they are, for the docs Pipe's
+    notice (agent/reading_age.py); absent for a chat without one."""
+    return {} if owner.earlier_readings is None else owner.earlier_readings.fields()
 
 
 def _omitted_fields(output: AnswerCoreOutput, model_settings: Settings) -> dict:
@@ -1546,10 +1566,16 @@ def _omitted_fields(output: AnswerCoreOutput, model_settings: Settings) -> dict:
     return {"turns_omitted": output.turns_omitted}
 
 
+def _same_code_fields(output: AnswerCoreOutput) -> dict:
+    """That the answer's code is the previous answer's code again (docs/agent.md#same-code), known
+    only when the answer has ended: the docs Pipe states it above the answer. Absent otherwise."""
+    return {"same_code": True} if output.same_code else {}
+
+
 def _stage_fields(owner: _RequestSpan) -> dict:
     """Counts of what the answer path's optional stages did on this turn (docs/agent.md
     "Stage counts"; the scheduled site evaluation reads them): the candidates offered to the
-    selection call, the chunks the reading window and the document front added, the documents
+    selection call, the chunks the reading window, the near passages and the document front added, the documents
     read whole, the rerank passes with the candidates they scored and the passes on an
     identifier question, the hits placed after those that carry an identifier the question
     names, the selection call its key let an identifier question make; and the fixed reason
@@ -1784,6 +1810,7 @@ async def lifespan(_app: FastAPI):
     # Refuses to start on a model whose settings do not fit together.
     extra = other_model_settings(settings)
     served = [settings, *(model_settings for _, model_settings in extra.values())]
+    require_answer_window(served)
     for model_settings in served:
         model_settings.take_chats_of(max(item.chat_compact_at_tokens for item in served))
     for name, (_, model_settings) in extra.items():
@@ -2686,23 +2713,30 @@ async def _ping_embed() -> tuple[bool, bool]:
     """(the embedding endpoint answered the ping, the agent can serve without it). The second is
     true only with WORD_SEARCH_FALLBACK_ENABLED and an endpoint that is away: a question is then
     searched by its words, and taking the pod out of service would leave nobody to do it. While a
-    slow failure is remembered the endpoint is not asked, so the probe answers at once."""
+    slow failure is remembered the endpoint is not asked, so the probe answers at once. The ping then
+    has one limit for all its connect attempts and the reply, inside the one of /healthz; a ping
+    that /healthz itself cuts is remembered too, so the next probe finds the pod ready."""
     if word_fallback is not None and not word_fallback.may_ask():
         return False, True
     started = time.monotonic()
     unavailable = False
     try:
-        resp = await http.post(
-            f"{(settings.embed_base_url or '').rstrip('/')}/embeddings",
-            json={"model": settings.embed_model, "input": ["ping"]},
-            timeout=(settings.health_embed_timeout_s if word_fallback is None
-                     else question_timeout(settings)),
-            headers=bearer_auth_headers(settings.embed_api_key),
-        )
+        async with asyncio.timeout(None if word_fallback is None else settings.health_embed_timeout_s):
+            resp = await http.post(
+                f"{(settings.embed_base_url or '').rstrip('/')}/embeddings",
+                json={"model": settings.embed_model, "input": ["ping"]},
+                timeout=(settings.health_embed_timeout_s if word_fallback is None
+                         else question_timeout(settings)),
+                headers=bearer_auth_headers(settings.embed_api_key),
+            )
         answered = resp.status_code == 200
         unavailable = resp.status_code in UNAVAILABLE_STATUS
+    except asyncio.CancelledError:
+        if word_fallback is not None:
+            word_fallback.ended(started, unavailable=True)
+        raise
     except Exception as exc:  # noqa: BLE001
-        answered, unavailable = False, is_unavailable(exc)
+        answered, unavailable = False, isinstance(exc, TimeoutError) or is_unavailable(exc)
         log.warning(json_log("healthz", "health", embed_error=error_type(exc)))
     if word_fallback is None:
         return answered, False
@@ -2777,9 +2811,18 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     )
 
 
+# All legs of one /healthz together; below the readiness probe's timeoutSeconds (12, the chart's).
+HEALTHZ_TIMEOUT_S = 11.0
+
+
 @app.get("/healthz", response_model=HealthzResponse)
 async def healthz(response: Response) -> HealthzResponse:
-    body, code = await evaluate_healthz()
+    try:
+        async with asyncio.timeout(HEALTHZ_TIMEOUT_S):
+            body, code = await evaluate_healthz()
+    except TimeoutError as exc:
+        log.warning(json_log("healthz", "health", error=error_type(exc)))
+        raise AppError(503, "health_timeout", "the readiness check took too long") from exc
     response.status_code = code
     return body
 
@@ -3378,7 +3421,7 @@ async def _stream_answer_core(
     Closed before a final or error frame, the turn is recorded as generation_incomplete."""
     core_events = execute_answer_core_stream(
         core_input, deps, parent_span=owner.span, on_answer=owner.answer_begins,
-        deadline_left=owner.remaining, deadline_s=owner.deadline_s,
+        on_supplied=owner.supplies, deadline_left=owner.remaining, deadline_s=owner.deadline_s,
     )
     bounded = _deadline_iter(owner, core_events)
     try:
@@ -3392,10 +3435,13 @@ async def _stream_answer_core(
                     yield token_frame(delta)
             elif item["type"] == "final":
                 owner.stream_terminal = True
+                owner.supplied = ()  # the final frame lists the answer's own
                 for frame in final_frames(item["output"]):
                     yield frame
     except Exception as exc:  # noqa: BLE001 — streaming SSE generator traps upstream error
         owner.stream_terminal = True
+        if isinstance(exc, caller_key.ModelKeyRefused):
+            owner.supplied = ()  # a refusal, not a failed answer
         _record_stream_failure(owner, endpoint, action, kind, hit_count, exc)
         for frame in error_frames(*stream_error_fields(exc)):
             yield frame
@@ -3754,7 +3800,7 @@ def _chat_final_frames(
     if not output.hits and not output.observations_only:
         yield format_openai_chunk(chat_id, llm_model, delta_content=output.answer)
         extra_meta = {**_answer_metadata(output, hits=[]), **_zos_fields(owner, facts, output),
-                      **_research_fields(owner), **_stage_fields(owner)}
+                      **_research_fields(owner), **_stage_fields(owner), **_reading_fields(owner)}
         if images is not None:
             extra_meta.update(images.final_fields())
         root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
@@ -3783,7 +3829,9 @@ def _chat_final_frames(
     _alert_finish_reason_non_stop(request_id, output.finish_reason)
     extra_meta = {**_answer_metadata(output, hits=[h.model_dump() for h in output.hits]),
                   **_zos_fields(owner, facts, output), **_research_fields(owner),
-                  **_stage_fields(owner), **_omitted_fields(output, _settings_of(facts.model))}
+                  **_stage_fields(owner), **_reading_fields(owner),
+                  **_omitted_fields(output, _settings_of(facts.model)),
+                  **_same_code_fields(output)}
     if images is not None:
         extra_meta.update(images.final_fields())
     _record_answered(owner, "chat", kind, output, llm_model)
@@ -3879,6 +3927,7 @@ async def _prepare_chat_remote(
         await _read_turn_images(owner, deps, images, turn.query) if images else None
     )
 
+    held = owner.earlier_readings = chat_readings(turn.messages[:-1], summary)
     core_input = AnswerCoreInput(
         query=turn.query,
         messages=turn.messages,
@@ -3891,6 +3940,7 @@ async def _prepare_chat_remote(
         research_mode=research_mode,
         tool_research=tool_research,
         earlier_chat=summary,
+        earlier_readings="" if held is None else held.statement(),
     )
     # An image turn searches typed text plus image reads, as the active message, so
     # condensation, anchoring and the identifier bypass see it.
@@ -4186,7 +4236,7 @@ async def _chat_stream(
         token_frame=lambda delta: format_openai_chunk(chat_id, llm_model, delta_content=delta),
         final_frames=final_frames,
         error_frames=lambda code, message: (
-            format_openai_error(code, message), format_openai_done()
+            format_openai_error(code, message, owner.supplied), format_openai_done()
         ),
     )
     try:
@@ -4379,6 +4429,8 @@ async def _chat_response(
         if settings.answer_currency_line_enabled:
             content += currency_text(currency_lines(output.citations, output.hits))
         content += "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in output.citations)
+    if output.same_code:
+        content = f"{SAME_CODE_LINE}\n\n{content}"
 
     with use_span(root_span, end_on_exit=False):
         fields = _with_image_fields(
@@ -4405,7 +4457,8 @@ async def _chat_response(
         hits=output.hits,
         **_answer_metadata(output),
     ), {**_zos_fields(owner, facts, output), **_research_fields(owner), **_stage_fields(owner),
-        **_omitted_fields(output, deps.settings)})
+        **_reading_fields(owner), **_omitted_fields(output, deps.settings),
+        **_same_code_fields(output)})
 
 
 def require_state_of_play(req: ChatRequest) -> bool:

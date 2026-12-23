@@ -28,6 +28,7 @@ resolve_splunk_gateway
 resolve_gitlab_gateway
 resolve_zos_read
 refuse_unknown_zos_keys
+refuse_unknown_keys
 resolve_tool_research
 require_image_sha
 MANIFEST=$(find_manifest)
@@ -164,10 +165,55 @@ fi
 [ "${METRICS_ENABLED:-false}" = "true" ] || echo "==> Metrics off: ServiceMonitor not deployed"
 [ "$OTEL_BUNDLED" = "1" ] || echo "==> OpenObserve not deployed (tracing off or external OTLP endpoint)"
 
+# The agent pods that are being deleted, one "<seconds they may take> <name>" line each: nothing when
+# there are none or the list cannot be read. A pod has that field only while it is being deleted.
+leaving_agent_pods() {
+    $KC -n "$NAMESPACE" get pods -l app=rag-agent --request-timeout=30s -o \
+        'jsonpath={range .items[*]}{.metadata.deletionGracePeriodSeconds}{" "}{.metadata.name}{"\n"}{end}' \
+        2>/dev/null | grep '^[0-9]' || true
+}
+
+# After a wait for the agent rollout ran out: whether the rollout only waits for old pods to finish their
+# answers. Where a namespace quota holds no further pod, each new pod starts when an old one is gone.
+# At most once per replica; a rollout that stands still for another reason is refused as before.
+AGENT_UPDATED_SEEN=1
+AGENT_ROLLOUT_WAITS=0
+agent_rollout_goes_on() {
+    _ag_now=$($KC -n "$NAMESPACE" get deployment/rag-agent --request-timeout=30s \
+        -o 'jsonpath={.spec.replicas} {.status.updatedReplicas}' 2>/dev/null) || return 1
+    case "$_ag_now" in ""|*[!0123456789\ ]*|" "*|*" ") return 1 ;; esac
+    AGENT_ROLLOUT_WAITS=$((AGENT_ROLLOUT_WAITS + 1))
+    [ "$AGENT_ROLLOUT_WAITS" -le "${_ag_now% *}" ] || return 1
+    _ag_old=$(leaving_agent_pods)
+    [ "${_ag_now#* }" -gt "$AGENT_UPDATED_SEEN" ] || [ -n "$_ag_old" ] || return 1
+    AGENT_UPDATED_SEEN=${_ag_now#* }
+    [ -z "$_ag_old" ] || echo "==> The agent rollout goes on: old pods finish the answers they are writing before new ones start (docs/deploy.md#agent-shutdown)"
+}
+
+# The old agent pods finish the answers they are writing. The deploy ends after them: the smoke test,
+# prove and every exec on deploy/rag-agent could otherwise meet a pod of the release before.
+wait_old_agent_pods() {
+    _oa_end=""
+    while _oa_pods=$(leaving_agent_pods); [ -n "$_oa_pods" ]; do
+        if [ -z "$_oa_end" ]; then
+            _oa_most=$(printf '%s\n' "$_oa_pods" | sort -n | sed -n '$s/ .*//p')
+            _oa_end=$(($(date +%s) + _oa_most + 30))
+            echo "==> Waiting for $(printf '%s\n' "$_oa_pods" | grep -c .) old agent pod(s), at most ${_oa_most}s: they finish the answers they are writing (docs/deploy.md#agent-shutdown)"
+        fi
+        if [ "$(date +%s)" -ge "$_oa_end" ]; then
+            echo "WARNING: old agent pods are still being deleted: $(printf '%s\n' "$_oa_pods" | sed 's/^[0-9]* //' | tr '\n' ' '). The new release is ready; airgap:prove refuses until they are gone" >&2
+            break
+        fi
+        sleep 3
+    done
+    unset _oa_end _oa_pods _oa_most
+}
+
 wait_rollout() {
     target=$1
     timeout_s=$(at_least_rollout_wait "$2")
-    if ! $KC -n "$NAMESPACE" rollout status "$target" --timeout="${timeout_s}s"; then
+    until $KC -n "$NAMESPACE" rollout status "$target" --timeout="${timeout_s}s"; do
+        [ "$target" != "deploy/rag-agent" ] || ! agent_rollout_goes_on || continue
         echo "::error::Rollout failed for $target" >&2
         echo "==> Diagnostic: Pod statuses in $NAMESPACE" >&2
         $KC -n "$NAMESPACE" get pods -o wide 2>/dev/null || true
@@ -176,7 +222,7 @@ wait_rollout() {
         echo "==> Diagnostic: Pod logs (tail 50)" >&2
         $KC -n "$NAMESPACE" logs "$target" --tail=50 --all-containers=true 2>/dev/null || true
         die "rollout of $target did not succeed within ${timeout_s}s"
-    fi
+    done
 }
 
 if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
@@ -187,6 +233,7 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
 else
     wait_rollout "statefulset/$QDRANT_RELEASE" 600
     wait_rollout "deploy/rag-agent" 300
+    wait_old_agent_pods
     # Asked again from the new pod when the preflight could not settle it (a first install, or
     # another endpoint). A window that is too large then fails a release that is already deployed.
     [ -z "${LLM_MODELS_FILE:-}" ] || [ "$SERVED_WINDOW" = verified ] || check_served_window
@@ -197,9 +244,21 @@ else
     if [ "$FEEDBACK_ENABLED" = "true" ]; then
         wait_rollout "statefulset/rag-feedback" 120
     fi
-    # Open WebUI migrates its schema at startup (startupProbe allows 10 min).
+    # Open WebUI migrates its schema at startup (startupProbe allows 10 min), after the old pod has
+    # finished the answers it is writing (docs/deploy.md#openwebui-shutdown).
     if [ "$OPENWEBUI_ENABLED" = "true" ]; then
-        wait_rollout "deploy/rag-openwebui" 660
+        _ow_grace=$($KC -n "$NAMESPACE" get deployment/rag-openwebui --request-timeout=30s \
+            -o 'jsonpath={.spec.template.spec.terminationGracePeriodSeconds}' 2>/dev/null) || _ow_grace=""
+        case "$_ow_grace" in ""|*[!0123456789]*) _ow_grace=30 ;; esac
+        # A pod that is ending names the time it was given; none when the old pod has already ended.
+        _ow_ending=$($KC -n "$NAMESPACE" get pods -l app=rag-openwebui --request-timeout=30s \
+            -o 'jsonpath={range .items[*]}{.metadata.deletionGracePeriodSeconds}{"\n"}{end}' 2>/dev/null \
+            | sort -n | tail -n 1) || _ow_ending=""
+        case "$_ow_ending" in
+            ""|*[!0123456789]*) ;;
+            *) echo "==> Open WebUI: waiting for the old pod to end, at most $_ow_ending s: it may be finishing answers. Nobody can log in until the new pod is ready." ;;
+        esac
+        wait_rollout "deploy/rag-openwebui" $((660 + _ow_grace))
     fi
     # Tags can move after the registry read-back: the running pods must report
     # the verified digests (fail closed; legacy cleanup below is skipped).

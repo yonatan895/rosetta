@@ -122,6 +122,9 @@ case "$*" in
   *'get secret -l owner=helm,name='*)
     [ -z "${{HELM_RELEASE_SECRET:-}}" ] || echo "secret/sh.helm.release.v1.$HELM_RELEASE_SECRET.v1" ;;
   *'rollout status '*)
+    # The agent rollout runs out of its time once for each line of AGENT_STALLS.
+    case "$*" in *' deploy/rag-agent '*)
+      if [ -s "${{AGENT_STALLS:-/dev/null}}" ]; then sed -i 1d "$AGENT_STALLS"; exit 1; fi ;; esac
     [ "${{ROLLOUT_FAIL:-}}" != 1 ] || exit 1
     case "$*" in *"${{ROLLOUT_FAIL_TARGET:-@none@}}"*) exit 1 ;; esac ;;
   'api-resources -o name')
@@ -132,6 +135,12 @@ case "$*" in
     [ "${{COOKIE_PRESENT:-}}" != 1 ] || echo secret/rag-agent-oauth-cookie ;;
   *'get deployment.apps/rag-agent '*)
     printf '%s' "${{LIVE_AGENT_SECRETS:-}}" ;;
+  *'get deployment/rag-agent '*updatedReplicas*)
+    printf '%s' "${{AGENT_REPLICAS:-}}" ;;
+  *'get pods -l app=rag-agent '*deletionGracePeriodSeconds*)
+    # The agent's pods: each read shows the next line of LEAVING, then the new pod alone.
+    echo ' rag-agent-new'
+    if [ -s "${{LEAVING:-/dev/null}}" ]; then sed -n 1p "$LEAVING"; sed -i 1d "$LEAVING"; fi ;;
   *'get pods '*'secret.secretName'*)
     printf '%s' "${{LIVE_POD_SECRETS:-}}" ;;
   *'get service/rag-agent '*)
@@ -182,6 +191,8 @@ case "$*" in
     printf '%s' "${{FAKE_ENTRY_SECRET_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['pipe-secret']}}"*)
     printf '%s' "${{FAKE_PIPE_SECRET_B64:-}}" ;;
+  *'get pods -l app=rag-openwebui '*'deletionGracePeriodSeconds'*)
+    printf '%s\\n' "${{OWUI_OLD_POD_S:-}}" ;;
   *'exec deploy/rag-openwebui '*)
     # The mount check: runs the deploy's own hash code against a stand-in
     # mount. The first $OWUI_MOUNT_STALE reads see $OWUI_MOUNT_STALE_DIR (the old
@@ -457,8 +468,8 @@ def test_a_deploy_of_several_models_shows_each_ones_changes_and_checks_each_wind
     done, seen = _models_run(
         tree, {"max_model_len": 262144},
         models="models:\n  e: {model: model-e, window: 1024, label: E, enabled: false}\n"
-               "  b: {model: model-b, window: 262144, description: For long questions}\n  a: {model: model-a, window: 1024}\n"
-               "  d: {model: model-d, window: 4096}\n",
+               "  b: {model: model-b, window: 262144, description: For long questions}\n  a: {model: model-a, window: 20000}\n"
+               "  d: {model: model-d, window: 20000}\n",
         live_models=[{"id": "b", "label": "B", "settings": {"LLM_MODEL_REASONING": "model-b", "LLM_MAX_MODEL_LEN": "8192"}},
                      {"id": "c", "label": "C", "settings": {"LLM_MODEL_REASONING": "model-c", "LLM_MAX_MODEL_LEN": "8192"}}])
     shown = done.stdout[done.stdout.index("==> Model settings of this release\n"):].splitlines()
@@ -466,10 +477,15 @@ def test_a_deploy_of_several_models_shows_each_ones_changes_and_checks_each_wind
         "Model b: b (the default)", "Model a: a", "Model d: d",
         "Model e: E (enabled: false; its settings are checked and it is not served; the default is b instead)"]
     assert "    For long questions" in shown
+    # Nobody can choose e: its window without room is said, and stops nothing.
+    [warning] = [line for line in shown if "WARNING" in line]
+    assert warning.startswith("    WARNING: models.e is disabled and would be refused if it were enabled: "
+                              "LLM_MAX_MODEL_LEN is 1024, and the reserves leave no room in it for a question")
+    assert "models.e" not in done.stderr
     assert shown[shown.index("    Against the running release:") + 1:][:6] == [
         "    LLM_MODEL_ID: a -> b",
         "    LLM_MAX_MODEL_LEN: 8192 -> 262144",
-        "    a: LLM_MAX_MODEL_LEN: 1048576 -> 1024",
+        "    a: LLM_MAX_MODEL_LEN: 1048576 -> 20000",
         "    a: LLM_ANSWER_OUTPUT_CEILING: 65536 -> (default)",
         "    d: a new model",
         "    c: no longer served; a chat that used it is told to choose another model",
@@ -477,7 +493,7 @@ def test_a_deploy_of_several_models_shows_each_ones_changes_and_checks_each_wind
     assert ("    Chats on the standard entries, which a answered, are answered by b; the entries of b's own go away"
             in shown)
     # One list for all three; the one too large window is refused by its model's name.
-    assert done.returncode == 1 and "models.a: LLM_MAX_MODEL_LEN is 1024, above the 512 tokens" in done.stderr
+    assert done.returncode == 1 and "models.a: LLM_MAX_MODEL_LEN is 20000, above the 512 tokens" in done.stderr
     assert "models.b" not in done.stderr and "models.d" not in done.stderr
     assert len(seen) == 1 and _mutations_before_refusal(tree) == []
 
@@ -1708,6 +1724,39 @@ def test_disabled_cleanup_never_accepts_a_pvc(tree):
     assert "delete" not in _helm_log(tree)
 
 
+def _no_sleep(tree):
+    sleep = tree[0] / "bin/sleep"
+    sleep.write_text("#!/bin/sh\nexit 0\n")
+    sleep.chmod(0o755)
+
+
+def test_deploy_ends_after_the_answers_of_the_old_agent_pods(tree):
+    _no_sleep(tree)
+    leaving = tree[0] / "leaving"
+    leaving.write_text("300 rag-agent-old\n300 rag-agent-old\n")
+    result = _run(tree, ("LEAVING", str(leaving)))
+    assert result.returncode == 0, result.stderr
+    assert "Waiting for 1 old agent pod(s), at most 300s" in result.stdout
+    assert leaving.read_text() == "", "deploy went on while an old pod was still there"
+
+
+@pytest.mark.parametrize(("replicas", "leaving", "ends"), [
+    pytest.param("3 1", "300 rag-agent-old\n", 0, id="an-old-pod-still-answers"),
+    pytest.param("3 1", "", 1, id="the-new-pod-does-not-start"),
+    pytest.param("3 2", "", 0, id="another-new-pod-started-and-no-old-one-leaves"),
+])
+def test_agent_rollout_that_waits_for_old_pods_is_waited_for_again(tree, replicas, leaving, ends):
+    """In a full namespace quota a new pod starts only when an old one is gone."""
+    _no_sleep(tree)
+    stalls, old = tree[0] / "stalls", tree[0] / "leaving"
+    stalls.write_text("once\n")
+    old.write_text(leaving)
+    result = _run(tree, ("AGENT_STALLS", str(stalls)), ("LEAVING", str(old)), ("AGENT_REPLICAS", replicas))
+    assert (result.returncode != 0) is bool(ends), result.stderr
+    assert ("rollout of deploy/rag-agent did not succeed within 300s" in result.stderr) is bool(ends)
+    assert ("The agent rollout goes on: old pods finish" in result.stdout) is bool(leaving)
+
+
 def test_legacy_cleanup_waits_for_successful_rollouts(tree):
     path = tree[0] / "disabled.json"
     path.write_text(json.dumps({"kind": "List", "items": [
@@ -1932,8 +1981,11 @@ def _owui_deploy(tree, *extra, live=None, admin_key=True, pipe_text=OWUI_PIPE, r
 def test_openwebui_enabled_deploy_renders_verifies_and_installs_the_pipe(tree):
     import hashlib
 
-    r = _owui_deploy(tree)
+    r = _owui_deploy(tree, ("OWUI_OLD_POD_S", "300"))
     assert r.returncode == 0, r.stderr
+    # The old pod is still ending: the operator reads why nobody can log in, and for how long at most.
+    assert r.stdout.count("==> Open WebUI: waiting for the old pod to end, at most 300 s: it may be finishing "
+                          "answers. Nobody can log in until the new pod is ready.\n") == 1
     rendered = (tree[0] / "dist/agent-rendered.yaml").read_text()
     for name in ("Deployment", "Route", "NetworkPolicy", "ConfigMap"):
         assert re.search(rf"kind: {name}\n(?:.*\n){{0,3}}  name: rag-openwebui", rendered), name
@@ -2116,6 +2168,7 @@ def test_openwebui_prompt_only_change_waits_for_the_mount_before_the_prompt_inst
     assert _mount_reads(tree) == 3
     assert "waiting for the Open WebUI pod to see the new docs Pipe" in r.stdout
     assert "shared prompts converged" in r.stdout
+    assert "waiting for the old pod" not in r.stdout  # it has ended already
     log = _helm_log(tree)
     assert log.count("/opt/rosetta/openwebui/provision_prompts.py") == 1
     assert log.index("/opt/rosetta/openwebui/provision_prompts.py") > log.rindex("exec\ndeploy/rag-openwebui")
@@ -4911,6 +4964,23 @@ def test_a_misspelt_zos_key_refuses_the_deploy(tree, source):
     assert ("E_ZOS_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN?): z/OS read keys "
             "must be exact") in r.stderr
     assert "upgrade" not in _helm_log(tree)
+
+
+def test_an_unknown_key_in_airgap_env_stops_the_deploy_before_any_change(tree):
+    """A file with variables of its own, however it uses them, and a retired key left empty still deploys."""
+    env_file = tree[0] / "airgap.env"
+    env_file.write_text("REQUEST_DEADLINE=canary-value\n")
+    refused = _run(tree, ("AIRGAP_ENV", str(env_file)))
+    assert refused.returncode != 0 and _mutations(tree) == []
+    assert "FAIL: E_UNKNOWN_KEY: unknown key REQUEST_DEADLINE (did you mean REQUEST_DEADLINE_S" in refused.stderr
+    assert ("It is used nowhere in this file, so the setting would have no effect. Correct it or take it out."
+            in refused.stderr) and "canary-value" not in refused.stdout + refused.stderr
+    env_file.write_text("UI_ENABLED=\nHELM_CACHE_HOME=/var/tmp/helm\nWAIT_MIN=60\nINGEST_TIMEOUT=$((WAIT_MIN * 60))\n"
+                        'REG_AUTH=/run/auth.json\nSKOPEO_ARGS="--retry-times 3 \\\n  --dest-authfile $REG_AUTH"\n')
+    passed = _run(tree, ("AIRGAP_ENV", str(env_file)))
+    assert passed.returncode == 0, passed.stderr
+    assert "    Notice: WAIT_MIN is no key of this release; ignored unless something else reads it." in passed.stdout
+    assert "HELM_CACHE_HOME" not in passed.stdout + passed.stderr
 
 
 _ZOS_GUARD_C = "z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c))"

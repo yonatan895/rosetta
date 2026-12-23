@@ -211,60 +211,6 @@ WATCH_PID=""
 one_shot_stop_init generations
 DISPOSE_FINISHED=false
 
-# One read of job/$1: JR_UID (empty when there is no Job of that name),
-# JR_DELETING (its deletionTimestamp) and JR_CONDITIONS. 1 when unreadable.
-read_job() {
-    JR_UID=""
-    JR_DELETING=""
-    JR_CONDITIONS=""
-    _rj=$($KC -n "$NAMESPACE" get job "$1" --ignore-not-found --request-timeout=30s \
-        -o jsonpath='{.metadata.uid}{"|"}{.metadata.deletionTimestamp}{"|"}{range .status.conditions[*]}{.type}{"="}{.status}{","}{end}' 2>/dev/null) ||
-        return 1
-    [ -n "$_rj" ] || return 0
-    IFS='|' read -r JR_UID JR_DELETING JR_CONDITIONS <<EOF
-$_rj
-EOF
-    unset _rj
-    [ -n "$JR_UID" ]
-}
-
-# Sets JS_STATE to finished (absent, or Complete/Failed with no live or
-# terminating pod, which could still hold the work volume or publish lock),
-# unfinished or unreadable, and JS_UID to the uid of the Job that read judged
-# (empty when absent). Never exits: the exit trap uses it.
-job_state() {
-    JS_UID=""
-    JS_STATE=unreadable
-    read_job "$1" || return 0
-    _js_pods=$($KC -n "$NAMESPACE" get pods -l "job-name=$1" --request-timeout=30s \
-        -o jsonpath='{range .items[*]}{.status.phase}{"|"}{.metadata.deletionTimestamp}{"\n"}{end}' 2>/dev/null) ||
-        return 0
-    JS_UID=$JR_UID
-    JS_STATE=finished
-    if [ -n "$JR_UID" ]; then
-        case "$JR_CONDITIONS" in
-            *Complete=True*|*Failed=True*) ;;
-            *) JS_STATE=unfinished ;;
-        esac
-    fi
-    if printf '%s\n' "$_js_pods" | grep -v -e '^$' -e '^Succeeded|$' -e '^Failed|$' | grep -q .; then
-        JS_STATE=unfinished
-    fi
-    unset _js_pods
-}
-
-# Sends one delete of job/generations conditional on uid $1 (foreground):
-# the server refuses it when the Job of that name has another uid. 0 when
-# the request was accepted.
-delete_job_by_uid() {
-    _dj_opts=$(job_delete_options generations "$1") || return 1
-    $KC delete --raw "$(job_api_path generations)" -f "$_dj_opts" --request-timeout=30s >/dev/null 2>&1 || {
-        unset _dj_opts
-        return 1
-    }
-    unset _dj_opts
-}
-
 # Reads deployment/rag-agent into AGENT_* (one call): 0 read, 1 unreadable,
 # 2 absent.
 read_agent_state() {
@@ -375,7 +321,7 @@ stop_own_job() {
     fi
     [ "$JS_STATE" != finished ] || return 0
     echo "==> job/generations has not finished; deleting it before the agent comes back (a rerun of the same command resumes the disposal)" >&2
-    if delete_job_by_uid "$OWN_JOB_UID"; then
+    if delete_job_by_uid generations "$OWN_JOB_UID"; then
         $KC -n "$NAMESPACE" wait --for=delete job/generations --timeout=300s --request-timeout=30s >/dev/null 2>&1 || true
     else
         # A refused request, or this run's Job already gone: the Job's own
@@ -593,7 +539,7 @@ fi
 # The delete is conditional on the uid the check above judged finished: a Job
 # another run created since keeps running and this run refuses.
 if [ -n "$_earlier_job" ]; then
-    if delete_job_by_uid "$_earlier_job"; then
+    if delete_job_by_uid generations "$_earlier_job"; then
         $KC -n "$NAMESPACE" wait --for=delete job/generations --timeout=300s --request-timeout=30s >/dev/null 2>&1 || true
     fi
     job_state generations
@@ -662,6 +608,14 @@ if [ "$DISPOSE_EXECUTE" = true ]; then
     fi
     _pods=$(agent_pods) || die "cannot list the agent pods"
     if [ -n "$_pods" ]; then
+        # A pod may finish its answers first: longer than the default where the site raised the turn limit.
+        _grace=$($KC -n "$NAMESPACE" get "deployment/$AGENT_DEPLOYMENT" --request-timeout=30s \
+            -o 'jsonpath={.spec.template.spec.terminationGracePeriodSeconds}' 2>/dev/null) || _grace=""
+        case "$_grace" in
+            ""|*[!0123456789]*) ;;
+            *) [ "$((_grace + 60))" -le "$AGENT_STOP_TIMEOUT" ] || AGENT_STOP_TIMEOUT=$((_grace + 60)) ;;
+        esac
+        unset _grace
         $KC -n "$NAMESPACE" wait --for=delete pod -l "$AGENT_SELECTOR" --timeout="${AGENT_STOP_TIMEOUT}s" >/dev/null 2>&1 || true
         _pods=$(agent_pods) || die "cannot list the agent pods"
     fi

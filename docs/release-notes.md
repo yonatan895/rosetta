@@ -3455,6 +3455,191 @@ and the agent's pod went out of service.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-23 More of the text around a hit, chosen by the question
+
+The passage a search finds often stands beside the one that completes it: the steps after the overview, the note
+after the table.
+
+- **Off by default.** `ANSWER_NEAR_TOKENS` (measured, 0 to 32000, default 0; `evidence.near_tokens` for one model of a
+  models file). While it is 0, nothing changes.
+- Above 0, of the passages at most 8 places from a hit in the same manual, those closest in meaning to the question are
+  added to the prompt, best first, until that many tokens are used. The hits and their neighbours stay, and each added
+  passage has its own citation. No model call and no new embedding.
+- It cannot be on together with `ANSWER_WINDOW_ENABLED`: validate, deploy and the agent refuse the pair.
+- It needs a generation that stores the reading position; on an older one it adds nothing and says so once in the log.
+  While the embedding endpoint is away it adds nothing.
+- To see it: `near_added` in the response, and `near_passages` with its passages and tokens in the turn record.
+- To try it: set `ANSWER_NEAR_TOKENS=6000`, validate and deploy, and ask a question whose answer goes on past the passage
+  found. To compare it with a higher hit limit and the window on generated questions, name all three in
+  `SITE_EVAL_ARMS` ([deploy](deploy.md#near-passages)).
+- To go back, take the key out and deploy.
+
+## 2026-12-23 A chat keeps its earlier scripts whole, and "fix it" is a request about the code
+
+**A default changes: `CHAT_MAX_PRIOR_TURN_CHARS` is 60000, not 4000.** It is how much of each earlier chat message the
+model is sent. At 4,000 characters a longer script reached the next question without its end, so the model could not correct it
+and often returned it unchanged.
+
+- **To keep the old behaviour** set `CHAT_MAX_PRIOR_TURN_CHARS=4000` in `airgap.env` (or `history.turn_chars: 4000` for one
+  model in `models.yaml`) and deploy. A site that sets the key already keeps its value. With `CHAT_COMPACT_AT_TOKENS` set the key
+  has no effect, as before.
+- No question is refused and no earlier message is left out because of it: when the window has no room, the longest messages are
+  cut first, around their code and with a mark, and never below the 4,000 characters sent before
+  ([the rule](agent.md#earlier-messages)). The request-size limit of 131,072 characters stays.
+- Long chats send longer prompts, so the first word can come later. On a window of 32k or 64k some questions need a few more
+  prompt counts. Search and tool planning are the same.
+
+Two more changes need no key:
+
+- After an answer or a message with a script or program, "fix it", "line 120 gives ASMA044E", "still the same error" or "add error
+  handling" now gets the coding instructions and the higher reasoning effort, as "fix the script" did
+  ([code follow-ups](agent.md#code-follow-ups)). A question about something else does not, and an operator command or a single
+  statement in an answer is no program. Hebrew messages are read this way only
+  with `QUERY_HEBREW_MARKERS_ENABLED=true`. `ANSWER_CODING_MODE_ENABLED=false` turns it off with the rest of coding mode.
+- When such a request is answered with exactly the code of the previous answer, the reader is told "The code below is the same as
+  in the previous answer." In Open WebUI it opens the status above the answer when the answer has ended; a buffered
+  `/v1/chat` response has it as its first line; both carry `same_code: true` ([rule](agent.md#same-code)).
+- To see it: paste a script of more than 4,000 characters, ask for a change near its end, then write "fix it".
+
+## 2026-12-23 A new ingest no longer deletes one that is still running
+
+`airgap:ingest` deleted `job/ingest` before it created its own, also when that Job was still working. A launcher
+that had stopped waiting reported a failure, and running the command again then cost the hours already spent.
+
+- **A Job that has not finished refuses the new run** before any change. The refusal names when the Job started, its last
+  log line, how to watch it, and the one command that replaces it:
+  `sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`. A Job that cannot be read refuses too. A Job that is
+  Complete or Failed is replaced as before. `airgap:pipeline` gets the same refusal from its ingest stage.
+- **The end of the wait is no longer reported as a failed Job.** The launcher says that it stopped waiting, that the Job
+  may still run until its own deadline, and what to do. It exits 124; a Job that failed still gives 1. `airgap:pipeline`
+  ends with the same code; through the task runner, `run-task.sh --exit-code` shows it. A Job that completes at that
+  moment counts as completed.
+- **Without `INGEST_TIMEOUT` the launcher now waits as long as the Job itself may run** (24 hours), not one hour. A value that
+  is set is still obeyed, with one line saying that the Job may run on afterwards. **Take the line `INGEST_TIMEOUT=3600` out of
+  your `airgap.env`:** the example file shipped it as an active setting, so a file copied from it still ends the wait after
+  one hour. The example no longer sets it. Run a long ingest in a session that survives a disconnect.
+- A value that is not a whole number of seconds is now refused before anything changes.
+- **Until this release is installed,** check `oc -n "$NAMESPACE" get job ingest` before you start an ingest again: the
+  releases before it delete the running Job without a word.
+- A script of your own that starts an ingest over a running one on purpose now needs the command above
+  ([replacement](deploy.md#ingest-job-replacement)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 Ingest says which files it left out
+
+Ingest reads `.pdf`, `.md` and, when switched on, `.txt`. Files of any other type were left out without a word.
+
+- One line now counts them by type and names up to five: `"action": "files_left_out"`. A dry run prints it too.
+- To see it after an ingest: `oc -n "$NAMESPACE" logs job/ingest | grep files_left_out`. No line means that none was left out.
+  Word documents and other types become readable through the converters
+  ([adding documents](install_and_ops.md#adding-documents)).
+- The exit code, what is stored and the extraction rules are unchanged: no rebuild.
+
+## 2026-12-23 A lost connection no longer costs the question
+
+- When an agent pod ended before the first word of an answer, the user got "The documentation service could not be
+  reached". Now the question is asked once more by itself, under the status "The connection was lost. Asking once more."
+  It is not asked again after an error of the agent, after answer text, in the second half of the turn's time, or when a
+  z/OS read had begun ([rules](agent.md#asking-once-more)).
+- The Open WebUI pod now lets a running answer end before it stops. A restart or deploy can therefore take up to the longest
+  turn longer (300 s as shipped), and Open WebUI cannot be opened in that time
+  ([deploy](deploy.md#openwebui-shutdown)). The deploy that brings this in still cuts running answers.
+- No key: both follow `requestDeadlineSeconds` and `TOOL_RESEARCH_DEADLINE_S`.
+- The deploy says when it waits: "Open WebUI: waiting for the old pod to end, at most 300 s: it may be finishing answers. Nobody
+  can log in until the new pod is ready."
+- To see it, at a quiet time, because it cuts everybody's running answers: ask "Rosetta – thorough" a question that names
+  no data set and, before the first word of the answer, run
+  `oc -n "$NAMESPACE" delete pod -l app=rag-agent --grace-period=1`. The status "The connection was lost. Asking once more."
+  appears. All agent pods are gone then, so the second call usually ends with "The documentation service could not be
+  reached". With one pod deleted instead of all, the answer follows when that pod was the one answering, one time in three.
+  Without `--grace-period=1` a pod has time to finish and nothing is seen.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 A chat says how old its live readings are
+
+- In a chat that holds an earlier z/OS, Splunk or GitLab reading, the model is now told the time (UTC) and the age of each
+  such reading, and to state it. Before, it could give last week's member as today's.
+- The user sees one line after the answer's status, such as "This chat holds a z/OS reading made 3 days ago. It may have
+  changed." It appears from an age of one hour, and always when the age is not known
+  ([rules](agent.md#reading-age)).
+- A chat without such a reading is answered as before, byte for byte. No key.
+- With `TOOL_RESEARCH_EARLIER_READS_ENABLED` on, the planner's list of earlier reads carries the ages too: run its
+  [qualification](eval.md#tool-research-qualification) again.
+- For API clients: the final response has `earlier_readings` (counts and ages in seconds) for such a chat.
+- To see it: open a chat of yesterday that read a member and ask a follow-up question.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 Open WebUI's scheduled prompts and calendar are off
+
+- The chart sets `ENABLE_AUTOMATIONS=false` and `ENABLE_CALENDAR=false`, which Open WebUI v0.13.4 turns on by default. The
+  proxy already refused both; now the features themselves are off
+  ([why](deploy.md#openwebui-automations-off)). Users see no change, except that a Team model with Builtin Tools on
+  loses Open WebUI's calendar tools, and an admin its automation tools.
+- **Upgrade:** scheduled prompts that exist stop without a notice to their owner; nothing is deleted. Only an admin could
+  have made one, in a chat with a Team model whose Builtin Tools are on, and any user a calendar event there. A read-only
+  command shows how many there are and whose; a second one keeps the feature at a site that wants it, after each deploy
+  ([both](deploy.md#openwebui-automations-off)).
+- Fixed values, no key.
+
+## 2026-12-23 Live reads say what they left out, and jobs numbered above 99999 are found
+
+Some z/OS and Splunk results looked complete although a part was missing. No key is added.
+
+- **Job numbers.** z/OS writes a job's id as `JOB` and five digits or as `J` and seven: from 100000 on, and on some
+  systems for every job. Rosetta read only the first form, so such a job was "No matching jobs." and its id was refused.
+  Both forms are now found, accepted in a question and used for the log, and `JOB12345` finds a job listed as `J0012345`.
+- **Job lists.** A list opens with a counted line when the z/OS server stopped it at its own limit, when lines could not be
+  read as jobs, and when started tasks, TSO sessions or job groups were left out. The answer's list of reads then says that
+  only a part was used.
+- **Completion.** Text that is not a known code, such as `RC unknown`, is shown as z/OS lists it. It was dropped before,
+  and `CC 0012` was shown as `RC=CC`.
+- **Empty searches for job steps.** The check that the SMF feed is alive now uses all the time that is left (it stopped after
+  10 s). When it cannot be made, the result and the answer's list of searches say so.
+- **Longer z/OS reads.** `ZOWE_MCP_TIMEOUT_S` above 15 now also lengthens the waits inside the read: at 60 s a job log is read
+  for up to 32 s instead of 8 s. At the default nothing changes. A z/OS server that stops answering then also holds its
+  session longer ([deploy](deploy.md#zos-call-deadline)).
+- **A finished z/OS read is no longer lost at the end of its session.** When the z/OS server did not answer `QUIT`, the last
+  command, a complete read was replaced by "timed out" after the whole wait, at the default too. It is now answered
+  within about a second, and the bridge's log has the line `mcp bridge: FTP session closed without an answer to QUIT`.
+  The same holds for a job list, data set, file or member list cut at its size limit when the server does not answer
+  `ABOR`: the cut result is returned, marked as cut as before, and the line ends in `ABOR`.
+- **Site map.** When a question names more systems, or fits more kinds of library, than are shown, the text says how many.
+- The site probe's `zos.jes_spool_mapping` line names the form of the job id and of the completion on your system.
+- To see it: run the site probe with `--job-id`, then ask for the status of a job with a number above 99999.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 Answers survive a deploy, passages survive a failed model, and two wrong settings are refused
+
+- **A deploy lets running answers finish.** A stopped agent pod may now take the longest turn plus 30 s (300 s as shipped)
+  and refuses nothing in its first 5 s. **A deploy may therefore wait:** it ends when the old pods are gone, and says so.
+  In a full namespace quota each new pod starts after an old one, and the deploy goes on waiting while that
+  moves ([deploy](deploy.md#agent-shutdown)). The first deploy of this release still cuts answers after 30 s, because the
+  old pods keep their old limit.
+- **A slow endpoint no longer takes the agent out of service.** The readiness probe waits 12 s instead of 1 s, and
+  `/healthz` answers within 11 s (`503 health_timeout`). An endpoint that is away still makes the pods unready (an
+  embedding endpoint does not with `WORD_SEARCH_FALLBACK_ENABLED` on), and never restarts them
+  ([readiness time](agent.md#readiness-time)).
+- **When the model fails, the passages stay.** Under the unchanged error text the chat now shows "No answer was completed.
+  These passages were found for your question:", the citations and the passages as sources. Live readings are not in it.
+  An API client finds them as `supplied_evidence` in the same error frame
+  ([passages of a failed answer](agent.md#passages-of-a-failed-answer)).
+- **A window that its reserves fill is refused** by `airgap:validate`, the deploy and the agent's start, for every model
+  that is served, with the numbers. No setting that answers questions today is refused; a tight one gets a notice, and a
+  disabled model without room a warning ([window](deploy.md#window-reserves)).
+- **A misspelt key in `airgap.env` stops `airgap:validate` and `airgap:deploy`** with `E_UNKNOWN_KEY`, its name and the
+  nearest known keys. Run `airgap:validate` before the upgrade: a line that has been misspelt for long shows up now.
+  It stops only for a name that is close to a key and that nothing can use. Any other unknown name is a notice, and
+  variables that skopeo, helm and similar tools read are not mentioned ([rules](deploy.md#unknown-keys)).
+- No key is added, and nothing is ingested again. To go back, deploy the release before from its own workspace: everything
+  above goes with it, and nothing stored has to be undone. That release does not wait for these pods, which may finish
+  answers for 5 minutes more: if its rollout, smoke test or `airgap:prove` fails in that time, run it again.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-23 limits.yaml for limits without a key
 
 Some limits were constants of the release, so a site that reached one had to wait for the next release.

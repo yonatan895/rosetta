@@ -26,8 +26,9 @@ from pathlib import Path
 import yaml
 
 try:
-    from scripts.airgap import operator_keys
+    from scripts.airgap import model_config, operator_keys
 except ModuleNotFoundError:
+    import model_config  # type: ignore[no-redef]
     import operator_keys  # type: ignore[no-redef]
 
 DEPLOYMENT, CONTAINER = "rag-agent", "agent"
@@ -114,6 +115,7 @@ def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str
     for model in source.get("disabled", ()):
         lines.append(f"Model {model['id']}: {model['label']} (enabled: false; its settings are checked and it is not served"
                      + (f"; the default is {next(iter(models))} instead)" if model["id"] == source["first"] else ")"))
+    lines += [f"    WARNING: {said}" for said in model_config.disabled_window_warnings(os.environ)]
     if live is None:
         return [*lines, "    Against the running release: none is running, or it was not read (dry run)"]
     before = served_models(live)

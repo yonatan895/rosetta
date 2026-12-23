@@ -39,7 +39,7 @@ from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.ports import ZoweMCP
 from rosetta.retrieve.screen import screen_query
 from rosetta.tracing import bind_module_tracer
-from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE, MVS_QUALIFIER
+from rosetta.zos_names import BATCH_JOB_ID, MVS_DSN_MAX, MVS_NAME_RE, MVS_QUALIFIER
 
 if TYPE_CHECKING:
     from rosetta.config import Settings
@@ -49,7 +49,7 @@ log = logging.getLogger("agent")
 tracer = trace.get_tracer("rosetta.agent")
 bind_module_tracer(__name__, "tracer", "rosetta.agent")
 
-_JOB_ID_RE = re.compile(r"\bJOB\d{5}\b", re.IGNORECASE)
+_JOB_ID_RE = re.compile(rf"\b{BATCH_JOB_ID}\b", re.IGNORECASE)
 _JES_WORD_RE = re.compile(r"\bJES\b", re.IGNORECASE)
 _DATASET_RE = re.compile(r"'([A-Z0-9.@$#()]{2,60})'", re.IGNORECASE)
 # Bare uppercase names need two dots ("V2R5", "1.2" are version noise), or one
@@ -918,9 +918,9 @@ def observe_docs_question(
 # again, and the DD of a job log against its own two.
 JOB_TOOLS: tuple[str, ...] = ("job_status", "jes_spool_read")
 JOB_LOG_DDS: tuple[str, ...] = ("JESMSGLG", "JESYSMSG")
-_EXACT_JOB_ID_RE = re.compile(r"JOB[0-9]{5,7}")
+_EXACT_JOB_ID_RE = re.compile(BATCH_JOB_ID)
 _JES_NAME_RE = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
-_JOB_LOG_TARGET_RE = re.compile(r"(JOB[0-9]{5,7})\((JESMSGLG|JESYSMSG)\)")
+_JOB_LOG_TARGET_RE = re.compile(rf"({BATCH_JOB_ID})\((JESMSGLG|JESYSMSG)\)")
 
 
 def _exact(pattern: re.Pattern[str], value: object) -> str | None:
@@ -929,8 +929,8 @@ def _exact(pattern: re.Pattern[str], value: object) -> str | None:
 
 def job_target(tool: str, args: object) -> str | None:
     """The canonical target of a permitted job tool call, else None: `job_status` with exactly a
-    job id (`JOBnnnnn`) or exactly a job name and owner (`NAME/OWNER`); `jes_spool_read` with
-    exactly a job id and a DD name of the two (`JOBnnnnn(JESMSGLG)`). Nothing is trimmed,
+    job id (`JOBnnnnn` or `Jnnnnnnn`) or exactly a job name and owner (`NAME/OWNER`);
+    `jes_spool_read` with exactly a job id and a DD name of the two (`JOBnnnnn(JESMSGLG)`). Nothing is trimmed,
     unquoted or case-folded."""
     if not isinstance(args, dict):
         return None

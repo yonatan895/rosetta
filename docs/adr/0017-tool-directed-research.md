@@ -1886,7 +1886,7 @@ compared with one with it off before any default decision.
   pasting.
 - **Declared for this stage (proposed):** both are z/OS tools of D3's table,
   through the bridge's existing operations and scope (ADR-0012 D2, D7).
-  - `job_status`: exactly `{"job_id": <JOB and 5 to 7 digits>}` or exactly
+  - `job_status`: exactly `{"job_id": <JOB and 5 to 7 digits, or J and 7 digits>}` or exactly
     `{"job_name": <name>, "owner": <user id>}` (each 1 to 8 upper-case name
     characters). Target `JOBnnnnn` or `NAME/OWNER`.
   - `jes_spool_read`: exactly `{"job_id": <id>, "ddname": "JESMSGLG" or
@@ -1914,7 +1914,7 @@ compared with one with it off before any default decision.
   sent only while the tool is listed):
 
   ```text
-  - job_status: reads the status of one z/OS batch job (job name, job id, status and completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the jobs of that name and owner. Use it for a job named in the query, an excerpt or an observation. No wildcards, prefixes or partial names.
+  - job_status: reads the status of one z/OS batch job (job name, job id, status and completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 digits or J and 7 digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the jobs of that name and owner. Use it for a job named in the query, an excerpt or an observation. No wildcards, prefixes or partial names.
   - jes_spool_read: reads one log file of one z/OS batch job by its exact job id: JESMSGLG (the job log: start, end, completion and abend messages) or JESYSMSG (the system messages: allocations and step completion codes). Long logs come as their first and last lines. Arguments: {"job_id": "<exact upper-case job id>", "ddname": "JESMSGLG" or "JESYSMSG"}. Use it for a job id named in the query, an excerpt or an observation. No other spool file, wildcards or job names.
   ```
 
