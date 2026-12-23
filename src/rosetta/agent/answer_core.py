@@ -58,6 +58,7 @@ from rosetta.agent.chat_turn import (
     chat_body_chars as chat_body_chars,  # noqa: PLC0414 — preserve the existing helper import
 )
 from rosetta.agent.chat_turn import is_unsearchable_query, prepare_chat_turn
+from rosetta.agent.code_follow_up import SAME_CODE_LINE, is_code_follow_up, repeats_previous_code
 from rosetta.agent.core_ports import (
     AnswerModel,
     IdentifierLookup,
@@ -631,6 +632,9 @@ class AnswerCoreOutput:
     excerpt_numbers_unsupplied: int = 0
     # With ANSWER_SCRIPT_CHECK_ENABLED: the check of the scripts, whose section ends `answer`.
     script_check: script_findings.ScriptFindings | None = None
+    # A change request answered with the previous answer's code (docs/agent.md#same-code): the
+    # transports say so above the answer (SAME_CODE_LINE). Never parsed or stored as text.
+    same_code: bool = False
 
 
 class CoreToken(TypedDict):
@@ -1158,9 +1162,11 @@ SUMMARY_CUT_LINE: Final = (
 _CUT_OFF_IN_HISTORY: Final = re.compile(
     rf"(?:\r?\n){{0,2}}^[ \t]*(?:{re.escape(CUT_OFF_LINE)}|{re.escape(SUMMARY_CUT_LINE)})[ \t]*(?=\r?$)",
     re.MULTILINE)
-# The line on a search by words alone, with the line ends after it: it stands before the answer.
-_WORD_SEARCH_ONLY_IN_HISTORY: Final = re.compile(
-    rf"^[ \t]*{re.escape(WORD_SEARCH_ONLY_LINE)}[ \t]*(?:(?:\r?\n){{1,2}}|\Z)", re.MULTILINE)
+# The lines on a search by words alone and on code that did not change, with the line ends after
+# them: they stand before the answer.
+_BEFORE_ANSWER_IN_HISTORY: Final = re.compile(
+    rf"^[ \t]*(?:{re.escape(WORD_SEARCH_ONLY_LINE)}|{re.escape(SAME_CODE_LINE)})[ \t]*(?:(?:\r?\n){{1,2}}|\Z)",
+    re.MULTILINE)
 
 
 # The ledger's stop line of a loop a cut planning call ended (LLM_LENGTH_RETRY_ENABLED), and the
@@ -1175,7 +1181,8 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
     """The messages a chat request sends, as every prompt is built from them. An assistant
     message loses each line that is exactly the agent's cut-off line (CUT_OFF_LINE) or its line on
     a shortened summary (SUMMARY_CUT_LINE), with the line ends before it, and its line on a search by
-    words alone (WORD_SEARCH_ONLY_LINE), which says nothing of a later turn's search, and states the ledger's plan_length stop line as the malformed_reply
+    words alone (WORD_SEARCH_ONLY_LINE) or on code that did not change (SAME_CODE_LINE), which say
+    nothing of a later turn, and states the ledger's plan_length stop line as the malformed_reply
     one, so neither text of length recovery reaches a prompt: a prompt holds what it held before
     them. Its excerpt numbers go back to the form the model wrote, without the words and the list
     that code added (`as_written`): the next model may have the option off. An assistant
@@ -1192,8 +1199,8 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
                 content = _CUT_OFF_IN_HISTORY.sub("", content)
                 if not content.strip():
                     continue
-            if WORD_SEARCH_ONLY_LINE in content:
-                content = _WORD_SEARCH_ONLY_IN_HISTORY.sub("", content)
+            if WORD_SEARCH_ONLY_LINE in content or SAME_CODE_LINE in content:
+                content = _BEFORE_ANSWER_IN_HISTORY.sub("", content)
                 if not content.strip():
                     continue
             if _PLAN_LENGTH_STOP in content:
@@ -1336,7 +1343,9 @@ async def execute_answer_core_stream(
     search_text = _search_text(input_data, settings)
     mode_text = _coding_text(input_data)
     spl = spl_mode_applies(mode_text, settings)
-    coding = not spl and coding_mode_applies(mode_text, settings)
+    earlier = (input_data.messages or [])[:-1] if input_data.is_chat else []
+    changes_code = not spl and is_code_follow_up(input_data.query, earlier, settings)
+    coding = not spl and (changes_code or coding_mode_applies(mode_text, settings))
     complexity = "complex" if (spl or coding) else _query_complexity(deps, search_text)
 
     observed = _from_observations(input_data, settings, hits)
@@ -1466,6 +1475,8 @@ async def execute_answer_core_stream(
     )
     if retry or _cut_off(output):
         output = replace(output, length_retry=retry, cut_off=_cut_off(output))
+    if changes_code and output.finish_reason == "stop" and repeats_previous_code(call.text, earlier):
+        output = replace(output, same_code=True)
     if (settings.answer_script_check_enabled and coding and output.script
             and output.finish_reason == "stop" and not output.parsed.abstained
             and (found := await _check_scripts(call.text)) is not None):

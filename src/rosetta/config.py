@@ -694,9 +694,9 @@ class Settings(BaseSettings):
     # Abuse-only body cap; the Pipe valve MAX_BODY_CHARS must carry the same value.
     chat_max_body_chars: int = Field(default=131072, ge=1000, le=1048576)
     chat_max_turns: int = Field(default=10, ge=1, le=200)
-    # Characters kept of each prior chat message; chat_max_body_chars refuses a longer request
-    # first.
-    chat_max_prior_turn_chars: int = Field(default=4000, ge=200, le=200_000)
+    # Characters kept of each prior chat message while the prompt fits the window
+    # (docs/agent.md#earlier-messages); chat_max_body_chars refuses a longer request first.
+    chat_max_prior_turn_chars: int = Field(default=60_000, ge=200, le=200_000)
     # Chat auto-compact (docs/agent.md#chat-auto-compact): the chat is sent whole until an answer's
     # prompt reaches this many tokens, then its older part becomes a summary. 0 = off. It replaces
     # the two caps above and raises the chat's body limit (chat_body_limit).

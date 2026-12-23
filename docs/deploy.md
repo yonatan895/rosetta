@@ -6358,7 +6358,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `request.token_count` | `LLM_TOKEN_COUNT_SOURCE` | tokenize, completion_usage, auto, estimate | auto |
 | `request.large_prompt_budget` | `LLM_LARGE_PROMPT_BUDGET_ENABLED` | true, false | false |
 | `history.turns` | `CHAT_MAX_TURNS` | 1 to 200 | 10 |
-| `history.turn_chars` | `CHAT_MAX_PRIOR_TURN_CHARS` | 200 to 200000 | 4000 |
+| `history.turn_chars` | `CHAT_MAX_PRIOR_TURN_CHARS` | 200 to 200000 | 60000 |
 | `evidence.hits` | `ANSWER_HIT_LIMIT` | 1 to 100 | 16 |
 | `evidence.per_manual` | `RETRIEVE_MAX_CHUNKS_PER_DOC` | 1 to 100 | 5 |
 | `evidence.select_candidates` | `ANSWER_SELECT_CANDIDATES` | 2 to 100 | 40 |
@@ -6657,7 +6657,7 @@ behaviour before this change.
 | Setting | Before | Now | Old behaviour |
 |---|---|---|---|
 | `CHAT_FOLLOWUP_ANCHOR_ENABLED` | false | true | `CHAT_FOLLOWUP_ANCHOR_ENABLED=false` |
-| `CHAT_MAX_PRIOR_TURN_CHARS` | 1000 | 4000 | `CHAT_MAX_PRIOR_TURN_CHARS=1000` |
+| `CHAT_MAX_PRIOR_TURN_CHARS` (60000 since the [later change](#default-change-earlier-messages)) | 1000 | 4000 | `CHAT_MAX_PRIOR_TURN_CHARS=1000` |
 | `LLM_TOKEN_COUNT_SOURCE` | `tokenize` | `auto` | `LLM_TOKEN_COUNT_SOURCE=tokenize` |
 | `OPENWEBUI_RATINGS_ENABLED` (chart `openwebui.ratings.enabled`) | off (no `airgap.env` key) | follows `FEEDBACK_ENABLED` | `OPENWEBUI_RATINGS_ENABLED=false` |
 | `LLM_MAX_MODEL_LEN` (ceiling 131072 -> 262144) | 32768 | 262144 | the served window, e.g. `LLM_MAX_MODEL_LEN=32768` |
@@ -6684,6 +6684,20 @@ behaviour before this change.
   `OPENWEBUI_RATINGS_ENABLED=true` without `FEEDBACK_ENABLED=true` is refused
   (mapper and chart). Ratings have not yet run on a live Open WebUI
   ([status](agent.md#openwebui-ratings)).
+
+<a id="default-change-earlier-messages"></a>
+### Default change: earlier chat messages up to 60,000 characters
+
+| Setting (chart `models.reasoning.*`) | Before | Now | Old behaviour |
+|---|---|---|---|
+| `CHAT_MAX_PRIOR_TURN_CHARS` (`chatMaxPriorTurnChars`; `history.turn_chars` in `models.yaml`) | 4000 | 60000 | `CHAT_MAX_PRIOR_TURN_CHARS=4000` |
+
+A script of an earlier turn reaches the next question whole when the window has room for it, so the
+model can correct the code it wrote; otherwise it is shortened, with a mark, never below the 4,000
+characters sent before. A site that sets the key keeps its value. An answer that fitted before still
+fits ([earlier messages](agent.md#earlier-messages)). What it costs: longer prompts in long chats,
+so a later first word where the model server does not reuse the chat's beginning, and on a window of
+32k or 64k some extra prompt counts.
 
 <a id="default-changes-1368"></a>
 ### Default changes: candidate selection and neighbour expansion on
@@ -6740,7 +6754,7 @@ the new default; the last column restores the behaviour before this change.
 condensation). The chat history caps `CHAT_MAX_TURNS` and
 `CHAT_MAX_PRIOR_TURN_CHARS` map to `models.reasoning.chatMaxTurns` and
 `chatMaxPriorTurnChars`; unset renders neither variable, so the pod keeps the
-application defaults (10 and 4000; 1000 before the [default changes](#default-changes-1274)). `CHAT_FOLLOWUP_ANCHOR_ENABLED` maps to
+application defaults (10 and 60000; 4000 before the [default change](#default-change-earlier-messages)). `CHAT_FOLLOWUP_ANCHOR_ENABLED` maps to
 `models.reasoning.followupAnchorEnabled` and renders only when set; unset keeps
 the application default, on since the [default changes](#default-changes-1274). The
 [site tunable](#site-tunables) `CHAT_FOLLOWUP_TOPIC_ENABLED` (`true`/`false`, unset: off)

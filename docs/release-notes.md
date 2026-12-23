@@ -3474,4 +3474,31 @@ after the table.
   `SITE_EVAL_ARMS` ([deploy](deploy.md#near-passages)).
 - To go back, take the key out and deploy.
 
+## 2026-12-23 A chat keeps its earlier scripts whole, and "fix it" is a request about the code
+
+**A default changes: `CHAT_MAX_PRIOR_TURN_CHARS` is 60000, not 4000.** It is how much of each earlier chat message the
+model is sent. At 4,000 characters a longer script reached the next question without its end, so the model could not correct it
+and often returned it unchanged.
+
+- **To keep the old behaviour** set `CHAT_MAX_PRIOR_TURN_CHARS=4000` in `airgap.env` (or `history.turn_chars: 4000` for one
+  model in `models.yaml`) and deploy. A site that sets the key already keeps its value. With `CHAT_COMPACT_AT_TOKENS` set the key
+  has no effect, as before.
+- No question is refused and no earlier message is left out because of it: when the window has no room, the longest messages are
+  cut first, around their code and with a mark, and never below the 4,000 characters sent before
+  ([the rule](agent.md#earlier-messages)). The request-size limit of 131,072 characters stays.
+- Long chats send longer prompts, so the first word can come later. On a window of 32k or 64k some questions need a few more
+  prompt counts. Search and tool planning are the same.
+
+Two more changes need no key:
+
+- After an answer or a message with a script or program, "fix it", "line 120 gives ASMA044E", "still the same error" or "add error
+  handling" now gets the coding instructions and the higher reasoning effort, as "fix the script" did
+  ([code follow-ups](agent.md#code-follow-ups)). A question about something else does not, and an operator command or a single
+  statement in an answer is no program. Hebrew messages are read this way only
+  with `QUERY_HEBREW_MARKERS_ENABLED=true`. `ANSWER_CODING_MODE_ENABLED=false` turns it off with the rest of coding mode.
+- When such a request is answered with exactly the code of the previous answer, the reader is told "The code below is the same as
+  in the previous answer." In Open WebUI it opens the status above the answer when the answer has ended; a buffered
+  `/v1/chat` response has it as its first line; both carry `same_code: true` ([rule](agent.md#same-code)).
+- To see it: paste a script of more than 4,000 characters, ask for a change near its end, then write "fix it".
+
 Nothing is removed from the extension surface.

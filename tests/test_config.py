@@ -481,7 +481,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "chat_followup_topic_enabled": False,
     "chat_max_body_chars": 131072,
     "chat_max_turns": 10,
-    "chat_max_prior_turn_chars": 4000,
+    "chat_max_prior_turn_chars": 60_000,
     "chat_images_enabled": False,  # off until the site's --probe-image passes
     "chat_image_max_bytes": 5242880,
     "chat_image_max_count": 3,

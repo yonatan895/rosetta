@@ -2949,7 +2949,7 @@ sh scripts/airgap/prove.sh   # last line: "PROVED ..." under its receipt, or "NO
   | Setting | New default | Keep the old behaviour |
   |---|---|---|
   | Follow-up anchoring: an identifier-free follow-up is also searched as the previous user message | on | `CHAT_FOLLOWUP_ANCHOR_ENABLED=false` |
-  | Characters kept of each prior chat message | 4000 | `CHAT_MAX_PRIOR_TURN_CHARS=1000` |
+  | Characters kept of each prior chat message, as far as the window has room | 60000 (was 4000, and 1000 before that; [deploy.md](deploy.md#default-change-earlier-messages)) | `CHAT_MAX_PRIOR_TURN_CHARS=4000` |
   | Prompt count source | `auto` | `LLM_TOKEN_COUNT_SOURCE=tokenize` |
   | Open WebUI ratings | on wherever the feedback store is on (`FEEDBACK_ENABLED=true`; the store stays opt-in) | `OPENWEBUI_RATINGS_ENABLED=false` |
   | Prompt window (`LLM_MAX_MODEL_LEN`) | 262144 (was 32768) | the served window, e.g. `LLM_MAX_MODEL_LEN=32768` |

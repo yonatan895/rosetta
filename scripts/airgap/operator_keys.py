@@ -685,7 +685,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         model_field="history.turns", lifecycle="capacity",
     ),
     OperatorKey(
-        "CHAT_MAX_PRIOR_TURN_CHARS", _SEC_CHAT, "int", 4000,
+        "CHAT_MAX_PRIOR_TURN_CHARS", _SEC_CHAT, "int", 60000,
         "Maximum characters kept per prior chat message (200..200000).",
         _EX_CHART, helm_path="models.reasoning.chatMaxPriorTurnChars",
         chart_env=("CHAT_MAX_PRIOR_TURN_CHARS",), min_value=200, max_value=200000,
