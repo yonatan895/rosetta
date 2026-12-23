@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 
+from rosetta import limits
 from rosetta.agent.answer import is_model_timeout
 from rosetta.agent.answer_research import (
     StepNotes,
@@ -75,6 +76,9 @@ from rosetta.agent.prompt_frames import (
     observation_markers,
 )
 from rosetta.agent.source_result import Shortfall, shortfall
+from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
+from rosetta.agent.splunk_explore import ExploreLines, explore_line, explore_target
+from rosetta.agent.splunk_explore import offered as explore_offered
 from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TEMPLATES
 from rosetta.agent.splunk_tool import (
@@ -112,13 +116,14 @@ log = logging.getLogger(__name__)
 
 # Ceilings (ADR-0017 D2 as amended 2026-12-09, 2026-12-16 and 2026-12-22); the Settings default below each.
 # A refused or failed call counts; step 0 is a z/OS call and not a planning call. The ordinary
-# read path keeps its own 2 (live_state.MAX_TOOL_CALLS). Per source: z/OS reads at most 6,
-# Splunk searches at most 4 and GitLab reads at most 6, together at most 12 source calls per
-# request, step 0 included. Each call after step 0 takes a planning call, so the 12 planning
-# calls bound a turn first unless step 0 read.
-MAX_PLANNING_CALLS: Final = 12
-MAX_SOURCE_CALLS: Final = 12
-SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 6, "splunk": 4, "gitlab": 6})
+# read path keeps its own 2 (live_state.MAX_TOOL_CALLS). Per source: z/OS reads at most 20,
+# Splunk searches at most 8 and GitLab reads at most 12, together at most 30 source calls per
+# request, step 0 included. Each is what a site may set; a Setting holds the value of a turn
+# (`tool_research_max_source_calls` that of the total). At one read per step each call after
+# step 0 takes a planning call, so the planning calls bound a turn first unless step 0 read.
+MAX_PLANNING_CALLS: Final = 30
+MAX_SOURCE_CALLS: Final = 30
+SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 20, "splunk": 8, "gitlab": 12})
 # What one question may read when a member is read with the members it uses, each counted, whatever the
 # Settings allow (ADR-0017 S34): z/OS reads, and live reads of every source together.
 ZOS_READS_MAX: Final = 20
@@ -203,11 +208,12 @@ SOURCES: Final[Mapping[str, Source]] = MappingProxyType({
     ),
 })
 
-# Fixed lengths of what a planning prompt shows (ADR-0017 D2).
-PLAN_MAX_EXCERPTS: Final = 8
-PLAN_EXCERPT_CHARS: Final = 1000
+# Fixed lengths of what a planning prompt shows (ADR-0017 D2), three of them limits a site may
+# change (limits.py).
+PLAN_MAX_EXCERPTS: Final = limits.held("plan.excerpts", 8)
+PLAN_EXCERPT_CHARS: Final = limits.held("plan.excerpt_chars", 1000)
 PLAN_LABEL_CHARS: Final = 200
-PLAN_OBSERVATION_CHARS: Final = 4000
+PLAN_OBSERVATION_CHARS: Final = limits.held("reads.planner_chars", 4000)
 # Margin kept on top of the answer reserve, so a wait cut at the bound still returns
 # with the whole reserve left.
 RESERVE_GUARD_S: Final = 1.0
@@ -642,6 +648,9 @@ def validated_target(
     tool, args = action.tool, action.args
     if tool is None or args is None or tool not in catalogue or tool not in SOURCE_TOOLS:
         return "unknown_tool"
+    if tool == SPLUNK_EXPLORE:
+        canonical = explore_target(args, splunk_offers)
+        return "invalid_arguments" if canonical is None else (tool, canonical)
     if SOURCE_TOOLS[tool] == "splunk":
         # A template the deployment offers and its parameters by closed grammars, in the
         # canonical form the reader and the repeated-action check use (splunk_tool).
@@ -685,6 +694,7 @@ CATALOGUE_EMPTY_REASONS: Final[tuple[str, ...]] = (
     "bridge_tools_unreadable",  # a z/OS tool listed and the bridge's tools/list not read
     "zos_tool_not_registered",  # a listed z/OS tool the bridge does not register
     "no_splunk_template",  # splunk_search listed and no template listed for the agent (or unread)
+    "no_splunk_catalogue",  # splunk_explore listed and the gateway holds no catalogue (or one unread)
     "gitlab_tool_not_listed",  # a listed GitLab tool the gateway does not list for the agent (or unread)
 )
 
@@ -708,8 +718,12 @@ def start_catalogue_with_reason(
         return (), "bridge_tools_unreadable"
     if bridged and any(name not in (registered or ()) for name in bridged):
         return (), "zos_tool_not_registered"
-    if any(SOURCE_TOOLS[name] == "splunk" for name in listed) and not splunk_offers:
+    explore = explore_offered(splunk_offers or ())
+    if any(SOURCE_TOOLS[name] == "splunk" and name != SPLUNK_EXPLORE for name in listed) and all(
+            offer is explore for offer in splunk_offers or ()):
         return (), "no_splunk_template"
+    if SPLUNK_EXPLORE in listed and explore is None:
+        return (), "no_splunk_catalogue"
     gitlab = [name for name in listed if SOURCE_TOOLS[name] == "gitlab"]
     if gitlab and (gitlab_schemas is None or any(name not in gitlab_schemas for name in gitlab)):
         return (), "gitlab_tool_not_listed"
@@ -828,7 +842,8 @@ def build_plan_messages(
         sections.append(site_map)
     sections.append("Tools:\n" + "\n".join(
         tool_lines[name] if name in tool_lines
-        else tool_line(splunk_offers) if name == "splunk_search"
+        else tool_line(splunk_offers) if name == SPLUNK_TEMPLATES
+        else explore_line(splunk_offers) if name == SPLUNK_EXPLORE
         else GITLAB_TOOL_LINES.get(name) or _TOOL_LINES[name]
         for name in catalogue
     ))
@@ -1108,7 +1123,7 @@ async def run_tool_research(
     was wrong (`tool_guidance.Guidance`). A step that made no call for a reason in `REPLANNED`
     and a request its source refused before anything was sent each take one of the turn's
     `CORRECTIONS_MAX` corrections: the loop goes on, and the request takes no place under its
-    source's own ceiling, only under `MAX_SOURCE_CALLS`. This takes the replan key's place.
+    source's own ceiling, only under the total. This takes the replan key's place.
     With a site map (`rosetta.site_map`) its entries that fit stand right after the query, and a
     request for a kind of library, or for a name only a manual gives, is placed on the site's
     own library before it is checked (`Guidance.placed`). `said` are the user's own messages of the
@@ -1133,13 +1148,16 @@ async def run_tool_research(
         guide = Guidance(settings, catalogue, searched, splunk_offers,
                          min(MAX_READS_PER_STEP, settings.tool_research_reads_per_step), said)
 
-    site_lines = SiteLines(splunk_offers)
+    site_lines, explore_lines = SiteLines(splunk_offers), ExploreLines(splunk_offers)
 
     def _finish(stop_reason: ToolStopReason) -> ToolLedger:
         notes.ended()
         note_stop(stop_reason)
         if (shorter := site_lines.shortened()) is not None:
             log.warning(json_log(turn_id(), "tool_research_splunk_templates_do_not_fit",
+                                 window=settings.llm_max_model_len, **shorter))
+        if (shorter := explore_lines.shortened()) is not None:
+            log.warning(json_log(turn_id(), "tool_research_splunk_explore_does_not_fit",
                                  window=settings.llm_max_model_len, **shorter))
         first_read = guide.first_read(observations[0 if step0 is None else 1:]) if guide is not None else None
         note_first_read(first_read)
@@ -1165,6 +1183,7 @@ async def run_tool_research(
 
     max_steps = min(MAX_PLANNING_CALLS, settings.tool_research_max_steps)
     ceilings = {source: lane.most(settings) for source, lane in SOURCES.items() if lane.lane == "read"}
+    most_calls = min(MAX_SOURCE_CALLS, settings.tool_research_max_source_calls)
     max_searches = SOURCES["manuals"].most(settings)
     # Reads one planning reply may name. At 1 the reply forms, the prompt and every call are
     # as before; above it the reads of a step run at the same time, each one after the first
@@ -1224,7 +1243,7 @@ async def run_tool_research(
             return "packed_cap" if _room() <= 0 else None
         reads_ahead = sum(count for name, count in ahead.items() if SOURCES[name].lane == "read")
         if (calls[source] + ahead.get(source, 0) >= ceilings[source]
-                or sum(calls.values()) + unsent + reads_ahead >= MAX_SOURCE_CALLS
+                or sum(calls.values()) + unsent + reads_ahead >= most_calls
                 or source == "zos" and calls["zos"] + members_read + ahead.get("zos", 0) >= ZOS_READS_MAX
                 or sum(calls.values()) + unsent + members_read + reads_ahead >= LIVE_READS_MAX):
             return "source_call_limit"
@@ -1477,8 +1496,12 @@ async def run_tool_research(
         # does not fit, the prompt without them (at most one more count, never started once the
         # stage's time is spent). With none, the one prompt as before. Then the lines that can be
         # shorter are (`tool_lines`), so that no list of templates costs a step its prompt either.
-        forms = {SPLUNK_TEMPLATES: [form.line for form in site_lines.forms(searched, observations)]
-                 } if SPLUNK_TEMPLATES in offered else {}
+        # The general search stands first: it is shortened, and left out, before the templates are.
+        forms: dict[str, Sequence[Callable[[], str]]] = {}
+        if SPLUNK_EXPLORE in offered:
+            forms[SPLUNK_EXPLORE] = explore_lines.forms()
+        if SPLUNK_TEMPLATES in offered:
+            forms[SPLUNK_TEMPLATES] = [form.line for form in site_lines.forms(searched, observations)]
         try:
             async with asyncio.timeout(remaining):
                 chosen = await tool_lines.choose(forms, *(
@@ -1488,7 +1511,9 @@ async def run_tool_research(
         if chosen is None:
             return _bound("prompt_budget")
         messages = chosen.messages
-        if forms:
+        if SPLUNK_EXPLORE in forms:
+            explore_lines.sent(chosen.forms[SPLUNK_EXPLORE])
+        if SPLUNK_TEMPLATES in forms:
             site_lines.sent(chosen.forms[SPLUNK_TEMPLATES])
         remaining = _left()
         if remaining <= 0:

@@ -12,9 +12,11 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 from collections.abc import Iterable
 from typing import Final
 
+from rosetta import limits
 from rosetta.config import Settings
 
 # The Settings whose value can change what a successful answer rests on or says, also only when a
@@ -53,7 +55,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "research_max_packed_excerpts", "research_plan_max_excerpts",
     "research_plan_excerpt_chars", "research_plan_max_tokens", "research_select_enabled",
     "tool_research_enabled", "tool_research_tools", "tool_research_max_steps",
-    "tool_research_max_zos_calls", "tool_research_listing_rows", "tool_research_max_searches",
+    "tool_research_max_zos_calls", "tool_research_max_source_calls", "tool_research_listing_rows", "tool_research_max_searches",
     "tool_research_without_excerpts_enabled",
     "tool_research_plan_max_tokens", "tool_research_plan_effort", "llm_tools", "llm_modes",
     "tool_research_earlier_reads_enabled", "tool_research_earlier_reads_max",
@@ -157,8 +159,11 @@ def unclassed_settings(names: Iterable[str]) -> list[str]:
 
 def answer_settings_digest(settings: Settings) -> str:
     """12 hex characters over the effective values of ANSWER_SETTINGS, defaults included, so a
-    release that changes a default or adds a counted Setting gives a new digest too."""
+    release that changes a default or adds a counted Setting gives a new digest too. A changed limit
+    of limits.yaml that is no Setting counts as well; without one the digest is of the Settings alone."""
     values = {name: getattr(settings, name) for name in ANSWER_SETTINGS}
+    values |= {name: value for name, value in limits.changed("agent", os.environ).items()
+               if limits.BY_NAME[name].env["agent"].lower() not in Settings.model_fields}
     # One request form has one digest, however the deployment spells its JSON.
     with contextlib.suppress(ValueError):
         values["llm_extra_body"] = json.loads(settings.llm_extra_body or "{}")

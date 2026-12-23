@@ -48,6 +48,9 @@ metadata:
     app: {{ $name }}
 spec:
   replicas: 1
+  {{- with include "rosetta.progressDeadline" (dict "ctx" $ "own" 0) }}
+  progressDeadlineSeconds: {{ . }}
+  {{- end }}
   strategy:
     type: Recreate
   selector:
@@ -129,6 +132,9 @@ spec:
                 secretKeyRef:
                   name: {{ $.Values.toolResearch.gitlab.secretName }}
                   key: agent-secret
+            {{- end }}
+            {{- with include "rosetta.limitsEnv" (dict "pod" (printf "%sGateway" $g.name) "ctx" $) }}
+            {{- trim . | nindent 12 }}
             {{- end }}
           readinessProbe:
             httpGet:

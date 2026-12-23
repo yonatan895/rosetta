@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import ClassVar
 
+from rosetta.agent import splunk_explore
 from rosetta.agent.gateway_client import GatewayCallError, GatewayClient
 from rosetta.agent.source_result import utc_now
 from rosetta.agent.splunk_tool import (
@@ -35,6 +36,8 @@ async def search(
     does not parse back, or no client, is `denied` with no call; a failed call is its fixed
     outcome with no rows. A site template is called by its own name with its parameters, window
     and rows; its observation names the template and the window only (ADR-0017 S13)."""
+    if splunk_explore.is_explore_target(target):
+        return await _explore(gateway, offers, target, tag, timeout_s)
     days = target_days(target)
     parsed = parse_target(target, offers)
     if parsed is None or gateway is None:
@@ -48,3 +51,18 @@ async def search(
     lag = offer.lag_s if isinstance(offer, SiteOffer) and offer.lags_into(arguments["latest"]) else None
     counted = isinstance(offer, SiteOffer) and offer.counts_indexed
     return observation_from_result(target, days, result, lag, counted)
+
+
+async def _explore(
+    gateway: SplunkGateway | None, offers: Sequence[SplunkOffer], target: str, tag: str,
+    timeout_s: float,
+) -> SplunkObservation:
+    """One general search: the request of the canonical target, as the gateway's one argument."""
+    request = splunk_explore.request_of(target, offers)
+    if request is None or gateway is None:
+        return splunk_explore.failed(target, "invalid_arguments")
+    try:
+        result = await gateway.call(splunk_explore.TOOL, {"request": request}, tag, timeout_s)
+    except GatewayCallError as exc:
+        return splunk_explore.failed(target, exc.code, utc_now())
+    return splunk_explore.observation_from_result(target, result)

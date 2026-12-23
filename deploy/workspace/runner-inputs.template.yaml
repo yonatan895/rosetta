@@ -1,0 +1,84 @@
+# The read-only volume of the runner job pods, and the pod that fills it once
+# (docs/runbooks/gitlab-pipeline.md, section 3 has the commands). It holds the release's Task archive
+# and the BM25 cache, no secret. Delete the pod when it is filled; the claim stays.
+#   oc process --local -f runner-inputs.template.yaml --param-file=ci.env --ignore-unknown-parameters | oc apply -f -
+#   oc delete pod mfr-runner-inputs -n <CI_NAMESPACE> --ignore-not-found
+apiVersion: template.openshift.io/v1
+kind: Template
+metadata:
+  name: mfr-runner-inputs
+  annotations:
+    description: Read-only inputs of the GitLab runner job pods, and the pod that fills them.
+parameters:
+  - name: CI_NAMESPACE
+    description: The CI namespace, where the runner job pods run.
+    required: true
+  - name: DEVKIT_REPOSITORY
+    description: Dev kit image repository in the site registry (<registry>/<path>, no tag or digest).
+    required: true
+  - name: DEVKIT_DIGEST
+    description: Dev kit image manifest digest (sha256:<64 lowercase hex>).
+    required: true
+  - name: PULL_SECRET
+    description: The CI namespace's pull-only robot Secret (kubelet image pulls only).
+    required: true
+  - name: RUNNER_INPUTS_STORAGE_CLASS
+    description: Storage class of the claim; NFS is fine, the files are only read.
+    required: true
+  - name: RUNNER_INPUTS_ACCESS_MODE
+    description: >-
+      ReadWriteMany, so that job pods on every node can mount it. ReadWriteOnce works only while all job
+      pods run on one node.
+    value: ReadWriteMany
+objects:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: mfr-runner-inputs
+      namespace: ${CI_NAMESPACE}
+    spec:
+      accessModes: ["${RUNNER_INPUTS_ACCESS_MODE}"]
+      storageClassName: ${RUNNER_INPUTS_STORAGE_CLASS}
+      resources:
+        requests:
+          storage: 1Gi
+  - apiVersion: v1
+    kind: Pod
+    metadata:
+      name: mfr-runner-inputs
+      namespace: ${CI_NAMESPACE}
+    spec:
+      # No serviceAccountName: the default account, which every namespace has. The pod gets no token.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: ${PULL_SECRET}
+      restartPolicy: Never
+      activeDeadlineSeconds: 3600
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fill
+          image: ${DEVKIT_REPOSITORY}@${DEVKIT_DIGEST}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "-c", "trap 'exit 0' TERM INT; while :; do sleep 60 & wait $!; done"]
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests: {cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi, ephemeral-storage: 256Mi}
+          volumeMounts:
+            - name: inputs
+              mountPath: /opt/mfr-inputs
+      volumes:
+        - name: inputs
+          persistentVolumeClaim:
+            claimName: mfr-runner-inputs

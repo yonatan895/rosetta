@@ -52,6 +52,7 @@ from rosetta.mcp.backend import (
     ZosBackendError,
     parse_zos_backend,
 )
+from rosetta.mcp.directory import LISTING_MAX_LINES
 from rosetta.mcp.logon_screen import (
     PASSWORD_WORDS,
     VALUE_CARDS,
@@ -426,6 +427,8 @@ class FTPConfig:
     spool_stream_max_s: float = SPOOL_STREAM_DEFAULT_S
     # FTP sessions this process may have open at once (MCP_FTP_MAX_SESSIONS); 0: no limit.
     max_sessions: int = 0
+    # Lines of one library's directory a member listing reads (zos.max_listing_lines, limits.py).
+    listing_max_lines: int = LISTING_MAX_LINES
     # A tools/call's total deadline from its arrival (MCP_FTP_CALL_TIMEOUT_S): the agent's z/OS
     # read timeout, so the bridge stops when its reader has stopped waiting (`CallDeadline`).
     # None (unset): no total deadline, as a bridge that does not know its agent's wait must not

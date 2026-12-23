@@ -14,7 +14,7 @@ from typing import NamedTuple
 NAMES = ("low", "medium", "high")
 EFFORTS = ("quick", "standard", "thorough")  # a request's reasoning_depth words
 FIELDS = ("model", "effort", "plan_steps")
-PLAN_STEPS_MAX = 12  # TOOL_RESEARCH_MAX_STEPS's own ceiling
+PLAN_STEPS_MAX = 30  # TOOL_RESEARCH_MAX_STEPS's own ceiling
 
 
 class Level(NamedTuple):

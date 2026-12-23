@@ -3386,7 +3386,7 @@ def test_zos_tool_and_prefix_rules_are_the_bridges_own():
 TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
 TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log, member_list, job_status, jes_spool_read (ADR-0017 D3); "
+                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore (ADR-0017 D3); "
                    "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read, member_list, job_status or jes_spool_read without "
                    "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
@@ -4067,6 +4067,16 @@ def test_validate_builds_a_templates_lines_as_the_agent_writes_them(monkeypatch)
     assert offer.short_line() == "  - own_000: Jobs of vol. 3, e.g. PAYROLL, with a CPU share above 0.5."
 
 
+def _with_catalogue(**system: object) -> dict:
+    """A gateway file whose general search has one source; `system` changes that source's one field."""
+    doc = _marked_doc(1)
+    doc["backend"]["catalogue"] = {"time_zone": "EST5EDT,M3.2.0,M11.1.0", "sources": {"steps": {
+        "about": "Steps.", "index": doc["backend"]["allowed_indexes"][0], "select": {"sourcetype": ["demo:steps"]},
+        "events_per_day": 1000, "kept_days": 30, "system_field": "system",
+        "fields": {"system": {"splunk_name": "SYS", "kind": "name", "open": True, "indexed": True, **system}}}}}
+    return doc
+
+
 def test_validate_refuses_each_file_the_gateway_refuses_to_start_with_and_names_the_template(tmp_path):
     """Kills: a file that passes validate and then stops the gateway, which takes Splunk down for everybody."""
     from scripts.airgap import model_config
@@ -4090,6 +4100,9 @@ def test_validate_refuses_each_file_the_gateway_refuses_to_start_with_and_names_
                       (twice, "names must be unique: own_000"), (_marked_doc(1, lag_s=8 * 86400), f"{one}.lag_s"),
                       (_marked_doc(1, example=None), f"{one}.example"), (many, "a list of 1 to 256 templates"),
                       (slow, "backend.max_rows must be at most limits.max_rows"),
+                      (_with_catalogue(kind="text"), "backend.catalogue.sources.steps.system_field must name an open field of kind name"),
+                      (_with_catalogue(digits=4), "backend.catalogue.sources.steps.fields.system.digits is set only on a field of kind number"),
+                      (_with_catalogue(), None),
                       (_marked_doc(13), "at most 12 templates to the agent, and 13 are marked")):
         for template in doc["backend"]["templates"]:
             if template.get("example", 0) is None:
@@ -5288,3 +5301,30 @@ def test_the_research_start_up_rule_is_the_agents_over_rerank_candidates_batch_a
                 mismatches += model_config.research_mode_starts(
                     deadline, 30, rerank, timeout, candidates, batch) is not agent_starts
     assert (rows, mismatches) == (100, 0)
+
+
+def test_the_general_splunk_search_is_mapped_only_beside_the_fixed_one_and_with_a_catalogue(tmp_path):
+    lifted = {"ROUTE_TIMEOUT_S": "600", "TOOL_RESEARCH_DEADLINE_S": "301"}
+    both = {**lifted, "TOOL_RESEARCH_TOOLS": "splunk_search,splunk_explore"}
+    with pytest.raises(ValueError, match="names splunk_explore without a catalogue"):
+        _splunk_tool_config(tmp_path, **both)
+    doc = _smf_gateway_doc()
+    doc["backend"]["catalogue"] = _with_catalogue()["backend"]["catalogue"]
+    (tmp_path / "own.json").write_text(json.dumps(doc))
+    own = {"SPLUNK_GATEWAY_CONFIG_FILE": str(tmp_path / "own.json")}
+    assert _splunk_tool_config(tmp_path, **both, **own)["tools"] == ["splunk_search", "splunk_explore"]
+    with pytest.raises(ValueError, match="names splunk_explore without splunk_search"):
+        _splunk_tool_config(tmp_path, **lifted, **own, TOOL_RESEARCH_TOOLS="splunk_explore")
+
+
+def test_validate_says_when_the_general_splunk_search_may_not_fit_the_smallest_window(tmp_path):
+    from scripts.airgap import model_config
+
+    path = tmp_path / "gw.json"
+    path.write_text(json.dumps(_with_catalogue()))
+    env = {"SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_CONFIG_FILE": str(path), "SPLUNK_GATEWAY_AUTH_MODE": "bearer",
+           "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "splunk_search,splunk_explore"}
+    said = str(model_config.splunk_explore_size({**env, "LLM_MAX_MODEL_LEN": "131072"}))
+    assert "its catalogue holds 1 sources" in said and "WARNING" not in said
+    assert "WARNING: it may not fit" in str(model_config.splunk_explore_size({**env, "LLM_MAX_MODEL_LEN": "9216"}))
+    assert model_config.splunk_explore_size({**env, "TOOL_RESEARCH_TOOLS": "splunk_search"}) is None

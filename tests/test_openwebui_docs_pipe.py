@@ -390,6 +390,23 @@ def test_admin_valve_sets_the_cap():
         docs_pipe.Pipe.Valves(MAX_BODY_CHARS=0)
 
 
+def test_the_deployments_message_limit_replaces_the_stored_valve_and_is_named_at_load(monkeypatch, capsys):
+    """chat.message_max_chars of limits.yaml: a valve an admin stored earlier would keep the old limit."""
+    monkeypatch.setenv("RAG_CHAT_MAX_BODY_CHARS", "200000")
+    fresh = fresh_docs_pipe()
+    assert capsys.readouterr().out == '{"action": "limits_changed", "limits": ["chat.message_max_chars"]}\n'
+    pipe, fake = fresh.Pipe(), FakeAgent()
+    pipe.valves.MAX_BODY_CHARS = 131072
+    run_pipe(fake, pipe=pipe, messages=_messages(("user", "x" * 200_000)))
+    assert _body_chars(fake.bodies()[0]) == 200_000
+    refused, _ = run_pipe(fake, pipe=pipe, messages=_messages(("user", "x" * 200_001)))
+    assert refused == fresh.TOO_LONG.format(limit=200_000) and len(fake.requests) == 1
+    for bad in ("many", "500001", "999"):
+        monkeypatch.setenv("RAG_CHAT_MAX_BODY_CHARS", bad)
+        with pytest.raises(ValueError, match=r"^chat\.message_max_chars \(limits\.yaml\) must be a whole number from 1000 to 500000$"):
+            fresh_docs_pipe()
+
+
 
 _UNUSABLE = "Ask a question in plain text; attachments and images are not supported."
 # Open WebUI v0.13.4 add_file_context's text part (utils/middleware.py), spelled out.
@@ -1467,7 +1484,7 @@ def test_open_webui_pin_and_install_header():
     assert "requirements" not in fields
     imports = set(re.findall(r"^(?:from|import) (\w+)", source, flags=re.MULTILINE))
     # `os` reads only the chart's switches (tool research, state of play
-    # and the auto-compact threshold), the audit keys, the read secret, tool research's secret and the group statement's key;
+    # and the auto-compact threshold) and message limit, the audit keys, the read secret, tool research's secret and the group statement's key;
     # `hashlib` and `hmac` compute the audit tag, and with the others of the standard library
     # the group statement; `asyncio` keeps the time of a second call.
     assert imports <= {"__future__", "asyncio", "base64", "collections", "contextlib", "hashlib", "hmac", "json", "os", "re",
@@ -1476,7 +1493,7 @@ def test_open_webui_pin_and_install_header():
         "LEVELS_ENV", "REFERENCE_ENV", "IMAGES_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
         "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
-        "VALVE_ENCRYPTION_ENV", "COMPACT_ENV", "TURN_ENV"}
+        "VALVE_ENCRYPTION_ENV", "COMPACT_ENV", "MAX_BODY_CHARS_ENV", "TURN_ENV"}
     assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
 
 

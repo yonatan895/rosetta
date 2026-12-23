@@ -38,8 +38,10 @@ metadata:
   labels:
     app: {{ $jobName }}
 spec:
-  backoffLimit: {{ ternary 0 1 (not (empty $generations)) }}
-  activeDeadlineSeconds: 86400
+  {{- /* ingest.job_retries and ingest.job_deadline_s of limits.yaml; the generations Job takes neither. */}}
+  {{- $limits := dig "ingestJob" (dict) (.Values.limits | default dict) }}
+  backoffLimit: {{ ternary 0 (int64 (dig "INGEST_JOB_RETRIES" 1 $limits)) (not (empty $generations)) }}
+  activeDeadlineSeconds: {{ ternary 86400 (int64 (dig "INGEST_JOB_DEADLINE_S" 86400 $limits)) (not (empty $generations)) }}
   template:
     metadata:
       labels:
@@ -182,6 +184,9 @@ spec:
               value: /etc/gateway-ca/ca-bundle.crt
             {{- end }}
             {{- with include "rosetta.tunablesEnv" (dict "pod" "ingest" "ctx" $) }}
+            {{- trim . | nindent 12 }}
+            {{- end }}
+            {{- with include "rosetta.limitsEnv" (dict "pod" "ingest" "ctx" $) }}
             {{- trim . | nindent 12 }}
             {{- end }}
           resources:

@@ -369,7 +369,8 @@
         "read_job_log",
         "member_list",
         "job_status",
-        "jes_spool_read"
+        "jes_spool_read",
+        "splunk_explore"
        ]
       }
      },
@@ -478,7 +479,7 @@
       "plan_steps": {
        "type": "integer",
        "minimum": 1,
-       "maximum": 12,
+       "maximum": 30,
        "description": "Planning calls of one question at most, within TOOL_RESEARCH_MAX_STEPS."
       }
      }
@@ -505,7 +506,7 @@
       "plan_steps": {
        "type": "integer",
        "minimum": 1,
-       "maximum": 12,
+       "maximum": 30,
        "description": "Planning calls of one question at most, within TOOL_RESEARCH_MAX_STEPS."
       }
      }
@@ -532,7 +533,7 @@
       "plan_steps": {
        "type": "integer",
        "minimum": 1,
-       "maximum": 12,
+       "maximum": 30,
        "description": "Planning calls of one question at most, within TOOL_RESEARCH_MAX_STEPS."
       }
      }

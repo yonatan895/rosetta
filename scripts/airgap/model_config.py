@@ -18,10 +18,11 @@ from fractions import Fraction
 from urllib.parse import urlsplit
 
 try:
-    from scripts.airgap import tunables
+    from scripts.airgap import limits_file, tunables
 except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+    import limits_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
 
 REASONING_INTEGER_FIELDS = {
@@ -666,9 +667,10 @@ def _splunk_file():  # type: ignore[no-untyped-def]
     beside = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "src", "rosetta", "gateways")
     sys.path.append(beside)   # searched after the standard library, like the sibling modules above
     try:
+        import splunk_catalogue  # noqa: F401 - splunk_file asks for it by name when a file holds a catalogue
         import splunk_file
     except ModuleNotFoundError:
-        raise ValueError("the Splunk gateway's rules for its file (src/rosetta/gateways/splunk_file.py) are "
+        raise ValueError("the Splunk gateway's rules for its file (src/rosetta/gateways/splunk_file.py, splunk_catalogue.py) are "
                          "missing in this checkout") from None
     finally:
         sys.path.remove(beside)
@@ -1304,7 +1306,8 @@ def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
     if not parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
         return
     for unwired in _ZOS_UNWIRED_BOUND_KEYS:
-        if values.get(unwired, "") != "":
+        # limits.yaml sets the two byte caps together (zos.max_read_bytes).
+        if values.get(unwired, "") != "" and unwired not in limits_file.from_file(values):
             raise ValueError(
                 f"ZOS_READ_ENABLED=true refused: {unwired} is not wired to the rendered pods "
                 f"(rag-mcp-ftp and rag-agent keep fixed {ZOS_BRIDGE_MAX_BYTES_DEFAULT}-byte / "
@@ -1326,7 +1329,7 @@ def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
 # source that has them is covered by them.
 TOOL_RESEARCH_TOOL_SOURCES = {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
                               "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-                              "job_status": "zos", "jes_spool_read": "zos"}
+                              "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk"}
 TOOL_RESEARCH_TOOLS = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools with scenarios in the site qualification command (ADR-0017 D8, D10): a copy of
 # config.TOOL_RESEARCH_QUALIFIED_TOOLS, for the same reason (a test pins the two equal).
@@ -1455,11 +1458,10 @@ def smf_not_offered(values: Mapping[str, str]) -> str | None:
 # The operator's own Splunk templates offered to the agent (docs/team-tools.md#splunk-agent-templates).
 # What each may hold and how many there may be is the gateway's own rule, run here (_splunk_backend). A
 # planning prompt shows SPLUNK_TEMPLATES_WHOLE of them whole; one that does not hold that shows fewer, below
-# SPLUNK_TEMPLATES_LEAST_WHOLE the others by name only, down to names alone before one is left out; the agent asks for SPLUNK_AGENT_MAX_ROWS
-# rows at most. The lines are built here as the agent writes them (agent/splunk_tool.py, held equal by a test).
+# SPLUNK_TEMPLATES_LEAST_WHOLE the others by name only, down to names alone before one is left out; the agent asks for
+# splunk.max_rows of limits.yaml at most. The lines are built here as the agent writes them (agent/splunk_tool.py, held equal by a test).
 SPLUNK_TEMPLATES_WHOLE = 12
 SPLUNK_TEMPLATES_LEAST_WHOLE = 4
-SPLUNK_AGENT_MAX_ROWS = 200
 # This host has no tokenizer, so a size is two numbers. Characters a token, (fewest, most), counted with the
 # tokenizers of Qwen3 and Gemma: value lists from 1.0 (numbers) and 1.2 (codes such as S0C4 or DB2P01) to 7.5
 # (long words); other text from 2.7 (short lines) to 5.4 (sentences). And the tokens the rest of a planning
@@ -1516,7 +1518,7 @@ def _marked_templates(values: Mapping[str, str]) -> tuple[int, int, tuple[int, i
     backend = _splunk_backend(values, _site_text("SPLUNK_GATEWAY_CONFIG_FILE",
                                                  values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))
     marked = [template for template in backend.templates if template.offer_to_agent]
-    lines = [(_template_lines(template, min(backend.max_rows, SPLUNK_AGENT_MAX_ROWS)),
+    lines = [(_template_lines(template, min(backend.max_rows, int(limits_file.value("splunk.max_rows", values)))),
               sum(len(", ".join(param.values)) for param in template.params)) for template in marked]
 
     def taken(whole: int, short: int) -> tuple[int, int, int]:
@@ -1578,6 +1580,7 @@ def splunk_templates_size(values: Mapping[str, str]) -> str | None:
     window = min(map(_model_window, planning))
     room = min(map(_splunk_room, planning)) - SPLUNK_PLANNING_REST_TOKENS[1]
     share = " to ".join(f"{100 * tokens / window:.1f}%" for tokens in (least, most))
+    asked = limits_file.value("splunk.max_rows", values)
     return (f"{marked} Splunk templates are offered to the agent (at most "
             f"{_splunk_file().agent_templates_max(values)}). They take up to {chars} characters of each planning "
             f"prompt, {least} to {most} tokens by the kind of text: {share} of the smallest window that reads them "
@@ -1589,8 +1592,46 @@ def splunk_templates_size(values: Mapping[str, str]) -> str | None:
             + (" " if most <= room else ". ")
             + "After adding templates, run the tool "
             "qualification again for each model and ask one question for each new template"
-            + (f". The agent asks for at most {SPLUNK_AGENT_MAX_ROWS} rows of each, fewer than the gateway's max_rows "
-               f"({rows}) allows" if rows > SPLUNK_AGENT_MAX_ROWS else ""))
+            + (f". The agent asks for at most {asked} rows of each, fewer than the gateway's max_rows "
+               f"({rows}) allows" if rows > asked else ""))
+
+
+# The general search's own lines in a planning prompt before its sources (the agent's EXPLORE_HEAD; pinned in
+# tests/test_cross_process_contracts.py), in characters.
+SPLUNK_EXPLORE_HEAD_CHARS = 1589
+
+
+def splunk_explore_size(values: Mapping[str, str]) -> str | None:
+    """What validate says of the general search's lines in the smallest window that plans with it, beside the
+    marked templates as usual."""
+    def plans(own: Mapping[str, str]) -> bool:
+        return (parse_strict_bool("TOOL_RESEARCH_ENABLED", own.get("TOOL_RESEARCH_ENABLED", ""), False)
+                and "splunk_explore" in _zos_items(own.get("TOOL_RESEARCH_TOOLS", ""))
+                and "splunk_explore" in (own.get("LLM_TOOLS") or "splunk_explore").split(","))
+
+    planning = [own for own in (values, *(own for _, own in other_model_values(values))) if plans(own)]
+    if not planning or not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
+        return None
+    text = _site_text("SPLUNK_GATEWAY_CONFIG_FILE", values.get("SPLUNK_GATEWAY_CONFIG_FILE", ""))
+    catalogue = _splunk_backend(values, text).catalogue
+    if catalogue is None:
+        return None
+    import splunk_catalogue  # loaded with the gateway's rules just now (_splunk_file)
+
+    listed, hidden = splunk_catalogue.describe(catalogue)
+    # Each source's line stands behind "  - ".
+    chars = SPLUNK_EXPLORE_HEAD_CHARS + len(listed) + 5 * len(catalogue.sources)
+    least, most = (math.ceil(chars / SPLUNK_TEXT_CHARS_PER_TOKEN[kind]) for kind in (1, 0))
+    window, room = min(map(_model_window, planning)), min(map(_splunk_room, planning)) - SPLUNK_PLANNING_REST_TOKENS[1]
+    templates = _marked_templates(values)[2][2]
+    return (f"The general Splunk search (splunk_explore) adds {chars} characters to each planning prompt, {least} to {most} "
+            f"tokens by the kind of text; its catalogue holds {len(catalogue.sources)} sources."
+            + (f" {hidden} open fields are not listed for lack of room: shorten the about texts or hide fields nobody asks about."
+               if hidden else "")
+            + (f" WARNING: it may not fit the smallest window that plans with it ({window} tokens). The agent counts at each "
+               "step. A step it does not fit shows each source with its field names only, then less of each template, and only then "
+               "does not offer the general search. It logs tool_research_splunk_explore_does_not_fit. Shorten the catalogue, or "
+               "give that model fewer tools" if most + templates > room else ""))
 
 
 TOOL_RESEARCH_SPLUNK_PACED_KEY = "TOOL_RESEARCH_SPLUNK_PACED_CHECK"
@@ -1656,6 +1697,24 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
         raise ValueError("SPLUNK_GATEWAY_CONFIG_FILE backend.max_window_s must be at least one day (86400) while a "
                          "TOOL_RESEARCH_SPLUNK_SMF key is set: the gateway refuses to start otherwise")
     return {"secretName": secret, "smf": smf}
+
+
+def _tool_research_explore(values: Mapping[str, str], tools: list[str]) -> None:
+    """splunk_explore beside splunk_search, whose guards it shares, and with a catalogue in the gateway's
+    configuration. What the catalogue holds the gateway's own rules have checked by now (_splunk_backend); what it claims
+    of Splunk only --check-catalogue --run compares."""
+    if "splunk_search" not in tools:
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_explore without splunk_search: the general search is offered "
+                         "beside the fixed ones, whose checks it shares. Add splunk_search to TOOL_RESEARCH_TOOLS, or "
+                         "remove splunk_explore from it")
+    try:
+        catalogue = json.loads(_site_text("SPLUNK_GATEWAY_CONFIG_FILE", values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))["backend"]["catalogue"]
+    except (ValueError, KeyError, TypeError):
+        catalogue = None
+    if not isinstance(catalogue, dict):
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_explore without a catalogue: the general search may read only "
+                         "what backend.catalogue of SPLUNK_GATEWAY_CONFIG_FILE names. Write one "
+                         "(docs/team-tools.md#splunk-explore), or remove splunk_explore from TOOL_RESEARCH_TOOLS")
 
 
 def _tool_research_gitlab(values: Mapping[str, str], secret: str) -> None:
@@ -1899,6 +1958,8 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     operation_deadline = rule["tool_research_deadline_s"] or deadline
     if "splunk" in sources and not (paced_check and operation_deadline > OPERATION_DEADLINE_INTERIM_S):
         raise ValueError(TOOL_RESEARCH_SPLUNK_D6_REFUSAL)
+    if "splunk_explore" in tools:
+        _tool_research_explore(values, tools)
     if any(tool not in TOOL_RESEARCH_QUALIFIED_TOOLS for tool in tools):
         raise ValueError("TOOL_RESEARCH_TOOLS names a tool with no scenarios in the site qualification command "
                          "(ADR-0017 D8, D10): it cannot be listed until its scenarios exist; tool names are not "
@@ -1971,8 +2032,10 @@ def require_research_mode_starts(values: Mapping[str, str]) -> None:
     stage = float(held["research_stage_budget_s"])
     rerank_numbers = (float(held["rerank_timeout_s"]), int(held["rerank_candidates"]), int(held["rerank_batch_size"]))
     rerank = lenient_bool(values.get("RERANK_ENABLED", ""))
-    if not research_mode_starts(deadline, stage, rerank, *rerank_numbers):
-        overrun = research_search_overrun_s(rerank, *rerank_numbers)
+    # What search.qdrant_timeout_s of limits.yaml adds to the release's.
+    longer = float(limits_file.value("search.qdrant_timeout_s", values)) - RESEARCH_SEARCH_TIMEOUTS_S["qdrant_timeout_s"]
+    if not research_mode_starts(deadline, stage + longer, rerank, *rerank_numbers):
+        overrun = research_search_overrun_s(rerank, *rerank_numbers) + longer
         # With ROUTE_TIMEOUT_S set, a sum that no whole-second deadline below the route can
         # clear names the route instead; unset keeps the text below byte for byte.
         lowest = math.floor(stage + overrun) + 1
@@ -2568,6 +2631,7 @@ def require_every_model_starts(values: Mapping[str, str]) -> None:
             if name not in disabled:
                 require_answer_window(own)
             require_splunk_templates_fit(own)
+            limits_file.require_limits_fit(own)
         except ValueError as exc:
             raise ValueError(f"models.{name}: {exc}") from None
 
@@ -2609,6 +2673,8 @@ def main(argv: list[str] | None = None) -> int:
         require_chat_compact_fits(os.environ)
         require_answer_window(os.environ)
         require_splunk_templates_fit(os.environ)
+        # The rules of limits.yaml between its limits and the keys above.
+        limits_file.require_limits_fit(os.environ)
         require_every_model_starts(os.environ)
         qdrant_sizing(os.environ)
         ingest_resources(os.environ)
@@ -2622,6 +2688,11 @@ def main(argv: list[str] | None = None) -> int:
         for said in disabled_window_warnings(os.environ):
             print(f"    WARNING: {said}")
         if (said := splunk_templates_size(os.environ)) is not None:
+            print(f"    Notice: {said}")
+        if (said := splunk_explore_size(os.environ)) is not None:
+            print(f"    Notice: {said}")
+        for said in dict.fromkeys(said for own in (os.environ, *(values for _, values in other_model_values(os.environ)))
+                                  for said in limits_file.notices(own)):
             print(f"    Notice: {said}")
     except ValueError as exc:
         print(f"FAIL: {exc}", file=sys.stderr)

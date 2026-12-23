@@ -272,4 +272,7 @@
 {{- with include "rosetta.tunablesEnv" (dict "pod" "agent" "ctx" $) }}
 {{- trim . | nindent 0 }}
 {{- end }}
+{{- with include "rosetta.limitsEnv" (dict "pod" "agent" "ctx" $) }}
+{{- trim . | nindent 0 }}
+{{- end }}
 {{- end -}}

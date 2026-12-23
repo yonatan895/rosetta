@@ -19,6 +19,27 @@ Shared helpers; no general-purpose PodSpec framework. Protected defaults
 {{- end }}
 {{- end -}}
 
+{{/* The changed limits of limits.yaml that a pod reads (src/rosetta/limits.py), written the same way
+     from limits.<pod>.<VARIABLE>. A limit is in the env of each pod that reads it and of no other,
+     so changing one restarts exactly those. */}}
+{{- define "rosetta.limitsEnv" -}}
+{{- range $name, $value := (dig .pod (dict) (.ctx.Values.limits | default (dict))) }}
+- name: {{ $name }}
+  value: {{ include "rosetta.tunableValue" $value }}
+{{- end }}
+{{- end -}}
+
+{{- /* The progressDeadlineSeconds of a Deployment, or nothing: the chart's own (`own`, 0 where the
+     Kubernetes default of 600 holds), and with deploy.rollout_wait_s of limits.yaml at least ten times
+     that wait. kubectl ends a wait as soon as this time is over, and the deploy waits for one
+     workload after the other, so the last one may have stood still through all the waits before. */ -}}
+{{- define "rosetta.progressDeadline" -}}
+{{- $wait := mul 10 (int64 (dig "deployments" "ROLLOUT_WAIT_S" 0 (.ctx.Values.limits | default dict))) -}}
+{{- if or .own (gt $wait 600) -}}
+{{- max $wait .own -}}
+{{- end -}}
+{{- end -}}
+
 {{- /* A tunable's value as env text (a whole float64 without its ".0"). */ -}}
 {{- define "rosetta.tunableValue" -}}
 {{- if and (kindIs "float64" .) (eq (floor .) .) }}{{ int64 . | toString | quote }}{{ else }}{{ . | toString | quote }}{{ end -}}
@@ -219,6 +240,14 @@ byte-identical to their blocks in files/openwebui/proxy.nginx.conf (tests pin it
 {{- end -}}
 {{- if not (include "rosetta.chatImages" .) -}}
 {{- $conf = replace (include "rosetta.openwebuiChatImagesLocation" .) "" $conf -}}
+{{- end -}}
+{{- /* chat.message_max_chars of limits.yaml: 8 bytes for each character, in whole MiB. The shipped 131072
+     characters are the file's 1m. An unsaved or an edited chat sends a message two or three times in
+     one request, and a Hebrew letter is 2 bytes. The chat-images location holds the same text. */ -}}
+{{- with dig "openwebui" "RAG_CHAT_MAX_BODY_CHARS" 0 (.Values.limits | default dict) -}}
+{{- $mib := add 1 (div (sub (mul 8 (int64 .)) 1) 1048576) -}}
+{{- $conf = replace "client_max_body_size 1m;" (printf "client_max_body_size %dm;" $mib) $conf -}}
+{{- $conf = replace "client_max_body_size 55m;" (printf "client_max_body_size %dm;" (add 54 $mib)) $conf -}}
 {{- end -}}
 {{- /* The proxy's 600 s idle limits never undercut the Route's timeout (ROUTE_TIMEOUT_S):
      above 600 s both take its value, after the removals above, whose text holds them too. */ -}}
@@ -750,7 +779,7 @@ entry's own key otherwise.
 {{- define "rosetta.toolResearchEnabled" -}}
 {{- $t := .Values.toolResearch | default dict -}}
 {{- $tools := $t.tools | default list -}}
-{{- $catalogue := list "dataset_read" "manuals_search" "splunk_search" "read_file" "read_job_log" "member_list" "job_status" "jes_spool_read" -}}
+{{- $catalogue := list "dataset_read" "manuals_search" "splunk_search" "read_file" "read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" -}}
 {{- range $tools -}}
 {{- if not (has (toString .) $catalogue) -}}
 {{- fail (printf "toolResearch.tools must be a subset of %s (ADR-0017 D3); tool names are not shown. Remove the name (TOOL_RESEARCH_TOOLS in airgap.env)" (join ", " $catalogue)) -}}
@@ -805,8 +834,14 @@ entry's own key otherwise.
 {{- fail "toolResearch.auditKey.key must not be empty" -}}
 {{- end -}}
 {{- end -}}
-{{- if has "splunk_search" $tools -}}
+{{- if or (has "splunk_search" $tools) (has "splunk_explore" $tools) -}}
 {{- include "rosetta.toolResearchSplunkGuards" . -}}
+{{- end -}}
+{{- if and (has "splunk_explore" $tools) (not (has "splunk_search" $tools)) -}}
+{{- fail "toolResearch.tools names splunk_explore without splunk_search: the general search is offered beside the fixed ones, whose checks it shares. Add splunk_search to TOOL_RESEARCH_TOOLS, or remove splunk_explore from it" -}}
+{{- end -}}
+{{- if and (has "splunk_explore" $tools) (not (kindIs "map" (get (fromJson (toString .Values.teamTools.splunk.config)).backend "catalogue"))) -}}
+{{- fail "toolResearch.tools names splunk_explore without a catalogue: the general search may read only what backend.catalogue of teamTools.splunk.config names. Write one (docs/team-tools.md#splunk-explore), or remove splunk_explore from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- if or (has "read_file" $tools) (has "read_job_log" $tools) -}}
 {{- include "rosetta.toolResearchGitlabGuards" . -}}

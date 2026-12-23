@@ -34,7 +34,7 @@ from hypothesis import strategies as st
 
 from rosetta.agent import live_state
 from rosetta.mcp import __main__ as mcp_main
-from rosetta.mcp import bridge, ftp_backend, name_forms, server, site_probe
+from rosetta.mcp import bridge, ftp_backend, name_forms, refused_names, server, site_probe
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.probe_receipt import Receipt, ReceiptError
 from tests import helpers_redaction_props as props
@@ -652,6 +652,15 @@ def test_one_persons_guesses_stop_only_their_new_names_until_the_bridges_own_lim
     assert host.read("NEW.LIB(M)", people[3]) == "read"
     host.now = 901.0
     assert host.read("OTHER.LIB(M)", people[0]) == REFUSED
+
+
+def test_a_site_that_lowers_the_refused_names_is_held_sooner(monkeypatch) -> None:
+    """zos.max_refused_names and zos.max_refused_names_per_person of limits.yaml."""
+    monkeypatch.setattr(refused_names, "CALLER_MAX", 1)
+    monkeypatch.setattr(refused_names, "BRIDGE_MAX", 2)
+    host = _Host()
+    asked = [host.read(f"GUESS.N{n}", person * 64) for n, person in enumerate("aabc")]
+    assert asked == [REFUSED, HELD, REFUSED, HELD]
 
 
 def test_without_a_list_a_call_that_does_not_say_who_asks_is_refused_and_logged(capsys) -> None:
@@ -2195,7 +2204,9 @@ def test_spool_stream_settings_are_validated_and_read_from_env(monkeypatch) -> N
 
     monkeypatch.setenv("MCP_FTP_SPOOL_STREAM_MAX_BYTES", "1048576")
     monkeypatch.setenv("MCP_FTP_SPOOL_STREAM_MAX_S", "5.5")
+    monkeypatch.setenv("MCP_FTP_LISTING_MAX_LINES", "20000")
     env_cfg = _config_from_env()
+    assert (cfg.listing_max_lines, env_cfg.listing_max_lines) == (10000, 20000)
     assert env_cfg.spool_stream_max_bytes == 1048576 and env_cfg.spool_stream_max_s == 5.5
     monkeypatch.setenv("MCP_FTP_SPOOL_STREAM_MAX_S", "20")
     with pytest.raises(ValueError):
@@ -3175,11 +3186,10 @@ def test_a_read_is_answered_soon_whatever_the_server_does_with_quit(
      bridge.LISTING_LINE_CAP_LINE.format(n=4)),
 ], ids=["plain-silent-jobs", "ftps-drips-data-set", "plain-drips-members"])
 def test_what_was_read_up_to_a_cap_is_kept_when_the_server_does_not_answer_abor(
-    mode: str, unanswered: dict, tool: str, args: dict, cut: str, marked: str, tmp_path: Path, monkeypatch, capsys,
+    mode: str, unanswered: dict, tool: str, args: dict, cut: str, marked: str, tmp_path: Path, capsys,
 ) -> None:
     """The cut result comes back marked as cut, well before the call's deadline, with the slot free and
     the socket closed; the next read logs on once and is cut the same way."""
-    monkeypatch.setattr(ftp_backend, "LISTING_MAX_LINES", 4)
     certs = _generate_tls_fixtures(tmp_path) if mode == "ftps" else {}
     jobs = JES_FIXTURE[:1] + [f"PAYROLL  JOB{n:05d} READER   OUTPUT A        RC=0000" for n in range(500)]
     text = {"LIST": jobs, "RETR 'SYS1.PARMLIB'": ["CAP-OK"] * 500, "LIST 'USER.JCL'": LIB_ENTRY,
@@ -3188,7 +3198,7 @@ def test_what_was_read_up_to_a_cap_is_kept_when_the_server_does_not_answer_abor(
                          text={k: "".join(f"{row}\r\n" for row in rows).encode() for k, rows in text.items()}) as srv:
         cfg = _jes_config(host="localhost", port=srv.port, transport_mode=mode, timeout_s=1.5, spool_stream_max_s=0.1,
                           ca_file=str(certs["ca_crt"]) if certs else None, call_timeout_s=1.5, max_sessions=1,
-                          max_bytes=1000, library_allowlist=("USER.JCL",),
+                          listing_max_lines=4, max_bytes=1000, library_allowlist=("USER.JCL",),
                           enabled_tools=("dataset_read", "job_status", "member_list"))
         cap, breaker = bridge.session_cap(cfg), LogonBreaker()
         call = {**_READ_CALL, "params": {"name": tool, "arguments": args}}
@@ -4576,20 +4586,21 @@ def _row_order(rows: list[str]) -> list[str]:
     return [name for _, name in sorted(keyed, key=lambda k: (k[0], [-ord(c) for c in k[1]]), reverse=True)]
 
 
-def test_member_list_stops_at_the_directory_line_ceiling() -> None:
-    rows = [STATS_HEADER, *(_stat_row(i) for i in range(1, 10_001))]  # 10,001 lines
-    reply, fakes = _bridge_call("member_list", {"library": LIB}, _ml_config(),
+@pytest.mark.parametrize(("own", "lines"), [({}, 10_000), ({"listing_max_lines": 12_000}, 12_000)])
+def test_member_list_stops_at_the_directory_line_ceiling(own: dict, lines: int) -> None:
+    rows = [STATS_HEADER, *(_stat_row(i) for i in range(1, lines + 1))]  # one line more
+    reply, fakes = _bridge_call("member_list", {"library": LIB}, _ml_config(**own),
                                 lists={"'USER.JCL'": LIB_ENTRY, "'USER.JCL(*)'": rows})
     result = reply["result"]
     text = result["content"][0]["text"]
     assert fakes[0].aborted is True
     assert result["structuredContent"]["truncated"] is True
     assert result["structuredContent"]["truncation"] == "line_cap"
-    assert result["structuredContent"]["members"] == 9_999  # the header was the first line read
-    assert ("The bridge stopped reading the directory after 10000 lines, so the newest members may be "
+    assert result["structuredContent"]["members"] == lines - 1  # the header was the first line read
+    assert (f"The bridge stopped reading the directory after {lines} lines, so the newest members may be "
             "missing. A longer prefix narrows the list.") in text
     shown = [line.split()[0] for line in text.splitlines() if re.match(r"M\d{7} ", line)]
-    assert shown == _row_order(rows[1:10_000])[: len(shown)]
+    assert shown == _row_order(rows[1:lines])[: len(shown)]
 
 
 def test_member_list_cuts_at_the_byte_cap_at_a_row_end() -> None:

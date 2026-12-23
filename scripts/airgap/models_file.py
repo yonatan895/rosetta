@@ -42,7 +42,7 @@ sys.path.remove(str(_RULE.parent))
 SELECT_KEY = "LLM_MODELS_FILE"
 MAX_BYTES, MAX_DEPTH = 65536, 12
 # No slash: a name cannot spell a path. One form, so that .gitignore covers every such file.
-FILE_NAME = re.compile(r"models[A-Za-z0-9._-]{0,53}\.yaml")
+FILE_NAME = r"[A-Za-z0-9._-]{0,53}\.yaml"  # after the file's fixed first word
 SCHEMA = Path(__file__).resolve().with_name("models.schema.json")
 
 _WHOLE = re.compile(r"-?(?:0|[1-9][0-9]{0,17})")
@@ -134,7 +134,7 @@ def _is_text(node: Node) -> bool:
             and _DECIMAL.fullmatch(node.text) is None)
 
 
-def _fields(node: Node, where: str) -> list[tuple[Node, Node]]:
+def fields(node: Node, where: str) -> list[tuple[Node, Node]]:
     seen: set[str] = set()
     for key, _ in node.pairs:
         if key.kind != "scalar" or not _is_text(key):
@@ -148,7 +148,7 @@ def _fields(node: Node, where: str) -> list[tuple[Node, Node]]:
 def _json_value(node: Node, where: str) -> object:
     """A free mapping's value as JSON holds it."""
     if node.kind == "mapping":
-        return {key.text: _json_value(value, where) for key, value in _fields(node, where)}
+        return {key.text: _json_value(value, where) for key, value in fields(node, where)}
     if node.kind == "list":
         return [_json_value(item, where) for item in node.items]
     if _is_text(node):
@@ -160,7 +160,7 @@ def _json_value(node: Node, where: str) -> object:
     raise Refused(node.line, f"{where}: write true, false, null or a plain decimal number, or quote the text")
 
 
-def _leaf(node: Node, spec: Mapping[str, object], where: str) -> str:
+def leaf(node: Node, spec: Mapping[str, object], where: str) -> str:
     """One field's value as the text its operator key takes."""
     kind = spec["type"]
     if kind == "object":
@@ -171,7 +171,7 @@ def _leaf(node: Node, spec: Mapping[str, object], where: str) -> str:
         least = int(spec["minItems"])  # type: ignore[call-overload]
         if node.kind != "list" or len(node.items) < least:
             raise Refused(node.line, f"{where} must be a list" + (" with at least one entry" if least else ""))
-        found = [_leaf(item, spec["items"], f"each entry of {where}") for item in node.items]  # type: ignore[arg-type]
+        found = [leaf(item, spec["items"], f"each entry of {where}") for item in node.items]  # type: ignore[arg-type]
         if len(set(found)) != len(found):
             raise Refused(node.line, f"{where} repeats an entry")
         return ",".join(found) or "none"
@@ -211,7 +211,7 @@ def _group(node: Node, spec: Mapping[str, object], where: str, out: dict[str, st
     if node.kind != "mapping":
         raise Refused(node.line, f"{where} must be a mapping of fields")
     properties: Mapping[str, Mapping[str, object]] = spec["properties"]  # type: ignore[assignment]
-    for key, value in _fields(node, where):
+    for key, value in fields(node, where):
         known = properties.get(key.text)
         if known is None:
             raise Refused(key.line, f"a field that {where} does not take (docs/deploy.md#models-file lists them; "
@@ -220,12 +220,12 @@ def _group(node: Node, spec: Mapping[str, object], where: str, out: dict[str, st
         if "properties" in known and "pattern" in known and value.kind == "scalar":
             # The short form of a group whose fields take one value each: the same value for all.
             for sub in known["properties"].values():  # type: ignore[attr-defined]
-                out[str(sub["x-key"])] = _leaf(value, sub, name)
+                out[str(sub["x-key"])] = leaf(value, sub, name)
         elif "properties" in known:
             _group(value, known, name, out)
         else:
             setting = str(known.get("x-key", key.text))
-            out[setting] = _leaf(value, known, name + (f" ({setting})" if "x-key" in known else ""))
+            out[setting] = leaf(value, known, name + (f" ({setting})" if "x-key" in known else ""))
     missing = [name for name in spec.get("required", ()) if name not in {key.text for key, _ in node.pairs}]  # type: ignore[attr-defined]
     if missing:
         raise Refused(node.line, f"{where} must set {' and '.join(missing)}")
@@ -258,17 +258,17 @@ def load(text: str, schema: Mapping[str, object]) -> tuple[dict[str, Model], Nod
     default; and the `levels` block, unread."""
     models: Mapping[str, object] = schema["properties"]["models"]  # type: ignore[index]
     root = tree(text)
-    fields = {key.text: value for key, value in _fields(root, "the file")} if root.kind == "mapping" else {}
-    if "models" not in fields or not set(fields) <= {"models", "levels"}:
+    blocks = {key.text: value for key, value in fields(root, "the file")} if root.kind == "mapping" else {}
+    if "models" not in blocks or not set(blocks) <= {"models", "levels"}:
         raise Refused(root.line, "the file must hold models and may hold levels, and nothing else")
-    entries = fields["models"]
+    entries = blocks["models"]
     if entries.kind != "mapping" or not entries.pairs:
         raise Refused(entries.line, "models must map each model's id to its settings")
     most = int(models["maxProperties"])  # type: ignore[call-overload]
     if len(entries.pairs) > most:
         raise Refused(entries.pairs[most][0].line, f"models may hold at most {most}")
     found = {}
-    for key, value in _fields(entries, "models"):
+    for key, value in fields(entries, "models"):
         pattern = str(models["propertyNames"]["pattern"])  # type: ignore[index]
         if re.fullmatch(pattern.strip("^$"), key.text) is None:
             raise Refused(key.line, "a model's id must be 1 to 32 of a-z 0-9 and -, starting with a letter or digit")
@@ -276,12 +276,13 @@ def load(text: str, schema: Mapping[str, object]) -> tuple[dict[str, Model], Nod
         _group(value, models["additionalProperties"], f"models.{key.text}", settings)  # type: ignore[arg-type]
         found[key.text] = Model(settings.pop("label", key.text), settings, settings.pop("description", ""),
                                 settings.pop("enabled", "true") == "true")
-    return found, fields.get("levels")
+    return found, blocks.get("levels")
 
 
-def read_bytes(directory: Path, name: str) -> bytes:
-    if FILE_NAME.fullmatch(name) is None:
-        raise ValueError(f"{SELECT_KEY} must be the name of a models*.yaml file beside the operator file, not a path")
+def read_bytes(directory: Path, name: str, key: str = SELECT_KEY, stem: str = "models") -> bytes:
+    """The file beside the operator file that `key` names (limits_file.py reads its own with it)."""
+    if re.fullmatch(stem + FILE_NAME, name) is None:
+        raise ValueError(f"{key} must be the name of a {stem}*.yaml file beside the operator file, not a path")
     try:
         real = (directory / name).resolve(strict=True)
         if real.parent != directory.resolve(strict=True) or not real.is_file():
@@ -289,7 +290,7 @@ def read_bytes(directory: Path, name: str) -> bytes:
         with real.open("rb") as handle:
             data = handle.read(MAX_BYTES + 1)
     except (OSError, RuntimeError):
-        raise ValueError(f"{SELECT_KEY}: {name} is not a readable regular file beside the operator file") from None
+        raise ValueError(f"{key}: {name} is not a readable regular file beside the operator file") from None
     if len(data) > MAX_BYTES:
         raise ValueError(f"{name}: larger than {MAX_BYTES} bytes")
     return data
