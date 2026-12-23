@@ -114,7 +114,13 @@ _PLAIN_LINE = re.compile(
     r"\s*(?:readonly\s+)?([A-Z][A-Z0-9_]*)\+?=(?:'[^']*(?:'|$)|\"(?:\\.|[^\"\\])*(?:\"|$)|[^\s;&|'\"])*\s*;?\s*")
 # A file that reads another one, evaluates text, exports all it sets or holds a here-document can use a
 # name in a way that is not to be seen in it.
-_MORE_THAN_VALUES = re.compile(r"(?:^|[\s;&|({])(?:\.|source|eval)\s+\S|\bset\s+-\w*a|\ballexport\b|<<", re.MULTILINE)
+_MORE_THAN_VALUES = re.compile(
+    r"(?:^|[\s;&|({])(?:\.|source|eval)\s+\S|\ballexport\b|<<|"
+    r"\bset\s(?:[^;&|\n]|\\\n)*?(?:(?<=\s)[\"']?-\w*a|\$)", re.MULTILINE)  # set -e -a, set -ea, set $OPTIONS
+# Names of the first operator files that no later release had, as keys or as retired keys.
+_FORMER_NAMES = frozenset((
+    "AGENT_IMAGE", "BUNDLE_DIR", "IMAGE_ARCHIVE", "INGEST_IMAGE", "LLM_ESTIMATOR_MARGIN_RATIO", "QDRANT_COLLECTION",
+    "QDRANT_URL", "SPLUNK_HEC_URL", "SPLUNK_TOKEN_SECRET"))
 
 
 def unknown_keys(path: Path) -> tuple[dict[str, str], dict[str, str]]:
@@ -139,8 +145,10 @@ def unknown_keys(path: Path) -> tuple[dict[str, str], dict[str, str]]:
         # The name as a word that is not being assigned, in the code; behind a dollar sign, anywhere.
         used = (re.search(rf"(?<!\w){name}(?!\w|\+?=)", text) or re.search(rf"\$\{{?[#!]?{name}(?!\w)", raw)
                 or re.search(rf"(?<!\w){name}(?!\w)", scripts))
+        # A key's whole name with something before or after it (NAMESPACE_OLD) is a value put aside.
+        kept = name in _FORMER_NAMES or any(re.search(rf"(?<![A-Z]){key}(?![A-Z])", name) for key in known)
         near = difflib.get_close_matches(name, known, n=2, cutoff=0.8)
-        if near and non_empty and name in plain and not used and not more:
+        if near and non_empty and name in plain and not used and not kept and not more:
             unknown[name] = (f"unknown key {name} (did you mean {' or '.join(near)}?). It is used nowhere in this file, "
                              "so the setting would have no effect. Correct it or take it out.")
         else:

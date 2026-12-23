@@ -477,6 +477,15 @@ _TYPO = "REQUEST_DEADLINE=canary"
     (f"export {_TYPO}", "notice"),
     (f"{_TYPO} ./site-helper", "notice"),
     (f"set -a\n{_TYPO}", "notice"),
+    (f"set -e -a\n{_TYPO}", "notice"),
+    (f"set -o errexit \\\n -ua\n{_TYPO}", "notice"),
+    (f"set -o allexport\n{_TYPO}", "notice"),
+    (f"set -eu\n{_TYPO}", "stops"),
+    ("NAMESPACE_OLD=1", "notice"),  # a value put aside
+    ("OLD_NAMESPACE=1", "notice"),
+    ("EMBED_MODEL2=1", "notice"),
+    ("NAMESPACES=1", "stops"),
+    ("SPLUNK_TOKEN_SECRET=1", "notice"),  # in the first operator files only
     (f"{_TYPO}\n. ./site.env", "notice"),
     (f"cat > x <<E\n{_TYPO}\nE", "notice"),
     ("export CONTAINERS_REGISTRIES_CONF=/x\nKUBECONFIG=/x\nhttps_proxy=x\nSSL_CERT_FILE=/x\nPYTHONPATH=/x", None),

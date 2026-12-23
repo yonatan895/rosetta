@@ -440,15 +440,15 @@ restores the snapshot over whatever the file assigned; empty stays unset
   - <a id="unknown-keys"></a>**A misspelt key stops validate and deploy** (`E_UNKNOWN_KEY`), before any
     change: the line would leave its key at the default without a word. The message has the name and the
     nearest known keys, never the value. It stops only where both hold: the name is close to a known key,
-    and nothing can use it. A file with variables of its own is never refused for them. So every other
+    and nothing can use it. So every other
     unknown name is a notice, and the deploy goes on: a name like no key, one without a value or not in capitals,
-    one that the file uses anywhere in any form, exports or puts in front of a command, one that these scripts use
-    (`ROUTE_DESTINATION_CA_FILE`), and every name in a file that reads another file, or uses `eval`, `set -a` or a
+    one that has a key's whole name in it (`NAMESPACE_OLD`, a value put aside), one that the file uses anywhere in any form, exports or puts in front of a command, one that these scripts use
+    (`ROUTE_DESTINATION_CA_FILE`), and every name in a file that reads another file, or uses `eval`, `set -a` in any form or a
     here-document. Variables that skopeo, helm, kubectl, Python, proxies and TLS libraries read
     (`CONTAINERS_REGISTRIES_CONF`, `KUBECONFIG`, `HTTPS_PROXY`) get no notice either.
   - **Another release's file.** A retired key left empty passes. With a value it is refused with its
-    migration by every stage, as before. Every key that a former release had is known or retired, so
-    an older `airgap.env` is never stopped as unknown. A key of a newer release is unknown here, and
+    migration by every stage, as before. Every key that a former release had is known, retired or a
+    notice, so an older `airgap.env` is never stopped as unknown. A key of a newer release is unknown here, and
     stops only when it is close to a key of this one: [go back](install_and_ops.md#going-back) with the older release's own workspace and file, or take the line out.
 - The plaintext gateway-key guard (`LLM_API_KEY`, `EMBED_API_KEY`,
   `RERANK_API_KEY`, `CONTEXT_LLM_API_KEY`) scans the operator file text before it
