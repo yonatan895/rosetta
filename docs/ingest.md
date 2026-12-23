@@ -1237,6 +1237,9 @@ encode documents; retrieval encodes queries only with `dense_query` and
   `inputs`, `chars`, HTTP `status` and `elapsed_ms`; one slower than half
   of `embed_timeout_s` logs `slow`; a call split into several requests logs
   one INFO `embed_requests` summary (`requests`, `max_request_ms`).
+  A reply that does not hold exactly one vector for each input fails with
+  `EmbedReplyMismatch` (counts only), in ingest and for a question: a vector
+  is never stored or searched under another text.
 - **Request streams:** `embed_request_streams` (1, operator key
   `EMBED_REQUEST_STREAMS`, 1..16, a site tunable of the ingest Job) is how
   many of one call's requests are in flight at once; at 1 they are sent one

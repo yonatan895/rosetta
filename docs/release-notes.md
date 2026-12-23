@@ -3383,3 +3383,13 @@ For every site with `FEEDBACK_ENABLED=true`, from this deploy on. There is no ke
 - To go back, deploy the release before: it stores text unscreened and shows no notice. Nothing else has to be undone.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 An embedding reply that does not match its request is refused
+
+- The agent and ingest now check that the embedding endpoint returned exactly one vector for each text. Before, a reply with a
+  repeated or wrong number could store a vector under another text, without an error.
+- Such a reply now fails the ingest call or the question with `EmbedReplyMismatch` in the log. We have not seen one so
+  far. If one appears, look at the embedding endpoint or the gateway in front of it.
+- Stored vectors stay valid, and no key changes.
+
+Nothing is removed from the extension surface.

@@ -122,6 +122,10 @@ def _bm25_model(model_name: str, cache_dir: str | None):
     return SparseTextEmbedding(model_name=model_name, cache_dir=cache_dir)
 
 
+class EmbedReplyMismatch(RuntimeError):
+    """The endpoint answered without exactly one vector per input: none can be matched safely."""
+
+
 class VllmEmbedder:
     """Prod implementer: dense from the internal vLLM endpoint, sparse from local BM25.
     Endpoint/model resolve lazily: agent startup validates them, ingest workers on first use."""
@@ -213,6 +217,8 @@ class VllmEmbedder:
             }))
         data = resp.json()["data"]
         ordered = sorted(data, key=lambda d: d["index"])
+        if [d["index"] for d in ordered] != list(range(len(group))):
+            raise EmbedReplyMismatch(f"{len(data)} vectors do not match {len(group)} inputs one to one")
         return [d["embedding"] for d in ordered], elapsed
 
     def _post_groups_in_parallel(
