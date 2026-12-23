@@ -33,6 +33,7 @@ from tests.helpers_airgap import (
     run_sh,
     session_processes,
     system_path,
+    write_client_stub,
     write_git_identity_stub,
     write_signed_manifest,
     write_stub,
@@ -53,10 +54,7 @@ exit 0
 def ingest_tree(tmp_path):
     make_bin_tree(tmp_path, ["common.sh", "ingest.sh", "map_values.py"])
     for name in ("kubectl", "oc"):
-        write_stub(
-            tmp_path / "bin" / name,
-            STUB_BIN,
-        )
+        write_client_stub(tmp_path / "bin" / name, STUB_BIN)
     # Real Helm renders the chart; cluster mutations remain stubbed.
     write_stub(tmp_path / "bin" / "helm", STUB_TOOL)
     install_rendering_helm(tmp_path)
@@ -288,7 +286,7 @@ NEW_UID = "0b000000-0000-4000-8000-00000000000b"
 def _launch(ingest_tree, *args, **env):
     """One run against the Job left by the run before it, and the changes it asked for."""
     tree, _ = ingest_tree
-    write_stub(tree / "bin/kubectl", JOB_KC)
+    write_client_stub(tree / "bin/kubectl", JOB_KC)
     (tree / "operations").unlink(missing_ok=True)
     settings = {"AIRGAP_DRYRUN": "0", "OUTCOME": "complete", "NEW_UID": NEW_UID, **env}
 
@@ -399,7 +397,7 @@ def test_ingest_logs_follow_retry_and_stop_owned_stream(ingest_tree, job_succeed
     from pathlib import Path
 
     tree, _ = ingest_tree
-    write_stub(tree / "bin/kubectl", """#!/usr/bin/env python3
+    write_client_stub(tree / "bin/kubectl", """#!/usr/bin/env python3
 import os,signal,sys,time
 from pathlib import Path
 a=sys.argv[1:]
@@ -449,7 +447,7 @@ def test_ingest_returns_at_once_when_the_job_has_failed_for_good(ingest_tree):
     import time
 
     tree, _ = ingest_tree
-    write_stub(tree / "bin/kubectl", """#!/bin/sh
+    write_client_stub(tree / "bin/kubectl", """#!/bin/sh
 case "$*" in
   *"get pvc ingest-work"*) echo persistentvolumeclaim/ingest-work ;;
   *"get pods"*) echo "ingest-a Failed" ;;
@@ -483,7 +481,7 @@ def test_ingest_cancellation_reaps_local_observers(ingest_tree, cancel_signal, c
     from pathlib import Path
 
     tree, _ = ingest_tree
-    write_stub(tree / "bin/kubectl", """#!/usr/bin/env python3
+    write_client_stub(tree / "bin/kubectl", """#!/usr/bin/env python3
 import os,signal,sys,time
 from pathlib import Path
 a=sys.argv[1:]
@@ -554,7 +552,7 @@ def test_an_ingest_whose_dist_turns_read_only_still_ends_with_the_job(ingest_tre
     import signal
 
     tree, _ = ingest_tree
-    write_stub(tree / "bin/kubectl", f"""#!/bin/sh
+    write_client_stub(tree / "bin/kubectl", f"""#!/bin/sh
 case "$*" in
   *"get pvc ingest-work"*) echo persistentvolumeclaim/ingest-work ;;
   *--for=condition=complete*) chmod 555 "{tree / 'dist'}" ;;
@@ -609,7 +607,7 @@ def test_ingest_ends_when_the_stop_reaches_a_child_before_its_own_code(ingest_tr
     tree, _ = ingest_tree
     preload = hold_preload(tree)
     proof = tree / "hold-proof"
-    write_stub(tree / "bin/kubectl", """#!/bin/sh
+    write_client_stub(tree / "bin/kubectl", """#!/bin/sh
 case "$*" in
   *"get pvc ingest-work"*) echo persistentvolumeclaim/ingest-work ;;
   *"wait --for=condition=failed"*) exec sleep 60 ;;
@@ -717,7 +715,7 @@ def test_ingest_quota_refusal_fails_fast_with_fixed_message(ingest_tree, request
     from pathlib import Path
 
     tree, _ = ingest_tree
-    write_stub(tree / "bin/kubectl", QUOTA_STUB)
+    write_client_stub(tree / "bin/kubectl", QUOTA_STUB)
     started = time.monotonic()
     message = (QUOTA_EVENT.format(requested=requested) if requested else
                'Error creating: pods "ingest-7q2xk" is forbidden: failed quota: sentinel-quota-name: '
@@ -769,7 +767,7 @@ def test_ingest_quota_refusal_fails_fast_with_fixed_message(ingest_tree, request
 def test_ingest_quota_check_never_stops_a_progressing_job(ingest_tree, case):
     """Only a refusal of this run's Job, before any pod, ends the wait."""
     tree, _ = ingest_tree
-    write_stub(tree / "bin/kubectl", QUOTA_STUB)
+    write_client_stub(tree / "bin/kubectl", QUOTA_STUB)
     result = _run_ingest(ingest_tree, *_quota_env(WAIT_SECONDS='15', **case))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "ResourceQuota" not in result.stderr
@@ -780,7 +778,7 @@ def test_ingest_quota_check_never_stops_a_progressing_job(ingest_tree, case):
 
 def test_ingest_quota_refusal_delete_failure_still_fails_with_instruction(ingest_tree):
     tree, _ = ingest_tree
-    write_stub(tree / "bin/kubectl", QUOTA_STUB)
+    write_client_stub(tree / "bin/kubectl", QUOTA_STUB)
     result = _run_ingest(ingest_tree, *_quota_env(REFUSAL_DELETE_FAILS='true'))
     assert result.returncode == 1, result.stdout + result.stderr
     assert "ResourceQuota refused the ingest Job's pod" in result.stderr
@@ -798,7 +796,7 @@ def test_ingest_refused_job_delete_stays_interruptible(ingest_tree, cancel_signa
     from pathlib import Path
 
     tree, _ = ingest_tree
-    write_stub(tree / "bin/kubectl", QUOTA_STUB)
+    write_client_stub(tree / "bin/kubectl", QUOTA_STUB)
 
     def start(script, env, cwd):
         return subprocess.Popen(["sh", str(script)], env=env, cwd=cwd, stdout=subprocess.PIPE,
@@ -832,7 +830,7 @@ def test_ingest_refused_job_delete_stays_interruptible(ingest_tree, cancel_signa
 
 def test_ingest_quota_check_is_off_without_the_job_uid(ingest_tree):
     tree, _ = ingest_tree
-    write_stub(tree / "bin/kubectl", QUOTA_STUB)
+    write_client_stub(tree / "bin/kubectl", QUOTA_STUB)
     result = _run_ingest(ingest_tree, *_quota_env(JOB_UID='', WAIT_SECONDS='1'))
     # The wait alone decides: here it times out and the old failure path runs.
     assert result.returncode == 1

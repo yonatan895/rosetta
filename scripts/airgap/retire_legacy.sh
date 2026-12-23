@@ -14,6 +14,8 @@
 # Runbook: $REEMBED_RUNBOOK (common.sh).
 
 . "$(dirname -- "$0")/common.sh"
+. "$(dirname -- "$0")/one_shot_job.sh"
+. "$(dirname -- "$0")/change_lock.sh"
 
 refuse_retired_keys
 # This script's own messages point at the going-back runbook; the refusals
@@ -83,6 +85,7 @@ case "$REPLICAS" in
     ''|*[!0-9]*|0) die "E_RETIRE_UNREADABLE: cannot read the replica count of statefulset/$QDRANT_NAME; nothing was changed" ;;
 esac
 
+take_change_lock airgap:retire-legacy
 _key_b64=$($KC -n "$NAMESPACE" get secret "$QDRANT_NAME-apikey" -o "jsonpath={.data['api-key']}" 2>/dev/null) || _key_b64=""
 [ -n "$_key_b64" ] ||
     die "E_RETIRE_NO_WRITER_KEY: cannot read key api-key of Secret $QDRANT_NAME-apikey; nothing was changed"

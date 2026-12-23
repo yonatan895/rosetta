@@ -850,7 +850,7 @@ recorded_release() {
 # Fail closed before any change: a fresh install (no Qdrant StatefulSet) and an
 # alias-published, build-bound corpus pass; the d53595e plain collection, an
 # unbound publication, a generation without a readable manifest, and anything
-# unreadable refuse. A generation built under other extraction rules is not
+# unreadable refuse. A generation built under other extraction rules or embedding settings is not
 # refused here (validate must still pass for the re-embed): it sets
 # STORED_RULES_CHANGED=1 and LIVE_GENERATION, and the caller decides
 # (refuse_rules_change). Client text is not echoed.
@@ -858,6 +858,7 @@ check_stored_layout() {
     STORED_RULES_CHANGED=0
     LIVE_GENERATION=""
     FORWARD_GENERATIONS=""
+    STORED_EMBEDDING_CHANGED=""
     if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
         echo "==> [dryrun] stored Qdrant layout check skipped (reads the cluster)"
         return 0
@@ -878,18 +879,22 @@ check_stored_layout() {
     _rules=$(release_rules_version 2>/dev/null) || _rules=""  # preflight.sh
     printf '%s\n' "$_rules" | grep -Eqx '[0-9a-f]{16}' ||
         die "E_LAYOUT_UNVERIFIED: cannot read this release's extraction-rules version from src/rosetta/ingest/rules_version.py in this checkout. Nothing was changed."
-    _check=$(printf '\n' | layout_exec check --collection "$LEGACY_COLLECTION" --rules "$_rules" 2>/dev/null) || _check=""
+    _check=$(printf '\n' | layout_exec check --collection "$LEGACY_COLLECTION" --rules "$_rules" "--embed-model=${EMBED_MODEL:-}" \
+        "--embed-revision=${EMBED_MODEL_REVISION:-}" "--dense-dim=${DENSE_DIM:-}" 2>/dev/null) || _check=""
     _layout=$(printf '%s\n' "$_check" | sed -n 's/^LAYOUT //p' | tail -n 1)
     case "$_layout" in
         empty) echo "==> Stored layout: no corpus collection yet" ;;
         ok) echo "==> Stored layout: $LEGACY_COLLECTION is an alias with a build-bound publication" ;;
-        rules_changed)
+        rules_changed|embedding_changed)
             LIVE_GENERATION=$(printf '%s\n' "$_check" | sed -n 's/^LIVE \([A-Za-z0-9_][A-Za-z0-9_.-]*\) [0-9a-f]*$/\1/p' | tail -n 1)
             [ -n "$LIVE_GENERATION" ] ||
                 die "E_LAYOUT_UNVERIFIED: cannot verify the stored Qdrant layout: the live generation was not named. Nothing was changed. See $REEMBED_RUNBOOK."
             FORWARD_GENERATIONS=$(printf '%s\n' "$_check" | sed -n 's/^FORWARD \([A-Za-z0-9_][A-Za-z0-9_.-]*\)$/\1/p' | tr '\n' ' ' | sed 's/ *$//')
             STORED_RULES_CHANGED=1
-            if [ -n "$FORWARD_GENERATIONS" ]; then
+            STORED_EMBEDDING_CHANGED=$(printf '%s\n' "$_check" | sed -n 's/^CHANGED \([A-Z_]*\)$/\1/p' | tr '\n' ' ' | sed 's/ *$//; s/ /, /g')
+            if [ "$_layout" = embedding_changed ]; then
+                echo "==> Stored layout: $LEGACY_COLLECTION is an alias with a build-bound publication, built with another value of $STORED_EMBEDDING_CHANGED: this release's agent refuses it. airgap:deploy refuses and names the two ways on ($REEMBED_RUNBOOK)"
+            elif [ -n "$FORWARD_GENERATIONS" ]; then
                 echo "==> Stored layout: $LEGACY_COLLECTION is an alias with a build-bound publication, built under other extraction rules than this release's ($_rules): this release's agent refuses it. This release's generations that served before are kept ($FORWARD_GENERATIONS): point the alias forward to one, with nothing embedded; airgap:deploy and airgap:pipeline refuse and build nothing until then ($REEMBED_RUNBOOK)"
             else
                 echo "==> Stored layout: $LEGACY_COLLECTION is an alias with a build-bound publication, built under other extraction rules than this release's ($_rules): this release's agent refuses it until the new generation is built. airgap:pipeline builds it before the deploy when INGEST_REINGEST=true; airgap:deploy alone refuses ($REEMBED_RUNBOOK)"
@@ -926,6 +931,8 @@ refuse_rules_change() {
             die "E_RULES_CHANGED: the live generation $LIVE_GENERATION was built under other extraction rules, which this release's agent refuses, so this deploy would stall at its rollout. Nothing was changed. This release's generation $FORWARD_GENERATIONS served before and is kept: point the alias forward to it, with nothing embedded: sh scripts/airgap/retire_legacy.sh --rollback --confirm $LEGACY_COLLECTION --to $FORWARD_GENERATIONS, then run sh scripts/tools/run-task.sh airgap:deploy again. Remove INGEST_REINGEST from airgap.env if it is still set: an ingest with it while this generation is not live re-embeds the whole corpus into a third generation ($REEMBED_RUNBOOK)." ;;
     esac
     printf '%s\n' "$LIVE_GENERATION" > "$1/stored-rules-changed"
+    [ -z "$STORED_EMBEDDING_CHANGED" ] ||
+        die "E_EMBEDDING_CHANGED: the live generation $LIVE_GENERATION was built with another value of $STORED_EMBEDDING_CHANGED than airgap.env has, and this release's agent refuses it, so this deploy would stall at its rollout. Nothing was changed. If the change is not meant, correct $STORED_EMBEDDING_CHANGED. If it is, the whole corpus is embedded again, while the current release keeps answering: set INGEST_REINGEST=true, CORPUS_PVC and INGEST_TIMEOUT=$INGEST_JOB_DEADLINE_S in airgap.env, then run sh scripts/tools/run-task.sh airgap:pipeline ($REEMBED_RUNBOOK)."
     die "E_RULES_CHANGED: the live generation $LIVE_GENERATION was built under other extraction rules, which this release's agent refuses, so this deploy would stall at its rollout. Nothing was changed. Build the new generation first while the current release keeps answering: set INGEST_REINGEST=true, CORPUS_PVC and INGEST_TIMEOUT=$INGEST_JOB_DEADLINE_S in airgap.env, then run sh scripts/tools/run-task.sh airgap:pipeline ($REEMBED_RUNBOOK)."
 }
 

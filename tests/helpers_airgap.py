@@ -73,6 +73,25 @@ def write_stub(path: Path, content: str) -> Path:
     return path
 
 
+def write_client_stub(path: Path, content: str) -> Path:
+    """A stub cluster client that also answers for the namespace's change lock (change_lock.sh) as a
+    cluster does, so `content` need not. LOCK_HELD (command|who|host|pid|since) is another's lock.
+    The lock calls go to <path>.lock, every other call to `content`."""
+    write_stub(path.with_name(path.name + ".rest"), content)
+    return write_stub(path, r"""#!/bin/sh
+case "$*" in
+  *'create configmap rosetta-change-lock '*)
+    echo take >> "$0.lock"
+    [ -z "${LOCK_HELD:-}" ] || exit 1
+    printf lock-uid; exit 0 ;;
+  *'get configmap rosetta-change-lock '*data.command*) printf '%s' "${LOCK_HELD:-}"; exit 0 ;;
+  *'get configmap rosetta-change-lock '*) printf '%s' "${LOCK_UID:-lock-uid}"; exit 0 ;;
+  *'delete --raw '*'/configmaps/rosetta-change-lock '*) echo release >> "$0.lock"; exit 0 ;;
+esac
+exec "$0.rest" "$@"
+""")
+
+
 def copy_rule_modules(tree: Path) -> None:
     """src/rosetta's rules_version.py and its rule modules, as a release checkout has them."""
     from rosetta.ingest.rules_version import rule_module_paths
@@ -120,8 +139,8 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
                    "argocd_application.py"]
     if "ingest.sh" in scripts:
         scripts = [*scripts, "check_ingest_patch.py"]
-    if any(name in scripts for name in ("ingest.sh", "generations.sh")):
-        scripts = [*scripts, "one_shot_job.sh"]
+    if any(name in scripts for name in ("deploy.sh", "ingest.sh", "generations.sh", "retire_legacy.sh", "pipeline.sh")):
+        scripts = [*scripts, "one_shot_job.sh", "change_lock.sh"]
     for f in scripts:
         shutil.copy(REPO / "scripts" / "airgap" / f, tmp_path / "scripts" / "airgap" / f)
     return tmp_path

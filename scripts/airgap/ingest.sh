@@ -9,6 +9,7 @@
 . "$(dirname -- "$0")/common.sh"
 . "$(dirname -- "$0")/image_identity.sh"
 . "$(dirname -- "$0")/one_shot_job.sh"
+. "$(dirname -- "$0")/change_lock.sh"
 
 usage="usage: $0 [--replace-running --confirm <uid of the running job/ingest>]"
 REPLACE_RUNNING=false
@@ -160,6 +161,7 @@ check_ingest_qdrant_key dist/ingest-rendered.yaml ingest
 require_gateway_secret_keys embed-api-key context-llm-api-key
 require_secret_keys "${PULL_SECRET:-}" .dockerconfigjson
 
+take_change_lock airgap:ingest
 # The scratch PVC is deliberately outside the app release: create it only when absent.
 if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     _scratch=$($KC -n "$NAMESPACE" get pvc ingest-work --ignore-not-found -o name) || die "cannot check ingest-work PVC"
@@ -183,6 +185,9 @@ elif [ -n "$OLD_JOB_UID" ]; then
         die "the earlier job/ingest is not gone yet (its delete was refused, or its pod is still stopping); no new ingest was started. Run again once this shows nothing: $KC -n $NAMESPACE get job ingest --ignore-not-found"
 fi
 run $KC apply -f dist/ingest-rendered.yaml
+# From here the unfinished Job itself keeps other changes out, also when this launcher stops.
+release_change_lock
+trap - EXIT INT TERM HUP
 [ "$INGEST_TIMEOUT" -ge "$INGEST_JOB_DEADLINE_S" ] ||
     echo "==> INGEST_TIMEOUT=$INGEST_TIMEOUT is shorter than the Job's own deadline ($INGEST_JOB_DEADLINE_S s): the Job may run on after this launcher stops waiting. Take INGEST_TIMEOUT out of airgap.env to wait as long as the Job may run."
 

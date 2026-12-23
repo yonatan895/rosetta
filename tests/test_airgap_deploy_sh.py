@@ -8,6 +8,7 @@ placeholder pull-secret name must never reach a cluster.
 import contextlib
 import hashlib
 import json
+import os
 import re
 import shlex
 import shutil
@@ -47,6 +48,7 @@ from tests.helpers_airgap import (
     set_openwebui_pin,
     sha256_bytes,
     system_path,
+    write_client_stub,
     write_git_identity_stub,
     write_signed_manifest,
     write_stub,
@@ -80,6 +82,8 @@ def test_packaging_pr_gate_checks_vendored_qdrant_chart():
 
 
 STUB_BIN = """#!/bin/sh
+# Not logged: the selector of this read spells the verb that the tests look for as a change.
+case "$*" in *'status in (pending-install,'*) printf '%s' "${{HELM_PENDING:-}}"; exit 0 ;; esac
 printf '%s\\n' "$@" >> "$HELM_LOG"
 # After the release is applied, the client call that names CLIENT_HANGS answers a minute late.
 if [ -n "${{CLIENT_HANGS:-}}" ] && grep -qx upgrade "$HELM_LOG"; then
@@ -119,6 +123,7 @@ case "$*" in
     [ "${{LIVE_STS_FAIL:-}}" != 1 ] || exit 1
     # Answers only the StatefulSet's real name, like a cluster would.
     case "$*" in *"get statefulset ${{LIVE_STS_NAME:-none}} "*) [ -z "${{LIVE_STS_FILE:-}}" ] || cat "$LIVE_STS_FILE" ;; esac ;;
+  *'get job ingest '*) printf '%s' "${{INGEST_JOB:-}}" ;;
   *'get secret -l owner=helm,name='*)
     [ -z "${{HELM_RELEASE_SECRET:-}}" ] || echo "secret/sh.helm.release.v1.$HELM_RELEASE_SECRET.v1" ;;
   *'rollout status '*)
@@ -265,9 +270,7 @@ def tree(tmp_path):
     shutil.copy(REPO / "images.txt", tmp_path / "images.txt")
     helm_log = tmp_path / "helm-args.log"
     for name in ("helm", "kubectl", "oc"):
-        p = tmp_path / "bin" / name
-        p.write_text(STUB_BIN.format())
-        p.chmod(0o755)
+        write_client_stub(tmp_path / "bin" / name, STUB_BIN.format())
     install_rendering_helm(tmp_path)
     write_stub(tmp_path / "bin" / "skopeo", STUB_SKOPEO)
     return tmp_path, helm_log
@@ -3059,7 +3062,7 @@ def test_owned_route_removed_before_a_failing_release_stays_gone_and_the_next_ru
     existing = _route(port="http", termination="edge")
     owned_state = tree[0] / "owned-route-state.json"
     owned_state.write_text(json.dumps(existing))
-    kubectl = tree[0] / "bin/kubectl"
+    kubectl = tree[0] / "bin/kubectl.rest"
     kubectl.write_text(kubectl.read_text().replace(
         '[ "${DELETE_FAIL:-}" != 1 ] || exit 1 ;;',
         '[ "${DELETE_FAIL:-}" != 1 ] || exit 1\n'
@@ -3472,6 +3475,67 @@ def test_a_generation_built_under_other_rules_refuses_before_any_mutation(tree, 
     assert _mutations(tree) == []
     # Read-only, with the pod's serving key.
     assert all(op.split(":")[0] in ("aliases_get", "exists", "retrieve") for op in qdrant.ops), qdrant.ops
+
+
+@pytest.mark.parametrize("built", [
+    {"embed_model": "another"}, {"embed_model_revision": "rev-0"}, {"dense_dim": 128}, {"dense_dim": 64}])
+def test_a_generation_built_with_another_embedding_setting_refuses_before_any_mutation(tree, qdrant, built):
+    """The same rules, another model, revision or dimension: named by its key, before any change.
+    An equal value deploys."""
+    _bound_alias(qdrant, gen="mainframe_manuals__genA")
+    points = qdrant.collections["mainframe_manuals__genA__completions"]["points"].values()
+    next(p["payload"]["manifest"] for p in points if "manifest" in p["payload"]).update(
+        {"embed_model": "embed", "embed_model_revision": "rev-1", "dense_dim": 64, **built})
+    result = _run(tree, *_layout_env(qdrant))
+    recorded = tree[0] / "dist" / "stored-rules-changed"
+    if built == {"dense_dim": 64}:
+        assert result.returncode == 0, result.stderr
+        assert not recorded.exists()
+        return
+    key = {"embed_model": "EMBED_MODEL", "embed_model_revision": "EMBED_MODEL_REVISION", "dense_dim": "DENSE_DIM"}[
+        next(iter(built))]
+    assert result.returncode != 0
+    assert (f"FAIL: E_EMBEDDING_CHANGED: the live generation mainframe_manuals__genA was built with another value of "
+            f"{key} than airgap.env has") in result.stderr
+    # The pipeline builds first on this record, as after a rules change.
+    assert recorded.read_text() == "mainframe_manuals__genA\n"
+    assert _mutations(tree) == []
+
+
+def _lock_calls(tree):
+    log = tree[0] / "bin" / "kubectl.lock"
+    return log.read_text().split() if log.exists() else []
+
+
+@pytest.mark.parametrize(("env", "said"), [
+    ({"LOCK_HELD": "airgap:ingest|ann|other-host|7|2026-01-02T03:04:05Z"},
+     ("E_CHANGE_RUNNING: airgap:ingest holds namespace ns since 2026-01-02T03:04:05Z (by ann on other-host, process 7). "
+      "airgap:deploy changed nothing. Look on that host whether it still runs.")),
+    ({"LOCK_HELD": "airgap:deploy|ann|HERE|999999999|2026-01-02T03:04:05Z"}, "That process is gone from this host"),
+    ({"LOCK_HELD": "airgap:deploy|ann|HERE|1|2026-01-02T03:04:05Z"}, "That process exists on this host: wait for it."),
+    ({"INGEST_JOB": "0a1b-2c||"}, "E_INGEST_RUNNING: job/ingest in namespace ns has not finished"),
+    ({"HELM_PENDING": "sh.helm.release.v1.qdrant.v7 "},
+     "E_HELM_PENDING: Helm's record sh.helm.release.v1.qdrant.v7 says that an earlier deploy never ended"),
+    ({"ROSETTA_CHANGE_LOCK": "mine", "LOCK_UID": "another"}, "E_CHANGE_LOCK_LOST"),
+], ids=["held", "stale", "alive", "ingest", "helm-pending", "lost"])
+def test_another_change_in_the_namespace_stops_the_deploy_before_any_mutation(tree, env, said):
+    env = {key: value.replace("HERE", os.uname().nodename) for key, value in env.items()}
+    result = _run(tree, *env.items())
+    assert result.returncode == 1
+    assert said in result.stderr
+    if "LOCK_HELD" in env:
+        assert result.stderr.rstrip().endswith("-n ns delete configmap rosetta-change-lock")
+    assert _mutations(tree) == []
+    # Another's lock is never removed, an own one always.
+    assert _lock_calls(tree) == {"INGEST_JOB": ["take", "release"], "LOCK_HELD": ["take"]}.get(next(iter(env)), [])
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_deploy_gives_its_lock_back(tree, fails):
+    result = _run(tree, ("INGEST_JOB", "0a1b-2c||Complete=True,"), *([("ROLLOUT_FAIL", "1")] if fails else []))
+    assert (result.returncode != 0) is fails, result.stderr
+    assert "upgrade" in _helm_log(tree)
+    assert _lock_calls(tree) == ["take", "release"]
 
 
 def _kept_generation(qdrant, gen, build_id, *, served=True):
@@ -4710,7 +4774,7 @@ def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_swit
 
     root, _log = tree
     # The cluster stand-in answers for tool research's Secret under the lane's name for it.
-    kubectl = root / "bin" / "kubectl"
+    kubectl = root / "bin" / "kubectl.rest"
     assert "'get secret tools-pipe '" in kubectl.read_text()
     kubectl.write_text(kubectl.read_text().replace("'get secret tools-pipe '", "'get secret rag-tools-pipe '"))
     text, site = operator_lane_tool_env(tmp_path_factory.mktemp("owui-state"), {
