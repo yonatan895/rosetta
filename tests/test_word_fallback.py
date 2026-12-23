@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import socket
 import ssl
+import time
 from types import SimpleNamespace
 
 import httpx2
@@ -18,9 +19,10 @@ from rosetta.ports import DenseUnavailable
 from tests.fakes import EmbedderFake, make_hit
 from tests.helpers_agent_local import agent_client, sse_events
 
-NOTE = "Only the word search was available for this answer, so relevant passages may be missing."
+NOTE = ("At least one search for this answer could use only the words of the question, "
+        "so relevant passages may be missing.")
 NOTHING_FOUND = (
-    "The word search found no manual excerpts for this question. The manuals may still cover it: ask again in a "
+    "No manual excerpts were found for this question this time. The manuals may still cover it: ask again in a "
     "few minutes, or use words the manuals use, such as an English term, a message ID or a command name.")
 
 
@@ -88,8 +90,8 @@ def test_a_slow_failure_is_paid_once_until_the_endpoint_answers_again():
 
 @pytest.fixture
 def away(monkeypatch, servable_representation_gate):
-    """The agent with the key on and nothing listening at its embedding endpoint; `hits` is what
-    the words find, `outcomes` what each request was recorded as."""
+    """The agent with the key on and an embedding endpoint that never answers; `hits` is what the
+    words find, `outcomes` what each request was recorded as."""
     state = SimpleNamespace(hits=[], outcomes=[])
 
     def search(_qdrant, embedder, _collection, query, **_):
@@ -100,22 +102,27 @@ def away(monkeypatch, servable_representation_gate):
         raise AssertionError("the endpoint is away")
 
     monkeypatch.setattr(app_mod, "record_request", lambda _e, outcome, **_: state.outcomes.append(outcome))
-    with agent_client(monkeypatch, search=search, llm=SimpleNamespace(), env={
-        "WORD_SEARCH_FALLBACK_ENABLED": "true", "EMBED_MODE": "vllm", "EMBED_BASE_URL": "http://127.0.0.1:1/v1",
-        "EMBED_MODEL": "m", "EMBED_MODEL_REVISION": "r", "HTTP_CONNECT_RETRIES": "0",
-    }) as state.client:
+    with socket.create_server(("127.0.0.1", 0)) as silent, agent_client(
+        monkeypatch, search=search, llm=SimpleNamespace(), env={
+            "WORD_SEARCH_FALLBACK_ENABLED": "true", "EMBED_MODE": "vllm", "EMBED_MODEL": "m",
+            "EMBED_BASE_URL": f"http://127.0.0.1:{silent.getsockname()[1]}/v1", "EMBED_MODEL_REVISION": "r",
+            "HEALTH_EMBED_TIMEOUT_S": "0.1", "EMBED_TIMEOUT_S": "8",
+        },
+    ) as state.client:
         yield state
 
 
 def test_every_response_of_a_word_search_says_so_and_none_claims_absence(away):
     away.hits = [make_hit()]
+    started = time.monotonic()
     assert away.client.post("/v1/search", json={"query": "q"}).json()["word_search_only"] is True
+    assert time.monotonic() - started < 4  # waits as long as the readiness ping, not EMBED_TIMEOUT_S
     away.hits = []
     body = away.client.post("/v1/answer", json={"query": "q"}).json()
     assert (body["answer"], body["word_search_only"]) == (f"{NOTE}\n\n{NOTHING_FOUND}", True)
     [(_, final)] = sse_events(away.client.post("/v1/answer?stream=true", json={"query": "IEA999I"}).text)
     assert final["word_search_only"] is True and final["answer"] == (
-        f"{NOTE}\n\nThe word search found no manual excerpts that carry IEA999I. "
+        f"{NOTE}\n\nNo manual excerpts that carry IEA999I were found this time. "
         "The manuals may still cover it: ask again in a few minutes.")
     chat = away.client.post("/v1/chat", json={"messages": [{"role": "user", "content": "q"}]}).json()
     assert chat["word_search_only"] is True and chat["choices"][0]["message"]["content"].startswith(NOTE)
@@ -124,13 +131,24 @@ def test_every_response_of_a_word_search_says_so_and_none_claims_absence(away):
 
 @pytest.mark.parametrize(("status", "ready"), [(503, 200), (401, 503)])
 def test_the_pod_stays_ready_only_while_the_endpoint_is_away(away, monkeypatch, status, ready):
+    asked = []
+
     class Pool:
         async def get(self, *_, **__):
             return SimpleNamespace(status_code=200, text="all shards are ready")
 
         async def post(self, *_, **__):
+            asked.append(1)
             return SimpleNamespace(status_code=status)
 
+    endpoint = _Endpoint()
+    fallback = _fallback(endpoint)
+    fallback.ended(-10.0, unavailable=True)
+    monkeypatch.setattr(app_mod, "word_fallback", fallback)
     monkeypatch.setattr(app_mod, "http", Pool())
+    # While a slow failure is remembered the probe answers without asking the endpoint.
+    assert away.client.get("/healthz").status_code == 200 and not asked
+    endpoint.now += RETRY_AFTER_S
     health = away.client.get("/healthz")
-    assert (health.status_code, health.json()["embed"]) == (ready, False)
+    assert (health.status_code, health.json()["embed"], len(asked)) == (ready, False, 1)
+    assert fallback.may_ask() and fallback.may_ask()  # a reply to the probe ends the wait for questions too

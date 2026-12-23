@@ -6,6 +6,7 @@ failure, degraded /healthz, oc and KC selection, and trace arrival.
 
 import contextlib
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -117,10 +118,23 @@ def test_smoke_fails_on_search_error(smoke_tree):
     assert "search request failed" in r.stderr
 
 
-def test_smoke_fails_on_degraded_healthz(smoke_tree):
-    _setup_stub(smoke_tree, health_exit=1, search_exit=0)
+@pytest.mark.parametrize(("status", "body"), [
+    (503, {"status": "degraded", "embed": False}),
+    # Ready on the word search alone, which a wrong port of the embedding endpoint gives too.
+    (200, {"status": "ok", "embed": False}),
+], ids=["degraded", "ready-without-the-embedder"])
+def test_smoke_fails_on_degraded_healthz(smoke_tree, status, body):
+    # The probe itself runs, against a client that gives this reply.
+    (smoke_tree / "pod").mkdir()
+    (smoke_tree / "pod" / "httpx2.py").write_text(
+        "from types import SimpleNamespace\n"
+        f"def get(*_, **__): return SimpleNamespace(status_code={status}, json=lambda: {body})\n")
+    for name in ("kubectl", "oc"):
+        write_stub(smoke_tree / "bin" / name,
+                   f"#!/bin/sh\nPYTHONPATH={smoke_tree / 'pod'} exec {sys.executable} -\n")
     r = _run_smoke(smoke_tree)
     assert r.returncode == 1
+    assert f"healthz status={status}" in r.stderr
     assert "FAIL: /healthz probe did not report ok" in r.stderr
 
 
@@ -168,7 +182,6 @@ def test_smoke_empty_collection_reports_tracing_not_checked(smoke_tree):
 # The stub kubectl runs the real scripts/trace_arrival.py (shipped in the agent image)
 # against a loopback fake, so query, auth and exit mapping are real.
 import base64
-import sys
 
 from tests.helpers_airgap import REPO, FakeHttpServer
 

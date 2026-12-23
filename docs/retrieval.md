@@ -1093,8 +1093,15 @@ alone and says so in every response ([answer line and field](agent.md#word-searc
 
 - **Unavailable** is a connection refused, reset or dropped, any timeout, and HTTP 429, 502, 503 or 504, after the
   connection retries (`HTTP_CONNECT_RETRIES`). Everything else fails as with the key off: a host name
-  that does not resolve and a TLS error (how a wrong setting looks), any other status, a malformed reply, a vector of
+  that does not resolve, a TLS error, any other status, a malformed reply, a vector of
   the wrong dimension, a question over `EMBED_MAX_INPUT_CHARS`, and any Qdrant failure.
+- **A wrong setting can look like an outage.** Still reported as errors, with the pod unready: a host name that does not
+  resolve, a certificate that is refused, `https://` to a port without TLS, and a wrong key, path or model name that the endpoint
+  answers with 401, 403, 404 or another status not listed above. Not told from an endpoint that is away: a wrong port, a
+  wrong host that resolves and refuses, does not answer or answers 503 (as a router does for a route it does not know), a
+  blocked network path, and `http://` to a TLS port that drops the connection. The pod then becomes ready with
+  `embed: false`, a rollout replaces pods that searched in full, and answers are limited until the setting is corrected.
+  `airgap:deploy` alone accepts that state; `airgap:smoke` refuses it, so run it after each deploy with the key on.
 - **The wait.** A question waits at most `health_embed_timeout_s` (10 s) for its vector instead of
   `embed_timeout_s`, plus the pauses between connection attempts. A failure that took a second or longer is
   remembered for 30 s: searches in that time use the words at once, then one call asks the endpoint again. A

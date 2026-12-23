@@ -2933,7 +2933,6 @@ document cap), `_unordered`, `_incomplete` and `_unresolved` (of missing) (count
 the reads are an `answer.read_whole` child span carrying `rag.read_whole_parents`. Manual
 sections, chat history and a document-read tool are later slices.
 
-<a id="research-mode"></a>
 <a id="word-search-only"></a>
 ## Word search only
 
@@ -2943,20 +2942,22 @@ absence, so every response says what it was:
 
 - **Field:** `word_search_only: true` on `/v1/search`, `/v1/answer`, both chat routes and every `final` frame. It is
   absent otherwise.
-- **Line:** the agent, not the model, opens the answer with "Only the word search was available for this answer, so
-  relevant passages may be missing." It stands after a live-read notice or ledger, which readers of earlier turns look
-  for first, and before the line on identifier lookups. It is said once for a turn, also when only one of its searches was
+- **Line:** the agent, not the model, opens the answer with "At least one search for this answer could use only
+  the words of the question, so relevant passages may be missing." It stands after a live-read notice or ledger, which readers of earlier turns look
+  for first, and before the line on identifier lookups. It is said once for a turn, in the same words when one or all of its searches were
   limited. `client_history` drops it from assistant messages, so no prompt carries it into a later answer. The model is not told.
 - **No hits:** instead of "No supporting manual excerpts were found for this question." or "No manual excerpts carry …"
-  the line is followed by "The word search found no manual excerpts for this question. The manuals may still cover it: ask
+  the line is followed by "No manual excerpts were found for this question this time. The manuals may still cover it: ask
   again in a few minutes, or use words the manuals use, such as an English term, a message ID or a command name.",
-  or by "The word search found no manual excerpts that carry … The manuals may still cover it: ask again in a few minutes."
+  or by "No manual excerpts that carry … were found this time. The manuals may still cover it: ask again in a few minutes."
 - **Records:** the RED outcome is `word_search_only` in place of `ok` ([metrics](metric-contract.md)); the
   search and answer log lines, the feedback record's telemetry, the span attribute `rag.word_search_only` and
-  the turn record's `retrieval` call carry the field. The agent logs `action: word_search_only` with the error type for
+  the turn record's `retrieval` call carry the field, and the feedback report counts such answers per configuration when there
+  are any. The agent logs `action: word_search_only` with the error type for
   each search it limits. A turn that fails later keeps its failure's outcome.
 - **Measurements:** the answer evaluation counts such an answer as an error row ([eval](eval.md)), never as a judged one.
 
+<a id="research-mode"></a>
 ## Research mode (ADR-0013)
 
 **Status: implemented, default off** (`research_mode_enabled`; operator key

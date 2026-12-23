@@ -89,22 +89,23 @@ log = logging.getLogger(__name__)
 _EMPTY_ANSWER_MAX_TERMS = 5
 
 
-# PROPOSED wording. Opens the answer of a turn with a search that had no question vector
-# (docs/retrieval.md section 7g), after the lines on what the turn read.
+# PROPOSED wording, true when one or all of the turn's searches had no question vector
+# (docs/retrieval.md section 7g). Opens the answer, after the lines on what the turn read.
 WORD_SEARCH_ONLY_LINE: Final = (
-    "Only the word search was available for this answer, so relevant passages may be missing.")
+    "At least one search for this answer could use only the words of the question, "
+    "so relevant passages may be missing.")
 
 
 def empty_hits_answer(query: str, *, word_search_only: bool = False) -> str:
     """Message for the no-hits path; identifier queries name the missing codes (capped).
-    A turn searched by words alone is no proof of absence, and its message says so.
+    A turn with a search by words alone is no proof of absence, and its message says so (PROPOSED wording).
 
     Not an unfiltered-serve fallback: that would serve the must_not sibling.
     """
     ids = parse_query(query)
     terms = ids.message_ids + ids.doc_ids + ids.members
     if not terms and word_search_only:
-        return ("The word search found no manual excerpts for this question. The manuals may still cover it: "
+        return ("No manual excerpts were found for this question this time. The manuals may still cover it: "
                 "ask again in a few minutes, or use words the manuals use, such as an English term, "
                 "a message ID or a command name.")
     if not terms:
@@ -113,7 +114,7 @@ def empty_hits_answer(query: str, *, word_search_only: bool = False) -> str:
     if len(terms) > _EMPTY_ANSWER_MAX_TERMS:
         shown += f", +{len(terms) - _EMPTY_ANSWER_MAX_TERMS} more"
     if word_search_only:
-        return (f"The word search found no manual excerpts that carry {shown}. "
+        return (f"No manual excerpts that carry {shown} were found this time. "
                 "The manuals may still cover it: ask again in a few minutes.")
     return f"No manual excerpts carry {shown}."
 
