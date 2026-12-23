@@ -17,7 +17,8 @@
 #   Gitlab::Regex.merge_request_draft reads it; CI_MERGE_REQUEST_DRAFT is not
 #   used) runs every lane on `wip`: marking it ready starts no new pipeline.
 #   Any other or missing title fails toward `gate`.
-#   Hygiene refuses a tag pipeline whose ref is not a protected tag.
+#   The setup jobs run first in every pipeline and stop the rest when something is missing at the site.
+#   Setup refuses a tag pipeline whose ref is not a protected tag.
 #   Branch pipelines run on `wip` with fail-closed lane selection; lanes with no
 #   job here (packaging, HA, semantic eval) never run in GitLab
 #   (scripts/gitlab_lanes.py maps each lane to its job or to NOT RUN).
@@ -27,10 +28,12 @@
 #
 # Project variables (names only, no secrets):
 #   CI_APPROVED_REGISTRY  required: registry path for every job and service image; no default.
-#   PYTEST_ADDOPTS, PYTEST_PLUGINS  never set: test, load and agent-probes refuse them.
+#   CI_TASK_ARCHIVE       required: path of the pinned Task archive inside the job (runner volume).
+#   CI_BM25_CACHE_DIR     required: directory of the offline BM25 cache inside the job (same volume).
+#   PYTEST_ADDOPTS, PYTEST_PLUGINS  never set: setup, test, load and agent-probes refuse them.
 #   CI_PYTHON_IMAGE       leave unset: defaults to the kit named by scripts/tools/devkit-pin.txt.
-#   CI_TASK_ARCHIVE       test, sim, hazards, load, agent-probes: runner path to the pinned Task archive.
-#   CI_BM25_CACHE_DIR     sim: offline BM25 cache, verified against bm25-weights.sha256.
+#   CI_QDRANT_IMAGE, CI_OPENOBSERVE_IMAGE  leave unset, unless the site registry shows another digest than
+#                         the defaults below; always by digest (scripts/airgap/ci_service_images.sh prints them).
 #   CI_RUNNER_TAG         optional: one tag for every pipeline (single-runner sites only).
 #   Retired: CI_HELM_ARCHIVE is refused; PIP_FIND_LINKS and PIP_INDEX_URL are ignored.
 #
@@ -64,11 +67,18 @@ workflow:
       variables:
         CI_RUNNER_TAG: "wip"
 
-stages: [hygiene, test]
+stages: [setup, hygiene, test]
 
 variables:
   # tests/test_ci_gitlab_parity.py keeps this digest equal to scripts/tools/devkit-pin.txt.
   CI_PYTHON_IMAGE: "$CI_APPROVED_REGISTRY/qdrant-pdf-rag-devkit@sha256:d00ca8ef43d91f5c04503d088e790861762aed4ee6b26cb423c364003fe4e08d"
+  # The images load.sh pushes. A site registry that shows another digest sets the project variable of the same name:
+  # sh scripts/airgap/ci_service_images.sh prints it. The images.txt pin of each names a list of platforms, and the
+  # bundle carries the linux/amd64 image of that list, so the digest here is that image's.
+  # qdrant/qdrant list sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
+  CI_QDRANT_IMAGE: "$CI_APPROVED_REGISTRY/qdrant/qdrant@sha256:390ca16351185f9913c23d0c95ded0cdf2ce17e525dd7fbe58d3339c9c80e633"
+  # openobserve/openobserve list sha256:4a154849432f75c4fb024de32fe34163c02406c905dab22bf8d213d2e3386392
+  CI_OPENOBSERVE_IMAGE: "$CI_APPROVED_REGISTRY/openobserve/openobserve@sha256:26618f379c86b253c0d91624c487dd14b71293699845ecbc8457c94dca14819f"
 
 default:
   image: $CI_PYTHON_IMAGE
@@ -87,6 +97,66 @@ default:
     - if: '$CI_PIPELINE_SOURCE == "parent_pipeline"'
       when: never
     - if: '$CI_COMMIT_BRANCH'
+
+# Every pipeline but a branch pipeline's child, whose parent has run these jobs.
+.setup-pipeline:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "parent_pipeline"'
+      when: never
+    - when: on_success
+
+# Variables written in this file reach the job's service containers; a project variable does not.
+# OpenShift runs a service as a random user, and the Qdrant image's own data directory belongs to
+# user 1000, so everything Qdrant writes goes below /tmp.
+.qdrant-service:
+  variables:
+    QDRANT_SIM_URL: "http://qdrant:6333"
+    QDRANT__STORAGE__STORAGE_PATH: "/tmp/qdrant/storage"
+    QDRANT__STORAGE__SNAPSHOTS_PATH: "/tmp/qdrant/snapshots"
+    QDRANT__STORAGE__TEMP_PATH: "/tmp/qdrant/temp"
+    QDRANT_INIT_FILE_PATH: "/tmp/qdrant-initialized"
+
+# ZO_* configure OpenObserve as the probe suite's own container is (tests/live_agent_probes.py), with its
+# data under /tmp because a service has no volume. The root password is not a secret and none is
+# committed: the store lives and dies with the job pod and holds synthetic traces. It references only
+# CI_COMMIT_SHA, which GitLab expands before the job reaches the runner.
+.openobserve-service:
+  variables:
+    OPENOBSERVE_PROBE_URL: "http://openobserve:5080"
+    ZO_ROOT_USER_EMAIL: "probe@openobserve.invalid"
+    ZO_ROOT_USER_PASSWORD: "Aa1!${CI_COMMIT_SHA}"
+    ZO_DATA_DIR: "/tmp/openobserve"
+    ZO_LOCAL_MODE: "true"
+    ZO_TELEMETRY: "false"
+    ZO_HTTP_ADDR: "0.0.0.0"
+    ZO_MODEL_PRICING_ENABLED: "false"
+    ZO_MMDB_DISABLE_DOWNLOAD: "true"
+
+# The first jobs: a failure here stops the rest. "setup" names everything that is missing at the site
+# at once, each with its fix. It has no service, so an image that cannot be pulled does not hide its
+# list; "setup-services" pulls the two service images and checks that they answer. Both take seconds;
+# the 20 minutes are for the first pull of the kit image on a node.
+# What GitLab shows, the cause and the fix: docs/runbooks/gitlab-pipeline.md
+setup:
+  timeout: 20m
+  extends: .setup-pipeline
+  stage: setup
+  variables:
+    GIT_DEPTH: "0"
+  script:
+    - sh scripts/gitlab_setup.sh check
+
+setup-services:
+  timeout: 20m
+  extends: [.setup-pipeline, .qdrant-service, .openobserve-service]
+  stage: setup
+  services:
+    - name: $CI_QDRANT_IMAGE
+      alias: qdrant
+    - name: $CI_OPENOBSERVE_IMAGE
+      alias: openobserve
+  script:
+    - sh scripts/gitlab_setup.sh services
 
 # Diffing from the merge base keeps selection cumulative, so a cancelled earlier push drops no change.
 select:
@@ -121,15 +191,7 @@ lanes:
 # prepare_python.py --kit refuses a kit built for another dev lock, then installs only the checkout.
 .py-base:
   before_script:
-    - |
-      set -eu
-      if [ ! -d /opt/devkit/locks ]; then
-        echo "FAIL: the job image is not the dev kit image (no /opt/devkit/locks)." >&2
-        echo "Leave the project variable CI_PYTHON_IMAGE unset so jobs run on the kit" >&2
-        echo "that scripts/tools/devkit-pin.txt names (ADR-0009 section 8)." >&2
-        exit 1
-      fi
-      python3 scripts/prepare_python.py --kit --venv "$CI_PROJECT_DIR/.venv"
+    - python3 scripts/prepare_python.py --kit --venv "$CI_PROJECT_DIR/.venv"
     # The image's BASH_ENV/ENV would re-activate the image interpreter in every bash child.
     - unset BASH_ENV ENV
     - export PATH="$CI_PROJECT_DIR/.venv/bin:$PATH"
@@ -143,20 +205,6 @@ hygiene:
     # group-owned file runs before or inside the check.
     - python3 -I scripts/gap_codeowners.py check
     - python3 scripts/check_agent_context.py
-    - |
-      set -eu
-      if [ -n "${CI_COMMIT_TAG:-}" ] && [ "${CI_COMMIT_REF_PROTECTED:-}" != "true" ]; then
-        echo "FAIL: tag ${CI_COMMIT_TAG} is not a protected tag." >&2
-        echo "A release pipeline is built only from an immutable (protected) tag." >&2
-        exit 1
-      fi
-    - |
-      set -eu
-      if [ -n "${CI_HELM_ARCHIVE:-}" ]; then
-        echo "FAIL: CI_HELM_ARCHIVE is retired: Helm now comes from the dev kit job image" >&2
-        echo "(sh scripts/devkit/link-tools.sh). Delete the CI_HELM_ARCHIVE project variable." >&2
-        exit 1
-      fi
     - |
       set -eu
       echo "Refusing committed binaries: .pdf / .pdx / .idx"
@@ -179,18 +227,12 @@ test:
   variables:
     TASK_CONTRACTS_REQUIRE_RUNNER: "1"
   script:
-    - ': "${CI_TASK_ARCHIVE:?mount the approved pinned Task archive on the runner}"'
     - sh scripts/devkit/link-tools.sh --task-archive "$CI_TASK_ARCHIVE"
     - export PATH="$CI_PROJECT_DIR/.tools/bin:$PATH"
     - python scripts/agent_doctor.py --python "$(command -v python)"
     - rm -f unit-junit.xml
     # A project variable outranks a YAML one, so autoloading is turned off in the script.
-    - |
-      if [ -n "${PYTEST_ADDOPTS:-}" ] || [ -n "${PYTEST_PLUGINS:-}" ]; then
-        echo "FAIL: PYTEST_ADDOPTS or PYTEST_PLUGINS is set; the unit lane takes neither." >&2
-        echo "Delete that project or pipeline variable (GitHub's unit producer refuses both)." >&2
-        exit 1
-      fi
+    - sh scripts/gitlab_setup.sh pytest-options
     - export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
     - python -m pytest -q -p anyio.pytest_plugin -p tests.ci_shard --unit-shard="$CI_NODE_INDEX" --unit-shards="$CI_NODE_TOTAL" --unit-durations=tests/unit-durations.json --junitxml=unit-junit.xml
     # One of the four jobs checks the suite's size against tests/suite-ceiling.json (its own collection run).
@@ -211,7 +253,6 @@ hazards:
   extends: [.py-base, .gate-pipeline]
   stage: test
   script:
-    - ': "${CI_TASK_ARCHIVE:?mount the approved pinned Task archive on the runner}"'
     - sh scripts/devkit/link-tools.sh --task-archive "$CI_TASK_ARCHIVE"
     - sh scripts/tools/run-task.sh qa:hazards PY="$(command -v python)" OUT="$CI_PROJECT_DIR/dist/critical-hazards"
   artifacts:
@@ -222,22 +263,19 @@ hazards:
 # local Docker daemon this runner does not provide.
 sim:
   timeout: 40m
-  extends: [.py-base, .gate-pipeline]
+  extends: [.py-base, .qdrant-service, .gate-pipeline]
   stage: test
   services:
-    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
+    - name: $CI_QDRANT_IMAGE
       alias: qdrant
   variables:
-    QDRANT_SIM_URL: "http://qdrant:6333"
     TASK_CONTRACTS_REQUIRE_RUNNER: "1"
     # The upgrade rehearsal (tests/test_integration_sim.py, UPGRADE_FROM) reads the previous
     # release's commit from the clone; a shallow clone lacks it and the test skips.
     GIT_DEPTH: "0"
   script:
-    - ': "${CI_TASK_ARCHIVE:?mount the approved pinned Task archive on the runner}"'
     - sh scripts/devkit/link-tools.sh --task-archive "$CI_TASK_ARCHIVE"
     - export PATH="$CI_PROJECT_DIR/.tools/bin:$PATH"
-    - ': "${CI_BM25_CACHE_DIR:?mount the offline-prepared BM25 cache on the runner}"'
     - export SIM_BM25_CACHE_DIR="$CI_BM25_CACHE_DIR"
     - python scripts/fetch_bm25_weights.py --out "$SIM_BM25_CACHE_DIR" --verify-manifest bm25-weights.sha256 --verify-only
     - python scripts/agent_doctor.py --python "$(command -v python)"
@@ -252,13 +290,11 @@ sim:
 
 gate-l1:
   timeout: 15m
-  extends: [.py-base, .gate-pipeline]
+  extends: [.py-base, .qdrant-service, .gate-pipeline]
   stage: test
   services:
-    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
+    - name: $CI_QDRANT_IMAGE
       alias: qdrant
-  variables:
-    QDRANT_SIM_URL: "http://qdrant:6333"
   script:
     - python scripts/gate_l1.py --out eval-report.json --summary eval-summary.md --delta eval-delta.md
     - |
@@ -289,24 +325,16 @@ gate-l1:
 # talks to its own mock model over loopback; QDRANT_SIM_URL replaces its Docker Qdrant.
 load:
   timeout: 20m
-  extends: [.py-base, .gate-pipeline]
+  extends: [.py-base, .qdrant-service, .gate-pipeline]
   stage: test
   services:
-    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
+    - name: $CI_QDRANT_IMAGE
       alias: qdrant
-  variables:
-    QDRANT_SIM_URL: "http://qdrant:6333"
   script:
-    - ': "${CI_TASK_ARCHIVE:?mount the approved pinned Task archive on the runner}"'
     - sh scripts/devkit/link-tools.sh --task-archive "$CI_TASK_ARCHIVE"
     - rm -f load-junit.xml
     # A project variable outranks a YAML one and reaches the Task's pytest: refused as in the unit lane.
-    - |
-      if [ -n "${PYTEST_ADDOPTS:-}" ] || [ -n "${PYTEST_PLUGINS:-}" ]; then
-        echo "FAIL: PYTEST_ADDOPTS or PYTEST_PLUGINS is set; the load lane takes neither." >&2
-        echo "Delete that project or pipeline variable (it would narrow the tier GitHub runs whole)." >&2
-        exit 1
-      fi
+    - sh scripts/gitlab_setup.sh pytest-options
     # The Task runs pytest; the report path reaches it the way GitHub's load job passes it.
     - export PYTEST_ADDOPTS="--junitxml=$CI_PROJECT_DIR/load-junit.xml"
     - sh scripts/tools/run-task.sh qa:load
@@ -319,44 +347,24 @@ load:
       junit: load-junit.xml
 
 # GitHub's agent-probes job with OpenObserve as a second job service where GitHub starts a
-# container (OPENOBSERVE_PROBE_URL, tests/live_agent_probes.py). Job variables reach the
-# service containers too: ZO_* configure OpenObserve as the test's own container is, with its
-# data under /tmp because a service has no volume. The root password is not a secret and
-# none is committed: the store lives and dies with the job pod and holds synthetic traces.
-# It references only CI_COMMIT_SHA, which GitLab expands before the job reaches the runner.
+# container (OPENOBSERVE_PROBE_URL, tests/live_agent_probes.py).
 agent-probes:
   timeout: 15m
-  extends: [.py-base, .gate-pipeline]
+  extends: [.py-base, .qdrant-service, .openobserve-service, .gate-pipeline]
   stage: test
   services:
-    - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
+    - name: $CI_QDRANT_IMAGE
       alias: qdrant
-    - name: ${CI_APPROVED_REGISTRY}/openobserve/openobserve@sha256:4a154849432f75c4fb024de32fe34163c02406c905dab22bf8d213d2e3386392
+    - name: $CI_OPENOBSERVE_IMAGE
       alias: openobserve
   variables:
     ALLOW_HASH_MODE: "true"
-    QDRANT_SIM_URL: "http://qdrant:6333"
-    OPENOBSERVE_PROBE_URL: "http://openobserve:5080"
-    ZO_ROOT_USER_EMAIL: "probe@openobserve.invalid"
-    ZO_ROOT_USER_PASSWORD: "Aa1!${CI_COMMIT_SHA}"
-    ZO_DATA_DIR: "/tmp/openobserve"
-    ZO_LOCAL_MODE: "true"
-    ZO_TELEMETRY: "false"
-    ZO_HTTP_ADDR: "0.0.0.0"
-    ZO_MODEL_PRICING_ENABLED: "false"
-    ZO_MMDB_DISABLE_DOWNLOAD: "true"
   script:
-    - ': "${CI_TASK_ARCHIVE:?mount the approved pinned Task archive on the runner}"'
     - sh scripts/devkit/link-tools.sh --task-archive "$CI_TASK_ARCHIVE"
     - export PATH="$CI_PROJECT_DIR/.tools/bin:$PATH"
     - python scripts/agent_doctor.py --profile load --python "$(command -v python)"
     - rm -f agent-probes-junit.xml
-    - |
-      if [ -n "${PYTEST_ADDOPTS:-}" ] || [ -n "${PYTEST_PLUGINS:-}" ]; then
-        echo "FAIL: PYTEST_ADDOPTS or PYTEST_PLUGINS is set; the agent-probes lane takes neither." >&2
-        echo "Delete that project or pipeline variable (it would narrow the probes GitHub runs whole)." >&2
-        exit 1
-      fi
+    - sh scripts/gitlab_setup.sh pytest-options
     - python -m pytest -m integration tests/live_agent_probes.py -v --junitxml=agent-probes-junit.xml
     # Exactly the selection's tests, and the named witnesses GitHub's acceptance requires of this lane.
     - python scripts/check_junit_clean.py --selection="-m integration tests/live_agent_probes.py" --witnesses=agent_probes agent-probes-junit.xml

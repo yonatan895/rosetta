@@ -555,15 +555,14 @@ After `IMPORT READY`:
      made the patch's change to a path is a comment only.
    - **Job services.** When the release adds or changes a job service image
      (a `services` reference in `.gitlab-ci.yml` differs from the previous
-     release's), do its mirror step in
-     [deploy](../deploy.md#quay-image-roles) before the push: its
-     `images.txt` digest is under the CI registry path by a
-     registry-to-registry copy that preserves it, the CI pull-only robot can
-     read it, and the runner's `allowed_services` covers it. Without that
-     digest under the CI path the job that names the service cannot start
-     it, so every merge-request and tag pipeline fails and nothing can
-     merge: do not push the import branch until the `skopeo inspect` proof
-     of that step passes.
+     release's, or the default of its image variable does), run
+     `sh scripts/airgap/ci_service_images.sh <CI_APPROVED_REGISTRY>` on the
+     bastion after that release's `airgap:load` and before the push
+     ([deploy](../deploy.md#quay-image-roles)). It puts both images under the
+     CI registry path and prints which project variables to set. The CI
+     pull-only robot must be able to read them and the runner's
+     `allowed_services` must cover them. Without the image `setup-services`
+     cannot start, so every pipeline fails and nothing can merge.
 2. Push the branch with the command the script printed
    (`git -C "$FORK" push origin "import/$SHA"`).
    Let the branch pipeline of that push finish before step 3. No merge
