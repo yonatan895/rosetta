@@ -173,6 +173,13 @@ spec:
               value: "false"
             - name: ENABLE_CHANNELS
               value: "false"
+            # Scheduled prompts and the calendar (v0.13.4 defaults both to on). A scheduled prompt asks a
+            # model with nobody there, as its owner with the groups of their last sign-in, and the 30-day
+            # purge knows none of their tables (ADR-0007 V2, S2; ADR-0010 TD8).
+            - name: ENABLE_AUTOMATIONS
+              value: "false"
+            - name: ENABLE_CALENDAR
+              value: "false"
             # Folders stay inert: the Pipe drops their system prompt and nothing can
             # create knowledge (V1, E1). No folder sharing; the proxy refuses it (S2).
             - name: ENABLE_FOLDERS

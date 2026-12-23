@@ -3483,3 +3483,13 @@ Nothing is removed from the extension surface.
 - To see it: open a chat of yesterday that read a member and ask a follow-up question.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 Open WebUI's scheduled prompts and calendar are off
+
+- The chart sets `ENABLE_AUTOMATIONS=false` and `ENABLE_CALENDAR=false`, which Open WebUI v0.13.4 turns on by default. The
+  proxy already refused both; now the features themselves are off
+  ([why](deploy.md#openwebui-automations-off)). Users see no change, except that a Team model with Builtin Tools on
+  loses Open WebUI's calendar tools, and an admin its automation tools.
+- Fixed values, no key.
+
+Nothing is removed from the extension surface.

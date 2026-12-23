@@ -2912,6 +2912,15 @@ refuses until the site supplies every required input. Both layers refuse before 
   (`example.invalid`, TEST-NET CIDR) for lint and render tests, `artifacts:app-helm-*` and the
   `airgap:dryrun` stand-ins (with `openwebui-route-ca.pem` as the route CA). Never use them at a site.
 
+<a id="openwebui-automations-off"></a>
+**Scheduled prompts and the calendar are off.** `ENABLE_AUTOMATIONS=false` and `ENABLE_CALENDAR=false` are fixed in the
+chart; v0.13.4 turns both on by default. With automations on, its scheduler sends a stored prompt to a model with
+nobody there, as the prompt's owner and with the groups of their last sign-in, and the 30-day purge knows none of the
+tables that automations and calendars fill ([ADR-0007](adr/0007-open-webui-docs-front-end.md) V2 and S2,
+[ADR-0010](adr/0010-team-tools-on-open-webui.md) TD8). Before, only the proxy's allow-list kept both
+from being used. Off, the scheduler claims no automation and sends no calendar alert, both APIs answer 403, the UI does not show
+them and no model is given their tools.
+
 <a id="openwebui-shutdown"></a>
 **How the Open WebUI pod stops.** Open WebUI writes an answer in a task that its own stop does not wait for: with SIGTERM
 alone the answer is cut. So the `openwebui` container has a preStop hook (`wait_answers.py`), which waits while the pod
@@ -5019,9 +5028,8 @@ is the site procedure for the service-account role.
    of the user's other chats, the other Team model's included (not the raw tool
    output); `search_users` (names and e-mail addresses of this instance's users); the
    knowledge-base readers; the clock tools; `ask_user`; the task tools, which write the
-   chat's own row; the calendar tools, which create, change and delete the user's Open
-   WebUI calendar events (the chart does not turn the calendar off); and, for an admin,
-   skill and automation tools. Turned off, the gateway's tools are unaffected (they come
+   chat's own row; and, for an admin, skill tools. The calendar and automation tools are
+   absent: the chart turns both features off ([below](#openwebui-automations-off)). Turned off, the gateway's tools are unaffected (they come
    from the chat's tool ids, not from this switch), and a Team model no longer knows the
    current time unless the user gives it; Splunk time ranges are relative to now, so the
    templates do not need it. A file attached to a Team chat no longer reaches the model
