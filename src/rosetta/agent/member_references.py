@@ -54,6 +54,7 @@ BY_RULE: Final = frozenset({"program", "data_set", "parameter"})
 # Statements one follow call reads, in-stream procedures counted at each call: a bound on work.
 STATEMENTS_MAX: Final = 20000
 SYMBOL_CHARS_MAX: Final = 255  # as z/OS
+NESTED_MAX: Final = 15  # in-stream procedures that call each other, as z/OS
 
 _SYMBOL: Final = re.compile(r"&([A-Z0-9#$@_]*)(\([-+]?[0-9]*:[-+]?[0-9]*\))?(\.?)")
 _MEMBER: Final = re.compile(MVS_MEMBER)
@@ -557,7 +558,7 @@ class _Jcl:
         found_in, body = self.scope.in_stream.get(name, ("", None))
         if body is None:
             yield self.searched("EXEC", named, "procedure", self.scope.called(given, call))
-        elif name in self.scope.active:
+        elif name in self.scope.active or len(self.scope.active) >= NESTED_MAX:
             yield self.reference("EXEC", named.value, named.line, _NoValue("statement"))
         else:
             self.scope.waiting = found_in, self.scope.called(given, call, name), body

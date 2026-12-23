@@ -1306,7 +1306,7 @@ async def run_tool_research(
         return await follow(
             root.target, one_read, held=[obs for obs in observations if isinstance(obs, ZosObservation)],
             more_time=lambda: _left() > 0,
-            site=site_of(guide.map, guide.systems(), root.target) if guide is not None else None,
+            site=lambda: site_of(*((guide.map, guide.systems()) if guide is not None else (None, ())), root.target),
             limits=Limits(min(READS_MAX, ZOS_READS_MAX - calls["zos"] - members_read,
                               LIVE_READS_MAX - sum(calls.values()) - unsent - members_read)),
             list_first=LISTING_TOOL in catalogue and settings.zos_names_unlisted("datasets"))

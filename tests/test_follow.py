@@ -5,6 +5,7 @@ against the real bridge app is in tests/test_chat_api.py."""
 from __future__ import annotations
 
 import asyncio
+import random
 from dataclasses import replace
 
 import pytest
@@ -18,7 +19,7 @@ JOB = "PROD.JCL(PAYD010)"
 SITE = member_references.Site({"SYSNAME": "PRDA", "ENV": "SYSENV"}, ("SYS2.PROCLIB",), (("SYS2.EXEC", "SYS1.EXEC"),))
 
 
-def _run(there, root=JOB, *, site=None, **kwargs):
+def _run(there, root=JOB, *, site=None, site_of=None, **kwargs):
     """(the names read, the result): a member of "there" has that text, or that code; any other
     is not found. A library's list is there as "LIB(*)" with its members, or a code."""
     sent, open_reads = [], []
@@ -37,7 +38,7 @@ def _run(there, root=JOB, *, site=None, **kwargs):
         code = text if text in _OUTCOMES else None
         return ZosObservation(target, _OUTCOMES[code][0] if code else "complete", code, body="" if code else text)
 
-    return sent, asyncio.run(follow.follow(root, read_one, site=site, **kwargs))
+    return sent, asyncio.run(follow.follow(root, read_one, site=site_of or (lambda: site or follow.Site()), **kwargs))
 
 
 def _map(result, state=None):
@@ -220,7 +221,7 @@ def test_the_fifth_level_is_listed_and_not_read():
 
 @pytest.mark.parametrize(("codes", "reads", "stop"), [
     (["logon_failed"], 1, "logon_refused"), (["denied", "not_readable"], 2, "refused_names"),
-    (["timeout", "timeout"], 2, "source_busy"), (["names_held"], 1, "refused_names"),
+    (["timeout", "timeout"], 2, "source_busy"), (["names_held"], 1, "names_held"),
 ])
 def test_it_stops_at_a_refused_logon_two_refused_names_or_two_busy_answers(codes, reads, stop):
     names = [f"PROD.CNTL(M{n})" for n in range(5)]
@@ -273,20 +274,121 @@ def _calls(*names):
     (_calls("P", "Q"), {"PROD.B(*)": ("P", "Q"), "PROD.B(P)": "x", "PROD.B(Q)": "x"},
      ["PROD.A(*)", "PROD.B(*)", "PROD.B(P)", "PROD.B(Q)"], 1, "finished"),
     (_calls("P", "Q"), {"PROD.C(P)": "x"}, ["PROD.A(*)", "PROD.B(*)"], 2, "refused_names"),
-    # A list that was cut shows that the library can be read; after two missing members in a row the
-    # list of one name is asked for, before the bridge counts a third.
+    # A list that was cut shows that the library can be read; after a missing member the list of the
+    # next name is asked for, so the bridge never sees two misses in a row.
     (_calls("P", "Q", "R").replace(",PROD.B,PROD.C", ",PROD.B"),
-     {"PROD.A(*)": ("X", "MORE"), "PROD.A(R*)": (), "PROD.B(*)": ("P", "Q", "R"), "PROD.B(P)": "x",
+     {"PROD.A(*)": ("X", "MORE"), "PROD.A(Q*)": (), "PROD.B(*)": ("P", "Q", "R"), "PROD.B(P)": "x",
       "PROD.B(Q)": "x", "PROD.B(R)": "x"},
-     ["PROD.A(*)", "PROD.A(P)", "PROD.B(*)", "PROD.B(P)", "PROD.A(Q)", "PROD.B(Q)", "PROD.A(R*)", "PROD.B(R)"], 0, "finished"),
-    # One library only: a list is asked for once a name in it was refused, and takes the refusal back.
+     ["PROD.A(*)", "PROD.A(P)", "PROD.B(*)", "PROD.B(P)", "PROD.A(Q*)", "PROD.B(Q)", "PROD.A(R)", "PROD.B(R)"], 0, "finished"),
+    # One library only: the list is asked for once a name in it was missed; that name stays counted.
     (f"{_STEP}{_DD}PROD.X(M)\n{_DD}PROD.X(N)\n{_DD}PROD.X(O)\n", {"PROD.X(*)": ("O",), "PROD.X(O)": "x"},
-     ["PROD.X(M)", "PROD.X(*)", "PROD.X(O)"], 0, "finished"),
-], ids=["lists", "one-refused", "two-refused", "list-cut", "one-library"])
+     ["PROD.X(M)", "PROD.X(*)", "PROD.X(O)"], 1, "finished"),
+    (f"{_STEP}{_DD}PROD.X(M)\n{_DD}PROD.X(N)\n", {}, ["PROD.X(M)", "PROD.X(*)"], 2, "refused_names"),
+    # After a name was missed every further library is listed first, and a second refusal ends the call.
+    (f"{_STEP}{_DD}PROD.X(M)\n{_DD}PROD.Y(N)\n{_DD}PROD.Z(O)\n{_DD}PROD.X(P)\n", {"PROD.X(*)": (), "PROD.Y(*)": ()},
+     ["PROD.X(M)", "PROD.X(*)", "PROD.Y(*)", "PROD.Z(*)"], 2, "refused_names"),
+    # A member its library lists and does not give is not "missing".
+    (_calls("P"), {"PROD.A(*)": ("P",), "PROD.B(*)": ("P",), "PROD.B(P)": "x"},
+     ["PROD.A(*)", "PROD.A(P)", "PROD.B(*)", "PROD.B(P)"], 0, "finished"),
+], ids=["lists", "one-refused", "two-refused", "list-cut", "one-library", "one-library-refused", "further-libraries", "listed-not-given"])
 def test_a_missing_member_is_no_refused_name_where_the_library_can_be_read(job, there, sent, refused, stop):
     made, result = _run({JOB: job, "*": "not_readable", **there}, list_first=True)
     assert (made[1:], result.refused_names, result.stop) == (sent, refused, stop)
     assert {e.name for e in result.of("read")} == {JOB} | {name for name in sent if "*" not in name and there.get(name)}
+    listed = {f"{name.partition('(')[0]}({one})" for name, said in there.items() if isinstance(said, tuple) for one in said}
+    assert not listed & {e.name for e in result.of("not_found")}
+    if "PROD.X(*)" in there:
+        assert "PROD.X(M)" in {e.name for e in result.of("not_found")}
+
+
+def _random_job(r):
+    """(the texts of a job and two procedure libraries, invented and often wrong, by name)."""
+    names, symbols = ("P", "Q", "R", "T"), ("A", "B", "M")
+    values = ("ONE", "&A", "&B..X", "'&A'", "", "&&T", "&Z", "(A,B)", "'Q''S'", "&A(1:2)")
+    sets = ("N.C(M1)", "&A..C(&M)", "G.D(+1)", "N.C", "*.S1.D", "NULLFILE", "'N.C(M2)'")
+    odd = ("// ELSE", "// IF RC=0 THEN", "// ENDIF", "// PEND", "//", "//J2 JOB 1", "/*", "//*MAIN PROC=X", "// JCLLIB ORDER=(&A,L.B)",
+           "//D DD DATA,DLM=ZZ\n//X EXEC NOTREAD\nZZ", "//D DD *\n//X EXEC P", "// INCLUDE MEMBER=", "//S EXEC")
+    goes_on = (",\n//             ", ",  WHY\n//* NOTE\n// ", ",\n//", ",\n", ",\n//  'OPEN ", ",\n// \n//* \n//    ")
+
+    def body(depth):
+        cards = []
+        for _ in range(r.randrange(1, 7)):
+            gives = "".join(f",{r.choice(symbols)}={r.choice(values)}" for _ in range(r.randrange(3)))
+            cards += r.choice([
+                lambda gives=gives: [f"//S1 EXEC {r.choice(('', 'PROC='))}{r.choice((*names, *names, '&M', '*.S1'))}{gives}",
+                         *(f"//{r.choice(('S1.D', 'D', '', '.D', 'S1.'))} DD DSN={r.choice(sets)},DISP=SHR" for _ in range(r.randrange(3)))],
+                lambda: [f"// INCLUDE MEMBER={r.choice(('I1', 'I2', '&M'))}"], lambda: [r.choice(odd)] if r.random() < 0.5 else [],
+                lambda: [f"// SET A={r.choice(values)},{r.choice(symbols)}={r.choice(values)}"],
+                lambda: [f"//D DD DISP={r.choice(('SHR', '(NEW,CATLG)', ''))},DSN={r.choice(sets)}"],
+                lambda: [f"//{r.choice(names)} PROC A=DEF,B=&A", *body(depth + 1), "// PEND"] if depth < 2 else [],
+            ])()
+        return [one.replace(",", r.choice(goes_on), 1) if r.random() < 0.15 else one for one in cards]
+
+    there = {JOB: "\n".join(["//J JOB 1", "// JCLLIB ORDER=(L.A,L.B)", *body(0)]), "*": r.choice(("not_found", "not_readable"))}
+    for name in (*names, "I1", "I2"):
+        there |= {f"{library}({name})": r.choice(("denied", "timeout", "x", *["\n".join([f"//{name} PROC A=DEF", *body(1)])] * 20))
+                  for library in ("L.A", "L.B") if r.random() < 0.6}
+    return there | {f"{library}(*)": tuple(name for name in (*names, "I1", "I2") if f"{library}({name})" in there) for library in ("L.A", "L.B")}
+
+
+def test_every_job_gets_an_answer(caplog):
+    """Many jobs with nested library and in-stream procedures, INCLUDEs, overrides, odd
+    continuations and faults: none breaks the walk, and the bounds hold for each."""
+    for seed in range(1500):
+        there = _random_job(random.Random(seed))
+        sent, result = _run(there, list_first=seed % 2 == 0)
+        assert not caplog.records and result.stop != "error", f"seed {seed}"
+        assert len(set(sent)) == len(sent) <= follow.READS_MAX and result.refused_names <= 2, f"seed {seed}"
+        reads = result.observations
+        fitted, kept, _ = follow.fit(result, reads, [one.prompt_block(40)[0] for one in reads], [len(one.body) // 2 for one in reads])
+        heads = follow.in_heads(result, reads, 60, neutralize_frames)
+        assert all(one.statement() and one.paragraph() and one.names() for one in (fitted, heads)) and len(kept) <= len(reads)
+
+
+def test_a_procedure_of_a_library_calls_one_that_stands_in_the_job():
+    """Valid JCL: in-stream procedures come first for nested calls too. A chain of them deeper than
+    z/OS allows ends as "not followed"."""
+    job = f"{_LIB}//LOC PROC\n{_STEP}{_DD}ONE.CNTL(M)\n//T EXEC R\n// PEND\n//S EXEC P\n"
+    made, result = _run({JOB: job, "PROD.A(P)": "//U EXEC LOC\n", "PROD.A(R)": f"{_STEP}{_DD}TWO.CNTL(M)\n", "*": "x"})
+    assert made == [JOB, "PROD.A(P)", "ONE.CNTL(M)", "PROD.A(R)", "TWO.CNTL(M)"] and result.stop == "finished"
+    assert [(e.name, e.level) for e in result.entries if "M)" in e.name] == [("ONE.CNTL(M)", 3), ("TWO.CNTL(M)", 4)]
+    chain = "".join(f"//P{n} PROC\n//S EXEC P{n + 1}\n// PEND\n" for n in range(300))
+    _, result = _run({JOB: f"//J JOB 1\n{chain}//S EXEC P0\n"})
+    assert _map(result) == [("P15", "not_followed", "statement", "PAYD010", 45)]
+
+
+_STEPS = ("remember", "run", "fetch", "ask", "note", "listed", "list_wanted", "list_of", "enter", "through", "result")
+
+
+@pytest.mark.parametrize("nth", [1, 2, 3])
+@pytest.mark.parametrize("where", [*_STEPS, "read", "what_is", "_own_text", "longest", "site"])
+def test_an_error_in_the_walk_leaves_the_member_asked_for_as_an_ordinary_read(monkeypatch, caplog, where, nth):
+    """Whatever breaks, and at whatever call: the member is read once, every read that was made is
+    there, the reader is told, and the log has the type of the error alone."""
+    owner = follow._Walk if where in _STEPS else follow
+    calls = []
+
+    def breaks(real):
+        def broken(*args, **kwargs):
+            calls.append(where)
+            if len(calls) == nth:
+                raise RuntimeError("PROD.CNTL(SECRET) text")
+            return real(*args, **kwargs)
+        return broken
+    if where != "site":
+        monkeypatch.setattr(owner, where, breaks(getattr(owner, where)))
+    there = {JOB: _calls("P", "Q"), "PROD.A(*)": ("P",), "PROD.A(P)": f"{_STEP}{_DD}PROD.X(M)\n", "PROD.B(*)": ("Q", "X"),
+             "PROD.B(Q)": "x", "PROD.X(M)": "x"}
+    made, result = _run(there, list_first=True, **({"site_of": breaks(follow.Site)} if where == "site" else {}))
+    assert made.count(JOB) == 1 and [one.target for one in result.observations] == made and result.root_read
+    if len(calls) < nth:
+        assert result.stop == "finished" and not caplog.records
+        return
+    assert (result.stop, [e.name for e in result.entries]) == ("error", [JOB])
+    assert result.paragraph() == "Read PAYD010. The names in it were not followed, because of an error in this service."
+    assert not any("X " in one.body for one in result.observations if one.tool == "member_list")
+    assert [record.getMessage() for record in caplog.records] == ["tool research follow call failed (RuntimeError)"]
+    assert not any(record.exc_info for record in caplog.records)
 
 
 def test_a_list_or_text_of_the_question_shows_that_a_library_can_be_read():

@@ -3198,7 +3198,7 @@ included.
 <a id="members-together"></a>
 ### A member with the members it uses
 
-ADR-0017 S31 to S37, proposed 2026-12-23. With `tool_research_follow_enabled` a planner may add
+ADR-0017 S31 to S38, proposed 2026-12-23. With `tool_research_follow_enabled` a planner may add
 `"with_members": true` to one `dataset_read` of a question, in a reply with that one read. The offer
 stands after the tools until it was used. `agent/follow.py` makes the call and owns the texts;
 `agent/member_references.py` says which names stand in a text.
@@ -3231,9 +3231,15 @@ observation.
 
 **Missing or not permitted.** While the bridge has no list of data sets and the turn's catalogue has `member_list`, a library
 after which the search may go on is asked for its member list first. One that gave a list or a member can be read, so what
-it does not hold is `not found` and no refused name. After two such misses in a row in a library whose list was cut, the
-list of the one name is asked for, before the bridge would count a third. The ledger and the prompt keep only the rows looked for.
-Without `member_list` a miss in an unknown library counts as refused.
+it does not hold is `not found` and no refused name; one it lists and does not give is `not found, or may not be read`. A miss in
+a library not yet known to be readable counts as refused (`REFUSED_NAMES_MAX`) and stays counted; its list is asked for right
+after it, and every other unknown library is then listed before a member of it is asked for. After a miss in a readable library its list comes
+before the next name, and of a list that was cut the part with that name, so the bridge never sees `GOOD_REFUSALS_MAX` (3) misses in a row
+of one call. Without `member_list` the call ends instead of a third name after `MISSES_MAX` (2). The ledger and the prompt keep only the
+rows looked for. The member asked for is an ordinary read, and no list is asked for it.
+
+**An error in the following** (`_unfollowed`) never ends the turn: the member is an ordinary read, the reads made until then stay,
+the stop is `error`, and the log has the type of the error alone. An in-stream procedure keeps the level of the text that calls it.
 
 **What the model got.** `follow.fit` runs once the shares of the answer prompt are known and counts each member's lines in
 its finished block: `read in full`, `read in part (n of m lines)`, or `read but left out for space` when fewer than

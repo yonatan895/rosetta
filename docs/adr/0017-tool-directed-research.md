@@ -47,7 +47,7 @@
   **Amendment accepted 2026-12-23:** "Amendment: the
   site map" at the end of this record (S25 to S30).
   **Proposed amendment (pending the maintainer, 2026-12-23):** "Proposed amendment: a member
-  is read with the members it uses" at the end of this record (S31 to S37), behind a key that
+  is read with the members it uses" at the end of this record (S31 to S38), behind a key that
   is off by default. D1, D2 and ADR-0003 decision 7 stand as written until he accepts it.
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
@@ -181,7 +181,7 @@
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
-  - **A member read with the members it uses** (`TOOL_RESEARCH_FOLLOW_ENABLED`, 2026-12-23, S31 to S37): one z/OS call of a question may read up to 12 members ([amendment](#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
+  - **A member read with the members it uses** (`TOOL_RESEARCH_FOLLOW_ENABLED`, 2026-12-23, S31 to S38): one z/OS call of a question may read up to 12 members ([amendment](#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
   - **D8 qualification thresholds** (proposed from rung 1, pending site calibration and maintainer approval) and **ADR-0020** batch-pod scope pointer.
 
 ## Terms
@@ -2470,11 +2470,19 @@ reads, a question spends its steps on names that code can read off the text.
   for a member that does not exist and for one the user may not read. The reply's text differs by server
   and release, so nothing is concluded from it. A library that gave a member or its member list in this
   question can be read, so a member missing there is "not found": no refused name, and no reason to stop.
-  Before a member is asked of a library after which the search may go on, that library's member list is
-  read once (`member_list`). A library that refuses its list is one refused name, is not asked again, and
-  a member found after it says that this library could not be checked. The second refusal ends the call.
-  Where `member_list` is not offered, a miss in a library not yet known to be readable counts as
-  refused, and the call stops after two, as in S33: the service user is never risked to find out.
+  In any other library a miss may be a refusal and counts as one, and the second ends the call, whatever
+  the number of libraries. So that a miss need not count, a library's member list (`member_list`) is read
+  once: before the first member is asked of it when the search may go on after it or a name was refused
+  before, else right after its first miss. A list that comes makes the library readable, but the miss
+  before it stays counted, as at the bridge. A library that refuses its list is one refusal more, is not
+  asked again, and a member found after it says that this library could not be checked.
+  The bridge stops treating a library as readable after three misses in a row. So after one miss in a
+  readable library its list is read before the next name, or, of a list too long to be whole, the part
+  with that name. Where `member_list` is not offered, no third name is sent after two misses in a row in a
+  readable library: the call ends there, and the service user is never risked to find out.
+- **S38. The following never ends a turn.** An error in the code that follows names leaves the member asked
+  for as an ordinary read, with the reads made until then. The answer says that its names were not
+  followed, and the log has the type of the error only.
 
 ### What protects z/OS
 

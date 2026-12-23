@@ -3467,7 +3467,7 @@ Nothing is removed from the extension surface.
 - **What it costs z/OS:** at most 12 reads for each such call, one after another, once a question. With them counted, one question never
   makes more than 20 z/OS reads and 30 live reads in all. Every read is checked and logged like any other. Set `ZOS_FTP_MAX_SESSIONS` with it, for example to 2.
 - Where the security product decides what may be read, list `member_list` too: a job whose procedures stand in a later library is then
-  followed, and a member that is only missing is not held against the person.
+  followed, and of the members that are only missing at most one counts against the person.
 - To try it: set the key to `true`, deploy, and ask which control members a job uses
   ([deploy](deploy.md#tool-research-follow)). It works better with a site map.
 - To go back, take the key out and deploy.
