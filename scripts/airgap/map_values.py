@@ -42,6 +42,7 @@ try:
         require_no_retired_keys,
         require_plan_effort_sent,
         require_research_mode_starts,
+        require_splunk_templates_fit,
         require_zos_bridge_agent_bounds,
         route_timeout,
         site_eval_config,
@@ -80,6 +81,7 @@ except ModuleNotFoundError:
         require_no_retired_keys,
         require_plan_effort_sent,
         require_research_mode_starts,
+        require_splunk_templates_fit,
         require_zos_bridge_agent_bounds,
         route_timeout,
         site_eval_config,
@@ -419,6 +421,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     try:
         reasoning_overrides(os.environ)
         require_chat_compact_fits(os.environ)
+        require_splunk_templates_fit(os.environ)
     except ValueError as exc:
         die(str(exc))
 

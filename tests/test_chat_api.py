@@ -2843,6 +2843,35 @@ def site_splunking(tools, monkeypatch, tmp_path, caplog):
     return tools
 
 
+def test_the_start_up_line_names_each_template_the_agent_leaves_out_and_the_check_it_failed(caplog):
+    """Kills: a template that disappears for the agent with only a count to find it by; a value of it in the
+    line; a row limit the agent lowers without a word."""
+    import asyncio
+
+    from tests.test_answer_tools import _entry
+
+    listing = {"good": _entry(), "wide": _entry(props={"sev": {"type": "string", "enum": [f"PLANTED{i}" for i in range(65)]}}),
+               "more": _entry()}
+    listing["good"]["inputSchema"]["properties"]["rows"]["maximum"] = 500
+
+    class Gateway:
+        async def listing(self):
+            return listing
+
+    app_mod.log.addHandler(caplog.handler)  # the agent's logger does not propagate
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(app_mod.settings, "tool_research_max_splunk_templates", 1)
+            asyncio.run(app_mod._start_splunk_offers(Gateway()))  # type: ignore[arg-type]
+    finally:
+        app_mod.log.removeHandler(caplog.handler)
+    line = json.loads(caplog.records[-1].getMessage())
+    assert {k: v for k, v in line.items() if k != "request_id"} == {
+        "action": "tool_research_splunk_site_templates", "offered": 1, "not_offered": 2, "failed_checks": {
+            "wide": "parameter sev: more than 64 values", "more": "past the agent's number of 1"},
+        "rows_lowered_to": 200, "rows_lowered_for": 1}
+
+
 def test_a_site_template_search_reaches_splunk_as_rendered_and_lines_name_only_its_template_and_window(
         site_splunking, caplog):
     """ADR-0017 S13: the planner names a marked template, its typed parameters and a window through

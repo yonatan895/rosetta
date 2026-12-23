@@ -482,7 +482,17 @@ def test_agent_and_team_gateways_timeouts_caps_and_concurrency_link() -> None:
     assert splunk_tool.GATEWAY_ROW_CAP_LINE == gw_splunk.ROW_CAP_LINE
     assert splunk_tool.GATEWAY_STEP_ENDS_LINE == gw_smf.STEP_ENDS_LINE
     assert splunk_tool.SITE_COUNT_LINE == gw_splunk.COUNT_LINE
-    assert splunk_tool.SITE_MAX_TEMPLATES == gw_splunk.AGENT_MAX_TEMPLATES
+    # How many site templates: one variable, one default and one ceiling for the gateway, the agent and validate.
+    number = Settings.model_fields["tool_research_max_splunk_templates"]
+    assert gw_splunk.AGENT_TEMPLATES_ENV == model_config.SPLUNK_TEMPLATES_KEY == "tool_research_max_splunk_templates".upper()
+    assert number.default == gw_splunk.AGENT_TEMPLATES_DEFAULT == model_config.SPLUNK_TEMPLATES_DEFAULT
+    assert next(m.le for m in number.metadata if hasattr(m, "le")) == splunk_tool.SITE_MAX_TEMPLATES
+    assert splunk_tool.SITE_MAX_TEMPLATES == gw_splunk.AGENT_MAX_TEMPLATES == model_config.SPLUNK_TEMPLATES_CEILING
+    assert splunk_tool.SITE_FULL_LINES == model_config.SPLUNK_TEMPLATES_WHOLE
+    assert (splunk_tool.SITE_MAX_PARAMS, splunk_tool.SITE_MAX_ENUM_VALUES, splunk_tool.SITE_DESCRIPTION_MAX,
+            splunk_tool.MAX_ROWS) == (
+        model_config.SPLUNK_TEMPLATE_MAX_PARAMS, model_config.SPLUNK_TEMPLATE_MAX_VALUES,
+        model_config.SPLUNK_TEMPLATE_MAX_DESCRIPTION, model_config.SPLUNK_AGENT_MAX_ROWS)
     assert splunk_tool.SITE_MAX_PARAMS == gw_splunk.AGENT_MAX_PARAMS
     assert splunk_tool.SITE_MAX_ENUM_VALUES == gw_splunk.AGENT_MAX_ENUM_VALUES
     assert splunk_tool.SITE_DESCRIPTION_MAX == gw_splunk.AGENT_DESCRIPTION_MAX

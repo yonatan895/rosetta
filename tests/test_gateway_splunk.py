@@ -303,7 +303,7 @@ def test_template_definitions_are_checked_and_errors_name_keys_not_values(templa
     ({"extra_arguments": {"query": "x"}}, "backend.extra_arguments has an invalid argument name"),
     ({"extra_arguments": {"workload_pool": ["CANARY"]}}, "backend.extra_arguments.workload_pool must be a constant"),
     ({"result_source": "guess"}, "backend.result_source must be one of auto, structured, text_json, text"),
-    ({"templates": []}, "backend.templates must be a list of 1 to 64 templates"),
+    ({"templates": []}, "backend.templates must be a list of 1 to 256 templates"),
     ({"spl": "CANARY"}, "backend has unknown keys: spl"),
 ])
 def test_backend_configuration_fails_closed(backend: dict[str, Any], message: str):
@@ -2225,9 +2225,9 @@ _SITE_MACRO_SEARCH = 'tran="{tran}" `app_errors({severity},{tran})` | stats coun
     (_marked(search=" ".join(f'p{i}="{{p{i}}}"' for i in range(7)), example={**{f"p{i}": "A" for i in range(7)}},
              params={f"p{i}": {"type": "identifier"} for i in range(7)}), [],
      "backend.templates[2] is offered to the agent: at most 6 parameters"),
-    (_marked(params={**SITE["params"], "severity": {"type": "enum", "values": [f"V{i}" for i in range(17)]}},
+    (_marked(params={**SITE["params"], "severity": {"type": "enum", "values": [f"V{i}" for i in range(65)]}},
              example={"tran": "QX01", "severity": "V1"}), [],
-     "backend.templates[2].params.severity is offered to the agent: at most 16 values"),
+     "backend.templates[2].params.severity is offered to the agent: at most 64 values"),
     (_marked(description="x" * 301), [], "backend.templates[2].description is offered to the agent"),
     (_marked(description="Rows [one per feed]."), [], "backend.templates[2].description is offered to the agent"),
     (_marked(description="Rows <one per feed>."), [], "backend.templates[2].description is offered to the agent"),
@@ -2261,6 +2261,32 @@ def test_a_marked_template_outside_the_bounds_stops_the_gateway(
                              transport=FakeSplunkMcp().transport())
     assert message in str(caught.value)
     assert "QX 01" not in str(caught.value) and "UNTRUSTED" not in str(caught.value)
+
+
+@pytest.mark.parametrize(("number", "marked", "message"), [
+    ("13", 13, None), ("13", 14, "backend.templates offers at most 13 templates to the agent"),
+    ("", 13, "backend.templates offers at most 12 templates to the agent"),
+    ("201", 1, "TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES must be an integer in [1, 200]"),
+    ("x", 1, "TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES must be an integer in [1, 200]"),
+])
+def test_the_sites_number_bounds_the_marked_templates_at_the_start_and_in_the_check_command(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], number: str, marked: int,
+        message: str | None):
+    """Kills: a template marked past the number served or silently left out, and a check command that passes
+    a file the gateway then refuses."""
+    more = [_marked(name=f"site_{i}") for i in range(marked - 1)]
+    env = {**_site_env(tmp_path, *more), splunk.AGENT_TEMPLATES_ENV: number}
+    monkeypatch.setenv(splunk.AGENT_TEMPLATES_ENV, number)
+    rc, out = _check_command(tmp_path, capsys, [SITE, *more])
+    if message is None:
+        assert len(_listed(splunk.build_gateway(env, transport=FakeSplunkMcp().transport()).app, _AGENT)) == 4 + marked
+        assert rc == 0 and f"{marked} are marked for the agent; the site's number is {number}" in out
+        assert out.count("or, when it does not fit the question as well as others, only:") == marked
+        return
+    with pytest.raises(common.GatewayConfigError) as caught:
+        splunk.build_gateway(env, transport=FakeSplunkMcp().transport())
+    assert str(caught.value) == message
+    assert rc == (2 if "integer" in message else 1) and message in out
 
 
 def test_a_marked_template_calls_macros_only_when_the_start_up_check_reads_and_lints_them(tmp_path: Path):

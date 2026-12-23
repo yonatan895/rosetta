@@ -437,6 +437,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_splunk_url": None,
     "tool_research_splunk_secret": None,
     "tool_research_max_splunk_calls": 2,
+    "tool_research_max_splunk_templates": 12,
     "tool_research_splunk_timeout_s": 60.0,
     "tool_research_splunk_paced_check": False,
     "tool_research_gitlab_url": None,

@@ -585,9 +585,15 @@ _TEMPLATE_KEYS: Final = frozenset(
 # printable and left unchanged by the agent's frame neutraliser; its parameters are of the
 # kinds the agent can state and check.
 AGENT_PARAM_TYPES: Final = ("identifier", "mvs_name", "mvs_dataset", "enum", "integer")
-AGENT_MAX_TEMPLATES: Final = 12
+# How many may be marked is the site's number, one variable the gateway and the agent both read
+# (the agent: Settings.tool_research_max_splunk_templates), unset the default, at most the ceiling.
+AGENT_TEMPLATES_ENV: Final = "TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES"
+AGENT_TEMPLATES_DEFAULT: Final = 12
+AGENT_MAX_TEMPLATES: Final = 200
+# The templates of one configuration, marked or not.
+MAX_TEMPLATES: Final = 256
 AGENT_MAX_PARAMS: Final = 6
-AGENT_MAX_ENUM_VALUES: Final = 16
+AGENT_MAX_ENUM_VALUES: Final = 64
 AGENT_DESCRIPTION_MAX: Final = 300
 AGENT_PARAM_DESCRIPTION_MAX: Final = 120
 AGENT_MAX_LAG_S: Final = 7 * 86400
@@ -598,6 +604,14 @@ ROW_CAP_LINE: Final = "The search reached its row cap: more rows may match than 
 # What a counting template's result cannot show: a filter over a field Splunk does not index, an
 # excluding one included, finds nothing.
 COUNT_LINE: Final = "This search counts indexed fields only: no row, or a zero, is not proof that nothing matched."
+
+
+def agent_templates_max(environ: Mapping[str, str]) -> int:
+    """How many templates this deployment may offer to the agent."""
+    raw = environ.get(AGENT_TEMPLATES_ENV, "") or str(AGENT_TEMPLATES_DEFAULT)
+    if not re.fullmatch(r"[0-9]{1,4}", raw) or not 1 <= int(raw) <= AGENT_MAX_TEMPLATES:
+        raise GatewayConfigError(f"{AGENT_TEMPLATES_ENV} must be an integer in [1, {AGENT_MAX_TEMPLATES}]")
+    return int(raw)
 
 
 def _count_field(value: object, at: str) -> str:
@@ -989,13 +1003,16 @@ def _check_scalars(doc: Mapping[str, Any]) -> None:
         raise GatewayConfigError(f"backend.result_source must be one of {', '.join(RESULT_SOURCES)}")
 
 
-def template_set_faults(templates: Sequence[tuple[int, Template]], allow_unverified: bool) -> list[str]:
-    """What is wrong between templates that are each right: (position, template) pairs."""
+def template_set_faults(
+    templates: Sequence[tuple[int, Template]], allow_unverified: bool, most: int = AGENT_TEMPLATES_DEFAULT
+) -> list[str]:
+    """What is wrong between templates that are each right: (position, template) pairs. `most` is
+    how many may be offered to the agent (`agent_templates_max`)."""
     faults = []
     if len({t.name for _, t in templates}) != len(templates):
         faults.append("backend.templates names must be unique")
-    if sum(t.offer_to_agent for _, t in templates) > AGENT_MAX_TEMPLATES:
-        faults.append(f"backend.templates offers at most {AGENT_MAX_TEMPLATES} templates to the agent")
+    if sum(t.offer_to_agent for _, t in templates) > most:
+        faults.append(f"backend.templates offers at most {most} templates to the agent")
     # A value the model chose may reach a macro only through a body the start-up check read and
     # linted (ADR-0015 D9): with unverified macros allowed it may not, so the mark refuses them.
     # Nested macros need no rule of their own: they are reached only through a template's call.
@@ -1007,11 +1024,11 @@ def template_set_faults(templates: Sequence[tuple[int, Template]], allow_unverif
     return faults
 
 
-def backend_from_config(config: GatewayConfig) -> SplunkBackend:
-    return backend_from_doc(config.backend)
+def backend_from_config(config: GatewayConfig, most: int = AGENT_TEMPLATES_DEFAULT) -> SplunkBackend:
+    return backend_from_doc(config.backend, most)
 
 
-def backend_from_doc(given: Mapping[str, Any]) -> SplunkBackend:
+def backend_from_doc(given: Mapping[str, Any], most: int = AGENT_TEMPLATES_DEFAULT) -> SplunkBackend:
     doc = dict(given)
     unknown = sorted(set(doc) - _BACKEND_KEYS)
     if unknown:
@@ -1063,8 +1080,8 @@ def backend_from_doc(given: Mapping[str, Any]) -> SplunkBackend:
         raise GatewayConfigError("backend.result_path must be a list of at most 4 keys")
     doc["result_path"] = tuple(path)
     templates = doc["templates"]
-    if not isinstance(templates, list) or not 0 < len(templates) <= 64:
-        raise GatewayConfigError("backend.templates must be a list of 1 to 64 templates")
+    if not isinstance(templates, list) or not 0 < len(templates) <= MAX_TEMPLATES:
+        raise GatewayConfigError(f"backend.templates must be a list of 1 to {MAX_TEMPLATES} templates")
     max_window = doc.get("max_window_s", 7 * 86400)
     max_rows = doc.get("max_rows", 100)
     built = tuple(
@@ -1078,7 +1095,7 @@ def backend_from_doc(given: Mapping[str, Any]) -> SplunkBackend:
         )
         for i, t in enumerate(templates)
     )
-    for fault in template_set_faults(list(enumerate(built)), doc.get("allow_unverified_macros", False)):
+    for fault in template_set_faults(list(enumerate(built)), doc.get("allow_unverified_macros", False), most):
         raise GatewayConfigError(fault)
     doc["templates"] = built
     return SplunkBackend(**doc)
@@ -2294,7 +2311,7 @@ def build_gateway(
         require_auth=mode == "oidc",
         limit_defaults={**LIMIT_DEFAULTS, **(BEARER_LIMIT_DEFAULTS if mode == "bearer" else {})},
     )
-    backend = backend_from_config(config)
+    backend = backend_from_config(config, agent_templates_max(env))
     if backend.timeout_s >= config.limits.tool_timeout_s:
         # The backend call must end, with the gateway's own code, before the call is cancelled.
         raise GatewayConfigError("backend.timeout_s must be below limits.tool_timeout_s")

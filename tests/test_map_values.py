@@ -4029,6 +4029,74 @@ def test_splunk_search_takes_each_smf_source_that_is_set(tmp_path):
                                                  "job": "G1", "dataset": "G2", "record_type": "G3"}}
 
 
+def _marked_doc(count: int, **change: object) -> dict:
+    """The gateway configuration with `count` marked templates of every parameter kind."""
+    doc = _smf_gateway_doc()
+    doc["backend"] |= {"max_rows": 77, "templates": [{
+        "name": f"own_{i:03d}", "description": f"Records of feed {i}. One row per hour.", "indexes": ["idx_a"],
+        "search": 'a="{a}" b="{b}" c="{c}" d="{d}" | where x > {e}', "max_window_s": 86400, "offer_to_agent": True, "lag_s": 60,
+        "default_earliest": "-4h", "params": {
+            "a": {"type": "identifier", "description": "First."}, "b": {"type": "mvs_name"}, "c": {"type": "mvs_dataset"},
+            "d": {"type": "enum", "values": ["X", "Y"], "default": "X"},
+            "e": {"type": "integer", "minimum": 0, "maximum": 9, "description": "Last."}},
+        "example": {"a": "A", "b": "B", "c": "C.D", "e": 1}, **change} for i in range(count)]}
+    return doc
+
+
+def test_validate_builds_a_templates_lines_as_the_agent_writes_them(monkeypatch):
+    """Kills: the size validate states drifting from the prompt (another text, a key left out)."""
+    from scripts.airgap import model_config
+
+    from rosetta.gateways import splunk, splunk_check
+
+    for change in ({}, {"params": {}, "search": "", "example": {}, "description": "No sentence, e.g. this"}):
+        doc = _marked_doc(1, **change)["backend"]
+        backend = splunk_check.bounds_from(doc)
+        built = splunk.template_from_doc(doc["templates"][0], 0, allowed_indexes=backend.allowed_indexes,
+                                         max_window_s=backend.max_window_s, max_rows=backend.max_rows)
+        offer = splunk_check._planner_line(backend, built)
+        assert offer is not None
+        assert model_config._template_lines(doc["templates"][0], 77, 604800) == (offer.line(), offer.short_line())
+
+
+def test_validate_states_the_templates_share_of_the_window_and_refuses_what_cannot_fit(tmp_path):
+    """Kills: more templates marked than the site's number passing validate, a prompt no planning call can
+    hold deployed, and the smallest model that reads the templates not the one measured."""
+    from scripts.airgap import model_config
+
+    path = tmp_path / "gw.json"
+    def values(count: int, **env: str) -> dict[str, str]:
+        path.write_text(json.dumps(_marked_doc(count)))
+        return {"SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_CONFIG_FILE": str(path), "TOOL_RESEARCH_ENABLED": "true",
+                "TOOL_RESEARCH_TOOLS": "splunk_search", **env}
+
+    with pytest.raises(ValueError, match="marks 13 templates with offer_to_agent and at most 12 may be"):
+        model_config.require_splunk_templates_fit(values(13))
+    fits = values(200, TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES="200", LLM_MAX_MODEL_LEN="32768")
+    model_config.require_splunk_templates_fit(fits)
+    small = {"id": "small", "settings": {"LLM_MAX_MODEL_LEN": "32768"}}
+    unread = {"id": "unread", "settings": {"LLM_MAX_MODEL_LEN": "16384", "LLM_TOOLS": "none"}}
+    from scripts.airgap import tunables
+    models = json.dumps({"keys": ["LLM_MAX_MODEL_LEN", "LLM_TOOLS"], "models": [{"id": "big", "settings": {}}, small, unread]})
+    said = model_config.splunk_templates_size({**fits, "LLM_MAX_MODEL_LEN": "", tunables.MODELS_ENV: models})
+    assert said is not None and said.startswith("200 Splunk templates are offered to the agent (at most 200).")
+    assert "of the smallest window that reads them (32768 tokens)" in said
+    with pytest.raises(ValueError, match="tool research would stop before its first step"):
+        model_config.require_splunk_templates_fit({**fits, "LLM_MAX_MODEL_LEN": "16384"})
+    assert model_config.splunk_templates_size(values(0)) is None
+    # What the agent would leave out, or cut, is said before a deploy, with the template's name.
+    doc = _marked_doc(2)
+    doc["backend"]["max_rows"] = 500
+    env = values(1)
+    path.write_text(json.dumps(doc))
+    said = model_config.splunk_templates_size(env)
+    assert said is not None and said.endswith("at most 200 rows of each, fewer than the gateway's max_rows (500) allows")
+    doc["backend"]["templates"][1]["params"]["d"]["values"] = [f"V{i}" for i in range(65)]
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match=r"template 'own_001' is marked .* \(parameter d: more than 64 values\)"):
+        model_config.require_splunk_templates_fit(env)
+
+
 def test_validate_says_which_key_lacks_the_name_the_data_set_use_searches_need():
     """Kills: a half-named pair that silently leaves both searches out, or a word about them to a site that
     names neither source or both in full."""

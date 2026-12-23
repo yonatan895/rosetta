@@ -698,7 +698,7 @@ loads (else exit 2, `config_error`, naming the template's position and key, neve
 value):
 
 - parameters of type `identifier`, `mvs_name`, `mvs_dataset`, `enum` or `integer` only, no `index_param`, at most
-  6 parameters, an `enum` of at most 16 values;
+  6 parameters, an `enum` of at most 64 values;
 - a `description` of 1 to 300, and parameter descriptions of at most 120, printable
   ASCII characters with no backtick, `<`, `>`, `[` or `]` and no frame delimiter;
 - a name no repository template has (`smf_*`);
@@ -715,7 +715,30 @@ marked templates alone, and the planning prompt then speaks of the site's Splunk
 records. One wrong template stops the start on purpose, since a template left out would be missed by
 nobody: run the [check command](#splunk-check-templates) before a deploy.
 
-At most 12 templates are marked. `lag_s` is refused on an unmarked
+**How many.** At most `TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES` templates are marked (default 12, 1 to 200; `splunk.max_templates`
+in the site's limits file sets it for the gateway and the agent together). Above it the gateway does not start, and validate says
+so first. Put the templates used most first: of equal matches the first is shown whole. **After adding templates, run the
+[tool qualification](eval.md#tool-research-qualification) again for each model that may use tools:** more
+choices are harder for a model. The run plays the repository's own templates, never yours, so it does not show whether a
+model picks well among many: also ask one question for each new template and read which one the answer's list of searches names.
+
+- Up to 12, the planning prompt holds every template's whole line. Above 12 it holds twelve whole lines and one short
+  line (the name and the first sentence of the description) for every other, so begin each description with a sentence that says what
+  the template is for. The twelve are chosen by code, the same for the same turn: the templates the turn already used, then
+  those whose name, parameters, values and description share the most telling words with the question and with the last read.
+  Only Latin letters, digits, `#`, `$` and `@` are compared: a Hebrew question that names nothing in them gets the first
+  twelve of the file.
+- The model may call any of them. A call of a short-listed template with wrong or missing parameters brings its whole line
+  into the next planning step, once per template: no Splunk search is made or counted, and the step counts as one planning call.
+- validate says how many characters and about how many tokens the marked templates take, and the share of the smallest window that reads
+  them. It refuses what cannot fit, a template outside the bounds by its name, and a gateway file above 1,000,000 bytes (one
+  ConfigMap). 200 ordinary templates take about 8,000 tokens; a template with many long values takes far more.
+- The gateway and the agent hold the same number. While one pod is not yet restarted they can differ: an agent with the smaller number offers that many, the first of the file. The agent's start-up line
+  `tool_research_splunk_site_templates` names the first 20 templates it does not offer and the check each
+  failed (`failed_checks`), and says when the agent asks for fewer rows (200) than `max_rows` allows (`rows_lowered_to`).
+- The Team model's listing holds every configured template, marked or not, each whole: it has no short lines.
+
+`lag_s` is refused on an unmarked
 template. The agent's listing gives a marked template its own description and
 parameter descriptions (not the Team listing's appended sentence) and
 `_meta.site_template` (`max_window_s`, `lag_s` when set, `counts_indexed` on a counting template), and `_meta.site_default_earliest`
@@ -809,7 +832,7 @@ the site writes its own indexes and templates.
 | `allowed_macros` | `[]` | at most 128 distinct macro names (`[A-Za-z0-9_][A-Za-z0-9_.:-]{0,79}`) templates and macros may call |
 | `allow_unverified_macros` | false | start even when the macro definitions cannot be read; the token user's role is then the only bound on what a macro reads or runs |
 | `macro_source` | below | where the macro check reads definitions |
-| `templates` | required | 1 to 64 templates (below) |
+| `templates` | required | 1 to 256 templates (below) |
 
 **Templates.** Each template is an object:
 
@@ -922,7 +945,8 @@ network or secret. The input (`-` is standard input) is one template, a list, `{
 configuration, or a directory of `*.json` files, so an author can keep one file per template. It
 names every template that is wrong, not the first only, with the place in the search and what to write instead, and
 for each right one prints the search its `example` composes, ready to paste into Splunk, and the line the planning
-prompt would hold. The indexes, macros and caps come from `--config FILE`, else the input's own
+prompt would hold (with more than 12 marked, also its short line), then how many are marked and how many may be. In a pod it knows
+the site's number; elsewhere set `TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES` for the command. The indexes, macros and caps come from `--config FILE`, else the input's own
 `backend`, else `GATEWAY_CONFIG_FILE`; with none it says that they were not checked. When `SPLUNK_SMF_NAMES_FILE` (set in the gateway pod) names SMF 30 without a `job_number`, or lacks a name of the [data set use searches](#splunk-data-set-use), it says so; that is no fault.
 
 - `--run` also runs each example once (for a counting template also two searches per index and three more per field in it, over the example's window: keep that short), one second apart, through the deployed configuration, token,
