@@ -127,7 +127,8 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
 `doc_id` precedence:
 1. `FILENAME_DOCNO_RE` on `stem.upper()` — the filename wins.
 2. The number the cover states: the only `DOCNO_RE` number on the first page,
-   on a line of its own.
+   on a line of its own. One without an edition (`SC99-0002`) takes the full form
+   of the same number when the first 4 pages give it.
 3. Without one (no number there, several, or one inside a sentence), the
    most frequent `DOCNO_RE` match in the first 4 pages (or fewer for short
    docs).
@@ -159,6 +160,10 @@ plans the same way and writes nothing.
   product. It stays the label that the embedded header and `source_rev`
   hold, so correcting a release moves no vector and no point id; what
   is stored as `version` for readers and filters is `extract_release`.
+  `V2R5`, `Version 2 Release 5` and `2.5` are one release. The pointed form is easily a
+  section, a date or another product's level, so it counts only after `Version` or `Release`, beside the
+  product (`z/OS 3.1`, `3.1 of z/OS`, not `requires z/OS 2.4` or `2.4 or later`), or as the cover's one line that is only such a
+  number.
   It takes a release only when two of three places state it (the edition
   notice, "This edition applies to ...", the cover and the metadata title),
   none states another as often, the cover does not state a different one, and,
@@ -2144,8 +2149,8 @@ thread pool.
    document, or build into a new collection). Retiring revision A (`--retire-doc DOCID@SOURCEREV`)
    preserves sibling revision B across planning, walked-document conflict
    checks, migration commit exclusions, deletion, and residue audits.
-   Retired document revisions that reappear in the walk (or whole documents
-   reappearing when retired wholesale) in the run that retires them, and unknown
+   Retired document revisions that reappear in the walk, also under another document id read
+   from the same bytes (or whole documents reappearing when retired wholesale) in the run that retires them, and unknown
    retirement names or unapproved revisions, fail closed before any mutation. In a
    later ordinary run without the retirement, a returning file is an ordinary
    addition and is served again. The removal deletes points from a clone of live:

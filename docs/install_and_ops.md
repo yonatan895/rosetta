@@ -3372,7 +3372,7 @@ message. Search keeps serving the same build.
 | `unmarked residue detected ... refusing cutover without an explicit approved removal ... alias untouched` | A published document is missing from the folder and no retirement names it | Recover (below), then either put the file back or retire it |
 | `publish state records staging '...' for different retirements` or `for different inputs` | An earlier refused run is recorded, and this run's inputs differ | Recover (below) |
 | `--retire-doc '<doc>' has no approved history` | Unknown id, already retired, or the key was left set | Check the id with Check S; clear the key |
-| `retired document(s) [...] still present in the walked corpus` | The file is still in the folder | Move the file out |
+| `retired document(s) [...] still present in the walked corpus` | The file is still in the folder, perhaps read under a new number by this release | Move the file out; if only its number changed, drop the flag: the rebuild replaces the document |
 | `names unapproved revision(s)` | Wrong revision | Use the revision the message lists |
 | `INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS` (before the Job starts) | The catalog key without a retirement | Set both or neither |
 | `the new generation's indexes were not built in time; nothing was deleted and the alias did not move: run the ingest again` (after `"action":"index_build"` with `"ready":false`) | The index build passed its two-hour bound | Run the same ingest again, keys unchanged, state file in place: it waits again and reads or embeds nothing again |

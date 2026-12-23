@@ -3141,7 +3141,10 @@ Nothing is removed from the extension surface.
 - A question that gives an old number with its edition (`-00`) no longer finds that manual by number; the number without the
   edition finds every edition. Your own evaluation rows that expect an old number need the new one.
 - A search limited to a `version` no longer returns a manual without a confirmed release. Put such manuals in the
-  `vendor/product/version` folders to set it.
+  `vendor/product/version` folders to set it; a manual that moves there is embedded again. Release 2.5 written as `2.5`,
+  `V2R5` or `Version 2 Release 5` is one release.
+- To drop the old number, only run the rebuild: it replaces the manual. `--retire-doc` with the old number is refused
+  at the start (`still present in the walked corpus`) while the manual's file is in the folder.
 - The edition line and the page number printed on the page are stored too. Nothing shows them yet: citations keep the PDF page.
 
 There is no key. To go back, serve the generation before the rebuild with the release before. Nothing is removed from the extension surface.

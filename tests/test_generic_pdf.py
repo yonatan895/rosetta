@@ -168,8 +168,12 @@ _BODY = "The widget turns until the operator stops it."
     ("guide", "Widget Guide\nSC99-0002-02\nSC99-0003-01", "SC99-0004-01\nSC99-0004-01", "SC99-0004-01"),
     ("guide", "News\nRead SC99-0002-02 first.", "SC99-0004-01\nSC99-0004-01", "SC99-0004-01"),
     ("guide", "Widget Guide", _BODY, "guide"),
+    # A cover number without its edition: the full form of that number, not another number.
+    ("guide", "Widget Guide\nSC99-0002", "SC99-0002-02\nSA99-0001-03\nSA99-0001-03", "SC99-0002-02"),
+    ("guide", "Widget Guide\nSC99-0002", "SA99-0001-03\nSA99-0001-03", "SC99-0002"),
     ("SA99-0009-01_guide", "Widget Guide\nSC99-0002-02", _BODY, "SA99-0009-01"),
-], ids=["replaced-edition", "older-book", "no-number", "two-numbers", "in-a-sentence", "none-anywhere", "file-name"])
+], ids=["replaced-edition", "older-book", "no-number", "two-numbers", "in-a-sentence", "none-anywhere",
+        "edition-on-the-next-page", "no-edition-anywhere", "file-name"])
 def test_a_document_goes_by_the_number_its_cover_states(tmp_path, name, cover, second, expected):
     """Planning and parsing read one number, so a collision is refused before any work."""
     path = _pdf(tmp_path / f"{name}.pdf", [cover, second])
@@ -187,7 +191,25 @@ _NOTICE = "This edition applies to Version 2 Release 1 of z/OS (0000-ZOS) and to
     ("Migrating from V1R1", "Migrating from V1R1 to V2R1", _NOTICE, None, "1.1"),
     ("Widgets for z/OS", "Widgets for z/OS\nMoving from z/OS V2R2\nVersion 3 Release 1",
      "This edition applies to Version 3 Release 1 of Widgets for z/OS.", None, "2.2"),
-], ids=["a-requirement-came-first", "gained", "one-place", "the-cover-differs", "two-releases-tie", "another-products"])
+    # The pointed form, as covers print it, agrees with every other way to write the release.
+    ("", "z/OS\n2.5\nWidgets", "This edition applies to Version 2 Release 5 of z/OS\N{REGISTERED SIGN} (0000-ZOS).", "2.5", "2.5"),
+    ("", "z/OS\n3.1\nWidgets", "This edition applies to IBM\N{REGISTERED SIGN} z/OS\N{REGISTERED SIGN} 3.1 (0000-ZOS).", "3.1", "3.1"),
+    ("Widget Server V5R6", "Widget Server\n5.6\nGuide", _BODY, "5.6", None),
+    ("Widget Server Version 5.6", "Widget Server\nVersion 5.6.0", _BODY, "5.6", None),
+    ("", "z/OS Widget Server\n3.1", "This edition applies to 3.1 of z/OS\N{REGISTERED SIGN} (0000-ZOS).", "3.1", None),
+    # Pointed numbers that are no release of the document.
+    ("Widget Server for z/OS 2.4", "Widget Server\nGuide",
+     "This edition applies to Widget Server, which requires z/OS 2.4.", None, "2.4"),
+    ("Widget Server", "Widget Server\nz/OS 2.4 or later", "This edition applies to Widget Server on z/VM and z/OS 2.4 or later.",
+     None, "2.4"),
+    ("Db2 12.1 Widgets", "Db2 12.1 Widgets", "This edition applies to Db2 12.1 Widgets.", None, None),
+    ("Widgets Version 10.11", "Widgets\nVersion 10.11.2013", _BODY, None, None),
+    ("Widgets Version 5.6", "Widgets\nSection 5.6", _BODY, None, None),
+    ("Widgets Version 5.6", "Widgets\n5.6\n5.7", _BODY, None, None),
+    ("", "Widgets for z/OS\n5.6", "This edition applies to Version 5 Release 6 of Widgets for z/OS.", None, "5.6"),
+], ids=["a-requirement-came-first", "gained", "one-place", "the-cover-differs", "two-releases-tie", "another-products",
+        "pointed-cover", "pointed-notice", "pointed-other-product", "pointed-version", "pointed-of-product",
+        "a-requirement", "or-later", "a-level", "a-date", "a-section", "two-pointed-lines", "pointed-another-products"])
 def test_a_release_is_stored_only_where_two_places_state_it(tmp_path, payloads, title, cover, notice, stored, embedded):
     """The stored release never moves what is embedded or the source revision (so no point id):
     both keep the version the first pages name first, which the payload names where it differs."""

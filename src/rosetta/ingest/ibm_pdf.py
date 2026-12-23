@@ -27,16 +27,27 @@ PRODUCT_VERSION_RE = re.compile(
 # and groups as `\bV(\d+)\s*\.?\s*R(\d+)\b`, without trying every split of a blank run between
 # two blank quantifiers (a cost that grew with the square of the run).
 GENERIC_VR_RE = re.compile(r"\bV(\d+)\s*(?:\.\s*)?R(\d+)\b")
-# A release as covers, titles and edition notices write it: "Version 2 Release 2", "V2R2",
-# "version 2, release 1". Read on text whose blank runs are one space each.
+# A release as covers, titles and edition notices write it, read on text whose blank runs are
+# one space each. In words: "Version 2 Release 2", "V2R2", "version 2, release 1".
 _RELEASE = r"\bV(?:ersion)?\.? ?(\d{1,2})[.,]? ?R(?:elease)?\.? ?(\d{1,2})(?!\d)"
 _RELEASE_RE = re.compile(_RELEASE, re.IGNORECASE)
-# The same with the product it is a release of: "Version 2 Release 1 of z/OS", but not
-# "Version 3 Release 1 of Widgets for z/OS".
-_RELEASE_OF_PRODUCT_RE = re.compile(
-    _RELEASE + r"(?:,? modification \d{1,2})?,? of (?:(?!for )[\w-]+ ){0,3}(z/?OS|z/?VM|z/?VSE|z/?TPF)\b",
+# Pointed: "2.5", "3.1.0", never part of a longer number or date, nor "2.4 or later". By itself it
+# can be a section or another product's level, so it counts only after the word, beside the
+# product, or as a cover line of its own.
+_POINTED = r"(?<![\d.])(\d{1,2})\.(\d{1,2})(?:\.0)?(?!\.?\d)(?! or (?:later|higher|above|newer)\b)"
+_POINTED_LINE_RE = re.compile(_POINTED)
+_POINTED_VERSION_RE = re.compile(r"\b(?:V|Version|Release) ?" + _POINTED, re.IGNORECASE)
+_PRODUCT = r"(z/?OS|z/?VM|z/?VSE|z/?TPF)"
+_MARK = "[\N{REGISTERED SIGN}\N{TRADE MARK SIGN}]?"
+# "IBM z/OS 3.1", with the word before it that makes it a requirement or another product's name.
+_PRODUCT_POINTED_RE = re.compile(
+    rf"(?:\b(for|requires?|needs?|on|under|from|with) )?(?:IBM{_MARK} )?\b{_PRODUCT}{_MARK} {_POINTED}",
     re.IGNORECASE,
 )
+# "Version 2 Release 1 of z/OS" and "3.1 of z/OS", but not "Version 3 Release 1 of Widgets for z/OS".
+_OF_PRODUCT = r"(?:,? modification \d{1,2})?,? of (?:(?!for )[\w-]+ ){0,3}" + _PRODUCT + r"\b"
+_RELEASE_OF_PRODUCT_RE = re.compile(_RELEASE + _OF_PRODUCT, re.IGNORECASE)
+_POINTED_OF_PRODUCT_RE = re.compile(_POINTED + _OF_PRODUCT, re.IGNORECASE)
 # What an edition notice says the book is for, up to the sentence's own "and to all later ones".
 _EDITION_NOTICE_RE = re.compile(
     r"\bth(?:is|ese) (?:editions?|documents?|books?|publications?|information|manuals?)\b[^.]{0,120}?"
@@ -174,14 +185,16 @@ def _first_pages(doc: pymupdf.Document, pages: int = 4) -> list[str]:
 
 
 def _doc_id_from_pages(pages: list[str]) -> str | None:
-    """The number the cover states: the only one on the first page, on a line of its own. A
-    first page with none, with several or with one inside a sentence states no usable number,
-    and the most frequent number of the first pages is taken."""
+    """The number the cover states: the only one on the first page, on a line of its own; when it
+    has no edition, the same number with the edition the next pages give. A first page with none,
+    with several or with one inside a sentence states no usable number, and the most frequent
+    number of the first pages is taken."""
     cover = pages[0] if pages else ""
     numbers = set(DOCNO_RE.findall(cover))
-    if len(numbers) == 1 and numbers & {line.strip() for line in cover.splitlines()}:
-        return numbers.pop()
     matches = DOCNO_RE.findall("\n".join(pages))
+    if len(numbers) == 1 and numbers & {line.strip() for line in cover.splitlines()}:
+        number = numbers.pop()
+        matches = [m for m in matches if m.startswith(number + "-")] or [number]
     if not matches:
         return None
     # sorted() before max(): equal-count ties must not depend on set iteration
@@ -235,23 +248,46 @@ def _product_name(raw: str) -> str:
     return "z/OS" if raw.lower().replace("/", "") == "zos" else raw
 
 
-def _product_release(m: re.Match[str]) -> tuple[str, str]:
-    return _product_name(m.group(1)), f"{m.group(2)}.{m.group(3)}" if m.group(2) else m.group(4)
-
-
 def extract_product_version(doc: pymupdf.Document) -> tuple[str | None, str | None]:
     text = "\n".join(_first_pages(doc))
     m = PRODUCT_VERSION_RE.search(text)
     if m:
-        return _product_release(m)
+        return _product_name(m.group(1)), f"{m.group(2)}.{m.group(3)}" if m.group(2) else m.group(4)
     m = GENERIC_VR_RE.search(text)
     if m:
         return None, f"{m.group(1)}.{m.group(2)}"
     return None, None
 
 
+def _release(version: str, release: str) -> str:
+    """One spelling for every form, so that V2R5, Version 2 Release 5 and 2.5 agree."""
+    return f"{int(version)}.{int(release)}"
+
+
+def _product_releases(text: str) -> set[tuple[str, str]]:
+    """Every (product, release) the text states."""
+    return {
+        *((_product_name(p), _release(v, r)) for p, v, r, _ in PRODUCT_VERSION_RE.findall(text) if v),
+        *((_product_name(p), _release(v, r)) for v, r, p in _RELEASE_OF_PRODUCT_RE.findall(text)),
+        *((_product_name(p), _release(v, r)) for word, p, v, r in _PRODUCT_POINTED_RE.findall(text) if not word),
+        *((_product_name(p), _release(v, r)) for v, r, p in _POINTED_OF_PRODUCT_RE.findall(text)),
+    }
+
+
 def _releases(text: str) -> set[str]:
-    return {f"{int(v)}.{int(r)}" for v, r in _RELEASE_RE.findall(text)}
+    return {
+        *(_release(v, r) for v, r in (*_RELEASE_RE.findall(text), *_POINTED_VERSION_RE.findall(text))),
+        *(release for _, release in _product_releases(text)),
+    }
+
+
+def _cover_releases(page: str) -> set[str]:
+    """The cover's releases, its one line that is only a pointed number below another line included:
+    a cover prints "2.5" on the line below the product."""
+    lines = [line for line in map(_metadata_line, page.splitlines()) if line]
+    pointed = [m for m in map(_POINTED_LINE_RE.fullmatch, lines[1:]) if m]
+    own = {_release(m[1], m[2]) for m in pointed} if len(pointed) == 1 else set()
+    return own | _releases(" ".join(lines))
 
 
 def extract_release(doc: pymupdf.Document, product: str | None) -> str | None:
@@ -260,12 +296,12 @@ def extract_release(doc: pymupdf.Document, product: str | None) -> str | None:
     cover states releases and this is not one of them, or when no first page states it as a
     release of `product` (the product read from the text, None when there is none): a wrong
     release is worse than none."""
-    pages = [_metadata_line(page) for page in _first_pages(doc)]
+    pages = _first_pages(doc)
     if not pages:
         return None
-    text = " ".join(pages)
+    text = " ".join(map(_metadata_line, pages))
     notice = _EDITION_NOTICE_RE.search(text)
-    cover = _releases(pages[0])
+    cover = _cover_releases(pages[0])
     places = [
         cover,
         _releases(_NOTICE_END_RE.split(notice.group(1))[0]) if notice else set(),
@@ -277,10 +313,7 @@ def extract_release(doc: pymupdf.Document, product: str | None) -> str | None:
     release = ranked[0][0]
     if cover and release not in cover:
         return None
-    if product is not None and (product, release) not in {
-        *(_product_release(m) for m in PRODUCT_VERSION_RE.finditer(text)),
-        *((_product_name(m[3]), f"{int(m[1])}.{int(m[2])}") for m in _RELEASE_OF_PRODUCT_RE.finditer(text)),
-    }:
+    if product is not None and (product, release) not in _product_releases(text):
         return None
     return release
 

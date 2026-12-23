@@ -1323,6 +1323,27 @@ def test_retire_refusals_mutate_nothing(tmp_path, monkeypatch, case):
     assert _resolution_snapshot(fake, progress, sidecar) == before
 
 
+@pytest.mark.parametrize("named", [False, True], ids=["document", "revision"])
+def test_retiring_the_number_a_walked_file_was_stored_under_is_refused_before_any_work(tmp_path, monkeypatch, named):
+    """Other extraction rules read another number from the same bytes: the retired number no
+    longer matches the walked file's, its revision does. Let through, the rebuild embeds every
+    document, removes this one and is refused only then."""
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    old = "SA22-9999-01"
+    for record in [*fake.collections[gen_a], *fake.collections[f"{gen_a}__completions"]]:
+        if (record.payload or {}).get("doc_id") == DOC_B:
+            record.payload["doc_id"] = old
+    progress.write_text(progress.read_text().replace(DOC_B, old))
+    [rev] = {p.payload["source_rev"] for p in fake.collections[gen_a] if p.payload["doc_id"] == old}
+    before = _resolution_snapshot(fake, progress, publish_state_path(progress, ALIAS))
+    flag = f"{old}@{rev}" if named else old
+    with pytest.raises(RuntimeError, match=f"{old}.* still present in the walked corpus"):
+        _run_main(monkeypatch, corpus, progress, "--reingest", "--retire-doc", flag)
+    assert _resolution_snapshot(fake, progress, publish_state_path(progress, ALIAS)) == before
+
+
 def test_unmarked_legacy_residue_blocks_cutover_without_deletion(tmp_path, monkeypatch):
     from rosetta.ingest.completion import source_labels
     from rosetta.ingest.inventory import load_inventory

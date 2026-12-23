@@ -3070,13 +3070,15 @@ def _resolve_publication(
                 source_rev = walked_source_rev(parsed_walked)
             except DocIdRefused:
                 continue  # refused at ingest (#1022): no key exists to retire
-            doc_id = parsed_walked.doc_id
-            if doc_id and doc_id in retire_plan:
-                entry = retire_plan[doc_id]
+            # The revision too, not only the id: other extraction rules can have read another
+            # number from the same bytes, and the removal deletes by revision.
+            for doc_id, entry in retire_plan.items():
                 revs = entry.get("revs")
+                walked = isinstance(revs, (set, frozenset)) and source_rev in revs
                 if entry.get("whole"):
-                    conflicts.add(doc_id)
-                elif isinstance(revs, (set, frozenset)) and source_rev in revs:
+                    if walked or doc_id == parsed_walked.doc_id:
+                        conflicts.add(doc_id)
+                elif walked:
                     conflicts.add(f"{doc_id}@{source_rev}")
     if conflicts:
         raise RuntimeError(
