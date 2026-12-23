@@ -900,21 +900,24 @@ call (`agent/user_message.derive_retrieval_query`; the rule is owned by
   `chat_max_prior_turn_chars` (60,000 by default), so a script of an earlier turn, pasted or
   written by the model, reaches the next question whole. Its *short form* is its first 4,000
   characters (`answer.SHORT_MESSAGE_CHARS`; fewer when the key is lower) plus
-  ` ... [history truncated]`. A longer history never costs the question its answer:
+  ` ... [history truncated]`. A longer history never costs the question its answer, nor an earlier
+  message what its short form shows:
   1. The live reads and a long question are sized beside the short form of the last exchange, so
      neither is cut further because of it. The longer last exchange takes at most half of the room
      that the excerpts had beside its short form.
-  2. A prompt over the window loses its oldest exchanges first, whole. Then the last exchange is
-     cut to what fits, before any excerpt: a message whose fenced blocks fit keeps them whole and
-     loses prose, any other keeps its head and tail, and each cut is marked with the number of
-     characters left out. At most three such cuts, each with one prompt count.
-  3. When that is not enough, or no excerpt is left, the prompt is built again with every message
-     in its short form, which is the prompt of `CHAT_MAX_PRIOR_TURN_CHARS=4000`. Only when that
-     one does not fit either is the question refused (`prompt_budget_exceeded`).
+  2. When every message fits whole, that is the prompt. Otherwise the prompt of the short forms is
+     built, which is the one of `CHAT_MAX_PRIOR_TURN_CHARS=4000`: it alone decides which older
+     exchanges are left out and whether the question is refused (`prompt_budget_exceeded`).
+  3. The room it leaves goes to the longer messages, those of the last exchange first, then the
+     older ones; among them the longest is cut first. A cut message keeps the text of its short form;
+     of the rest it keeps its fenced blocks whole and loses prose when the blocks fit, else it
+     keeps head and tail. Each cut is marked with the number of characters left out. After three prompt
+     counts that do not fit, or when no excerpt is left, the prompt of the short forms is sent.
 
   While a message is longer than its short form, a count that no server confirmed is held to the
   local upper bound (`user_message.uncounted_prompt_tokens`), so the endpoint does not refuse
-  what the estimate let through. Search, the follow-up's anchor and topic, research and tool
+  what the estimate let through. A question takes at most four prompt counts more than with the short
+  forms alone. Search, the follow-up's anchor and topic, research and tool
   planning read no cut copy and are the same at every value. With
   [chat auto-compact](#chat-auto-compact) on, the key has no effect.
 - **Identifier lookups** (off by default; `identifier_lookups_enabled`, a
@@ -1067,9 +1070,12 @@ constants' hashes and on/off equality).
 <a id="code-follow-ups"></a>**Code follow-ups** (`agent/code_follow_up.py`; part of coding mode, so
 `ANSWER_CODING_MODE_ENABLED=false` turns it off too). A chat message is also a coding turn when both hold:
 
-- the last two exchanges hold code: a fenced block (one tagged as text or console output does not
-  count), a JCL statement, a `/* REXX` header, three assembler lines or C source. When the newest
-  code is SPL the rule does not apply: Splunk search language belongs to SPL mode;
+- the last two exchanges hold a program: a fenced block of two lines or more tagged as JCL, REXX,
+  CLIST, HLASM, C, COBOL, PL/I, SQL, shell or Python, or a text of three lines or more that reads as
+  JCL, REXX, CLIST, HLASM, C, COBOL, SQL or utility control statements. One line, operator commands,
+  messages, parameters, a block tagged as text or console output, and whatever has no such shape are no
+  program, so the question keeps the ordinary prompt and its decline rule. When the newest code is SPL
+  the rule does not apply: Splunk search language belongs to SPL mode;
 - the message asks to change, correct or continue it ("fix it", "add error handling", "continue"),
   or reports that it fails or did not change ("line 120 gives ASMA044E", "still the same error",
   "you returned the same code").
@@ -1084,11 +1090,14 @@ report about another system in the same words ("JES2 still hangs") after a scrip
 short report without any of its words stays an ordinary question. Search is not affected: the turn
 is searched before the rule is read. The evaluator's `metrics.coding` does not count these turns.
 
-<a id="same-code"></a>**The same code again.** When a code follow-up is answered with code, and every
+<a id="same-code"></a>**The same code again.** When a code follow-up is answered with a program, and every
 fenced block of the answer is a block of the previous assistant answer, the reader is told
 `The code below is the same as in the previous answer.` (`code_follow_up.SAME_CODE_LINE`). Blocks
 are compared without blanks at line ends and blank first and last lines; letter case and inner blanks
-count. It is not said for an answer without a block, one that did not end normally, a request only to show or
+count. A block of messages, output or commands does not establish it. It is not said when the text beside
+the blocks may hold a change: a code span, operands or a name in capitals that the program does not
+hold, a statement, or words such as "replace ... with", "add the statement" or "should be". In doubt
+nothing is said: a missing sentence does no harm. Nor is it said for an answer without a block, one that did not end normally, a request only to show or
 repeat the code, or a previous answer that the client left out or whose block was cut. It can be
 known only when the answer has ended, so a stream carries it as
 `same_code: true` in its final response, and the docs Pipe opens the closing status with the
@@ -2160,8 +2169,8 @@ rule relates the window to the reserves: a sum above the window floors the
 budget at 100 tokens and the request ends as the fixed `422
 prompt_budget_exceeded`. The trim loop is bounded at `4 + 2n` rounds for an
 answer and `8 + 2n + h` for a chat (`n` excerpts, `h` older turns), plus one
-confirming count; a chat with a message over its [short form](#earlier-messages) that does not fit is
-built a second time, so at most twice that. At the ceilings that is 461 counts for `/v1/answer` (100 hits
+confirming count; a chat with a message over its [short form](#earlier-messages) takes at most four
+more. At the ceilings that is 461 counts for `/v1/answer` (100 hits
 plus 128 expanded, 228 excerpts; 133 before) and, on a chat turn, where research
 mode reaches 384 excerpts (256 packed plus 128 expanded), 777 counts, or 976 with
 199 older turns. A count that falls as excerpts drop converges in 2

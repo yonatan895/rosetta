@@ -6663,10 +6663,10 @@ behaviour before this change.
 |---|---|---|---|
 | `CHAT_MAX_PRIOR_TURN_CHARS` (`chatMaxPriorTurnChars`; `history.turn_chars` in `models.yaml`) | 4000 | 60000 | `CHAT_MAX_PRIOR_TURN_CHARS=4000` |
 
-A script of an earlier turn reaches the next question whole, so the model can correct the code it
-wrote. A site that sets the key keeps its value. The longer messages use only room that the
-window has: an answer that fitted before still fits
-([earlier messages](agent.md#earlier-messages)). What it costs: longer prompts in long chats,
+A script of an earlier turn reaches the next question whole when the window has room for it, so the
+model can correct the code it wrote; otherwise it is shortened, with a mark, never below the 4,000
+characters sent before. A site that sets the key keeps its value. An answer that fitted before still
+fits ([earlier messages](agent.md#earlier-messages)). What it costs: longer prompts in long chats,
 so a later first word where the model server does not reuse the chat's beginning, and on a window of
 32k or 64k some extra prompt counts.
 

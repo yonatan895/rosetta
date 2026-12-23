@@ -3464,17 +3464,18 @@ and often returned it unchanged.
 - **To keep the old behaviour** set `CHAT_MAX_PRIOR_TURN_CHARS=4000` in `airgap.env` (or `history.turn_chars: 4000` for one
   model in `models.yaml`) and deploy. A site that sets the key already keeps its value. With `CHAT_COMPACT_AT_TOKENS` set the key
   has no effect, as before.
-- No question is refused because of it: when the window has no room, older turns are left out first, then the last answer is cut
-  around its code and the cut is marked, and at the end the chat is built with 4,000 characters of each message
+- No question is refused and no earlier message is left out because of it: when the window has no room, the longest messages are
+  cut first, around their code and with a mark, and never below the 4,000 characters sent before
   ([the rule](agent.md#earlier-messages)). The request-size limit of 131,072 characters stays.
 - Long chats send longer prompts, so the first word can come later. On a window of 32k or 64k some questions need a few more
   prompt counts. Search and tool planning are the same.
 
 Two more changes need no key:
 
-- After an answer or a message with code, "fix it", "line 120 gives ASMA044E", "still the same error" or "add error
+- After an answer or a message with a script or program, "fix it", "line 120 gives ASMA044E", "still the same error" or "add error
   handling" now gets the coding instructions and the higher reasoning effort, as "fix the script" did
-  ([code follow-ups](agent.md#code-follow-ups)). A question about something else does not. Hebrew messages are read this way only
+  ([code follow-ups](agent.md#code-follow-ups)). A question about something else does not, and an operator command or a single
+  statement in an answer is no program. Hebrew messages are read this way only
   with `QUERY_HEBREW_MARKERS_ENABLED=true`. `ANSWER_CODING_MODE_ENABLED=false` turns it off with the rest of coding mode.
 - When such a request is answered with exactly the code of the previous answer, the reader is told "The code below is the same as
   in the previous answer." In Open WebUI it opens the status above the answer when the answer has ended; a buffered

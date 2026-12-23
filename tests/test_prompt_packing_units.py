@@ -21,7 +21,7 @@ from rosetta.agent.answer import (
     build_messages,
     parse_answer,
 )
-from rosetta.agent.tokenizer import FallbackTokenizer, VllmTokenizer
+from rosetta.agent.tokenizer import FallbackTokenizer, PromptWindowExceededError, VllmTokenizer
 from rosetta.config import Settings
 from rosetta.ingest.chunk import UnitSpan, units_for_text
 from rosetta.ingest.ibm_pdf import ParsedDoc
@@ -1606,26 +1606,39 @@ def test_an_earlier_message_without_text_is_passed_over():
     assert made[0] == made[1]
 
 
-class _Unconfirmed(_Confirming):
-    """The same count from a server that does not confirm it."""
+class _Counting(FallbackTokenizer):
+    """Counts the prompt counts: by a server (confirmed, or a refusal over its window) or not."""
 
-    remote_confirmed = False
+    def __init__(self, kind, window):
+        self.kind, self.window, self.counts = kind, window, 0
+        self.remote_confirmed = kind != "estimate"
+
+    def count_messages(self, messages, reasoning_effort=None):
+        self.counts += 1
+        if self.kind == "estimate":
+            return super().count_messages(messages)
+        used = sum(len(m.content.encode()) // 2 + 9 for m in messages)
+        if self.kind == "refusing" and used > self.window:
+            raise PromptWindowExceededError()
+        return used
 
 
-@pytest.mark.parametrize("window, refused, answered, whole_before, whole", [
-    (32_768, 7, 53, 14, 29), (65_536, 0, 60, 16, 45), (131_072, 0, 60, 16, 59), (262_144, 0, 60, 16, 60)])
-def test_a_longer_history_never_refuses_what_the_short_forms_answer(
-    window, refused, answered, whole_before, whole
-):
+@pytest.mark.parametrize("window, answered, whole, most_counts", [
+    (8192, 31, 0, 5), (32_768, 58, 11, 7), (65_536, 60, 34, 3), (262_144, 60, 56, 1)])
+def test_a_longer_history_loses_nothing_that_the_short_forms_hold(window, answered, whole, most_counts):
     """Generated chats (docs/agent.md#earlier-messages): each one answered with earlier messages of
-    4,000 characters is answered at the default, with the same question and as much of the live
-    read, and holds no less of the previous answer; its code is whole more often."""
+    4,000 characters is answered at the default, with the same question, as much of the live read,
+    the same earlier messages at least, and of each at least the text it had. `whole` counts the
+    scripts over 4,000 characters that are whole, `most_counts` the prompt counts of one question."""
     from rosetta.agent.live_state import ZosObservation
 
     rng = random.Random(window)
-    longer = Settings(**settings_kw(llm_max_model_len=window))
+    small = {"llm_reserved_output_tokens": 1024, "llm_thinking_reserve_tokens_simple": 1024,
+             "llm_thinking_reserve_tokens_complex": 1024} if window == 8192 else {}
+    longer = Settings(**settings_kw(llm_max_model_len=window, **small))
     former = longer.model_copy(update={"chat_max_prior_turn_chars": 4000})
     seen = Counter()
+    counts = 0
     for _ in range(60):
         def text(most, start="", fenced=False):
             line = _SCRIPTS[rng.choice(sorted(_SCRIPTS))]
@@ -1634,28 +1647,47 @@ def test_a_longer_history_never_refuses_what_the_short_forms_answer(
             return f"{start}```text\n{made}\n```\n" + "Check it before use. " * rng.randrange(60) if fenced else start + made
 
         big = rng.choice((8000, 30_000, 60_000))
-        chat = [ChatMessage(role=r, content=c) for r, c in (
-            ("user", text(6000, "OLD: ")), ("assistant", text(20_000, "OLD: ")),
-            ("user", text(big, "LAST: ")), ("assistant", text(big, "REPLY: ", fenced=True)),
-            ("user", text(rng.choice((100, 20_000)), "NOW: ")))]
-        code = chat[3].content.partition("```text")[2].partition("```")[0]
+        chat = []
+        for n in range(rng.choice((1, 2, 2, 3))):  # a long script may stand in any exchange
+            long = rng.random() < 0.6
+            chat += [ChatMessage(role="user", content=text(big if long else 300, f"ASK{n}: ")),
+                     ChatMessage(role="assistant", content=text(big if long else 2000, f"REPLY{n}: ", fenced=True))]
+        chat.append(ChatMessage(role="user", content=text(rng.choice((100, 20_000)), "NOW: ")))
+        while sum(len(m.content) for m in chat) > longer.chat_max_body_chars:
+            del chat[:2]  # as the Pipe trims a chat over the request-size guard
         read = {"zos": ZosObservation(target="A.B(C)", outcome="complete", acquired_at="2026-12-10T02:15:00Z",
-                                      body=text(65_536, "READ "))} if rng.random() < 0.3 else {}
+                                      body=text(65_536, "READ "))} if rng.random() < 0.2 else {}
         hits = [_hit(f"EXCERPT{n} " + "manual text " * 200, index=f"c{n}", page=str(n)) for n in range(rng.choice((0, 1, 16)))]
-        same = {"tokenizer": rng.choice((FallbackTokenizer, _Confirming, _Unconfirmed))(), "complexity": "complex", **read}
-        plain, made = (_built(chat, hits, settings=s, **same) for s in (former, longer))
+        kind = rng.choice(("estimate", "confirmed", "refusing"))
+        counters = [_Counting(kind, window) for _ in range(2)]
+        plain, made = (_built(chat, hits, settings=s, tokenizer=t, complexity="complex", **read)
+                       for s, t in zip((former, longer), counters, strict=True))
         if plain is None:
-            seen["refused"] += 1
             continue
         assert made is not None
+        counts = max(counts, counters[1].counts)
         assert (made.message_omitted_chars, made.zos_omitted_each) == (plain.message_omitted_chars, plain.zos_omitted_each)
-        replies = [next(m.content for m in p.messages if m.content.startswith("REPLY:")) for p in (plain, made)]
-        assert len(replies[1]) >= len(replies[0])
-        seen["whole before"] += code in replies[0]
-        seen["whole"] += code in replies[1]
+        held = {m.content.partition(":")[0]: m.content for m in made.messages[1:-1]}
+        for message in plain.messages[1:-1]:
+            assert held[message.content.partition(":")[0]].startswith(message.content.removesuffix(" ... [history truncated]"))
         seen["answered"] += 1
-    assert (seen["refused"], seen["answered"], seen["whole before"], seen["whole"]) == (
-        refused, answered, whole_before, whole)
+        scripts = [code for m in chat[:-1] if len(code := m.content.partition("```text")[2].partition("```")[0]) > 4000]
+        seen["whole"] += sum(any(code in text for text in held.values()) for code in scripts)
+    assert (seen["answered"], seen["whole"], counts) == (answered, whole, most_counts)
+
+
+def test_a_script_of_an_older_exchange_is_shortened_not_left_out():
+    """A script two exchanges back that does not fit whole keeps its head and tail around the mark."""
+    script = "```hlasm\n" + "\n".join(f"L{n:04}    LA    R1,FIELD{n:04}" for n in range(2000)) + "\n```"
+    chat = [ChatMessage(role=r, content=c) for r, c in (
+        ("user", f"Review this\n{script}"), ("assistant", "It looks right."), ("user", "And the entry point?"),
+        ("assistant", "MAIN."), ("user", "Line 20 gives ASMA044E, fix it"))]
+    made = build_chat_messages(chat, [_hit("manual text " * 200)], tokenizer=FallbackTokenizer(),
+                               settings=Settings(**settings_kw(llm_max_model_len=32_768)))
+    older = made.messages[1].content
+    assert len(made.messages) == 6 and made.turns_omitted == 0
+    assert older.startswith(chat[0].content[:4000]) and 8000 < len(older) < len(chat[0].content)
+    assert older.count("omitted to fit the model window") == 1 and older.endswith("```")
 
 
 def test_a_last_exchange_over_the_window_keeps_its_code_and_marks_what_it_lost():

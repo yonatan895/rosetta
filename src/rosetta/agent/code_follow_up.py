@@ -14,7 +14,6 @@ from collections.abc import Sequence
 from typing import Final
 
 from rosetta.agent.answer import (
-    _PASTED_CODE_RE,
     _PASTED_SPL_RE,
     FENCE_RE,
     _without_blank_edges,
@@ -35,31 +34,111 @@ _READ_CHARS: Final = 1000
 _THINKING_TAGS = frozenset({"thought", "thinking"})
 _NO_CODE_TAGS = _THINKING_TAGS | {"text", "txt", "console", "output", "log", "markdown", "md"}
 _SPL_TAGS = frozenset({"spl", "splunk"})
-# Assembler without a fence: an instruction or directive in the operation column, on three lines.
+_PROGRAM_TAGS = frozenset({"jcl", "rexx", "clist", "hlasm", "asm", "assembler", "c", "cpp", "metalc", "cobol", "cbl",
+                           "pli", "sql", "sh", "bash", "shell", "python", "py"})
+# --- What reads as a program (docs/agent.md#code-follow-ups) ---------------------------------------
+# A program is a few lines of one language: fewer say nothing certain, and an operator command, a
+# message or a parameter list is none.
+_PROGRAM_LINES: Final = 3
+_TAGGED_LINES: Final = 2  # under a language tag
+# For each language: the lines that belong to it, and those that only it has. A text needs
+# _PROGRAM_LINES of the first and one of the second.
+_LANGUAGES: Final = tuple((re.compile(line), re.compile(sure)) for line, sure in (
+    # REXX.
+    ((r"[ \t]*(?:say\b.*['\"(]|parse[ \t]+(?:upper[ \t]+)?(?:arg|var|pull|source|value|external)\b|address[ \t]+\w+"
+     r"|do[ \t]+(?:while|until|forever|\w+[ \t]*=)|do$|if\b.*\bthen\b|else\b|end$|(?:exit|return)(?:[ \t]+\S+)?$|call[ \t]+\w+"
+     r"|signal[ \t]+\w+|pull[ \t]+\w+|arg[ \t]+\w+|['\"]\S.*['\"]$|[\w.]+[ \t]*=[ \t]*\S|/\*)"),
+     (r"[ \t]*(?:say[ \t]+['\"]|parse[ \t]+(?:upper[ \t]+)?(?:arg|var|pull|source|value|external)\b"
+     r"|address[ \t]+(?:tso|ispexec|isredit|mvs|sdsf|linkmvs|syscall|console)\b|['\"]execio\b|/\*[ \t]*rexx\b)")),
+    # CLIST.
+    (r"[ \t]*(?:proc[ \t]+\d|set[ \t]+&?\w+[ \t]*=|control[ \t]+\w+|write(?:nr)?[ \t]|if\b.*&|do\b|else\b|end$|exit\b|\w+:|/\*)",
+     r"[ \t]*(?:proc[ \t]+\d|(?:set|if|write)\b.*&\w)"),
+    # C.
+    (r".*[;{}][ \t]*(?:/[/*].*)?$|[ \t]*#[ \t]*(?:include|pragma|define)\b",
+     r"[ \t]*#[ \t]*(?:include|pragma)\b|.*\bint[ \t]+main[ \t]*\(|.*\w\)[ \t]*\{[ \t]*$"),
+    # SQL.
+    ((r"[ \t]*(?:select[ \t]|insert[ \t]+into\b|update[ \t]+\S+$|delete[ \t]+from\b|merge[ \t]+into\b|create[ \t]+\w+"
+     r"|from[ \t]+[\w.]+|where[ \t].*[=<>(]|and[ \t].*[=<>(]|set[ \t]+\w+[ \t]*=|values[ \t]*\(|(?:group|order)[ \t]+by\b"
+     r"|(?:inner|left|right|full)?[ \t]*join[ \t]|having[ \t]|into[ \t]+:?\w+)"),
+     (r"[ \t]*(?:select[ \t]|insert[ \t]+into[ \t]+[\w.]+|update[ \t]+[\w.]+$|delete[ \t]+from[ \t]+[\w.]+|merge[ \t]+into\b"
+     r"|create[ \t]+(?:unique[ \t]+)?(?:table|index|view|tablespace)\b)")),
+    # COBOL, with or without sequence numbers.
+    ((r"(?:\d{6})?[ \t]*(?:(?:identification|environment|data|procedure)[ \t]+division|[\w-]+[ \t]+section\.|\d\d[ \t]+[\w-]+"
+     r"|program-id\.|move[ \t]+\S.*[ \t]to[ \t]+\S|perform[ \t]+\S|compute[ \t]+\S|display[ \t]+\S|call[ \t]+['\"]|if[ \t]|else$"
+     r"|open[ \t]+(?:input|output|i-o|extend)[ \t]|read[ \t]+\S|write[ \t]+\S|close[ \t]+\S|stop[ \t]+run|goback|end-\w+"
+     r"|exec[ \t]+(?:sql|cics)\b)"),
+     (r"(?:\d{6})?[ \t]*(?:(?:identification|environment|data|procedure)[ \t]+division|\d\d[ \t]+[\w-]+[ \t]+(?:pic|occurs|redefines)\b"
+     r"|stop[ \t]+run|goback\b|end-(?:if|perform|exec|read|evaluate)\b|exec[ \t]+(?:sql|cics)\b)")),
+))
+# Assembler: an instruction or directive in the operation column, with an operand or none to have.
 _ASSEMBLER_LINE_RE = re.compile(
-    r"^(?:[a-z$#@][\w$#@]{0,62})?[ \t]+(?:csect|dsect|rsect|amode|rmode|using|drop|ltorg|equ|dc|ds|org|end"
-    r"|la|lay|larl|lr|l|lh|lm|lg|lgr|st|sth|stm|stg|stc|ic|mvc|mvi|clc|cli|c|cr|a|ar|ah|s|sr|xr|xc|tm|oi|ni"
-    r"|b|br|be|bne|bz|bnz|bh|bl|bas|basr|bal|balr|bct|j|je|jne|jz|jnz|jas|brct|ex|svc|wto|open|close|get|put"
-    r"|dcb|getmain|freemain|storage|save|return|abend)(?=[ \t]|$)", re.MULTILINE)
-_ASSEMBLER_LINES: Final = 3
-_C_SOURCE_RE = re.compile(r"^[ \t]*#[ \t]*(?:include|pragma)\b|\bint[ \t]+main[ \t]*\(", re.MULTILINE)
+    r"(?:[a-z$#@][\w$#@]{0,62})?[ \t]+(?:(?:csect|dsect|rsect|ltorg)(?=[ \t]|$)|end$"
+    r"|(?:amode|rmode|equ|org|drop|using|dc|ds)[ \t]+\S"
+    r"|(?:b|be|bne|bz|bnz|bh|bl|br|j|je|jne|jz|jnz|end)[ \t]{2,}[\w$#@]"
+    r"|(?:la|lay|larl|lr|l|lh|lm|lg|lgr|st|sth|stm|stg|stc|ic|mvc|mvi|clc|cli|c|cr|a|ar|ah|s|sr|xr|xc|tm|oi|ni|bas|basr"
+    r"|bal|balr|bct|jas|brct|ex|svc|wto|open|close|get|put|dcb|getmain|freemain|storage|save|return|abend|link|load|call)"
+    r"[ \t]+[^\s,(=']{0,64}[,(='])")
+_JCL_STATEMENT_RE = re.compile(
+    r"//[^\s*]{0,17}[ \t]+(?:job|exec|dd|proc|pend|set|include|jcllib|output|if|else|endif)\b")
+# Utility control statements; a line that ends in a continuation sign holds the next one.
+_CONTROL_RE = re.compile(
+    r"[ \t]*(?:define[ \t]+(?:cluster|cl|aix|alternateindex|path|gdg|alias|nonvsam|nvsam|usercatalog|ucat)\b"
+    r"|(?:delete|alter|listcat|listc|print|verify|repro|export|import|bldindex|examine)\b.*[(.-]"
+    r"|if[ \t]+(?:lastcc|maxcc)\b|set[ \t]+(?:lastcc|maxcc)\b|(?:sort|merge|sum)[ \t]+fields=|(?:include|omit)[ \t]+cond="
+    r"|(?:inrec|outrec|outfil)[ \t]+\S+[=(]|option[ \t]+(?:copy|equals)\b|record[ \t]+type=|copy[ \t]+(?:outdd|indd)="
+    r"|(?:select|exclude)[ \t]+member=)")
+_CONTINUED_RE = re.compile(r"[-+,(][ \t]*$")
+_OPERATOR_COMMAND_RE = re.compile(
+    r"[ \t]*[/-]?(?:(?:d|display|v|vary|f|modify|s|start|p|stop|c|cancel|k|control|r|reply|t|set|setprog|z|halt|e|reset|q|quiesce"
+    r"|m|mount|u|unload|ro|route)[ \t]+\S|\$[a-z]\w*)")
+
+
+def _reads_as_program(text: str) -> bool:
+    """Whether a text without a language tag holds a few lines of JCL, REXX, HLASM, C, SQL, CLIST,
+    COBOL or utility control statements."""
+    lines = [line for line in text.casefold().split("\n") if line.strip()]
+    if len(lines) < _PROGRAM_LINES:
+        return False
+    jcl = statements = control = assembler = 0
+    continued = False
+    for line in lines:
+        held = line.startswith(("//", "/*"))
+        statements += _JCL_STATEMENT_RE.match(line) is not None
+        controls = not held and (continued or _CONTROL_RE.match(line) is not None)
+        continued = controls and _CONTINUED_RE.search(line) is not None
+        jcl += held
+        control += controls
+        assembler += _ASSEMBLER_LINE_RE.match(line) is not None
+    if (statements and jcl + control >= _PROGRAM_LINES) or max(control, assembler) >= _PROGRAM_LINES:
+        return True
+    return any(
+        any(sure.match(line) for line in lines)
+        and sum(belongs.match(line) is not None for line in lines) >= _PROGRAM_LINES
+        for belongs, sure in _LANGUAGES)
+
+
+def _is_program(tag: str, code: str) -> bool:
+    """Whether a fenced block is program code: by its language tag, or by what it holds. In doubt
+    (one line, operator commands, a block without the shape of a program) it is not."""
+    if tag in _NO_CODE_TAGS or tag in _SPL_TAGS:
+        return False
+    if tag not in _PROGRAM_TAGS:
+        return _reads_as_program(code)
+    lines = [line for line in code.casefold().split("\n") if line.strip()]
+    if tag == "jcl" and not any(line.startswith("//") for line in lines):
+        return _reads_as_program(code)
+    return len(lines) >= _TAGGED_LINES and not all(_OPERATOR_COMMAND_RE.match(line) for line in lines)
 
 
 def _holds_code(content: str) -> bool | None:
-    """Whether a message holds code; None when what it holds is SPL, which the SPL mode owns."""
-    fenced = False
+    """Whether a message holds a program; None when what it holds is SPL, which the SPL mode owns."""
+    held = False
     for tag, code in FENCE_RE.findall(content):
         tag = tag.lower()
-        if not code.strip() or tag in _NO_CODE_TAGS:
-            continue
         if tag in _SPL_TAGS or (not tag and _PASTED_SPL_RE.search(code.casefold())):
             return None
-        fenced = True
-    if fenced:
-        return True
-    text = content.casefold()
-    return (_PASTED_CODE_RE.search(text) is not None or _C_SOURCE_RE.search(text) is not None
-            or len(_ASSEMBLER_LINE_RE.findall(text)) >= _ASSEMBLER_LINES)
+        held = held or _is_program(tag, code)
+    return held or _reads_as_program(_FENCED_RE.sub("\n", content))
 
 
 def code_is_recent(history: Sequence[ChatMessage]) -> bool:
@@ -277,24 +356,70 @@ def is_code_follow_up(message: str, history: Sequence[ChatMessage], settings: Se
             and not is_spl_request(message))
 
 
-def _code_blocks(content: str) -> set[str]:
-    """The fenced blocks of a text as compared: no trailing blanks, no blank first or last lines,
-    and without the indentation of a fence that stands in a list."""
-    blocks: set[str] = set()
+def _code_blocks(content: str) -> list[tuple[str, str]]:
+    """The fenced blocks of a text, each with its tag, as compared: no trailing blanks, no blank
+    first or last lines, and without the indentation of a fence that stands in a list."""
+    blocks: list[tuple[str, str]] = []
     for match in FENCE_RE.finditer(content):
         if match.group(1).lower() in _THINKING_TAGS:
             continue
         before = content[content.rfind("\n", 0, match.start()) + 1:match.start()]
         indent = 0 if before.strip(" ") else len(before)
-        blocks.add(_without_blank_edges("\n".join(
+        code = _without_blank_edges("\n".join(
             line[min(indent, len(line) - len(line.lstrip(" "))):].rstrip()
-            for line in match.group(2).split("\n"))))
-    return blocks - {""}
+            for line in match.group(2).split("\n")))
+        if code:
+            blocks.append((match.group(1).lower(), code))
+    return blocks
+
+
+# What an answer says beside its blocks when it changes the code there: a code span or operands that
+# the blocks do not hold, or the words for a change that the reader is to make.
+_CITATIONS_RE = re.compile(r"^[ \t*#]*citations:?[ \t*]*$", re.MULTILINE | re.IGNORECASE)
+_CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
+_OPERANDS_RE = re.compile(r"\w[,(=][\w'\"&*.(+-]|^//[\w$#@]")
+_NUMBERS_RE = re.compile(r"[\d.,()%-]+$")
+_CHANGES_RE = re.compile(
+    r"\b(?:change|replace|correct|rename|modify|update|set|move|swap|switch|rewrite)\b[^\n]{0,120}?\b(?:to|with|by|as)\b"
+    r"|\b(?:add|insert|append|remove|delete|drop|omit|code|specify|use)\b[^\n]{0,60}?\b(?:lines?|statements?|commas?|operands?"
+    r"|parameters?|labels?|keywords?|cards?|instructions?|quotes?|parenthes[ie]s|continuations?|dd|equ|blanks?|columns?)\b"
+    r"|\b(?:should|must|needs? to|has to) (?:be|read|say)\b|\binstead of\b|\brather than\b"
+    r"|(?<!\w)ו?(?:שנה|שני|שנו|החלף|החליפי|תשנה|תשני|תחליף|תחליפי|תקן|תקני|הוסף|הוסיפי|הסר|הסירי|מחק|מחקי|במקום"
+    r"|(?:צריך|צריכה|אמור|אמורה) להיות)(?!\w)")
+
+
+# Names in capitals that an answer uses without changing any code, and message identifiers.
+_NAME_RE = re.compile(r"(?<![\w$#@])[A-Z$#@][A-Z0-9$#@]{2,}(?![\w$#@])")
+_NO_CHANGE_RE = re.compile(
+    r"[A-Z]{3,5}\d{3,5}[A-Z]?|VERIFY|JCL|REXX|HLASM|CLIST|COBOL|SQL|MVS|JES\d?|TSO|ISPF|SDSF|IBM|CICS|DB2|VSAM|SMF|RACF|PDS|USS")
+
+
+def _offers_a_change(answer: str, programs: Sequence[str]) -> bool:
+    """Whether the text beside the blocks may hold changed statements."""
+    beside = _CITATIONS_RE.split(FENCE_RE.sub("\n", answer), maxsplit=1)[0]
+    text = beside.casefold()
+    shown = "\n".join(" ".join(code.casefold().split()) for code in programs)
+
+    def is_shown(said: str) -> bool:
+        words = re.escape(" ".join(said.split()))
+        return re.search(rf"(?<![\w$#@]){words}(?![\w$#@])", shown) is not None
+
+    said = _CODE_SPAN_RE.findall(text)
+    said += [word for token in text.replace("`", " ").split()
+             if _OPERANDS_RE.search(token) and not _NUMBERS_RE.match(word := token.strip(".,;:!?\"*"))]
+    said += [name.casefold() for name in _NAME_RE.findall(beside) if not _NO_CHANGE_RE.fullmatch(name)]
+    return (any(not is_shown(one) for one in dict.fromkeys(said)) or "```" in text
+            or _CHANGES_RE.search(text) is not None or _reads_as_program(text))
 
 
 def repeats_previous_code(answer: str, history: Sequence[ChatMessage]) -> bool:
-    """Whether `answer` holds code and every block of it is a block of the previous assistant answer.
-    A block that either answer does not close is none, so an answer cut inside one repeats nothing."""
+    """Whether `answer` gives the program of the previous assistant answer and nothing else: every
+    block of it is a block of that answer, one at least is program code (a block of messages or
+    output says nothing about the code), and the text beside them offers no change. A block that
+    either answer does not close is none, so an answer cut inside one repeats nothing."""
     previous = next((m.content for m in reversed(history) if m.role == "assistant"), "")
     blocks = _code_blocks(answer)
-    return bool(blocks) and blocks <= _code_blocks(previous)
+    before = {code for _, code in _code_blocks(previous)}
+    programs = [code for tag, code in blocks if _is_program(tag, code)]
+    return (bool(programs) and all(code in before for _, code in blocks)
+            and not _offers_a_change(answer, programs))
