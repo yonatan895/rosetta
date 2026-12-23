@@ -708,6 +708,8 @@ dev host; the server's cost of a sparse query that long is not measured.
 What does not change: the dense leg, the identifiers and filters, `query_kind`, the rerank
 text and `embedded_texts` (the embed-input bound is a dense-leg bound; the BM25 encoder is
 local). A question without a Hebrew letter sends the same BM25 text as with the key off.
+A prefix written against a Latin name (`בPARMLIB`) is parted from it on both sides, key or
+no key ([ingest](ingest.md#bm25-words)).
 No model is called. It is a fixed,
 reviewable list applied deterministically. It is not model-written query
 rewriting (HyDE and step-back rewrote the query with a model call per

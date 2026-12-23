@@ -1474,7 +1474,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   from two identities are never pooled.
 - **Arms** (`SITE_EVAL_ARMS`, [deploy](deploy.md#scheduled-site-evaluation)): one or more
   operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual and per page,
-  selection, its candidate count, its identifier key and its call bound, the excerpt numbers, neighbour expansion, the reading window and its sizes,
+  selection, its candidate count, its identifier key, its need list and its call bound, the excerpt numbers, neighbour expansion, the reading window and its sizes,
   whole reading, reasoning effort, thinking reserve, rerank, its depth and its identifier key, research mode, its limits and its
   selection; never tool research, z/OS reads, feedback or any integration), run one per
   comparison in list order. An arm with a comparison closed under the current identity
@@ -1561,13 +1561,15 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   rows with a document read whole (whole reading), research turns with a selection call
   (research selection), rows whose selection call the bound cut (the call bound: a lower
   bound, or one where none was, shows by such rows appearing; a looser one by their going).
-  Five more have kinds that must show whatever else the arm sets: candidates scored per rerank
+  Six more have kinds that must show whatever else the arm sets: candidates scored per rerank
   pass, the median over reranked answers (`RERANK_CANDIDATES`), rows with a rerank pass on an
   identifier question (`RERANK_IDENTIFIERS_ENABLED`), retrieved hits past the first on their
   page (`RETRIEVE_MAX_CHUNKS_PER_PAGE`), rows with hits placed after those
-  that carry a named identifier (`RETRIEVE_IDENTIFIER_FILL_ENABLED`, from `identifier_filled`), and
+  that carry a named identifier (`RETRIEVE_IDENTIFIER_FILL_ENABLED`, from `identifier_filled`),
   rows whose identifier question made a selection call by its key
-  (`ANSWER_SELECT_IDENTIFIERS_ENABLED`, from `select_identifier_calls`). An arm that also turns the reranker on has no
+  (`ANSWER_SELECT_IDENTIFIERS_ENABLED`, from `select_identifier_calls`), and rows whose selection reply
+  listed needs (`ANSWER_SELECT_BY_NEED_ENABLED`, from `select_needs`; a model that keeps to the plain list
+  shows none and the arm closes void). An arm that also turns the reranker on has no
   reranked baseline row, so its depth is compared with the serving `RERANK_CANDIDATES` instead.
   The two rerank counts come from `rerank_passes`, `rerank_scored` and
   `rerank_identifier_passes` in the terminal frame. Questions that name no identifier cannot
@@ -1585,7 +1587,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   selection call show it (follow-up searches alone do not). Beside the window switch the
   window sizes show nothing of their own. An arm whose setting cannot act in the candidate's
   configuration closes `arm_not_applicable` before any question: the candidate count, the
-  excerpt length, the call bound, the selection's identifier key or research selection with selection off, one of the first four with
+  excerpt length, the call bound, the selection's identifier key, its need list or research selection with selection off, one of the first five with
   `ANSWER_SELECT_CANDIDATES` at or below `ANSWER_HIT_LIMIT` (selection is bypassed) or on
   research turns without research selection, a window key with neighbour expansion off or a window size with
   the window off, research selection with research mode off, the rerank depth or its identifier

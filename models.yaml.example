@@ -38,6 +38,7 @@ models:
     #   per_manual: 5  # RETRIEVE_MAX_CHUNKS_PER_DOC: 1 to 100
     #   select_candidates: 40  # ANSWER_SELECT_CANDIDATES: 2 to 100
     #   select_excerpt_chars: 600  # ANSWER_SELECT_EXCERPT_CHARS: 100 to 8192
+    #   select_by_need: false  # ANSWER_SELECT_BY_NEED_ENABLED: true, false
     #   expand_budget: 16  # ANSWER_EXPAND_BUDGET: 1 to 128
     #   window_budget: 256  # ANSWER_WINDOW_BUDGET: 0 to 1024
     #   document_front: 0  # ANSWER_DOCUMENT_FRONT_CHUNKS: 0 to 128
@@ -92,6 +93,7 @@ models:
     #   per_manual: 5  # RETRIEVE_MAX_CHUNKS_PER_DOC: 1 to 100
     #   select_candidates: 40  # ANSWER_SELECT_CANDIDATES: 2 to 100
     #   select_excerpt_chars: 600  # ANSWER_SELECT_EXCERPT_CHARS: 100 to 8192
+    #   select_by_need: false  # ANSWER_SELECT_BY_NEED_ENABLED: true, false
     #   expand_budget: 16  # ANSWER_EXPAND_BUDGET: 1 to 128
     #   window_budget: 256  # ANSWER_WINDOW_BUDGET: 0 to 1024
     #   document_front: 0  # ANSWER_DOCUMENT_FRONT_CHUNKS: 0 to 128

@@ -39,7 +39,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "rerank_fusion_alpha", "rerank_identifiers_enabled",
     # Selection, expansion, window, lookups, whole reads.
     "answer_select_enabled", "answer_select_candidates", "answer_select_excerpt_chars",
-    "answer_select_identifiers_enabled", "answer_expand_enabled",
+    "answer_select_identifiers_enabled", "answer_select_by_need_enabled", "answer_expand_enabled",
     "answer_expand_budget", "answer_expand_per_hit", "answer_window_enabled",
     "answer_window_per_side", "answer_window_budget", "answer_window_hits",
     "answer_document_front_chunks",
