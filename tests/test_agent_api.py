@@ -1,6 +1,7 @@
 """Agent API tests: /v1/search (no LLM), /v1/answer (reasoning model only)."""
 
 import json
+import re
 import threading
 import time
 
@@ -1853,37 +1854,89 @@ def test_parse_answer_repeated_fences_finish_well_under_five_seconds():
     assert elapsed < 5.0, f"repeated-fence parse took {elapsed:.2f}s (expected O(n))"
 
 
-@pytest.mark.parametrize("stream", [False, True], ids=["buffered", "stream"])
-def test_a_form_check_in_chat_counts_in_the_scripts_shown_above_it(monkeypatch, servable_representation_gate, stream):
-    """Each number of the section names a line of a block the reader sees before it, and so does the
-    note of the next prompt."""
-    fence = "`" * 3
-    jcl = f"{fence}jcl\n//COPY JOB (A),'N',CLASS=A\n//S1 EXEC PGM=IEFBR14\n{fence}"
-    rexx = f"{fence}rexx\n\nsay 1\n\nsay 'x\n{fence}"
+# One block of an answer: its tag, the blank lines it starts with, and its text; FAULT marks the line
+# that has a finding.
+_BLOCK_TEXTS = {
+    "jcl": "//COPY JOB (A),'N',CLASS=A\n//S1 EXEC PGM=IEFBR14\n//{} DD DUMMY",
+    "REXX": "/* REXX */\n\nsay '{}",
+    "hlasm": "M        CSECT\n         USING M,15\n         B     {}\n         END",
+    "c": "int a;\n\nchar *s = \"{};",
+    "cobol": "       MOVE '{} TO B.", "yaml": "a: '{}", "": "say '{}",
+}
+_FORM_LANGUAGES = ("jcl", "REXX", "hlasm", "c")
+_BLOCKS = st.lists(st.tuples(st.sampled_from(sorted(_BLOCK_TEXTS)), st.integers(0, 2), st.booleans()),
+                   min_size=1, max_size=4)
+
+
+def _blocks_read(text: str) -> list[list[str]]:
+    """The lines of each JCL, REXX, HLASM and C block of a text, as a person counts them."""
+    blocks: list[list[str]] = []
+    lines: list[str] = []
+    tag = None
+    for line in text.split("\n"):
+        if tag is not None and line != "```":
+            lines.append(line)
+        elif tag is not None:
+            blocks += [lines] if tag.lower() in ("jcl", "rexx", "hlasm", "c") else []
+            tag = None
+        elif line.startswith("```"):
+            tag, lines = line[3:], []
+    return blocks
+
+
+def test_every_number_of_a_form_check_in_chat_names_the_reported_line_of_what_is_shown(
+        monkeypatch, servable_representation_gate):
+    """Buffered, streamed and in the prompt of the next turn: script N, line M is line M of the Nth
+    block the reader sees before it, whatever stands between the scripts, an empty block included."""
     llm = FakeLLM()
-    chat = llm.chat
+    chat, content = llm.chat, ""
 
     def answer(messages, *args, **kwargs):
         chat(messages)
-        return ChatResult(content=f"First.\n\n{jcl}\n\nSecond.\n\n{rexx}\n\nCitations:\n- {_hit().cite}",
-                          finish_reason="stop", usage=TokenUsage())
+        return ChatResult(content=content, finish_reason="stop", usage=TokenUsage())
 
     llm.chat = answer
     ask = {"role": "user", "content": "Write a JCL job and a REXX exec for IEA500I."}
     with agent_client(monkeypatch, llm=llm, search=MagicMockSearch().search,
                       env={"ANSWER_SCRIPT_CHECK_ENABLED": "true"}) as c:
-        resp = c.post("/v1/chat", json={"stream": stream, "messages": [ask]})
-        assert resp.status_code == 200
-        shown = ("".join(f["choices"][0]["delta"].get("content") or "" for f in answer_frames(resp.text))
-                 if stream else resp.json()["choices"][0]["message"]["content"])
-        c.post("/v1/chat", json={"messages": [ask, {"role": "assistant", "content": shown},
-                                              {"role": "user", "content": "Fix the script."}]})
-    order = [shown.index(part) for part in (
-        "Second.", jcl, rexx, "**Form check of the scripts**", "Found in script 2:\n- Line 4: a string", "**Citations:**")]
-    assert order[1:] == sorted(order[1:]) and shown.count(fence) == 4
-    held = next(m.content for m in llm.last_messages if m.role == "assistant")
-    assert held.index(jcl) < held.index(rexx) < held.index("It found in script 2: Line 4: a string")
-    assert "**Form check of the scripts**" not in held
+
+        @settings(max_examples=60, deadline=None)
+        @given(_BLOCKS, st.lists(st.booleans(), min_size=4, max_size=4))
+        @example([("REXX", 1, True), ("REXX", 0, False)], [True, False, False, False])
+        @example([("jcl", 0, False), ("REXX", 1, True)], [False] * 4)
+        def every_number_fits(blocks, empty):
+            nonlocal content
+            parts, faults = [], []
+            for at, (tag, blank, faulty) in enumerate(blocks):
+                text = "" if empty[at] else _BLOCK_TEXTS[tag].format(f"FAULT{at}XXX")
+                if text and not faulty:
+                    text = "\n".join(line for line in text.split("\n") if "FAULT" not in line) or "a"
+                elif text and tag in _FORM_LANGUAGES:
+                    faults.append(f"FAULT{at}XXX")
+                fenced = "\n" * blank + text
+                parts.append(f"Part {at} [1].\n\n```{tag}\n{fenced}\n```")
+            content = "\n\n".join([*parts, f"Citations:\n- {_hit().cite}"])
+            for stream in (False, True):
+                resp = c.post("/v1/chat", json={"stream": stream, "messages": [ask]})
+                assert resp.status_code == 200
+                shown = ("".join(f["choices"][0]["delta"].get("content") or "" for f in answer_frames(resp.text))
+                         if stream else resp.json()["choices"][0]["message"]["content"])
+                before, _, section = shown.partition("**Form check of the scripts**")
+                assert bool(section) == any(
+                    tag in _FORM_LANGUAGES and not empty[at] for at, (tag, _, _) in enumerate(blocks))
+                c.post("/v1/chat", json={"messages": [ask, {"role": "assistant", "content": shown},
+                                                      {"role": "user", "content": "Fix the script."}]})
+                held, _, note = next(
+                    m.content for m in llm.last_messages if m.role == "assistant").partition("(A program checked")
+                assert "**Form check of the scripts**" not in held + note
+                for text, told, named in ((before, section, r"in script (\d+):\n- Line (\d+):"),
+                                          (held, note, r"[iI]n script (\d+): Line (\d+):")):
+                    lines = [_blocks_read(text)[int(script) - 1][int(line) - 1]
+                             for script, line in re.findall(named, told)]
+                    assert len(lines) == len(faults)
+                    assert all(fault in line for fault, line in zip(faults, lines, strict=True))
+
+        every_number_fits()
 
 
 def test_build_messages_context_budgeting():

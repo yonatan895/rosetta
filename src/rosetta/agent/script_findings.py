@@ -69,10 +69,11 @@ def _summary(number: int, check: Check) -> str:
 def check_answer(content: str) -> ScriptFindings | None:
     """The check of every JCL, REXX, HLASM and C block of an answer, counted in their order; None
     when none was checked."""
-    scripts = [(tag, code) for tag, code in split_fences(content)[1] if code]
+    # An empty block is counted, because the reader sees it.
+    scripts = split_fences(content)[1]
     codes = [(tag, code) for tag, code in scripts if tag in LANGUAGE_OF_TAG]
     checks = [(number, check) for number, (tag, code) in enumerate(codes, 1)
-              if (check := check_script(tag, code)) is not None]
+              if code and (check := check_script(tag, code)) is not None]
     if not checks:
         return None
     return ScriptFindings(_section(checks), {
