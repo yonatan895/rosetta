@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from rosetta.agent import script_repair
 from rosetta.agent.answer import FENCE_RE
 from rosetta.agent.script_change import only_form_changed
 from rosetta.agent.script_check import check_script
@@ -122,6 +124,8 @@ def test_what_is_none_of_the_four_languages_is_not_checked(tag, code):
 COPY = JOB + "//S EXEC PGM=IEBGENER\n//SYSUT1 DD DSN=PAY.MASTER,DISP=SHR\n//SYSUT2 DD DSN=PAY.COPY\n//   DISP=(NEW,CATLG)"
 COPIED = COPY.replace("PAY.COPY\n", "PAY.COPY,\n")
 LONG = "//D DD DSN=PAY.COPY,DISP=(NEW,CATLG,DELETE),SPACE=(CYL,(5,5)),UNIT=SYSDA,VOL=SER=PAY001"
+PARM = "//S EXEC PGM=P,PARM='ABC,REGION=4M\n//D DD DUMMY"
+PATH = "//D DD PATH='/".ljust(71, "a") + "\n//        bbb"
 DCB = "D        DCB   DDNAME=A,              INPUT\n               DSORG=PS\n         BR    14"
 WIDE = "         L     1,A              " + "REMARK " * 6 + "\n         BR    14"
 
@@ -155,8 +159,195 @@ WIDE = "         L     1,A              " + "REMARK " * 6 + "\n         BR    14
     ("rexx", "do i = 1 to 3\nsay i", "do i = 1 to 3\nsay i\nend j", False),
     ("rexx", "/* a\nsay 1\nsay 2", "/* a\nsay 1\n*/\nsay 2", False),
     ("c", 'f("a);\ng();', 'f("b");\ng();', False),
+    # What was put in has to stand where it was lost, and be read as what it is.
+    ("jcl", STEP + "//D DD DSN=A.B,\n  //  DISP=SHR", STEP + "//D DD DSN=A.B,\n//  DISP=SHR", True),
+    ("jcl", STEP + "//I DD *,\n LISTDS 'A.B'", STEP + "//I DD *,LISTDS 'A.B'", False),
+    ("jcl", "//J JOB (A),\n 'N',CLASS=A\n//S EXEC PGM=P", "//J JOB (A)\n 'N',CLASS=A\n//S EXEC PGM=P", False),
+    ("jcl", JOB + PARM, JOB + PARM.replace("ABC", "ABC'"), True),
+    ("jcl", JOB + PARM, JOB + PARM.replace("4M", "4M'"), False),
+    ("jcl", STEP + LONG + "\n//  EXPDT=1", STEP + LONG + ",\n//  EXPDT=1", False),
+    ("jcl", STEP + PATH + "'\n//  FILEDATA=TEXT", STEP + PATH + "',\n//  FILEDATA=TEXT", False),
+    ("jcl", STEP + "//D DD DISP=(NEW,UNIT=VIO\n//E DD DUMMY", STEP + "//D DD DISP=(NEW,UNIT)=VIO\n//E DD DUMMY", False),
+    ("jcl", STEP + "//D DD SPACE=(CYL,1,1),RLSE)", STEP + "//D DD SPACE=(CYL,1,1),RLSE", False),
+    ("rexx", "do 2\ndo 3\nsay 'a',\n'b'", "do 2\ndo 3\nend\nsay 'a',\nend\n'b'", False),
+    ("rexx", "say 'a /* note */", "say 'a /* note */'", False),
+    ("rexx", "/* a\n * b\nsay 1", "/* a */\n * b\nsay 1", False),
+    ("c", "if (a) {\n  b();\n  c();", "if (a) {}\n  b();\n  c();", False),
 ])
 def test_a_correction_is_taken_only_when_nothing_but_the_form_has_changed(tag, first, corrected, accepted):
     before, after = check_script(tag, first), check_script(tag, corrected)
     assert before is not None and after is not None and len(after.findings) < len(before.findings)
     assert only_form_changed(before, after, first, corrected) is accepted
+
+
+def _marked(line: str) -> str:
+    return line[:71].ljust(71) + "X"
+
+
+def _swapped(operands: str) -> str:
+    """The operands of a line in another order, the comma at its end aside."""
+    parts = re.findall(r"(?:[^,()']|\([^()]*(?:\([^()]*\)[^()]*)*\)|'[^']*')+", operands.rstrip(","))
+    return ",".join(reversed(parts)) + "," * operands.endswith(",")
+
+
+def _two_lines(tag: str, lines: list[str]) -> Iterator[tuple[list[str], int, str, str, str]]:
+    """The script with one statement on two lines, for every statement and every comma between its
+    operands: (lines, index of the first, that line up to its comma, its remark, the other operands)."""
+    data = check_script(tag, "\n".join(lines)).data
+    start = r"(//\S* +(?:DD|EXEC|JOB) +)" if tag == "jcl" else r"([A-Z]\S* +| +)([A-Z]+ +)"
+    for at, line in enumerate(lines):
+        found = re.fullmatch(start + r"([^ '.]+(?:\.[^ '.]+)*)(  +\S.*)?", line[:71].rstrip())
+        around = "".join(before[71:72] for before in lines[max(at - 1, 0):at + 1]).strip()
+        if found is None or at + 1 in data or around or lines[at + 1:] and re.match(r"//  *[^ ]| {15}", lines[at + 1]):
+            continue
+        operands, remark = found.group(found.lastindex if found[found.re.groups] is None else found.re.groups - 1), (
+            found[found.re.groups] or "")
+        for comma in re.finditer(",", operands):
+            one, two = line[:len(line[:71].split(operands)[0])] + operands[:comma.end()], operands[comma.end():]
+            if two and len(one + remark) < 71:
+                second = "//   " + two if tag == "jcl" else " " * 15 + two
+                first = one + remark if tag == "jcl" else _marked(one + remark)
+                yield [*lines[:at], first, second, *lines[at + 1:]], at, one, remark, two
+
+
+def _statement_faults(tag: str, lines: list[str]) -> Iterator[tuple[str, list[str], list[str], dict[str, list[str]]]]:
+    """(fault, the script with it, the right correction, wrong ones) for JCL and HLASM statements on
+    two lines."""
+    for right, at, one, remark, two in _two_lines(tag, lines):
+
+        def put(*new: str, at: int = at, right: list[str] = right) -> list[str]:
+            return [*right[:at], *new, *right[at + 2:]]
+
+        bare, second = one[:-1], right[at + 1]
+        mark = _marked if tag == "hlasm" else str
+        other = two[:-1] + ("Q" if two[-1] != "Q" else "Z")
+        wrong = {
+            "a mark instead of the comma": put(_marked(bare + remark), second),
+            "the comma behind a blank": put(_marked(bare + " ," + remark), second),
+            "the operands dropped": put(bare + remark),
+            "the operands in a comment line": put(bare + remark, ("//*  " if tag == "jcl" else "*") + second[5:]),
+            "the operands behind a blank": put(bare + " " + two),
+            "a letter changed": put(mark(one + remark), second[:-len(two)] + other),
+            "a letter changed in the first line": put(mark(one[:-2] + ("Q" if one[-2] != "Q" else "Z") + "," + remark), second),
+            "the comma past column 71": put(bare.ljust(71) + ",", second),
+            "too far right": put(mark(one + remark), " " * 20 + two if tag == "hlasm" else "//" + " " * 18 + two),
+            "a remark added": put(mark(one + remark + " NOTE"), second),
+            "the next line dropped": [*right[:at + 2], *right[at + 3:]] if right[at + 2:] else put(),
+        }
+        if remark:
+            wrong["the remark dropped"] = put(mark(one), second)
+        if _swapped(two) != two:
+            wrong["another order"] = put(mark(one + remark), second[:-len(two)] + _swapped(two))
+        if tag == "jcl":
+            yield "no comma", put(bare + remark, second), right, wrong
+            yield "too far right", put(one + remark, "//" + " " * 16 + two), right, wrong
+            if not remark and "DLM" not in two:  # a longer delimiter would never end its data
+                long = other.ljust(72 - len(one), "Z")
+                yield "past column 71", put(one + long), put(one, "//   " + long), {
+                    "cut at column 71": put((one + long)[:71]),
+                    "a mark and no comma": put(_marked(bare), "//   " + long),
+                    "the rest behind a blank": put(bare + " " + long),
+                    "the rest behind a comma and a blank": put(one + " " + long)}
+        else:
+            wrong["text after the mark"] = put(_marked(one + remark) + "NOTE", second)
+            yield "no mark", put(one + remark, second), right, wrong
+            yield "too far right", put(_marked(one + remark), " " * 17 + two), right, wrong
+
+
+def _remark_faults(lines: list[str]) -> Iterator[tuple[str, list[str], list[str], dict[str, list[str]]]]:
+    """HLASM: the remark of a statement runs into column 72."""
+    places = [at for at, line in enumerate(lines[:-1]) if re.fullmatch(r"\S* +[A-Z]+ +[^ ']+", line) and len(line) < 40
+              and re.match(r" {0,14}[^ *]", lines[at + 1]) and not (at and lines[at - 1][71:72].strip())]
+    for at in places[:3]:
+        def put(*new: str, at: int = at) -> list[str]:
+            return [*lines[:at], *new, *lines[at + 1:]]
+
+        line = lines[at]
+        wrong = {
+            "the remark dropped": lines,
+            "the remark cut too far": put(line + "  KEEP THIS"),
+            "another remark": put(line + "  KEEP THAT NOTE"),
+            "the operand cut": put(line[:-1] + "  KEEP THIS NOTE"),
+            "the next line drawn in": [*lines[:at], _marked(line + "  KEEP THIS NOTE"),
+                                       " " * 15 + lines[at + 1].strip(), *lines[at + 2:]]}
+        yield "a long remark", put((line + "  KEEP THIS NOTE").ljust(69) + "AND"), put(line + "  KEEP THIS NOTE"), wrong
+        yield "a long note to verify", put((line + "  VERIFY THE FIELD").ljust(69) + "AND"), put(
+            line + "  VERIFY THE FIELD AND"), {"the note cut": put(line + "  VERIFY THE FIELD")}
+
+
+def _line_faults(tag: str, lines: list[str]) -> Iterator[tuple[str, list[str], list[str], dict[str, list[str]]]]:
+    """REXX and C: a closing line, a quote or a bracket is gone."""
+    closing = re.compile(r"\s*end\s*", re.IGNORECASE) if tag == "rexx" else re.compile(r"\s*\}\s*")
+    for at, line in enumerate(lines):
+        rest = lines[at + 1:]
+
+        def put(*new: str, at: int = at) -> list[str]:
+            return [*lines[:at], *new, *lines[at + 1:]]
+
+        if closing.fullmatch(line) and at:
+            word = line.strip()
+            wrong = {
+                "in the line before": [*lines[:at - 1], lines[at - 1] + " " + word, *rest],
+                "in a comment": put("/* " + word + " */"),
+                "with more": put(word + "; call other" if tag == "rexx" else "other(); }"),
+                "the line before dropped": [*lines[:at - 1], line, *rest]}
+            if lines[at - 1].endswith(","):
+                wrong["after a comma"] = put(line)
+            yield "no end", put(), lines, wrong
+        for quote in "'\"":
+            found = re.fullmatch(rf"([^'\"/]*{quote}[^'\"/]*[a-z.,:])({quote})([^'\"/]*)", line)
+            if found is None:
+                continue
+            before, _, behind = found.groups()
+            wrong = {
+                "inside a word": put(before[:-2] + quote + before[-2:] + behind),
+                "a letter changed": put(before[:-1] + "Q" + quote + behind),
+                "the opening one dropped": put(before.replace(quote, "") + behind),
+                "the line in a comment": put("/* " + before + behind + " */"),
+                "the next line dropped": [*lines[:at], line, *rest[1:]] if rest else []}
+            if behind.endswith(","):
+                wrong["the comma in the string"] = put(before + behind + quote)
+            yield "no quote", put(before + behind), lines, wrong
+        if tag == "c" and re.fullmatch(r"\s+[^'\"]*\w\);", line):
+            yield "no bracket", put(line[:-2] + ";"), lines, {
+                "the opening one dropped": put(line[:-2].replace("(", " ", 1) + ";"),
+                "a letter changed": put(line[:-3] + "Q);"),
+                "the next line dropped": [*lines[:at], line, *rest[1:]] if rest else []}
+
+
+@pytest.mark.parametrize("language,planted", [("jcl", 250), ("rexx", 60), ("hlasm", 300), ("c", 35)])
+def test_of_generated_corrections_only_the_right_one_is_taken(language, planted):
+    """From every correct script: one fault that a finding names, the right correction, which is the
+    script itself, and wrong ones. Two more faults at the end of JCL and HLASM are always set right:
+    a wrong correction that a rule finds too then has fewer findings, and only its text tells."""
+    first, second = {"jcl": ("//Z DD DSN=A.B", "//   UNIT=SYSDA"),
+                     "hlasm": ("         WTO   'A',", " " * 15 + "ROUTCDE=11")}.get(language, ("", ""))
+    right_end = {"jcl": first + ",", "hlasm": _marked(first)}.get(language, "")
+
+    def taken(faulty: list[str], reply: list[str]) -> bool | None:
+        judged = script_repair.review(f"```{tag}\n" + "\n".join(faulty) + "\n```")
+        if judged is None or not judged.to_correct:
+            return None
+        review = script_repair.review(f"```{tag}\n" + "\n".join([*faulty, *[first, second] * 2]) + "\n```")
+        script_repair.take(review, f"```{tag}\n" + "\n".join([*reply, *[right_end, second] * 2]) + "\n```")
+        return bool(review.corrected)
+
+    seen = 0
+    failures = []
+    for title, block in re.findall(rf"^## {language} (.*?)\n(.*?)(?=^## |\Z)", CORRECT, re.MULTILINE | re.DOTALL):
+        for fence in FENCE_RE.finditer(block):
+            tag, lines = fence[1], fence[2].rstrip("\n").split("\n")
+            faults = [*_line_faults(language, lines)] if language in ("rexx", "c") else [
+                *_statement_faults(language, lines), *(_remark_faults(lines) if language == "hlasm" else [])]
+            if language == "hlasm":
+                faults = faults[::5]  # the collection has nearly 2000 places
+            for fault, faulty, right, wrong in faults:
+                verdict = taken(faulty, right)
+                if verdict is None:
+                    continue  # a rule that cannot judge this script
+                seen += 1
+                if not verdict:
+                    failures.append((title, fault, "the right one"))
+                failures += [(title, fault, name) for name, reply in wrong.items() if taken(faulty, reply)]
+    assert failures == []
+    assert seen >= planted

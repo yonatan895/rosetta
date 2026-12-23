@@ -1514,10 +1514,15 @@ that wrote the answer.
 - *Which version is used.* The reply is checked by the same rules, script by script. A corrected
   version counts only when it has fewer findings, no rule that could judge the first version is left
   out for it, and it differs only where a finding stands (`agent/script_change.py`). Outside the
-  statements that a finding names, every line is the same, trailing blanks aside. Inside one, the
-  operation, names and values are the same text in the same order; only columns, marks, the commas
-  between its lines, or the missing quote or bracket may differ, and an HLASM remark that ran into
-  column 72 may end earlier. No statement may go. One may come only when it is the closing one a finding misses: END, ENDIF, PEND,
+  statements that a finding names, every line is the same, trailing blanks aside. A named JCL or HLASM
+  statement is read as the system reads it, with nothing supplied: it goes on only after a comma or
+  in an open value, or in HLASM with a mark in column 72; what follows a blank is a remark; text past
+  column 71 is not read. That reading must give the name, operation, operands and remarks of the
+  first version. Only the first version is read past a comma, a column or a mark that a finding
+  names. A missing quote or bracket may be put in, never inside a word or so that a string takes in a
+  comment, the next keyword or the comma that continues a line; none is taken out. Of an HLASM remark
+  that ran into column 72 only the words that reach it may go, and none when it says `VERIFY`. No
+  statement may go. One may come only when it is the closing one a finding misses: END, ENDIF, PEND,
   `}` or a comment's end. Otherwise the first version stands and the answer says why.
 - *What the reader sees.* A section `**Script check**` at the end of the answer text, before the
   `**Citations:**` list: what was checked and what was not, the findings with their line numbers, the

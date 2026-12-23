@@ -116,6 +116,7 @@ _JCL_OPERATIONS: Final = _words(
     "JOB EXEC DD PROC PEND SET IF ELSE ENDIF INCLUDE JCLLIB OUTPUT CNTL ENDCNTL XMIT COMMAND NOTIFY "
     "SCHEDULE EXPORT JOBGROUP GJOB JOBSET SJOB ENDSET AFTER BEFORE CONCURRENT ENDGROUP")
 _JCL_NAME_RE = re.compile(r"[A-Z@#$][A-Z0-9@#$]{0,7}(?:\.[A-Z@#$][A-Z0-9@#$]{0,7})?")
+_NO_COMMA: Final = "this line holds operands, and the statement before it does not end with a comma."
 _JCL_PLAIN_RE = re.compile(r"[A-Z0-9@#$._-]+")
 _DLM_RE = re.compile(r"DLM=(?:'((?:[^']|'')+)'|([^,\s']+))")
 _SEQUENCE_RE = re.compile(r"[0-9]{8}")
@@ -262,16 +263,24 @@ class _Jcl:
             statement.remark = len(text) == _LAST + 1
             self.check.heads[number] = statement.line
             return True
-        if not statement.more:
-            return False
         start = len(text) - len(body.lstrip()) if blank else 0
+        if not statement.more:
+            if statement.quoted or not blank or ")" not in text[start:].split(" ", 1)[0] or (
+                    statement.operand.count("(") <= statement.operand.count(")")):
+                return False
+            # A bracket is open, so this can only be its rest.
+            self.check.add(number, _NO_COMMA, "layout", statement.line)
+            self.check.heads[number] = statement.line
+            statement.operand += ","
+            self._take(statement, text, start, number)
+            return True
         if statement.quoted and (not blank or start < 15 and not statement.full):
             statement.more = False  # the value was meant to end before
             return False
         if not blank:
             self.check.add(number, "the statement before ends with a comma, and this line does not "
                                    "continue it.", "layout", statement.line)
-            if re.match(r"\s*(?:[A-Za-z][A-Za-z0-9.]*=|[(),])", text):
+            if not text.startswith("//"):
                 self.check.heads[number] = statement.line
             statement.more = False
             self.statement = None
@@ -329,8 +338,7 @@ class _Jcl:
                 self.check.add(number, f"`{word}` is not a JCL operation.")
         elif re.match(r"[A-Z][A-Z0-9.]*=", word):
             self.check.heads[number] = self.last or number
-            self.check.add(number, "this line holds operands, and the statement before it does not end "
-                                   "with a comma.", "layout" if self.last else "", self.last)
+            self.check.add(number, _NO_COMMA, "layout" if self.last else "", self.last)
 
     def _name(self, number: int, name: str) -> None:
         if name and _JCL_PLAIN_RE.fullmatch(name) and name.count(".") < 2 and not _JCL_NAME_RE.fullmatch(name):
@@ -407,11 +415,11 @@ def _check_jcl(lines: list[str], check: Check) -> bool:
         if not text.startswith("//"):
             if job.known and re.match(r" +//(?:[^\s*]\S*)? +\S", text):
                 check.add(number, "a JCL statement starts in column 1.", "layout")
-                check.heads[number] = number
-            elif _ELLIPSIS_RE.match(text.strip()):
-                job.elided = True
-            job.continued(number, text)
-            continue
+                text = text.lstrip()
+            else:
+                job.elided = job.elided or _ELLIPSIS_RE.match(text.strip()) is not None
+                job.continued(number, text)
+                continue
         job.read(number, text)
         data = job.delimiter()
         if data is not None:
