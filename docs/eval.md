@@ -1475,7 +1475,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   from two identities are never pooled.
 - **Arms** (`SITE_EVAL_ARMS`, [deploy](deploy.md#scheduled-site-evaluation)): one or more
   operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual and per page,
-  selection, its candidate count, its identifier key, its need list and its call bound, the excerpt numbers, neighbour expansion, the reading window and its sizes,
+  selection, its candidate count, its identifier key, its need list and its call bound, the excerpt numbers, neighbour expansion, the near passages, the reading window and its sizes,
   whole reading, reasoning effort, thinking reserve, rerank, its depth and its identifier key, research mode, its limits and its
   selection; never tool research, z/OS reads, feedback or any integration), run one per
   comparison in list order. An arm with a comparison closed under the current identity
@@ -1562,7 +1562,8 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   rows with a document read whole (whole reading), research turns with a selection call
   (research selection), rows whose selection call the bound cut (the call bound: a lower
   bound, or one where none was, shows by such rows appearing; a looser one by their going).
-  Six more have kinds that must show whatever else the arm sets: candidates scored per rerank
+  Seven more have kinds that must show whatever else the arm sets: near passages per answer
+  (`ANSWER_NEAR_TOKENS`, from `near_added`), candidates scored per rerank
   pass, the median over reranked answers (`RERANK_CANDIDATES`), rows with a rerank pass on an
   identifier question (`RERANK_IDENTIFIERS_ENABLED`), retrieved hits past the first on their
   page (`RETRIEVE_MAX_CHUNKS_PER_PAGE`), rows with hits placed after those
@@ -1593,7 +1594,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   `ANSWER_SELECT_CANDIDATES` at or below `ANSWER_HIT_LIMIT` (selection is bypassed) or on
   research turns without research selection, a window key with neighbour expansion off or a window size with
   the window off, research selection with research mode off, the rerank depth or its identifier
-  key with rerank off in the candidate, and a window key when no point
+  key with rerank off in the candidate, and a window key or `ANSWER_NEAR_TOKENS` when no point
   of the serving generation stores a reading position (one read of one point; unreadable,
   the arm runs and its rows decide). Whole reading reads text documents with no library
   listed, so an empty `READ_WHOLE_LIBRARIES` does not make it not applicable; a site with

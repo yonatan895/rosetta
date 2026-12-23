@@ -3454,3 +3454,24 @@ and the agent's pod went out of service.
 - To go back, take the key out and deploy.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 More of the text around a hit, chosen by the question
+
+The passage a search finds often stands beside the one that completes it: the steps after the overview, the note
+after the table.
+
+- **Off by default.** `ANSWER_NEAR_TOKENS` (measured, 0 to 32000, default 0; `evidence.near_tokens` for one model of a
+  models file). While it is 0, nothing changes.
+- Above 0, of the passages at most 8 places from a hit in the same manual, those closest in meaning to the question are
+  added to the prompt, best first, until that many tokens are used. The hits and their neighbours stay, and each added
+  passage has its own citation. No model call and no new embedding.
+- It cannot be on together with `ANSWER_WINDOW_ENABLED`: validate, deploy and the agent refuse the pair.
+- It needs a generation that stores the reading position; on an older one it adds nothing and says so once in the log.
+  While the embedding endpoint is away it adds nothing.
+- To see it: `near_added` in the response, and `near_passages` with its passages and tokens in the turn record.
+- To try it: set `ANSWER_NEAR_TOKENS=6000`, validate and deploy, and ask a question whose answer goes on past the passage
+  found. To compare it with a higher hit limit and the window on generated questions, name all three in
+  `SITE_EVAL_ARMS` ([deploy](deploy.md#near-passages)).
+- To go back, take the key out and deploy.
+
+Nothing is removed from the extension surface.

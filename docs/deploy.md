@@ -3736,6 +3736,32 @@ deploy, and every answer are unchanged.
   questions that name a manual.
 - **Going back.** Remove the line and re-run `airgap:deploy`.
 
+<a id="near-passages"></a>
+**Near passages.** Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables)
+of the agent: `ANSWER_NEAR_TOKENS` (0 to 32000, default 0, off); in a models file
+`evidence.near_tokens`, per model. Unset renders no variable: manifests, release values, the
+output of validate and deploy, and every answer are unchanged.
+- **What it does.** Of the passages at most 8 places before or after a hit in the same manual, the ones closest in
+  meaning to the question are added to the prompt, best first, until this many tokens are used
+  ([agent contract](agent.md#near-passages)). The hits and their neighbours stay. No model call and no new
+  embedding.
+- **Not together with the reading window.** The window adds the text around the hits whatever the question is.
+  `airgap:validate` and `airgap:deploy` refuse `ANSWER_NEAR_TOKENS` above 0 with `ANSWER_WINDOW_ENABLED=true`.
+- **What it needs.** A generation that stores the reading position ([ingest](ingest.md#reading-position)). On an
+  older one it adds nothing, `near_added` is 0 and the agent logs `near_passages_no_positions` once. The key
+  itself needs no re-ingest.
+- **Cost.** At most the number, in prompt tokens, per answer (by the agent's own estimate). In Qdrant: one read of
+  the hits, one small read per manual among them, one scoring request and reads of at most 32 texts, usually one or two and
+  at worst 8 at 16 hits and 50 at 100, all within the Setting `evidence_timeout_s` (10 s, no operator key). A failure leaves the answer with its hits.
+- **A small window.** The hits keep their room at any value; what does not fit is left out, lowest score first.
+- **Trying it at a site.** Set `ANSWER_NEAR_TOKENS=6000`, run `airgap:validate` and `airgap:deploy`, and ask a
+  question whose answer goes on past the passage found. `near_added` in the response says how many passages
+  joined; at 0 the trace's `rag.near_reason` says why. Or compare it on generated questions with the hit limit and the
+  window: `SITE_EVAL_ARMS=ANSWER_NEAR_TOKENS:6000,ANSWER_HIT_LIMIT:32,ANSWER_WINDOW_ENABLED:true`
+  ([site evaluation](#scheduled-site-evaluation)).
+- **What is not measured.** Answers of the site's own model.
+- **Going back.** Remove the line and re-run `airgap:deploy`.
+
 <a id="reading-window"></a>
 **Reading window.** Off by default. Four optional `airgap.env` keys, all [site
 tunables](#site-tunables) of the agent. Unset (the default) renders no variable: manifests,
@@ -5984,7 +6010,8 @@ Hebrew take more; a chunk is at most about 3,500 characters, so count about 1,00
 | 4 | `ANSWER_SELECT_CANDIDATES` (to 100) | more candidates the selection call chooses from | about 250 tokens per extra candidate in the selection call, at 600 characters each |
 | 5 | `ANSWER_SELECT_EXCERPT_CHARS` (to 8192) | how much of each candidate that call reads | candidates x extra characters / 4 tokens in the selection call; the check that decides whether the prompt fits counts more, about half a token per character of prose and up to one for dumps |
 | 6 | `ANSWER_DOCUMENT_FRONT_CHUNKS` (to 128) | the first chunks of a manual, for a question that names that manual and nothing inside it ([document front](#document-front)) | about 1,000 tokens per chunk, on those questions only |
-| 7 | `ANSWER_WINDOW_ENABLED` and its sizes | the text around the best hits ([reading window](#reading-window)) | at most `ANSWER_WINDOW_HITS` x 2 x `ANSWER_WINDOW_PER_SIDE` chunks, and at most `ANSWER_WINDOW_BUDGET`, about 1,000 tokens each |
+| 7 | `ANSWER_NEAR_TOKENS` (to 32000) | of the text around the hits, the passages closest to the question ([near passages](#near-passages)); instead of step 8 | at most that many tokens in the answer call |
+| 8 | `ANSWER_WINDOW_ENABLED` and its sizes | the text around the best hits ([reading window](#reading-window)) | at most `ANSWER_WINDOW_HITS` x 2 x `ANSWER_WINDOW_PER_SIDE` chunks, and at most `ANSWER_WINDOW_BUDGET`, about 1,000 tokens each |
 
 - **Selection turns itself off** when `ANSWER_HIT_LIMIT` reaches `ANSWER_SELECT_CANDIDATES` (40
   unset): nothing is left to choose. To keep it at 60 hits, set the candidates above 60 as well.
@@ -6338,6 +6365,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `evidence.select_by_need` | `ANSWER_SELECT_BY_NEED_ENABLED` | true, false | false |
 | `evidence.expand_budget` | `ANSWER_EXPAND_BUDGET` | 1 to 128 | 16 |
 | `evidence.window_budget` | `ANSWER_WINDOW_BUDGET` | 0 to 1024 | 256 |
+| `evidence.near_tokens` | `ANSWER_NEAR_TOKENS` | 0 to 32000 | 0 |
 | `evidence.document_front` | `ANSWER_DOCUMENT_FRONT_CHUNKS` | 0 to 128 | 0 |
 | `evidence.research_excerpts` | `RESEARCH_MAX_PACKED_EXCERPTS` | 1 to 256 | 24 |
 | `evidence.excerpt_numbers` | `ANSWER_EXCERPT_NUMBERS_ENABLED` | true, false | false |

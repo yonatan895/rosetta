@@ -1293,3 +1293,151 @@ async def test_with_the_front_off_a_question_naming_one_document_reads_and_sends
     bare, bare_prompts, bare_attributes = await _front_answer(corpus, ["A#6"], None)
     assert (out.hits, prompts, attributes) == (bare.hits, bare_prompts, bare_attributes)
     assert _texts(out.hits) == ["A#6"] and not any("front" in key for key in attributes)
+
+
+# Near passages (docs/agent.md#near-passages): with ANSWER_NEAR_TOKENS above 0, the passages within
+# eight reading positions of a hit that score best against the question's own vectors join the
+# prompt until the budget is used. qdrant-client's local store filters and scores.
+
+_ACROSS, _UP = [1.0, 0.0], [0.0, 1.0]
+
+
+class _ScoredStore:
+    """The corpus in qdrant-client's local store; `scores` gives a label's score against _ACROSS
+    and _UP, all others score 0."""
+
+    def __init__(self, corpus: Corpus, scores=None, fault=None) -> None:
+        from qdrant_client import QdrantClient, models
+
+        self.fault, self.scored, name = fault, [], _settings().qdrant_collection
+        self.client = QdrantClient(":memory:")
+        self.client.create_collection(name, vectors_config={
+            "dense": models.VectorParams(size=2, distance=models.Distance.DOT)})
+        self.client.upsert(name, [
+            models.PointStruct(id=chunk_id, vector={"dense": list((scores or {}).get(label, (0.0, 0.0)))},
+                               payload=corpus.payloads[chunk_id])
+            for label, chunk_id in corpus.ids.items()])
+
+    async def retrieve(self, collection, ids, **kwargs):
+        return self.client.retrieve(collection, ids, **kwargs)
+
+    async def scroll(self, collection, **kwargs):
+        return self.client.scroll(collection, **kwargs)
+
+    async def query_batch_points(self, collection, requests):
+        self.scored.append(requests)
+        if self.fault is not None:
+            await self.fault()
+        return self.client.query_batch_points(collection, requests)
+
+
+async def _near(corpus, labels, reader, *, vectors=(_ACROSS,), plan=None, **overrides):
+    """The hits, the result and the root attributes; `vectors` is what each search held."""
+    held = iter(vectors if plan else [vectors])
+
+    async def search(query, *, product, version, settings, limit=None):
+        return RetrievalResult([corpus.hit(label, 0.9 - 0.1 * n) for n, label in enumerate(labels)], "nl",
+                               dict(TIMINGS), question_vectors=tuple(next(held)))
+
+    root = _root()
+    found = await retrieve_for_answer(
+        plan or SearchPlan("literal", PLAIN_Q), AnswerCoreInput(query=PLAIN_Q),
+        AnswerCoreDeps(settings=_settings(**overrides), llm=ModelAdapter(_AnswerLLM()), retrieve=search,
+                       neighbours=reader), root)
+    return found, dict(root.attributes)
+
+
+@pytest.mark.anyio
+async def test_the_passages_nearest_the_question_join_the_hits_until_the_budget_is_used():
+    """By hand: hits A#10, B#3, A#14 and the walk's two pages each side stay as they are. In reach
+    are A#2..A#22 and B#0..B#11. Best first: A#2 (.90), A#18 of another version, A#5 too long for
+    what is left, A#22 (.80, by the second question vector), B#11 (.70); B#8 (.60) finds the budget
+    used. A#1 and A#23 stand nine places away, and A#11 is there already."""
+    from rosetta.agent.answer import priced_excerpt_tokens
+
+    corpus = Corpus().add([("A", [(n, n) for n in range(30)])], positioned=True, scope={
+        "A#18": {"version": "9.8"}, "A#5": {"text": "word " * 2000}})
+    corpus.add([("B", [(n, n) for n in range(12)])], rev="rev-b", positioned=True)
+    store = _ScoredStore(corpus, {
+        "A#1": (.99, 0), "A#23": (.99, 0), "A#11": (.99, 0), "A#10": (.99, 0), "A#2": (.90, .1), "A#18": (.88, 0),
+        "A#5": (.85, 0), "A#22": (.1, .80), "B#11": (.70, 0), "B#8": (.60, 0)})
+    price = sum(priced_excerpt_tokens(corpus.hit(label)) for label in ("A#2", "A#22", "B#11"))
+    hits = ["A#10", "B#3", "A#14"]
+    off, _ = await _near(corpus, hits, _ScoredStore(corpus))
+    found, attributes = await _near(corpus, hits, store, vectors=(_ACROSS, _UP), answer_near_tokens=price + 20)
+    count = len(off.hits)
+    assert found.hits[:count] == off.hits and count > 3
+    assert [(hit.text, hit.neighbour_of, hit.score, window_slot(hit)) for hit in found.hits[count:]] == [
+        ("A#2", corpus.ids["A#10"], 0.9, 0), ("A#22", corpus.ids["A#14"], 0.9 - 0.2, 1),
+        ("B#11", corpus.ids["B#3"], 0.9 - 0.1, 2)]
+    assert (off.near_added, found.near_added) == (None, 3)
+    assert (attributes["rag.near_added"], attributes["rag.near_tokens"]) == (3, price)
+    [requests] = store.scored
+    assert [(r.query, r.with_vector) for r in requests] == [(_ACROSS, None), (_UP, None)]
+
+
+async def _refused():
+    raise ConnectionError(CANARY)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("vectors,positioned,fault,reason,logged", [
+    pytest.param((), True, None, "no_vector", "", id="a-search-on-words-alone"),
+    pytest.param((_ACROSS,), False, None, "no_positions", "near_passages_no_positions", id="no-stored-positions"),
+    pytest.param((_ACROSS,), True, _refused, "lookup_error", "near passages failed (ConnectionError)", id="an-error"),
+    pytest.param((_ACROSS,), True, lambda: asyncio.sleep(1), "timeout", "near passages timed out", id="a-timeout"),
+])
+async def test_without_scores_the_answer_reads_the_hits_alone(caplog, vectors, positioned, fault, reason, logged):
+    from rosetta.agent import answer_near
+
+    answer_near._log_no_positions.cache_clear()
+    corpus = Corpus().add([("A", [(n, n) for n in range(9)])], positioned=positioned)
+    found, attributes = await _near(corpus, ["A#4"], _ScoredStore(corpus, fault=fault), vectors=vectors,
+                                    answer_near_tokens=6000, answer_expand_enabled=False, evidence_timeout_s=0.2)
+    assert (found.hits, found.near_added) == ([corpus.hit("A#4", 0.9)], 0)
+    assert attributes["rag.near_reason"] == reason
+    assert logged in caplog.text and CANARY not in caplog.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("searches,added", [
+    pytest.param([(_ACROSS,), (_UP,)], ["A#1", "A#7"], id="both-searches"),
+    pytest.param([(_ACROSS,), ()], [], id="one-of-them-on-words-alone"),
+])
+async def test_a_follow_up_scores_against_the_vectors_of_both_its_searches(searches, added):
+    corpus = Corpus().add([("A", [(n, n) for n in range(9)])], positioned=True)
+    found, _ = await _near(corpus, ["A#4"], _ScoredStore(corpus, {"A#1": (.9, 0), "A#7": (0, .8)}),
+                           vectors=searches, plan=SearchPlan("anchored", PLAIN_Q, "How is it stopped?"),
+                           answer_near_tokens=130, answer_expand_enabled=False)
+    assert _texts(found.hits[1:]) == added
+
+
+@pytest.mark.anyio
+async def test_near_passages_take_only_the_prompt_room_the_hits_leave():
+    """The prompt is too small: the hits are packed as with the key off, and what is left out of the
+    near passages is the lowest scored."""
+    from rosetta.agent.tokenizer import FallbackTokenizer
+
+    corpus = _book(chunks=60, text=_PROSE)
+    labels = [f"A#{n}" for n in range(8, 56, 6)]
+    near = [n for n in range(59) if f"A#{n}" not in labels]    # the last hit, A#50, reaches A#58
+    store = _ScoredStore(corpus, {f"A#{n}": (n / 100, 0) for n in range(60)})
+
+    async def search(query, *, product, version, settings, limit=None):
+        return RetrievalResult([corpus.hit(label) for label in labels], "nl", dict(TIMINGS),
+                               question_vectors=(_ACROSS,))
+
+    async def packed(tokens):
+        root = _root()
+        out = await execute_answer_core(AnswerCoreInput(query=PLAIN_Q), AnswerCoreDeps(
+            settings=_settings(answer_expand_enabled=False, llm_max_model_len=32768, answer_near_tokens=tokens),
+            llm=ModelAdapter(_AnswerLLM()), retrieve=search, neighbours=store,
+            tokenizer=FallbackTokenizer()), parent_span=root)
+        return [(e.chunk_id, e.included_chars) for e in out.evidence.entries], dict(root.attributes)
+
+    (off, _), (on, attributes) = await packed(0), await packed(32000)
+    kept = {chunk_id for chunk_id, _ in on[8:]}
+    assert on[:8] == off and len(off) == 8
+    assert 0 < len(kept) < attributes["rag.near_added"]
+    assert kept == {corpus.ids[f"A#{n}"] for n in near[-len(kept):]}
+    assert attributes["rag.near_token_cut"] == attributes["rag.near_added"] - len(kept)

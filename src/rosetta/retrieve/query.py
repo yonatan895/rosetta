@@ -1398,8 +1398,13 @@ async def async_search(
     limit: int = 8,
     settings: Settings | None = None,
     reranker: Reranker | None = None,
+    question_vectors: list[list[float]] | None = None,
 ) -> tuple[list[SearchHit], str, dict[str, int]]:
     """Async: returns (hits, query_kind, timing_ms). Filters applied inside prefetch.
+
+    A caller that scores further passages against the same question passes a list as
+    `question_vectors` and finds in it each leg's dense vector, or nothing when the search ran
+    on words alone (section 7g): the question is never embedded twice.
 
     Dense and sparse prefetch queries execute concurrently in a single HTTP
     batch call via query_batch_points.
@@ -1480,6 +1485,8 @@ async def async_search(
                     sparse_vecs = await asyncio.to_thread(
                         embedder.sparse_query, [f"{sparse_query_text(settings, leg)} {codes}" for leg in eff_legs]
                     )
+            elif question_vectors is not None:
+                question_vectors.extend(dense_vecs)
             leg_dense: Sequence[list[float] | None] = (
                 [None] * len(eff_legs) if dense_vecs is None else dense_vecs
             )

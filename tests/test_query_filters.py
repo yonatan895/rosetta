@@ -1169,15 +1169,17 @@ async def test_async_search_embeds_dense_and_sparse_concurrently_in_batch():
     assert kind == "nl"
     assert set(timings) >= {"embed_ms", "qdrant_ms"}
 
-    # Byte-identical parity against HashEmbedder.
+    # Byte-identical parity against HashEmbedder; a caller that asks is given every leg's vector.
+    held: list[list[float]] = []
     ref_hits, ref_kind, _ = await async_search(
         AsyncReaderAdapter(FakeQdrant(dense=[p1, p3], sparse=[p2])),
         base_embedder,
         "mainframe_manuals",
         comp_query,
         limit=5,
-        settings=settings,
+        settings=settings, question_vectors=held,
     )
+    assert held == base_embedder.dense_query(seen_dense[0])
     assert [h.model_dump() for h in hits] == [h.model_dump() for h in ref_hits]
     assert kind == ref_kind
 
@@ -1388,8 +1390,10 @@ def test_a_search_by_words_alone_keeps_the_identifier_filter_and_says_what_it_wa
     ]
 
     async def run(query):
-        client = await _lookup_collection(points)
-        hits, _, timings = await async_search(client, Away(), "c", query, settings=_settings(rerank_enabled=False))
+        client, held = await _lookup_collection(points), []
+        hits, _, timings = await async_search(client, Away(), "c", query, settings=_settings(rerank_enabled=False),
+                                              question_vectors=held)
+        assert held == []  # nothing to score further passages by
         return [hit.chunk_id for hit in hits], timings["word_search_only"]
 
     # The code is written 0C4, the manual's number is in no text: neither falls to the relaxed filter.

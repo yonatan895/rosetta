@@ -162,7 +162,7 @@ UNIT_FIELDS = (
     "refused", "finish", "state", "prompt_tokens", "completion_tokens", "reasoning_tokens",
     "seconds", "error", "calls", "packed", "docs", "neighbours", "reranked", "research",
     "offered", "window", "whole", "select_timeouts", "rerank_depth", "reranked_identifiers",
-    "page_repeats", "filled", "selected_identifiers", "needs",
+    "page_repeats", "filled", "selected_identifiers", "needs", "near",
 )
 
 # PROPOSED, PENDING THE MAINTAINER (what evidence makes a recommendation; ADR-0020 decision 8,
@@ -1235,6 +1235,8 @@ class Night:
             selected_identifiers=_count(answer.get("selected_identifiers")) if answered else None,
             # Needs the selection reply listed (ANSWER_SELECT_BY_NEED_ENABLED); 0 for a plain list.
             needs=_count(answer.get("needs")) if answered else None,
+            # Passages chosen near the hits (ANSWER_NEAR_TOKENS).
+            near=_count(answer.get("near")) if answered else None,
         )
         assert tuple(sorted(unit)) == tuple(sorted(UNIT_FIELDS))
         return unit
@@ -1494,7 +1496,7 @@ _SHOW_FIELD = {site_arms.PACKED: ("packed", "mean"), site_arms.SPREAD: ("docs", 
                site_arms.RESEARCH_PACKED: ("packed", "mean"),
                site_arms.OFFERED: ("offered", "mean"),
                site_arms.WINDOW: ("window", "rows"), site_arms.WINDOW_SIZE: ("window", "mean"),
-               site_arms.WHOLE: ("whole", "rows"),
+               site_arms.NEAR: ("near", "mean"), site_arms.WHOLE: ("whole", "rows"),
                # Selection kept on a research turn: rows of a research turn (a search count of
                # one or more) with candidates offered to selection.
                site_arms.RESEARCH_SELECT: ("offered", "research_rows"),
@@ -2127,8 +2129,10 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
     return {
         "packed": len(meta) if isinstance(meta, list) else None,
         "docs": len({item.get("doc_id") for item in meta}) if isinstance(meta, list) else None,
-        "neighbours": None if raw_hits is None else sum(
-            1 for h in raw_hits if isinstance(h, dict) and isinstance(h.get("neighbour_of"), str)),
+        # Without the near passages, which need no neighbour expansion and have a count of their own.
+        "neighbours": None if raw_hits is None else max(0, sum(
+            1 for h in raw_hits if isinstance(h, dict) and isinstance(h.get("neighbour_of"), str))
+            - (stage("near_added") or 0)),
         "reranked": None if raw_hits is None else sum(
             1 for h in raw_hits if isinstance(h, dict) and isinstance(h.get("rerank_score"), int | float)),
         "research": (research if type(research) is int else 0) if isinstance(final, dict) else None,
@@ -2140,6 +2144,7 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
         "page_repeats": None if pages is None else len(pages) - len(set(pages)),
         "filled": stage("identifier_filled"),
         "selected_identifiers": stage("select_identifier_calls"), "needs": stage("select_needs"),
+        "near": stage("near_added"),
         "verdict": row.get("verdict"), "gold_packed": packed, "gold_cited": cited,
         "refused": bool(isinstance(answer, str) and is_abstention(
             answer, supplied=supplied, doc_ids=doc_ids)),
@@ -2453,7 +2458,7 @@ def arm_plan(env: dict[str, str], settings: Any, keys: site_arms.Arm) -> ArmPlan
                    start_calls=start_calls(candidate),
                    route="chat" if research else "answer", research=flags,
                    kinds=tuple(sorted(kinds.items())),
-                   positions=bool(named & {site_arms.WINDOW, site_arms.WINDOW_SIZE}),
+                   positions=bool(named & {site_arms.WINDOW, site_arms.WINDOW_SIZE, site_arms.NEAR}),
                    unranked_depth=None if settings.rerank_enabled else settings.rerank_candidates)
 
 
