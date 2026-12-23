@@ -599,8 +599,7 @@ class _Round:
                 letter=letter, text=cause.text, speak_for=speak_for, against=against,
                 expect=texts.ASK_EXPECT.format(text=cause.expect) if cause.expect else "",
                 dropped=texts.ASK_DROPPED.format(text=cause.dropped) if cause.dropped else ""))
-        # The model wrote them, from texts anybody may have written.
-        return _neutralize("\n".join(lines))
+        return "\n".join(lines)
 
     def _notes(self, short: bool) -> str:
         """The notes in their numbers, which the verdict points at, in the frame of the planner's notes."""
