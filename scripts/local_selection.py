@@ -61,10 +61,10 @@ class Graph:
     evidence: dict[str, frozenset[str]]    # boundary path -> context-map evidence test paths
 
 
-def _imports(name: str, is_package: bool, tree: ast.AST) -> set[str]:
+def _imports(name: str, is_package: bool, nodes: list[ast.AST]) -> set[str]:
     found: set[str] = set()
     package = name if is_package else name.rpartition('.')[0]
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Import):
             targets = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
@@ -119,9 +119,10 @@ def build_graph(root: Path = ROOT) -> Graph:
             except (SyntaxError, UnicodeDecodeError):
                 tree = ast.Module(body=[], type_ignores=[])
             paths[name] = rel
-            for target in _imports(name, file.name == '__init__.py', tree):
+            nodes = list(ast.walk(tree))
+            for target in _imports(name, file.name == '__init__.py', nodes):
                 importers[target].add(name)
-            strings[name] = tuple(sorted({n.value for n in ast.walk(tree)
+            strings[name] = tuple(sorted({n.value for n in nodes
                                           if isinstance(n, ast.Constant) and isinstance(n.value, str)}))
     return Graph(paths, {k: frozenset(v) for k, v in importers.items()}, strings, _context_evidence(root))
 

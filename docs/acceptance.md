@@ -58,6 +58,8 @@ independent full collection and actual executed node IDs; the consumer compares
 raw JUnit identities and proves the shards form a disjoint complete union.
 New tests change the expected set through actual collection, not a count update.
 See [the unit coverage contract](testing.md#unit-coverage).
+The `unit_tests` lane also requires a successful `agent-models` job in the same run;
+that job leaves no receipt, and a missing, failed, cancelled or skipped one blocks.
 Their candidate bytes are read independently from the commit API; receipt-supplied hashes alone
 do not attest which source was executed. Hazard reports must also contain the
 complete approved challenge set exactly once, bind its catalogue/runner hashes

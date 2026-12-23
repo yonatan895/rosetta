@@ -17,6 +17,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 from scripts.acceptance_evidence import (
     LIMIT,
+    MODELS_PRODUCER,
     PRODUCERS,
     WINDOW_REPORT,
     ListWindowExceeded,
@@ -504,7 +505,8 @@ def collect_native(api: GitHub, pr: dict[str, Any], approved_root: Path) -> dict
         source = api.blob(candidate['execution_sha'], '.github/workflows/' + workflow)
         workflow_digest = policy_inputs['.github/workflows/' + workflow]
         if workflow == 'ci.yml':
-            producers = tuple(producer for producer in producers if producer.lane != 'unit_tests') + unit_producers(source, workflow_digest)
+            producers = (*(producer for producer in producers if producer.lane != 'unit_tests'),
+                         *unit_producers(source, workflow_digest), MODELS_PRODUCER)
         downloaded_archives: dict[int, bytes] = {}
         for producer in (definition for definition in producers if definition.workflow == workflow):
             record: dict[str, Any] = {'lane': producer.lane, 'job': producer.job, 'status': 'missing'}
@@ -527,6 +529,12 @@ def collect_native(api: GitHub, pr: dict[str, Any], approved_root: Path) -> dict
                     # neutral/action_required and any future non-success
                     # completion are final evidence failures, never pending.
                     record['status'] = 'unverified' if current else 'stale'
+                    native.append(record)
+                    continue
+                if producer is MODELS_PRODUCER:
+                    require(job['head_sha'] == candidate['head_sha'])
+                    active_run = run['status'] in ACTIVE_RUN_STATUSES
+                    record['status'] = 'pending' if pending else 'stale' if active_run else 'success'
                     native.append(record)
                     continue
                 selected_artifacts = [a for a in artifacts if a['name'] ==
@@ -589,7 +597,8 @@ def collect_native(api: GitHub, pr: dict[str, Any], approved_root: Path) -> dict
             statuses[lane] = 'success'
             if lane == 'unit_tests':
                 try:
-                    validate_union([record['unit_coverage'] for record in results], shards=len(required_jobs))
+                    shards = [record for record in results if record['job'] != MODELS_PRODUCER.job]
+                    validate_union([record['unit_coverage'] for record in shards], shards=len(required_jobs) - 1)
                 except (ValueError, KeyError, TypeError):
                     statuses[lane] = 'unverified'
         elif (len(results) == len(required_jobs) and 'pending' in values
