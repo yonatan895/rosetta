@@ -1533,10 +1533,10 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         lifecycle="capacity",
     ),
     OperatorKey(
-        "INGEST_TIMEOUT", _SEC_INGEST, "int", 3600,
-        "Seconds ingest.sh waits for job/ingest completion.",
+        "INGEST_TIMEOUT", _SEC_INGEST, "int", None,
+        "Seconds ingest.sh waits for job/ingest completion (unset: the Job's own deadline).",
         _EX_PRE, min_value=1,
-        site_sets=True, lifecycle="capacity",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "INGEST_WORK_SIZE", _SEC_INGEST, "str", "100Gi",

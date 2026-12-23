@@ -14,9 +14,13 @@ import hashlib
 import json
 import logging
 import os
+import re
+from collections import Counter
 from dataclasses import dataclass
+from itertools import zip_longest
 from pathlib import Path
 
+from rosetta.ingest.access_labels import FILE_NAME as ACCESS_LABELS_FILE
 from rosetta.ingest.ibm_pdf import sha256_file
 from rosetta.ingest.walk import (
     _IGNORED_DIRS,
@@ -158,9 +162,40 @@ def _rel(path: Path | str, root: Path) -> str:
         return "<outside-root>"
 
 
+_PLAIN_SUFFIX = re.compile(r"\.[a-z0-9_]{1,10}", re.ASCII)
+_LEFT_OUT_SUFFIXES = 10
+_LEFT_OUT_NAMES = 5
+_LEFT_OUT_NAME_CHARS = 100
+
+
+def _log_left_out(left_out: dict[str, list[str]]) -> None:
+    """One line for the files the walk passes over because of their suffix: how many of each,
+    and a few names, one of each suffix first. A long name keeps its end, where the file is."""
+    if not left_out:
+        return
+    counts = Counter({suffix: len(rels) for suffix, rels in left_out.items()})
+    shown = dict(sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:_LEFT_OUT_SUFFIXES])
+    if rest := counts.total() - sum(shown.values()):
+        shown["(more)"] = rest
+    in_turn = zip_longest(*(sorted(left_out[suffix]) for suffix in shown if suffix in left_out))
+    names = [rel for turn in in_turn for rel in turn if rel is not None][:_LEFT_OUT_NAMES]
+    log.info(
+        json.dumps(
+            {
+                "action": "files_left_out",
+                "files": counts.total(),
+                "suffixes": shown,
+                "names": [n if len(n) <= _LEFT_OUT_NAME_CHARS else "..." + n[-_LEFT_OUT_NAME_CHARS:] for n in names],
+            }
+        )
+    )
+
+
 def _traversal_problems(root: Path, suffixes: tuple[str, ...]) -> list[str]:
-    """Unlistable directories and un-stat-able document names, both of which `rglob` hides."""
+    """Unlistable directories and un-stat-able document names, both of which `rglob` hides.
+    Logs the files whose suffix the walk does not take: no other line names them."""
     bad: list[str] = []
+    left_out: dict[str, list[str]] = {}
 
     def onerror(exc: OSError) -> None:
         bad.append(_rel(exc.filename or root, root))
@@ -181,7 +216,13 @@ def _traversal_problems(root: Path, suffixes: tuple[str, ...]) -> list[str]:
             kept.append(name)
         dirnames[:] = kept
         for name in filenames:
-            if name.startswith(".") or not name.lower().endswith(suffixes):
+            if name.startswith("."):
+                continue
+            if not name.lower().endswith(suffixes):
+                if here != root or name != ACCESS_LABELS_FILE:
+                    suffix = Path(name).suffix.lower()
+                    kind = suffix if _PLAIN_SUFFIX.fullmatch(suffix) else "(other)" if suffix else "(none)"
+                    left_out.setdefault(kind, []).append(_rel(here / name, root))
                 continue
             try:
                 os.stat(here / name)
@@ -189,6 +230,7 @@ def _traversal_problems(root: Path, suffixes: tuple[str, ...]) -> list[str]:
                 bad.append(_rel(here / name, root))
             except OSError:
                 pass  # dangling link: not a file to the walker either
+    _log_left_out(left_out)
     return sorted(set(bad))
 
 

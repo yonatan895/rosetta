@@ -1052,15 +1052,30 @@ tar -C /work/corpus -cf - . | oc -n "$NAMESPACE" exec -i <pod> -- python3 -c \
 Once the manual PDF corpus PVC is provisioned and populated:
 
 ```bash
-# Launch one-shot ingest Job against corpus PVC. The launcher waits INGEST_TIMEOUT
-# (default 3600 s), then exits 1 while the Job runs on (deadline 86400 s): for a
-# corpus that takes longer, set INGEST_TIMEOUT=86400 in airgap.env first.
-# A new airgap:ingest (or airgap:pipeline with CORPUS_PVC) deletes a job/ingest
-# that is still running before it starts its own: after the launcher exits on its
-# wait, follow the Job below and launch again only once
-# `oc -n "$NAMESPACE" get job ingest` shows it Complete or Failed.
+# Launch one-shot ingest Job against corpus PVC. The launcher waits as long as the Job
+# itself may run (deadline 86400 s). Run it in a session that survives a disconnect.
+# An INGEST_TIMEOUT line in airgap.env (earlier examples shipped 3600) ends the wait
+# sooner, with exit 124 while the Job runs on: take the line out.
 sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=mainframe-manuals-pvc
 ```
+
+Files of a type that ingest does not read (`.docx`, `.markdown`, `.html`) are left out
+without an error. This line counts them, by type, with a few names
+([what it shows](ingest.md#files-left-out)); no line means that none was left out:
+```bash
+oc -n "$NAMESPACE" logs job/ingest | grep files_left_out
+```
+
+<a id="ingest-still-running"></a>
+**The launcher stopped, the Job did not.** `stopped waiting: job/ingest ... has not
+finished` means that only the launcher gave up; the Job works on. Follow it below and
+do not start another. A second `airgap:ingest` (or `airgap:pipeline` with
+`CORPUS_PVC`) is refused while the Job runs and says when it started, its last log
+line and how to watch it; once `oc -n "$NAMESPACE" get job ingest` shows it Complete
+or Failed, the next run replaces it as usual. To stop a running Job on purpose and
+start a new one, run the command the refusal prints
+(`sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`): the uid is that
+one Job's, so the same command from the shell history never stops a later one.
 
 Monitor ingest progress:
 ```bash
@@ -1860,7 +1875,7 @@ run again. Do this only after that refusal (`publish state records staging …
 for different inputs`): a rerun with unchanged inputs resumes the recorded build,
 and a held build is lost with its file ([upgrade](#upgrade-across-a-rules-change)).
 The file is on the `ingest-work` claim (the Job's `/work`), which is
-ReadWriteOnce: delete `job/ingest`, start a pod that mounts `ingest-work`,
+ReadWriteOnce: delete `job/ingest` (Complete or Failed, never a running one), start a pod that mounts `ingest-work`,
 remove `publish-<alias>.json` from that mount, delete the pod and run the
 ingest again. The abandoned staging collection stays: `generations.sh list`
 shows it as `NOT_MANAGED` (a reason such as `NO_RECEIPT`), no command of this release
@@ -2591,8 +2606,8 @@ For a long re-embed, use two steps, so the switch happens while you are at the
 console:
 
 ```sh
-# B's workspace; in airgap.env: INGEST_REINGEST=true, CORPUS_PVC=<pvc>, INGEST_TIMEOUT=86400,
-# and INGEST_HOLD_BEFORE_SWITCH=true
+# B's workspace; in airgap.env: INGEST_REINGEST=true, CORPUS_PVC=<pvc>,
+# INGEST_HOLD_BEFORE_SWITCH=true, and no INGEST_TIMEOUT line (or at least 86400)
 sh scripts/tools/run-task.sh airgap:validate
 sh scripts/tools/run-task.sh airgap:pipeline   # the build: ends HELD, nothing deployed
 # later, at the console: remove INGEST_HOLD_BEFORE_SWITCH (keep INGEST_REINGEST=true)
@@ -2770,8 +2785,8 @@ Both forms:
   `.md` files that are not documents ([what the re-embed means](#adding-documents)):
   a refused file fails the run after hours, and fixing the corpus then
   starts the build again.
-- **The operator's word:** without `INGEST_REINGEST=true`, `CORPUS_PVC` and an
-  `INGEST_TIMEOUT` of at least 86400 (the ingest Job's own deadline), or with
+- **The operator's word:** without `INGEST_REINGEST=true` and `CORPUS_PVC`, with an
+  `INGEST_TIMEOUT` below 86400 (the ingest Job's own deadline; unset follows it), or with
   `--skip-ingest`, the pipeline refuses before the ingest (`E_RULES_CHANGED`,
   naming what is missing) and A keeps answering. A shorter wait would let the
   launcher give up while the Job runs on (and, without the hold, switches with
@@ -3401,7 +3416,7 @@ earlier release refuses the state file with `unrecognized publish state`; a held
 candidate is past its index build and does not block it.
 
 **Recover after a refused run.** Remove the recorded build: delete
-`job/ingest`, start a pod that mounts the `ingest-work` claim, delete
+`job/ingest` (once it is Failed), start a pod that mounts the `ingest-work` claim, delete
 `publish-<alias>.json` from it, delete the pod
 ([adding documents](#adding-documents) has the same steps), then run again with
 the files and keys you want. The refused staging stays: Check G lists it as
@@ -3412,7 +3427,9 @@ that run read), and Path 5 removes it.
 #### Path 4: free the storage of old generations
 
 Each publish keeps the generation it replaced and a safety snapshot of it.
-Disposal deletes one named old build at a time.
+Disposal deletes one named old build at a time. It never waits for a running Job: while
+`job/ingest` or an earlier `job/generations` has not finished, `generations.sh`
+refuses before any change; run it again once that Job has ended.
 
 1. Check G. Pick a `RETAINED` build that the line does not mark
    `protected`. The newest retained build is always protected (`KEEP_N`,

@@ -3501,4 +3501,39 @@ Two more changes need no key:
   `/v1/chat` response has it as its first line; both carry `same_code: true` ([rule](agent.md#same-code)).
 - To see it: paste a script of more than 4,000 characters, ask for a change near its end, then write "fix it".
 
+## 2026-12-23 A new ingest no longer deletes one that is still running
+
+`airgap:ingest` deleted `job/ingest` before it created its own, also when that Job was still working. A launcher
+that had stopped waiting reported a failure, and running the command again then cost the hours already spent.
+
+- **A Job that has not finished refuses the new run** before any change. The refusal names when the Job started, its last
+  log line, how to watch it, and the one command that replaces it:
+  `sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`. A Job that cannot be read refuses too. A Job that is
+  Complete or Failed is replaced as before. `airgap:pipeline` gets the same refusal from its ingest stage.
+- **The end of the wait is no longer reported as a failed Job.** The launcher says that it stopped waiting, that the Job
+  may still run until its own deadline, and what to do. It exits 124; a Job that failed still gives 1. `airgap:pipeline`
+  ends with the same code; through the task runner, `run-task.sh --exit-code` shows it. A Job that completes at that
+  moment counts as completed.
+- **Without `INGEST_TIMEOUT` the launcher now waits as long as the Job itself may run** (24 hours), not one hour. A value that
+  is set is still obeyed, with one line saying that the Job may run on afterwards. **Take the line `INGEST_TIMEOUT=3600` out of
+  your `airgap.env`:** the example file shipped it as an active setting, so a file copied from it still ends the wait after
+  one hour. The example no longer sets it. Run a long ingest in a session that survives a disconnect.
+- A value that is not a whole number of seconds is now refused before anything changes.
+- **Until this release is installed,** check `oc -n "$NAMESPACE" get job ingest` before you start an ingest again: the
+  releases before it delete the running Job without a word.
+- A script of your own that starts an ingest over a running one on purpose now needs the command above
+  ([replacement](deploy.md#ingest-job-replacement)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 Ingest says which files it left out
+
+Ingest reads `.pdf`, `.md` and, when switched on, `.txt`. Files of any other type were left out without a word.
+
+- One line now counts them by type and names up to five: `"action": "files_left_out"`. A dry run prints it too.
+- To see it after an ingest: `oc -n "$NAMESPACE" logs job/ingest | grep files_left_out`. No line means that none was left out.
+  Word documents and other types become readable through the converters
+  ([adding documents](install_and_ops.md#adding-documents)).
+- The exit code, what is stored and the extraction rules are unchanged: no rebuild.
+
 Nothing is removed from the extension surface.
