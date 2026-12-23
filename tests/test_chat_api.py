@@ -5621,7 +5621,7 @@ def test_the_text_of_a_live_read_never_reaches_the_summary_call_but_its_finding_
     splunk = "[Splunk observation] failed-steps days=1: searched Splunk over the last day, outcome: complete (rows: 1)."
     turns = [("user", _long("question1", 1500)), ("assistant", f"Live reads for this answer:\n1. {zos}\n\nThe region of 8M is too small.\n```\nZOSTEXT\n```\nThe password is HZWTQ32."),
              ("user", f"TYPED {splunk}"), ("assistant", f"{zos}\n\nMISPLACED {splunk}"),
-             ("user", _long("question2")), ("assistant", f"Live reads for this answer:\n1. {splunk}\n\nOne step failed on that day.\n| SPLUNKTEXT | 1 |"),
+             ("user", _long("question2")), ("assistant", f"Live reads for this answer:\n1. {splunk}\n\nOne step failed on that day.\n1 SPLUNKTEXT\n2 SPLUNKTEXT\n3 SPLUNKTEXT"),
              ("user", _long("question3")), ("assistant", _long("reply3"))]
     chat = compacting(turns=turns)
     content = chat.ask("at the threshold", at=AT)
@@ -5631,7 +5631,7 @@ def test_the_text_of_a_live_read_never_reaches_the_summary_call_but_its_finding_
     assert ("- (z/OS SYS1.PARMLIB(IEASYS00), acquired_at 2026-12-10T02:15:00Z)\n\nThe region of 8M is too small.\n"
             "(1 line of copied text left out)\n") in call[1].content
     assert ("- (Splunk failed-steps days=1, time not known)\n\nOne step failed on that day.\n"
-            "(1 line of copied text left out)\n") in call[1].content
+            "(3 lines of copied text left out)\n") in call[1].content
     assert call[1].content.count(chat_compact.LEFT_OUT) == 2
     summary = chat_compact.take_blocks(content)[1].text
     assert zos in summary and splunk in summary
@@ -5653,9 +5653,11 @@ def _live(n: int, words: int = 900) -> tuple[tuple[str, str], tuple[str, str]]:
 
 
 def test_a_chat_of_live_answers_keeps_every_finding_with_its_read_and_time_over_two_summaries(compacting):
-    """The writer copies what it is given: with the read, with one this chat never had, or with none.
-    Code puts the read and its time at the end of each line, so the second summary's input holds every
-    finding of the first and those since; and the next prompt says what a finding is not."""
+    """The writer gives a finding its read, none, one this chat never had, or one without its time.
+    The second summary's input holds every finding of the first and those since, each with its own
+    read or the open mark; and the next prompt says what a finding is not."""
+    from rosetta.agent.read_findings import UNKNOWN
+
     def writes(given: str) -> str:
         lines = []
         for n in dict.fromkeys(re.findall(r"FINDING-([0-9]+)", given)):
@@ -5674,9 +5676,10 @@ def test_a_chat_of_live_answers_keeps_every_finding_with_its_read_and_time_over_
     held = [line for line in before.split("\n") if "FINDING-" in line]
     kept = {int(n) for n in re.findall(r"FINDING-([0-9]+)", given)}
     assert len(held) >= 8 and kept == set(range(1, max(kept) + 1)) and max(kept) > 13
-    assert all(re.search(r"\([^\n]*acquired_at 2026-12-10T02:[0-9]{2}:00Z(?: until [^ ]+)?\)$", line) for line in held)
-    assert "OTHER.LIB" not in before and all(
-        f"(z/OS PROD.LIB(MEM{n}), acquired_at 2026-12-10T02:{n:02}:00Z)" in before for n in (3, 4, 7, 8))
+    assert "OTHER.LIB" not in before
+    for line in held:
+        n = int(re.search(r"FINDING-([0-9]+)", line)[1])
+        assert line.endswith(f"({UNKNOWN})" if n % 4 else f"(z/OS PROD.LIB(MEM{n}), acquired_at 2026-12-10T02:{n:02}:00Z)")
     written = chat_compact.split_text(chat_compact.take_blocks(content)[1].text)[0]
     assert written.endswith("Open:\n- nothing was decided yet")
     chat.ask("next")
@@ -5694,10 +5697,10 @@ COPIED = {
     "a table in words": "| Region | 16M was given | 8M was given |",
     "a fence": "The step is wrong:\n-```jcl\n-//S1 EXEC PGM=A\n-```\nChange it.",
     "a fence that never ends": "It was cut:\n-~~~\n-the text of the member\n-Change it.",
-    "bare JCL": "It holds:\n-//S1 EXEC PGM=A\n-//* THIS IS A COMMENT OF THE MEMBER\nThe step is not needed.",
-    "a log": "It shows:\n-02.14.05 JOB01234  $HASP373 PAYROLL1 STARTED\n-2026-12-10 02:15:07 the connection to the host failed",
-    "a table of values": "The newest one:\n-| PAYR010 | 2026/12/09 | 311 |",
-    "columns": "The set is:\n-ENTRY  APF  VOLUME   DSNAME\n-1      A    RES001   SYS1.LINKLIB",
+    "bare JCL": "It holds:\n-//S1 EXEC PGM=A\n-//* THIS IS A COMMENT OF THE MEMBER\n-//IN DD DUMMY\nThe step is not needed.",
+    "a log": "It shows:\n-02.14.05 JOB01234  $HASP373 PAYROLL1 STARTED\n-2026-12-10 02:15:07 the connection to the host failed\n-02.14.09 JOB01234  $HASP395 PAYROLL1 ENDED",
+    "a long table of values": "The newest ones:\n" + "\n".join(f"-| PAYR0{n} | 2026/12/09 | 311 |" for n in range(11)),
+    "columns": "The set is:\n-ENTRY  APF  VOLUME   DSNAME\n-1      A    RES001   SYS1.LINKLIB\n-2      A    RES001   SYS1.LPALIB",
     "a long quotation of lines": "It says:\n->the first line of the file\n->the second line of it\n->the third line of it\n->the fourth line of it",
     "many values": "It sets:\n" + "\n".join(f"-MAXVAL{n}={n}," for n in range(12)),
     "JSON rows": "The rows are:\n" + "\n".join(f'-{{"job": "PAY{n}", "note": "the step was not run at all"}}' for n in range(3)),
@@ -5711,10 +5714,14 @@ COPIED = {
             "It reads every line.",
     "COBOL": "It holds:\n-       IF WS-COUNT IS NUMERIC\n-           DISPLAY 'the count is not numeric here'\n-       END-IF.\nThe test is wrong.",
     "a shell script": "It holds:\n-#!/bin/sh\n-cd /u/pay\n-# copy the load modules to the target library\n-cp a.out \"$TARGET\"\n-echo done\nIt never fails.",
-    "a pipeline file": "It holds:\n-stages:\n-  - build\n-  - deploy to the production cluster now\n-variables:\n-  IMAGE: app\nThe order is right.",
     "a fence after a mark and text": "It is:\n--  ~~~\n-say 'the text'\n-~~~\nThe region is too small for this step.\nHere it is:\n-~~~\n-//S1 EXEC PGM=A\n-~~~\nIt is wrong.",
     "two copied script lines": "The test is:\nif rc > 4 then exit 8\nsay 'step ended' rc\nA warning is accepted.",
-    "a timeline in points": "- 02:14:05 the job started in initiator 1.\n- 02:14:07 STEP020 abended.\n- 03:10:00 the restart began.",
+    "steps and points": "- set REGION=16M on STEP010\n- call the operator (ext. 5)\n- Change 'CLASS=A' to 'CLASS=B'\n1. //S1 EXEC PGM=B\n"
+                        "- IEF450I ABEND=S0C7: the field holds spaces\n| Job | RC |\n|---|---|\n| PAYD010 | 12 |\n| PAYD011 | 8 |",
+    "messages and codes explained": "IEC070I - The volume is full and has no second extent\nIGD17273I: no space\nS0C7: wrong data in the field",
+    "short lines in words": "PAYD010 failed with S0C7\nPAYD011 failed with S0C4\nPAYD012 ended with 12",
+    "a timeline": "02:14:05 the job started in initiator 1.\n02:14:07 STEP020 abended because of spaces.\n03:10:00 the operator restarted the job.",
+    "words between two copied lines": "IEF450I PAYD010 STEP010 - ABEND=S0C7\nwhich means that the field holds spaces\nIEF404I PAYD010 - ENDED",
     "jobs in points": "- PAYD010 (user TSTUS1) failed at 02:10 with S0C7\n- PAYD011 (user TSTUS2) failed at 02:11\n- PAYD012 (user TSTUS3) failed",
     "labels": "Cause: a full volume.\nReturn code: 12\nVolume: PRD001\nStep: STEP010",
 }
@@ -5725,7 +5732,7 @@ def test_an_answers_own_words_stay_and_lines_that_look_copied_are_counted(shape)
     from rosetta.agent.read_findings import own_words
 
     lines = COPIED[shape].split("\n")
-    if shape in ("bullets with codes", "a few values", "a timeline in points", "jobs in points"):  # their dashes are the answer's
+    if shape in ("bullets with codes", "a few values", "steps and points", "jobs in points"):  # their dashes are the answer's
         gone, sent = [], lines
     else:
         gone = [line[1:] for line in lines if line.startswith("-")]
@@ -5735,37 +5742,79 @@ def test_an_answers_own_words_stay_and_lines_that_look_copied_are_counted(shape)
     assert len([line for line in kept if "copied text left out" in line]) == (2 if "after a mark" in shape else bool(gone))
 
 
-def test_code_names_one_read_only_when_it_is_the_only_one():
-    """One read in the chat: it is that one. More: how many, and from when to when; not all of them
-    known, or one without a time: the time is not known. A read named without its time gets the times
-    of that read alone. The oldest findings go, whole, when the text is too long."""
-    from rosetta.agent.read_findings import Known, Reading, bound, known_reads
+def test_long_answers_are_read_in_steps_in_line_with_their_length():
+    """Lines of code run, for runs between two copied lines: twice the lines take at most twice the steps."""
+    import sys
 
-    reads = [Reading("z/OS", f"A.B(M{n})", f"acquired_at 2026-12-1{n}T00:00:00Z") for n in range(3)]
-    again = Reading("z/OS", "A.B(M0)", "acquired_at 2026-12-15T00:00:00Z")
-    unstated = Reading("Splunk", "failed-steps days=1", "time not known")
+    from rosetta.agent.read_findings import own_words
 
-    def ends(line: str, *known: Reading, whole: bool = True) -> str:
-        text = bound(f"Goal: x\nFindings:\n- {line}\n- none\nOpen:\n- y", Known(known, whole), 9_999, "")
+    def steps(text: str) -> int:
+        count = 0
+
+        def step(*_):
+            nonlocal count
+            count += 1
+            return step
+
+        before = sys.gettrace()
+        sys.settrace(step)
+        try:
+            own_words(text)
+        finally:
+            sys.settrace(before)
+        return count
+
+    for run in ("- x\n", "  the job ran it\n", "X=1\n\n", "\n", "- x\n\nX=1\n"):
+        once, twice = (steps(f"//S EXEC PGM=A\n{run * n}//S EXEC PGM=B") for n in (200, 400))
+        assert twice <= 2 * once, run
+
+
+@pytest.mark.parametrize("case", ["one read", "cut", "a read without a name", "a summary before"])
+def test_code_names_a_read_only_when_the_model_was_given_one_in_all(case):
+    from rosetta.agent.read_findings import UNKNOWN
+
+    read, text = "z/OS PROD.LIB(MEM1), acquired_at 2026-12-10T02:01:00Z", "Goal: find the value.\nFindings:\n- the value is 1\nOpen:\n- the rerun\n- x"
+    messages = [ChatMessage(role=role, content=content) for role, content in (
+        *_live(1), *((("user", "q"), ("assistant", "So. [z/OS observation] A.B(C)")) if case == "a read without a name" else ()),
+        *(("user", _long("q", 1500)), ("assistant", _long("a", 1500))) * 2)]
+    cut = case == "cut"
+
+    async def writer(*_, **__):
+        return ChatResult(content=text, finish_reason="length" if cut else "stop", usage=TokenUsage())
+
+    previous = "Goal: find it.\n\nThe chat before." if case == "a summary before" else None
+    due = chat_compact.Plan(tuple(messages[:2] if previous else messages), 1, previous, 2 if previous else 0, "")
+    outcome = asyncio.run(chat_compact.write_summary(
+        due, writer, Settings(**settings_kw(chat_compact_at_tokens=AT, llm_max_model_len=262_144)), lambda: 60.0))
+    assert f"- the value is 1 ({read if case == 'one read' else UNKNOWN})\n" in outcome.text
+
+
+def test_a_finding_has_a_read_the_model_was_given_for_it_or_the_open_mark():
+    """When a summary is written: a read of these messages stands, one of the summary before with the
+    same words alone, and a missing one is filled in only when the model had a single read. The
+    oldest findings go, whole, when the text is too long. A stored summary is not changed."""
+    from rosetta.agent.read_findings import UNKNOWN, Given, bound, marked
+
+    a, b, c = (f"z/OS A.B(M{n}), acquired_at 2026-12-1{n}T00:00:00Z" for n in range(3))
+    previous = f"Goal: x\nFindings:\n- It is 8M ({a})\n- It is 9M ({b})\nOpen:\n- y"
+
+    def ends(line: str, only: str | None = None) -> str:
+        text = bound(f"Goal: x\nFindings:\n- {line}\n- none\nOpen:\n- y", Given(frozenset({a, b, c}), frozenset({c}), previous, only), 9_999)
         assert text.endswith("\n- none\nOpen:\n- y")
         return text.split("\n")[2].removeprefix("- ")
 
-    one, all_three = "acquired_at 2026-12-10T00:00:00Z", "acquired_at 2026-12-10T00:00:00Z until 2026-12-12T00:00:00Z"
-    assert ends("The password had expired", reads[0]) == f"The password had expired (z/OS A.B(M0), {one})"
-    assert ends("It is 8M", *reads) == f"It is 8M (one of 3 live reads, {all_three})"
-    assert ends("The log shows that A.B(M1) is old", *reads) == f"The log shows that A.B(M1) is old (one of 3 live reads, {all_three})"
-    assert ends("It is 8M", *reads, unstated) == "It is 8M (one of 4 live reads, time not known)"
-    assert ends("It is 8M", reads[0], whole=False) == "It is 8M (one of at least 1 live reads, time not known)"
-    assert ends("It is 8M (z/OS A.B(M1))", *reads) == "It is 8M (z/OS A.B(M1), acquired_at 2026-12-11T00:00:00Z)"
-    assert ends("It is 8M (z/OS A.B(M0))", *reads, again) == (
-        "It is 8M (z/OS A.B(M0), one of 2 live reads, acquired_at 2026-12-10T00:00:00Z until 2026-12-15T00:00:00Z)")
-    assert ends("8M (z/OS A.B(M0), acquired_at 2026-12-13T00:00:00Z)", *reads) == f"8M (one of 3 live reads, {all_three})"
-    line = "[z/OS observation] A.B(M{}): read from z/OS, acquired_at 2026-12-10T00:00:00Z, outcome: complete."
-    release_before = known_reads("Goal: x\nAnswers: y", [line.format(n) for n in range(24)], False)
-    assert len(release_before.reads) == 24 and not release_before.whole
-    text = "Goal: x\nFindings:\n- old\n- new\nOpen:\n- y"
-    assert bound(text, Known(), 9_999, "") == text
-    assert "- old" not in (short := bound(text, Known(tuple(reads[:1])), 90, "")) and f"- new (z/OS A.B(M0), {one})" in short
+    for line in (f"It is 8M ({a})", f"{a}: it is 8M.", f"It is 7M ({c})"):
+        assert ends(line) == line
+    for line in (f"It is 8M ({b})", f"It is 8M ({c})", f"It is now 8M ({a})", "It is 8M (z/OS C.D(E), acquired_at 2026-12-10T00:00:00Z)",
+                 "It is 8M (acquired_at 2026-12-10T00:00:00Z)", "It is 8M"):
+        assert ends(line) == f"{line.partition(' (')[0]} ({UNKNOWN})"
+    assert ends("It is 7M", c) == f"It is 7M ({c})" and ends("It is 7M (z/OS A.B(M1))", c).endswith(f" ({UNKNOWN})")
+    short = bound("Goal: x\nFindings:\n- old\n- new\nOpen:\n- y", Given(frozenset({a}), frozenset({a}), "", a), 90)
+    assert "- old" not in short and f"- new ({a})" in short
+    points = "- In STEP1:\n  - it is 7M\n- It is 6M\n  - it is 5M ({})\n- It is 4M ({})\n  - it is\n    3M".replace("{}", c)
+    assert bound(f"Findings:\n{points}", Given(frozenset({c}), frozenset({c})), 9_999) == (
+        f"Findings:\n- In STEP1: it is 7M ({UNKNOWN})\n- It is 6M ({UNKNOWN})\n  - it is 5M ({c})\n- It is 4M ({c}); it is 3M")
+    assert marked(f"{previous}\nFindings:\n- It is 7M") == f"{previous}\nFindings:\n- It is 7M ({UNKNOWN})"
 
 
 @pytest.mark.parametrize("words, read", [
@@ -5777,20 +5826,19 @@ def test_code_names_one_read_only_when_it_is_the_only_one():
     ("תוקף הסיסמה הוא 90 ימים.", "GitLab project=ops/payroll1 job=7712, acquired_at 2026-12-10T02:15:00Z")])
 def test_the_credential_rule_leaves_the_name_and_time_of_a_read_and_takes_a_credential_beside_it(words, read):
     """When a summary is written, and each time it is read again."""
-    from rosetta.agent.read_findings import Known, Reading
-
-    source, _, rest = read.partition(" ")
-    target, when = rest.split(", ")
-    known = Known((Reading(source, target, when),))
+    known = frozenset({read})
     for line in (f"- {words} ({read})", f"- {read}: {words}"):
         assert chat_compact._screened(line, known) == line
     for line in (f"- {words} ({read}): the password is HZWTQ32", f"- The password ({read}) is HZWTQ32.",
-                 f"- The password is HZWTQ32. ({read})", f"- הסיסמה היא HZWTQ32 ({read})"):
+                 f"- The password is HZWTQ32. ({read})", f"- הסיסמה היא HZWTQ32 ({read})",
+                 f"- The password is ({read}) HZWTQ32"):
         assert (screened := chat_compact._screened(line, known)).count(read) == 1 and "HZWTQ32" not in screened
     time = "acquired_at 2026-12-10T02:15:00Z"
-    for inside in ("z/OS PASSWORD=HZWTQ32", "z/OS PROD.PASSWORD(HZWTQ32)", "Splunk rows token=hzwtq32A9f8K2m4Q7x1", "password HZWTQ32"):
-        screened = chat_compact._screened(f"- {words} ({inside}, {time})", known)
-        assert "hzwtq32" not in screened.lower() and f"{time})" in screened
+    name = f"z/OS A.B(C), {time}"  # found only when the line is read with the name in it
+    assert chat_compact._screened(f"- The password {name}:  is HZWTQ32", frozenset({name})).count("HZWTQ32") == 0
+    for inside in ("z/OS HZWTQ32.JCL", "Splunk rows v=HZWTQ32", "GitLab project=HZWTQ32", "GitLab project=a/b file=HZWTQ32"):
+        screened = chat_compact._screened(f"- password: ({inside}, {time})", known)
+        assert "HZWTQ32" not in screened and "2026-12-10T02:15:00Z" in screened
 
 
 def test_an_earlier_summary_shortened_for_the_next_call_has_no_finding_without_its_read():
@@ -5801,26 +5849,30 @@ def test_an_earlier_summary_shortened_for_the_next_call_has_no_finding_without_i
     assert held and set(held) < set(lines) and "omitted" in given
 
 
-FINDINGS_PLAYED = 561
+FINDINGS_PLAYED = 877
 _SAYS = ("The region was {n} M", "The password of user {n} had expired", "The access token of job {n} had expired.",
          "הסיסמה של משתמש {n} פגה", "The passphrase had only {n} characters", "Volume {n} was full; " + "the job waited for it " * 40)
 
 
 def test_a_finding_keeps_its_own_read_and_time_or_says_openly_that_they_are_not_known():
     """Generated chats against what each finding was given with; the count shows a shrink."""
-    assert sum(map(_findings_kept, range(40))) == FINDINGS_PLAYED
+    assert sum(map(_findings_kept, range(60))) == FINDINGS_PLAYED
 
 
 def _findings_kept(seed: int) -> int:
     """Four summaries in a row, by a writer that copies, garbles, drops, swaps, repeats, wraps and
-    rewords the reads: with two reads of one member, more reads than a summary lists, a text over its
-    limit, a block edited by hand and one of a release without findings. Whatever stands in a
-    stored summary, in a prompt or in the next summary call beside a finding is the read it was given
-    with, or a mark that holds it."""
+    rewords the reads, and puts a password where a read's name stands: with two reads of one member,
+    reads from old to new and from new to old, more of them than a summary lists, a text over its
+    limit, replies that are cut twice (their newest messages go back to the chat), a list under the
+    block that lost a line, a block of a release without findings, and chats with no live read.
+    Beside a finding stands the read it was given with, or that it is not known; and reading a stored
+    block changes nothing in it."""
+    from rosetta.agent.read_findings import UNKNOWN
+
     rng = random.Random(seed)
     truth: dict[str, tuple[str, str | None]] = {}  # finding -> name of its read, time
     said: dict[str, str] = {}
-    size = (3, 3, 12, 6)[seed % 4]
+    size, live, days = (3, 1, 12, 6)[seed % 4], seed % 10 != 9, range(1, 29) if seed % 3 else range(28, 0, -1)
 
     def named(key: str) -> str:
         name, at = truth[key]
@@ -5830,89 +5882,89 @@ def _findings_kept(seed: int) -> int:
         out = []
         for _ in range(count):
             n = len(truth) + 1
-            key, at = f"F{n}:", None if rng.random() < 0.1 else f"2026-12-{1 + n // 24:02}T{n % 24:02}:15:00Z"
+            key, at = f"F{n}:", None if rng.random() < 0.1 else f"2026-12-{days[n // 24]:02}T{n % 24:02}:15:00Z"
             name, mark, did = rng.choice([
                 (f"z/OS PROD.JCL(PAYD0{rng.randrange(4)})", "z/OS", "read from z/OS"), (f"GitLab project=ops/pay job={n}", "GitLab", "read from GitLab"),
                 (f"Splunk failed-steps days={n % 5 + 1}", "Splunk", "searched Splunk over the last day")])
             truth[key], said[key] = (name, at), f"{key} {rng.choice(_SAYS[:5] if size == 12 else _SAYS).format(n=n)}"
             when = f", acquired_at {at}" if at else ""
-            out += [ChatMessage(role="user", content=f"Look at item {n}"), ChatMessage(role="assistant", content=(
-                f"Live reads for this answer:\n1. [{mark} observation] {name.partition(' ')[2]}: {did}{when}, outcome: complete.\n\n{said[key]}"))]
+            ledger = f"Live reads for this answer:\n1. [{mark} observation] {name.partition(' ')[2]}: {did}{when}, outcome: complete.\n\n" if live else ""
+            out += [ChatMessage(role="user", content=f"Look at item {n}"), ChatMessage(role="assistant", content=ledger + said[key])]
         return out
 
-    def check(text: str, *, all_of: bool = True) -> None:
+    def check(text: str, *, all_of: bool = False) -> None:
+        assert "HZWTQ32" not in text and (live or UNKNOWN not in text)
         inside, seen = False, set()
         for line in text.split("\n"):
             if re.match(r"\W*(Goal|Findings|Open|Facts)\b", line):
                 inside = "Findings" in line
-            elif inside and (key := re.search(r"F[0-9]+:", line)):
+            elif inside and live and (key := re.search(r"F[0-9]+:", line)):
                 seen.add(key[0])
-                name, at = truth[key[0]]
                 times = re.findall(r"[0-9-]{10}T[0-9:]{8}Z", line)
-                mark = re.search(r"(?:((?:z/OS|Splunk|GitLab) [^;]+), )?one of (?:at least )?([0-9]+) live reads, "
-                                 r"(?:time not known|acquired_at ([-0-9T:]+Z)(?: until ([-0-9T:]+Z))?)(?=\)|;|: |$)", line)
-                if mark:
-                    assert mark[1] in (None, name) and int(mark[2]) <= len(truth), line
-                    first, last = mark[3], mark[4] or mark[3]
-                    assert times == [t for t in mark.group(3, 4) if t] and (first is None or first <= (at or "") <= last), line
-                else:
-                    assert named(key[0]) in line and times == ([at] if at else []), line
-        assert "credential removed" not in text and (not all_of or seen == set(truth))
+                assert (UNKNOWN in line and not times) or (named(key[0]) in line and times == [at for at in (truth[key[0]][1],) if at]), line
+                assert chat_compact.REMOVED not in line
+        assert not (all_of and live) or seen == set(truth)
 
     async def writer(messages, **_):
         given = messages[1].content
-        assert messages[0].content == chat_compact.SYSTEM_PROMPT_FINDINGS
+        earlier = given.partition("--- message ")[0]
+        assert messages[0].content == (chat_compact.SYSTEM_PROMPT_FINDINGS if live else chat_compact.SYSTEM_PROMPT)
         keys = [key for key in truth if f"{key} " in given]
-        old = [key for key in keys if key in told]
-        check(given.partition("--- message ")[0], all_of=False)
+        old = [key for key in keys if f"{key} " not in given.removeprefix(earlier)]
+        check(earlier)
         lines = []
         copied.clear()
         for key in keys:
             words, read, wrong = said[key], named(key), "z/OS OTHER.LIB(X), acquired_at 2026-11-30T00:00:00Z"
             forms = [f"- {words} ({read})", f"- {words}: {read}", f"- {read}: {words}", f"- {words}", f"- {words} ({wrong})",
                      f"- {words}\n  ({read})", f"- {words} ({read.partition(', ')[0]})", f"- {words} ({read[:-2]}9Z)", f"- {words} once more"]
-            if key in old:
-                forms += [f"- {words} ({named(rng.choice(old))})"] * 3
+            if key in old and (other := named(rng.choice(old))) not in given.removeprefix(earlier):
+                forms += [f"- {words} ({other})", f"- {words} once more ({other})"] * 2
             line = rng.choice(forms)
-            if read in line and (key not in old or any(f"{key} " in text and read in text for text in given.split("\n"))):
+            if live and not cut and read in line and "once more" not in line and (key not in earlier or any(
+                    f"{words} (" in text and read in text for text in earlier.split("\n"))):
                 copied.add(key)
             lines += [line] * rng.choice((1, 1, 2))
-        told.update(keys)
         heading = rng.choice(["Findings:", "## Findings", "**Findings:**", "Findings (live reads):"])
-        return ChatResult(content="\n".join(["Goal: find the cause of the failures.", heading, *lines, "Open:", "- the rerun"]),
-                          finish_reason="stop", usage=TokenUsage())
+        password = "- password: ({} acquired_at 2026-12-10T02:15:00Z)".format(rng.choice(
+            ["z/OS HZWTQ32.JCL,", "Splunk rows v=HZWTQ32,", "GitLab project=HZWTQ32,", "GitLab project=a/b file=HZWTQ32,"]))
+        text = "\n".join(["Goal: find the cause of the failures.", "Facts:", password, heading, *lines, "Open:", "- the rerun"])
+        return ChatResult(content=f"{text}\n- the li" if cut else text, finish_reason="length" if cut else "stop", usage=TokenUsage())
 
-    told: set[str] = set()
     copied: set[str] = set()  # findings the writer gave with their own read, as it had them
     settings = Settings(**settings_kw(chat_compact_at_tokens=AT, llm_max_model_len=(262_144, 43_000)[seed % 2]))
     messages: list[ChatMessage] = []
     for turn in range(4):
         messages += answers(rng.randrange(1, size + 1)) + [
             ChatMessage(role=role, content=_long(f"{role} {turn}", 1500)) for role in ("user", "assistant")]
+        cut = rng.random() < 0.3
+        messages += answers(cut)
         question = ChatMessage(role="user", content="And now?")
         due = chat_compact.plan(chat_compact.read_history([*messages, question], at=AT), AT, prompt_tokens=AT, omitted=0)
         outcome = asyncio.run(chat_compact.write_summary(due, writer, settings, lambda: 60.0))
-        assert outcome.error is None
+        assert outcome.error == ("SummaryCut" if cut else None) and outcome.messages
         messages += [question, ChatMessage(role="assistant", content=f"So.{outcome.text}")]
         block = chat_compact.take_blocks(messages[-1].content)[1]
         written = chat_compact.split_text(block.text)[0]
-        check(written, all_of=len(written) < 12_000)
+        check(written, all_of=len(written) < 12_000 and not cut)
         assert len(written) <= chat_compact.MAX_SUMMARY_CHARS
-        assert all(named(key) in line for line in written.split("\n") for key in copied if f"{key} " in line)
-        edited, change = written, rng.random()
-        if change < 0.2 and len(truth) < 20:
-            edited = re.sub(r"acquired_at 2026-12", "acquired_at 2025-12", written, count=1)
-        elif change < 0.4:  # as a release without findings wrote it
-            edited = re.sub(r" ?\([^()]*(?:\([^()]*\))?[^()]*(?:Z|not known)\)|(?:z/OS|Splunk|GitLab) \S+(?: \S+=\S+)*, (?:acquired_at \S+Z|time not known):? ?",
-                            "", written).replace("Findings", "Answers")
-        block = dataclasses.replace(block, text=block.text.replace(written, edited, 1))
-        messages[-1] = ChatMessage(role="assistant", content=f"So.{chat_compact.render(block)}")
+        assert [line for line in written.split("\n") for key in copied if f"{key} " in line and named(key) not in line] == []
+        stored, change, read = block.text, rng.random(), None
+        if change > 0.8 and live:  # a person took the reads out: that is said, and nothing is filled in
+            reads = re.compile(r" +\((?:z/OS|Splunk|GitLab) .*\)$", re.MULTILINE)
+            stored, read = (stored.replace(written, reads.sub(mark, written), 1) for mark in ("", f" ({UNKNOWN})"))
+        elif change < 0.3 and chat_compact.READS_LABEL in stored:  # the list under the block lost its first line
+            stored = re.sub(rf"({chat_compact.READS_LABEL}\n)[^\n]+\n?", r"\1", stored)
+        elif change < 0.5:  # as a release without findings wrote it
+            bare = re.sub(r" ?\([^()]*(?:\([^()]*\))?[^()]*(?:Z|not known)\)|(?:z/OS|Splunk|GitLab) \S+(?: \S+=\S+)*, "
+                          r"(?:acquired_at \S+Z|time not known):? ?|: " + UNKNOWN + f"|{UNKNOWN}: ", "", written)
+            stored = stored.replace(written, bare.replace("Findings", "Answers"), 1)
+        messages[-1] = ChatMessage(role="assistant", content=f"So.{chat_compact.render(dataclasses.replace(block, text=stored))}")
         history = chat_compact.read_history([*messages, question], at=AT)
-        assert history.covers == block.covers
-        check(chat_compact.split_text(history.summary)[0], all_of=False)
+        assert history.covers == block.covers and history.summary.rstrip() == (read or stored).rstrip()
         entry, _ = chat_compact.prompt_entry(history.summary, AT // 4)
-        check(entry, all_of=False)
-        assert chat_compact.FINDINGS_HEAD in entry or not re.search(r"F[0-9]+:.*(?:acquired_at|not known)", entry)
+        check(entry)
+        assert chat_compact.FINDINGS_HEAD in entry or not live or not re.search(r"F[0-9]+:.*(?:acquired_at|not known)", entry)
     return len(truth)
 
 

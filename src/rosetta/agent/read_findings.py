@@ -9,15 +9,16 @@ there to compare with, so this is a rule about the shape of lines and no proof: 
 size, age and instructions hidden in a read, since the person and the model hold the whole answer
 already. What it cannot recognise is listed in the contract.
 
-`bound` is the other end: each line under the summary's Findings heading names a read this chat
-has, with its time, or says openly that it is not known which read it was. `references` is the one
-place that finds the name and time of a read in a line; the credential rule leaves those alone."""
+A finding's read is what the model wrote beside it, and code does not work it out. When a summary is
+written (`bound`), a read stands that these messages used, or that the summary before gave to the
+same words; any other is replaced by UNKNOWN, and a finding without one gets UNKNOWN too, but for the
+one case in which the model was given a single read. When a stored summary is read (`marked`),
+nothing in it is changed or filled in."""
 
 from __future__ import annotations
 
-import itertools
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -36,12 +37,11 @@ COPIED_ONE: Final = "(1 line of copied text left out{codes})"
 COPIED_MANY: Final = "({count} lines of copied text left out{codes})"
 CODES: Final = "; codes in it: {codes}"
 QUOTATION: Final = "(quotation of {count} characters left out)"
-# How a finding names its read, and what code writes when the model's line does not say which it was.
+# How a finding names its read, and what stands there when that is not certain.
 NAMED: Final = "{source} {target}, {when}"
 WHEN: Final = "acquired_at {at}"
 UNSTATED: Final = "time not known"
-ONE_OF: Final = "one of {count} live reads, {when}"
-AT_LEAST: Final = "at least {count}"
+UNKNOWN: Final = "a live read, which one and when is not known"
 FINDINGS: Final = "Findings"
 HEADINGS: Final = ("Goal", "Facts", "Answers", FINDINGS, "Decisions", "Corrections", "Open")
 
@@ -49,8 +49,7 @@ HEADINGS: Final = ("Goal", "Facts", "Answers", FINDINGS, "Decisions", "Correctio
 
 # Lines that look copied stay while they are at most this many, and characters, in a row.
 FEW: Final = (2, 300)
-# Names and values in a list the answer made ("- CLPA", "Region: 8M").
-LISTED: Final = (10, 600)
+LISTED_LINES: Final = 10  # points of the answer's own that are no sentence, in a row
 INLINE_CHARS: Final = 120
 MAX_CODES: Final = 8
 CODE_LINES: Final = 200  # of one copied run, read for its codes
@@ -63,17 +62,18 @@ _PART: Final = re.compile(r"outcome: truncated")
 # List, quotation and heading marks before a line's own text.
 _LEAD: Final = re.compile(r"\s*(?P<quote>(?:>\s?)*)\s*(?P<mark>[-*+•]\s+|[0-9]{1,3}[.)]\s+|#{1,6}\s+)?")
 _MONTH: Final = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
-_CLOCK: Final = re.compile(r"\W{0,3}[0-9]{1,2}[:.][0-9]{2}[:.][0-9]{2}(?![0-9])", re.ASCII)
 _STAMP: Final = re.compile(
     r"\W{0,3}(?:[0-9]{2,4}[-./][0-9]{2,3}(?:[-./][0-9]{2,4})?[T ]\s{0,3})?[0-9]{1,2}[:.][0-9]{2}[:.][0-9]{2}"
     rf"|\W{{0,3}}(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s)?{_MONTH}\s{{1,2}}[0-9]{{1,2}}(?:,?\s[0-9]{{4}})?,?\s[0-9]{{2}}:[0-9]{{2}}"
     rf"|\W{{0,3}}[0-9]{{1,2}}[/ -]{_MONTH}[/ -][0-9]{{4}}[: ]|\[[0-9]{{8,13}}(?![0-9])"
     r"|[A-Z]{1,2}\s{1,4}[0-9]{7}\s", re.ASCII)
-# Rows and lines a program writes: JSON, markup, key=value pairs, a level, a message with its id first.
+# Rows and lines a program writes: JSON, markup, key=value pairs, a level.
 _ROW: Final = re.compile(
     r"[{}\[\]]+[,;]?\Z|\{\s*[\"'\w]|\[\s*[{\"'\[]|[\"'][^\"']{1,80}[\"']\s?:|</?[A-Za-z][^>]*>|<[?!]"
     r"|[\w.-]+=(?:\"[^\"]*\"|\S+)[ ,]+[\w.-]+=|\W?(?:INFO|WARN|WARNING|ERROR|DEBUG|TRACE|FATAL|NOTICE|CRITICAL)\b(?=\W)", re.ASCII)
 _MESSAGE: Final = re.compile(r"[+*]?[A-Z$#@]{2,8}[0-9]{2,6}[A-Z]?\s+(?![a-z])", re.ASCII)
+# "IEF450I: the step abended", "S0C7 - wrong data", "Return code: 12".
+_EXPLAINED: Final = re.compile(r"(?![a-z_])\w[^\s:]*(?: [a-z]+){0,3}(?::|\s[-–—=])\s+\S")
 # A line of a script: a statement's first word with something only code has, or how code ends.
 _STATEMENT: Final = re.compile(
     r"(?:if|when|while|until|do|else|elif|then|end|endif|fi|done|esac|case|for|select|otherwise|leave|iterate|say|arg|parse|pull"
@@ -82,8 +82,9 @@ _STATEMENT: Final = re.compile(
 _CODE_SIGN: Final = re.compile(r"['\"=<>(){}$|\\;*]|\b[a-z]\b(?<!\ba)|\w\.[0-9a-z]", re.ASCII)
 _CODE: Final = re.compile(r"[a-z_][\w.]*\(|#!|#\s?(?:include|define|if|endif)\b|\$\s|@[a-z]|[}{]\s", re.ASCII)
 _CODE_END: Final = re.compile(r"[{}\\]\s*\Z|[)\w'\"\]];\s*\Z", re.ASCII)
+_IN_WORDS: Final = re.compile(r"\b(?:the|an|is|was|are|were|that|which)\b")
+_KEY: Final = re.compile(r"[a-z_][\w.-]*:(?:\s|\Z)", re.ASCII)
 _QUOTED_PART: Final = re.compile(r"(?<!\w)(?:'[^']*'|\"[^\"]*\")(?!\w)")
-_LABEL: Final = re.compile(r"[A-Z][a-z]+(?: [a-z]+){0,3}: \S")
 _FENCE_TAIL: Final = re.compile(r"(?P<run>`{3,}|~{3,})(?P<rest>[^\s`~]*)\s*\Z")
 _TABLE_RULE: Final = re.compile(r"[\s|:-]*\|[\s|:-]*")
 _GAP: Final = re.compile(r"(?<=\S) {3,}(?=\S)")
@@ -95,19 +96,12 @@ _HEADING: Final = re.compile(
 _DASHED: Final = re.compile(rf"\s*[-*•]\s+[*_]*(?P<name>{'|'.join(HEADINGS)})[*_]*:?[*_]*\s*\Z")
 _BULLET: Final = re.compile(r"(?P<indent>\s*)[-*•]\s+")
 _TIME: Final = state_of_play._TIME
-_WHEN: Final = rf"(?:acquired_at {_TIME}|{UNSTATED})"
+_WHEN: Final = re.compile(rf"(?<!\w)(?:acquired_at {_TIME}|{UNSTATED})(?!\w|:\w)", re.ASCII)
 _SOURCES: Final = "|".join(re.escape(match["source"]) for marker in observation_markers()
                           if (match := _READ.match(f"{marker} -: ")) is not None)
-# A read's name as the agent writes it: a data set, a member or a listing; a job, its log, or its
-# name and owner; a template or a project with its values.
-_DATA_SET: Final = r"[A-Z#$@][A-Z0-9#$@-]{0,7}(?:\.[A-Z#$@][A-Z0-9#$@-]{0,7})+(?:\([A-Z0-9#$@]{0,8}\*?\))?"
-_PLAIN_TARGET: Final = rf"(?:{_DATA_SET}|JOB[0-9]{{5,7}}(?:\([A-Z0-9]{{1,8}}\))?|[a-z][\w-]*(?: [a-z_]+=[^\s;]+)+|[a-z_]+=[^\s;]+(?: [a-z_]+=[^\s;]+)*)"
-_TARGET: Final = rf"(?:{_PLAIN_TARGET}|[A-Z0-9#$@]{{1,8}}/[A-Z0-9#$@]{{1,8}})"
-_REFERENCE: Final = re.compile(rf"(?<![\w/])(?P<source>{_SOURCES}) (?P<target>{_TARGET}), (?P<when>{_WHEN})(?!\w|:\w)", re.ASCII)
-_OPEN_MARK: Final = re.compile(
-    rf"(?:(?<![\w/])(?:{_SOURCES}) (?:(?!(?:{_SOURCES}) |acquired_at )[^;\n]){{1,600}}?, )?(?<!\w)one of (?:at least )?[0-9]+ live reads, {_WHEN}(?: until {_TIME})?(?!\w|:\w)", re.ASCII)
-_LOOSE: Final = re.compile(rf"(?<!\w)acquired_at {_TIME}(?!\w|:\w)", re.ASCII)
-_BRACKET: Final = re.compile(rf"\((?P<name>[^()\n]*(?:\([^()\n]*\)[^()\n]*)??, )(?P<when>{_WHEN})(?=[;)])", re.ASCII)
+_SOURCE: Final = re.compile(rf"(?<![\w/])(?:{_SOURCES}) (?=\S)", re.ASCII)
+_NAME: Final = re.compile(rf"(?:{_SOURCES}) [^\s;]+(?: [\w-]+=[^\s;]+)*, ", re.ASCII)
+_STATED: Final = re.compile(rf"(?<![\w/])(?:{_SOURCES}) [^\n]{{1,600}}?, {_WHEN.pattern}|{UNKNOWN}", re.ASCII)
 _ANY_TIME: Final = re.compile(rf"(?<![\w:.+-]){_TIME}(?!\w|:\w)", re.ASCII)
 _NOTHING: Final = frozenset({"", "none", "nothing", "n/a"})
 
@@ -123,27 +117,6 @@ class Reading:
 
     def named(self) -> str:
         return NAMED.format(source=self.source, target=self.target, when=self.when)
-
-
-@dataclass(frozen=True, slots=True)
-class Known:
-    """The reads a finding can come from, and whether these are all the chat had: a summary carries
-    the names of its newest reads only."""
-
-    reads: tuple[Reading, ...] = ()
-    whole: bool = True
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "reads", tuple({r.named(): r for r in self.reads}.values()))
-
-    def names(self) -> frozenset[str]:
-        return frozenset(read.named() for read in self.reads)
-
-    def more(self, reads: Iterable[Reading]) -> Known:
-        return Known((*self.reads, *reads), self.whole)
-
-
-NONE: Final = Known()
 
 
 # --- An answer that used a read -------------------------------------------------------------------
@@ -170,7 +143,7 @@ def reading(line: str) -> Reading | None:
                    _PART.search(line, match.end() - 2) is not None)
 
 
-def shown(content: str, clean: Callable[[str, Known], str]) -> tuple[str, tuple[Reading, ...]] | None:
+def shown(content: str, clean: Callable[[str, frozenset[str]], str]) -> tuple[str, tuple[Reading, ...]] | None:
     """An answer that used live reads, as the summary call may see it, and those reads; None when it
     names none where the agent does, or holds a marker anywhere else. `clean` takes the credentials
     out of its text and leaves the names of the reads given to it."""
@@ -181,42 +154,42 @@ def shown(content: str, clean: Callable[[str, Known], str]) -> tuple[str, tuple[
             1 if content.strip(_SPACE).startswith(ZOS_HISTORY_NOTICE) else 0):
         return None
     head = [SHOWN_HEAD, *(f"- ({read.named()}){ONLY_PART if read.part else ''}" for read in reads)]
-    body = own_words(clean(rest, Known(tuple(reads))))
+    body = own_words(clean(rest, frozenset(read.named() for read in reads)))
     return "\n".join(head) + (f"\n\n{body}" if body else ""), tuple(reads)
 
 
 def own_words(text: str) -> str:
-    """The text without its citations list, and with each copied run replaced by a count of its lines."""
+    """The text without its citations list, and with each copied run replaced by a count of its lines:
+    every fenced block, more than FEW lines that look copied, more than LISTED_LINES points that are
+    no sentence. Reads each line a fixed number of times."""
     kinds = _joined(_classified(text.split("\n")))
     out: list[str] = []
     at = 0
     while at < len(kinds):
         kind, line = kinds[at]
         if kind in ("own", "blank"):
-            out.append(_INLINE.sub(lambda m: QUOTATION.format(count=len(m[0]) - 2), line) if kind == "own" else line)
+            out.append(_short_quotations(line))
             at += 1
             continue
-        alike = ("listed",) if kind == "listed" else _LOOKS_COPIED
         end = last = at  # a run, blank lines inside it included
-        while end < len(kinds) and kinds[end][0] in (*alike, "blank"):
-            last = end if kinds[end][0] in alike else last
+        while end < len(kinds) and kinds[end][0] in (kind, "blank"):
+            last = end if kinds[end][0] == kind else last
             end += 1
-        run = [text for found, text in kinds[at:last + 1] if found != "blank" and text.strip()]
-        most, chars = LISTED if kind == "listed" else FEW
-        few = len(run) <= most and sum(map(len, run)) <= chars
-        if few and not any(found == "copied" for found, _ in kinds[at:last + 1]):
-            out.extend(text for _, text in kinds[at:last + 1])
-        elif not few:
+        lines = [text for _, text in kinds[at:last + 1]]
+        run = [text for text in lines if text.strip()]
+        if not run:
+            pass  # an empty fence
+        elif kind == "fenced" or (len(run) > LISTED_LINES if kind == "listed" else
+                                len(run) > FEW[0] or sum(map(len, run)) > FEW[1]):
             out.append(_left_out(run))
-        else:  # one or two lines: those of a listing go, a short quotation stays
-            for found, copied in itertools.groupby(kinds[at:last + 1], key=lambda item: item[0] == "copied"):
-                lines = [text for _, text in copied]
-                if not found:
-                    out.extend(lines)
-                elif any(text.strip() for text in lines):
-                    out.append(_left_out([text for text in lines if text.strip()]))
+        else:
+            out.extend(map(_short_quotations, lines))
         at = last + 1
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+def _short_quotations(line: str) -> str:
+    return _INLINE.sub(lambda m: QUOTATION.format(count=len(m[0]) - 2), line)
 
 
 def _left_out(run: Sequence[str]) -> str:
@@ -227,14 +200,10 @@ def _left_out(run: Sequence[str]) -> str:
     return COPIED_ONE.format(codes=codes) if len(run) == 1 else COPIED_MANY.format(count=len(run), codes=codes)
 
 
-# The two kinds of a line that looks copied: "copied" goes even alone, "short" stays while the run is short.
-_LOOKS_COPIED: Final = ("copied", "short")
-
-
 def _classified(lines: Sequence[str]) -> list[tuple[str, str]]:
-    """Each line as "own" (the answer's words), "listed" (a name or value in a list the answer
-    made), "short", "copied" or "blank". A fenced block is copied to its closing line, or to the
-    end; its fence may follow a list mark or other text on its line."""
+    """Each line as "own" (the answer's words), "listed" (a point, name or value in a list the answer
+    made), "copied", "fenced" or "blank". A fenced block goes to its closing line, or to the end; its
+    fence may follow a list mark or other text on its line."""
     kinds: list[tuple[str, str]] = []
     opened: tuple[str, int] | None = None
     cites = False
@@ -245,39 +214,33 @@ def _classified(lines: Sequence[str]) -> list[tuple[str, str]]:
             if tail is not None and not tail["rest"] and tail["run"][0] == opened[0] and len(tail["run"]) >= opened[1]:
                 opened = None
                 line = line[:tail.start()]
-            kinds.append(("copied", line))
+            kinds.append(("fenced", line))
         elif fence is not None:
             opened = (fence[0], fence[1])
-            kinds.append(("copied", ""))
         elif tail is not None and tail["run"] not in line[:tail.start()]:
             opened = (tail["run"][0], len(tail["run"]))
             before = line[:tail.start()]
             if (lead := _LEAD.match(before)) is None or before[lead.end():].strip():
                 kinds.append((_kind(before), before.rstrip()))
-            kinds.append(("copied", ""))
         elif line == state_of_play._CITATIONS_OPEN:
             cites = True
-        elif not (cites and line.startswith("- ")) and not (line.strip() and _TABLE_RULE.fullmatch(line)):
+        elif not (cites and line.startswith("- ")):
             cites = False
             kinds.append((_kind(line), line))
     return kinds
 
 
 def _joined(kinds: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """A script or a file has lines in words too. One that stands between lines that look copied, or
-    indented after two of them, with no blank line between, and is not written as a sentence, is of
-    their kind."""
+    """A script has comments, and a log has lines that go on in words. Such a line, with a comment
+    mark or an indent, is copied when it stands between copied lines with no blank line between."""
+    after = [False] * (len(kinds) + 1)  # whether a copied line follows in the paragraph
+    for at in range(len(kinds) - 1, 0, -1):
+        kind = kinds[at][0]
+        after[at - 1] = kind == "copied" or (kind == "own" and after[at])
     out = list(kinds)
     for at, (kind, line) in enumerate(kinds):
-        if kind not in ("own", "listed") or not at or out[at - 1][0] not in _LOOKS_COPIED or not out[at - 1][1].strip():
-            continue
-        text = line.strip()
-        if text[-1] in ".!?" and not text[0].islower():
-            continue
-        after = itertools.takewhile(lambda item: item[0] != "blank", kinds[at + 1:])
-        if any(found in _LOOKS_COPIED and text.strip() for found, text in after) or (
-                line[:2].isspace() and at > 1 and out[at - 2][0] in _LOOKS_COPIED and out[at - 2][1].strip()):
-            out[at] = ("short", line)
+        if kind == "own" and at and out[at - 1][0] == "copied" and after[at] and line[0] in " \t#*":
+            out[at] = ("copied", line)
     return out
 
 
@@ -286,48 +249,43 @@ def _kind(line: str) -> str:
         return "blank"
     lead = _LEAD.match(line)
     text = line[lead.end():] if lead else line
-    quoted, marked = bool(lead and lead["quote"]), bool(lead and lead["mark"])
+    mark = lead["mark"] or "" if lead else ""
     bold = text.startswith(("**", "__"))
     text = text.replace("**", "").replace("__", "").strip()
     words = text.split()
     lower = sum(map(_is_word, words))
     sentence = _is_sentence(words)
-    ended = text.endswith((".", "!", "?"))
-    if text.startswith("|") or text.count("|") >= 2:
-        return "own" if _is_sentence(text.replace("|", " ").split()) else "copied"  # a row in words
-    if text.startswith(("//*", "/*", "*/")):
+    ended = text.endswith((".", "!", "?")) and not text[:1].islower()
+    if lead and lead["quote"]:
         return "copied"
-    if text.startswith("//") and not (sentence and lower >= 4):
-        return "short" if marked else "copied"
-    if marked and not quoted and sentence and ended:
-        return "own"  # a point of the answer's own, also one that begins with a time
-    if _STAMP.match(text) is not None or len(_GAP.findall(text)) >= 2:
-        if marked and not quoted and sentence and _CLOCK.match(text):
-            return "own"
-        return "short" if marked or quoted else "copied"
-    if quoted or _is_code(text, ended, marked):
-        return "short"
-    if sentence or (ended and lower >= 0.4 * len(words) and not text[0].islower()):
+    if mark.startswith("#") and lower:
+        return "own"  # a heading
+    if mark or bold or text.startswith("|") or _TABLE_RULE.fullmatch(text):
+        return "own" if sentence else "listed"
+    if text.startswith(("//", "/*", "*/")):
+        return "copied"
+    if sentence and ended:
         return "own"
-    if lower and (line.lstrip().startswith("#") or bold or (text.endswith(":") and not text[0].islower())):
-        return "own"  # a heading or a label
-    if marked or bold or _LABEL.match(text):
-        return "listed"
-    return "short" if lower or len(words) <= 1 else "copied"
+    if _ROW.match(text):
+        return "copied"
+    if lower and _EXPLAINED.match(text):
+        return "own" if sentence else "listed"
+    if (_MESSAGE.match(text) or _STAMP.match(text) or len(_GAP.findall(text)) >= 2 or text.count("|") >= 2
+            or _is_code(text)):
+        return "copied"
+    if sentence or (ended and lower >= 0.4 * len(words)) or (lower and text.endswith(":") and not text[0].islower()):
+        return "own"
+    return "listed" if lower >= 2 and not _KEY.match(text) else "copied"
 
 
-def _is_code(text: str, ended: bool, marked: bool) -> bool:
-    """A row or line that a program writes, or a line of a script, whatever words are in it. In a list
-    of the answer's own a message id needs its last letter: job names look like the rest."""
-    message = _MESSAGE.match(text)
-    if _ROW.match(text) or (message and not ended and not (marked and message[0].rstrip()[-1].isdigit())):
-        return True
+def _is_code(text: str) -> bool:
+    """A line of a script, whatever words are in it."""
     if _CODE.match(text) or _CODE_END.search(text):
         return True
-    if _STATEMENT.match(text) and not ended and (len(text.split()) <= 2 or _CODE_SIGN.search(text)):
-        return True
     outside = _QUOTED_PART.sub(" ", text)
-    return outside != text and not ended and not _is_sentence(outside.split())
+    if _STATEMENT.match(text) and not _IN_WORDS.search(outside):
+        return len(text.split()) <= 3 or _CODE_SIGN.search(text) is not None
+    return outside != text and not any(map(_is_word, outside.split()))
 
 
 def _is_sentence(words: Sequence[str]) -> bool:
@@ -345,93 +303,61 @@ def _is_word(token: str) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
-class Reference:
-    """A place in a line that names a read: `read` with its time, or, None, an open mark (one of so
-    many) or a time that stands without its read."""
+class Given:
+    """What the model had when it wrote a summary: the names of the chat's reads as far as they are
+    known, those of the messages in this call, the summary before, and the one read there was, if so."""
 
-    start: int
-    end: int
-    read: Reading | None
-    loose: bool = False
-
-
-def known_reads(text: str, carried: Sequence[str], whole: bool) -> Known:
-    """The reads of the chat that a summary stands for: those its carried ledger lines state and,
-    when these are not all (`whole` False), also those its text names."""
-    stated = tuple(read for line in carried if (read := reading(line)) is not None)
-    if whole and len(stated) == len(carried) and (stated or not references(text)):
-        return Known(stated)
-    return Known((*stated, *(ref.read for ref in references(text) if ref.read is not None)), False)
+    names: frozenset[str]
+    new: frozenset[str] = frozenset()
+    previous: str = ""
+    only: str | None = None
 
 
-def references(text: str, known: Iterable[Reading] = ()) -> list[Reference]:
-    """Every place that names a read with its time, in brackets or not, in its order: a known read
-    by its exact name, another by the forms the agent writes; the open marks; and the times that
-    stand alone."""
-    found: list[Reference] = []
+def names(lines: Iterable[str]) -> frozenset[str]:
+    """The reads that these ledger lines state, as a finding names them."""
+    return frozenset(read.named() for line in lines if (read := reading(line)) is not None)
 
-    def add(start: int, end: int, read: Reading | None, *, loose: bool = False) -> None:
-        if all(end <= ref.start or start >= ref.end for ref in found):
-            found.append(Reference(start, end, read, loose))
 
-    for read in sorted(known, key=lambda read: -len(read.target)):
-        name, at = read.named(), -1
-        while (at := text.find(name, at + 1)) >= 0:
-            if not text[at + len(name):at + len(name) + 1].isalnum() and not (at and (text[at - 1].isalnum() or text[at - 1] == "/")):
-                add(at, at + len(name), read)
-    for match in _REFERENCE.finditer(text):
-        add(*match.span(), Reading(match["source"], match["target"], match["when"]))
-    for match in _OPEN_MARK.finditer(text):
-        add(*match.span(), None)
-    for match in _LOOSE.finditer(text):
-        add(*match.span(), None, loose=True)
-    return sorted(found, key=lambda ref: ref.start)
+def references(line: str, known: frozenset[str]) -> list[tuple[int, int]]:
+    """The places in a line that say which read and when: a known read by its exact name, another by
+    its shape, a time that stands without its read, and the open mark."""
+    found = [match.span() for match in re.finditer(UNKNOWN, line)]
+    at = 0
+    for when in _WHEN.finditer(line):
+        starts = [match.start() for match in _SOURCE.finditer(line, at, when.start())]
+        start = next((start for start in starts if line[start:when.end()] in known), None)
+        if start is None and starts and _NAME.fullmatch(line, starts[-1], when.start()):
+            start = starts[-1]
+        if start is not None or not when[0].startswith(UNSTATED):
+            found.append((when.start() if start is None else start, when.end()))
+        at = when.end()
+    return sorted(found)
 
 
 def has_findings(text: str) -> bool:
-    return any(not ref.loose for ref in references(text))
+    return _STATED.search(text) is not None
 
 
-def untouched(line: str, known: Known, clean: Callable[[str], str]) -> list[tuple[int, int]]:
-    """The parts of a line that name a read and its time, which the credential rule passes over,
-    with the brackets that hold nothing else. A name goes as a whole when this chat has the read, or
-    when it has a form no credential has and holds none by itself; of another only the time does."""
-    names = known.names()
-    spans = []
-    for ref in references(line, known.reads):
-        if ref.read is not None and ref.read.named() not in names and (
-                re.fullmatch(_PLAIN_TARGET, ref.read.target, re.ASCII) is None or clean(ref.read.target) != ref.read.target):
-            continue
-        spans.append(_with_brackets(line, ref.start, ref.end))
-    spans += [m.span() for m in _ANY_TIME.finditer(line) if all(m.end() <= a or m.start() >= b for a, b in spans)]
-    return sorted(spans)
-
-
-def other_names(text: str, known: Known, clean: Callable[[str], str]) -> str:
-    """The text with `clean` applied to each name that a bracket gives with a time and that is no
-    read of this chat."""
-    names = known.names()
-
-    def name(match: re.Match[str]) -> str:
-        whole = match["name"] + match["when"]
-        return match[0] if whole in names else f"({clean(match['name'])}{match['when']}"
-
-    return _BRACKET.sub(name, text)
+def untouched(line: str, known: frozenset[str]) -> list[tuple[int, int]]:
+    """The parts of a line that the credential rule passes over: a known read by its exact name, with
+    the brackets that hold nothing else; of any other name only the time."""
+    spans = [_with_brackets(line, start, end) for start, end in references(line, known) if line[start:end] in known]
+    return sorted([*spans, *(m.span() for m in _ANY_TIME.finditer(line) if all(m.end() <= a or m.start() >= b for a, b in spans))])
 
 
 def _with_brackets(line: str, start: int, end: int) -> tuple[int, int]:
-    return (start - 1, end + 1) if line[start - 1:start] == "(" and line[end:end + 1] == ")" else (start, end)
+    return (start - 1, end + 1) if f"{line[start - 1:start]}{line[end:end + 1]}" in ("()", "[]") else (start, end)
 
 
 def one_line_each(text: str) -> str:
     """Each finding on one line, so that no cut and no other rule parts it from its read: a line that
-    goes on with it, and the points below it, are joined to it."""
+    goes on with it, and the points below it that name no read of their own, are joined to it."""
     out: list[str] = []
     first: int | None = None  # the indent of the finding that the last line holds
     for line, inside in _in_findings(text.split("\n")):
         bullet = _BULLET.match(line)
         indent = len(bullet["indent"]) if bullet else len(line) - len(line.lstrip())
-        if inside and first is not None and line.strip() and indent > first:
+        if inside and first is not None and line.strip() and indent > first and not (bullet and _names_read(line)):
             joint = "" if bullet is None or out[-1].endswith((":", ";")) else ";"
             out[-1] = f"{out[-1].rstrip()}{joint} {line[bullet.end():] if bullet else line.strip()}"
             continue
@@ -440,7 +366,7 @@ def one_line_each(text: str) -> str:
     return "\n".join(out)
 
 
-def _in_findings(lines: Iterable[str]) -> Iterable[tuple[str, bool]]:
+def _in_findings(lines: Iterable[str]) -> Iterator[tuple[str, bool]]:
     """Each line, and whether it is a finding."""
     inside = dashed = False
     for line in lines:
@@ -456,29 +382,42 @@ def _in_findings(lines: Iterable[str]) -> Iterable[tuple[str, bool]]:
             yield line, inside
 
 
-def bound(text: str, known: Known, most_chars: int, previous: str | None = None, new: Iterable[Reading] = ()) -> str:
-    """The summary with every finding under a read this chat has and its time, or under an open mark.
+def marked(text: str) -> str:
+    """A stored summary as it stands, with the open mark on each finding that names no read."""
+    return "\n".join(_marked(line) if inside else line for line, inside in _in_findings(text.split("\n")))
 
-    A read that the chat does not have, and a mark that the model wrote, are replaced where they
-    stand by what is known: the one read there is, else how many it can be and from when to when, or
-    that the time is not known. A finding that names none gets the same at its end. A finding of the
-    `previous` summary in the same words keeps the read it had there, unless a `new` read stands with
-    it. With no `previous` the text is a stored one: its marks stay. Over `most_chars` the oldest
-    findings go, which stand first, each as a whole, and never another part."""
-    if not known.reads:
-        return text
-    names = known.names()
-    fresh = frozenset(read.named() for read in new)
+
+def _marked(line: str, read: str | None = None) -> str:
+    """The line with the `read`, if code may name it and the line names no source, or the open mark."""
+    words = line.strip(" -*•.").lower()
+    if words in _NOTHING or words.endswith(":") or _names_read(line):
+        return line
+    return f"{line.rstrip()} ({read if read and not _SOURCE.search(line) else UNKNOWN})"
+
+
+def _names_read(line: str) -> bool:
+    return _STATED.search(line) is not None or _WHEN.search(line) is not None
+
+
+def bound(text: str, given: Given, most_chars: int) -> str:
+    """A summary just written, each finding on one line and with a read that the model was given for
+    it, or with the open mark. A line in the words of the summary before keeps what stands there only
+    when it is what stood there; in other words, only a read of these messages stands. Over
+    `most_chars` the oldest findings go, which stand first, each as a whole, and never another part."""
     before: dict[str, set[tuple[str, ...]]] = {}
-    for line in (previous or "").split("\n"):
-        if refs := [ref for ref in references(line, known.reads) if not ref.loose]:
-            before.setdefault(_words(line, refs), set()).add(tuple(line[ref.start:ref.end] for ref in refs))
+    for line in given.previous.split("\n"):
+        words, said = _words(line, references(line, given.names))
+        before.setdefault(words, set()).add(said)
     lines: list[tuple[str, bool]] = []
     for line, inside in _in_findings(one_line_each(text).split("\n")):
-        refs = references(line, known.reads)
-        if (inside and line.strip(" -*•.").lower() not in _NOTHING) or any(ref.read is not None for ref in refs):
-            line = _bind(line, refs, known, names, fresh, before, stored=previous is None, finding=inside)
-        lines.append((line, inside))
+        spans = references(line, given.names)
+        words, said = _words(line, spans)
+        had = before.get(words) if words else None
+        for start, end in reversed(spans):
+            if said not in had if had else line[start:end] not in given.new:
+                line = f"{line[:start]}{UNKNOWN}{line[end:]}"
+        line = re.sub(rf"{UNKNOWN}(?:; {UNKNOWN})+", UNKNOWN, line)
+        lines.append((_marked(line, given.only) if inside else line, inside))
     size = sum(len(line) + 1 for line, _ in lines) - 1
     kept = []
     for line, inside in lines:
@@ -489,82 +428,9 @@ def bound(text: str, known: Known, most_chars: int, previous: str | None = None,
     return "\n".join(kept)
 
 
-def _bind(
-    line: str, refs: Sequence[Reference], known: Known, names: frozenset[str], fresh: frozenset[str],
-    before: Mapping[str, set[tuple[str, ...]]], *, stored: bool, finding: bool,
-) -> str:
-    had = before.get(_words(line, refs), set())
-    said = tuple(line[ref.start:ref.end] for ref in refs)
-    if said in had:
-        return line
-    # The same thing read again, and found the same: the new read of the same name may stand.
-    again = set(said) <= names and any(
-        ref.read is not None and ref.read.named() in fresh and any(
-            old.startswith(f"{ref.read.source} {ref.read.target}, ") for of_line in had for old in of_line) for ref in refs)
-    if len(had) == 1 and not again:
-        return f"{_without(line, refs)} ({'; '.join(next(iter(had)))})"
-    out, at, named = [], 0, False
-    for ref in refs:
-        text = line[ref.start:ref.end]
-        if ref.loose:
-            if not finding:
-                continue
-            # A time beside the name of its read, written apart or without the source.
-            own = [read for read in known.reads if read.when == text and _names_target(line, read.target)]
-            text = own[0].named() if len(own) == 1 else _whichever(known.reads, known.whole)
-        elif ref.read is None:
-            text = text if stored else _whichever(known.reads, known.whole)
-        elif text not in names or (not stored and text not in fresh and not _held(line, refs, text, before)):
-            text = _whichever(known.reads, known.whole)
-        out += [line[at:ref.start], text]
-        at, named = ref.end, True
-    line = "".join([*out, line[at:]])
-    if named or not finding:
-        return line
-    for read in known.reads:
-        # The model names the source and not the time: which reads of it there are is known.
-        if (place := line.find(f"({read.source} {read.target})")) >= 0:
-            end = place + len(f"({read.source} {read.target})")
-            same = [other for other in known.reads if (other.source, other.target) == (read.source, read.target)]
-            return f"{line[:place]}({_whichever(same, known.whole, read)}){line[end:]}"
-    return f"{line.rstrip()} ({_whichever(known.reads, known.whole)})"
-
-
-def _held(line: str, refs: Sequence[Reference], name: str, before: Mapping[str, set[tuple[str, ...]]]) -> bool:
-    """Whether the earlier summary gives this read to what the line says: to the finding closest to
-    it in words, and for a line with several reads to one that shares half of its words with it."""
-    words = set(_words(line, refs).split())
-    shared = {old: len(words & set(old.split())) for old in before}
-    holders = [old for old, of_line in before.items() if any(name in names for names in of_line)]
-    if len(refs) > 1:
-        return any(2 * shared[old] >= len(set(old.split())) for old in holders)
-    return any(shared[old] == max(shared.values()) for old in holders)
-
-
-def _names_target(line: str, target: str) -> bool:
-    return re.search(rf"(?<![\w.#$@/-]){re.escape(target)}(?![\w#$@(/-]|\.\w)", line) is not None
-
-
-def _without(line: str, refs: Sequence[Reference]) -> str:
-    """The line without its references and the brackets that held them."""
-    for ref in reversed(refs):
-        start, end = _with_brackets(line, ref.start, ref.end)
-        line = line[:start].rstrip() + line[end:]
-    return re.sub(r"\s*\([\s;,]*\)", "", line).rstrip(" ;,:")
-
-
-def _words(line: str, refs: Sequence[Reference]) -> str:
-    """What a finding says, to find it again in the next summary."""
-    return " ".join(_without(line, refs).split()).strip(" -*•.:;,").casefold()
-
-
-def _whichever(could: Sequence[Reading], whole: bool, target: Reading | None = None) -> str:
-    """What code can say of a finding that does not say which read it came from: the read when the
-    chat had one, else how many it can be, with the first and last time when all are known."""
-    if whole and len(could) == 1:
-        return could[0].named()
-    times = sorted(read.when for read in could)
-    when = UNSTATED if not whole or UNSTATED in times else times[0] if times[0] == times[-1] else (
-        f"{times[0]} until {times[-1].removeprefix(WHEN.format(at=''))}")
-    some = ONE_OF.format(count=len(could) if whole else AT_LEAST.format(count=len(could)), when=when)
-    return some if target is None else f"{target.source} {target.target}, {some}"
+def _words(line: str, spans: Sequence[tuple[int, int]]) -> tuple[str, tuple[str, ...]]:
+    """What a line says without its reads, and the reads it names."""
+    said = tuple(line[start:end] for start, end in spans)
+    for start, end in reversed(spans):
+        line = line[:start] + line[end:]
+    return " ".join(re.sub(r"\([\s;,]*\)", " ", line).split()).strip(" -*•.:;,").casefold(), said
