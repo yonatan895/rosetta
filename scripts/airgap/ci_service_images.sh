@@ -2,10 +2,10 @@
 # AIR-GAP SIDE, on the bastion after airgap:load: put the two service images of the GitLab jobs
 # (Qdrant and OpenObserve) under the registry path the CI pulls from, and print what to set in GitLab.
 #
-#   sh scripts/airgap/ci_service_images.sh <CI_APPROVED_REGISTRY>
+#   sh scripts/airgap/ci_service_images.sh <registry>/<path>
 #
-# <CI_APPROVED_REGISTRY> is the value of that GitLab project variable. When it is INTERNAL_REGISTRY itself
-# nothing is copied. Each image is checked against the packed MANIFEST where it is read and where it is
+# <registry>/<path> is where the CI pulls from, as the GitLab project variable for it says
+# (docs/deploy.md, Quay image roles). When it is INTERNAL_REGISTRY itself nothing is copied. Each image is checked against the packed MANIFEST where it is read and where it is
 # written, so what a job runs is what the bundle brought. A rerun changes nothing.
 # Registry credentials as for load.sh; the login must be able to write to the CI path.
 
@@ -15,9 +15,9 @@
 enforce_product_rules
 resolve_aliases
 require_env INTERNAL_REGISTRY
-CI_PATH=${1:-${CI_APPROVED_REGISTRY:-}}
+CI_PATH=${1:-}
 case "$CI_PATH" in
-    "") die "usage: sh scripts/airgap/ci_service_images.sh <CI_APPROVED_REGISTRY> (the GitLab project variable's value)" ;;
+    "") die "usage: sh scripts/airgap/ci_service_images.sh <registry>/<path> (where the CI pulls from: GitLab's registry project variable)" ;;
     *://*|*/|*@*|*[[:space:]]*) die "the CI registry path must be <registry>/<path>: no https://, no slash at the end, no digest" ;;
 esac
 command -v skopeo >/dev/null 2>&1 || die "skopeo is required on the air-gap bastion"
@@ -56,5 +56,4 @@ for role in qdrant openobserve; do
 done
 
 echo ""
-echo "GitLab, Settings > CI/CD > Variables (not protected, not masked):"
-echo "  CI_APPROVED_REGISTRY=$CI_PATH$SETTINGS"
+echo "GitLab, Settings > CI/CD > Variables (not protected, not masked):$SETTINGS"

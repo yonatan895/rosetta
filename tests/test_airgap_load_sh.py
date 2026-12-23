@@ -1117,8 +1117,7 @@ def test_the_ci_service_images_reach_the_ci_path_and_the_settings_name_their_dig
         f"copy --src-authfile /run/auth.json --dest-authfile /run/auth.json docker://reg.internal:5000/{image} "
         f"docker://quay.internal/ci-tools/{image}"
         for image in ("qdrant/qdrant:v1.19.2-unprivileged", "openobserve/openobserve:v1.1.2")]
-    assert result.stdout.splitlines()[-3:] == [
-        "  CI_APPROVED_REGISTRY=quay.internal/ci-tools",
+    assert result.stdout.splitlines()[-2:] == [
         f"  CI_QDRANT_IMAGE=quay.internal/ci-tools/qdrant/qdrant@{digests['qdrant']}",
         f"  CI_OPENOBSERVE_IMAGE=quay.internal/ci-tools/openobserve/openobserve@{digests['openobserve']}"]
     # The path load.sh filled: nothing to copy, and nothing to set for an image the pipeline names already.
