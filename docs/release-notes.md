@@ -2814,7 +2814,23 @@ the corrections; what changes in answers after the rebuild:
 - **Page breaks inside a line.** The words on both sides of a form feed no longer run together.
 
 What to do: one rebuild with `INGEST_REINGEST=true`
-([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)).
+([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)). The whole day, in this order:
+
+1. Before the build: check the free disk for two generations and the added memory (the entry on headings without
+   text). Leave every file where it is: a manual that moves to another folder or gets another label before or
+   during the rebuild stops it after all the embedding (the entry on document numbers says how to move one later).
+2. In `airgap.env`: `OPENOBSERVE_RETENTION_DAYS`, if you want to keep more than 14 days of traces and metrics.
+   The deploy deletes older ones for good.
+3. Check `admin-api-key` in the Open WebUI Secret (the entry on temporary chats), any other client of Qdrant
+   (the entry on its ports), and `limits.max_concurrent_total` and `default_earliest` in the Splunk gateway's
+   configuration.
+4. `airgap:validate`, then the build. `revision collision` at its start means two files with one document number.
+5. The switch and the deploy. Then take `INGEST_REINGEST` out.
+6. With `splunk_search`, a GitLab read or a z/OS tool listed: when the gateways and the bridge are Ready, run
+   `oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once. The agent reads their tool lists only at its start.
+7. `sh scripts/airgap/prove.sh`, then the tool qualification once for each model.
+
+About the build itself:
 
 1. To keep the embedding work that can be kept, set `INGEST_DENSE_REUSE=reuse` for this build. Expect that about
    half of the passages are embedded again: those whose text or heading changed, or that got a new chunk id.
@@ -2824,7 +2840,8 @@ What to do: one rebuild with `INGEST_REINGEST=true`
 2. To see the share for your own manuals first, run the rebuild in a test namespace with
    `INGEST_DENSE_REUSE=report`. That run costs a full embed, as without the key, and logs what `reuse` would have saved
    ([dense reuse](deploy.md#dense-reuse)).
-3. Take `INGEST_REINGEST` out again after the switch.
+3. Take `INGEST_REINGEST` out again after the switch. A second forced rebuild under the same rules reuses nothing:
+   it embeds every passage again, also with `INGEST_DENSE_REUSE=reuse`.
 4. Do not use chunk ids that were saved from an earlier index, in notes or as `gold_chunk_ids` of evaluation
    questions. An id is made from the source, the heading, the page and the position, so most saved ids still exist,
    but many now name another text: a list of expected ids then scores against the wrong passages, without an
@@ -2867,8 +2884,9 @@ Nothing is removed from the extension surface.
   label `app: ingest`, and the others a policy of the site's own; the section above has the text of one.
 - Port-forwards, `oc exec` into an agent pod, ingest, the generations commands and a rolling restart of
   Qdrant work as before. No pod restarts because of the policy.
-- To back it out: deploy the previous bundle, or set `AGENT_NETWORK_POLICY=false`, which also removes
-  the agent's policy and is refused with the feedback service, z/OS reads or live tool research on.
+- To back it out: set `AGENT_NETWORK_POLICY=false`, which also removes
+  the agent's policy and is refused with the feedback service, z/OS reads or live tool research on. To leave this
+  release, follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
 
 Nothing is removed from the extension surface.
 
@@ -2940,7 +2958,7 @@ Nothing is removed from the extension surface.
   may search more than one day. No gain has been measured. A site's own templates have their
   `default_earliest` for this.
 
-There is no key for the sentence: to go back, deploy the release before this one.
+There is no key for the sentence. To go back, follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
 
 Nothing is removed from the extension surface.
 
@@ -3040,7 +3058,8 @@ To go back, remove the name before deploying the release before this one: it ref
   keep the pods together under the gateway's limit, because the gateway lets a call wait.
 - The agent and the two gateways come from one image and are deployed together. With an older one beside a newer
   one, calls work as before without the stated time, but a short call that waits ends as timed out, not as busy.
-- To go back, deploy the release before; set the key to 1 or 2 first, because it refuses 3 and 4.
+- To go back, set the key to 1 or 2 first, because the release before refuses 3 and 4. Then
+  follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
 
 Nothing is removed from the extension surface.
 
@@ -3062,7 +3081,7 @@ Nothing is removed from the extension surface.
   `srchJobsQuota` of the token user's role first and raise `rate_per_minute_total` too
   ([Splunk side](deploy.md#splunk-gateway-deploy)).
 - There is no new key. The agent, the gateways and the bridge can be of different releases: the times are then
-  missing, nothing else. To go back, deploy the release before.
+  missing, nothing else. To go back, follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
 
 Nothing is removed from the extension surface.
 
@@ -3098,7 +3117,7 @@ Nothing is removed from the extension surface.
   have the new values too: model id and name, settings digest, window and result of the citation check. With tracing off
   only the log line changes. In both cases `OPENOBSERVE_RETENTION_DAYS` is refused: leave it out.
 
-To go back, deploy the release before. If you set `OPENOBSERVE_RETENTION_DAYS` in `airgap.env`, take it out: the
+To go back, follow [going back](install_and_ops.md#going-back): the alias first, then the release before. If you set `OPENOBSERVE_RETENTION_DAYS` in `airgap.env`, take it out: the
 release before does not know the key, warns about it and sets no limit. What was deleted stays deleted, and the
 dashboard stays until you delete it.
 
@@ -3122,7 +3141,7 @@ dashboard stays until you delete it.
 - To try it: ask an ordinary question that names a data set that does not exist. The answer should not say that something
   is missing at the site because of that read.
 - There is no key. A question that reads no source, with tool research off, sends the same prompt as before. To go back,
-  deploy the release before.
+  follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
 
 ## 2026-12-23 Word search keeps NOT and IF, and finds "data set" and "dataset" alike
 
@@ -3159,10 +3178,10 @@ release that adds a counted setting ([agent](agent.md#settings-digest)).
 - The maintainer approved the new instructions to the model on 2026-12-23.
 - To try it: set it in a development deployment, re-run `airgap:validate` and `airgap:deploy`, and ask the
   questions of the [test page](deploy.md#selection-by-need), which says what each count should be and when
-  to keep the key on. With a models file it can be set for one model (`evidence.select_by_need`).
-  `SITE_EVAL_ARMS` may set it.
-- To go back: remove the line, or the model's field, and re-run `airgap:deploy`. A release before this one
-  does not know the key: take it out before going back.
+  to keep the key on. With a models file set it there, per model (`evidence.select_by_need`):
+  in `airgap.env` it is then refused. `SITE_EVAL_ARMS` may set it.
+- To go back: remove the line, or the model's field, and re-run `airgap:deploy`. Before going back to an
+  earlier release, take it out of the models file and out of `SITE_EVAL_ARMS`: that release refuses it there.
 
 Nothing is removed from the extension surface.
 
@@ -3180,8 +3199,12 @@ Nothing is removed from the extension surface.
   are two editions or volumes, rename each file so that its name starts with its own form number. Then run it again.
 - A question that gives an old number with its edition (`-00`) no longer finds that manual by number; the number without the
   edition finds every edition. Your own evaluation rows that expect an old number need the new one.
-- A search limited to a `version` no longer returns a manual without a confirmed release. Put such manuals in the
-  `vendor/product/version` folders to set it; a manual that moves there is embedded again. Release 2.5 written as `2.5`,
+- A search limited to a `version` no longer returns a manual without a confirmed release. The `vendor/product/version`
+  folders set it, **but do not move a file before or during this rebuild**: the build would embed everything and then
+  refuse to finish (`representation migration incomplete`). After the switch, for each such manual: take the file out
+  and run an ingest with `INGEST_RETIRE_DOCS=<its number>`; clear that key, put the file into its folder and run an
+  ordinary ingest. Only that manual is embedded, and it is not found between the two runs. Moving it in one step is
+  refused (`unmarked residue detected`). Release 2.5 written as `2.5`,
   `V2R5` or `Version 2 Release 5` is one release.
 - To drop the old number, only run the rebuild: it replaces the manual. `--retire-doc` with the old number is refused
   at the start (`still present in the walked corpus`) while the manual's file is in the folder.
@@ -3210,7 +3233,8 @@ headings, on the first passage below each ([ingest](ingest.md#heading-entries)).
   it on your own questions first, list `RETRIEVE_HEADING_ENTRIES_ENABLED:true` in `SITE_EVAL_ARMS`. Write some
   of the questions by hand in the words of chapter titles: generated questions are made from a passage's text, so
   they hardly show what this key does.
-- To go back, take the key out and deploy. No rebuild is needed for that.
+- To go back, take the key out and deploy. No rebuild is needed for that. Before going back to an earlier release,
+  take it out of `SITE_EVAL_ARMS` too: that release refuses it there.
 
 Nothing is removed from the extension surface.
 
@@ -3230,4 +3254,5 @@ number on the page.
   when another passage it was given, under the same heading, could be meant too.
 - A client that reads the page out of the citation text must accept the new form. The page fields of a result are unchanged.
 
-There is no key. To go back, run the release before. Nothing is removed from the extension surface.
+There is no key. To go back, follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
+Nothing is removed from the extension surface.

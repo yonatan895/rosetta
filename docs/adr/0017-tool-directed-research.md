@@ -550,7 +550,7 @@
    `Use 1 unless the question needs a longer window; if nothing is found, search again with more days.`
    It is said only while a fixed template is offered that can search more than one day. It is
    guidance: the model still gives `days`, code fills in nothing, and no limit changes. The wider
-   search is another target, not a repeated action, and spends one of D2's two Splunk calls, so a
+   search is another target, not a repeated action, and spends one of the turn's Splunk calls (two by default), so a
    question about two jobs that are both empty over one day can widen neither. Two windows named in
    one step are both made and both counted. The sentence changes the prompt every model with this
    tool plans on, so each needs a new qualification run (D8). No gain has been measured.

@@ -2802,6 +2802,11 @@ Both forms:
   (--reingest) is still set, and the re-embed it asked for is published …`),
   before any write. To re-embed everything again on purpose later, run one
   ordinary ingest first, then the one with `INGEST_REINGEST=true`.
+- **With `splunk_search`, a GitLab read or a z/OS tool listed:** when the gateways and the bridge are
+  Ready, run `oc -n "$NAMESPACE" rollout restart deploy/rag-agent`, and check that the log line
+  `tool_research_catalogue` has `tools` equal to `listed`. The agent reads their tool lists only at its start.
+- **Do not move a manual to another folder before or during the re-embed:** its labels make another
+  revision, and the build refuses to finish after embedding everything. Retire it and add it again afterwards.
 - **With `DENSE_QUANTIZATION` set** ([dense quantization](deploy.md#dense-quantization)):
   the re-embed creates B's generation in the key's form, one build with no second
   generation for the form; a held candidate is already in that form (the hold logs

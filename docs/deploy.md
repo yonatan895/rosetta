@@ -3428,8 +3428,8 @@ checked as before. Nothing checks that the numbered excerpt supports the stateme
 
 <a id="selection-by-need"></a>
 **Selection by need.** Off by default. One optional key, a [site tunable](#site-tunables) of the agent:
-`ANSWER_SELECT_BY_NEED_ENABLED` (`true`/`false`); with a models file it can be set for one model
-(`evidence.select_by_need`), which suits it: whether a model keeps to the reply form depends on the model. It needs
+`ANSWER_SELECT_BY_NEED_ENABLED` (`true`/`false`); with a models file it is set there, per model
+(`evidence.select_by_need`), and refused in `airgap.env`. That suits it: whether a model keeps to the reply form depends on the model. It needs
 `ANSWER_SELECT_ENABLED`, no re-ingest and no further model call. The selection call then lists what the
 question needs and picks excerpts for each need, and a question for which two needs or more each have an
 excerpt of their own is answered from what was picked instead of a list always filled to `ANSWER_HIT_LIMIT`
