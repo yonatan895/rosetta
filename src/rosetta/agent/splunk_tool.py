@@ -429,6 +429,17 @@ def _limits() -> dict[str, tuple[str, str]]:
     return {t["name"]: (t["limits"], t["row_note"]) for t in _data_file()["templates"] if "limits" in t}
 
 
+def limits_texts() -> frozenset[str]:
+    """Every limits text a search's line in the ledger can end with (earlier_reads reads them back)."""
+    return frozenset(limits for limits, _ in _limits().values())
+
+
+def limits_text(template: str) -> str | None:
+    """The limits text the line of an answered search of this built-in template ends with, None without one."""
+    stated = _limits().get(template)
+    return stated[0] if stated is not None else None
+
+
 def offers_from_registered(registered: Mapping[str, Mapping[str, Any]]) -> tuple[SmfOffer, ...]:
     """The templates the gateway lists for the agent, in the data file's order, each with the
     window its schema allows (at most WINDOW_CEILING_DAYS). A template the gateway does not list

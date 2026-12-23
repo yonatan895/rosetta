@@ -2712,7 +2712,8 @@ async def test_a_data_set_use_result_states_what_it_cannot_show_to_the_model_and
     smf.fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": rows}}
     obs = await smf.search("dataset-use", dataset="A.B", days=1)
     block, line = obs.prompt_block(10_000)[0], obs.ledger_line()
-    for said in ("a VSAM file opened before the window", "a Db2 table", "a driver such as IKJEFT01", "is not proof"):
+    for said in ("VSAM files opened before the window", "z/OS UNIX files", "Db2 tables",
+                 "files opened by system tasks", "a driver like IKJEFT01", "is not proof"):
         assert said in block and said in line
     assert (obs.outcome, obs.shortfall(), "vsam_open_unconfirmed" in block) == ("complete", "no_proof", bool(rows))
 

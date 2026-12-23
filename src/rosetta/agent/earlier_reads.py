@@ -91,13 +91,14 @@ _DOCS_MANUALS_ONLY: Final = " This answer uses the manuals only."
 
 _SPLUNK_WINDOW: Final = r"the last day|the last [1-9][0-9]{0,2} days|the window from [^ ]+ to [^ ]+"
 _SPLUNK_LAG: Final = re.escape(splunk_tool.SITE_LAG_LINE).replace(re.escape("{lag}"), "(?P<lag>[1-9][0-9]{0,6})")
+_SPLUNK_LIMITS: Final = "|".join(re.escape(text) for text in sorted(splunk_tool.limits_texts(), key=len, reverse=True))
 _SPLUNK_READ: Final = re.compile(
     rf"{re.escape(splunk_tool.SPLUNK_OBSERVATION_MARKER)} (?P<target>[^:]+): searched Splunk over "
     rf"(?P<window>{_SPLUNK_WINDOW}){_WHEN}, outcome: (?P<outcome>complete|truncated)"
     rf"(?:: not seen in the window\.(?: {re.escape(splunk_tool.GATEWAY_STEP_ENDS_LINE)})?"
     r"|(?P<rows> \(rows: [0-9]+(?: of [0-9]+ received)?\)\.)"
     r"(?P<cut> Only part of the result was used\.)?)"
-    rf"(?: {_SPLUNK_LAG})?(?P<counted> {re.escape(splunk_tool.SITE_COUNT_LINE)})?",
+    rf"(?: {_SPLUNK_LAG})?(?P<counted> {re.escape(splunk_tool.SITE_COUNT_LINE)})?(?: (?P<limits>{_SPLUNK_LIMITS}))?",
     re.ASCII,
 )
 _SPLUNK_FAILED: Final = re.compile(
@@ -161,18 +162,19 @@ def _cut_matches(match: re.Match[str]) -> bool:
 
 
 def _splunk_ok(
-    target: str, window: str | None, lag: str | None, counted: bool, offers: Sequence[SplunkOffer]
+    target: str, window: str | None, lag: str | None, counted: bool, limits: str | None,
+    offers: Sequence[SplunkOffer],
 ) -> bool:
     """A target one of the request's offered templates accepts unchanged, with the window and
-    lag and counting lines its writer states for it (`window` None: a search that gave no answer states
-    neither). An SMF target re-validates as a canonical target (splunk_tool.parse_target); a
+    lag, counting and limits lines its writer states for it (`window` None: a search that gave no
+    answer states none). An SMF target re-validates as a canonical target (splunk_tool.parse_target); a
     site template's shown target names an offered site template and a window it admits."""
     if not (target.isascii() and target.isprintable()):
         return False
     parts = target.split(" ")
     offer = next((o for o in offers if o.name == parts[0]), None)
     if isinstance(offer, SiteOffer):
-        if len(parts) != 3 or not parts[1].startswith("earliest=") or not parts[2].startswith("latest="):
+        if limits is not None or len(parts) != 3 or not parts[1].startswith("earliest=") or not parts[2].startswith("latest="):
             return False
         earliest, latest = parts[1][9:], parts[2][7:]
         if not splunk_tool.window_fits(earliest, latest, offer.max_window_s):
@@ -187,7 +189,8 @@ def _splunk_ok(
         return False
     if splunk_tool.parse_target(target, offers) is None:
         return False
-    return window is None or window == splunk_tool.window_text(int(days))
+    return window is None or (window == splunk_tool.window_text(int(days))
+                              and limits == splunk_tool.limits_text(offer.name))
 
 
 def _gitlab_ok(match: re.Match[str], schemas: Mapping[str, Mapping[str, object]] | None) -> bool:
@@ -253,7 +256,7 @@ def parse_line(
     match = _SPLUNK_READ.fullmatch(line)
     if match is not None:
         if not _splunk_ok(match.group("target"), match.group("window"), match.group("lag"),
-                          match.group("counted") is not None, splunk_offers):
+                          match.group("counted") is not None, match.group("limits"), splunk_offers):
             return None
         if match.group("rows") is not None and not _cut_matches(match):
             return None
@@ -262,7 +265,7 @@ def parse_line(
     match = _SPLUNK_FAILED.fullmatch(line)
     if match is not None:
         target = match.group("target")
-        if not _splunk_ok(target, None, None, False, splunk_offers) or not _failed_ok(match, splunk_tool._OUTCOMES):
+        if not _splunk_ok(target, None, None, False, None, splunk_offers) or not _failed_ok(match, splunk_tool._OUTCOMES):
             return None
         return _shown(EarlierRead("splunk", splunk_tool.TOOL, target, match.group("outcome"), match.group("at")))
     match = _GITLAB_READ.fullmatch(line)

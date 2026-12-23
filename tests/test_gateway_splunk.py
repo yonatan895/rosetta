@@ -1864,11 +1864,12 @@ _USE_NAMES: dict[str, Any] = {
     "smf14_15": {**SMF_NAMES["smf14_15"], "job": "g.job", "system": "G_SYS"},
     "smf62_64": {**SMF_NAMES["smf62_64"], "system": "H_SYS", "opened": "h.ok", "opened_value": "Y"},
 }
-_NAMED = ("| eval mfr_type=tonumber(coalesce(G_RTY, H_RTY)) | where mfr_type=14 OR mfr_type=15 OR mfr_type=62 "
-          "| eval mfr_job=upper(trim(if(mfr_type=62, H_JOB, 'g.job'))), mfr_sys=upper(trim(if(mfr_type=62, H_SYS, G_SYS))), "
-          "mfr_name=upper(trim(if(mfr_type=62, H_DSN, G_DSN))) ")
+_NAMED = ("| eval mfr_type=tonumber(mvindex(coalesce(G_RTY, H_RTY), 0)) | where mfr_type=14 OR mfr_type=15 OR mfr_type=62 "
+          "| eval mfr_job=upper(trim(mvindex(if(mfr_type=62, H_JOB, 'g.job'), 0))), "
+          "mfr_sys=upper(trim(mvindex(if(mfr_type=62, H_SYS, G_SYS), 0))), "
+          "mfr_name=upper(trim(mvindex(if(mfr_type=62, H_DSN, G_DSN), 0))) ")
 _SYSTEM = 'mfr_sys=if(isnull(mfr_sys) OR mfr_sys="", "unknown", mfr_sys) '
-_USED = ('| eval mfr_use=case(mfr_type=14, "input", mfr_type=15, "output", lower(trim(tostring(\'h.ok\')))=lower("Y"), '
+_USED = ('| eval mfr_use=case(mfr_type=14, "input", mfr_type=15, "output", lower(trim(tostring(mvindex(\'h.ok\', 0))))=lower("Y"), '
          '"vsam_open", true(), "vsam_open_unconfirmed") | stats count AS records, min(_time) AS first_seen, '
          "max(_time) AS last_seen BY ")
 _FOLDED = 'replace(mfr_name, "\\.G\\d{4}V\\d{2}$", "")'
@@ -1877,7 +1878,8 @@ _FOLDED = 'replace(mfr_name, "\\.G\\d{4}V\\d{2}$", "")'
 def test_the_data_set_use_searches_count_a_missing_name_and_an_unconfirmed_open(tmp_path: Path):
     """Kills: a record without a job, system or data set name dropped by the count; an open the record does
     not show as successful, or a type 64 record, told as a use; a generation folded anywhere but at the end of
-    the name; the older data set search offered beside the one that takes its place."""
+    the name; the older data set search offered beside the one that takes its place; a field that a feed gives twice in
+    one event emptying the result."""
     fake = FakeSplunkMcp()
     gateway = splunk.build_gateway(_agent_env(tmp_path, names=_USE_NAMES), transport=fake.transport())
     assert _listed(gateway.app, {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG}) == [

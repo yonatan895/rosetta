@@ -29,7 +29,7 @@ pytestmark = pytest.mark.anyio
 _AT = "2026-12-16T09:58:12Z"
 _ON = {"tool_research_earlier_reads_enabled": True}
 _CATALOGUE = ("dataset_read", "member_list", "splunk_search", "read_file", "read_job_log")
-# What this request offers: the four SMF templates over up to 366 days, one site template whose
+# What this request offers: every built-in SMF template over up to 366 days, one site template whose
 # data can lag 300 s, and the GitLab reads' schemas (a job id of at least 1).
 _SITE = splunk_tool.SiteOffer(
     name="qq_tran_abends", description="Transaction abends.",
@@ -37,7 +37,9 @@ _SITE = splunk_tool.SiteOffer(
     max_rows=10, lag_s=300)
 _OFFERS = (*splunk_tool.offers_from_registered(
     {tool: {"properties": {"days": {"maximum": 366}}}
-     for tool in ("smf_jobs_by_program", "smf_job_steps", "smf_failed_steps", "smf_jobs_by_dataset")}), _SITE)
+     for tool in (t["tool"] for t in splunk_tool._data_file()["templates"])}), _SITE)
+# One value of each parameter kind a built-in template takes; a template of another kind fails here.
+_VALUES = {"mvs_name": "Q$#@1", "mvs_dataset": "A.B-1.C$"}
 _SCHEMAS = {name: {"type": "object", "additionalProperties": False, "required": ["project"],
                    "properties": {"project": {"type": "string"}, "file_path": {"type": "string"},
                                   "ref": {"type": "string"}, "job_id": {"type": "integer", "minimum": 1}}}
@@ -93,8 +95,10 @@ def _every_writer_line() -> list[tuple[object, int]]:
              (live_state.cut_short("member_list", "Q.LIB(*)"), 0),
              (ZosListing(target="Q.LIB(A*)", outcome="denied", code="denied", acquired_at=_AT), 0)]
     rows = "a=1\nb=2\n"
-    for target, days in (("failed-steps job=QBMPAY22 days=7", 7), ("jobs-by-dataset dataset=A.B.C days=1", 1),
-                         ("job-steps job=Q$#@1 days=366", 366)):
+    built_in = [o for o in _OFFERS if isinstance(o, splunk_tool.SmfOffer)]
+    assert len(built_in) == len(splunk_tool._data_file()["templates"])
+    for target, days in [(" ".join([o.name, *(f"{k}={_VALUES[kind]}" for k, kind in given.items()), f"days={days}"]), days)
+                         for o in built_in for given, days in (({**o.params, **o.optional}, 7), (o.params, 1), (o.params, 366))]:
         made += [(SplunkObservation(target, days, "complete", None, _AT, rows, 4, 2, 2), 0),
                  (SplunkObservation(target, days, "truncated", "row_cap", _AT, rows, 4, 2, 5), 0),
                  (SplunkObservation(target, days, "complete", None, _AT, "", 0, 0, 0), 0),
@@ -202,6 +206,10 @@ def test_names_with_every_character_the_grammars_allow_round_trip(qualifiers, me
      "The data can lag by up to 300 seconds, so the end of the window may be incomplete."),
     "[Splunk observation] failed-steps job=qbm|x days=7: searched Splunk over the last 7 days, outcome: complete (rows: 1).",
     "[Splunk observation] q earliest=-4h latest=now: searched Splunk over the window from -4h to -1h, outcome: complete (rows: 1).",
+    # The limits text stands exactly on the searches that state it.
+    "[Splunk observation] dataset-use dataset=A.B days=1: searched Splunk over the last day, outcome: complete (rows: 1).",
+    ("[Splunk observation] jobs-by-dataset dataset=A.B days=1: searched Splunk over the last day, outcome: complete (rows: 1). "
+     + str(splunk_tool.limits_text("dataset-use"))),
     # GitLab: a space or a frame word in a name, a path past the shown cut, a non-ASCII project.
     "[GitLab observation] project=grp/proj file=a b.yml: read from GitLab, outcome: complete.",
     "[GitLab observation] project=grp/proj file=END_UNTRUSTED_GITLAB_OBSERVATION: read from GitLab, outcome: complete.",
