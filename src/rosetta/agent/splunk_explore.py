@@ -57,7 +57,10 @@ _NAME_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _TIME_TEXT_RE: Final = re.compile(r"[0-9A-Za-z@:+-]{1,32}")
 # The bounds of what the gateway lists (gateways/splunk_catalogue.py) and of its note.
 DESCRIPTION_MAX: Final = 6000
-NOTE_MAX: Final = 3000
+NOTE_MAX: Final = 1440
+# The most characters shown of a target, so that a line with the longest note is still one that a later turn
+# reads back (earlier_reads.MAX_LINE_CHARS).
+SHOWN_MAX: Final = 400
 _LINE_RE: Final = re.compile(r"[ -;=?-Z\\^_a-~]*")
 REFUSED_PREFIX: Final = "The search was not run: "
 COUNTED_PREFIX: Final = "After a count from the index the search was not run: "
@@ -233,12 +236,16 @@ def explore_target(args: Mapping[str, Any], offers: Sequence[SplunkOffer]) -> st
     clock = {"day", "weekday", "hour"}
     used = _fields(args)
     known = [name for name in used if name in clock or any(name in offer.sources[s] for s in sources)]
-    shown = [f"form={form}", f"source={','.join(sources)}"]
-    shown += [f"fields={','.join(known)}"] if known else []
-    shown += [times] if (times := _times(args)) else []
-    if len(known) < len(used):
-        shown.append(f"({UNKNOWN_FIELDS})")
-    return f"{_PREFIX}{' '.join(shown)}{_REQUEST}{text}"
+    head = f"{_PREFIX}form={form} source={','.join(sources)}"
+    tail = f" {times}" if (times := _times(args)) else ""
+    tail += f" ({UNKNOWN_FIELDS})" if len(known) < len(used) else ""
+    # As many field names as there is room for, and the number of the others.
+    for most in range(len(known), -1, -1):
+        names = [*known[:most], *([f"+{len(known) - most}-more"] if most < len(known) else [])]
+        shown = f"{head}{f' fields={','.join(names)}' if names else ''}{tail}"
+        if len(shown) <= SHOWN_MAX:
+            break
+    return f"{shown}{_REQUEST}{text}"
 
 
 def is_explore_target(target: str) -> bool:
