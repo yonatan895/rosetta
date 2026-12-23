@@ -978,6 +978,11 @@ moment, also in a switch that stalled half way, asks for a key.
   `helm uninstall` in the chart's form deletes the Secret, also after `adopt`.
 
 <a id="argo-cd"></a>
+**Before you set `ARGOCD_PROJECT`,** have the platform team confirm that its Argo CD tracks objects by label
+(`resourceTrackingMethod: label`; OpenShift GitOps 1.19 uses `annotation` unless they changed it). With `annotation`
+the deploy works, but `prove.sh` fails, and the way back below deletes Qdrant's StatefulSet without giving the
+objects back to Helm.
+
 **Apply through the platform's Argo CD (`ARGOCD_PROJECT`, unset by default).** A first version, for a new development
 namespace only ([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md), amendment of 2026-12-22). With the
 project's name set, `airgap:deploy` stays the one command. It makes every check and both renders as before; in
