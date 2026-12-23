@@ -3239,24 +3239,50 @@ async def _stream_answer_core(
         await core_events.aclose()
 
 
+def _finish_answer(
+    owner: _RequestSpan, kind: str, timings: dict, llm_model: str, output: AnswerCoreOutput, *, stream: bool
+) -> None:
+    """What every finished /v1/answer leaves behind, buffered or streamed, in one fixed order: the
+    finish alert, the log line, the feedback record, the root span's attributes, the RED record."""
+    root_span = owner.span
+    request_id = owner.request.state.request_id
+    endpoint: FeedbackEndpoint = "answer_stream" if stream else "answer"
+    fields = _output_log_fields(owner.request, output, kind, timings, owner.started, stream=stream)
+    if not output.hits:
+        _record_no_hits(owner, "answer", kind, output)
+        with use_span(root_span, end_on_exit=False):
+            root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
+            log.info(
+                json_log(
+                    request_id, "answer", query_kind=kind, hits=0, rerank_ms=timings.get("rerank_ms"),
+                    **_identity_fields(owner.request),
+                )
+            )
+        _record_feedback(owner.request, endpoint, output, fields)
+        return
+    _alert_finish_reason_non_stop(request_id, output.finish_reason)
+    with use_span(root_span, end_on_exit=False):
+        log.info(json_log(request_id, "answer", **fields))
+        _record_feedback(owner.request, endpoint, output, fields)
+        root_span.set_attributes(
+            _answer_span_attrs(
+                kind,
+                output.hits,
+                len(output.citations),
+                output.script is not None,
+                evidence=output.evidence.supplied_count,
+            )
+        )
+    _record_answered(owner, "answer", kind, output, llm_model)
+
+
 def _answer_final_frames(
     owner: _RequestSpan, kind: str, timings: dict, llm_model: str, output: AnswerCoreOutput
 ) -> Iterator[str]:
-    """The `final` frame of an answer stream, with its terminal side effects
-    (log, span attributes, RED record) performed in their fixed order."""
-    root_span = owner.span
+    """The `final` frame of an answer stream, after its terminal side effects."""
     request_id = owner.request.state.request_id
     if not output.hits:
-        root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
-        _record_no_hits(owner, "answer", kind, output)
-        log.info(
-            json_log(
-                request_id, "answer", query_kind=kind, hits=0, rerank_ms=timings.get("rerank_ms"),
-                **_identity_fields(owner.request),
-            )
-        )
-        _record_feedback(owner.request, "answer_stream", output,
-                         _output_log_fields(owner.request, output, kind, timings, owner.started, stream=True))
+        _finish_answer(owner, kind, timings, llm_model, output, stream=True)
         yield format_sse_event(
             "final",
             empty_final_payload(
@@ -3269,25 +3295,10 @@ def _answer_final_frames(
         )
         return
 
-    _alert_finish_reason_non_stop(request_id, output.finish_reason)
-
-    fields = _output_log_fields(owner.request, output, kind, timings, owner.started, stream=True)
-    log.info(json_log(request_id, "answer", **fields))
-    _record_feedback(owner.request, "answer_stream", output, fields)
-
     final = {**output_final_payload(request_id, output, kind), **_stage_fields(owner.request)}
     if cut_off := _cut_off_text(output):
         final["answer"] += cut_off
-    root_span.set_attributes(
-        _answer_span_attrs(
-            kind,
-            output.hits,
-            len(output.citations),
-            output.script is not None,
-            evidence=output.evidence.supplied_count,
-        )
-    )
-    _record_answered(owner, "answer", kind, output, llm_model)
+    _finish_answer(owner, kind, timings, llm_model, output, stream=True)
     if cut_off:
         # The last text frame, before the terminal one.
         yield format_sse_event("token", {"type": "token", "delta": cut_off, "token": cut_off})
@@ -3322,7 +3333,6 @@ async def _answer_response(req, response, is_stream, owner):
     request = owner.request
     root_span = owner.span
     request_id = request.state.request_id
-    started = owner.started
     await _choose_model(owner, req.model_id)
     _require_message(request_id, req.query, req.splunk_context, req.product, req.version)
     _require_reasoning_model(owner.request, "answer")
@@ -3367,25 +3377,10 @@ async def _answer_response(req, response, is_stream, owner):
             core_input, deps, owner, "answer", "answer", kind, len(hits)
         )
 
-        _alert_finish_reason_non_stop(request_id, output.finish_reason)
+        _finish_answer(owner, kind, timings, llm_model, output, stream=False)
 
         if not output.hits:
-            _record_no_hits(owner, "answer", kind, output)
             _set_server_timing(response.headers, timings)
-            with use_span(root_span, end_on_exit=False):
-                root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
-                log.info(
-                    json_log(
-                        request_id,
-                        "answer",
-                        query_kind=kind,
-                        hits=0,
-                        rerank_ms=timings.get("rerank_ms"),
-                        **_identity_fields(owner.request),
-                    )
-                )
-            _record_feedback(owner.request, "answer", output,
-                             _output_log_fields(owner.request, output, kind, timings, started, stream=False))
             return AnswerResponse(
                 request_id=request_id,
                 answer=output.answer,
@@ -3393,21 +3388,6 @@ async def _answer_response(req, response, is_stream, owner):
             )
 
         _set_server_timing(response.headers, timings, llm_ms=output.llm_ms, ttft_ms=output.ttft_ms)
-
-        with use_span(root_span, end_on_exit=False):
-            fields = _output_log_fields(owner.request, output, kind, timings, started, stream=False)
-            log.info(json_log(request_id, "answer", **fields))
-            _record_feedback(owner.request, "answer", output, fields)
-            root_span.set_attributes(
-                _answer_span_attrs(
-                    kind,
-                    output.hits,
-                    len(output.citations),
-                    output.script is not None,
-                    evidence=output.evidence.supplied_count,
-                )
-            )
-        _record_answered(owner, "answer", kind, output, llm_model)
         return _json_with(response, AnswerResponse(
             request_id=request_id,
             answer=output.answer + _cut_off_text(output),

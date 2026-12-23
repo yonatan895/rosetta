@@ -3348,6 +3348,14 @@ tokenizer share; a later named profile can carry its own instance.
 | Admission / total deadline | Opt-in (`request_*`, default off; the body cap and budget default on): refusal is `503 overloaded` before any work (an over-cap body is the fixed 413); expiry cancels async legs and is `504 deadline_exceeded` / a terminal SSE `error` event; sync worker-thread legs are bounded by their own timeouts, not interrupted (§6a). No retry or fallback is added |
 | Tracing export | Separately bounded fail-open export; outages drop/log and must not fail request/shutdown |
 
+**One producer.** `answer_core.execute_answer_core_stream` makes every answer, from
+retrieval to the final record; the buffered `execute_answer_core` collects its final
+event. Three things differ, because a buffered caller sees nothing before the end: the
+model call is the buffered row above (total wait, no recovery POST without
+`LLM_STREAM`, no first-token time), so its failure is an HTTP status; no text of it
+counts as shown to [length recovery](#length-recovery); and a read's notice states the prompt
+that was answered, where a stream has already shown its first prompt's.
+
 This policy describes current operations, not permission to add retries. A new
 fallback/timeout is a behavior change, with bounded Settings and evidence.
 Settings for different call shapes stay separate; add default assertions to
