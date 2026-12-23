@@ -5428,11 +5428,12 @@ the bridge keeps no limit and no request, answer or log line changes.
   states that the z/OS bridge timed out. So does a call the bridge's
   [call deadline](#zos-call-deadline) ends. A bridge the agent cannot connect to is
   `upstream_error` ("the z/OS bridge call failed"). Once a call has its session, each
-  step (connect, each reply, each data read, `QUIT`) waits up to the FTP
-  timeout, and the whole call ends at its call deadline; the spool stream has
+  step (connect, each reply, each data read) waits up to the FTP
+  timeout, and the whole call ends at its call deadline; `QUIT` has 1 s in all
+  (`ftp_backend.QUIT_WAIT_S`), and the spool stream has
   shorter totals of its own (`MCP_FTP_SPOOL_STREAM_MAX_S`,
   `MCP_FTP_SPOOL_STREAM_MAX_BYTES`). A server that stops answering in a
-  transfer keeps a slot for up to two FTP timeouts after its last byte (the
+  transfer keeps a slot for up to one FTP timeout and a second after its last byte (the
   data wait, then the `QUIT` wait) or until the call deadline, whichever
   comes first; one that keeps sending a byte now and then keeps it until the
   call deadline (in its logon's `PASS` reply, until one FTP timeout after the
@@ -5499,7 +5500,8 @@ server that keeps sending a byte now and then restarts those waits, never the
 deadline. When it passes, the bridge shuts down the call's control connection and
 the data connection of its transfer (a read blocked on either ends at once),
 closes the session, gives its slot back under the cap and answers `timeout`
-("FTP operation timed out"), whatever the cut reads returned. The agent has
+("FTP operation timed out"), whatever the cut reads returned. A result that was complete
+before it is kept: the close that follows can neither replace it nor hold it back for more than a second. The agent has
 stopped waiting by then (its wait started before the request reached the
 bridge), so it misses no answer it could still have read; either way it records
 `timeout`, as above. The cut does
@@ -5514,7 +5516,8 @@ learns only from a listing it read (see name forms). A connection attempt under 
 not cut: it ends within its own wait and logs on to nothing. A stdio bridge
 started with the value runs each call under it from when it reads the call;
 `--probe` and `--site-probe` have none. After every call, whatever ended it, the bridge closes
-the FTP control connection itself once `QUIT` was tried, answered or not. A bridge
+the FTP control connection itself once `QUIT` was tried, answered or not (the log then says `mcp bridge: FTP
+session closed without an answer to QUIT`). A bridge
 given a value at or below its spool stream total (`MCP_FTP_SPOOL_STREAM_MAX_S`,
 at least 8 s unless set) refuses to start with `call_timeout_s must be above spool_stream_max_s`
 (only a value set by hand can be that low: the chart renders 15 s or more).

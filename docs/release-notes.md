@@ -3472,6 +3472,9 @@ Some z/OS and Splunk results looked complete although a part was missing. No key
 - **Longer z/OS reads.** `ZOWE_MCP_TIMEOUT_S` above 15 now also lengthens the waits inside the read: at 60 s a job log is read
   for up to 32 s instead of 8 s. At the default nothing changes. A z/OS server that stops answering then also holds its
   session longer ([deploy](deploy.md#zos-call-deadline)).
+- **A finished z/OS read is no longer lost at the end of its session.** When the z/OS server did not answer `QUIT`, the last
+  command, a complete read was replaced by "timed out" after the whole wait, at the default too. It is now answered
+  within about a second, and the bridge's log has the line `mcp bridge: FTP session closed without an answer to QUIT`.
 - **Site map.** When a question names more systems, or fits more kinds of library, than are shown, the text says how many.
 - The site probe's `zos.jes_spool_mapping` line names the form of the job id and of the completion on your system.
 - To see it: run the site probe with `--job-id`, then ask for the status of a job with a number above 99999.

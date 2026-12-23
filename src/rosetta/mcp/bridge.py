@@ -808,14 +808,16 @@ class CallDeadline:
     steps' own waits: a server that keeps sending a byte now and then restarts every socket wait,
     never this one. While `running`, a timer thread marks the deadline `passed` first and then
     runs, once, every stop registered with `on_pass` (a backend's way to cut its blocked waits; a
-    stop registered later runs at once). A wait that a stop cut is no answer: the call answers
-    `timeout` once its deadline passed, whatever its interrupted reads returned."""
+    stop registered later runs at once). A wait that a stop cut is no answer: a call without its
+    result when the deadline passes answers `timeout`, whatever its interrupted reads returned. A
+    result complete before that (`complete`) stands, whatever closing the session takes."""
 
     def __init__(self, at: float, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._at = at
         self._clock = clock
         self._lock = threading.Lock()
         self._marked = False
+        self._complete = False
         self._stops: list[Callable[[], None]] = []
 
     @contextlib.contextmanager
@@ -852,6 +854,15 @@ class CallDeadline:
     @property
     def passed(self) -> bool:
         return self._marked or self._clock() >= self._at
+
+    def complete(self) -> None:
+        """The call has its result; ignored once the deadline passed."""
+        self._complete = self._complete or not self.passed
+
+    @property
+    def missed(self) -> bool:
+        """The deadline passed before the call had its result."""
+        return self.passed and not self._complete
 
     def refuse_if_passed(self) -> None:
         """Raise `TimeoutError` once the deadline passed: asked before each wait of a session."""

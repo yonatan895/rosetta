@@ -71,6 +71,10 @@ TEXT_FORMAT_SITES: tuple[str, ...] = ("NOTRAILINGBLANKS", "SBSENDEOL=CRLF")
 SESSION_STAGES: tuple[str, ...] = ("connected", "tls", "logon", "protected", "passive")
 
 _RECV_CHUNK = 8192
+# How long a session's end waits for the reply to QUIT, however long the FTP waits are. The reply
+# says nothing the call uses and a server answers in one round trip; a second also covers a lost
+# packet sent again. Then the connection is closed, which ends the session for the server too.
+QUIT_WAIT_S = 1.0
 _JES_IDENT_RE = re.compile(r"^[A-Z#$@][A-Z0-9#$@]{0,7}$")
 # What stands after a job row's class (ADR-0012 D2): a return code or an abend code, a fixed word,
 # the step an active job is in, and the count of its files. Anything else is shown as listed.
@@ -952,19 +956,34 @@ class FTPSession:
             raise translate_ftp_error(exc) from exc
 
     def close(self) -> None:
-        """End the session once: ``QUIT`` with its bounded wait, then the connection closed
-        whatever the server answered (ftplib closes it only after an answered QUIT), then the
-        ``auto`` name-form report. A second call sends nothing."""
+        """End the session once: ``QUIT``, at most ``QUIT_WAIT_S`` in all and never more than half
+        of what the call has left, so its answer still reaches the caller; then the connection
+        closed whatever the server answered (ftplib closes it only after an answered QUIT), then
+        the ``auto`` name-form report. A second call sends nothing."""
         if self._closed:
             return
         self._closed = True
+        sock = getattr(self.ftp, "sock", None)  # None: a read cut short has closed it already
+        deadline = current_call_deadline()
+        wait_s = QUIT_WAIT_S if deadline is None else min(QUIT_WAIT_S, max(0.0, deadline.remaining() / 2))
+        # Shut from outside: a socket timeout would start again with every byte the server sends.
+        timer = threading.Timer(wait_s, _shut, (sock,))
+        timer.daemon = True
         try:
+            unanswered = False
             try:
-                with contextlib.suppress(Exception):  # best-effort QUIT only
-                    self.ftp.quit()
+                timer.start()
+                self.ftp.quit()
+            except ftplib.Error:  # answered, with a refusal
+                pass
+            except Exception:  # noqa: BLE001 — best-effort QUIT only
+                unanswered = sock is not None
             finally:
+                timer.cancel()
                 with contextlib.suppress(Exception):
                     self.ftp.close()
+            if unanswered:
+                print("mcp bridge: FTP session closed without an answer to QUIT", file=sys.stderr, flush=True)
         finally:
             _report_name_forms(self.name_use)
 

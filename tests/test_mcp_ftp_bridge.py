@@ -2341,8 +2341,10 @@ class _MiniFTPSServer:
     def __init__(self, *, certfile: Path | None = None, keyfile: Path | None = None, reject_auth: bool = False,
                  replies: dict[str, bytes] | None = None, pass_replies: list[bytes] | None = None,
                  banner: bytes = b"220 mini-ftps ready\r\n", trickle: str | None = None,
-                 pass_delay_s: float = 0.0) -> None:
+                 pass_delay_s: float = 0.0, text: bytes = b"", quit_hangs: int = 0) -> None:
         self._banner = banner
+        self._text = text  # what every RETR sends, over a passive data connection
+        self._quit_hangs = quit_hangs  # so many QUITs get no answer; the connection stays open
         self._pass_delay_s = pass_delay_s  # before each PASS reply
         # A command whose reply does not end: one byte every 50 ms for 3 s or until the client goes away.
         self._trickle = trickle
@@ -2426,9 +2428,30 @@ class _MiniFTPSServer:
                     conn.sendall(b"200 PBSZ 0 ok\r\n")
                 elif upper == "PROT P":
                     conn.sendall(b"200 PROT P ok\r\n")
+                elif upper == "QUIT" and self._quit_hangs:
+                    self._quit_hangs -= 1
+                    conn.settimeout(10.0)
+                    while conn.recv(4096):
+                        pass
+                    return
                 elif upper == "QUIT":
                     conn.sendall(b"221 Bye\r\n")
                     return
+                elif upper == "PASV":
+                    data = socket.create_server(("127.0.0.1", 0))
+                    port = data.getsockname()[1]
+                    conn.sendall(f"227 ok (127,0,0,1,{port >> 8},{port & 255})\r\n".encode())
+                elif upper.startswith("RETR "):
+                    conn.sendall(b"125 go\r\n")
+                    peer, _ = data.accept()
+                    data.close()
+                    if isinstance(conn, ssl.SSLSocket):
+                        peer = conn.context.wrap_socket(peer, server_side=True)
+                    peer.sendall(self._text)
+                    if isinstance(peer, ssl.SSLSocket):
+                        peer.unwrap()
+                    peer.close()
+                    conn.sendall(b"250 done\r\n")
                 else:
                     conn.sendall(b"200 Ok\r\n")
         except (OSError, ssl.SSLError):
@@ -3110,6 +3133,40 @@ def test_a_call_whose_server_keeps_trickling_ends_at_its_deadline_with_the_socke
     assert 0.6 <= ended < 1.5 and srv.connections == 1
     assert srv.ended_at and srv.ended_at[0] - started < 1.6
     assert "SITE NOTRAILINGBLANKS" in srv.received_commands
+
+
+@pytest.mark.parametrize(("mode", "call_s", "hangs"), [
+    ("plain", 15.0, {"quit_hangs": 1}), ("ftps", 60.0, {"quit_hangs": 1}), ("plain", 60.0, {"trickle": "QUIT"}),
+])
+def test_a_read_is_answered_soon_whatever_the_server_does_with_quit(
+    mode: str, call_s: float, hangs: dict, tmp_path: Path, capsys,
+) -> None:
+    """At any call timeout: the result is kept, QUIT is waited for a moment, the slot comes back with
+    the socket closed, and the next read logs on once and works."""
+    certs = _generate_tls_fixtures(tmp_path) if mode == "ftps" else {}
+    wait_s, spool_s = bridge.ftp_waits(call_s)
+    with _MiniFTPSServer(certfile=certs.get("good_crt"), keyfile=certs.get("good_key"), text=b"CAP-OK\r\n", **hangs) as srv:
+        cfg = _config(host="localhost", port=srv.port, transport_mode=mode, timeout_s=wait_s, spool_stream_max_s=spool_s,
+                      ca_file=str(certs["ca_crt"]) if certs else None, call_timeout_s=call_s, max_sessions=1)
+        cap, breaker = bridge.session_cap(cfg), LogonBreaker()
+        for reads in (1, 2):
+            started = time.monotonic()
+            assert "CAP-OK" in _capped_read(cfg, cap, ftp_backend.connect_backend, breaker=breaker)
+            assert time.monotonic() - started < ftp_backend.QUIT_WAIT_S + 1.0
+            assert cap._open == 0 and srv.connections == reads
+        assert sum(c.startswith("PASS ") for c in srv.received_commands) == 2
+    logged = capsys.readouterr().err
+    assert logged.count("mcp bridge: FTP session closed without an answer to QUIT\n") == (
+        2 if "trickle" in hangs else 1)
+    assert "SYS1" not in logged and "READER" not in logged
+
+
+def test_a_result_complete_before_the_deadline_is_kept_when_the_close_outlasts_it() -> None:
+    cfg = _config(call_timeout_s=0.3, spool_stream_max_s=0.1)
+    sessions = _Sessions()
+    sessions.quit = lambda: time.sleep(0.5)
+    reply = server.handle_request(_READ_CALL, cfg, sessions)
+    assert "CAP-OK" in reply["result"]["content"][0]["text"] and sessions.open == 0
 
 
 def test_a_logon_refused_after_the_deadline_is_still_read_and_trips_the_breaker() -> None:
