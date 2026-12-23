@@ -18,8 +18,8 @@ trap 'exit 2' INT TERM HUP
 . "$(dirname -- "$0")/compare.sh"
 
 [ $# -eq 0 ] || die "usage: $0"
-[ "${AIRGAP_DRYRUN:-0}" != "1" ] || die "AIRGAP_DRYRUN=1 reads no cluster, so nothing can be compared"
 refuse_retired_keys
+[ "${AIRGAP_DRYRUN:-0}" != "1" ] || die "AIRGAP_DRYRUN=1 reads no cluster, so nothing can be compared"
 [ -z "${ARGOCD_PROJECT:-}" ] || die "ARGOCD_PROJECT is set: Argo CD keeps the record there and shows its own differences"
 resolve_deploy_inputs
 refuse_nfs_storage

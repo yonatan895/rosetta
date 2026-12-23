@@ -32,8 +32,8 @@ while [ $# -gt 0 ]; do
 done
 [ "$SHOW" = 0 ] || [ -z "$CONFIRM" ] || die "$usage"
 [ "$UNATTENDED" = 0 ] || [ -n "$CONFIRM" ] || die "$usage"
-[ "${AIRGAP_DRYRUN:-0}" != "1" ] || die "AIRGAP_DRYRUN=1 reads no cluster, so there is nothing to compare with: use --show, which changes nothing"
 refuse_retired_keys
+[ "${AIRGAP_DRYRUN:-0}" != "1" ] || die "AIRGAP_DRYRUN=1 reads no cluster, so there is nothing to compare with: use --show, which changes nothing"
 [ -z "${ARGOCD_PROJECT:-}" ] ||
     die "E_APPLY_ARGOCD: ARGOCD_PROJECT is set, and there Argo CD keeps the record that this command compares with. Use sh scripts/tools/run-task.sh airgap:deploy, then sh scripts/airgap/prove.sh"
 

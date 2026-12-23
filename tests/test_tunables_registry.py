@@ -727,9 +727,11 @@ def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_pat
                     "set it in the operator file (airgap.env) or the environment\n"))
     # Every stage, the ones that read no tunable included: none runs without the key.
     stages = sorted(path.name for path in AIRGAP.glob("*.sh")
-                    if "refuse_retired_keys" in path.read_text(encoding="utf-8")
-                    or "enforce_product_rules" in path.read_text(encoding="utf-8"))
-    stages.remove("common.sh")
+                    if any(call in path.read_text(encoding="utf-8")
+                           for call in ("refuse_retired_keys", "enforce_product_rules", "resolve_deploy_inputs")))
+    # Sourced files, and the automatic deploy, which stops at its missing mark before any setting is read.
+    for name in ("common.sh", "preflight.sh", "compare.sh", "auto_deploy.sh"):
+        stages.remove(name)
     assert {"validate.sh", "deploy.sh", "ingest.sh", "generations.sh", "pipeline.sh", "smoke.sh", "pack.sh",
             "load.sh"} <= set(stages)
     entry = tunables.BY_NAME["HTTP_CONNECT_RETRIES"]
@@ -738,8 +740,10 @@ def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_pat
         args = ("list",) if stage == "generations.sh" else ()
         done = _stage(tmp_path, stage, *args, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {entry.name}"})
         # The proof ends every refusal with its own fixed line naming where it stopped.
-        closing = "NOT PROVED: stopped at the inputs (before any check)\n" if stage == "prove.sh" else ""
-        assert (done.returncode, done.stdout, done.stderr) == (1, "", _not_carried(entry) + closing), stage
+        closing = {"prove.sh": "NOT PROVED: stopped at the inputs (before any check)\n",
+                   "drift.sh": "NOT COMPARED: stopped at the inputs\n"}.get(stage, "")
+        code = 2 if stage == "drift.sh" else 1
+        assert (done.returncode, done.stdout, done.stderr) == (code, "", _not_carried(entry) + closing), stage
     # The same key from the environment or the operator file is honoured.
     entry = tunables.BY_NAME["HTTP_CONNECT_RETRIES"]
     text = tunables.shown(sample(entry))
