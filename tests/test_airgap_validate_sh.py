@@ -1557,9 +1557,14 @@ def test_validate_live_refuses_a_plain_checkout_and_passes_with_the_opt_out(tree
 
 def test_checkout_guard_wired_into_all_launch_paths():
     """Includes the writer-key retire_legacy.sh and the key Secret's own script."""
-    for name in ("deploy.sh", "ingest.sh", "validate.sh", "load.sh", "retire_legacy.sh", "qdrant_keys.sh"):
-        text = (REPO / "scripts" / "airgap" / name).read_text()
-        assert "check_checkout_sha" in text, name
+    airgap = REPO / "scripts" / "airgap"
+    for name in ("ingest.sh", "validate.sh", "load.sh", "retire_legacy.sh", "qdrant_keys.sh"):
+        assert "check_checkout_sha" in (airgap / name).read_text(), name
+    # deploy and the commands around it resolve their inputs, this guard included, in one function.
+    inputs = _shell_functions((airgap / "preflight.sh").read_text())["resolve_deploy_inputs"]
+    assert "    check_checkout_sha\n" in inputs
+    for name in ("deploy.sh", "apply.sh", "drift.sh", "auto_deploy.sh"):
+        assert "\nresolve_deploy_inputs\n" in (airgap / name).read_text(), name
 
 
 def test_model_validation_preserves_caller_over_file_precedence(tree):
@@ -2960,6 +2965,10 @@ def test_validate_reaches_every_check_of_the_deploy_preflight():
               **_shell_functions((airgap / "preflight.sh").read_text())}
     assert deploy.count(DEPLOY_FIRST_CHANGE) == 1
     preflight, after = deploy.split(DEPLOY_FIRST_CHANGE)
+    # The first half of the preflight is one function that apply.sh and drift.sh call too: read it in place,
+    # or a check added there alone would pass unseen.
+    assert preflight.count("\nresolve_deploy_inputs\n") == 1
+    preflight = preflight.replace("\nresolve_deploy_inputs\n", "\n" + shared.pop("resolve_deploy_inputs"))
     # The boundary holds: nothing before it changes the cluster.
     for change in ("new-project", "create namespace", "helm upgrade", " delete ", " apply ", "run "):
         assert change not in _shell_code(preflight), change
