@@ -3225,8 +3225,9 @@ number on the page.
 - **Nothing changes** where the two numbers are the same, where the printed number could not be read with certainty
   ([when it is stored](ingest.md#printed-page)), and where the PDF itself names its pages as printed (`p. 1-17`).
 - It needs the rebuild that this release asks for. Until then citations read as before.
-- Saved answers, feedback and exports keep the text they were stored with. When the model repeats a citation from an
-  earlier answer by its PDF page only, it still counts as that passage's citation.
+- Saved answers, feedback and exports keep the text they were stored with. When the model writes a citation with
+  only one of the two pages, it still counts as that passage's citation, and the full text is shown. It does not count
+  when another passage it was given, under the same heading, could be meant too.
 - A client that reads the page out of the citation text must accept the new form. The page fields of a result are unchanged.
 
 There is no key. To go back, run the release before. Nothing is removed from the extension surface.

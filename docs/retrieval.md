@@ -96,7 +96,7 @@ format characters (bidi overrides, zero-width) are dropped, whitespace
 collapses, and the field is bounded (`title` 200, `heading` 400, label 32
 characters; an ellipsis marks a cut). The `SearchHit` fields carry that
 text. A label that is over its bound or carries a comma, a `p.` page
-designation or a doc number is not a plain location: it is served as `""`
+designation, the words `PDF page` or a doc number is not a plain location: it is served as `""`
 and the cite names the physical `PDF n` page instead. Inside the cite only,
 the title and heading also lose any `p.`/`pp.` page designation and any
 IBM doc number other than the hit's own `doc_id` (or its base without the

@@ -154,14 +154,15 @@ def clean_cite_field(value: str, limit: int) -> str:
 def plain_page_label(value: str) -> str:
     """The stored printed label when it is one plain location, else "" (the
     cite then names the physical PDF page). A label that is over the bound
-    or carries a comma, a page designation or a doc number could fabricate a
-    second location in the cite, so it is never cited (issue #998)."""
+    or carries a comma, a page designation, the words "PDF page" or a doc number
+    could fabricate a second location in the cite, so it is never cited (issue #998)."""
     label = clean_cite_field(value, CITE_LABEL_MAX_CHARS + 1)
     if (
         len(label) > CITE_LABEL_MAX_CHARS
         or "," in label
         or "\uff0c" in label
         or _CITE_PAGE_MARK_RE.search(label)
+        or "pdf page" in label.casefold()
         or _CITE_DOCNO_RE.search(label)
     ):
         return ""

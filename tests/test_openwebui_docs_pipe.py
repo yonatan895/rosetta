@@ -1465,11 +1465,12 @@ def real_agent(monkeypatch, servable_representation_gate):
     monkeypatch.setenv("LLM_BASE_URL", "http://llm.internal/v1")
     monkeypatch.setenv("LLM_MODEL_REASONING", "test-reasoning-model")
     searches: list[dict[str, Any]] = []
+    turn = {"supplied": CITE_A, "listed": CITE_A}  # the passage's citation, and what the model lists
 
     def search(_qdrant, _embedder, _collection, query, product=None, version=None,
                *args: Any, **kwargs: Any) -> Any:
         searches.append({"query": query, "product": product, "version": version})
-        hit = SearchHit(chunk_id="abc123", score=0.42, cite=CITE_A, heading="Chapter 2 > IEA500I",
+        hit = SearchHit(chunk_id="abc123", score=0.42, cite=turn["supplied"], heading="Chapter 2 > IEA500I",
                         text=EXCERPT_A, doc_id="SA22-0000-00", title="Synthetic Reference",
                         page_label="1-6", chunk_type="message", product="z/OS", version="3.1",
                         message_ids=("IEA500I",))
@@ -1488,7 +1489,7 @@ def real_agent(monkeypatch, servable_representation_gate):
         async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
             efforts.append(reasoning_effort)
             yield {"type": "token", "delta": "Reissue the command.\n\n", "ttft_ms": 3}
-            yield {"type": "token", "delta": f"Citations:\n- {CITE_A}\n"}
+            yield {"type": "token", "delta": f"Citations:\n- {turn['listed']}\n"}
             yield {"type": "done", "finish_reason": "stop", "ttft_ms": 3,
                    "usage": TokenUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15)}
 
@@ -1508,18 +1509,24 @@ def real_agent(monkeypatch, servable_representation_gate):
 
         transport = httpx.MockTransport(forward)
         transport.efforts = efforts  # type: ignore[attr-defined]  # the effort each model call got
+        transport.turn = turn  # type: ignore[attr-defined]
         yield transport, searches
 
 
-def test_round_trip_through_the_real_agent(real_agent):
+@pytest.mark.parametrize(("supplied", "listed"), [
+    (CITE_A, CITE_A),
+    (CITE_A.replace("1-6", "25 (PDF page 47)"), CITE_A.replace("1-6", "25")),
+], ids=["as-supplied", "printed-page-only"])
+def test_round_trip_through_the_real_agent(real_agent, supplied, listed):
     transport, searches = real_agent
+    transport.turn.update(supplied=supplied, listed=listed)
     content, events = run_pipe(None, transport=transport,
                                user={"id": "u1", "valves": {"product": "z/OS", "version": "3.1"}})
     assert searches == [{"query": QUESTION, "product": "z/OS", "version": "3.1"}]
     # The model's own section is replaced by the agent's validated list.
-    assert content == f"Reissue the command.\n\n**Citations:**\n- {CITE_A}"
+    assert content == f"Reissue the command.\n\n**Citations:**\n- {supplied}"
     (source,) = _sources(events)
-    assert source["source"] == {"name": CITE_A, "id": "SA22-0000-00"}
+    assert source["source"] == {"name": supplied, "id": "SA22-0000-00"}
     assert source["document"] == [EXCERPT_A]
     assert _final_status(events) == "Source-matched · 1 citation"
 

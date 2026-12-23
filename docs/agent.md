@@ -1311,9 +1311,10 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
   dash form, surrounding white space or closing punctuation (`. , ; :`) counts
   as that one, and the supplied string is what is returned
   (`cites.supplied_matcher`). A supplied citation that names
-  [both pages](retrieval.md#both-pages) is also matched by its PDF page alone (`p. PDF 47` or `p. 47`,
-  the text of answers before it named both), unless that number is the printed page of another
-  supplied one; its printed page alone matches nothing. Two such candidates, or any other difference
+  [both pages](retrieval.md#both-pages), `p. 25 (PDF page 47)`, is also matched by either page alone
+  (`p. 25`, a range in full; `p. 47` or `p. PDF 47`, the text of answers before it named both) and by
+  `p. 25 (PDF 47)` or `p. 25, PDF page 47`. Not when the text can mean another supplied citation of the
+  same document, title and heading too: 25 is also that one's PDF page, or both print it. Two such candidates, or any other difference
   (case, heading, page, spacing inside), are rejected and counted as below.
   `cites_repaired` counts the listed lines matched this way; the answer log
   carries it only when it is not 0.
@@ -2482,7 +2483,7 @@ tokens are provisional; terminal events and error states determine completion.
 | Guarantee | What establishes it / what it does not establish |
 |---|---|
 | Supplied evidence | Manifest records excerpts surviving packing and trim; retrieval membership alone is insufficient |
-| Citation eligibility | Allowed cite (exact, or alike but for dash form, surrounding white space and closing punctuation) or mapped bracket index from supplied evidence; not entailment of a claim |
+| Citation eligibility | Allowed cite (exact, or alike but for dash form, surrounding white space and closing punctuation, or [one of its two pages](#5-citation-validation)) or mapped bracket index from supplied evidence; not entailment of a claim |
 | Claim support | Requires the claim to follow from retained source content; valid citation shape/allowlist membership does not prove it |
 | Provisional output | Token deltas may precede validation or failure; never present them as a completed verified answer |
 | Completed answer | Endpoint-specific successful terminal state, not EOF or `[DONE]` alone: an explicit non-null terminal finish and no upstream error/malformed frame are required; chat error frames followed by `[DONE]` still fail |

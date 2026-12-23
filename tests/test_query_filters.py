@@ -881,6 +881,7 @@ def _stored_point(title: str, heading: str, label: str, page_start: int = 5):
         (_CRAFTED_TITLE, "Chapter 2 > IEA500I", _CRAFTED_LABEL),  # crafted title and label
         (_CRAFTED_TITLE, _CRAFTED_TITLE, ""),  # outline-less doc: heading = title
         ("Manual", "Chapter 2 > IEA500I, P. 9-9", "1-6 p. 9-9"),  # case/comma-less variants
+        ("Manual", "Chapter 2 > IEA500I", "1-6 (PDF page 9-9)"),  # a label in the form of both pages
         ("Manual\uff0c p. 9-9 SC23-9999-99", "Chapter 2 > IEA500I", "SC23-9999-99"),
     ],
 )

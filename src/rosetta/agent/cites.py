@@ -111,8 +111,10 @@ _normalize_citation_line = normalize_citation_line
 DASH_FORMS = dict.fromkeys(
     map(ord, "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"), "-")
 _CITE_EDGE = string.whitespace + "\xa0.,;:"
-# A cite that names both pages (retrieve.query.format_citation), dash forms already read as one.
-_BOTH_PAGES_RE = re.compile(r"(?P<lead>.*, p\. )(?P<printed>[0-9-]+) \(PDF page (?P<pdf>[0-9-]+)\)")
+# The two forms of a cite that name a PDF page (retrieve.query.format_citation), dash forms
+# already read as one.
+_PDF_PAGE_RE = re.compile(
+    r"(?P<lead>.*, p\. )(?:(?P<printed>[0-9-]+) \(PDF page (?P<pdf>[0-9-]+)\)|PDF (?P<only>[0-9-]+))")
 
 
 def supplied_matcher(allowed: AbstractSet[str]) -> Callable[[str], str | None]:
@@ -120,10 +122,9 @@ def supplied_matcher(allowed: AbstractSet[str]) -> Callable[[str], str | None]:
     supplied citation it equals once dash forms, surrounding white space and closing punctuation
     are set aside. Two such citations, or any other difference, match nothing.
 
-    A supplied citation that names both pages is also meant by its PDF page alone, `p. PDF 47` or
-    `p. 47`, as an answer cited it before the printed page was shown; not when that number is
-    another supplied citation's printed page. Its printed page alone is not enough: it may be the
-    PDF page of a passage that was not supplied."""
+    A supplied citation that names both pages, `p. 25 (PDF page 47)`, is also meant by either page
+    alone (`p. 25`, `p. 47`, `p. PDF 47`) and by both written another way, unless that text can
+    mean another supplied citation of the same document, title and heading too."""
 
     def form(cite: str) -> str:
         return cite.strip().rstrip(_CITE_EDGE).translate(DASH_FORMS)
@@ -132,12 +133,18 @@ def supplied_matcher(allowed: AbstractSet[str]) -> Callable[[str], str | None]:
     for cite in allowed:
         key = form(cite)
         by_form[key] = None if key in by_form else cite
-    both = {cite: m for key, cite in by_form.items() if cite and (m := _BOTH_PAGES_RE.fullmatch(key))}
-    printed = {m["lead"] + m["printed"] for m in both.values()}
-    for cite, m in both.items():
-        for key in (f"{m['lead']}PDF {m['pdf']}", m["lead"] + m["pdf"]):
-            if key not in printed:
-                by_form.setdefault(key, cite)
+    meant: dict[str, set[str | None]] = {}  # None: a citation the short form is refused for
+    for key, supplied in by_form.items():
+        if (m := _PDF_PAGE_RE.fullmatch(key)) is None:
+            continue
+        if m["only"]:
+            meant.setdefault(m["lead"] + m["only"], set()).add(None)
+            continue
+        printed, pdf = m["printed"], m["pdf"]
+        for page in (printed, pdf, f"PDF {pdf}", f"{printed} (PDF {pdf})", f"{printed}, PDF page {pdf}"):
+            meant.setdefault(m["lead"] + page, set()).add(supplied)
+    for key, cites in meant.items():
+        by_form.setdefault(key, cites.pop() if len(cites) == 1 else None)
 
     def match(candidate: str) -> str | None:
         if candidate in allowed:
