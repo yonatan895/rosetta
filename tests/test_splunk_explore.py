@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 
-from rosetta.gateways import splunk
+from rosetta.gateways import splunk, splunk_draft
 from rosetta.gateways.common import GatewayConfigError
 from rosetta.gateways.splunk_catalogue import catalogue_from_doc
 from rosetta.gateways.splunk_compose import Refused, compose, read_rows
@@ -437,3 +437,74 @@ def test_the_audit_line_holds_names_and_no_value(tmp_path: Path, caplog: pytest.
     assert [(e["form"], e.get("sources"), e.get("fields"), e["decision"]) for e in lines] == [
         ("seen", ["steps"], ["job", "text"], "nothing"), ("unknown", None, None, "request_refused")]
     assert "SECRET" not in caplog.text
+
+
+# --- the operator commands --------------------------------------------------------------------------
+
+
+def _operator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, events: list[dict[str, Any]], indexed: frozenset[str]
+              ) -> FakeSplunkMcp:
+    fake = FakeSplunkMcp()
+
+    def result(query: str) -> dict[str, object]:
+        rows, _ = spl_model.answer(query, events, indexed)
+        return {"content": [], "isError": False, "structuredContent": {"results": rows}}
+
+    fake.result = result
+    for key, value in _agent_env(tmp_path).items():
+        monkeypatch.setenv(key, value)
+    build = splunk.build_gateway
+    monkeypatch.setattr(splunk, "build_gateway", lambda env=None: build(env, transport=fake.transport()))
+    monkeypatch.setattr(splunk_draft, "EXAMPLE_PACE_S", 0)
+    return fake
+
+
+def test_a_drafted_source_is_refused_until_it_is_read_and_then_passes_its_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Kills: a value printed, a user or secret field proposed open, a field called indexed that is not.
+    fields = {"SMF30JBN": "JOBVALUE", "SMF30CPT": "17", "SMF30RUD": "USERVALUE", "PWDHINT": "PWVALUE", "Step.Note": "NOTEVALUE"}
+    events = [{**_step(700 + 60 * n), **fields} for n in range(1200)]
+    _operator(tmp_path, monkeypatch, events, frozenset({"SMF30JBN", "KIND"}))
+    path = tmp_path / "draft.json"
+    assert splunk.main(["--draft-catalogue"]) == 0
+    assert "--index app_test --sourcetype demo:steps" in capsys.readouterr().out
+    argv = ["--draft-catalogue", "--index", "app_test", "--sourcetype", "demo:steps", "--name", "steps"]
+    assert splunk.main(argv) == 0 and not path.exists()
+    assert splunk.main([*argv, "--write", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert "VALUE" not in out
+    assert "job = SMF30JBN: indexed, in 100% of the sample, about 1 values; job or session name (check this)" in out
+    draft = json.loads(path.read_text())
+    source = draft["sources"]["steps"]
+    assert {n: (f["splunk_name"], f["open"], f.get("indexed", False)) for n, f in source["fields"].items()} == {
+        "job": ("SMF30JBN", True, True), "cpu_tcb": ("SMF30CPT", True, False), "user_id": ("SMF30RUD", False, False),
+        "step_note": ("Step.Note", False, False), "kind": ("KIND", True, True)}
+    assert (draft["time_zone"], source["events_per_day"], source["kept_days"]) == ("SITE-2", 1200, 1)
+
+    assert splunk.main(["--check-catalogue", str(path)]) == 1
+    assert "This is still the draft" in capsys.readouterr().out
+    del source["delete_this_line_when_read"]
+    source["check"] = {"field": "job", "value": "JOBVALUE", "earliest": "-1d"}
+    path.write_text(json.dumps(draft))
+    assert splunk.main(["--check-catalogue", str(path), "--run"]) == 0
+    assert "The check found 1200 events" in (out := capsys.readouterr().out) and "VALUE" not in out
+
+
+@pytest.mark.parametrize(("change", "said"), [
+    ({"fields": {"program": {"splunk_name": "PGM", "kind": "name", "open": True, "indexed": True}}},
+     "program: NOT RIGHT, it is not indexed"),
+    ({"events_per_day": 100}, "NOT RIGHT: a search would read much more than its price says."),
+    ({"check": {"field": "program", "value": "NOSUCH", "earliest": "-1d"}}, "NOT RIGHT: no event holds the check's value"),
+])
+def test_the_check_command_names_a_claim_that_splunk_contradicts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], change: dict[str, Any], said: str
+) -> None:
+    source = {"about": "Steps.", "index": "app_test", "select": {"sourcetype": ["demo:steps"]}, "events_per_day": 1200,
+              "kept_days": 30, "fields": {"program": {"splunk_name": "PGM", "kind": "name", "open": True}},
+              "check": {"field": "program", "value": "PGMA", "earliest": "-1d"}, **change}
+    path = tmp_path / "catalogue.json"
+    path.write_text(json.dumps({"time_zone": "UTC0", "sources": {"steps": source}}))
+    _operator(tmp_path, monkeypatch, [_step(700 + 60 * n, PGM="PGMA") for n in range(1200)], frozenset())
+    assert splunk.main(["--check-catalogue", str(path), "--run"]) == 1
+    assert said in capsys.readouterr().out

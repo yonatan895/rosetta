@@ -2404,7 +2404,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Start-up: configuration, then the backend check, then serve. Any
     failure exits non-zero with a fixed reason; the token is never logged.
     `--site-probe` runs the read-only site probe, and `--check-templates` the check of
-    candidate templates (splunk_check.py), instead of serving."""
+    candidate templates (splunk_check.py), `--draft-catalogue` and `--check-catalogue` the two
+    commands for the catalogue of the general search (splunk_draft.py), instead of serving."""
     from rosetta.gateways.common import serve
 
     args = list(sys.argv[1:] if argv is None else argv)
@@ -2415,7 +2416,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             from rosetta.gateways import splunk_check
 
             return splunk_check.main(args)
-        print("splunk gateway: the options are --site-probe and --check-templates", file=sys.stderr)
+        for option, command in (("--draft-catalogue", "draft_main"), ("--check-catalogue", "check_main")):
+            if any(arg.split("=")[0] == option for arg in args):
+                from rosetta.gateways import splunk_draft
+
+                found: int = getattr(splunk_draft, command)(args)
+                return found
+        print("splunk gateway: the options are --site-probe, --check-templates, --draft-catalogue and --check-catalogue",
+              file=sys.stderr)
         return 2
     configure_gateway_logging()
     try:

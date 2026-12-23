@@ -11,10 +11,12 @@ fields written at index time. It is no Splunk: only a real one shows how a real 
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 Event = Mapping[str, Any]
@@ -305,6 +307,8 @@ _FUNCTIONS: dict[str, Callable[..., Expr]] = {
     "match": _of_values(lambda v, pattern: re.search(pattern, _text(v)) is not None),
     "in": _of_values(lambda v, *listed: _text(v) in listed),
     "tonumber": _of_values(_num),
+    # The user's own time zone, here two hours east of UTC.
+    "strftime": _of_values(lambda v, form: datetime.fromtimestamp(v, timezone(timedelta(hours=2))).strftime(form)),
     "floor": _of_values(lambda v: math.floor(_num(v) or 0)),
     "abs": _of_values(lambda v: abs(_num(v) or 0)),
     "substr": _of_values(lambda v, start, length: _text(v)[start - 1:start - 1 + length]),
@@ -435,6 +439,18 @@ def _sort(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return rows[: int(most)]
 
 
+def _fieldsummary(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    for word in ("maxvals", "="):
+        reader.expect(word)
+    reader.next()
+    out = []
+    for name in sorted({k for row in rows for k in row if not k.startswith("_")}):
+        held = [_text(row[name]) for row in rows if name in row]
+        out.append({"field": name, "count": len(held), "distinct_count": len(set(held)),
+                    "numeric_count": sum(_num(h) is not None for h in held), "values": json.dumps(held[:1])})
+    return out
+
+
 def _table(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     names = _names(reader)
     return [{n: row[n] for n in names if n in row} for row in rows]
@@ -452,7 +468,7 @@ def _rename(reader: _Reader, rows: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 
 _COMMANDS = {"where": _where, "eval": _eval, "stats": _stats, "sort": _sort, "table": _table, "head": _head,
-             "rename": _rename}
+             "rename": _rename, "fieldsummary": _fieldsummary}
 
 
 @dataclass
