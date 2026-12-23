@@ -24,8 +24,14 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     exit 0
 fi
 
-if ! $KC -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 - <<'PYEOF'
+_health_rc=0
+$KC -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 - <<'PYEOF' || _health_rc=$?
+import os
 import sys
+from http.client import HTTPConnection, HTTPException
+from socket import SOCK_STREAM, getaddrinfo
+from urllib.parse import urlsplit
+
 import httpx2
 
 try:
@@ -39,8 +45,31 @@ try:
 except Exception as e:
     print(f"healthz probe exception: {e}", file=sys.stderr)
     sys.exit(1)
+
+# Without a key every Qdrant pod must answer 401: each pod is asked by its own address, because the
+# Service picks one of them. A pod that does not answer is not open, but one at least must refuse.
+url, refused = urlsplit(os.environ["QDRANT_URL"]), 0
+try:
+    pods = {found[4][0] for found in getaddrinfo(f"{url.hostname}-headless", url.port, type=SOCK_STREAM)}
+except OSError:
+    pods = set()
+for pod in pods:
+    try:
+        ask = HTTPConnection(pod, url.port, timeout=10)
+        ask.request("GET", "/collections")
+        status = ask.getresponse().status
+    except (OSError, HTTPException):
+        continue
+    if status != 401:
+        print(f"a Qdrant pod answered HTTP {status} to a request without a key", file=sys.stderr)
+        sys.exit(4)
+    refused += 1
+print(f"Qdrant without a key: refused by {refused} of {len(pods)} pods", file=sys.stdout if refused else sys.stderr)
+sys.exit(0 if refused else 4)
 PYEOF
-then
+if [ "$_health_rc" -eq 4 ]; then
+    die "E_QDRANT_OPEN: Qdrant is not proved to refuse a request that carries no key (see above). Any client that reaches it may read and change the corpus: docs/deploy.md#qdrant-operator-secret"
+elif [ "$_health_rc" -ne 0 ]; then
     die "/healthz probe did not report ok — check the printed body: representation reembed_required/pending needs --reingest, legacy needs a new collection (unsupported stored data), unknown means the store is unreachable, otherwise Qdrant/embedder connectivity"
 fi
 

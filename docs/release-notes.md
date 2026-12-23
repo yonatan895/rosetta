@@ -3259,3 +3259,48 @@ number on the page.
 
 There is no key. To go back, follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
 Nothing is removed from the extension surface.
+
+## 2026-12-22 Kept data claims tell Argo CD not to prune or delete them
+
+The claims the chart keeps across an uninstall (`rag-feedback-data`, `openobserve-data`,
+`rag-openwebui-data`, `rag-site-eval`) gain the annotations
+`argocd.argoproj.io/sync-options: Prune=false,Delete=false` and
+`argocd.argoproj.io/compare-options: IgnoreExtraneous`; `rag-site-eval` also gains
+`argocd.argoproj.io/ignore-healthcheck: "true"` ([deploy](deploy.md#deployment-policy)).
+The next deploy adds them to each existing claim in place: no pod restarts, and no claim's size, class,
+binding or data changes. Without Argo CD nothing reads them. There is nothing to set.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 The operator can own the Qdrant key Secret, off by default
+
+- `QDRANT_OPERATOR_SECRET_ENABLED` (operational, default false; `airgap.env` or the environment, not the task
+  command line): with `true` the Qdrant chart renders no Secret and generates no key, and Qdrant reads both keys
+  from the Secret `<release>-apikey` that you made. The name and the data keys are the same as before.
+- `scripts/airgap/qdrant_keys.sh` makes that Secret (`create`), keeps the one a running namespace already has
+  with the same keys (`adopt`), and replaces both keys (`rotate`). `create` and `rotate` print the restart order.
+  The Secret always holds the chart's own `local.yaml` too, so no pod restarts without a key.
+- To try it in a namespace that runs: `sh scripts/airgap/qdrant_keys.sh adopt`, set the key, `airgap:validate`,
+  `airgap:deploy`. Qdrant restarts once with the same keys. Without `adopt` both refuse before any change, because
+  Helm would delete the Secret.
+- With the key unset nothing changes: the same chart values and the same render.
+- With the key set or not, `airgap:smoke` (and so `airgap:pipeline` and `airgap:prove`) now asks every Qdrant pod
+  for its collections without a key. It fails with `E_QDRANT_OPEN` when a pod answers anything but 401, or no pod
+  answers, and prints one new line when they refuse.
+- Going back: remove the key and deploy; the keys stay ([deploy](deploy.md#qdrant-operator-secret)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 A development namespace can be deployed through the platform's Argo CD, off by default
+
+- `ARGOCD_PROJECT` (rollout, unset by default; `airgap.env` or the environment, not the task command line): with the
+  platform's project name, `airgap:deploy` hands both charts to Argo CD as the Application `rosetta` in place of the
+  two Helm upgrades. The command, its checks and its waits stay the same. A first version, for a new development
+  namespace only; it needs `QDRANT_OPERATOR_SECRET_ENABLED=true`.
+- Each bundle gains `charts-image.tar` (about 0.5 MB): the charts of that commit as one OCI artifact, in the signed
+  MANIFEST (`charts_digest`, `charts_config_digest`). `airgap:load` pushes it, to the new registry repository
+  `rosetta-charts`, only while the key is set.
+- With the key unset nothing changes: the same render, the same Helm commands, the same images loaded.
+- To try it, and the way back to Helm: [deploy](deploy.md#argo-cd).
+
+Nothing is removed from the extension surface.

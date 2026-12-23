@@ -123,6 +123,9 @@ Five checks run in this order and the first failure stops the run:
   3600` on a projected service-account token (the lifetime when none is given); and an empty
   value (`""`, `false`, `[]`) equals an absent one, since the API server does not store it.
   The list is `CLUSTER_ADDED` in `check_agent_rollout.py`.
+  With [`ARGOCD_PROJECT`](#argo-cd) there is no Helm record. The Application `rosetta` must then be
+  in sync at the signed charts digest, and the same comparison runs for every Deployment and
+  StatefulSet against the manifest Argo CD recorded on it.
 - **A check that cannot run fails.** No packed MANIFEST, no agent pod, a listing that is cut
   short, a Helm record that cannot be read and a smoke that skipped its search (nothing
   ingested yet) each end the run non-zero.
@@ -204,7 +207,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
 - Operator booleans `CONTEXTUAL_EMBED_ENABLED`,
   `INGEST_REINGEST`, `INGEST_AUTHORIZE_FROM_CATALOG`,
   `CHAT_FOLLOWUP_ANCHOR_ENABLED`, `LLM_STREAM`,
-  `FEEDBACK_ENABLED`, `OPENWEBUI_ENABLED`, `ANSWER_CODING_MODE_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SELECT_ENABLED` and `ANSWER_EXPAND_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SPL_MODE_ENABLED` (unset keeps the pod's **false** default), `CHAT_IMAGES_ENABLED` and `AGENT_NETWORK_POLICY` (default **true**, as are `OPENWEBUI_ENABLED` and `CHAT_FOLLOWUP_ANCHOR_ENABLED`)
+  `QDRANT_OPERATOR_SECRET_ENABLED`, `FEEDBACK_ENABLED`, `OPENWEBUI_ENABLED`, `ANSWER_CODING_MODE_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SELECT_ENABLED` and `ANSWER_EXPAND_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SPL_MODE_ENABLED` (unset keeps the pod's **false** default), `CHAT_IMAGES_ENABLED` and `AGENT_NETWORK_POLICY` (default **true**, as are `OPENWEBUI_ENABLED` and `CHAT_FOLLOWUP_ANCHOR_ENABLED`)
   accept only `true/1/yes` or `false/0/no` (any case; unset keeps the
   default).
   `validate.sh` rejects any other value before the pipeline pushes
@@ -872,10 +875,108 @@ Compatibility and lifecycle decisions:
   probe: the old key must 401 while the corpus (PVC-backed points) is
   untouched. Do not render with `helm template --dry-run` and apply the
   result: without cluster access the chart's Secret lookup misses and
-  every render mints fresh random keys. In a namespace under Argo CD
-  ([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) D4, proposed)
-  the chart renders no key Secret: a bastion task creates and rotates it,
-  followed by an explicit restart.
+  every render mints fresh random keys. With
+  [the operator's own key Secret](#qdrant-operator-secret) none of this
+  paragraph applies. Never put a `<release>-apikey` in place by hand
+  without its third data key, `local.yaml`: a pod in the chart's form reads
+  only that one, and starts without authentication when it is missing.
+
+<a id="qdrant-operator-secret"></a>
+**Qdrant keys the operator owns (`QDRANT_OPERATOR_SECRET_ENABLED`, default false).**
+With `true` the Qdrant chart renders no Secret and generates no key: every render of one release and
+configuration is the same bytes, which a deploy tool that only renders the chart needs
+([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) D4). Qdrant reads both keys from the same Secret and
+data keys as before (`charts/qdrant-operator-secret.values.yaml`), so the agent, ingest and the operator scripts
+do not change. Set it in `airgap.env` and leave it there: it is a fact of the namespace, and the task command
+line refuses it. `scripts/airgap/qdrant_keys.sh` owns the Secret; it shows no key, and runs only from a verified
+release like `airgap:deploy`.
+
+The Secret always holds three data keys: `api-key`, `read-only-api-key` and `local.yaml`, the chart's own copy of
+both. A Qdrant pod in the operator's form reads the first two; a pod in the chart's form reads only `local.yaml`, and
+runs without authentication when that is missing. So the same Secret serves both forms, and a pod that restarts at any
+moment, also in a switch that stalled half way, asks for a key.
+
+- **New namespace, or a Secret that was lost:** `sh scripts/airgap/qdrant_keys.sh create`, set the key, deploy.
+  `create` never overwrites a Secret. Where Qdrant already runs, follow the restart order it prints.
+- **Namespace that already runs, same keys:** `sh scripts/airgap/qdrant_keys.sh adopt`, set the key,
+  `airgap:validate`, `airgap:deploy`. Helm deletes an object that leaves its release unless the live object says
+  `helm.sh/resource-policy: keep`; `adopt` writes that and nothing else. `airgap:validate` and `airgap:deploy`
+  refuse, before any change, a Secret that is absent, lacks one of the three data keys or does not say keep.
+  Qdrant restarts once, pod by pod.
+- **Rotation:** in a maintenance window, `sh scripts/airgap/qdrant_keys.sh rotate --confirm <release>-apikey`, then
+  the order it prints: no ingest or evaluation Job runs; restart Qdrant and wait; restart the agent and wait; smoke.
+  Nothing restarts by itself, and searches can fail between the two restarts. Then probe an old key: it must 401.
+  It works in either form, and also repairs a Secret that lacks a data key.
+- **The proof:** `airgap:smoke` asks every Qdrant pod for its collections without a key, and fails with
+  `E_QDRANT_OPEN` when one answers anything but 401, or none answers. It does so with the key set or not.
+- **Another writer of the Secret** (a vault, for example) keeps the name, all three data keys and the annotation.
+- **Going back,** also to a release that does not know the key: remove the key and deploy. The keys stay. A Secret
+  that `create` made is not Helm's, and Helm refuses it before it changes anything; hand it over first:
+  `oc -n $NAMESPACE label secret <release>-apikey app.kubernetes.io/managed-by=Helm` and
+  `oc -n $NAMESPACE annotate secret <release>-apikey meta.helm.sh/release-name=<release> meta.helm.sh/release-namespace=$NAMESPACE`.
+  Do not use `helm rollback` after a rotation: a revision in the chart's form stores the keys of its time.
+  `helm uninstall` in the chart's form deletes the Secret, also after `adopt`.
+
+<a id="argo-cd"></a>
+**Apply through the platform's Argo CD (`ARGOCD_PROJECT`, unset by default).** A first version, for a new development
+namespace only ([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md), amendment of 2026-12-22). With the
+project's name set, `airgap:deploy` stays the one command. It makes every check and both renders as before; in
+place of the two `helm upgrade` commands it applies the Application `rosetta` in `NAMESPACE`, asks Argo CD for
+one sync with prune, and waits at most 600 s for the answer. Rollout waits, image checks, provisioning and smoke
+follow unchanged. You get one view of every deployed object and of any difference from the release; no step of
+the deploy goes away. Unset, nothing differs: the same Helm commands and no new registry repository.
+
+- **What is applied.** Both charts come from `<INTERNAL_REGISTRY>/rosetta-charts` at the digest the signed MANIFEST
+  records. The artifact (`charts-image.tar`, about 0.5 MB) is built from the committed charts when a release is
+  packed, and `airgap:load` pushes it only while the key is set. The values file goes into the Application as text
+  and each Helm flag as the field of the same meaning.
+- **Way in, a new namespace:** `sh scripts/airgap/qdrant_keys.sh create`; set `QDRANT_OPERATOR_SECRET_ENABLED=true` and
+  `ARGOCD_PROJECT` in `airgap.env` and leave them there; then `airgap:load`, `airgap:validate`, `airgap:deploy`.
+- **It refuses,** before any change: a render in which the chart makes the Qdrant keys (`E_ARGOCD_KEYS`), a namespace
+  name over 55 characters (`E_ARGOCD_NAMESPACE`), Applications it cannot read (`E_ARGOCD_UNREADABLE`), a checkout
+  that is no packed release (`E_ARGOCD_RELEASE`), an Application `rosetta` that deploys something else, and one whose
+  sync still runs. A deploy without the key refuses a namespace whose objects Argo CD deploys.
+- **When the sync fails** (`E_ARGOCD_SYNC`) or does not end (`E_ARGOCD_TIMEOUT`), the message names the failing objects
+  in Argo CD's words. "Argo CD has not started this sync" means that it does not watch the namespace, or that the
+  project does not allow it.
+- **Between deploys** nothing syncs by itself. Argo CD shows a changed or deleted object as out of sync; the next
+  deploy repairs it. It does not show an environment variable that was only added: `prove.sh` finds that, on every
+  workload. Whoever may edit Applications in the namespace can point this one at other charts until the next
+  deploy; Argo CD checks no signature here. Limit that right to the operators.
+- **Switching a feature off** removes its objects; a kept data claim stays.
+- **Rollback:** the previous release's own `airgap:deploy`, with the same two keys. A release that does not know
+  `ARGOCD_PROJECT` needs the way back first.
+- **Way back to Helm**, from the workspace. The pods keep running, and volumes and keys stay. If the first command
+  prints a finalizer, stop: with one, a deletion can take the objects with it. The block may be run again.
+  Leave `,servicemonitor` out of `kinds` only if no deploy of this namespace ever had `METRICS_ENABLED=true`.
+
+  ```sh
+  : "${NAMESPACE:?set it as in airgap.env}" "${QDRANT_RELEASE:?set it as in airgap.env}"
+  K="oc -n $NAMESPACE"; mine="app.kubernetes.io/instance=${NAMESPACE}_rosetta"
+  kinds=networkpolicy,service,configmap,serviceaccount,persistentvolumeclaim,deployment,statefulset,cronjob,poddisruptionbudget,route,servicemonitor
+  $K get applications.argoproj.io/rosetta -o 'jsonpath={.metadata.finalizers}'
+  $K delete applications.argoproj.io/rosetta --cascade=orphan
+  $K annotate $kinds -l "$mine,helm.sh/chart" --overwrite \
+    "meta.helm.sh/release-name=$QDRANT_RELEASE" "meta.helm.sh/release-namespace=$NAMESPACE"
+  $K label $kinds -l "$mine" app.kubernetes.io/instance-
+  # Makes Helm the owner of the fields Argo CD wrote; without it a later deploy that changes one stops on a conflict:
+  $K get $kinds -o json --show-managed-fields | python3 -I scripts/airgap/argocd_application.py handover |
+    while read -r object patch; do $K patch "$object" --type=merge -p "$patch"; done
+  # Only when `helm -n $NAMESPACE list` does not show the Qdrant release (Helm never installed it here):
+  $K delete "statefulset/$QDRANT_RELEASE" --cascade=orphan
+  ```
+
+  Then remove `ARGOCD_PROJECT`, keep `QDRANT_OPERATOR_SECRET_ENABLED=true`, and run `airgap:deploy`. The last command
+  deletes only the StatefulSet object: Helm cannot take it over from Argo CD, creates it again, and it adopts the
+  running pods. If that deploy refuses with "deployed by Argo CD", it changed nothing: the message names an object whose
+  kind was left out. Run the block again with that kind ("not found" for the Application and the StatefulSet is
+  expected), then `airgap:deploy`. If the last command ran, nothing recreates a deleted Qdrant pod until that deploy succeeds.
+
+Questions for the platform team before the first use: does the instance watch Applications in this namespace,
+and under which project; does the project allow `oci://` sources from the site registry, and with which credential
+and CA; does it add automated sync, self-heal or a finalizer; may its ServiceAccount in the namespace update and
+delete every kind the charts render; who else may edit Applications there; does it track objects by label.
+
 The published-bundle Kind lifecycle lane uses the same chart and values
 mapper for A/A/B/failed rollout/recovery A/B/redeploy A. It checks admitted
 fault injection, serving smoke and PVC identities. Independent rendered behavior
@@ -1028,7 +1129,7 @@ checksums **after**.
   archive's image config before any push. Deploy and ingest repeat the registry
   read-back and render by digest (see the image identity section below).
 - Executing-checkout guard (`common.sh::check_checkout_sha`, run by load,
-  deploy, ingest, validate, `prove.sh` and `retire_legacy.sh`, before any cluster or
+  deploy, ingest, validate, `prove.sh`, `retire_legacy.sh` and `qdrant_keys.sh`, before any cluster or
   Qdrant contact). Outside dry-run the checkout must be a
   verified signed release (ADR-0009 §1): a packed MANIFEST must be
   reachable, and:
@@ -2612,7 +2713,15 @@ protection remains the platform's responsibility.
 
 Preserve separate CI/prod Qdrant values and sizing. CI synthetic hash jobs never become
 prod ingest; production has no EMBED_MODE key, RWO block data/work storage,
-read-only caller corpus and three agent replicas. Qdrant chart IDs are explicitly
+read-only caller corpus and three agent replicas. Every data claim the chart keeps
+(`helm.sh/resource-policy: keep`) also carries
+`argocd.argoproj.io/sync-options: Prune=false,Delete=false`: Argo CD honours the keep
+policy when an Application is deleted, not when a sync prunes
+([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) D3); and
+`argocd.argoproj.io/compare-options: IgnoreExtraneous`, so a kept claim whose feature is off
+does not hold the Application OutOfSync. The evaluation claim is also out of the health check
+(`argocd.argoproj.io/ignore-healthcheck: "true"`): on a class that binds at first use it stays
+Pending until the first night. Without Argo CD nothing reads them. Qdrant chart IDs are explicitly
 null; OpenObserve uses project-assigned IDs and `Recreate` for its single local-mode writer.
 Agent and ingest image roots (source and baked BM25 snapshot included) are
 read-only; only `/tmp` and ingest's existing `/work` mount accept writes.

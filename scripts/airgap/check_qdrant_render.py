@@ -3,7 +3,8 @@
 
 No Ingress/Route, only ClusterIP or headless Services, no host networking, a chart API-key Secret
 with writer and read-only keys, non-privileged read-only-root containers on the verified image.
-Usage: check_qdrant_render.py IMAGE_PREFIX [RELEASE] < rendered.yaml (exit 0 = accepted)."""
+With KEY_SECRET (the operator owns the keys) no Secret at all, and Qdrant reads both keys from it.
+Usage: check_qdrant_render.py IMAGE_PREFIX [RELEASE [KEY_SECRET]] < rendered.yaml (exit 0 = accepted)."""
 from __future__ import annotations
 
 import sys
@@ -11,6 +12,7 @@ import sys
 import yaml
 
 PODS = ("StatefulSet", "Deployment", "DaemonSet", "Job", "Pod")
+KEY_ENV = {"QDRANT__SERVICE__API_KEY": "api-key", "QDRANT__SERVICE__READ_ONLY_API_KEY": "read-only-api-key"}
 
 
 def _container_problems(container: dict, pod: dict) -> list[str]:
@@ -35,7 +37,25 @@ def _container_problems(container: dict, pod: dict) -> list[str]:
     return found
 
 
-def problems(docs: list[dict], image_prefix: str, release: str = "") -> list[str]:
+def _key_problems(docs: list[dict], key_secret: str) -> list[str]:
+    secrets = [d for d in docs if d.get("kind") == "Secret"]
+    if not key_secret:
+        chart = [s for s in secrets if str(s.get("metadata", {}).get("name", "")).endswith("-apikey")]
+        if any({"api-key", "read-only-api-key"} <= set(s.get("data") or s.get("stringData") or {}) for s in chart):
+            return []
+        return ["the API-key Secret (api-key, read-only-api-key) is missing"]
+    found = ["a Secret is rendered, but the operator owns the key Secret"] if secrets else []
+    want = [{"name": name, "valueFrom": {"secretKeyRef": {"name": key_secret, "key": key}}}
+            for name, key in KEY_ENV.items()]
+    servers = [c for d in docs if d.get("kind") == "StatefulSet"
+               for c in d["spec"]["template"]["spec"]["containers"] if c.get("name") == "qdrant"]
+    # Exactly these entries, each once: a later duplicate would win, and an optional one starts open.
+    if not servers or any([e for e in c.get("env") or [] if e.get("name") in KEY_ENV] != want for c in servers):
+        found.append(f"Qdrant does not read both keys from Secret {key_secret}")
+    return found
+
+
+def problems(docs: list[dict], image_prefix: str, release: str = "", key_secret: str = "") -> list[str]:
     found: list[str] = []
     kinds = [d.get("kind") for d in docs]
     if any(k in ("Ingress", "Route") for k in kinds):
@@ -45,9 +65,7 @@ def problems(docs: list[dict], image_prefix: str, release: str = "") -> list[str
     for doc in docs:
         if doc.get("kind") == "Service" and (doc.get("spec") or {}).get("type", "ClusterIP") != "ClusterIP":
             found.append("a Service is not ClusterIP")
-    secrets = [d for d in docs if d.get("kind") == "Secret" and str(d.get("metadata", {}).get("name", "")).endswith("-apikey")]
-    if not any({"api-key", "read-only-api-key"} <= set(s.get("data") or s.get("stringData") or {}) for s in secrets):
-        found.append("the API-key Secret (api-key, read-only-api-key) is missing")
+    found += _key_problems(docs, key_secret)
     own_accounts = {release, f"{release}-qdrant"} if release else None
     for doc in docs:
         if doc.get("kind") == "ServiceAccount" and own_accounts is not None \
@@ -81,7 +99,7 @@ def main(argv: list[str]) -> int:
     except yaml.YAMLError:
         print("FAIL: rendered Qdrant manifest is not valid YAML", file=sys.stderr)
         return 2
-    found = problems(docs, argv[1] if len(argv) > 1 else "", argv[2] if len(argv) > 2 else "")
+    found = problems(docs, *argv[1:4]) if len(argv) > 1 else problems(docs, "")
     for item in found:
         print(f"FAIL: rendered Qdrant release refused: {item}", file=sys.stderr)
     return 1 if found else 0

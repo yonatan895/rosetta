@@ -1,8 +1,14 @@
 # ADR-0016: Deployment through the platform's Argo CD, pinned to the signed release commit
 
 - **Status:** deferred (withdrawn from delivery path, 2026-12-08 / 2026-12-12;
-  confirmed 2026-12-19). Originally proposed; never accepted onto the delivery
-  path.
+  confirmed 2026-12-19), except for the amendment of 2026-12-22 below. The
+  D6 flow was never accepted onto the delivery path.
+  **Amendment ACCEPTED 2026-12-22 (maintainer's decision), for a new
+  development namespace only:** `airgap:deploy` can hand its apply to Argo CD,
+  off by default. "Amendment (2026-12-22)" at the end is the design in force;
+  it replaces D2, D6, the prune rule of D3, the release rollback of D8 and
+  maintainer decisions 1 and 3. Helm stays the default and the path of every
+  other namespace.
   Amendment 2026-12-08 (maintainer's decision): this record stays off the
   delivery path; the delivery decisions in ADR-0009 do not depend on it.
   Amendment 2026-12-12 (maintainer's decision): a reopening of the pilot was
@@ -11,7 +17,8 @@
   Prerequisite pull requests are listed in D11. The coordinator's recommendation (central controller, one set of Applications
   per namespace, manual sync, prune off, pilot on a new namespace) was
   accepted in principle on 2026-11-25. Maintainer decisions 2026-11-25:
-  1. **Where deployed settings live (D6).** Each Application's
+  1. *(Replaced 2026-12-22, P3: `airgap.env` stays the one record.)*
+     **Where deployed settings live (D6).** Each Application's
      `targetRevision` is pinned to the signed release commit already in the
      fork, and the per-namespace settings live in the Application spec. The
      Application manifests themselves are kept as non-secret site
@@ -25,7 +32,8 @@
      enforce commit-signature verification stays an open site question
      (input 10). Production
      adoption needs that question answered (D10).
-  3. **The vendored Qdrant chart** is also kept as an unpacked directory
+  3. *(Replaced 2026-12-22, P3: the charts artifact holds it unpacked.)*
+     **The vendored Qdrant chart** is also kept as an unpacked directory
      beside the archive, in its own prerequisite pull request, with a check
      that the directory is byte-identical to the archive's contents (D11
      item 1).
@@ -175,7 +183,8 @@ source read for this record.
      tools namespace (D9), with annotation tracking and no Route. It is
      recorded, not approved (maintainer decision 7): it needs a new
      maintainer decision first, because of the standing credential.
-2. **D2, two Applications per namespace, no app-of-apps.** Each deployment
+2. **D2, two Applications per namespace, no app-of-apps.** *(Replaced
+   2026-12-22 by P2: one Application, `rosetta`, with two sources.)* Each deployment
    namespace holds Applications `mfr-qdrant` and `mfr-app`, created in that
    namespace.
    - `spec.source.helm.releaseName` is today's release name
@@ -219,7 +228,8 @@ source read for this record.
      metadata of a live Argo-managed object. Staging collections, aliases and
      snapshots are Qdrant state, not Kubernetes objects, and are invisible to
      Argo CD.
-   - **Prune and delete.** Pilot: automated sync off, self-heal off, prune
+   - **Prune and delete.** *(Replaced 2026-12-22 by P4: a sync that a deploy
+     requests prunes; nothing else syncs.)* Pilot: automated sync off, self-heal off, prune
      off, and no `resources-finalizer` on either Application, so deleting an
      Application deletes nothing it deployed. Prune off is not neutral: Helm
      removes objects a release drops, and `deploy.sh` removes a disabled or
@@ -283,7 +293,8 @@ source read for this record.
    - With a three-way diff most server defaults produce no difference (A3),
      so the expected list is short.
 6. **D6, the signed bundle stays the gate; Argo CD is pinned to the signed
-   commit; the Application manifests are site configuration.**
+   commit; the Application manifests are site configuration.** *(Replaced
+   2026-12-22 by P1 and P3. What it says of a weaker gate still holds: G1.)*
    `targetRevision` of both Applications is the full 40-hex **MANIFEST sha**
    of the verified bundle, never a branch or a tag.
    - That commit is in the fork's history after the release import (ADR-0009
@@ -396,7 +407,8 @@ source read for this record.
      CD writes only when an operator syncs.
    - A day-2 task never edits an Argo-managed object. A change to one goes
      through site configuration and a new prepare.
-   - **Release rollback** is the same flow from the previous release's retained
+   - *(Replaced 2026-12-22 by P7: the previous release's `airgap:deploy`.)*
+     **Release rollback** is the same flow from the previous release's retained
      workspace (ADR-0009 §5 step 7): its MANIFEST sha and its values, with
      its manifests committed back to `gap/config/` by D6's step 5. Argo
      CD's own history rollback is not used, because it skips the prepare and
@@ -719,6 +731,155 @@ path could be deleted everywhere.
     bastion to the fork's merge request (D6 step 5), for example a copy
     through the operator's session. ADR-0009 §2 names none; if the route
     needs a new egress or credential, it is an ADR-0009 §2 amendment.
+
+## Amendment (2026-12-22): `airgap:deploy` hands its apply to Argo CD
+
+- **Status:** ACCEPTED by the maintainer on 2026-12-22 for a new development
+  namespace, off by default. `airgap:deploy` with Helm stays the default and
+  the only path everywhere else; production needs its own decision (G1).
+- **A first version, to learn how it works.** Two things are strict already:
+  with the key unset nothing changes, and no path loses data, keys or
+  volumes. The rest may be rough; what the first weeks show decides the
+  second version.
+- **Context:** the D6 flow was withdrawn because it needs more commands,
+  decisions and records than one deploy does today. Argo CD can do less than
+  D6 asks and still be useful: apply the release and show it.
+- **Retirement rule:** two apply paths are a cost, so this ends one way or the
+  other. If nobody uses the view after a few releases, the mode is deleted. If
+  every namespace has moved, the Helm path is deleted.
+
+**Decision.**
+
+- **P1, one command.** The operator runs `airgap:deploy` as before. Every
+  check before the apply is unchanged. In place of the two Helm upgrades the
+  script applies one Application, requests one sync, waits at most ten minutes
+  for its answer, and then runs its unchanged rollout waits, image checks and
+  provisioning. No Argo CD login, command line or button is needed.
+- **P2, one Application, two sources (replaces D2).** The Application
+  `rosetta` lives in the deployment namespace. Its sources are the Qdrant
+  chart and our chart, with today's Helm release names. The Helm path does not
+  wait between its two upgrades either, so no order is lost. The Application
+  carries Helm's own inputs: the values file as text, so its nulls survive
+  (A10), and each flag as the field of the same meaning. There is no second
+  mapper.
+- **P3, pinned by content (replaces D6 and maintainer decisions 1 and 3).** The
+  charts are one OCI artifact, built from the committed charts when a release
+  is packed: a member of the signed bundle, listed in SHA256SUMS, with its
+  digest in the signed MANIFEST. `airgap:load` pushes it only for a namespace
+  that uses the mode. Both sources name that digest, and the deploy fails
+  unless the sync reports it with the sources it applied. The artifact holds
+  the vendored Qdrant chart unpacked, so the repository keeps only the
+  untouched archive. Its bytes depend on the commit alone, so a gap release
+  builds it again for its own commit. Nobody commits or carries an Application
+  manifest: `airgap.env` stays the one record of a namespace's settings.
+- **P4, a sync only applies (replaces the prune rule of D3).** Each sync is
+  requested by a deploy, with prune. There is no automated sync, self-heal,
+  wave, hook, `PruneLast` or `resources-finalizer`. `PruneLast` waits for
+  every object to be healthy, and a claim that no pod has used yet never is.
+  Kept claims carry `Prune=false,Delete=false`, and also `IgnoreExtraneous`,
+  so that a claim whose feature is off does not leave the Application out of
+  sync. The Qdrant claims never carry the tracking label (A8).
+- **P5, one writer.** Without the mode, `airgap:deploy` refuses objects that
+  carry Argo CD's tracking label. With it, it refuses an Application
+  `rosetta` that deploys something else, and one whose sync is running. Helm's
+  release records of a moved namespace stay: nothing reads them while the
+  Application exists.
+- **P6, moving a namespace.** Not accepted for an existing namespace; the
+  steps are proven so that the mode can be left. The way in: deploy the
+  release with Helm and the operator's own Qdrant key Secret (D4), then select
+  Argo CD and deploy the same release again. With the same release on both
+  sides nothing is dropped at the move; Argo CD would not remove such an
+  object, because it never labelled it. The way back is in
+  [`docs/deploy.md`](../deploy.md#argo-cd).
+- **P7, rollback (narrows D8).** The previous release's own `airgap:deploy`,
+  as today. A release without this mode needs the way back first.
+- **P8, one new key.** `ARGOCD_PROJECT`, the platform's project name, selects
+  the mode; unset means Helm. No value we have can supply the name, and the
+  registry address is already in `airgap.env`.
+
+**Observed** on a disposable cluster (Kubernetes 1.33, Argo CD 3.1.16, label
+tracking, sync impersonation, the Application outside Argo CD's namespace),
+with synthetic data and a mock model endpoint: first the trial, then the built
+mode with a bundle signed by a test key, loaded into a registry that needs a
+credential, and the operator's own Qdrant key Secret. It was not OpenShift.
+
+| Case | Result |
+|---|---|
+| Render, Argo CD's Helm 3.18 against the pinned Helm 4.3 (A6) | All 23 objects equal, Open WebUI included |
+| First sync | NetworkPolicies before workloads (A9) |
+| Second deploy, nothing changed | No object, pod, volume or key changed |
+| Changed value; feature switched off | Applied; its workload removed, its claim kept |
+| Release missing at the source | The deploy fails at the apply; no workload changed |
+| Image that cannot be pulled | The deploy fails at the rollout wait; the old agent pods still answer |
+| Rollback to the previous release | Good; same volumes and keys |
+| Change by hand to a declared field; deleted object | Shown as out of sync; the next deploy repairs it |
+| **Environment variable added by hand** | **Not shown and not repaired by Argo CD;** `prove.sh` finds it on every workload |
+| Application deleted | Nothing else changes; the next deploy makes it again |
+| Application deleted with cascade | Every workload is removed; all volumes and the Qdrant key Secret stay; the next deploy restores service |
+| Namespace installed by Helm | Moved with the same volumes and keys; every workload restarted once |
+| Ingest, generation list; Pipe and prompts (in the trial only) | Work, and leave the Application in sync |
+| Disposing of an old generation | The agent is stopped and restored; Argo CD does not interfere |
+| Application pointed at another release's charts | `prove.sh` refuses; the next deploy sets it back |
+| Wrong project; no registry credential | The deploy fails within a minute, with Argo CD's own reason |
+| Way back to Helm, namespace born here or installed by Helm | Good; no pod restarted, same volumes and keys |
+
+**The count,** by the rules of "The count that withdrew the pilot":
+
+| | Helm | D6 | This amendment |
+|---|---|---|---|
+| Commands that write to the cluster | 1 | 4 + N | 1 |
+| State records written or read | 4 | 7 | 4 (the Application replaces Helm's records) |
+| Files the operator edits or carries | 1 | 4 | 1 |
+| Points where a person must decide | 2 | 9 + N | 2 |
+| Places one value is written twice | 1 | 3 | 1 |
+
+The count does not show these costs: a second apply path until the retirement
+rule ends one; one more artifact in each release; a controller, its Helm and
+its project, which the platform owns and can change without us.
+
+**What the operator gains:** one view of every deployed object, with its
+revision and any difference from the release. **What stays on the bastion:**
+verification, image loading, Secrets, configuration, every check, provisioning,
+ingest and day-2 work. No step of the deploy goes away.
+
+**Guarantees that change.**
+
+- *G1, stated plainly.* The bastion verifies the signature, and the digest in
+  the Application binds what Argo CD applies to that verified release. Argo CD
+  itself checks no signature here: in version 3.1 signature enforcement exists
+  for Git sources only, and this source is an OCI artifact. The one control on
+  what is applied between two deploys is therefore **who may edit Applications
+  in the namespace**: such a person can point the Application at other charts.
+  The next deploy sets it back and `prove.sh` refuses it; nothing prevents it
+  before. That is accepted for a development namespace. For production it is
+  open.
+- *G2* now rests on the claim annotations and on the tracking value, no longer
+  on prune being off. Deleting the Application with cascade stops the service
+  but keeps the data.
+
+**Site inputs.** 1 and 13 are answered; the record is kept outside this
+repository. 10 is answered by the product for this source (G1). 2, 5 and 11
+stand; 3, 4 and 12 fall away. New questions:
+
+13. May the project use an `oci://` source, and can the central instance read
+    the site registry: which credential, and does it trust the registry's
+    certificate?
+14. Does the platform add automated sync, self-heal, sync windows or a
+    finalizer to tenant Applications?
+15. May the client SA update and delete every kind our charts render, and does
+    the instance exclude or ignore any of them?
+
+**Rejected.**
+
+- *Two Applications with an order between them:* a second sync and a second
+  wait for an order the Helm path does not have.
+- *Automated sync and self-heal:* a change would no longer follow a verified
+  deploy, and repairs would hide who changed what.
+- *Committed Application manifests:* a second copy of `airgap.env` and a merge
+  request for each deploy.
+- *The fork at the MANIFEST sha as the source:* it needs the release imported
+  first and an unpacked copy of the Qdrant chart in the tree. It would allow
+  signature enforcement, so it is the option to reopen for production.
 
 [argo-3.1-helm]: https://argo-cd.readthedocs.io/en/release-3.1/user-guide/helm/
 [argo-3.1-sync]: https://argo-cd.readthedocs.io/en/release-3.1/user-guide/sync-options/

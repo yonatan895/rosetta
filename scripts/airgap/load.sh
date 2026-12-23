@@ -47,6 +47,7 @@ esac
 # a failed signature.
 OPENWEBUI_TAR=""
 OPENWEBUI_PROXY_TAR=""
+CHARTS_TAR=""
 SUMS_REFUSED=0
 LISTED_MEMBERS=" "
 if [ -f "$ARTDIR/SHA256SUMS" ]; then
@@ -56,6 +57,8 @@ if [ -f "$ARTDIR/SHA256SUMS" ]; then
         case "$member" in
             openwebui-image.tar) OPENWEBUI_TAR=$member ;;
             openwebui-proxy-image.tar) OPENWEBUI_PROXY_TAR=$member ;;
+            # Pushed for ARGOCD_PROJECT only: without it load needs no new registry repository.
+            charts-image.tar) [ -z "${ARGOCD_PROJECT:-}" ] || CHARTS_TAR=$member ;;
         esac
     done
 elif [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
@@ -68,6 +71,7 @@ refuse_sums() {
 LOADED_COUNT=5
 [ -n "$OPENWEBUI_TAR" ] && LOADED_COUNT=$((LOADED_COUNT + 1))
 [ -n "$OPENWEBUI_PROXY_TAR" ] && LOADED_COUNT=$((LOADED_COUNT + 1))
+[ -n "$CHARTS_TAR" ] && LOADED_COUNT=$((LOADED_COUNT + 1))
 
 if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     [ "$SUMS_REFUSED" = 0 ] || refuse_sums
@@ -82,6 +86,9 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     fi
     if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
         echo "[dryrun] skopeo copy oci-archive:$ARTDIR/$OPENWEBUI_PROXY_TAR docker://$INTERNAL_REGISTRY/nginxinc/nginx-unprivileged:1.30.6-alpine"
+    fi
+    if [ -n "$CHARTS_TAR" ]; then
+        echo "[dryrun] skopeo copy --preserve-digests oci-archive:$ARTDIR/$CHARTS_TAR docker://$INTERNAL_REGISTRY/rosetta-charts:$IMAGE_SHA"
     fi
     echo "Notice: registry image identity not release-verified (dry-run pushes nothing and reads no registry)"
     echo ""
@@ -113,6 +120,9 @@ MANIFEST="$ARTDIR/MANIFEST.txt" check_checkout_sha
 # A gap bundle loads only as a declared rehearsal or promotion: a
 # rehearsal never pushes a changed fixed tag onto the installed registry path.
 check_gap_release_stage "$ARTDIR/MANIFEST.txt"
+
+[ -z "${ARGOCD_PROJECT:-}" ] || [ -n "$CHARTS_TAR" ] ||
+    die "ARGOCD_PROJECT is set, but this bundle has no charts-image.tar for Argo CD to read; nothing was pushed"
 
 # Task is a signed host artifact, never an image to push. Require its members
 # even if a malformed, signed checksum list omitted them.
@@ -164,6 +174,9 @@ if [ -n "$OPENWEBUI_TAR" ]; then
 fi
 if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
     check_image_digest "$OPENWEBUI_PROXY_TAR" openwebui_proxy_digest
+fi
+if [ -n "$CHARTS_TAR" ]; then
+    check_image_digest "$CHARTS_TAR" charts_digest
 fi
 
 # skopeo ignores TMPDIR when unpacking an oci-archive (/var/tmp unless --tmpdir). The site
@@ -233,6 +246,9 @@ verify_registry_image() {
         4) die "registry image $_vdst is not a single-image manifest — a tag must resolve to exactly the packed image" ;;
         *) die "registry image $_vdst is not the packed image (config digest differs from the archive) — the tag was swapped or not overwritten; do not deploy it" ;;
     esac
+    # Nothing compares the layer with the config when Argo CD reads the charts: the digest itself must hold.
+    [ "$_vkey" != charts_digest ] || [ "$_vdigest" = "$_vexpected" ] ||
+        die "registry artifact $_vdst has digest $_vdigest, not the packed $_vexpected — the registry changed it; Argo CD cannot use it"
     echo "==> verified $_vdst@$_vdigest"
 }
 
@@ -244,6 +260,7 @@ load() {
     if [ "${INSECURE_REGISTRY:-false}" = "true" ]; then
         extra_args="$extra_args --dest-tls-verify=false"
     fi
+    [ "$key" != charts_digest ] || extra_args="$extra_args --preserve-digests"
     echo "==> $src -> $dst"
     # shellcheck disable=SC2086
     run skopeo copy $extra_args "oci-archive:$ARTDIR/$src" "docker://$dst"
@@ -262,6 +279,9 @@ if [ -n "$OPENWEBUI_TAR" ]; then
 fi
 if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
     load "$OPENWEBUI_PROXY_TAR" "$INTERNAL_REGISTRY/nginxinc/nginx-unprivileged:1.30.6-alpine" openwebui_proxy_digest
+fi
+if [ -n "$CHARTS_TAR" ]; then
+    load "$CHARTS_TAR" "$INTERNAL_REGISTRY/rosetta-charts:$IMAGE_SHA" charts_digest
 fi
 
 echo ""

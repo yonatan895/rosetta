@@ -6,6 +6,7 @@ checksummed, clone-traversable bundle with oci-archive image members).
 
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import time
 from pathlib import PurePosixPath
 
 import pytest
+from scripts.airgap import image_manifest
 
 from tests.helpers_airgap import (
     REFDOCS_FIXTURE_SETS,
@@ -120,7 +122,8 @@ def pack_tree(tmp_path):
     set_openwebui_pin(tmp_path, "sha256:PENDING")
     for script in ("dependency_lock.py", "image_inventory.py"):
         shutil.copy(REPO / "scripts" / script, tmp_path / "scripts" / script)
-    (tmp_path / "charts").mkdir(exist_ok=True)
+    (tmp_path / "charts/rosetta").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "charts/rosetta/Chart.yaml").write_text("name: rosetta\n")
     copy_chart(tmp_path)
     shutil.copytree(REPO / "images", tmp_path / "images")
     write_reference_docs_fixture(tmp_path)
@@ -320,6 +323,7 @@ def test_pack_success_builds_verified_tarball(pack_tree):
         "otelcol-image.tar",
         f"app-ingest-{head}.tar",
         f"app-agent-{head}.tar",
+        "charts-image.tar",
         "MANIFEST.txt",
         "PACKING_RECORD.txt",
         "sbom.json",
@@ -331,6 +335,19 @@ def test_pack_success_builds_verified_tarball(pack_tree):
         f"qdrant-pdf-rag-{head}.tar.sha256",
     ):
         assert (dist / name).is_file(), name
+
+    # The charts artifact: both charts of the packed commit, the vendored one unpacked, bound by digest.
+    with tarfile.open(dist / "charts-image.tar") as archive:
+        # Without them skopeo cannot unpack the archive for a user who is not root.
+        assert {"blobs", "blobs/sha256"} <= {item.name for item in archive if item.isdir()}
+        image = image_manifest.read_archive(archive)
+        layer = json.loads(image.manifest_raw)["layers"][0]["digest"].removeprefix("sha256:")
+        blob = archive.extractfile(f"blobs/sha256/{layer}").read()
+    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as archive:
+        names = archive.getnames()
+        assert archive.extractfile("charts/rosetta/Chart.yaml").read() == b"name: rosetta\n"
+    assert "charts/qdrant/Chart.yaml" in names and not any(name.endswith(".tgz") for name in names)
+    assert f"charts_digest: {image.digest}" in (dist / "MANIFEST.txt").read_text().splitlines()
 
     # Exercise the exact archive just produced, not a reconstructed bootstrap fixture.
     extract = tmp_path / "fresh offline extraction"
@@ -405,7 +422,7 @@ def test_pack_success_builds_verified_tarball(pack_tree):
         assert set(archive.getnames()) == {
             "bootstrap.sh", "repo.bundle", "reference-docs.tar.gz", TASK_ASSET, "task-pin.txt", "task-LICENSE",
             "qdrant-image.tar", "openobserve-image.tar", "otelcol-image.tar", f"app-ingest-{head}.tar", f"app-agent-{head}.tar",
-            "MANIFEST.txt", "PACKING_RECORD.txt", "sbom.json", "THIRD-PARTY-NOTICES.txt",
+            "charts-image.tar", "MANIFEST.txt", "PACKING_RECORD.txt", "sbom.json", "THIRD-PARTY-NOTICES.txt",
             "sneakernet-signing.pub", "SHA256SUMS", "SHA256SUMS.sig",
         }
         notices = archive.extractfile("THIRD-PARTY-NOTICES.txt").read().decode()
