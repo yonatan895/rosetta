@@ -21,7 +21,7 @@ from typing import Any
 import httpx2
 import pytest
 
-from rosetta.agent import answer_tools, splunk_explore, splunk_lines, splunk_tool, tool_guidance
+from rosetta.agent import answer_tools, splunk_explore, splunk_tool, tool_guidance
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.earlier_reads import parse_line
 from rosetta.agent.splunk_gateway import search
@@ -836,28 +836,38 @@ async def test_the_general_search_is_offered_only_where_it_is_listed_and_a_catal
     assert "splunk_explore" not in str(model.calls[0]["messages"])
 
 
-@pytest.mark.parametrize(("window", "templates", "form"), [
-    (32768, 30, "usual"), (14336, 30, "templates shortened"), (12800, 30, "general left out"), (11264, 0, "general left out")])
+@pytest.mark.parametrize(("window", "fields", "count", "form"), [
+    (32768, 1, 1, None), (8192, 1, 1, "names_only"), (5632, 1, 1, "left_out"),
+    # Its field names alone are longer than what the catalogue says: the templates give way, not this line.
+    (9984, 400, 30, None)])
 @pytest.mark.anyio
-async def test_a_small_window_shortens_the_templates_then_leaves_the_general_search_out_and_plans_on(
-    window: int, templates: int, form: str
+async def test_a_small_window_names_the_fields_only_then_leaves_the_general_search_out_and_plans_on(
+    window: int, fields: int, count: int, form: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Kills: every planning call of a small model lost to one tool's line, and the tool dropped where shorter templates make room.
-    listing = {f"own_{i:03d}": _entry(description="Records by region and hour. " + "One row each " * 12) for i in range(templates)}
+    # Kills: every planning call of a small model lost to one tool's line; a template shortened while this line could
+    # be; a "shorter" form that is longer; the tool gone with no word.
+    said: list[str] = []
+    monkeypatch.setattr(answer_tools.log, "warning", said.append)
+    templates = splunk_tool.read_listing(
+        {f"own_{i:03d}": _entry(description="Records by region.") for i in range(count)}, 200).offers
     # A catalogue as long as one may be.
-    general = splunk_explore.ExploreOffer("\n".join(["steps: " + "one field and its meaning " * 57] * 4), {"steps": frozenset({"job"})})
-    offers = (*splunk_tool.read_listing(listing, 200).offers, general)
-    settings = _splunk_settings(llm_max_model_len=window, tool_research_plan_max_tokens=4096)
-    chosen = splunk_lines.fitting(offers, settings, _Counter(2))
-    assert chosen.general_left_out is (form == "general left out") is (general not in chosen.offers)
-    assert (chosen.shown == splunk_lines.USUAL) is (form != "templates shortened") and chosen.left_out == 0
-    names = BOTH if general in chosen.offers else BOTH[:1]
+    general = splunk_explore.ExploreOffer("\n".join(["steps: " + "one field and its meaning " * 57] * 4),
+                                          {"steps": frozenset(f"field_number_{i}" for i in range(fields))})
     model = ScriptedModel('{"done": true}')
     ledger = await answer_tools.run_tool_research(
-        searched=("What is LFAREA?",), hits=[_hit()], step0=None, catalogue=names, read=Reads(), search=Searches(),
-        splunk_offers=chosen.offers, splunk_shown=chosen.shown,
-        deps=AnswerCoreDeps(settings=settings, llm=model, retrieve=None, tokenizer=_Counter(2)))  # type: ignore[arg-type]
-    assert ledger.stop_reason == "model_done"
+        searched=("What is LFAREA?",), hits=[_hit()], step0=None, catalogue=BOTH, read=Reads(), search=Searches(),
+        splunk_offers=(*templates, general),
+        deps=AnswerCoreDeps(settings=_splunk_settings(llm_max_model_len=window, tool_research_plan_max_tokens=4096),
+                            llm=model, retrieve=None, tokenizer=_Counter(2)))  # type: ignore[arg-type]
+    prompt = model.calls[0]["messages"][1].content  # type: ignore[index]
+    assert ledger.stop_reason == "model_done" and "- own_000" in prompt
+    assert (templates[0].line() in prompt) is (form != "left_out")
+    assert (general.line() in prompt) is (form is None)
+    assert ("steps: only its field names fit here: field_number_0.\n" in prompt + "\n") is (form == "names_only")
+    assert ("splunk_explore" in prompt) is (form != "left_out")
+    assert [{k: v for k, v in json.loads(line).items() if k != "request_id"}
+            for line in said if "splunk_explore" in line] == ([] if form is None else [
+        {"action": "tool_research_splunk_explore_does_not_fit", "window": window, "steps": 1, "form": form}])
 
 
 def test_the_agent_and_the_gateway_agree_on_the_words_of_a_request() -> None:

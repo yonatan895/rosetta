@@ -1455,8 +1455,8 @@ def smf_not_offered(values: Mapping[str, str]) -> str | None:
 
 # The operator's own Splunk templates offered to the agent (docs/team-tools.md#splunk-agent-templates).
 # What each may hold and how many there may be is the gateway's own rule, run here (_splunk_backend). A
-# planning prompt shows SPLUNK_TEMPLATES_WHOLE of them whole, and in a window that does not hold that no
-# fewer than SPLUNK_TEMPLATES_LEAST_WHOLE and the others by name before one is left out; the agent asks for SPLUNK_AGENT_MAX_ROWS
+# planning prompt shows SPLUNK_TEMPLATES_WHOLE of them whole; one that does not hold that shows fewer, below
+# SPLUNK_TEMPLATES_LEAST_WHOLE the others by name only, down to names alone before one is left out; the agent asks for SPLUNK_AGENT_MAX_ROWS
 # rows at most. The lines are built here as the agent writes them (agent/splunk_tool.py, held equal by a test).
 SPLUNK_TEMPLATES_WHOLE = 12
 SPLUNK_TEMPLATES_LEAST_WHOLE = 4
@@ -1531,7 +1531,7 @@ def _marked_templates(values: Mapping[str, str]) -> tuple[int, int, tuple[int, i
         return chars, least, most
 
     chars, least, most = taken(SPLUNK_TEMPLATES_WHOLE, 1)
-    return len(marked), chars, (taken(SPLUNK_TEMPLATES_LEAST_WHOLE, 2)[1], least, most), backend.max_rows
+    return len(marked), chars, (taken(0, 2)[1], least, most), backend.max_rows
 
 
 def _plans_splunk(values: Mapping[str, str]) -> bool:
@@ -1564,8 +1564,8 @@ def require_splunk_templates_fit(values: Mapping[str, str]) -> None:
     room = _splunk_room(values) - SPLUNK_PLANNING_REST_TOKENS[0]
     if least > room:
         raise ValueError(f"the {marked} Splunk templates marked with offer_to_agent take at least "
-                         f"{least} tokens of a planning prompt even with {SPLUNK_TEMPLATES_LEAST_WHOLE} shown whole and "
-                         "the others by name only, and this model's window "
+                         f"{least} tokens of a planning prompt even when each is shown by "
+                         "its name only, and this model's window "
                          f"(LLM_MAX_MODEL_LEN) leaves at most {max(0, room)}: the agent would leave some of them out. "
                          "Shorten descriptions and value lists, or mark fewer")
 
@@ -1584,9 +1584,9 @@ def splunk_templates_size(values: Mapping[str, str]) -> str | None:
             f"prompt, {least} to {most} tokens by the kind of text: {share} of the smallest window that reads them "
             f"({window} tokens)."
             + (f" WARNING: they may not fit: that model may have only {max(0, room)} tokens for them. The agent counts "
-               f"when it starts. If they do not fit it shows fewer whole lines ({SPLUNK_TEMPLATES_WHOLE} down to "
-               f"{SPLUNK_TEMPLATES_LEAST_WHOLE}), then the others by name only, and only then leaves out the last of the "
-               "file. It logs how many are whole, short and left out" if most > room else "")
+               f"at each step. A step they do not fit shows fewer whole lines ({SPLUNK_TEMPLATES_WHOLE} down to "
+               f"{SPLUNK_TEMPLATES_LEAST_WHOLE}), then the others by name only, then names alone, and only then leaves out the "
+               "last of the file, at the end all of them. It logs how many are whole, short and left out" if most > room else "")
             + (" " if most <= room else ". ")
             + "After adding templates, run the tool "
             "qualification again for each model and ask one question for each new template"
@@ -1601,7 +1601,7 @@ SPLUNK_EXPLORE_HEAD_CHARS = 1589
 
 def splunk_explore_size(values: Mapping[str, str]) -> str | None:
     """What validate says of the general search's lines in the smallest window that plans with it, beside the
-    marked templates in the shortest form the agent has before it leaves the general search out."""
+    marked templates as usual."""
     def plans(own: Mapping[str, str]) -> bool:
         return (parse_strict_bool("TOOL_RESEARCH_ENABLED", own.get("TOOL_RESEARCH_ENABLED", ""), False)
                 and "splunk_explore" in _zos_items(own.get("TOOL_RESEARCH_TOOLS", ""))
@@ -1621,15 +1621,15 @@ def splunk_explore_size(values: Mapping[str, str]) -> str | None:
     chars = SPLUNK_EXPLORE_HEAD_CHARS + len(listed) + 5 * len(catalogue.sources)
     least, most = (math.ceil(chars / SPLUNK_TEXT_CHARS_PER_TOKEN[kind]) for kind in (1, 0))
     window, room = min(map(_model_window, planning)), min(map(_splunk_room, planning)) - SPLUNK_PLANNING_REST_TOKENS[1]
-    shortest = _marked_templates(values)[2][0]
+    templates = _marked_templates(values)[2][2]
     return (f"The general Splunk search (splunk_explore) adds {chars} characters to each planning prompt, {least} to {most} "
             f"tokens by the kind of text; its catalogue holds {len(catalogue.sources)} sources."
             + (f" {hidden} open fields are not listed for lack of room: shorten the about texts or hide fields nobody asks about."
                if hidden else "")
-            + (f" WARNING: it may not fit the smallest window that plans with it ({window} tokens). The agent counts when it "
-               "starts: it first shows less of each template, and if that is not enough it leaves the general search out for "
-               "that model, plans without it and logs general_search_left_out. Shorten the catalogue, or give that model "
-               "fewer tools" if most + shortest > room else ""))
+            + (f" WARNING: it may not fit the smallest window that plans with it ({window} tokens). The agent counts at each "
+               "step. A step it does not fit shows each source with its field names only, then less of each template, and only then "
+               "does not offer the general search. It logs tool_research_splunk_explore_does_not_fit. Shorten the catalogue, or "
+               "give that model fewer tools" if most + templates > room else ""))
 
 
 TOOL_RESEARCH_SPLUNK_PACED_KEY = "TOOL_RESEARCH_SPLUNK_PACED_CHECK"

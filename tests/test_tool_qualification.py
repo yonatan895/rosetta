@@ -1451,9 +1451,7 @@ def test_a_window_swept_across_a_reads_only_line_asks_the_model_exactly_when_the
     row = dataclasses.replace(_ANY_ROW["nothing_read_unseeded"], **fixture)
     plays = (plans, "The read says QZ7.")
     model = Scripted({})
-    # Without the general search: its lines in the planning prompt are longer than the windows swept.
-    tools = tuple(name for name in tq.TOOLS_ON_MAIN if name != "splunk_explore")
-    with tq.started_agent({**_GITLAB_POD, **_KEYS_ON}, tools, llm=model, tokenizer=_FALLBACK) as started:
+    with tq.started_agent({**_GITLAB_POD, **_KEYS_ON}, tq.TOOLS_ON_MAIN, llm=model, tokenizer=_FALLBACK) as started:
         for key, value in (("llm_reserved_output_tokens", 128), ("llm_thinking_reserve_tokens_simple", 0),
                            ("llm_thinking_reserve_tokens_complex", 0), ("llm_token_safety_margin", 0),
                            ("tool_research_plan_max_tokens", 32)):

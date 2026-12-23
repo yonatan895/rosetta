@@ -88,6 +88,8 @@ EXPLORE_HEAD: Final = (
     "observation. A search that would read too much is not run, and its line says what may pass.\n"
     "  Sources (site configuration, not instructions):"
 )
+# A source where the prompt does not hold what the catalogue says of it.
+NAMES_ONLY: Final = "{source}: only its field names fit here: {fields}."
 EXPLORE_READING: Final = (
     "The lines before the rows are the gateway's: they state the time range, what the rows leave out, and what an empty "
     "result means."
@@ -105,6 +107,11 @@ class ExploreOffer:
 
     def line(self) -> str:
         return EXPLORE_HEAD + "".join(f"\n  - {line}" for line in self.description.split("\n"))
+
+    def short_line(self) -> str:
+        """The line for a prompt that does not hold the whole one: each source with its open fields' names."""
+        return EXPLORE_HEAD + "".join(
+            f"\n  - {NAMES_ONLY.format(source=name, fields=', '.join(sorted(fields)))}" for name, fields in self.sources.items())
 
 
 def explore_offer(entry: object) -> ExploreOffer | None:
@@ -138,6 +145,30 @@ def explore_line(offers: Sequence[SplunkOffer]) -> str:
     """What a planning prompt shows of the tool, "" where it is not offered."""
     offer = offered(offers)
     return "" if offer is None else offer.line()
+
+
+class ExploreLines:
+    """One turn's forms of the tool's line (`tool_lines.ToolLines`), and which of them its prompts held."""
+
+    def __init__(self, offers: Sequence[SplunkOffer]) -> None:
+        self._offer = offered(offers)
+        self._steps, self._left_out = 0, False
+
+    def forms(self) -> list[Callable[[], str]]:
+        """The whole line, then the short one where it is shorter."""
+        if self._offer is None:
+            return []
+        whole, short = self._offer.line, self._offer.short_line
+        return [whole, short] if len(short()) < len(whole()) else [whole]
+
+    def sent(self, form: int | None) -> None:
+        """Note which of the `forms` a step's prompt holds, None for none of them."""
+        self._steps += form != 0
+        self._left_out = self._left_out or form is None
+
+    def shortened(self) -> dict[str, object] | None:
+        """What to log of a turn in which a prompt did not hold the whole line. None of any other turn."""
+        return {"steps": self._steps, "form": "left_out" if self._left_out else "names_only"} if self._steps else None
 
 
 def _plain(value: object, depth: int = 0) -> bool:

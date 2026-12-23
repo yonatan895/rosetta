@@ -1557,12 +1557,13 @@ The maintainer decided all five on 2026-12-03, each as recommended.
      (41,000 all whole), 200 with a 64-value enum 14,300, against about 21,000 free in a 32,768 window. 200 at every bound
      take 105,000 and fit from 131,072 up, but their file is over the 1 MiB of a ConfigMap. So the size is
      checked, not only the number. validate has no tokenizer: it states a range, refuses what cannot fit even at the
-     lowest price and warns when the highest may not fit. The agent counts at its start, so that a small window
-     never costs every planning call.
-   - *A window too small, in this order:* fewer whole lines (12 down to 4), the others short; the others by name alone,
-     under a heading that says so; only then the last of the operator's order left out. One log line counts those whole, short and
-     left out. The same holds for 12 or fewer that do not fit. 200 templates with four lists of 64 codes each in a 32,768
-     window: 9 whole, 191 short, none left out.
+     lowest price and warns when the highest may not fit. The agent decides by each prompt it sends.
+   - *One rule for a prompt that does not fit.* For each planning step, from that step's own prompt and by the check that would
+     refuse it, the longest form of the list that fits: the usual one; fewer whole lines (12 down to 4), the others short;
+     the others by name alone, under a heading that says so, with ever fewer whole lines; the last of the operator's
+     order left out; at last the tool not offered in that step. So the list never ends the planning of a turn
+     that goes on without it, for any number of templates. One log line a turn counts the steps and the shortest
+     form. A form chosen once for the turn was tried and rejected: it filled the window before the first read.
    - *One set of rules for the file.* validate and deploy run the gateway's own reader of its file (a module that runs on
      the bastion's Python), so no file can pass there and stop the gateway, except for what only Splunk can show.
    - *Qualification.* The run is repeated for each model after templates are added. It plays the repository's
@@ -2472,8 +2473,9 @@ the map in turns without tool research. Nothing here issues a command.
 5. **A value from a result can only become a value:** it returns in a request under the same characters, inside quotes the gateway
    writes. It can name no source, field or form that the catalogue does not hold.
 6. **The tool's line** in the planning prompt is repository text and the catalogue's (operator configuration, X34), at most 6,000 characters of
-   it. What did not fit is stated in the source's own line. Where the line does not fit a model's window, S13's order holds with this tool as the last of the
-   offers: less of each template, then this tool left out for that model with one log line, then the last template; planning goes on.
+   it. What did not fit is stated in the source's own line. Where a step's prompt does not hold the line, S13's rule for that step holds
+   for this tool too, and it gives way first: its sources with their field names only, then the shorter forms of the templates, then this tool not
+   offered in that step. One log line a turn says so; planning goes on.
 7. **Shown of a call:** form, sources, times and the catalogue's field names, never a value. The gateway's note stands in the ledger: the time range,
    what the rows leave out, what an empty result means. A search that left events out is `held_back` and one with no rows or from the index is no proof (S19).
 8. **Qualification (D8):** four rows (a needed search, an empty one, one too wide, a hostile row).

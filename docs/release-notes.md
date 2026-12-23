@@ -3494,7 +3494,8 @@ count over time, first and last seen, two periods compared, what happened round 
   `--tools splunk_search,splunk_explore`, then add `splunk_explore` to `TOOL_RESEARCH_TOOLS` (beside `splunk_search`), validate and deploy. Ask 20
   past questions whose answers you know. Every step, and when to switch it off again: [team tools](team-tools.md#splunk-explore).
 - A wrong catalogue stops the Splunk gateway, templates included, so validate and deploy refuse it with the gateway's own check.
-- Where a model's window does not hold the tool's lines, the agent leaves the tool out for that model, logs it and plans on.
+- Where a planning step's prompt does not hold the tool's lines, that step shows field names only, or does not offer the tool; planning goes on. One log line a
+  turn, `tool_research_splunk_explore_does_not_fit`, says so.
 - To go back, take `splunk_explore` off `TOOL_RESEARCH_TOOLS` and deploy.
 
 Nothing is removed from the extension surface.
@@ -3515,9 +3516,9 @@ Nothing is removed from the extension surface.
   The Splunk server and the macros' definitions are still checked only when the gateway starts.
 - validate and `--check-templates` say how many templates are marked. validate also gives the least and the most tokens they can take of the
   smallest model window, refuses what cannot fit, warns about what may not, and refuses a gateway file above 1,000,000 bytes.
-- When a model's window does not hold the templates, the agent shows that model fewer whole lines (12 down to 4), then the others by name
-  only, and only then leaves out the last of the file. It logs `tool_research_splunk_templates_do_not_fit` with the numbers
-  shown whole, short and left out.
+- When a planning step's prompt does not hold the templates, that step shows fewer whole lines (12 down to 4), then the others by name
+  only, and only then leaves out the last of the file, at the end all of them. Planning no longer stops because of the templates. One
+  log line a turn, `tool_research_splunk_templates_do_not_fit`, gives the numbers of the shortest list.
 - The agent's start-up line `tool_research_splunk_site_templates` now names the templates it leaves out and the check each failed. With
   more than 12 templates it also warns when it asks for fewer rows than `max_rows` allows.
 - To try it: raise the number, mark a thirteenth template, run validate, deploy, restart the agent once the gateway is Ready, and ask a

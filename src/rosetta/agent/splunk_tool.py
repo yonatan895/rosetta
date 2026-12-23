@@ -104,7 +104,7 @@ KIND_TEXT: Final[Mapping[str, str]] = {
 # shows whole lines; of more, that many whole and the others short (splunk_lines.py).
 SITE_MAX_TEMPLATES: Final = 200
 SITE_FULL_LINES: Final = 12
-# A model whose window does not hold that is shown fewer whole, never fewer than these.
+# A step whose prompt does not hold that shows fewer whole, and below these the others by name only.
 SITE_LEAST_FULL_LINES: Final = 4
 SITE_MAX_PARAMS: Final = 6
 SITE_MAX_ENUM_VALUES: Final = 64

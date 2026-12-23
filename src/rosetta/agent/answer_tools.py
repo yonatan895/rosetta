@@ -20,6 +20,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
@@ -63,9 +64,9 @@ from rosetta.agent.prompt_frames import (
 )
 from rosetta.agent.source_result import Shortfall, shortfall
 from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
-from rosetta.agent.splunk_explore import explore_line, explore_target
+from rosetta.agent.splunk_explore import ExploreLines, explore_line, explore_target
 from rosetta.agent.splunk_explore import offered as explore_offered
-from rosetta.agent.splunk_lines import USUAL, Shown, SiteLines
+from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TEMPLATES
 from rosetta.agent.splunk_tool import (
     SplunkObservation,
@@ -75,6 +76,7 @@ from rosetta.agent.splunk_tool import (
 from rosetta.agent.splunk_tool import cut_short as splunk_cut_short
 from rosetta.agent.splunk_tool import validated_target as splunk_target
 from rosetta.agent.tool_guidance import DATASET_TOOLS, Guidance, SiteNote
+from rosetta.agent.tool_lines import ToolLines
 from rosetta.agent.turn_record import (
     ToolCall,
     model_kind,
@@ -82,9 +84,10 @@ from rosetta.agent.turn_record import (
     note_refused,
     note_stop,
     tool_call,
+    turn_id,
 )
 from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES, Settings
-from rosetta.logs import error_type
+from rosetta.logs import error_type, json_log
 from rosetta.ports import ChatMessage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
@@ -782,8 +785,7 @@ def build_plan_messages(
     hits: Sequence[SearchHit],
     searches: Sequence[ManualsSearch] = (),
     splunk_offers: Sequence[SplunkOffer] = (),
-    splunk_full: Collection[str] | None = None,
-    splunk_names_only: bool = False,
+    tool_lines: Mapping[str, str] = MappingProxyType({}),
     earlier: Sequence[str] = (),
     reads_per_step: int = 1,
     no_call: Sequence[tuple[int, ToolStopReason]] = (),
@@ -798,8 +800,7 @@ def build_plan_messages(
     step offers: the loop passes the request's catalogue less every tool that can no longer
     be called, whose earlier calls stay among the calls made. `splunk_offers` are the
     templates of a request whose catalogue holds the Splunk tool (none otherwise): the tool's
-    line lists them, the site templates named in `splunk_full` whole and the others short
-    (None: all whole), by name alone with `splunk_names_only`. Every untrusted text is kept from opening or closing any frame, a Splunk
+    line lists them all whole, unless `tool_lines` states a tool's line for this step. Every untrusted text is kept from opening or closing any frame, a Splunk
     frame included whether or not the tool is offered. `reads_per_step` above 1 changes the
     system prompt only (`plan_system_prompt`). `no_call` are the turn's steps that made no call,
     each with its stop reason, stated after the calls made (none: the prompt as before).
@@ -810,7 +811,8 @@ def build_plan_messages(
     if site_map:
         sections.append(site_map)
     sections.append("Tools:\n" + "\n".join(
-        tool_line(splunk_offers, splunk_full, splunk_names_only) if name == SPLUNK_TEMPLATES
+        tool_lines[name] if name in tool_lines
+        else tool_line(splunk_offers) if name == SPLUNK_TEMPLATES
         else explore_line(splunk_offers) if name == SPLUNK_EXPLORE
         else GITLAB_TOOL_LINES.get(name) or _TOOL_LINES[name]
         for name in catalogue
@@ -1049,7 +1051,6 @@ async def run_tool_research(
     earlier: Sequence[str] = (),
     in_flight: InFlight | None = None,
     said: Sequence[str] = (),
-    splunk_shown: Shown = USUAL,
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
     target, step, timeout_s)` makes the one audited call of a validated action; this function
@@ -1076,8 +1077,7 @@ async def run_tool_research(
     it ended and the stage goes on or stops, as it ends: closed kinds and states only, never a
     name, a query, an argument or an outcome. `gitlab_schemas` are the input schemas the GitLab
     gateway lists for the agent; a GitLab action is validated against them. `splunk_offers` are the SMF templates the
-    gateway lists for the agent; a Splunk action is validated against them. `splunk_shown` is how many
-    of the site templates the model's window holds whole and how the others stand (`splunk_lines.fitting`). `earlier` are the
+    gateway lists for the agent; a Splunk action is validated against them. `earlier` are the
     prompt lines of reads earlier answers state (agent/earlier_reads.py), oldest first: each
     planning prompt lists them while it fits, the newest half kept each time it does not, none
     last; they are validated, counted and refused like nothing else, so they authorise nothing.
@@ -1115,9 +1115,17 @@ async def run_tool_research(
         guide = Guidance(settings, catalogue, searched, splunk_offers,
                          min(MAX_READS_PER_STEP, settings.tool_research_reads_per_step), said)
 
+    site_lines, explore_lines = SiteLines(splunk_offers), ExploreLines(splunk_offers)
+
     def _finish(stop_reason: ToolStopReason) -> ToolLedger:
         notes.ended()
         note_stop(stop_reason)
+        if (shorter := site_lines.shortened()) is not None:
+            log.warning(json_log(turn_id(), "tool_research_splunk_templates_do_not_fit",
+                                 window=settings.llm_max_model_len, **shorter))
+        if (shorter := explore_lines.shortened()) is not None:
+            log.warning(json_log(turn_id(), "tool_research_splunk_explore_does_not_fit",
+                                 window=settings.llm_max_model_len, **shorter))
         first_read = guide.first_read(observations[0 if step0 is None else 1:]) if guide is not None else None
         note_first_read(first_read)
         ledger = ToolLedger(
@@ -1155,7 +1163,6 @@ async def run_tool_research(
     no_call: list[tuple[int, ToolStopReason]] = []
     pending: ToolStopReason | None = None
     in_a_row = False
-    site_lines = SiteLines(splunk_offers, splunk_shown)
     # Research mode's packed cap (ADR-0013 D4; the rule is `answer_research.packed_room`, on
     # research mode's own Setting): retrieved hits, the first round's and the searches', never
     # exceed it. That stage runs before neighbour expansion and this one after it, so the
@@ -1176,6 +1183,10 @@ async def run_tool_research(
     stage_deadline = clock() + settings.tool_research_stage_budget_s
     # One effort for every planning call of the turn, its prompt-fit count and its retry cap.
     plan_effort = settings.tool_research_plan_effort_resolved()
+    tool_lines = ToolLines(
+        lambda messages, counter: _planning_prompt_fits_sync(
+            messages, settings, counter, plan_effort, settings.tool_research_plan_max_tokens),
+        deps.tokenizer)
     last_called: tuple[str, ...] = ()
     # Set by a follow-up search that failed, or that added nothing while the loop went on
     # (`unseeded` only), to the stop that states which: the search is not offered again, and a
@@ -1387,6 +1398,27 @@ async def run_tool_research(
         except TimeoutError:
             return None
 
+    def _written(offered: Sequence[str], forms: Collection[str], shown: Sequence[str],
+                 lines: Mapping[str, str]) -> list[ChatMessage] | None:
+        """The step's planning prompt with `lines`, those of the tools in `forms` it still offers, and
+        the earlier reads `shown`; None when that leaves no tool to offer."""
+        listed = [tool for tool in offered if tool not in forms or tool in lines]
+        if offered and not listed:
+            return None
+        map_section = guide.map_section(observations) if guide is not None else ""
+        # The two lists' names are the fallback: only where nothing of a site map fits.
+        site_section = guide.names_section(observations) if guide is not None and not map_section else ""
+        corrections = "\n\n".join(filter(None, (
+            *((guide.read_section(observations), guide.corrections_section(observations, listed))
+              if guide is not None else ()),
+            site_lines.section(observations, listed),
+        )))
+        return build_plan_messages(
+            searched=searched, catalogue=listed, observations=observations, hits=held, searches=searches,
+            tool_lines=lines, earlier=shown, reads_per_step=per_step, no_call=no_call,
+            site_names=site_section, corrections=corrections, site_map=map_section,
+        )
+
     while True:
         if steps >= max_steps:
             return _bound("step_limit")
@@ -1405,40 +1437,27 @@ async def run_tool_research(
             return _bound(reached)
         # The earlier reads never cost a step its prompt: the prompt with them, and only when it
         # does not fit, the prompt without them (at most one more count, never started once the
-        # stage's time is spent). With none, the one prompt as before.
-        map_section = guide.map_section(observations) if guide is not None else ""
-        # The two lists' names are the fallback: only where nothing of a site map fits.
-        site_section = guide.names_section(observations) if guide is not None and not map_section else ""
-        corrections = "\n\n".join(filter(None, (
-            *((guide.read_section(observations), guide.corrections_section(observations, offered))
-              if guide is not None else ()),
-            site_lines.section(observations, offered),
-        )))
-        splunk_full = site_lines.full(searched, observations)
-        candidates = [
-            build_plan_messages(
-                searched=searched, catalogue=offered, observations=observations, hits=held,
-                searches=searches,
-                splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
-                splunk_full=splunk_full, splunk_names_only=splunk_shown.names_only, earlier=shown, reads_per_step=per_step, no_call=no_call,
-                site_names=site_section, corrections=corrections, site_map=map_section,
-            )
-            for shown in ((earlier, ()) if earlier else ((),))
-        ]
-        fits = False
+        # stage's time is spent). With none, the one prompt as before. Then the lines that can be
+        # shorter are (`tool_lines`), so that no list of templates costs a step its prompt either.
+        # The general search stands first: it is shortened, and left out, before the templates are.
+        forms: dict[str, Sequence[Callable[[], str]]] = {}
+        if SPLUNK_EXPLORE in offered:
+            forms[SPLUNK_EXPLORE] = explore_lines.forms()
+        if SPLUNK_TEMPLATES in offered:
+            forms[SPLUNK_TEMPLATES] = [form.line for form in site_lines.forms(searched, observations)]
         try:
             async with asyncio.timeout(remaining):
-                for messages in candidates:
-                    fits = await asyncio.to_thread(
-                        _planning_prompt_fits_sync, messages, settings, deps.tokenizer, plan_effort,
-                        settings.tool_research_plan_max_tokens,
-                    )
-                    if fits:
-                        break
+                chosen = await tool_lines.choose(forms, *(
+                    partial(_written, offered, forms, shown) for shown in ((earlier, ()) if earlier else ((),))))
         except TimeoutError:
             return _bound("stage_budget")
-        if not fits:
+        if chosen is None:
             return _bound("prompt_budget")
+        messages = chosen.messages
+        if SPLUNK_EXPLORE in forms:
+            explore_lines.sent(chosen.forms[SPLUNK_EXPLORE])
+        if SPLUNK_TEMPLATES in forms:
+            site_lines.sent(chosen.forms[SPLUNK_TEMPLATES])
         remaining = _left()
         if remaining <= 0:
             return _bound("stage_budget")
