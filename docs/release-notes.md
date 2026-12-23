@@ -3473,3 +3473,15 @@ that had stopped waiting reported a failure, and running the command again then 
   ([replacement](deploy.md#ingest-job-replacement)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 Ingest says which files it left out
+
+Ingest reads `.pdf`, `.md` and, when switched on, `.txt`. Files of any other type were left out without a word.
+
+- One line now counts them by type and names up to five: `"action": "files_left_out"`. A dry run prints it too.
+- To see it after an ingest: `oc -n "$NAMESPACE" logs job/ingest | grep files_left_out`. No line means that none was left out.
+  Word documents and other types become readable through the converters
+  ([adding documents](install_and_ops.md#adding-documents)).
+- The exit code, what is stored and the extraction rules are unchanged: no rebuild.
+
+Nothing is removed from the extension surface.

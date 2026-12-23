@@ -1058,6 +1058,13 @@ Once the manual PDF corpus PVC is provisioned and populated:
 sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=mainframe-manuals-pvc
 ```
 
+Files of a type that ingest does not read (`.docx`, `.markdown`, `.html`) are left out
+without an error. This line counts them, by type, with a few names
+([what it shows](ingest.md#files-left-out)); no line means that none was left out:
+```bash
+oc -n "$NAMESPACE" logs job/ingest | grep files_left_out
+```
+
 <a id="ingest-still-running"></a>
 **The launcher stopped, the Job did not.** `stopped waiting: job/ingest ... has not
 finished` means that only the launcher gave up; the Job works on. Follow it below and
