@@ -268,9 +268,10 @@ TUNABLES: tuple[Tunable, ...] = (
             review_by="2027-02-01"),
     Tunable("ANSWER_SELECT_BY_NEED_ENABLED", "bool", False, _AGENT, "measured",
             "With ANSWER_SELECT_ENABLED on, the candidate-selection call lists what the question needs and "
-            "the excerpts for each need. Every need gets its best excerpt before any gets its second, and from "
-            "two needs on a short choice is filled only to 8 excerpts, never past ANSWER_HIT_LIMIT. False keeps "
-            "one list of excerpts, filled to ANSWER_HIT_LIMIT (docs/agent.md#selection-by-need).",
+            "the excerpts for each need. Every need gets its best excerpt before any gets its second. When two "
+            "needs or more each have an excerpt of their own, a short choice is filled only to 8 excerpts, "
+            "never past ANSWER_HIT_LIMIT; else the list is filled as without the key. False keeps one list of "
+            "excerpts, filled to ANSWER_HIT_LIMIT (docs/agent.md#selection-by-need).",
             model_field="evidence.select_by_need", lifecycle="rollout", exit_evidence=_ANSWER_MEASUREMENT,
             review_by=_PAIRED_REVIEW_BY),
     Tunable("ANSWER_SELECT_TIMEOUT_S", "int", 0, _AGENT, "operational",

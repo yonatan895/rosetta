@@ -61,7 +61,8 @@ SELECT_SYSTEM_PROMPT = (
 
 # Needs one reply may list; further ones are not read.
 NEED_LIMIT = 8
-# With two needs or more, unpicked candidates fill the packed list only up to this many hits.
+# When two needs or more each have an excerpt of their own, unpicked candidates fill the packed list
+# only up to this many hits.
 NEED_FLOOR = 8
 
 # PROPOSED, PENDING THE MAINTAINER (prompt bytes): used only with ANSWER_SELECT_BY_NEED_ENABLED.
@@ -239,33 +240,40 @@ def parse_selection(content: str, count: int) -> list[int]:
 
 @dataclass(frozen=True)
 class NeedReply:
-    """`picked`: candidate positions in packing order; `needs` and `empty` as in SelectOutcome.
-    The needs' own words end in `parse_needs`: they are model text, never evidence, never kept."""
+    """`picked`: candidate positions in packing order; `needs` and `empty` as in SelectOutcome;
+    `served`: needs that hold an offered excerpt no earlier need holds, the only ones that can shorten
+    the packed list. The needs' own words end in `parse_needs`: they are model text, never evidence, never kept."""
 
     picked: list[int]
     needs: int
     empty: int
+    served: int
 
 
 def parse_needs(content: str, count: int) -> NeedReply:
     """The picks of a need list: every need's best candidate in the order of the needs, then every
     need's second, and so on; a candidate counts once, at its first place. Only an object with a
     text `need` and a list `excerpts` is a need; one repeated in the same words (white space and
-    case aside) and any past the first NEED_LIMIT are not read, and in `excerpts` a number counts as
-    in `parse_selection`. A plain list of numbers, today's reply, is read as one need's list."""
+    case aside) adds to the end of its first list, any past the first NEED_LIMIT are not read, and in
+    `excerpts` a number counts as in `parse_selection`. A plain list of numbers, today's reply, is read as one need's list."""
     items = _reply_items(content)
     if not any(isinstance(item, dict) for item in items):
-        return NeedReply(_positions(items, count), 0, 0)
+        return NeedReply(_positions(items, count), 0, 0, 0)
     needs: dict[str, list[int]] = {}
     for item in items:
         need, numbers = (item.get("need"), item.get("excerpts")) if isinstance(item, dict) else (None, None)
-        if not isinstance(need, str) or not isinstance(numbers, list) or len(needs) == NEED_LIMIT:
+        if not isinstance(need, str) or not isinstance(numbers, list):
             continue
         name = " ".join(need.split()).casefold()
-        if name and name not in needs:
-            needs[name] = _positions(numbers, count)
+        if name in needs or (name and len(needs) < NEED_LIMIT):
+            needs[name] = list(dict.fromkeys([*needs.get(name, ()), *_positions(numbers, count)]))
+    taken: set[int] = set()
+    served = 0
+    for picks in needs.values():
+        served += not taken.issuperset(picks)
+        taken.update(picks)
     rounds = (position for rank in zip_longest(*needs.values()) for position in rank if position is not None)
-    return NeedReply(list(dict.fromkeys(rounds)), len(needs), sum(not picks for picks in needs.values()))
+    return NeedReply(list(dict.fromkeys(rounds)), len(needs), sum(not picks for picks in needs.values()), served)
 
 
 def order_selection(
@@ -311,13 +319,13 @@ async def select_candidates(
     call and packs the same fallback order. With `answer_select_excerpt_chars` above its
     default, a prompt past the served window makes no call (reason `prompt_budget`). With `places`
     (an identifier question's own list) the order is `fill_places` instead, and nothing is pinned.
-    With `answer_select_by_need_enabled` the reply is a need list (`parse_needs`): from two needs on,
-    its picks are filled only up to NEED_FLOOR hits. One need, a plain list of numbers, `places` and
-    every fallback are packed as without the key."""
-    def packed(picked: list[int], needs: int = 0) -> list[SearchHit]:
+    With `answer_select_by_need_enabled` the reply is a need list (`parse_needs`): when two needs
+    or more each have an excerpt of their own (`NeedReply.served`), its picks are filled only up to
+    NEED_FLOOR hits. Every other reply, `places` and every fallback are packed as without the key."""
+    def packed(picked: list[int], served: int = 0) -> list[SearchHit]:
         if places:
             return fill_places(offered, picked, places)
-        size = min(limit, max(len(pinned) + len(picked), NEED_FLOOR)) if needs > 1 else limit
+        size = min(limit, max(len(pinned) + len(picked), NEED_FLOOR)) if served > 1 else limit
         return order_selection(offered, picked, size, pinned)
 
     limit = settings.answer_hit_limit
@@ -365,7 +373,7 @@ async def select_candidates(
         log.warning("candidate selection failed (%s); packing the retrieval order", "invalid_output")
         return unselected, SelectOutcome(
             "fallback", count, reason="invalid_output", pinned=len(pinned), needs=needs, needs_empty=empty)
-    hits = packed(picked, needs or 0)
+    hits = packed(picked, listed.served if listed else 0)
     kept = {hit.chunk_id for hit in hits}
     chosen = sum(offered[position].chunk_id in kept for position in picked)
     return hits, SelectOutcome("selected", count, selected=chosen, pinned=len(pinned), needs=needs,

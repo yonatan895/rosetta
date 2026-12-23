@@ -3420,8 +3420,8 @@ checked as before. Nothing checks that the numbered excerpt supports the stateme
 `ANSWER_SELECT_BY_NEED_ENABLED` (`true`/`false`); with a models file it can be set for one model
 (`evidence.select_by_need`), which suits it: whether a model keeps to the reply form depends on the model. It needs
 `ANSWER_SELECT_ENABLED`, no re-ingest and no further model call. The selection call then lists what the
-question needs and picks excerpts for each need, and a question with several needs is answered from what was
-picked instead of a list always filled to `ANSWER_HIT_LIMIT`
+question needs and picks excerpts for each need, and a question for which two needs or more each have an
+excerpt of their own is answered from what was picked instead of a list always filled to `ANSWER_HIT_LIMIT`
 ([agent contract](agent.md#selection-by-need)). The new instructions to the model are proposed until
 the maintainer approves them.
 - **Which questions to ask.** About 20 real ones, each with and without the key, in a development
@@ -3435,7 +3435,7 @@ the maintainer approves them.
   | `select_needs` | 2 or more for a question with several parts, 1 for a simple one. 0: the model ignored the form |
   | `select_needs_empty` | above 0 for a part that the manuals do not cover, else mostly 0 |
   | `select_fallback` | absent. `invalid_output` more often than without the key: the model does not keep to the form |
-  | `prompt_tokens` | lower on questions with several parts, about the same on simple ones |
+  | `prompt_tokens` | lower on questions with several parts that were found, about the same on simple ones and where only one part was found |
 
 - **Then read the answers** to the questions with several parts side by side: is each part answered, from the
   right page? Fewer excerpts are only worth having when no part is lost.

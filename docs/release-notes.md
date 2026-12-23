@@ -3084,8 +3084,9 @@ does: the settings digest on answers' log lines and feedback records is a new on
 release that adds a counted setting ([agent](agent.md#settings-digest)).
 - `ANSWER_SELECT_BY_NEED_ENABLED` (new, measured, default false): the candidate-selection call lists what
   the question needs and the excerpts for each need. Every need gets its best excerpt before any gets its
-  second. A question with two needs or more is answered from what was picked, filled only to 8 excerpts,
-  never more than `ANSWER_HIT_LIMIT`; a question with one need is packed as before. It is still one call at the
+  second. When two needs or more each have an excerpt of their own, the question is answered from what was
+  picked, filled only to 8 excerpts, never more than `ANSWER_HIT_LIMIT`; every other question is packed as
+  before, also one whose second need found nothing. It is still one call at the
   lowest effort, and no ingest run is needed ([agent](agent.md#selection-by-need)).
 - With the key set, a turn whose selection reply could be read carries `select_needs` and
   `select_needs_empty` in its terminal response. A client that rejects unknown response keys must
