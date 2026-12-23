@@ -428,16 +428,26 @@ def _checked(candidates: Sequence[Candidate], backend: splunk.SplunkBackend, *, 
     return good
 
 
-def _say_job_number() -> None:
-    """Where the deployed SMF 30 names lack the job number, say what the rows then cannot show."""
+def _say_smf_names() -> None:
+    """Where the deployed SMF names leave something out (the SMF 30 job number, the names the searches over
+    data set use need, whether a VSAM open succeeded), say what the agent's searches then cannot show."""
     path = os.environ.get(smf.NAMES_FILE_ENV, "")
     try:
-        names = json.loads(Path(path).read_text(encoding="utf-8")).get("smf30") if path else None
-    except (OSError, ValueError, AttributeError):
+        given = json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
+    except (OSError, ValueError):
         return   # the gateway's own start says what is wrong with that file
+    if not isinstance(given, dict) or not all(isinstance(block, dict) for block in given.values()):
+        return
+    names = given.get("smf30")
     if isinstance(names, dict) and "job_number" not in names:
         _say("The built-in SMF 30 searches work, but their rows show no job number, so two runs of one job look alike: "
              "add job_number=<the field that holds SMF30JNM> to TOOL_RESEARCH_SPLUNK_SMF30.")
+    if (missing := smf.not_offered(given)) is not None:
+        _say(missing)
+    elif "smf62_64" in given and "opened" not in given["smf62_64"]:
+        _say("The searches over data set use work, but every VSAM row says vsam_open_unconfirmed: add opened=<the field "
+             "that says whether the open succeeded> to TOOL_RESEARCH_SPLUNK_SMF62_64, and opened_value=<what it holds "
+             "when it did> unless that is 1.")
 
 
 def main(argv: Sequence[str]) -> int:
@@ -482,7 +492,7 @@ def main(argv: Sequence[str]) -> int:
              "search these indexes and macros is NOT checked (--config FILE checks it).")
     if any("`" in json.dumps(c.doc) for c in candidates) and not args.run:
         _say("Macro definitions are NOT read here: the gateway reads them at its start, and --run does.")
-    _say_job_number()
+    _say_smf_names()
     good = _checked(candidates, backend, shown=True)
     if not args.run and any(c.template is not None and c.template.count is not None for c in candidates):
         _say("Whether Splunk indexes the fields of a tstats template is NOT checked here; --run checks it. Over a "

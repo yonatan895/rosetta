@@ -436,3 +436,16 @@ defaults: keep it at the site.
 - *Alternatives considered:* counting step ends in the same search (rejected: it must read every
   step end, which is the cost the good-code filter removes); refusing to start without a step end
   (rejected: a gateway's start must not depend on the data of the day).
+
+## Amendment: two fixed searches over data set use
+
+- **Status:** accepted 2026-12-23 by the maintainer.
+- The repository's fixed SMF templates grow by two, for the agent's caller only and under D2, D3, D6 and D10
+  unchanged: which jobs used a data set, and which data sets a job used, from SMF 14, 15 and 62. Both are
+  served only when the site names the system field of both sources; the first then takes the place of the
+  older data set search.
+- Why a name and not a switch: one job name runs on several systems, so a row without the system cannot be
+  read, and a site that names nothing new keeps every search it has.
+- A result never proves "none" or "all": each carries its limits, an empty one too.
+- *Alternatives considered:* changing the older search in place (rejected: a site that uses it would get other
+  rows without a decision); a stored map of jobs and files (not needed to answer from the days Splunk holds).

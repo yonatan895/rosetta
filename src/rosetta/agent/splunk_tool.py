@@ -23,6 +23,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cache
 from importlib import resources
 from typing import Any, ClassVar, Final
 
@@ -421,6 +422,24 @@ def _data_file() -> dict[str, Any]:
     return doc
 
 
+@cache
+def _limits() -> dict[str, tuple[str, str]]:
+    """The searches whose every result states its limits: the template's name to that text and to how
+    its rows are read (the data file's `limits` and `row_note`)."""
+    return {t["name"]: (t["limits"], t["row_note"]) for t in _data_file()["templates"] if "limits" in t}
+
+
+def limits_texts() -> frozenset[str]:
+    """Every limits text a search's line in the ledger can end with (earlier_reads reads them back)."""
+    return frozenset(limits for limits, _ in _limits().values())
+
+
+def limits_text(template: str) -> str | None:
+    """The limits text the line of an answered search of this built-in template ends with, None without one."""
+    stated = _limits().get(template)
+    return stated[0] if stated is not None else None
+
+
 def offers_from_registered(registered: Mapping[str, Mapping[str, Any]]) -> tuple[SmfOffer, ...]:
     """The templates the gateway lists for the agent, in the data file's order, each with the
     window its schema allows (at most WINDOW_CEILING_DAYS). A template the gateway does not list
@@ -601,14 +620,22 @@ class SplunkObservation(SourceResult):
         return window_text(self.days) if self.window is None else self.window
 
     @property
+    def limits(self) -> tuple[str, str] | None:
+        """An SMF search over data set use: what it cannot show, and how its rows are read."""
+        return _limits().get(self.target.partition(" ")[0]) if self.window is None else None
+
+    @property
     def lag_line(self) -> str:
+        if self.limits is not None:
+            return self.limits[0]
         lag = "" if self.lag_s is None else SITE_LAG_LINE.format(lag=self.lag_s)
         return " ".join(line for line in (lag, SITE_COUNT_LINE if self.counted else "") if line)
 
     def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
         """Also not whole: a search of a site with no step end at all, one that counts indexed
-        fields only, and one whose window can end inside its data's lag."""
-        if self.has_content and (self.code == NO_STEP_ENDS or self.counted):
+        fields only, one over data set use (its `limits`), and one whose window can end inside its
+        data's lag."""
+        if self.has_content and (self.code == NO_STEP_ENDS or self.counted or self.limits is not None):
             return SourceResult.shortfall(self, omitted_chars) or "no_proof"
         return SourceResult.shortfall(self, omitted_chars) or (
             "late_data" if self.has_content and self.lag_s is not None else None)
@@ -625,6 +652,8 @@ class SplunkObservation(SourceResult):
         if self.window is None:
             what = "a fixed search of the site's Splunk SMF records"
             note = JOB_NUMBER_LINE if self.numbered else ""
+            if self.limits is not None:
+                note = " ".join(self.limits) if self.received else self.limits[0]
         else:
             what, note = "a site template's fixed search of the site's Splunk data", self.lag_line
         return (

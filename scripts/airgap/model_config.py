@@ -1298,7 +1298,11 @@ TOOL_RESEARCH_SPLUNK_SMF_NAMES: dict[str, tuple[str, ...]] = {
 }
 # Names a source may add: the data file owns their patterns and defaults (`optional`); one without a
 # pattern is a site field name.
-TOOL_RESEARCH_SPLUNK_SMF_OPTIONAL: dict[str, tuple[str, ...]] = {"smf30": ("subtype_value", "good_code", "job_number")}
+TOOL_RESEARCH_SPLUNK_SMF_OPTIONAL: dict[str, tuple[str, ...]] = {
+    "smf30": ("subtype_value", "good_code", "job_number"),
+    "smf14_15": ("system",),
+    "smf62_64": ("system", "opened", "opened_value"),
+}
 _SMF_INDEX = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,79}")
 _SMF_SOURCETYPE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _SMF_RETENTION = re.compile(r"[0-9]{1,3}")
@@ -1374,6 +1378,21 @@ def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
     if missing:
         raise ValueError(f"{key} must name each of {', '.join(wanted)}; missing: {', '.join(missing)}")
     return {name: names[name] for name in (*wanted, *optional) if name in names}
+
+
+def smf_not_offered(values: Mapping[str, str]) -> str | None:
+    """What validate says when the gateway leaves out built-in searches because a data set source
+    does not give a name they need (gateways/smf.not_offered, the same text); no refusal. None when
+    they are offered, or neither source is set."""
+    given = {source: _smf_site_names(source, values.get(key, "")) or {}
+             for source, key in TOOL_RESEARCH_SPLUNK_SMF_KEYS.items()}
+    if not any(given.values()):
+        return None   # nothing to read the gateway's data file for
+    lacking = [source for template in _smf_data("templates") if template.get("needs")
+               and any(given[source] for source in template["sources"])
+               for source in template["sources"] if not set(template["needs"]) <= set(given[source])]
+    keys = " and ".join(TOOL_RESEARCH_SPLUNK_SMF_KEYS[source] for source in dict.fromkeys(lacking))
+    return str(_smf_data("not_offered")).replace("{keys}", keys) if lacking else None
 
 
 TOOL_RESEARCH_SPLUNK_PACED_KEY = "TOOL_RESEARCH_SPLUNK_PACED_CHECK"
@@ -2299,6 +2318,8 @@ def main(argv: list[str] | None = None) -> int:
         qdrant_sizing(os.environ)
         ingest_resources(os.environ)
         agent_resources(os.environ)
+        if (said := smf_not_offered(os.environ)) is not None:
+            print(f"    Notice: {said}")
     except ValueError as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

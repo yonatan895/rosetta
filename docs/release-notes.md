@@ -3323,3 +3323,19 @@ column 71, a DO without its END. A new key lets the agent point at such faults b
   counts every setting that shapes an answer.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 The agent can say which jobs used a data set and which data sets a job used, by name
+
+- **Off until you name a field.** Add `system=<the field that holds the SMF system identifier>` to both
+  `TOOL_RESEARCH_SPLUNK_SMF14_15` and `TOOL_RESEARCH_SPLUNK_SMF62_64` and deploy, then restart the agent once the Splunk
+  gateway is Ready. With one of the two, validate says which key lacks it. Without either, every search is as before.
+- With it, `dataset-use` takes the place of `jobs-by-dataset`, and `job-datasets` is new
+  ([rows and limits](team-tools.md#splunk-data-set-use)). Both read SMF 14, 15 and 62 and no longer type 64.
+- Optional in `TOOL_RESEARCH_SPLUNK_SMF62_64`: `opened=`, the field that says whether a VSAM open succeeded, and
+  `opened_value=`, what it holds when it did (`1` when left out). Without `opened` each VSAM row reads `vsam_open_unconfirmed`.
+- **Turning it on changes the planning prompt: run the [tool qualification](eval.md#tool-research-qualification) again
+  for each model that has `splunk_search`.** Then ask for one data set and one job whose use you know.
+- Not tested on a real Splunk.
+
+To go back, take the new names out and deploy: do it before going back to an earlier release, which refuses them.
+Nothing is removed from the extension surface.

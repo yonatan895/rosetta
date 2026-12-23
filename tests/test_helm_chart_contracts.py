@@ -5084,6 +5084,10 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
 
     values = _splunk_tool_values()
     values["toolResearch"]["splunk"]["smf"]["smf30"] |= {"good_code": "0000", "job_number": "s.F8"}
+    use = {k: SPLUNK_SMF30[k] for k in ("index", "sourcetype", "retention_days", "job")} | {
+        "dataset": "D1", "record_type": "T1", "system": "s.SID"}
+    vsam = {**use, "opened": "s.OK", "opened_value": "OK"}
+    values["toolResearch"]["splunk"]["smf"] |= {"smf14_15": use, "smf62_64": vsam}
     on = run_new_template(values, chart=owui_chart)
     off = run_new_template(_splunk_tool_values(tools=("manuals_search",)), chart=owui_chart)
     assert set(on) == set(off)
@@ -5107,7 +5111,8 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
     assert {"name": "config", "mountPath": SPLUNK_MOUNT, "readOnly": True} in mounts
     data, data_off = on["ConfigMap", "rag-splunk-gateway"]["data"], off["ConfigMap", "rag-splunk-gateway"]["data"]
     names = json.loads(data.pop("smf.json"))
-    assert names == {"smf30": {**SPLUNK_SMF30, "good_code": "0000", "job_number": "s.F8"}} and data == data_off
+    assert names == {"smf30": {**SPLUNK_SMF30, "good_code": "0000", "job_number": "s.F8"}, "smf14_15": use,
+                     "smf62_64": vsam} and data == data_off
     assert env["SPLUNK_SMF_NAMES_FILE"]["value"].endswith("/smf.json") and smf.NAMES_FILE_ENV == "SPLUNK_SMF_NAMES_FILE"
     allowed = json.loads(data["config.json"])["backend"]["allowed_indexes"]
     assert smf.site_names_from_doc(names, smf.load_templates()[0], allowed) == names
