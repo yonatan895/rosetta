@@ -1402,7 +1402,7 @@ def test_the_site_map_is_checked_on_the_bastion_and_handed_to_the_mapper(tmp_pat
         (site / name).write_text(text or example, encoding="utf-8")
     (site / "airgap.env").write_text(f"SITE_MAP_FILE={name}\n", encoding="utf-8")
     harness = tmp_path / "scripts" / "airgap" / "probe.sh"
-    harness.write_text('#!/bin/sh\n. "$(dirname -- "$0")/common.sh"\nmap_app_values\n', encoding="utf-8")
+    harness.write_text('#!/bin/sh\n. "$(dirname -- "$0")/common.sh"\nmap_app_values --without-ingest-job\n', encoding="utf-8")
     done = run_sh(harness, {"PATH": system_path(tmp_path / "bin"), "AIRGAP_ENV": str(site / "airgap.env")}, tmp_path)
     assert says in done.stderr and "PRIVATE" not in done.stderr
     assert (done.returncode == 0) is (not says or says.startswith("WARN")) is seen.exists()

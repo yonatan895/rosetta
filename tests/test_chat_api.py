@@ -2234,6 +2234,23 @@ def test_tool_research_guidance_offers_the_sites_names_to_the_z_os_group_alone(t
     assert "SYSA" not in caplog.text
 
 
+def test_a_follow_up_reads_on_the_system_the_user_named_not_one_an_answer_named(tools, monkeypatch):
+    from pathlib import Path
+
+    from rosetta import site_map
+
+    example = Path(__file__).resolve().parents[1] / "docs/site-map.example.yaml"
+    monkeypatch.setattr(app_mod.settings, "tool_research_guidance_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "tool_research_site_map",
+                        json.dumps(site_map.read_yaml(example.read_text(encoding="utf-8"))))
+    history = [{"role": "user", "content": "Show prog00 from parmlib on sysb"},
+               {"role": "assistant", "content": "It was not found on SYSB. SYST has one."}]
+    tools.plan(_tool_ask("PARMLIB(IEASYS00)"), '{"done": true}')
+    text, _ = _ask(tools, "And IEASYS00 for IEA500I?", True, history=history, tool_research=True)
+    assert ("These z/OS names are those of system SYSB, the last one you named in this chat, because the question "
+            "names none: OPS.SYSB.PARMLIB(IEASYS00).") in text
+
+
 def test_tool_research_earlier_reads_name_what_earlier_answers_read_and_authorise_nothing(
     tools, monkeypatch, caplog,
 ):

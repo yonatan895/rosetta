@@ -218,6 +218,23 @@ def test_the_generations_render_opts_out_of_tool_research(gen_tree):
     assert "toolResearch" not in (gen_tree / "dist" / "rosetta-generations-values.yaml").read_text()
 
 
+def test_ingest_and_generations_run_with_a_site_map_set(gen_tree):
+    """The map is for the agent alone: with one named in the operator file both steps run and
+    neither's values hold it. Deploy and validate check it."""
+    repo = Path(__file__).resolve().parents[1]
+    (gen_tree / "src" / "rosetta").mkdir(parents=True, exist_ok=True)
+    shutil.copy(repo / "src" / "rosetta" / "site_map.py", gen_tree / "src" / "rosetta" / "site_map.py")
+    shutil.copy(repo / "docs" / "site-map.example.yaml", gen_tree / "site-map.yaml")
+    site = (("CORPUS_PVC", "my-manuals-pvc"), ("SITE_MAP_FILE", "site-map.yaml"), ("ZOS_READ_ENABLED", "true"),
+            ("TOOL_RESEARCH_ENABLED", "true"), ("TOOL_RESEARCH_TOOLS", "dataset_read"),
+            ("TOOL_RESEARCH_PIPE_SECRET", "tool-research-pipe"), ("TOOL_RESEARCH_GUIDANCE_ENABLED", "true"))
+    listed = _run(gen_tree, "list", extra=site)
+    ingest = _run_with_args(gen_tree / "scripts" / "airgap" / "ingest.sh", _env(gen_tree, site), gen_tree, ())
+    for result, name in ((listed, "generations"), (ingest, "ingest")):
+        assert result.returncode == 0, result.stderr
+        assert "siteMap" not in (gen_tree / "dist" / f"rosetta-{name}-values.yaml").read_text()
+
+
 def _job(rendered):
     import yaml
 

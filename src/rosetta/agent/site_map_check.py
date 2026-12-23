@@ -29,7 +29,7 @@ CALLER = hashlib.sha256(b"rosetta.agent.site_map_check").hexdigest()
 SAYS = {
     None: "given",
     "denied": "not on the bridge's list (ZOS_READ_LIBRARY_ALLOWLIST)",
-    "not_found": "does not exist",
+    "not_found": "not found, or it may not be read",
     "not_readable": "does not exist, or the z/OS user may not read it",
 }
 
@@ -63,6 +63,9 @@ def check(
     if listed is None:
         say(f"{len(todo)} different libraries; --read asks z/OS for each once")
         return 1 if bad else 0
+    if start > len(todo):
+        say(f"--from is past the last of {len(todo)} libraries; nothing was asked for")
+        return 2
     refused = 0
     for number, (place, name) in enumerate(todo, start=1):
         if number < start:

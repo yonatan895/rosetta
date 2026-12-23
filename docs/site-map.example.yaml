@@ -18,7 +18,8 @@ systems:
 default_system: SYSA
 
 # Kinds of library. The order is the search order: the first that holds a member is the one in use.
-# In `members` a lower-case x stands for one character.
+# In `members` a lower-case x stands for one character. When a model asks for the library a manual
+# names, yours is read: SYS1.<KIND> always counts as such a name, others go into `manual_names`.
 roles:
   parmlib:
     other_names: [parameter library]
@@ -31,6 +32,7 @@ roles:
   proclib:
     other_names: [procedure library]
     purpose: started tasks and cataloged procedures
+    manual_names: [SYS1.IBM.PROCLIB]
     libraries:
       - OPS.&SYSNAME..PROCLIB
       - OPS.SHARED.PROCLIB
@@ -46,7 +48,9 @@ roles:
       - {name: BATCH.PROD.JCLLIB, systems: [SYSA, SYSB]}
       - {name: BATCH.TEST.JCLLIB, systems: [SYST]}
 
-# Replies to commands that a site job writes, one member per command.
+# Replies to commands that a site job writes, one member per command. The first line of each gives the
+# system, the command and the time with its offset from UTC, so that the answer can say how old it is:
+#   SYSA D IPLINFO 2026-12-23T06:00+02:00
 facts:
   library: OPS.&SYSNAME..FACTS
   old_after_hours: 36

@@ -1395,6 +1395,7 @@ async def _attach_tool_research(
             splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
             gitlab_schemas=gitlab_schemas,
         )),
+        said=tuple(message.content for message in core_input.messages or [] if message.role == "user"),
     )
     core_input.tool_ledger = ledger
     core_input.zos = None

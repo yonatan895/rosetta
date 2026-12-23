@@ -1171,9 +1171,11 @@ map_app_values() {
     else
         echo "==> Gateway keys off: keyless model endpoints"
     fi
-    # The site map (docs/deploy.md#site-map): checked and turned into one line of JSON here.
+    # The site map (docs/deploy.md#site-map): checked and turned into one line of JSON here, only for
+    # the release values of deploy and validate. The ingest and generations renders hold no agent.
     AIRGAP_SITE_MAP=""
-    if [ -n "${SITE_MAP_FILE:-}" ]; then
+    case " $* " in *" --without-ingest-job "*) _agent_render=1 ;; *) _agent_render="" ;; esac
+    if [ -n "${SITE_MAP_FILE:-}" ] && [ -n "$_agent_render" ]; then
         case $SITE_MAP_FILE in
             *[!A-Za-z0-9._-]*) _site_map="" ;;
             site-map*.yaml) _site_map=$SITE_MAP_FILE ;;
@@ -1185,6 +1187,7 @@ map_app_values() {
         AIRGAP_SITE_MAP=$(python3 -I -B src/rosetta/site_map.py "$_site_map") || exit 1
         unset _site_map
     fi
+    unset _agent_render
     export AIRGAP_SITE_MAP
     python3 -I -B scripts/airgap/map_values.py "$@"
 }

@@ -73,17 +73,24 @@ class System:
 
 @dataclass(frozen=True)
 class Role:
-    """A kind of library: the words for it, its members' name patterns, and its libraries in
-    search order as (the name as written, the systems it is for; none: all)."""
+    """A kind of library: the words for it, its members' name patterns, its libraries in search
+    order as (the name as written, the systems it is for; none: all), and further names a manual
+    gives the kind's library."""
 
     name: str
     other_names: tuple[str, ...]
     purpose: str
     members: tuple[str, ...]
     libraries: tuple[tuple[str, tuple[str, ...]], ...]
+    manual_names: tuple[str, ...] = ()
 
     def called(self, word: str) -> bool:
         return word.upper() in {name.upper() for name in (self.name, *self.other_names)}
+
+    def example(self, library: str) -> bool:
+        """Whether `library` is what a manual calls this kind: SYS1.<KIND>, or a `manual_names` entry."""
+        first, _, last = library.partition(".")
+        return library in self.manual_names or (first == "SYS1" and self.called(last))
 
     def holds(self, member: str) -> bool:
         """Whether a member name has one of the role's patterns (a lower-case x stands for one
@@ -156,12 +163,13 @@ class SiteMap:
                      for member, what in (self.facts.members if self.facts else ())) if library else ()
 
     def role_of(self, library: str) -> Role | None:
-        """The role a data set name belongs to: a library of the map, else by its last qualifier."""
+        """The role a data set name belongs to: a library of the map, else a manual's name for it or
+        its last qualifier."""
         for role in self.roles:
             if any(library in self.libraries(role, system) for system in self.systems):
                 return role
         last = library.rpartition(".")[2]
-        return next((role for role in self.roles if role.called(last)), None)
+        return next((role for role in self.roles if role.called(last) or role.example(library)), None)
 
     def problems(self) -> Iterator[str]:
         """What is unusable where, for the operator: a place in the file and a system."""
@@ -273,7 +281,7 @@ def _roles(value: Any, systems: Sequence[System]) -> tuple[Role, ...]:
     for name, given in value.items():
         _text(name, "each key of roles", _ROLE, says)
         where = f"roles.{name}"
-        body = _mapping(given, where, ("other_names", "purpose", "members", "libraries"), ("libraries",))
+        body = _mapping(given, where, ("other_names", "purpose", "members", "libraries", "manual_names"), ("libraries",))
         others = tuple(_text(one, f"{where}.other_names", _ROLE, says) for one in (
             _list(body["other_names"], f"{where}.other_names", 8) if "other_names" in body else ()))
         called = {one.upper() for one in (name, *others)}
@@ -292,8 +300,10 @@ def _roles(value: Any, systems: Sequence[System]) -> tuple[Role, ...]:
         members = tuple(_text(one, f"{where}.members", _PATTERN,
                               "a member name of 3 to 8 characters, from the fourth on x for any character") for one in (
             _list(body["members"], f"{where}.members", 60) if "members" in body else ()))
+        manuals = tuple(_text(one, f"{where}.manual_names", _DSN, "a library name in upper case, without a symbol") for one in (
+            _list(body["manual_names"], f"{where}.manual_names", LIBRARIES_MAX) if "manual_names" in body else ()))
         purpose = _line(body["purpose"], f"{where}.purpose") if "purpose" in body else ""
-        roles.append(Role(name, others, purpose, members, tuple(libraries)))
+        roles.append(Role(name, others, purpose, members, tuple(libraries), manuals))
     return tuple(roles)
 
 
@@ -314,7 +324,7 @@ def load(data: Any) -> SiteMap:
                    ("systems", "roles"))
     systems = _systems(top["systems"])
     default = top.get("default_system", "")
-    if default and default not in {one.name for one in systems}:
+    if default and str(default) not in {one.name for one in systems}:
         raise Refused("default_system names a system the file does not have")
     return SiteMap(
         systems, _roles(top["roles"], systems), default, _facts(top["facts"]) if "facts" in top else None,

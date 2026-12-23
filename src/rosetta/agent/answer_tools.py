@@ -1031,6 +1031,7 @@ async def run_tool_research(
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
     earlier: Sequence[str] = (),
     in_flight: InFlight | None = None,
+    said: Sequence[str] = (),
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
     target, step, timeout_s)` makes the one audited call of a validated action; this function
@@ -1076,7 +1077,8 @@ async def run_tool_research(
     source's own ceiling, only under `MAX_SOURCE_CALLS`. This takes the replan key's place.
     With a site map (`rosetta.site_map`) its entries that fit stand right after the query, and a
     request for a kind of library, or for a name only a manual gives, is placed on the site's
-    own library before it is checked (`Guidance.placed`)."""
+    own library before it is checked (`Guidance.placed`). `said` are the user's own messages of the
+    chat, oldest first, the question last: the only texts that decide which system is meant."""
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
@@ -1092,7 +1094,7 @@ async def run_tool_research(
     guide: Guidance | None = None
     if settings.tool_research_guidance_enabled:
         guide = Guidance(settings, catalogue, searched, splunk_offers,
-                         min(MAX_READS_PER_STEP, settings.tool_research_reads_per_step))
+                         min(MAX_READS_PER_STEP, settings.tool_research_reads_per_step), said)
 
     def _finish(stop_reason: ToolStopReason) -> ToolLedger:
         notes.ended()
@@ -1469,7 +1471,7 @@ async def run_tool_research(
             unlisted = (any(name in DATASET_TOOLS for name in catalogue)
                         and settings.zos_names_unlisted("datasets"))
             holding = (held_text(searched, held, observations)
-                       if unlisted or any(name in JOB_TOOLS for name in catalogue) else [])
+                       if unlisted or guide is not None or any(name in JOB_TOOLS for name in catalogue) else [])
             # The site's own names are named; a name in one of the agent's texts is not.
             naming = [*holding, guide.given(observations) if guide is not None else ""]
             written = [*searched, *earlier, *(obs.body for obs in observations)]
@@ -1482,7 +1484,7 @@ async def run_tool_research(
                     asked_for, no_library = guide.placed(
                         asked_for, {name for _, name in asked} | {one.target for one in admitted},
                         {obs.target for obs in observations if obs.has_content},
-                        written, dataset_named)
+                        written, [*written, *holding], dataset_named)
                 checked = validated_target(asked_for, catalogue, splunk_offers, gitlab_schemas)
                 refusal: ToolStopReason | None
                 unnamed = False

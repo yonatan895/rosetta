@@ -2364,25 +2364,36 @@ A model that is to run with the key on needs its own qualification run (D8).
   is refused. A symbol a system does not define makes the name unusable there,
   which the check states. A symbolic name in a text that was read is given to
   the planner with its exact name on that system, marked as filled in from the
-  file.
+  file; not one with a substring, and not one whose symbol that JCL sets itself
+  (`SET`, `PROC`, `EXEC`).
 - **S27. Matched in code.** The kinds, member patterns and systems the query
   names pick the entries; their exact names stand right after the query. The
-  file is never shown whole. With no system named, the stated default is used
-  and said; with no default, or when the query seems to name a system the
-  file does not have, no library is placed and the answer asks.
+  file is never shown whole. A question that names no system is about the last
+  one the user named in the chat; only the user's own messages decide, never an
+  answer or an excerpt. Else the stated default is used; with no default, or
+  when the text seems to name a system the file does not have, no library is
+  placed and the answer asks. That guess cannot notice every unknown system, so
+  code writes under the reads, whenever a name was asked for through the map, of
+  which system it is, and why when the question names none.
 - **S28. The library is placed in code.** `dataset_read` and `member_list` take a
-  kind in a data set's place (`PARMLIB(PROG00)`). That, and a name the user
-  did not write and no read gave whose last qualifier is a kind (what a manual
-  calls it), becomes the first library of the order not yet tried for that
-  member. A full name the user wrote is never changed, and a replaced name is
-  stated in the next prompt and under the list of reads. This is one read per
+  kind in a data set's place (`PARMLIB(PROG00)`). That, and a manual's name for
+  the kind (`SYS1.<KIND>`, or one the file lists in `manual_names`) that the
+  user did not write and no read gave, becomes the first library of the order
+  not yet tried for that member. Any other library an excerpt names, such as one
+  in a site's own procedure, is read as asked. A full name in the question is
+  what is read for its member, also when the model asks by kind or for another
+  library; after a miss the next library is offered, and read only by its name.
+  A replaced name is stated in the next prompt and under the list of reads. This is one read per
   request, as asked: S24's "no request is made that the planner did not ask
   for" holds for their number, not for the library.
 - **S29. After a miss** the planner is given the next library of the order, one
   name only. Every exact name of the map on the turn's systems counts as named
   (`dataset_named`); nothing else is loosened.
 - **S30. The answer** is given the entries that fit, as the site's convention and
-  never as a citation. Such a turn stays out of the feedback store.
+  never as a citation. A stored command reply that was read comes with its age,
+  which code computes from the reply's own first line and compares with
+  `old_after_hours`, or with the statement that its age is not known. The same
+  sentence stands under the reads. Such a turn stays out of the feedback store.
 
 ### Guarantees
 
@@ -2391,7 +2402,8 @@ A model that is to run with the key on needs its own qualification run (D8).
   makes at most three refused names, below a person's four.
 - The map reaches only a turn whose catalogue holds a z/OS data set tool, so no
   user outside the permitted groups.
-- No name of the map is logged. The turn's record says only whether the first
+- No name of the map is logged, except that the z/OS audit line names each
+  read's target, as it always has. The turn's record says only whether the first
   z/OS read the model chose brought content.
 
 ### Not part of this amendment

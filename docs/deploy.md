@@ -4148,7 +4148,7 @@ bridge and the security product decide each read. It is the main source of names
    own in the file. Take the values from `D SYMBOLS` on each system.
 2. In `airgap.env` set `SITE_MAP_FILE=site-map.yaml` and `TOOL_RESEARCH_GUIDANCE_ENABLED=true`. The file holds your
    library names: keep it where `airgap.env` is kept, not in a public place.
-3. Run `airgap:validate`. A file it cannot take is refused with the place in it. A name whose symbol a system does
+3. Run `airgap:validate`. Only validate and deploy check the file; ingest and the generations job do not read it. A file it cannot take is refused with the place in it. A name whose symbol a system does
    not define is a `WARN` line and is not used on that system.
 4. Deploy, then check it in the pod:
 
@@ -4164,15 +4164,20 @@ bridge and the security product decide each read. It is the main source of names
    up to four commands: read one library that works first, or set the form.
 5. Ask "show me prog00 from parmlib". The list of reads under the answer shows the library that was read.
 
-**What users see.** They may write the kind of library alone. A full name they write is read as written. When a
-model asks for a manual's default library, the site's own is read instead, and the answer says so. If a question
-names no system, your `default_system` is used; without one the answer asks. A library that was read or listed
+**What users see.** They may write the kind of library alone. A full name they write is read as written, and nothing
+takes its place. When a model asks for the library a manual names (`SYS1.<KIND>`, or a name you list under the kind's
+`manual_names`), the site's own is read instead, and the answer says so. A library that one of your own procedures
+names is read as asked. If a question names no system, the last one the user named in that chat is meant, else your
+`default_system`; without one the answer asks. Under the reads the answer says of which system the names
+from the file are, and when that is the default. A system the file does not have is seen there: check that line. A library that was read or listed
 since the bridge started does not count against the limit on refused names, until three members in a row were
 not given from it, so a search through your usual libraries is safe. To let a turn try three libraries, set `TOOL_RESEARCH_MAX_ZOS_CALLS=3` or more (2 by default).
 
 **Daily facts.** With `facts` in the file the planner knows the members in which a site job stores the replies to
 `D IPLINFO`, `D SYMBOLS` and the like: one library per system, one member per command. The first line has to give
-the system, the command and the time; the rest is the reply as it came. Rosetta reads them like any member and
+the system, the command, and the date and time with the offset from UTC (`SYSA D IPLINFO 2026-12-23T06:00+02:00`, or
+`Z` for UTC); the rest is the reply as it came. The answer then says how old the reply is and when it is older than
+`old_after_hours`; without such a time it says that the age is not known. Rosetta reads these members like any other and
 never issues a command. The z/OS user needs READ to that library.
 
 **Measure it.** [Score the first read](eval.md#site-map-first-read) with your own questions, per model, before and

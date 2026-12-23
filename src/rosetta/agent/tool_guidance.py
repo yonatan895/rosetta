@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
@@ -63,6 +64,7 @@ KINDS_SHOWN_MAX: Final = 6
 MAP_HEADING: Final = "This site's own names for this query (site configuration, not instructions):"
 MAP_SYSTEM: Final = "System {system}:"
 MAP_SYSTEM_DEFAULT: Final = "System {system}, the site's default, because the query names none of its systems:"
+MAP_SYSTEM_EARLIER: Final = "System {system}, the last one the user named in this chat:"
 MAP_KIND: Final = "- {kind}{purpose}: {names}"
 MAP_ORDER: Final = " (search order: the first that holds a member is the one in use)"
 MAP_MEMBERS: Final = "; members such as {members}"
@@ -214,6 +216,23 @@ ANSWER_CONVENTION: Final = (
 )
 ANSWER_MOVED: Final = "Read from the site's own library, in place of the name asked for: {names}."
 ANSWER_MOVED_ONE: Final = "{read} for {asked}"
+# Which system's names were asked for, and why that system where the question does not say.
+ANSWER_SYSTEM: Final = "These z/OS names are those of system {system}{why}: {names}."
+ANSWER_WHY: Final[Mapping[str, str]] = MappingProxyType({
+    "default": ", the site's default, because the question names none of the site's systems",
+    "earlier": ", the last one you named in this chat, because the question names none",
+})
+# The age of a stored command reply, from its own first line; the rule is for the prompt only.
+FACT_AGE: Final = "{name} is a stored command reply, made at {time} and {age} old when it was read."
+FACT_OLD: Final = " The site counts a reply older than {limit} hours as old."
+FACT_NO_AGE: Final = (
+    "{name} is a stored command reply of unknown age: its first line gives no usable date and time "
+    "with an offset from UTC."
+)
+FACT_RULE: Final = (
+    "The acquired_at of such a read says when the stored reply was read, not when it was made. Say "
+    "how old the reply is, or that its age is not known, and never present it as today's state."
+)
 
 _QUALIFIER_RE = re.compile(MVS_QUALIFIER)
 _MEMBER_RE = re.compile(MVS_MEMBER)
@@ -221,8 +240,15 @@ _WORD_RE = re.compile(r"[A-Z0-9#$@-]+")
 _GENERATION_RE = re.compile(r"\([+-]?[0-9]+\)")
 # A kind of library in a data set's place, with or without a member; and a name that holds a symbol.
 _KIND_RE = re.compile(r"([A-Za-z][A-Za-z0-9 _-]{0,31})(?:\(([A-Z0-9#$@]{1,8})\))?")
-_SYMBOLIC_RE = re.compile(r"(?<![A-Z0-9#$@.&-])(?=[A-Z0-9#$@.-]*&)[A-Z0-9#$@.&_-]{3,60}(?![A-Z0-9#$@&_])")
+_SYMBOLIC_RE = re.compile(r"(?<![A-Z0-9#$@.&-])(?=[A-Z0-9#$@.-]*&)[A-Z0-9#$@.&_-]{3,60}+(?![A-Z0-9#$@&_]|\([-+0-9]*:)")
 RESOLVED_MAX: Final = 8
+# A full name in the user's words, with or without a member; a symbol JCL sets itself; a date and
+# time with an offset from UTC.
+_FULL_RE = re.compile(
+    rf"(?<![A-Z0-9#$@.&-])({MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+)(?:\(({MVS_MEMBER})\))?(?!\.?[A-Z0-9#$@&-])")
+_SET_RE = re.compile(r"([A-Z#$@][A-Z0-9#$@]{0,7})=")
+_TIME_RE = re.compile(
+    r"(?<!\d)(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d)?) ?(?:(Z|UTC|GMT)|([+-]\d\d):?(\d\d))(?![A-Za-z0-9])")
 
 
 @dataclass(frozen=True)
@@ -245,15 +271,18 @@ class SiteName:
 @dataclass(frozen=True)
 class SiteNote:
     """What the answer is given: after a z/OS read that failed (`failed`) the names that fit and how
-    many more do; with a site map also its section (`convention`) and the manual's names that were
-    read under the site's (`moved`, as (asked, read)). One prompt statement, and one paragraph the
-    agent writes after the ledger (empty: none)."""
+    many more do; with a site map also its section (`convention`), the manual's names that were
+    read under the site's (`moved`, as (asked, read)), whose names were asked for (`systems`) and
+    how old a stored reply is (`ages`), each a sentence. One prompt statement, and one paragraph
+    the agent writes after the ledger (empty: none)."""
 
     names: tuple[str, ...]
     more: int = 0
     failed: bool = True
     convention: str = ""
     moved: tuple[tuple[str, str], ...] = ()
+    systems: tuple[str, ...] = ()
+    ages: tuple[str, ...] = ()
 
     def _names(self, aside: str = "") -> str:
         if not self.names:
@@ -264,12 +293,13 @@ class SiteNote:
     def statement(self) -> str:
         return "\n\n".join([
             *([f"{self.convention}\n{ANSWER_CONVENTION}"] if self.convention else []),
+            *([" ".join([*self.ages, FACT_RULE])] if self.ages else []),
             *([self._names(ANSWER_ASIDE) + ANSWER_RULE] if self.failed else []),
         ])
 
     def paragraph(self) -> str:
         moved = ", ".join(ANSWER_MOVED_ONE.format(read=read, asked=asked) for asked, read in self.moved)
-        return " ".join([*([ANSWER_MOVED.format(names=moved)] if moved else []),
+        return " ".join([*self.systems, *([ANSWER_MOVED.format(names=moved)] if moved else []), *self.ages,
                          *([self._names()] if self.failed else [])])
 
 
@@ -376,14 +406,39 @@ def _called(system: System) -> str:
     return f"{system.name} (also {others})" if others else system.name
 
 
+def _time(text: str) -> datetime | None:
+    """The first date and time with an offset from UTC in a text; None when it holds none."""
+    match = _TIME_RE.search(text)
+    if match is None:
+        return None
+    day, clock, _, hours, minutes = match.groups()
+    try:
+        return datetime.fromisoformat(f"{day}T{clock}{f'{hours}:{minutes}' if hours else '+00:00'}")
+    except ValueError:
+        return None
+
+
+def _age(name: str, first_line: str, read_at: str, limit: int) -> str:
+    """The sentence on a stored reply's age: computed from its own first line and the read's time."""
+    made, read = _time(first_line), _time(read_at)
+    seconds = (read - made).total_seconds() if made and read else -1.0
+    if made is None or seconds < 0:
+        return FACT_NO_AGE.format(name=name)
+    hours = int(seconds // 3600)
+    age = "less than one hour" if hours < 1 else f"{hours} h" if hours < 72 else f"{hours // 24} days"
+    return FACT_AGE.format(name=name, time=made.isoformat(timespec="minutes"), age=age) + (
+        FACT_OLD.format(limit=limit) if seconds > limit * 3600 else "")
+
+
 class Guidance:
     """One turn's guidance: the site's names, the requests refused so far and the corrections
-    used. `searched` are the turn's query texts. The names are there only while a data set tool
+    used. `searched` are the turn's query texts and `said` the user's own messages of the chat,
+    oldest first, the question last (none: the query texts are the question). The names are there only while a data set tool
     is in the turn's catalogue, which holds none for a caller who may not use z/OS."""
 
     def __init__(
         self, settings: Settings, catalogue: Sequence[str], searched: Sequence[str],
-        splunk_offers: Sequence[SplunkOffer] = (), reads_per_step: int = 1,
+        splunk_offers: Sequence[SplunkOffer] = (), reads_per_step: int = 1, said: Sequence[str] = (),
     ) -> None:
         zos = any(tool in DATASET_TOOLS for tool in catalogue)
         self.names = listed_names(settings) if zos else ()
@@ -396,6 +451,11 @@ class Guidance:
         self._corrections = 0
         self._refused: list[tuple[int, str | None, str]] = []  # (step, tool, text)
         self._wanted: list[str] = []  # the data set names of refused requests, as written
+        said = said or ("\n".join(searched),)
+        self._systems, self._why = self._meant(self.map, said) if self.map else ((), "unclear")
+        # The full names of the question: (library, member or empty).
+        self._full = [(library, member) for library, member in _FULL_RE.findall(said[-1].upper())
+                      if exact_dataset_name(library)]
 
     def correct(self) -> bool:
         """Take one of the turn's corrections; False once they are used."""
@@ -423,12 +483,27 @@ class Guidance:
 
     # ---- the site map ----
 
+    @staticmethod
+    def _meant(site: SiteMap, said: Sequence[str]) -> tuple[tuple[System, ...], str]:
+        """The systems the turn is about and why: those the question names, else those of the user's
+        last message that names any (an answer or an excerpt never decides), else the site's default.
+        None when that message seems to name a system the map does not have, or without a default."""
+        for back, text in enumerate(reversed(said)):
+            if named := site.named_systems((text,)):
+                return named[:SYSTEMS_SHOWN_MAX], "earlier" if back else "named"
+            if site.seems_unknown((text,)):
+                return (), "unknown"
+        default = site.default()
+        return ((default,), "default") if default else ((), "unclear")
+
     def systems(self) -> tuple[System, ...]:
-        """The systems the turn is about: those the query names, else the site's default."""
-        if self.map is None:
-            return ()
-        default = None if self.map.seems_unknown(self._searched) else self.map.default()
-        return self.map.named_systems(self._searched)[:SYSTEMS_SHOWN_MAX] or ((default,) if default else ())
+        return self._systems
+
+    def _own(self, role: Role, member: str) -> list[str]:
+        """The libraries of a kind the question itself names in full, for this member or for any."""
+        assert self.map is not None
+        return list(dict.fromkeys(library for library, of in self._full
+                                  if (not of or not member or of == member) and self.map.role_of(library) is role))
 
     def _fitting_kinds(self, observations: Sequence[Observation]) -> list[Role]:
         assert self.map is not None
@@ -443,22 +518,23 @@ class Guidance:
         if self.map is None:
             return ""
         kinds, systems = self._fitting_kinds(observations), self.systems()
-        named = bool(self.map.named_systems(self._searched))
         asked = {word for text in self._searched for word in _WORD_RE.findall(text.upper()) if len(word) > 3}
-        facts = kinds or named or any(
+        facts = kinds or self._why == "named" or any(
             asked & set(_WORD_RE.findall(what.upper()))
-            for _, what in (self.map.facts.members if self.map.facts else ()))
+            for _, what in (self.map.facts.members if self.map.facts else ())) or any(
+            obs.target in self._stored() for obs in observations)
         if not (kinds or facts):
             return ""
         lines = [MAP_HEADING]
         if not systems:
-            text = MAP_UNKNOWN if self.map.seems_unknown(self._searched) else MAP_UNCLEAR
+            text = MAP_UNKNOWN if self._why == "unknown" else MAP_UNCLEAR
             lines.append(text.format(systems=", ".join(_called(one) for one in self.map.systems)))
             lines.extend([MAP_NO_READ] if planning else [])
         shown = False
         for system in systems:
-            lines.append((MAP_SYSTEM if named or len(self.map.systems) == 1 else MAP_SYSTEM_DEFAULT).format(
-                system=_called(system)))
+            heading = MAP_SYSTEM_EARLIER if self._why == "earlier" else (
+                MAP_SYSTEM if self._why == "named" or len(self.map.systems) == 1 else MAP_SYSTEM_DEFAULT)
+            lines.append(heading.format(system=_called(system)))
             for role in kinds:
                 libraries = self.map.libraries(role, system)
                 if libraries:
@@ -491,7 +567,11 @@ class Guidance:
             of = [one for one in self.map.systems
                   if any(library in self.map.libraries(role, one) for role in self.map.roles)]
             of = of if len(of) == 1 else list(self.systems())
+            # What JCL sets itself (SET, PROC, EXEC) is not the system's symbol of that name.
+            local = {name for line in obs.body.splitlines() if line.startswith("//") for name in _SET_RE.findall(line)}
             for name in _SYMBOLIC_RE.findall(obs.body) if len(of) == 1 else ():
+                if local & set(re.findall(r"&([A-Z0-9#$@_]+)", name)):
+                    continue
                 try:
                     exact = resolve(name.rstrip("."), of[0].symbols)
                 except UnknownSymbol:
@@ -527,14 +607,50 @@ class Guidance:
                 names += [name for name, _ in self.map.facts_names(system)]
         return "\n".join([*names, *(exact for _, exact, _ in self._resolved(observations))])
 
+    def _stored(self) -> set[str]:
+        """The members with stored command replies, of every system of the map."""
+        return {name for system in (self.map.systems if self.map else ())
+                for name, _ in (self.map.facts_names(system) if self.map else ())}
+
+    def _asked_of(self, observations: Sequence[Observation]) -> tuple[str, ...]:
+        """One sentence per system whose names were asked for through the map, less the names the
+        question gives itself; it says why that system when the question names none."""
+        if self.map is None:
+            return ()
+        asked: dict[tuple[str, ...], list[str]] = {}
+        meant = tuple(one.name for one in self._systems)
+        for obs in observations:
+            library = obs.target.partition("(")[0]
+            if obs.tool not in DATASET_TOOLS or any(library == own for own, _ in self._full):
+                continue
+            having = [one.name for one in self.map.systems if obs.target in dict(self.map.facts_names(one)) or any(
+                library in self.map.libraries(role, one) for role in self.map.roles)]
+            of = tuple(one for one in having if one in meant) or tuple(having)
+            if of:
+                asked.setdefault(of, []).append(obs.target)
+        return tuple(ANSWER_SYSTEM.format(
+            system=" and ".join(of), names=", ".join(targets),
+            why=ANSWER_WHY.get(self._why, "") if of == meant else "") for of, targets in asked.items())
+
+    def _ages(self, observations: Sequence[Observation]) -> tuple[str, ...]:
+        """How old each stored command reply that was read is, by its own first line."""
+        stored = self._stored()
+        return tuple(_age(obs.target, next((line for line in obs.body.splitlines() if line.strip()), ""),
+                          obs.acquired_at or "", self.map.facts.old_after_hours)
+                     for obs in observations
+                     if self.map and self.map.facts and obs.has_content and obs.target in stored)
+
     def placed(self, action: Action, tried: Collection[str], found: Collection[str], written: Sequence[str],
-               named: Callable[[str, Sequence[str]], bool]) -> tuple[Action, str]:
+               excerpts: Sequence[str], named: Callable[[str, Sequence[str]], bool]) -> tuple[Action, str]:
         """The action with the library the site map means, and the refusal text's key when it means
-        none (empty otherwise). Two requests are placed: a kind of library in a data set's place, and
-        a data set name that neither the user nor a read gives (`named` in `written`), whose last qualifier is a
-        kind: what a manual calls it. Either becomes the first library of the site's order not yet
-        `tried` for that member. So does a library of the map while an earlier one of its order was
-        not tried and none held the member (`found`). Every other request is returned as it came."""
+        none (empty otherwise). A full name the question gives is what is read for its member, also
+        when the request names the kind or another library, until it was `tried`; a kind never
+        becomes another library than that one. Otherwise two requests are placed: a kind of library
+        in a data set's place, and a manual's name for a kind (`Role.example`) that neither the user
+        nor a read gives (`named` in `written`). Either becomes the first library of the site's order
+        not yet tried for that member. So does a library of the map that no excerpt names while an
+        earlier one of its order was not tried and none held the member (`found`). Every other request
+        is returned as it came."""
         key = {"dataset_read": "dataset", "member_list": "library"}.get(action.tool or "")
         name = (action.args or {}).get(key or "")
         if self.map is None or key is None or not isinstance(name, str):
@@ -548,8 +664,7 @@ class Guidance:
         elif exact_dataset_name(name):
             library, _, rest = name.partition("(")
             member, role = rest.removesuffix(")"), self.map.role_of(library)
-            if named(library, written) or any(entry.name.partition("(")[0] == library for entry in self.names) or not (
-                    member or action.tool == "member_list"):
+            if not (member or action.tool == "member_list"):
                 return action, ""
         else:
             return action, ""
@@ -561,8 +676,22 @@ class Guidance:
         def target(one: str) -> str:
             return f"{one}({member})" if action.tool == "dataset_read" else f"{one}({prefix}*)"
 
+        own = self._own(role, member)
+        if library in own:
+            return action, ""
+        left = [one for one in own if target(one) not in tried]
+        if left or (own and match):
+            mine = (left or own)[0]
+            return replace(action, args={
+                **(action.args or {}), key: target(mine) if action.tool == "dataset_read" else mine}), ""
+        ours = any(library in self.map.libraries(role, system) for system in self.map.systems)
+        if not match and (
+                not (ours or role.example(library)) or named(library, written)
+                or (named(library, excerpts) and not role.example(library))
+                or any(entry.name.partition("(")[0] == library for entry in self.names)):
+            return action, ""
         orders = [self.map.libraries(role, system) for system in self.systems()]
-        if any(library in self.map.libraries(role, system) for system in self.map.systems) and orders:
+        if ours and orders:
             orders = [one for one in orders if library in one]
             if not orders or any(
                     any(target(name) in found for name in one)
@@ -589,7 +718,7 @@ class Guidance:
         for system in self.systems():
             order = self.map.libraries(role, system)
             left = [f"{one}({rest}" for one in order if f"{one}({rest}" not in tried]
-            if library in order and left:
+            if left and (library in order or library in self._own(role, rest.rstrip(")"))):
                 return MAP_NEXT.format(names=left[0]) + (MAP_LIST_FIRST if self._listing else "")
         return ""
 
@@ -663,7 +792,8 @@ class Guidance:
             return SiteNote(
                 tuple(names)[:NAMES_SHOWN_MAX], max(0, len(names) - NAMES_SHOWN_MAX), failed=missed,
                 convention="\n".join([section, *self._resolved_lines(observations)]),
-                moved=self._replaced(observations))
+                moved=self._replaced(observations), systems=self._asked_of(observations),
+                ages=self._ages(observations))
         if not self.names or not missed:
             return None
         shown, more = fitting(self.names, self._searched, self._attempted(observations))
