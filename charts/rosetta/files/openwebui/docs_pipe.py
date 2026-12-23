@@ -19,6 +19,7 @@ description: The documentation corpus through the agent's /v1/chat, with its val
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -114,6 +115,23 @@ UNREACHABLE = ("The documentation service could not be reached. Retry; if it per
                "contact the operators.")
 TRUNCATED = ("The answer stream ended before it completed. "
              "Treat any text above as incomplete and retry.")
+
+# Asking once more (docs/agent.md#asking-once-more): when the connection to the agent broke, or could
+# not be made, before any answer text was shown, the question is sent once more, by itself.
+ASKING_AGAIN = "The connection was lost. Asking once more."
+LOST = (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError)
+NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout)
+# A dead pod leaves the agent's Service in about two seconds; until then a call can still be sent to it.
+ASK_AGAIN_AFTER_S = 3.0
+# The deployment's longest turn, set by the chart. Both calls end within it.
+TURN_ENV = "RAG_TURN_SECONDS"
+DEFAULT_TURN_S = 270.0
+# The agent's steps (its progress kinds) that may run twice, because they change nothing outside. A
+# step that changes something needs a kind of its own, which the agent states before the step on every
+# entry and which never joins this set: a turn that reached any other kind is not asked again.
+REPEATABLE_STEPS = frozenset({"search", "planning", "read", "answering", "compacting"})
+# Whatever the agent could read as an exact data set name in a question holds this.
+_NAME_LIKE = re.compile(r"[A-Za-z0-9#$@-]\.[A-Za-z#$@]")
 NO_TEXT_TURN = "Ask a question in plain text; attachments and images are not supported."
 TRIMMED = "Earlier messages in this chat were not sent"
 # The agent omitted the middle of an over-long question (`message_omitted_chars` > 0).
@@ -126,6 +144,9 @@ DEFAULT_MAX_BODY_CHARS = 131072  # the agent's Settings.chat_max_body_chars defa
 TOO_LONG = ("This message is longer than the documentation service accepts "
             "({limit} characters). Shorten it and retry.")
 NO_EXCERPT = "Excerpt text is not available in this response."
+# Under the fixed text of a failed answer, before the passages the model had been given.
+FOUND = "No answer was completed. These passages were found for your question:"
+FOUND_LABEL = "found by the search, no answer completed"
 # House guides: a corpus doc-id naming convention, not vendor parsing.
 HOUSE_DOC_PREFIX = "HOUSE-"
 HOUSE_NOTE = "house guidance"
@@ -297,6 +318,13 @@ TOO_MANY_IMAGES = "Attach at most {limit} images to one message and retry."
 IMAGE_TOO_LARGE = "Each image must be at most {limit} MB. Paste a smaller screenshot and retry."
 IMAGE_READ_FAILED = "An image could not be read, so the search did not use it"
 EARLIER_IMAGE = "An earlier image was not re-sent"
+# The chat holds live readings of earlier answers (`earlier_readings` of the final frame, counts
+# only; docs/agent.md#reading-age). Not said while the oldest is under an hour old:
+# its reader has just seen it, and a notice under every follow-up would stop being read.
+READING_NOTICE_FROM_S = 3600
+READING_SOURCES = {"zos": "z/OS", "splunk": "Splunk", "gitlab": "GitLab"}
+READING_ONE = "This chat holds a {source} reading {age}. It may have changed."
+READING_SEVERAL = "This chat holds {count} {source} readings{ages}. They may have changed."
 IMAGE_READS_SUMMARY = "What Rosetta read from your image"
 IMAGE_CARRIED = "[Image {index}, as read by the model]: {text}"
 # Open WebUI v0.13.4's details tokenizer counts raw `<details` anywhere and html-decodes the
@@ -500,10 +528,12 @@ def _agent_client(valve_url: str, timeout: httpx.Timeout,
 class _Failure(Exception):
     """A fixed user-visible failure; carries the fixed text, never upstream text."""
 
-    def __init__(self, text: str, *, incomplete: bool) -> None:
+    def __init__(self, text: str, *, incomplete: bool, supplied: object = None) -> None:
         super().__init__(text)
         self.text = text
         self.incomplete = incomplete
+        # The excerpts the model held when its answer failed (docs/agent.md#passages-of-a-failed-answer).
+        self.found = [e for e in supplied if isinstance(e, dict)] if isinstance(supplied, list) else []
 
 
 def _error_text(code: object) -> str:
@@ -883,6 +913,42 @@ def _progress_text(progress: object) -> str | None:
     return None if text is None else PROGRESS.format(step=step, text=text)
 
 
+def _ago(seconds: int) -> str:
+    """Hours below two days, else days; whole ones gone by."""
+    hours = seconds // 3600
+    if hours < 1:
+        return "less than one hour ago"
+    count, unit = (hours, "hour") if hours < 48 else (hours // 24, "day")
+    return f"{count} {unit}{'' if count == 1 else 's'} ago"
+
+
+def _readings_note(final: dict[str, Any]) -> str:
+    """The notice on the live readings the chat holds; empty when there is none to give."""
+    held = final.get("earlier_readings")
+    if not isinstance(held, dict):
+        return ""
+    count, unknown, oldest, newest = (held.get(k) for k in ("count", "unknown", "oldest_s", "newest_s"))
+    names = [READING_SOURCES[s] for s in held.get("sources") or () if s in READING_SOURCES]
+    if type(count) is not int or type(unknown) is not int or not names or not 0 <= unknown <= count > 0:
+        return ""
+    source = " and ".join([", ".join(names[:-1]), names[-1]] if names[1:] else names)
+    if unknown == count:
+        ages = "of unknown age"
+    elif type(oldest) is not int or type(newest) is not int:
+        return ""
+    elif unknown:
+        ages = f"the oldest made {_ago(oldest)} and {unknown} of unknown age"
+    elif oldest < READING_NOTICE_FROM_S:
+        return ""
+    elif _ago(oldest) == _ago(newest):
+        ages = f"made {_ago(oldest)}"
+    else:
+        ages = f"the oldest made {_ago(oldest)} and the newest {_ago(newest)}"
+    if count == 1:
+        return READING_ONE.format(source=source, age=ages)
+    return READING_SEVERAL.format(count=count, source=source, ages=(", " if ages.startswith("the") else " ") + ages)
+
+
 def _research_note(final: dict[str, Any]) -> str:
     """The banner part of a research answer: the agent's search count, never query text."""
     count = final.get("research_searches")
@@ -958,12 +1024,12 @@ def _plain(value: object) -> object:
     return value
 
 
-def _source_events(final: dict[str, Any]) -> list[dict[str, Any]]:
+def _source_events(final: dict[str, Any], label: str | None = None) -> list[dict[str, Any]]:
     citations = final.get("citations")
     if not isinstance(citations, list):
         return []
     supplied = [e for e in final.get("supplied_evidence") or [] if isinstance(e, dict)]
-    base = "inferred, not grounding" if final.get("citations_inferred") is True else "source-matched"
+    base = label or ("inferred, not grounding" if final.get("citations_inferred") is True else "source-matched")
     mark_house = _source_matched(final)
     events: list[dict[str, Any]] = []
     for citation in citations:
@@ -1081,16 +1147,55 @@ async def _whole_after_finish(
         yield "data: [DONE]"
 
 
+async def _within(lines: AsyncIterator[str], end: float) -> AsyncIterator[str]:
+    """The lines of a second call until the turn's time is over (`end`, monotonic)."""
+    while True:
+        try:
+            async with asyncio.timeout(end - time.monotonic()):
+                line = await anext(lines)
+        except StopAsyncIteration:
+            return
+        except TimeoutError:
+            raise _Failure(ERROR_MESSAGES["deadline_exceeded"], incomplete=True) from None
+        yield line
+
+
+def _turn_seconds() -> float:
+    try:
+        seconds = float(os.environ.get(TURN_ENV, ""))
+    except ValueError:
+        return DEFAULT_TURN_S
+    return seconds if 0 < seconds < float("inf") else DEFAULT_TURN_S
+
+
+def _may_run_twice(lost: Exception, steps: set[str], request: dict[str, Any], tools: bool) -> bool:
+    """Whether a turn whose connection was lost with `steps` begun may be asked again. A turn that
+    is known to have begun a z/OS read, or may have, is not: each read is a logon with the one user
+    everybody reads with, and a logon without an answer counts towards the stop of all logons
+    (ADR-0012). The tool-research entry states each read before it starts (a statement lost with the
+    connection is not known here); on the others the agent reads only a data set that the question
+    names."""
+    if isinstance(lost, NOT_SENT):
+        return True  # the agent never had the question
+    if not steps <= REPEATABLE_STEPS:
+        return False
+    if os.environ.get(ZOS_AUDIT_ENV) != "true":
+        return True
+    named = not tools and _NAME_LIKE.search(_text(request["messages"][-1]["content"]))
+    return "read" not in steps and not named
+
+
 async def _deltas(lines: AsyncIterator[str], final: dict[str, Any], agent_list: list[str],
                   progress: Callable[[str], Awaitable[None]] | None = None,
-                  added: list[str] | None = None) -> AsyncIterator[str]:
+                  added: list[str] | None = None, steps: set[str] | None = None) -> AsyncIterator[str]:
     """Content deltas of a chat stream; `final` gets the terminal choice. Error, malformed,
     unfinished or [DONE]-less streams raise _Failure. At the terminal frame a held delta equal
     to the agent's validated list goes to `agent_list`, not model text; otherwise the list's
     rendering, if any, is added there. `progress`, when given, gets the fixed status of each
     progress frame; such a frame is never content. `added`, when given (chat auto-compact),
     gets what the agent adds after the terminal frame; SUMMARISING is yielded when it starts on
-    that, and a stream that breaks from then on has lost only the addition."""
+    that, and a stream that breaks from then on has lost only the addition. `steps`, when given,
+    gets the kind of every progress frame, known or not."""
     finished = False
     held: str | None = None
     async for line in (lines if added is None else _whole_after_finish(lines, final)):
@@ -1114,11 +1219,13 @@ async def _deltas(lines: AsyncIterator[str], final: dict[str, Any], agent_list: 
                 yield held
             error = frame["error"]
             raise _Failure(_error_text(error.get("code") if isinstance(error, dict) else None),
-                           incomplete=True)
+                           incomplete=True, supplied=frame.get("supplied_evidence"))
         choices = frame.get("choices")
         if not isinstance(choices, list) or not choices:
             # An include_usage-style frame, or a progress frame.
             step = frame.get("progress")
+            if isinstance(step, dict) and steps is not None:
+                steps.add(str(step.get("kind")))
             if isinstance(step, dict) and step.get("kind") == "compacting":
                 if added is not None and finished and step.get("state") == "started":
                     yield SUMMARISING
@@ -1448,12 +1555,14 @@ class Pipe:
         # The agent had no room for older messages (docs/agent.md#chat-auto-compact).
         left_out = final.get("turns_omitted")
         trimmed = trimmed or (type(left_out) is int and left_out > 0)
+        readings = _readings_note(final)
         return ((f"{SAME_CODE} · " if final.get("same_code") is True else "") + _status_text(final)
                 + (f" · {_research_note(final)}" if research else "")
                 + (f" · {SHORTENED}" if shortened else "")
                 + (f" · {IMAGE_READ_FAILED}" if read_failed else "")
                 + (f" · {EARLIER_IMAGE}" if earlier_dropped else "")
-                + (f" · {TRIMMED}" if trimmed else ""))
+                + (f" · {TRIMMED}" if trimmed else "")
+                + (f" · {readings}" if readings else ""))
 
     async def _answer(self, request: dict[str, Any], emit: Emitter | None,
                       trimmed: bool = False, *, earlier_dropped: bool = False,
@@ -1485,6 +1594,7 @@ class Pipe:
 
         shown = _CitationsFilter()
         verdict: str | None = None  # stated already, before the wait for a summary
+        started, turn_s = time.monotonic(), _turn_seconds()
         try:
             if trimmed:
                 await status(TRIMMED, False)
@@ -1496,34 +1606,54 @@ class Pipe:
             if not draft:
                 await status(PROGRESS.format(step=1, text=WORKING) if tools else WORKING, False)
             final: dict[str, Any] = {}
-            timeout = httpx.Timeout(self.valves.TIMEOUT_S, connect=10.0)
-            async with (
-                _agent_client(self.valves.AGENT_URL, timeout, self._transport) as client,
-                _sent(client, client.build_request(
-                    "POST", CHAT_PATH, json=request,
-                    headers={"accept": "text/event-stream", **(audit or {})}), user) as response,
-            ):
-                if response.status_code != 200:
-                    raw = b""
-                    async for chunk in response.aiter_bytes():
-                        raw += chunk
-                        if len(raw) > ERROR_BODY_MAX_BYTES:
-                            break
-                    raise _Failure(_envelope_text(raw[:ERROR_BODY_MAX_BYTES]), incomplete=False)
+            end: float | None = None  # when the turn's time is over; set for the second call
+            while True:
                 agent_list: list[str] = []
                 added: list[str] = []
-                async for delta in _deltas(response.aiter_lines(), final, agent_list,
-                                           step if tools else None, added if compact else None):
-                    if delta is SUMMARISING:
-                        # The answer is complete: all of it, its sources and its verdict are shown
-                        # before the wait, so stopping that loses the summary alone.
-                        verdict = self._verdict(final, images_on, research, earlier_dropped, trimmed)
-                        yield shown.close() + self._ending(final, agent_list, images_on, shown, rateable)
-                        for source in _source_events(final):
-                            await event(source)
-                        await status(f"{verdict} · {PROGRESS_TEXTS[('compacting', 'started')]}", True)
-                    elif text := shown.feed(delta):
-                        yield text
+                steps: set[str] = set()
+                wait_s = self.valves.TIMEOUT_S if end is None else min(
+                    self.valves.TIMEOUT_S, end - time.monotonic())
+                timeout = httpx.Timeout(wait_s, connect=min(10.0, wait_s))
+                try:
+                    # Each call is a new connection, signed anew: the agent takes a group statement once.
+                    async with (
+                        _agent_client(self.valves.AGENT_URL, timeout, self._transport) as client,
+                        _sent(client, client.build_request(
+                            "POST", CHAT_PATH, json=request,
+                            headers={"accept": "text/event-stream", **(audit or {})}), user) as response,
+                    ):
+                        if response.status_code != 200:
+                            raw = b""
+                            async for chunk in response.aiter_bytes():
+                                raw += chunk
+                                if len(raw) > ERROR_BODY_MAX_BYTES:
+                                    break
+                            raise _Failure(_envelope_text(raw[:ERROR_BODY_MAX_BYTES]), incomplete=False)
+                        lines = response.aiter_lines()
+                        async for delta in _deltas(lines if end is None else _within(lines, end), final,
+                                                   agent_list, step if tools else None,
+                                                   added if compact else None, steps):
+                            if delta is SUMMARISING:
+                                # The answer is complete: all of it, its sources and its verdict are shown
+                                # before the wait, so stopping that loses the summary alone.
+                                verdict = self._verdict(final, images_on, research, earlier_dropped, trimmed)
+                                yield shown.close() + self._ending(final, agent_list, images_on, shown, rateable)
+                                for source in _source_events(final):
+                                    await event(source)
+                                await status(f"{verdict} · {PROGRESS_TEXTS[('compacting', 'started')]}", True)
+                            elif text := shown.feed(delta):
+                                yield text
+                    break
+                except LOST as lost:
+                    # Once, with nothing shown, and while the second call has as long as the first took.
+                    if (end is not None or shown.emitted or final
+                            or time.monotonic() - started > turn_s / 2
+                            or not _may_run_twice(lost, steps, request, tools)):
+                        raise
+                end = started + turn_s
+                shown = _CitationsFilter()  # an undecided line of the lost call is not text of this one
+                await status(ASKING_AGAIN, False)
+                await asyncio.sleep(ASK_AGAIN_AFTER_S)
             if verdict is not None:
                 if text := "".join(added):
                     yield text
@@ -1544,7 +1674,11 @@ class Pipe:
                 await status(verdict, True)
                 return
             text = shown.close() + shown.newlines()
-            yield text + ("\n\n" if shown.emitted else "") + failure.text
+            cites = list(dict.fromkeys(c for e in failure.found if isinstance(c := e.get("citation"), str)))
+            found = f"\n\n{FOUND}\n\n" + "\n".join(f"- {_plain(c)}" for c in cites) if cites else ""
+            yield text + ("\n\n" if shown.emitted else "") + failure.text + found
+            for source in _source_events({"citations": cites, "supplied_evidence": failure.found}, FOUND_LABEL):
+                await event(source)
             # "Cut off" only when some answer text was shown before the failure; a stream
             # that failed before any (the agent reports failures of its work before the
             # answer in the stream) is a failed request.

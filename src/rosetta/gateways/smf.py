@@ -22,22 +22,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from rosetta.gateways.common import (
-    GatewayConfigError,
-    GatewayError,
-    Tool,
-    ToolContext,
-    ToolOutput,
-)
-from rosetta.gateways.splunk import (
-    ROW_CAP_LINE,
-    Param,
-    Template,
-    compose_spl,
-    result_output,
-    run_search,
-    template_from_doc,
-)
+from rosetta.gateways.common import Tool, ToolContext, ToolOutput
+from rosetta.gateways.config_file import GatewayConfigError, GatewayError
+from rosetta.gateways.splunk import compose_spl, result_output, run_search
+from rosetta.gateways.splunk_file import ROW_CAP_LINE, Param, Template, template_from_doc
 
 if TYPE_CHECKING:
     from rosetta.gateways.splunk import SplunkBackend, SplunkMcpClient
@@ -55,9 +43,13 @@ STEP_ENDS_LINE: Final = (
     "No step end of any job could be found in the last day either, so this does not show that nothing ran or "
     "failed: the site's SMF names or the SMF feed may need a check."
 )
-# The longest that second search may take, inside the call's own backend time; and how long one that
-# found a step end stands for the next empty searches. One that found none is asked again.
-STEP_ENDS_TIMEOUT_S: Final = 10.0
+# The same when that second search could not be made or gave no answer.
+STEP_ENDS_UNCHECKED_LINE: Final = (
+    "It could not be checked whether the last day holds any step end, so this does not show that nothing ran or "
+    "failed."
+)
+# How long a second search that found a step end stands for the next empty searches. One that found
+# none is asked again.
 STEP_ENDS_KEPT_S: Final = 600.0
 # Kept free before the caller is answered whatever happens (`ToolContext.ends_at`), so that the empty
 # result already known is given and not a timeout; with less than STEP_ENDS_LEAST_S left, nothing is asked.
@@ -318,27 +310,30 @@ class StepEnds:
     """Whether the feed holds any step end: asked only after a search for step ends found no row,
     so a wrong site name or a dead feed is not read as "nothing failed". One search of one row over
     the last day, never the call's shorter window (a quiet hour is no fault); a step end found
-    stands for STEP_ENDS_KEPT_S. A search that fails or runs out of time decides nothing."""
+    stands for STEP_ENDS_KEPT_S. A search that fails, or has no time, decides nothing, and that is said."""
 
     def __init__(self, client: SplunkMcpClient) -> None:
         self._client = client
         self._seen_at: float | None = None
 
-    async def none(self, search: Template, ctx: ToolContext, left_s: float) -> bool:
-        """True when the last day holds no step end at all."""
+    async def line(self, search: Template, ctx: ToolContext, left_s: float) -> str | None:
+        """The line an empty result ends with: None once a step end was found, in all of `left_s`."""
         if self._seen_at is not None and time.monotonic() - self._seen_at < STEP_ENDS_KEPT_S:
-            return False
+            return None
+        if left_s < STEP_ENDS_LEAST_S:
+            return STEP_ENDS_UNCHECKED_LINE
         spl, rows = compose_spl(self._client.backend, search, {}, ctx)
-        deadline = asyncio.get_running_loop().time() + min(left_s, STEP_ENDS_TIMEOUT_S)
+        deadline = asyncio.get_running_loop().time() + left_s
         try:
             async with asyncio.timeout_at(deadline):
                 result = await self._client.run_query(spl, deadline)
             found = result_output(self._client.backend, result, rows).rows
         except (TimeoutError, GatewayError):
-            return False
+            return STEP_ENDS_UNCHECKED_LINE
         if found:
             self._seen_at = time.monotonic()
-        return found is not None and not found
+            return None
+        return STEP_ENDS_UNCHECKED_LINE if found is None else STEP_ENDS_LINE
 
 
 def smf_schema(tool: SmfTool) -> dict[str, Any]:
@@ -378,8 +373,9 @@ def smf_tools(client: SplunkMcpClient, tools: Sequence[SmfTool]) -> list[Tool]:
                     left_s = min(left_s, ctx.ends_at - asyncio.get_running_loop().time() - STEP_ENDS_MARGIN_S)
                 if ctx.abandoned.is_set():
                     left_s = 0.0   # nobody waits: no search is started
-                if left_s >= STEP_ENDS_LEAST_S and await step_ends.none(built.step_end, ctx, left_s):
-                    return ToolOutput(rows=[], continuation=lambda _shown: STEP_ENDS_LINE)
+                line = await step_ends.line(built.step_end, ctx, left_s)
+                if line is not None:
+                    return ToolOutput(rows=[], continuation=lambda _shown: line)
             return output
 
         return handler

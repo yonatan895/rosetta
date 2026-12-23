@@ -156,6 +156,8 @@ class AnswerCoreInput:
     read_whole: answer_whole.WholeOutcome | None = None
     # The summary of the chat's earlier part (agent/chat_compact.py).
     earlier_chat: str | None = None
+    # The age of each live reading the chat already holds (agent/reading_age.py); empty: it holds none.
+    earlier_readings: str = ""
     # Build the chat prompt as with auto-compact off: the endpoint refused a longer one.
     plain_chat: bool = False
 
@@ -624,6 +626,8 @@ class AnswerCoreOutput:
     # what chat auto-compact decides on.
     prompt_tokens: int | None = None
     turns_omitted: int = 0
+    # The part of that prompt that is this turn's live reads, which no later question sends again.
+    live_share: float = 0.0
     # Some of the chat's summary did not reach the prompt: the transports say so (SUMMARY_CUT_LINE).
     summary_cut: bool = False
     # With ANSWER_EXCERPT_NUMBERS_ENABLED: what each number shown in `answer` names, one line per
@@ -754,6 +758,8 @@ async def _prepare_prompt(
     if input_data.tool_ledger is not None:
         if input_data.tool_ledger.observations:
             mode_kw = {**mode_kw, "zos": input_data.tool_ledger.observations}
+        if input_data.tool_ledger.followed is not None:
+            mode_kw = {**mode_kw, "followed": input_data.tool_ledger.followed}
         if input_data.tool_ledger.site is not None:
             mode_kw = {**mode_kw, "site_note": input_data.tool_ledger.site.statement()}
     elif input_data.zos is not None:
@@ -787,6 +793,8 @@ async def _prepare_prompt(
             )
             if input_data.earlier_chat is not None:
                 extra["earlier_chat"] = input_data.earlier_chat
+            if input_data.earlier_readings:
+                extra["earlier_readings"] = input_data.earlier_readings
             if input_data.plain_chat:
                 extra["plain"] = True
             return await asyncio.to_thread(
@@ -914,6 +922,7 @@ def _finalize_answer(
         observations_only=observations_only,
         prompt_tokens=prepared.prompt_tokens,
         turns_omitted=prepared.turns_omitted,
+        live_share=prepared.live_share,
         summary_cut=prepared.summary_cut,
         # A decline cites nothing, so it lists nothing either.
         excerpt_numbers=() if numbers is None or parsed.abstained else numbers.lines(),
@@ -991,6 +1000,8 @@ def _read_notice(
         # whose text reached the prompt, so a reader of that field never sees none.
         # A search's line counts its excerpts in the final packed prompt, not the hits appended.
         supplied = {e.chunk_id for e in prepared.evidence.entries if e.included_chars > 0}
+        if prepared.followed is not None:
+            ledger = replace(ledger, followed=prepared.followed)
         text = ledger.text(prepared.zos_omitted_each, supplied)
         facts = ledger.facts(prepared.zos_omitted_each)
         if input_data.answer_notice is not None and not any(
@@ -1321,6 +1332,7 @@ async def execute_answer_core_stream(
     parent_span: trace.Span | None = None,
     *,
     on_answer: Callable[[], None] | None = None,
+    on_supplied: Callable[[tuple[SuppliedExcerpt, ...]], None] | None = None,
     deadline_left: Callable[[], float | None] | None = None,
     deadline_s: float | None = None,
     buffered: bool = False,
@@ -1331,7 +1343,7 @@ async def execute_answer_core_stream(
 
     `on_answer` is called once, where the answer begins: just before the model's stream call,
     after the prompt is built and a read's notice is yielded, or before the fixed text of a
-    turn with no excerpts."""
+    turn with no excerpts. `on_supplied` gets the manual excerpts of each prompt the model is sent."""
     settings = deps.settings
     input_data = _prepare_chat_input(input_data, settings)
     _base_url, llm_model = assert_reasoning_model(settings)
@@ -1394,6 +1406,8 @@ async def execute_answer_core_stream(
     call = _ModelCall()
     streamed = _excerpt_numbers(settings, prepared, input_data.is_chat)
 
+    if on_supplied is not None:
+        on_supplied(prepared.supplied)
     if on_answer is not None:
         on_answer()
     # Closed with the turn: a client that leaves closes the model's stream at once.
@@ -1408,6 +1422,8 @@ async def execute_answer_core_stream(
         if shorter is None:
             raise
         prepared = shorter
+        if on_supplied is not None:
+            on_supplied(prepared.supplied)
         cap = _output_cap(settings, complexity, prepared)
         call = _ModelCall()
         streamed = _excerpt_numbers(settings, prepared, input_data.is_chat)  # the numbers of this prompt

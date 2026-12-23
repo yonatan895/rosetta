@@ -22,12 +22,14 @@ from rosetta.mcp.backend import (
     ByteRead,
     DatasetAttributes,
     JobDetail,
+    JobListing,
     JobRecord,
     MemberListing,
     SourceNotFound,
     SpoolReadResult,
 )
 from rosetta.mcp.bridge import FTPConfig
+from rosetta.zos_names import same_batch_job
 
 _CHUNK = 8192
 
@@ -242,7 +244,7 @@ class MockFTPSession:
     def _job_lines(self, target_job_id: str | None = None) -> list[str]:
         lines = []
         for job in self._jobs():
-            if target_job_id and job.get("job_id", "").upper() != target_job_id:
+            if target_job_id and not same_batch_job(job.get("job_id", "").upper(), target_job_id):
                 continue
             owner = self._filters.get("JESOWNER", "*")
             name = self._filters.get("JESJOBNAME", "*")
@@ -277,7 +279,7 @@ class MockFTPSession:
 
     def _spool_bytes(self, job_id: str, spool_id: str) -> bytes:
         for job in self._jobs():
-            if job.get("job_id", "").upper() == job_id:
+            if same_batch_job(job.get("job_id", "").upper(), job_id):
                 filename = (job.get("spool") or {}).get(spool_id)
                 if filename:
                     target = self._root / "jobs" / "spool" / filename
@@ -395,12 +397,13 @@ class MockZosBackend:
         owner: str | None = None,
         job_id: str | None = None,
         on_job: Callable[[JobRecord], bool],
-    ) -> None:
+    ) -> JobListing:
         self.calls.append(("list_jobs", job_name, owner, job_id))
         self._maybe_raise("list_jobs")
         for job in self._jobs:
             if not on_job(job):
                 break
+        return JobListing()
 
     def describe_job(self, job_id: str) -> JobDetail:
         self.calls.append(("describe_job", job_id))

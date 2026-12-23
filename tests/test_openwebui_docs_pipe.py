@@ -1270,6 +1270,20 @@ def test_in_stream_error_frame_is_a_fixed_message_and_incomplete(code: str, expe
     assert _sources(events) == []
 
 
+def test_a_failed_answer_lists_the_passages_the_model_was_given():
+    first, second = _final_meta()["supplied_evidence"]
+    failed = json.loads(format_openai_error("model_timeout", UPSTREAM_TEXT).removeprefix("data: "))
+    failed["supplied_evidence"] = [first, second, {**first, "index": 3}, "damaged"]
+    content, events = run_pipe(FakeAgent([f"data: {json.dumps(failed)}\n\n", format_openai_done()]))
+    assert content == (ERROR_CASES[3][2] + "\n\nNo answer was completed. These passages were found for your "
+                       f"question:\n\n- {CITE_A}\n- {CITE_B}")
+    assert _final_status(events) == "Request failed"
+    sources = _sources(events)
+    assert [(s["source"]["name"], s["document"]) for s in sources] == [
+        (CITE_A, [EXCERPT_A, EXCERPT_A]), (CITE_B, [EXCERPT_B])]
+    assert {m["label"] for s in sources for m in s["metadata"]} == {"found by the search, no answer completed"}
+
+
 @pytest.mark.parametrize("fake", [
     pytest.param(FakeAgent(status=502, body=b"<html>" + UPSTREAM_TEXT.encode()), id="non-json"),
     pytest.param(FakeAgent(status=503, body=json.dumps(
@@ -1284,6 +1298,132 @@ def test_unknown_or_transport_failures_never_show_upstream_text(fake: FakeAgent)
     assert content == UNREACHABLE
     assert UPSTREAM_TEXT not in json.dumps(events)
     assert _final_status(events) == "Request failed"
+
+
+@pytest.fixture(autouse=True)
+def _no_pause(monkeypatch):
+    monkeypatch.setattr(docs_pipe, "ASK_AGAIN_AFTER_S", 0.0)
+
+
+class Losing:
+    """An agent whose calls end one after the other as `calls` says: an exception where the connection
+    cannot be made, else the frames sent and, unless they end with [DONE], a connection that breaks."""
+
+    def __init__(self, *calls: Any) -> None:
+        self.calls = list(calls)
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        frames = self.calls[min(len(self.requests), len(self.calls)) - 1]
+        if isinstance(frames, Exception):
+            raise frames
+
+        class Body(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for frame in frames:
+                    yield frame.encode()
+                if not frames or frames[-1] != format_openai_done():
+                    raise httpx.RemoteProtocolError("peer closed connection " + UPSTREAM_TEXT)
+
+        return httpx.Response(200, stream=Body(), headers={"content-type": "text/event-stream"})
+
+
+def _step(kind: str) -> str:
+    return 'data: ' + json.dumps({"choices": [], "progress": {"step": 1, "kind": kind, "state": "started"}}) + "\n\n"
+
+
+NAMED = "What does 'SYS1.PARMLIB(IEASYS00)' set?"
+
+
+@pytest.mark.parametrize(("lost", "zos", "question", "asked_again"), [
+    pytest.param([], False, QUESTION, True, id="broken-before-any-text"),
+    pytest.param([_step("read")], False, QUESTION, True, id="broken-in-a-read-without-zos"),
+    pytest.param([], True, QUESTION, True, id="zos-on-and-no-data-set-named"),
+    pytest.param(httpx.ConnectError(UPSTREAM_TEXT), True, NAMED, True, id="never-connected"),
+    pytest.param([], True, NAMED, False, id="a-zos-read-may-have-begun"),
+    pytest.param([_step("read")], True, QUESTION, False, id="a-read-began-with-zos-on"),
+    pytest.param([_step("submit")], False, QUESTION, False, id="a-step-the-pipe-does-not-know"),
+    pytest.param([format_openai_chunk("c", "m", delta_content=text) for text in ("some ", "text")], False, QUESTION,
+                 False, id="text-was-shown"),
+    pytest.param([format_openai_error("upstream_error", "x"), format_openai_done()], False, QUESTION, False,
+                 id="an-error-is-a-reply"),
+    pytest.param(httpx.ReadTimeout(UPSTREAM_TEXT), False, QUESTION, False, id="silence-is-not-a-break"),
+])
+def test_a_question_whose_connection_was_lost_is_asked_once_more(monkeypatch, lost, zos, question, asked_again):
+    monkeypatch.setenv(docs_pipe.GROUP_KEY_ENV, "k" * 40)
+    if zos:
+        monkeypatch.setenv(docs_pipe.ZOS_AUDIT_ENV, "true")
+        monkeypatch.setenv(docs_pipe.ZOS_AUDIT_KEY_ENV, "a" * 40)
+    agent = Losing(lost, _frames("Answer."))
+    content, events = run_pipe(None, transport=httpx.MockTransport(agent), messages=_messages(("user", question)))
+    said = [s["description"] for s in _statuses(events)]
+    assert (len(agent.requests) == 2) is asked_again and (docs_pipe.ASKING_AGAIN in said) is asked_again
+    assert content.startswith("Answer.") is asked_again and UPSTREAM_TEXT not in content + json.dumps(events)
+    if asked_again:
+        first, second = agent.requests
+        assert first.content == second.content
+        # The agent takes a group statement once.
+        assert first.headers[docs_pipe.GROUPS_HEADER] != second.headers[docs_pipe.GROUPS_HEADER]
+        assert _final_status(events) == SOURCE_MATCHED
+
+
+def test_a_question_is_asked_twice_at_most_and_only_while_time_is_left(monkeypatch):
+    agent = Losing([])
+    content, events = run_pipe(None, transport=httpx.MockTransport(agent))
+    assert len(agent.requests) == 2 and content == UNREACHABLE and _final_status(events) == "Request failed"
+    monkeypatch.setenv(docs_pipe.TURN_ENV, "0.000001")  # more than half of the turn has gone
+    agent = Losing([])
+    assert run_pipe(None, transport=httpx.MockTransport(agent))[0] == UNREACHABLE and len(agent.requests) == 1
+
+
+def test_the_second_call_ends_with_the_turns_time(monkeypatch):
+    """The agent's keepalives restart every read wait, so the time is the Pipe's own to keep."""
+    monkeypatch.setenv(docs_pipe.TURN_ENV, "0.5")
+
+    async def keepalives():
+        for _ in range(300):
+            yield b": keepalive\n\n"
+            await asyncio.sleep(0.01)
+
+    calls: list[int] = []
+
+    def agent(request: httpx.Request) -> httpx.Response:
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.ConnectError("")
+        return httpx.Response(200, content=keepalives(), headers={"content-type": "text/event-stream"})
+
+    content, events = run_pipe(None, transport=httpx.MockTransport(agent))
+    assert content == docs_pipe.ERROR_MESSAGES["deadline_exceeded"] and _final_status(events) == "Request failed"
+
+
+def test_a_reader_who_pressed_stop_is_not_asked_for_again(monkeypatch):
+    monkeypatch.setattr(docs_pipe, "ASK_AGAIN_AFTER_S", 30.0)
+    agent = Losing([], _frames("Answer."))
+
+    async def main() -> None:
+        pausing = asyncio.Event()
+
+        async def emit(event: dict[str, Any]) -> None:
+            if event["data"].get("description") == docs_pipe.ASKING_AGAIN:
+                pausing.set()
+
+        async def consume() -> None:
+            pipe = docs_pipe.Pipe()
+            pipe._transport = httpx.MockTransport(agent)
+            async for _ in await pipe.pipe({"model": "docs", "stream": True, "messages": _messages(("user", QUESTION))},
+                                           __user__={"id": "u1"}, __event_emitter__=emit):
+                pass
+
+        task = asyncio.create_task(consume())
+        await asyncio.wait_for(pausing.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(main())
+    assert len(agent.requests) == 1
 
 
 def test_pipe_never_raises_into_open_webui(monkeypatch):
@@ -1323,14 +1463,14 @@ def test_open_webui_pin_and_install_header():
     # `os` reads only the chart's switches (research mode, tool research, state of play
     # and the auto-compact threshold), the audit keys, the read secret, the tool-research entry's secret and the group statement's key;
     # `hashlib` and `hmac` compute the audit tag, and with the others of the standard library
-    # the group statement.
-    assert imports <= {"__future__", "base64", "collections", "contextlib", "hashlib", "hmac", "json", "os", "re",
+    # the group statement; `asyncio` keeps the time of a second call.
+    assert imports <= {"__future__", "asyncio", "base64", "collections", "contextlib", "hashlib", "hmac", "json", "os", "re",
                        "secrets", "ssl", "time", "typing", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
         "MODELS_ENV", "REFERENCE_ENV", "IMAGES_ENV", "RESEARCH_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
         "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
-        "VALVE_ENCRYPTION_ENV", "COMPACT_ENV"}
+        "VALVE_ENCRYPTION_ENV", "COMPACT_ENV", "TURN_ENV"}
     assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
 
 
@@ -2694,6 +2834,31 @@ def _splunk(outcome: str, code: str | None = None) -> dict[str, Any]:
 def test_an_observation_answer_is_never_shown_as_only_source_matched(meta, expected):
     _, events = run_pipe(FakeAgent(_frames("Answer.", meta=_final_meta(**meta))))
     assert _final_status(events) == expected
+
+
+HOUR = 3600
+
+
+@pytest.mark.parametrize(("held", "notice"), [
+    ((["zos"], 1, 0, 80 * HOUR, 80 * HOUR), "This chat holds a z/OS reading made 3 days ago. It may have changed."),
+    ((["splunk"], 1, 0, 47 * HOUR, 47 * HOUR), "This chat holds a Splunk reading made 47 hours ago. It may have changed."),
+    ((["gitlab"], 1, 0, HOUR, HOUR), "This chat holds a GitLab reading made 1 hour ago. It may have changed."),
+    ((["zos"], 1, 0, HOUR - 1, HOUR - 1), ""),
+    ((["zos"], 1, 1, None, None), "This chat holds a z/OS reading of unknown age. It may have changed."),
+    ((["zos"], 3, 0, 80 * HOUR, 5 * HOUR),
+     "This chat holds 3 z/OS readings, the oldest made 3 days ago and the newest 5 hours ago. They may have changed."),
+    ((["zos", "splunk"], 2, 0, 80 * HOUR, 79 * HOUR),
+     "This chat holds 2 z/OS and Splunk readings made 3 days ago. They may have changed."),
+    ((["zos", "splunk", "gitlab"], 4, 2, 80 * HOUR, 5 * HOUR),
+     ("This chat holds 4 z/OS, Splunk and GitLab readings, the oldest made 3 days ago and 2 of unknown age. "
+      "They may have changed.")),
+])
+def test_the_reader_is_told_how_old_the_chats_live_readings_are(held, notice):
+    names = ("sources", "count", "unknown", "oldest_s", "newest_s")
+    meta = _final_meta(earlier_readings={k: v for k, v in zip(names, held, strict=True) if v is not None})
+    content, events = run_pipe(FakeAgent(_frames("Answer.", meta=meta)))
+    assert _final_status(events) == "Source-matched · 1 citation" + (f" · {notice}" if notice else "")
+    assert "This chat holds" not in content  # it would be sent back as history, and be wrong the next day
 
 
 def test_every_observation_source_the_agent_has_shows_its_own_status_part():

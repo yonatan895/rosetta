@@ -607,12 +607,20 @@ class Settings(BaseSettings):
     # (SITE_MAP_FILE): systems and their symbols, library kinds in search order, facts. Used only
     # while guidance is on, for turns that may use z/OS. Empty: nothing of it applies. Never logged.
     tool_research_site_map: str = ""
+    # One dataset_read of a question may ask for the member together with the members it uses:
+    # code follows the names in the text, at most 12 members and 4 levels, one read at a time, each
+    # with every check of an ordinary read (agent/follow.py; ADR-0017, amendment proposed
+    # 2026-12-23). Off: every prompt, request and answer as before.
+    tool_research_follow_enabled: bool = False
     # The Splunk tool (ADR-0017 D3, D4): the agent is a second caller of the Splunk gateway, at
     # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one
     # search at most this long. Both are required while splunk_search is listed; never logged.
     tool_research_splunk_url: str | None = None
     tool_research_splunk_secret: str | None = None
     tool_research_max_splunk_calls: int = Field(default=2, ge=1, le=4)
+    # The operator's own templates offered to the planner (ADR-0017 S13). The Splunk gateway reads the
+    # same variable and refuses to start with more marked; the agent offers the first this many.
+    tool_research_max_splunk_templates: int = Field(default=12, ge=1, le=200)
     tool_research_splunk_timeout_s: float = Field(default=60.0, ge=5.0, le=120.0, allow_inf_nan=False)
     # ADR-0017 D6: "no Splunk tool is offered before that check" (the paced slow-model check: a
     # paced stream with keepalives outlives the site router's idle limit, recorded with the

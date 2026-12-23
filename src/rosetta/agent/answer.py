@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 from rosetta.agent import caller_key, turn_record
 from rosetta.agent.chat_turn import prepare_chat_turn
 from rosetta.agent.excerpt_numbers import without_numbers
+from rosetta.agent.follow import Followed, fit, longest
 from rosetta.agent.gitlab_tool import SYSTEM_PROMPT_GITLAB_EXTENSION, GitLabObservation
 from rosetta.agent.images import (
     SYSTEM_PROMPT_IMAGE_EXTENSION,
@@ -1300,10 +1301,14 @@ class PreparedPrompt:
     zos_omitted_chars: int = 0
     # The same count for each observation block of a tool-research turn, in prompt order.
     zos_omitted_each: tuple[int, ...] = ()
+    # The map of a member read with the members it uses, saying how much of each is in this prompt.
+    followed: Followed | None = None
     # Older turns of the chat left out to fit the window.
     turns_omitted: int = 0
     # Some of what the summary of the chat's earlier part says is not in the prompt.
     summary_cut: bool = False
+    # With auto-compact on: the part of the prompt that is this turn's live reads, 0 to 1.
+    live_share: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -1868,6 +1873,7 @@ def build_messages(
     spl: bool = False,
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
     site_note: str = "",
+    followed: Followed | None = None,
 ) -> PreparedPrompt:
     return _build_prompt(
         query,
@@ -1890,6 +1896,7 @@ def build_messages(
         spl=spl,
         zos=zos,
         site_note=site_note,
+        followed=followed,
     )
 
 
@@ -2024,6 +2031,8 @@ def _build_prompt(
     images: TurnImages | None = None,
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
     site_note: str = "",
+    earlier_readings: str = "",
+    followed: Followed | None = None,
     compacted: CompactedChat | None = None,
     longer: LongerHistory | None = None,
 ) -> PreparedPrompt:
@@ -2101,11 +2110,22 @@ def _build_prompt(
     # the context, cut to its share of what fixed content and the previous turn leave.
     zos_omitted = 0
     zos_omitted_each: list[int] = []
+    live_texts: list[str] = []
     reads = () if zos is None else (zos,) if isinstance(zos, ZosObservation) else tuple(zos)
     zos_blocks = tuple(read for read in reads if read.has_content)
     # The reads that brought nothing: one entry after the blocks, priced with the fixed content.
     # The site's names after such a read (`tool_guidance.SiteNote`) go beside it.
-    unread = [neutralize_frames(entry) for entry in (nothing_read(reads), site_note) if entry]
+    # So do the ages of the readings that the chat already holds (`reading_age`): here, in the last
+    # message, the text that changes with every turn leaves the prompt's reusable start as it was.
+    # So does the map of a member read with the members it uses (agent/follow.py), at its longest
+    # until the shares below say how much of each member is here.
+    def after_reads() -> list[str]:
+        return [neutralize_frames(entry) for entry in (
+            earlier_readings, nothing_read(reads), followed.statement() if followed is not None else "", site_note) if entry]
+
+    if followed is not None:
+        followed = longest(followed)
+    unread = after_reads()
     # Live evidence: the key on and an observation in the prompt (docs/agent.md#live-evidence).
     evidence = bool(zos_blocks) and settings is not None and settings.answer_observation_evidence_enabled
     if zos_blocks:
@@ -2147,13 +2167,19 @@ def _build_prompt(
             zos_block, omitted = observation.prompt_block(share)
             share = max(0, share - conservative_tokens(zos_block))
             context_entries.append(zos_block)
+            live_texts.append(zos_block)
             zos_omitted_each.append(omitted)
+        if followed is not None:
+            at = len(context_entries) - len(zos_blocks)
+            followed, context_entries[at:], zos_omitted_each = fit(
+                followed, zos_blocks, context_entries[at:], zos_omitted_each)
+            unread = after_reads()
         zos_omitted = zos_omitted_each[0]
         if splunk_entry is not None:
             # Once more joined to the observation block after it, whose header is code-written:
             # the context's end must not complete a delimiter with that header's words.
             at = context_entries.index(splunk_entry)
-            context_entries[at] = neutralize_before(splunk_entry, "\n\n" + context_entries[at + 1])
+            context_entries[at] = neutralize_before(splunk_entry, "\n\n" + [*context_entries, *unread][at + 1])
     context_entries += unread
     message_text = query
     # Estimator under-pricing of the fitted message (0 within `query_max_chars`).
@@ -2513,8 +2539,9 @@ def _build_prompt(
             packed.append(excerpt)
             total_chars += chunk_len
 
+    final = messages if tokenizer is not None else candidate()
     return PreparedPrompt(
-        messages=messages if tokenizer is not None else candidate(),
+        messages=final,
         evidence=_prompt_evidence(packed, len(hits)),
         budget_verified=budget_verified,
         supplied=_supplied_excerpts(
@@ -2527,9 +2554,21 @@ def _build_prompt(
         message_omitted_chars=message_omitted,
         zos_omitted_chars=zos_omitted,
         zos_omitted_each=tuple(zos_omitted_each),
+        followed=followed,
         turns_omitted=turns_given - len(older_turns),
         summary_cut=summary_cut,
+        live_share=(_least_share(live_texts, [m.content for m in final])
+                    if live_texts and settings is not None and settings.chat_compact_at_tokens else 0.0),
     )
+
+
+def _least_share(part: Sequence[str], whole: Sequence[str]) -> float:
+    """The part of a prompt's tokens that `part` surely is: the smaller of two prices, the estimate,
+    which is low for listings, and the upper bound, which is high for prose. No server counts a
+    part of a prompt, and a share that is too large would hide a long chat."""
+    shares = (sum(map(price, part)) / max(1, sum(map(price, whole)))
+              for price in (estimate_tokens, conservative_tokens))
+    return min(1.0, *shares)
 
 
 def _fit_compacted(
@@ -3380,6 +3419,8 @@ def build_chat_messages(
     images: TurnImages | None = None,
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
     site_note: str = "",
+    earlier_readings: str = "",
+    followed: Followed | None = None,
     earlier_chat: str | None = None,
     plain: bool = False,
 ) -> PreparedPrompt:
@@ -3444,6 +3485,8 @@ def build_chat_messages(
             images=images,
             zos=zos,
             site_note=site_note,
+            earlier_readings=earlier_readings,
+            followed=followed,
             compacted=compacted,
             longer=longer,
         )

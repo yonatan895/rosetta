@@ -36,6 +36,7 @@ provision = _load("provision_pipe")
 purge = _load("purge_chats")
 ca_trust = _load("ca_trust")
 tool_grants = _load("tool_grants")
+wait_answers = _load("wait_answers")
 
 
 # ------------------------------------------------------------ Pipe installer
@@ -1394,3 +1395,56 @@ def test_tool_grants_check_compares_the_group_table_with_the_running_server(
     monkeypatch.setenv("TOOL_SERVER_CONNECTIONS", json.dumps(_connections()))  # the container's own, unfilled
     assert tool_grants.main(["--check"]) == code
     assert capsys.readouterr().out.splitlines() == lines
+
+
+# ------------------------------------------------------------ The stop of the pod
+
+_HEAD = "  sl  local_address rem_address   st tx_queue rx_queue\n"
+_TO_AGENT = "   0: 0A00800A:9C40 0B00800A:1F90 01 00000000:00000000\n"
+
+
+@pytest.mark.parametrize(("row", "holds"), [
+    pytest.param(_TO_AGENT, True, id="to-the-agent"),
+    pytest.param("   0: 0A00800A:20FB 0C00800A:C350 01 0:0\n", False, id="a-reader-at-the-proxy"),
+    pytest.param("   0: 0100007F:9C41 0100007F:1F90 01 0:0\n", False, id="the-proxy-to-open-webui"),
+    pytest.param("   0: 0A00800A:9C40 0B00800A:1F90 06 0:0\n", False, id="closed"),
+    pytest.param("   0: 0000000000000000FFFF00000A00800A:9C40 0000000000000000FFFF00000B00800A:1F90 01 0:0\n", True,
+                 id="to-the-agent-ipv6-socket"),
+    pytest.param("   0: 00000000000000000000000001000000:9C40 00000000000000000000000001000000:1F90 01 0:0\n", False,
+                 id="loopback-ipv6"),
+])
+def test_the_stop_waits_for_a_connection_the_pod_opened(row, holds):
+    assert bool(wait_answers.calls_out(_HEAD + row)) is holds
+
+
+def test_the_stop_ends_when_no_answer_is_written_and_never_after_its_limit(tmp_path, monkeypatch):
+    # A question between its two calls holds no connection (the docs Pipe's own pause).
+    assert wait_answers.QUIET_S > _load("docs_pipe").ASK_AGAIN_AFTER_S
+    table = tmp_path / "tcp"
+    monkeypatch.setattr(wait_answers, "TABLES", (table,))
+    clock = [0.0]
+    monkeypatch.setattr(wait_answers.time, "monotonic", lambda: clock[0])
+
+    def pause(seconds):
+        clock[0] += seconds
+        if clock[0] == 40.0:
+            table.write_text(_HEAD)
+
+    monkeypatch.setattr(wait_answers.time, "sleep", pause)
+    table.write_text(_HEAD + _TO_AGENT)
+    wait_answers.wait(300)
+    assert 40 < clock[0] <= 40 + wait_answers.QUIET_S
+    table.write_text(_HEAD + _TO_AGENT)
+    clock[0] = 100.0
+    wait_answers.wait(10)
+    assert clock[0] == 110
+
+
+def test_the_purge_ends_on_sigterm(tmp_path):
+    """The first process of a container ignores a SIGTERM it has no handler for, and would hold the
+    pod for the whole time a running answer may take."""
+    run = subprocess.Popen([sys.executable, str(FILES / "purge_chats.py"), "--days", "30", "--data-dir", str(tmp_path)],
+                           stdout=subprocess.PIPE)
+    assert run.stdout is not None and run.stdout.readline()
+    run.terminate()
+    assert run.wait(10) == 0

@@ -21,12 +21,16 @@ import uuid
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
-from rosetta.gateways import smf, splunk
-from rosetta.gateways.common import GatewayConfigError, GatewayError, Limits, ToolContext, sub_hash
+from rosetta.gateways import smf, splunk, splunk_file
+from rosetta.gateways.common import ToolContext, sub_hash
+from rosetta.gateways.config_file import GatewayConfigError, GatewayError, Limits
 from rosetta.gateways.splunk_probe import EXAMPLE_PACE_S
 from rosetta.mcp.tool_auth import Principal
+
+if TYPE_CHECKING:
+    from rosetta.agent.splunk_tool import SiteOffer
 
 SHOWN_ROWS: Final = 20
 # A field counts as indexed when the index knows it for this share of the events that hold it. Two
@@ -49,6 +53,8 @@ _HINTS: Final[Mapping[str, str]] = {
     "unused parameters": 'Use each parameter as {name} in the search, or take it out of "params".',
     "backslash": "Splunk reads a backslash outside quotes in ways the check cannot follow.",
     "unknown keys": "Check the spelling; the keys are listed in docs/team-tools.md#splunk-gateway.",
+    "templates to the agent": "The number is the site's: splunk.max_templates in its limits file, which both pods and this "
+                              "command read as TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES. After adding templates, run the tool qualification again for each model.",
     "outside allowed_macros": "Add the macro to backend.allowed_macros, or write its text in the search.",
     "outside allowed_indexes": "Add the index to backend.allowed_indexes, if the token user may read it.",
     "example": 'Give a value for each required parameter, and "earliest" and "latest" such as "-4h" and "now".',
@@ -127,7 +133,7 @@ def bounds_from(backend: Mapping[str, Any]) -> splunk.SplunkBackend:
     """The settings around the templates, checked as the gateway does, without its templates."""
     indexes = backend.get("allowed_indexes")
     stub = {"name": "check", "description": "check", "search": "", "indexes": indexes[:1] if isinstance(indexes, list) else []}
-    return splunk.backend_from_doc({**backend, "templates": [stub]})
+    return splunk_file.backend_from_doc({**backend, "templates": [stub]})
 
 
 def assumed_bounds(candidates: Sequence[Candidate]) -> splunk.SplunkBackend:
@@ -165,7 +171,7 @@ def _fault(message: str, doc: object = None, at: int | None = None) -> None:
 def check(candidate: Candidate, backend: splunk.SplunkBackend) -> bool:
     """Build the template as the gateway would; print its first fault when it cannot."""
     try:
-        candidate.template = splunk.template_from_doc(
+        candidate.template = splunk_file.template_from_doc(
             candidate.doc, 0, allowed_indexes=backend.allowed_indexes, max_window_s=backend.max_window_s,
             max_rows=backend.max_rows, allowed_macros=backend.allowed_macros, where=candidate.label)
     except GatewayConfigError as exc:
@@ -191,19 +197,22 @@ def _context() -> ToolContext:
                        sub_hash=sub_hash(_CALLER.sub), limits=Limits())
 
 
-def _planner_line(backend: splunk.SplunkBackend, template: splunk.Template) -> str | None:
-    """The line the agent's planning prompt gets for an offered template, None if it would not."""
-    from rosetta.agent.splunk_tool import site_offer
+def _planner_line(backend: splunk.SplunkBackend, template: splunk.Template) -> SiteOffer | str:
+    """The offered template as the agent reads it, or the check it fails there."""
+    from rosetta.agent.splunk_tool import NotOffered, site_offer
 
     client = splunk.SplunkMcpClient(dataclasses.replace(backend, ca_file=None, templates=(template,)), "check")
     (tool,) = splunk.agent_template_tools(client)
-    offer = site_offer(tool.name, {"description": tool.description, "inputSchema": tool.input_schema,
-                                   "_meta": tool.meta})
-    return None if offer is None else offer.line()
+    try:
+        return site_offer(tool.name, {"description": tool.description, "inputSchema": tool.input_schema,
+                                      "_meta": tool.meta})
+    except NotOffered as exc:
+        return str(exc)
 
 
-def show(candidate: Candidate, backend: splunk.SplunkBackend) -> bool:
-    """Print the composed search, and what the agent's planner reads of an offered template."""
+def show(candidate: Candidate, backend: splunk.SplunkBackend, *, many: bool = False) -> bool:
+    """Print the composed search, and what the agent's planner reads of an offered template: with
+    `many` offered, also its short line."""
     template = candidate.template
     if template is None:
         return False
@@ -214,12 +223,15 @@ def show(candidate: Candidate, backend: splunk.SplunkBackend) -> bool:
     _say(f"The search, ready to paste into Splunk ({'made-up values: add an example' if made_up else 'its example'}):", 4)
     _say(spl, 6)
     if template.offer_to_agent:
-        line = _planner_line(backend, template)
-        if line is None:
-            _say("The agent would not offer this template: its own check refuses what the gateway lists.", 4)
+        offer = _planner_line(backend, template)
+        if isinstance(offer, str):
+            _say(f"The agent would not offer this template: its own check refuses what the gateway lists ({offer}).", 4)
             return False
         _say("The planning prompt will say:", 4)
-        _say(line.strip(), 6)
+        _say(offer.line().strip(), 6)
+        if many:
+            _say("or, when it does not fit the question as well as others, only:", 4)
+            _say(offer.short_line().strip(), 6)
     return True
 
 
@@ -279,14 +291,14 @@ def _compare(fast: Ran, slow: Ran, latest: object) -> bool:
     return True
 
 
-async def _count(client: splunk.SplunkMcpClient, template: splunk.Template, filters: Sequence[splunk.CountFilter],
+async def _count(client: splunk.SplunkMcpClient, template: splunk.Template, filters: Sequence[splunk_file.CountFilter],
                  window: Mapping[str, Any], what: str, *, by_index: bool) -> int | None:
     """How many events of the window pass `filters`: counted from Splunk's index alone (tstats), or by
     an ordinary search, which reads the events and so knows every field. None after saying why
     there is no number."""
     terms = " ".join(one.spl({}) for one in filters)
     asked = dataclasses.replace(
-        template, params=(), count=splunk.IndexedCount(tuple(filters), ()) if by_index else None,
+        template, params=(), count=splunk_file.IndexedCount(tuple(filters), ()) if by_index else None,
         search="" if by_index else f"{terms} | stats count")
     await asyncio.sleep(EXAMPLE_PACE_S)
     ran = await _run(client, asked, window, what, shown=False)
@@ -323,7 +335,7 @@ async def _indexed(client: splunk.SplunkMcpClient, template: splunk.Template, ar
     found: set[str] = set()
     good = True
 
-    async def both(index: str, filters: Sequence[splunk.CountFilter], what: str) -> tuple[int, int] | None:
+    async def both(index: str, filters: Sequence[splunk_file.CountFilter], what: str) -> tuple[int, int] | None:
         one_index = dataclasses.replace(template, indexes=(index,))
         counted = await _count(client, one_index, filters, window, f"{what} in {index}", by_index=True)
         held = await _count(client, one_index, filters, window, f"{what} in {index}, events", by_index=False)
@@ -349,25 +361,25 @@ async def _indexed(client: splunk.SplunkMcpClient, template: splunk.Template, ar
         if base[1]:
             found |= {one.field for one in needed}
         for name in present:
-            pair = await both(index, [*needed, splunk.CountFilter(name)], f"The field {name}")
+            pair = await both(index, [*needed, splunk_file.CountFilter(name)], f"The field {name}")
             if pair is None:
                 good = False
             elif _short(pair):
                 good = False
                 effect = ("an excluding filter over it finds nothing" if name in excluding else
-                          f"counting by it puts them under {splunk.COUNT_NO_VALUE}")
+                          f"counting by it puts them under {splunk_file.COUNT_NO_VALUE}")
                 _say(f"{name} in {index} is NOT an indexed field on the events this template is about: {pair[1]} of them "
                      f"hold it and the index knows it for {pair[0]}, so {effect}. Use an ordinary template, or ask "
                      "the Splunk owner to index it.", 4)
             elif pair[1]:
                 found.add(name)
                 lacking = await _count(client, dataclasses.replace(template, indexes=(index,)),
-                                       [*needed, splunk.CountFilter(name, negated=True)], window,
+                                       [*needed, splunk_file.CountFilter(name, negated=True)], window,
                                        f"Events without {name} in {index}", by_index=True)
                 good = good and lacking is not None
                 _say(f"{name} in {index}: indexed" + (
                     f"; {lacking} of {lacking + pair[0]} events that pass the required filters have no {name} in the index, and "
-                    + ("the template leaves them out" if name in excluding else f"count under {splunk.COUNT_NO_VALUE}")
+                    + ("the template leaves them out" if name in excluding else f"count under {splunk_file.COUNT_NO_VALUE}")
                     if lacking else ""), 4)
     unknown = [name for name in dict.fromkeys([*(one.field for one in needed), *present]) if name not in found]
     if good and unknown:
@@ -403,7 +415,7 @@ async def run_examples(client: splunk.SplunkMcpClient, templates: Sequence[splun
             good = await _indexed(client, template, args) and good and ran.rows is not None
             if (other := uncompared.pop(template.name, None)) is not None:
                 await asyncio.sleep(EXAMPLE_PACE_S)
-                names = {p.name for p in other.params} | set(splunk.BUILTIN_PARAMS)
+                names = {p.name for p in other.params} | set(splunk_file.BUILTIN_PARAMS)
                 same = {"earliest": template.default_earliest, **{k: v for k, v in args.items() if k in names}}
                 good = _compare(ran, await _run(client, other, same, "The slow form"), args.get("latest", "now")) and good
             elif slow:
@@ -415,12 +427,15 @@ async def run_examples(client: splunk.SplunkMcpClient, templates: Sequence[splun
         await client.aclose()
 
 
-def _checked(candidates: Sequence[Candidate], backend: splunk.SplunkBackend, *, shown: bool) -> bool:
+def _checked(candidates: Sequence[Candidate], backend: splunk.SplunkBackend, most: int, *, shown: bool) -> bool:
+    from rosetta.agent.splunk_tool import SITE_FULL_LINES
+
     good = True
+    many = sum(isinstance(c.doc, dict) and c.doc.get("offer_to_agent") is True for c in candidates) > SITE_FULL_LINES
     for candidate in candidates:
-        good = check(candidate, backend) and (not shown or show(candidate, backend)) and good
+        good = check(candidate, backend) and (not shown or show(candidate, backend, many=many)) and good
     built = [(i, c.template) for i, c in enumerate(candidates) if c.template is not None]
-    for fault in splunk.template_set_faults(built, backend.allow_unverified_macros):
+    for fault in splunk_file.template_set_faults(built, backend.allow_unverified_macros, most):
         for i, candidate in enumerate(candidates):
             fault = fault.replace(f"backend.templates[{i}]", candidate.label)
         _fault(f"Together: {fault}")
@@ -453,6 +468,8 @@ def _say_smf_names() -> None:
 def main(argv: Sequence[str]) -> int:
     """0: every template is right (and ran, and lost no row); 1: at least one is not; 2: the
     input or the environment cannot be used."""
+    from rosetta.agent.splunk_tool import MAX_ROWS
+
     parser = argparse.ArgumentParser(prog="python -m rosetta.gateways.splunk")
     parser.add_argument("--check-templates", metavar="FILE", required=True,
                         help="a gateway configuration, a list of templates, one template, a directory of them, or -")
@@ -465,6 +482,7 @@ def main(argv: Sequence[str]) -> int:
         parser.error("--compare needs --run, and --run always uses the deployed configuration")
     client: splunk.SplunkMcpClient | None = None
     try:
+        most = splunk.agent_templates_max(os.environ)
         candidates, own = read_candidates(args.check_templates)
         slow = read_candidates(args.compare)[0] if args.compare else []
         deployed: str = args.config or os.environ.get("GATEWAY_CONFIG_FILE", "")
@@ -493,14 +511,18 @@ def main(argv: Sequence[str]) -> int:
     if any("`" in json.dumps(c.doc) for c in candidates) and not args.run:
         _say("Macro definitions are NOT read here: the gateway reads them at its start, and --run does.")
     _say_smf_names()
-    good = _checked(candidates, backend, shown=True)
+    good = _checked(candidates, backend, most, shown=True)
     if not args.run and any(c.template is not None and c.template.count is not None for c in candidates):
         _say("Whether Splunk indexes the fields of a tstats template is NOT checked here; --run checks it. Over a "
              "field that is not indexed a filter finds nothing, an excluding one too, and that looks like an empty result.")
     if slow:
-        good = _checked(slow, backend, shown=False) and good
+        good = _checked(slow, backend, most, shown=False) and good
     built = [c.template for c in candidates if c.template is not None]
     _say(f"{len(built)} of {len(candidates)} templates are right.")
+    if marked := sum(t.offer_to_agent for t in built):
+        _say(f"{marked} are marked for the agent; the site's number is {most} ({splunk_file.AGENT_TEMPLATES_ENV}).")
+        if backend.max_rows > MAX_ROWS:
+            _say(f"The agent asks for at most {MAX_ROWS} rows of each, fewer than backend.max_rows ({backend.max_rows}) allows.")
     if client is not None and good:
         compared = {c.template.name: c.template for c in slow if c.template is not None}
         client.backend = dataclasses.replace(backend, templates=(*built, *compared.values()))

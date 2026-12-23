@@ -14,7 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from rosetta.gateways.common import GatewayError, ToolContext
+from rosetta.gateways.common import ToolContext
+from rosetta.gateways.config_file import GatewayError
 from rosetta.gateways.gitlab import (
     _PROJECT_RE,
     GATEWAY,
