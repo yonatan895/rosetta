@@ -845,8 +845,8 @@ above with no open point remaining. The maintainer accepted this record on
 
 ## Amendment (proposed 2026-12-22): tool groups and no name lists
 
-- **Status:** proposed, pending the maintainer's reading of this text. He directed that the permissions
-  of the one shared z/OS user alone decide what z/OS returns. The groups are decided in
+- **Status:** accepted 2026-12-23 by the maintainer: the permissions of the one shared z/OS user alone
+  may decide what z/OS returns. The groups are decided in
   [ADR-0017](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted-by-group).
 - **D3(b), who may read.** `ZOS_READ_APPROVED_ROLES` is replaced by `ZOS_TOOL_GROUPS`. The premise of E3 and
   D3(a) is restated: every member of these groups may read, with their own ID, what the one z/OS user can.

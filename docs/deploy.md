@@ -5529,7 +5529,7 @@ every member of the groups in `ZOS_TOOL_GROUPS`: list a library only when each o
 them may read all of it with their own ID (the D3(a) premise review covers both lists).
 
 <a id="zos-no-lists"></a>
-**No lists: the security product alone decides** (proposed,
+**No lists: the security product alone decides** (accepted 2026-12-23,
 [ADR-0012's amendment](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-22-tool-groups-and-no-name-lists)).
 Write the one word `security-product` as the value, and what the z/OS user may read is what z/OS lets that user
 read:
