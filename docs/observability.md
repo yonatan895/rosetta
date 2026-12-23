@@ -70,8 +70,8 @@ does. Reading: port-forward to OpenObserve, sign in, Dashboards, folder `default
 - **By hand:** `sh scripts/airgap/dashboard.sh` from the release's checkout does what the deploy does. It
   can be repeated: the dashboard is replaced in place and keeps its links. With two dashboards of that title it
   changes nothing and says so; delete or rename one.
-- **A failed load never fails the deploy.** It prints one `WARNING` line with the reason and that command. A
-  load that hangs is stopped after 90 seconds and counts as failed.
+- **A failed load never fails the deploy.** It prints one `WARNING` line with the reason and that command. A call
+  that hangs is stopped on the deploy host (each read of the Secret after 30 seconds, the load after 90) and counts as failed.
 - **How:** `scripts/load_dashboard.py` runs in an agent pod (`oc exec`), which already reaches
   OpenObserve, so there is no Route, port-forward or policy change. The credentials go from Secret
   `openobserve-credentials` to its stdin, never on a command line or in a message.
@@ -89,7 +89,8 @@ does. Reading: port-forward to OpenObserve, sign in, Dashboards, folder `default
 `OPENOBSERVE_RETENTION_DAYS` (default 14, 3 to 3650; chart value `openobserve.retentionDays`) sets
 `ZO_COMPACT_DATA_RETENTION_DAYS`. OpenObserve then deletes, for good, every whole day of traces and
 metrics older than that. It looks once an hour, so data that is already too old when the setting first
-applies goes within about the first hour; the space is free about two hours later. A stream
+applies goes within about the first hour; the space is free about two hours later. Each deploy prints the
+days in force. A stream
 whose own retention was set in the console keeps that one. Without the setting OpenObserve keeps data for 3650 days. It does
 not start with 1 or 2, and 0 would switch deletion off, so neither is accepted. To keep more, set the key
 **before** the deploy, and watch the volume ([headroom](deploy.md#trace-backend)): a full one drops records silently.

@@ -79,6 +79,7 @@ describe_tunables "==> "
 rm -f dist/openobserve-rendered.yaml dist/servicemonitor-rendered.yaml
 if [ "$OTEL_BUNDLED" = "1" ]; then
     cat dist/app-helm-render/rosetta/templates/openobserve-*.yaml > dist/openobserve-rendered.yaml
+    echo "==> OpenObserve keeps traces and metrics for $(sed -n '/ZO_COMPACT_DATA_RETENTION_DAYS/{n;s/[^0-9]//gp;}' dist/openobserve-rendered.yaml) days (OPENOBSERVE_RETENTION_DAYS); older data is deleted"
 fi
 if [ "$SERVICEMONITOR_DEPLOY" = "1" ]; then
     cp dist/app-helm-render/rosetta/templates/servicemonitor.yaml dist/servicemonitor-rendered.yaml

@@ -81,6 +81,10 @@ def test_packaging_pr_gate_checks_vendored_qdrant_chart():
 
 STUB_BIN = """#!/bin/sh
 printf '%s\\n' "$@" >> "$HELM_LOG"
+# After the release is applied, the client call that names CLIENT_HANGS answers a minute late.
+if [ -n "${{CLIENT_HANGS:-}}" ] && grep -qx upgrade "$HELM_LOG"; then
+  case "$*" in *"$CLIENT_HANGS"*) sleep 60 ;; esac
+fi
 case "$*" in
   'config current-context')
     # The kube context the deploy's KC would use: KUBECONFIG's, else the
@@ -99,7 +103,6 @@ case "$*" in
   *' -- python3 -I /app/scripts/load_dashboard.py '*)
     # The release's own loader, run for real against the test's OpenObserve.
     [ -n "${{OO_LOADER:-}}" ] || {{ cat >/dev/null; echo 'OpenObserve dashboard: stub'; exit 0; }}
-    [ "$OO_LOADER" != hangs ] || exec sleep 60
     exec python3 -I "$OO_LOADER" --url "$OO_URL" --auth-stdin ;;
   *'get deployment rag-agent '*)
     [ -z "${{LIVE_AGENT_FILE:-}}" ] || cat "$LIVE_AGENT_FILE" ;;
@@ -1138,8 +1141,9 @@ def test_a_deploy_loads_the_dashboard_and_a_failed_load_only_warns(tree):
     env = (("OO_LOADER", str(REPO / "scripts/load_dashboard.py")),
            ("OO_URL", f"http://127.0.0.1:{server.server_port}"))
     try:
-        first = _run(tree, *env)
+        first = _run(tree, *env, ("OPENOBSERVE_RETENTION_DAYS", "30"))
         assert first.returncode == 0 and '"Model performance": created' in first.stdout, first.stderr
+        assert "OpenObserve keeps traces and metrics for 30 days (OPENOBSERVE_RETENTION_DAYS); older data is deleted" in first.stdout
         # A person moves it to a folder of the team, edits it and keeps a copy under another title.
         (board,) = server.boards
         shipped = board["body"]
@@ -1162,10 +1166,13 @@ def test_a_deploy_loads_the_dashboard_and_a_failed_load_only_warns(tree):
         shown = warned.stdout + warned.stderr + refused.stdout + refused.stderr + _helm_log(tree)
         assert not [text for text in ("Wrong-pass-1", b64("Wrong-pass-1"), "upstream-text") if text in shown]
         assert len(server.boards) == 2
-        # A load that hangs is stopped and is a warning like any other.
-        hung = _run(tree, ("OO_LOADER", "hangs"), ("AIRGAP_TEST_DASHBOARD_LOAD_S", "1"))
-        assert hung.returncode == 0 and "Next: " in hung.stdout
-        assert "dashboard was not loaded: the load did not end in time and was stopped." in hung.stderr
+        # A client call that hangs is stopped on this host and is a warning like any other.
+        for call, reason in (("root-user-email", "cannot read root-user-email"), ("root-user-password", "cannot read root-user-email"),
+                             ("load_dashboard.py", "the load did not end in time and was stopped.")):
+            tree[1].unlink()
+            hung = _run(tree, *env, ("CLIENT_HANGS", call), ("AIRGAP_TEST_CLIENT_LIMIT_S", "1"))
+            assert hung.returncode == 0 and "Next: " in hung.stdout, call
+            assert f"dashboard was not loaded: {reason}" in hung.stderr
     finally:
         server.shutdown()
         server.server_close()

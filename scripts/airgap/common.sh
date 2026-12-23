@@ -386,7 +386,7 @@ resolve_observability() {
 # (never printed or on argv, not read in dry-run); an explicit TRACE_QUERY_URL wins,
 # explicit credentials only as a user and password pair. Needs $KC.
 _read_oo_secret_key() {
-    _oo_b64=$($KC -n "$NAMESPACE" get secret openobserve-credentials \
+    _oo_b64=$(timeout -k 5 "${AIRGAP_TEST_CLIENT_LIMIT_S:-30}" $KC -n "$NAMESPACE" get secret openobserve-credentials \
         -o "jsonpath={.data['$1']}" 2>/dev/null) || return 1
     [ -n "$_oo_b64" ] || return 1
     printf '%s' "$_oo_b64" | base64 -d 2>/dev/null
@@ -413,16 +413,16 @@ resolve_trace_query() {
 # Load the release's OpenObserve dashboard from the agent pod, which reaches OpenObserve and holds
 # this release's loader and file (scripts/load_dashboard.py). The credentials go from the Secret to
 # the loader's stdin. Prints one line, the result or the reason, and returns 1 on a failure: a
-# release never fails on its dashboard, so nothing here dies, and a load that hangs is stopped.
+# release never fails on its dashboard, so nothing here dies, and each of its three client
+# calls has a time limit on this host (AIRGAP_TEST_CLIENT_LIMIT_S: test-only override).
 load_dashboard() {
     _dash_login=$(_read_oo_secret_key root-user-email && printf ':' && _read_oo_secret_key root-user-password) || {
         echo "cannot read root-user-email and root-user-password from Secret openobserve-credentials"
         return 1
     }
     _dash_rc=0
-    _dash_max=${AIRGAP_TEST_DASHBOARD_LOAD_S:-90}  # test-only override
     _dash_line=$(printf '%s\n' "$_dash_login" |
-        timeout -k 5 "$_dash_max" $KC -n "$NAMESPACE" exec -i deploy/rag-agent -c agent -- \
+        timeout -k 5 "${AIRGAP_TEST_CLIENT_LIMIT_S:-90}" $KC -n "$NAMESPACE" exec -i deploy/rag-agent -c agent -- \
             python3 -I /app/scripts/load_dashboard.py --url http://openobserve:5080 --auth-stdin 2>/dev/null) || _dash_rc=$?
     unset _dash_login
     case "$_dash_rc" in 124 | 137) _dash_line="the load did not end in time and was stopped" ;; esac
