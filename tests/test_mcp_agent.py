@@ -881,7 +881,8 @@ def test_unknown_and_unconfigured_failures_read_as_unavailable() -> None:
     obs = live_state.observe_docs_question(_settings(), fake, "req-1", "Read USER.TEST.DATA")
     assert obs is not None and (obs.outcome, obs.code) == ("unavailable", "upstream_error")
     obs = live_state.observe_docs_question(_settings(), None, "req-1", "Read USER.TEST.DATA")
-    assert obs is not None and (obs.code, obs.acquired_at) == ("not_configured", None)  # no call was made
+    assert obs is not None and (obs.outcome, obs.code, obs.acquired_at) == (
+        "unavailable", "not_configured", None)  # no call was made
 
 
 @pytest.mark.parametrize(("outcome", "code"), [

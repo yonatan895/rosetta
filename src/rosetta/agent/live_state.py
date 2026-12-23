@@ -630,6 +630,10 @@ class ZosListing(ZosObservation):
     def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
         return ZosObservation.shortfall(self, omitted_chars) or ("held_back" if self.held_back else None)
 
+    @property
+    def _found_nothing(self) -> bool:
+        return self.members == 0
+
     def shown_rows(self, omitted_chars: int = 0) -> int:
         """The member rows of the text that reached a prompt: all of them, or those before the
         cut of `omitted_chars`."""

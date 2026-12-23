@@ -169,6 +169,12 @@ class SourceResult:
             f"{safe}{'' if not safe or safe.endswith(chr(10)) else chr(10)}{observation_end(self._FRAME)}"
         )
 
+    @property
+    def _found_nothing(self) -> bool:
+        """True when the text is only the fixed lines of a call that matched nothing. They are never
+        cut to fit a prompt: `truncated` would then say that more matched."""
+        return False
+
     def _shorter(self, text: str, keep: int) -> str:
         """At most `keep` characters of `text`, at a line end when there is one."""
         newline = text.rfind("\n", 0, keep)
@@ -178,7 +184,7 @@ class SourceResult:
         """The part of the text that fits `budget_tokens`, priced as the prompt carries it
         (neutralised) and cut in the source's own characters."""
         kept, budget = self.body, max(1, budget_tokens)
-        while kept and (tokens := conservative_tokens(neutralize_frames(escape(kept)))) > budget:
+        while kept and not self._found_nothing and (tokens := conservative_tokens(neutralize_frames(escape(kept)))) > budget:
             kept = self._shorter(kept, min(len(kept) - 1, max(1, int(len(kept) * budget / tokens * 0.95))))
         return kept
 

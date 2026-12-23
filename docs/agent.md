@@ -4106,7 +4106,9 @@ trap queries stay on the manuals path.
     question (`source_result.nothing_read`): one entry with the ledger's own line
     for each, so the model is told no more than the user reads, then what they do not show. It passes
     `neutralize_frames`, is priced with the fixed content before the
-    observations' share, and is absent when every read was answered. A follow-up
+    observations' share, and is absent when every read was answered.
+    The fixed lines of a search without rows and of a listing without members are never cut to
+    that share: `truncated` would say that more matched. A follow-up
     search of the manuals is not in it.
   - *Prompt:* a read that returned text adds the z/OS Observation Protocol to
     the system prompt and one context block before the question: a header

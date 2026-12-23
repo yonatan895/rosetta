@@ -633,6 +633,10 @@ class SplunkObservation(SourceResult):
             f"outcome: {self.final_outcome(omitted_chars)}):"
         ) + (f"\n{note}" if note else "")
 
+    @property
+    def _found_nothing(self) -> bool:
+        return self.received == 0
+
     def shown_rows(self, omitted_chars: int = 0) -> int:
         """The rows the model is shown: the block's rows less those the prompt cut."""
         if omitted_chars <= 0:
