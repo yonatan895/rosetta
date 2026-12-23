@@ -21,9 +21,9 @@ from typing import Any
 import httpx2
 import pytest
 
-from rosetta.agent import answer_tools, splunk_explore, splunk_tool, tool_guidance
+from rosetta.agent import answer_tools, read_findings, splunk_explore, splunk_tool, tool_guidance
 from rosetta.agent.answer_core import AnswerCoreDeps
-from rosetta.agent.earlier_reads import parse_line
+from rosetta.agent.earlier_reads import MAX_LINE_CHARS, parse_line
 from rosetta.agent.splunk_gateway import search
 from rosetta.gateways import splunk, splunk_compose, splunk_draft
 from rosetta.gateways.config_file import GatewayConfigError
@@ -870,6 +870,114 @@ async def test_a_small_window_names_the_fields_only_then_leaves_the_general_sear
         {"action": "tool_research_splunk_explore_does_not_fit", "window": window, "steps": 1, "form": form}])
 
 
+# --- the line an answer keeps ----------------------------------------------------------------------
+
+
+def _long(name: str) -> str:
+    return f"{name}_{'x' * 32}"[:32]
+
+
+_WIDE, _FAR = [_long(f"steps_{n}") for n in range(4)], _long("system")
+_NAMED, _NUMBERS = [_long(f"name_{n}") for n in range(31)], [_long(f"number_{n}") for n in range(8)]
+_SYSTEMS = [f"SYSTEM_NAME_{n:04d}" for n in range(20)]
+
+
+def _wide_catalogue(events_per_day: int) -> dict[str, Any]:
+    """Four sources with the longest names a catalogue may hold and as many fields as one needs here."""
+    indexed = ["JOB", "CODE", "OWNER"]
+    named = {n: {"splunk_name": indexed[at] if at < 3 else f"Msg.N{at}", "kind": "name", "open": True, "present": 0.8,
+                 **({"indexed": True} if at < 3 else {})} for at, n in enumerate(_NAMED)}
+    numbers = {n: {"splunk_name": f"Use.N{at}", "kind": "number", "open": True, "present": 0.7, "digits": 4}
+               for at, n in enumerate(_NUMBERS)}
+    system = {_FAR: {"splunk_name": "SYS", "kind": "name", "open": True, "indexed": True, "share": 0.25}}
+    return {name: {
+        "about": "Events.", "index": "app_test", "select": {"sourcetype": [f"demo:s{at}"]}, "events_per_day": events_per_day,
+        "kept_days": 30, "system_field": _FAR, "fields": {**system, **named, **numbers}} for at, name in enumerate(_WIDE)}
+
+
+def _wide_request(rng: random.Random, form: str, systems: list[str]) -> dict[str, Any]:
+    fields = rng.sample(_NAMED + _NUMBERS, rng.choice((0, 3, 7)))
+    ops = ("is",) if form == "around" else ("is", "is_not", "is_not")
+    filters = [{"field": f, "op": rng.choice(ops), "values": ["1"]} for f in fields]
+    filters += [{"field": _FAR, "op": "is", "values": systems}] if systems else []
+    request: dict[str, Any] = {"form": form, "filters": filters, "earliest": "-20h", "latest": "now", "source": _WIDE[0]}
+    if form == "rows":
+        request["show"] = rng.sample(_NAMED, 12 if rng.random() < 0.8 else 1)
+    elif form in ("top", "compare"):
+        request["by"] = rng.sample(_NAMED, 3)
+        request |= {"min_count": 2} if form == "top" else {}
+    if form == "compare":
+        del request["earliest"], request["latest"]
+        request |= copy.deepcopy(_PERIODS) | {"only": "before"}
+    if form == "around":
+        del request["source"], request["earliest"], request["latest"]
+        request |= {"at": "-3h", "minutes": 60, "sources": rng.sample(_WIDE, rng.randint(1, 4))}
+    if rng.random() < 0.15:
+        request["filters"] = [*filters[:6], {"field": "hidden", "op": "is", "values": ["1"]}]
+    return request
+
+
+@pytest.mark.anyio
+async def test_the_line_of_a_search_is_one_a_later_turn_reads_whatever_it_has_to_say(tmp_path: Path) -> None:
+    # Kills: a line too long to be read back, which loses the time of the search without a word, and a shorter one that no
+    # longer says which source was silent, or in which period. What was silent is worked out from the events here.
+    rng, seen = random.Random(1671), dict[str, int](silent=0, compared=0, refused=0, listed=0, fewer=0, away=0, long=0)
+    hours = {"before": (30, 24), "after": (6, 0), "around": (4, 2), "usual": (20, 0)}
+    for turn in range(180):
+        form = rng.choice(("rows", "top", "seen", "compare", "compare", "around", "around", "around"))
+        systems = rng.sample(_SYSTEMS, rng.choice((0, 1, 4, 16)))
+        alive = [(at, system) for at in range(4) for system in rng.sample(_SYSTEMS, rng.choice((0, 0, 1, 12)))]
+        events = [_step(int(3600 * rng.uniform(low + 0.1, high - 0.1)), SYS=system, sourcetype=f"demo:s{at}", JOB="1")
+                  for at, system in alive for high, low in [rng.choice(list(hours.values()))]]
+        # Each case is a site of its own, and its counts may cost too much.
+        place = tmp_path / str(turn)
+        place.mkdir()
+        gateway, _ = _gateway(place, events, sources=_wide_catalogue(rng.choice((1000, 1000, 1000, 90_000_000))))
+        client, request = _Client(gateway), _wide_request(rng, form, systems)
+        offers = await client.offers()
+        target = splunk_explore.explore_target(request, offers)
+        assert target is not None
+        found = await search(client, offers, target, TAG, 20.0)  # type: ignore[arg-type]
+        line, sources = found.ledger_line(), request.get("sources", _WIDE[:1])
+        assert len(line) <= MAX_LINE_CHARS, (len(line), line)
+        assert f"source={','.join(sources)} " in line and f", acquired_at {found.acquired_at}" in line
+        seen["long"] += len(line) > 1500
+        seen["fewer"] += "-more" in line or " and 15 more" in line or " or 6 more" in line
+        seen["away"] += "left out for space" in line
+        if found.outcome == "denied":
+            assert "the search was not run: " in line.lower()
+            seen["refused"] += 1
+            seen["listed"] += re.search(r" and [0-9]+ more\.\Z", line) is not None
+            continue
+        kept = read_findings.opening(f"{line}\n\nAn answer.")[0]
+        assert [read_findings.reading(one).when for one in kept] == [f"acquired_at {found.acquired_at}"]  # type: ignore[union-attr]
+        assert line.count("Time range from ") == 1 and ("SYSTEM_NAME" in line) <= bool(systems or alive)
+
+        def there(at: int, span: str) -> set[str]:
+            high, low = hours[span]
+            return {e["SYS"] for e in events if e["sourcetype"] == f"demo:s{at}" and e["SYS"] in (systems or _SYSTEMS)  # noqa: B023
+                    and low * 3600 <= time.time() - e["_time"] <= high * 3600}
+
+        if form == "compare":
+            spans = {span: there(0, span) for span in ("before", "after")}
+            every = set(systems) | spans["before"] | spans["after"]
+            # A period without any event is the whole answer; otherwise each period names what it lacks.
+            silent = [span for span, had in spans.items() if not had] or [span for span, had in spans.items() if every - had]
+            starts = re.search(r"Time range from (\S+) to \S+ and from (\S+) to ", line)
+            assert starts is not None
+            said = re.findall(r"ource (\S+) has no event at all .*?in the (?:period|time range) from (\S+) to ", line)
+            assert {(_WIDE[0], starts[1 if span == "before" else 2]) for span in silent} <= set(said), line
+            seen["compared"] += len(silent)
+        else:
+            for name in sources:
+                had = there(_WIDE.index(name), form if form == "around" else "usual")
+                quiet = set(systems) - had if systems else not had
+                if quiet and (not found.rows or len(systems) > 1):  # type: ignore[attr-defined]
+                    assert f"Source {name} has no event at all " in line, line
+                    seen["silent"] += 1
+    assert min(seen.values()) >= 10, seen
+
+
 def test_the_agent_and_the_gateway_agree_on_the_words_of_a_request() -> None:
     from rosetta.gateways import splunk_catalogue
     from rosetta.gateways import splunk_explore as at_gateway
@@ -877,7 +985,7 @@ def test_the_agent_and_the_gateway_agree_on_the_words_of_a_request() -> None:
     assert (splunk_explore.FORMS, splunk_explore.KEYS) == (splunk_compose.FORMS, splunk_compose.KEYS)
     assert (splunk_explore.TOOL, splunk_explore.REFUSED_PREFIX, splunk_explore.COUNTED_PREFIX) == (
         at_gateway.TOOL_NAME, at_gateway.REFUSED_PREFIX, at_gateway.COUNTED_PREFIX)
-    assert splunk_explore.DESCRIPTION_MAX == splunk_catalogue.DESCRIPTION_MAX
+    assert (splunk_explore.DESCRIPTION_MAX, splunk_explore.NOTE_MAX) == (splunk_catalogue.DESCRIPTION_MAX, at_gateway.NOTE_MAX)
     assert all(part in line for part, line in zip(splunk_explore.LEFT_OUT, (
         at_gateway.LEFT_LINE, at_gateway.LEFT_UNKNOWN, at_gateway.SILENT_OF, at_gateway.COMPARE_UNKNOWN), strict=True))
 

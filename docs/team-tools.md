@@ -992,6 +992,8 @@ smaller, the answer says so, and events without a number are counted beside the 
 lack the field; and for no rows whether the source had any event at all in that range, whether the value occurs at all in the days
 that are kept, and that a count is no proof. "Any event" is asked with the request's own filters on `system_field` and on Splunk's
 `host`, `source` and `sourcetype`, so a system that sent nothing is named even while others did.
+A note above 1,440 characters names one system and counts the others, then gives shorter reasons, then leaves remarks out and says how many;
+the time range, the sources and what was silent or not compared always stay.
 
 *Comparisons.* Before `compare` runs, the index is asked which systems sent events in each period. One that sent none in either is left out of the
 rows and named, because a silent feed looks the same as jobs that are gone. This needs `system_field`; without it only a wholly
