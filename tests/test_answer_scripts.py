@@ -8,12 +8,13 @@ from pathlib import Path
 import pytest
 
 from rosetta.agent.answer import FENCE_RE
+from rosetta.agent.script_change import only_form_changed
 from rosetta.agent.script_check import check_script
 
 CORRECT = (Path(__file__).parent / "data" / "correct_scripts.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("language,count", [("jcl", 20), ("rexx", 16), ("hlasm", 16), ("c", 15)])
+@pytest.mark.parametrize("language,count", [("jcl", 53), ("rexx", 44), ("hlasm", 68), ("c", 45)])
 def test_no_correct_script_of_the_collection_has_a_finding(language, count):
     scripts = [(title, fence[1], fence[2]) for title, block in
                re.findall(rf"^## {language} (.*?)\n(.*?)(?=^## |\Z)", CORRECT, re.MULTILINE | re.DOTALL)
@@ -59,6 +60,11 @@ MODULE = "M        CSECT\n         USING M,15\n"
     ("rexx", "select\nwhen a then nop\notherwise do\nnop\nend", [(1, "SELECT has no END")]),
     ("rexx", "if a then\nsay 1\nend", [(3, "closes no DO")]),
     ("rexx", "do 2; nop; end; end", [(1, "closes no DO")]),
+    # Dots that the language gives a meaning, or that stand in text, leave no part out.
+    ("jcl", STEP + "//D DD DUMMY\n//D DD DUMMY\n//SYSIN DD *\nWAIT...\n/*", [(4, "line 3")]),
+    ("rexx", "say 'Working...' /* ... */\ndo 3\nsay 1", [(2, "DO has no END")]),
+    ("hlasm", MODULE + "         B     GONE       ... AND SO ON\nT        DC    C'...'\n         END", [(3, "GONE")]),
+    ("c", "int f(const char *s, ...)\n{\n  if (1) {\n  g(\"...\");\n}", [(2, "not closed")]),
     # HLASM
     ("hlasm", "         GET   IN,".ljust(71) + "X\n             REC", [(1, "column 16")]),
     ("hlasm", "         MVC   A,B " + "R" * 60 + "\n         BR    14", [(1, "column 72")]),
@@ -70,6 +76,7 @@ MODULE = "M        CSECT\n         USING M,15\n"
     ("hlasm", MODULE + "         LA    1,=A(GONE)\n         END", [(3, "GONE")]),
     ("hlasm", MODULE + "T        DC    A(GONE,T),C'NOT(HERE)'\n         END", [(3, "GONE")]),
     ("hlasm", MODULE + "         LR    R1,15\n         END", [(3, "R1")]),
+    ("hlasm", MODULE + "A        DS    CL3\n         MVC   A(L'A),=C'B C'\n         B     GONE\n         END", [(5, "GONE")]),
     ("hlasm", MODULE + "         BR    14\nA        DS    F", [(4, "no END")]),
     # C
     ("c", 'char *s = "open;\nint i;', [(1, "string")]),
@@ -87,13 +94,15 @@ def test_a_certain_fault_is_found_in_its_line(tag, code, found):
 
 
 @pytest.mark.parametrize("tag,code,rule,reason", [
-    ("jcl", STEP + "//* ...\n//D DD DUMMY\n//D DD DUMMY", "duplicate DD names", "left out"),
-    ("rexx", "do i = 1 to 3\n/* ... */", "DO, SELECT and END", "left out"),
+    ("jcl", STEP + "...\n//D DD DUMMY\n//D DD DUMMY", "duplicate DD names", "left out"),
+    ("rexx", "do i = 1 to 3\n...", "DO, SELECT and END", "left out"),
     ("rexx", "do i = 1 to 3\nsay 'x", "DO, SELECT and END", "is open"),
     ("hlasm", MODULE + "         SITEMAC\n         B     THERE\n         END", "undefined labels", "macros"),
+    ("hlasm", MODULE + "A        DC    QX'1'\n         B     THERE\n         END", "undefined labels", "cannot read"),
     ("hlasm", "A        DS    F\nA        DS    F", "duplicate labels", "a part of a module"),
-    ("hlasm", MODULE + "         BR    14", "a missing END", "a part of a module"),
-    ("c", "#define OPEN {\nvoid f(void) OPEN }", "braces and parentheses", "macros"),
+    ("hlasm", MODULE + "         BR    14", "a missing END", "may be a part"),
+    ("c", "int f(void) {\n  ...\n", "braces and parentheses", "left out"),
+    ("c", "#define OPEN {\nvoid f(void) OPEN }", "braces and parentheses", "a macro"),
 ])
 def test_a_rule_that_cannot_judge_is_named_with_its_reason(tag, code, rule, reason):
     check = check_script(tag, code)
@@ -106,3 +115,46 @@ def test_a_rule_that_cannot_judge_is_named_with_its_reason(tag, code, rule, reas
     ("cobol", "       MOVE A TO B."), ("jcl", "just words"), ("asm", "mov eax, ebx\nret")])
 def test_what_is_none_of_the_four_languages_is_not_checked(tag, code):
     assert check_script(tag, code) is None
+
+
+COPY = JOB + "//S EXEC PGM=IEBGENER\n//SYSUT1 DD DSN=PAY.MASTER,DISP=SHR\n//SYSUT2 DD DSN=PAY.COPY\n//   DISP=(NEW,CATLG)"
+COPIED = COPY.replace("PAY.COPY\n", "PAY.COPY,\n")
+LONG = "//D DD DSN=PAY.COPY,DISP=(NEW,CATLG,DELETE),SPACE=(CYL,(5,5)),UNIT=SYSDA,VOL=SER=PAY001"
+DCB = "D        DCB   DDNAME=A,              INPUT\n               DSORG=PS\n         BR    14"
+WIDE = "         L     1,A              " + "REMARK " * 6 + "\n         BR    14"
+
+
+@pytest.mark.parametrize("tag,first,corrected,accepted", [
+    # Only the form of what a finding names is set right.
+    ("jcl", COPY, COPIED, True),
+    ("jcl", STEP + LONG, STEP + LONG.replace("SPACE", "\n//  SPACE"), True),
+    ("jcl", STEP + "//D DD DISP=(NEW, CATLG)\n//E DD DUMMY", STEP + "//D DD DISP=(NEW,CATLG)\n//E DD DUMMY", True),
+    ("jcl", STEP + "//D DD DISP=(NEW,CATLG,DSN=A.B", STEP + "//D DD DISP=(NEW,CATLG),DSN=A.B", True),
+    ("jcl", JOB + "// IF RC=0 THEN\n//S EXEC PGM=P", JOB + "// IF RC=0 THEN\n//S EXEC PGM=P\n// ENDIF", True),
+    ("hlasm", DCB, DCB.replace("INPUT", "INPUT".ljust(33) + "X"), True),
+    ("hlasm", WIDE, WIDE.replace("REMARK \n", "\n"), True),
+    ("hlasm", MODULE + "         BR    14\nA        DS    F", MODULE + "         BR    14\nA        DS    F\n         END   M", True),
+    ("rexx", "do i = 1 to 3\nsay i\nsay 'x'", "do i = 1 to 3\nsay i\nend i\nsay 'x'", True),
+    ("rexx", "/* a\n * b\nsay 1", "/* a\n * b\n */\nsay 1", True),
+    ("c", 'f("a);\ng();', 'f("a");\ng();', True),
+    ("c", "void f(void) {\n  if (g(1)\n    h();\n}", "void f(void) {\n  if (g(1))\n    h();\n}", True),
+    # The rules find nothing in these either, but they say something else.
+    ("jcl", COPY, COPY.replace("\n//   DISP=(NEW,CATLG)", ""), False),
+    ("jcl", COPY, COPIED + "\n//S2 EXEC PGM=IEFBR14\n//D DD DSN=PAY.MASTER,DISP=(OLD,DELETE)", False),
+    ("jcl", COPY, COPIED.replace("MASTER", "#").replace("COPY,", "MASTER,").replace("#", "COPY"), False),
+    ("jcl", COPY, COPIED.replace("(NEW,CATLG)", "(NEW,PASS)"), False),
+    ("jcl", COPY, COPY.replace("\n//   DISP", " DISP"), False),
+    ("jcl", JOB + "// IF RC=0 THEN\n//S EXEC PGM=P\n//I DD *\nA\nB", JOB + "// IF RC=0 THEN\n//S EXEC PGM=P\n//I DD *\nA\n// ENDIF\nB", False),
+    ("jcl", COPY + "  VERIFY", COPIED, False),
+    ("jcl", COPY + "\n//SYSIN DD DUMMY", COPIED, False),
+    ("hlasm", DCB, DCB.replace("INPUT", "INPUT".ljust(33) + "X").replace("=PS", "=PO"), False),
+    ("hlasm", MODULE + "         BR    14\nA        DS    F", MODULE + "         BR    14\n         END\nA        DS    F", False),
+    ("rexx", "do i = 1 to 3\nsay i", "do i = 1 to 3\nend\nsay 2", False),
+    ("rexx", "do i = 1 to 3\nsay i", "do i = 1 to 3\nsay i\nend j", False),
+    ("rexx", "/* a\nsay 1\nsay 2", "/* a\nsay 1\n*/\nsay 2", False),
+    ("c", 'f("a);\ng();', 'f("b");\ng();', False),
+])
+def test_a_correction_is_taken_only_when_nothing_but_the_form_has_changed(tag, first, corrected, accepted):
+    before, after = check_script(tag, first), check_script(tag, corrected)
+    assert before is not None and after is not None and len(after.findings) < len(before.findings)
+    assert only_form_changed(before, after, first, corrected) is accepted

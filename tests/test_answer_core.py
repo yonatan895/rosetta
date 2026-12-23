@@ -4633,10 +4633,11 @@ _LONG_JCL = _BAD_JCL + "\n//SYSIN DD *\n" + "\n".join(f"  LINE{n} OF THE INPUT" 
     (_BAD_JCL, ("I added the comma.", "stop"), "reply", {}, None),
     (_BAD_JCL, (_fenced(_BAD_JCL), "stop"), "no_better", {}, None),
     # Leaving a part out silences rules; it corrects nothing.
-    (_BAD_JCL, (_fenced(_GOOD_JCL + "\n//* ..."), "stop"), "no_better", {}, None),
-    (_LONG_JCL, (_fenced(_GOOD_JCL), "stop"), "changed", {}, None),
+    (_BAD_JCL, (_fenced(_GOOD_JCL + "\n..."), "stop"), "no_better", {}, None),
     (_BAD_JCL, (_fenced(_GOOD_JCL.replace("VERIFY: ", "")), "stop"), "changed", {}, None),
-], ids=["time", "size", "error", "cut-off", "prose", "same", "elided", "shortened", "verify-lost"])
+    # Only its author can say what a name that stands twice was meant to be: the model is not asked.
+    (_GOOD_JCL + "\n//SYSUT1 DD DUMMY", None, "content", {}, None),
+], ids=["time", "size", "error", "cut-off", "prose", "same", "elided", "comment-lost", "content"])
 async def test_without_a_better_version_the_first_one_stands_and_the_reason_is_said(
         script, reply, reason, overrides, deadline):
     model = _LengthModel(_script_answer(script), reply)

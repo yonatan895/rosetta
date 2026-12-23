@@ -1485,7 +1485,7 @@ that wrote the answer.
 
 - *When.* A coding turn whose answer ended by itself (`stop`), is no abstention and holds such a
   block. A cut answer is not checked, and neither is an SPL answer.
-- *The rules* (`agent/script_check.py`, pure code) say only what is sure from the text alone:
+- *The rules* (`agent/script_check.py`, pure code) report only what is sure from the text alone:
 
   | Language | Checked |
   |---|---|
@@ -1497,18 +1497,28 @@ that wrote the answer.
   In-stream data (`DD *`, `DD DATA`, `DLM=`), symbols, sequence numbers in columns 73 to 80 and text in
   strings and comments are read as what they are. A rule that cannot be sure is left out and the
   answer names it with the reason: a part left out with `...`, a macro or COPY member whose text is
-  not there, a piece of a module, C preprocessor lines that choose between texts. Register saving is
-  not checked: what is right depends on the linkage, which the text does not show.
+  not there, a piece of a module, an HLASM operand that was not read to its end, C preprocessor lines
+  that choose between texts. Dots count as a part left out only where the language gives them no
+  meaning: not in a string, a comment, in-stream data or a C parameter list. So a script shortened by
+  a comment alone (`/* ... */`) is read as it stands, and what it lacks is a finding. Register saving
+  is not checked: what is right depends on the linkage, which the text does not show.
 - *The correction* (`agent/script_repair.py` has every text). Only with a finding: one call to the
   turn's model, at the lowest offered effort and temperature 0, that holds the scripts with a finding
   and the findings, no question, excerpt or prose. It has the time the turn has left less
   `LENGTH_RETRY_MARGIN_S`, and is not made with less than `SCRIPT_REPAIR_MIN_S` (5 s), or less than
   the answer call took for the same share of its text. It is not made either when the output cap is
-  too small for the scripts. There is no second one.
+  too small for the scripts. There is no second one. Some findings no change of form can correct: a
+  label or a DD name that stands twice, a name that is not defined, an unknown operation, a name that
+  is not valid, an END, ENDIF or bracket that closes nothing. The model is not asked about those; the
+  reader is told that the decision is theirs.
 - *Which version is used.* The reply is checked by the same rules, script by script. A corrected
   version counts only when it has fewer findings, no rule that could judge the first version is left
-  out for it, nearly all of the words are kept, few are added and no `VERIFY` note is gone. Otherwise
-  the first version stands and the answer says why.
+  out for it, and it differs only where a finding stands (`agent/script_change.py`). Outside the
+  statements that a finding names, every line is the same, trailing blanks aside. Inside one, the
+  operation, names and values are the same text in the same order; only columns, marks, the commas
+  between its lines, or the missing quote or bracket may differ, and an HLASM remark that ran into
+  column 72 may end earlier. No statement may go. One may come only when it is the closing one a finding misses: END, ENDIF, PEND,
+  `}` or a comment's end. Otherwise the first version stands and the answer says why.
 - *What the reader sees.* A section `**Script check**` at the end of the answer text, before the
   `**Citations:**` list: what was checked and what was not, the findings with their line numbers, the
   outcome, and a fixed sentence that nothing was compiled, run or tested. **A stream** has shown the
@@ -1523,7 +1533,7 @@ that wrote the answer.
   built, and the corrected script stands in the first one's place, key on or off (`without_section`).
 - *The records.* The answer's log line has `script_checks` and `script_findings`, and with a finding
   `script_findings_left` and `script_repair`: `corrected` when any script was, else `time`, `size`,
-  `call`, `reply`, `no_better` or `changed`. No name, line or text of a script. The call is a model
+  `call`, `reply`, `no_better`, `changed` or `content` (the model was not asked). No name, line or text of a script. The call is a model
   call of kind `script_repair` in [the turn's record](#8-log-and-trace-contract), which holds its tokens, and its
   `llm.chat` span has `llm.call_kind`. A feedback record holds the answer as it was shown.
 

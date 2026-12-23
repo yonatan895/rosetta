@@ -1488,12 +1488,12 @@ async def _check_scripts(
     if review is None:
         return
     step.review = review
-    faulty = review.faulty
-    if faulty:
-        size = sum(len(script.code) for script in faulty)
-        messages = script_repair.repair_messages(faulty)
+    asked = review.to_correct
+    if asked:
+        size = sum(len(script.code) for script in asked)
+        messages = script_repair.repair_messages(asked)
         cap = _script_repair_cap(
-            deps.settings, messages, sum(len(script.code.encode("utf-8", "surrogatepass")) for script in faulty))
+            deps.settings, messages, sum(len(script.code.encode("utf-8", "surrogatepass")) for script in asked))
         seconds = _retry_seconds(deadline_left)
         if cap is None:
             review.refuse("size")

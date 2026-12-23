@@ -476,8 +476,8 @@ TUNABLES: tuple[Tunable, ...] = (
             review_by="2027-02-01"),
     Tunable("ANSWER_SCRIPT_CHECK_ENABLED", "bool", False, _AGENT, "measured",
             "The JCL, REXX, HLASM and C blocks of a coding answer are checked for their form by fixed "
-            "rules; when one has a finding the model is asked once for a corrected version, and the "
-            "answer says what was checked and what remains. Nothing is compiled, run or sent "
+            "rules; when one has a finding on its form the model is asked once for a corrected version, "
+            "and the answer says what was checked and what remains. Nothing is compiled, run or sent "
             "(docs/deploy.md#script-check).",
             lifecycle="rollout",
             exit_evidence="a comparison of coding answers with and without it, no false finding in the "

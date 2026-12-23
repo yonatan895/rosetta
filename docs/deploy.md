@@ -3413,10 +3413,11 @@ remove the line and re-run `airgap:deploy`.
 of the agent: `ANSWER_SCRIPT_CHECK_ENABLED` (`true`/`false`). Unset renders no variable: manifests,
 release values, the output of validate and deploy, and every answer are unchanged. With it on, the
 JCL, REXX, HLASM and C blocks of a coding answer are checked for their form: columns and
-continuation, names, quotes, pairs such as DO and END, labels. When a rule finds something, the model
-is asked once for a corrected version, and the answer ends with a section that says what was checked,
-what was found and what became of it ([agent contract](agent.md#script-check)). Nothing is compiled,
-run or submitted: a script without a finding can still be wrong, and every script still needs a review.
+continuation, names, quotes, pairs such as DO and END, labels. When a rule finds a fault of form, the
+model is asked once for a corrected version, which is used only when it changes nothing but that form.
+A finding that needs a decision, such as a name that is not defined, is shown and not sent to the model.
+The answer ends with a section that says what was checked, what was found and what became of it
+([agent contract](agent.md#script-check)). Nothing is compiled, run or submitted: a script without a finding can still be wrong, and every script still needs a review.
 - **Cost.** Nothing for an answer without a finding. With one, a second model call that writes the
   script again, inside the turn's deadline. When too little time is left, the findings are shown alone.
 - **Trying it.** Set it in a development deployment, re-run `airgap:validate` and `airgap:deploy`, and
