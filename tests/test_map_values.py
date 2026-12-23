@@ -2921,6 +2921,21 @@ def _zos_env(monkeypatch, tmp_path, **env) -> None:
             monkeypatch.setenv(key, value)
 
 
+def test_a_site_map_reaches_the_chart_only_where_the_planner_would_use_it(monkeypatch, mapper_env, tmp_path):
+    """The JSON common.sh made of the site's file; a map nothing would read is refused, not dropped."""
+    text = '{"systems":{"SYSA":""},"roles":{"parmlib":{"libraries":["OPS.&SYSNAME..PARMLIB"]}}}'
+    tools = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read",
+             "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe"}
+    _zos_env(monkeypatch, tmp_path, **tools, AIRGAP_SITE_MAP=text, TOOL_RESEARCH_GUIDANCE_ENABLED="true")
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert yaml.safe_load(out.read_text(encoding="utf-8"))["toolResearch"]["siteMap"] == text
+    monkeypatch.setenv("TOOL_RESEARCH_GUIDANCE_ENABLED", "false")
+    r, _ = mapper_env()
+    assert r.returncode == 1 and "SITE_MAP_FILE is set while nothing would use it" in r.stderr
+    assert "OPS." not in r.stderr
+
+
 def test_zos_reads_off_emit_nothing_and_write_byte_identical_values(monkeypatch, mapper_env, tmp_path):
     """An explicit false with every other key set (missing CA file included) writes the same bytes."""
     for key in ZOS_KEYS:

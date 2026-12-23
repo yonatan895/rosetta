@@ -156,6 +156,7 @@ class TurnRecord:
         self.faulted = False
         self.stop: str | None = None
         self.refused: list[list[int | str]] = []
+        self.first_read: str | None = None
         # What the operator configured to answer the turn; empty until `note_model`.
         self.identity: dict[str, str | int] = {}
         self.model_attributes: dict[str, str | int] = {}
@@ -613,6 +614,14 @@ def note_stop(stop: object) -> None:
         record.stop = stop
 
 
+def note_first_read(word: str | None) -> None:
+    """With a site map: whether the first z/OS read the model chose brought content (`hit` or
+    `miss`), a closed word; None states nothing."""
+    record = _TURN.get()
+    if record is not None and word in ("hit", "miss"):
+        record.first_read = word
+
+
 def note_refused(step: object, reason: object) -> None:
     """A read a planning reply named and the agent refused before any call (a step that names
     several reads, or any step with the tool loop's replan key on): its step and the fixed
@@ -702,7 +711,8 @@ def finish(record: TurnRecord | None, span: trace.Span | None, *, outcome: str,
             })
         log.info(json_log(record.request_id, "turn_calls", calls=calls,
                           totals={**sums, "outcome": end}, stop=stop, **record.identity,
-                          **({"refused": refused} if refused else {})))
+                          **({"refused": refused} if refused else {}),
+                          **({"first_read": record.first_read} if record.first_read else {})))
     except Exception as exc:  # noqa: BLE001
         _fault(record, exc)
 

@@ -216,8 +216,8 @@ def test_every_operator_env_key_from_airgap_env_file_only_reaches_map_values_and
 
     make_bin_tree(tmp_path, ["common.sh"])
     write_stub(tmp_path / "bin" / "helm", "#!/bin/sh\necho v4.3.0+g0000000\n")
-    # The models file is a file to read, not a value to pass on (its own tests below).
-    keys = [key for key in operator_env_keys() if key != "LLM_MODELS_FILE"]
+    # The models file and the site map are files to read, not values to pass on (their own tests below).
+    keys = [key for key in operator_env_keys() if key not in ("LLM_MODELS_FILE", "SITE_MAP_FILE")]
 
     map_log = tmp_path / "map_env.json"
     mc_log = tmp_path / "mc_env.json"
@@ -1376,6 +1376,40 @@ def test_a_models_file_counts_only_by_its_key_and_only_beside_the_operator_file(
     form = "LLM_MODELS_FILE must be the name of a models*.yaml file beside the operator file, not a path"
     assert {"stray": stray, "broken link": stray, "path": form, "other name": form,
             }.get(case, "models.yaml is not a readable regular file beside the operator file") in done.stderr
+
+
+@pytest.mark.parametrize(("name", "text", "says"), [
+    ("site-map.yaml", None, ""),
+    ("site-map-new.yaml", "systems: {SYSA: }\nroles: {parmlib: {libraries: [A.&NONE..LIB, A.B]}}\n",
+     "WARN: SITE_MAP_FILE: roles.parmlib.libraries entry 1 on SYSA"),
+    ("site-map.yaml", "systems: {SYSA: }\nroles: {parmlib: {libraries: [A.PRIVATE.*]}}\n",
+     "FAIL: SITE_MAP_FILE: roles.parmlib.libraries entry 1 must be"),
+    ("site-map-gone.yaml", None, "FAIL: SITE_MAP_FILE: not a readable UTF-8 file"),
+    ("../site-map.yaml", None, "must be the name of a site-map*.yaml file"),
+    ("map.yaml", None, "must be the name of a site-map*.yaml file"),
+])
+def test_the_site_map_is_checked_on_the_bastion_and_handed_to_the_mapper(tmp_path, name, text, says):
+    make_bin_tree(tmp_path, ["common.sh"])
+    write_stub(tmp_path / "bin" / "helm", "#!/bin/sh\necho v4.3.0+g0000000\n")
+    seen, site = tmp_path / "seen.json", tmp_path / "site"
+    (tmp_path / "scripts" / "airgap" / "map_values.py").write_text(
+        f"import os\nopen({str(seen)!r}, 'w').write(os.environ['AIRGAP_SITE_MAP'])\n", encoding="utf-8")
+    (tmp_path / "src/rosetta").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / "src/rosetta/site_map.py", tmp_path / "src/rosetta/site_map.py")
+    site.mkdir()
+    example = (REPO / "docs/site-map.example.yaml").read_text(encoding="utf-8")
+    if "gone" not in name and "/" not in name:
+        (site / name).write_text(text or example, encoding="utf-8")
+    (site / "airgap.env").write_text(f"SITE_MAP_FILE={name}\n", encoding="utf-8")
+    harness = tmp_path / "scripts" / "airgap" / "probe.sh"
+    harness.write_text('#!/bin/sh\n. "$(dirname -- "$0")/common.sh"\nmap_app_values\n', encoding="utf-8")
+    done = run_sh(harness, {"PATH": system_path(tmp_path / "bin"), "AIRGAP_ENV": str(site / "airgap.env")}, tmp_path)
+    assert says in done.stderr and "PRIVATE" not in done.stderr
+    assert (done.returncode == 0) is (not says or says.startswith("WARN")) is seen.exists()
+    if seen.exists():
+        import yaml
+
+        assert json.loads(seen.read_text(encoding="utf-8")) == yaml.load(text or example, yaml.BaseLoader)
 
 
 def test_config_check_names_what_the_site_does_not_allow_the_first_model(tmp_path):

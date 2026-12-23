@@ -46,6 +46,8 @@ coverage.xml
 !airgap.env.example
 # The site's model settings (models.yaml.example is tracked)
 /models*.yaml
+# The site's names (site-map.yaml.example is tracked)
+/site-map*.yaml
 # Production collection policy preset (non-secret, checked in)
 !scripts/airgap/collection-policy.env
 *-secret.yaml

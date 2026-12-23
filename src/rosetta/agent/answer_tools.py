@@ -70,7 +70,14 @@ from rosetta.agent.splunk_tool import (
 from rosetta.agent.splunk_tool import cut_short as splunk_cut_short
 from rosetta.agent.splunk_tool import validated_target as splunk_target
 from rosetta.agent.tool_guidance import DATASET_TOOLS, Guidance, SiteNote
-from rosetta.agent.turn_record import ToolCall, model_kind, note_refused, note_stop, tool_call
+from rosetta.agent.turn_record import (
+    ToolCall,
+    model_kind,
+    note_first_read,
+    note_refused,
+    note_stop,
+    tool_call,
+)
 from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES, Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage
@@ -454,8 +461,11 @@ class ToolLedger:
     # the agent refused before any call, as (step, the fixed reason), in the order named.
     # Closed words only.
     refused: tuple[tuple[int, ToolStopReason], ...] = ()
-    # With the guidance key on, after a z/OS read that brought nothing: the site's names that fit.
+    # With the guidance key on, after a z/OS read that brought nothing: the site's names that fit;
+    # with a site map, what of it fits the query.
     site: SiteNote | None = None
+    # With a site map: whether the first z/OS read the model chose brought content.
+    first_read: str | None = None
 
     def in_answer(self, supplied: Collection[str]) -> list[int]:
         """For each search in order, how many of the hits it added are among `supplied`."""
@@ -490,7 +500,7 @@ class ToolLedger:
         stop = STOP_SENTENCES.get(self.stop_reason)
         if stop is not None:
             lines.append(f"The investigation ended early: {stop}.")
-        named = [self.site.paragraph()] if self.site is not None else []
+        named = [text] if self.site is not None and (text := self.site.paragraph()) else []
         if not lines:
             return named[0] if named else None
         return "\n\n".join(["\n".join([LEDGER_HEADER, *lines]) if called else lines[0], *named])
@@ -520,6 +530,7 @@ class ToolLedger:
             "rag.tool_research_searches": len(self.searches),
             "rag.tool_research_stop_reason": self.stop_reason,
             **({"rag.tool_research_refused": len(self.refused)} if self.refused else {}),
+            **({"rag.tool_research_first_read": self.first_read} if self.first_read else {}),
         }
 
 
@@ -763,6 +774,7 @@ def build_plan_messages(
     no_call: Sequence[tuple[int, ToolStopReason]] = (),
     site_names: str = "",
     corrections: str = "",
+    site_map: str = "",
 ) -> list[ChatMessage]:
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
     fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads included). Excerpt and
@@ -776,8 +788,11 @@ def build_plan_messages(
     system prompt only (`plan_system_prompt`). `no_call` are the turn's steps that made no call,
     each with its stop reason, stated after the calls made (none: the prompt as before).
     `site_names` and `corrections` are the sections of the turn's guidance (`Guidance`), after the
-    tools and after the calls made; empty: the prompt as before."""
+    tools and after the calls made, and `site_map` its section of the site map, right after the
+    query; empty: the prompt as before."""
     sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
+    if site_map:
+        sections.append(site_map)
     sections.append("Tools:\n" + "\n".join(
         tool_line(splunk_offers) if name == "splunk_search"
         else GITLAB_TOOL_LINES.get(name) or _TOOL_LINES[name]
@@ -1058,7 +1073,10 @@ async def run_tool_research(
     was wrong (`tool_guidance.Guidance`). A step that made no call for a reason in `REPLANNED`
     and a request its source refused before anything was sent each take one of the turn's
     `CORRECTIONS_MAX` corrections: the loop goes on, and the request takes no place under its
-    source's own ceiling, only under `MAX_SOURCE_CALLS`. This takes the replan key's place."""
+    source's own ceiling, only under `MAX_SOURCE_CALLS`. This takes the replan key's place.
+    With a site map (`rosetta.site_map`) its entries that fit stand right after the query, and a
+    request for a kind of library, or for a name only a manual gives, is placed on the site's
+    own library before it is checked (`Guidance.placed`)."""
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
@@ -1079,10 +1097,13 @@ async def run_tool_research(
     def _finish(stop_reason: ToolStopReason) -> ToolLedger:
         notes.ended()
         note_stop(stop_reason)
+        first_read = guide.first_read(observations[0 if step0 is None else 1:]) if guide is not None else None
+        note_first_read(first_read)
         ledger = ToolLedger(
             tuple(observations), stop_reason, steps, tuple(searches), tuple(added),
             search_timings, tuple(refused),
             guide.note(observations) if guide is not None and stop_reason != "trap_query" else None,
+            first_read,
         )
         if parent_span is not None:
             parent_span.set_attributes(ledger.span_attributes())
@@ -1363,15 +1384,19 @@ async def run_tool_research(
         # The earlier reads never cost a step its prompt: the prompt with them, and only when it
         # does not fit, the prompt without them (at most one more count, never started once the
         # stage's time is spent). With none, the one prompt as before.
-        site_section = guide.names_section(observations) if guide is not None else ""
-        corrections = guide.corrections_section(observations) if guide is not None else ""
+        map_section = guide.map_section(observations) if guide is not None else ""
+        # The two lists' names are the fallback: only where nothing of a site map fits.
+        site_section = guide.names_section(observations) if guide is not None and not map_section else ""
+        corrections = "\n\n".join(filter(None, (
+            guide.read_section(observations), guide.corrections_section(observations),
+        ))) if guide is not None else ""
         candidates = [
             build_plan_messages(
                 searched=searched, catalogue=offered, observations=observations, hits=held,
                 searches=searches,
                 splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
                 earlier=shown, reads_per_step=per_step, no_call=no_call,
-                site_names=site_section, corrections=corrections,
+                site_names=site_section, corrections=corrections, site_map=map_section,
             )
             for shown in ((earlier, ()) if earlier else ((),))
         ]
@@ -1445,16 +1470,26 @@ async def run_tool_research(
                         and settings.zos_names_unlisted("datasets"))
             holding = (held_text(searched, held, observations)
                        if unlisted or any(name in JOB_TOOLS for name in catalogue) else [])
-            # What the prompt of this step showed of the site's names is named.
-            naming = [*holding, site_section, corrections]
+            # What the prompt of this step showed of the site's names is named, and every exact
+            # name the site map gives on the turn's systems.
+            naming = [*holding, site_section, corrections, guide.given() if guide is not None else ""]
+            written = [*searched, *earlier, *(obs.body for obs in observations)]
             admitted: list[_Read] = []
             turned_down: list[ToolStopReason] = []
             ahead: dict[str, int] = {}
             for asked_for in named:
+                no_library = ""
+                if guide is not None:
+                    asked_for, no_library = guide.placed(
+                        asked_for, {name for _, name in asked} | {one.target for one in admitted},
+                        {obs.target for obs in observations if obs.has_content},
+                        written, dataset_named)
                 checked = validated_target(asked_for, catalogue, splunk_offers, gitlab_schemas)
                 refusal: ToolStopReason | None
                 unnamed = False
-                if isinstance(checked, str):
+                if no_library:
+                    refusal = "invalid_arguments"
+                elif isinstance(checked, str):
                     refusal = checked
                 else:
                     tool, target = checked
@@ -1488,7 +1523,8 @@ async def run_tool_research(
                         refused.append((step, refusal))
                         note_refused(step, refusal)
                     if guide is not None and refusal in REPLANNED:
-                        guide.refused(step, asked_for.tool, asked_for.args, refusal, unnamed=unnamed)
+                        guide.refused(step, asked_for.tool, asked_for.args, refusal, unnamed=unnamed,
+                                      key=no_library)
             if per_step > 1:
                 step_span.set_attribute("rag.tool_step_reads", len(named))
                 if turned_down:

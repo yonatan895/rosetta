@@ -1172,6 +1172,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         lifecycle="interlock",
     ),
     OperatorKey(
+        "SITE_MAP_FILE", _SEC_ZOS, "str", "",
+        "Name of the site-map*.yaml file beside the operator file: the site's systems, symbols and library kinds in search order, for the tool-research planner (docs/deploy.md#site-map). A hint where to look; it permits nothing.",
+        frozenset({"shell_snapshot", "example", "preflight"}),
+        lifecycle="site-fact",
+    ),
+    OperatorKey(
         "ZOS_READ_ENABLED_TOOLS", _SEC_ZOS, "str", "dataset_read",
         "Bridge tools, a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7) and member_list (needs ZOS_READ_LIBRARY_ALLOWLIST).",
         _EX_MAP, helm_path="zosRead.enabledTools",

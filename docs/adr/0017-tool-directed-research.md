@@ -44,6 +44,8 @@
   **Proposed amendment 2026-12-23 (pending the maintainer):** "Proposed amendment: the
   site's names and corrections for the planner" at the end of this record (S20 to S24); D3's
   "The model is never shown the allowlist" would no longer hold with its key on.
+  **Proposed amendment 2026-12-23 (pending the maintainer):** "Proposed amendment: the
+  site map" at the end of this record (S25 to S30).
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -2329,3 +2331,63 @@ With the key on, and no others:
 
 A search by pattern, a site file of roles and systems, and any default change.
 A model that is to run with the key on needs its own qualification run (D8).
+
+## Proposed amendment: the site map
+
+- **Status:** proposed 2026-12-23, pending the maintainer, every text included.
+  Built behind one operator key, `SITE_MAP_FILE`, which needs
+  `TOOL_RESEARCH_GUIDANCE_ENABLED`. Without a file nothing of this section applies
+  and every byte is as before.
+- **Why:** where the security product alone decides what z/OS returns
+  (ADR-0012), there is no list to take names from, and the planner is back at
+  the names a manual uses. The site has naming conventions and system symbols;
+  a model applies such rules unreliably, code does not.
+
+### Decisions (proposed)
+
+- **S25. One file, written by the site.** Systems with their other names and
+  symbols, kinds of library in search order with their members' name patterns,
+  a facts library, a default system and a few lines of conventions
+  (`src/rosetta/site_map.py`, its one set of rules, runs on the bastion and in
+  the agent). It says where to look and permits nothing. It is the first
+  supplier of names; S20's lists are used where nothing of the map fits.
+- **S26. Symbols are replaced by code.** Names stand as the site writes them. A
+  period ends a symbol. Only exact names reach a prompt, the bridge or FTP;
+  the bridge's refusal of a name with a symbol stays. A substring of a symbol
+  is refused. A symbol a system does not define makes the name unusable there,
+  which the check states. A symbolic name in a text that was read is given to
+  the planner with its exact name on that system, marked as filled in from the
+  file.
+- **S27. Matched in code.** The kinds, member patterns and systems the query
+  names pick the entries; their exact names stand right after the query. The
+  file is never shown whole. With no system named, the stated default is used
+  and said; with no default, or when the query seems to name a system the
+  file does not have, no library is placed and the answer asks.
+- **S28. The library is placed in code.** `dataset_read` and `member_list` take a
+  kind in a data set's place (`PARMLIB(PROG00)`). That, and a name the user
+  did not write and no read gave whose last qualifier is a kind (what a manual
+  calls it), becomes the first library of the order not yet tried for that
+  member. A full name the user wrote is never changed, and a replaced name is
+  stated in the next prompt and under the list of reads. This is one read per
+  request, as asked: S24's "no request is made that the planner did not ask
+  for" holds for their number, not for the library.
+- **S29. After a miss** the planner is given the next library of the order, one
+  name only. Every exact name of the map on the turn's systems counts as named
+  (`dataset_named`); nothing else is loosened.
+- **S30. The answer** is given the entries that fit, as the site's convention and
+  never as a citation. Such a turn stays out of the feedback store.
+
+### Guarantees
+
+- No permission widens, and the limits on refused names are unchanged. A manual's
+  default library is no longer sent first, so a search through three libraries
+  makes at most three refused names, below a person's four.
+- The map reaches only a turn whose catalogue holds a z/OS data set tool, so no
+  user outside the permitted groups.
+- No name of the map is logged. The turn's record says only whether the first
+  z/OS read the model chose brought content.
+
+### Not part of this amendment
+
+Symbols and search order taken from the facts members, a search by pattern, and
+the map in turns without tool research. Nothing here issues a command.

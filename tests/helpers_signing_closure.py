@@ -52,6 +52,8 @@ REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
         (None, 'the task binary it just unpacked and checked against scripts/tools/task-pin.txt'),
     ('scripts/airgap/models_file.py', 'import yaml'):
         (None, "the host's installed PyYAML, under python3 -I; only its event parser reads the operator's file"),
+    ('src/rosetta/site_map.py', 'import yaml'):
+        (None, "the host's installed PyYAML, under python3 -I; only its event and node parser reads the site's file"),
     ('charts/rosetta/files/openwebui/docs_pipe.py', 'import httpx'):
         (None, 'a chart file common.sh names; it runs inside the Open WebUI image, not here'),
     ('charts/rosetta/files/openwebui/docs_pipe.py', 'import pydantic'):

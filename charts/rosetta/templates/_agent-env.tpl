@@ -207,6 +207,11 @@
 - name: TOOL_RESEARCH_LISTED_DATASETS
   value: {{ join "," . | replace "$" "$$" | quote }}
 {{- end }}
+{{- with .Values.toolResearch.siteMap }}
+# The site map (docs/deploy.md#site-map), checked on the bastion by the agent's own rules.
+- name: TOOL_RESEARCH_SITE_MAP
+  value: {{ . | replace "$" "$$" | quote }}
+{{- end }}
 {{- end }}
 {{- with (.Values.toolResearch.pipeSecret | default dict).secretName }}
 # A tool-research request is taken only when its X-Zos-Pipe-Secret header

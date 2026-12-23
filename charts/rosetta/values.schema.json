@@ -781,6 +781,11 @@
           "description": "One name per tool switched on; the chart refuses a name outside its catalogue.",
           "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" }
         },
+        "siteMap": {
+          "type": "string",
+          "maxLength": 65536,
+          "description": "The site map as one line of JSON (docs/deploy.md#site-map); rendered to the agent only while the guidance tunable is true."
+        },
         "pipeSecret": {
           "type": "object",
           "additionalProperties": false,
