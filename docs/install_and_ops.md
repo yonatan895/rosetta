@@ -3427,7 +3427,9 @@ that run read), and Path 5 removes it.
 #### Path 4: free the storage of old generations
 
 Each publish keeps the generation it replaced and a safety snapshot of it.
-Disposal deletes one named old build at a time.
+Disposal deletes one named old build at a time. It never waits for a running Job: while
+`job/ingest` or an earlier `job/generations` has not finished, `generations.sh`
+refuses before any change; run it again once that Job has ended.
 
 1. Check G. Pick a `RETAINED` build that the line does not mark
    `protected`. The newest retained build is always protected (`KEEP_N`,

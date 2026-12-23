@@ -3466,7 +3466,8 @@ that had stopped waiting reported a failure, and running the command again then 
   Complete or Failed is replaced as before. `airgap:pipeline` gets the same refusal from its ingest stage.
 - **The end of the wait is no longer reported as a failed Job.** The launcher says that it stopped waiting, that the Job
   may still run until its own deadline, and what to do. It exits 124; a Job that failed still gives 1. `airgap:pipeline`
-  ends with the same code. A Job that completes at that moment counts as completed.
+  ends with the same code; through the task runner, `run-task.sh --exit-code` shows it. A Job that completes at that
+  moment counts as completed.
 - **Without `INGEST_TIMEOUT` the launcher now waits as long as the Job itself may run** (24 hours), not one hour. A value that
   is set is still obeyed, with one line saying that the Job may run on afterwards. **Take the line `INGEST_TIMEOUT=3600` out of
   your `airgap.env`:** the example file shipped it as an active setting, so a file copied from it still ends the wait after

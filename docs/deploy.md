@@ -1708,7 +1708,8 @@ cannot schedule on one node — proven).
   a lower value is obeyed with one line that says the Job may run on. When the wait ends first, the launcher
   prints logs and events, says that it stopped waiting and that the Job may still run
   until its own deadline, and exits 124 (a failed Job: 1); `pipeline.sh` ends with the
-  same code. A Job that has failed for good (its retry spent or its
+  same code. The task runner reports every failure as 201; `run-task.sh --exit-code` passes
+  the script's own code on. A Job that has failed for good (its retry spent or its
   deadline passed: the `Failed` condition) ends the wait at once with exit 1,
   so `airgap:ingest && airgap:deploy` skips the deploy.
   <a id="ingest-quota-refusal"></a>While it waits, `airgap:ingest` also

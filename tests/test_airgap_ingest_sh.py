@@ -266,9 +266,10 @@ case "$*" in
   "delete --raw "*)
     [ "$DELETE" != refused ] || exit 1
     [ "$DELETE" != raced ] || echo '0e000000-0000-4000-8000-00000000000e||' > job
-    grep -q "\\"uid\\":\\"$(uid)\\"" dist/ingest-delete-options.json || exit 1
-    rm job ;;
-  *"wait --for=delete"*) [ ! -e job ] ;;
+    grep -q "\\"Foreground\\".*\\"uid\\":\\"$(uid)\\"" dist/ingest-delete-options.json || exit 1
+    # The Job stays until its pod, which may hold the publisher lock, has stopped.
+    echo "$(uid)|2026-01-02T03:04:06Z|" > job ;;
+  *"wait --for=delete"*) rm -f job ;;
   "apply -f dist/ingest-rendered.yaml") [ ! -e job ] || exit 24; echo "$NEW_UID||" > job ;;
   *"wait --for=condition=complete"*)
     case "$OUTCOME" in
