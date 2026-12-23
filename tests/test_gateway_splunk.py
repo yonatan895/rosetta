@@ -2085,6 +2085,39 @@ def test_the_agents_searches_at_once_follow_the_sites_total(
     assert peaks == [agent, team]
 
 
+def test_searches_of_an_investigation_leave_one_place_free(tmp_path: Path):
+    """The agent's own client marks its searches: of three at once under a total of three, two run. An
+    ordinary search gets the free place at once, a second one the next, before the marked one that
+    waited longer. Under a total of one a marked search is refused at once, and the mark of another
+    caller is not read."""
+    from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
+
+    async def searches(total: int, *asked: tuple[float, bool, str]) -> list[tuple[float, str]]:
+        fake = FakeSplunkMcp()
+        fake.call_delay = 4.0
+        gateway = splunk.build_gateway(_agent_env(tmp_path, limits={"max_concurrent_total": total}), transport=fake.transport())
+        transport = httpx2.ASGITransport(app=gateway.app)  # type: ignore[arg-type]
+        agent, clock = SplunkGateway("http://gw", AGENT_SECRET, transport=transport), asyncio.get_running_loop().time
+        began = clock()
+
+        async def one(at: float, marked: bool, turn: str) -> tuple[float, str]:
+            await asyncio.sleep(at)
+            try:
+                await agent.call("smf_failed_steps", {"days": 1}, turn * 64, 60.0, investigation=marked)
+            except SplunkToolError as exc:
+                return round(clock() - began, 3), exc.code
+            return round(clock() - began, 3), "ok"
+
+        return await asyncio.gather(*(one(*ask) for ask in asked))
+
+    assert run_virtual(searches(3, (0.0, True, "a"), (0.0, True, "b"), (0.0, True, "c"), (1.0, False, "d"), (1.0, False, "e"))) == [
+        (4.0, "ok"), (4.0, "ok"), (9.0, "ok"), (5.0, "ok"), (8.0, "ok")]
+    assert run_virtual(searches(1, (0.0, True, "a"), (0.0, False, "b"))) == [(0.0, "busy"), (4.0, "ok")]
+    gateway = splunk.build_gateway(_agent_env(tmp_path, limits={"max_concurrent_total": 1}), transport=FakeSplunkMcp().transport())
+    reply = _post(gateway.app, [_call("errors_by_host", host="h")], {"Authorization": f"Bearer {BEARER}", "X-Rag-Investigation": "1"})[0]
+    assert reply.json()["result"]["isError"] is False
+
+
 def test_a_search_the_agent_gave_up_keeps_its_slot_from_the_team_caller_until_it_ended(tmp_path: Path):
     """The agent's own client states how long it waits, the gateway answers it in that time, and
     the search it left behind still counts against the shared token quota (ADR-0015 D10,

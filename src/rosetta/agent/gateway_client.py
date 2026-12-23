@@ -18,6 +18,8 @@ AUDIT_TAG_HEADER: Final = "X-Rag-Audit-Tag"
 CONNECT_TIMEOUT_S: Final = 5.0
 # How long this client still waits: the gateway fits its queue and the call into it.
 TIME_LEFT_HEADER: Final = "X-Rag-Time-Left-Ms"
+# A search of an investigation: the Splunk gateway leaves one place free beside it (ADR-0015 D10).
+INVESTIGATION_HEADER: Final = "X-Rag-Investigation"
 
 
 class GatewayCallError(Exception):
@@ -43,12 +45,17 @@ class GatewayClient:
     def __repr__(self) -> str:
         return f"{type(self).__name__}()"
 
-    async def _rpc(self, method: str, params: Mapping[str, Any], tag: str | None, timeout_s: float) -> Any:
+    async def _rpc(
+        self, method: str, params: Mapping[str, Any], tag: str | None, timeout_s: float,
+        investigation: bool = False,
+    ) -> Any:
         self._ids += 1
         headers = {"Authorization": f"Bearer {self._secret}", "Accept": "application/json"}
         if tag is not None:
             headers[AUDIT_TAG_HEADER] = tag
             headers[TIME_LEFT_HEADER] = str(max(1, int(timeout_s * 1000)))
+        if investigation:
+            headers[INVESTIGATION_HEADER] = "1"
         payload = {"jsonrpc": "2.0", "id": self._ids, "method": method, "params": dict(params)}
         try:
             limits = httpx2.Timeout(timeout_s, connect=min(CONNECT_TIMEOUT_S, timeout_s))
@@ -84,9 +91,13 @@ class GatewayClient:
         """The gateway's tools for this caller, name to input schema."""
         return {name: entry.get("inputSchema") or {} for name, entry in (await self.listing(timeout_s)).items()}
 
-    async def call(self, tool: str, arguments: Mapping[str, Any], tag: str, timeout_s: float) -> Mapping[str, Any]:
-        """One tool call; an `isError` answer raises its fixed gateway code."""
-        result = await self._rpc("tools/call", {"name": tool, "arguments": dict(arguments)}, tag, timeout_s)
+    async def call(
+        self, tool: str, arguments: Mapping[str, Any], tag: str, timeout_s: float, *, investigation: bool = False,
+    ) -> Mapping[str, Any]:
+        """One tool call; an `isError` answer raises its fixed gateway code. `investigation` marks
+        it as a call of one."""
+        result = await self._rpc(
+            "tools/call", {"name": tool, "arguments": dict(arguments)}, tag, timeout_s, investigation)
         note_parts(result)
         if not isinstance(result, dict):
             raise GatewayCallError("upstream_error")

@@ -1450,13 +1450,14 @@ class _Ask:
     runs: float
     leaves: float | None
     time_left: int | None
+    marked: bool = False
 
 
 _ASKS = st.builds(
     _Ask, caller=st.sampled_from(["team", "agent"]), turn=st.integers(0, 1),
     at=st.sampled_from([0.0, 0.0, 1.0, 5.0, 20.0]), runs=st.sampled_from([0.0, 0.5, 5.0, 25.0, 1000.0]),
     leaves=st.sampled_from([None, None, 0.0, 0.5, 5.0, 40.0]),
-    time_left=st.sampled_from([None, None, 1, 2000, 12000, 9000000]),
+    time_left=st.sampled_from([None, None, 1, 2000, 12000, 9000000]), marked=st.booleans(),
 )
 
 
@@ -1468,7 +1469,7 @@ def test_every_call_ends_in_its_time_and_gives_its_slot_back(
 ):
     """Two callers of one gateway on a virtual clock; calls that run, hang, are dropped by their
     client or state a short time, in any interleaving. Never more calls at the backend than
-    either cap; every call is answered once and by its time, a dropped one not at all; none
+    either cap, and none of the agent's marked calls in the last free place; every call is answered once and by its time, a dropped one not at all; none
     starts after half its time or for a client that left; a call nobody waits for is stopped at
     once, or runs on in its slot where the backend may run on; afterwards every slot is free."""
     limits = gw.Limits(max_concurrent_per_user=own, max_concurrent_total=total, tool_timeout_s=60.0,
@@ -1481,6 +1482,8 @@ def test_every_call_ends_in_its_time_and_gives_its_slot_back(
         clock, sub, name = asyncio.get_running_loop().time, ctx.principal.sub, str(args["q"])
         running.append(sub)
         if running.count(sub) > own or (total is not None and len(running) > total):
+            over.append(name)
+        if name != "after" and (ask := asks[ord(name) - ord("a")]).marked and ask.caller == "agent" and len(running) == total:
             over.append(name)
         began = clock()
         try:
@@ -1505,6 +1508,8 @@ def test_every_call_ends_in_its_time_and_gives_its_slot_back(
             headers.append((b"x-rag-audit-tag", f"{ask.turn}".encode() * 64))
             if ask.time_left is not None:
                 headers.append((b"x-rag-time-left-ms", str(ask.time_left).encode()))
+        if ask.marked:
+            headers.append((b"x-rag-investigation", b"1"))
         body: list[dict[str, object]] = [
             {"type": "http.request", "body": json.dumps(_call(arguments={"q": name})).encode()}]
         sent: list[tuple[float, bytes]] = []

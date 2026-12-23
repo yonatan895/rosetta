@@ -28,13 +28,14 @@ class SplunkGateway(GatewayClient):
 
 async def search(
     gateway: SplunkGateway | None, offers: Sequence[SplunkOffer], target: str, tag: str,
-    timeout_s: float,
+    timeout_s: float, *, investigation: bool = False,
 ) -> SplunkObservation:
     """One search of a canonical target (`splunk_tool.validated_target`): its template and
     parameters through the gateway with the user's audit tag, as an observation. A target that
     does not parse back, or no client, is `denied` with no call; a failed call is its fixed
     outcome with no rows. A site template is called by its own name with its parameters, window
-    and rows; its observation names the template and the window only (ADR-0017 S13)."""
+    and rows; its observation names the template and the window only (ADR-0017 S13). `investigation`
+    marks the search, which then leaves one place of the gateway free (ADR-0015 D10)."""
     days = target_days(target)
     parsed = parse_target(target, offers)
     if parsed is None or gateway is None:
@@ -42,7 +43,7 @@ async def search(
     offer, arguments = parsed
     tool = offer.name if isinstance(offer, SiteOffer) else offer.tool
     try:
-        result = await gateway.call(tool, arguments, tag, timeout_s)
+        result = await gateway.call(tool, arguments, tag, timeout_s, investigation=investigation)
     except GatewayCallError as exc:
         return failed(target, days, exc.code, utc_now())
     lag = offer.lag_s if isinstance(offer, SiteOffer) and offer.lags_into(arguments["latest"]) else None
