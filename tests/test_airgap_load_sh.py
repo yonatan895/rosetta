@@ -7,6 +7,7 @@ skopeo copy flags and post-push identity read-back, with a stub registry.
 import hashlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import tarfile
@@ -52,12 +53,12 @@ IMAGE_SHA = "b" * 40
 # `inspect` of an archive always fails (load never needs it). Every call is logged.
 STUB_SKOPEO = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$SKOPEO_LOG"
-src=""; dst=""
+src=""; dst=""; from=""
 for a in "$@"; do
   case "$a" in
     oci-archive:*) src="${a#oci-archive:}" ;;
     docker-archive:*) echo "stub: docker-archive transport is not used by load" >&2; exit 1 ;;
-    docker://*) dst="${a#docker://}" ;;
+    docker://*) from="$dst"; dst="${a#docker://}" ;;
   esac
 done
 key=$(printf '%s' "$dst" | tr '/:@' '___')
@@ -69,7 +70,9 @@ case "$1" in
     cat "$f"
     ;;
   copy)
-    if [ -n "$src" ] && [ -n "$dst" ]; then
+    if [ -n "$from" ]; then
+      cp "$SKOPEO_STATE/registry/$(printf '%s' "$from" | tr '/:@' '___').raw" "$SKOPEO_STATE/registry/$key.raw"
+    elif [ -n "$src" ] && [ -n "$dst" ]; then
       mkdir -p "$SKOPEO_STATE/registry"
       stubdir="$(dirname "$src")/.skopeo-stub"
       name=$(basename "$src")
@@ -1088,3 +1091,47 @@ def test_gap_rehearsal_load_refuses_a_changed_fixed_tag_on_the_live_registry(loa
     assert ok.returncode == 0, ok.stderr
     assert _copies(log)
     assert all("reg.internal:5000/rehearsal/" in line for line in _copies(log))
+
+
+def test_the_ci_service_images_reach_the_ci_path_and_the_settings_name_their_digests(load_tree):
+    tmp_path, skopeo_log = load_tree
+    for name in ("scripts/airgap/ci_service_images.sh", "images.txt", ".gitlab-ci.yml"):
+        shutil.copy(REPO / name, tmp_path / name)
+    _make_artifacts(tmp_path / "dist")
+    assert _run_load(load_tree).returncode == 0
+    digests = {name: _digest_of_archive(tmp_path / "dist", f"{name}-image.tar") for name in ("qdrant", "openobserve")}
+    env = {"PATH": system_path(tmp_path / "bin"), "SKOPEO_LOG": str(skopeo_log),
+           "SKOPEO_STATE": str(tmp_path / "skopeo-state"), "INTERNAL_REGISTRY": "reg.internal:5000",
+           "SKOPEO_ARGS": "--dest-authfile /run/auth.json --tmpdir /work/tmp"}
+
+    def run(ci_path):
+        skopeo_log.write_text("")
+        result = subprocess.run(["sh", "scripts/airgap/ci_service_images.sh", ci_path], cwd=tmp_path, env=env,
+                                capture_output=True, text=True, check=False)
+        return result, [line for line in skopeo_log.read_text().splitlines() if line.startswith("copy ")]
+
+    # Another path: both images are copied, with the push login for both ends, and named by the digest found there.
+    result, copies = run("quay.internal/ci-tools")
+    assert result.returncode == 0, result.stderr
+    assert copies == [
+        f"copy --src-authfile /run/auth.json --dest-authfile /run/auth.json docker://reg.internal:5000/{image} "
+        f"docker://quay.internal/ci-tools/{image}"
+        for image in ("qdrant/qdrant:v1.19.2-unprivileged", "openobserve/openobserve:v1.1.2")]
+    assert result.stdout.splitlines()[-3:] == [
+        "  CI_APPROVED_REGISTRY=quay.internal/ci-tools",
+        f"  CI_QDRANT_IMAGE=quay.internal/ci-tools/qdrant/qdrant@{digests['qdrant']}",
+        f"  CI_OPENOBSERVE_IMAGE=quay.internal/ci-tools/openobserve/openobserve@{digests['openobserve']}"]
+    # The path load.sh filled: nothing to copy, and nothing to set for an image the pipeline names already.
+    pipeline = tmp_path / ".gitlab-ci.yml"
+    pipeline.write_text(re.sub(r'(?m)^(  CI_QDRANT_IMAGE: ".*@)sha256:[0-9a-f]{64}"$',
+                               lambda m: f'{m[1]}{digests["qdrant"]}"', pipeline.read_text()))
+    result, copies = run("reg.internal:5000")
+    assert result.returncode == 0 and copies == [], result.stderr
+    assert "CI_QDRANT_IMAGE: leave it unset" in result.stdout
+    assert f"CI_OPENOBSERVE_IMAGE=reg.internal:5000/openobserve/openobserve@{digests['openobserve']}" in result.stdout
+    # An image that is not the bundle's is neither copied nor named.
+    swapped = tmp_path / "skopeo-state/registry" / f"{_registry_key('reg.internal:5000/qdrant/qdrant:v1.19.2-unprivileged')}.raw"
+    swapped.write_bytes(_manifest(_config_of("other"), _config_of("layer")))
+    result, copies = run("quay.internal/ci-tools")
+    assert result.returncode != 0 and copies == [] and "CI_QDRANT_IMAGE" not in result.stdout
+    assert "is not the packed image" in result.stderr
