@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sqlite3
 import sys
 import time
@@ -319,6 +320,9 @@ def main(argv: list[str]) -> int:
     if not 1 <= args.days <= 3650 or args.interval_seconds < 1 or args.retry_seconds < 1:
         print("chat purge refused: --days must be 1..3650 and intervals positive", file=sys.stderr)
         return 2
+    # As the container's first process it would ignore SIGTERM and hold the pod for its whole grace
+    # period. A run that is cut short rolls back, and the marker keeps an owed scrub.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     db = args.db or args.data_dir / "webui.db"
     status = _read_status(args.data_dir / STATUS_NAME)
     while True:

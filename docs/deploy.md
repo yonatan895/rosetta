@@ -2912,6 +2912,20 @@ refuses until the site supplies every required input. Both layers refuse before 
   (`example.invalid`, TEST-NET CIDR) for lint and render tests, `artifacts:app-helm-*` and the
   `airgap:dryrun` stand-ins (with `openwebui-route-ca.pem` as the route CA). Never use them at a site.
 
+<a id="openwebui-shutdown"></a>
+**How the Open WebUI pod stops.** Open WebUI writes an answer in a task that its own stop does not wait for: with SIGTERM
+alone the answer is cut. So the `openwebui` container has a preStop hook (`wait_answers.py`), which waits while the pod
+has a connection open that it made itself (to the agent, or to a gateway for a Team model) and for 5 s after the last one.
+Its limit is the longest turn, the larger of `requestDeadlineSeconds` (with 0, `route.timeoutSeconds`) and
+`TOOL_RESEARCH_DEADLINE_S`, plus 5 s; the pod's grace period is that turn plus 30 s. No key is needed: it follows the
+deadlines.
+
+- With no answer being written a stop takes about 7 s. With one it takes as long as the answer, at most 300 s as shipped.
+- There is one pod, and the new one starts after the old one has ended, so during that wait nobody can open Open WebUI.
+  `airgap:deploy` waits that much longer for the rollout.
+- The deploy that brings this in still stops the old pod in the old way (30 s, no hook).
+- To stop at once and lose the answers being written: `oc -n "$NAMESPACE" delete pod -l app=rag-openwebui --grace-period=1`.
+
 **Upgrade consequence for existing sites.** A site upgrading from a release that predates this
 default and whose `airgap.env` has no `OPENWEBUI_*` keys fails validation at the next
 `airgap:validate`/`airgap:deploy`, before any cluster change, and keeps running the previous
@@ -4405,7 +4419,7 @@ echo "image=$OW_IMG pull=$OW_PULL"          # the image must be non-empty; pull 
 OW_PULL_ITEM=
 [ -z "$OW_PULL" ] || OW_PULL_ITEM="{name: \"$OW_PULL\"}"
 oc -n "$NAMESPACE" scale deploy/rag-openwebui --replicas=0
-oc -n "$NAMESPACE" wait --for=delete pod -l app=rag-openwebui --timeout=180s
+oc -n "$NAMESPACE" wait --for=delete pod -l app=rag-openwebui --timeout=900s   # a running answer ends first
 cat > owui-copy-pod.yaml <<EOF
 apiVersion: v1
 kind: Pod
@@ -4451,7 +4465,7 @@ oc -n "$NAMESPACE" delete pod rag-openwebui-copy --wait=true
 umask 077
 cd "$A_WORKSPACE"
 oc -n "$NAMESPACE" scale deploy/rag-openwebui --replicas=0
-oc -n "$NAMESPACE" wait --for=delete pod -l app=rag-openwebui --timeout=180s
+oc -n "$NAMESPACE" wait --for=delete pod -l app=rag-openwebui --timeout=900s   # a running answer ends first
 # Reuse owui-copy-pod.yaml from the copy-out (A's image; it has tar).
 oc -n "$NAMESPACE" apply -f owui-copy-pod.yaml
 oc -n "$NAMESPACE" wait --for=condition=Ready pod/rag-openwebui-copy --timeout=180s

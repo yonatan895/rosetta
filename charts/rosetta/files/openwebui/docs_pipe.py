@@ -19,6 +19,7 @@ description: The documentation corpus through the agent's /v1/chat, with its val
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -114,6 +115,23 @@ UNREACHABLE = ("The documentation service could not be reached. Retry; if it per
                "contact the operators.")
 TRUNCATED = ("The answer stream ended before it completed. "
              "Treat any text above as incomplete and retry.")
+
+# Asking once more (docs/agent.md#asking-once-more): when the connection to the agent broke, or could
+# not be made, before any answer text was shown, the question is sent once more, by itself. PROPOSED text.
+ASKING_AGAIN = "The connection was lost. Asking once more."
+LOST = (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError)
+NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout)
+# A dead pod leaves the agent's Service in about two seconds; until then a call can still be sent to it.
+ASK_AGAIN_AFTER_S = 3.0
+# The deployment's longest turn, set by the chart. Both calls end within it.
+TURN_ENV = "RAG_TURN_SECONDS"
+DEFAULT_TURN_S = 270.0
+# The agent's steps (its progress kinds) that may run twice, because they change nothing outside. A
+# step that changes something needs a kind of its own, which the agent states before the step on every
+# entry and which never joins this set: a turn that reached any other kind is not asked again.
+REPEATABLE_STEPS = frozenset({"search", "planning", "read", "answering", "compacting"})
+# Whatever the agent could read as an exact data set name in a question holds this.
+_NAME_LIKE = re.compile(r"[A-Za-z0-9#$@-]\.[A-Za-z#$@]")
 NO_TEXT_TURN = "Ask a question in plain text; attachments and images are not supported."
 TRIMMED = "Earlier messages in this chat were not sent"
 # The agent omitted the middle of an over-long question (`message_omitted_chars` > 0).
@@ -1078,16 +1096,54 @@ async def _whole_after_finish(
         yield "data: [DONE]"
 
 
+async def _within(lines: AsyncIterator[str], end: float) -> AsyncIterator[str]:
+    """The lines of a second call until the turn's time is over (`end`, monotonic)."""
+    while True:
+        try:
+            async with asyncio.timeout(end - time.monotonic()):
+                line = await anext(lines)
+        except StopAsyncIteration:
+            return
+        except TimeoutError:
+            raise _Failure(ERROR_MESSAGES["deadline_exceeded"], incomplete=True) from None
+        yield line
+
+
+def _turn_seconds() -> float:
+    try:
+        seconds = float(os.environ.get(TURN_ENV, ""))
+    except ValueError:
+        return DEFAULT_TURN_S
+    return seconds if 0 < seconds < float("inf") else DEFAULT_TURN_S
+
+
+def _may_run_twice(lost: Exception, steps: set[str], request: dict[str, Any], tools: bool) -> bool:
+    """Whether a turn whose connection was lost with `steps` begun may be asked again. A turn that
+    began a z/OS read, or may have, is not: each read is a logon with the one user everybody reads
+    with, and a logon without an answer counts towards the stop of all logons (ADR-0012). The
+    tool-research entry states each read; on the others the agent reads only a data set that the
+    question names."""
+    if isinstance(lost, NOT_SENT):
+        return True  # the agent never had the question
+    if not steps <= REPEATABLE_STEPS:
+        return False
+    if os.environ.get(ZOS_AUDIT_ENV) != "true":
+        return True
+    named = not tools and _NAME_LIKE.search(_text(request["messages"][-1]["content"]))
+    return "read" not in steps and not named
+
+
 async def _deltas(lines: AsyncIterator[str], final: dict[str, Any], agent_list: list[str],
                   progress: Callable[[str], Awaitable[None]] | None = None,
-                  added: list[str] | None = None) -> AsyncIterator[str]:
+                  added: list[str] | None = None, steps: set[str] | None = None) -> AsyncIterator[str]:
     """Content deltas of a chat stream; `final` gets the terminal choice. Error, malformed,
     unfinished or [DONE]-less streams raise _Failure. At the terminal frame a held delta equal
     to the agent's validated list goes to `agent_list`, not model text; otherwise the list's
     rendering, if any, is added there. `progress`, when given, gets the fixed status of each
     progress frame; such a frame is never content. `added`, when given (chat auto-compact),
     gets what the agent adds after the terminal frame; SUMMARISING is yielded when it starts on
-    that, and a stream that breaks from then on has lost only the addition."""
+    that, and a stream that breaks from then on has lost only the addition. `steps`, when given,
+    gets the kind of every progress frame, known or not."""
     finished = False
     held: str | None = None
     async for line in (lines if added is None else _whole_after_finish(lines, final)):
@@ -1116,6 +1172,8 @@ async def _deltas(lines: AsyncIterator[str], final: dict[str, Any], agent_list: 
         if not isinstance(choices, list) or not choices:
             # An include_usage-style frame, or a progress frame.
             step = frame.get("progress")
+            if isinstance(step, dict) and steps is not None:
+                steps.add(str(step.get("kind")))
             if isinstance(step, dict) and step.get("kind") == "compacting":
                 if added is not None and finished and step.get("state") == "started":
                     yield SUMMARISING
@@ -1482,6 +1540,7 @@ class Pipe:
 
         shown = _CitationsFilter()
         verdict: str | None = None  # stated already, before the wait for a summary
+        started, turn_s = time.monotonic(), _turn_seconds()
         try:
             if trimmed:
                 await status(TRIMMED, False)
@@ -1493,34 +1552,54 @@ class Pipe:
             if not draft:
                 await status(PROGRESS.format(step=1, text=WORKING) if tools else WORKING, False)
             final: dict[str, Any] = {}
-            timeout = httpx.Timeout(self.valves.TIMEOUT_S, connect=10.0)
-            async with (
-                _agent_client(self.valves.AGENT_URL, timeout, self._transport) as client,
-                _sent(client, client.build_request(
-                    "POST", CHAT_PATH, json=request,
-                    headers={"accept": "text/event-stream", **(audit or {})}), user) as response,
-            ):
-                if response.status_code != 200:
-                    raw = b""
-                    async for chunk in response.aiter_bytes():
-                        raw += chunk
-                        if len(raw) > ERROR_BODY_MAX_BYTES:
-                            break
-                    raise _Failure(_envelope_text(raw[:ERROR_BODY_MAX_BYTES]), incomplete=False)
+            end: float | None = None  # when the turn's time is over; set for the second call
+            while True:
                 agent_list: list[str] = []
                 added: list[str] = []
-                async for delta in _deltas(response.aiter_lines(), final, agent_list,
-                                           step if tools else None, added if compact else None):
-                    if delta is SUMMARISING:
-                        # The answer is complete: all of it, its sources and its verdict are shown
-                        # before the wait, so stopping that loses the summary alone.
-                        verdict = self._verdict(final, images_on, research, earlier_dropped, trimmed)
-                        yield shown.close() + self._ending(final, agent_list, images_on, shown, rateable)
-                        for source in _source_events(final):
-                            await event(source)
-                        await status(f"{verdict} · {PROGRESS_TEXTS[('compacting', 'started')]}", True)
-                    elif text := shown.feed(delta):
-                        yield text
+                steps: set[str] = set()
+                wait_s = self.valves.TIMEOUT_S if end is None else min(
+                    self.valves.TIMEOUT_S, end - time.monotonic())
+                timeout = httpx.Timeout(wait_s, connect=min(10.0, wait_s))
+                try:
+                    # Each call is a new connection, signed anew: the agent takes a group statement once.
+                    async with (
+                        _agent_client(self.valves.AGENT_URL, timeout, self._transport) as client,
+                        _sent(client, client.build_request(
+                            "POST", CHAT_PATH, json=request,
+                            headers={"accept": "text/event-stream", **(audit or {})}), user) as response,
+                    ):
+                        if response.status_code != 200:
+                            raw = b""
+                            async for chunk in response.aiter_bytes():
+                                raw += chunk
+                                if len(raw) > ERROR_BODY_MAX_BYTES:
+                                    break
+                            raise _Failure(_envelope_text(raw[:ERROR_BODY_MAX_BYTES]), incomplete=False)
+                        lines = response.aiter_lines()
+                        async for delta in _deltas(lines if end is None else _within(lines, end), final,
+                                                   agent_list, step if tools else None,
+                                                   added if compact else None, steps):
+                            if delta is SUMMARISING:
+                                # The answer is complete: all of it, its sources and its verdict are shown
+                                # before the wait, so stopping that loses the summary alone.
+                                verdict = self._verdict(final, images_on, research, earlier_dropped, trimmed)
+                                yield shown.close() + self._ending(final, agent_list, images_on, shown, rateable)
+                                for source in _source_events(final):
+                                    await event(source)
+                                await status(f"{verdict} · {PROGRESS_TEXTS[('compacting', 'started')]}", True)
+                            elif text := shown.feed(delta):
+                                yield text
+                    break
+                except LOST as lost:
+                    # Once, with nothing shown, and while the second call has as long as the first took.
+                    if (end is not None or shown.emitted or final
+                            or time.monotonic() - started > turn_s / 2
+                            or not _may_run_twice(lost, steps, request, tools)):
+                        raise
+                end = started + turn_s
+                shown = _CitationsFilter()  # an undecided line of the lost call is not text of this one
+                await status(ASKING_AGAIN, False)
+                await asyncio.sleep(ASK_AGAIN_AFTER_S)
             if verdict is not None:
                 if text := "".join(added):
                     yield text

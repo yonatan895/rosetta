@@ -9,6 +9,7 @@ the nginx allow-list sidecar `proxy` (8443) is the pod's one listener.
 {{- if include "rosetta.openwebuiEnabled" . }}
 {{- $o := .Values.openwebui }}
 {{- $idpCA := $o.oidc.caBundle }}
+{{- $turn := int (include "rosetta.longestTurnSeconds" .) }}
 {{- $teamGateways := ternary (include "rosetta.teamGateways" . | fromJsonArray) list (not (empty (include "rosetta.teamModels" .))) }}
 apiVersion: apps/v1
 kind: Deployment
@@ -23,6 +24,8 @@ spec:
   replicas: 1
   strategy:
     type: Recreate
+  # The new pod starts after the old one has ended; its first start may take 600 s.
+  progressDeadlineSeconds: {{ add $turn 30 660 }}
   selector:
     matchLabels:
       app: rag-openwebui
@@ -39,6 +42,8 @@ spec:
         checksum/idp-ca: {{ printf "%s%s" $idpCA (.Files.Get "files/openwebui/ca_trust.py") | sha256sum | quote }}
         {{- end }}
     spec:
+      # A running answer ends before the pod does (docs/deploy.md#openwebui-shutdown).
+      terminationGracePeriodSeconds: {{ add $turn 30 }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:
@@ -105,6 +110,10 @@ spec:
             - "8080"
             - --workers
             - "1"
+          lifecycle:
+            preStop:
+              exec:
+                command: [python3, -I, /opt/rosetta/openwebui/wait_answers.py, {{ add $turn 5 | toString | quote }}]
           env:
             # Storage (S1): SQLite on the RWO claim, one worker.
             - name: DATA_DIR
@@ -240,6 +249,9 @@ spec:
               value: "false"
             - name: ENABLE_COMMENTS
               value: "false"
+            # The longest turn: the docs Pipe asks once more only within it.
+            - name: RAG_TURN_SECONDS
+              value: {{ $turn | quote }}
             - name: BYPASS_MODEL_ACCESS_CONTROL
               value: "false"
             - name: ENABLE_EVALUATION_ARENA_MODELS

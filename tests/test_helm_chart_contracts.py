@@ -1320,7 +1320,7 @@ OWUI_ENV_NAMES = {
     "JWT_EXPIRES_IN", "OAUTH_ADMIN_ROLES", "OAUTH_ALLOWED_ROLES", "OAUTH_CLIENT_ID", "OAUTH_CLIENT_SECRET",
     "OAUTH_EMAIL_CLAIM", "OAUTH_GROUP_CLAIM", "OAUTH_MERGE_ACCOUNTS_BY_EMAIL", "OAUTH_ROLES_CLAIM",
     "OAUTH_SCOPES", "OAUTH_USERNAME_CLAIM", "OFFLINE_MODE", "OLLAMA_BASE_URL", "OPENID_PROVIDER_URL",
-    "OPENID_REDIRECT_URI", "ORT_DISABLE_TELEMETRY", "RAG_EMBEDDING_MODEL_AUTO_UPDATE", "RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE",
+    "OPENID_REDIRECT_URI", "ORT_DISABLE_TELEMETRY", "RAG_TURN_SECONDS", "RAG_EMBEDDING_MODEL_AUTO_UPDATE", "RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE",
     "RAG_RERANKING_MODEL_AUTO_UPDATE", "RAG_RERANKING_MODEL_TRUST_REMOTE_CODE", "SCARF_NO_ANALYTICS",
     "SESSION_EXPIRES_IN",
     "TASK_MODEL", "USER_PERMISSIONS_CHAT_CALL", "USER_PERMISSIONS_CHAT_FILE_UPLOAD",
@@ -1665,6 +1665,24 @@ CA_TRUST_FILE = "/etc/rosetta/ca-trust/ca-bundle.crt"
 CA_TRUST_ENV = {"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"}
 
 
+@pytest.mark.parametrize(("values", "turn"), [
+    pytest.param({}, 270, id="as-shipped"),
+    pytest.param({"requestDeadlineSeconds": 0, "route": {"timeoutSeconds": 400}}, 400, id="no-deadline"),
+    pytest.param({"route": {"timeoutSeconds": 600}, "toolResearch": {"splunk": {"pacedCheck": True}},
+                  "tunables": {"agent": {"TOOL_RESEARCH_DEADLINE_S": 450.5}}}, 451, id="longer-tool-research"),
+])
+def test_openwebui_pod_outlives_its_longest_turn(owui_chart, values, turn):
+    spec = _owui(owui_chart, values)["Deployment", "rag-openwebui"]["spec"]
+    pod = spec["template"]["spec"]
+    container = pod["containers"][0]
+    assert container["lifecycle"]["preStop"]["exec"]["command"] == [
+        "python3", "-I", "/opt/rosetta/openwebui/wait_answers.py", str(turn + 5)]
+    assert pod["terminationGracePeriodSeconds"] == turn + 30
+    # The new pod starts after the old one: that wait and a first start of 600 s are progress.
+    assert spec["progressDeadlineSeconds"] == turn + 690
+    assert {e["name"]: e.get("value") for e in container["env"]}["RAG_TURN_SECONDS"] == str(turn)
+
+
 def test_openwebui_idp_ca_bundle_is_optional_and_adds_only_its_trust(owui_chart):
     """With a bundle, a hardened init step writes the image's public stores (OpenSSL system
     bundle, certifi) plus the IdP CA into an emptyDir the app mounts read-only and every
@@ -1867,12 +1885,14 @@ def test_openwebui_pipe_configmap_carries_the_repository_files_and_their_hashes(
     purge = (CHART / "files" / "openwebui" / "purge_chats.py").read_text(encoding="utf-8")
     shared = (CHART / "files" / "openwebui" / "prompts.json").read_text(encoding="utf-8")
     prompts_installer = (CHART / "files" / "openwebui" / "provision_prompts.py").read_text(encoding="utf-8")
+    wait = (CHART / "files" / "openwebui" / "wait_answers.py").read_text(encoding="utf-8")
     assert cm['data'] == {'docs_pipe.py': OWUI_PIPE, 'provision_pipe.py': installer, 'purge_chats.py': purge,
-                          'prompts.json': shared, 'provision_prompts.py': prompts_installer}
+                          'wait_answers.py': wait, 'prompts.json': shared, 'provision_prompts.py': prompts_installer}
     assert cm["metadata"]["annotations"] == {
         "rosetta/docs-pipe-sha256": hashlib.sha256(OWUI_PIPE.encode()).hexdigest(),
         "rosetta/provision-pipe-sha256": hashlib.sha256(installer.encode()).hexdigest(),
         "rosetta/purge-chats-sha256": hashlib.sha256(purge.encode()).hexdigest(),
+        "rosetta/wait-answers-sha256": hashlib.sha256(wait.encode()).hexdigest(),
         "rosetta/shared-prompts-sha256": hashlib.sha256(shared.encode()).hexdigest(),
         "rosetta/provision-prompts-sha256": hashlib.sha256(prompts_installer.encode()).hexdigest(),
     }
@@ -1927,7 +1947,7 @@ def test_openwebui_ratings_are_off_without_the_feedback_store_and_change_nothing
     docs = _owui(owui_chart)
     # The shared prompt files ride the same ConfigMap unconditionally.
     assert set(docs["ConfigMap", "rag-openwebui-pipe"]["data"]) == {
-        "docs_pipe.py", "provision_pipe.py", "purge_chats.py",
+        "docs_pipe.py", "provision_pipe.py", "purge_chats.py", "wait_answers.py",
         "prompts.json", "provision_prompts.py"}
     env = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
     assert "RAG_ANSWER_REFERENCE" not in env

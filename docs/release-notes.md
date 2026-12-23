@@ -3454,3 +3454,17 @@ and the agent's pod went out of service.
 - To go back, take the key out and deploy.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 A lost connection no longer costs the question
+
+- When an agent pod ended before the first word of an answer, the user got "The documentation service could not be
+  reached". Now the question is asked once more by itself, under the status "The connection was lost. Asking once more."
+  It is not asked again after an error of the agent, after answer text, in the second half of the turn's time, or when a
+  z/OS read had begun ([rules](agent.md#asking-once-more)).
+- The Open WebUI pod now lets a running answer end before it stops. A restart or deploy can therefore take up to the longest
+  turn longer (300 s as shipped), and Open WebUI cannot be opened in that time
+  ([deploy](deploy.md#openwebui-shutdown)). The deploy that brings this in still cuts running answers.
+- No key: both follow `requestDeadlineSeconds` and `TOOL_RESEARCH_DEADLINE_S`.
+- To see it: ask a question and, before its first word, delete the agent pod that answers it (`oc delete pod`).
+
+Nothing is removed from the extension surface.
