@@ -4121,9 +4121,9 @@ unchanged. With it on:
 - The planner sees the names of `ZOS_READ_LIBRARY_ALLOWLIST` and `ZOS_READ_DATASET_ALLOWLIST` that fit
   the question, at most eight, in your order. Only a member of `ZOS_TOOL_GROUPS` gets them. There is no
   second list to keep. Put the library the system searches first, first.
-- After a wildcard, a name off the lists or a member that does not exist it is told exactly that, with up
+- After a wildcard, a name off the lists or a member that was not found it is told exactly that, with up
   to three close names, and goes on. Three such requests a turn that sent nothing to z/OS cost no read;
-  a member that was not found does. To try several libraries, raise `TOOL_RESEARCH_MAX_ZOS_CALLS` (2 by default).
+  a member that was not found does, and so does a job outside your job name prefixes. To try several libraries, raise `TOOL_RESEARCH_MAX_ZOS_CALLS` (2 by default).
 - An answer whose z/OS read failed names what the lists offer.
 - What may be read does not change: the bridge and the security product decide each read.
 - With `ZOS_READ_DATASET_ALLOWLIST=security-product` there is no list, so no name is shown; the texts and

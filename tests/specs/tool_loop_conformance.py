@@ -157,7 +157,7 @@ class _Doubles:
         if target in self._slow:
             self.clock.now += 10_000.0
         if tool == REAL[G]:
-            return gitlab_tool.failed(tool, target, "project_not_allowed" if target in self._unsent else "not_found")
+            return gitlab_tool.failed(tool, target, "invalid_arguments" if target in self._unsent else "not_found")
         if target in self._unsent:
             return ZosObservation(target=target, outcome="denied", code="denied", acquired_at=_NOW)
         return ZosObservation(target=target, outcome="complete", code=None, acquired_at=_NOW,

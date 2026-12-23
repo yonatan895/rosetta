@@ -1364,7 +1364,7 @@ async def run_tool_research(
         # does not fit, the prompt without them (at most one more count, never started once the
         # stage's time is spent). With none, the one prompt as before.
         site_section = guide.names_section(observations) if guide is not None else ""
-        corrections = guide.corrections_section(observations) if guide is not None else ""
+        corrections = guide.corrections_section(observations, offered) if guide is not None else ""
         candidates = [
             build_plan_messages(
                 searched=searched, catalogue=offered, observations=observations, hits=held,
@@ -1445,8 +1445,8 @@ async def run_tool_research(
                         and settings.zos_names_unlisted("datasets"))
             holding = (held_text(searched, held, observations)
                        if unlisted or any(name in JOB_TOOLS for name in catalogue) else [])
-            # What the prompt of this step showed of the site's names is named.
-            naming = [*holding, site_section, corrections]
+            # The site's own names are named; a name in one of the agent's texts is not.
+            naming = [*holding, guide.given() if guide is not None else ""]
             admitted: list[_Read] = []
             turned_down: list[ToolStopReason] = []
             ahead: dict[str, int] = {}

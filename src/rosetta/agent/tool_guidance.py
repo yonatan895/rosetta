@@ -32,12 +32,15 @@ NAMES_SHOWN_MAX: Final = 8
 CLOSE_NAMES_MAX: Final = 3
 CORRECTIONS_MAX: Final = 3
 CORRECTION_LINES_MAX: Final = 8
-# The outcome codes that say nothing was sent to the source: refused by its gateway's or bridge's
-# own check of the request, before a logon, a search or an upstream call.
+# Per tool, the codes its bridge or gateway gives only before a logon, a search or an upstream call.
+# A code that can also follow one is not here, so its request counts as a read: the bridge learns a
+# job's name from z/OS, and GitLab the path of a project that was moved.
+_BEFORE_LOGON: Final = frozenset({"denied", "invalid_request", "names_held"})
 UNSENT: Final[Mapping[str, frozenset[str]]] = MappingProxyType({
-    "zos": frozenset({"denied", "invalid_request", "names_held"}),
-    "splunk": frozenset({"invalid_arguments"}),
-    "gitlab": frozenset({"invalid_arguments", "project_not_allowed"}),
+    "dataset_read": _BEFORE_LOGON, "member_list": _BEFORE_LOGON,
+    "job_status": frozenset({"invalid_request"}),
+    "jes_spool_read": frozenset({"invalid_request", "names_held"}),
+    **dict.fromkeys(("splunk_search", "read_file", "read_job_log"), frozenset({"invalid_arguments"})),
 })
 
 NAMES_HEADING: Final = (
@@ -60,7 +63,7 @@ READ_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "denied": "not on the site's list of readable names; asking again does not change that.",
     "library": "this is a library: name one member of it, as LIBRARY(MEMBER).",
     "invalid_request": "the form of the name was refused before any read.",
-    "not_found": "nothing exists under this exact name.",
+    "not_found": "the name was not found or may not be read; z/OS did not say which.",
     "not_readable": (
         "it does not exist or may not be read (the two are not told apart), and it is not tried "
         "again for some minutes. Do not try other spellings of it."
@@ -79,6 +82,10 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "unknown_tool": "That tool is not offered. Use a tool name listed above, written exactly so.",
     "repeated_action": "That read was already made, and asking again does not change its outcome.",
     "source_call_limit": "No further read of that source is possible in this turn.",
+    "read_left": (
+        "The reply named more reads than were left when it was checked, so this one was not made. A "
+        "read is left now: ask for it again if it is still needed."
+    ),
     "search_limit": "No further search of the manuals is possible in this turn.",
     "packed_cap": "No further search of the manuals is possible in this turn.",
     "duplicate_query": "That manuals search was already made. Write a different query, or finish.",
@@ -309,7 +316,7 @@ class Guidance:
         self._searched, self._offers = tuple(searched), splunk_offers
         self._together = reads_per_step > 1
         self._corrections = 0
-        self._refused: list[str] = []
+        self._refused: list[tuple[int, str | None, str]] = []  # (step, tool, text)
         self._wanted: list[str] = []  # the data set names of refused requests, as written
 
     def correct(self) -> bool:
@@ -322,14 +329,19 @@ class Guidance:
     def unsent(self, observation: Observation) -> bool:
         """Whether a request its source refused before anything was sent is one of the turn's
         corrections, and so takes no place under its source's own ceiling."""
-        return observation.code in UNSENT.get(observation.source, ()) and self.correct()
+        return observation.code in UNSENT.get(observation.tool, ()) and self.correct()
+
+    def given(self) -> str:
+        """The site's own names, each of which counts as named (`dataset_named`). The names in a
+        text of this module never do."""
+        return "\n".join(entry.name for entry in self.names)
 
     def refused(self, step: int, tool: str | None, args: Mapping[str, Any] | None, reason: str,
                 *, unnamed: bool = False) -> None:
         """Note one request the agent refused before any call."""
         text = refusal_text(tool, args, reason, unnamed=unnamed, listing=self._listing,
                             splunk_offers=self._offers)
-        self._refused.append(f"- step {step}: {text}")
+        self._refused.append((step, tool, text))
         if tool in DATASET_TOOLS and reason == "invalid_arguments":
             name = (args or {}).get("dataset" if tool == "dataset_read" else "library")
             if isinstance(name, str):
@@ -350,13 +362,17 @@ class Guidance:
             NAMES_RULE,
         ])
 
-    def corrections_section(self, observations: Sequence[Observation]) -> str:
+    def corrections_section(self, observations: Sequence[Observation], offered: Collection[str] = ()) -> str:
         """The planning prompt's section of what brought nothing and what to do next: the refused
         requests, then each z/OS data set read that failed, the latest last. No close name is given
-        while the bridge holds new names."""
+        while the bridge holds new names. `offered` are the tools this prompt offers: a read refused
+        at its ceiling is possible again when the reads beside it turned out to cost none."""
         tried = {obs.target for obs in observations}
         held = any(obs.code == "names_held" for obs in observations)
-        lines = list(dict.fromkeys(self._refused))
+        limit = REFUSAL_TEXTS["source_call_limit"]
+        lines = list(dict.fromkeys(
+            f"- step {step}: {REFUSAL_TEXTS['read_left'] if text == limit and tool in offered else text}"
+            for step, tool, text in self._refused))
         for obs in observations:
             text = self._read_text(obs)
             if not text:
