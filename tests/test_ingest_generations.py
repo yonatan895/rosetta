@@ -24,6 +24,7 @@ from rosetta.ingest.publish import (
     write_publish_state,
 )
 from rosetta.ports import QdrantSnapshotAdmin
+from tests.helpers_ingest_local import build_attempt
 
 ALIAS = "corp"
 G1, G2, G3 = (f"{c * 8}-0000-4000-8000-00000000000{n}" for c, n in (("a", 1), ("b", 2), ("c", 3)))
@@ -485,8 +486,7 @@ def test_unordered_and_tied_generations_are_protected(tmp_path):
 def test_publish_sidecar_protects_what_it_names(tmp_path, capsys, role):
     store = three_generations()
     kwargs = {"staging": P1, "previous": P3} if role == "staging" else {"staging": f"{ALIAS}__genzzz", "previous": P1}
-    write_publish_state(progress(tmp_path), ALIAS, gen_fp="g", corpus_fp="c", build_id=str(uuid.uuid4()),
-                        **kwargs)
+    write_publish_state(progress(tmp_path), build_attempt(ALIAS, gen_fp="g", corpus_fp="c", **kwargs))
     rc, _ = _execute(store, tmp_path, G1, extra=("--allow-below-keep",))
     assert rc == gen.EXIT_REFUSED and f"SIDECAR_{role.upper()}" in capsys.readouterr().err
     assert deletes(store) == []
@@ -494,8 +494,7 @@ def test_publish_sidecar_protects_what_it_names(tmp_path, capsys, role):
 
 def test_unrelated_sidecar_does_not_block_and_corrupt_sidecar_refuses(tmp_path, capsys):
     store = three_generations()
-    write_publish_state(progress(tmp_path), ALIAS, staging=f"{ALIAS}__genzzz", gen_fp="g", corpus_fp="c",
-                        build_id=str(uuid.uuid4()), previous=P3)
+    write_publish_state(progress(tmp_path), build_attempt(ALIAS, f"{ALIAS}__genzzz", "g", "c", previous=P3))
     gens, _ = listing(store, tmp_path)
     assert gens[G1]["disposable"]
     publish_state_path(progress(tmp_path), ALIAS).write_text("{not json", encoding="utf-8")

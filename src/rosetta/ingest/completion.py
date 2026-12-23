@@ -14,7 +14,8 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
@@ -900,7 +901,7 @@ def _is_marker_excluded(
     doc_id: str,
     source_rev: str | None,
     exclude_doc_ids: frozenset[str],
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None,
+    retire_plan: RetirePlan | None,
 ) -> bool:
     if doc_id not in exclude_doc_ids:
         return False
@@ -920,7 +921,7 @@ def stale_completion_markers(
     *,
     sample: int = 3,
     exclude_doc_ids: frozenset[str] = frozenset(),
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None = None,
+    retire_plan: RetirePlan | None = None,
     require_stored_points: bool = False,
     snapshot: VerificationSnapshot | None = None,
     ancestor: str | None = None,
@@ -1177,10 +1178,15 @@ def acquire_publish_lock(progress_path: Path, alias: str) -> IO[Any]:
     return handles[0]
 
 
+# {doc_id: {"revs", "whole"}}: what an approved retirement removes. Read-only wherever it is
+# passed on, so nothing between the approval and the delete can widen it.
+type RetirePlan = Mapping[str, Mapping[str, AbstractSet[str] | bool]]
+
+
 def plan_retire_deletes(
     approved_revs: dict[str, set[str | None]],
     requested: dict[str, set[str | None]],
-) -> dict[str, dict[str, set[str] | bool]]:
+) -> RetirePlan:
     """{doc_id: {"revs", "whole"}} for --retire-doc requests (None = whole document) checked
     against approved history. Raises before any delete on an unknown document or revision
     (typo guard) or revision-less approved history."""

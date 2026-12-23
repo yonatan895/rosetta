@@ -5,6 +5,8 @@ Behavior pins stay in call arguments, never subclasses (docs/testing.md#shared-d
 
 from __future__ import annotations
 
+import uuid
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +15,7 @@ from qdrant_client import models
 from rosetta.config import Settings
 from rosetta.ingest.chunk import Chunk, make_chunk_id
 from rosetta.ingest.ibm_pdf import ParsedDoc
+from rosetta.ingest.publish import BuildAttempt
 
 
 def settings(**overrides) -> Settings:
@@ -39,6 +42,15 @@ def chunks(doc_id="DOC1", n=3, tag="body", rev=None) -> list[Chunk]:
         )
         for i in range(n)
     ]
+
+
+def build_attempt(alias: str, staging: str, gen_fp: str, corpus_fp: str, **fields) -> BuildAttempt:
+    """A recorded build with only its required fields set, then `fields`."""
+    return replace(BuildAttempt(
+        alias=alias, staging=staging, gen_fp=gen_fp, corpus_fp=corpus_fp, build_id=str(uuid.uuid4()),
+        previous=None, forced=True, retire_docs=None, retire_plan=None, dense_reuse=None,
+        server_copy=False, uncopied=False, deferred_optimizers=None,
+    ), **fields)
 
 
 def vectors(n):
