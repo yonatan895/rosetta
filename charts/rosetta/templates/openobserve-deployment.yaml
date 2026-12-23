@@ -58,6 +58,8 @@ spec:
               value: "false"
             - name: ZO_MMDB_DISABLE_DOWNLOAD
               value: "true"
+            - name: ZO_COMPACT_DATA_RETENTION_DAYS
+              value: {{ .Values.openobserve.retentionDays | int | quote }}
             - name: ZO_ROOT_USER_EMAIL
               valueFrom:
                 secretKeyRef:
