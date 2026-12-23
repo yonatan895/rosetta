@@ -39,6 +39,19 @@ def _live_source_values() -> dict:
             "groupStatement": {"secretName": "rag-group-statement"}}
 
 
+@pytest.mark.parametrize(("values", "grace"), [
+    pytest.param({"requestDeadlineSeconds": 120}, 150, id="shorter-turn"),
+    pytest.param({"requestDeadlineSeconds": 0, "route": {"timeoutSeconds": 400}}, 430, id="no-deadline"),
+    pytest.param({"route": {"timeoutSeconds": 600}, "toolResearch": {"splunk": {"pacedCheck": True}},
+                  "tunables": {"agent": {"TOOL_RESEARCH_DEADLINE_S": 450.5}}}, 481, id="longer-tool-research"),
+])
+def test_agent_pod_outlives_its_longest_turn(values, grace):
+    spec = run_new_template(values)["Deployment", "rag-agent"]["spec"]
+    assert spec["template"]["spec"]["terminationGracePeriodSeconds"] == grace
+    # Where a quota lets a new pod start only after an old one, that wait is progress, not a failure.
+    assert spec["progressDeadlineSeconds"] == grace + 300
+
+
 def test_base_contract_with_independent_controls():
     """Agent defaults, types, probes and read-only credentials."""
     new = run_new_template({})
@@ -60,6 +73,10 @@ def test_base_contract_with_independent_controls():
     assert agent["readinessProbe"] == {
         "httpGet": {"path": "/healthz", "port": "http"}, "initialDelaySeconds": 5, "periodSeconds": 10}
     assert "startupProbe" not in agent
+    # A turn may take 270 s: a pod that is stopped finishes it (docs/deploy.md#agent-shutdown).
+    assert new_dep["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] == 300
+    assert new_dep["spec"]["progressDeadlineSeconds"] == 600
+    assert agent["lifecycle"] == {"preStop": {"exec": {"command": ["sleep", "5"]}}}
     assert agent["resources"]["requests"] == {"cpu": "250m", "memory": "512Mi"}
     assert agent["resources"]["limits"] == {"cpu": "2", "memory": "2Gi"}
     new_env = env_map(new_dep)

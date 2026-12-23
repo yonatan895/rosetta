@@ -24,6 +24,19 @@ Shared helpers; no general-purpose PodSpec framework. Protected defaults
 {{- if and (kindIs "float64" .) (eq (floor .) .) }}{{ int64 . | toString | quote }}{{ else }}{{ . | toString | quote }}{{ end -}}
 {{- end -}}
 
+{{- /* Seconds a stopped agent pod may take to end (docs/deploy.md#agent-shutdown): its longest turn,
+     and 30 for the pause before SIGTERM and for closing. The longest turn is the larger of
+     requestDeadlineSeconds and a tool-research turn's own deadline; with the request deadline off it
+     is route.timeoutSeconds, after which nobody is connected. */ -}}
+{{- define "rosetta.agentGraceSeconds" -}}
+{{- $turn := float64 (.Values.requestDeadlineSeconds | default 0) -}}
+{{- if le $turn 0.0 -}}
+{{- $turn = float64 .Values.route.timeoutSeconds -}}
+{{- end -}}
+{{- $own := float64 (dig "agent" "TOOL_RESEARCH_DEADLINE_S" 0 (.Values.tunables | default dict)) -}}
+{{- add 30 (int64 (ceil (maxf $turn $own))) -}}
+{{- end -}}
+
 {{- define "rosetta.qdrantUrl" -}}
 http://{{ required "qdrantRelease is required" .Values.qdrantRelease }}:6333
 {{- end -}}

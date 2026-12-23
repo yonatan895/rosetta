@@ -662,6 +662,14 @@ if [ "$DISPOSE_EXECUTE" = true ]; then
     fi
     _pods=$(agent_pods) || die "cannot list the agent pods"
     if [ -n "$_pods" ]; then
+        # A pod may finish its answers first: longer than the default where the site raised the turn limit.
+        _grace=$($KC -n "$NAMESPACE" get "deployment/$AGENT_DEPLOYMENT" --request-timeout=30s \
+            -o 'jsonpath={.spec.template.spec.terminationGracePeriodSeconds}' 2>/dev/null) || _grace=""
+        case "$_grace" in
+            ""|*[!0123456789]*) ;;
+            *) [ "$((_grace + 60))" -le "$AGENT_STOP_TIMEOUT" ] || AGENT_STOP_TIMEOUT=$((_grace + 60)) ;;
+        esac
+        unset _grace
         $KC -n "$NAMESPACE" wait --for=delete pod -l "$AGENT_SELECTOR" --timeout="${AGENT_STOP_TIMEOUT}s" >/dev/null 2>&1 || true
         _pods=$(agent_pods) || die "cannot list the agent pods"
     fi

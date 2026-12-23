@@ -122,6 +122,9 @@ case "$*" in
   *'get secret -l owner=helm,name='*)
     [ -z "${{HELM_RELEASE_SECRET:-}}" ] || echo "secret/sh.helm.release.v1.$HELM_RELEASE_SECRET.v1" ;;
   *'rollout status '*)
+    # The agent rollout runs out of its time once for each line of AGENT_STALLS.
+    case "$*" in *' deploy/rag-agent '*)
+      if [ -s "${{AGENT_STALLS:-/dev/null}}" ]; then sed -i 1d "$AGENT_STALLS"; exit 1; fi ;; esac
     [ "${{ROLLOUT_FAIL:-}}" != 1 ] || exit 1
     case "$*" in *"${{ROLLOUT_FAIL_TARGET:-@none@}}"*) exit 1 ;; esac ;;
   'api-resources -o name')
@@ -132,6 +135,12 @@ case "$*" in
     [ "${{COOKIE_PRESENT:-}}" != 1 ] || echo secret/rag-agent-oauth-cookie ;;
   *'get deployment.apps/rag-agent '*)
     printf '%s' "${{LIVE_AGENT_SECRETS:-}}" ;;
+  *'get deployment/rag-agent '*updatedReplicas*)
+    printf '%s' "${{AGENT_REPLICAS:-}}" ;;
+  *'get pods -l app=rag-agent '*deletionGracePeriodSeconds*)
+    # The agent's pods: each read shows the next line of LEAVING, then the new pod alone.
+    echo ' rag-agent-new'
+    if [ -s "${{LEAVING:-/dev/null}}" ]; then sed -n 1p "$LEAVING"; sed -i 1d "$LEAVING"; fi ;;
   *'get pods '*'secret.secretName'*)
     printf '%s' "${{LIVE_POD_SECRETS:-}}" ;;
   *'get service/rag-agent '*)
@@ -1706,6 +1715,37 @@ def test_disabled_cleanup_never_accepts_a_pvc(tree):
     assert result.returncode != 0
     assert "upgrade" not in _helm_log(tree)
     assert "delete" not in _helm_log(tree)
+
+
+def _no_sleep(tree):
+    sleep = tree[0] / "bin/sleep"
+    sleep.write_text("#!/bin/sh\nexit 0\n")
+    sleep.chmod(0o755)
+
+
+def test_deploy_ends_after_the_answers_of_the_old_agent_pods(tree):
+    _no_sleep(tree)
+    leaving = tree[0] / "leaving"
+    leaving.write_text("300 rag-agent-old\n300 rag-agent-old\n")
+    result = _run(tree, ("LEAVING", str(leaving)))
+    assert result.returncode == 0, result.stderr
+    assert "Waiting for 1 old agent pod(s), at most 300s" in result.stdout
+    assert leaving.read_text() == "", "deploy went on while an old pod was still there"
+
+
+@pytest.mark.parametrize(("replicas", "leaving", "ends"), [
+    pytest.param("3 1", "300 rag-agent-old\n", 0, id="an-old-pod-still-answers"),
+    pytest.param("3 1", "", 1, id="the-new-pod-does-not-start"),
+])
+def test_agent_rollout_that_waits_for_old_pods_is_waited_for_again(tree, replicas, leaving, ends):
+    """In a full namespace quota a new pod starts only when an old one is gone."""
+    _no_sleep(tree)
+    stalls, old = tree[0] / "stalls", tree[0] / "leaving"
+    stalls.write_text("once\n")
+    old.write_text(leaving)
+    result = _run(tree, ("AGENT_STALLS", str(stalls)), ("LEAVING", str(old)), ("AGENT_REPLICAS", replicas))
+    assert (result.returncode != 0) is bool(ends), result.stderr
+    assert ("rollout of deploy/rag-agent did not succeed within 300s" in result.stderr) is bool(ends)
 
 
 def test_legacy_cleanup_waits_for_successful_rollouts(tree):

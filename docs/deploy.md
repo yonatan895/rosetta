@@ -304,6 +304,23 @@ restores the snapshot over whatever the file assigned; empty stays unset
   idle timeout of its own (the platform team), and the annotations the Route carries
   after the deploy (`oc -n <ns> get route rag-openwebui -o jsonpath='{.metadata.annotations}'`).
   The paced slow-model check over the whole path is what shows a long wait survives them.
+- <a id="agent-shutdown"></a>**Stopping an agent pod.** A pod that is stopped, by a deploy, a
+  rollback or a node drain, finishes the answers it is writing. Its `terminationGracePeriodSeconds`
+  is the longest turn plus 30 s, so 300 s as shipped. The longest turn is the larger of
+  `REQUEST_DEADLINE_S` and `TOOL_RESEARCH_DEADLINE_S`, or `ROUTE_TIMEOUT_S` with the request
+  deadline off. An idle pod ends after about 5 s. That is the `preStop` pause: the server refuses
+  new connections from its SIGTERM on, while the Service can send some for a moment longer. A
+  chat summary that follows a finished answer is not waited for; a later turn writes it.
+  - `airgap:deploy` ends when the old agent pods are gone, and says that it waits. Without that the
+    smoke test and `airgap:prove`, which let the client pick a pod or refuse a pod being deleted,
+    could meet the old release. The rollout itself does not wait for old pods, unless a namespace
+    quota holds no further pod: then each new pod starts after an old one, and deploy asks for the
+    rollout again (300 s each time, at most once per replica) while that goes on.
+    `progressDeadlineSeconds` is the grace period plus 300 s for the same reason. A new pod that
+    does not become ready is still reported after 300 s. With Argo CD the sync ends before
+    these waits, which are the same.
+  - A pod keeps the grace period it was created with. The first deploy of this rule therefore still
+    stops the old pods after 30 s, and a rollback waits for the pods of the release it leaves.
 - Model request arguments: `LLM_EXTRA_BODY` (one JSON object; single-quote
   it in the operator file) and `LLM_EFFORT_TRANSPORT` (`top_level`,
   `chat_template`, `none`) follow the same precedence/export path into
@@ -1797,7 +1814,8 @@ cannot schedule on one node — proven).
     count and the proven image as the annotations
     `mainframe-rag/disposal-prior-replicas` and
     `mainframe-rag/disposal-agent-image` on `deployment/rag-agent` and
-    scales it to 0, waits up to 600 s until no `app=rag-agent` pod is left
+    scales it to 0, waits up to 600 s (longer where the pods' [own time to end](#agent-shutdown)
+    needs it) until no `app=rag-agent` pod is left
     (terminating ones included), renders the Job again with
     `--readers-stopped <UTC time of that observation>`, checks the agent is
     still held at 0 on the proven image, and creates the Job suspended
