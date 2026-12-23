@@ -357,6 +357,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "retrieve_name_phrase_enabled": False,
     "retrieve_identifier_fill_enabled": False,
     "retrieve_heading_entries_enabled": False,
+    "word_search_fallback_enabled": False,
     "retrieve_split_merge": "by_document",
     "retrieve_name_phrase_timeout_ms": 2000,
     "ingest_text_phrase_index_enabled": False,

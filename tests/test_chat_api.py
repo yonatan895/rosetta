@@ -17,7 +17,12 @@ import pytest
 from rosetta.agent import app as app_mod
 from rosetta.agent import chat_compact, user_groups
 from rosetta.agent.answer import build_chat_messages
-from rosetta.agent.answer_core import CUT_OFF_LINE, CUT_OFF_SUFFIX, SUMMARY_CUT_LINE
+from rosetta.agent.answer_core import (
+    CUT_OFF_LINE,
+    CUT_OFF_SUFFIX,
+    SUMMARY_CUT_LINE,
+    WORD_SEARCH_ONLY_LINE,
+)
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit
@@ -1891,6 +1896,20 @@ def test_zos_block_takes_a_quarter_of_the_free_window(zos, monkeypatch):
     kept = user[user.index("PARM00000=VALUE"):user.index("[... z/OS observation cut")]
     window = 32768 - 1024
     assert window / 6 < conservative_tokens(kept) <= window / 4
+
+
+def test_the_line_on_a_word_search_follows_the_read_notice_that_later_turns_look_for(zos, monkeypatch):
+    found = app_mod.retrieve_search
+
+    def limited(*args, **kwargs):
+        hits, kind, timings = found(*args, **kwargs)
+        return hits, kind, {**timings, "word_search_only": 1}
+
+    monkeypatch.setattr(app_mod, "retrieve_search", limited)
+    answer, final = _ask(zos, _ZOS_QUESTION, True)
+    notice, line, _ = answer.split("\n\n", 2)
+    assert notice.startswith("[z/OS observation]") and line == WORD_SEARCH_ONLY_LINE
+    assert final["word_search_only"] is True
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -5207,6 +5226,8 @@ def test_a_chat_request_holds_its_assistant_messages_without_the_agents_length_l
         ("assistant", f"{ledger}\n\nA"),
         ("assistant", f"{ledger}\r\n\r\nA"),
         ("assistant", f"{ledger} and more\n\nA"),
+        ("assistant", f"{WORD_SEARCH_ONLY_LINE}\n\nA"),
+        ("assistant", f"{ledger}\n\n{WORD_SEARCH_ONLY_LINE}\r\n\r\nA"),
         ("user", "Q"),
     ]
     request = app_mod.ChatRequest.model_validate(
@@ -5214,7 +5235,8 @@ def test_a_chat_request_holds_its_assistant_messages_without_the_agents_length_l
     stated = f"Live reads for this answer:\n1. a read\n{malformed}"
     assert [m.content for m in request.messages] == [
         f"A{CUT_OFF_SUFFIX}", "A", f"A{_LIST}", f"A{CUT_OFF_SUFFIX} and more", "A\r\n", "A\n",
-        _LIST, f"{stated}\n\nA", f"{stated}\r\n\r\nA", f"{ledger} and more\n\nA", "Q"]
+        _LIST, f"{stated}\n\nA", f"{stated}\r\n\r\nA", f"{ledger} and more\n\nA",
+        "A", f"{stated}\n\nA", "Q"]
 
 
 # --- Chat auto-compact (docs/agent.md#chat-auto-compact) -------------------------------------------

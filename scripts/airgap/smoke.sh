@@ -37,7 +37,8 @@ import httpx2
 try:
     r = httpx2.get("http://localhost:8080/healthz", timeout=10)
     data = r.json()
-    if r.status_code != 200 or data.get("status") != "ok":
+    # WORD_SEARCH_FALLBACK_ENABLED keeps the pod ready without the embedder; a deployment is not accepted so.
+    if r.status_code != 200 or data.get("status") != "ok" or data.get("embed") is False:
         print(f"healthz status={r.status_code} body={data}", file=sys.stderr)
         sys.exit(1)
     for name, state in (data.get("models") or {}).items():  # several models: a report, never a gate

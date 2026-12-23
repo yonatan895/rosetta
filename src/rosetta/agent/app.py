@@ -205,6 +205,12 @@ from rosetta.agent.tool_groups import LIVE_SOURCES, NOT_PERMITTED_NOTICE, refusa
 from rosetta.agent.user_groups import GroupStatements, UserGroups
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.agent.where_used import WhereUsedRequest, WhereUsedResponse
+from rosetta.agent.word_fallback import (
+    UNAVAILABLE_STATUS,
+    WordSearchFallback,
+    is_unavailable,
+    question_timeout,
+)
 from rosetta.agent.zowe_mcp import build_zowe_mcp, probe_zowe_mcp
 from rosetta.answer_settings import answer_settings_away_from_default, answer_settings_digest
 from rosetta.config import (
@@ -225,6 +231,7 @@ from rosetta.ingest.representation import require_attested_revision
 from rosetta.ingest.rules_version import extraction_rules_version
 from rosetta.logs import configure_logging, error_type, json_log
 from rosetta.ports import (
+    WORD_SEARCH_ONLY,
     AsyncQdrantReader,
     ChatMessage,
     Embedder,
@@ -258,6 +265,8 @@ http: httpx2.AsyncClient
 http_sync: httpx2.Client
 qdrant: AsyncQdrantReader
 embedder: Embedder
+# The embedder above with WORD_SEARCH_FALLBACK_ENABLED, for the readiness ping; else None.
+word_fallback: WordSearchFallback | None = None
 llm: LLMClient
 tokenizer: Tokenizer
 reranker: Reranker | None = None
@@ -1055,6 +1064,17 @@ def _timing_parts(
     return parts
 
 
+def _limited_fields(timings: Mapping[str, int]) -> dict[str, bool]:
+    """`word_search_only: true` when any search of the turn ran without the question's vector
+    (docs/retrieval.md section 7g); nothing otherwise, so every other body and line is unchanged."""
+    return {WORD_SEARCH_ONLY: True} if timings.get(WORD_SEARCH_ONLY) else {}
+
+
+def _answered_outcome(timings: Mapping[str, int]) -> str:
+    """The recorded outcome of a finished request: `ok`, or what limited its search."""
+    return WORD_SEARCH_ONLY if timings.get(WORD_SEARCH_ONLY) else "ok"
+
+
 def _answer_span_attrs(
     kind: str,
     hits: list[SearchHit],
@@ -1111,6 +1131,7 @@ def _output_log_fields(
         fields["ttft_ms"] = output.ttft_ms
     if output.length_retry:
         fields["length_retry"] = True
+    fields |= _limited_fields(timings)
     if output.parsed.cites_repaired:
         fields["cites_repaired"] = output.parsed.cites_repaired
     if output.excerpt_numbers_unsupplied:
@@ -1748,7 +1769,7 @@ async def lifespan(_app: FastAPI):
     global settings, http, http_sync, qdrant, embedder, llm, tokenizer, reranker, zowe_mcp
     global tool_catalogue, splunk_gateway, splunk_offers, gitlab_gateway, gitlab_schemas
     global tool_reads_in_flight
-    global rerank_health, group_statements
+    global rerank_health, group_statements, word_fallback
     global serving_gate, admission, body_budget, feedback, settings_digest
     global other_models, model_discovery, model_admission
     settings = load_settings()
@@ -1802,7 +1823,16 @@ async def lifespan(_app: FastAPI):
         http_sync = http_sync_client
         # One dispatch point for embed_mode; the reasoning-model client has its own pool and
         # timeout. LLM env stays request-time fail-fast (assert_reasoning_model).
-        embedder = build_embedder(settings, http_sync)
+        embedder, word_fallback = build_embedder(settings, http_sync), None
+        if settings.word_search_fallback_enabled:
+            # A pool of its own for the questions' shorter wait.
+            question_client = httpx2.Client(
+                timeout=question_timeout(settings),
+                transport=httpx2.HTTPTransport(retries=settings.http_connect_retries, limits=http_limits),
+            )
+            owned.push_async_callback(_close_client, question_client)
+            embedder = word_fallback = WordSearchFallback(
+                build_embedder(settings, question_client), settings)
         # Off-loop: LLM_TOKEN_COUNT_SOURCE=auto runs its warn-only startup count check here.
         tokenizer = await asyncio.to_thread(build_tokenizer, settings, http_sync)
         reranker = build_reranker(settings, http_sync)
@@ -1982,6 +2012,8 @@ class SearchResponse(BaseModel):
     request_id: str
     query_kind: str
     hits: list[EvidenceSearchHit]
+    # Present, and true, only when the question had no vector and its words alone were searched.
+    word_search_only: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @field_validator("hits", mode="before")
     @classmethod
@@ -2098,6 +2130,8 @@ class AnswerResponse(BaseModel):
     evidence_omitted: int = 0
     # Characters of the user's message left out to fit the model window (count only).
     message_omitted_chars: int = 0
+    # As on SearchResponse, for any search of the turn.
+    word_search_only: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class ChatRequest(BoundedRequestText):
@@ -2212,6 +2246,7 @@ class ChatCompletionsResponse(BaseModel):
     supplied_evidence: list[SuppliedExcerpt] = Field(default_factory=list)
     evidence_omitted: int = 0
     message_omitted_chars: int = 0
+    word_search_only: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class HealthzResponse(BaseModel):
@@ -2644,11 +2679,40 @@ _SERVING_BUILD_TOMBSTONED = (
 )
 
 
+async def _ping_embed() -> tuple[bool, bool]:
+    """(the embedding endpoint answered the ping, the agent can serve without it). The second is
+    true only with WORD_SEARCH_FALLBACK_ENABLED and an endpoint that is away: a question is then
+    searched by its words, and taking the pod out of service would leave nobody to do it. While a
+    slow failure is remembered the endpoint is not asked, so the probe answers at once."""
+    if word_fallback is not None and not word_fallback.may_ask():
+        return False, True
+    started = time.monotonic()
+    unavailable = False
+    try:
+        resp = await http.post(
+            f"{(settings.embed_base_url or '').rstrip('/')}/embeddings",
+            json={"model": settings.embed_model, "input": ["ping"]},
+            timeout=(settings.health_embed_timeout_s if word_fallback is None
+                     else question_timeout(settings)),
+            headers=bearer_auth_headers(settings.embed_api_key),
+        )
+        answered = resp.status_code == 200
+        unavailable = resp.status_code in UNAVAILABLE_STATUS
+    except Exception as exc:  # noqa: BLE001
+        answered, unavailable = False, is_unavailable(exc)
+        log.warning(json_log("healthz", "health", embed_error=error_type(exc)))
+    if word_fallback is None:
+        return answered, False
+    word_fallback.ended(started, unavailable=unavailable)
+    return answered, unavailable
+
+
 async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     """Readiness for GET /healthz: (body, status). Degraded is non-2xx since
     Kubernetes probes treat 200-399 as success; `empty` stays ready so deploy can precede ingest."""
     qdrant_ok = False
     embed_ok: bool | None = None
+    words_serve = False
     try:
         base = settings.qdrant_url.rstrip("/")
         # Pooled async client only (a sync GET would stall the loop); each scrape opens and closes
@@ -2667,17 +2731,7 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
         raise AppError(503, "qdrant_unready", "qdrant is not ready") from exc
 
     if settings.embed_base_url and settings.embed_model:
-        try:
-            resp = await http.post(
-                f"{settings.embed_base_url.rstrip('/')}/embeddings",
-                json={"model": settings.embed_model, "input": ["ping"]},
-                timeout=settings.health_embed_timeout_s,
-                headers=bearer_auth_headers(settings.embed_api_key),
-            )
-            embed_ok = resp.status_code == 200
-        except Exception as exc:  # noqa: BLE001
-            embed_ok = False
-            log.warning(json_log("healthz", "health", embed_error=error_type(exc)))
+        embed_ok, words_serve = await _ping_embed()
 
     # Uncached: probes must see an alias rollback or a degraded contract immediately.
     representation = "unknown"
@@ -2702,7 +2756,8 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     representation_ok = representation in ("compatible", "record_only_drift", "empty")
     status = (
         "ok"
-        if qdrant_ok and embed_ok is not False and representation_ok and rerank_ok is not False
+        if qdrant_ok and (embed_ok is not False or words_serve) and representation_ok
+        and rerank_ok is not False
         else "degraded"
     )
     return (
@@ -2776,6 +2831,7 @@ async def _search_response(req, response, owner):
             log.error(json_log(request_id, "search", error=error_type(exc)))
             raise AppError(502, "upstream_error", "retrieval failed") from exc
         root_span.set_attributes({"rag.query_kind": kind, "rag.hits": len(hits)})
+        limited = _limited_fields(timings)
         log.info(
             json_log(
                 request_id,
@@ -2786,13 +2842,14 @@ async def _search_response(req, response, owner):
                 qdrant_ms=timings.get("qdrant_ms"),
                 rerank_ms=timings.get("rerank_ms"),
                 elapsed_ms=int((time.monotonic() - started) * 1000),
+                **limited,
             )
         )
     timing_parts = _timing_parts(timings)
     if timing_parts:
         response.headers["Server-Timing"] = ", ".join(timing_parts)
     references = await _mint_references(request_id, generation, hits)
-    _record_endpoint(request, "search", "ok", started, query_class=kind, hits=len(hits))
+    _record_endpoint(request, "search", _answered_outcome(timings), started, query_class=kind, hits=len(hits))
     return SearchResponse(
         request_id=request_id,
         query_kind=kind,
@@ -2800,6 +2857,7 @@ async def _search_response(req, response, owner):
             EvidenceSearchHit(**hit.model_dump(), reference=references.get(hit.chunk_id))
             for hit in hits
         ],
+        **limited,
     )
 
 
@@ -3208,6 +3266,7 @@ def _answer_metadata(output: AnswerCoreOutput, *, hits: list | None = None) -> d
         "supplied_evidence": [e.model_dump() for e in output.supplied] if has_hits else [],
         "evidence_omitted": len(output.evidence.omitted_indices) if has_hits else 0,
         "message_omitted_chars": output.message_omitted_chars if has_hits else 0,
+        **_limited_fields(output.timings),
     }
 
 
@@ -3218,7 +3277,7 @@ def _record_no_hits(
     _record_endpoint(
         owner.request,
         endpoint,
-        "ok",
+        _answered_outcome(output.timings),
         owner.started,
         query_class=kind,
         hits=0,
@@ -3233,7 +3292,7 @@ def _record_answered(
     _record_endpoint(
         owner.request,
         endpoint,
-        "ok",
+        _answered_outcome(output.timings),
         owner.started,
         query_class=kind,
         hits=len(output.hits),
@@ -3358,7 +3417,7 @@ def _finish_answer(
             log.info(
                 json_log(
                     request_id, "answer", query_kind=kind, hits=0, rerank_ms=timings.get("rerank_ms"),
-                    **_identity_fields(facts),
+                    **_limited_fields(timings), **_identity_fields(facts),
                 )
             )
         _record_feedback(owner, facts, endpoint, output, fields)
@@ -3394,11 +3453,12 @@ def _answer_final_frames(
                 kind,
                 verification_state=output.verification_state,
                 script_review_required=output.script_review_required,
-            ),
+            ) | _limited_fields(timings),
         )
         return
 
-    final = {**output_final_payload(request_id, output, kind), **_stage_fields(owner)}
+    final = {**output_final_payload(request_id, output, kind), **_stage_fields(owner),
+             **_limited_fields(timings)}
     if cut_off := _cut_off_text(output):
         final["answer"] += cut_off
     _finish_answer(owner, facts, kind, timings, llm_model, output, stream=True)
@@ -3697,7 +3757,7 @@ def _chat_final_frames(
         root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
         _record_no_hits(owner, "chat", kind, output)
         log.info(json_log(request_id, "chat", query_kind=kind, hits=0, stream=True,
-                          **_identity_fields(facts)))
+                          **_limited_fields(timings), **_identity_fields(facts)))
         _record_feedback(owner, facts, "chat_stream", output, _with_image_fields(
             _output_log_fields(facts, output, kind, timings, owner.started, stream=True), images))
         yield format_openai_chunk(chat_id, llm_model, finish_reason="stop", extra=extra_meta)
@@ -4285,7 +4345,7 @@ async def _chat_response(
         with use_span(root_span, end_on_exit=False):
             root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
             log.info(json_log(request_id, "chat", query_kind=kind, hits=0,
-                              **_identity_fields(facts)))
+                              **_limited_fields(timings), **_identity_fields(facts)))
         _record_feedback(owner, facts, "chat", output, _with_image_fields(
             _output_log_fields(facts, output, kind, timings, started, stream=False), images))
         return _chat_json(images, ChatCompletionsResponse(

@@ -191,6 +191,9 @@ def _settings_group(label: str, answers: list[dict[str, Any]],
             # The record holds a null time when the rerank step did not run.
             "reranked": _outcome([_number(t["rerank_ms"]) is not None if "rerank_ms" in t else None
                                   for t in tele]),
+            # Only where a search had no question vector: other reports keep their shape.
+            **({"word_search_only": _outcome([bool(t.get("word_search_only")) for t in tele])}
+               if any(t.get("word_search_only") for t in tele) else {}),
         },
         "numeric": {key: _quantiles([v for t in tele if (v := _number(t.get(key))) is not None],
                                     GROUP_LOW_N) for key in _GROUP_NUMERIC_KEYS},

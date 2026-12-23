@@ -43,7 +43,8 @@ ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#
 Standalone `sh scripts/tools/run-task.sh airgap:deploy` only waits for workload readiness. The agent
 `/healthz` check covers Qdrant and embedding connectivity, the served
 generation's representation contract, **and** the rerank leg when
-`RERANK_ENABLED=true` (HTTP 503 for any non-servable state);
+`RERANK_ENABLED=true` (HTTP 503 for any non-servable state; with `WORD_SEARCH_FALLBACK_ENABLED=true` an
+unavailable embedding endpoint is `embed: false` with HTTP 200, [agent](agent.md#word-search-only));
 `/livez` is the process-only liveness probe. Kubelet probes reach the pod port
 directly. No Route reaches the agent (ADR-0018), so no anonymous external caller
 can trigger the `/healthz` Qdrant, embedding or serving-gate evaluation.
@@ -1933,7 +1934,7 @@ cannot schedule on one node — proven).
   never grant `anyuid`: the owning production values remove fixed IDs and
   actual `restricted-v2` admission is required.
 - Smoke needs only a namespace: it execs into the agent pod (no Route or
-  port-forward required), fails closed on degraded `/healthz`, treats empty
+  port-forward required), fails closed on degraded `/healthz` and on `embed: false`, treats empty
   search results as SKIP (infrastructure ready, corpus not ingested) rather
   than failure, and never touches `/v1/answer` (needs a reasoning model).
   With tracing on (the default) it also fails closed unless a `v1.search`

@@ -375,6 +375,9 @@ class Settings(BaseSettings):
     # text carries that heading's words more strongly (retrieve/query.py word_reader,
     # docs/retrieval.md section 7f).
     retrieve_heading_entries_enabled: bool = False
+    # A question whose vector cannot be had because the embedding endpoint is away is searched by
+    # its words alone, and the answer says so (agent/word_fallback.py, docs/retrieval.md section 7g).
+    word_search_fallback_enabled: bool = False
     # The phrase request's own time limit; on expiry the search is the ordinary one.
     retrieve_name_phrase_timeout_ms: int = Field(default=2000, ge=100, le=10000)
     ingest_text_phrase_index_enabled: bool = False
@@ -774,7 +777,8 @@ class Settings(BaseSettings):
     http_max_connections: int = Field(default=200, ge=10, le=2000)
     http_max_keepalive_connections: int = Field(default=100, ge=5, le=1000)
 
-    # A cold vLLM can take ~10 s to answer the embed ping.
+    # A cold vLLM can take ~10 s to answer the embed ping. With WORD_SEARCH_FALLBACK_ENABLED a
+    # question's own embed call waits no longer than the ping either.
     health_qdrant_timeout_s: float = 5.0
     health_embed_timeout_s: float = 10.0
     # The rerank probe is a real GPU call, so its outcome is cached for the TTL.

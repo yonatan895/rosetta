@@ -309,7 +309,8 @@ def test_search_scoped_request_and_full_structured_hits(agent):
         "/v1/search",
         Reply(
             body=SearchResponse(
-                request_id="r1", query_kind="message", hits=[h.model_dump() for h in (hit(1), hit(2, rerank_score=0.9))]
+                request_id="r1", query_kind="message", hits=[h.model_dump() for h in (hit(1), hit(2, rerank_score=0.9))],
+                word_search_only=True,
             ).model_dump(mode="json")
         ),
     )
@@ -330,6 +331,7 @@ def test_search_scoped_request_and_full_structured_hits(agent):
     assert h[0]["text"] == "IEA500I COMMAND REJECTED\nsecond line"
     code, out, _ = run(["search", "IEA500I", "--base-url", agent.url])
     assert code == 0 and "#1 [0.5000] SA22-7601 p.1" in out and "pdf_pages=1-2" in out
+    assert doc["data"]["word_search_only"] is True and "word_search_only: true" in out.splitlines()
     assert "   | second line" in out
     # Empty result is success; an unscoped request omits the filters.
     agent.on(
