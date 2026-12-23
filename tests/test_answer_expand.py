@@ -1336,7 +1336,8 @@ async def _near(corpus, labels, reader, *, vectors=(_ACROSS,), plan=None, **over
     held = iter(vectors if plan else [vectors])
 
     async def search(query, *, product, version, settings, limit=None):
-        return RetrievalResult([corpus.hit(label, 0.9 - 0.1 * n) for n, label in enumerate(labels)], "nl",
+        found = labels[:limit or settings.answer_hit_limit]
+        return RetrievalResult([corpus.hit(label, 0.9 - 0.1 * n) for n, label in enumerate(found)], "nl",
                                dict(TIMINGS), question_vectors=tuple(next(held)))
 
     root = _root()
@@ -1410,6 +1411,18 @@ async def test_a_follow_up_scores_against_the_vectors_of_both_its_searches(searc
                            vectors=searches, plan=SearchPlan("anchored", PLAIN_Q, "How is it stopped?"),
                            answer_near_tokens=130, answer_expand_enabled=False)
     assert _texts(found.hits[1:]) == added
+
+
+@pytest.mark.anyio
+async def test_an_identifier_question_given_to_selection_keeps_the_vectors_of_its_first_search():
+    """Selection searches again for more candidates; the question's vectors outlast that."""
+    corpus = Corpus().add([("A", [(n, n) for n in range(9)])], positioned=True)
+    found, attributes = await _near(
+        corpus, ["A#4", "A#6"], _ScoredStore(corpus, {"A#1": (.9, 0)}), vectors=[(_ACROSS,), (_ACROSS,)],
+        plan=SearchPlan("literal", IDENTIFIER_Q), answer_near_tokens=70, answer_expand_enabled=False,
+        answer_hit_limit=1, answer_select_identifiers_enabled=True)
+    assert attributes["rag.select_mode"] != "bypass"
+    assert _texts(found.hits) == ["A#4", "A#1"]
 
 
 @pytest.mark.anyio

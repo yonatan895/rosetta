@@ -3754,6 +3754,7 @@ output of validate and deploy, and every answer are unchanged.
   the hits, one small read per manual among them, one scoring request and reads of at most 32 texts, usually one or two and
   at worst 8 at 16 hits and 50 at 100, all within the Setting `evidence_timeout_s` (10 s, no operator key). A failure leaves the answer with its hits.
 - **A small window.** The hits keep their room at any value; what does not fit is left out, lowest score first.
+  In a chat a high value takes room from the older turns, as the reading window does.
 - **Trying it at a site.** Set `ANSWER_NEAR_TOKENS=6000`, run `airgap:validate` and `airgap:deploy`, and ask a
   question whose answer goes on past the passage found. `near_added` in the response says how many passages
   joined; at 0 the trace's `rag.near_reason` says why. Or compare it on generated questions with the hit limit and the
