@@ -77,6 +77,8 @@ SYSTEM_PROMPT_SPLUNK_EXTENSION: Final = (
     "not seen in that window, never that it is not used.\n"
     "3. The observation is not a manual excerpt: never list it in the 'Citations:' section and "
     "never present its content as coming from a manual.\n"
+    "4. When the outcome is truncated, more rows matched than are shown. Never give a total, or "
+    "say all or none, from the rows shown.\n"
 )
 
 # The parameter kinds of the data file: the planner's description and the closed grammar.

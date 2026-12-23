@@ -30,7 +30,6 @@ from rosetta.agent.prompt_frames import (
 from rosetta.agent.source_result import (
     Outcome,
     OutcomeText,
-    Shortfall,
     SourceResult,
     gateway_body,
     screened,
@@ -66,6 +65,8 @@ SYSTEM_PROMPT_GITLAB_EXTENSION: Final = (
     "log observation may hold only the end of the log.\n"
     "3. The observation is not a manual excerpt: never list it in the 'Citations:' section and "
     "never present its content as coming from a manual.\n"
+    "4. When the outcome is truncated, or a line says that part of a log was left out, never "
+    "conclude that something is absent from the file or log.\n"
 )
 
 TOOL_LINES: Final[Mapping[str, str]] = {
@@ -246,13 +247,6 @@ class GitLabObservation(SourceResult):
     # Where the read's own text lies in `body`, without the agent's cut line; None: all of it.
     text_span: tuple[int, int] | None = None
 
-    def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
-        """Also not whole: a job log with a line of the gateway's, which states the part of the
-        log it left out or did not read, while the outcome word reads `complete` (today's words,
-        which only the maintainer changes)."""
-        return SourceResult.shortfall(self, omitted_chars) or (
-            "held_back" if self.tool == READ_JOB_LOG and GATEWAY_LINE_RE.search(self.body) else None)
-
     def brought_text(self, omitted_chars: int = 0) -> bool:
         """Whether the read's own text, as far as it reaches the prompt (`omitted_chars` cut from
         a file's end or a log's start), holds a non-blank character: the agent's cut line
@@ -368,13 +362,15 @@ def cut_short(tool: str, target: str) -> GitLabObservation:
 
 def observation_from_result(tool: str, target: str, result: Mapping[str, Any]) -> GitLabObservation:
     """The observation of one gateway answer: the framed text, screened and capped at MAX_BYTES
-    at a line end, `truncated` when the gateway or the agent cut it."""
+    at a line end, `truncated` when the gateway or the agent cut it. In a job log a line of the
+    gateway's says so: it states the part it left out or did not read."""
     acquired = utc_now()
     body = (gateway_body(result) or ({}, ""))[0]
     if not isinstance(body.get("text"), str):
         return failed(tool, target, "upstream_error", acquired)
     shown = screened(body["text"])
-    cut = bool(body.get("truncated"))
+    cut = bool(body.get("truncated")) or (
+        tool == READ_JOB_LOG and GATEWAY_LINE_RE.search(shown) is not None)
     span = None
     if len(shown.encode("utf-8")) > MAX_BYTES:
         keep = len(shown.encode("utf-8")[:MAX_BYTES].decode("utf-8", errors="ignore"))

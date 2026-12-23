@@ -44,6 +44,7 @@ from rosetta.agent.prompt_frames import (
     neutralize_before,
     neutralize_frames,
 )
+from rosetta.agent.source_result import nothing_read
 from rosetta.agent.splunk_tool import SYSTEM_PROMPT_SPLUNK_EXTENSION, SplunkObservation
 from rosetta.agent.tokenizer import PromptWindowExceededError, estimate_tokens, proven_count
 from rosetta.agent.user_message import (
@@ -2014,7 +2015,10 @@ def _build_prompt(
     # the context, cut to its share of what fixed content and the previous turn leave.
     zos_omitted = 0
     zos_omitted_each: list[int] = []
-    zos_blocks = () if zos is None else (zos,) if isinstance(zos, ZosObservation) else tuple(zos)
+    reads = () if zos is None else (zos,) if isinstance(zos, ZosObservation) else tuple(zos)
+    zos_blocks = tuple(read for read in reads if read.has_content)
+    # The reads that brought nothing: one entry after the blocks, priced with the fixed content.
+    unread = [entry] if (entry := nothing_read(reads)) else []
     # Live evidence: the key on and an observation in the prompt (docs/agent.md#live-evidence).
     evidence = bool(zos_blocks) and settings is not None and settings.answer_observation_evidence_enabled
     if zos_blocks:
@@ -2042,7 +2046,8 @@ def _build_prompt(
                 - image_tokens
                 - estimate_tokens(
                     "\n".join(
-                        [system_content, *context_entries, QUESTION_LABEL, resolved_note, transcript]
+                        [system_content, *context_entries, *unread, QUESTION_LABEL, resolved_note,
+                         transcript]
                     )
                 )
                 - sum(estimate_tokens(m.content) for m in antecedent)
@@ -2062,6 +2067,7 @@ def _build_prompt(
             # the context's end must not complete a delimiter with that header's words.
             at = context_entries.index(splunk_entry)
             context_entries[at] = neutralize_before(splunk_entry, "\n\n" + context_entries[at + 1])
+    context_entries += unread
     message_text = query
     # Estimator under-pricing of the fitted message (0 within `query_max_chars`).
     message_drift = 0

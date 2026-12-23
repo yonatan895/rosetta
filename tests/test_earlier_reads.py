@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 
 import hypothesis
 import pytest
@@ -88,7 +89,8 @@ def _every_writer_line() -> list[tuple[object, int]]:
                          body="IEFPROC1  changed 2026/12/01 10:00  lines 12\n", members=3, dated=2)
     made += [(listing, 0), (ZosListing(target="SYS1.PROCLIB(IEF#*)", outcome="truncated", code="byte_cap",
                                        acquired_at=_AT, body="IEF#A     no statistics\n", members=9), 0),
-             (listing, 5), (live_state.cut_short("member_list", "Q.LIB(*)"), 0),
+             (listing, 5), (replace(listing, held_back=True), 0), (replace(listing, held_back=True), 5),
+             (live_state.cut_short("member_list", "Q.LIB(*)"), 0),
              (ZosListing(target="Q.LIB(A*)", outcome="denied", code="denied", acquired_at=_AT), 0)]
     rows = "a=1\nb=2\n"
     for target, days in (("failed-steps job=QBMPAY22 days=7", 7), ("jobs-by-dataset dataset=A.B.C days=1", 1),

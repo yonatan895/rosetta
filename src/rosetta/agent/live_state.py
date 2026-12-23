@@ -112,6 +112,9 @@ SYSTEM_PROMPT_ZOS_EXTENSION = (
     "excerpts.\n"
     "3. The observation is not a manual excerpt: never list it in the 'Citations:' section "
     "and never present its content as coming from a manual.\n"
+    "4. An observation whose outcome is truncated is only a part. Never conclude from it that "
+    "something does not exist, that a list is complete, or how many there are; say that only a "
+    "part was read.\n"
 )
 
 # fetch_live code -> (ADR-0003 outcome, fixed client text); unlisted codes read
@@ -185,7 +188,7 @@ class LiveResult:
     # Planned targets and the reply time (ADR-0003 decision 5); None without a call.
     targets: tuple[str, ...] = ()
     acquired_at: str | None = None
-    # A read's source stated that it returned only part of what was asked (`ZosObservation.held_back`).
+    # A read's source stated that it returned only part of what was asked (a job log's first and last lines).
     held_back: bool = False
 
 
@@ -555,13 +558,6 @@ class ZosObservation(SourceResult):
     byte_count: int = 0
     # Where the read's own text ends in `body` (`_source_end`); None: the whole body.
     source_end: int | None = None
-    # The bridge stated in its result that part is missing (a job log's first and last lines, a
-    # listing's unreadable rows) while the outcome word reads `complete`: today's words, which
-    # only the maintainer changes. `shortfall` states it.
-    held_back: bool = False
-
-    def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
-        return SourceResult.shortfall(self, omitted_chars) or ("held_back" if self.held_back else None)
 
     def brought_text(self, omitted_chars: int = 0) -> bool:
         """Whether the read's own text, as far as it reaches the prompt (`omitted_chars` cut
@@ -610,6 +606,8 @@ _LISTING_ROW_RE = re.compile(
     r"(?:  lines [0-9]+)?|no statistics)"
 )
 LISTING_NOT_SHOWN_LINE = "Members not shown: {n}. A longer prefix narrows the list."
+# Ends a listing's ledger line when the bridge could not read some rows of the directory.
+LISTING_UNREAD = "Some directory lines could not be read, so members may be missing."
 _LISTING_TRUNCATIONS = frozenset({"byte_cap", "line_cap"})
 
 
@@ -626,6 +624,11 @@ class ZosListing(ZosObservation):
 
     members: int = 0
     dated: int = 0
+    # The bridge could not read some rows of the directory.
+    held_back: bool = False
+
+    def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
+        return ZosObservation.shortfall(self, omitted_chars) or ("held_back" if self.held_back else None)
 
     def shown_rows(self, omitted_chars: int = 0) -> int:
         """The member rows of the text that reached a prompt: all of them, or those before the
@@ -645,10 +648,11 @@ class ZosListing(ZosObservation):
         if not self.has_content:
             return ZosObservation.ledger_line(self, omitted_chars)
         head = f"{ZOS_OBSERVATION_MARKER} {self.target}: member list read from z/OS{self._when}, outcome: "
+        unread = f" {LISTING_UNREAD}" if self.held_back else ""
         if self.final_outcome(omitted_chars) == "truncated":
             return (f"{head}truncated (members shown: {self.shown_rows(omitted_chars)}; more exist). "
-                    "Only part of the list was used.")
-        return f"{head}complete (members: {self.members}, with a changed date: {self.dated})."
+                    f"Only part of the list was used.{unread}")
+        return f"{head}complete (members: {self.members}, with a changed date: {self.dated}).{unread}"
 
     def fields(self, omitted_chars: int = 0) -> dict[str, Any]:
         """The response's `observations` entry: a read's, and the member rows it showed."""
@@ -670,8 +674,7 @@ def _observation(
     # The bridge screens (ADR-0012 D6); dropping control/bidi chars again keeps
     # the frame intact whatever a bridge build returned.
     body = screened(unframed)
-    # A job log's shortened window keeps today's word (`held_back`); any other stated cut is one.
-    cut = result.truncated or bridge_cut or (result.held_back and kind is not ZosJobLog)
+    cut = result.truncated or bridge_cut or result.held_back
     return kind(
         target=target,
         outcome="truncated" if cut else "complete",
@@ -680,7 +683,6 @@ def _observation(
         body=body,
         byte_count=len(body.encode("utf-8", errors="replace")),
         source_end=_source_end(body),
-        held_back=result.held_back,
     )
 
 

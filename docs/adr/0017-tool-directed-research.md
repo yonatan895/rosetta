@@ -39,6 +39,8 @@
   default stays 2 and the total 12. Marked "Amended 2026-12-22" in D2.
   **Amended 2026-12-22 (maintainer):** "Amendment: a failing search, a full
   source and a dead source" at the end of this record (S14 to S16).
+  **Amended 2026-12-23 (maintainer):** "Amendment: an incomplete read is no proof" at the
+  end of this record (S19).
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -161,6 +163,7 @@
   - **Identity, audit, streaming & grounding (D4–D7):** entry requires the mode's own Pipe-held secret (`TOOL_RESEARCH_PIPE_SECRET`) and a well-formed HMAC audit tag (using z/OS audit key when on, else `TOOL_RESEARCH_AUDIT_SECRET`); agent calls Splunk/GitLab gateways as `service:rag-agent`. Every streaming chat turn starts headers before first retrieval with keepalive comments and live start/end progress frames; observations remain untrusted data, never manual citations (`verification_state` unchanged), suppress feedback and `Answer reference:`, and appear in the agent-written ledger.
   - **Role-tiered capabilities (accepted 2026-12-03, T1–T11):** off until tiers are configured (ceiling 4 tiers); per-tier Pipe secrets, Open WebUI stored model grants + drift check, per-tier gateway profiles (`service:rag-agent/<tier>`), chat sharing refused, decoupled z/OS bridge option (T10).
   - **A step that made no call is planned again (D1, D2 amendment of 2026-12-19, accepted in principle by the maintainer):** behind `TOOL_RESEARCH_REPLAN_ENABLED` (off by default); once in a row, inside every bound; the planner is told each such step by the ledger's fixed sentence.
+  - **An incomplete read is no proof (amended 2026-12-23, S19):** the answer model is told of every read that brought nothing, and the models that a cut or failed read supports no "none", "all" or count.
 - **Still proposed (off by default; not yet accepted by the maintainer):**
   - **Live tools are permitted by group** (2026-12-22, built): `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS` replace D4's approved-role rule and the role tiers above ([amendment](#proposed-amendment-live-tools-are-permitted-by-group)).
   - `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` + `ANSWER_OBSERVATION_EVIDENCE_ENABLED` (2026-12-16): explore and answer from live observations without manual excerpts (D1, D2, D7).
@@ -2187,3 +2190,61 @@ have to be about 101 s; neither default is changed here.
 - Skipping a source after some failures, with one trial call: a rule with a state
   of its own, which loses reads that would have answered. The connection limit
   takes most of the cost of a dead source without it.
+
+## Amendment: an incomplete read is no proof
+
+- Date: 2026-12-23
+- Status: accepted by the maintainer on 2026-12-23 ("yes", relayed by the
+  coordinating session), each text below word for word.
+
+### Why
+
+A read that was cut, or that failed, could end as "there is none", "these are
+all" or a count. The ledger told the user; the models were told only in part.
+The answer model did not learn of a failed read at all, on a tool-research
+turn or on an ordinary turn with its one z/OS read, and a job log shortened
+by its bridge or gateway read `complete`.
+
+### Decision (S19)
+
+A result that is not whole supports neither "none" nor "all" nor a count, and the models
+are told so in these words, wherever the case can arise:
+
+- A z/OS or GitLab job log whose source left a part out is `truncated`, with the
+  ledger's existing "Only part of the text was used."
+- A listing's ledger line ends with "Some directory lines could not be read, so members
+  may be missing." when the bridge left out lines of the directory.
+- Rule 4 of the z/OS protocol: "An observation whose outcome is truncated is only a
+  part. Never conclude from it that something does not exist, that a list is complete, or
+  how many there are; say that only a part was read."
+- Rule 4 of the Splunk protocol: "When the outcome is truncated, more rows matched than
+  are shown. Never give a total, or say all or none, from the rows shown."
+- Rule 4 of the GitLab protocol: "When the outcome is truncated, or a line says that part
+  of a log was left out, never conclude that something is absent from the file or log."
+- The answer prompt, after the observations: "Reads that brought nothing: <their ledger lines>
+  They show nothing about the site: never take one as proof that something does
+  not exist or did not happen." On ordinary turns too.
+- The planning prompt: "A read that was cut, failed or timed out does not show that
+  something is absent; when the question needs the rest, ask for a narrower read."
+- The `job_status` tool line: "The list may leave out jobs, so it never shows that no other job
+  exists." JES can cap its list, and the bridge does not detect it.
+- The `manuals_search` tool line: "It returns the best matches, never every match."
+
+### Guarantee
+
+- G5: the entry of reads that brought nothing holds no text of a source or an error, only
+  ledger lines: fixed words and a target of its source's grammar (or a refused name the user
+  typed, at most 64 printable ASCII characters). It passes the shared neutraliser. A
+  failed GitLab read names no project or path, as in the ledger.
+- The texts are advice to a model, not a check: nothing in code refuses an answer
+  that ignores them. Their effect on answers is not measured.
+- A turn that reads no source, with tool research off, keeps every byte of its prompt.
+
+### Alternatives
+
+The build's own, no ruling:
+
+- A site key: not built. A switch would leave a site on the behaviour this corrects, and
+  the qualification would have to cover both.
+- A check of the finished answer for "none" or "all": not built. No reliable test
+  tells a claim about the site from one about the manuals.

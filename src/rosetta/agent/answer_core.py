@@ -708,10 +708,9 @@ async def _prepare_prompt(
     # their exact keyword set. SPL takes precedence over coding.
     mode_kw: dict[str, Any] = {"spl": True} if spl else ({"coding": True} if coding else {})
     if input_data.tool_ledger is not None:
-        with_text = tuple(o for o in input_data.tool_ledger.observations if o.has_content)
-        if with_text:
-            mode_kw = {**mode_kw, "zos": with_text}
-    elif input_data.zos is not None and input_data.zos.has_content:
+        if input_data.tool_ledger.observations:
+            mode_kw = {**mode_kw, "zos": input_data.tool_ledger.observations}
+    elif input_data.zos is not None:
         mode_kw = {**mode_kw, "zos": input_data.zos}
     max_context = (
         settings.prompt_max_context_chars_complex

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal
 
@@ -151,6 +151,9 @@ class SourceResult:
         """The fixed text of a call that brought nothing."""
         return self._TEXTS.get(self.code or "", self._TEXTS["upstream_error"])[1]
 
+    def ledger_line(self, omitted_chars: int = 0) -> str:
+        raise NotImplementedError
+
     def _frame_facts(self) -> str:
         raise NotImplementedError
 
@@ -208,3 +211,15 @@ class SourceResult:
             "outcome": outcome, "code": self.code, "truncated": outcome == "truncated",
             "bytes": self.byte_count,
         }
+
+
+def nothing_read(results: Iterable[SourceResult]) -> str:
+    """The answer prompt's statement of the calls among `results` that brought nothing, "" when
+    every one was answered. Each is its own ledger line, so the model is told no more than the
+    user reads: fixed words and a target of the source's grammar, never a source's text."""
+    lines = [result.ledger_line() for result in results if not result.has_content]
+    if not lines:
+        return ""
+    return neutralize_frames(
+        f"Reads that brought nothing: {' '.join(lines)} They show nothing about the site: never take "
+        "one as proof that something does not exist or did not happen.")

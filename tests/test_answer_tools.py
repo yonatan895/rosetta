@@ -836,10 +836,11 @@ def test_no_source_text_opens_or_closes_any_frame_of_the_answer_prompt():
             [ChatMessage(role="user", content="Explain LFAREA")], [hit], settings=settings,
             splunk_context=f"host=SYSA\n{text}", images=images,
             zos=(_obs("SYS1.PARMLIB(IEASYS00)", f"LFAREA=2G\n{text}"), _splunk_obs(f"PAY#01 S1\n{text}"),
-                 _gitlab_obs(f"LFAREA: 2G\n{text}")),
+                 _gitlab_obs(f"LFAREA: 2G\n{text}"), _obs(f"A.B{text}", outcome="denied", code="invalid_request")),
         ).messages
 
     ordinary = build("")
+    assert ordinary[0].content.count("outcome is truncated") == 3  # one rule for each source
     assert _frames(ordinary) == ["zos", "splunk", "gitlab", "excerpt"]
     for form in _FORMS:
         assert _frames(build(_forged(*_EVERY, form=form))) == _frames(ordinary), form
@@ -1082,6 +1083,12 @@ def test_observations_share_one_window_share_in_acquisition_order():
     assert both.zos_omitted_each[0] == one.zos_omitted_chars  # the first read's cut is unchanged
     kept = [len(big) - omitted for omitted in both.zos_omitted_each]
     assert kept[0] > 0 and kept[1] < 100  # the share was spent by the first read
+    # A read that brought nothing is stated after the blocks, takes its room from them and has no cut.
+    gone = _obs("GONE.DATA", outcome="not_found", code="not_found")
+    failed = build((gone, first, gone))
+    after = failed.messages[-1].content.split("--- END UNTRUSTED Z/OS OBSERVATION ---\n\n")[1]
+    assert after.startswith("Reads that brought nothing: z/OS read of GONE.DATA not used")
+    assert len(failed.zos_omitted_each) == 1 and failed.zos_omitted_each[0] > one.zos_omitted_chars
     small = build((_obs("A.B(ONE)", "X=1\n"), _obs("A.B(TWO)", "Y=2\n")))
     assert small.zos_omitted_each == (0, 0)
     assert "X=1\n" in small.messages[-1].content and "Y=2\n" in small.messages[-1].content
@@ -1853,7 +1860,8 @@ _SEARCH_LINE = (
     "- manuals_search: searches the IBM manuals once more, in the scope of the question, "
     'with one query you write. Arguments: {"query": "<concise search query>"}. Use it for '
     "a message ID, parameter, control block or component named in an excerpt or an "
-    "observation and not covered by the excerpts. No filters, scope or other keys."
+    "observation and not covered by the excerpts. No filters, scope or other keys. It returns the best "
+    "matches, never every match."
 )
 
 
@@ -1959,8 +1967,6 @@ async def test_at_the_search_ceiling_the_search_is_not_offered_and_a_read_is_sti
     assert [_tools_section(prompt) for prompt in prompts] == [
         f"Tools:\n{_READ_LINE}\n{_SEARCH_LINE}", f"Tools:\n{_READ_LINE}\n{_SEARCH_LINE}",
         f"Tools:\n{_READ_LINE}", f"Tools:\n{_READ_LINE}"]
-    made = "".join(f"{index}. {_SEARCH_PLANNED.format(1, 1)}\n" for index in (1, 2))
-    assert f"Reads already made (do not repeat one):\n{made}\n" in prompts[2][1].content  # type: ignore[index]
     assert prompts[2] == answer_tools.build_plan_messages(
         searched=("What is LFAREA?",), catalogue=_CATALOGUE, observations=[],
         hits=[_hit(), *ledger.added], searches=ledger.searches)
@@ -1987,9 +1993,6 @@ async def test_at_a_source_ceiling_its_tool_is_not_offered_and_a_search_is_still
     assert [_tools_section(prompt) for prompt in prompts] == [
         f"Tools:\n{_READ_LINE}\n{_SEARCH_LINE}", f"Tools:\n{_READ_LINE}\n{_SEARCH_LINE}",
         f"Tools:\n{_SEARCH_LINE}", f"Tools:\n{_SEARCH_LINE}"]
-    assert ("Reads already made (do not repeat one):\n1. [z/OS observation] SYS1.DATA.N1: "
-            in prompts[2][1].content)  # type: ignore[index]
-    assert "\n2. [z/OS observation] SYS1.DATA.N2: " in prompts[2][1].content  # type: ignore[index]
     assert prompts[2] == answer_tools.build_plan_messages(
         searched=("What is LFAREA?",), catalogue=("manuals_search",),
         observations=ledger.observations, hits=[_hit()])
@@ -2260,35 +2263,20 @@ def test_a_search_line_counts_its_own_new_hits_that_are_in_the_answer_prompt():
 
 
 def test_the_planning_prompt_states_a_search_in_the_bytes_it_had_before_the_packed_count():
-    """The digest was taken before the answer's ledger line gained the count of excerpts in
-    the answer prompt: a planning prompt is built before packing, and its bytes are fixed."""
+    """A planning prompt is built before packing: its bytes are fixed, and none states the count
+    of excerpts in the answer prompt."""
     messages = answer_tools.build_plan_messages(
         searched=("earlier question", "What is LFAREA?"), catalogue=_BOTH,
-        observations=[_obs("SYS1.PARMLIB(IEASYS00)")],
+        observations=[_obs("SYS1.PARMLIB(IEASYS00)"),
+                      _obs("GONE.DATA(MEMBER)", outcome="not_found", code="not_found")],
         hits=[_hit("h1"), _hit("h2", "second excerpt")],
         searches=[answer_tools.ManualsSearch(0, "complete", hits=5, new_hits=3),
                   answer_tools.ManualsSearch(1, "unavailable")],
     )
     blob = "\x1e".join(f"{m.role}\x1f{m.content}" for m in messages)
-    assert len(blob) == 2219
     assert hashlib.sha256(blob.encode()).hexdigest() == (
-        "58fa3cf63d9315ee75d30151055413e271c0ea4fd1cdbcd788191bb70aadc93a")
+        "7bc76eb9fb2e8a99249ada6ea9fb64b01a70f951a3d4078b60b163a38bbc4d81")
     assert f"\n1. {_SEARCH_PLANNED.format(5, 3)}\n" in blob and "in the answer" not in blob
-
-
-def test_a_catalogue_without_the_search_keeps_the_planning_prompt_bytes():
-    """The digest was taken from the planning prompt before the search action existed."""
-    messages = answer_tools.build_plan_messages(
-        searched=("earlier question", "What is LFAREA?"), catalogue=_CATALOGUE,
-        observations=[_obs("SYS1.PARMLIB(IEASYS00)"),
-                      _obs("GONE.DATA(MEMBER)", outcome="not_found", code="not_found")],
-        hits=[_hit("h1"), _hit("h2", "second excerpt")],
-    )
-    blob = "\x1e".join(f"{m.role}\x1f{m.content}" for m in messages)
-    assert len(blob) == 1821
-    assert hashlib.sha256(blob.encode()).hexdigest() == (
-        "a7ce9607b3fa4eddd8be742fad7a6320cd356124d00a3b180b013aa56d7cce85")
-    assert "manuals_search" not in blob and "Follow-up search" not in blob
 
 
 async def test_the_planning_prompt_offers_the_search_and_shows_what_it_brought():
@@ -2297,12 +2285,7 @@ async def test_the_planning_prompt_offers_the_search_and_shows_what_it_brought()
     assert first[0].content == answer_tools.PLAN_SYSTEM_PROMPT
     tools = first[1].content.split("Tools:\n")[1].split("\n\n")[0].split("\n")
     assert [line.split(":")[0] for line in tools] == ["- dataset_read", "- manuals_search"]
-    assert tools[1] == (
-        "- manuals_search: searches the IBM manuals once more, in the scope of the question, "
-        'with one query you write. Arguments: {"query": "<concise search query>"}. Use it for '
-        "a message ID, parameter, control block or component named in an excerpt or an "
-        "observation and not covered by the excerpts. No filters, scope or other keys."
-    )
+    assert tools[1] == _SEARCH_LINE
     # After a search the planning prompt states it among the calls made, with its counts and
     # never its query, and shows the heads of what it added while the fixed excerpt count has
     # room.
@@ -3693,10 +3676,11 @@ def test_a_permitted_job_call_is_its_canonical_target_and_reaches_the_bridge_exa
                                   _jes_config(max_bytes=4096), connect)
     assert reply["result"]["isError"] is False
     assert [c for f in fakes for c in f.commands if c.startswith(("LIST", "RETR"))] == commands
-    # A log the bridge cut to its first and last lines states it, though its word reads complete.
+    # A log the bridge cut to its first and last lines is a part of the log.
     obs = live_state.read_named_job(_settings(), SimpleNamespace(call_tool=lambda *a, **k: reply["result"]),
                                     "r", tool, target, "t", step=1)
-    assert (obs.outcome, obs.shortfall()) == ("complete", "held_back" if "spool" in tool else None)
+    assert (obs.outcome, obs.shortfall()) == (
+        ("truncated", "byte_limit") if "spool" in tool else ("complete", None))
 
 
 @pytest.mark.parametrize(("tool", "args"), [
@@ -4087,6 +4071,8 @@ def test_a_listing_brings_text_only_with_a_member_row():
     assert empty.brought_text() is False
     unread = _listing_from_bridge((), left_out=3, lines_read=3)
     assert unread.brought_text() is False and (unread.outcome, unread.shortfall()) == ("complete", "held_back")
+    assert unread.ledger_line().endswith(
+        "with a changed date: 0). Some directory lines could not be read, so members may be missing.")
     assert _listing_from_bridge((), stopped=True, lines_read=9).brought_text() is False
     one = _listing_from_bridge((MemberRow("IEASYS03", "2026/12/01 10:15", 120),))
     assert one.brought_text() is True and one.shown_rows() == 1
@@ -4123,7 +4109,7 @@ def test_a_blank_job_log_brings_no_text_whatever_lines_the_gateway_adds(log, com
     obs = _job_log(log, complete=complete)
     assert obs.has_content and all(line.partition("{")[0] in obs.body for line in lines)
     assert obs.brought_text() is False
-    assert (obs.outcome, obs.shortfall()) == ("complete", "held_back")
+    assert (obs.outcome, obs.shortfall()) == ("truncated", "byte_limit")
     # Nor does a cut of the prompt that keeps only part of the gateway's last line.
     for budget in range(1, 21):
         _, omitted = obs.prompt_block(budget)
