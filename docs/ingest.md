@@ -1031,7 +1031,8 @@ for citations and filters.
   that starts or ends an edge line and lies as far from the page's place in the file as on at
   least half of the document's pages (and at least 5). A page that does not show its own
   number has none, a chunk has one only when all its pages do, and a document with two such
-  countings, roman folios or folios like `2-14` has none. Citations do not show it yet. A rule prefix
+  countings, roman folios or folios like `2-14` has none. A citation names it beside the PDF page
+  where the two differ ([both pages](retrieval.md#both-pages)). A rule prefix
   written as a PDF hex string comes back verbatim (`<FEFF0033002D>1`) and is
   decoded to the printed label (`3-1`): UTF-16BE after the `FEFF`
   byte-order mark, or an even-length string that decodes to printable ASCII.
@@ -1350,8 +1351,8 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   differs from the version in the embedded header ([release](#document-release)), empty when that
   header has none; whoever rebuilds the embedded string from a payload reads it through
   `embed_text.embedded_version` ([dense reuse](#dense-reuse)'s guard does). `edition` (§2) and
-  `printed_page` (§4) are there when they were read. None of the three is indexed,
-  embedded or shown. Structured chunks (code/table/SYSIN) add an
+  `printed_page` (§4) are there when they were read. None of the three is indexed
+  or embedded, and only `printed_page` is shown, in citations. Structured chunks (code/table/SYSIN) add an
   optional `units` list of `[start, end, kind]` atomic/prose spans over the
   stripped text for prompt packing — additive and unindexed;
   prose chunks omit the key, so their payloads are byte-identical to before.

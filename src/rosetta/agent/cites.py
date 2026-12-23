@@ -11,7 +11,7 @@ import string
 from collections.abc import Callable
 from collections.abc import Set as AbstractSet
 
-# docno, title, heading path, page (printed label or `PDF n[–m]`)
+# docno, title, heading path, page (printed label, `PDF n[–m]` or `n[–m] (PDF page n[–m])`)
 CITATION_LINE_RE = re.compile(
     r"^\s*(?P<doc_id>[A-Z]{2,4}\d{2}-\d{4}(?:-\d{2})?)\s+(?P<title>.+?),\s+"
     r"(?P<heading>.+?),\s+p\.\s+(?P<page>.+?)\s*$"
@@ -95,7 +95,11 @@ def normalize_citation_line(line: str) -> str:
         if candidate.startswith("<") and candidate.endswith(">"):
             candidate = candidate[1:-1].strip()
         if candidate.startswith("(") and candidate.endswith(")"):
-            candidate = candidate[1:-1].strip()
+            # "(2) Guide ..., p. 25 (PDF page 47)" is not wrapped: its first parenthesis closes
+            # before the next one opens.
+            opens, closes = candidate.find("(", 1), candidate.find(")")
+            if closes == len(candidate) - 1 or -1 < opens < closes:
+                candidate = candidate[1:-1].strip()
         if candidate == before:
             break
     return candidate
@@ -107,12 +111,20 @@ _normalize_citation_line = normalize_citation_line
 DASH_FORMS = dict.fromkeys(
     map(ord, "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"), "-")
 _CITE_EDGE = string.whitespace + "\xa0.,;:"
+# The two forms of a cite that name a PDF page (retrieve.query.format_citation), dash forms
+# already read as one.
+_PDF_PAGE_RE = re.compile(
+    r"(?P<lead>.*, p\. )(?:(?P<printed>[0-9-]+) \(PDF page (?P<pdf>[0-9-]+)\)|PDF (?P<only>[0-9-]+))")
 
 
 def supplied_matcher(allowed: AbstractSet[str]) -> Callable[[str], str | None]:
     """The supplied citation a listed one stands for, else None: the same string, or the only
     supplied citation it equals once dash forms, surrounding white space and closing punctuation
-    are set aside. Two such citations, or any other difference, match nothing."""
+    are set aside. Two such citations, or any other difference, match nothing.
+
+    A supplied citation that names both pages, `p. 25 (PDF page 47)`, is also meant by either page
+    alone (`p. 25`, `p. 47`, `p. PDF 47`) and by both written another way, unless that text can
+    mean another supplied citation of the same document, title and heading too."""
 
     def form(cite: str) -> str:
         return cite.strip().rstrip(_CITE_EDGE).translate(DASH_FORMS)
@@ -121,6 +133,18 @@ def supplied_matcher(allowed: AbstractSet[str]) -> Callable[[str], str | None]:
     for cite in allowed:
         key = form(cite)
         by_form[key] = None if key in by_form else cite
+    meant: dict[str, set[str | None]] = {}  # None: a citation the short form is refused for
+    for key, supplied in by_form.items():
+        if (m := _PDF_PAGE_RE.fullmatch(key)) is None:
+            continue
+        if m["only"]:
+            meant.setdefault(m["lead"] + m["only"], set()).add(None)
+            continue
+        printed, pdf = m["printed"], m["pdf"]
+        for page in (printed, pdf, f"PDF {pdf}", f"{printed} (PDF {pdf})", f"{printed}, PDF page {pdf}"):
+            meant.setdefault(m["lead"] + page, set()).add(supplied)
+    for key, cites in meant.items():
+        by_form.setdefault(key, cites.pop() if len(cites) == 1 else None)
 
     def match(candidate: str) -> str | None:
         if candidate in allowed:

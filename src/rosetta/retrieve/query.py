@@ -97,6 +97,8 @@ RETRIEVE_PAYLOAD_FIELDS: tuple[str, ...] = (
     # diversification page key.
     "page_start",
     "page_end",
+    # The number the pages print (docs/ingest.md#printed-page): read only for the citation.
+    "printed_page",
 )
 # The stored header fields the currency line reads (docs/agent.md, "The currency line"). They
 # are asked for only with ANSWER_CURRENCY_LINE_ENABLED, so without it every Qdrant request is
@@ -152,14 +154,15 @@ def clean_cite_field(value: str, limit: int) -> str:
 def plain_page_label(value: str) -> str:
     """The stored printed label when it is one plain location, else "" (the
     cite then names the physical PDF page). A label that is over the bound
-    or carries a comma, a page designation or a doc number could fabricate a
-    second location in the cite, so it is never cited (issue #998)."""
+    or carries a comma, a page designation, the words "PDF page" or a doc number
+    could fabricate a second location in the cite, so it is never cited (issue #998)."""
     label = clean_cite_field(value, CITE_LABEL_MAX_CHARS + 1)
     if (
         len(label) > CITE_LABEL_MAX_CHARS
         or "," in label
         or "\uff0c" in label
         or _CITE_PAGE_MARK_RE.search(label)
+        or "pdf page" in label.casefold()
         or _CITE_DOCNO_RE.search(label)
     ):
         return ""
@@ -180,6 +183,10 @@ def _cite_part(text: str, doc_id: str) -> str:
     return " ".join(text.split()).strip(" ,\uff0c")
 
 
+# What ingest stores as printed_page; any other text is not read as a page number.
+_PRINTED_PAGE_RE = re.compile(r"[0-9]{1,4}(?:\N{EN DASH}[0-9]{1,4})?")
+
+
 def format_citation(
     doc_id: str,
     title: str,
@@ -187,6 +194,7 @@ def format_citation(
     page_label: str,
     page_start: int | None = None,
     page_end: int | None = None,
+    printed_page: str = "",
 ) -> str:
     """SA22-7592-05 z/OS MVS Init..., IEASYSxx > LFAREA, p. 1-17
 
@@ -194,8 +202,10 @@ def format_citation(
     on LLM output. A printed label range wins when ingest stored one (every
     page in the span labeled). Otherwise the physical PDF span is cited as
     `p. PDF n` / `p. PDF n–m` (1-based, issue #271): a location an engineer
-    can open in the retained PDF, never a guessed printed folio. Legacy
-    points without a physical page keep the page-less form.
+    can open in the retained PDF, never a guessed printed folio. Where that
+    PDF page would be all the cite says (also as a label that only repeats it)
+    and the pages print another number, it names both: `p. 25 (PDF page 47)`.
+    Legacy points without a physical page keep the page-less form.
 
     Title, heading and label are sanitized and bounded here (issue #998), so
     every cite is one line with exactly one doc number and at most one page
@@ -205,12 +215,24 @@ def format_citation(
     page_label = plain_page_label(page_label)
     parts = [f"{doc_id} {title}".strip(), heading_path]
     cite = ", ".join(p for p in parts if p)
-    if page_label:
-        cite += f", p. {page_label}"
-    elif page_start is not None:
+    pdf_page = ""
+    if page_start is not None:
         first = page_start + 1
         last = (page_end if page_end is not None and page_end >= page_start else page_start) + 1
-        cite += f", p. PDF {first}" if first == last else f", p. PDF {first}\u2013{last}"
+        pdf_page = f"{first}" if first == last else f"{first}\N{EN DASH}{last}"
+    if (
+        pdf_page
+        and page_label in ("", pdf_page)
+        and printed_page != pdf_page
+        and _PRINTED_PAGE_RE.fullmatch(printed_page)
+        # A number for each end of the span, or one for its one page.
+        and ("\N{EN DASH}" in printed_page) == ("\N{EN DASH}" in pdf_page)
+    ):
+        return f"{cite}, p. {printed_page} (PDF page {pdf_page})"
+    if page_label:
+        cite += f", p. {page_label}"
+    elif pdf_page:
+        cite += f", p. PDF {pdf_page}"
     return cite
 
 
@@ -365,7 +387,8 @@ def hit_from_payload(chunk_id: str, payload: dict[str, Any], score: float) -> Se
     hit = SearchHit(
         chunk_id=chunk_id,
         score=score,
-        cite=format_citation(doc_id, title, heading, page_label, page_start, page_end),
+        cite=format_citation(doc_id, title, heading, page_label, page_start, page_end,
+                             str(payload.get("printed_page") or "")),
         heading=heading,
         text=str(payload.get("text") or ""),
         doc_id=doc_id,

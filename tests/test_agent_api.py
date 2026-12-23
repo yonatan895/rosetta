@@ -1548,6 +1548,8 @@ def test_parse_answer_shape_and_rejected_attempt_telemetry():
 
 _LISTED = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1–6"
 _LISTED_OTHER = "SA22-0000-00 Synthetic Reference, Chapter 3 > IEA501I, p. 7"
+_AT = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. "
+_PRINTED = _AT + "25 (PDF page 47)"
 
 
 @pytest.mark.parametrize("section, supplied, validated, repaired, unmapped", [
@@ -1560,6 +1562,23 @@ _LISTED_OTHER = "SA22-0000-00 Synthetic Reference, Chapter 3 > IEA501I, p. 7"
                  [_LISTED, _LISTED.replace("–", "-")], [], 0, 1, id="two-candidates"),
     pytest.param("Citations:\n- " + _LISTED.replace("IEA500I", "iea500i"), [_LISTED], [], 0, 1,
                  id="any-other-difference"),
+    pytest.param(f"Citations:\n- {_AT}PDF 47", [_PRINTED], [_PRINTED], 1, 0, id="pdf-page-only"),
+    pytest.param(f"Citations:\n- {_AT}47-48.", [_AT + "25–26 (PDF page 47–48)"], [_AT + "25–26 (PDF page 47–48)"],
+                 1, 0, id="pdf-label-range"),
+    pytest.param(f"Citations:\n({_PRINTED})", [_PRINTED], [_PRINTED], 0, 0, id="both-pages-in-parentheses"),
+    pytest.param(f"Citations:\n- {_AT}25", [_PRINTED], [_PRINTED], 1, 0, id="printed-page-only"),
+    pytest.param(f"Citations:\n- {_AT}25-26", [_AT + "25–26 (PDF page 47–48)"], [_AT + "25–26 (PDF page 47–48)"],
+                 1, 0, id="printed-range-only"),
+    pytest.param(f"Citations:\n- {_AT}25", [_AT + "25–26 (PDF page 47–48)"], [], 0, 1, id="one-end-of-a-range"),
+    pytest.param(f"Citations:\n- {_AT}25 (PDF 47)\n- {_AT}25, PDF page 47\n- {_AT}25", [_PRINTED], [_PRINTED], 3, 0,
+                 id="other-forms-once"),
+    # 47 is a page of each of the two passages, 25 of one; then 25 is the other's PDF page.
+    pytest.param(f"Citations:\n- {_AT}25\n- {_AT}47", [_PRINTED, _AT + "47 (PDF page 69)"], [_PRINTED], 1, 1,
+                 id="a-page-of-each"),
+    pytest.param(f"Citations:\n- {_AT}25", [_PRINTED, _AT + "PDF 25"], [], 0, 1, id="another-passages-pdf-page"),
+    pytest.param(f"Citations:\n- {_AT}25\n- {_AT}PDF 47", [_PRINTED, _AT + "25 (PDF page 90)", _AT + "26 (PDF page 47)"],
+                 [], 0, 2, id="a-page-two-passages-share"),
+    pytest.param(f"Citations:\n- {_AT}47.", [_PRINTED, _AT + "47"], [_AT + "47"], 1, 0, id="supplied-as-written"),
 ])
 def test_a_listed_citation_counts_as_the_only_supplied_one_it_can_mean(
         section, supplied, validated, repaired, unmapped):
@@ -4541,6 +4560,7 @@ _SUPPLIED_CITES = (
     "DOC1 Stem Guide, Intro > Part, p. 4",  # filename-stem doc id (make_evidence names entry 1 DOC1)
     "SA22-7592-05 z/OS MVS Initialization and Tuning Reference, IEASYSxx > LFAREA, p. 1-17",
     "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. PDF 4\u20135",
+    "(2) Guide Widget Guide, Intro (Part 1), p. 25 (PDF page 47)",  # a file stem that opens with a parenthesis
 )
 _FABRICATED_CITES = (
     "SA22-9999-99 Fake Title, A > B, p. 3",

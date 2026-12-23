@@ -644,9 +644,11 @@ def test_each_composed_coverage_form(draft, line):
 @pytest.mark.parametrize(("answer", "carried", "dropped"), [
     (("A.\n\n**Citations:**\n- SA22-0000-00 Guide, Ch 2 > X, p. 1-6\n- not a citation line\n\n"
       "Answer reference: `0123456789ab`"), ("SA22-0000-00 Guide, Ch 2 > X, p. 1-6",), 1),
+    ("A.\n\n**Citations:**\n- SA22-0000-00 Guide, Ch 2 > X, p. 25 (PDF page 47)",
+     ("SA22-0000-00 Guide, Ch 2 > X, p. 25 (PDF page 47)",), 0),
     ("A.\n\n```\n**Citations:**\n- SA22-0000-00 Guide, Ch 2 > X, p. 1-6\n```", (), 0),
     ("A.\n\n**Citations:**\n- SA22-0000-00 Guide, Ch 2 > X, p. 1-6\n\nMore prose.", (), 0),
-], ids=["validated-section", "fenced", "not-ending-the-answer"])
+], ids=["validated-section", "printed-and-pdf-page", "fenced", "not-ending-the-answer"])
 def test_only_the_validated_section_is_carried_and_each_line_is_rechecked(answer, carried, dropped):
     draft = state_of_play.plan([ChatMessage(role="user", content="q"),
                                 ChatMessage(role="assistant", content=answer),
