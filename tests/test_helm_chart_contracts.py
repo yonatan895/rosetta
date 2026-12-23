@@ -2807,6 +2807,8 @@ def test_openobserve_backend_contract():
     for probe in ("readinessProbe", "livenessProbe"):
         assert c[probe]["httpGet"] == {"path": "/healthz", "port": "http"}
     assert c["livenessProbe"]["failureThreshold"] >= 3
+    # ADR-0006 G6: v1.2.0 reached 933 MiB at the former limit of 1 GiB.
+    assert c["resources"] == {"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"cpu": "1", "memory": "2Gi"}}
     env = {e["name"]: e for e in c["env"]}
     assert {n: e["value"] for n, e in env.items() if "value" in e} == {
         "ZO_LOCAL_MODE": "true",

@@ -776,6 +776,8 @@ Compatibility and lifecycle decisions:
   (requests 50m/128Mi, limits 500m/512Mi) are not measured yet.
   `ZOS_READ_ENABLED=true` adds one such pod (`rag-mcp-ftp`, 1 replica) to
   the namespace quota, with no surge pod: its Deployment uses `Recreate`.
+  The bundled OpenObserve is one pod with fixed sizes (requests 100m/256Mi, limits 1 CPU/2Gi, no
+  operator key; [ADR-0006](adr/0006-openobserve-traces-metrics-backend.md), G6), also with no surge pod (`Recreate`).
   The ingest Job adds one pod (`INGEST_*` keys above; defaults requests
   4 CPU/8Gi, limits 16 CPU/32Gi) while `airgap:ingest` runs: corpus
   additions and maintenance runs (re-ingest, retirement), never during the
@@ -2744,12 +2746,16 @@ and the image check. Before you deploy that release, stop OpenObserve and give i
 **Copy the volume before the upgrade** (optional; only to keep traces and metrics for a way back). Run it on the bastion in the
 running release's workspace, right before the new release's `airgap:deploy`. The pod uses the agent image, which has Python but no
 `tar`. While OpenObserve is down the agent answers as usual, and the traces and metrics of that time are lost.
+**There is a copy only if the last line is `COPY OK`.** Any failed step, and a copy that is empty, cut short or different from
+the volume, ends with `STOP`, and no `openobserve-data.tar` is written.
 
 ```sh
-umask 077
+( set -eu; umask 077
+trap '[ $? -eq 0 ] || echo "STOP: this run made NO usable copy of openobserve-data. Do not deploy the new release yet." >&2' EXIT
+[ ! -e openobserve-data.tar ] || { echo "openobserve-data.tar exists already: move it and openobserve-data.list away together first" >&2; exit 1; }
 OO_IMG=$(oc -n "$NAMESPACE" get deploy rag-agent -o jsonpath='{.spec.template.spec.containers[0].image}')
 OO_PULL=$(oc -n "$NAMESPACE" get deploy rag-agent -o jsonpath='{.spec.template.spec.imagePullSecrets[0].name}')
-echo "image=$OO_IMG pull=$OO_PULL"          # the image must be non-empty; pull is empty only if the deploy uses no pull secret
+[ -n "$OO_IMG" ] || { echo "the agent image name is empty" >&2; exit 1; }
 OO_PULL_ITEM=
 [ -z "$OO_PULL" ] || OO_PULL_ITEM="{name: \"$OO_PULL\"}"
 cat > oo-copy.py <<'EOF'
@@ -2758,6 +2764,34 @@ with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tar:
     for name in sorted(os.listdir("/data")):
         if name != "lost+found":  # root-only on block volumes
             tar.add("/data/" + name, name)
+EOF
+cat > oo-list.py <<'EOF'
+# One line per folder and file (with its SHA-256), then the number of files: of the volume, or of the tar named on the command line.
+import hashlib, os, sys, tarfile
+def digest(stream):
+    h = hashlib.sha256()
+    while block := stream.read(1 << 20):
+        h.update(block)
+    return h.hexdigest()
+def refuse(error):
+    raise error
+def volume():
+    for top, dirs, files in os.walk("/data", onerror=refuse):
+        dirs[:] = [d for d in dirs if os.path.join(top, d) != "/data/lost+found"]
+        for name in dirs:
+            yield "dir " + os.path.relpath(os.path.join(top, name), "/data")
+        for name in files:
+            with open(os.path.join(top, name), "rb") as f:
+                yield digest(f) + " " + os.path.relpath(f.name, "/data")
+def archive(path):
+    with tarfile.open(path) as tar:
+        for entry in tar:
+            yield ("dir " if entry.isdir() else digest(tar.extractfile(entry)) + " ") + entry.name
+lines = sorted(archive(sys.argv[1]) if len(sys.argv) > 1 else volume())
+count = sum(not line.startswith("dir ") for line in lines)
+if not count:
+    sys.exit("no files found")
+print(*lines, "files " + str(count), sep="\n")
 EOF
 cat > oo-restore.py <<'EOF'
 import os, shutil, sys, tarfile
@@ -2793,27 +2827,38 @@ oc -n "$NAMESPACE" scale deploy/openobserve --replicas=0
 oc -n "$NAMESPACE" wait --for=delete pod -l app=openobserve --timeout=180s
 oc -n "$NAMESPACE" apply -f oo-copy-pod.yaml
 oc -n "$NAMESPACE" wait --for=condition=Ready pod/openobserve-copy --timeout=180s
-oc -n "$NAMESPACE" exec openobserve-copy -- python3 -I -c "$(cat oo-copy.py)" > openobserve-data.tar
-oc -n "$NAMESPACE" exec openobserve-copy -- python3 -I -c "$(cat oo-copy.py)" | sha256sum
-sha256sum openobserve-data.tar               # the two hashes must be equal
+oc -n "$NAMESPACE" exec openobserve-copy -- python3 -I -c "$(cat oo-list.py)" > openobserve-data.list
+oc -n "$NAMESPACE" exec openobserve-copy -- python3 -I -c "$(cat oo-copy.py)" > openobserve-data.part
+python3 -I oo-list.py openobserve-data.part > openobserve-data.check
+cmp openobserve-data.list openobserve-data.check
 oc -n "$NAMESPACE" delete pod openobserve-copy --wait=true
+mv openobserve-data.part openobserve-data.tar
+echo "COPY OK: $(tail -n 1 openobserve-data.list), $(wc -c < openobserve-data.tar) bytes in openobserve-data.tar" )
 ```
 
-- If a step fails or the hashes differ, stop: delete the pod, run `oc -n "$NAMESPACE" scale deploy/openobserve --replicas=1`, and
-  start again. The new release's deploy starts OpenObserve again; if it stays at 0/0, run the same scale command.
+- **After `STOP`:** `oc -n "$NAMESPACE" delete pod openobserve-copy --ignore-not-found`, then either run the block again or start
+  OpenObserve with `oc -n "$NAMESPACE" scale deploy/openobserve --replicas=1`. After `COPY OK` the new release's deploy starts it; if it
+  stays at 0/0, run the same scale command.
 - The file is as large as the used part of the volume (check the bastion's disk first). It also holds OpenObserve's own accounts: keep
-  it at mode 0600, and delete it when no way back is planned.
+  it and `openobserve-data.list` at mode 0600, and delete them when no way back is planned.
 
-**Restore**, in the same folder, before the earlier release's `airgap:deploy`. It empties the volume first; if it fails, repeat it from
-the start before you deploy:
+**Restore**, in the same folder, before the earlier release's `airgap:deploy`. It checks the copy before it empties the volume, and the
+volume afterwards. Deploy only after `RESTORE OK`; after `STOP`, delete the pod as above and repeat the block:
 
 ```sh
+( set -eu; umask 077
+trap '[ $? -eq 0 ] || echo "STOP: openobserve-data is NOT restored. Do not deploy the earlier release yet." >&2' EXIT
+python3 -I oo-list.py openobserve-data.tar > openobserve-data.check
+cmp openobserve-data.list openobserve-data.check
 oc -n "$NAMESPACE" scale deploy/openobserve --replicas=0
 oc -n "$NAMESPACE" wait --for=delete pod -l app=openobserve --timeout=180s
 oc -n "$NAMESPACE" apply -f oo-copy-pod.yaml
 oc -n "$NAMESPACE" wait --for=condition=Ready pod/openobserve-copy --timeout=180s
 oc -n "$NAMESPACE" exec -i openobserve-copy -- python3 -I -c "$(cat oo-restore.py)" < openobserve-data.tar
+oc -n "$NAMESPACE" exec openobserve-copy -- python3 -I -c "$(cat oo-list.py)" > openobserve-data.check
+cmp openobserve-data.list openobserve-data.check
 oc -n "$NAMESPACE" delete pod openobserve-copy --wait=true
+echo "RESTORE OK: $(tail -n 1 openobserve-data.check)" )
 ```
 
 <a id="openobserve-does-not-start"></a>
@@ -2823,8 +2868,9 @@ and metrics are lost while OpenObserve is down. The steps after that wait did no
 the clean-up, the dashboard, the Open WebUI function and prompts), so **the deploy must be run again** once this is settled:
 1. Look at the state: `oc -n "$NAMESPACE" get pods -l app=openobserve` and `oc -n "$NAMESPACE" describe pod -l app=openobserve`. If the
    pod has become ready in the meantime, run `airgap:deploy` again and you are done.
-2. Correct what the log or the events name: a full volume, a refused root password, an image that cannot be pulled, or `OOMKilled`
-   (report that one with the log: the memory limit is not an operator key). Then run `airgap:deploy` again.
+2. Correct what the log or the events name, then run `airgap:deploy` again: a full volume, a refused root password, an image that cannot
+   be pulled, no pod at all with `exceeded quota` in `oc -n "$NAMESPACE" get events` (the namespace needs 2Gi of `limits.memory` for
+   this pod), or `OOMKilled` (report that one with the log: the memory limit is not an operator key).
 3. If it still does not start, choose one:
    - **Give up the history:** scale to 0, wait until the pod is gone, `oc -n "$NAMESPACE" delete pvc openobserve-data`, and run
      `airgap:deploy` again. It creates an empty volume.
@@ -2832,8 +2878,8 @@ the clean-up, the dashboard, the Open WebUI function and prompts), so **the depl
      OpenObserve and its collector and keeps the claim, so you can remove the line later.
    - **Go back to the earlier release:** as above. The volume may already be upgraded, so restore the copy or start empty.
 
-That v1.1.2 starts on an empty volume and on a restored copy was measured with containers, with the two Python files above; the
-cluster steps are not rehearsed.
+Both blocks ran as written in containers, with a stand-in for `oc`: v1.1.2 started on an empty volume and on the restored copy, and
+failed, empty and cut-short reads ended with `STOP`. The cluster steps are not rehearsed.
 
 <a id="docs-front-end"></a>
 ## Docs front end: Open WebUI (ADR-0007)
