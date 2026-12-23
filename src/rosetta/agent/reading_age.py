@@ -17,9 +17,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from rosetta.agent.chat_compact import READ_BEFORE, _read_lines, split_text
+from rosetta.agent.chat_compact import READ_BEFORE, split_text
 from rosetta.agent.earlier_reads import MAX_EARLIER_READS, SOURCE_WORDS
 from rosetta.agent.prompt_frames import observation_marker
+from rosetta.agent.read_findings import UNSTATED, opening
 from rosetta.agent.source_result import age_text, seconds_since, utc_now
 from rosetta.ports import ChatMessage
 
@@ -38,8 +39,9 @@ RULE: Final = (
 
 _AT: Final = r"acquired_at ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)"
 _LINE_AT: Final = re.compile(rf", {_AT}[,.]", re.ASCII)
-# A summary's finding ends with the readings it came from: "(z/OS A.B.C(M), acquired_at ...; ...)".
-_FINDING: Final = re.compile(rf"(?:\(|; )(z/OS|Splunk|GitLab) ([^;\n]{{1,400}}?), {_AT}(?=[;)])", re.ASCII)
+# A summary's finding ends with the readings it came from: "(z/OS A.B.C(M), acquired_at ...; ...)", or with
+# "time not known" in place of the time.
+_FINDING: Final = re.compile(rf"(?:\(|; )(z/OS|Splunk|GitLab) ([^;\n]{{1,400}}?), (?:{_AT}|{UNSTATED})(?=[;)])", re.ASCII)
 _BY_WORD: Final = {word: source for source, word in SOURCE_WORDS.items()}
 _MARKERS: Final = {source: observation_marker(word.upper()) for source, word in SOURCE_WORDS.items()}
 
@@ -100,10 +102,10 @@ def chat_readings(messages: Sequence[ChatMessage], summary: str | None, now: str
     if summary is not None:
         written, carried = split_text(summary)
         for word, target, at in _FINDING.findall(written):
-            add(_BY_WORD[word], target, at)
+            add(_BY_WORD[word], target, at or None)
         lines += carried.reads
     for answer in answers:
-        lines += _read_lines(answer)
+        lines += opening(answer)[0]
     for line in lines:
         for source, marker in _MARKERS.items():
             target, stated, _ = line.removeprefix(f"{marker} ").partition(": ")

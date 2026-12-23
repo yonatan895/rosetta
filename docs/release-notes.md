@@ -3654,6 +3654,32 @@ Nothing is removed from the extension surface.
   followed, and of the members that are only missing at most one counts against the person.
 - To try it: set the key to `true`, deploy, and ask which control members a job uses
   ([deploy](deploy.md#tool-research-follow)). It works better with a site map.
+
+## 2026-12-23 A chat's summary keeps what was found in live reads
+
+Only with `CHAT_COMPACT_AT_TOKENS` (or a model's `compact_at`) set. Unset, nothing changes.
+
+- **Findings stay.** An answer that used a live read of z/OS, Splunk or GitLab was in the summary by the name of the read
+  only. Now what it concluded is in the summary too, each line with the source and time of the read. Copied text stays
+  out: a code block, or three or more copied lines (JCL, a log, JSON, a script), is replaced by a count of lines; short
+  quotations and the answer's own lists and small tables stay.
+- That rule looks at the shape of lines. Text of a read that an answer repeats in sentences or as its own list goes into the summary.
+- When it is not certain which read a finding came from, it says so: "a live read, which one and when is not known". An
+  earlier finding that the model puts in other words loses its source and time in this way.
+- A conclusion that a later message corrected is not kept as a finding; the summary keeps the correction.
+- Follow-up answers are told that a finding is what was read then, not the present state and no evidence.
+- **The summary comes later in chats with live reads.** Their text no longer counts toward the threshold, because the next
+  question does not send it again. A chat about the manuals alone is summarised when it was before. When older messages
+  do not fit beside the reads, that answer is written without them, the reader is told so as before, and a summary follows at once.
+- **Turns with tools that all end late.** A tool-research turn started no summary with less than 30 s of its deadline left, so
+  a chat of such turns could lose more and more of its older messages. A turn that had to leave messages out is now followed
+  by the summary whatever time is left, for up to one more `REQUEST_DEADLINE_S`, as other questions are. The answer is
+  complete before that. The turn holds its request slot until the summary ends.
+- No configured value becomes invalid: `airgap:validate` refuses and accepts the same thresholds.
+- Summaries already stored in chats stay valid. The next summary of such a chat keeps findings from then on.
+- To try it: set a low threshold (32000) in a development deployment, ask several questions that read a member, wait for the
+  line about the summary, open it and look for "Findings". Then ask what was found earlier.
+- How well a model writes and uses findings is not measured.
 - To go back, take the key out and deploy.
 
 Nothing is removed from the extension surface.

@@ -704,6 +704,15 @@
      keeps the existing one. Its value is a default change with its own
      approved concern and paced verification; this record fixes only the
      mechanism and D2's start-up inequality.
+     *Proposed 2026-12-23 (pending the maintainer):* the summary of a long chat
+     (`CHAT_COMPACT_AT_TOKENS`) that follows the finished answer stays inside this
+     deadline, except on a turn that had to leave older messages out of its
+     prompt: that summary has a period of its own, as on every other streamed
+     turn, one more `REQUEST_DEADLINE_S` from the end of the answer. The answer
+     keeps the operation deadline and is sent in full before that period starts.
+     The stream can then stay open past the operation deadline, and past 300 s
+     before the paced check of the interim rule; a connection that is cut there
+     loses the summary and nothing of the answer.
    - *Keepalive.* The response starts as soon as the request has been
      validated and admitted, before the first retrieval, step 0 and the
      loop. From then until the first answer token the agent writes an SSE
@@ -2517,3 +2526,44 @@ reads, a question spends its steps on names that code can read off the text.
 - *A new tool:* every list of tools, group rule and qualification would need it, for the same reads.
 - *One FTP session for all members:* fewer logons, but it holds the session while others wait, and the
   bridge would have to follow names itself.
+
+<a id="a-chat-summary-keeps-findings"></a>
+## Proposed amendment (2026-12-23): a chat summary keeps findings
+
+- **Status:** the two changes were approved by the maintainer on 2026-12-23; the
+  sentences here and the prompt texts are PROPOSED. Behind
+  `CHAT_COMPACT_AT_TOKENS` (unset: off). Unset, every request, prompt and frame
+  is byte for byte as before.
+- **Why:** a summary held only the names of the live reads, so a long
+  investigation lost what its answers had concluded from them.
+- **Findings.** What an answer concluded from a live read is given to the
+  summary call under the read's name and time. Copied source text is replaced by a
+  count of lines; short quotations and the answer's own lists stay, since losing a
+  conclusion is worse than letting a copied line through. This is a rule about the shape of lines,
+  for size, age and injected instructions, and the
+  [contract](../agent.md#chat-auto-compact) names what it does not recognise. It is
+  no secrecy boundary: the user and the model already hold the whole answer in the
+  same chat.
+- **Source and time are the original ones or openly unknown, except that code
+  cannot notice a read that the model itself puts wrongly.** Code does not work
+  out which read a finding belongs to. When a summary is written, a finding in the
+  same words as one in the summary before keeps only the read it had there, and any
+  other finding only a read of the messages just covered; it is given a read only
+  when the model had exactly one. In every other case it says that the read and its
+  time are not known. When a stored summary is read, code gives and changes no read
+  and no time. The credential rule leaves the exact name and time of a read of this
+  chat and screens every other word.
+- **Corrections.** A conclusion that a later answer or the user corrected is not
+  kept as a finding beside the correction. The correction is kept, and the summary
+  may say what was corrected.
+- **A finding is not evidence.** Each stands with its source and time, as read
+  then. The prompt says that it is no present state and no evidence, and that the
+  source has to be read again when it matters. It is never a citation source
+  (D7; ADR-0003: a read never grounds a manual citation).
+- **What stays.** The read's marker stays in the summary, so the rule on answer
+  records (D7, ADR-0005), the state of play and the earlier reads behave as
+  before. No new store: the summary is part of the user's chat (ADR-0007 S1).
+- **The count.** The text of a turn's live reads does not count toward the
+  threshold, because the next question does not send it again. No prompt is
+  fitted by this count. How long the summary of a tool-research turn may take is
+  D6's, with the sentence proposed there on 2026-12-23.

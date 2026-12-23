@@ -1307,6 +1307,8 @@ class PreparedPrompt:
     turns_omitted: int = 0
     # Some of what the summary of the chat's earlier part says is not in the prompt.
     summary_cut: bool = False
+    # With auto-compact on: the part of the prompt that is this turn's live reads, 0 to 1.
+    live_share: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -2108,6 +2110,7 @@ def _build_prompt(
     # the context, cut to its share of what fixed content and the previous turn leave.
     zos_omitted = 0
     zos_omitted_each: list[int] = []
+    live_texts: list[str] = []
     reads = () if zos is None else (zos,) if isinstance(zos, ZosObservation) else tuple(zos)
     zos_blocks = tuple(read for read in reads if read.has_content)
     # The reads that brought nothing: one entry after the blocks, priced with the fixed content.
@@ -2164,6 +2167,7 @@ def _build_prompt(
             zos_block, omitted = observation.prompt_block(share)
             share = max(0, share - conservative_tokens(zos_block))
             context_entries.append(zos_block)
+            live_texts.append(zos_block)
             zos_omitted_each.append(omitted)
         if followed is not None:
             at = len(context_entries) - len(zos_blocks)
@@ -2535,8 +2539,9 @@ def _build_prompt(
             packed.append(excerpt)
             total_chars += chunk_len
 
+    final = messages if tokenizer is not None else candidate()
     return PreparedPrompt(
-        messages=messages if tokenizer is not None else candidate(),
+        messages=final,
         evidence=_prompt_evidence(packed, len(hits)),
         budget_verified=budget_verified,
         supplied=_supplied_excerpts(
@@ -2552,7 +2557,18 @@ def _build_prompt(
         followed=followed,
         turns_omitted=turns_given - len(older_turns),
         summary_cut=summary_cut,
+        live_share=(_least_share(live_texts, [m.content for m in final])
+                    if live_texts and settings is not None and settings.chat_compact_at_tokens else 0.0),
     )
+
+
+def _least_share(part: Sequence[str], whole: Sequence[str]) -> float:
+    """The part of a prompt's tokens that `part` surely is: the smaller of two prices, the estimate,
+    which is low for listings, and the upper bound, which is high for prose. No server counts a
+    part of a prompt, and a share that is too large would hide a long chat."""
+    shares = (sum(map(price, part)) / max(1, sum(map(price, whole)))
+              for price in (estimate_tokens, conservative_tokens))
+    return min(1.0, *shares)
 
 
 def _fit_compacted(

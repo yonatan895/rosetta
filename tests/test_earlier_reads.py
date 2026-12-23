@@ -20,6 +20,7 @@ from rosetta.agent import (
     earlier_reads,
     gitlab_tool,
     live_state,
+    read_findings,
     splunk_tool,
 )
 from rosetta.agent.answer_core import AnswerCoreDeps
@@ -375,13 +376,19 @@ def test_the_readings_of_a_chat_are_found_wherever_the_agent_writes_them():
         ledger = _ledger(*calls[start:start + 10])
         want = {(r.source, r.target): r.acquired_at for r in (_fields(o) for o in calls[start:start + 10])
                 if r.outcome in ("complete", "truncated")}
-        lines = tuple(chat_compact._read_lines(ledger))
+        lines = tuple(read_findings.opening(ledger)[0])
         summary = f"Goal:\n- x\n\n{chat_compact.READS_LABEL}\n" + "\n".join(f"- {line}" for line in lines)
         for messages, carried in (([ChatMessage(role="assistant", content=ledger)], None), ([], summary)):
             held = chat_readings(messages, carried, "2026-12-23T20:00:00Z")
             assert {(r.source, r.target): r.at for r in held.readings} == want if held else not want
     assert chat_readings([ChatMessage(role="user", content=_ledger(_zos("A.B")))], None) is None
     assert chat_readings([ChatMessage(role="assistant", content=_ledger(_zos("A.B", "denied", "denied")))], None) is None
+
+
+def test_a_finding_whose_time_is_not_known_is_a_reading_of_unknown_age():
+    held = chat_readings([], "Findings:\n- LFAREA is 4G (z/OS A.B(M), time not known)", "2026-12-23T20:00:00Z")
+    assert held is not None
+    assert [(r.source, r.target, r.at, r.age_s) for r in held.readings] == [("zos", "A.B(M)", None, None)]
 
 
 def test_a_summary_that_lost_a_readings_line_still_says_there_was_one():
