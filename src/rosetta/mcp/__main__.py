@@ -41,6 +41,7 @@ from rosetta.mcp.bridge import (
     DEFAULT_ENABLED_TOOLS,
     FTPConfig,
     LogonBreaker,
+    ftp_waits,
     parse_dataset_allowlist,
     parse_enabled_tools,
     parse_jes_prefixes,
@@ -100,12 +101,15 @@ def _config_from_env() -> FTPConfig:
     encoding = os.environ.get("MCP_FTP_ENCODING", "latin-1").strip() or "latin-1"
     backend = parse_zos_backend(os.environ.get(ZOS_BACKEND_ENV))
 
+    call_timeout_s = _optional_float("MCP_FTP_CALL_TIMEOUT_S")
+    ftp_wait_s, spool_stream_s = ftp_waits(call_timeout_s)
+
     return FTPConfig(
         host=os.environ.get("MCP_FTP_HOST", "").strip(),
         user=os.environ.get("MCP_FTP_USER", ""),
         password=os.environ.get("MCP_FTP_PASSWORD", ""),
         port=_int("MCP_FTP_PORT", 21),
-        timeout_s=_float("MCP_FTP_TIMEOUT_S", 15.0),
+        timeout_s=_float("MCP_FTP_TIMEOUT_S", ftp_wait_s),
         max_bytes=_int("MCP_FTP_MAX_BYTES", 262144),
         transport_mode=transport_mode,
         plain_ftp_accepted=_env_bool("MCP_FTP_PLAIN_ACCEPTED"),
@@ -118,9 +122,9 @@ def _config_from_env() -> FTPConfig:
         jes_owner_prefixes=parse_jes_prefixes(os.environ.get("MCP_JES_OWNER_PREFIXES", "")),
         security_product_decides=parse_open_kinds(os.environ.get("MCP_SECURITY_PRODUCT_DECIDES", "")),
         spool_stream_max_bytes=_int("MCP_FTP_SPOOL_STREAM_MAX_BYTES", 16 * 1024 * 1024),
-        spool_stream_max_s=_float("MCP_FTP_SPOOL_STREAM_MAX_S", 8.0),
+        spool_stream_max_s=_float("MCP_FTP_SPOOL_STREAM_MAX_S", spool_stream_s),
         max_sessions=_int("MCP_FTP_MAX_SESSIONS", 0),
-        call_timeout_s=_optional_float("MCP_FTP_CALL_TIMEOUT_S"),
+        call_timeout_s=call_timeout_s,
         dataset_attributes=_env_bool("MCP_DATASET_ATTRIBUTES"),
         # Unset or empty: the corrected forms. A malformed form refuses here, naming the key.
         dataset_form=os.environ.get(DATASET_FORM_ENV, "") or DEFAULT_DATASET_FORM,

@@ -680,12 +680,13 @@ served, nothing else changes, and validate and `--check-templates` name the key 
 <a id="splunk-step-ends"></a>
 **No step end at all.** When a search over SMF 30 returns no row, the gateway asks once for one step
 end of any job over the last day, whatever the call's own window (a quiet hour is no fault), within
-the time the caller still waits, less a second, and at most 10 seconds;
+the time the caller still waits, less a second, and the backend's `timeout_s`;
 with under a second left it does not ask, so an answer known to be empty is never a timeout. One found stands for ten minutes, so later empty searches do
 not ask again. With none, the empty result ends with the fixed line `smf.STEP_ENDS_LINE`, which the agent
 repeats in the observation and in the answer's list of searches: the empty result then says nothing
 about the jobs, and the site names or the SMF feed need a check (`splunk.smf_step_ends` of the site
-probe). A second search that fails or runs out of time adds nothing. An empty search therefore costs the
+probe). When the second search was not made, failed or ran out of time, the result ends with
+`smf.STEP_ENDS_UNCHECKED_LINE` instead, repeated in the same places. Neither result shows that nothing ran. An empty search therefore costs the
 token user at most one more search; a search with rows costs none.
 
 <a id="splunk-agent-templates"></a>

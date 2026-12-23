@@ -115,7 +115,7 @@ from rosetta.agent.chat_turn import (
 from rosetta.agent.code_follow_up import SAME_CODE_LINE
 from rosetta.agent.core_ports import ModelDone, RetrievalResult
 from rosetta.agent.currency import currency_lines, currency_text
-from rosetta.agent.earlier_reads import earlier_reads
+from rosetta.agent.earlier_reads import dated_lines, earlier_reads
 from rosetta.agent.evidence import (
     PUBLIC_FAILURES,
     SOURCES_LIMIT_MAX,
@@ -167,6 +167,7 @@ from rosetta.agent.metrics import (
 )
 from rosetta.agent.prompt_frames import observation_markers
 from rosetta.agent.read_list import ReadList
+from rosetta.agent.reading_age import Readings, chat_readings
 from rosetta.agent.request_text import BoundedRequestText
 from rosetta.agent.resources import AgentResources
 from rosetta.agent.served_models import (
@@ -176,6 +177,7 @@ from rosetta.agent.served_models import (
     require_answer_window,
 )
 from rosetta.agent.serving import ServingGate, ServingGeneration
+from rosetta.agent.source_result import utc_now
 from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
 from rosetta.agent.splunk_gateway import search as splunk_search
 from rosetta.agent.splunk_tool import (
@@ -437,6 +439,7 @@ class _RequestSpan:
         self.reads = ReadList()
         self.sources_refused: tuple[str, ...] = ()
         self.research_searches: int | None = None
+        self.earlier_readings: Readings | None = None
         self.stage_counts: dict[str, object] = {}
 
     def remaining(self) -> float | None:
@@ -1443,12 +1446,12 @@ async def _attach_tool_research(
         # The history's own reads, names only, once per turn; nothing with the key off. Only
         # reads this request could name itself: its tools, offered templates and schemas
         # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
-        earlier=tuple(read.line() for read in earlier_reads(
+        earlier=dated_lines(earlier_reads(
             [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
             settings, catalogue,
             splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
             gitlab_schemas=gitlab_schemas,
-        )),
+        ), utc_now()),
         said=tuple(message.content for message in core_input.messages or [] if message.role == "user"),
     )
     core_input.tool_ledger = ledger
@@ -1546,6 +1549,12 @@ def _keep_stage_counts(owner: _RequestSpan, found: RetrievalResult) -> None:
            for key in ("rerank_passes", "rerank_scored", "rerank_identifier_passes", "identifier_filled",
                        "select_identifier_calls")},
     }
+
+
+def _reading_fields(owner: _RequestSpan) -> dict:
+    """How many live readings the chat already held and how old they are, for the docs Pipe's
+    notice (agent/reading_age.py); absent for a chat without one."""
+    return {} if owner.earlier_readings is None else owner.earlier_readings.fields()
 
 
 def _omitted_fields(output: AnswerCoreOutput, model_settings: Settings) -> dict:
@@ -3788,7 +3797,7 @@ def _chat_final_frames(
     if not output.hits and not output.observations_only:
         yield format_openai_chunk(chat_id, llm_model, delta_content=output.answer)
         extra_meta = {**_answer_metadata(output, hits=[]), **_zos_fields(owner, facts, output),
-                      **_research_fields(owner), **_stage_fields(owner)}
+                      **_research_fields(owner), **_stage_fields(owner), **_reading_fields(owner)}
         if images is not None:
             extra_meta.update(images.final_fields())
         root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
@@ -3817,7 +3826,8 @@ def _chat_final_frames(
     _alert_finish_reason_non_stop(request_id, output.finish_reason)
     extra_meta = {**_answer_metadata(output, hits=[h.model_dump() for h in output.hits]),
                   **_zos_fields(owner, facts, output), **_research_fields(owner),
-                  **_stage_fields(owner), **_omitted_fields(output, _settings_of(facts.model)),
+                  **_stage_fields(owner), **_reading_fields(owner),
+                  **_omitted_fields(output, _settings_of(facts.model)),
                   **_same_code_fields(output)}
     if images is not None:
         extra_meta.update(images.final_fields())
@@ -3914,6 +3924,7 @@ async def _prepare_chat_remote(
         await _read_turn_images(owner, deps, images, turn.query) if images else None
     )
 
+    held = owner.earlier_readings = chat_readings(turn.messages[:-1], summary)
     core_input = AnswerCoreInput(
         query=turn.query,
         messages=turn.messages,
@@ -3926,6 +3937,7 @@ async def _prepare_chat_remote(
         research_mode=research_mode,
         tool_research=tool_research,
         earlier_chat=summary,
+        earlier_readings="" if held is None else held.statement(),
     )
     # An image turn searches typed text plus image reads, as the active message, so
     # condensation, anchoring and the identifier bypass see it.
@@ -4442,7 +4454,8 @@ async def _chat_response(
         hits=output.hits,
         **_answer_metadata(output),
     ), {**_zos_fields(owner, facts, output), **_research_fields(owner), **_stage_fields(owner),
-        **_omitted_fields(output, deps.settings), **_same_code_fields(output)})
+        **_reading_fields(owner), **_omitted_fields(output, deps.settings),
+        **_same_code_fields(output)})
 
 
 def require_state_of_play(req: ChatRequest) -> bool:

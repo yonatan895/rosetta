@@ -8,6 +8,7 @@ removes it when it is not.
 {{- $pipe := .Files.Get "files/openwebui/docs_pipe.py" }}
 {{- $installer := .Files.Get "files/openwebui/provision_pipe.py" }}
 {{- $purge := .Files.Get "files/openwebui/purge_chats.py" }}
+{{- $wait := .Files.Get "files/openwebui/wait_answers.py" }}
 {{- $ratings := include "rosetta.openwebuiRatings" . }}
 {{- $action := .Files.Get "files/openwebui/rating_action.py" }}
 {{- $prompts := .Files.Get "files/openwebui/prompts.json" }}
@@ -23,6 +24,7 @@ metadata:
     rosetta/docs-pipe-sha256: {{ sha256sum $pipe | quote }}
     rosetta/provision-pipe-sha256: {{ sha256sum $installer | quote }}
     rosetta/purge-chats-sha256: {{ sha256sum $purge | quote }}
+    rosetta/wait-answers-sha256: {{ sha256sum $wait | quote }}
     {{- if $ratings }}
     rosetta/rating-action-sha256: {{ sha256sum $action | quote }}
     {{- end }}
@@ -32,6 +34,7 @@ data:
   docs_pipe.py: {{ $pipe | quote }}
   provision_pipe.py: {{ $installer | quote }}
   purge_chats.py: {{ $purge | quote }}
+  wait_answers.py: {{ $wait | quote }}
   {{- if $ratings }}
   rating_action.py: {{ $action | quote }}
   {{- end }}
