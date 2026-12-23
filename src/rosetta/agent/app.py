@@ -28,8 +28,9 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
+from typing import Literal
 
 import anyio
 import httpx2
@@ -148,12 +149,11 @@ from rosetta.agent.live_state import (
     audit_splunk_search,
     cut_short_read,
     docs_question_target,
-    docs_read_tag,
+    entry_tag,
     list_named_library,
     observe_docs_question,
     read_named_dataset,
     read_named_job,
-    tool_research_entry_tag,
 )
 from rosetta.agent.metrics import (
     endpoint_for_path,
@@ -200,7 +200,7 @@ from rosetta.agent.sse import (
 )
 from rosetta.agent.tokenizer import build_tokenizer, check_count_source
 from rosetta.agent.tool_groups import LIVE_SOURCES, NOT_PERMITTED_NOTICE, refusal
-from rosetta.agent.user_groups import GroupStatements
+from rosetta.agent.user_groups import GroupStatements, UserGroups
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.agent.where_used import WhereUsedRequest, WhereUsedResponse
 from rosetta.agent.zowe_mcp import build_zowe_mcp, probe_zowe_mcp
@@ -286,7 +286,7 @@ group_statements: GroupStatements = GroupStatements(None)
 settings_digest: str | None = None
 # The served models after the first, by id, fixed in lifespan (agent/served_models.py). The first
 # is the process's own: `settings`, `llm`, `tokenizer` and the values beside them, and is what a
-# request that names no model gets. Request code asks `_settings_of(request)` and its siblings.
+# request that names no model gets. Request code asks `_settings_of` with the model `_choose_model` gave.
 other_models: Mapping[str, ServedModel] = {}
 # What the endpoint's model list says of each model; None while one model is served.
 model_discovery: ModelDiscovery | None = None
@@ -311,6 +311,72 @@ def _span_error(span: trace.Span, exc: BaseException) -> None:
     message/stack text can carry query text, URLs or paths."""
     span.add_event("exception", {"exception.type": error_type(exc)})
     span.set_status(Status(StatusCode.ERROR, error_type(exc)))
+
+
+@dataclass(slots=True)
+class _Recorded:
+    """What has been written down of one request, for the handlers that see the request alone:
+    its one RED outcome, and whether its failure is logged."""
+
+    red: bool = False
+    outcome: str | None = None
+    verification_state: str | None = None
+    failure_logged: bool = False
+
+
+def _recorded(request: Request) -> _Recorded:
+    try:
+        held: _Recorded = request.state.recorded
+    except AttributeError:
+        held = request.state.recorded = _Recorded()
+    return held
+
+
+# What a /v1/chat* turn states of its chat (docs/agent.md#temporary-chats): only an ordinary one's
+# turn may be recorded.
+ChatMark = Literal["ordinary", "temporary", "unstated"]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _ToolEntry:
+    """What the live-tool gates let a chat turn do (`require_tool_research`)."""
+
+    # The caller's audit tag, held only when the gate of this turn admitted the caller: the
+    # ordinary z/OS read's, or the mode's for a turn that runs its stage.
+    tag: str | None = field(repr=False)
+    # The turn runs the tool-research stage, with these tools: the model's, less those of a source
+    # the user may not use.
+    research: bool
+    catalogue: tuple[str, ...]
+    # The mode was asked for, the model has live tools in it and the user may use none of them.
+    live_refused: bool
+
+
+_NO_TOOLS = _ToolEntry(tag=None, research=False, catalogue=(), live_refused=False)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TurnFacts:
+    """What is decided about a turn before it is answered (docs/agent.md#turn-facts): made once,
+    after its route's model, mode, key and serving-gate checks, and handed on as an argument. A field has no default,
+    so a turn whose check has not run cannot be made. What a turn does afterwards is not here
+    (`_RequestSpan`)."""
+
+    # The model when it is not the first one (_choose_model).
+    model: ServedModel | None = field(repr=False)
+    # The proven groups of the user (_user_groups); none on a route that proves nobody's.
+    groups: frozenset[str] = field(repr=False)
+    # Whose model key the turn's calls carry, never the key; None: the agent's own.
+    key_class: caller_key.Source | None
+    # The build id of the corpus the turn is answered from (serving_settings).
+    build: str | None
+    # The user's own text, for the feedback record alone.
+    question: str = field(repr=False)
+    # What the caller stated of the chat (_chat_mark); None on /v1/answer, which has no chat.
+    chat: ChatMark | None
+    # The source whose observation the chat carries from an earlier turn (_observed_before).
+    observed_before: Literal["zos", "other"] | None
+    tools: _ToolEntry
 
 
 class _RequestSpan:
@@ -344,6 +410,12 @@ class _RequestSpan:
         # How the request ended, for the turn record when no RED outcome names it (an error
         # handler records after the span has ended).
         self.outcome: str | None = None
+        # What the turn did, for its response fields and record: a live source was read, the
+        # sources its user was refused (logged once each), the optional stages' counts.
+        self.live_read = False
+        self.sources_refused: tuple[str, ...] = ()
+        self.research_searches: int | None = None
+        self.stage_counts: dict[str, object] = {}
 
     def remaining(self) -> float | None:
         """Seconds left of the total request deadline (None = no deadline;
@@ -376,11 +448,11 @@ class _RequestSpan:
                 self.release_slot()
             finally:
                 if self.endpoint in ("answer", "chat"):
+                    recorded = _recorded(self.request)
                     turn_record.finish(
                         getattr(self.request.state, "turn_record", None), self.span,
-                        outcome=getattr(self.request.state, "turn_outcome", None)
-                        or self.outcome or "unknown",
-                        verification_state=getattr(self.request.state, "verification_state", None),
+                        outcome=recorded.outcome or self.outcome or "unknown",
+                        verification_state=recorded.verification_state,
                     )
                 self.span.end()
 
@@ -398,7 +470,7 @@ class _RequestSpan:
         self.before_answer = False
 
     def abort(self):
-        if getattr(self.request.state, "red_recorded", False):
+        if _recorded(self.request).red:
             return
         request_id = getattr(self.request.state, "request_id", "unknown")
         if self.streaming and not self.before_answer:
@@ -590,7 +662,7 @@ class _RequestStreamingResponse(StreamingResponse):
                 if ticker is not None:
                     await _stop_ticker(ticker)
         except RequestDeadlineExceeded as exc:
-            if not getattr(owner.request.state, "red_recorded", False):
+            if not _recorded(owner.request).red:
                 with use_span(owner.span, end_on_exit=False):
                     _record_stream_failure(
                         owner, owner.endpoint, "stream_delivery", owner.query_class,
@@ -618,7 +690,7 @@ def _request_span(request, span, endpoint, started):
             raise
         except AppError as exc:
             owner.outcome = exc.code
-            if not getattr(request.state, "red_recorded", False):
+            if not _recorded(request).red:
                 if exc.status >= 500:
                     _span_error(span, exc)
                 log.warning(
@@ -629,11 +701,11 @@ def _request_span(request, span, endpoint, started):
             raise
         except Exception as exc:
             owner.outcome = "unhandled"
-            if not getattr(request.state, "red_recorded", False):
+            if not _recorded(request).red:
                 _span_error(span, exc)
                 event = json_log(request.state.request_id, "unhandled", error=error_type(exc))
                 log.exception(event)
-                request.state.failure_logged = True
+                _recorded(request).failure_logged = True
             raise
         finally:
             if not owner.streaming:
@@ -773,9 +845,9 @@ async def _slot(owner: _RequestSpan, slots: AdmissionController) -> AdmissionTic
 MODEL_NOT_SERVED = ("model_not_served", "the model is not served by this deployment")
 
 
-async def _choose_model(owner: _RequestSpan, model_id: str | None) -> None:
-    """Fix the model this request is answered by: the catalogue's entry of that id, the first
-    model without one, else a fixed 422. Then take the model's own slot, when it has a limit.
+async def _choose_model(owner: _RequestSpan, model_id: str | None) -> ServedModel | None:
+    """The model this request is answered by: the catalogue's entry of that id, None for the first
+    model, else a fixed 422. Then take the model's own slot, when it has a limit.
 
     A request that must wait for its model gives its place in the total back meanwhile, so a
     full model never holds a slot that another model could use."""
@@ -785,21 +857,21 @@ async def _choose_model(owner: _RequestSpan, model_id: str | None) -> None:
         if chosen is None:
             log.warning(json_log(owner.request.state.request_id, owner.endpoint, outcome="model_not_served"))
             raise AppError(422, *MODEL_NOT_SERVED)
-    owner.request.state.served_model = chosen
-    own = _settings_of(owner.request)
+    own = _settings_of(chosen)
     turn_record.note_model(
         model_id=own.llm_model_id, name=own.llm_model_reasoning, context_window=own.llm_max_model_len,
         settings_digest=settings_digest if chosen is None else chosen.settings_digest,
     )
     slots = model_admission if chosen is None else chosen.admission
     if slots.max_active == 0:
-        return
+        return chosen
     if slots.free:
         owner.model_ticket = await _slot(owner, slots)
-        return
+        return chosen
     owner.release_slot()
     owner.model_ticket = await _slot(owner, slots)
     await _take_total_slot(owner)
+    return chosen
 
 
 def _deadline_error(owner: _RequestSpan) -> AppError:
@@ -857,15 +929,9 @@ async def _deadline_iter(owner: _RequestSpan, events: AsyncIterator) -> AsyncGen
         yield item
 
 
-def _served(request: Request) -> ServedModel | None:
-    """The request's model when it is not the first one (_choose_model)."""
-    return getattr(request.state, "served_model", None)
-
-
-def _settings_of(request: Request) -> Settings:
-    """The Settings of the request's model: what every step of an answer reads."""
-    other = _served(request)
-    return settings if other is None else other.settings
+def _settings_of(model: ServedModel | None) -> Settings:
+    """The Settings of the request's model (_choose_model): what every step of an answer reads."""
+    return settings if model is None else model.settings
 
 
 def named_settings(model_id: object) -> Settings:
@@ -875,24 +941,24 @@ def named_settings(model_id: object) -> Settings:
     return settings if other is None else other.settings
 
 
-def model_credential(request: Request) -> ModelCredential:
+def model_credential(model: ServedModel | None, groups: frozenset[str]) -> ModelCredential:
     """What this request's reasoning-model calls and prompt counts authenticate with: the one
     place it is decided. The agent's own key, or with CALLER_MODEL_KEYS_ENABLED the caller's
     (agent/caller_key.py); raises ModelKeyRefused for a request without a usable one."""
-    stated = getattr(request.state, "user_groups", None)
-    return caller_key.credential(_settings_of(request), stated.names if stated else frozenset())
+    return caller_key.credential(_settings_of(model), groups)
 
 
-def resources(request: Request | None = None) -> AgentResources:
+def resources(
+    model: ServedModel | None = None, credential: ModelCredential | None = None
+) -> AgentResources:
     """Snapshot the lifespan-published clients per request; closes nothing (lifespan owns them).
-    Without a request (search, which calls no model) the model side is the first model's."""
-    other = None if request is None else _served(request)
+    `credential` is what `_require_reasoning_model` found; search, which calls no model, has none."""
     return AgentResources(
-        settings=settings if other is None else other.settings,
+        settings=_settings_of(model),
         qdrant=qdrant, embedder=embedder, reranker=reranker,
-        llm=llm if other is None else other.llm,
-        tokenizer=tokenizer if other is None else other.tokenizer, search=retrieve_search,
-        credential=None if request is None else model_credential(request),
+        llm=llm if model is None else model.llm,
+        tokenizer=tokenizer if model is None else model.tokenizer, search=retrieve_search,
+        credential=credential,
     )
 
 
@@ -942,30 +1008,22 @@ def bound_settings(generation: ServingGeneration, model_settings: Settings) -> S
     return model_settings.model_copy(update={"qdrant_collection": generation.physical})
 
 
-async def serving_settings(request: Request) -> Settings:
-    """Settings bound to the validated physical generation (serving_generation), whose build id
-    the request keeps for its log line and record (_identity_fields)."""
+async def serving_settings(model: ServedModel | None) -> tuple[Settings, str | None]:
+    """Settings bound to the validated physical generation (serving_generation), the one gate for
+    /v1/answer and /v1/chat*, with its build id for the log line and record (_identity_fields)."""
     generation = await serving_generation()
-    if generation.binding is not None:
-        request.state.corpus_build = generation.binding.build_id
-    return bound_settings(generation, _settings_of(request))
+    build = None if generation.binding is None else generation.binding.build_id
+    return bound_settings(generation, _settings_of(model)), build
 
 
-async def serving_deps(request: Request, rsc: AgentResources | None = None) -> AnswerCoreDeps:
-    """Shared answer-core deps bound to the validated physical generation —
-    the one gate for /v1/answer and /v1/chat*."""
-    rsc = rsc or resources(request)
-    return replace(core_deps(rsc), settings=await serving_settings(request))
-
-
-def _identity_fields(request: Request) -> dict:
+def _identity_fields(facts: TurnFacts) -> dict:
     """What produced this answer (docs/agent.md#settings-digest): the digest of the
     answer-shaping Settings, the build id of the corpus it was answered from and, when the
     operator keeps a models file, the model's id there."""
-    other = _served(request)
-    fields = {"settings_digest": settings_digest if other is None else other.settings_digest,
-              "corpus_build": getattr(request.state, "corpus_build", None)}
-    if model_id := _settings_of(request).llm_model_id:
+    model = facts.model
+    fields = {"settings_digest": settings_digest if model is None else model.settings_digest,
+              "corpus_build": facts.build}
+    if model_id := _settings_of(model).llm_model_id:
         fields["model_id"] = model_id
     return fields
 
@@ -1007,7 +1065,7 @@ def _answer_span_attrs(
 
 
 def _output_log_fields(
-    request: Request, output: AnswerCoreOutput, kind: str, timings: dict, started: float, *,
+    facts: TurnFacts, output: AnswerCoreOutput, kind: str, timings: dict, started: float, *,
     stream: bool,
 ) -> dict:
     """Finalized answer log fields, one key set for the JSON and SSE finals (stream=True marks SSE).
@@ -1048,9 +1106,9 @@ def _output_log_fields(
         fields["cites_repaired"] = output.parsed.cites_repaired
     if output.excerpt_numbers_unsupplied:
         fields["excerpt_numbers_unsupplied"] = output.excerpt_numbers_unsupplied
-    if (key_class := caller_key.used()) is not None:
-        fields["model_key"] = key_class
-    return fields | _identity_fields(request)
+    if facts.key_class is not None:
+        fields["model_key"] = facts.key_class
+    return fields | _identity_fields(facts)
 
 
 def _cut_off_text(output: AnswerCoreOutput) -> str:
@@ -1100,15 +1158,23 @@ def _messages_carry_zos_observation(messages: Sequence[ChatMessage]) -> bool:
     return any(ZOS_OBSERVATION_MARKER in (msg.content or "") for msg in messages)
 
 
-def _mark_observation_history(request: Request, messages: Sequence[ChatMessage]) -> None:
+def _observed_before(
+    messages: Sequence[ChatMessage], summary: str | None
+) -> Literal["zos", "other"] | None:
     """A chat that carries an observation citation stays out of the feedback store; one that
     carries a z/OS citation also opens a z/OS read's answer with the history notice. The
-    Splunk citation is looked for whatever the tool switch says, as the z/OS one is."""
+    Splunk citation is looked for whatever the tool switch says, as the z/OS one is. A summary
+    names the live reads of the messages it stands for, so it is looked at with them."""
+    if summary is not None:
+        messages = [ChatMessage(role="assistant", content=summary), *messages]
     if _messages_carry_zos_observation(messages):
-        request.state.feedback_suppressed = True
-        request.state.zos_history = True
-    elif carries_source_observation(messages):
-        request.state.feedback_suppressed = True
+        return "zos"
+    return "other" if carries_source_observation(messages) else None
+
+
+def _feedback_suppressed(owner: _RequestSpan, facts: TurnFacts) -> bool:
+    """Whether the chat carries a live read of an earlier turn, or this turn made one."""
+    return facts.observed_before is not None or owner.live_read
 
 
 def build_gitlab_gateway(url: str, secret: str) -> GitLabGateway:
@@ -1144,78 +1210,46 @@ async def _start_splunk_offers(gateway: SplunkGateway) -> tuple[SplunkOffer, ...
     return offers
 
 
-def _permitted(request: Request, source: str, tag: str | None) -> bool:
+def _permitted(owner: _RequestSpan, groups: frozenset[str], source: str, tag: str | None) -> bool:
     """Whether the user behind the request may use a live source (agent/tool_groups.py), asked where
     a source is offered and again where it is called. A request without the docs Pipe's proven
     statement has no groups, so no route but `/v1/chat*` reaches a source. Each refused source is
     logged once a request: a fixed reason beside the keyed tag, never a group name."""
-    groups: frozenset[str] = getattr(getattr(request.state, "user_groups", None), "names", frozenset())
     reason = refusal(settings, source, groups)
     if reason is None:
         return True
-    noted = getattr(request.state, "sources_refused", ())
-    if source not in noted:
-        request.state.sources_refused = (*noted, source)
-        log.info(json_log(request.state.request_id, "tool_permission", outcome="refused",
+    if source not in owner.sources_refused:
+        owner.sources_refused = (*owner.sources_refused, source)
+        log.info(json_log(owner.request.state.request_id, "tool_permission", outcome="refused",
                           source=source, reason=reason, audit_tag=tag))
     return False
 
 
-def _zos_read_tag(request: Request) -> str | None:
-    """The request's z/OS read audit tag (`live_state.docs_read_tag`) when its user may read z/OS,
-    decided once so the read and the response fields agree; None takes the reads-off path."""
-    state = request.state
-    if not getattr(state, "zos_read_decided", False):
-        tag = docs_read_tag(settings, request.scope.get("headers") or ())
-        state.zos_read_tag = tag if tag is not None and _permitted(request, "zos", tag) else None
-        state.zos_read_decided = True
-    return state.zos_read_tag
-
-
-def _tool_research_tag(request: Request) -> str | None:
-    """The audit tag of a request admitted to the tool-research entry
-    (`live_state.tool_research_entry_tag`: the mode's own secret and one tag), decided once.
-    Every call of the admitted turn is logged with it, a z/OS read included: the ordinary
-    read's gate, `_zos_read_tag`, is never asked about a tool-research turn."""
-    state = request.state
-    if not getattr(state, "tool_research_decided", False):
-        state.tool_research_tag = tool_research_entry_tag(
-            settings, request.scope.get("headers") or ()
-        )
-        state.tool_research_decided = True
-    return state.tool_research_tag
-
-
-def _model_catalogue(request: Request) -> tuple[str, ...]:
+def _model_catalogue(model: ServedModel | None) -> tuple[str, ...]:
     """The tools this deployment offers the request's model in the mode (ADR-0017 D3, D4): the
     start-up catalogue, with a z/OS tool only while z/OS reads are on. The model may have fewer of
     them (LLM_TOOLS), never another."""
-    model_settings = _settings_of(request)
+    model_settings = _settings_of(model)
     return tuple(name for name in tool_catalogue if model_settings.offers_tool(name)
                  and (settings.zowe_mcp_enabled or SOURCE_TOOLS[name] != "zos"))
 
 
-def _mode_catalogue(request: Request) -> tuple[str, ...]:
-    """The tools this tool-research turn may use: its model's, less those of a source its user may
-    not use. A tool needs both."""
-    tag = _tool_research_tag(request)
-    return tuple(name for name in _model_catalogue(request) if _permitted(request, SOURCE_TOOLS[name], tag))
+def _mode_catalogue(
+    owner: _RequestSpan, offered: Sequence[str], groups: frozenset[str], tag: str
+) -> tuple[str, ...]:
+    """The tools a tool-research turn may use: its model's (`offered`), less those of a source its
+    user may not use. A tool needs both."""
+    return tuple(name for name in offered if _permitted(owner, groups, SOURCE_TOOLS[name], tag))
 
 
-def _no_live_tool_left(request: Request) -> bool:
-    """Whether the model has live tools in the mode and the user may use none of them: a model
-    without one says nothing about the user's account."""
-    def live(names: Sequence[str]) -> bool:
-        return any(SOURCE_TOOLS[name] in LIVE_SOURCES for name in names)
-
-    return live(_model_catalogue(request)) and not live(_mode_catalogue(request))
+def _has_live_tool(names: Sequence[str]) -> bool:
+    return any(SOURCE_TOOLS[name] in LIVE_SOURCES for name in names)
 
 
 async def _attach_zos_observation(
-    owner: _RequestSpan, core_input: AnswerCoreInput, question: str, *,
+    owner: _RequestSpan, core_input: AnswerCoreInput, facts: TurnFacts, question: str, *,
     step: int | None = None, timeout_s: float | None = None,
-    on_step: Callable[[str, str], None] | None = None, tag: str | None = None,
-    unseeded: bool = False,
+    on_step: Callable[[str, str], None] | None = None, unseeded: bool = False,
 ) -> None:
     """The Docs routes' z/OS dataset read (ADR-0012): one read when enabled and
     allowed, excerpts were retrieved and `question` (the user's own text) names an exact dataset.
@@ -1224,16 +1258,12 @@ async def _attach_zos_observation(
     Such a turn, and its follow-ups via the carried marker, stay out of the feedback store.
     `timeout_s` (tool-research turns only) ends the wait for the read, which is then recorded
     as `unavailable`; at zero or less no read is made. `on_step` (a stream) is told when a
-    read of a named dataset starts and when it ends, and nothing when no read is made. `tag`
-    is the audit tag of an admitted tool-research turn that may read; without it (every
-    ordinary turn) the read's own gate decides."""
-    request = owner.request
-    settings = _settings_of(request)
-    if tag is None:
-        tag = _zos_read_tag(request)
-    if tag is None or not _permitted(request, "zos", tag):
+    read of a named dataset starts and when it ends, and nothing when no read is made. The turn's
+    gate decided whether the caller may ask (`_ToolEntry.tag`); the user's groups are asked here."""
+    settings, tag = _settings_of(facts.model), facts.tools.tag
+    if tag is None or not _permitted(owner, facts.groups, "zos", tag):
         return
-    if getattr(request.state, "zos_history", False):
+    if facts.observed_before == "zos":
         core_input.answer_notice = ZOS_HISTORY_NOTICE
     # Not at the gate above: that one also keeps a chat with an earlier read out of the feedback store.
     if not settings.offers_tool("dataset_read"):
@@ -1252,7 +1282,7 @@ async def _attach_zos_observation(
             observe = observe_docs_question if step is None and timeout_s is None else partial(
                 observe_docs_question, step=step, timeout_s=timeout_s)
             reading = asyncio.to_thread(
-                observe, settings, zowe_mcp, request.state.request_id, question, tag,
+                observe, settings, zowe_mcp, owner.request.state.request_id, question, tag,
             )
             if timeout_s is None:
                 observation = await reading
@@ -1267,12 +1297,12 @@ async def _attach_zos_observation(
         if say is not None:
             say("read", "done")
         if observation is not None:
-            request.state.feedback_suppressed = True
+            owner.live_read = True
             core_input.zos = observation
 
 
 async def _attach_tool_research(
-    owner: _RequestSpan, core_input: AnswerCoreInput, deps: AnswerCoreDeps,
+    owner: _RequestSpan, core_input: AnswerCoreInput, facts: TurnFacts, deps: AnswerCoreDeps,
     on_step: Callable[[str, str], None] | None = None, summary: str | None = None,
 ) -> None:
     """The tool-research stage of an opted-in turn (ADR-0017), after retrieval and step 0,
@@ -1283,15 +1313,14 @@ async def _attach_tool_research(
     in the stage outlasts the answer reserve. Cancelling it (the client left, or the turn
     failed) cancels the call in flight and starts no further step."""
     request = owner.request
-    settings = _settings_of(request)
-    tag = _tool_research_tag(request)
+    settings = _settings_of(facts.model)
+    tag, catalogue = facts.tools.tag, facts.tools.catalogue
     if tag is None:  # unreachable past require_tool_research; a call is never untagged
         return
-    catalogue = _mode_catalogue(request)
 
     async def read(tool: str, target: str, step: int, timeout_s: float) -> Observation:
         if (tool not in catalogue or SOURCE_TOOLS.get(tool) not in LIVE_SOURCES
-                or not _permitted(request, SOURCE_TOOLS[tool], tag)):
+                or not _permitted(owner, facts.groups, SOURCE_TOOLS[tool], tag)):
             raise RuntimeError("tool is not offered")
         if SOURCE_TOOLS[tool] == "splunk":
             return await _splunk_search(request, target, step, timeout_s, tag)
@@ -1377,7 +1406,7 @@ async def _attach_tool_research(
             timings[key] = timings.get(key, 0) + value
         core_input.timings = timings
     if ledger.observations:
-        request.state.feedback_suppressed = True
+        owner.live_read = True
 
 
 async def _splunk_search(
@@ -1421,11 +1450,12 @@ async def _gitlab_read(
         )
 
 
-def _zos_fields(request: Request, output: AnswerCoreOutput) -> dict:
+def _zos_fields(owner: _RequestSpan, facts: TurnFacts, output: AnswerCoreOutput) -> dict:
     """Response fields of a z/OS observation turn (ADR-0012) and of a tool-research turn
     (ADR-0017), including `feedback_suppressed`; empty on every other turn, so those keep the
     reads-off bytes."""
-    if _zos_read_tag(request) is None and not getattr(request.state, "tool_research_turn", False):
+    tools = facts.tools
+    if not tools.research and (tools.tag is None or not _permitted(owner, facts.groups, "zos", tools.tag)):
         return {}
     fields: dict = {}
     if output.zos_observation is not None:
@@ -1434,21 +1464,21 @@ def _zos_fields(request: Request, output: AnswerCoreOutput) -> dict:
         fields["observations"] = output.observations
     if output.tool_research is not None:
         fields["tool_research"] = output.tool_research
-    if getattr(request.state, "feedback_suppressed", False):
+    if _feedback_suppressed(owner, facts):
         fields["feedback_suppressed"] = True
     return fields
 
 
-def _research_fields(request: Request) -> dict:
+def _research_fields(owner: _RequestSpan) -> dict:
     """`research_searches` on a research turn (ADR-0013 D8: a count, never query text);
     empty on every other turn, so those keep their response keys."""
-    searches = getattr(request.state, "research_searches", None)
-    return {"research_searches": searches} if isinstance(searches, int) else {}
+    searches = owner.research_searches
+    return {} if searches is None else {"research_searches": searches}
 
 
-def _keep_stage_counts(request: Request, found: RetrievalResult) -> None:
+def _keep_stage_counts(owner: _RequestSpan, found: RetrievalResult) -> None:
     """The retrieval stages' counts for the terminal frame (_stage_fields)."""
-    request.state.stage_counts = {
+    owner.stage_counts = {
         "select_offered": found.select_offered,
         "select_fallback": found.select_fallback,
         "window_added": found.window_added,
@@ -1468,7 +1498,7 @@ def _omitted_fields(output: AnswerCoreOutput, model_settings: Settings) -> dict:
     return {"turns_omitted": output.turns_omitted}
 
 
-def _stage_fields(request: Request) -> dict:
+def _stage_fields(owner: _RequestSpan) -> dict:
     """Counts of what the answer path's optional stages did on this turn (docs/agent.md
     "Stage counts"; the scheduled site evaluation reads them): the candidates offered to the
     selection call, the chunks the reading window and the document front added, the documents
@@ -1477,8 +1507,7 @@ def _stage_fields(request: Request) -> dict:
     names, the selection call its key let an identifier question make; and the fixed reason
     label of a selection call that fell back. Each key only when its stage ran (or fell back),
     so a turn where none did keeps its response keys."""
-    counts = getattr(request.state, "stage_counts", None) or {}
-    return {key: value for key, value in counts.items() if isinstance(value, int | str)}
+    return {key: value for key, value in owner.stage_counts.items() if isinstance(value, int | str)}
 
 
 def _json_with(response: Response | None, body: BaseModel, extra: dict):
@@ -1493,11 +1522,13 @@ def _json_with(response: Response | None, body: BaseModel, extra: dict):
     )
 
 
-def _states_ordinary_chat(request: Request) -> bool:
-    """The docs Pipe's statement that a turn may be recorded (docs/agent.md#temporary-chats). A Pipe
+def _chat_mark(request: Request, req: ChatRequest) -> ChatMark:
+    """The docs Pipe's statement whether a turn may be recorded (docs/agent.md#temporary-chats). A Pipe
     from before it cannot tell a temporary chat, and its calls look like any other caller's, so a
     `/v1/chat*` turn without exactly this header is not recorded."""
-    return request.headers.getlist("x-rosetta-chat") == ["ordinary"]
+    if req.temporary_chat:
+        return "temporary"
+    return "ordinary" if request.headers.getlist("x-rosetta-chat") == ["ordinary"] else "unstated"
 
 
 UNSTATED_CHAT_WARNING = (
@@ -1529,22 +1560,21 @@ _unstated_chats = _UnstatedChats()
 
 
 def _record_feedback(
-    request: Request, endpoint: FeedbackEndpoint, output: AnswerCoreOutput, fields: dict
+    owner: _RequestSpan, facts: TurnFacts, endpoint: FeedbackEndpoint, output: AnswerCoreOutput, fields: dict
 ) -> None:
     """Hand one finalized answer to the feedback client; best-effort, never slows or fails it."""
     client = feedback
-    query = getattr(request.state, "feedback_query", None)
-    if client is None or not isinstance(query, str):
+    if client is None:
         return
     # Every source's marker, from the one frame table (z/OS's included), read when called.
-    if getattr(request.state, "feedback_suppressed", False) or any(
+    if _feedback_suppressed(owner, facts) or any(
             marker in output.answer for marker in observation_markers()):
         return
-    if endpoint in ("chat", "chat_stream") and not getattr(request.state, "chat_recordable", False):
-        if not getattr(request.state, "chat_temporary", False):
+    if facts.chat not in (None, "ordinary"):
+        if facts.chat == "unstated":
             _unstated_chats.note()
         return
-    request_id = request.state.request_id
+    request_id = owner.request.state.request_id
     try:
         # An image turn's record keeps `image_count` only.
         telemetry = {k: v for k, v in fields.items()
@@ -1552,14 +1582,14 @@ def _record_feedback(
                      and (k == "image_count" or not k.startswith("image_"))}
         telemetry.update(
             reasoning_effort=output.reasoning_effort,
-            llm_model=_settings_of(request).llm_model_reasoning,
+            llm_model=_settings_of(facts.model).llm_model_reasoning,
             embed_model=settings.embed_model,
             embed_model_revision=settings.embed_model_revision or None,
             extraction_rules_version=extraction_rules_version(),
             release=os.environ.get("IMAGE_SHA", "").strip() or None,
         )
         client.submit(AnswerRecord(
-            request_id=request_id, endpoint=endpoint, query=query, answer=output.answer,
+            request_id=request_id, endpoint=endpoint, query=facts.question, answer=output.answer,
             script=output.script, citations=list(output.citations),
             supplied=[excerpt.citation for excerpt in output.supplied],
             telemetry=telemetry, finalized_at=time.time(),
@@ -2366,7 +2396,8 @@ app.openapi = _openapi_with_chat_body  # type: ignore[method-assign]
 def _record_handler_error(request: Request, code: str, *, body_refusal: bool = False) -> None:
     """RED outcome for every error-handler response, once per request: non-product paths and
     endpoints that already recorded are skipped."""
-    if getattr(request.state, "red_recorded", False):
+    recorded = _recorded(request)
+    if recorded.red:
         return
     # A body refused mid-read: the middleware's envelope replaces the framework's.
     gate = getattr(request.state, "body_gate", None)
@@ -2380,8 +2411,7 @@ def _record_handler_error(request: Request, code: str, *, body_refusal: bool = F
         return
     started = getattr(request.state, "started", None)
     elapsed = time.monotonic() - started if started is not None else 0.0
-    request.state.red_recorded = True
-    request.state.turn_outcome = code
+    recorded.red, recorded.outcome = True, code
     record_request(endpoint, code, elapsed_s=elapsed)
 
 
@@ -2399,11 +2429,11 @@ def _record_endpoint(
 ) -> None:
     """RED record for endpoint-leg outcomes; marks the request so the error handler does not
     double-count the AppError that follows."""
-    if getattr(request.state, "red_recorded", False):
+    recorded = _recorded(request)
+    if recorded.red:
         return
-    request.state.red_recorded = True
-    request.state.turn_outcome = outcome
-    request.state.verification_state = verification_state
+    recorded.red, recorded.outcome = True, outcome
+    recorded.verification_state = verification_state
     record_request(
         endpoint,
         outcome,
@@ -2475,7 +2505,7 @@ async def unhandled_error_handler(request: Request, exc: Exception) -> JSONRespo
     if span is not None and span.is_recording():
         _span_error(span, exc)
     request_id = getattr(request.state, "request_id", "unknown")
-    if not getattr(request.state, "failure_logged", False):
+    if not _recorded(request).failure_logged:
         log.exception(json_log(request_id, "unhandled", error=error_type(exc)))
     return JSONResponse(
         status_code=500,
@@ -2924,18 +2954,21 @@ async def _sources_response(owner, limit, cursor, product, version):
 # only; each route supplies its endpoint label, log action names and wire frames.
 
 
-def _require_reasoning_model(request: Request, action: str) -> None:
-    """Fail fast before retrieval unless the reasoning model is configured and, where each caller
-    brings a model key, this one did; fixed client message, exception text to the log only."""
+def _require_reasoning_model(
+    request_id: str, model: ServedModel | None, groups: frozenset[str], action: str
+) -> ModelCredential:
+    """The credential of the turn's model calls. Fail fast before retrieval unless the reasoning
+    model is configured and, where each caller brings a model key, this one did; fixed client
+    message, exception text to the log only."""
     try:
-        assert_reasoning_model(_settings_of(request))
+        assert_reasoning_model(_settings_of(model))
     except RuntimeError as exc:
-        log.warning(json_log(request.state.request_id, action, error=error_type(exc)))
+        log.warning(json_log(request_id, action, error=error_type(exc)))
         raise AppError(503, "not_configured", "reasoning model is not configured") from exc
     try:
-        model_credential(request)
+        return model_credential(model, groups)
     except caller_key.ModelKeyRefused as refused:
-        log.warning(json_log(request.state.request_id, action, outcome=refused.code, reason=refused.reason or None))
+        log.warning(json_log(request_id, action, outcome=refused.code, reason=refused.reason or None))
         raise _model_key_error(refused) from None
 
 
@@ -2962,28 +2995,27 @@ def require_research_mode(requested: bool | None, model_settings: Settings) -> N
         )
 
 
-def require_tool_research(request: Request, req: ChatRequest) -> bool:
-    """Whether this turn runs the tool-research stage (ADR-0017 D1, D4, D6), decided before
-    any retrieval or model call. The first refusal is the same for a deployment with the mode
+def require_tool_research(
+    owner: _RequestSpan, req: ChatRequest, model: ServedModel | None, groups: frozenset[str]
+) -> _ToolEntry:
+    """Which live tools this turn may use, and whether it runs the tool-research stage (ADR-0017 D1,
+    D4, D6), decided before any retrieval or model call. The first refusal is the same for a deployment with the mode
     off, a request without the mode's own secret and one audit tag (the z/OS read's secret is
     not the mode's) and a deployment with no tool to use, so a caller that bypasses the Pipe
     learns nothing from the later ones."""
+    headers = owner.request.scope.get("headers") or ()
     if req.tool_research is None:
-        return False
-    if (
-        not settings.tool_research_enabled
-        or _tool_research_tag(request) is None
-        or not _model_catalogue(request)
-    ):
+        return replace(_NO_TOOLS, tag=entry_tag("zos_read", settings, headers))
+    tag, offered = entry_tag("tool_research", settings, headers), _model_catalogue(model)
+    if tag is None or not offered:
         raise AppError(
             422, "tool_research_disabled", "tool research is not enabled on this deployment"
         )
     # A request that names the field is compared with the mode's secret and no other: the
     # ordinary read's gate is closed for it, so an explicit false is an ordinary turn that
     # plans no read.
-    request.state.zos_read_tag, request.state.zos_read_decided = None, True
     if not req.tool_research:
-        return False
+        return _NO_TOOLS
     if req.research_mode:
         raise AppError(
             422, "research_modes_exclusive", "research_mode and tool_research are exclusive"
@@ -2992,10 +3024,11 @@ def require_tool_research(request: Request, req: ChatRequest) -> bool:
         raise AppError(
             422, "tool_research_stream_only", "tool research needs a streaming request"
         )
-    if not _mode_catalogue(request):
-        return False  # an ordinary documentation answer, which says so (_no_live_tool_left)
-    request.state.tool_research_turn = True
-    return True
+    catalogue = _mode_catalogue(owner, offered, groups, tag)
+    refused = _has_live_tool(offered) and not _has_live_tool(catalogue)
+    if not catalogue:
+        return replace(_NO_TOOLS, live_refused=refused)  # a documentation answer, which says so
+    return _ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=refused)
 
 
 def _embed_input_refusal(owner: _RequestSpan, endpoint: str, exc: Exception) -> AppError | None:
@@ -3247,14 +3280,14 @@ async def _stream_answer_core(
 
 
 def _finish_answer(
-    owner: _RequestSpan, kind: str, timings: dict, llm_model: str, output: AnswerCoreOutput, *, stream: bool
+    owner: _RequestSpan, facts: TurnFacts, kind: str, timings: dict, llm_model: str, output: AnswerCoreOutput, *, stream: bool
 ) -> None:
     """What every finished /v1/answer leaves behind, buffered or streamed, in one fixed order: the
     finish alert, the log line, the feedback record, the root span's attributes, the RED record."""
     root_span = owner.span
     request_id = owner.request.state.request_id
     endpoint: FeedbackEndpoint = "answer_stream" if stream else "answer"
-    fields = _output_log_fields(owner.request, output, kind, timings, owner.started, stream=stream)
+    fields = _output_log_fields(facts, output, kind, timings, owner.started, stream=stream)
     if not output.hits:
         _record_no_hits(owner, "answer", kind, output)
         with use_span(root_span, end_on_exit=False):
@@ -3262,15 +3295,15 @@ def _finish_answer(
             log.info(
                 json_log(
                     request_id, "answer", query_kind=kind, hits=0, rerank_ms=timings.get("rerank_ms"),
-                    **_identity_fields(owner.request),
+                    **_identity_fields(facts),
                 )
             )
-        _record_feedback(owner.request, endpoint, output, fields)
+        _record_feedback(owner, facts, endpoint, output, fields)
         return
     _alert_finish_reason_non_stop(request_id, output.finish_reason)
     with use_span(root_span, end_on_exit=False):
         log.info(json_log(request_id, "answer", **fields))
-        _record_feedback(owner.request, endpoint, output, fields)
+        _record_feedback(owner, facts, endpoint, output, fields)
         root_span.set_attributes(
             _answer_span_attrs(
                 kind,
@@ -3284,12 +3317,12 @@ def _finish_answer(
 
 
 def _answer_final_frames(
-    owner: _RequestSpan, kind: str, timings: dict, llm_model: str, output: AnswerCoreOutput
+    owner: _RequestSpan, facts: TurnFacts, kind: str, timings: dict, llm_model: str, output: AnswerCoreOutput
 ) -> Iterator[str]:
     """The `final` frame of an answer stream, after its terminal side effects."""
     request_id = owner.request.state.request_id
     if not output.hits:
-        _finish_answer(owner, kind, timings, llm_model, output, stream=True)
+        _finish_answer(owner, facts, kind, timings, llm_model, output, stream=True)
         yield format_sse_event(
             "final",
             empty_final_payload(
@@ -3302,10 +3335,10 @@ def _answer_final_frames(
         )
         return
 
-    final = {**output_final_payload(request_id, output, kind), **_stage_fields(owner.request)}
+    final = {**output_final_payload(request_id, output, kind), **_stage_fields(owner)}
     if cut_off := _cut_off_text(output):
         final["answer"] += cut_off
-    _finish_answer(owner, kind, timings, llm_model, output, stream=True)
+    _finish_answer(owner, facts, kind, timings, llm_model, output, stream=True)
     if cut_off:
         # The last text frame, before the terminal one.
         yield format_sse_event("token", {"type": "token", "delta": cut_off, "token": cut_off})
@@ -3336,15 +3369,20 @@ async def v1_answer(
         return await _within_deadline(owner, _answer_response(req, response, is_stream, owner))
 
 
-async def _answer_response(req, response, is_stream, owner):
-    request = owner.request
+async def _answer_response(
+    req: AnswerRequest, response: Response, is_stream: bool, owner: _RequestSpan
+) -> Response | AnswerResponse:
     root_span = owner.span
-    request_id = request.state.request_id
-    await _choose_model(owner, req.model_id)
+    request_id = owner.request.state.request_id
+    model = await _choose_model(owner, req.model_id)
     _require_message(request_id, req.query, req.splunk_context, req.product, req.version)
-    _require_reasoning_model(owner.request, "answer")
-    rsc = resources(request)
-    bound = await serving_settings(request)
+    groups: frozenset[str] = frozenset()  # the route takes no statement of a user's groups
+    rsc = resources(model, _require_reasoning_model(request_id, model, groups, "answer"))
+    bound, build = await serving_settings(model)
+    facts = TurnFacts(
+        model=model, groups=groups, key_class=caller_key.used(), build=build, question=req.query,
+        chat=None, observed_before=None, tools=_NO_TOOLS,
+    )
     llm_model = bound.require_reasoning_model()
 
     # Retrieval and LLM legs guarded separately: one fault maps to one code on every endpoint.
@@ -3363,8 +3401,7 @@ async def _answer_response(req, response, is_stream, owner):
     except Exception as exc:
         raise _retrieval_failed(owner, "answer", "answer", exc) from exc
 
-    _keep_stage_counts(owner.request, found)
-    owner.request.state.feedback_query = req.query
+    _keep_stage_counts(owner, found)
     core_input = AnswerCoreInput(
         query=req.query,
         product=req.product,
@@ -3384,7 +3421,7 @@ async def _answer_response(req, response, is_stream, owner):
             core_input, deps, owner, "answer", "answer", kind, len(hits)
         )
 
-        _finish_answer(owner, kind, timings, llm_model, output, stream=False)
+        _finish_answer(owner, facts, kind, timings, llm_model, output, stream=False)
 
         if not output.hits:
             _set_server_timing(response.headers, timings)
@@ -3399,7 +3436,7 @@ async def _answer_response(req, response, is_stream, owner):
             request_id=request_id,
             answer=output.answer + _cut_off_text(output),
             **_answer_metadata(output),
-        ), _stage_fields(request))
+        ), _stage_fields(owner))
 
     headers = {
         "Cache-Control": "no-cache",
@@ -3419,7 +3456,7 @@ async def _answer_response(req, response, is_stream, owner):
                 "token", {"type": "token", "delta": delta, "token": delta}
             ),
             final_frames=lambda output: _answer_final_frames(
-                owner, kind, timings, llm_model, output
+                owner, facts, kind, timings, llm_model, output
             ),
             error_frames=lambda code, message: (
                 format_sse_event("error", error_payload(code, message)),
@@ -3474,16 +3511,15 @@ async def chat_completions(request: Request, response: Response):
 
 
 async def _chat_from_body(request: Request, response: Response, owner: _RequestSpan):
-    req = await _read_chat_request(request, owner)
-    request.state.chat_temporary = bool(req.temporary_chat)
-    request.state.chat_recordable = not req.temporary_chat and _states_ordinary_chat(request)
+    req, groups = await _read_chat_request(request, owner)
     owner.span.set_attribute("rag.stream", req.stream)
-    return await _chat_response(req, response, owner)
+    return await _chat_response(req, response, owner, groups)
 
 
-async def _read_chat_request(request: Request, owner: _RequestSpan) -> ChatRequest:
-    """Body budget, read and validation of one admitted chat in its slot and deadline; bytes stay
-    local (never cached on the long-lived Request) and parse in a worker thread."""
+async def _read_chat_request(request: Request, owner: _RequestSpan) -> tuple[ChatRequest, frozenset[str]]:
+    """Body budget, read and validation of one admitted chat in its slot and deadline, with its
+    user's proven groups; bytes stay local (never cached on the long-lived Request) and parse in a
+    worker thread."""
     gate = getattr(request.state, "body_gate", None)
     if gate is not None:
         try:
@@ -3513,20 +3549,20 @@ async def _read_chat_request(request: Request, owner: _RequestSpan) -> ChatReque
     except ClientDisconnect:
         owner.abort()
         raise AppError(422, "invalid_request", "request body failed validation") from None
-    _keep_user_groups(request, body)
-    return await asyncio.to_thread(_parse_chat_body, body, request.headers.get("content-type"))
+    groups = _user_groups(request, body).names
+    return await asyncio.to_thread(_parse_chat_body, body, request.headers.get("content-type")), groups
 
 
-def _keep_user_groups(request: Request, body: bytearray) -> None:
-    """`request.state.user_groups` of a chat request, for whatever is permitted per group: checked
-    here because the statement covers the exact body bytes, which are dropped after this."""
+def _user_groups(request: Request, body: bytearray) -> UserGroups:
+    """The proven groups of a chat request's user, for whatever is permitted per group: checked
+    while the body is read, because the statement covers the exact bytes, which are dropped then."""
     started = getattr(request.state, "started", None)
     waited_s = time.monotonic() - started if started is not None else 0.0
     found = group_statements.of(request.headers.raw, request.url.path, body, waited_s=waited_s)
-    request.state.user_groups = found
     if found.cause not in (None, "not_configured", "absent"):
         log.warning(json_log(getattr(request.state, "request_id", "unknown"), "user_groups",
                              outcome="refused", reason=found.cause))
+    return found
 
 
 def _is_json_content_type(value: str | None) -> bool:
@@ -3575,6 +3611,7 @@ def _chat_json(
 
 def _chat_final_frames(
     owner: _RequestSpan,
+    facts: TurnFacts,
     chat_id: str,
     kind: str,
     timings: dict,
@@ -3589,16 +3626,16 @@ def _chat_final_frames(
     # An answer written from observations alone streamed its text already: it ends as an answer.
     if not output.hits and not output.observations_only:
         yield format_openai_chunk(chat_id, llm_model, delta_content=output.answer)
-        extra_meta = {**_answer_metadata(output, hits=[]), **_zos_fields(owner.request, output),
-                      **_research_fields(owner.request), **_stage_fields(owner.request)}
+        extra_meta = {**_answer_metadata(output, hits=[]), **_zos_fields(owner, facts, output),
+                      **_research_fields(owner), **_stage_fields(owner)}
         if images is not None:
             extra_meta.update(images.final_fields())
         root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
         _record_no_hits(owner, "chat", kind, output)
         log.info(json_log(request_id, "chat", query_kind=kind, hits=0, stream=True,
-                          **_identity_fields(owner.request)))
-        _record_feedback(owner.request, "chat_stream", output, _with_image_fields(
-            _output_log_fields(owner.request, output, kind, timings, owner.started, stream=True), images))
+                          **_identity_fields(facts)))
+        _record_feedback(owner, facts, "chat_stream", output, _with_image_fields(
+            _output_log_fields(facts, output, kind, timings, owner.started, stream=True), images))
         yield format_openai_chunk(chat_id, llm_model, finish_reason="stop", extra=extra_meta)
         yield format_openai_done()
         return
@@ -3618,15 +3655,15 @@ def _chat_final_frames(
 
     _alert_finish_reason_non_stop(request_id, output.finish_reason)
     extra_meta = {**_answer_metadata(output, hits=[h.model_dump() for h in output.hits]),
-                  **_zos_fields(owner.request, output), **_research_fields(owner.request),
-                  **_stage_fields(owner.request), **_omitted_fields(output, _settings_of(owner.request))}
+                  **_zos_fields(owner, facts, output), **_research_fields(owner),
+                  **_stage_fields(owner), **_omitted_fields(output, _settings_of(facts.model))}
     if images is not None:
         extra_meta.update(images.final_fields())
     _record_answered(owner, "chat", kind, output, llm_model)
     fields = _with_image_fields(
-        _output_log_fields(owner.request, output, kind, timings, owner.started, stream=True), images)
+        _output_log_fields(facts, output, kind, timings, owner.started, stream=True), images)
     log.info(json_log(request_id, "chat", **fields))
-    _record_feedback(owner.request, "chat_stream", output, fields)
+    _record_feedback(owner, facts, "chat_stream", output, fields)
     yield format_openai_chunk(
         chat_id, llm_model, finish_reason=output.finish_reason, extra=extra_meta
     )
@@ -3636,29 +3673,31 @@ def _chat_final_frames(
 @dataclass(frozen=True)
 class _ChatLocal:
     """What a chat turn's local checks decided: the validated turn, the deps bound to the
-    serving generation, and the model the response reports."""
+    serving generation with its build id, and the model the response reports."""
 
     turn: PreparedChatTurn
     deps: AnswerCoreDeps
+    build: str | None
     llm_model: str
 
 
 async def _prepare_chat_local(
-    owner: _RequestSpan, messages: list[ChatMessage], splunk_context: str | None
+    owner: _RequestSpan, model: ServedModel | None, groups: frozenset[str],
+    messages: list[ChatMessage], splunk_context: str | None,
 ) -> _ChatLocal:
     """What the agent decides alone about a chat turn, each an ordinary HTTP error: the turn's
     validation, the configured reasoning model, the serving gate. Nothing here waits on the
     model, the embedder or the z/OS bridge."""
     request_id = owner.request.state.request_id
-    settings = _settings_of(owner.request)
+    settings = _settings_of(model)
     turn = prepare_chat_request(request_id, messages, splunk_context, settings)
-    _require_reasoning_model(owner.request, owner.endpoint)
+    credential = _require_reasoning_model(request_id, model, groups, owner.endpoint)
     # `model` reports what ran (always the served reasoning model); the caller field is ignored.
     llm_model = settings.require_reasoning_model()
 
-    rsc = resources(owner.request)
-    deps = await serving_deps(owner.request, rsc)
-    return _ChatLocal(turn, deps, llm_model)
+    deps = core_deps(resources(model, credential))
+    bound, build = await serving_settings(model)
+    return _ChatLocal(turn, replace(deps, settings=bound), build, llm_model)
 
 
 def _require_embed_legs(
@@ -3687,7 +3726,6 @@ def _require_embed_legs(
 async def _prepare_chat_remote(
     owner: _RequestSpan,
     local: _ChatLocal,
-    messages: list[ChatMessage],
     *,
     splunk_context: str | None,
     product: str | None,
@@ -3714,10 +3752,6 @@ async def _prepare_chat_remote(
         await _read_turn_images(owner, deps, images, turn.query) if images else None
     )
 
-    owner.request.state.feedback_query = turn.query
-    # A summary names the live reads of the messages it stands for, so it is looked at with them.
-    _mark_observation_history(owner.request, messages if summary is None else [
-        ChatMessage(role="assistant", content=summary), *messages])
     core_input = AnswerCoreInput(
         query=turn.query,
         messages=turn.messages,
@@ -3766,9 +3800,8 @@ async def _prepare_chat_remote(
     core_input.search_query = plan.search_text
     core_input.identifier_lookups = found.identifier_lookups
     core_input.read_whole = found.read_whole
-    _keep_stage_counts(owner.request, found)
-    if found.research_searches is not None:
-        owner.request.state.research_searches = found.research_searches
+    _keep_stage_counts(owner, found)
+    owner.research_searches = found.research_searches
     if tool_research:
         core_input.searched_texts = tuple(
             text for text in (plan.anchor, plan.query) if text is not None
@@ -3818,7 +3851,7 @@ def _record_in_stream_error(owner: _RequestSpan, exc: AppError) -> None:
     headers, for one raised inside a stream: the span status (5xx only), the one log line and
     the RED outcome by code, each only when the failing leg has not recorded itself."""
     request = owner.request
-    if getattr(request.state, "red_recorded", False):
+    if _recorded(request).red:
         return
     if exc.status >= 500:
         _span_error(owner.span, exc)
@@ -3869,29 +3902,31 @@ class _StepFrames:
 _WORK_ENDED = object()
 
 
-def _chat_stream_first(req, owner: _RequestSpan, effort, local: _ChatLocal, *, tool_research: bool):
+def _chat_stream_first(
+    req: ChatRequest, owner: _RequestSpan, effort: ReasoningEffort | None, local: _ChatLocal, facts: TurnFacts
+) -> StreamingResponse:
     """The response of a streaming chat turn, started once the request is validated and
     admitted: everything that waits on the model, the embedder, Qdrant or the z/OS bridge runs
     inside it (`_chat_stream`), under the keepalive."""
     frames: asyncio.Queue = asyncio.Queue()
     # Progress frames: a tool-research turn by its mode alone; any other turn while the
     # stream-progress switch is on. The keepalive is every streaming chat turn's.
-    stated = tool_research or settings.chat_stream_progress_enabled
+    stated = facts.tools.research or settings.chat_stream_progress_enabled
     steps = _StepFrames(
         frames.put_nowait if stated else None,
         f"chatcmpl-{owner.request.state.request_id}", local.llm_model,
     )
     owner.before_answer = True
     return owner.stream(
-        _chat_stream(req, owner, effort, local, steps, frames, tool_research=tool_research),
+        _chat_stream(req, owner, effort, local, facts, steps, frames),
         keepalive=True,
         media_type="text/event-stream",
     )
 
 
 async def _chat_stream(
-    req, owner: _RequestSpan, effort, local: _ChatLocal, steps: _StepFrames,
-    frames: asyncio.Queue, *, tool_research: bool,
+    req: ChatRequest, owner: _RequestSpan, effort: ReasoningEffort | None, local: _ChatLocal,
+    facts: TurnFacts, steps: _StepFrames, frames: asyncio.Queue,
 ) -> AsyncIterator[str]:
     """One streaming chat turn after its headers. The work before the answer (image reads,
     condensation, the first retrieval, a stage, a z/OS read) runs as one task while this
@@ -3908,12 +3943,12 @@ async def _chat_stream(
     request_id = request.state.request_id
     chat_id = f"chatcmpl-{request_id}"
     llm_model, deps = local.llm_model, local.deps
-    settings = deps.settings
+    settings, tool_research = deps.settings, facts.tools.research
 
     async def before_answer() -> AnswerCoreInput:
         try:
             core_input = await _prepare_chat_remote(
-                owner, local, req.messages, splunk_context=req.splunk_context,
+                owner, local, splunk_context=req.splunk_context,
                 product=req.product, version=req.version, temperature=req.temperature,
                 reasoning_effort=effort, images=req.images,
                 research_mode=bool(req.research_mode), tool_research=tool_research,
@@ -3927,22 +3962,21 @@ async def _chat_stream(
                 # only while the mode may read z/OS at all (dataset_read offered) and logged
                 # with the turn's tag. It is skipped when no time is left before the answer
                 # reserve, and bounded by it otherwise.
-                if "dataset_read" in _mode_catalogue(request):
+                if "dataset_read" in facts.tools.catalogue:
                     await _attach_zos_observation(
-                        owner, core_input, core_input.query,
+                        owner, core_input, facts, core_input.query,
                         step=0, timeout_s=read_bound(settings, owner.remaining), on_step=steps,
-                        tag=_tool_research_tag(request),
-                        unseeded=without_excerpts(settings, _mode_catalogue(request)),
+                        unseeded=without_excerpts(settings, facts.tools.catalogue),
                     )
-                await _attach_tool_research(owner, core_input, deps, on_step=steps,
+                await _attach_tool_research(owner, core_input, facts, deps, on_step=steps,
                                             summary=req.history.summary)
                 # A manuals search of the stage may have added hits and retrieval time.
                 owner.hits = len(core_input.hits or [])
             else:
                 await _attach_zos_observation(
-                    owner, core_input, core_input.query, on_step=steps
+                    owner, core_input, facts, core_input.query, on_step=steps
                 )
-            if req.tool_research and _no_live_tool_left(request):
+            if facts.tools.live_refused:
                 core_input.answer_notice = NOT_PERMITTED_NOTICE
             return core_input
         finally:
@@ -4011,7 +4045,7 @@ async def _chat_stream(
 
     def final_frames(output: AnswerCoreOutput) -> Iterator[str]:
         answered.append(output)
-        return _chat_final_frames(owner, chat_id, kind, timings, llm_model, output, images)
+        return _chat_final_frames(owner, facts, chat_id, kind, timings, llm_model, output, images)
 
     done = format_openai_done()
     answer = _stream_answer_core(
@@ -4122,36 +4156,42 @@ async def _summary_frames(
     yield format_openai_progress(chat_id, llm_model, step, "compacting", "done")
 
 
-async def _chat_response(req, response, owner):
+async def _chat_response(
+    req: ChatRequest, response: Response, owner: _RequestSpan, groups: frozenset[str]
+) -> Response | ChatCompletionsResponse:
     root_span = owner.span
     request_id = owner.request.state.request_id
     started = owner.started
-    await _choose_model(owner, req.model_id)
-    settings = _settings_of(owner.request)
+    model = await _choose_model(owner, req.model_id)
+    settings = _settings_of(model)
     effort = (req.reasoning_effort if req.reasoning_depth is None
               else settings.reasoning_depth_effort(req.reasoning_depth))
     require_offered_effort(effort, settings)
     if require_state_of_play(req):
-        return _state_of_play_response(req, owner, effort)
+        return _state_of_play_response(req, owner, model, groups, effort)
     require_research_mode(req.research_mode, settings)
-    tool_research = require_tool_research(owner.request, req)
-    if tool_research and settings.tool_research_deadline_s > 0:
+    tools = require_tool_research(owner, req, model, groups)
+    if tools.research and settings.tool_research_deadline_s > 0:
         # The mode's own operation deadline (ADR-0017 D6) bounds the turn from here on.
         owner.rebound(settings.tool_research_deadline_s)
-    local = await _prepare_chat_local(owner, req.messages, req.splunk_context)
+    local = await _prepare_chat_local(owner, model, groups, req.messages, req.splunk_context)
+    facts = TurnFacts(
+        model=model, groups=groups, key_class=caller_key.used(), build=local.build,
+        question=local.turn.query, chat=_chat_mark(owner.request, req),
+        observed_before=_observed_before(req.messages, req.history.summary), tools=tools,
+    )
     if req.stream:
         if not req.images:
             _require_embed_legs(owner, local, req.splunk_context)
         # The response starts here, before anything that waits on the model, the embedder,
         # Qdrant or the z/OS bridge (ADR-0017 D6): that work runs inside the stream.
-        return _chat_stream_first(req, owner, effort, local, tool_research=tool_research)
+        return _chat_stream_first(req, owner, effort, local, facts)
     # A buffered answer is one JSON document with a real status (never a tool-research turn:
     # `tool_research_stream_only`).
     deps, llm_model = local.deps, local.llm_model
     core_input = await _prepare_chat_remote(
         owner,
         local,
-        req.messages,
         splunk_context=req.splunk_context,
         product=req.product,
         version=req.version,
@@ -4162,8 +4202,9 @@ async def _chat_response(req, response, owner):
         summary=req.history.summary,
     )
     hits, kind, timings = core_input.hits, core_input.query_kind, core_input.timings
+    assert hits is not None and kind is not None and timings is not None, "retrieval sets all three"
     images = core_input.images
-    await _attach_zos_observation(owner, core_input, core_input.query)
+    await _attach_zos_observation(owner, core_input, facts, core_input.query)
 
     if any(not math.isfinite(h.score) for h in hits):
         # Strict JSON: a NaN/Infinity score would 500 in the encoder.
@@ -4179,9 +4220,9 @@ async def _chat_response(req, response, owner):
         with use_span(root_span, end_on_exit=False):
             root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
             log.info(json_log(request_id, "chat", query_kind=kind, hits=0,
-                              **_identity_fields(owner.request)))
-        _record_feedback(owner.request, "chat", output, _with_image_fields(
-            _output_log_fields(owner.request, output, kind, timings, started, stream=False), images))
+                              **_identity_fields(facts)))
+        _record_feedback(owner, facts, "chat", output, _with_image_fields(
+            _output_log_fields(facts, output, kind, timings, started, stream=False), images))
         return _chat_json(images, ChatCompletionsResponse(
             id=f"chatcmpl-{request_id}",
             created=int(time.time()),
@@ -4196,7 +4237,7 @@ async def _chat_response(req, response, owner):
             usage=TokenUsage(),
             hits=[],
             **_answer_metadata(output),
-        ), {**_zos_fields(owner.request, output), **_research_fields(owner.request), **_stage_fields(owner.request)})
+        ), {**_zos_fields(owner, facts, output), **_research_fields(owner), **_stage_fields(owner)})
 
     content = output.answer
     # parse_answer moves script fences into `script`; buffered chat clients read only content,
@@ -4211,9 +4252,9 @@ async def _chat_response(req, response, owner):
 
     with use_span(root_span, end_on_exit=False):
         fields = _with_image_fields(
-            _output_log_fields(owner.request, output, kind, timings, started, stream=False), images)
+            _output_log_fields(facts, output, kind, timings, started, stream=False), images)
         log.info(json_log(request_id, "chat", **fields))
-        _record_feedback(owner.request, "chat", output, fields)
+        _record_feedback(owner, facts, "chat", output, fields)
     _record_answered(owner, "chat", kind, output, llm_model)
     if ((due := _compaction_due(req, output, deps.settings)) is not None
             and (seconds := _summary_seconds(owner, own_period=False)) is not None):
@@ -4233,7 +4274,7 @@ async def _chat_response(req, response, owner):
         usage=output.usage,
         hits=output.hits,
         **_answer_metadata(output),
-    ), {**_zos_fields(owner.request, output), **_research_fields(owner.request), **_stage_fields(owner.request),
+    ), {**_zos_fields(owner, facts, output), **_research_fields(owner), **_stage_fields(owner),
         **_omitted_fields(output, deps.settings)})
 
 
@@ -4254,19 +4295,21 @@ def require_state_of_play(req: ChatRequest) -> bool:
     return True
 
 
-def _state_of_play_response(req: ChatRequest, owner: _RequestSpan, effort):
+def _state_of_play_response(
+    req: ChatRequest, owner: _RequestSpan, model: ServedModel | None, groups: frozenset[str],
+    effort: ReasoningEffort | None,
+) -> StreamingResponse:
     """A state of play: the chat is checked, framed and cut to the window before the headers,
     then one streamed model call. No serving gate, retrieval, embedding, history packing, z/OS
     read or feedback record; the request-size guard applied at validation."""
-    request = owner.request
-    settings = _settings_of(request)
-    request_id = request.state.request_id
+    settings = _settings_of(model)
+    request_id = owner.request.state.request_id
     try:
         prepare_chat_turn(req.messages)
     except InvalidChatTurn as exc:
         log.warning(json_log(request_id, "invalid_chat_turn", reason=error_type(exc)))
         raise AppError(422, "invalid_request", "request body failed validation") from exc
-    _require_reasoning_model(owner.request, owner.endpoint)
+    credential = _require_reasoning_model(request_id, model, groups, owner.endpoint)
     llm_model = settings.require_reasoning_model()
     cap = settings.state_of_play_max_tokens + settings.llm_thinking_reserve_tokens_simple
     try:
@@ -4282,13 +4325,12 @@ def _state_of_play_response(req: ChatRequest, owner: _RequestSpan, effort):
         raise AppError(
             422, "prompt_budget_exceeded", "prompt exceeds the model token budget"
         ) from None
-    request.state.feedback_suppressed = True
     temperature = req.temperature if req.temperature is not None else settings.llm_temperature
     owner.before_answer = True
     return owner.stream(
         _state_of_play_stream(
-            owner, draft, effort or settings.llm_reasoning_effort_simple, temperature, cap,
-            llm_model,
+            owner, resources(model, credential), draft,
+            effort or settings.llm_reasoning_effort_simple, temperature, cap, llm_model,
         ),
         keepalive=True,
         media_type="text/event-stream",
@@ -4296,8 +4338,8 @@ def _state_of_play_response(req: ChatRequest, owner: _RequestSpan, effort):
 
 
 async def _state_of_play_stream(
-    owner: _RequestSpan, draft: state_of_play.Draft, effort: str, temperature: float, cap: int,
-    llm_model: str,
+    owner: _RequestSpan, own: AgentResources, draft: state_of_play.Draft, effort: str,
+    temperature: float, cap: int, llm_model: str,
 ) -> AsyncIterator[str]:
     """The label first; the model's text whole once it has ended (a citations section of its own
     is removed, which needs all of it), then the coverage line and the carried-over citations;
@@ -4311,7 +4353,7 @@ async def _state_of_play_stream(
     finish: str | None = None
     ttft_ms: int | None = None
     events = turn_record.named_stream(
-        "state_of_play", core_deps(resources(owner.request)).llm.stream)(
+        "state_of_play", core_deps(own).llm.stream)(
         draft.messages, effort, temperature, cap)
     bounded = _deadline_iter(owner, events)
     try:

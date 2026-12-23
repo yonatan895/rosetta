@@ -664,7 +664,7 @@ def test_docs_pipe_caps_headers_timeouts_and_route_link_to_agent(monkeypatch: py
     assert ordinary_headers is not None
     raw_ordinary = [(k.encode("ascii"), v.encode("ascii")) for k, v in ordinary_headers.items()]
     zos_settings = Settings(zowe_mcp_enabled=True, zowe_mcp_pipe_secret=PIPE_SECRET)
-    assert live_state.docs_read_tag(zos_settings, raw_ordinary) == ordinary_headers[docs_pipe.ZOS_AUDIT_HEADER]
+    assert live_state.entry_tag("zos_read", zos_settings, raw_ordinary) == ordinary_headers[docs_pipe.ZOS_AUDIT_HEADER]
 
     tr_headers = docs_pipe._tool_research_headers({"id": "operator-42"}, ordinary_headers)
     assert tr_headers is not None
@@ -674,10 +674,10 @@ def test_docs_pipe_caps_headers_timeouts_and_route_link_to_agent(monkeypatch: py
         tool_research_entry_secret=ENTRY_SECRET,
         request_deadline_s=270.0,
     )
-    assert live_state.tool_research_entry_tag(tr_settings, raw_tr) == tr_headers[docs_pipe.ZOS_AUDIT_HEADER]
-    # Mode secret must never satisfy ordinary z/OS reads, and vice versa.
-    assert live_state.docs_read_tag(zos_settings, raw_tr) is None
-    assert live_state.tool_research_entry_tag(tr_settings, raw_ordinary) is None
+    assert live_state.entry_tag("tool_research", tr_settings, raw_tr) == tr_headers[docs_pipe.ZOS_AUDIT_HEADER]
+    # Neither gate takes the other's secret.
+    assert live_state.entry_tag("zos_read", zos_settings, raw_tr) is None
+    assert live_state.entry_tag("tool_research", tr_settings, raw_ordinary) is None
 
     # Timeout ordering and endpoint path.
     assert Settings.model_fields["answer_timeout_s"].default == valves.TIMEOUT_S
