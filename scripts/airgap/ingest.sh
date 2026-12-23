@@ -94,7 +94,11 @@ check_gateway_ca
 verify_registry_images ingest
 
 QDRANT_URL="http://${QDRANT_RELEASE}:6333"
-INGEST_TIMEOUT=${INGEST_TIMEOUT:-3600}
+# Unset: as long as the Job itself may run (INGEST_JOB_DEADLINE_S, common.sh).
+INGEST_TIMEOUT=${INGEST_TIMEOUT:-$INGEST_JOB_DEADLINE_S}
+case "$INGEST_TIMEOUT" in
+    0|*[!0-9]*) die "INGEST_TIMEOUT must be a whole number of seconds from 1 (unset: the Job's own deadline, $INGEST_JOB_DEADLINE_S)" ;;
+esac
 INGEST_WORK_SIZE=${INGEST_WORK_SIZE:-100Gi}   # CI-rehearsal knob; default = prod size
 # Fails closed before rendering or any cluster mutation.
 validate_collection_policy required
@@ -179,6 +183,8 @@ elif [ -n "$OLD_JOB_UID" ]; then
         die "the earlier job/ingest is not gone yet (its delete was refused, or its pod is still stopping); no new ingest was started. Run again once this shows nothing: $KC -n $NAMESPACE get job ingest --ignore-not-found"
 fi
 run $KC apply -f dist/ingest-rendered.yaml
+[ "$INGEST_TIMEOUT" -ge "$INGEST_JOB_DEADLINE_S" ] ||
+    echo "==> INGEST_TIMEOUT=$INGEST_TIMEOUT is shorter than the Job's own deadline ($INGEST_JOB_DEADLINE_S s): the Job may run on after this launcher stops waiting. Take INGEST_TIMEOUT out of airgap.env to wait as long as the Job may run."
 
 if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     echo "[dryrun] $KC -n $NAMESPACE wait --for=condition=complete job/ingest --timeout=${INGEST_TIMEOUT}s"

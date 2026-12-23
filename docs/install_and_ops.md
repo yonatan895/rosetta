@@ -1052,9 +1052,10 @@ tar -C /work/corpus -cf - . | oc -n "$NAMESPACE" exec -i <pod> -- python3 -c \
 Once the manual PDF corpus PVC is provisioned and populated:
 
 ```bash
-# Launch one-shot ingest Job against corpus PVC. The launcher waits INGEST_TIMEOUT
-# (default 3600 s), then exits 1 while the Job runs on (deadline 86400 s): for a
-# corpus that takes longer, set INGEST_TIMEOUT=86400 in airgap.env first.
+# Launch one-shot ingest Job against corpus PVC. The launcher waits as long as the Job
+# itself may run (deadline 86400 s). Run it in a session that survives a disconnect.
+# An INGEST_TIMEOUT line in airgap.env (earlier examples shipped 3600) ends the wait
+# sooner, with exit 124 while the Job runs on: take the line out.
 sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=mainframe-manuals-pvc
 ```
 
@@ -2605,8 +2606,8 @@ For a long re-embed, use two steps, so the switch happens while you are at the
 console:
 
 ```sh
-# B's workspace; in airgap.env: INGEST_REINGEST=true, CORPUS_PVC=<pvc>, INGEST_TIMEOUT=86400,
-# and INGEST_HOLD_BEFORE_SWITCH=true
+# B's workspace; in airgap.env: INGEST_REINGEST=true, CORPUS_PVC=<pvc>,
+# INGEST_HOLD_BEFORE_SWITCH=true, and no INGEST_TIMEOUT line (or at least 86400)
 sh scripts/tools/run-task.sh airgap:validate
 sh scripts/tools/run-task.sh airgap:pipeline   # the build: ends HELD, nothing deployed
 # later, at the console: remove INGEST_HOLD_BEFORE_SWITCH (keep INGEST_REINGEST=true)
@@ -2784,8 +2785,8 @@ Both forms:
   `.md` files that are not documents ([what the re-embed means](#adding-documents)):
   a refused file fails the run after hours, and fixing the corpus then
   starts the build again.
-- **The operator's word:** without `INGEST_REINGEST=true`, `CORPUS_PVC` and an
-  `INGEST_TIMEOUT` of at least 86400 (the ingest Job's own deadline), or with
+- **The operator's word:** without `INGEST_REINGEST=true` and `CORPUS_PVC`, with an
+  `INGEST_TIMEOUT` below 86400 (the ingest Job's own deadline; unset follows it), or with
   `--skip-ingest`, the pipeline refuses before the ingest (`E_RULES_CHANGED`,
   naming what is missing) and A keeps answering. A shorter wait would let the
   launcher give up while the Job runs on (and, without the hold, switches with

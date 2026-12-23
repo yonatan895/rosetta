@@ -362,6 +362,20 @@ def test_no_new_ingest_starts_beside_a_job_it_could_not_judge_or_remove(ingest_t
     assert _launch(ingest_tree)[0].returncode == 0
 
 
+@pytest.mark.parametrize(("value", "waits"), [("", None), ("7200", 7200), ("1h", 0)],
+                         ids=["unset-follows-the-job", "set-is-obeyed", "malformed"])
+def test_the_launcher_waits_as_long_as_the_job_may_run_unless_told_otherwise(ingest_tree, value, waits):
+    common = (REPO / "scripts" / "airgap" / "common.sh").read_text()
+    deadline = int(re.search(r"^INGEST_JOB_DEADLINE_S=(\d+)$", common, re.MULTILINE).group(1))
+    result = _run_ingest(ingest_tree, ("INGEST_TIMEOUT", value))
+    if waits == 0:
+        assert result.returncode == 1 and "INGEST_TIMEOUT must be a whole number of seconds" in result.stderr
+        return
+    assert result.returncode == 0, result.stderr
+    assert f"job/ingest --timeout={waits or deadline}s" in result.stdout
+    assert ("the Job may run on after this launcher stops waiting" in result.stdout) is (waits is not None)
+
+
 @pytest.mark.parametrize(("outcome", "code"), [
     ("open", 124), ("completes-as-the-wait-ends", 0), ("gone", 1),
 ])

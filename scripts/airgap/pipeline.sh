@@ -5,8 +5,8 @@
 # the order is validate, load, ingest, deploy, smoke: the current release keeps
 # answering while the new generation is built, and the deploy follows the
 # switch at once. That order runs only on the operator's INGEST_REINGEST=true,
-# with CORPUS_PVC and an INGEST_TIMEOUT no shorter than the Job's deadline;
-# otherwise it refuses, naming them ($REEMBED_RUNBOOK). With
+# with CORPUS_PVC and an INGEST_TIMEOUT that is unset or no shorter than the Job's
+# deadline; otherwise it refuses, naming them ($REEMBED_RUNBOOK). With
 # INGEST_HOLD_BEFORE_SWITCH=true the Job stops before the switch and the pipeline
 # ends there, nothing deployed; the same pipeline without the key switches and deploys.
 # After going back, when a generation of this release that served is kept,
@@ -76,9 +76,10 @@ if [ "$DEPLOY_RC" -ne 0 ]; then
     [ "$(bool_flag INGEST_REINGEST false)" = true ] || _missing="$_missing INGEST_REINGEST=true;"
     [ -n "${CORPUS_PVC:-}" ] || _missing="$_missing CORPUS_PVC;"
     [ "$SKIP_INGEST" -eq 0 ] || _missing="$_missing no --skip-ingest;"
-    _timeout=${INGEST_TIMEOUT:-3600}
+    # Unset waits as long as the Job may run (ingest.sh); only a set, shorter value is refused.
+    _timeout=${INGEST_TIMEOUT:-$INGEST_JOB_DEADLINE_S}
     case "$_timeout" in
-        ""|*[!0-9]*) _missing="$_missing INGEST_TIMEOUT=$INGEST_JOB_DEADLINE_S;" ;;
+        *[!0-9]*) _missing="$_missing INGEST_TIMEOUT=$INGEST_JOB_DEADLINE_S;" ;;
         *) [ "$_timeout" -ge "$INGEST_JOB_DEADLINE_S" ] || _missing="$_missing INGEST_TIMEOUT=$INGEST_JOB_DEADLINE_S;" ;;
     esac
     [ -z "$_missing" ] ||

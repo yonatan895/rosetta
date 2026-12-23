@@ -12,7 +12,7 @@ reference: this file §7. Design overview: `docs/architecture.md` §3.
 → ingest → smoke — with `set -eu`, so a stage failure stops the run with
 no rollback. When the live generation was built under other extraction rules,
 deploy's `E_RULES_CHANGED` refusal is not a stop: with `INGEST_REINGEST=true`,
-`CORPUS_PVC` and `INGEST_TIMEOUT` of at least 86400 the order is validate → load →
+`CORPUS_PVC` and `INGEST_TIMEOUT` unset or at least 86400 the order is validate → load →
 ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)):
 
 - `--skip-load` / `--skip-ingest` skip their stage; `--dry-run` exports
@@ -1703,8 +1703,9 @@ cannot schedule on one node — proven).
   `sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`. The other launchers
   never delete a running Job: `generations.sh` refuses (below), `site_eval.sh` and
   `rank_sweep.sh` create Jobs under new names. Completion waits up to
-  `INGEST_TIMEOUT` (default
-  1h) while a background tailer streams pod logs. When the wait ends first, the launcher
+  `INGEST_TIMEOUT` while a background tailer streams pod logs; unset, it is the Job's own
+  deadline (`INGEST_JOB_DEADLINE_S` in `common.sh`, the one value the launchers read), and
+  a lower value is obeyed with one line that says the Job may run on. When the wait ends first, the launcher
   prints logs and events, says that it stopped waiting and that the Job may still run
   until its own deadline, and exits 124 (a failed Job: 1); `pipeline.sh` ends with the
   same code. A Job that has failed for good (its retry spent or its

@@ -167,7 +167,7 @@ def _rules_change_pipeline(pipe_tree, *args, ingest_exit=0, **env):
     write_stub(pipe_tree / "bin" / "custom-kc", '#!/bin/sh\necho probe >> "$STAGE_LOG"\n')
     r = _run_pipeline(pipe_tree, *args, extra_env={
         "AIRGAP_DRYRUN": "0", "KC": "custom-kc", "STAGE_LOG": str(log), "CORPUS_PVC": "corpus",
-        "INGEST_REINGEST": "true", "INGEST_TIMEOUT": "86400", **env})
+        "INGEST_REINGEST": "true", **env})
     return r, (log.read_text().splitlines() if log.exists() else [])
 
 
@@ -188,7 +188,6 @@ def test_a_rules_change_builds_the_new_generation_before_the_deploy(pipe_tree):
     ({"INGEST_REINGEST": ""}, (), "INGEST_REINGEST=true;"),
     ({"CORPUS_PVC": ""}, (), "CORPUS_PVC;"),
     ({"INGEST_TIMEOUT": "3600"}, (), "INGEST_TIMEOUT=86400;"),
-    ({"INGEST_TIMEOUT": ""}, (), "INGEST_TIMEOUT=86400;"),
     ({}, ("--skip-ingest",), "no --skip-ingest;"),
 ])
 def test_a_rules_change_without_the_operators_word_refuses_before_any_ingest(pipe_tree, env, args, named):
