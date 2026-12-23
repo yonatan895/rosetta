@@ -5909,29 +5909,90 @@ def test_a_question_and_a_read_that_fill_the_window_shorten_the_summary_and_are_
     assert "A.B.C(D519)" in chat.prompt() and SUMMARY_CUT_LINE not in chat.prompt() + content
 
 
-def test_a_tool_research_turn_keeps_its_summary_inside_its_own_deadline(tools, monkeypatch):
-    """ADR-0017 D6: with too little of the operation deadline left no summary is started and
-    nothing is said; the chat goes on without one for as long as that lasts, and a later turn of
-    the same entry writes it, still inside that deadline."""
+@pytest.mark.parametrize("window, turns", [(262_144, [(1000.0, 0), (1000.0, 0), (30.0, 1)]), (49_152, [(1000.0, 1)])])
+def test_a_tool_research_turn_has_a_summary_period_of_its_own_only_when_messages_were_left_out(
+        tools, monkeypatch, window, turns):
+    """ADR-0017 D6: while the whole chat still fits, a summary is written only inside the operation
+    deadline: with too little of it left none is started and nothing is said. Once older messages
+    were left out, the finished answer is followed by a summary however late it ended, with the
+    period an ordinary stream gives it: the request deadline, not the mode's own."""
     for name, value in (("chat_compact_at_tokens", AT), ("tool_research_deadline_s", 270.0),
-                        ("chat_max_body_chars", 8 * AT), ("llm_max_model_len", 49_152)):
+                        ("request_deadline_s", 120.0), ("chat_max_body_chars", 8 * AT), ("llm_max_model_len", window)):
         monkeypatch.setattr(app_mod.settings, name, value)
     given = []
 
     async def write(owner, due, deps, until):
-        given.append((owner.deadline_s, owner.remaining() - (until - time.monotonic())))
+        left = until - time.monotonic()
+        given.append((left, owner.remaining() - left, due.covers))
         return chat_compact.Outcome("\n\nBLOCK", 1, 1)
 
     monkeypatch.setattr(app_mod, "_write_summary", write)
+    monkeypatch.setattr(tools.fake_llm, "chat_stream", StreamStubLLM((
+        {"type": "token", "delta": "Reissue the command.", "ttft_ms": 1},
+        {"type": "done", "finish_reason": "stop", "ttft_ms": 1, "usage": TokenUsage(prompt_tokens=AT)})).chat_stream)
     history = [{"role": r, "content": _long(f"{r}{n}", 1500)} for n in range(14) for r in ("user", "assistant")]
-    for least, written in ((1000.0, 0), (1000.0, 0), (30.0, 1)):
+    for least, written in turns:
         monkeypatch.setattr(app_mod, "COMPACT_MIN_S", least)
         tools.plan('{"done": true}')
-        text, final = _ask(tools, "What does IEASYS00 hold?", True, history=history, tool_research=True)
-        assert final["finish_reason"] == (None if written else "stop") and len(given) == written
+        res = tools.post("/v1/chat", headers=_TOOL_HEADERS, json={"stream": True, "tool_research": True, "messages": [
+            *history, {"role": "user", "content": "What does IEASYS00 hold?"}]})
+        text, _ = _shown(res, True)
+        frames = chat_frames(res.text)
+        finish = next(i for i, f in enumerate(frames) if f["choices"] and f["choices"][0]["finish_reason"] == "stop")
+        assert ("turns_omitted" in frames[finish]["choices"][0]) == (window == 49_152) and len(given) == written
+        assert [f["progress"]["kind"] for f in frames[finish + 1:] if "progress" in f] == ["compacting"] * 2 * written
         assert text.endswith("BLOCK") == bool(written) and chat_compact.FAILED_LINE not in text
-    (deadline, margin), = given
-    assert deadline == 270.0 and margin == pytest.approx(app_mod.COMPACT_SEND_MARGIN_S, abs=0.5)
+        assert res.text.endswith("data: [DONE]\n\n")
+    (seconds, margin, _), = given
+    assert margin == pytest.approx(app_mod.COMPACT_SEND_MARGIN_S, abs=0.5)
+    assert seconds == pytest.approx(120.0, abs=0.5) if window == 49_152 else 200.0 < seconds < 270.0
+
+
+def test_a_reader_who_leaves_a_tool_research_turn_stops_the_summary_that_follows_it(tools, monkeypatch):
+    """The summary call is cancelled at once and the request's slot is free for the next question."""
+    for name, value in (("chat_compact_at_tokens", AT), ("tool_research_deadline_s", 270.0),
+                        ("chat_max_body_chars", 8 * AT), ("llm_max_model_len", 49_152)):
+        monkeypatch.setattr(app_mod.settings, name, value)
+    ended, sent = [], []
+
+    async def write(*_):
+        try:
+            started.set()
+            await asyncio.sleep(60)
+        finally:
+            ended.append(time.monotonic())
+
+    monkeypatch.setattr(app_mod, "_write_summary", write)
+    tools.plan('{"done": true}')
+    messages = [{"role": r, "content": _long(f"{r}{n}", 1500)} for n in range(14) for r in ("user", "assistant")]
+    body = json.dumps({"stream": True, "tool_research": True, "messages": [
+        *messages, {"role": "user", "content": "What does IEASYS00 hold?"}]}).encode()
+    pending = [{"type": "http.request", "body": body, "more_body": False}]
+    started = asyncio.Event()
+
+    async def receive():
+        if pending:
+            return pending.pop()
+        await started.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message.get("body", b""))
+
+    async def leave():
+        headers = [(k.lower().encode(), v.encode()) for k, v in dict(_TOOL_HEADERS).items()]
+        await asyncio.wait_for(app_mod.app({
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1", "method": "POST",
+            "scheme": "http", "path": "/v1/chat", "raw_path": b"/v1/chat", "query_string": b"", "root_path": "",
+            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()), *headers],
+            "client": ("127.0.0.1", 1), "server": ("test", 80)}, receive, send), 10)
+
+    tools.portal.call(leave)
+    raw = b"".join(sent)
+    assert len(ended) == 1 and b'"finish_reason": "stop"' in raw and b"[DONE]" not in raw
+    tools.plan('{"done": true}')
+    monkeypatch.setattr(app_mod, "_compaction_due", lambda *_: None)
+    assert _ask(tools, "What does IEASYS00 hold?", True, tool_research=True)[1]["finish_reason"] == "stop"
 
 
 def test_a_chat_larger_than_one_call_is_summarised_in_parts_that_each_fit(compacting):

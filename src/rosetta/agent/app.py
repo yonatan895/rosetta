@@ -4189,7 +4189,8 @@ async def _chat_stream(
     try:
         async for frame in answer:
             if (frame == done and answered and (due := _compaction_due(req, answered[0], deps.settings)) is not None
-                    and (seconds := _summary_seconds(owner, own_period=not tool_research)) is not None):
+                    and (seconds := _summary_seconds(
+                        owner, own_period=not tool_research or answered[0].turns_omitted > 0)) is not None):
                 # The answer's own finish frame is out: what follows can only add to it.
                 added = _summary_frames(
                     owner, due, deps, chat_id, llm_model, steps.next(), seconds)
@@ -4211,14 +4212,16 @@ COMPACT_MIN_S = 30.0
 
 def _summary_seconds(owner: _RequestSpan, *, own_period: bool) -> float | None:
     """How long a summary may take; None: not on this turn. An ordinary stream gives it a period
-    of its own, as long as the turn's. A buffered answer is not sent before it, and a tool-research
-    turn's operation deadline holds the whole turn (ADR-0017 D6): both have what is left."""
+    of its own, as long as the request deadline. A buffered answer is not sent before it, and a
+    tool-research turn's operation deadline holds the whole turn (ADR-0017 D6): both have what is
+    left. A streamed tool-research turn that had to leave older messages out has the period of an
+    ordinary stream: turns that all end late would otherwise never bring the chat a summary."""
     left = owner.remaining()
     if left is None:
         return settings.answer_timeout_s
     if own_period:
         # The delivery of its frames is bounded by the same new period, plus the time to send them.
-        budget = owner.deadline_s or settings.answer_timeout_s
+        budget = settings.request_deadline_s or settings.answer_timeout_s
         owner.rebound(time.monotonic() - owner.started + budget + COMPACT_SEND_MARGIN_S)
         return budget
     left -= COMPACT_SEND_MARGIN_S

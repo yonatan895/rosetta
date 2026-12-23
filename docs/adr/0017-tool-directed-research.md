@@ -700,6 +700,15 @@
      keeps the existing one. Its value is a default change with its own
      approved concern and paced verification; this record fixes only the
      mechanism and D2's start-up inequality.
+     *Proposed 2026-12-23 (pending the maintainer):* the summary of a long chat
+     (`CHAT_COMPACT_AT_TOKENS`) that follows the finished answer stays inside this
+     deadline, except on a turn that had to leave older messages out of its
+     prompt: that summary has a period of its own, as on every other streamed
+     turn, one more `REQUEST_DEADLINE_S` from the end of the answer. The answer
+     keeps the operation deadline and is sent in full before that period starts.
+     The stream can then stay open past the operation deadline, and past 300 s
+     before the paced check of the interim rule; a connection that is cut there
+     loses the summary and nothing of the answer.
    - *Keepalive.* The response starts as soon as the request has been
      validated and admitted, before the first retrieval, step 0 and the
      loop. From then until the first answer token the agent writes an SSE
@@ -2442,5 +2451,5 @@ the map in turns without tool research. Nothing here issues a command.
   before. No new store: the summary is part of the user's chat (ADR-0007 S1).
 - **The count.** The text of a turn's live reads does not count toward the
   threshold, because the next question does not send it again. No prompt is
-  fitted by this count, and D6 still holds the summary of a tool-research turn
-  inside the turn's own deadline.
+  fitted by this count. How long the summary of a tool-research turn may take is
+  D6's, with the sentence proposed there on 2026-12-23.

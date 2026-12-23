@@ -3467,6 +3467,10 @@ Only with `CHAT_COMPACT_AT_TOKENS` (or a model's `compact_at`) set. Unset, nothi
 - **The summary comes later in chats with live reads.** Their text no longer counts toward the threshold, because the next
   question does not send it again. A chat about the manuals alone is summarised when it was before. When older messages
   do not fit beside the reads, that answer is written without them, the reader is told so as before, and a summary follows at once.
+- **Turns with tools that all end late.** A tool-research turn started no summary with less than 30 s of its deadline left, so
+  a chat of such turns could lose more and more of its older messages. A turn that had to leave messages out is now followed
+  by the summary whatever time is left, for up to one more `REQUEST_DEADLINE_S`, as other questions are. The answer is
+  complete before that. The turn holds its request slot until the summary ends.
 - No configured value becomes invalid: `airgap:validate` refuses and accepts the same thresholds.
 - Summaries already stored in chats stay valid. The next summary of such a chat keeps findings from then on.
 - To try it: set a low threshold (32000) in a development deployment, ask several questions that read a member, wait for the
