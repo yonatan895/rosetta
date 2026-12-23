@@ -222,8 +222,9 @@ class _Round:
         self.steps = StepNotes(on_step)
         # The site's switch bounds the round; a source's own limit bounds its part of it. The z/OS
         # one is this stage's: TOOL_RESEARCH_MAX_ZOS_CALLS is the size of an ordinary question.
-        self.most = min(self.settings.investigation_reads, LIVE_READS_MAX)
         self.limits = {source: lane.most(self.settings) for source, lane in SOURCES.items()} | {"zos": ZOS_READS_MAX}
+        self.live = {SOURCE_TOOLS[tool] for tool in catalogue} - {"manuals"}
+        self.most = min(self.settings.investigation_reads, LIVE_READS_MAX, sum(self.limits[one] for one in self.live))
         self.calls: Counter[str] = Counter()
         self.held: list[SearchHit] = _usable_hits(hits)
         self.retrieved = sum(1 for hit in hits if not isinstance(hit, NeighbourHit))
@@ -260,6 +261,7 @@ class _Round:
         if step0 is not None:
             # The read of the data set the question itself names, made before any planning.
             planned = Planned(step0.tool, step0.target)
+            self.calls["zos"] += 1
             self.emit(log_text.read_start(self.state.next_number, planned))
             self._take_in(planned, step0)
 
@@ -479,10 +481,10 @@ class _Round:
             end = "refused_names"
         elif self.busy[source] >= BUSY_MAX:
             end = "busy"
-        elif self.off and not any(SOURCE_TOOLS[tool] not in {*self.off, "manuals"} for tool in self.catalogue):
-            end = "source_off"
         elif len(self.state.reads) >= self.most:
             end = "reads_used"
+        elif not any(one not in self.off and self.calls[one] < self.limits[one] for one in self.live):
+            end = "source_off"
         if self.end is None and end is not None:
             self.end, self.end_source = end, source
 

@@ -438,7 +438,7 @@ class _Ran(NamedTuple):
 
 async def _investigate(*replies, texts=_TEXTS, message="investigate Why did NIGHT01 in LAB1.JCL(NIGHT01) fail?",
                        before=(), catalogue=("dataset_read", "manuals_search"), hits=(), search_error=None,
-                       clock=None, offers=(), **changed):
+                       clock=None, offers=(), step0=None, **changed):
     """One round over scripted replies: the last one repeats. A reply is a dict, a text or an error."""
     given, reads, prompts, searches, shown = list(replies), [], [], [], []
 
@@ -471,7 +471,7 @@ async def _investigate(*replies, texts=_TEXTS, message="investigate Why did NIGH
     start = start_of(client_history(messages), messages)
     assert start is not None
     ledger, report = await run_investigation(
-        start, emit=shown.append, searched=(start.asked,), hits=list(hits), step0=None, catalogue=catalogue,
+        start, emit=shown.append, searched=(start.asked,), hits=list(hits), step0=step0, catalogue=catalogue,
         read=read, search=search, deps=AnswerCoreDeps(settings=settings, llm=Model(), retrieve=None),
         deadline_left=clock or (lambda: 270.0), splunk_offers=offers)
     return _Ran(ledger, report, "".join(shown), reads, prompts, searches)
@@ -591,6 +591,15 @@ async def test_a_member_is_read_with_the_members_it_uses_each_as_its_own_read(mo
     assert short.reads == [_NIGHT] and f"- Not read: {_STDREG}, named in read 1, line 3" in short.log
     monkeypatch.setattr(investigate, "ZOS_READS_MAX", 1)
     assert (await _investigate(_reply(causes=_CAUSES, reads=[ask]), **key)).reads == [_NIGHT]
+
+
+@pytest.mark.anyio
+async def test_a_source_with_a_lower_limit_ends_the_round_as_used_with_the_first_read_counted(monkeypatch):
+    monkeypatch.setattr(investigate, "ZOS_READS_MAX", 3)
+    ran = await _investigate(_reply(causes=_CAUSES, reads=[_read(f"LAB1.JCL(X{n})") for n in range(3)]),
+                             investigation_reads=30, step0=_TEXTS[_NIGHT])
+    assert len(ran.reads) == 2 and "at most 3 reads" in ran.log
+    assert "Stopped after 3 of 3 reads: the reads are used." in ran.log
 
 
 @pytest.mark.anyio
