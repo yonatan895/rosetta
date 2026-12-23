@@ -573,12 +573,13 @@ no issue, PR or commit references.
 
 The agents VM's four process models (`tests/specs_agent_*.py`) are not in the
 unit collection, which admits no skip. `scripts/agent_models.py` runs them in
-GitHub's `agent-models` job, which the `test` status requires but candidate
-acceptance does not read, and in one GitLab `test` job, when a changed file
-reaches them by the selection of `qa:local`: the agents VM's tools, `checker.py`,
-the models. They also run without a merge base (main, nightly, dispatched, tag and
-release runs), on an unreadable change list, a broad input, or a file no test maps to. Otherwise the job prints `SKIPPED, not run`
-and GitHub shows the run step as skipped; that is never evidence that they passed.
+GitHub's `agent-models` job, which the `test` status and candidate acceptance
+require beside the shards, and in GitLab's third `test` job after its shard, when a
+changed file reaches them by the selection of `qa:local`: the agents VM's tools,
+`checker.py`, the models. They also run without a merge base (main, nightly,
+dispatched, tag and release runs), on an unreadable change list, a broad input, or a
+file no test maps to. Otherwise the job prints `SKIPPED, not run` and GitHub shows
+the run step as skipped; that is never evidence that they passed.
 Run them with `python scripts/agent_models.py run` (no `--base`: always).
 
 Two models without a tie to the code were retired: the agent's serving gate and
