@@ -12,6 +12,7 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import stat
 import struct
 import subprocess
@@ -1108,6 +1109,8 @@ class TestTaskCiConsumers(unittest.TestCase):
             tool = root / "scripts/devkit/link-tools.sh"
             tool.parent.mkdir(parents=True)
             tool.write_text('printf "%s\\n" "$@" > link-args\nexit "${LINK_STATUS:-0}"\n')
+            # The job's own refusal of ambient pytest options, as it is.
+            shutil.copy(self.root / "scripts/gitlab_setup.sh", root / "scripts/gitlab_setup.sh")
             # One `python` stub: `python -m pytest ...` is the unit shard, any
             # other call is the prerequisite doctor.
             doctor = root / "python"
@@ -1141,7 +1144,7 @@ class TestTaskCiConsumers(unittest.TestCase):
                              "--unit-durations=tests/unit-durations.json --junitxml=unit-junit.xml\n")
             self.assertEqual((root / "doctor-args").read_text(),
                              f"scripts/agent_doctor.py\n--python\n{root / 'python'}\n")
-            self.assertEqual(shlex.split(commands[1]),
+            self.assertEqual(shlex.split(commands[0]),
                              ["sh", "scripts/devkit/link-tools.sh", "--task-archive", "$CI_TASK_ARCHIVE"])
 
 

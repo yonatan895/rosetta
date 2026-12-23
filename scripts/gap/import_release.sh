@@ -501,13 +501,15 @@ in_progress() {
 }
 
 # The non-blank, non-comment lines of every `services:` block of
-# .gitlab-ci.yml at commit $1, without their indentation, sorted; nothing
+# .gitlab-ci.yml at commit $1 and the defaults of the variables those lines
+# name (CI_QDRANT_IMAGE, CI_OPENOBSERVE_IMAGE), without their indentation, sorted; nothing
 # when the commit has no such file. A list written at the key's own
 # indentation belongs to its block, and so does an inline value.
 job_services() {
     git show "$1:.gitlab-ci.yml" 2>/dev/null | awk '
         { indent = match($0, /[^ ]/) }
         indent == 0 || substr($0, indent, 1) == "#" { next }
+        substr($0, indent) ~ /^CI_(QDRANT|OPENOBSERVE)_IMAGE:/ { on = 0; print substr($0, indent); next }
         on && (indent > key || (indent == key && substr($0, indent, 1) == "-")) {
             print substr($0, indent); next
         }
@@ -519,7 +521,7 @@ job_services() {
         }' | sort -u
 }
 
-# True when a services line of the release's .gitlab-ci.yml is not in the
+# True when a job service image the release's .gitlab-ci.yml names is not in the
 # last import's: the "Job services" follow-up of ADR-0009 §4 step 1 is due.
 # It only reads git, and anything unreadable reads as no line: it is called
 # as a condition, so it never stops a finished import.
@@ -543,7 +545,7 @@ summary() {
     printf '%s\n' "Key changes for gap/config/: $R/env-keys.diff"
     printf '%s\n' "Release notes for the extension surface: $R/release-notes.diff"
     if job_services_changed; then
-        printf '%s\n' "Job services: .gitlab-ci.yml has a services line the last import's did not; do the \"Job services\" follow-up (ADR-0009 §4, step 1) before the push"
+        printf '%s\n' "Job services: .gitlab-ci.yml names a job service image the last import's did not; do the \"Job services\" follow-up (ADR-0009 §4, step 1) before the push"
     fi
     printf '%s\n' "Next: finish the follow-ups in ADR-0009 §4, then push with:"
     printf '%s\n' "  $PUSH"

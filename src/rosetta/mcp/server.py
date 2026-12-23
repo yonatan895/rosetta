@@ -17,7 +17,7 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Final
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -509,12 +509,15 @@ def serve_stdio(
             sys.stdout.flush()
 
 
+SAMPLE_RATIO: Final = 1.0
+
+
 def sample_ratio_from_env() -> float:
     """OTEL_SAMPLE_RATIO clamped to [0, 1]; garbage means keep-all (1.0)."""
     try:
-        return max(0.0, min(1.0, float(os.environ.get("OTEL_SAMPLE_RATIO", "1.0"))))
+        return max(0.0, min(1.0, float(os.environ.get("OTEL_SAMPLE_RATIO", SAMPLE_RATIO))))
     except ValueError:
-        return 1.0
+        return SAMPLE_RATIO
 
 
 def _expected_bearer(token: str) -> bytes:

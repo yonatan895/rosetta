@@ -30,7 +30,8 @@ APPROVERS = ['@first.approver', '@second_approver-2']
 # ADR-0009 section 6, written out: the gap's own gates. The release pipeline
 # and signing files are the bundle and kit signers, plus the generator the
 # hygiene job runs.
-GAP_GATES = {'.gitlab-ci.yml', '.gitlab/CODEOWNERS', 'scripts/check_junit_clean.py', 'scripts/gate_l1.py',
+GAP_GATES = {'.gitlab-ci.yml', '.gitlab/CODEOWNERS', 'scripts/check_junit_clean.py',
+             'scripts/gitlab_setup.sh', 'scripts/gate_l1.py',
              'scripts/tools/devkit-pin.txt', 'scripts/airgap/pack.sh', 'scripts/devkit/pack.sh',
              'scripts/gap_codeowners.py',
              # The named witnesses the agent-probes gate requires live in this file.
@@ -193,7 +194,10 @@ def test_a_new_top_level_path_fails_check_until_refresh(tmp_path):
     assert run(tmp_path, 'check').returncode == 1
     assert run(tmp_path, 'refresh').returncode == 0
     assert f'/newdir/ {GROUP}' in entries(target.read_text(), '[Gap maintainers]')
-    assert run(tmp_path, 'check').returncode == 0
+    passed = run(tmp_path, 'check')
+    # A current file is no proof that GitLab asks its owners: the OK says so, and where to look.
+    assert passed.returncode == 0 and passed.stdout.splitlines()[1:] == [codeowners.NOT_ENFORCED]
+    assert 'Code owner approval' in codeowners.NOT_ENFORCED
     # Untracked files and anything under gap/ never change the output.
     (tmp_path / 'untracked').mkdir()
     (tmp_path / 'untracked/x').write_text('x\n')

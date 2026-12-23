@@ -410,7 +410,7 @@ zosRead:
 toolResearch:
   enabled: false
   # One name per tool switched on. Catalogue: dataset_read, manuals_search,
-  # splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read.
+  # splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore.
   tools: []
   pipeSecret:
     # The mode's own Secret, data key pipe-secret (>= 32 chars of A-Za-z0-9_-);

@@ -8,6 +8,7 @@ import json
 import random
 import re
 from collections import Counter
+from dataclasses import fields
 
 import pytest
 
@@ -17,6 +18,7 @@ from rosetta.agent.chat_turn import RequestTooLarge
 from rosetta.agent.gitlab_tool import GitLabObservation
 from rosetta.agent.live_state import LIVE_CAP_MARKER, ZosJobLog, ZosListing
 from rosetta.agent.source_result import SourceResult
+from rosetta.agent.splunk_explore import ExploreObservation
 from rosetta.agent.splunk_tool import ROWS_CUT_MARKER, SplunkObservation
 from rosetta.agent.tokenizer import FallbackTokenizer
 from rosetta.agent.user_message import conservative_tokens
@@ -412,7 +414,10 @@ def test_a_result_reads_complete_only_where_every_row_of_it_is_whole_in_the_prom
             if kind == "search":
                 lines = [json.dumps({"JOB": f"R{n}J{r}", "TEXT": "some words " * made.choice([2, 30, 300]), "RC": r})
                          for r in range(size)]
-                reads.append(_search(lines, f"t{n} days=1"))
+                search = _search(lines, f"t{n} days=1")
+                # Every other one as a general search, whose rows and frame follow the same rule.
+                reads.append(search if n % 2 else ExploreObservation(**{
+                    field.name: getattr(search, field.name) for field in fields(search)}, note="Rows of one hour."))
             else:
                 lines = [f"R{n}J{r:05d} no statistics" for r in range(size * 30)]
                 reads.append(ZosListing(f"TEST.L{n}(*)", "complete", None, _NOW,

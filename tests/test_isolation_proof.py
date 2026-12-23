@@ -1617,6 +1617,11 @@ def test_ephemeral_container_on_the_bastion_is_a_violation(cluster: Cluster) -> 
       '      mount_path = "/h"\n      host_path = "/"\n'), "runners.kubernetes.volumes"),
     (('    [[runners.kubernetes.pod_spec]]\n      name = "sa"\n      patch_type = "merge"\n'
       '      patch = \'{"serviceAccountName": "mfr-dev"}\'\n'), "runners.kubernetes.pod_spec"),
+    # The one volume of the contract, and nothing beside it.
+    (('    [[runners.kubernetes.volumes.pvc]]\n      name = "mfr-dev-work"\n'
+      '      mount_path = "/w"\n      read_only = true\n'), "runners.kubernetes.volumes"),
+    (('    [[runners.kubernetes.volumes.empty_dir]]\n      name = "e"\n'
+      '      mount_path = "/e"\n'), "runners.kubernetes.volumes"),
     ('    [runners.kubernetes.pod_annotations]\n      "x" = "y"\n',
      "runners.kubernetes.pod_annotations"),
     ('    [runners.kubernetes.node_selector]\n      "x" = "y"\n',
@@ -1636,6 +1641,33 @@ def test_runner_config_keys_outside_the_allow_list_are_refused(cluster: Cluster,
     code, record = cluster.run()
     assert code == 1
     assert f"gate.toml#0: refused-key: {refused}" in reasons(record, "runner-config")
+
+
+@pytest.mark.parametrize("old, new, refused", [
+    ("      read_only = true\n", "      read_only = false\n", "runners.kubernetes.volumes"),
+    ("      read_only = true\n", "", "runners.kubernetes.volumes"),
+    ("      read_only = true\n", '      read_only = true\n      sub_path = "x"\n', "runners.kubernetes.volumes"),
+    ('name = "mfr-runner-inputs"', 'name = "mfr-dev-work"', "runners.kubernetes.volumes"),
+    ('name = "mfr-runner-inputs"', 'name = "$CI_COMMIT_REF_SLUG"', "runners.kubernetes.volumes"),
+    ('mount_path = "/opt/mfr-inputs"', 'mount_path = "/opt/devkit"', "runners.kubernetes.volumes"),
+    ('  limit = 1\n', '  limit = 1\n  environment = [@QDRANT@, "X=1"]\n', "runners.environment"),
+    ('  limit = 1\n', '  limit = 1\n  environment = "PATH=/x"\n', "runners.environment"),
+    # Accepted: the Qdrant paths of the contract, and a configuration without the volume.
+    ('  limit = 1\n', '  limit = 1\n  environment = [@QDRANT@]\n', None),
+    (('    [[runners.kubernetes.volumes.pvc]]\n      name = "mfr-runner-inputs"\n'
+      '      mount_path = "/opt/mfr-inputs"\n      read_only = true\n'), "", None),
+])
+def test_a_runner_may_mount_only_the_read_only_inputs_and_set_only_the_qdrant_paths(
+        cluster: Cluster, old, new, refused) -> None:
+    paths = ", ".join(f'"QDRANT__STORAGE__{key}=/tmp/qdrant/{name}"' for key, name in (
+        ("STORAGE_PATH", "storage"), ("SNAPSHOTS_PATH", "snapshots"), ("TEMP_PATH", "temp")))
+    text = runner_toml()
+    assert text.count(old) == 1
+    cluster.runner[0].write_text(text.replace(old, new.replace("@QDRANT@", paths)))
+    code, record = cluster.run()
+    assert (code == 1) is (refused is not None)
+    assert reasons(record, "runner-config") == (
+        [f"gate.toml#0: refused-key: {refused}"] if refused else [])
 
 
 @pytest.mark.parametrize("where, line, refused", [
@@ -1661,6 +1693,7 @@ def test_unknown_runner_keys_fail_closed(cluster: Cluster, where, line, refused)
 @pytest.mark.parametrize("change, failed", [
     (("image = ", 'image = "docker.io/library/python:3"'), "images_pinned_in_site_registry"),
     (('cap_drop = ["ALL"]', 'cap_drop = []'), "cap_drop_all"),
+    (("poll_timeout = 900", "poll_timeout = 36000"), "poll_timeout"),
     (("run_as_non_root = true", "run_as_non_root = false"), "pod_security_context"),
     (('executor = "kubernetes"', 'executor = "shell"'), "executor_kubernetes"),
     (("automount_service_account_token = false", "automount_service_account_token = true"),

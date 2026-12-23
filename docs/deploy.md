@@ -1689,7 +1689,7 @@ cannot schedule on one node — proven).
   next carry removes it ([ingest](ingest.md#carry-batch)). To go back, remove the line and
   re-run `airgap:deploy`; setting or unsetting it never starts a build.
 - <a id="swap-index-wait"></a>Index wait before the switch (site tunable
-  `INGEST_SWAP_INDEX_WAIT_S`, ingest Job, class operational, seconds 0–7200, default 0).
+  `INGEST_SWAP_INDEX_WAIT_S`, ingest Job, class operational, seconds 0–172800, default 0, below `ingest.job_deadline_s`).
   The publish path otherwise does not wait for Qdrant to finish building the new
   generation's indexes. Above 0 a run waits, just before the alias switch, until the new
   data collection reports green on every peer it reads, at most that long, then switches
@@ -2355,8 +2355,8 @@ rebuilds or tags an application image; it only runs the gates. A gap release
 image layers and is packed in the bastion, never by a GitLab job. Every path below
 is relative to an operator registry path and contains no hostname; operators set
 the real values in `airgap.env` (`INTERNAL_REGISTRY`, written by `load.sh`) and in
-protected GitLab CI/CD variables (`CI_APPROVED_REGISTRY`, read only by
-`.gitlab-ci.yml`). The two may name different Quay organizations: runtime images
+GitLab CI/CD project variables (`CI_APPROVED_REGISTRY`, read only by
+`.gitlab-ci.yml`; not marked protected, because branches and merge requests need it). The two may name different Quay organizations: runtime images
 and CI tooling have different owners and pull credentials.
 
 | Role | Path under the registry | Identity | Written by | Read by |
@@ -2368,34 +2368,40 @@ and CI tooling have different owners and pull credentials.
 | otelcol-contrib (ADR-0006) | `otel/opentelemetry-collector-contrib:0.160.0` | as OpenObserve | `load.sh` | cluster pod (`Deployment/otelcol`, container `otelcol`) beside OpenObserve when `METRICS_ENABLED=true` |
 | Open WebUI front end (default on, ADR-0007/ADR-0008) | `rosetta-openwebui:v0.13.4-slim` | as the agent; absent while `images.txt` says `sha256:PENDING` (the factory records the pushed manifest digest of the image built from `images/openwebui/Containerfile`, the recipe the `scripts/openwebui/` dev environment and acceptance lane also build); the upstream `open-webui/open-webui:v0.13.4-slim` line is factory build provenance, never pushed | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `openwebui`) when `openwebui.enabled` |
 | Open WebUI allow-list proxy (ADR-0007 E1, **Verifier-owned** where the workflow builds or mirrors images) | `nginxinc/nginx-unprivileged:1.30.6-alpine` | pinned by digest in `images.txt`; bundled as `openwebui-proxy-image.tar` exactly when the Open WebUI member is | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `proxy`) when `openwebui.enabled` |
+| Charts (ADR-0016) | `rosetta-charts:<IMAGE_SHA>` | manifest digest in the signed MANIFEST | `load.sh`, only with `ARGOCD_PROJECT` set | Argo CD |
 | CI job image | `qdrant-pdf-rag-devkit@<kit pin digest>`: the dev workspace image (next row) | the default `CI_PYTHON_IMAGE` names the digest in `scripts/tools/devkit-pin.txt` (a unit test keeps them equal); leave the project variable unset | `scripts/devkit/install.sh`, as the next row | GitLab runner: every job. The former `ci/python:3.14` role is retired |
 | Dev workspace image (ADR-0009 §8) | `qdrant-pdf-rag-devkit:<kit key>` | manifest digest in `scripts/tools/devkit-pin.txt`, recorded with its key in one pin PR after the factory pushes the image for that key (a kit-input change merges with the pin untouched; kit packing and the release gate refuse a stale pin; `sha256:PENDING` is refused); built from `images/Containerfile.devkit` by `.github/workflows/devkit.yml`; carried by the separate dev kit, never a release-bundle member or an `images.txt` line | the first push from Windows ([`docs/runbooks/devkit-windows.md`](runbooks/devkit-windows.md)), then `scripts/devkit/install.sh` in the bastion | bastion, dev pod and runner jobs, from the templates and runner configurations in `deploy/workspace/` (contract: `deploy/workspace/contract.json`); the coding agents on the gap orchestration VM under rootless Podman ([agents VM](agents-vm.md)) |
 | Dev workspace RPM image (ADR-0009 §8) | `qdrant-pdf-rag-devkit-rpms:<RPM key>` | its reference by digest in `images/devkit-rpms-pin.txt` and in the `FROM` of `images/Containerfile.devkit`, both recorded in one pin PR after the factory pushes the image for that key; the key tag is set once, and main builds nothing while it exists | `.github/workflows/devkit-rpm-image.yml` from `images/Containerfile.devkit-rpms`, on the connected side only | the dev workspace image build; never transferred on its own, since the kit image contains its layers |
-| CI job services | `qdrant/qdrant@sha256:<images.txt digest>` and `openobserve/openobserve@sha256:<images.txt digest>` | the `images.txt` manifest digest, so a tag is never enough | registry-to-registry copy that preserves the digest | GitLab runner: Qdrant for `sim`, `gate-l1`, `load` and `agent-probes`; OpenObserve for `agent-probes` |
+| CI job services | `qdrant/qdrant@sha256:<registry digest>` (`CI_QDRANT_IMAGE`) and `openobserve/openobserve@sha256:<registry digest>` (`CI_OPENOBSERVE_IMAGE`) | the manifest digest the CI registry path shows, never a tag; the defaults in `.gitlab-ci.yml` are the packed digests of the bundle | `load.sh` when `CI_APPROVED_REGISTRY` is `INTERNAL_REGISTRY`; otherwise `sh scripts/airgap/ci_service_images.sh <CI_APPROVED_REGISTRY>` | GitLab runner: Qdrant for `setup-services`, `sim`, `gate-l1`, `load` and `agent-probes`; OpenObserve for `setup-services` and `agent-probes` |
 
-The CI job services are a different role from the runtime Qdrant and OpenObserve
-images. `load.sh` pushes the single platform image of each from an OCI archive,
-by tag: its registry manifest digest is the platform digest, never the
-`images.txt` manifest-list pin (see above), so a digest reference to the pin
-only resolves for a copy made registry to registry. The load procedure does not
-put these digests in the registry; the CI services come from the mirror step.
-For each of the two images, before the first pipeline that names it (OpenObserve
-arrives with `agent-probes`) and whenever its pin changes: mirror the
-`images.txt` digest by a registry-to-registry copy that preserves it into the
-CI path (`CI_APPROVED_REGISTRY`), where the CI pull-only robot can read it and
-the runner's `allowed_services` covers it. Prove it with `skopeo inspect`
-against the `images.txt` digest before relying on it; a repository shared by
-both roles must satisfy both forms. `tests/test_ci_gitlab_parity.py` keeps
-every service reference equal to its `images.txt` pin in that form and refuses
-a tag. [ADR-0009 §4](adr/0009-gap-fork.md#4-release-import-procedure), step 1
-("Job services"), says when this step is due before an import is pushed and
-what fails without it; its step 2 is the order that proves the jobs before
-they gate.
+The CI job services are the same two images as the runtime Qdrant and
+OpenObserve, named by digest. `images.txt` pins the digest of a list of
+platforms. The bundle carries the one linux/amd64 image of that list, so a
+registry that `load.sh` filled never shows the `images.txt` digest; it shows
+the image's own (`qdrant_digest` and `openobserve_digest` in the MANIFEST).
+The defaults of `CI_QDRANT_IMAGE` and `CI_OPENOBSERVE_IMAGE` are those
+digests. A registry that refuses the OCI format stores Qdrant converted, under
+another digest: such a site sets the variable.
+
+After `load.sh`, on the bastion, one command does what is left:
+
+```sh
+sh scripts/airgap/ci_service_images.sh <CI_APPROVED_REGISTRY>
+```
+
+It copies both images into the CI path when that is another path than
+`INTERNAL_REGISTRY`, checks each against the MANIFEST where it is read and
+where it is written, and prints which variables to set and which to leave unset.
+The CI pull-only robot must be able to read both repositories and the runner's
+`allowed_services` must cover them. `tests/test_ci_gitlab_parity.py` refuses a
+tag, and refuses a default whose `images.txt` pin has moved.
+[ADR-0009 §4](adr/0009-gap-fork.md#4-release-import-procedure), step 1
+("Job services"), says when the command is due before an import is pushed.
 Registry-side tag immutability, retention and scanning remain Quay policy,
 not repository behavior.
 
 Release pipelines run from a protected tag: the tag pipeline runs the same jobs as
-a merge-request pipeline, and `hygiene` fails a tag pipeline whose ref is not
+a merge-request pipeline, and `setup` fails a tag pipeline whose ref is not
 protected. Protect the release tag pattern and limit creation to release owners in
 GitLab; the repository cannot enforce that setting. `CI_APPROVED_REGISTRY` has no
 default, so with it unset the job images do not resolve and every job fails to
@@ -2410,7 +2416,7 @@ containers, a writable host or cluster access.
 | Area | Requirement | Used by |
 |---|---|---|
 | GitLab | 17.0 or later, with every feature in the [17.0 feature audit](#gitlab-170-feature-audit); the site does not disclose its minor version and nothing here depends on it | all pipelines |
-| Runner | Tags `gate` (ready merge request and tag pipelines) and `wip` (branch and draft merge request pipelines), or one tag for all from the project variable `CI_RUNNER_TAG`; linux-amd64; an executor that starts job and service images from the approved registry with a service alias; reads `CI_TASK_ARCHIVE` and `CI_BM25_CACHE_DIR` from the runner; maximum job timeout at least 40 minutes; no route to PyPI, Docker Hub or GitHub | all GitLab jobs |
+| Runner | Tags `gate` (ready merge request and tag pipelines) and `wip` (branch and draft merge request pipelines), or one tag for all from the project variable `CI_RUNNER_TAG`; linux-amd64; an executor that starts job and service images from the approved registry with a service alias; reads `CI_TASK_ARCHIVE` and `CI_BM25_CACHE_DIR` from the runner's read-only volume ([how to fill it](runbooks/gitlab-pipeline.md#3-fill-the-runners-volume-once)); a runner helper image of its own version from the site registry, which no bundle of this repository brings; the pull Secret in the runner's own namespace; maximum job timeout at least 40 minutes; no route to PyPI, Docker Hub or GitHub | all GitLab jobs |
 | Python packages | none acquired: the dev kit job image holds the dev lock installed, and `prepare_python.py --kit` installs only the checkout, with no index | `.py-base` |
 | Quay | Release version recorded; Docker v2 API reachable by `skopeo`; a push identity for the seven runtime paths (five without the Open WebUI pair); pull access for cluster and runner; the registry host and path prefix (`INTERNAL_REGISTRY`) may differ from upstream, the paths under it are fixed | `load.sh`, runner |
 | OpenShift | Namespace-scoped deployer; `restricted-v2` SCC with no `anyuid`; RWO block storage for Qdrant (NFS only for the read-only corpus); ClusterIP-only Qdrant; no Route to the agent or Qdrant | deploy, ingest |
@@ -2476,15 +2482,23 @@ lane (three-peer placement/peer-loss fixture), connected E2E,
 and the dry-run gate; air-gap GitLab runs hygiene, lint/types, the unit suite
 in four shards, hazards, the sim tier, gate-l1, the load tier and the agent
 probes only (no e2e, deploy, multi-peer docker, GHCR, or
-PDFs/tokens/hostnames in file). `load` runs GitHub's `qa:load` Task and
+PDFs/tokens/hostnames in file). Before them, in every pipeline but a branch
+pipeline's child, `setup` checks what the site must provide and names every
+fault with its fix, and `setup-services` starts both service images and asks
+them; a failure stops the rest
+([guide: what you see, cause, fix](runbooks/gitlab-pipeline.md)). `load` runs GitHub's `qa:load` Task and
 `agent-probes` GitHub's `tests/live_agent_probes.py` selection, each under
 GitHub's timeout, with Qdrant, and for the probes OpenObserve, as job services
-at the `images.txt` digests in place of local Docker containers; the site
+in place of local Docker containers; the site
 registry paths are `qdrant/qdrant` and `openobserve/openobserve`, which the
 CI pull robot and the runner's `allowed_services` must cover
-([image roles](#quay-image-roles) has the mirror step). Job variables reach
-every container of a job pod: the Qdrant service receives the `ZO_*` settings,
-and the OpenObserve service every project or group variable the job gets.
+([image roles](#quay-image-roles) has the command). A variable written in
+`.gitlab-ci.yml` reaches every container of a job pod, so the Qdrant service
+receives the `ZO_*` settings too. A project or group variable reaches the job
+only, never a service: GitLab marks it non-public, and the runner passes a
+service the public ones and its own `environment`. So Qdrant's paths below
+`/tmp`, which it needs under OpenShift's random user, are set in the file
+(`.qdrant-service`).
 Each of the two jobs takes about two minutes on GitHub's hosted runners; their
 time on one CPU of the `gate` slot is not measured here: the branch pipeline
 of an import runs both on `wip`, and their durations from it are written in
@@ -2501,7 +2515,7 @@ pipeline (`agent-probes` also for the inputs GitHub's own selector names in
 pipeline on the same ref, never a tag pipeline (ADR-0009 section 2). GitLab
 unit, sim, load and probe
 reports reject any skipped or xfailed test (`scripts/check_junit_clean.py`).
-`test`, `load` and `agent-probes` refuse an ambient `PYTEST_ADDOPTS` or
+`setup`, `test`, `load` and `agent-probes` refuse an ambient `PYTEST_ADDOPTS` or
 `PYTEST_PLUGINS`, no job sets a pytest option as a variable, and no job
 retries. The `load` and `agent-probes` reports must also hold exactly the
 tests that an independent collection of the job's selection yields, and the
@@ -3909,7 +3923,7 @@ release values, the output of validate and deploy, and every answer are unchange
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
 switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
 on, comma-separated. The catalogue is the agent's: `dataset_read`, `manuals_search`,
-`splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status` and `jes_spool_read` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
+`splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status`, `jes_spool_read` and `splunk_explore` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
 operator scripts and the chart each keep a copy, and tests fail when the three differ). A tool
 with no scenarios in the site qualification command (ADR-0017 D8, D10;
 `config.TOOL_RESEARCH_QUALIFIED_TOOLS`, copied in the operator scripts) cannot be listed:
@@ -3949,6 +3963,9 @@ release value or script output changes, whatever the keys below hold.
   least 32 random bytes, as for the read's key. The Open WebUI pod reads it as
   `RAG_TOOL_RESEARCH_AUDIT_KEY`, only for this entry's calls; the other entries still send no
   header.
+- **The general Splunk search (`splunk_explore`, proposed).** Listed only beside `splunk_search`, whose rules below it shares, and
+  with `backend.catalogue` in `SPLUNK_GATEWAY_CONFIG_FILE`; validate, deploy and the chart refuse it otherwise. Writing the catalogue,
+  trying it and switching it off: [team tools](team-tools.md#splunk-explore).
 - **The Splunk search (`splunk_search`, ADR-0017 D4).** The agent becomes the Splunk gateway's
   second caller, `service:rag-agent`, and runs the gateway's fixed SMF templates
   ([team tools](team-tools.md#splunk-agent-caller)) and, when the site marks any, the site's
@@ -3988,8 +4005,8 @@ release value or script output changes, whatever the keys below hold.
   the answer. A release that changes this prompt needs a new
   [qualification](eval.md#tool-research-qualification) run for each model. The gateway-wide caps now
   count both callers: size them for both.
-  <a id="splunk-searches-per-turn"></a>`TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 4 (default 2).
-  Before setting 3 or 4, look at the shared Splunk user's own search quota: its role's
+  <a id="splunk-searches-per-turn"></a>`TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 8 (default 2).
+  Before setting 3 or more, look at the shared Splunk user's own search quota: its role's
   `srchJobsQuota` and disk quota hold every caller's searches together, and dashboards or
   alerts running as that user count too. The gateway starts at most 3 searches at once for the
   agent, or the site's `limits.max_concurrent_total` ([Splunk side](#splunk-gateway-deploy)), whatever this key says; a
@@ -4030,9 +4047,9 @@ release value or script output changes, whatever the keys below hold.
   the Secret, with the Secret named as another of those Secrets,
   or without `OPENWEBUI_OIDC_ALLOWED_ROLES`. No name or value is shown. The call ceiling and timeout are site tunables
   (`TOOL_RESEARCH_MAX_GITLAB_CALLS`, `TOOL_RESEARCH_GITLAB_TIMEOUT_S`). The call ceiling
-  takes 1 to 6 (default 2). The wider ceilings (6 GitLab reads, 12 source calls a turn) are
-  reachable only together with `TOOL_RESEARCH_MAX_STEPS` (default 6; each read takes a
-  planning call, and 12 planning calls bind first) and `TOOL_RESEARCH_STAGE_BUDGET_S`
+  takes 1 to 12 (default 2). More reads are
+  reachable only together with `TOOL_RESEARCH_MAX_STEPS` (default 6, at most 30; each read takes a
+  planning call), `TOOL_RESEARCH_MAX_SOURCE_CALLS` (all sources together, default 12, at most 30) and `TOOL_RESEARCH_STAGE_BUDGET_S`
   (default 20 s, one budget for the whole stage, checked before each call): at 20 s six steps
   fit only if each takes under 3.3 s, and one read may wait its 30 s timeout
   ([rounds that fit](agent.md#rounds-that-fit), arithmetic only). The gateway, not the key, protects GitLab: the
@@ -4101,7 +4118,7 @@ release value or script output changes, whatever the keys below hold.
   id may look at), run the site probe with `--job-id <JOBnnnnn>` of one such job (below), then
   add them to `TOOL_RESEARCH_TOOLS`, run `sh scripts/airgap/qualify_tools.sh --tools
   job_status,jes_spool_read`, and `airgap:deploy`. A status and a log of one job are two z/OS
-  calls, which is the default `TOOL_RESEARCH_MAX_ZOS_CALLS` (2, at most 6), and step 0 counts
+  calls, which is the default `TOOL_RESEARCH_MAX_ZOS_CALLS` (2, at most 20), and step 0 counts
   as one when `dataset_read` is listed: a job question usually needs the key raised, to 4 for
   example. What they read: one exact job's status line (by id, or by exact name and owner), and
   one exact job's `JESMSGLG` or `JESYSMSG`, the DD found in the bridge's own listing of the
@@ -4158,8 +4175,14 @@ release value or script output changes, whatever the keys below hold.
   names that key.
   The rule is ADR-0017 D2's, decided 2026-12-08.
 - **Manuals and z/OS ceilings.** Measured [site tunables](#site-tunables) of the agent:
-  - `TOOL_RESEARCH_MAX_ZOS_CALLS` (1 to 6, default 2): z/OS calls of a turn, dataset reads
+  - `TOOL_RESEARCH_MAX_ZOS_CALLS` (1 to 20, default 2): z/OS calls of a turn, dataset reads
     and member listings alike, step 0's included.
+  - `TOOL_RESEARCH_MAX_SOURCE_CALLS` (1 to 30, default 12): the reads of z/OS, Splunk and GitLab
+    together, step 0's included. For a turn of many reads raise this key, the source's own,
+    `TOOL_RESEARCH_MAX_STEPS` and `TOOL_RESEARCH_STAGE_BUDGET_S` together: the budget ends a turn
+    whatever the other three allow, and the time kept for the answer is never spent on reads.
+    More reads do not bring more refused names: the bridge's count of them stands
+    (`zos.max_refused_names` of [limits.yaml](#limits-file)).
   - `TOOL_RESEARCH_MAX_SEARCHES` (1 to 4, default 2): model-written manuals searches of a
     turn, apart from the first retrieval.
   - `TOOL_RESEARCH_LISTING_ROWS` (1 to 100, default 50): member rows kept of one
@@ -6431,6 +6454,86 @@ real trust/identity/model readiness still needs the application-pod gateway prob
 and release acceptance. `/healthz` plus search does not prove reasoning readiness.
 Known metadata/publication gaps and broader CI enforcement remain open.
 
+<a id="limits-file"></a>
+### Limits file
+
+Some limits are constants of the release and have no key in `airgap.env`. When one of them stops your
+users, change it in one YAML file:
+
+1. Copy `limits.yaml.example` to `limits.yaml` beside `airgap.env`. The copy is all comments and changes nothing.
+2. Take the comment sign away from the group and from the limit you change, for example:
+
+   ```yaml
+   splunk:
+     max_templates: 40
+   ```
+3. Set `LIMITS_FILE=limits.yaml` in `airgap.env`, then run `airgap:validate` and `airgap:deploy`. Both print
+   the file's name, its SHA-256 and every changed limit with its default and what reads it.
+
+To go back, remove the limit from the file, or remove `LIMITS_FILE` and move the file away, and deploy again.
+Keep `openobserve.storage_size` once the volume has grown: a volume never shrinks, so without the line the deploy
+asks for the release's 10Gi again and fails.
+
+- **Only what you change.** A limit left out keeps its default. A line that writes the default is the same as
+  no line. Without the key nothing here applies and the rendered objects are the ones of the release.
+- **Restarts.** A changed limit goes to the pods that read it, and to no other pod. The next deploy restarts
+  those only (last column of the table). Each of them logs one line at start with the names of its changed
+  limits, `{"action": "limits_changed", "limits": [...]}`.
+- **One place.** A setting that has a key in `airgap.env` stays there: written in this file it is refused, with
+  the key's name. A limit of this file is refused in `airgap.env` and in the environment.
+- **Refused before a deploy.** An unknown name, a value of the wrong type or outside its range, a limit written
+  twice, and a value that breaks a rule with another setting are refused with the file's name, the line and the
+  limit, never with the value. The pods judge their own rules once more at start. What only makes a limit
+  useless, or could stop an ingest or an answer in the middle, is printed by `airgap:validate` as a notice.
+- **Not measured.** The table says so where the highest value was reasoned and never run. Go there in steps.
+- **By its name only.** The key names a `limits*.yaml` file beside the operator file, not a path. A `limits.yaml`
+  that lies there while the key is unset is refused, because somebody expects it to count.
+- **PyYAML.** With the key set, the host's Python needs PyYAML, as for the [models file](#models-file), and the
+  YAML is taken as strictly.
+
+What protects the z/OS account, a security boundary or stored content is either not in this file or can only
+be lowered there. `src/rosetta/limits.py` is the one table; `scripts/airgap/operator_keys.py --write` generates
+the example, `scripts/airgap/limits.schema.json` for an editor, the chart's schema and this reference from it:
+
+<!-- limits.yaml: generated by operator_keys.py --write, do not edit -->
+
+| Limit | Default | Range | What it limits | When it is reached | Why not more | Moves with | Restarts |
+|---|---|---|---|---|---|---|---|
+| `chat.kept_citations` | 40 | 10 to 400 | Manual pages that the summary of a long chat keeps by name. | Nothing is shown. An older page is no longer in the summary, so a later question can lose sight of it. | A summary of 400 pages is about 80000 characters in the chat and in the prompt; more is a list nobody reads. The highest value is not measured. | CHAT_COMPACT_AT_TOKENS: a quarter of it is the room for the whole summary in a prompt. Pages beyond the default 40 take only what is free there. | rag-agent |
+| `chat.kept_names_chars` | 2000 | 500 to 20000 | Characters of the names (data sets, jobs, members) that the summary of a long chat keeps. | Nothing is shown. At the default about 90 data set names are kept, the most used and the newest first. | At 20000 it is about 900 names. A summary is read before every answer, so do not raise it where chats seldom name things. The highest value is not measured. | CHAT_COMPACT_AT_TOKENS: a quarter of it is the room for the whole summary in a prompt. Names beyond the default 2000 characters take only what is free there. | rag-agent |
+| `chat.message_max_chars` | 131072 | 1000 to 500000 | Characters of one chat message, a pasted log for example; without CHAT_COMPACT_AT_TOKENS also of the whole chat. | "This message is longer than the documentation service accepts", with the limit; older messages of a chat are left out to fit it. | Each open request holds its text in memory. The proxy in front of Open WebUI takes 8 bytes for each character (1 MiB at the default): a temporary or an edited chat sends a message more than once, and a Hebrew character is 2 bytes. | LLM_MAX_MODEL_LEN: of a message that does not fit the window only the start and the end are used. REQUEST_MAX_BODY_BYTES must hold 4 bytes for each character. | rag-agent and rag-openwebui |
+| `deploy.rollout_wait_s` | 0 | 0 to 7200 | The least time in seconds that the deploy waits for each workload to become ready. Kubernetes then also lets a workload stand still for ten times as long before it calls it failed, because the waits follow each other. 0 keeps both as the release has them (waits of 120 to 990 as shipped). | "rollout of ... did not succeed within ...", or the same for a gateway or Argo CD: the release is applied, and the later steps of the deploy did not run. | Two hours for one workload is a fault, not a slow start. A high value only delays the message of a deploy that failed. The highest value is not measured. | Nothing. | nothing: no pod starts again |
+| `generations.wait_s` | 3600 | 600 to 82800 | Seconds that the generations command waits for its Job. | The command stops waiting and reports a failure, although the Job may still be running. | The Job itself ends after 24 hours. While old data is disposed of the agent is stopped, so this is also the longest time without answers. The highest value is not measured. | Nothing. | nothing: the deploy scripts read it |
+| `gitlab.max_read_bytes` | 65536 | 65536 to 1048576 | Bytes of one GitLab file or job log that the agent keeps. | The answer says that only part of the text was read; the rest cannot be asked for. | The GitLab gateway reads at most 1 MiB of a file unless its file says more. Without a large model window a higher value changes nothing. | backend.max_file_bytes and limits.max_result_bytes of the GitLab gateway file; reads.window_share. | rag-agent |
+| `guidance.max_kinds` | 6 | 1 to 40 | Kinds of library of the site map that the model is shown for one question. | The model is not shown the names of the further kinds, so it does not read there by itself. | A site map holds at most 40 kinds. Every kind shown is one more line for the model to weigh. The highest value is not measured. | Nothing. | rag-agent |
+| `guidance.max_systems` | 3 | 1 to 16 | Systems of the site map that the model is shown when a question names several. | The model is not shown the names of the further systems, so it does not read there by itself. | Each system adds its own list of names, up to guidance.max_kinds lines. More than 16 systems in one question is a question to split. The highest value is not measured. | guidance.max_kinds. | rag-agent |
+| `ingest.index_build_wait_s` | 7200 | 600 to 172800 | Seconds that an ingest waits, after everything is stored, for Qdrant to finish its search indexes. | "the new generation's indexes were not built in time": the ingest fails at its end; running it again continues. | Two days. If Qdrant is stuck, a higher value only hides it. The highest value is not measured. | ingest.job_deadline_s must be longer. | the next ingest Job |
+| `ingest.job_deadline_s` | 86400 | 3600 to 604800 | Seconds after which the cluster stops an ingest Job. | The Job is Failed with DeadlineExceeded; the release keeps answering from the old data. | One week. A stuck Job holds the ingest volume and the endpoint for that long. The highest value is not measured. | INGEST_TIMEOUT: how long the command waits for the Job. | the next ingest Job |
+| `ingest.job_retries` | 1 | 0 to 10 | Times the cluster starts the ingest again after it failed. Finished documents are not embedded again. | The Job is Failed after the last try, and nothing is published. | After ten tries the fault is not a passing one. Every try reads the whole corpus list again. The highest value is not measured. | ingest.job_deadline_s: all tries together must end within it. | the next ingest Job |
+| `ingest.scan_page_size` | 1000 | 100 to 10000 | Stored passages that an ingest reads from Qdrant in one request, while it checks and copies. | Too high, Qdrant or the ingest runs out of memory, or a read times out. Lower it then. | One passage is about 56 KB on the wire at 4096 dimensions, so 10000 are about 560 MB for each reader. Raise it only with memory to spare. The highest value is not measured. | INGEST_SEAL_READERS and INGEST_COPY_STREAMS multiply it, in Qdrant too; INGEST_MEMORY_LIMIT; QDRANT_INGEST_TIMEOUT_S. | the next ingest Job |
+| `ingest.upsert_streams` | 4 | 1 to 8 | Writes to Qdrant that an ingest has under way at the same time. | Nothing is shown. Lower it when a Qdrant pod runs short of memory during an ingest. | Each stream holds one batch in the ingest and one write in Qdrant. Where the embedding endpoint is the slow part, more of them gain nothing. The highest value is not measured. | Nothing. | the next ingest Job |
+| `openobserve.memory_limit` | 1Gi | 512Mi to 32Gi | Memory limit of the OpenObserve pod, which holds logs, metrics and traces. | The pod restarts with OOMKilled and the dashboard is away for a minute. | It counts against the quota of the namespace. 32Gi is more than a pod that keeps 10Gi of data can use. The highest value is not measured. | Nothing. | openobserve |
+| `openobserve.storage_size` | 10Gi | 5Gi to 10Ti | Size of the volume for logs, metrics and traces. It can only grow. | OpenObserve drops new records without a message, and the dashboard stops at that time. | It counts against the storage quota. An existing volume grows only if its storage class allows it. It never shrinks: once the volume has grown, a smaller size, or taking this line out, makes the deploy fail. The highest value is not measured. | OPENOBSERVE_RETENTION_DAYS and tracing.sample_ratio. | nothing: the volume grows |
+| `plan.excerpt_chars` | 1000 | 300 to 8000 | Characters of each manual excerpt that the model sees while it chooses the next read. | Nothing is shown. A name that stands later in an excerpt is not followed. | An excerpt is seldom longer than 8000 characters. Every planning call reads all of it again, so each step becomes slower. The highest value is not measured. | plan.excerpts multiplies it; LLM_MAX_MODEL_LEN. | rag-agent |
+| `plan.excerpts` | 8 | 8 to 64 | Manual excerpts that the model sees while it chooses the next read. | Nothing is shown. The further excerpts are used for the answer only. | 64 excerpts of 1000 characters are about 18000 tokens, and every planning call reads all of them again, so each step becomes slower. The highest value is not measured. | ANSWER_HIT_LIMIT: there are no more excerpts than it gives. plan.excerpt_chars multiplies it. | rag-agent |
+| `reads.planner_chars` | 4000 | 2000 to 60000 | Characters of each live read that the model sees while it chooses the next read. | Nothing is shown. The model chooses from the start of a long result, so it does not follow a name further down. The answer has its own, larger share of the result. | With 12 reads 60000 characters each are about 200000 tokens. Every planning call reads all of it again, so each step becomes slower. The highest value is not measured. | TOOL_RESEARCH_LISTING_ROWS: a member list is cut to the smaller of the two, at about 60 characters a row. | rag-agent |
+| `reads.window_share` | 0.25 | 0.1 to 0.6 | Part of the model's free window that all live reads of one answer share. | "Only part of the text was used". The first read is served first. | A long question may take half of the window, so above 0.6 nothing is left for the manuals. Raise it for deep reads of members, not for ordinary questions. The highest value is not measured. | LLM_MAX_MODEL_LEN. It bounds zos.max_read_bytes, gitlab.max_read_bytes and splunk.max_result_bytes. | rag-agent |
+| `rerank.passage_chars` | 3000 | 1000 to 10000 | Characters of each passage that the reranker is given; a passage it refuses is sent once more at two thirds. | Nothing is shown. A fact later in a passage does not count for the order of the results. | A stored passage has at most 8191 bytes, so 10000 characters hold any of them whole. A Hebrew or a listing token is about 1.2 characters: 3000 characters need a reranker window of 2500 tokens. A passage beyond the window is refused or cut there. The highest value is not measured. | The window of the served reranker, RERANK_BATCH_SIZE and RERANK_TIMEOUT_S. | rag-agent |
+| `search.embed_wait_s` | 10 | 1 to 60 | Seconds after which an embedding endpoint that has not answered counts as away. With WORD_SEARCH_FALLBACK_ENABLED on it is the wait of each question and of the readiness check; with it off, of the readiness check alone. | With the fallback on: "At least one search for this answer could use only the words of the question", and the pod stays ready. With it off: three readiness checks in a row that fail take the pod out of service. | After a minute the user has gone. The readiness check ends after 11 seconds in all, so with the fallback off a value above 10 changes nothing. The highest value is not measured. | WORD_SEARCH_FALLBACK_ENABLED. | rag-agent |
+| `search.message_identifiers` | 12 | 12 to 100 | Message ids, abend codes and member names of a pasted log that are searched in the manuals. | Nothing is shown. The names after the first twelve, by kind, are not searched. | The searched text is cut to EMBED_MAX_INPUT_CHARS and 100 names fit it. Many names in one search make each of them weaker: ask in two questions instead. The highest value is not measured. | ANSWER_HIT_LIMIT: more names need more excerpts. | rag-agent |
+| `search.qdrant_timeout_s` | 30 | 5 to 120 | Seconds that the agent waits for one search in Qdrant. | "search failed", or an answer without excerpts. | A search that needs two minutes is a fault of Qdrant, not a slow one. It must end before the answer's own deadline. The highest value is not measured. | REQUEST_DEADLINE_S and, with research mode, its stage budget. | rag-agent |
+| `splunk.max_result_bytes` | 65536 | 65536 to 1048576 | Bytes of one Splunk result that the agent keeps. | The answer says that rows were left out. | 1000 rows of 1000 bytes are 1 MiB. Without a large model window a higher value changes nothing. | limits.max_result_bytes of the Splunk gateway file; reads.window_share. | rag-agent |
+| `splunk.max_rows` | 200 | 50 to 1000 | Rows of one Splunk result that the agent keeps. | The answer says that rows were left out. | The Splunk gateway takes at most 1000 rows. A search that counts gives a better answer than more rows. | backend.max_rows and limits.max_rows of the Splunk gateway file; splunk.max_result_bytes. | rag-agent |
+| `splunk.max_templates` | 12 | 1 to 200 | Search templates of the Splunk gateway file that may be offered to the agent. | The Splunk gateway refuses its file and does not start. | Every planning call names every offered template: the twelve that fit the question best in whole, the others shortened. With many similar templates the model chooses the wrong one more often. The highest value is not measured. | LLM_MAX_MODEL_LEN. | rag-agent and rag-splunk-gateway |
+| `tracing.sample_ratio` | 1 | 0 to 1, can only be lowered | Part of the requests of which a trace is stored; 1 is all, 0 none. | A question whose trace you look for was not stored. | 1 is all of them. Lower it only when the volume of OpenObserve fills; logs and metrics stay complete. | openobserve.storage_size and OPENOBSERVE_RETENTION_DAYS. | rag-agent and rag-splunk-gateway and rag-gitlab-gateway and rag-mcp-ftp and the next ingest Job |
+| `zos.max_listing_lines` | 10000 | 1000 to 50000 | Lines the z/OS bridge reads of one library's directory, one for each member. | "The bridge stopped reading the directory after 10000 lines, so the newest members may be missing." | 50000 lines are about 4 MB in the bridge. The list must still arrive within the time of one z/OS call. The highest value is not measured. | ZOWE_MCP_TIMEOUT_S. | rag-mcp-ftp |
+| `zos.max_log_scan_bytes` | 16777216 | 1048576 to 67108864 | Bytes of one job log that the z/OS bridge reads through to find its end. | Of a longer log only the start is shown, and the answer says so. | The bridge reads for at most 8 seconds, so on most lines a higher value changes nothing. Every byte is read from z/OS each time. | Nothing. | rag-mcp-ftp |
+| `zos.max_read_bytes` | 262144 | 65536 to 950000 | Bytes of one z/OS member, data set or job log that is read. | The answer says that only part of the text was read; the rest cannot be asked for. | The agent takes at most 1000000 bytes with the frame around the text. Without a large model window a higher value changes nothing. | reads.window_share. | rag-agent and rag-mcp-ftp |
+| `zos.max_refused_names` | 12 | 1 to 12, can only be lowered | Names that z/OS may refuse for all users together in 15 minutes, where the security product decides what may be read. | "too many names were refused": z/OS reads stop for up to 15 minutes, for everybody. | It protects the shared z/OS user from being suspended, so it can only be lowered. Keep it below the number of violations at which your security product acts. | zos.max_refused_names_per_person must not be higher. | rag-mcp-ftp |
+| `zos.max_refused_names_per_person` | 4 | 1 to 4, can only be lowered | The same for one user. | "too many names were refused", for that user only. | It protects the shared z/OS user from being suspended, so it can only be lowered. | zos.max_refused_names. | rag-mcp-ftp |
+
+<!-- end of limits.yaml -->
+
 ### Models file
 
 The settings that follow from a served reasoning model (its name, window, reserves, efforts,
@@ -6539,7 +6642,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `images.enabled` | `CHAT_IMAGES_ENABLED` | true, false | false |
 | `images.token_reserve` | `LLM_IMAGE_TOKEN_RESERVE` | 256 to 65536 | 6144 |
 | `max_concurrent` | `LLM_MAX_CONCURRENT` | 1 to 1000 | unset leaves only the total |
-| `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read | unset gives the model every tool the site allows |
+| `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore | unset gives the model every tool the site allows |
 | `modes` | `LLM_MODES` | list of research, coding | unset gives the model every mode the site has on |
 | `temperature` | `LLM_TEMPERATURE` | 0 to 2 | 0.2 |
 | `planning.research_excerpts` | `RESEARCH_PLAN_MAX_EXCERPTS` | 1 to 64 | 16 |
@@ -6782,7 +6885,7 @@ image's installed environment (`prepare_python.py --kit`) and its Task and Helm
 (`scripts/devkit/link-tools.sh`, which checks each binary against its pin), and
 the Python jobs fail closed on any other image. `CI_TASK_ARCHIVE` stays: the artifact tests and
 the doctor read the Task archive, which the image does not hold. `CI_HELM_ARCHIVE`
-is retired and refused by hygiene; `PIP_FIND_LINKS` and `PIP_INDEX_URL` are no
+is retired and refused by `setup`; `PIP_FIND_LINKS` and `PIP_INDEX_URL` are no
 longer read ([release notes](release-notes.md)).
 The offline context check runs in hygiene and in a small GitHub context
 workflow; GitLab/GitHub gate parity and the lint ruleset are separate concerns.
@@ -7157,8 +7260,10 @@ It records:
   and no runner `pod_labels`;
 - the runner configuration against an allow-list: every key of the file, of each
   `[[runners]]` entry and of `[runners.kubernetes]` (with `pod_security_context`) must be
-  listed and hold an allowed value, so volumes, `pod_spec` patches, annotations, node
-  selectors, `*_overwrite_*` and any unknown key are refused;
+  listed and hold an allowed value, so `pod_spec` patches, annotations, node
+  selectors, `*_overwrite_*` and any unknown key are refused. `volumes` may hold only the
+  read-only claim `mfr-runner-inputs` of the contract, and `environment` only its three
+  Qdrant paths;
 - the egress policies: in the CI namespace exactly the contract's policies, each equal to
   its rendered form, and nothing else; in the production namespace every policy that
   selects the bastion (its contract labels or a live bastion pod's) must be one of its

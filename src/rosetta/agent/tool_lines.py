@@ -51,45 +51,66 @@ class ToolLines:
         """The step's prompt, None when it fits in no form. `writes` are the prompts to prefer, in
         order: each is tried with the usual forms, one count each; only the last is then tried with
         shorter ones. Of several tools the first is brought to its shortest form before the next is
-        shortened, and all of them before the first is left out."""
+        shortened, and all of them before the first is left out. The others then start again from their
+        usual forms: they stand as they would without that tool."""
         for write in writes:
             found = await self._counted(write, forms, dict.fromkeys(forms, 0))
             if found is not None:
                 return found
-        shorter, without = _ladder(forms)
-        write = writes[-1]
+        write, tools = writes[-1], list(forms)
+        for out in range(len(tools)):
+            # With every tool the usual forms were counted above; without the first `out` they were not.
+            rungs = _ladder(forms, tools[:out])[0 if out else 1:]
+            at = await self._longest(write, forms, rungs, others=out + 1 < len(tools))
+            messages = None if at is None else write(_lines(forms, rungs[at]))
+            if at is not None and messages is not None:
+                return Chosen(messages, rungs[at])
+        return await self._counted(write, forms, dict.fromkeys(forms)) if forms else None
 
+    async def _longest(self, write: Write, forms: Mapping[str, Forms], rungs: Sequence[Mapping[str, int | None]],
+                       others: bool) -> int | None:
+        """The first of `rungs`, longest first, that fits; None when none does. With `others` there are
+        tools to go on with, so one count first asks whether the shortest fits at all."""
         def holds(at: int, counter: Tokenizer | None) -> bool:
-            messages = write(_lines(forms, shorter[at]))
+            messages = write(_lines(forms, rungs[at]))
             return messages is not None and self._fits(messages, counter)
 
         def first_by_price() -> int:
-            low, high = 0, len(shorter)
+            low, high = 0, len(rungs)
             while low < high:
                 middle = (low + high) // 2
                 low, high = (low, middle) if holds(middle, None) else (middle + 1, high)
             return high
 
         # The safe price asks nobody. The server's counts can then only show that a longer form fits.
-        low, high = 0, await asyncio.to_thread(first_by_price) if shorter else 0
-        while low < high and self._left > 0:
-            middle, asked = (low + high) // 2, time.monotonic()
-            try:
-                async with asyncio.timeout(self._left):
-                    held = await asyncio.to_thread(holds, middle, self._tokenizer)
-            except TimeoutError:
-                self._left = 0.0
+        low, high = 0, await asyncio.to_thread(first_by_price) if rungs else 0
+        if others and rungs and high == len(rungs):
+            if not await self._in_time(holds, high - 1):
+                return None
+            high -= 1
+        while low < high:
+            # The largest power of two on the longer side: no form then takes more counts than an even
+            # halving, and "none of them" takes fewer.
+            middle = low + (1 << (high - low).bit_length() - 1) - 1
+            held = await self._in_time(holds, middle)
+            if held is None:
                 break
-            self._left -= time.monotonic() - asked
             low, high = (low, middle) if held else (middle + 1, high)
-        if high < len(shorter):
-            messages = write(_lines(forms, shorter[high]))
-            return None if messages is None else Chosen(messages, shorter[high])
-        for form in without:
-            found = await self._counted(write, forms, form)
-            if found is not None:
-                return found
-        return None
+        return high if high < len(rungs) else None
+
+    async def _in_time(self, holds: Callable[[int, Tokenizer | None], bool], at: int) -> bool | None:
+        """Whether the form at `at` fits by the model's counter; None once the turn's time for that is spent."""
+        if self._left <= 0:
+            return None
+        asked = time.monotonic()
+        try:
+            async with asyncio.timeout(self._left):
+                held = await asyncio.to_thread(holds, at, self._tokenizer)
+        except TimeoutError:
+            self._left = 0.0
+            return None
+        self._left -= time.monotonic() - asked
+        return held
 
     async def _counted(self, write: Write, forms: Mapping[str, Forms],
                        form: Mapping[str, int | None]) -> Chosen | None:
@@ -105,17 +126,13 @@ def _lines(forms: Mapping[str, Forms], form: Mapping[str, int | None]) -> dict[s
     return {tool: forms[tool][at]() for tool, at in form.items() if at is not None}
 
 
-def _ladder(forms: Mapping[str, Forms]) -> tuple[list[dict[str, int | None]], list[dict[str, int | None]]]:
-    """Every form shorter than the usual one, longest first: those that offer every tool, then those
-    that leave tools out."""
-    now: dict[str, int | None] = dict.fromkeys(forms, 0)
-    shorter: list[dict[str, int | None]] = []
+def _ladder(forms: Mapping[str, Forms], left_out: Sequence[str]) -> list[dict[str, int | None]]:
+    """The forms without the tools `left_out`, longest first: the usual one of every other tool, then the first
+    of them brought to its shortest, then the next."""
+    now: dict[str, int | None] = {tool: None if tool in left_out else 0 for tool in forms}
+    rungs = [now]
     for tool, lines in forms.items():
-        for at in range(1, len(lines)):
+        for at in range(1, len(lines)) if tool not in left_out else ():
             now = {**now, tool: at}
-            shorter.append(now)
-    without = []
-    for tool in forms:
-        now = {**now, tool: None}
-        without.append(now)
-    return shorter, without
+            rungs.append(now)
+    return rungs

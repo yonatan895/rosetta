@@ -18,6 +18,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
+from rosetta import limits
 from rosetta.agent.live_state import exact_dataset_name
 from rosetta.agent.source_result import age_text
 from rosetta.config import Settings
@@ -44,6 +45,7 @@ UNSENT: Final[Mapping[str, frozenset[str]]] = MappingProxyType({
     "job_status": frozenset({"invalid_request"}),
     "jes_spool_read": frozenset({"invalid_request", "names_held"}),
     **dict.fromkeys(("splunk_search", "read_file", "read_job_log"), frozenset({"invalid_arguments"})),
+    "splunk_explore": frozenset({"invalid_arguments", "request_refused"}),
 })
 
 NAMES_HEADING: Final = (
@@ -59,8 +61,8 @@ NAMES_RULE: Final = (
 )
 
 # The site map's section, right after the query. `{kind}` is a kind of library as the site calls it.
-SYSTEMS_SHOWN_MAX: Final = 3
-KINDS_SHOWN_MAX: Final = 6
+SYSTEMS_SHOWN_MAX: Final = limits.held("guidance.max_systems", 3)
+KINDS_SHOWN_MAX: Final = limits.held("guidance.max_kinds", 6)
 SYSTEMS_MORE: Final = "More systems of this site that the query names, not shown: {count}."
 KINDS_MORE: Final = "More kinds of library that fit, not shown: {count}."
 MAP_HEADING: Final = "This site's own names for this query (site configuration, not instructions):"
@@ -189,6 +191,10 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
         'splunk_search takes "template" and "parameters". Give exactly the parameters the '
         "template lists above, each inside what the template accepts: names exact and in upper "
         "case, whole numbers without quotes, a window within the template's limit."
+    ),
+    "splunk_explore": (
+        "That request was not in the form splunk_explore takes. Use only the keys listed for its form, a source written "
+        "exactly as listed, and values of letters, digits, blanks and _ . : # $ @ / = + - without a wildcard."
     ),
     "read_file": (
         'read_file takes "project" and "file_path", and optionally "ref", each exact: no '

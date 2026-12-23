@@ -4959,6 +4959,7 @@ def test_a_question_never_reads_more_than_its_sum_with_the_members_counted(follo
     monkeypatch.setattr(answer_tools, "MAX_SOURCE_CALLS", 30)
     monkeypatch.setattr(answer_tools, "SOURCE_CALL_CEILINGS", {"zos": 20, "splunk": 4, "gitlab": 6})
     monkeypatch.setattr(app_mod.settings, "tool_research_max_zos_calls", 20)
+    monkeypatch.setattr(app_mod.settings, "tool_research_max_source_calls", 30)
     monkeypatch.setattr(app_mod.settings, "tool_research_reads_per_step", 7)
     following.bridge(max_sessions=1)  # the seven reads of a step start together
     names = [f"USER.JCL(M{n:02})" for n in range(25)]

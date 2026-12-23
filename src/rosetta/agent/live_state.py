@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from opentelemetry import trace
 
+from rosetta import limits
 from rosetta.agent.prompt_frames import (
     ZOS,
     observation_begin,
@@ -101,7 +102,7 @@ SPOOL_GAP_START = "[... z/OS bridge omitted about "
 _BRIDGE_TAILS = (TRUNCATION_SUFFIX + "\n" + OBS_END_MARKER, "\n" + OBS_END_MARKER, OBS_END_MARKER)
 
 # Observation's share of the remaining window; a large member is cut (`truncated`), never fatal.
-ZOS_WINDOW_SHARE = 0.25
+ZOS_WINDOW_SHARE = limits.held("reads.window_share", 0.25)
 ZOS_PROMPT_CUT_MARKER = "[... z/OS observation cut to fit the model window ...]"
 
 SYSTEM_PROMPT_ZOS_EXTENSION = (
@@ -268,12 +269,12 @@ def audit_manuals_search(
 
 def audit_splunk_search(
     request_id: str, audit_tag: str, *, step: int, template: str, byte_count: int,
-    degraded: str | None,
+    degraded: str | None, tool: str = "splunk_search",
 ) -> None:
     """The audit record of one Splunk search of a tool-research turn (ADR-0017 D4): step,
     source, tool, the template's name, outcome, bytes and the tag. Parameter values stay out:
     they are in the gateway's own records under its rules, and no row is ever recorded."""
-    _audit(request_id, "live", ["splunk_search"], byte_count, degraded, targets=(template,),
+    _audit(request_id, "live", [tool], byte_count, degraded, targets=(template,),
            audit_tag=audit_tag, step=step, source="splunk")
 
 

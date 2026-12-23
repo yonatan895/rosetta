@@ -4722,7 +4722,7 @@ TOOLS_OWUI_ENV = "RAG_TOOL_RESEARCH"
 TOOLS_NEEDS_MODE = ("toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10)")
 TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log, member_list, job_status, jes_spool_read (ADR-0017 D3); tool names are not shown")
+                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore (ADR-0017 D3); tool names are not shown")
 TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read, member_list, job_status or jes_spool_read without "
                    "zosRead.enabled=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
 TOOLS_NOT_REGISTERED = (
@@ -5051,7 +5051,9 @@ _SOURCE_RENDER_DECISIONS: dict[str, tuple[tuple[tuple[object, str], ...], object
                 (lambda tool: _splunk_tool_values(tools=(tool,), splunk_tool={
                     "secretName": "rag-tools-splunk", "smf": {"smf30": dict(SPLUNK_SMF30)}, "pacedCheck": False}),
                  "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds")),
-               lambda tool: _splunk_tool_values(tools=(tool,))),
+               # The general search is listed beside the fixed ones, over a catalogue.
+               lambda tool: _splunk_tool_values(tools=("splunk_search", tool), gateway={"config": _splunk_config(catalogue={})})
+               if tool == "splunk_explore" else _splunk_tool_values(tools=(tool,))),
     "gitlab": (((lambda tool: _tools_alone_values({"tools": [tool]}),
                  "toolResearch.tools names read_file or read_job_log without teamTools.gitlab.enabled=true"),),
                lambda tool: _gitlab_tool_values(tools=(tool,))),
@@ -5103,7 +5105,7 @@ def test_a_second_tool_of_a_source_the_chart_guards_by_name_fails_naming_the_cha
     chart = tmp_path / "rosetta"
     shutil.copytree(owui_chart, chart)
     helpers = chart / "templates" / "_helpers.tpl"
-    listed = '"read_job_log" "member_list" "job_status" "jes_spool_read" -}}'
+    listed = '"read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" -}}'
     before = helpers.read_text(encoding="utf-8")
     helpers.write_text(before.replace(listed, listed.replace(" -}}", ' "splunk_stub" -}}'), 1), encoding="utf-8")
     assert helpers.read_text(encoding="utf-8") != before
@@ -5965,3 +5967,13 @@ def test_site_eval_objects_are_in_the_deploy_ownership_inventory():
              for d in docs.values()]
     assert {(i["kind"], i["metadata"]["name"]) for i in items} >= SITE_EVAL_OBJECTS
     check_app_ownership.check({"kind": "List", "items": items}, "ns")
+
+
+@pytest.mark.parametrize(("tools", "catalogue", "refusal"), [
+    (("manuals_search", "splunk_explore"), {"catalogue": {}}, "names splunk_explore without splunk_search"),
+    (("splunk_search", "splunk_explore"), {}, "names splunk_explore without a catalogue"),
+])
+def test_the_general_splunk_search_renders_only_beside_the_fixed_one_and_with_a_catalogue(owui_chart, tools, catalogue, refusal):
+    values = _splunk_tool_values(tools=tools, gateway={"config": _splunk_config(**catalogue)})
+    r = _helm_template_with_values(merge_values(base_values(), values), chart=owui_chart)
+    assert r.returncode != 0 and refusal in r.stderr

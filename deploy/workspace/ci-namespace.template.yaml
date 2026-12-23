@@ -34,8 +34,8 @@ parameters:
     required: true
   - name: QDRANT_DIGEST
     description: >-
-      The release's pinned Qdrant manifest digest (images.txt), sha256:<64 hex>,
-      as present in the site registry.
+      The Qdrant manifest digest the site registry shows, sha256:<64 hex>: the
+      one airgap:load prints in its "verified" line, not the images.txt digest.
     required: true
   - name: PULL_SECRET
     description: The CI namespace's pull-only robot Secret (kubelet image pulls only).
