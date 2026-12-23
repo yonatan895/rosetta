@@ -184,6 +184,7 @@ def settings_for(cfg: model.Config, retrieved: int) -> Settings:
         "tool_research_plan_max_tokens": 512,
         "tool_research_max_steps": cfg.max_steps,
         "tool_research_max_zos_calls": cfg.most_zos,
+        "tool_research_max_source_calls": cfg.total,
         "tool_research_max_gitlab_calls": cfg.most_gitlab,
         "tool_research_max_searches": cfg.max_searches,
         "research_max_packed_excerpts": retrieved + cfg.room,

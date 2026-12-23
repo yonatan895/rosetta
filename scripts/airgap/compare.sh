@@ -132,7 +132,7 @@ settings_identity() {
         esac
     fi
     if [ "$_si_own" = 1 ]; then
-        SETTINGS_ID=file-$(cat "$_AIRGAP_ENV_FILE" "$_si_dir"/models*.yaml "$_si_dir"/site-map*.yaml 2>/dev/null | sha256sum | cut -c1-40)
+        SETTINGS_ID=file-$(cat "$_AIRGAP_ENV_FILE" "$_si_dir"/models*.yaml "$_si_dir"/limits*.yaml "$_si_dir"/site-map*.yaml 2>/dev/null | sha256sum | cut -c1-40)
         return 0
     fi
     if ! _settings_git ls-files --error-unmatch -- "$_si_base" >/dev/null 2>&1; then

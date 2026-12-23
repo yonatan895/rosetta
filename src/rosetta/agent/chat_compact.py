@@ -29,6 +29,7 @@ from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Final
 
+from rosetta import limits
 from rosetta.agent import read_findings, state_of_play
 from rosetta.agent.answer_core import client_history
 from rosetta.agent.answer_tools import (
@@ -114,6 +115,9 @@ NAMES_LABEL: Final = "Names in the summarised messages:"
 CITED_LABEL: Final = "Manual pages the summarised answers cited (not checked again):"
 READS_LABEL: Final = "Live reads in the summarised messages:"
 READ_BEFORE: Final = "{marker} An earlier answer in this chat used a live read."
+# Ends a list of names or of pages of which a prompt has no room for all. Only a site that raised
+# chat.kept_names_chars or chat.kept_citations can see it. PROPOSED, PENDING THE MAINTAINER.
+LIST_MORE: Final = "{count} more, not shown"
 # Ends an answer whose chat was due and could not be summarised.
 FAILED_LINE: Final = (
     "The earlier part of this chat could not be summarised. The chat goes on; when it no longer fits, "
@@ -138,16 +142,20 @@ KEEP_SHARE: Final = 8
 MAX_SUMMARY_CHARS: Final = 16_000
 MIN_SUMMARY_CHARS: Final = 40
 SUMMARY_MAX_TOKENS: Final = 4096
-MAX_NAMES_CHARS: Final = 2_000
+USUAL_NAMES_CHARS: Final = 2_000
+MAX_NAMES_CHARS: Final = limits.held("chat.kept_names_chars", 2_000)
 # A message of at most this many lines, none longer than this, is its writer's own words whatever
 # the lines look like.
 OWN_MESSAGE_LINES: Final = 3
 OWN_LINE_CHARS: Final = 1_000
-MAX_CITED: Final = 40
-MAX_CITED_CHARS: Final = 8_000
+USUAL_CITED: Final = 40
+MAX_CITED: Final = limits.held("chat.kept_citations", 40)
+CITED_CHARS: Final = 200
+MAX_CITED_CHARS: Final = CITED_CHARS * MAX_CITED
 MAX_READS_CHARS: Final = 8_000
-# A whole block text: longer is not this module's and is cut before it is used.
-MAX_BLOCK_CHARS: Final = 40_000
+# A whole block text: longer is not this module's and is cut before it is used. The two lists a site
+# may lengthen are in it.
+MAX_BLOCK_CHARS: Final = 30_000 + max(MAX_NAMES_CHARS, 2_000) + max(MAX_CITED_CHARS, 8_000)
 # The most of the threshold a summary takes in a prompt, whichever model wrote it.
 SUMMARY_SHARE: Final = 4
 # Blocks tried, newest first: each costs a digest of the chat.
@@ -390,6 +398,7 @@ def prompt_entry(summary: str, budget: int) -> tuple[str, bool]:
     if read_findings.has_findings(split_text(summary)[0]):
         head = f"{PROMPT_HEAD}\n{FINDINGS_HEAD}"
     left = budget - bound_tokens(f"{head}\n{CHAT_START}\n\n{CHAT_END}\n\n")
+    text = _lists_in(text, left)
     lines = text.split("\n")
     fit = 0
     for line in lines:
@@ -406,6 +415,45 @@ def prompt_entry(summary: str, budget: int) -> tuple[str, bool]:
 
 def _framed(text: str) -> str:
     return neutralize_chat(neutralize_frames(text))
+
+
+def _lists_in(text: str, room: int) -> str:
+    """A summary whose names and pages a site lets grow beyond the release's lengths, in `room` tokens:
+    never less than the release's lists would give. Their part, the model's words and the live reads come
+    first, cut as ever by `prompt_entry` when they are too long. The longer lists share what is free, half
+    for each and what one leaves for the other, the newest first and always a whole entry."""
+    def price(candidate: str) -> int:
+        return sum(bound_tokens(line) + 1 for line in candidate.split("\n"))
+
+    if (MAX_NAMES_CHARS <= USUAL_NAMES_CHARS and MAX_CITED <= USUAL_CITED) or price(text) <= room:
+        return text
+    written, held = split_text(text)
+
+    def shown(names: int, cited: int, more: str = LIST_MORE) -> str:
+        """The summary with the newest so many of each list, the oldest left out first."""
+        def newest(entries: tuple[str, ...], count: int) -> tuple[str, ...]:
+            left_out = len(entries) - count
+            return entries[left_out:] + ((more.format(count=left_out),) if more and left_out else ())
+
+        carried = Carried(newest(held.names, names), newest(held.cited, cited), held.reads)
+        return "\n\n".join(part for part in (written, carried.lines()) if part)
+
+    names = len(_newest(held.names, USUAL_NAMES_CHARS, USUAL_NAMES_CHARS))
+    cited = len(_newest(held.cited, USUAL_CITED, CITED_CHARS * USUAL_CITED))
+    if (used := price(shown(names, cited))) > room:
+        return shown(names, cited, more="")
+
+    def most(least: int, entries: int, fits: Callable[[int], bool]) -> int:
+        while least < entries:
+            middle = (least + entries + 1) // 2
+            least, entries = (middle, entries) if fits(middle) else (least, middle - 1)
+        return least
+
+    half = used + (room - used) // 2
+    names = most(names, len(held.names), lambda n: price(shown(n, cited)) <= half)
+    cited = most(cited, len(held.cited), lambda n: price(shown(names, n)) <= room)
+    names = most(names, len(held.names), lambda n: price(shown(n, cited)) <= room)
+    return shown(names, cited)
 
 
 # --- What the code carries over -------------------------------------------------------------------

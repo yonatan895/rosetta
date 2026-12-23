@@ -152,7 +152,7 @@ def test_dense_reuse_takes_fresh_report_or_reuse_and_defaults_to_fresh(monkeypat
     ("INGEST_SEAL_READERS", 1, 1, 16),
     ("INGEST_COPY_STREAMS", 1, 1, 16),
     ("INGEST_CARRY_BATCH", 1, 1, 256),
-    ("INGEST_SWAP_INDEX_WAIT_S", 0, 0, 7200),
+    ("INGEST_SWAP_INDEX_WAIT_S", 0, 0, 172800),
 ])
 def test_publish_pass_keys_default_to_todays_run_and_refuse_out_of_range(monkeypatch, key, default, low, high):
     monkeypatch.delenv(key, raising=False)
@@ -432,6 +432,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "department_keys_path": "",
     "tool_research_max_steps": 6,
     "tool_research_max_zos_calls": 2,
+    "tool_research_max_source_calls": 12,
     "tool_research_listing_rows": 50,
     "tool_research_max_searches": 2,
     "tool_research_without_excerpts_enabled": False,
@@ -965,7 +966,7 @@ def test_every_setting_is_classed_as_shaping_answers_or_not():
         "contextual_embed_enabled"}
 
 
-def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers():
+def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers(monkeypatch):
     """The digest names values, not the order or the process that read them; a Setting classed
     out never moves it, and a default that changes does (it is a different configuration)."""
     plain = Settings(_env_file=None)
@@ -980,6 +981,9 @@ def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers():
     moved = {name for name in Settings.model_fields
              if answer_settings_digest(plain.model_copy(update={name: "another value"})) != digest}
     assert moved == ANSWER_SETTINGS
+    # A changed limit that is no Setting makes another configuration too.
+    monkeypatch.setenv("LIMIT_READS_PLANNER_CHARS", "8000")
+    assert answer_settings_digest(plain) != digest
 
 
 @pytest.mark.parametrize("held", ["GROUP_STATEMENT_KEY", "PREVIOUS_GROUP_STATEMENT_KEY"])

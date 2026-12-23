@@ -47,6 +47,9 @@ _lock=$($KC -n "$NAMESPACE" get configmap rosetta-change-lock --ignore-not-found
 settings_identity
 if [ -n "$SETTINGS_PROBLEM" ]; then echo "==> Settings: $SETTINGS_PROBLEM"
 else echo "==> Settings revision $SETTINGS_ID, release $IMAGE_SHA"; fi
+# What the site wrote, not a check: no script can see how GitLab restricts merging.
+_merging=$(sed -n 's/^merging=//p' "${_AIRGAP_ENV_FILE%/*}/auto-deploy" 2>/dev/null | tr -d '\r' | head -n 1)
+[ -z "$_merging" ] || echo "==> Marked for automatic deploy. Merging into main, as the site wrote it: $_merging"
 
 FOUND=0
 DRIFT_AT="Helm's record"

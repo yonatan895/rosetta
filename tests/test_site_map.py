@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from rosetta import site_map, zos_names
-from rosetta.agent import answer_tools, live_state, site_map_check
+from rosetta.agent import answer_tools, live_state, site_map_check, tool_guidance
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.config import Settings
 from rosetta.eval import site_map_first_read
@@ -83,6 +83,19 @@ def test_the_example_gives_each_system_its_exact_names():
         "SYST": [("OPS.SYST.PARMLIB", "OPS.TEST.PARMLIB", "SYS1.PARMLIB"), ("OPS.REST01.LINKLIB",), ("BATCH.TEST.JCLLIB",)],
     }
     assert list(site.problems()) == []
+
+
+def test_the_site_sets_how_many_systems_and_kinds_the_planner_is_shown(monkeypatch):
+    """guidance.max_systems and guidance.max_kinds of limits.yaml: a raised limit shows more, a lowered one less."""
+    def shown():
+        prompt = _run("Compare the parmlib and linklib libraries of SYSA, SYSB and SYST")[2][0]
+        return [one in prompt for one in ("OPS.SYSA.PARMLIB", "OPS.SYSB.PARMLIB", "OPS.SYST.PARMLIB", "OPS.RESA01.LINKLIB")]
+
+    assert shown() == [True] * 4
+    monkeypatch.setattr(tool_guidance, "SYSTEMS_SHOWN_MAX", 2)
+    assert shown() == [True, True, False, True]
+    monkeypatch.setattr(tool_guidance, "KINDS_SHOWN_MAX", 1)
+    assert shown() == [True, True, False, False]
 
 
 def test_a_symbol_ends_at_its_period_and_is_replaced_once():

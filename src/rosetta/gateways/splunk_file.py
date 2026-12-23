@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+if TYPE_CHECKING:
+    from rosetta.gateways.splunk_catalogue import Catalogue
 if TYPE_CHECKING or __package__:
     from rosetta.gateways.config_file import (
         GatewayConfig,
@@ -912,6 +914,8 @@ class SplunkBackend:
     allowed_macros: tuple[str, ...] = ()
     allow_unverified_macros: bool = False
     macro_source: MacroSource = field(default_factory=lambda: MacroSource())
+    # What the general search may ask of which source (splunk_catalogue.py); None offers no such tool.
+    catalogue: Catalogue | None = None
 
 
 _BACKEND_KEYS: Final = frozenset(f.name for f in dataclasses.fields(SplunkBackend))
@@ -1052,6 +1056,15 @@ def backend_from_doc(given: Mapping[str, Any], most: int = AGENT_TEMPLATES_DEFAU
     for fault in template_set_faults(list(enumerate(built)), doc.get("allow_unverified_macros", False), most):
         raise GatewayConfigError(fault)
     doc["templates"] = built
+    if "catalogue" in doc:
+        # Here and not above: the catalogue's rules are written over this module's.
+        if TYPE_CHECKING or __package__:
+            from rosetta.gateways.splunk_catalogue import catalogue_from_doc
+        else:
+            from splunk_catalogue import catalogue_from_doc
+        if doc.get("result_source", "auto") == "text":
+            raise GatewayConfigError("backend.catalogue needs rows: backend.result_source may not be text")
+        doc["catalogue"] = catalogue_from_doc(doc["catalogue"], doc["allowed_indexes"])
     return SplunkBackend(**doc)
 
 

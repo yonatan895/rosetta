@@ -8,7 +8,7 @@ description: The documentation corpus through the agent's /v1/chat, with its val
 """
 
 # Open WebUI Pipe: a stateless translator to the agent's streaming POST /v1/chat; no
-# tools, model calls, logging or other network. No identity leaves it: with z/OS reads on,
+# tools, model calls, logging (but one line at load that names the changed limits) or other network. No identity leaves it: with z/OS reads on,
 # only a keyed hash of the user id does (ZOS_AUDIT_ENV), plus the read secret. The frontmatter has no `requirements:` line:
 # Open WebUI would pip-install at load time. Contract: docs/agent.md#openwebui-docs-pipe.
 # The tool-research entry sends the same keyed hash, with z/OS reads on or off, plus the
@@ -140,6 +140,25 @@ SHORTENED = "Your message was too long for the model; its middle part was not re
 # ended, so it opens the closing status, which stands above the answer.
 SAME_CODE = "The code below is the same as in the previous answer."
 DEFAULT_MAX_BODY_CHARS = 131072  # the agent's Settings.chat_max_body_chars default
+# chat.message_max_chars of limits.yaml: the chart gives the agent the same value. While it is set,
+# it is used and not the valve, which an admin may have stored before.
+MAX_BODY_CHARS_ENV = "RAG_CHAT_MAX_BODY_CHARS"
+
+
+def _deployed_limit(name: str, text: str, least: int, most: int) -> int | None:
+    """A limit the deployment changed, None without one; anything else stops the load."""
+    if not text:
+        return None
+    if not re.fullmatch(r"[1-9][0-9]{0,8}", text, re.ASCII) or not least <= int(text) <= most:
+        raise ValueError(f"{name} (limits.yaml) must be a whole number from {least} to {most}")
+    return int(text)
+
+
+# The range is the deploy's (rosetta.limits, which this file cannot import; a test pins the two).
+DEPLOYED_MAX_BODY_CHARS = _deployed_limit(
+    "chat.message_max_chars", os.environ.get(MAX_BODY_CHARS_ENV, ""), 1000, 500000)
+if DEPLOYED_MAX_BODY_CHARS not in (None, DEFAULT_MAX_BODY_CHARS):
+    print(json.dumps({"action": "limits_changed", "limits": ["chat.message_max_chars"]}), flush=True)
 # The last message alone exceeds the request-size guard; states the limit, never text.
 TOO_LONG = ("This message is longer than the documentation service accepts "
             "({limit} characters). Shorten it and retry.")
@@ -1410,7 +1429,8 @@ class Pipe:
         MAX_BODY_CHARS: int = Field(
             default=DEFAULT_MAX_BODY_CHARS, ge=1000, le=1048576,
             description="Request body cap in characters. Must equal the deployed agent's "
-                        "chat_max_body_chars; older turns are dropped to fit it.",
+                        "chat_max_body_chars; older turns are dropped to fit it. Not used while the "
+                        "deployment sets chat.message_max_chars.",
         )
         MAX_IMAGE_BYTES: int = Field(
             default=DEFAULT_MAX_IMAGE_BYTES, ge=1024, le=20971520,
@@ -1468,7 +1488,7 @@ class Pipe:
             # One the agent does not serve is its refusal (model_not_served), never another
             # model's answer; the first model's own id, after a change of order, is served.
             images_on = other_models().get(model_id, {"images": images_on})["images"]
-        limits = chat_limits(body.get("model"), self.valves.MAX_BODY_CHARS)
+        limits = chat_limits(body.get("model"), DEPLOYED_MAX_BODY_CHARS or self.valves.MAX_BODY_CHARS)
         draft = is_state_of_play(body.get("model"))  # it reads the whole chat, never a summary
         built, earlier_dropped = _build(
             body.get("messages"), user_valves, images_on=images_on,

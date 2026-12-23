@@ -6,6 +6,7 @@ GATEWAY_API_KEY_SECRET=gateway-keys
 GATEWAY_CA_CONFIGMAP=gateway-ca
 LLM_BASE_URL=https://gateway.example.invalid/v1
 LLM_MODELS_FILE=models-options.yaml
+LIMITS_FILE=limits-options.yaml
 RERANK_ENABLED=true
 RERANK_BASE_URL=https://gateway.example.invalid/v1
 OTEL_DEPLOYMENT_ENVIRONMENT=options

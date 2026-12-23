@@ -51,8 +51,9 @@ from rosetta.ports import ChatMessage
 log = logging.getLogger(__name__)
 
 # The most entries a planning prompt lists; TOOL_RESEARCH_EARLIER_READS_MAX can only lower it.
-# Two turns of the per-turn source-call ceiling (answer_tools.MAX_SOURCE_CALLS).
-MAX_EARLIER_READS: Final = 2 * MAX_SOURCE_CALLS
+# Two turns of the twelve reads one answer makes unless the site raises the total; a kept summary of
+# a chat holds as many. It does not follow a raised total: every planning prompt would pay for it.
+MAX_EARLIER_READS: Final = 24
 # Work bounds on the client-supplied history. Messages: the answer's own window
 # (Settings.chat_history_messages), assistant messages only. Lines: a ledger holds its header, at most
 # one line per source call, per member a follow call read and per manuals search, and one stop line; a longer one is not the

@@ -227,7 +227,7 @@ def shown(value: Value) -> str:
 # The tools of tool research with scenarios in the site qualification command (ADR-0017 D8, D10):
 # model_config.py's copy of config.TOOL_RESEARCH_QUALIFIED_TOOLS (a test pins the two equal).
 QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log",
-                   "member_list", "job_status", "jes_spool_read")
+                   "member_list", "job_status", "jes_spool_read", "splunk_explore")
 _AGENT = ("agent",)
 _INGEST = ("ingest",)
 # The birth rule of the retrieval and rerank tuning keys: they exist to be measured.
@@ -689,18 +689,23 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_STEPS", "int", 6, _AGENT, "measured",
             "Planning calls of a tool-research turn (ADR-0017 D2).",
-            minimum=1, maximum=12,
+            minimum=1, maximum=30,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_ZOS_CALLS", "int", 2, _AGENT, "measured",
             "z/OS reads of a tool-research turn, step 0 included (ADR-0017 D2). A read with "
             "TOOL_RESEARCH_FOLLOW_ENABLED counts as one here; with its members counted, one question never makes "
             "more than 20 z/OS reads and 30 live reads in all.",
-            minimum=1, maximum=6,
+            minimum=1, maximum=20,
+            lifecycle="capacity"),
+    Tunable("TOOL_RESEARCH_MAX_SOURCE_CALLS", "int", 12, _AGENT, "measured",
+            "Reads of z/OS, Splunk and GitLab together of a tool-research turn, beside each "
+            "source's own key (ADR-0017 D2).",
+            minimum=1, maximum=30,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_SPLUNK_CALLS", "int", 2, _AGENT, "measured",
-            "Splunk searches of a tool-research turn; 3 or 4 needs a look at the shared Splunk "
+            "Splunk searches of a tool-research turn; 3 or more needs a look at the shared Splunk "
             "user's search quota first (docs/deploy.md#splunk-searches-per-turn).",
-            minimum=1, maximum=4,
+            minimum=1, maximum=8,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_SPLUNK_TIMEOUT_S", "float", 60.0, _AGENT, "operational",
             "Seconds the agent waits for one Splunk search of a tool-research turn.",
@@ -708,7 +713,7 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_GITLAB_CALLS", "int", 2, _AGENT, "measured",
             "GitLab reads of a tool-research turn; the key can only lower the ceiling.",
-            minimum=1, maximum=6,
+            minimum=1, maximum=12,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_GITLAB_TIMEOUT_S", "float", 30.0, _AGENT, "operational",
             "Seconds the agent waits for one GitLab read of a tool-research turn.",
@@ -1003,7 +1008,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "collection to report green (index building done) on every Qdrant peer it reads; "
             "then it switches whether or not it is green, and logs which. 0 switches without "
             "waiting, as before (docs/ingest.md#swap-index-wait).",
-            minimum=0, maximum=7200,
+            minimum=0, maximum=172800,
             lifecycle="capacity"),
     # A staging's optimizers off while a run writes into it (docs/ingest.md#deferred-optimizers).
     Tunable("INGEST_DEFER_OPTIMIZERS", "bool", True, ("ingest",), "operational",
@@ -1288,7 +1293,7 @@ MODELS_ENV = "AIRGAP_MODELS"
 # Operator keys other than tunables that the Task bridge does not carry.
 FILE_ONLY_KEYS: tuple[str, ...] = (
     "LLM_MODELS_FILE", "OPENOBSERVE_RETENTION_DAYS", "QDRANT_OPERATOR_SECRET_ENABLED", "ARGOCD_PROJECT",
-    "SITE_MAP_FILE")
+    "SITE_MAP_FILE", "LIMITS_FILE")
 
 
 def refuse_task_variables(names: str) -> None:

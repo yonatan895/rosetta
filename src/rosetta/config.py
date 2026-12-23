@@ -29,6 +29,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from rosetta import limits
 from rosetta.model_args import EffortTransport, ModelRequestArgs, parse_body_fields
 from rosetta.retrieve.hebrew import DEFAULT_PREFIXES as HEBREW_DEFAULT_PREFIXES
 from rosetta.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PATTERN
@@ -90,14 +91,14 @@ SplitMerge = Literal["by_document", "by_evidence"]
 TOOL_RESEARCH_TOOL_SOURCES: Mapping[str, str] = MappingProxyType(
     {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
      "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-     "job_status": "zos", "jes_spool_read": "zos"}
+     "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk"}
 )
 TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools the site qualification command has scenarios for (ADR-0017 D8, D10): only these may
 # be listed. Equal to the tools the command's rows name, and to the mapper's copy (test-pinned).
 TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
     "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log", "member_list",
-    "job_status", "jes_spool_read")
+    "job_status", "jes_spool_read", "splunk_explore")
 # LLM_TOOLS: the names above, comma-separated, or none (the registry's pattern, test-pinned).
 MODEL_TOOLS_PATTERN = f"^(?:|none|(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)})(?:,(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)}))*)$"
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
@@ -544,8 +545,10 @@ class Settings(BaseSettings):
     # it replaces during a rotation. Unset: no request has groups. Never logged.
     group_statement_key: str | None = None
     previous_group_statement_key: str | None = None
-    tool_research_max_steps: int = Field(default=6, ge=1, le=12)
-    tool_research_max_zos_calls: int = Field(default=2, ge=1, le=6)
+    tool_research_max_steps: int = Field(default=6, ge=1, le=30)
+    tool_research_max_zos_calls: int = Field(default=2, ge=1, le=20)
+    # Reads of every source of one answer together, step 0 included, beside each source's own ceiling.
+    tool_research_max_source_calls: int = Field(default=12, ge=1, le=30)
     # Member rows one member_list observation keeps, newest first; the planning prompt's head of
     # an observation (answer_tools.PLAN_OBSERVATION_CHARS) bounds it too, whichever is smaller.
     tool_research_listing_rows: int = Field(default=50, ge=1, le=100)
@@ -617,7 +620,7 @@ class Settings(BaseSettings):
     # search at most this long. Both are required while splunk_search is listed; never logged.
     tool_research_splunk_url: str | None = None
     tool_research_splunk_secret: str | None = None
-    tool_research_max_splunk_calls: int = Field(default=2, ge=1, le=4)
+    tool_research_max_splunk_calls: int = Field(default=2, ge=1, le=8)
     # The operator's own templates offered to the planner (ADR-0017 S13). The Splunk gateway reads the
     # same variable and refuses to start with more marked; the agent offers the first this many.
     tool_research_max_splunk_templates: int = Field(default=12, ge=1, le=200)
@@ -634,7 +637,7 @@ class Settings(BaseSettings):
     # WebUI's), and waits for one read at most this long. Required while either is listed.
     tool_research_gitlab_url: str | None = None
     tool_research_gitlab_secret: str | None = None
-    tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=6)
+    tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=12)
     tool_research_gitlab_timeout_s: float = Field(default=30.0, ge=5.0, le=120.0, allow_inf_nan=False)
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.
@@ -855,7 +858,7 @@ class Settings(BaseSettings):
     ingest_carry_batch: int = Field(default=1, ge=1, le=256)
     # Seconds the alias switch may wait for the staging data collection to report green
     # (docs/ingest.md#swap-index-wait); 0 switches without reading its status.
-    ingest_swap_index_wait_s: int = Field(default=0, ge=0, le=7200)
+    ingest_swap_index_wait_s: int = Field(default=0, ge=0, le=172800)
     # The staging data copy is made by the Qdrant peers themselves: each recovers each staging
     # shard from its own stream of the live shard (docs/ingest.md#server-side-copy); false, or
     # a layout that copy was not proven on, copies through the points API.
@@ -885,6 +888,21 @@ class Settings(BaseSettings):
         for key in (self.group_statement_key, self.previous_group_statement_key):
             if key and key.strip() in others - {""}:
                 raise ValueError("GROUP_STATEMENT_KEY must not hold the value of another secret of the docs Pipe")
+        return self
+
+    @model_validator(mode="after")
+    def _changed_limits_fit(self) -> Settings:
+        """The rules of limits.yaml (limits.RULES) this process can judge, as the deploy did."""
+        def value(name: str) -> limits.Number:
+            entry = limits.BY_NAME.get(name)
+            setting = (entry.env["agent"] if entry else name).lower()
+            if entry and setting not in type(self).model_fields:  # a constant of the code
+                return limits.amount(limits.read(name, "agent", os.environ))
+            held: limits.Number = getattr(self, setting)
+            return held
+
+        for name, said in limits.broken(value, pod="agent"):
+            raise ValueError(f"{name} ({limits.FILE}): {said}")
         return self
 
     @model_validator(mode="after")

@@ -2326,7 +2326,7 @@ thread pool.
   sanitised-away characters share a lock (over-serialization, never
   concurrent publication).
 - <a id="swap-index-wait"></a>**Index building before the switch** (site key
-  `INGEST_SWAP_INDEX_WAIT_S`, seconds 0–7200, default 0): the publish path otherwise
+  `INGEST_SWAP_INDEX_WAIT_S`, seconds 0–172800, default 0, below the Job's own deadline): the publish path otherwise
   does not wait for Qdrant to finish building the new data collection's indexes; the
   alias switches as soon as the gates pass, while the collection may still be `yellow`. With the key above 0, a run that is about to switch (not a dry
   run, not a held build) reads the staging data collection's status immediately before

@@ -317,6 +317,21 @@ def test_the_drift_check_tells_same_from_different_from_not_compared(site: Site,
     assert site.stages() == [] and site.lock() == [] and site.record() == {}
 
 
+def test_the_revision_of_settings_outside_git_covers_the_files_beside_them(site: Site, tmp_path: Path) -> None:
+    own = tmp_path / "own"
+    own.mkdir()
+    (own / "airgap.env").write_text(SETTINGS + "LIMITS_FILE=limits.yaml\n")
+    limits = own / "limits.yaml"
+    limits.write_text("deploy:\n  rollout_wait_s: 900\n")
+    site.deployed()
+    shown = site.run("apply.sh", "--show", AIRGAP_ENV=str(own / "airgap.env"))
+    assert shown.returncode == 0, shown.stderr
+    revision = next(word for word in shown.stdout.split() if word.startswith("file-"))
+    limits.write_text("deploy:\n  rollout_wait_s: 1200\n")
+    late = site.run("apply.sh", "--confirm", revision, AIRGAP_ENV=str(own / "airgap.env"))
+    assert late.returncode != 0 and "deploy" not in site.stages(), late.stdout
+
+
 def _automatic(site: Site, **mark: str) -> None:
     """The site's marks: the file in the project (merged there); the bastion's variable comes with each run."""
     lines = {"namespace": "ns", "merging": "maintainers only, checked by ann on 2026-01-02", **mark}
@@ -337,6 +352,7 @@ def test_the_automatic_deploy_takes_merged_settings_once_and_stops_at_the_first_
     same = look()
     assert (same.returncode, site.stages()) == (0, []), same.stderr
     assert " result=nothing-new " in site.record()["last-auto"]
+    assert "Merging into main, as the site wrote it: maintainers only, checked by ann" in site.run("drift.sh").stdout
     # Merged: waits for a running ingest, then deploys and proves.
     site.set("RRF_K=61", root=site.project)
     assert look(INGEST_JOB="0a1b-2c||").returncode == 0 and " result=waiting " in site.record()["last-auto"]

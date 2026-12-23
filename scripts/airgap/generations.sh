@@ -40,7 +40,7 @@
 . "$(dirname -- "$0")/one_shot_job.sh"
 
 GENERATIONS_USAGE="usage: generations.sh list [--keep N] [--format text|json] | dispose-snapshots --build-id UUID... [--keep N] [--allow-below-keep] [--execute] [--recovery-ref REF] | dispose --build-id UUID [--keep N] [--allow-below-keep] [--execute --plan-digest DIGEST --recovery-ref REF]"
-GENERATIONS_TIMEOUT=3600
+GENERATIONS_TIMEOUT=${GENERATIONS_TIMEOUT:-3600}  # generations.wait_s of limits.yaml
 AGENT_DEPLOYMENT=rag-agent
 AGENT_SELECTOR=app=rag-agent
 PRIOR_KEY=mainframe-rag/disposal-prior-replicas
