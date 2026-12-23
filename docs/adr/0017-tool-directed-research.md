@@ -41,6 +41,11 @@
   source and a dead source" at the end of this record (S14 to S16).
   **Amended 2026-12-23 (maintainer):** "Amendment: an incomplete read is no proof" at the
   end of this record (S19).
+  **Amendment accepted 2026-12-23:** "Amendment: the
+  site's names and corrections for the planner" at the end of this record (S20 to S24); D3's
+  "The model is never shown the allowlist" would no longer hold with its key on.
+  **Amendment accepted 2026-12-23:** "Amendment: the
+  site map" at the end of this record (S25 to S30).
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -2259,3 +2264,156 @@ The build's own, no ruling:
   the qualification would have to cover both.
 - A check of the finished answer for "none" or "all": not built. No reliable test
   tells a claim about the site from one about the manuals.
+
+## Amendment (accepted 2026-12-23): the site's names and corrections for the planner
+
+- **Status:** accepted 2026-12-23 by the maintainer, every text included.
+  Built behind `TOOL_RESEARCH_GUIDANCE_ENABLED` (default false). Unset or
+  false, nothing of this section applies: every prompt, request, answer, stop
+  and record is byte for byte as before.
+- **Why:** from live use: asked for a parmlib member, the planner read a
+  library the manuals name instead of the site's own, was told only that the
+  read was refused, and could not recover. It cannot name what nothing
+  names, and D3 kept the site's names from it.
+
+### Sentences this amendment changes
+
+With the key on, and no others:
+
+- D3, "The model is never shown the allowlist", and the same sentence of the
+  member-listing amendment: the planner and the answer are shown the entries
+  that fit (S20). The rejected alternative "showing the model the dataset
+  allowlist" was rejected because it turns an exact-name read into
+  enumeration. That does not follow here: the entries are the operator's own
+  configuration, not something z/OS was asked for; at most eight that fit
+  are shown, to a caller whose groups permit z/OS and to nobody else; and a name
+  shown permits nothing, since the bridge and the security product decide each
+  read as before.
+- D2, a refused call counts under its source's ceiling: not for S22's.
+- The replan amendment's R2, R3 and R5's prompt lines: S21 and S22 stand in
+  their place, so `TOOL_RESEARCH_REPLAN_ENABLED` has no effect while this key is
+  true. When this key becomes the default, that one is retired.
+
+### Decisions
+
+- **S20. The site's names.** The names come from the bridge's own two lists
+  (`ZOS_READ_LIBRARY_ALLOWLIST`, then `ZOS_READ_DATASET_ALLOWLIST`), so there is
+  no second list to keep in step. A name fits when it shares the last
+  qualifier or the member of a read the turn tried, or when the query names one
+  of its qualifiers or its member. The planner sees at most eight, in the
+  site's order, how many more fit, and that a name shown counts as named.
+  Where the security product alone decides there is no list and no name is
+  shown.
+- **S21. What was wrong.** A request that brought nothing is stated with one
+  fixed text of its kind (a wildcard, no exact name, a library without a
+  member, not on the list, not found, held) and at most three close names of
+  the site's lists: the same member in a library with that qualifier. No close
+  name is given while the bridge holds new names. A text says only what is
+  known: z/OS answers alike for a name that is missing and one that may not be
+  read, and that no read is left is said only while it holds. Nothing else of the
+  model's reply is repeated.
+- **S22. Corrections.** A step that made no call for a reason in R1, and a
+  request its source refused before anything was sent, each take one of the
+  turn's three corrections: the loop goes on, and the request takes no place
+  under its source's ceiling. Only a refusal the bridge or gateway can give
+  solely before a logon, a search or an upstream call is such a one, decided per
+  tool and code; any other counts as a read. A job the bridge denies counts,
+  because it learns a job's name from z/OS. It still counts in the total of 12. After the
+  third, both are as before this section. No bound of D2 moves.
+- **S23. The answer.** When a data set read brought nothing and no other read
+  of the turn brought that member, the answer prompt names the site's fitting
+  names as configuration, not evidence, and forbids a manual's example as the
+  site's own. The agent writes the same names as one paragraph after the
+  ledger. Such a turn is a live turn to the feedback store (ADR-0005).
+- **S24. No new guess.** The bridge's hold on refused names, its logon stop
+  and the exact-name rule (`dataset_named`) are unchanged, and no request is
+  made that the planner did not ask for. Only the user's words, excerpts,
+  observations and the site's own lists name a data set; an example in one of the
+  agent's texts never does.
+
+### Guarantees
+
+- No permission widens: the bridge still answers for every name, and no text
+  here is an input of its check.
+- A caller without the z/OS groups has no z/OS tool in the catalogue, and the
+  names are read only for a catalogue that holds one.
+- The loop ends: at most three corrections, inside `MAX_PLANNING_CALLS`, the
+  stage budget and `MAX_SOURCE_CALLS`.
+- No name of the lists is logged.
+
+### Not part of this amendment
+
+A search by pattern, a site file of roles and systems, and any default change.
+A model that is to run with the key on needs its own qualification run (D8).
+
+## Amendment (accepted 2026-12-23): the site map
+
+- **Status:** accepted 2026-12-23 by the maintainer, every text included.
+  Built behind one operator key, `SITE_MAP_FILE`, which needs
+  `TOOL_RESEARCH_GUIDANCE_ENABLED`. Without a file nothing of this section applies
+  and every byte is as before.
+- **Why:** where the security product alone decides what z/OS returns
+  (ADR-0012), there is no list to take names from, and the planner is back at
+  the names a manual uses. The site has naming conventions and system symbols;
+  a model applies such rules unreliably, code does not.
+
+### Decisions
+
+- **S25. One file, written by the site.** Systems with their other names and
+  symbols, kinds of library in search order with their members' name patterns,
+  a facts library, a default system and a few lines of conventions
+  (`src/rosetta/site_map.py`, its one set of rules, runs on the bastion and in
+  the agent). It says where to look and permits nothing. It is the first
+  supplier of names; S20's lists are used where nothing of the map fits.
+- **S26. Symbols are replaced by code.** Names stand as the site writes them. A
+  period ends a symbol. Only exact names reach a prompt, the bridge or FTP;
+  the bridge's refusal of a name with a symbol stays. A substring of a symbol
+  is refused. A symbol a system does not define makes the name unusable there,
+  which the check states. A symbolic name in a text that was read is given to
+  the planner with its exact name on that system, marked as filled in from the
+  file; not one with a substring, and not one whose symbol that JCL sets itself
+  (`SET`, `PROC`, `EXEC`).
+- **S27. Matched in code.** The kinds, member patterns and systems the query
+  names pick the entries; their exact names stand right after the query. The
+  file is never shown whole. A question that names no system is about the last
+  one the user named in the chat; only the user's own messages decide, never an
+  answer or an excerpt. Else the stated default is used; with no default, or
+  when the text seems to name a system the file does not have, no library is
+  placed and the answer asks. That guess cannot notice every unknown system, so
+  code writes under the reads, whenever a name was asked for through the map, of
+  which system it is, and why when the question names none.
+- **S28. The library is placed in code.** `dataset_read` and `member_list` take a
+  kind in a data set's place (`PARMLIB(PROG00)`). That, and a manual's name for
+  the kind (`SYS1.<KIND>`, or one the file lists in `manual_names`) that the
+  user did not write and no read gave, becomes the first library of the order
+  not yet tried for that member. Any other library an excerpt names, such as one
+  in a site's own procedure, is read as asked. A full name in the question is
+  what is read for its member, also when the model asks by kind or for another
+  library; after a miss the next library is offered, and read only by its name.
+  A replaced name is stated in the next prompt and under the list of reads. This is one read per
+  request, as asked: S24's "no request is made that the planner did not ask
+  for" holds for their number, not for the library.
+- **S29. After a miss** the planner is given the next library of the order, one
+  name only. Every exact name of the map on the turn's systems counts as named
+  (`dataset_named`); nothing else is loosened.
+- **S30. The answer** is given the entries that fit, as the site's convention and
+  never as a citation. A stored command reply that was read comes with its age,
+  which code computes from the reply's own first line and compares with
+  `old_after_hours`, or with the statement that its age is not known. The same
+  sentence stands under the reads. Such a turn is a live turn to the feedback store (ADR-0005).
+
+### Guarantees
+
+- No permission widens, and the limits on refused names are unchanged. A manual's
+  default library is no longer sent first, so a search through three libraries
+  makes at most three refused names, below a person's four.
+- The map reaches only a turn whose catalogue holds a z/OS data set tool, so no
+  user outside the permitted groups.
+- No name of the map is logged, except that the z/OS audit line names each
+  read's target, as it always has. The turn's record says only whether the first
+  z/OS read the model chose brought content.
+
+### Not part of this amendment
+
+Symbols and search order taken from the facts members, a search by pattern, and
+the map in turns without tool research. Nothing here issues a command.

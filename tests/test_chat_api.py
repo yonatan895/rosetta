@@ -2205,6 +2205,52 @@ def test_tool_research_a_model_named_target_off_the_allowlist_is_denied_without_
     assert (audit["step"], audit["degraded"], audit["bytes"]) == (1, "denied", 0)
 
 
+def test_tool_research_guidance_offers_the_sites_names_to_the_z_os_group_alone(tools, monkeypatch, caplog):
+    """With the key on, a member's planner and answer name what the site's list offers after a
+    refused guess; a user outside the group gets none of those names in any prompt or text, and
+    no name of the list that nobody asked for is logged."""
+    import logging
+
+    monkeypatch.setattr(app_mod.settings, "tool_research_guidance_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "tool_research_listed_libraries", "SYSA.TEST.PARMLIB")
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", "dataset_read,manuals_search")
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", "manuals_search"))
+    _permit(monkeypatch, zos=_ZOS_READERS)
+    ask = _chat_payload("What does IEA500I say about PROG00 in parmlib?", tool_research=True)
+    offered = "z/OS names this site gives for reading that fit the question"
+    with caplog.at_level(logging.INFO):
+        tools.plan(_tool_ask("SYS1.PARMLIB(PROG00)"), '{"done": true}')
+        res, prompts = _post_as(tools, [_ZOS_READERS], ask)
+        text, final = _shown(res, True)
+        assert "- SYSA.TEST.PARMLIB (library" in str(prompts[0])
+        assert "Close names the site gives: SYSA.TEST.PARMLIB(PROG00)." in str(prompts[1])
+        assert f"{offered} (site configuration, not evidence): SYSA.TEST.PARMLIB." in str(prompts[-1])
+        assert f"is not on the approved list.\n\n{offered}: SYSA.TEST.PARMLIB.\n\nFollow the" in text
+        assert final["feedback_suppressed"] is True and tools.feedback.records == []
+
+        tools.plan('{"done": true}')
+        res, prompts = _post_as(tools, [_OTHERS], ask)
+        assert len(prompts) == 2 and "SYSA" not in str(prompts) and "SYSA" not in res.text
+    assert "SYSA" not in caplog.text
+
+
+def test_a_follow_up_reads_on_the_system_the_user_named_not_one_an_answer_named(tools, monkeypatch):
+    from pathlib import Path
+
+    from rosetta import site_map
+
+    example = Path(__file__).resolve().parents[1] / "docs/site-map.example.yaml"
+    monkeypatch.setattr(app_mod.settings, "tool_research_guidance_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "tool_research_site_map",
+                        json.dumps(site_map.read_yaml(example.read_text(encoding="utf-8"))))
+    history = [{"role": "user", "content": "Show prog00 from parmlib on sysb"},
+               {"role": "assistant", "content": "It was not found on SYSB. SYST has one."}]
+    tools.plan(_tool_ask("PARMLIB(IEASYS00)"), '{"done": true}')
+    text, _ = _ask(tools, "And IEASYS00 for IEA500I?", True, history=history, tool_research=True)
+    assert ("These z/OS names are those of system SYSB, the last one you named in this chat, because the question "
+            "names none: OPS.SYSB.PARMLIB(IEASYS00).") in text
+
+
 def test_tool_research_earlier_reads_name_what_earlier_answers_read_and_authorise_nothing(
     tools, monkeypatch, caplog,
 ):

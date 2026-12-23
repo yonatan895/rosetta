@@ -3392,4 +3392,41 @@ Nothing is removed from the extension surface.
   far. If one appears, look at the embedding endpoint or the gateway in front of it.
 - Stored vectors stay valid, and no key changes.
 
+## 2026-12-23 Tool research knows the site's own library names and recovers from a wrong request
+
+Asked for a parmlib member, the planner often read the library a manual names and could not recover when that was
+refused.
+
+- **Off by default.** `TOOL_RESEARCH_GUIDANCE_ENABLED` (measured, default false). While it is off, every prompt and
+  answer is as before.
+- With `true`, the planner sees the names of your two z/OS lists that fit the question. After a request that brought
+  nothing it is told what was wrong and which of your names are close. Up to three requests that were refused before
+  anything was sent cost no read.
+- An answer whose z/OS read failed says which of your names can be asked for.
+- What may be read does not change. Only users in `ZOS_TOOL_GROUPS` get the names.
+- To try it: set the key, deploy, and ask for a member of one of your own libraries by its kind, such as "prog00 from
+  parmlib". Run the tool-research qualification with it off and on first ([deploy](deploy.md#tool-research-guidance)).
+- To go back, take the line out and deploy.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 A site map tells tool research where your libraries are
+
+- **Off without a file.** `SITE_MAP_FILE` names a `site-map*.yaml` file beside `airgap.env`; it needs
+  `TOOL_RESEARCH_GUIDANCE_ENABLED=true`. Without it every prompt and answer is as before.
+- The file holds your systems with their symbols, your kinds of library in search order and the members with daily
+  command replies. Symbols are filled in before anything is asked for. It is meant for sites where the security
+  product alone decides, and it permits nothing.
+- With it, "prog00 from parmlib" is read from your first parmlib. A library name a model took from a manual is
+  replaced by yours, and the answer says so. A full name the user wrote is what is read. After a miss the model is
+  given your next library.
+- The answer says of which system the names are: the one in the question, the last one the user named in the chat, or
+  your default. A stored command reply comes with its age.
+- Answers that write JCL or advice in tool research are given your library names, as your convention.
+- To try it: copy `docs/site-map.example.yaml`, fill it in, run `airgap:validate`, deploy, and run the check command
+  ([deploy](deploy.md#site-map)). [Score the first read](eval.md#site-map-first-read) with it on and off.
+- To go back, take `SITE_MAP_FILE` out and deploy.
+- For the GitLab fork: `src/rosetta/site_map.py` runs on the bastion, so it is on the protected list
+  (`python3 -I scripts/gap_codeowners.py refresh` after the import).
+
 Nothing is removed from the extension surface.

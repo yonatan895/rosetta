@@ -2020,6 +2020,26 @@ with the mode off: the module switches the mode on for its own process only.
   ordinary answer. Measured in process with a mock model: about 165 MB peak RSS for the
   module's process, one pass of nine rows in under 2 s.
 
+<a id="site-map-first-read"></a>
+### First read with a site map
+
+Whether the first z/OS read tool research asks for is the right library, per model
+(`rosetta.eval.site_map_first_read`). The planner's own loop runs; no z/OS read is made. Each line of the question
+file is `{"id", "question", "want", "manual"}`: `want` lists every exact name that is right as the first read (`[]`:
+reading nothing is right), `manual` is an excerpt the planner is shown, such as one with a default library.
+`evals/site-map-questions.jsonl` holds 30 invented questions for `docs/site-map.example.yaml`; write your own in the
+same form for your own map.
+
+```sh
+oc exec -i deploy/rag-agent -c agent -- python3 -m rosetta.eval.site_map_first_read < my-questions.jsonl
+oc exec -i deploy/rag-agent -c agent -- python3 -m rosetta.eval.site_map_first_read --without-guidance < my-questions.jsonl
+```
+
+`--model ID` picks another served model, `--map FILE` a map file instead of the pod's. The output is one JSON line:
+`questions`, `right`, `wrong_name`, `no_read`, `read_unwanted`, `model_failed`, and the ids that failed; no question and no
+name. Compare the two runs. In use, the `first_read` field of the `turn_calls` log line gives the share of turns whose
+first z/OS read brought content.
+
 ### Corpus coverage check
 
 A read-only check of which publicly available documents the

@@ -6,7 +6,7 @@ import typing
 
 import pytest
 
-from rosetta.agent import answer_tools
+from rosetta.agent import answer_tools, tool_guidance
 from tests.specs import tool_loop as model
 from tests.specs.tool_loop_conformance import disagreements
 from tests.test_specs_tool_loop import EXPECTED
@@ -22,6 +22,7 @@ async def test_the_loop_does_on_every_turn_what_the_model_says(
     pinned."""
     cfg = model.CONFIGS[name]
     monkeypatch.setattr(answer_tools, "MAX_SOURCE_CALLS", cfg.total)
+    monkeypatch.setattr(tool_guidance, "CORRECTIONS_MAX", cfg.corrections)
     played, found = await disagreements(cfg)
     assert not found, f"{len(found)} shown of the turns that disagree ({played} played):\n" + "\n".join(found)
     assert played == EXPECTED[name][1]

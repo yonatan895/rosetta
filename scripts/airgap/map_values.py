@@ -377,6 +377,14 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         tunable_values = tunables.overrides(os.environ)
     except ValueError as exc:
         die(str(exc))
+    # The site map, which common.sh has checked and turned into JSON (site_map.py).
+    site_map = os.environ.get("AIRGAP_SITE_MAP", "")
+    if site_map:
+        guided = (tunable_values.get("agent") or {}).get("TOOL_RESEARCH_GUIDANCE_ENABLED") is True
+        if not (guided and zos_read and tool_research and tool_research.get("enabled")):
+            die("SITE_MAP_FILE is set while nothing would use it: it needs TOOL_RESEARCH_ENABLED=true, "
+                "ZOS_READ_ENABLED=true and TOOL_RESEARCH_GUIDANCE_ENABLED=true (docs/deploy.md#site-map)")
+        tool_research = {**tool_research, "siteMap": site_map}
     if generations_args:
         tunable_values = {}
 

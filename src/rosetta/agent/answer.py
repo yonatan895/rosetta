@@ -1866,6 +1866,7 @@ def build_messages(
     coding: bool = False,
     spl: bool = False,
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
+    site_note: str = "",
 ) -> PreparedPrompt:
     return _build_prompt(
         query,
@@ -1887,6 +1888,7 @@ def build_messages(
         coding=coding,
         spl=spl,
         zos=zos,
+        site_note=site_note,
     )
 
 
@@ -1945,6 +1947,7 @@ def _build_prompt(
     spl: bool = False,
     images: TurnImages | None = None,
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
+    site_note: str = "",
     compacted: CompactedChat | None = None,
 ) -> PreparedPrompt:
     is_chat = history is not None
@@ -2018,7 +2021,8 @@ def _build_prompt(
     reads = () if zos is None else (zos,) if isinstance(zos, ZosObservation) else tuple(zos)
     zos_blocks = tuple(read for read in reads if read.has_content)
     # The reads that brought nothing: one entry after the blocks, priced with the fixed content.
-    unread = [entry] if (entry := nothing_read(reads)) else []
+    # The site's names after such a read (`tool_guidance.SiteNote`) go beside it.
+    unread = [neutralize_frames(entry) for entry in (nothing_read(reads), site_note) if entry]
     # Live evidence: the key on and an observation in the prompt (docs/agent.md#live-evidence).
     evidence = bool(zos_blocks) and settings is not None and settings.answer_observation_evidence_enabled
     if zos_blocks:
@@ -3220,6 +3224,7 @@ def build_chat_messages(
     spl: bool = False,
     images: TurnImages | None = None,
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
+    site_note: str = "",
     earlier_chat: str | None = None,
     plain: bool = False,
 ) -> PreparedPrompt:
@@ -3278,6 +3283,7 @@ def build_chat_messages(
             spl=spl,
             images=images,
             zos=zos,
+            site_note=site_note,
             compacted=compacted,
         )
 

@@ -773,6 +773,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
         "qdrant_url", "feedback_url", "feedback_store_path",
         "ingest_parse_tmp_dir", "bm25_cache_dir", "zowe_mcp_enabled", "zowe_mcp_base_url",
         "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "context_cache_path", "tool_research_splunk_url",
+        "tool_research_listed_libraries", "tool_research_listed_datasets", "tool_research_site_map",
         "tool_research_gitlab_url", "department_keys_path", "llm_model_id", "llm_models",
     ),
     ("wiring", "a secret: the chart wires a Secret reference, never a value"): (

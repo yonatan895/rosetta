@@ -1418,6 +1418,7 @@ async def _attach_tool_research(
             splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
             gitlab_schemas=gitlab_schemas,
         )),
+        said=tuple(message.content for message in core_input.messages or [] if message.role == "user"),
     )
     core_input.tool_ledger = ledger
     core_input.zos = None
@@ -1428,7 +1429,7 @@ async def _attach_tool_research(
         for key, value in ledger.search_timings.items():
             timings[key] = timings.get(key, 0) + value
         core_input.timings = timings
-    if ledger.observations:
+    if ledger.observations or ledger.site is not None:
         owner.live_read = True
 
 

@@ -4262,6 +4262,77 @@ answer reserve; the trap screen's refusal and every bound still end the turn
 [qualification](eval.md#tool-research-qualification) with the key off and with it on and
 compare. Turn it off: remove the line and re-run `airgap:deploy`.
 
+<a id="tool-research-guidance"></a>
+**The tool-research planner is told the site's z/OS names and what was wrong with a request.** Off by
+default. One optional `airgap.env` key, a measured [site tunable](#site-tunables) of the agent:
+`TOOL_RESEARCH_GUIDANCE_ENABLED` (`true`/`false`). Unset renders no variable and every prompt is
+unchanged. With it on:
+
+- The planner sees the names of `ZOS_READ_LIBRARY_ALLOWLIST` and `ZOS_READ_DATASET_ALLOWLIST` that fit
+  the question, at most eight, in your order. Only a member of `ZOS_TOOL_GROUPS` gets them. There is no
+  second list to keep. Put the library the system searches first, first.
+- After a wildcard, a name off the lists or a member that was not found it is told exactly that, with up
+  to three close names, and goes on. Three such requests a turn that sent nothing to z/OS cost no read;
+  a member that was not found does, and so does a job outside your job name prefixes. To try several libraries, raise `TOOL_RESEARCH_MAX_ZOS_CALLS` (2 by default).
+- An answer whose z/OS read failed names what the lists offer.
+- What may be read does not change: the bridge and the security product decide each read.
+- With `ZOS_READ_DATASET_ALLOWLIST=security-product` there is no list, so names come from a
+  [site map](#site-map) or not at all; the texts and the corrections work either way.
+
+The names then stand in the agent pod's environment, as they do in the bridge's, and in the prompts sent to
+the model. `TOOL_RESEARCH_REPLAN_ENABLED` has no effect while this is on. Before switching it on, run the
+[qualification](eval.md#tool-research-qualification) with it off and on. To test it, ask for a member that is
+only in your own library, naming the kind of library alone ("prog00 from parmlib"). Turn it off: remove
+the line and re-run `airgap:deploy`.
+
+<a id="site-map"></a>
+**A site map tells tool research where your libraries are.** Off without a file. The file names your systems
+and their system symbols, your kinds of library (parmlib, proclib, ...) in search order, the members a site
+job writes command replies to, and a few lines of conventions. It says where to look and permits nothing: the
+bridge and the security product decide each read. It is the main source of names where
+`ZOS_READ_DATASET_ALLOWLIST=security-product`; with lists, a library also has to be on them.
+
+1. Copy `docs/site-map.example.yaml` to `site-map.yaml` beside `airgap.env` and write your names. Write them as in
+   JCL, with symbols (`OPS.&SYSNAME..PARMLIB`: a period ends the symbol, so two stand before the next qualifier).
+   Put a name that starts with `&` in quotes. A substring of a symbol is refused: give that text a symbol of its
+   own in the file. Take the values from `D SYMBOLS` on each system.
+2. In `airgap.env` set `SITE_MAP_FILE=site-map.yaml` and `TOOL_RESEARCH_GUIDANCE_ENABLED=true`. The file holds your
+   library names: keep it where `airgap.env` is kept, not in a public place.
+3. Run `airgap:validate`. Only validate and deploy check the file; ingest and the generations job do not read it. A file it cannot take is refused with the place in it. A name whose symbol a system does
+   not define is a `WARN` line and is not used on that system.
+4. Deploy, then check it in the pod:
+
+   ```sh
+   oc exec deploy/rag-agent -c agent -- python3 -m rosetta.agent.site_map_check
+   oc exec deploy/rag-agent -c agent -- python3 -m rosetta.agent.site_map_check --read --system SYSA
+   ```
+
+   The first form asks z/OS for nothing. `--read` lists each library once and needs `member_list` in
+   `ZOS_READ_ENABLED_TOOLS`. It prints places in the file, never a name. It stops after two libraries that were
+   not given and says how to go on, because a name that does not exist or may not be read counts against a limit
+   that all chats share. While the bridge still has to learn the site's name form (`auto`), one such name can cost
+   up to four commands: read one library that works first, or set the form.
+5. Ask "show me prog00 from parmlib". The list of reads under the answer shows the library that was read.
+
+**What users see.** They may write the kind of library alone. A full name they write is read as written, and nothing
+takes its place. When a model asks for the library a manual names (`SYS1.<KIND>`, or a name you list under the kind's
+`manual_names`), the site's own is read instead, and the answer says so. A library that one of your own procedures
+names is read as asked. If a question names no system, the last one the user named in that chat is meant, else your
+`default_system`; without one the answer asks. Under the reads the answer says of which system the names
+from the file are, and when that is the default. A system the file does not have is seen there: check that line. A library that was read or listed
+since the bridge started does not count against the limit on refused names, until three members in a row were
+not given from it, so a search through your usual libraries is safe. To let a turn try three libraries, set `TOOL_RESEARCH_MAX_ZOS_CALLS=3` or more (2 by default).
+
+**Daily facts.** With `facts` in the file the planner knows the members in which a site job stores the replies to
+`D IPLINFO`, `D SYMBOLS` and the like: one library per system, one member per command. The first line has to give
+the system, the command, and the date and time with the offset from UTC (`SYSA D IPLINFO 2026-12-23T06:00+02:00`, or
+`Z` for UTC); the rest is the reply as it came. The answer then says how old the reply is and when it is older than
+`old_after_hours`; without such a time it says that the age is not known. Rosetta reads these members like any other and
+never issues a command. The z/OS user needs READ to that library.
+
+**Measure it.** [Score the first read](eval.md#site-map-first-read) with your own questions, per model, before and
+after. Turn it off: remove `SITE_MAP_FILE` and re-run `airgap:deploy`.
+
 <a id="tool-research-plan-effort"></a>
 **The reasoning effort of tool-research planning.** One optional `airgap.env` key, a measured
 [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_PLAN_EFFORT` (`lowest`, `low`,

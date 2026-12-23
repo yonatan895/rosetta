@@ -5,6 +5,7 @@ vLLM embeddings, LLM_MODEL_REASONING before /v1/answer. EMBED_MODE=hash is CI/de
 """
 
 import contextlib
+import functools
 import math
 import os
 import re
@@ -32,6 +33,9 @@ from rosetta.model_args import EffortTransport, ModelRequestArgs, parse_body_fie
 from rosetta.retrieve.hebrew import DEFAULT_PREFIXES as HEBREW_DEFAULT_PREFIXES
 from rosetta.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PATTERN
 from rosetta.retrieve.screen import HEBREW_TRAPS_DEFAULT
+from rosetta.site_map import SiteMap
+from rosetta.site_map import load_json as load_site_map
+from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE
 
 # Fixed hash-embedder dimension so CI never depends on the site's DENSE_DIM.
 HASH_EMBED_DIM = 256
@@ -237,6 +241,11 @@ READ_WHOLE_NAME_RULES: dict[str, tuple[re.Pattern[str], int]] = {
 # would permit nobody without a word, so the agent does not start with one.
 _GROUP_NAME = r"""[^\s,"'$](?:[^,"'$\t\r\n]{0,118}[^\s,"'$])?"""
 TOOL_GROUPS_PATTERN = rf"^(?:|{_GROUP_NAME}(?:,{_GROUP_NAME}){{0,7}})$"
+
+
+@functools.lru_cache(maxsize=4)
+def _site_map_of(text: str) -> SiteMap:
+    return load_site_map(text)
 
 
 class Settings(BaseSettings):
@@ -578,6 +587,19 @@ class Settings(BaseSettings):
     # row, inside every bound (ADR-0017, amendment of 2026-12-19; the rule is
     # answer_tools.run_tool_research's). Off: every prompt and every stop as before.
     tool_research_replan_enabled: bool = False
+    # The planner is shown the site's own z/OS names that fit the question and, for a request that
+    # brought nothing, what was wrong and the close names; a request refused before anything was
+    # sent takes no place under its source's ceiling, a few times a turn (ADR-0017,
+    # amendment of 2026-12-23; agent/tool_guidance.py). Off: every prompt, stop and answer as before.
+    tool_research_guidance_enabled: bool = False
+    # The bridge's two lists, as the chart gives them to the agent while guidance is on: whole
+    # libraries, then exact names, comma-separated. Never logged; the bridge decides each read.
+    tool_research_listed_libraries: str = ""
+    tool_research_listed_datasets: str = ""
+    # The site map (rosetta/site_map.py) as one line of JSON, from the site's own file
+    # (SITE_MAP_FILE): systems and their symbols, library kinds in search order, facts. Used only
+    # while guidance is on, for turns that may use z/OS. Empty: nothing of it applies. Never logged.
+    tool_research_site_map: str = ""
     # The Splunk tool (ADR-0017 D3, D4): the agent is a second caller of the Splunk gateway, at
     # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one
     # search at most this long. Both are required while splunk_search is listed; never logged.
@@ -1133,6 +1155,33 @@ class Settings(BaseSettings):
     def offers_tool(self, name: str) -> bool:
         """Whether this model may use a tool the site allows: LLM_TOOLS only narrows."""
         return not self.llm_tools or name in self.llm_tools.split(",")
+
+    def site_map(self) -> SiteMap | None:
+        """The site map (rosetta/site_map.py), None without one."""
+        return _site_map_of(self.tool_research_site_map) if self.tool_research_site_map else None
+
+    @field_validator("tool_research_site_map")
+    @classmethod
+    def _site_map(cls, value: str) -> str:
+        """Empty, or the JSON site_map.py printed on the bastion, by the same rules."""
+        if value:
+            try:
+                load_site_map(value)
+            except (ValueError, RecursionError):
+                raise ValueError("TOOL_RESEARCH_SITE_MAP is not a site map it takes") from None
+        return value
+
+    @field_validator("tool_research_listed_libraries", "tool_research_listed_datasets")
+    @classmethod
+    def _listed_names(cls, value: str, info: ValidationInfo) -> str:
+        """Empty, or exact names of the bridge's grammar, comma-separated; only the second list
+        may name a member. They reach a prompt, so nothing else does."""
+        for name in value.split(",") if value else ():
+            match = MVS_NAME_RE.fullmatch(name)
+            if match is None or len(match.group(1)) > MVS_DSN_MAX or (
+                    match.group(2) and info.field_name == "tool_research_listed_libraries"):
+                raise ValueError(f"{str(info.field_name).upper()} is not a list of names it takes")
+        return value
 
     @field_validator("read_whole_libraries", "read_whole_companions")
     @classmethod
