@@ -90,9 +90,26 @@
     `e1.zinclabs.dev`, `geoip.zinclabs.dev` and `raw.githubusercontent.com`. Without a login, search, streams,
     dashboards and both ingest paths answer 401. A weak root password still stops the start.
   - After a kill of v1.1.2, v1.2.0 had all 625 spans sent more than 12 s before it and 80 of the 125 sent right before.
-  - Highest process memory in any run: 481 MiB on v1.2.0, 291 MiB on v1.1.2. The runs did different work, and the test
-    container had 1.5 GiB where the chart allows 1 GiB.
-  - **Not run:** S7 disk-full (a site check since 2026-10-23), a cluster, a soak.
+  - **G6 at the chart's limits (1 GiB without swap, 1 CPU): both versions hold.** No kill, and the limit was never reached.
+    v1.2.0 needs 1.6 to 2.3 times the memory of v1.1.2. Peak working set (steady anonymous memory) in MiB, under the same load:
+
+    | Answers a day | Version | Idle, 10 minutes | Nine panels at once, three times | 14-day view while spans arrive | Restart after a kill |
+    |---|---|---|---|---|---|
+    | 500 | v1.1.2 | 139 (128) | 292 (263) | 307 (246) | 248 (183) |
+    | 500 | v1.2.0 | 223 (196) | 658 (475) | 676 (324) | 544 (238) |
+    | 2,000 | v1.1.2 | 140 (128) | 332 (290) | 372 (294) | 301 (212) |
+    | 2,000 | v1.2.0 | 237 (206) | 764 (554) | 807 (432) | 659 (240) |
+
+    Load: 14 days of spans in storage (209,940 and 839,880), one day of metrics before the run, then 1,259 series every
+    15 s through the pinned collector. **Assumption:** 30 spans per answer (a tool-research turn; a plain answer writes
+    8 or 9) and a fifth of the day's answers in the busiest hour. The kill came right after one such hour of answers was
+    written, and every span was there after the restart. All panel queries answered, the slowest in 1.5 s.
+  - **The margin on v1.2.0 is not large:** 217 MiB at 2,000 answers a day. In a separate run far above this load
+    (hundreds of thousands of spans not yet merged, metrics about every second) v1.2.0 was killed for memory at 1 GiB.
+    Watch the pod's restarts and memory at the site.
+  - v1.2.0 also writes a `usage` stream of its own (organisation `_meta`, on the same volume): query texts and the login's
+    e-mail address, about 550 rows in a 15-minute run. It is left on, the product's default.
+  - **Not run:** S7 disk-full (a site check since 2026-10-23), a cluster, a soak (each G6 run lasted 15 minutes).
 - **Required configuration (the supported deployment must set all of these):**
   - `ZO_TELEMETRY=false`, `ZO_MODEL_PRICING_ENABLED=false` and
     `ZO_MMDB_DISABLE_DOWNLOAD=true`. With `ZO_TELEMETRY=false` alone, the default

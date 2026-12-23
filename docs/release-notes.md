@@ -3265,7 +3265,8 @@ Nothing is removed from the extension surface.
 - The bundled OpenObserve moves from v1.1.2 to v1.2.0, for upstream security fixes. Traces, metrics and the dashboard stay:
   the first start upgrades the volume `openobserve-data` by itself. You do nothing, and there is no key.
 - **That upgrade of the volume cannot be undone:** v1.1.2 does not start on it. To keep the traces and metrics when
-  you go back, copy or snapshot `openobserve-data` before this upgrade, with OpenObserve scaled to 0.
+  you go back, [copy the volume](deploy.md#openobserve-copy) before this upgrade. If v1.2.0 does not start, see
+  [what to do](deploy.md#openobserve-does-not-start).
 - To go back, follow [going back](install_and_ops.md#going-back), and before you deploy the release before, give OpenObserve
   a volume that release can read ([steps](deploy.md#openobserve-going-back)). Otherwise that deploy fails at
   OpenObserve, after the agent.
