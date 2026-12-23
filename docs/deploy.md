@@ -3409,22 +3409,22 @@ line is only as good as the header: run the book check before ingest
 remove the line and re-run `airgap:deploy`.
 
 <a id="script-check"></a>
-**The script check.** Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables)
+**The form check of scripts.** Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables)
 of the agent: `ANSWER_SCRIPT_CHECK_ENABLED` (`true`/`false`). Unset renders no variable: manifests,
 release values, the output of validate and deploy, and every answer are unchanged. With it on, the
 JCL, REXX, HLASM and C blocks of a coding answer are checked for their form: columns and
-continuation, names, quotes, pairs such as DO and END, labels. When a rule finds a fault of form, the
-model is asked once for a corrected version, which is used only when it changes nothing but that form.
-A finding that needs a decision, such as a name that is not defined, is shown and not sent to the model.
-The answer ends with a section that says what was checked, what was found and what became of it
-([agent contract](agent.md#script-check)). Nothing is compiled, run or submitted: a script without a finding can still be wrong, and every script still needs a review.
-- **Cost.** Nothing for an answer without a finding. With one, a second model call that writes the
-  script again, inside the turn's deadline. When too little time is left, the findings are shown alone.
+continuation, names, quotes, pairs such as DO and END, labels. The answer ends with a section that
+says what was checked, what was not and why, and what was found in which line
+([agent contract](agent.md#script-check)). The scripts are not changed, and nothing is compiled, run
+or submitted: a script without a finding can still be wrong, and every script still needs a review.
+- **After a finding.** Correct the line yourself, or ask in the chat: "fix the script". The next
+  prompt holds the findings, and that answer is checked again. A bare "fix this" gets the findings
+  into the prompt too, but its answer is not checked: the message does not say that it is about code.
+- **Cost.** No model call; some milliseconds of processor time for each answer with a script.
 - **Trying it.** Set it in a development deployment, re-run `airgap:validate` and `airgap:deploy`, and
-  ask for scripts of the kind your team writes. Is every finding right, and is the corrected version
-  still the script that was asked for? Paste a working script of your own and ask for a small change:
-  a finding in a line that works today is a false alarm; please report it. `script_checks`,
-  `script_findings`, `script_findings_left` and `script_repair` in the answer's log line count them.
+  ask for scripts of the kind your team writes. Paste a working script of your own and ask for a small
+  change: a finding in a line that works today is a false alarm; please report it. `script_checks` and
+  `script_findings` in the answer's log line count them.
 - **Going back.** Remove the line and re-run `airgap:deploy`. Earlier chat answers keep their section.
 
 <a id="excerpt-numbers"></a>

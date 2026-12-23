@@ -717,8 +717,7 @@ strict stream-end rule above is the upstream reasoning wire and the
   so idle-limited hops between the agent and its client see traffic while
   the turn searches, reads, plans and the model thinks. A notice token (a
   tool turn's ledger included) does not close the window; the first model
-  token, the terminal frames and a producer deadline do; the wait of a
-  [script correction](#script-check) sends its own. It is a whole frame
+  token, the terminal frames and a producer deadline do. It is a whole frame
   between events and goes through the same deadline-bounded send as every
   frame, so it never extends the deadline. Owner: `app._KeepaliveSend`.
   The ticker runs on the event loop: a leg that blocks the loop itself
@@ -1477,11 +1476,11 @@ unchanged. With the key off, the Qdrant requests, every response, stream frame
 and log line are what they were.
 
 <a id="script-check"></a>
-**The script check** (off by default; `answer_script_check_enabled`, a
+**The form check of scripts** (off by default; `answer_script_check_enabled`, a
 [site tunable](deploy.md#script-check)). With it on, the fenced JCL, REXX, HLASM and C blocks of a
-coding answer are checked for their form by fixed rules, and the model is asked at most once to
-correct those with a finding. Nothing is compiled, run, submitted or sent anywhere but to the model
-that wrote the answer.
+coding answer are checked for their form by fixed rules, and the answer ends with what was found.
+The scripts stay as the model wrote them: nothing is corrected, compiled, run, submitted or sent
+anywhere, and there is no further model call.
 
 - *When.* A coding turn whose answer ended by itself (`stop`), is no abstention and holds such a
   block. A cut answer is not checked, and neither is an SPL answer.
@@ -1502,45 +1501,26 @@ that wrote the answer.
   meaning: not in a string, in-stream data or a C parameter list. In a comment they count only when it
   stands alone on its line and begins with them (`/* ... the rest ... */`, not `/* loading... */`). Register saving
   is not checked: what is right depends on the linkage, which the text does not show.
-- *The correction* (`agent/script_repair.py` has every text). Only with a finding: one call to the
-  turn's model, at the lowest offered effort and temperature 0, that holds the scripts with a finding
-  and the findings, no question, excerpt or prose. It has the time the turn has left less
-  `LENGTH_RETRY_MARGIN_S`, and is not made with less than `SCRIPT_REPAIR_MIN_S` (5 s), or less than
-  the answer call took for the same share of its text. It is not made either when the output cap is
-  too small for the scripts. There is no second one. Some findings no change of form can correct: a
-  label or a DD name that stands twice, a name that is not defined, an unknown operation, a name that
-  is not valid, an END, ENDIF or bracket that closes nothing. The model is not asked about those; the
-  reader is told that the decision is theirs.
-- *Which version is used.* The reply is checked by the same rules, script by script. A corrected
-  version counts only when it has fewer findings, no rule that could judge the first version is left
-  out for it, and it differs only where a finding stands (`agent/script_change.py`). Outside the
-  statements that a finding names, every line is the same, trailing blanks aside. A named JCL or HLASM
-  statement is read as the system reads it, with nothing supplied: it goes on only after a comma or
-  in an open value, or in HLASM with a mark in column 72; what follows a blank is a remark; text past
-  column 71 is not read. That reading must give the name, operation, operands and remarks of the
-  first version. Only the first version is read past a comma, a column or a mark that a finding
-  names. A missing quote or bracket may be put in, never inside a word or so that a string takes in a
-  comment, the next keyword or the comma that continues a line; none is taken out. Of an HLASM remark
-  that ran into column 72 only the words that reach it may go, and none when it says `VERIFY`. No
-  statement may go. One may come only when it is the closing one a finding misses: END, ENDIF, PEND,
-  `}` or a comment's end. Otherwise the first version stands and the answer says why.
-- *What the reader sees.* A section `**Script check**` at the end of the answer text, before the
-  `**Citations:**` list: what was checked and what was not, the findings with their line numbers, the
-  outcome, and a fixed sentence that nothing was compiled, run or tested. **A stream** has shown the
-  first version already, and it stays: the findings follow it, then, after the call, the corrected
-  script in full with the words to use it instead. While the call runs the agent sends the
-  `: keepalive` comment at least every `WAITING_EVERY_S` (10 s). **A buffered answer** and the `script`
-  field of every response hold the better version.
-- *What stays.* The prose, the citations, `verification_state`, `usage`, `ttft_ms` and the finish reason are the
-  first call's. `script_review_required` stays true. A failure of the check or of the call never
-  fails the turn; it logs the error's class. A client that leaves ends the call.
-- *A later turn of the chat.* The section is taken out of the earlier answer before a prompt is
-  built, and the corrected script stands in the first one's place, key on or off (`without_section`).
-- *The records.* The answer's log line has `script_checks` and `script_findings`, and with a finding
-  `script_findings_left` and `script_repair`: `corrected` when any script was, else `time`, `size`,
-  `call`, `reply`, `no_better`, `changed` or `content` (the model was not asked). No name, line or text of a script. The call is a model
-  call of kind `script_repair` in [the turn's record](#8-log-and-trace-contract), which holds its tokens, and its
-  `llm.chat` span has `llm.call_kind`. A feedback record holds the answer as it was shown.
+- *A finding* has the number of its line in the script and says what the text shows. Where that can
+  come from two faults, such as a comma and a mark before a line that does not continue, it names
+  both: the rule cannot know which was meant.
+- *What the reader sees* (`agent/script_findings.py` has every text but the findings' own). A section
+  `**Form check of the scripts**` at the end of the answer text, before the `**Citations:**` list:
+  what was checked, what was not and why, the findings, at most 10 for each script and the number of the
+  others, and a fixed sentence that nothing was compiled, run, tested or changed. A stream gets it as
+  one more piece after the model's text, a buffered answer has it in `answer`. Citations,
+  `verification_state`, `script` and `script_review_required` are what they are without it.
+- *A later turn of the chat.* In every prompt the section of an earlier answer is replaced by one
+  short note in brackets with its findings, which says that a program added it
+  (`script_findings.in_history`, key on or off). So "fix this" is an ordinary question whose prompt
+  holds the script and the findings, and the model has no section to imitate. Its answer is checked
+  when the message itself is a coding request ("fix the script"); a bare "fix this" is not one. With nothing found the
+  section goes. Only text of exactly the section's form is replaced, and only in an assistant
+  message. The ordinary cut of an earlier answer (`chat_max_prior_turn_chars`) applies to the note
+  as to the script before it.
+- *The records.* The answer's log line has `script_checks` and `script_findings`, two counts; no name,
+  line or text of a script. A feedback record holds the answer as it was shown. A fault of the check
+  leaves the answer without a section and logs the error's class.
 
 With the key off every prompt, answer, frame, log line and metric is what it was, but for the
 [settings digest](#settings-digest), which counts every setting.
@@ -1889,7 +1869,7 @@ readers:
 | `tool_research_without_excerpts_enabled` | `false` | [tool-directed research](#tool-research-without-excerpts): with a source tool in the catalogue, a tool-research turn with no usable excerpt makes step 0 and plans, a fruitless follow-up search is withdrawn instead of ending the loop while a source can still be called, and a turn that read something is answered from it. Needs `answer_observation_evidence_enabled` (start-up refuses it without). Default off (byte-identical when off). [Site tunable](deploy.md#tool-research-without-excerpts) |
 | `answer_observation_evidence_enabled` | `false` | [live evidence](#live-evidence): an answer prompt holding a live observation states the excerpts and the observations together as its evidence (system prompt, instruction line, closing line). Default off (byte-identical when off, and when on with no observation in the prompt). [Site tunable](deploy.md#live-evidence) |
 | `answer_excerpt_numbers_enabled` | `false` | [excerpt numbers](#excerpt-numbers): the answer prompt asks for the excerpt's number after each statement, and code decides how each number is shown. Default off (byte-identical when off). [Site tunable](deploy.md#excerpt-numbers) |
-| `answer_script_check_enabled` | `false` | [the script check](#script-check): the JCL, REXX, HLASM and C blocks of a coding answer are checked for their form, one further model call corrects those with a finding, and the answer says what was checked and what remains. Default off. [Site tunable](deploy.md#script-check) |
+| `answer_script_check_enabled` | `false` | [the form check of scripts](#script-check): the JCL, REXX, HLASM and C blocks of a coding answer are checked for their form by fixed rules, and the answer ends with what was found. Default off. [Site tunable](deploy.md#script-check) |
 | `answer_currency_line_enabled` | `false` | [the currency line](#the-currency-line): a chat answer citing a document with a stored header ends with one code-written line per such document (version, owner, status). Default off (byte-identical when off). [Site tunable](deploy.md#currency-line) |
 | `identifier_lookups_enabled` / `identifier_lookups_max` / `identifier_lookups_concurrency` / `identifier_lookups_budget_s` / `identifier_lookups_packed_excerpts` | `false` / 24 (1..64) / 4 (1..16) / 10.0 (0..60) / 32 (1..64) | [long messages](#long-messages): one exact lookup per distinct identifier of a long pasted message, appended hits under their own packed cap, and the fixed line naming the looked-up identifiers no supplied excerpt has an entry for and counting those not checked. No start-up rule compares the budget with `request_deadline_s`. Default off (byte-identical when off). [Site tunables](deploy.md#identifier-lookups), each with an operator key of its own name |
 | `zos_tool_groups` / `splunk_tool_groups` / `gitlab_tool_groups` / `zowe_mcp_security_product_decides` | empty / empty / empty / empty | who may use a live source, and whether the bridge has a list of its own ([which live tools](#tool-groups)); the first three are `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS` in `airgap.env` |
@@ -2114,7 +2094,7 @@ timings, citation counts, script presence, finish reason, the finalized
 WHY telemetry (`inline_bracket_present`, `citations_header_present`,
 `cites_rejected_shape_bad`, `cites_rejected_unmapped`,
 `cites_rejected_fragment`, and `cites_repaired` and `excerpt_numbers_unsupplied` when not 0, and the
-counts of a [script check](#script-check); the answer
+counts of a [form check](#script-check); the answer
 evaluation's rows carry the same fields) and the supplied
 `evidence` count (counts only; the gap to `hits` is packing
 omission). Errors log error types server-side only. **Never query text,
@@ -2230,7 +2210,7 @@ bound, so concurrent turns never share one.
   POST that recovers it are two entries, the first with outcome `fallback`. A stream is timed to
   its last frame; `ttft_ms` is its first token, apart.
 - Model `kind`: `answer`, `tool_planning`, `research_planning`, `candidate_selection`,
-  `image_read`, `state_of_play`, `chat_compact`, `script_repair`, `prompt_count` (a remote `/tokenize` or a
+  `image_read`, `state_of_play`, `chat_compact`, `prompt_count` (a remote `/tokenize` or a
   one-token usage count), else `other`. The call site names the kind; `cap` and `effort` are
   what the model adapter forwarded (each null when none was sent). A model entry has
   `type`, `kind`, `attempt`, `stream`, `cap`, `effort` and `outcome`; a reply adds `finish`, a
@@ -2663,7 +2643,7 @@ corrects the record, which is why failed partials carry
 `generation_incomplete` rather than reading as accepted.
 `script_review_required`
 is true whenever a script fence was extracted — scripts pass through
-unvalidated on every surface (the [script check](#script-check) reads their form only), so a surfaced script is a human-review draft,
+unvalidated on every surface (the [form check](#script-check) changes none), so a surfaced script is a human-review draft,
 never certified-executable guidance; chat surfaces `script`/`script_lang`
 with the same flag. Defaults stay closed: direct constructions read
 `unverified_draft`, never `accepted`. The answer log carries the finalized
@@ -3472,7 +3452,6 @@ tokenizer share; a later named profile can carry its own instance.
 | Client-visible `chat_stream` | No-content (`stop` finish) or pre-output stream failure (malformed first frame, pre-output error, missing finish/done before any emitted token) can make one non-streaming ask; malformed/rejected/empty/no-finish fallback fails. Missing `[DONE]`, an upstream error frame, a malformed frame, or `[DONE]` without an explicit finish after actually emitted content raises truncation; no replay after those tokens. The shared core applies the same gate to the terminal `done` item itself: a falsy/missing `done` finish, or a token-only stream with no `done`, raises truncation and never synthesizes `stop`. A validated stream with zero content deltas and an explicit non-`stop` finish ends with that `done` and no recovery POST; timeouts propagate |
 | Chat auto-compact | Off by default (`CHAT_COMPACT_AT_TOKENS`). On: a chat answer call refused with HTTP 400 before any text is asked once more with only the last exchange, when that is shorter. The summary calls after an answer are one attempt each, within the time stated in [chat auto-compact](#chat-auto-compact); a failure costs the answer nothing, and the next attempt waits for three answers |
 | Length recovery | Off by default (`LLM_LENGTH_RETRY_ENABLED`). On: a final answer call that ends on `length` before any model text was shown is asked once more, same messages and cap, at the lowest offered effort (none when that is the effort used or the effort is not sent), only above half the bound's time left, in its own time ending `LENGTH_RETRY_MARGIN_S` before the turn's deadline; a retry that fails or brings no answer text leaves the first call's cut answer; a planning reply that ends on `length` and does not parse is asked once more at twice its cap (at most 32768 and the window's room), inside the stage's time. Never more than one retry per call, never after text was shown ([length recovery](#length-recovery)) |
-| Script correction | Off by default (`ANSWER_SCRIPT_CHECK_ENABLED`). On: one call after a coding answer whose script has a finding, lowest offered effort, temperature 0, one attempt through the model client, inside the turn's own deadline; any failure leaves the first version and its findings ([the script check](#script-check)). |
 | Tokenizer | Plan locally (bounding dense excerpts against `llm_max_model_len` via `conservative_tokens`), verify whole messages per trim round with the generation's template arguments, from the source `LLM_TOKEN_COUNT_SOURCE` selects ([token count sources](#token-count-sources)); proportional multi-excerpt overshoot trimming converges in O(1) rounds. No per-chunk RPCs; gateway may lack `/tokenize` (the generation then gets the full cap only when the prompt's byte upper bound plus that cap fits, otherwise no cap). Three downgrade outcomes, plus over-window 400 trimming on `CompletionUsageTokenizer`. An endpoint that is not served or gives no usable count (404/405/501, a 200 without a usable count) warns once and pins the estimator until restart. A transient failure (transport error, timeout, 408/429/5xx other than 501) warns and uses the estimator for `TOKENIZE_RETRY_AFTER_S` (60 s). On `CompletionUsageTokenizer`, an HTTP 400 whose error code/message classifies as over-window raises `PromptWindowExceededError` (fixed message, never upstream body text) without opening any cooldown so `_build_prompt` trims/drops trailing excerpts (or raises `422 prompt_budget_exceeded` if untrimmable) and subsequent ordinary requests stay verified. A large prompt's timeout opens that window for large prompts only ([large prompts](#large-prompt-budget)). Any other refusal (401/403, non-window 400, any other 4xx, an unexpected 3xx) warns once naming the status and uses the estimator for the long `TOKENIZE_REFUSED_RETRY_AFTER_S` (600 s) window, never pinning: one unusual payload or a rotated key must not disable remote counting for the life of the process. In either window the first count after it expires is the one probe, and a probe success (or over-window 400) clears the window. `budget_verified` reads the counting thread's own last count, so a probe on another thread never confirms an estimated prompt |
 | Embed/context/health pools | Bounded Settings connect-only retries, no generic POST replay policy |
 | Rerank | Configured score/rerank endpoint order plus alternate endpoint fallback; exhaustion fails closed; a batch rejected on both legs with HTTP 4xx (not 5xx/transport/shape) is re-scored once with passages cut to `RERANK_RETRY_PASSAGE_MAX_CHARS` (2000), and a failing retry fails closed; [retrieval](retrieval.md) owns dispatch |

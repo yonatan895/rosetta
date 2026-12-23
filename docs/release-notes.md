@@ -3260,21 +3260,19 @@ number on the page.
 There is no key. To go back, follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
 Nothing is removed from the extension surface.
 
-## 2026-12-23 A check of the scripts in an answer, off by default
+## 2026-12-23 A form check of the scripts in an answer, off by default
 
 A script the model writes can have a fault of form that a reader only finds when the job fails: a missing comma, text past
-column 71, a DO without its END. A new key lets the agent look for such faults before you do.
+column 71, a DO without its END. A new key lets the agent point at such faults before you run the script.
 
 - **New key:** `ANSWER_SCRIPT_CHECK_ENABLED` (`false`). With it on, the JCL, REXX, HLASM and C blocks of a coding answer are checked
-  by fixed rules. When a rule finds a fault of form, the model is asked once for a corrected version. It is used only when it
-  changes nothing but that form: no statement, name or value may differ. A finding that needs a decision, such as a name that is
-  not defined, is shown and not sent to the model. The answer ends with a **Script check** section: what was checked, what was
-  found, the corrected script or the reason why there is none.
-- **What it does not say:** that a script is right. Nothing is compiled, run or submitted, so review every script as before. A rule
-  that cannot be sure, for example because a macro is not in the answer, is left out and named.
-- **In a stream** the first version stays on the screen, and the corrected one follows it with the words to use it instead.
-- An answer without a fault of form costs no model call. An answer with one costs a second call inside the turn's time limit.
-- The texts of the section and of the correction prompt are proposed until the maintainer approves them.
+  by fixed rules, and the answer ends with a section **Form check of the scripts**: what was checked, what was not and why, and each
+  finding with its line. There is no further model call.
+- **What it does not do:** it changes no script and does not say that one is right. Nothing is compiled, run or submitted, so review
+  every script as before. A rule that cannot be sure, for example because a macro is not in the answer, is left out and named.
+- **"Fix the script"** in the next message is an ordinary question: the prompt holds the findings as a short note, and the new
+  answer is checked again. The answer to a bare "fix this" is not checked.
+- The texts of the section and of the note are proposed until the maintainer approves them.
 - To try it: set the key to `true` in a development deployment, deploy, and ask for scripts of the kind your team writes
   ([deploy](deploy.md#script-check)). To go back, take the key out and deploy.
 - With the key off nothing changes in prompts and answers. The `settings_digest` of the log lines has a new value, because it

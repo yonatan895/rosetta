@@ -476,12 +476,11 @@ TUNABLES: tuple[Tunable, ...] = (
             review_by="2027-02-01"),
     Tunable("ANSWER_SCRIPT_CHECK_ENABLED", "bool", False, _AGENT, "measured",
             "The JCL, REXX, HLASM and C blocks of a coding answer are checked for their form by fixed "
-            "rules; when one has a finding on its form the model is asked once for a corrected version, "
-            "and the answer says what was checked and what remains. Nothing is compiled, run or sent "
-            "(docs/deploy.md#script-check).",
+            "rules, and the answer ends with what was checked and what was found, by line. No script is "
+            "changed, compiled, run or sent (docs/deploy.md#script-check).",
             lifecycle="rollout",
-            exit_evidence="a comparison of coding answers with and without it, no false finding in the "
-                          "site's own scripts, and the maintainer's approval of its texts",
+            exit_evidence="no false finding in the site's own scripts, and the maintainer's approval of "
+                          "its texts",
             review_by="2027-02-01"),
     # Live observations as stated evidence in the answer prompt (docs/agent.md#live-evidence).
     Tunable("ANSWER_OBSERVATION_EVIDENCE_ENABLED", "bool", False, _AGENT, "measured",

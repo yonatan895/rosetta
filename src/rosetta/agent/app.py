@@ -3269,8 +3269,6 @@ async def _stream_answer_core(
                     owner.answer_started = True
                 if delta:
                     yield token_frame(delta)
-            elif item["type"] == "waiting":
-                yield KEEPALIVE_FRAME
             elif item["type"] == "final":
                 owner.stream_terminal = True
                 for frame in final_frames(item["output"]):

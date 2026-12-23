@@ -51,7 +51,7 @@ bind_module_tracer(__name__, "tracer", "rosetta.agent")
 # `other`, so it is still recorded and a test can find the site.
 MODEL_KINDS: Final = frozenset({
     "answer", "tool_planning", "research_planning", "candidate_selection",
-    "image_read", "state_of_play", "chat_compact", "script_repair", "prompt_count", "other",
+    "image_read", "state_of_play", "chat_compact", "prompt_count", "other",
 })
 # The tool and retrieval calls: the first retrieval, a model-written or research search of the
 # manuals, the source tools of ADR-0017's table, and the optional retrieval stages.
