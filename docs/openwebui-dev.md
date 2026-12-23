@@ -126,7 +126,7 @@ API server) use Service names, count a name-resolution failure as blocked, and h
 control from the bridge, so on their own they do not prove the bridge's egress rule (open follow-up:
 probe by IP with a DNS control). The chart refuses reads while its docs Pipe lacks the audit
 tag. Checks: an allowlisted read (outcome `complete`, byte count equal to the
-fixture), an off-list read (`denied`, no fixture text), the next ordinary request (a cited answer
+fixture; `feedback_suppressed` exactly while the agent keeps no live turns), an off-list read (`denied`, no fixture text), the next ordinary request (a cited answer
 with no z/OS fields), the allowlisted read without the Pipe secret and with a wrong one (answered
 as with reads off: no z/OS fields, no fixture text, no audit line), the same read from a user outside
 `ZOS_TOOL_GROUPS` (the documentation answer, refused as `not_in_group`), the bridge's 401 without the bearer or with a wrong one, and both

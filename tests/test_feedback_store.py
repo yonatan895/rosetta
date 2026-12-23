@@ -104,6 +104,28 @@ def test_purge_removes_expired_answers_with_their_ratings_only(tmp_path):
     s.close()
 
 
+@pytest.mark.parametrize(("general", "kept"), [
+    (180, ["ordinary-100", "live-80"]),  # their own window ends first
+    (60, []),  # never longer than the general one
+])
+def test_live_and_failed_turns_are_purged_by_their_own_shorter_window(tmp_path, general, kept):
+    """ADR-0005: by the mark in the stored record alone, so they expire also after the agent's key is
+    switched off; an ordinary record that only quotes the mark in a telemetry value stays."""
+    now = 1_000 * 86400.0
+    s = FeedbackStore(tmp_path / "f.sqlite3", clock=lambda: now)
+    rows = {"ordinary-100": (100, {"note": '"record_class": "live"'}), "live-80": (80, {"record_class": "live"}),
+            "live-91": (91, {"record_class": "live"}), "failed-91": (91, {"record_class": "failed"})}
+    ids = {name: f"{n:012x}" for n, name in enumerate(rows)}
+    for name, (age, telemetry) in rows.items():
+        s.record_answer(AnswerRecord(request_id=ids[name], endpoint="chat", query="q", answer="a",
+                                     telemetry=telemetry, finalized_at=now - age * 86400))
+    s.add_rating(Rating(request_id=ids["live-91"], rating="bad"))
+    purged = s.purge(retention_days=general)
+    assert (purged["answers"], purged["ratings"]) == (len(rows) - len(kept), 1)
+    assert [name for name in rows if s.answer(ids[name]) is not None] == kept
+    s.close()
+
+
 def test_service_requires_its_token_and_never_logs_text(store, caplog):
     client = TestClient(create_app(store, TOKEN))
     auth = {"Authorization": f"Bearer {TOKEN}"}

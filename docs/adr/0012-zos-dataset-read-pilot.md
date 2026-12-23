@@ -428,6 +428,14 @@
      (preserving ADR-0011). The pilot improvement loop relies on content-free
      structured telemetry plus human-distilled synthetic repro fixtures from
      30-day Open WebUI chats.
+     *Amendment (accepted 2026-12-23; off by default):* with `FEEDBACK_LIVE_AND_FAILED_ENABLED` the suppression above ends for
+     ordinary, research and tool-research turns: the answer written from a reading is an
+     [ADR-0005](0005-answer-feedback-data-boundary.md) record with its own window, screening
+     and export rule, and the turn shows its answer reference. The observation itself still
+     never enters the feedback store; the read's target, outcome, time and size do.
+     State-of-play turns stay out. G4 and decided point 7 read accordingly: the default
+     export, the only one the coding-agents VM may get, holds no such record. With the key
+     off this section stands as written.
 7. **D7, the bridge registers only approved tools (decided 2026-11-21, Option
    4A).** The registered tool set is configured by `MCP_ENABLED_TOOLS`, a
    subset of the closed four: **default `dataset_read` only**; opt-in

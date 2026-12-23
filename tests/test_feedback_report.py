@@ -10,10 +10,13 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
 from rosetta.agent.answer import VERIFICATION_STATES as AGENT_STATES
+from rosetta.agent.source_result import Outcome
+from rosetta.agent.tool_groups import LIVE_SOURCES
 from rosetta.config import REASONING_EFFORTS
 from rosetta.feedback import exchange, report
 from rosetta.feedback.store import AnswerRecord, FeedbackStore, Rating
@@ -153,6 +156,38 @@ def test_output_is_deterministic_and_private(export_file, tmp_path):
 def test_vocabularies_match_their_owners():
     assert set(report.VERIFICATION_STATES) == set(AGENT_STATES)
     assert set(REASONING_EFFORTS) == {"low", "medium", "high", "xhigh"}
+    assert set(report.READ_SOURCES) == set(LIVE_SOURCES)
+    assert set(report.READ_OUTCOMES) == set(get_args(Outcome.__value__))
+
+
+def test_live_and_failed_turns_are_a_section_of_their_own(export_file, tmp_path):
+    """An export made with them gives the ordinary figures unchanged, and theirs apart: counts, codes
+    and times, never a target."""
+    def reads(*rows):
+        return json.dumps([{"source": s, "target": SENTINEL, "outcome": o, "ms": ms} for s, o, ms in rows])
+
+    rows = [*ROWS,
+            ("0000000000a1", _tele(record_class="live", reads=reads(("splunk", "complete", 100),
+                                   ("splunk", "complete", 300), ("zos", "denied", 5))), "bad", ["wrong"]),
+            ("0000000000a2", _tele(record_class="live", reads=f"{SENTINEL}["), "good", []),
+            ("0000000000a3", _tele(record_class="failed", error_code="model_timeout",
+                                   reads=reads((SENTINEL, SENTINEL, None))), None, []),
+            ("0000000000a4", _tele(record_class="failed", error_code=f"{SENTINEL} x"), None, [])]
+    out = tmp_path / "with.jsonl"
+    assert exchange.main(["export", "--db", str(_make_db(tmp_path / "w.sqlite3", rows)), "--out", str(out),
+                          "--retention-days", "180", "--with-live-and-failed"], clock=lambda: BASE + 5 * 86400) == 0
+    rep = _json(out, tmp_path)
+    part = rep.pop("live_and_failed")
+    assert rep == _json(export_file, tmp_path, "ordinary.json")
+    assert part["records"] == {"failed": 2, "live": 2}
+    assert (part["rated"]["n"], part["rated"]["bad"]) == (2, 1)
+    assert part["failed_by_code"] == {"model_timeout": 1, "other": 1}
+    assert {k: (q["n"], q["median"]) for k, q in part["reads"].items()} == {
+        "other/other": (1, None), "splunk/complete": (2, 200.0), "zos/denied": (1, 5.0)}
+    assert [i["request_id"] for i in part["bad"]] == ["0000000000a1"]
+    markdown = tmp_path / "with.md"
+    assert _run(["--in", str(out), "--out", str(markdown)]) == 0
+    assert "## Live and failed turns" in markdown.read_text() and SENTINEL not in markdown.read_text()
 
 
 def test_identity_labels_are_hex_only_and_capped(tmp_path):

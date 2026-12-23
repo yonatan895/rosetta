@@ -413,6 +413,10 @@ the pilot. The console remains the only supported front end.
   to the chat owner, a de facto attribution path for an operator with
   database access; and ratings are unauthenticated, so a user who knows an
   answer's request id can replace its rating.)*
+  *(Amendment, accepted 2026-12-23: with `FEEDBACK_LIVE_AND_FAILED_ENABLED` the "Answer
+  reference" line also ends answers that used a live source, and Open WebUI shows a notice
+  that conversations are stored and read; ADR-0005, "Live and failed turns". The notice is
+  shown whenever the feedback store is on, with or without that key.)*
 - **Reading of "no LangChain / second vector DB / new orchestration
   framework":** these rules bind this repository's code, dependencies and
   answer path. A pinned, unmodified third-party image may contain such

@@ -486,6 +486,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "chat_image_read_timeout_s": 60.0,
     "llm_image_token_reserve": 6144,
     "feedback_enabled": False,
+    "feedback_live_and_failed_enabled": False,
     "feedback_url": None,
     "feedback_api_key": None,
     "feedback_queue_size": 256,

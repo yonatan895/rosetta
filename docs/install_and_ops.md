@@ -861,6 +861,7 @@ Rules, lifecycle and limits: [deploy.md](deploy.md#feedback-service).
    `airgap:validate` and `airgap:deploy`. Validation refuses a missing Secret
    name or key, a malformed size or retention, and `AGENT_NETWORK_POLICY=false`
    before anything changes. The deploy waits for `statefulset/rag-feedback`.
+   Open WebUI restarts with a [notice](deploy.md#feedback-notice) that text is saved and read.
 3. Check: `oc -n "$NAMESPACE" get statefulset,pvc,networkpolicy rag-feedback
    rag-feedback-data rag-feedback-ingress`; the pod is Ready; rate an answer in
    Open WebUI and confirm the next ordinary answer is recorded (rating it
@@ -893,6 +894,9 @@ upload it.
     > feedback-export.jsonl)
   ```
 
+  It leaves out the records of [live and failed turns](deploy.md#feedback-live-and-failed) and says how many. For a
+  backup, or the team's own analysis, add `--with-live-and-failed`; such a file never goes to the coding agents' machine
+  and is deleted within those records' 90 days.
   It reads one snapshot and closes the store before writing. Exporting at the
   instant the scheduled purge fires can add one `deferred` purge count; the
   retry ladder converges.
@@ -954,7 +958,7 @@ cannot say which one mattered (the report lists the releases and corpus builds i
 Alternate when you can, A, B, A, B over comparable days, because groups from different weeks
 differ in their questions too; answers under one digest from separate deploys add up in one
 group. Records follow `FEEDBACK_RETENTION_DAYS`, so export before A expires. Turns that read
-z/OS, Splunk or GitLab write no record and are not in the comparison. The report is
+z/OS, Splunk or GitLab, and turns that failed, are never in the comparison, kept or not. The report is
 monitoring, not a pass rate: use it to choose what to measure with the
 [evaluation](eval.md), which asks both configurations the same questions.
 

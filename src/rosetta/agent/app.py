@@ -165,6 +165,7 @@ from rosetta.agent.metrics import (
     setup_metrics,
 )
 from rosetta.agent.prompt_frames import observation_markers
+from rosetta.agent.read_list import ReadList
 from rosetta.agent.request_text import BoundedRequestText
 from rosetta.agent.resources import AgentResources
 from rosetta.agent.served_models import (
@@ -181,6 +182,7 @@ from rosetta.agent.splunk_tool import (
     SplunkOffer,
     audit_name,
     offers_from_listing,
+    shown_target,
 )
 from rosetta.agent.sse import (
     KEEPALIVE_FRAME,
@@ -215,7 +217,7 @@ from rosetta.config import (
 )
 from rosetta.feedback.client import FeedbackClient
 from rosetta.feedback.rating import UiFeedbackRequest, rating_response
-from rosetta.feedback.store import AnswerRecord
+from rosetta.feedback.store import RECORD_CLASS_KEY, AnswerRecord
 from rosetta.feedback.store import Endpoint as FeedbackEndpoint
 from rosetta.ingest.bounds import EmbedInputTooLarge, require_embed_inputs_within
 from rosetta.ingest.embed import build_embedder
@@ -413,6 +415,12 @@ class _RequestSpan:
         # What the turn did, for its response fields and record: a live source was read, the
         # sources its user was refused (logged once each), the optional stages' counts.
         self.live_read = False
+        # For the feedback store alone (ADR-0005): the turn once it is formed and the endpoint its
+        # record names, whether it came to an answer, and its live reads.
+        self.facts: TurnFacts | None = None
+        self.record_endpoint: FeedbackEndpoint = "answer"
+        self.answered = False
+        self.reads = ReadList()
         self.sources_refused: tuple[str, ...] = ()
         self.research_searches: int | None = None
         self.stage_counts: dict[str, object] = {}
@@ -454,6 +462,7 @@ class _RequestSpan:
                         outcome=recorded.outcome or self.outcome or "unknown",
                         verification_state=recorded.verification_state,
                     )
+                    _record_failed_turn(self, recorded.outcome or self.outcome)
                 self.span.end()
 
     def release_slot(self) -> None:
@@ -1152,8 +1161,8 @@ def _unpublish_feedback() -> None:
     feedback = None
 
 
-# z/OS observation turns (flagged, marker in history or in the answer) are kept out of
-# _record_feedback, so z/OS data never enters the feedback store or its exports.
+# Live turns (flagged, marker in history or in the answer) are records of their own class, which
+# _record_feedback hands over only while FEEDBACK_LIVE_AND_FAILED_ENABLED is on (ADR-0005).
 
 
 def _messages_carry_zos_observation(messages: Sequence[ChatMessage]) -> bool:
@@ -1163,7 +1172,7 @@ def _messages_carry_zos_observation(messages: Sequence[ChatMessage]) -> bool:
 def _observed_before(
     messages: Sequence[ChatMessage], summary: str | None
 ) -> Literal["zos", "other"] | None:
-    """A chat that carries an observation citation stays out of the feedback store; one that
+    """A chat that carries an observation citation is a live one to the feedback store; one that
     carries a z/OS citation also opens a z/OS read's answer with the history notice. The
     Splunk citation is looked for whatever the tool switch says, as the z/OS one is. A summary
     names the live reads of the messages it stands for, so it is looked at with them."""
@@ -1175,7 +1184,8 @@ def _observed_before(
 
 
 def _feedback_suppressed(owner: _RequestSpan, facts: TurnFacts) -> bool:
-    """Whether the chat carries a live read of an earlier turn, or this turn made one."""
+    """Whether the chat carries a live read of an earlier turn, or this turn made one: such a turn
+    is recorded only while live turns are kept."""
     return facts.observed_before is not None or owner.live_read
 
 
@@ -1257,7 +1267,7 @@ async def _attach_zos_observation(
     allowed, excerpts were retrieved and `question` (the user's own text) names an exact dataset.
     `unseeded` (a tool-research turn that may go on without excerpts, ADR-0017 D1 as proposed
     2026-12-16) makes the read with no excerpt retrieved as well.
-    Such a turn, and its follow-ups via the carried marker, stay out of the feedback store.
+    Such a turn, and its follow-ups via the carried marker, are live ones to the feedback store.
     `timeout_s` (tool-research turns only) ends the wait for the read, which is then recorded
     as `unavailable`; at zero or less no read is made. `on_step` (a stream) is told when a
     read of a named dataset starts and when it ends, and nothing when no read is made. The turn's
@@ -1267,7 +1277,7 @@ async def _attach_zos_observation(
         return
     if facts.observed_before == "zos":
         core_input.answer_notice = ZOS_HISTORY_NOTICE
-    # Not at the gate above: that one also keeps a chat with an earlier read out of the feedback store.
+    # Not at the gate above: what it does for a chat with an earlier read holds without the tool.
     if not settings.offers_tool("dataset_read"):
         return
     if (core_input.hits or unseeded) and (timeout_s is None or timeout_s > 0):
@@ -1278,6 +1288,7 @@ async def _attach_zos_observation(
         if say is not None:
             say("read", "started")
         with (use_span(owner.span, end_on_exit=False),
+              owner.reads.one("dataset_read", target, asked=target is not None) as listed,
               turn_record.tool_call("dataset_read", step=step, active=target is not None)
               as recorded):
             # An ordinary turn makes the call exactly as before tool research existed.
@@ -1296,6 +1307,7 @@ async def _attach_zos_observation(
                     observation = None if target is None else cut_short_read(target)
             if observation is not None:
                 recorded.observed(observation)
+                listed(observation)
         if say is not None:
             say("read", "done")
         if observation is not None:
@@ -1310,7 +1322,7 @@ async def _attach_tool_research(
     """The tool-research stage of an opted-in turn (ADR-0017), after retrieval and step 0,
     inside the response stream: the loop's reads join the turn's ledger, the hits of its
     manuals searches join the turn's evidence after the first-round hits, and a turn that made
-    any source call stays out of the feedback store. Every count and check is the stage's own;
+    any source call is a live one to the feedback store. Every count and check is the stage's own;
     `on_step` is told each planning call, read and search as it starts and as it ends. No wait
     in the stage outlasts the answer reserve. Cancelling it (the client left, or the turn
     failed) cancels the call in flight and starts no further step."""
@@ -1324,6 +1336,15 @@ async def _attach_tool_research(
         if (tool not in catalogue or SOURCE_TOOLS.get(tool) not in LIVE_SOURCES
                 or not _permitted(owner, facts.groups, SOURCE_TOOLS[tool], tag)):
             raise RuntimeError("tool is not offered")
+        # A read the loop stops waiting for is listed as the ledger states it.
+        source = SOURCE_TOOLS[tool]
+        named = None if source == "gitlab" else shown_target(target) if source == "splunk" else target
+        with owner.reads.one(tool, named) as listed:
+            observation = await _call(tool, target, step, timeout_s)
+            listed(observation)
+            return observation
+
+    async def _call(tool: str, target: str, step: int, timeout_s: float) -> Observation:
         if SOURCE_TOOLS[tool] == "splunk":
             return await _splunk_search(request, target, step, timeout_s, tag)
         if SOURCE_TOOLS[tool] == "gitlab":
@@ -1454,7 +1475,7 @@ async def _gitlab_read(
 
 def _zos_fields(owner: _RequestSpan, facts: TurnFacts, output: AnswerCoreOutput) -> dict:
     """Response fields of a z/OS observation turn (ADR-0012) and of a tool-research turn
-    (ADR-0017), including `feedback_suppressed`; empty on every other turn, so those keep the
+    (ADR-0017), including `feedback_suppressed` while live turns are not kept; empty on every other turn, so those keep the
     reads-off bytes."""
     tools = facts.tools
     if not tools.research and (tools.tag is None or not _permitted(owner, facts.groups, "zos", tools.tag)):
@@ -1466,7 +1487,7 @@ def _zos_fields(owner: _RequestSpan, facts: TurnFacts, output: AnswerCoreOutput)
         fields["observations"] = output.observations
     if output.tool_research is not None:
         fields["tool_research"] = output.tool_research
-    if _feedback_suppressed(owner, facts):
+    if _feedback_suppressed(owner, facts) and not settings.feedback_live_and_failed_enabled:
         fields["feedback_suppressed"] = True
     return fields
 
@@ -1563,20 +1584,61 @@ class _UnstatedChats:
 _unstated_chats = _UnstatedChats()
 
 
+def _recordable(facts: TurnFacts) -> bool:
+    """Whether the turn's chat may be recorded at all: never a temporary one, nor one that nothing
+    states, which is counted."""
+    if facts.chat == "unstated":
+        _unstated_chats.note()
+    return facts.chat in (None, "ordinary")
+
+
+def _record_identity(facts: TurnFacts) -> dict[str, str | None]:
+    """The models, rules version and release a feedback record names."""
+    return {
+        "llm_model": _settings_of(facts.model).llm_model_reasoning,
+        "embed_model": settings.embed_model,
+        "embed_model_revision": settings.embed_model_revision or None,
+        "extraction_rules_version": extraction_rules_version(),
+        "release": os.environ.get("IMAGE_SHA", "").strip() or None,
+    }
+
+
+def _record_failed_turn(owner: _RequestSpan, outcome: str | None) -> None:
+    """Hand a turn that ended in an error to the feedback client, by the key (ADR-0005): the
+    question, its fixed code and the reads it made, never a part of an unfinished answer. Not one
+    whose user stopped it or left, and not a request refused before the turn was formed."""
+    client, facts = feedback, owner.facts
+    if (client is None or facts is None or owner.answered or not settings.feedback_live_and_failed_enabled
+            or outcome in (None, "ok", "client_disconnect") or not _recordable(facts)):
+        return
+    request_id = owner.request.state.request_id
+    try:
+        client.submit(AnswerRecord(
+            request_id=request_id, endpoint=owner.record_endpoint, query=facts.question, answer="",
+            telemetry={
+                **_identity_fields(facts), **_record_identity(facts),
+                RECORD_CLASS_KEY: "failed", "error_code": "internal" if outcome == "unhandled" else outcome,
+                "elapsed_ms": int((time.monotonic() - owner.started) * 1000), "reads": owner.reads.text(),
+            },
+            finalized_at=time.time(),
+        ))
+    except Exception as exc:  # noqa: BLE001 — best-effort by contract
+        log.warning(json_log(request_id, "feedback_record", error=error_type(exc)))
+
+
 def _record_feedback(
     owner: _RequestSpan, facts: TurnFacts, endpoint: FeedbackEndpoint, output: AnswerCoreOutput, fields: dict
 ) -> None:
-    """Hand one finalized answer to the feedback client; best-effort, never slows or fails it."""
+    """Hand one finalized answer to the feedback client; best-effort, never slows or fails it. An
+    answer that used a live source is kept only by the key, as a record of its own class."""
     client = feedback
+    owner.answered = True
     if client is None:
         return
     # Every source's marker, from the one frame table (z/OS's included), read when called.
-    if _feedback_suppressed(owner, facts) or any(
-            marker in output.answer for marker in observation_markers()):
-        return
-    if facts.chat not in (None, "ordinary"):
-        if facts.chat == "unstated":
-            _unstated_chats.note()
+    live = _feedback_suppressed(owner, facts) or any(
+        marker in output.answer for marker in observation_markers())
+    if (live and not settings.feedback_live_and_failed_enabled) or not _recordable(facts):
         return
     request_id = owner.request.state.request_id
     try:
@@ -1584,14 +1646,10 @@ def _record_feedback(
         telemetry = {k: v for k, v in fields.items()
                      if (v is None or isinstance(v, (bool, int, float, str)))
                      and (k == "image_count" or not k.startswith("image_"))}
-        telemetry.update(
-            reasoning_effort=output.reasoning_effort,
-            llm_model=_settings_of(facts.model).llm_model_reasoning,
-            embed_model=settings.embed_model,
-            embed_model_revision=settings.embed_model_revision or None,
-            extraction_rules_version=extraction_rules_version(),
-            release=os.environ.get("IMAGE_SHA", "").strip() or None,
-        )
+        telemetry.update(reasoning_effort=output.reasoning_effort, **_record_identity(facts))
+        if live:
+            telemetry |= {RECORD_CLASS_KEY: "live", "earlier_read": facts.observed_before is not None,
+                          "reads": owner.reads.text()}
         client.submit(AnswerRecord(
             request_id=request_id, endpoint=endpoint, query=facts.question, answer=output.answer,
             script=output.script, citations=list(output.citations),
@@ -3387,6 +3445,7 @@ async def _answer_response(
         model=model, groups=groups, key_class=caller_key.used(), build=build, question=req.query,
         chat=None, observed_before=None, tools=_NO_TOOLS,
     )
+    owner.facts, owner.record_endpoint = facts, "answer_stream" if is_stream else "answer"
     llm_model = bound.require_reasoning_model()
 
     # Retrieval and LLM legs guarded separately: one fault maps to one code on every endpoint.
@@ -4184,6 +4243,7 @@ async def _chat_response(
         question=local.turn.query, chat=_chat_mark(owner.request, req),
         observed_before=_observed_before(req.messages, req.history.summary), tools=tools,
     )
+    owner.facts, owner.record_endpoint = facts, "chat_stream" if req.stream else "chat"
     if req.stream:
         if not req.images:
             _require_embed_legs(owner, local, req.splunk_context)

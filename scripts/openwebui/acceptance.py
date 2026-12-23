@@ -647,8 +647,10 @@ class Acceptance:
         ask = f"{QUESTION[:-1]} and compare it with {{}}."
         # Before any authorized read (a fresh agent) and after them (no state left by the reads).
         self.add(checks.check_zos_bypass(self.zos_chat(ask.format(ZOS_TARGET), tag, markers, "none"), "none"))
-        self.add(checks.check_zos_read(self.zos_chat(ask.format(ZOS_TARGET), tag, markers), ZOS_TARGET, fixture_bytes))
-        self.add(checks.check_zos_denied(self.zos_chat(ask.format(ZOS_DENIED), tag, markers), ZOS_DENIED))
+        kept = checks.keeps_live_turns(env)
+        self.add(checks.check_zos_read(self.zos_chat(ask.format(ZOS_TARGET), tag, markers), ZOS_TARGET, fixture_bytes,
+                                       kept=kept))
+        self.add(checks.check_zos_denied(self.zos_chat(ask.format(ZOS_DENIED), tag, markers), ZOS_DENIED, kept=kept))
         self.add(checks.check_zos_ordinary(self.zos_chat(QUESTION, tag, markers)))
         self.add(checks.check_zos_bypass(self.zos_chat(ask.format(ZOS_TARGET), tag, markers, "wrong"), "wrong"))
         outside = self.zos_chat(ask.format(ZOS_TARGET), tag, markers, groups=ZOS_OUTSIDERS)

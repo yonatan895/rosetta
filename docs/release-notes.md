@@ -3338,4 +3338,48 @@ Nothing is removed from the extension surface.
 - Not tested on a real Splunk.
 
 To go back, take the new names out and deploy: do it before going back to an earlier release, which refuses them.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 The feedback store can keep live and failed turns, by key
+
+Until now the store kept finished answers from the manuals only. An answer that used z/OS, Splunk or GitLab, every later
+answer in that chat, and a question that ended in an error left nothing behind.
+
+- **Off by default.** `FEEDBACK_LIVE_AND_FAILED_ENABLED` (default false, needs `FEEDBACK_ENABLED=true`). While it is off, no
+  such turn is kept.
+- With `true` the store also keeps those answers, with the list of reads (source, name, result, time, size), and failed
+  questions with their error code. **The text a source returned is never stored**, but an answer is stored with
+  what it quotes. Not kept: temporary chats, a turn the user stopped, and the part of an answer that broke off.
+- These records are kept for 90 days, or `FEEDBACK_RETENTION_DAYS` when that is shorter.
+- The notice of the next entry then says that these are kept too. Answers that used a live source show their reference and can be
+  rated.
+- **Before turning it on**, check who may open a shell in the store's pod or read its volume: they can read these answers
+  ([deploy](deploy.md#feedback-live-and-failed)).
+- An export leaves these records out and says how many. For a backup add `--with-live-and-failed`. The report shows them in a
+  section of their own.
+- To try it: set the key, deploy, ask a question that reads a source, rate the answer, then export with the flag and make the report:
+  the section "Live and failed turns" counts it.
+- To go back, take the key out and deploy; the records expire by themselves. An earlier release opens the store and treats them as
+  ordinary records, so set `FEEDBACK_RETENTION_DAYS=90` or less while on it.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 Saved answers are screened for passwords, and users are told that they are saved
+
+For every site with `FEEDBACK_ENABLED=true`, from this deploy on. There is no key for either.
+
+- **Passwords:** each question, answer, script and rating comment is screened before it is stored, and what is recognised as a
+  password is replaced by a mark. A password that nothing announces, such as one alone on a line, is not found. Only the stored
+  copy changes, so an export can show a mark where the user saw a manual's own `PASSWORD(...)` example.
+- **Records stored before are not screened.** They expire with `FEEDBACK_RETENTION_DAYS`. To be rid of them sooner, lower it:
+  the purge deletes for good, ratings included.
+- A text that cannot be screened, or that would take so long that running answers wait for it, is not stored. It is counted in
+  `rag.feedback.records` as `failed`.
+- **A notice appears in Open WebUI:** questions, answers and ratings are saved and read by the project team, for how many days,
+  whether that includes answers that used z/OS, Splunk or GitLab, and not to paste passwords. Tell your users before the
+  deploy if they do not know that text is kept. A user can dismiss it; it goes when the store is switched off
+  ([deploy](deploy.md#feedback-notice)).
+- To go back, deploy the release before: it stores text unscreened and shows no notice. Nothing else has to be undone.
+
 Nothing is removed from the extension surface.

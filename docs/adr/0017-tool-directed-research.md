@@ -645,6 +645,13 @@
      chat history may then hold Splunk and GitLab output as well as z/OS
      text, under ADR-0007 S1 to S4; the site owner's confirmation that this
      is covered (ADR-0010 go-live item 6) is required before a tool is on.
+     *Amendment (accepted 2026-12-23; off by default):* with `FEEDBACK_LIVE_AND_FAILED_ENABLED` such a turn writes an answer
+     record as ADR-0005 allows, with the source, tool, target, outcome, time and size of
+     each read and none of its content, and shows its answer reference; this holds for a
+     tier's turns too (T7). G5, C9 and C16b read accordingly: the store may hold the answer
+     and the reads' targets, never observation or planning text. The project team may read
+     these records although it is wider than the group that may search a source. With the
+     key off this section stands as written.
    *Alternatives considered:* forwarding the user's own token from the Pipe
    (the right end state; it needs the single-audience tokens of ADR-0010 TD6
    that the identity team has not delivered, and reverses ADR-0007 V2's

@@ -220,6 +220,31 @@ def test_expired_rows_are_counted_for_the_next_purge(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["expired"] == 1
 
 
+def test_live_and_failed_turns_leave_the_store_only_when_asked_for(tmp_path, capsys):
+    """ADR-0005: the ordinary export can go to the coding agents' machine, so it holds neither those
+    records nor their ratings and says how many it left out; the one asked for restores them all."""
+    db = tmp_path / "s.sqlite3"
+    s = FeedbackStore(db, clock=lambda: NOW)
+    for n, telemetry in enumerate(({}, {"record_class": "live", "reads": "[]"}, {"record_class": "failed"}), 1):
+        s.record_answer(AnswerRecord(request_id=f"{n:012x}", endpoint="chat", query=NASTY, answer=NASTY,
+                                     telemetry=telemetry, finalized_at=NOW - 100 * 86400))
+    for n in (1, 2):
+        s.add_rating(Rating(request_id=f"{n:012x}", rating="bad", comment=NASTY))
+    s.close()
+    whole, part = tmp_path / "whole.jsonl", tmp_path / "part.jsonl"
+    argv = ["export", "--db", str(db), "--retention-days", "180", "--out"]
+    assert exchange.main([*argv, str(part)], clock=lambda: NOW) == 0
+    assert capsys.readouterr().err == ("feedback-exchange: left out 2 live or failed records and 1 ratings "
+                                       "(--with-live-and-failed includes them)\n")
+    assert [json.loads(line).get("request_id") for line in _lines(part)[1:-1]] == ["000000000001"] * 2
+    assert exchange.main([*argv, str(whole), "--with-live-and-failed"], clock=lambda: NOW) == 0
+    assert capsys.readouterr().err == ""
+    restored = tmp_path / "d.sqlite3"
+    assert _import(whole, restored) == 0
+    assert json.loads(capsys.readouterr().out)["expired"] == 2  # by their own window, not the general one
+    assert read_snapshot(restored) == read_snapshot(db)
+
+
 def _tampered(source, tmp_path):
     out = tmp_path / "good.jsonl"
     assert _export(source, out) == 0
