@@ -15,6 +15,7 @@ import re
 import time
 from collections.abc import Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from dataclasses import replace
 
 import httpx2
 
@@ -23,7 +24,13 @@ from rosetta.ingest.bounds import require_embed_inputs_within
 from rosetta.ingest.chunk import Chunk
 
 # The embedded strings' recipe is a rule module: an edit to it moves the rules version.
-from rosetta.ingest.embed_text import dense_embed_input, sparse_embed_input
+from rosetta.ingest.embed_text import (
+    dense_embed_input,
+    heading_entry_input,
+    headings_without_text,
+    sparse_embed_input,
+    stronger_words,
+)
 from rosetta.logs import error_type
 from rosetta.ports import Embedder, SparseVector
 
@@ -299,3 +306,26 @@ def embed_batch(
     sparse_texts = [sparse_embed_input(c, product, version, title) for c in chunks]
     sparse = embedder.sparse(sparse_texts)
     return list(zip(dense, sparse, strict=True))
+
+
+def with_heading_words(
+    chunks: list[Chunk],
+    vectors: list[tuple[list[float], SparseVector]],
+    product: str | None,
+    version: str | None,
+    title: str,
+    embedder: Embedder,
+) -> list[Chunk]:
+    """One document's chunks, in reading order, with `heading_words` set on the first passage below
+    each heading without text (docs/ingest.md#heading-entries). BM25 only: no dense input."""
+    headings = headings_without_text(chunks)
+    if not headings:
+        return chunks
+    words = embedder.sparse([
+        heading_entry_input(heading, product, version, chunks[0].doc_id, title) for heading in headings.values()
+    ])
+    entries = dict(zip(headings, words, strict=True))
+    return [
+        replace(chunk, heading_words=stronger_words(own, entries[chunk.chunk_id])) if chunk.chunk_id in entries else chunk
+        for chunk, (_dense, own) in zip(chunks, vectors, strict=True)
+    ]

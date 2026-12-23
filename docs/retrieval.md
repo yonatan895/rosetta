@@ -172,7 +172,8 @@ so lexical and semantic candidates are scoped identically before any fusion.
   default change. The BM25 leg never carries params. Changing a value
   needs a new measurement against exact search, not a reasoning argument.
   The three are site tunables for that measurement ([tuning keys](#tuning-keys)).
-- The legs are named `dense` and `bm25`, dense first. Each leg passes
+- The legs are named `dense` and `bm25`, dense first; with
+  `RETRIEVE_HEADING_ENTRIES_ENABLED` the `bm25` request reads another stored vector (section 7f). Each leg passes
   `requests=[QueryRequest(filter=flt, ...)]` into one `query_batch_points`
   call (builders in `_build_prefetch_requests`).
 
@@ -1044,6 +1045,36 @@ per-page cap silently became per-document. Hits without a projected
 So "max 1 per page" holds until the pool runs dry, then completeness wins.
 Callers must not assume page-diversity in short pools.
 
+<a id="heading-entries"></a>
+## 7f. Headings without text of their own (default off)
+
+"How do I plan the migration" may be the title of a chapter that holds only topics. No passage is that
+chapter, and the passages below it carry its title among all the words of their own text, so the
+search ranks them low. Ingest stores the words of such a heading, more strongly weighted, on the
+first passage below it, in a second word vector ([ingest](ingest.md#heading-entries)).
+
+With `RETRIEVE_HEADING_ENTRIES_ENABLED=true` (`retrieve_heading_entries_enabled`, default false)
+every `bm25` request of a search names `bm25_headings` instead (`query.word_reader`), in the
+ordinary prefetch, its unfiltered and relaxed retries, the name phrase (section 7c) and the
+identifier fill (section 7e). Nothing else changes: the number of requests, the query's words, the
+filters, depths, fusion weights, caps and rerank are the same, and no model is called.
+
+- **What a match on a heading returns** is the first passage below it, in reading order, as an
+  ordinary hit with its own text and citation. It must pass the question's own filters: a passage
+  without the identifier or outside the document asked for is not returned for its heading.
+- **Which scores move.** Both vectors hold the same words on every point, so a word's weight in the
+  collection is the same in both, and only those first passages can score higher. As they rise,
+  another passage can leave the list.
+- **Not covered:** the exact lookup of an identifier (`identifier_lookup`) reads `bm25` always.
+- **An index without the vector** refuses the request with "Not existing vector name error"; the
+  search then repeats it as with the key off and logs `action: heading_entries_absent` once for each
+  collection and process. The agent does not serve an index of an earlier rules version, so this is
+  met by tools that search a collection directly. Any other refusal is raised as before.
+
+Off, the requests are those of the sections above, byte for byte, and an entry changes no result.
+Pool capture follows the key, so a replay compares the two from two captures. At a deployment it is an arm
+of the [scheduled evaluation](eval.md#scheduled-evaluation-at-a-site).
+
 <a id="tuning-keys"></a>
 ## 9. Site tuning keys (defaults unchanged)
 
@@ -1071,6 +1102,7 @@ measured there.
 | `RETRIEVE_MAX_CHUNKS_PER_PAGE` (1..10) | the per-page cap of section 8 |
 | `RETRIEVE_SPLIT_MERGE` (`by_document` / `by_evidence`, default `by_document`) | how a comparative question's two sides are merged (section 3b) |
 | `RETRIEVE_IDENTIFIER_FILL_ENABLED` (true/false, default false) | an identifier question's free places are filled, and a numbered member finds its `xx` form (section 7e): at most two more prefetches per path, one after another, and on the answer path a filled list adds one wider search and the selection call |
+| `RETRIEVE_HEADING_ENTRIES_ENABLED` (true/false, default false) | a heading without text of its own is found through the first passage below it (section 7f); no further request |
 | `RERANK_CANDIDATES` (10..300, default 50) | fused candidates the cross-encoder scores, and the points each dense and BM25 request reads per path while it runs. One search sends ceil(this / `RERANK_BATCH_SIZE`) rerank requests, one after another: at a batch of 32, 2 at 50, 4 at 100, 7 at 200 and 10 at 300. Below the hits asked for, the unscored rest follows in fused order (section 6) |
 | `RERANK_IDENTIFIERS_ENABLED` (true/false, default false) | with `RERANK_ENABLED=true`, an identifier question is reranked too (section 6): the requests and per-leg depth of the row above, on questions that otherwise send no rerank request |
 | `RERANK_FUSION_ALPHA` (0..1) | the cross-encoder's weight in the blend (section 6) |

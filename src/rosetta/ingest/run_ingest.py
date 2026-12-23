@@ -121,7 +121,7 @@ from rosetta.ingest.corpus_scan import (
 from rosetta.ingest.dense_reuse import DocReuse, start_report
 from rosetta.ingest.dense_reuse import Report as DenseReuseReport
 from rosetta.ingest.dense_reuse import Reuse as DenseReuse
-from rosetta.ingest.embed import build_embedder, embed_batch
+from rosetta.ingest.embed import build_embedder, embed_batch, with_heading_words
 from rosetta.ingest.embed_text import chunk_embed_text
 from rosetta.ingest.ibm_pdf import (
     FILENAME_DOCNO_RE,
@@ -841,6 +841,7 @@ def _parse_one(args: ParseTask) -> tuple[Any, ...]:
                     )
                 )
             taken.clear()
+            chunks = with_heading_words(chunks, vectors, parsed.product, parsed.version, parsed.title, embedder)
         record = InventoryRecord(
             path=path_str,
             sha256=sha,

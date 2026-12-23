@@ -1571,7 +1571,8 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   reranked baseline row, so its depth is compared with the serving `RERANK_CANDIDATES` instead.
   The two rerank counts come from `rerank_passes`, `rerank_scored` and
   `rerank_identifier_passes` in the terminal frame. Questions that name no identifier cannot
-  show any of the three identifier keys: a sample without one closes void. `RETRIEVE_SPLIT_MERGE` is no
+  show any of the three identifier keys: a sample without one closes void. `RETRIEVE_HEADING_ENTRIES_ENABLED`
+  is an arm that no row count shows: only the settings read back from the answering process do. `RETRIEVE_SPLIT_MERGE` is no
   arm: no row count shows which merge ran. Nor is `ANSWER_DOCUMENT_FRONT_CHUNKS`: the question
   writer is not shown the document's number, so a generated question does not name one.
   The candidate count, the window, whole-reading, research-selection and call-bound kinds are read from the agent's terminal frame, each only when its stage ran

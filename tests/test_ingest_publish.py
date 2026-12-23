@@ -8256,7 +8256,8 @@ _OLD_RULES = "0123456789abcdef"
 _INT8_VECTORS_256 = (
     '{"vectors":{"dense":{"size":256,"distance":"Cosine","hnsw_config":{"m":16,"ef_construct":128},'
     '"quantization_config":{"scalar":{"type":"int8","quantile":0.99,"always_ram":true}},"on_disk":true}},'
-    '"sparse_vectors":{"bm25":{"index":{"on_disk":true},"modifier":"idf"}}}'
+    '"sparse_vectors":{"bm25":{"index":{"on_disk":true},"modifier":"idf"},'
+    '"bm25_headings":{"index":{"on_disk":true},"modifier":"idf"}}}'
 )
 
 

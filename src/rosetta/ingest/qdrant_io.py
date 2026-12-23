@@ -25,7 +25,7 @@ from rosetta.ingest.chunk import Chunk
 from rosetta.ingest.copy_passthrough import Passthrough, RawBatch, rest_remote
 from rosetta.ingest.page_workers import PageWorkers, log_pass
 from rosetta.ingest.rules_version import extraction_rules_version
-from rosetta.ports import QdrantPoints, QdrantReader, SparseVector
+from rosetta.ports import BM25_HEADINGS, QdrantPoints, QdrantReader, SparseVector
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -250,11 +250,14 @@ def collection_vector_configs(
     dim: int, quantization: DenseQuantization = DEFAULT_DENSE_QUANTIZATION
 ) -> tuple[dict[str, models.VectorParams], dict[str, models.SparseVectorParams]]:
     """Dense + BM25 configs shared by corpus and completion collections so they cannot drift;
-    only a data collection passes the selected dense quantization (controls keep INT8)."""
+    only a data collection passes the selected dense quantization (controls keep INT8). The server
+    counts documents and document frequencies per vector name, so the second word vector leaves
+    every `bm25` score as it is (docs/ingest.md#heading-entries)."""
     return {"dense": _dense_params(dim, quantization)}, {
-        "bm25": models.SparseVectorParams(
+        name: models.SparseVectorParams(
             modifier=models.Modifier.IDF, index=models.SparseIndexParams(on_disk=True)
         )
+        for name in ("bm25", BM25_HEADINGS)
     }
 
 
@@ -978,12 +981,17 @@ def upsert_chunks(
     for chunk, (dense, (sparse_idx, sparse_val)) in zip(chunks, vectors, strict=True):
         context = contexts.get(chunk.chunk_id) if contexts else None
         payload = point_payload(parsed, chunk, rules_v, context)
+        words = models.SparseVector(indices=sparse_idx, values=sparse_val)
+        heading_words = words
+        if chunk.heading_words is not None:
+            heading_words = models.SparseVector(indices=chunk.heading_words[0], values=chunk.heading_words[1])
         points.append(
             models.PointStruct(
                 id=chunk.chunk_id,
                 vector={
                     "dense": dense,
-                    "bm25": models.SparseVector(indices=sparse_idx, values=sparse_val),
+                    "bm25": words,
+                    BM25_HEADINGS: heading_words,
                 },
                 payload=payload,
             )

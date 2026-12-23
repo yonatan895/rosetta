@@ -218,6 +218,48 @@ def test_every_point_stores_the_sha256_of_its_dense_embedding_input():
     ]
 
 
+def test_only_the_first_passage_below_a_heading_without_text_stores_its_stronger_words():
+    """`bm25` is the passage's own weights on every point, and so is `bm25_headings`, except where
+    the passage is the first one below a heading that holds no text: there each word takes the
+    larger of its weight in the passage and in the entry of the deepest such heading. No other
+    point is written."""
+    from rosetta.ingest.chunk import Chunk
+    from rosetta.ingest.embed import with_heading_words
+    from rosetta.ingest.ibm_pdf import ParsedDoc
+    from rosetta.ingest.qdrant_io import upsert_chunks
+
+    parsed = ParsedDoc(path="manual.pdf", doc_id="SC14-7315-70", sha256="abc123", vendor="IBM",
+                       product="z/OS", version="3.2", title="Sample Manual", page_count=10)
+    # "A" and "A > B" hold no text; "E" and "G" hold some, "G" only after its first topic.
+    paths = ["A > B > C", "A > B > C", "A > D", "E", "E > F", "G > H", "G"]
+    chunks = [Chunk(chunk_id=f"00000000-0000-0000-0000-00000000000{i}", doc_id="SC14-7315-70", heading_path=path,
+                    page_start=i, page_label="", chunk_type="narrative", text="body", message_ids=[], members=[],
+                    ordinal=0) for i, path in enumerate(paths)]
+    asked: list[str] = []
+
+    class Words:
+        def sparse(self, texts):
+            asked.extend(texts)
+            return [([2, 1], [0.2, 1.6]) for _ in texts]
+
+    own = ([1, 2, 3], [1.0, 0.7, 0.4])
+    vectors = [([0.1] * 4, own)] * len(chunks)
+    client = RecordingClient()
+    written: list[models.PointStruct] = []
+    client.upsert = lambda _name, *, points, wait: written.extend(points)
+    upsert_chunks(client, _settings(4), parsed,
+                  with_heading_words(chunks, vectors, "z/OS", "3.2", "Sample Manual", Words()), vectors)
+
+    def stored(name):
+        return [dict(zip(p.vector[name].indices, p.vector[name].values, strict=True)) for p in written]
+
+    passage = {1: 1.0, 2: 0.7, 3: 0.4}
+    assert asked == ["z/OS 3.2 SC14-7315-70\nSample Manual\nA > B"]
+    assert [p.id for p in written] == [c.chunk_id for c in chunks]
+    assert stored("bm25") == [passage] * 7
+    assert stored("bm25_headings") == [{1: 1.6, 2: 0.7, 3: 0.4}] + [passage] * 6
+
+
 def test_every_point_stores_its_place_in_its_documents_reading_order(tmp_path):
     """reading_position is the chunk's index in its document's make_chunks output: 0..n-1 per
     document, whatever its sections, pages, tables, messages or kind (PDF manual, member
@@ -511,7 +553,8 @@ def test_clone_sizes_each_request_by_bytes_and_keeps_the_barrier(policy, count, 
 _MAIN_CREATE_BODY_768 = (
     '{"vectors":{"dense":{"size":768,"distance":"Cosine","hnsw_config":{"m":16,"ef_construct":128},'
     '"quantization_config":{"scalar":{"type":"int8","quantile":0.99,"always_ram":true}},"on_disk":true}},'
-    '"on_disk_payload":true,"sparse_vectors":{"bm25":{"index":{"on_disk":true},"modifier":"idf"}}}'
+    '"on_disk_payload":true,"sparse_vectors":{"bm25":{"index":{"on_disk":true},"modifier":"idf"},'
+    '"bm25_headings":{"index":{"on_disk":true},"modifier":"idf"}}}'
 )
 
 

@@ -436,6 +436,9 @@ class Chunk:
     # document's reading order, across sections and pages. Not the per-section `ordinal` of the
     # chunk key, and not part of identity. None only for chunks built outside make_chunks.
     reading_position: int | None = None
+    # The word weights stored as `bm25_headings` when they are not the passage's own: set by the
+    # parse worker on the first passage below a heading without text (docs/ingest.md#heading-entries).
+    heading_words: tuple[list[int], list[float]] | None = None
 
 
 _WHITESPACE_RE = re.compile(r"\s+")

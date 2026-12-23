@@ -3125,3 +3125,26 @@ dashboard stays until you delete it.
   deploy the release before.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 A heading that holds no text of its own can be found, by key
+
+Many chapters have a title and no text, only topics below it. No passage is such a chapter, so a question in the
+words of its title often missed it. The rebuild that this release needs anyway now also stores the words of these
+headings, on the first passage below each ([ingest](ingest.md#heading-entries)).
+
+- **Off by default.** `RETRIEVE_HEADING_ENTRIES_ENABLED` (measured, default false). While it is off, nothing reads
+  the new words, and a search gives the results it would give without them.
+- With `true`, a question that matches such a heading finds the first passage below it, cited as itself. The
+  heading is never shown, cited or sent to the model. A search makes the same number of requests and no
+  model call ([retrieval](retrieval.md#heading-entries)).
+- **What it costs, also while off:** a second copy of the word index, about 2 KB for a passage of 100 different
+  words, on every Qdrant replica, on disk. During the rebuild both generations exist, so check the free space
+  first ([storage](deploy.md#sizing-note)). No passage is embedded for it and no point is added. The rebuild takes a
+  little longer; how much has not been measured.
+- To try it: after the rebuild, set the key to `true` and deploy, then ask for a chapter by its title. To compare
+  it on your own questions first, list `RETRIEVE_HEADING_ENTRIES_ENABLED:true` in `SITE_EVAL_ARMS`. Write some
+  of the questions by hand in the words of chapter titles: generated questions are made from a passage's text, so
+  they hardly show what this key does.
+- To go back, take the key out and deploy. No rebuild is needed for that.
+
+Nothing is removed from the extension surface.
