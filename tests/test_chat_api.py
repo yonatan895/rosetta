@@ -1821,7 +1821,7 @@ def test_zos_request_without_the_pipe_secret_is_byte_identical_to_reads_off(
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-    from rosetta.agent import answer_core, live_state
+    from rosetta.agent import answer_core, live_state, reading_age
 
     provider, exporter = TracerProvider(), InMemorySpanExporter()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -1829,6 +1829,7 @@ def test_zos_request_without_the_pipe_secret_is_byte_identical_to_reads_off(
         monkeypatch.setattr(module, "tracer", provider.get_tracer("test"))
     monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(int=7))
     monkeypatch.setattr(time, "time", lambda: 1_790_000_000.0)
+    monkeypatch.setattr(reading_age, "utc_now", lambda: _ZOS_NOW)   # the prompt states it
     caplog.set_level(logging.DEBUG)
     cases = [(_ZOS_QUESTION, None)]
     if route != "/v1/answer":
@@ -5201,6 +5202,7 @@ def test_a_plan_length_stop_sends_every_prompt_a_malformed_reply_stop_sends(tool
     follow-up holding either ledger in its history (the first with the cut-off line too) asks
     the condensing call, the planner and the answer model the same (earlier reads on, so the
     ledger's reads reach the planning prompt)."""
+    from rosetta.agent import reading_age
     from rosetta.agent.answer_tools import STOP_SENTENCES
 
     cut = ChatResult(content='{"tool": "dataset_read", "args": {"datas', finish_reason="length")
