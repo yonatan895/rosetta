@@ -3536,4 +3536,41 @@ Ingest reads `.pdf`, `.md` and, when switched on, `.txt`. Files of any other typ
   ([adding documents](install_and_ops.md#adding-documents)).
 - The exit code, what is stored and the extraction rules are unchanged: no rebuild.
 
+## 2026-12-23 A lost connection no longer costs the question
+
+- When an agent pod ended before the first word of an answer, the user got "The documentation service could not be
+  reached". Now the question is asked once more by itself, under the status "The connection was lost. Asking once more."
+  It is not asked again after an error of the agent, after answer text, in the second half of the turn's time, or when a
+  z/OS read had begun ([rules](agent.md#asking-once-more)).
+- The Open WebUI pod now lets a running answer end before it stops. A restart or deploy can therefore take up to the longest
+  turn longer (300 s as shipped), and Open WebUI cannot be opened in that time
+  ([deploy](deploy.md#openwebui-shutdown)). The deploy that brings this in still cuts running answers.
+- No key: both follow `requestDeadlineSeconds` and `TOOL_RESEARCH_DEADLINE_S`.
+- To see it: ask a question and, before its first word, delete the agent pod that answers it (`oc delete pod`).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 A chat says how old its live readings are
+
+- In a chat that holds an earlier z/OS, Splunk or GitLab reading, the model is now told the time (UTC) and the age of each
+  such reading, and to state it. Before, it could give last week's member as today's.
+- The user sees one line after the answer's status, such as "This chat holds a z/OS reading made 3 days ago. It may have
+  changed." It appears from an age of one hour, and always when the age is not known
+  ([rules](agent.md#reading-age)).
+- A chat without such a reading is answered as before, byte for byte. No key.
+- With `TOOL_RESEARCH_EARLIER_READS_ENABLED` on, the planner's list of earlier reads carries the ages too: run its
+  [qualification](eval.md#tool-research-qualification) again.
+- For API clients: the final response has `earlier_readings` (counts and ages in seconds) for such a chat.
+- To see it: open a chat of yesterday that read a member and ask a follow-up question.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 Open WebUI's scheduled prompts and calendar are off
+
+- The chart sets `ENABLE_AUTOMATIONS=false` and `ENABLE_CALENDAR=false`, which Open WebUI v0.13.4 turns on by default. The
+  proxy already refused both; now the features themselves are off
+  ([why](deploy.md#openwebui-automations-off)). Users see no change, except that a Team model with Builtin Tools on
+  loses Open WebUI's calendar tools, and an admin its automation tools.
+- Fixed values, no key.
+
 Nothing is removed from the extension surface.

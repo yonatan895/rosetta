@@ -20,6 +20,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 from rosetta.agent.live_state import exact_dataset_name
+from rosetta.agent.source_result import age_text
 from rosetta.config import Settings
 from rosetta.site_map import Role, SiteMap, System, UnknownSymbol, resolve
 from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER
@@ -424,9 +425,7 @@ def _age(name: str, first_line: str, read_at: str, limit: int) -> str:
     seconds = (read - made).total_seconds() if made and read else -1.0
     if made is None or seconds < 0:
         return FACT_NO_AGE.format(name=name)
-    hours = int(seconds // 3600)
-    age = "less than one hour" if hours < 1 else f"{hours} h" if hours < 72 else f"{hours // 24} days"
-    return FACT_AGE.format(name=name, time=made.isoformat(timespec="minutes"), age=age) + (
+    return FACT_AGE.format(name=name, time=made.isoformat(timespec="minutes"), age=age_text(seconds)) + (
         FACT_OLD.format(limit=limit) if seconds > limit * 3600 else "")
 
 

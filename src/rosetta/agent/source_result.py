@@ -32,6 +32,7 @@ type Shortfall = Literal[
 # A fixed table row of a source: a code's outcome and its fixed text.
 type OutcomeText = tuple[Outcome, str]
 
+_UTC_FORM: Final = "%Y-%m-%dT%H:%M:%SZ"
 _CUTS: Final[Mapping[str | None, Shortfall]] = {
     "row_cap": "row_limit", "line_cap": "row_limit", "byte_cap": "byte_limit", "cut": "byte_limit",
 }
@@ -69,7 +70,23 @@ def stated(texts: Mapping[str, OutcomeText], code: str) -> tuple[Outcome, str]:
 
 def utc_now() -> str:
     """The acquisition time of an observation, UTC to the second."""
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime(_UTC_FORM)
+
+
+def seconds_since(at: str | None, now: str) -> int | None:
+    """From an acquisition time to `now`, both as `utc_now` writes them. None, an unknown age, for a
+    time that is missing, has another form or lies after `now`."""
+    try:
+        start, end = (datetime.strptime(text, _UTC_FORM).replace(tzinfo=UTC) for text in (at or "", now))
+    except ValueError:
+        return None
+    return int((end - start).total_seconds()) if end >= start else None
+
+
+def age_text(seconds: float) -> str:
+    """An age as every prompt states it, in whole hours or days gone by."""
+    hours = int(seconds // 3600)
+    return "less than one hour" if hours < 1 else f"{hours} h" if hours < 72 else f"{hours // 24} days"
 
 
 def screened(text: str) -> str:

@@ -31,14 +31,18 @@ from typing import Final
 
 from rosetta.agent import gitlab_tool, live_state, splunk_tool
 from rosetta.agent.answer_tools import (
+    EARLIER_READ_AGE,
     EARLIER_READ_LINE,
+    EARLIER_READ_NO_AGE,
     EARLIER_READ_WHEN,
+    EARLIER_READS_NOW,
     LEDGER_HEADER,
     MAX_MANUALS_SEARCHES,
     MAX_SOURCE_CALLS,
     STOP_SENTENCES,
     _neutralize,
 )
+from rosetta.agent.source_result import age_text, seconds_since
 from rosetta.agent.splunk_tool import SiteOffer, SplunkOffer
 from rosetta.config import Settings
 from rosetta.logs import error_type
@@ -60,7 +64,7 @@ MAX_LEDGER_LINES: Final = MAX_SOURCE_CALLS + MAX_MANUALS_SEARCHES + 1
 MAX_LINE_CHARS: Final = 2048
 SCAN_CHARS: Final = 1024 + MAX_LEDGER_LINES * (MAX_LINE_CHARS + 1)
 
-_SOURCE_WORDS: Final = {"zos": "z/OS", "splunk": "Splunk", "gitlab": "GitLab"}
+SOURCE_WORDS: Final = {"zos": "z/OS", "splunk": "Splunk", "gitlab": "GitLab"}
 # What a message is trimmed of before its first paragraph is read: ASCII white space only.
 _ASCII_SPACE: Final = " \t\r\n"
 # Numbers are converted only from these ASCII forms (str.isdigit also admits other scripts'
@@ -131,9 +135,18 @@ class EarlierRead:
         """The read as the planning prompt lists it (answer_tools.EARLIER_READ_LINE)."""
         when = "" if self.acquired_at is None else EARLIER_READ_WHEN.format(acquired_at=self.acquired_at)
         return EARLIER_READ_LINE.format(
-            source=_SOURCE_WORDS[self.source], tool=self.tool, target=self.target,
+            source=SOURCE_WORDS[self.source], tool=self.tool, target=self.target,
             outcome=self.outcome, when=when,
         )
+
+
+def dated_lines(reads: Sequence[EarlierRead], now: str) -> tuple[str, ...]:
+    """The planning prompt's lines of the listed reads with the age of each, and the time now; none
+    for no read."""
+    ages = [seconds_since(read.acquired_at, now) for read in reads]
+    lines = [read.line() + (EARLIER_READ_NO_AGE if age is None else EARLIER_READ_AGE.format(age=age_text(age)))
+             for read, age in zip(reads, ages, strict=True)]
+    return (*lines, EARLIER_READS_NOW.format(now=now)) if lines else ()
 
 
 def _failed_ok(match: re.Match[str], table: Mapping[str, tuple[str, str]]) -> bool:

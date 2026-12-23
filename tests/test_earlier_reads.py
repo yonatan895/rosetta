@@ -14,11 +14,19 @@ import hypothesis
 import pytest
 from hypothesis import strategies as st
 
-from rosetta.agent import answer_tools, earlier_reads, gitlab_tool, live_state, splunk_tool
+from rosetta.agent import (
+    answer_tools,
+    chat_compact,
+    earlier_reads,
+    gitlab_tool,
+    live_state,
+    splunk_tool,
+)
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.earlier_reads import EarlierRead, answer_reads, parse_line
 from rosetta.agent.gitlab_tool import GitLabObservation
 from rosetta.agent.live_state import ZosListing, ZosObservation
+from rosetta.agent.reading_age import chat_readings
 from rosetta.agent.splunk_tool import SplunkObservation
 from rosetta.agent.user_message import conservative_tokens
 from rosetta.ports import ChatMessage
@@ -341,6 +349,51 @@ def test_the_entry_point_never_raises_and_says_only_the_errors_type(monkeypatch,
 
 def _lines(*reads: EarlierRead) -> tuple[str, ...]:
     return tuple(r.line() for r in reads)
+
+
+@pytest.mark.parametrize(("at", "age"), [
+    ("2026-12-19T19:59:00Z", "4 days old"), ("2026-12-21T12:00:00Z", "56 h old"),
+    ("2026-12-23T19:59:59Z", "less than one hour old"),
+    ("2026-12-23T20:00:01Z", "of unknown age"), (None, "of unknown age"),
+])
+def test_an_earlier_reads_age_is_stated_and_never_guessed(at, age):
+    """The planner's list and the answer prompt's say the same; a time after now is no time."""
+    now = "2026-12-23T20:00:00Z"
+    line, clock = earlier_reads.dated_lines([_fields(_zos("A.B", at=at))], now)
+    assert line.endswith(f", {age}") and f"It is now {now} (UTC)." in clock
+    held = chat_readings([ChatMessage(role="assistant", content=_ledger(_zos("A.B", at=at)))], None, now)
+    assert held is not None and held.statement().split("\n")[1].endswith(f", {age}")
+    assert earlier_reads.dated_lines([], now) == ()
+
+
+def test_the_readings_of_a_chat_are_found_wherever_the_agent_writes_them():
+    """Every writer's line of a read with text gives its target and time back, in an answer's ledger
+    or in a summary; a failed read, a user's paste and a model's own marker give none."""
+    calls = [obs for obs, _ in _every_writer_line()]
+    for start in range(0, len(calls), 10):
+        ledger = _ledger(*calls[start:start + 10])
+        want = {(r.source, r.target): r.acquired_at for r in (_fields(o) for o in calls[start:start + 10])
+                if r.outcome in ("complete", "truncated")}
+        lines = tuple(chat_compact._read_lines(ledger))
+        summary = f"Goal:\n- x\n\n{chat_compact.READS_LABEL}\n" + "\n".join(f"- {line}" for line in lines)
+        for messages, carried in (([ChatMessage(role="assistant", content=ledger)], None), ([], summary)):
+            held = chat_readings(messages, carried, "2026-12-23T20:00:00Z")
+            assert {(r.source, r.target): r.at for r in held.readings} == want if held else not want
+    assert chat_readings([ChatMessage(role="user", content=_ledger(_zos("A.B")))], None) is None
+    assert chat_readings([ChatMessage(role="assistant", content=_ledger(_zos("A.B", "denied", "denied")))], None) is None
+
+
+def test_a_summary_that_lost_a_readings_line_still_says_there_was_one():
+    finding = ("Findings:\n- LFAREA is 4G (z/OS A.B(M), acquired_at 2026-12-20T20:00:00Z; Splunk aborts job=X days=1, "
+               "acquired_at 2026-12-21T20:00:00Z)")
+    lost = chat_compact.READ_BEFORE.format(marker="[GitLab observation]")
+    held = chat_readings([], f"{finding}\n\n{chat_compact.READS_LABEL}\n- {lost}", "2026-12-23T20:00:00Z")
+    assert held is not None and held.statement().split("\n")[1:-1] == [
+        "- GitLab: a reading of unknown age",
+        "- z/OS A.B(M): read at 2026-12-20T20:00:00Z, 3 days old",
+        "- Splunk aborts job=X days=1: read at 2026-12-21T20:00:00Z, 48 h old"]
+    assert held.fields() == {"earlier_readings": {
+        "sources": ["zos", "splunk", "gitlab"], "count": 3, "unknown": 1, "oldest_s": 259200, "newest_s": 172800}}
 
 
 def test_the_planning_prompt_lists_names_and_outcomes_after_the_tools_and_nothing_else_changes():

@@ -2923,6 +2923,29 @@ refuses until the site supplies every required input. Both layers refuse before 
   (`example.invalid`, TEST-NET CIDR) for lint and render tests, `artifacts:app-helm-*` and the
   `airgap:dryrun` stand-ins (with `openwebui-route-ca.pem` as the route CA). Never use them at a site.
 
+<a id="openwebui-automations-off"></a>
+**Scheduled prompts and the calendar are off.** `ENABLE_AUTOMATIONS=false` and `ENABLE_CALENDAR=false` are fixed in the
+chart; v0.13.4 turns both on by default. With automations on, its scheduler sends a stored prompt to a model with
+nobody there, as the prompt's owner and with the groups of their last sign-in, and the 30-day purge knows none of the
+tables that automations and calendars fill ([ADR-0007](adr/0007-open-webui-docs-front-end.md) V2 and S2,
+[ADR-0010](adr/0010-team-tools-on-open-webui.md) TD8). Before, only the proxy's allow-list kept both
+from being used. Off, the scheduler claims no automation and sends no calendar alert, both APIs answer 403, the UI does not show
+them and no model is given their tools.
+
+<a id="openwebui-shutdown"></a>
+**How the Open WebUI pod stops.** Open WebUI writes an answer in a task that its own stop does not wait for: with SIGTERM
+alone the answer is cut. So the `openwebui` container has a preStop hook (`wait_answers.py`), which waits while the pod
+has a connection open that it made itself (to the agent, or to a gateway for a Team model) and for 5 s after the last one.
+Its limit is the longest turn, the larger of `requestDeadlineSeconds` (with 0, `route.timeoutSeconds`) and
+`TOOL_RESEARCH_DEADLINE_S`, plus 5 s; the pod's grace period is that turn plus 30 s. No key is needed: it follows the
+deadlines.
+
+- With no answer being written a stop takes about 7 s. With one it takes as long as the answer, at most 300 s as shipped.
+- There is one pod, and the new one starts after the old one has ended, so during that wait nobody can open Open WebUI.
+  `airgap:deploy` waits that much longer for the rollout.
+- The deploy that brings this in still stops the old pod in the old way (30 s, no hook).
+- To stop at once and lose the answers being written: `oc -n "$NAMESPACE" delete pod -l app=rag-openwebui --grace-period=1`.
+
 **Upgrade consequence for existing sites.** A site upgrading from a release that predates this
 default and whose `airgap.env` has no `OPENWEBUI_*` keys fails validation at the next
 `airgap:validate`/`airgap:deploy`, before any cluster change, and keeps running the previous
@@ -4196,7 +4219,7 @@ excerpt then gate the run. Going back: remove the line and re-run `airgap:deploy
 `TOOL_RESEARCH_EARLIER_READS_MAX` (1 to 24, default 12). Unset renders no variable:
 manifests, release values, the output of validate and deploy, and every prompt are unchanged.
 With the first on, each planning call of a follow-up tool-research turn also lists the reads
-that earlier answers of the chat state in their ledgers (source, tool, target, outcome, time),
+that earlier answers of the chat state in their ledgers (source, tool, target, outcome, time and [age](agent.md#reading-age)),
 at most the second key's count of the newest, so the planner can read again a member an earlier
 answer read without the user typing its name. Names and outcomes only: no earlier read's text,
 which a follow-up still has to read again. The list authorises nothing: the tool list, the
@@ -4443,7 +4466,7 @@ echo "image=$OW_IMG pull=$OW_PULL"          # the image must be non-empty; pull 
 OW_PULL_ITEM=
 [ -z "$OW_PULL" ] || OW_PULL_ITEM="{name: \"$OW_PULL\"}"
 oc -n "$NAMESPACE" scale deploy/rag-openwebui --replicas=0
-oc -n "$NAMESPACE" wait --for=delete pod -l app=rag-openwebui --timeout=180s
+oc -n "$NAMESPACE" wait --for=delete pod -l app=rag-openwebui --timeout=900s   # a running answer ends first
 cat > owui-copy-pod.yaml <<EOF
 apiVersion: v1
 kind: Pod
@@ -4489,7 +4512,7 @@ oc -n "$NAMESPACE" delete pod rag-openwebui-copy --wait=true
 umask 077
 cd "$A_WORKSPACE"
 oc -n "$NAMESPACE" scale deploy/rag-openwebui --replicas=0
-oc -n "$NAMESPACE" wait --for=delete pod -l app=rag-openwebui --timeout=180s
+oc -n "$NAMESPACE" wait --for=delete pod -l app=rag-openwebui --timeout=900s   # a running answer ends first
 # Reuse owui-copy-pod.yaml from the copy-out (A's image; it has tar).
 oc -n "$NAMESPACE" apply -f owui-copy-pod.yaml
 oc -n "$NAMESPACE" wait --for=condition=Ready pod/rag-openwebui-copy --timeout=180s
@@ -5043,9 +5066,8 @@ is the site procedure for the service-account role.
    of the user's other chats, the other Team model's included (not the raw tool
    output); `search_users` (names and e-mail addresses of this instance's users); the
    knowledge-base readers; the clock tools; `ask_user`; the task tools, which write the
-   chat's own row; the calendar tools, which create, change and delete the user's Open
-   WebUI calendar events (the chart does not turn the calendar off); and, for an admin,
-   skill and automation tools. Turned off, the gateway's tools are unaffected (they come
+   chat's own row; and, for an admin, skill tools. The calendar and automation tools are
+   absent: the chart turns both features off ([below](#openwebui-automations-off)). Turned off, the gateway's tools are unaffected (they come
    from the chat's tool ids, not from this switch), and a Team model no longer knows the
    current time unless the user gives it; Splunk time ranges are relative to now, so the
    templates do not need it. A file attached to a Team chat no longer reaches the model
