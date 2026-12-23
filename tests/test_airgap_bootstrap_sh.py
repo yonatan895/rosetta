@@ -131,7 +131,12 @@ def test_bootstrap_refuses_a_damaged_or_untrusted_bundle(bundle_dir, tamper, nee
 def _synthetic_gapbox(bundle_dir):
     """A gapbox/ as the bundle artifact delivers it: a synthetic signed bundle
     tarball of a real source commit, its digest, and relocated CI tools."""
-    from tests.helpers_airgap import install_rendering_helm, write_stub
+    from tests.helpers_airgap import (
+        MODEL_CONFIG_FILES,
+        copy_repo_files,
+        install_rendering_helm,
+        write_stub,
+    )
 
     source = bundle_dir.parent / "src_repo"
     for relative in ("scripts/airgap", "scripts/tools", "taskfiles", "charts"):
@@ -139,6 +144,7 @@ def _synthetic_gapbox(bundle_dir):
                         ignore=shutil.ignore_patterns("__pycache__"))
     for relative in ("Taskfile.yml", "airgap.env.example", "images.txt", "scripts/qdrant_pin.py"):
         shutil.copy(REPO / relative, source / relative)
+    copy_repo_files(source, *MODEL_CONFIG_FILES)
     subprocess.run(["git", "add", "."], cwd=source, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "Synthetic handoff source"], cwd=source,
                    check=True, capture_output=True)
