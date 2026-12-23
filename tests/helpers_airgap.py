@@ -100,7 +100,8 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
         # validate.sh and config.sh invoke config_tool.py and operator_keys.py.
         # release_fact reads MANIFEST.txt and SHA256SUMS through release_facts.py.
         scripts = [*scripts, "model_config.py", "map_values.py", "operator_keys.py", "config_tool.py",
-                   "site_eval_arms.py", "tunables.py", "release_facts.py", "models_file.py", "models.schema.json"]
+                   "site_eval_arms.py", "tunables.py", "release_facts.py", "models_file.py", "models.schema.json",
+                   "env_file.py"]
         # site_eval_arms.py loads the arms grammar and allow-list from the package, by path.
         (tmp_path / "src" / "rosetta" / "eval").mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / "src" / "rosetta" / "eval" / "site_arms.py",
@@ -831,7 +832,8 @@ def installed_workspace(root: Path, env_text: str, manifest_text: str = "") -> P
     shipped common.sh, its own untracked airgap.env and its packed MANIFEST."""
     ws = root / "installed"
     (ws / "scripts" / "airgap").mkdir(parents=True, exist_ok=True)
-    shutil.copy(REPO / "scripts" / "airgap" / "common.sh", ws / "scripts" / "airgap" / "common.sh")
+    for name in ("common.sh", "env_file.py"):
+        shutil.copy(REPO / "scripts" / "airgap" / name, ws / "scripts" / "airgap" / name)
     (ws / "airgap.env").write_text(env_text)
     (ws / "dist").mkdir(exist_ok=True)
     (ws / "dist" / "MANIFEST.txt").write_text(manifest_text or "sha: " + "0" * 40 + "\n")

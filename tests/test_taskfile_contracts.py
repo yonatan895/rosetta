@@ -199,7 +199,8 @@ class TaskContractsTests(unittest.TestCase):
         """Real common.sh (precedence under test) + fixture airgap.env."""
         airgap = self.root / "scripts/airgap"
         airgap.mkdir(parents=True, exist_ok=True)
-        shutil.copy(REPO / "scripts/airgap/common.sh", airgap / "common.sh")
+        for name in ("common.sh", "env_file.py"):
+            shutil.copy(REPO / "scripts/airgap" / name, airgap / name)
         lines = [f"{k}={v}" for k, v in (file_env or {}).items()]
         (self.root / "airgap.env").write_text("\n".join(lines) + "\n" if lines else "",
                                               encoding="utf-8")

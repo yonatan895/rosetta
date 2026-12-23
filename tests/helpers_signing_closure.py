@@ -29,10 +29,8 @@ ROOT_VARIABLES: Mapping[tuple[str, str], str] = {
 # Execution references that name no tracked file, by (file, word as scanned): the repository
 # path they run, or None for a file outside the repository, with the reason.
 REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
-    ('scripts/airgap/common.sh', '$AIRGAP_ENV'):
-        (None, 'the operator settings file, untracked by policy (AGENTS.md)'),
-    ('scripts/airgap/common.sh', './airgap.env'):
-        (None, 'the operator settings file, untracked by policy (AGENTS.md)'),
+    ('scripts/airgap/common.sh', '$_settings'):
+        (None, 'eval of the quoted assignments scripts/airgap/env_file.py prints (reached)'),
     ('scripts/devkit/install.sh', '$KIT/image_manifest.py'):
         ('scripts/airgap/image_manifest.py', 'the kit copy scripts/devkit/pack.sh makes of it'),
     ('scripts/gap/import_release.sh', 'bootstrap.sh'):

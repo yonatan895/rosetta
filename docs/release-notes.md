@@ -3565,3 +3565,21 @@ Nothing is removed from the extension surface.
   answers for 5 minutes more: if its rollout, smoke test or `airgap:prove` fails in that time, run it again.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 The settings file is read as data
+
+Until now the scripts ran `airgap.env` as shell text. They now read it, and run nothing in it.
+
+- **A file of plain `KEY=value` lines works as before**, with the same quotes, comments, `export` and Windows line ends, and
+  what the shell sets still wins. Every example file of a former release reads the same, but the first, which used `${REGISTRY_INTERNAL}`.
+- **A line that is something else stops every stage before anything runs**: `$NAME`, `$(command)`, `;`, `~/`, `readonly`, a
+  backslash outside single quotes, a second command. The message names all such lines at once, with what to change, and no
+  value ([forms and changes](deploy.md#settings-file)). Run `airgap:validate` before the upgrade.
+- **Settings can live in git**, one folder for each namespace, with the release they belong to in a file `release`. A command from
+  another release's workspace then stops with `E_SETTINGS_RELEASE` ([settings in git](deploy.md#settings-folder)). In a file that git
+  tracks, `KC`, `SKOPEO_ARGS`, the two trust keys and `AIRGAP_BUNDLE_DIR` are refused: export them in the shell. An `airgap.env` that is
+  not in git keeps them, with a notice from `airgap:validate`.
+- A role list or z/OS name list in several quoted pieces (`'A','B'`) is now accepted: its value is exact.
+- No key is added. To go back, use the older release's workspace; it reads the same file.
+
+Nothing is removed from the extension surface.

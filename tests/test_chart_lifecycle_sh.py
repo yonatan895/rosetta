@@ -352,7 +352,7 @@ def test_published_bundle_entry_uses_resolved_operator_values(tmp_path):
         (root / relative).mkdir(parents=True)
     for relative in ('scripts/ci/rehearse_chart.sh', 'scripts/airgap/common.sh',
                      'scripts/airgap/map_values.py', 'scripts/airgap/model_config.py',
-                     'scripts/airgap/tunables.py'):
+                     'scripts/airgap/tunables.py', 'scripts/airgap/env_file.py'):
         shutil.copyfile(ROOT / relative, root / relative)
     (root / 'airgap.env').write_text(
         'INTERNAL_REGISTRY=registry.test/team\nNAMESPACE=file-namespace\n'

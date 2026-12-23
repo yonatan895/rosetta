@@ -59,14 +59,6 @@ VALID_SURFACES: frozenset[str] = frozenset({
     "tunable",         # scripts/airgap/tunables.py: refusal, chart values, schema and pod env from the entry
 })
 
-# Plaintext gateway keys refused in airgap.env.
-FORBIDDEN_ENV_FILE_KEYS: tuple[str, ...] = (
-    "LLM_API_KEY",
-    "EMBED_API_KEY",
-    "RERANK_API_KEY",
-    "CONTEXT_LLM_API_KEY",
-)
-
 # Honored from the caller's process environment only, never from airgap.env.
 PROCESS_ENV_ONLY_KEYS: tuple[str, ...] = (
     "CI_REHEARSAL",

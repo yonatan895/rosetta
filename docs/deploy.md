@@ -173,9 +173,55 @@ block go-live under [site OpenShift acceptance](install_and_ops.md#site-openshif
 
 `common.sh` is sourced by every air-gap script and implements one rule:
 **explicit non-empty environment wins over the env file.** It snapshots all
-documented operator keys (`OPERATOR_ENV_KEYS`) before sourcing, then
-restores the snapshot over whatever the file assigned; empty stays unset
+documented operator keys (`OPERATOR_ENV_KEYS`) before it reads the file, then
+restores the snapshot over whatever the file set; empty stays unset
 (matching the `${VAR:-default}` idiom everywhere).
+
+<a id="settings-file"></a>**The settings file is data.** `airgap.env` (or the file `AIRGAP_ENV` names) holds one `KEY=value` on a
+line, comments and blank lines. Nothing in it is run. One reader (`scripts/airgap/env_file.py`) serves every stage. A line
+that is something else stops every stage before anything runs: the message names each such line and its key, says what
+to change, and never shows a value.
+
+| Write | For |
+|---|---|
+| `KEY=value`, also `export KEY=value` | a value without blanks, quotes, `$`, `\`, `~` at the start of a path, or any of `; & \| < > ( )` |
+| `KEY='value'` | everything else. Between single quotes each character is itself, line ends too (`QDRANT_PEER_URLS`) |
+| `KEY="value"` | the same, but `\$`, `\"`, `\\` and an escaped backquote stand for the character, and a backslash at a line's end joins the next line |
+
+A `#` after a blank starts a comment; inside a value (`http://host/#x`) it is part of it. Windows line ends and a byte order mark
+are accepted and dropped. Apart from those, an accepted value is exactly what `sh` would have given.
+
+What worked while `sh` ran the file and is now refused, with the change to make:
+
+| Was | Write |
+|---|---|
+| `A=$B/x`, `$(command)`, `$((60 * 60))` | the result itself, or `export` it in the shell before the command |
+| `A=DOMAIN\group` (`sh` dropped the backslash) | `A='DOMAIN\group'` |
+| `A=~/key.pub` | the full path |
+| `A=x; B=y`, `A=x;` | one setting on a line, no `;` |
+| `readonly A=x`, `set -a`, `. other.env`, a function or a command | `A=x`; copy the other file's lines; take the rest out |
+
+<a id="settings-folder"></a>**Settings in git.** A namespace's settings can live in the site's own GitLab project, one folder each:
+`gap/config/<namespace>/` with `airgap.env`, the `models*.yaml` and `site-map*.yaml` files it names (they are read beside it), and
+`release`, a file with one line: the release commit (the `sha:` line of `MANIFEST.txt`; `#` comments are allowed). Run the
+commands from the release's workspace, with `AIRGAP_ENV` naming the file in a separate checkout of that project. Nobody has to
+use this: an `airgap.env` in the workspace works as before.
+
+- **The release line is compared** with the verified `MANIFEST.txt` by validate, load, deploy and ingest. Another
+  commit stops them before any change (`E_SETTINGS_RELEASE`). Without a file `release` nothing is compared.
+- **A file that git tracks names no program and no trust key.** `KC`, `SKOPEO_ARGS`, `SNEAKERNET_TRUSTED_PUB`,
+  `SNEAKERNET_GAP_TRUSTED_PUB`, `AIRGAP_BUNDLE_DIR` and `AIRGAP_ENV` are refused there: `export` them in the shell, so that who can
+  change the settings cannot choose what runs on the bastion or whose signature counts. A name that is no key of the
+  release (`PATH`, a proxy) is refused there too. In an untracked file they still work, and `airgap:config -- check` and
+  `airgap:validate` give a notice for the keys above.
+- Other files that a key names (`QDRANT_EXTRA_VALUES`, `*_CONFIG_FILE`, `*_CA_FILE`) are read from the workspace when the path is
+  relative. For one in the settings project give the full path.
+- git ignores `*.env` here. Add `gap/config/.gitignore` with the line `!*.env`, or `git add` leaves the file out.
+- Secrets stay out: the folder names Secrets, it never holds one.
+- **Who can merge decides what is deployed**, so restrict it on the branch the bastion reads: **Settings > Repository > Protected
+  branches**, "Allowed to merge" Maintainers, "Allowed to push and merge" No one. `.gitlab/CODEOWNERS` adds an approval only where
+  the licence has it: look on the same page for a "Code owner approval" switch. Without the switch the file is plain text and
+  nobody has to approve. "Enterprise Edition" on the Help page does not prove a licence.
 
 - File selection: exported `AIRGAP_ENV` path wins, else local
   `./airgap.env` when present, else no file. An explicitly selected
@@ -443,19 +489,16 @@ restores the snapshot over whatever the file assigned; empty stays unset
     nearest known keys, never the value. It stops only where both hold: the name is close to a known key,
     and nothing can use it. So every other
     unknown name is a notice, and the deploy goes on: a name like no key, one without a value or not in capitals,
-    one that has a key's whole name in it (`NAMESPACE_OLD`, a value put aside), one that the file uses anywhere in any form, exports or puts in front of a command, one that these scripts use
-    (`ROUTE_DESTINATION_CA_FILE`), and every name in a file that reads another file, or uses `eval`, `set -a` in any form or a
-    here-document. Variables that skopeo, helm, kubectl, Python, proxies and TLS libraries read
+    one that has a key's whole name in it (`NAMESPACE_OLD`, a value put aside), one that the file exports, and one that these
+    scripts use (`ROUTE_DESTINATION_CA_FILE`). Variables that skopeo, helm, kubectl, Python, proxies and TLS libraries read
     (`CONTAINERS_REGISTRIES_CONF`, `KUBECONFIG`, `HTTPS_PROXY`) get no notice either.
   - **Another release's file.** A retired key left empty passes. With a value it is refused with its
     migration by every stage, as before. Every key that a former release had is known, retired or a
     notice, so an older `airgap.env` is never stopped as unknown. A key of a newer release is unknown here, and
     stops only when it is close to a key of this one: [go back](install_and_ops.md#going-back) with the older release's own workspace and file, or take the line out.
 - The plaintext gateway-key guard (`LLM_API_KEY`, `EMBED_API_KEY`,
-  `RERANK_API_KEY`, `CONTEXT_LLM_API_KEY`) scans the operator file text before it
-  is sourced (any `export`/`readonly`/`declare`/chained form) and rejects any
-  such variable whose sourced value differs from the caller's environment, so
-  no shell syntax can smuggle a key in. Process-environment keys for
+  `RERANK_API_KEY`, `CONTEXT_LLM_API_KEY`) refuses a file that sets one of them, also
+  on a line that is refused for its form. Process-environment keys for
   `local:ask` stay allowed.
 - Task discovery never loads private env files. Air-gap tasks bridge only
   caller-set operator values to `common.sh`; CLI assignments win over the
@@ -800,7 +843,7 @@ Compatibility and lifecycle decisions:
   allowlist: no added capabilities and `drop: [ALL]`, `runAsNonRoot` with no UID 0,
   no `hostPort`, host namespaces or RBAC objects, and only the chart's own
   ServiceAccount. `CI_REHEARSAL` is captured read-only before the operator file
-  is sourced, so the file cannot forge it.
+  is read, so the file cannot forge it.
 - **Site sizing keys.** A quota-bound site fits the release with these
   `airgap.env` keys, not with the CI-only overlays. Unset keeps the shipped
   default, so the default render is unchanged. Qdrant:
@@ -3095,9 +3138,8 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
 - **Settings.** `OPENWEBUI_OIDC_ROLES_CLAIM` equals `OPENWEBUI_OIDC_GROUP_CLAIM`: the group claim
   is the roles claim. `OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES` are
   domain-qualified AD group names. Single-quote each list in `airgap.env`, for example
-  `OPENWEBUI_OIDC_ADMIN_ROLES='DOMAIN\docs-admins'`. The file is sourced by `sh`, which removes an
-  unquoted backslash, so validate and deploy refuse a role line whose backslash is outside single
-  quotes (fixed message, value not shown). Names are comma-separated with no spaces. Open WebUI
+  `OPENWEBUI_OIDC_ADMIN_ROLES='DOMAIN\docs-admins'`. A backslash outside single
+  quotes is refused (fixed message, value not shown). Names are comma-separated with no spaces. Open WebUI
   v0.13.4 compares them exactly and case-sensitively with the claim values (`utils/oauth.py`
   `get_user_role`; the configured names are trimmed, the claim values are not), so copy the case
   the token carries.
@@ -3701,8 +3743,7 @@ release values, the output of validate and deploy, and every answer are unchange
     whole); a manual listed here is read by top-level section.
   - `READ_WHOLE_COMPANIONS` (up to 16 names, comma-separated; `DOC_ID` for a text document,
     `LIBRARY(MEMBER)` for a member, for example the members that define system symbols; in
-    `airgap.env` single-quote a list that holds a member name, because `sh` sources the file
-    and an unquoted `(` stops every task):
+    `airgap.env` single-quote a list that holds a member name: an unquoted `(` stops every task):
     read after the hits' own documents when an answer read a member whole, from the budget left,
     each once; one already read with a hit is not read or counted again. Unset: none.
 - **Store requests per answer, worst case.** One identity read, then for each document tried
@@ -5680,16 +5721,11 @@ string, followed by the line end or by blanks and an optional `#` comment
 (a `#` right after a closing quote is not a comment, so that line is refused).
 Single-quote a value that holds `$` or parentheses, for example
 `ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'` or
-`ZOS_READ_DATASET_ALLOWLIST='SYS1.PARMLIB(IEASYS00)'`: unquoted, `(` is a shell syntax
-error, so sourcing the file fails and every task stops. The file is sourced by `sh`,
-which would turn `$#` or `$$`, a backslash or a continued line into another
-name, so after sourcing, validate and deploy compare each of the four values
-the file set with its literal (quotes removed, nothing else interpreted) and
-refuse the file unless they are byte-identical. A value set by `eval`,
-`read`, `${KEY:=...}`, another sourced file, a second assignment line or a
-quoted value spread over lines (even single-quoted) is refused the same way.
-A value that comes only from the process environment, not from the file, has
-no literal to compare with and is not checked.
+`ZOS_READ_DATASET_ALLOWLIST='SYS1.PARMLIB(IEASYS00)'`: unquoted, both stop every
+task, like any line that is [no plain setting](#settings-file). For these four
+keys a second line for the same key and a value spread over lines are refused too,
+so the bridge gets the names that the file shows. A value that comes only from the
+process environment is not checked for its form.
 
 Either way each read is one `RETR` of one named member or dataset, with the
 same size, decoding, screening, breaker and audit rules, and the same fixed
@@ -5810,12 +5846,9 @@ addresses and paths are never shown):
   IPv4 `ZOS_FTP_HOST`) or `ZOS_FTP_PASSIVE_PORTS`. An IPv4 host
   that differs from `ZOS_FTP_HOST_IP` is refused: the bridge reaches one host.
 - A `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`,
-  `ZOS_READ_JES_JOBNAME_PREFIXES` or `ZOS_READ_JES_OWNER_PREFIXES` value the
-  env file set that is not byte-identical to its one one-line literal, reads
-  on or off: `sh` changed it when sourcing the file, or the file set it
-  without such a line, so the bridge would get a name the operator did not
-  write. The message names the key and the file, asks for the value written
-  once on one line, single-quoted when it holds `$`, and never shows it.
+  `ZOS_READ_JES_JOBNAME_PREFIXES` or `ZOS_READ_JES_OWNER_PREFIXES` value that the
+  env file sets twice or spreads over lines, reads on or off. The message names the
+  key, the line and the file, and never shows the value.
 - `FEEDBACK_ENABLED=true` is **not** refused (D6, Option 7A): the agent
   suppresses the answer record on observation-bearing turns instead, unless
   [live turns are kept](#feedback-live-and-failed).
