@@ -1711,22 +1711,7 @@ def _trim_for_over_window(
     """Trim history or trailing excerpts after an over-window HTTP 400; False if nothing is left."""
     if not older_turns and not packed:
         return False
-    prompt_weight = max(1, sum(conservative_tokens(m.content) for m in messages))
-    effective_limit = verify_limit
-    if exc.max_model_len is not None:
-        effective_limit = min(verify_limit, max(1, int(exc.max_model_len * 0.9)))
-    w_hint = 0.0
-    if exc.prompt_tokens is not None and exc.prompt_tokens > effective_limit:
-        w_hint = (
-            prompt_weight
-            * ((exc.prompt_tokens - effective_limit) / exc.prompt_tokens)
-            * _TRIM_SAFETY_FACTOR
-        )
-    w_cons = (
-        ((prompt_weight + image_tokens) - effective_limit) * _TRIM_SAFETY_FACTOR
-        if prompt_weight + image_tokens > effective_limit
-        else 0.0
-    )
+    w_hint, w_cons = _over_window_weights(exc, messages, verify_limit, image_tokens)
     if older_turns:
         older_total = sum(
             max(1, sum(conservative_tokens(m.content) for m in turn)) for turn in older_turns
@@ -1744,6 +1729,30 @@ def _trim_for_over_window(
         target = max(target, packed_total * 0.5)
     _trim_packed_by_weight(packed, target)
     return True
+
+
+def _over_window_weights(
+    exc: PromptWindowExceededError, messages: Sequence[ChatMessage], verify_limit: int, image_tokens: int
+) -> tuple[float, float]:
+    """How much weight to take from a prompt over the window: by the server's numbers (0 without
+    any) and by the upper bound."""
+    prompt_weight = max(1, sum(conservative_tokens(m.content) for m in messages))
+    effective_limit = verify_limit
+    if exc.max_model_len is not None:
+        effective_limit = min(verify_limit, max(1, int(exc.max_model_len * 0.9)))
+    w_hint = 0.0
+    if exc.prompt_tokens is not None and exc.prompt_tokens > effective_limit:
+        w_hint = (
+            prompt_weight
+            * ((exc.prompt_tokens - effective_limit) / exc.prompt_tokens)
+            * _TRIM_SAFETY_FACTOR
+        )
+    w_cons = (
+        ((prompt_weight + image_tokens) - effective_limit) * _TRIM_SAFETY_FACTOR
+        if prompt_weight + image_tokens > effective_limit
+        else 0.0
+    )
+    return w_hint, w_cons
 
 
 def _verify_trim_last(
@@ -1923,6 +1932,62 @@ def resolved_code_note(query: str) -> str:
 # With auto-compact on, each message of the last turn gets at most this share of the threshold.
 LAST_TURN_SHARE: Final = 8
 
+# The short form of an earlier message (docs/agent.md#earlier-messages): a longer one is sent as
+# far as CHAT_MAX_PRIOR_TURN_CHARS allows while the prompt fits, and the chat is built again with
+# every message cut to this many characters rather than refused.
+SHORT_MESSAGE_CHARS: Final = 4000
+_HISTORY_TRUNCATED: Final = " ... [history truncated]"
+# Counts that may find a last turn too long before the short form is taken.
+_MAX_LAST_TURN_CUTS: Final = 3
+
+
+def _shares(weights: Sequence[int], budget: int) -> list[int]:
+    """`budget` divided over texts of these weights: what a light one leaves goes to the others."""
+    shares = [0] * len(weights)
+    left = max(0, budget)
+    for done, i in enumerate(sorted(range(len(weights)), key=lambda i: weights[i])):
+        shares[i] = min(weights[i], left // (len(weights) - done))
+        left -= shares[i]
+    return shares
+
+
+def _cut_around_code(text: str, budget: int) -> str:
+    """`text` in about `budget` tokens (the upper bound), each cut marked: its fenced blocks whole
+    and the prose cut when the blocks fit, else its head and tail."""
+    parts: list[tuple[bool, str]] = []
+    cursor = 0
+    for match in FENCE_RE.finditer(text):
+        parts += [(False, text[cursor:match.start()]), (True, match.group(0))]
+        cursor = match.end()
+    parts.append((False, text[cursor:]))
+    code = sum(conservative_tokens(part) for is_code, part in parts if is_code)
+    if not 0 < code < budget:
+        return fit_message(text, budget)[0]
+    prose = [i for i, (is_code, part) in enumerate(parts) if not is_code and part.strip()]
+    shares = _shares([conservative_tokens(parts[i][1]) for i in prose], budget - code)
+    kept = [part for _, part in parts]
+    for i, share in zip(prose, shares, strict=True):
+        cut = fit_message(kept[i], share)[0]
+        if len(cut) < len(kept[i]):
+            kept[i] = cut
+    return "".join(kept)
+
+
+def _cut_last_turn(
+    whole: list[ChatMessage], short: list[ChatMessage], budget: int
+) -> list[ChatMessage] | None:
+    """The last turn in about `budget` tokens (the upper bound), no message below its short form;
+    None when nothing more than the short form is left of it."""
+    shares = _shares([conservative_tokens(m.content) for m in whole], budget)
+    turn = []
+    for message, least, share in zip(whole, short, shares, strict=True):
+        text = message.content
+        if conservative_tokens(text) > share:
+            text = _cut_around_code(text, share)
+        turn.append(ChatMessage(role=message.role, content=text)
+                    if len(text) > len(least.content) else least)
+    return None if turn == short else turn
+
 
 def _build_prompt(
     query: str,
@@ -1949,7 +2014,11 @@ def _build_prompt(
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
     site_note: str = "",
     compacted: CompactedChat | None = None,
+    short_turn: list[ChatMessage] | None = None,
 ) -> PreparedPrompt:
+    """`short_turn`, when given, is the short form of the last turn in `history`, which is longer:
+    the live reads and the question are sized beside it, and a count over the window cuts the last
+    turn towards it before any excerpt. PromptBudgetExceeded when only the short form is left."""
     is_chat = history is not None
     # The latest turn is the mandatory antecedent; older turns rank below current evidence.
     history_turns = _split_history_turns(history) if history is not None else []
@@ -1961,6 +2030,8 @@ def _build_prompt(
     if compacted is not None:
         # The reads and the question are sized as they are without the key.
         antecedent = compacted.last_turn
+    elif short_turn is not None:
+        antecedent = short_turn
     # Anchoring, the code note and complexity read what retrieval searched; the model still
     # reads the user's own words.
     if search_query is not None:
@@ -2180,7 +2251,22 @@ def _build_prompt(
             # A whole chat fills the window: an estimate below the true count would be refused by
             # the endpoint, so a count no server confirmed is held to its upper bound.
             used = max(used, uncounted_prompt_tokens(m.content for m in messages))
+        elif not getattr(tokenizer, "remote_confirmed", False) and any(
+            len(m.content) > SHORT_MESSAGE_CHARS + len(_HISTORY_TRUNCATED)
+            for m in (*(m for turn in older_turns for m in turn), *antecedent)
+        ):
+            # So is one of a chat with a message over its short form.
+            used = max(used, uncounted_prompt_tokens(m.content for m in messages))
         return used + image_tokens
+
+    def cut_last_turn(target_weight: float) -> list[ChatMessage]:
+        """The longer last turn, lighter by `target_weight`; its short form is another prompt."""
+        assert short_turn is not None
+        held = sum(conservative_tokens(m.content) for m in antecedent)
+        cut = _cut_last_turn(whole_turn, short_turn, int(held - max(1.0, target_weight)))
+        if cut is None or last_turn_cuts >= _MAX_LAST_TURN_CUTS:
+            raise PromptBudgetExceeded(max(model_len + 1, verify_limit + 1), verify_limit)
+        return cut
 
     def candidate() -> list[ChatMessage]:
         content = _user_content(
@@ -2215,6 +2301,14 @@ def _build_prompt(
         fixed_tokens = estimate_tokens(
             system_content + "\n" + "\n".join(parts) + "\n" + tail_part
         ) + sum(estimate_tokens(m.content) for m in antecedent) + message_drift + image_tokens
+        if short_turn is not None:
+            # A longer last turn takes up to half of what the excerpts had beside its short form.
+            antecedent = whole_turn
+            longer = (sum(estimate_tokens(m.content) for m in whole_turn)
+                      - sum(estimate_tokens(m.content) for m in short_turn))
+            room = max(0, model_len - reserved - thinking_reserve - margin - fixed_tokens)
+            fixed_tokens += min(max(0, longer), room // 2)
+        last_turn_cuts = 0
         budget_tokens = max(100, model_len - reserved - thinking_reserve - margin - fixed_tokens)
         window_tokens = max(100, int((model_len - margin) * 0.85) - fixed_tokens)
 
@@ -2275,6 +2369,12 @@ def _build_prompt(
             try:
                 used = counted(messages)
             except PromptWindowExceededError as exc:
+                if short_turn is not None and not older_turns:
+                    hinted, bound = _over_window_weights(exc, messages, verify_limit, image_tokens)
+                    held = sum(conservative_tokens(m.content) for m in antecedent)
+                    antecedent = cut_last_turn(max(hinted, bound, 0.0 if hinted > 0.0 else held * 0.5))
+                    last_turn_cuts += 1
+                    continue
                 if not _trim_for_over_window(
                     exc, messages, older_turns, packed, verify_limit, image_tokens
                 ):
@@ -2295,6 +2395,11 @@ def _build_prompt(
                 prompt_weight = max(1, sum(conservative_tokens(m.content) for m in messages))
                 target_weight = prompt_weight * (overshoot / used) if used > 0 else 0.0
                 _trim_older_turns(older_turns, target_weight)
+            elif short_turn is not None:
+                prompt_weight = max(1, sum(conservative_tokens(m.content) for m in messages))
+                antecedent = cut_last_turn(
+                    prompt_weight * ((used - verify_limit) / used) * _TRIM_SAFETY_FACTOR)
+                last_turn_cuts += 1
             elif packed:
                 _verify_trim_last(packed, used, verify_limit, messages=messages)
             else:
@@ -3229,11 +3334,13 @@ def build_chat_messages(
     plain: bool = False,
 ) -> PreparedPrompt:
     """Build multi-turn chat messages plus the supplied-evidence manifest. Older whole turns drop
-    oldest-first before excerpts are trimmed; the last turn is never dropped
-    (PromptBudgetExceeded). Evidence covers only active-turn excerpts, never prior turns.
+    oldest-first before excerpts are trimmed; the last turn is never dropped, only cut, and a chat
+    that does not fit, or leaves no excerpt, is built with every message in its short form
+    (docs/agent.md#earlier-messages) before PromptBudgetExceeded. Evidence covers only active-turn
+    excerpts, never prior turns.
 
     With auto-compact on, `earlier_chat` is the summary of the chat's earlier part. A prompt that
-    does not fit with it, or leaves no excerpt, is built as with the key off, so the key never
+    does not fit with it, or leaves no excerpt, is built from the short forms too, so the key never
     refuses a question; `plain` asks for that form at once."""
     turn = prepare_chat_turn(messages, settings, splunk_context)
     active_query = turn.query
@@ -3241,12 +3348,12 @@ def build_chat_messages(
         # As in the history below: a number the summary's writer copied names another request's excerpt.
         earlier_chat = without_numbers(earlier_chat) or None
 
-    def prior(*, whole: bool) -> list[ChatMessage]:
-        """The earlier messages: all of them whole, or as many and as much as the key off sends."""
+    def prior(max_chars: int | None) -> list[ChatMessage]:
+        """The earlier messages: all of them whole (None), or the newest CHAT_MAX_TURNS, each cut to
+        `max_chars`."""
         most = settings.chat_max_turns if settings is not None else 10
-        max_chars = _max_prior_turn_chars(settings)
         kept: list[ChatMessage] = []
-        for m in turn.history if whole else turn.history[-most:]:
+        for m in turn.history if max_chars is None else turn.history[-most:]:
             text = m.content.strip()
             if m.role == "assistant" and EXCERPTS_HEADER in text:
                 parts = text.split(EXCERPTS_HEADER)
@@ -3255,12 +3362,15 @@ def build_chat_messages(
                 text = without_numbers(text).strip()
             if not text:
                 continue  # it held nothing else
-            if not whole and len(text) > max_chars:
-                text = text[:max_chars] + " ... [history truncated]"
+            if max_chars is not None and len(text) > max_chars:
+                text = text[:max_chars] + _HISTORY_TRUNCATED
             kept.append(ChatMessage(role=m.role, content=text))
         return kept
 
-    def build(history: list[ChatMessage], compacted: CompactedChat | None = None) -> PreparedPrompt:
+    def build(
+        history: list[ChatMessage], compacted: CompactedChat | None = None,
+        short_turn: list[ChatMessage] | None = None,
+    ) -> PreparedPrompt:
         return _build_prompt(
             active_query,
             hits,
@@ -3285,21 +3395,39 @@ def build_chat_messages(
             zos=zos,
             site_note=site_note,
             compacted=compacted,
+            short_turn=short_turn,
         )
 
-    without_key = prior(whole=False)
-    if plain or settings is None or not settings.chat_compact_at_tokens:
-        return build(without_key)
-    every = prior(whole=True)
-    last = _split_history_turns(without_key)
+    def holds_evidence(prepared: PreparedPrompt) -> bool:
+        return not hits or any(entry.included_chars > 0 for entry in prepared.evidence.entries)
+
+    max_chars = _max_prior_turn_chars(settings)
+    short = prior(min(max_chars, SHORT_MESSAGE_CHARS))
+    last = _split_history_turns(short)
+    if settings is None or not settings.chat_compact_at_tokens:
+        sent = prior(max_chars)
+        if tokenizer is None or sent == short:
+            return build(sent)
+        longer_last = _split_history_turns(sent)[-1] != last[-1]
+        try:
+            prepared = build(sent, short_turn=last[-1] if longer_last else None)
+            if holds_evidence(prepared):
+                return prepared
+        except PromptBudgetExceeded:
+            pass
+        log.info("the longer earlier messages do not fit beside the question; built with their short form")
+        return build(short)
+    if plain:
+        return build(short)
+    every = prior(None)
     try:
         prepared = build(every, CompactedChat(
             settings.chat_compact_at_tokens, earlier_chat, last[-1] if last else []))
-        if not hits or any(entry.included_chars > 0 for entry in prepared.evidence.entries):
+        if holds_evidence(prepared):
             return prepared
     except PromptBudgetExceeded:
         log.info("compacted chat does not fit beside the question; built without it")
-    prepared = build(without_key)
+    prepared = build(short)
     return replace(
         prepared, summary_cut=earlier_chat is not None,
         turns_omitted=(prepared.turns_omitted + len(_split_history_turns(every)) - len(last)))

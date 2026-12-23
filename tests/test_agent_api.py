@@ -2095,12 +2095,15 @@ def test_coding_classifier_is_linear_on_a_maximal_message(message):
     """The classifier and the prose rule read the whole message (up to the 131072-char body cap),
     which can be one line."""
     from rosetta.agent.answer import is_coding_request
+    from rosetta.agent.code_follow_up import asks_to_change_code, code_is_recent
     from rosetta.agent.user_message import is_prose_line
     from rosetta.retrieve.hebrew import DEFAULT_PREFIXES
 
     started = time.process_time()  # CPU time: linear-time is the property, not the runner's load
     is_coding_request(message, DEFAULT_PREFIXES)
     is_prose_line(message)
+    asks_to_change_code(message, hebrew=True)
+    code_is_recent([ChatMessage(role="user", content=message)])
     assert time.process_time() - started < 1.0
 
 
@@ -2137,6 +2140,89 @@ def test_a_hebrew_lookup_beside_a_coding_word_stays_a_lookup(query):
     from rosetta.agent.answer import coding_mode_applies
 
     assert coding_mode_applies(query, Settings(_env_file=None, query_hebrew_markers_enabled=True)) is False
+
+
+# Follow-ups about the chat's code (docs/agent.md#code-follow-ups): one case per way of asking for a
+# change or of reporting a failure, and one per reason why a message is neither.
+@pytest.mark.parametrize("message", [
+    "please fix it",
+    "It assembles but the output is blank, so please correct it",
+    "Can you add error handling?",
+    "What should I change?",
+    "The program abends after the open",
+    "doesn't work",
+    "line 120 gives ASMA044E",
+    "I get S0C7",
+    "still the same error",
+    "you returned the same code",
+    "ASMA044E undefined symbol",
+    "why does it still fail?",
+    "אפשר להוסיף טיפול בשגיאות?",
+    "תקן את זה",
+    "הקוד לא עובד",
+    "קיבלת אותה שגיאה",
+    "אני מקבל ASMA044E",
+    "למה זה לא עובד?",
+], ids=["imperative", "joined", "asks-you", "asks-what-to-change", "thing-fails", "opens-failing", "line-gives", "i-get",
+        "same", "you-did", "opens-with-id", "question-points", "he-can", "he-imperative", "he-thing-fails", "he-same",
+        "he-gives", "he-question-points"])
+def test_a_message_that_goes_on_with_the_code_is_read_as_one(message):
+    from rosetta.agent.code_follow_up import asks_to_change_code
+
+    assert asks_to_change_code(message, hebrew=True) is True
+
+
+@pytest.mark.parametrize("message", [
+    "what does IEF212I mean?",
+    "I get S0C7. What does it mean?",
+    "Send me the whole thing, the same code",
+    "Can you explain how SMS picks a volume?",
+    "Thanks, that is clear",
+    "מה זה IEF212I?",
+    "קיבלתי S0C7, תסביר לי",
+    "תראה לי שוב את אותו קוד",
+], ids=["question", "report-beside-a-meaning", "asks-to-see", "asks-you-no-code", "says-nothing", "he-question",
+        "he-report-beside-a-meaning", "he-asks-to-see"])
+def test_a_change_of_subject_or_a_request_to_see_the_code_is_no_code_follow_up(message):
+    from rosetta.agent.code_follow_up import asks_to_change_code
+
+    assert asks_to_change_code(message, hebrew=True) is False
+
+
+_REXX_BLOCK = "```rexx\nsay 'one'\n```"
+
+
+@pytest.mark.parametrize(("history", "overrides", "applies"), [
+    ([_REXX_BLOCK], {}, True),
+    (["Mine:\nMAIN     CSECT\n         LA    R1,0\n         BR    R14"], {}, True),
+    ([_REXX_BLOCK, "a", "b", "c", "d"], {}, False),
+    (["```text\nIEF212I NOT FOUND\n```"], {}, False),
+    ([_REXX_BLOCK, "```spl\nindex=main | stats count\n```"], {}, False),
+    ([_REXX_BLOCK], {"answer_coding_mode_enabled": False}, False),
+], ids=["fenced", "assembler-without-a-fence", "too-far-back", "console-output", "newest-is-spl", "coding-mode-off"])
+def test_a_code_follow_up_needs_recent_code_and_coding_mode(history, overrides, applies):
+    from rosetta.agent.code_follow_up import is_code_follow_up
+
+    chat = [ChatMessage(role="assistant", content=content) for content in history]
+    settings = Settings(_env_file=None, **overrides)
+    assert is_code_follow_up("please fix it", chat, settings) is applies
+    assert is_code_follow_up("תקן את זה", chat, settings) is False  # the key for Hebrew words is off
+
+
+@pytest.mark.parametrize(("answer", "repeats"), [
+    ("Fixed.\n```rexx\n\nsay 'one'  \n  say 'two'\n\n```", True),
+    ("```rexx\nSAY 'one'\n  say 'two'\n```", False),
+    ("```rexx\nsay  'one'\n  say 'two'\n```", False),
+    ("```rexx\nsay 'one'\n  say 'two'\n```\n```jcl\n//S1 EXEC PGM=IEFBR14\n```", False),
+    ("```text\nheld by the previous answer, cut\n```", False),
+    ("Nothing to change.", False),
+], ids=["edge-blanks", "case", "inner-blank", "one-new-block", "unclosed-before", "no-code"])
+def test_an_answer_repeats_the_previous_code_only_when_every_block_is_in_it(answer, repeats):
+    from rosetta.agent.code_follow_up import repeats_previous_code
+
+    previous = "```rexx\nsay 'one'\n  say 'two'\n```\nThen:\n```text\nheld by the previous answer, cut"
+    history = [ChatMessage(role="assistant", content=previous), ChatMessage(role="user", content="fix it")]
+    assert repeats_previous_code(answer, history) is repeats
 
 
 # Hebrew complexity words (QUERY_HEBREW_MARKERS_ENABLED, docs/agent.md#query-complexity): one case

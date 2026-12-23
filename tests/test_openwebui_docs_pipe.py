@@ -1531,6 +1531,32 @@ def test_round_trip_through_the_real_agent(real_agent, supplied, listed):
     assert _final_status(events) == "Source-matched · 1 citation"
 
 
+def test_round_trip_an_unchanged_script_is_said_first_in_the_status_above_the_answer(real_agent, monkeypatch, caplog):
+    """The stream is known to repeat the code when it has ended, so the closing status says it: the
+    message text holds no line, and the log holds the fact without any of the code."""
+    from rosetta.agent import app as app_mod
+    from rosetta.agent.code_follow_up import SAME_CODE_LINE
+    from rosetta.ports import TokenUsage
+
+    script = "```rexx\n/* REXX */\nsay 'one'\n```"
+
+    class Repeating:
+        async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
+            yield {"type": "token", "delta": f"Corrected.\n\n{script}\n", "ttft_ms": 3}
+            yield {"type": "done", "finish_reason": "stop", "ttft_ms": 3, "usage": TokenUsage()}
+
+    monkeypatch.setattr(app_mod, "llm", Repeating())
+    transport, _ = real_agent
+    with caplog.at_level("INFO"):
+        content, events = run_pipe(None, transport=transport, messages=[
+            {"role": "user", "content": "Write a REXX exec"}, {"role": "assistant", "content": f"Here.\n\n{script}"},
+            {"role": "user", "content": "It still fails, please fix it"}])
+    assert _final_status(events).startswith("The code below is the same as in the previous answer. · ")
+    assert docs_pipe.SAME_CODE == SAME_CODE_LINE not in content and script in content
+    (logged,) = [r.getMessage() for r in caplog.records if "same_code" in r.getMessage()]
+    assert json.loads(logged)["same_code"] is True and "say 'one'" not in logged
+
+
 def test_round_trip_reference_is_the_agents_recorded_request_id(real_agent, monkeypatch):
     monkeypatch.setenv("RAG_ANSWER_REFERENCE", "true")
     transport, _ = real_agent

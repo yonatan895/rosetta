@@ -733,7 +733,7 @@ def _without_timings(export: bytes) -> dict:
 
 @pytest.mark.parametrize("endpoint", ["answer", "chat"])
 def test_single_turn_export_does_not_follow_the_prior_turn_default(site_eval, monkeypatch, endpoint):
-    """--prior-cap follows chat_max_prior_turn_chars (1000 -> 4000); single-turn reads neither."""
+    """--prior-cap follows chat_max_prior_turn_chars (1000 -> 60000); single-turn reads neither."""
     from rosetta.config import Settings
 
     def run():
@@ -742,7 +742,7 @@ def test_single_turn_export_does_not_follow_the_prior_turn_default(site_eval, mo
         return _without_timings(export), [(c.method, str(c.url), c.content) for c in calls]
 
     field = Settings.model_fields["chat_max_prior_turn_chars"]
-    assert field.default == 4000
+    assert field.default == 60_000
     new_export, new_calls = run()
     monkeypatch.setattr(field, "default", 1000)
     old_export, old_calls = run()
@@ -1219,7 +1219,7 @@ def test_every_kind_branches_off_the_same_opener_history(site_eval):
     assert timing["ttft_ms"] is None and timing["total_tokens"] is None
     params = report["params"]
     assert params["follow_up"] == ["anaphoric", "switch", "restate", "summary"]
-    assert (params["prior_cap"], params["switch_pairs_n"]) == (4000, 2)
+    assert (params["prior_cap"], params["switch_pairs_n"]) == (60_000, 2)
     assert status == 0, [r["failures"] for r in report["results"]]
 
 
@@ -1408,8 +1408,8 @@ _KEPT_4000 = ({"n": 2, "found": 1}, {"n": 0, "found": 0})
 @pytest.mark.parametrize(("cap", "cut", "split", "citations"), [
     pytest.param(["--prior-cap", "1000"], 1000, _CUT_1000, "cut", id="cap1000"),
     pytest.param(["--prior-cap", "4000"], 4000, _KEPT_4000, "kept", id="cap4000"),
-    # The default follows the agent default, 4000.
-    pytest.param([], 4000, _KEPT_4000, "kept", id="default"),
+    # The default follows the agent default, 60000.
+    pytest.param([], 60_000, _KEPT_4000, "kept", id="default"),
 ])
 def test_restate_gold_is_split_at_the_declared_prior_turn_cut(site_eval, cap, cut, split, citations):
     """One gold string at the opener's head, one ~1,200 chars in: the restatement has only the first, and

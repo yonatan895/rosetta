@@ -970,7 +970,7 @@ def test_depth_16_by_5_packs_every_excerpt_under_the_default_window(chat, comple
     pack whole in label order 1..16 inside the verify limit; a two-digit label cites normally."""
     from rosetta.config import Settings
 
-    settings = Settings(**settings_kw(llm_max_model_len=window))
+    settings = Settings(**settings_kw(llm_max_model_len=window, chat_max_prior_turn_chars=4000))
     assert (settings.answer_hit_limit, settings.retrieve_max_chunks_per_doc) == (16, 5)
     chunk = settings.prompt_max_chunk_chars
     hits = _depth_hits(16, settings.retrieve_max_chunks_per_doc, chunk)
@@ -1606,6 +1606,72 @@ def test_an_earlier_message_without_text_is_passed_over():
     assert made[0] == made[1]
 
 
+class _Unconfirmed(_Confirming):
+    """The same count from a server that does not confirm it."""
+
+    remote_confirmed = False
+
+
+@pytest.mark.parametrize("window, refused, answered, whole_before, whole", [
+    (32_768, 7, 53, 14, 29), (65_536, 0, 60, 16, 45), (131_072, 0, 60, 16, 59), (262_144, 0, 60, 16, 60)])
+def test_a_longer_history_never_refuses_what_the_short_forms_answer(
+    window, refused, answered, whole_before, whole
+):
+    """Generated chats (docs/agent.md#earlier-messages): each one answered with earlier messages of
+    4,000 characters is answered at the default, with the same question and as much of the live
+    read, and holds no less of the previous answer; its code is whole more often."""
+    from rosetta.agent.live_state import ZosObservation
+
+    rng = random.Random(window)
+    longer = Settings(**settings_kw(llm_max_model_len=window))
+    former = longer.model_copy(update={"chat_max_prior_turn_chars": 4000})
+    seen = Counter()
+    for _ in range(60):
+        def text(most, start="", fenced=False):
+            line = _SCRIPTS[rng.choice(sorted(_SCRIPTS))]
+            size = int(most * rng.random())
+            made = (line * (size // len(line) + 1))[:size]
+            return f"{start}```text\n{made}\n```\n" + "Check it before use. " * rng.randrange(60) if fenced else start + made
+
+        big = rng.choice((8000, 30_000, 60_000))
+        chat = [ChatMessage(role=r, content=c) for r, c in (
+            ("user", text(6000, "OLD: ")), ("assistant", text(20_000, "OLD: ")),
+            ("user", text(big, "LAST: ")), ("assistant", text(big, "REPLY: ", fenced=True)),
+            ("user", text(rng.choice((100, 20_000)), "NOW: ")))]
+        code = chat[3].content.partition("```text")[2].partition("```")[0]
+        read = {"zos": ZosObservation(target="A.B(C)", outcome="complete", acquired_at="2026-12-10T02:15:00Z",
+                                      body=text(65_536, "READ "))} if rng.random() < 0.3 else {}
+        hits = [_hit(f"EXCERPT{n} " + "manual text " * 200, index=f"c{n}", page=str(n)) for n in range(rng.choice((0, 1, 16)))]
+        same = {"tokenizer": rng.choice((FallbackTokenizer, _Confirming, _Unconfirmed))(), "complexity": "complex", **read}
+        plain, made = (_built(chat, hits, settings=s, **same) for s in (former, longer))
+        if plain is None:
+            seen["refused"] += 1
+            continue
+        assert made is not None
+        assert (made.message_omitted_chars, made.zos_omitted_each) == (plain.message_omitted_chars, plain.zos_omitted_each)
+        replies = [next(m.content for m in p.messages if m.content.startswith("REPLY:")) for p in (plain, made)]
+        assert len(replies[1]) >= len(replies[0])
+        seen["whole before"] += code in replies[0]
+        seen["whole"] += code in replies[1]
+        seen["answered"] += 1
+    assert (seen["refused"], seen["answered"], seen["whole before"], seen["whole"]) == (
+        refused, answered, whole_before, whole)
+
+
+def test_a_last_exchange_over_the_window_keeps_its_code_and_marks_what_it_lost():
+    """The prose around the script gives way, each cut marked; the script and the question stay."""
+    script = "```hlasm\n" + "\n".join(f"L{n:04}    LA    R1,FIELD{n:04}" for n in range(400)) + "\n```"
+    prose = "The program keeps the caller's registers and returns a code. " * 700
+    chat = [ChatMessage(role="user", content="Write it"), ChatMessage(role="assistant", content=f"{prose}\n{script}\n{prose}"),
+            ChatMessage(role="user", content="Line 120 gives ASMA044E")]
+    made = build_chat_messages(chat, [_hit("manual text " * 200)], tokenizer=FallbackTokenizer(),
+                               settings=Settings(**settings_kw(llm_max_model_len=32_768, chat_max_prior_turn_chars=200_000)))
+    reply = made.messages[2].content
+    assert script in reply and 2 * len(script) < len(reply) < len(chat[1].content)
+    assert reply.count("omitted to fit the model window") == 2
+    assert "Line 120 gives ASMA044E" in made.messages[-1].content and made.evidence.entries
+
+
 @pytest.mark.parametrize("window, threshold, chats", [(65_536, 49_190, 100), (262_144, 235_000, 40)])
 def test_auto_compact_never_refuses_what_is_answered_without_it(window, threshold, chats):
     """Generated chats (last exchange, question, summary, a live read, excerpts; prose, Hebrew and
@@ -1617,8 +1683,9 @@ def test_auto_compact_never_refuses_what_is_answered_without_it(window, threshol
     from rosetta.agent.live_state import ZosObservation
 
     rng = random.Random(20261222)
-    off = Settings(**settings_kw(llm_max_model_len=window, chat_max_body_chars=1_048_576))
-    on = off.model_copy(update={"chat_compact_at_tokens": threshold})
+    off = Settings(**settings_kw(llm_max_model_len=window, chat_max_body_chars=1_048_576,
+                                 chat_max_prior_turn_chars=4000))
+    on = off.model_copy(update={"chat_compact_at_tokens": threshold, "chat_max_prior_turn_chars": 60_000})
     seen = Counter()
     for _ in range(chats):
         def text(most, start=""):

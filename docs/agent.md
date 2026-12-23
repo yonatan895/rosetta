@@ -253,8 +253,9 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   Empty hits return `finish_reason: "stop"`, zeroed usage, and empty citations/hits. Provenance
   (`citations_inferred`, `inferred_indices`) rides chat JSON
   and the SSE finish chunk. Prior turns: the last `chat_max_turns` (10)
-  non-system messages, each cut to `chat_max_prior_turn_chars` (4000;
-  ` ... [history truncated]`); pasted `Retrieved manual excerpts:` tails are
+  non-system messages, each cut to `chat_max_prior_turn_chars` (60000;
+  ` ... [history truncated]`) and to what the window has room for
+  ([earlier messages](#earlier-messages)); pasted `Retrieved manual excerpts:` tails are
   pruned from prior assistant turns. With `CHAT_COMPACT_AT_TOKENS` set these two caps have no
   effect ([chat auto-compact](#chat-auto-compact)).
   `CHAT_FOLLOWUP_ANCHOR_ENABLED` (default on) searches an
@@ -895,10 +896,27 @@ call (`agent/user_message.derive_retrieval_query`; the rule is owned by
   context is still accepted and cut as before. A chat body counts it whole,
   as it always did. Logs carry character counts (`long_message`, `request_too_large`),
   never text.
-- Not changed: prior turns are still cut to `chat_max_prior_turn_chars`, so a
-  long paste in an earlier turn reaches later turns as its first 4000
-  characters (the default) plus ` ... [history truncated]`; with
-  [chat auto-compact](#chat-auto-compact) on, whole.
+- <a id="earlier-messages"></a>**Earlier messages.** An earlier message is sent up to
+  `chat_max_prior_turn_chars` (60,000 by default), so a script of an earlier turn, pasted or
+  written by the model, reaches the next question whole. Its *short form* is its first 4,000
+  characters (`answer.SHORT_MESSAGE_CHARS`; fewer when the key is lower) plus
+  ` ... [history truncated]`. A longer history never costs the question its answer:
+  1. The live reads and a long question are sized beside the short form of the last exchange, so
+     neither is cut further because of it. The longer last exchange takes at most half of the room
+     that the excerpts had beside its short form.
+  2. A prompt over the window loses its oldest exchanges first, whole. Then the last exchange is
+     cut to what fits, before any excerpt: a message whose fenced blocks fit keeps them whole and
+     loses prose, any other keeps its head and tail, and each cut is marked with the number of
+     characters left out. At most three such cuts, each with one prompt count.
+  3. When that is not enough, or no excerpt is left, the prompt is built again with every message
+     in its short form, which is the prompt of `CHAT_MAX_PRIOR_TURN_CHARS=4000`. Only when that
+     one does not fit either is the question refused (`prompt_budget_exceeded`).
+
+  While a message is longer than its short form, a count that no server confirmed is held to the
+  local upper bound (`user_message.uncounted_prompt_tokens`), so the endpoint does not refuse
+  what the estimate let through. Search, the follow-up's anchor and topic, research and tool
+  planning read no cut copy and are the same at every value. With
+  [chat auto-compact](#chat-auto-compact) on, the key has no effect.
 - **Identifier lookups** (off by default; `identifier_lookups_enabled`, a
   [site tunable](deploy.md#identifier-lookups)). With it on, a message over
   `query_max_chars` holding an identifier its derived query does not carry gets,
@@ -993,9 +1011,9 @@ executors decide it once per turn, next to the complexity call:
 `coding_mode_applies(message, settings)` is true when the setting is on and
 `is_coding_request` holds for the user's own message (the active chat message).
 The searched text is not read: an anchored follow-up also searches an earlier
-message, which would carry an earlier coding turn into a plain lookup, and a
-follow-up without its own marker ("now add error handling") is not a coding
-turn. The classifier is deterministic, word-bounded and needs both a coding
+message, which would carry an earlier coding turn into a plain lookup. A
+follow-up without its own marker ("now add error handling") is a coding turn when
+it is about code already in the chat ([code follow-ups](#code-follow-ups)). The classifier is deterministic, word-bounded and needs both a coding
 intent and a marker. Intents: producing code (write, generate, create, rewrite,
 convert, refactor; draft, translate or code followed by a determiner, "code"
 never after return/reason/condition/completion/abend/error; "how do I code a";
@@ -1045,6 +1063,39 @@ The builders receive `coding=True` only from the executors (passed only when it
 fires, like `search_query`), so with the setting off, or for any other turn,
 every prompt keeps its bytes without coding mode (`tests/test_prompt_order.py` pins the
 constants' hashes and on/off equality).
+
+<a id="code-follow-ups"></a>**Code follow-ups** (`agent/code_follow_up.py`; part of coding mode, so
+`ANSWER_CODING_MODE_ENABLED=false` turns it off too). A chat message is also a coding turn when both hold:
+
+- the last two exchanges hold code: a fenced block (one tagged as text or console output does not
+  count), a JCL statement, a `/* REXX` header, three assembler lines or C source. When the newest
+  code is SPL the rule does not apply: Splunk search language belongs to SPL mode;
+- the message asks to change, correct or continue it ("fix it", "add error handling", "continue"),
+  or reports that it fails or did not change ("line 120 gives ASMA044E", "still the same error",
+  "you returned the same code").
+
+The words are read sentence by sentence, without a model call, in the first and last 1,000
+characters outside fenced blocks. A sentence that opens as a question asks for nothing here unless
+it points at the code ("why does it still fail?"), so "what does IEF212I mean?" after a script stays
+a lookup. A report beside a question about a meaning, or beside a request to see the code again, does
+not count either. "Can you ..." counts only with a word for the code or its parts. Hebrew
+words are read only with `QUERY_HEBREW_MARKERS_ENABLED` on. The rule reads words, not meaning: a
+report about another system in the same words ("JES2 still hangs") after a script gets the coding prompt, and a
+short report without any of its words stays an ordinary question. Search is not affected: the turn
+is searched before the rule is read. The evaluator's `metrics.coding` does not count these turns.
+
+<a id="same-code"></a>**The same code again.** When a code follow-up is answered with code, and every
+fenced block of the answer is a block of the previous assistant answer, the reader is told
+`The code below is the same as in the previous answer.` (`code_follow_up.SAME_CODE_LINE`). Blocks
+are compared without blanks at line ends and blank first and last lines; letter case and inner blanks
+count. It is not said for an answer without a block, one that did not end normally, a request only to show or
+repeat the code, or a previous answer that the client left out or whose block was cut. It can be
+known only when the answer has ended, so a stream carries it as
+`same_code: true` in its final response, and the docs Pipe opens the closing status with the
+sentence: that status stands above the answer, and nothing of the stream waits for it. A buffered
+`/v1/chat` response has the same field and the sentence as the first line of its content. The sentence
+is no part of the parsed answer, the citations or the feedback record, and it is taken out of
+the messages a client sends back. The answer's log line has `same_code: true`.
 
 SPL mode (`answer_spl_mode_enabled`, default **off**; operator input
 `ANSWER_SPL_MODE_ENABLED`). The maintainer approved the prompt wording
@@ -1550,9 +1601,9 @@ anywhere, and there is no further model call.
   `verification_state`, `script` and `script_review_required` are what they are without it.
 - *A later turn of the chat.* In every prompt the section of an earlier answer is replaced by one
   short note in brackets with its findings, which says that a program added it
-  (`script_findings.in_history`, key on or off). So "fix this" is an ordinary question whose prompt
+  (`script_findings.in_history`, key on or off). So the prompt of "fix this"
   holds the script and the findings, and the model has no section to imitate. Its answer is checked
-  when the message itself is a coding request ("fix the script"); a bare "fix this" is not one. With nothing found the
+  too, as a [code follow-up](#code-follow-ups). With nothing found the
   section goes. Only text of exactly the section's form is replaced, and only in an assistant
   message. The ordinary cut of an earlier answer (`chat_max_prior_turn_chars`) applies to the note
   as to the script before it.
@@ -1902,7 +1953,7 @@ readers:
 | `chat_followup_topic_enabled` | `false` | [follow-up topic](#follow-up-topic): the anchor is the latest earlier message with a subject, not simply the previous one. Operator key `CHAT_FOLLOWUP_TOPIC_ENABLED` |
 | `chat_max_body_chars` | 131072 (422, message states the limit) | request-size guard for `/v1/answer` and `/v1/chat` (abuse protection; shared `chat_body_chars` helper); the Pipe valve `MAX_BODY_CHARS` must match |
 | `chat_compact_at_tokens` | 0 (off; 32000..1000000) | [chat auto-compact](#chat-auto-compact): the prompt size after which a chat's older part becomes a summary; while set it replaces the row below and raises the chat's size guard. Operator key `CHAT_COMPACT_AT_TOKENS` |
-| `chat_max_turns` / `chat_max_prior_turn_chars` | 10 (1..200) / 4000 (200..200000) | chat history packing caps; operator inputs `CHAT_MAX_TURNS` / `CHAT_MAX_PRIOR_TURN_CHARS` (unset renders no variable) |
+| `chat_max_turns` / `chat_max_prior_turn_chars` | 10 (1..200) / 60000 (200..200000) | chat history packing caps, the second as far as the window has room ([earlier messages](#earlier-messages)); operator inputs `CHAT_MAX_TURNS` / `CHAT_MAX_PRIOR_TURN_CHARS` (unset renders no variable) |
 | `answer_hit_limit` | 16 (1..100) | hits one answer retrieval returns: `/v1/answer`, `/v1/chat*` and the fused cut of an anchored follow-up's two legs (`AgentResources.retrieve`, `_fuse_by_rank`); `/v1/search` and MCP search keep the caller's `limit` (default 8, max 100 and 40). Operator input `ANSWER_HIT_LIMIT` (unset renders no variable); [which depth settings to try, in what order and at what cost](deploy.md#evidence-supply). The pool (`retrieve_prefetch_limit` per leg, 40 by default, or `rerank_candidates` with rerank on) and the per-page/per-doc caps may return fewer. Every hit is offered to packing: under the default window and reserves, the estimator fits 16 excerpts at the 4000-character cap (above the 3500-character ingest section cap), and a denser server count trims or drops from the tail; 32 need about a 65,536-token window. The supplied-evidence text total scales as `max(48000, 6000 x answer_hit_limit)` (with neighbour expansion, research mode or tool-directed research on, the hits offered when more), so excerpts at the 4000-character cap keep their text ([supplied evidence](#supplied-excerpts)) |
 | `tool_research_without_excerpts_enabled` | `false` | [tool-directed research](#tool-research-without-excerpts): with a source tool in the catalogue, a tool-research turn with no usable excerpt makes step 0 and plans, a fruitless follow-up search is withdrawn instead of ending the loop while a source can still be called, and a turn that read something is answered from it. Needs `answer_observation_evidence_enabled` (start-up refuses it without). Default off (byte-identical when off). [Site tunable](deploy.md#tool-research-without-excerpts) |
 | `answer_observation_evidence_enabled` | `false` | [live evidence](#live-evidence): an answer prompt holding a live observation states the excerpts and the observations together as its evidence (system prompt, instruction line, closing line). Default off (byte-identical when off, and when on with no observation in the prompt). [Site tunable](deploy.md#live-evidence) |
@@ -2024,7 +2075,7 @@ nothing or needs its own decision.
 | `tool_research_max_zos_calls` | 2 | 1..6 (..2) | z/OS work under the bridge's one identity, step 0 included; the ordinary read path keeps 2 (`live_state.MAX_TOOL_CALLS`) |
 | `tool_research_max_searches` | 2 | 1..4 (..2) | the retrieval stack's load (each search is one retrieval: per path one embed and the dense and sparse legs, at most two paths) |
 | `tool_research_answer_reserve_s` / `tool_research_deadline_s` | 232 / 0 | 0..3600 (operator key 1..299) / below 300; below 3600 with the paced-check record (operator key 1..299; 1..3599 with it) | the answer call's time / the route timeout and ADR-0017 D6's interim rule: a tool-research turn's operation deadline, its own or the request deadline, stays below 300 s whatever `ROUTE_TIMEOUT_S` allows until `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` records the paced check, and below `ROUTE_TIMEOUT_S` after it ([paced lift](#tool-research-paced-lift)) |
-| `chat_max_turns` / `chat_max_prior_turn_chars` | 10 / 4000 | 1..200 (..50) / 200..200000 (..5000) | the window. `chat_max_body_chars` refuses a longer request first: at its ceiling, 1,048,576, about 5 turns of 200,000 characters fit, or 200 turns of about 5,000, never 200 of 200,000 |
+| `chat_max_turns` / `chat_max_prior_turn_chars` | 10 / 60000 | 1..200 (..50) / 200..200000 (..5000) | the window. `chat_max_body_chars` refuses a longer request first: at its ceiling, 1,048,576, about 5 turns of 200,000 characters fit, or 200 turns of about 5,000, never 200 of 200,000 |
 | `splunk_context_max_chars` | 4000 | 500..200000 (..50000) | the window; on `/v1/chat*` `chat_max_body_chars` bounds it first. No operator key: no Splunk tool is built, so only a caller's own `splunk_context` reaches it |
 | `query_max_chars` | 2000 | 200..20000, not raised | the embed input and one search's latency |
 | `chat_max_body_chars` | 131072 | 1000..1048576, not raised | memory per request; the Pipe valve `MAX_BODY_CHARS` must match. With `chat_compact_at_tokens` set a chat's limit is 8 characters a token instead |
@@ -2109,7 +2160,8 @@ rule relates the window to the reserves: a sum above the window floors the
 budget at 100 tokens and the request ends as the fixed `422
 prompt_budget_exceeded`. The trim loop is bounded at `4 + 2n` rounds for an
 answer and `8 + 2n + h` for a chat (`n` excerpts, `h` older turns), plus one
-confirming count. At the ceilings that is 461 counts for `/v1/answer` (100 hits
+confirming count; a chat with a message over its [short form](#earlier-messages) that does not fit is
+built a second time, so at most twice that. At the ceilings that is 461 counts for `/v1/answer` (100 hits
 plus 128 expanded, 228 excerpts; 133 before) and, on a chat turn, where research
 mode reaches 384 excerpts (256 packed plus 128 expanded), 777 counts, or 976 with
 199 older turns. A count that falls as excerpts drop converges in 2
@@ -2121,7 +2173,7 @@ excerpts (0.6 s for a chat with 199 older turns), where the bound alone allowed
 which the request deadline does not stop. Five prior turns of about
 207,000 characters (1,034,530 in all, under the 1,048,576 body cap) are each cut
 to 200,000 with the history marker and packed with 384
-excerpts in one count (about 465,000 tokens, under 1 s). The nightly
+excerpts in one count that the server confirms (about 465,000 tokens, under 1 s). The nightly
 evaluation's request ceiling (`site_night.call_bounds`) counts ordinary
 answers and no trim round, so it does not change.
 
@@ -2136,7 +2188,7 @@ timings, citation counts, script presence, finish reason, the finalized
 WHY telemetry (`inline_bracket_present`, `citations_header_present`,
 `cites_rejected_shape_bad`, `cites_rejected_unmapped`,
 `cites_rejected_fragment`, and `cites_repaired` and `excerpt_numbers_unsupplied` when not 0, and the
-counts of a [form check](#script-check); the answer
+counts of a [form check](#script-check), and `same_code` when [the code did not change](#same-code); the answer
 evaluation's rows carry the same fields) and the supplied
 `evidence` count (counts only; the gap to `hits` is packing
 omission). Errors log error types server-side only. **Never query text,
@@ -3238,8 +3290,8 @@ release without the key.
 | Which thresholds fit | The threshold counts the whole prompt. Threshold + `LLM_RESERVED_OUTPUT_TOKENS` + the larger thinking reserve + 128 must not exceed `LLM_MAX_MODEL_LEN`: refused by `airgap:validate`, the values mapper, `airgap:config` and at start-up; the operator checks name the highest value that fits. With the default reserves that is 251,264 in a 262,144-token window (so 235,000 fits) and 989,120 in 1,000,000. Larger reserves lower it: 16,384 and 32,768 leave 212,864 of 262,144. `LLM_ANSWER_OUTPUT_CEILING` is not counted: near the threshold the room it can use is what the prompt leaves |
 | When it is due | After an answer whose prompt reached the threshold, or from which older messages had to be left out. The size is the prompt count the model server reported with that answer; without one, the prompt builder's. No `/tokenize` call is needed for the decision |
 | A prompt no server counted | While `/tokenize` fails or is paused, the prompt is held to the local upper bound (`user_message.uncounted_prompt_tokens`: the bound of the text and of its NFC form, plus 2%), which is well above the real count of ordinary text. Older messages that do not fit under it are left out and the chat is compacted at once, so such a chat is compacted earlier. The summary then stands in the chat, so a count that works again changes nothing back |
-| The endpoint refuses the prompt | Any HTTP 400 on the answer call, before any text: the prompt is built again with only the last exchange before the question, as the key off sends it and without a summary, and asked once more; then the chat is compacted. When that leaves nothing out, the refusal stays `upstream_error` |
-| What gives way | No question that is answered with the key off is refused with it on. The question and the live reads are cut exactly as with the key off. The excerpts are placed before older messages: beyond the last exchange, the chat gets what they leave, oldest out first. What the question, the reads and the last exchange as the key off sends it leave, priced by the upper bound, is shared so: the last exchange grows, to at most an eighth of the threshold a message, only in what the excerpts and the summary leave. The summary gets what the excerpts leave, or half when that is more, so a full prompt can still hold fewer excerpts than with the key off. The summary is shortened at a line end, its carried names and pages first, or left out for that turn, and a prompt that still does not fit is built as with the key off. When some of the model's own summary text was left out, the shown answer ends with one fixed line (`SUMMARY_CUT_LINE`), after the text and before its citations list; it is no part of the parsed answer or the feedback record, and is taken out of the messages a client sends back |
+| The endpoint refuses the prompt | Any HTTP 400 on the answer call, before any text: the prompt is built again with only the last exchange before the question, in its [short form](#earlier-messages) and without a summary, and asked once more; then the chat is compacted. When that leaves nothing out, the refusal stays `upstream_error` |
+| What gives way | No question that is answered with the key off is refused with it on. The question and the live reads are cut exactly as with the key off. The excerpts are placed before older messages: beyond the last exchange, the chat gets what they leave, oldest out first. What the question, the reads and the [short form](#earlier-messages) of the last exchange leave, priced by the upper bound, is shared so: the last exchange grows, to at most an eighth of the threshold a message, only in what the excerpts and the summary leave. The summary gets what the excerpts leave, or half when that is more, so a full prompt can still hold fewer excerpts than with the key off. The summary is shortened at a line end, its carried names and pages first, or left out for that turn, and a prompt that still does not fit is built as with the key off. When some of the model's own summary text was left out, the shown answer ends with one fixed line (`SUMMARY_CUT_LINE`), after the text and before its citations list; it is no part of the parsed answer or the feedback record, and is taken out of the messages a client sends back |
 | What stays word for word | The question, its answer and the newest whole exchanges before them that together price under an eighth of the threshold. The rest is covered; under an eighth to cover, nothing is done. The next prompt is therefore at most about three eighths of the threshold (the summary at most a quarter), plus the last question and answer and the excerpts |
 | The calls | Reasoning model at the lowest effort `LLM_REASONING_EFFORTS` offers (`reasoning_depth_effort`), temperature 0, no tools, cap 4,096 tokens for the text plus the larger thinking reserve. A covered part larger than the window less that cap is sent oldest first in several calls, each with the summary so far. The [turn record](#turn-record) kind is `chat_compact` |
 | A reply cut by the length limit | It lacks its last headings, so it is never taken as complete. It is asked for once more with twice the cap, as far as the window has room, when more time is left than the first call took. A reply still cut is used up to its last full line, no further part is asked for, and the newest messages it was given stay word for word instead of being covered: the last exchange and those before it under an eighth of the threshold. The log line then has `error: SummaryCut` |

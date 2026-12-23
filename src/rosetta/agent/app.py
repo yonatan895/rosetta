@@ -112,6 +112,7 @@ from rosetta.agent.chat_turn import (
     prepare_chat_turn,
     too_large_message,
 )
+from rosetta.agent.code_follow_up import SAME_CODE_LINE
 from rosetta.agent.core_ports import ModelDone, RetrievalResult
 from rosetta.agent.currency import currency_lines, currency_text
 from rosetta.agent.earlier_reads import earlier_reads
@@ -1138,6 +1139,8 @@ def _output_log_fields(
         fields["excerpt_numbers_unsupplied"] = output.excerpt_numbers_unsupplied
     if output.script_check is not None:
         fields |= output.script_check.facts
+    if output.same_code:
+        fields["same_code"] = True
     if facts.key_class is not None:
         fields["model_key"] = facts.key_class
     return fields | _identity_fields(facts)
@@ -1543,6 +1546,12 @@ def _omitted_fields(output: AnswerCoreOutput, model_settings: Settings) -> dict:
     if not (model_settings.chat_compact_at_tokens and output.turns_omitted):
         return {}
     return {"turns_omitted": output.turns_omitted}
+
+
+def _same_code_fields(output: AnswerCoreOutput) -> dict:
+    """That the answer's code is the previous answer's code again (docs/agent.md#same-code), known
+    only when the answer has ended: the docs Pipe states it above the answer. Absent otherwise."""
+    return {"same_code": True} if output.same_code else {}
 
 
 def _stage_fields(owner: _RequestSpan) -> dict:
@@ -3780,7 +3789,8 @@ def _chat_final_frames(
     _alert_finish_reason_non_stop(request_id, output.finish_reason)
     extra_meta = {**_answer_metadata(output, hits=[h.model_dump() for h in output.hits]),
                   **_zos_fields(owner, facts, output), **_research_fields(owner),
-                  **_stage_fields(owner), **_omitted_fields(output, _settings_of(facts.model))}
+                  **_stage_fields(owner), **_omitted_fields(output, _settings_of(facts.model)),
+                  **_same_code_fields(output)}
     if images is not None:
         extra_meta.update(images.final_fields())
     _record_answered(owner, "chat", kind, output, llm_model)
@@ -4376,6 +4386,8 @@ async def _chat_response(
         if settings.answer_currency_line_enabled:
             content += currency_text(currency_lines(output.citations, output.hits))
         content += "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in output.citations)
+    if output.same_code:
+        content = f"{SAME_CODE_LINE}\n\n{content}"
 
     with use_span(root_span, end_on_exit=False):
         fields = _with_image_fields(
@@ -4402,7 +4414,7 @@ async def _chat_response(
         hits=output.hits,
         **_answer_metadata(output),
     ), {**_zos_fields(owner, facts, output), **_research_fields(owner), **_stage_fields(owner),
-        **_omitted_fields(output, deps.settings)})
+        **_omitted_fields(output, deps.settings), **_same_code_fields(output)})
 
 
 def require_state_of_play(req: ChatRequest) -> bool:
