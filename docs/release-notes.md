@@ -3638,6 +3638,24 @@ Nothing is removed from the extension surface.
   above goes with it, and nothing stored has to be undone. That release does not wait for these pods, which may finish
   answers for 5 minutes more: if its rollout, smoke test or `airgap:prove` fails in that time, run it again.
 
+
+## 2026-12-23 One request reads a job together with the members it uses
+
+- **Off by default.** `TOOL_RESEARCH_FOLLOW_ENABLED` (measured, default false). While it is off, nothing changes. It needs
+  tool research with `dataset_read` listed.
+- With `true`, a question about a job no longer takes one planning step for each member. The agent's code follows the names in
+  the JCL: procedures, INCLUDE and control members; also the members a LOADxx or IEASYSxx names, and REXX calls.
+- The answer shows one line, such as "Read PAYD010 and 8 members it uses, all in full. 1 not found: PROD.INCLUDE(PAYOLD).", and under it a list
+  that opens: each name, whether the model got it in full, in part or not at all, why not, and the member and line where it stands.
+- A name with a symbol that has no known value, or in a library that is not known, is listed and never guessed.
+- **What it costs z/OS:** at most 12 reads for each such call, one after another, once a question. With them counted, one question never
+  makes more than 20 z/OS reads and 30 live reads in all. Every read is checked and logged like any other. Set `ZOS_FTP_MAX_SESSIONS` with it, for example to 2.
+- Where the security product decides what may be read, list `member_list` too: a job whose procedures stand in a later library is then
+  followed, and of the members that are only missing at most one counts against the person.
+- To try it: set the key to `true`, deploy, and ask which control members a job uses
+  ([deploy](deploy.md#tool-research-follow)). It works better with a site map.
+- To go back, take the key out and deploy.
+
 Nothing is removed from the extension surface.
 
 ## 2026-12-23 limits.yaml for limits without a key

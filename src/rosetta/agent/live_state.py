@@ -13,8 +13,8 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from opentelemetry import trace
@@ -594,6 +594,20 @@ class ZosListing(ZosObservation):
     dated: int = 0
     # The bridge could not read some rows of the directory.
     held_back: bool = False
+    # Every member the bridge named, also those the agent cut, and whether these are all that the
+    # listing matched: what agent/follow.py asks a listing for. Shown nowhere.
+    named: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
+    named_all: bool = field(default=False, repr=False, compare=False)
+
+    def only(self, names: Collection[str]) -> ZosListing:
+        """This listing with the rows of `names` alone, the others counted as not shown."""
+        rows = [line for line in self.body.split("\n")
+                if _LISTING_ROW_RE.fullmatch(line) and line.split(" ", 1)[0] in names]
+        if len(rows) >= self.members:
+            return self
+        body = "\n".join([*rows, LISTING_NOT_SHOWN_LINE.format(n=self.members - len(rows))])
+        return replace(self, outcome="truncated", code="row_cap", body=body,
+                       byte_count=len(body.encode("utf-8", errors="replace")))
 
     def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
         return ZosObservation.shortfall(self, omitted_chars) or ("held_back" if self.held_back else None)
@@ -794,6 +808,8 @@ def listing_from_result(
         target=target, outcome="truncated" if cut else "complete", code=code,
         acquired_at=acquired_at, body=kept, byte_count=len(kept.encode("utf-8", errors="replace")),
         members=members, dated=dated, held_back=bool(whole("left_out")),
+        named=frozenset(row.split(" ", 1)[0] for row in rows),
+        named_all=not (bridge_cut or capped_cut or whole("left_out") or members > len(rows)),
     )
 
 

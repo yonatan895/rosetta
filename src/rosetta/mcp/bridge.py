@@ -159,8 +159,7 @@ LISTING_LINE_CAP_LINE = (
     "missing. A longer prefix narrows the list."
 )
 
-# Fixed lines at the start of a job list that left something out (model-visible). PROPOSED BYTES,
-# PENDING THE MAINTAINER.
+# Fixed lines at the start of a job list that left something out (model-visible).
 JOBS_OTHER_KINDS_LINE = (
     "Started tasks, TSO sessions and job groups left out: {n}. Only batch jobs are read."
 )

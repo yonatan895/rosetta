@@ -29,7 +29,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from rosetta.agent import gitlab_tool, live_state, splunk_tool
+from rosetta.agent import follow, gitlab_tool, live_state, splunk_tool
 from rosetta.agent.answer_tools import (
     EARLIER_READ_AGE,
     EARLIER_READ_LINE,
@@ -56,12 +56,12 @@ log = logging.getLogger(__name__)
 MAX_EARLIER_READS: Final = 24
 # Work bounds on the client-supplied history. Messages: the answer's own window
 # (Settings.chat_history_messages), assistant messages only. Lines: a ledger holds its header, at most
-# one line per source call and per manuals search, and one stop line; a longer one is not the
+# one line per source call, per member a follow call read and per manuals search, and one stop line; a longer one is not the
 # writer's and is dropped. Characters: the longest line the writer emits is under 1,500 (a GitLab
 # read with a long project path and a shown file path of 256 characters), so a line over
 # MAX_LINE_CHARS is dropped before any pattern reads it, and a message is read only up to
 # SCAN_CHARS, which holds the longest ledger plus the history notice before it.
-MAX_LEDGER_LINES: Final = MAX_SOURCE_CALLS + MAX_MANUALS_SEARCHES + 1
+MAX_LEDGER_LINES: Final = MAX_SOURCE_CALLS + follow.CALLS_MAX * follow.READS_MAX + MAX_MANUALS_SEARCHES + 1
 MAX_LINE_CHARS: Final = 2048
 SCAN_CHARS: Final = 1024 + MAX_LEDGER_LINES * (MAX_LINE_CHARS + 1)
 

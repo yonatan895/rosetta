@@ -117,7 +117,7 @@ TRUNCATED = ("The answer stream ended before it completed. "
              "Treat any text above as incomplete and retry.")
 
 # Asking once more (docs/agent.md#asking-once-more): when the connection to the agent broke, or could
-# not be made, before any answer text was shown, the question is sent once more, by itself. PROPOSED text.
+# not be made, before any answer text was shown, the question is sent once more, by itself.
 ASKING_AGAIN = "The connection was lost. Asking once more."
 LOST = (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError)
 NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout)
@@ -338,7 +338,7 @@ IMAGE_TOO_LARGE = "Each image must be at most {limit} MB. Paste a smaller screen
 IMAGE_READ_FAILED = "An image could not be read, so the search did not use it"
 EARLIER_IMAGE = "An earlier image was not re-sent"
 # The chat holds live readings of earlier answers (`earlier_readings` of the final frame, counts
-# only; docs/agent.md#reading-age). PROPOSED texts. Not said while the oldest is under an hour old:
+# only; docs/agent.md#reading-age). Not said while the oldest is under an hour old:
 # its reader has just seen it, and a notice under every follow-up would stop being read.
 READING_NOTICE_FROM_S = 3600
 READING_SOURCES = {"zos": "z/OS", "splunk": "Splunk", "gitlab": "GitLab"}
