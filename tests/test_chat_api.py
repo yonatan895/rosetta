@@ -1231,6 +1231,10 @@ def test_zos_failed_read_is_stated_and_the_next_ordinary_requests_succeed(
     prompt = _final_prompt(zos, stream)
     assert "Z/OS OBSERVATION" not in prompt[-1].content.upper()
     assert "z/OS Observation Protocol" not in prompt[0].content
+    # The answer model reads the same line as the user, and what it does not show.
+    assert prompt[-1].content.startswith(
+        f"Reads that brought nothing: {text.split(' This answer uses')[0]} They show nothing about the site: "
+        "never take one as proof that something does not exist or did not happen.\n\nQuestion: ")
     assert "secret-detail" not in text + json.dumps(final) + caplog.text
     assert _retrs(zos) == (["RETR 'GONE.DATA(MEMBER)'"] if fault == "missing" else [])
     assert zos.feedback.records == []  # a turn that planned a read is never recorded
@@ -1251,6 +1255,7 @@ def test_zos_failed_read_is_stated_and_the_next_ordinary_requests_succeed(
     monkeypatch.setattr(app_mod.zowe_mcp, "_auth_token", "bridge-tok")
     text, final = _ask(zos, _ZOS_QUESTION, stream)
     assert text.startswith(_ZOS_NOTICE) and final["zos_observation"]["outcome"] == "complete"
+    assert "brought nothing" not in _final_prompt(zos, stream)[-1].content
 
 
 def test_zos_dry_run_plans_and_states_it_without_calling_the_bridge(zos, monkeypatch, caplog):
@@ -2954,6 +2959,7 @@ def test_a_model_written_path_of_a_read_that_failed_reaches_no_prompt_outside_a_
     answer = _final_prompt(gitlabbing, True)[-1].content
     for value in (token, project):
         assert value not in _outside_frames(planned) and value not in _outside_frames(answer)
+    assert "Reads that brought nothing: GitLab read 1 (read_file) not used, " in answer
     assert f"read 1: project={project} file={path}\n" in planned
 
 

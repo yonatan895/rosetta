@@ -2635,7 +2635,7 @@ def _splunk(outcome: str, code: str | None = None) -> dict[str, Any]:
     # `observations` (ADR-0017 D7), in the order the ledger names them.
     ({"observations": [_splunk("complete")]},
      "Source-matched · 1 citation · Includes a Splunk observation — live text, not a manual citation"),
-    ({"observations": [_splunk("truncated")], "verification_state": "unverified_draft",
+    ({"observations": [_splunk("truncated", "row_cap")], "verification_state": "unverified_draft",
       "citations": []},
      ("Unverified draft — no eligible citation · "
       "Includes a Splunk observation — live text, not a manual citation")),

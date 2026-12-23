@@ -3102,4 +3102,26 @@ To go back, deploy the release before. If you set `OPENOBSERVE_RETENTION_DAYS` i
 release before does not know the key, warns about it and sets no limit. What was deleted stays deleted, and the
 dashboard stays until you delete it.
 
+## 2026-12-23 A cut or failed read is never proof that something does not exist
+
+- **The answer model is now told of each live read that brought nothing** (not found, refused, busy, timed out,
+  failed), in the words of the list the user sees, and that it proves nothing. Before, only the user saw it. This
+  holds for the one z/OS read of an ordinary question too.
+- The models are told not to say "none", "all" or a number from a cut z/OS read, Splunk search or GitLab read, and the
+  planner to ask for a narrower read when it needs the rest ([outcomes](agent.md#source-result)).
+- **A z/OS or GitLab job log that was shortened now says so**: `outcome: truncated. Only part of the text was used.`
+  It read `complete` before, so expect the word more often; the text read is the same. The response's `observations` state it too.
+- **A cut Splunk result now says that more rows may have matched, or that part of a row is missing.** It said that more
+  rows matched, also when only a field was shortened or the rows just reached the cap.
+- A member list whose directory held unreadable lines says that members may be missing. One shown with every member no
+  longer reads `truncated` because a full prompt cut its closing line.
+- **The planning prompt and tool lines change: run the [tool qualification](eval.md#tool-research-qualification)
+  again for each model**, once for this release. Earlier changes in it ask for the same run.
+- The added words take some 30 to 160 tokens of an answer prompt for a cut or a failed read, so a long read in a small
+  window can lose a few lines more. The effect on answers has not been measured.
+- To try it: ask an ordinary question that names a data set that does not exist. The answer should not say that something
+  is missing at the site because of that read.
+- There is no key. A question that reads no source, with tool research off, sends the same prompt as before. To go back,
+  deploy the release before.
+
 Nothing is removed from the extension surface.
