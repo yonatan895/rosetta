@@ -1112,7 +1112,8 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("WORD_SEARCH_FALLBACK_ENABLED", "bool", False, _AGENT, "measured",
             "When the embedding endpoint is unavailable (no connection, a timeout, HTTP 429, 502, 503 or 504), "
             "search with the word search alone and say so in the answer. The pod then stays ready while the "
-            "endpoint is away, and a question waits at most about 10 s for it. No existing key does this. False: "
+            "endpoint is away. A question waits about 10 s for it, at worst about 31 s (38 s with "
+            "HTTP_CONNECT_RETRIES=5). No existing key does this. False: "
             "such a question fails with an error, as before (docs/retrieval.md section 7g).",
             lifecycle="rollout",
             exit_evidence="an outage of the embedding endpoint at a deployment shows whether the limited answers "

@@ -3269,18 +3269,19 @@ and the agent's pod went out of service.
 - With `true`, such a question is answered from the word search alone. The answer opens with "At least one search for
   this answer could use only the words of the question, so relevant passages may be missing.", every response carries `word_search_only: true`, and an
   answer without excerpts does not say that the manuals lack the subject. The pod stays ready, with `embed: false` in
-  `/healthz`. The full search returns by itself, at most about 30 s after the endpoint does.
+  `/healthz`. The full search returns by itself, at most 40 s after the endpoint does.
 - An unknown host name, a refused certificate, a wrong key, a wrong vector dimension, too long a question and a Qdrant
   failure are reported as before.
 - **A wrong port, or `http://` to a TLS port, looks like an endpoint that is away:** the new pod becomes ready and gives limited
   answers. `airgap:deploy` accepts that; `airgap:smoke` refuses it, because it now also fails when `/healthz` shows
   `embed: false`. With the key on, run it after each deploy
   ([which wrong settings are told apart](retrieval.md#word-search-fallback)).
-- **What it costs:** with the key on, a question waits at most about 10 s for its vector, not 60 s for each attempt. An endpoint that
-  answers later than that gives a word search.
+- **What it costs:** with the key on, a question waits about 10 s for its vector while the endpoint is away, at worst about 31 s
+  (38 s with `HTTP_CONNECT_RETRIES=5`), not 60 s for each attempt. An endpoint that needs more than 10 s to begin its reply
+  gives a word search.
 - To see it: such requests have the outcome `word_search_only` on the panel "Turns that did not end well, by reason".
 - To try it: set the key to `true` and deploy. In a development namespace, make the embedding endpoint unreachable, ask a
-  question and look for the opening line; restore the endpoint, ask again after 30 s, and the line is gone.
+  question and look for the opening line; restore the endpoint, ask again after 40 s, and the line is gone.
 - To go back, take the key out and deploy.
 
 Nothing is removed from the extension surface.

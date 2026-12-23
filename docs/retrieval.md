@@ -1102,9 +1102,15 @@ alone and says so in every response ([answer line and field](agent.md#word-searc
   blocked network path, and `http://` to a TLS port that drops the connection. The pod then becomes ready with
   `embed: false`, a rollout replaces pods that searched in full, and answers are limited until the setting is corrected.
   `airgap:deploy` alone accepts that state; `airgap:smoke` refuses it, so run it after each deploy with the key on.
-- **The wait.** A question waits at most `health_embed_timeout_s` (10 s) for its vector instead of
-  `embed_timeout_s`, plus the pauses between connection attempts. A failure that took a second or longer is
-  remembered for 30 s: searches in that time use the words at once, then one call asks the endpoint again. A
+- **The wait.** `health_embed_timeout_s` (10 s) takes the place of `embed_timeout_s` for a question. It is the limit of all
+  attempts to connect together, of their TLS handshakes together, and of the silence before the reply. The pauses
+  between the attempts come on top: 0.5 s at `HTTP_CONNECT_RETRIES` 2, 7.5 s at 5. An endpoint that accepts and stays silent
+  fails after 10 s, one that lets no connection through after 10.5 s (17.5 s at 5). The worst case is all
+  three in turn: 30.5 s (37.5 s at 5), or 20.5 s (27.5 s at 5) without TLS. This holds for an endpoint with one address that
+  resolves at once; a reply sent in pieces may take longer.
+- **The way back.** A failure that took a second or longer is
+  remembered for 30 s: searches in that time use the words at once, then one call asks the endpoint again. A call that was
+  sent before the endpoint came back can fail up to 10 s after it, so the full search is back at most 40 s after the endpoint. A
   fast failure is not remembered. The first reply, to a question or to the `/healthz` probe, brings the full search back;
   no restart is needed. Owner: `src/rosetta/agent/word_fallback.py`.
 - **One search is never mixed:** all paths of a split question share one embedding call. A turn of several searches
