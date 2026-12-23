@@ -3259,3 +3259,21 @@ number on the page.
 
 There is no key. To go back, follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
 Nothing is removed from the extension surface.
+
+## 2026-12-23 Tool research knows the site's own library names and recovers from a wrong request
+
+Asked for a parmlib member, the planner often read the library a manual names and could not recover when that was
+refused.
+
+- **Off by default.** `TOOL_RESEARCH_GUIDANCE_ENABLED` (measured, default false). While it is off, every prompt and
+  answer is as before.
+- With `true`, the planner sees the names of your two z/OS lists that fit the question. After a request that brought
+  nothing it is told what was wrong and which of your names are close. Up to three requests that were refused before
+  anything was sent cost no read.
+- An answer whose z/OS read failed says which of your names can be asked for.
+- What may be read does not change. Only users in `ZOS_TOOL_GROUPS` get the names.
+- To try it: set the key, deploy, and ask for a member of one of your own libraries by its kind, such as "prog00 from
+  parmlib". Run the tool-research qualification with it off and on first ([deploy](deploy.md#tool-research-guidance)).
+- To go back, take the line out and deploy.
+
+Nothing is removed from the extension surface.

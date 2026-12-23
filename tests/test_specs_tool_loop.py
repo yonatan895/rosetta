@@ -40,9 +40,12 @@ EXPECTED = {
     "three-reads-in-one-reply": (9, 25),
     "a-search-fails": (210, 2583),
     "a-failed-search-is-asked-again": (104, 736),
+    "corrected": (100, 698),
+    "corrected-to-the-total": (49, 1042),
+    "corrected-batch": (58, 1325),
 }
 
-RULES = ("start", "settle", "ceiling", "offered", "step", "_refusal", "_was_read", "_plans_again")
+RULES = ("start", "settle", "ceiling", "offered", "step", "_refusal", "_was_read", "_plans_again", "_struck")
 _ROW = "an ending the model does not produce; the row is compared with the code's table instead"
 _GUARD = "a guard the sensitivity probes below leave out: always true in a listed configuration"
 _ALONE = ("a read that outlasts the stage, or a reply the stage's time cuts off, names one read "
@@ -54,11 +57,11 @@ UNREACHED = {
     Unreached("REPLANNED", "drop-row", "'screen_unsearchable'"): _ROW,
     Unreached("REPLANNED", "drop-row", "'screen_too_long'"): _ROW,
     Unreached("ceiling", "drop-operand-1",
-              "s.zos + s.gitlab + reads_ahead >= cfg.total and cfg.sensitivity != 'no-total'"): _GUARD,
+              "s.zos + s.gitlab + s.unsent + reads_ahead >= cfg.total and cfg.sensitivity != 'no-total'"): _GUARD,
     Unreached("settle", "drop-operand-1",
               "s.steps >= cfg.max_steps and cfg.sensitivity != 'no-step-limit'"): _GUARD,
     Unreached("step", "drop-keyword-0", "replace(effect, refused=noted)"): _ALONE,
-    Unreached("step", "drop-operand-0", "s.late or slow"): _ALONE,
+    Unreached("step", "drop-operand-0", "s.late or how is True"): _ALONE,
 }
 
 

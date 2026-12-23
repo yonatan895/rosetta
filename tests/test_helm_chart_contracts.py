@@ -4062,6 +4062,25 @@ def test_zos_security_product_word_renders_on_both_pods_only_when_set(zos_chart,
     assert settings.zos_names_unlisted("datasets") and settings.zos_names_unlisted("jobs")
 
 
+def test_the_agent_is_given_the_bridges_lists_only_with_the_guidance_key(zos_chart):
+    """The planner's names are the lists the bridge reads by, in their order, a "$" kept from
+    being read as a variable reference as in the bridge's own environment."""
+    from rosetta.agent import tool_guidance
+    from rosetta.config import Settings
+
+    lists = {"libraryAllowlist": ["SYSA.TEST.PARMLIB", "TEAM.A$B.JCL"], "datasetAllowlist": list(ZOS_ALLOWLIST)}
+    names = ("TOOL_RESEARCH_LISTED_LIBRARIES", "TOOL_RESEARCH_LISTED_DATASETS")
+    for guided in (False, True):
+        values = _tools_values(None, lists)
+        values["tunables"]["agent"]["TOOL_RESEARCH_GUIDANCE_ENABLED"] = guided
+        env = env_map(run_new_template(values, chart=zos_chart)["Deployment", "rag-agent"])
+        assert [name in env for name in names] == [guided, guided]
+    given = {name.lower(): env[name]["value"].replace("$$", "$") for name in names}
+    assert all("$(" not in env[name]["value"].replace("$$", "") for name in names)
+    assert [entry.name for entry in tool_guidance.listed_names(Settings(_env_file=None, **given))] == [
+        *lists["libraryAllowlist"], *ZOS_ALLOWLIST]
+
+
 def test_zos_agent_wiring_references_only_the_bearer(zos_chart):
     docs = _zos(zos_chart)
     env = env_map(docs["Deployment", "rag-agent"])

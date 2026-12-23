@@ -69,6 +69,7 @@ from rosetta.agent.splunk_tool import (
 )
 from rosetta.agent.splunk_tool import cut_short as splunk_cut_short
 from rosetta.agent.splunk_tool import validated_target as splunk_target
+from rosetta.agent.tool_guidance import DATASET_TOOLS, Guidance, SiteNote
 from rosetta.agent.turn_record import ToolCall, model_kind, note_refused, note_stop, tool_call
 from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES, Settings
 from rosetta.logs import error_type
@@ -453,6 +454,8 @@ class ToolLedger:
     # the agent refused before any call, as (step, the fixed reason), in the order named.
     # Closed words only.
     refused: tuple[tuple[int, ToolStopReason], ...] = ()
+    # With the guidance key on, after a z/OS read that brought nothing: the site's names that fit.
+    site: SiteNote | None = None
 
     def in_answer(self, supplied: Collection[str]) -> list[int]:
         """For each search in order, how many of the hits it added are among `supplied`."""
@@ -468,7 +471,8 @@ class ToolLedger:
         """The agent-written ledger that opens the answer, or None when there is nothing to
         state. `omitted` holds the prompt cut of each observation that brought text, in order;
         `supplied` the chunk ids of the excerpts packing put in the answer prompt, from which
-        a search's line counts its own (none when it is not given)."""
+        a search's line counts its own (none when it is not given). The site's names (`site`)
+        follow as a paragraph of their own."""
         cuts = iter(omitted)
         packed = iter(self.in_answer(supplied))
         lines = [
@@ -486,9 +490,10 @@ class ToolLedger:
         stop = STOP_SENTENCES.get(self.stop_reason)
         if stop is not None:
             lines.append(f"The investigation ended early: {stop}.")
+        named = [self.site.paragraph()] if self.site is not None else []
         if not lines:
-            return None
-        return "\n".join([LEDGER_HEADER, *lines]) if called else lines[0]
+            return named[0] if named else None
+        return "\n\n".join(["\n".join([LEDGER_HEADER, *lines]) if called else lines[0], *named])
 
     def facts(self, omitted: Sequence[int] = ()) -> list[dict[str, Any]]:
         """The response's `observations`: ids, times and counts only."""
@@ -688,7 +693,6 @@ def start_catalogue(
 # What may touch a name for it to count as named: a letter, a digit or a national character.
 _NAME_EDGE: Final = "A-Za-z0-9#$@"
 _DATASET_EDGE: Final = _NAME_EDGE + r"\-"  # a data set qualifier may hold a hyphen
-DATASET_TOOLS: Final = ("dataset_read", "member_list")
 
 
 def held_text(
@@ -757,6 +761,8 @@ def build_plan_messages(
     earlier: Sequence[str] = (),
     reads_per_step: int = 1,
     no_call: Sequence[tuple[int, ToolStopReason]] = (),
+    site_names: str = "",
+    corrections: str = "",
 ) -> list[ChatMessage]:
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
     fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads included). Excerpt and
@@ -768,13 +774,17 @@ def build_plan_messages(
     line lists them. Every untrusted text is kept from opening or closing any frame, a Splunk
     frame included whether or not the tool is offered. `reads_per_step` above 1 changes the
     system prompt only (`plan_system_prompt`). `no_call` are the turn's steps that made no call,
-    each with its stop reason, stated after the calls made (none: the prompt as before)."""
+    each with its stop reason, stated after the calls made (none: the prompt as before).
+    `site_names` and `corrections` are the sections of the turn's guidance (`Guidance`), after the
+    tools and after the calls made; empty: the prompt as before."""
     sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
     sections.append("Tools:\n" + "\n".join(
         tool_line(splunk_offers) if name == "splunk_search"
         else GITLAB_TOOL_LINES.get(name) or _TOOL_LINES[name]
         for name in catalogue
     ))
+    if site_names:
+        sections.append(site_names)
     if earlier:
         # Client-supplied names of earlier reads (agent/earlier_reads.py), each line neutralised.
         sections.append(EARLIER_READS_HEADING + "\n" + "\n".join(_neutralize(line) for line in earlier))
@@ -788,6 +798,8 @@ def build_plan_messages(
         sections.append(f"Reads already made (do not repeat one):\n{made}")
     if no_call:
         sections.append(no_call_section(no_call))
+    if corrections:
+        sections.append(corrections)
     def clip(text: str, limit: int) -> str:
         collapsed = " ".join(text.split())
         return neutralized_cut(
@@ -1040,7 +1052,13 @@ async def run_tool_research(
     remain: the next planning prompt states each such step of the turn (`no_call_section`) and the
     loop plans once more. Not twice in a row: a second such step ends the loop under its own
     reason, and so does a replan that ends before its planning call is made. A refused read is
-    then recorded at one read per step too."""
+    then recorded at one read per step too.
+    With `tool_research_guidance_enabled` (ADR-0017, proposed amendment of 2026-12-23) the
+    planner is shown the site's names that fit and, for each request that brought nothing, what
+    was wrong (`tool_guidance.Guidance`). A step that made no call for a reason in `REPLANNED`
+    and a request its source refused before anything was sent each take one of the turn's
+    `CORRECTIONS_MAX` corrections: the loop goes on, and the request takes no place under its
+    source's own ceiling, only under `MAX_SOURCE_CALLS`. This takes the replan key's place."""
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
@@ -1053,12 +1071,18 @@ async def run_tool_research(
     steps = 0
     notes = StepNotes(on_step)
 
+    guide: Guidance | None = None
+    if settings.tool_research_guidance_enabled:
+        guide = Guidance(settings, catalogue, searched, splunk_offers,
+                         min(MAX_READS_PER_STEP, settings.tool_research_reads_per_step))
+
     def _finish(stop_reason: ToolStopReason) -> ToolLedger:
         notes.ended()
         note_stop(stop_reason)
         ledger = ToolLedger(
             tuple(observations), stop_reason, steps, tuple(searches), tuple(added),
             search_timings, tuple(refused),
+            guide.note(observations) if guide is not None and stop_reason != "trap_query" else None,
         )
         if parent_span is not None:
             parent_span.set_attributes(ledger.span_attributes())
@@ -1100,7 +1124,9 @@ async def run_tool_research(
         return packed_room(settings.research_max_packed_excerpts, retrieved, len(added))
 
     calls: dict[str, int] = {source: 0 for source in SOURCE_TOOLS.values() if source != "manuals"}
-    calls["zos"] = len(observations)
+    # Requests refused before anything was sent, which only the total counts (the guidance key).
+    unsent = sum(1 for obs in observations if guide is not None and guide.unsent(obs))
+    calls["zos"] = len(observations) - unsent
     asked: set[tuple[str, str]] = {("dataset_read", obs.target) for obs in observations}
     searched_keys: set[str] = {normalize_query(text) for text in searched}
     seen_ids: set[str] = {hit.chunk_id for hit in held}
@@ -1127,7 +1153,7 @@ async def run_tool_research(
             return "packed_cap" if _room() <= 0 else None
         reads_ahead = sum(count for name, count in ahead.items() if SOURCES[name].lane == "read")
         if (calls[source] + ahead.get(source, 0) >= ceilings[source]
-                or sum(calls.values()) + reads_ahead >= MAX_SOURCE_CALLS):
+                or sum(calls.values()) + unsent + reads_ahead >= MAX_SOURCE_CALLS):
             return "source_call_limit"
         return None
 
@@ -1281,11 +1307,18 @@ async def run_tool_research(
             return "plan_error"
 
     def _planned_again(step: int, reasons: Sequence[ToolStopReason]) -> bool:
-        """With the replan key on: whether the loop plans once more after `step`, which made no
+        """With the guidance or the replan key on: whether the loop plans once more after `step`, which made no
         call for `reasons` (the first names the step), and if so the step is noted for it. The
         bounds are the loop's own, checked before the next planning call (`_bound`)."""
         nonlocal pending, in_a_row
-        if not replan or in_a_row or not all(reason in REPLANNED for reason in reasons):
+        if not all(reason in REPLANNED for reason in reasons):
+            return False
+        if guide is not None:
+            if not guide.correct():
+                return False
+            pending = reasons[0]
+            return True
+        if not replan or in_a_row:
             return False
         no_call.append((step, reasons[0]))
         pending, in_a_row = reasons[0], True
@@ -1330,12 +1363,15 @@ async def run_tool_research(
         # The earlier reads never cost a step its prompt: the prompt with them, and only when it
         # does not fit, the prompt without them (at most one more count, never started once the
         # stage's time is spent). With none, the one prompt as before.
+        site_section = guide.names_section(observations) if guide is not None else ""
+        corrections = guide.corrections_section(observations) if guide is not None else ""
         candidates = [
             build_plan_messages(
                 searched=searched, catalogue=offered, observations=observations, hits=held,
                 searches=searches,
                 splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
                 earlier=shown, reads_per_step=per_step, no_call=no_call,
+                site_names=site_section, corrections=corrections,
             )
             for shown in ((earlier, ()) if earlier else ((),))
         ]
@@ -1391,6 +1427,8 @@ async def run_tool_research(
             step_span.set_attribute("rag.tool_step_action", action.kind)
             if action.kind == "malformed":
                 malformed: ToolStopReason = "plan_length" if retried and plan_cut(reply) else "malformed_reply"
+                if guide is not None and malformed in REPLANNED:
+                    guide.refused(step, None, None, malformed)
                 if _planned_again(step, (malformed,)):
                     continue
                 return _finish(malformed)
@@ -1407,19 +1445,23 @@ async def run_tool_research(
                         and settings.zos_names_unlisted("datasets"))
             holding = (held_text(searched, held, observations)
                        if unlisted or any(name in JOB_TOOLS for name in catalogue) else [])
+            # What the prompt of this step showed of the site's names is named.
+            naming = [*holding, site_section, corrections]
             admitted: list[_Read] = []
             turned_down: list[ToolStopReason] = []
             ahead: dict[str, int] = {}
             for asked_for in named:
                 checked = validated_target(asked_for, catalogue, splunk_offers, gitlab_schemas)
                 refusal: ToolStopReason | None
+                unnamed = False
                 if isinstance(checked, str):
                     refusal = checked
                 else:
                     tool, target = checked
                     source = SOURCE_TOOLS[tool]
-                    if (tool in JOB_TOOLS and not job_named(tool, target, holding)) or (
-                            unlisted and tool in DATASET_TOOLS and not dataset_named(target, holding)):
+                    unnamed = (tool in JOB_TOOLS and not job_named(tool, target, holding)) or (
+                        unlisted and tool in DATASET_TOOLS and not dataset_named(target, naming))
+                    if unnamed:
                         refusal = "invalid_arguments"
                     elif SOURCES[source].lane == "search":
                         refusal = screen_followup_query(
@@ -1442,9 +1484,11 @@ async def run_tool_research(
                         admitted.append(_Read(tool, target, source, calls.get(source, 0) + ahead[source]))
                 if refusal is not None:
                     turned_down.append(refusal)
-                    if per_step > 1 or replan:
+                    if per_step > 1 or replan or guide is not None:
                         refused.append((step, refusal))
                         note_refused(step, refusal)
+                    if guide is not None and refusal in REPLANNED:
+                        guide.refused(step, asked_for.tool, asked_for.args, refusal, unnamed=unnamed)
             if per_step > 1:
                 step_span.set_attribute("rag.tool_step_reads", len(named))
                 if turned_down:
@@ -1502,7 +1546,10 @@ async def run_tool_research(
                         })
                 else:
                     asked.add((one.tool, one.target))
-                    calls[one.source] += 1
+                    if guide is not None and guide.unsent(result):
+                        unsent += 1
+                    else:
+                        calls[one.source] += 1
                     observations.append(result)
                     if solo:
                         step_span.set_attributes(

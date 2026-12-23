@@ -1405,7 +1405,7 @@ async def _attach_tool_research(
         for key, value in ledger.search_timings.items():
             timings[key] = timings.get(key, 0) + value
         core_input.timings = timings
-    if ledger.observations:
+    if ledger.observations or ledger.site is not None:
         owner.live_read = True
 
 

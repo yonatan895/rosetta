@@ -41,6 +41,9 @@
   source and a dead source" at the end of this record (S14 to S16).
   **Amended 2026-12-23 (maintainer):** "Amendment: an incomplete read is no proof" at the
   end of this record (S19).
+  **Proposed amendment 2026-12-23 (pending the maintainer):** "Proposed amendment: the
+  site's names and corrections for the planner" at the end of this record (S20 to S24); D3's
+  "The model is never shown the allowlist" would no longer hold with its key on.
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -2252,3 +2255,77 @@ The build's own, no ruling:
   the qualification would have to cover both.
 - A check of the finished answer for "none" or "all": not built. No reliable test
   tells a claim about the site from one about the manuals.
+
+## Proposed amendment: the site's names and corrections for the planner
+
+- **Status:** proposed 2026-12-23, pending the maintainer, every text included.
+  Built behind `TOOL_RESEARCH_GUIDANCE_ENABLED` (default false). Unset or
+  false, nothing of this section applies: every prompt, request, answer, stop
+  and record is byte for byte as before.
+- **Why:** from live use: asked for a parmlib member, the planner read a
+  library the manuals name instead of the site's own, was told only that the
+  read was refused, and could not recover. It cannot name what nothing
+  names, and D3 kept the site's names from it.
+
+### Sentences this amendment changes
+
+With the key on, and no others:
+
+- D3, "The model is never shown the allowlist", and the same sentence of the
+  member-listing amendment: the planner and the answer are shown the entries
+  that fit (S20). The rejected alternative "showing the model the dataset
+  allowlist" was rejected because it turns an exact-name read into
+  enumeration. That does not follow here: the entries are the operator's own
+  configuration, not something z/OS was asked for; at most eight that fit
+  are shown, to a caller whose groups permit z/OS and to nobody else; and a name
+  shown permits nothing, since the bridge and the security product decide each
+  read as before.
+- D2, a refused call counts under its source's ceiling: not for S22's.
+- The replan amendment's R2, R3 and R5's prompt lines: S21 and S22 stand in
+  their place, so `TOOL_RESEARCH_REPLAN_ENABLED` has no effect while this key is
+  true. When this key becomes the default, that one is retired.
+
+### Decisions (proposed)
+
+- **S20. The site's names.** The names come from the bridge's own two lists
+  (`ZOS_READ_LIBRARY_ALLOWLIST`, then `ZOS_READ_DATASET_ALLOWLIST`), so there is
+  no second list to keep in step. A name fits when it shares the last
+  qualifier or the member of a read the turn tried, or when the query names one
+  of its qualifiers or its member. The planner sees at most eight, in the
+  site's order, how many more fit, and that a name shown counts as named.
+  Where the security product alone decides there is no list and no name is
+  shown.
+- **S21. What was wrong.** A request that brought nothing is stated with one
+  fixed text of its kind (a wildcard, no exact name, a library without a
+  member, not on the list, not found, held) and at most three close names of
+  the site's lists: the same member in a library with that qualifier. No close
+  name is given while the bridge holds new names. Nothing else of the
+  model's reply is repeated.
+- **S22. Corrections.** A step that made no call for a reason in R1, and a
+  request its source refused before anything was sent, each take one of the
+  turn's three corrections: the loop goes on, and the request takes no place
+  under its source's ceiling. It still counts in the total of 12. After the
+  third, both are as before this section. No bound of D2 moves.
+- **S23. The answer.** When a data set read brought nothing and no other read
+  of the turn brought that member, the answer prompt names the site's fitting
+  names as configuration, not evidence, and forbids a manual's example as the
+  site's own. The agent writes the same names as one paragraph after the
+  ledger. Such a turn stays out of the feedback store.
+- **S24. No new guess.** The bridge's hold on refused names, its logon stop
+  and the exact-name rule (`dataset_named`) are unchanged, and no request is
+  made that the planner did not ask for.
+
+### Guarantees
+
+- No permission widens: the bridge still answers for every name, and no text
+  here is an input of its check.
+- A caller without the z/OS groups has no z/OS tool in the catalogue, and the
+  names are read only for a catalogue that holds one.
+- The loop ends: at most three corrections, inside `MAX_PLANNING_CALLS`, the
+  stage budget and `MAX_SOURCE_CALLS`.
+- No name of the lists is logged.
+
+### Not part of this amendment
+
+A search by pattern, a site file of roles and systems, and any default change.
+A model that is to run with the key on needs its own qualification run (D8).

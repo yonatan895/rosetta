@@ -57,6 +57,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "tool_research_plan_max_tokens", "tool_research_plan_effort", "llm_tools", "llm_modes",
     "tool_research_earlier_reads_enabled", "tool_research_earlier_reads_max",
     "tool_research_reads_per_step", "tool_research_replan_enabled",
+    "tool_research_guidance_enabled", "tool_research_listed_libraries", "tool_research_listed_datasets",
     "tool_research_max_splunk_calls", "tool_research_max_gitlab_calls",
     "zowe_mcp_enabled", "zowe_mcp_max_bytes", "zowe_mcp_dry_run", "zowe_mcp_security_product_decides",
     # Whose turns may use a live source: they decide what such a turn read.

@@ -712,6 +712,8 @@ async def _prepare_prompt(
     if input_data.tool_ledger is not None:
         if input_data.tool_ledger.observations:
             mode_kw = {**mode_kw, "zos": input_data.tool_ledger.observations}
+        if input_data.tool_ledger.site is not None:
+            mode_kw = {**mode_kw, "site_note": input_data.tool_ledger.site.statement()}
     elif input_data.zos is not None:
         mode_kw = {**mode_kw, "zos": input_data.zos}
     max_context = (

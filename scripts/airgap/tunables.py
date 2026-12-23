@@ -742,6 +742,17 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout",
             exit_evidence="a tool-qualification run with it on and the maintainer's acceptance of the ADR-0017 stop-rule amendment text",
             review_by="2027-02-01"),
+    Tunable("TOOL_RESEARCH_GUIDANCE_ENABLED", "bool", False, _AGENT, "measured",
+            "The tool-research planner is shown the names of ZOS_READ_LIBRARY_ALLOWLIST and "
+            "ZOS_READ_DATASET_ALLOWLIST that fit the question (users of ZOS_TOOL_GROUPS only), and for a "
+            "request that brought nothing what was wrong and the close names. Up to three requests of a "
+            "turn that were refused before anything was sent cost no read, and an answer whose z/OS read "
+            "failed names what the lists offer. No existing key does this: TOOL_RESEARCH_REPLAN_ENABLED only "
+            "plans once more, and has no effect while this is true (docs/deploy.md#tool-research-guidance).",
+            lifecycle="rollout",
+            exit_evidence="a tool-qualification run with it on and the maintainer's approval of its texts and of "
+                          "the ADR-0017 amendment",
+            review_by="2027-02-01"),
     Tunable("TOOL_RESEARCH_READS_PER_STEP", "int", 1, _AGENT, "measured",
             "Reads one tool-research planning reply may name. Above 1 the planning prompt offers a "
             "second reply form and the reads of a step run at the same time; 1 is one read per "

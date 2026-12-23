@@ -4112,6 +4112,29 @@ answer reserve; the trap screen's refusal and every bound still end the turn
 [qualification](eval.md#tool-research-qualification) with the key off and with it on and
 compare. Turn it off: remove the line and re-run `airgap:deploy`.
 
+<a id="tool-research-guidance"></a>
+**The tool-research planner is told the site's z/OS names and what was wrong with a request.** Off by
+default. One optional `airgap.env` key, a measured [site tunable](#site-tunables) of the agent:
+`TOOL_RESEARCH_GUIDANCE_ENABLED` (`true`/`false`). Unset renders no variable and every prompt is
+unchanged. With it on:
+
+- The planner sees the names of `ZOS_READ_LIBRARY_ALLOWLIST` and `ZOS_READ_DATASET_ALLOWLIST` that fit
+  the question, at most eight, in your order. Only a member of `ZOS_TOOL_GROUPS` gets them. There is no
+  second list to keep. Put the library the system searches first, first.
+- After a wildcard, a name off the lists or a member that does not exist it is told exactly that, with up
+  to three close names, and goes on. Three such requests a turn that sent nothing to z/OS cost no read;
+  a member that was not found does. To try several libraries, raise `TOOL_RESEARCH_MAX_ZOS_CALLS` (2 by default).
+- An answer whose z/OS read failed names what the lists offer.
+- What may be read does not change: the bridge and the security product decide each read.
+- With `ZOS_READ_DATASET_ALLOWLIST=security-product` there is no list, so no name is shown; the texts and
+  the corrections work.
+
+The names then stand in the agent pod's environment, as they do in the bridge's, and in the prompts sent to
+the model. `TOOL_RESEARCH_REPLAN_ENABLED` has no effect while this is on. Before switching it on, run the
+[qualification](eval.md#tool-research-qualification) with it off and on. To test it, ask for a member that is
+only in your own library, naming the kind of library alone ("prog00 from parmlib"). Turn it off: remove
+the line and re-run `airgap:deploy`.
+
 <a id="tool-research-plan-effort"></a>
 **The reasoning effort of tool-research planning.** One optional `airgap.env` key, a measured
 [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_PLAN_EFFORT` (`lowest`, `low`,
