@@ -1035,9 +1035,24 @@ def _argo_run(tree, *env, script="deploy.sh"):
     digests = _load_all(tree)
     (tree[0] / "registry" / f"reg.internal_rosetta-charts_{IMAGE_SHA}.raw").write_bytes(charts)
     _write_pods(tree, digests)
+    # The front end's workload, as the agent's: two containers, each on its loaded image.
+    front = {"openwebui": ("openwebui", "reg.internal/rosetta-openwebui", "v0.13.4-slim"),
+             "openwebui_proxy": ("proxy", "reg.internal/nginxinc/nginx-unprivileged", "1.30.6-alpine")}
+    pods = json.loads((tree[0] / "pods.json").read_text())["items"]
+    added = json.loads(re.sub("rag-agent|agent-", lambda m: {"rag-agent": "rag-openwebui", "agent-": "front-"}[m[0]], json.dumps(
+        [item for item in pods if item["metadata"]["name"] in ("rag-agent", "agent-rs", "agent-0")])))
+    for role, (_, repo, tag) in front.items():
+        (tree[0] / "registry" / f"{repo.replace('/', '_')}_{tag}.raw").write_bytes(_image_manifest(role))
+    containers = [{"name": name, "image": f"{repo}:tag"} for name, repo, _ in front.values()]
+    added[0]["spec"]["template"]["spec"] = added[2]["spec"] = {"containers": containers}
+    added[2]["status"]["containerStatuses"] = [
+        {"name": name, "imageID": f"{repo}@{_digest_of(_image_manifest(role))}"} for role, (name, repo, _) in front.items()]
+    (tree[0] / "pods.json").write_text(json.dumps({"items": pods + added}))
     write_git_identity_stub(tree[0], IMAGE_SHA)
     facts = [f"sha: {IMAGE_SHA}", f"chart_sha256: {sha256_bytes(_chart(tree).read_bytes())}",
-             *(f"{role}_config_digest: {_config_of(role)}" for role in (*ROLE_REFS, "charts")),
+             *(f"{role}_config_digest: {_config_of(role)}" for role in (*ROLE_REFS, *front, "charts")),
+             *(f"{role}: {pin}@{sha}" for role, (_, repo, _) in front.items() for pin, sha in re.findall(
+                 rf"(?m)^(\S+/{repo.split('/')[-1]}):\S+\s+(\S+)$", (tree[0] / "images.txt").read_text())),
              f"charts_digest: {_digest_of(charts)}"]
     write_signed_manifest(tree[0] / "dist", "\n".join(facts) + "\n")
     answer = tree[0] / "argo_answer.py"
@@ -1046,12 +1061,33 @@ def _argo_run(tree, *env, script="deploy.sh"):
                 script=script), _digest_of(charts)
 
 
+# Every place that asks whose object a live one is, by the stub input that answers it.
+_LABEL_READERS = ("OWNERSHIP_FILE", "SM_FILE", "ROUTES_FILE", "OWUI_ROUTE_LIVE_FILE")
+
+
+def _labelled(tree, reader, tracked="ns_rosetta"):
+    """The environment in which that reader finds an object with Argo CD's label."""
+    labels = {"app.kubernetes.io/instance": tracked}
+    if reader == "OWNERSHIP_FILE":
+        return [(reader, _policy_inventory(tree, labels=labels))]
+    if reader == "SM_FILE":
+        return [(reader, _write_json(tree, "sm.json", {"apiVersion": "monitoring.coreos.com/v1", "kind": "ServiceMonitor",
+                                                       "metadata": {"name": "rag-agent", "namespace": "ns", "labels": labels}}))]
+    route = _owui_route()
+    route["metadata"]["labels"] = labels
+    return [(reader, _route_list(tree, route) if reader == "ROUTES_FILE" else _write_json(tree, "live-route.json", route))]
+
+
 def test_with_a_project_argo_cd_gets_what_helm_would_have_rendered(tree):
     """ADR-0016: one Application at the verified charts digest, no Helm release, and its two sources
-    render, through Helm's own flags of the same meaning, the bytes deploy checked."""
+    render, through Helm's own flags of the same meaning, the bytes deploy checked. The live objects
+    carry Argo CD's label, as after its first sync, wherever a check reads them."""
     extra = _values(tree, "podAnnotations:\n  note: 'kept'\n")
-    r, digest = _argo_run(tree, ("QDRANT_EXTRA_VALUES", extra), ("CI_REHEARSAL", "1"), ("PULL_SECRET", "registry-pull"))
+    r, digest = _owui_deploy(tree, *(pair for reader in _LABEL_READERS for pair in _labelled(tree, reader)),
+                             ("QDRANT_EXTRA_VALUES", extra), ("CI_REHEARSAL", "1"), ("PULL_SECRET", "registry-pull"), run=_argo_run)
     assert r.returncode == 0, r.stderr
+    assert "Route rag-openwebui verified" in r.stdout and "docs Pipe installed" in r.stdout
+    assert "ServiceMonitor" in (tree[0] / "dist/app-disabled-cleanup.json").read_text()
     log = _helm_log(tree)
     assert "upgrade\n" not in log and "apply\n-f\ndist/argocd-application.json" in log
     app = json.loads((tree[0] / "dist/argocd-application.json").read_text())
@@ -1096,9 +1132,10 @@ _OURS = {"destination": {"namespace": "ns"}, "sources": [{"path": "charts/qdrant
     ((("ARGO_BEFORE", json.dumps({"spec": {"source": {"path": "other"}}})),), "deploys something else"),
     ((("ARGO_BEFORE", json.dumps({"spec": _OURS, "status": {"operationState": {"phase": "Running"}}})),), "still running a sync"),
     ((("QDRANT_OPERATOR_SECRET_ENABLED", "false"),), "E_ARGOCD_KEYS"),
-], ids=["unreadable", "foreign", "running", "chart-makes-keys"])
+    ("ns_other", "deployed by Argo CD"),  # another Application's object
+], ids=["unreadable", "foreign", "running", "chart-makes-keys", "foreign-object"])
 def test_a_namespace_argo_cd_cannot_deploy_is_refused_before_any_change(tree, env, message):
-    r, _ = _argo_run(tree, *env)
+    r, _ = _argo_run(tree, *(_labelled(tree, "OWNERSHIP_FILE", env) if isinstance(env, str) else env))
     assert r.returncode != 0
     assert message in r.stderr
     assert _mutations_before_refusal(tree) == [] and "apply" not in _helm_log(tree).split()
@@ -1111,12 +1148,14 @@ def test_a_project_without_a_packed_release_is_refused_before_any_change(tree):
     assert _mutations_before_refusal(tree) == [] and "apply" not in _helm_log(tree).split()
 
 
-def test_helm_refuses_the_objects_argo_cd_deploys(tree):
+@pytest.mark.parametrize("reader", _LABEL_READERS)
+def test_helm_refuses_the_objects_argo_cd_deploys(tree, reader):
     """Two writers: a deploy that lost ARGOCD_PROJECT must not take the release over."""
-    r = _run(tree, ("OWNERSHIP_FILE", _policy_inventory(tree, labels={"app.kubernetes.io/instance": "ns_rosetta"})))
+    r = _owui_deploy(tree, *_labelled(tree, reader))
     assert r.returncode != 0
-    assert "deployed by Argo CD" in r.stderr
-    assert _mutations_before_refusal(tree) == []
+    assert "Route exposure preflight refused" in r.stderr if reader == "ROUTES_FILE" else "deployed by Argo CD" in r.stderr
+    if reader != "OWUI_ROUTE_LIVE_FILE":  # read after the release
+        assert _mutations_before_refusal(tree) == []
 
 
 def test_rendered_manifest_substituted_and_written(tree):
@@ -1753,7 +1792,7 @@ def _owui_route(*, host=OWUI_HOST, **kw):
     return route
 
 
-def _owui_deploy(tree, *extra, live=None, admin_key=True, pipe_text=OWUI_PIPE):
+def _owui_deploy(tree, *extra, live=None, admin_key=True, pipe_text=OWUI_PIPE, run=None):
     root = tree[0]
     set_openwebui_pin(root, GOOD_PIN)
     pipe = root / "charts" / "rosetta" / "files" / "openwebui" / "docs_pipe.py"
@@ -1762,7 +1801,7 @@ def _owui_deploy(tree, *extra, live=None, admin_key=True, pipe_text=OWUI_PIPE):
            ("OWUI_EXEC_STDIN", str(root / "exec-stdin.txt")), ("FAKE_STATEMENT_B64", b64(GROUP_STATEMENT))]
     if admin_key:
         env.append(("OWUI_ADMIN_KEY_B64", b64(OWUI_ADMIN_KEY)))
-    return _run(tree, *env, *extra)
+    return (run or _run)(tree, *env, *extra)
 
 
 def test_openwebui_enabled_deploy_renders_verifies_and_installs_the_pipe(tree):

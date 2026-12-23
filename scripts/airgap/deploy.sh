@@ -130,7 +130,7 @@ with_qdrant_overrides release deploy_qdrant_release
 # the inputs of the two Helm commands; the charts are the artifact whose registry digest was verified.
 argocd_sync() {
     _as_charts=${IMAGE_DIGEST_CHARTS:-digest-verified-by-a-real-deploy}
-    export INTERNAL_REGISTRY NAMESPACE QDRANT_RELEASE ARGOCD_PROJECT
+    export INTERNAL_REGISTRY NAMESPACE QDRANT_RELEASE
     with_qdrant_overrides release python3 -I scripts/airgap/argocd_application.py build \
         dist/rosetta-release-values.yaml "$_as_charts" "$IMAGE_SHA-$(date -u +%s)" > dist/argocd-application.json ||
         die "cannot write the Argo CD Application"

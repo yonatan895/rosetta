@@ -904,6 +904,7 @@ the deploy goes away. Unset, nothing differs: the same Helm commands and no new 
   stop: with one, a deletion can take the objects with it.
 
   ```sh
+  : "${NAMESPACE:?set it as in airgap.env}" "${QDRANT_RELEASE:?set it as in airgap.env}"
   K="oc -n $NAMESPACE"; mine="app.kubernetes.io/instance=${NAMESPACE}_rosetta"
   kinds=networkpolicy,service,configmap,serviceaccount,persistentvolumeclaim,deployment,statefulset,cronjob,poddisruptionbudget,route
   $K get applications.argoproj.io/rosetta -o 'jsonpath={.metadata.finalizers}'
@@ -922,7 +923,7 @@ the deploy goes away. Unset, nothing differs: the same Helm commands and no new 
 Questions for the platform team before the first use: does the instance watch Applications in this namespace,
 and under which project; does the project allow `oci://` sources from the site registry, and with which credential
 and CA; does it add automated sync, self-heal or a finalizer; may its ServiceAccount in the namespace update and
-delete every kind the charts render; who else may edit Applications there.
+delete every kind the charts render; who else may edit Applications there; does it track objects by label.
 
 The published-bundle Kind lifecycle lane uses the same chart and values
 mapper for A/A/B/failed rollout/recovery A/B/redeploy A. It checks admitted

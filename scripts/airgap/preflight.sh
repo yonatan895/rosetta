@@ -65,6 +65,7 @@ resolve_qdrant_release_inputs() {
     QDRANT_EXTRA_VALUES=${QDRANT_EXTRA_VALUES:-}
     QDRANT_OPERATOR_SECRET_ENABLED=$(bool_flag QDRANT_OPERATOR_SECRET_ENABLED false)
     [ -n "${ARGOCD_PROJECT:-}" ] || return 0
+    export ARGOCD_PROJECT  # for the programs: check_app_ownership.py, argocd_application.py
     # Argo CD applies this release (ADR-0016). It renders without the cluster, so the chart must make no key.
     check_value_syntax ARGOCD_PROJECT '[a-z0-9]([-a-z0-9.]*[a-z0-9])?' "the name of an Argo CD project"
     [ "$QDRANT_OPERATOR_SECRET_ENABLED" = "true" ] ||
@@ -290,7 +291,7 @@ preflight_cluster_state() {
     # controller's. Nothing here locks: the operator must serialize deployments in the namespace.
     if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         $KC -n "$NAMESPACE" get -f "$_pf_dir/agent-rendered.yaml" --ignore-not-found -o json > "$_pf_dir/app-existing.json"
-        python3 scripts/airgap/check_app_ownership.py "$NAMESPACE" ${ARGOCD_PROJECT:+--argocd} < "$_pf_dir/app-existing.json"
+        python3 scripts/airgap/check_app_ownership.py "$NAMESPACE" < "$_pf_dir/app-existing.json"
 
         # Objects omitted from the first Helm release never enter its history: inspect the
         # fixed legacy inventory; failed discovery or reads stop the deploy.

@@ -3,8 +3,10 @@
 
 Input: kubectl get -f <rendered app> --ignore-not-found -o json, never Secrets; empty stdout means
 no objects, so the caller must reject a failed kubectl first, and must serialize app operations in
-its namespace. Only the fixed first-party inventory can be adopted from the old renderer."""
+its namespace. Only the fixed first-party inventory can be adopted from the old renderer. Reads
+ARGOCD_PROJECT: with it, this namespace's own Application is the owner every caller expects."""
 import json
+import os
 import re
 import sys
 
@@ -86,7 +88,7 @@ ALLOWED = {
 }
 
 
-def check(document, namespace, disabled=False, argocd=False):
+def check(document, namespace, disabled=False):
     if not isinstance(document, dict):
         raise ValueError('invalid resource inventory')
     items = document.get('items') if document.get('kind') == 'List' else [document]
@@ -115,7 +117,7 @@ def check(document, namespace, disabled=False, argocd=False):
             raise Refused('application resource has another deployment manager', item)
         # Argo CD writes <namespace>_<Application> here; no Helm release name can hold a "_".
         tracked = labels.get('app.kubernetes.io/instance', '')
-        if '_' in tracked and not (argocd and tracked == f'{namespace}_rosetta'):
+        if '_' in tracked and not (os.environ.get('ARGOCD_PROJECT') and tracked == f'{namespace}_rosetta'):
             raise Refused('application resource is deployed by Argo CD, not by this deploy '
                           '(ARGOCD_PROJECT and the way back: docs/deploy.md#argo-cd)', item)
         if meta.get('ownerReferences'):
@@ -127,7 +129,7 @@ if __name__ == '__main__':
         raw = sys.stdin.read()
         document = json.loads(raw) if raw.strip() else {'kind': 'List', 'items': []}
         disabled = sys.argv[2:] == ['--disabled']
-        check(document, sys.argv[1], disabled=disabled, argocd=sys.argv[2:] == ['--argocd'])
+        check(document, sys.argv[1], disabled=disabled)
         if disabled:
             # Emit only deletion identities, never PodSpec/configuration data.
             items = document['items'] if document.get('kind') == 'List' else [document]

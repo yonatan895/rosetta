@@ -816,7 +816,7 @@ credential, and the operator's own Qdrant key Secret. It was not OpenShift.
 | Application deleted | Nothing else changes; the next deploy makes it again |
 | Application deleted with cascade | Every workload is removed; all volumes and the Qdrant key Secret stay; the next deploy restores service |
 | Namespace installed by Helm | Moved with the same volumes and keys; every workload restarted once |
-| Ingest, generation list, Pipe and prompts | Work, and leave the Application in sync |
+| Ingest, generation list; Pipe and prompts (in the trial only) | Work, and leave the Application in sync |
 | Disposing of an old generation | The agent is stopped and restored; Argo CD does not interfere |
 | Application pointed at another release's charts | `prove.sh` refuses; the next deploy sets it back |
 | Wrong project; no registry credential | The deploy fails within a minute, with Argo CD's own reason |
