@@ -3430,3 +3430,29 @@ Nothing is removed from the extension surface.
   (`python3 -I scripts/gap_codeowners.py refresh` after the import).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 Answers survive a deploy, passages survive a failed model, and two wrong settings are refused
+
+- **A deploy lets running answers finish.** A stopped agent pod may now take the longest turn plus 30 s (300 s as shipped)
+  and refuses nothing in its first 5 s. **A deploy may therefore wait:** it ends when the old pods are gone, and says so.
+  In a full namespace quota each new pod starts after an old one, and the deploy goes on waiting while that
+  moves ([deploy](deploy.md#agent-shutdown)). The first deploy of this release still cuts answers after 30 s, because the
+  old pods keep their old limit.
+- **A slow endpoint no longer takes the agent out of service.** The readiness probe waits 12 s instead of 1 s, and
+  `/healthz` answers within 11 s (`503 health_timeout`). An endpoint that is away still makes the pods unready, and never
+  restarts them ([readiness time](agent.md#readiness-time)).
+- **When the model fails, the passages stay.** Under the unchanged error text the chat now shows "No answer was completed.
+  These passages were found for your question:", the citations and the passages as sources. Live readings are not in it.
+  An API client finds them as `supplied_evidence` in the same error frame
+  ([passages of a failed answer](agent.md#passages-of-a-failed-answer)).
+- **A window that its reserves fill is refused** by `airgap:validate`, the deploy and the agent's start, for every model,
+  with the numbers. No setting that answers questions today is refused; a tight one gets a notice
+  ([window](deploy.md#window-reserves)).
+- **An unknown key in `airgap.env` stops `airgap:validate` and `airgap:deploy`** with `E_UNKNOWN_KEY`, its name and the
+  nearest known keys. Run `airgap:validate` before the upgrade: a line that has been misspelt for long shows up now.
+  Variables of other programs and helpers of the file itself pass with a notice ([rules](deploy.md#unknown-keys)).
+- No key is added, and nothing is ingested again. To go back, deploy the release before from its own workspace: everything
+  above goes with it, and nothing stored has to be undone. That release does not wait for these pods, which may finish
+  answers for 5 minutes more: if its rollout, smoke test or `airgap:prove` fails in that time, run it again.
+
+Nothing is removed from the extension surface.

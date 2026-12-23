@@ -28,6 +28,7 @@ resolve_splunk_gateway
 resolve_gitlab_gateway
 resolve_zos_read
 refuse_unknown_zos_keys
+refuse_unknown_keys
 resolve_tool_research
 require_image_sha
 MANIFEST=$(find_manifest)

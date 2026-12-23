@@ -456,11 +456,41 @@ def _validate_tree(tmp_path):
     install_rendering_helm(tmp_path)
 
 
-def test_validate_runs_config_check_as_non_fatal_warning(tmp_path):
-    """An unknown-key typo emits a WARNING with its suggestion without failing validate.sh."""
+def test_an_unknown_key_stops_and_a_name_that_may_stand_does_not(tmp_path):
+    from scripts.airgap.config_tool import unknown_keys
+
+    env_file = tmp_path / "airgap.env"
+    env_file.write_text("""\
+export REQUEST_DEADLIN_S=20  # NOT_A_KEY=1
+GITLAB_TOOL_GROPUS='docs'
+QQ_XX_ZZ=1
+SITE_HOST=reg.internal
+INTERNAL_REGISTRY=$SITE_HOST/rag
+LLM_EXTRA_BODY="{
+INSIDE_A_VALUE=1
+}"
+UI_ENABLED=
+LEFT_EMPTY=
+note=mine
+KUBECONFIG=/home/op/config
+HTTPS_PROXY=http://proxy
+INGEST_JOB_DEADLINE_S=5
+CI_REHEARSAL=
+""", encoding="utf-8")
+    unknown, standing = unknown_keys(env_file)
+    assert [message.partition(" or ")[0] for message in unknown.values()] == [
+        "unknown key GITLAB_TOOL_GROPUS (did you mean GITLAB_TOOL_GROUPS",
+        "unknown key QQ_XX_ZZ",
+        "unknown key REQUEST_DEADLIN_S (did you mean REQUEST_DEADLINE_S"]
+    # Read in the file itself, empty, lower case, another program's, a script's own variable.
+    assert set(standing) == {"SITE_HOST", "LEFT_EMPTY", "note", "KUBECONFIG", "HTTPS_PROXY", "INGEST_JOB_DEADLINE_S"}
+
+
+@pytest.mark.parametrize(("line", "stops"), [("EMBED_MODLE=typo-value", True), ("KUBECONFIG=typo-value", False)])
+def test_validate_refuses_an_unknown_key_and_only_reports_one_that_may_stand(tmp_path, line, stops):
     _validate_tree(tmp_path)
     env_file = tmp_path / "typo.env"
-    env_file.write_text("EMBED_MODLE=typo-value\n", encoding="utf-8")
+    env_file.write_text(f"{line}\n", encoding="utf-8")
     env = {
         "PATH": system_path(tmp_path / "bin"),
         "AIRGAP_DRYRUN": "1",
@@ -480,11 +510,10 @@ def test_validate_runs_config_check_as_non_fatal_warning(tmp_path):
     }
     connected_checkout(env, set())
     r = run_sh(tmp_path / "scripts" / "airgap" / "validate.sh", env, tmp_path)
-    assert r.returncode == 0, r.stderr
     combined = r.stdout + r.stderr
-    assert "WARNING:" in combined
-    assert "EMBED_MODLE" in combined
-    assert "EMBED_MODEL" in combined
+    assert (r.returncode != 0) is stops, combined
+    assert ("E_UNKNOWN_KEY" in r.stderr) is stops and line.partition("=")[0] in combined
+    assert not stops or "EMBED_MODEL" in r.stderr
     assert "typo-value" not in combined
 
 

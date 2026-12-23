@@ -478,6 +478,14 @@ def test_a_list_the_deployment_does_not_render_stops_the_start(change):
         other_model_settings(Settings(_env_file=None, llm_model_id="m0", llm_models=json.dumps(document)))
 
 
+def test_a_later_model_whose_window_its_reserves_fill_stops_the_start(monkeypatch, gateway):
+    document = json.loads(catalogue_env(0, 1)["LLM_MODELS"])
+    document["models"][0]["settings"].update(LLM_MAX_MODEL_LEN="2048", CHAT_COMPACT_AT_TOKENS="0")
+    with (pytest.raises(RuntimeError, match="^model m1: LLM_MAX_MODEL_LEN is 2048, and the reserves leave no room"),
+          agent(monkeypatch, gateway, 0, 1, LLM_MODELS=json.dumps(document))):
+        pass
+
+
 def test_a_full_model_queues_its_own_requests_and_holds_no_slot_of_another(
     monkeypatch, gateway, servable_representation_gate
 ):

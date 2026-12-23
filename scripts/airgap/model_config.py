@@ -2004,6 +2004,52 @@ def require_chat_compact_fits(values: Mapping[str, str]) -> None:
             f"the larger thinking reserve and a margin of {TOKEN_SAFETY_MARGIN} tokens")
 
 
+# Below this room for its prompt a model still answers, from few passages or none on a long question.
+ANSWER_ROOM_LOW = 7000
+
+
+def _answer_room(values: Mapping[str, str]) -> tuple[dict[str, int], int, int]:
+    """The window keys as they count, and the tokens they leave the prompt of a simple and of a
+    complex question."""
+    held = {name: int(values.get(name, "") or default) for name, default in CHAT_COMPACT_WINDOW_DEFAULTS.items()}
+    left = held["LLM_MAX_MODEL_LEN"] - held["LLM_RESERVED_OUTPUT_TOKENS"] - TOKEN_SAFETY_MARGIN
+    return (held, left - held["LLM_THINKING_RESERVE_TOKENS_SIMPLE"],
+            left - held["LLM_THINKING_RESERVE_TOKENS_COMPLEX"])
+
+
+def require_answer_window(values: Mapping[str, str]) -> None:
+    """The agent's start-up rule for a model's window (served_models.require_answer_window): with no
+    token left for any prompt every question is refused. Call it after the owners of the keys."""
+    held, simple, complex_ = _answer_room(values)
+    if values.get("LLM_MODEL_REASONING") and max(simple, complex_) <= 0:
+        raise ValueError(
+            f"LLM_MAX_MODEL_LEN is {held['LLM_MAX_MODEL_LEN']}, and the reserves leave no room in it for a "
+            f"question: LLM_RESERVED_OUTPUT_TOKENS {held['LLM_RESERVED_OUTPUT_TOKENS']}, "
+            f"LLM_THINKING_RESERVE_TOKENS_SIMPLE {held['LLM_THINKING_RESERVE_TOKENS_SIMPLE']}, "
+            f"LLM_THINKING_RESERVE_TOKENS_COMPLEX {held['LLM_THINKING_RESERVE_TOKENS_COMPLEX']} and a margin of "
+            f"{TOKEN_SAFETY_MARGIN}. Set LLM_MAX_MODEL_LEN to the window the model is served with, or lower "
+            "the reserves")
+
+
+def answer_window_notices(values: Mapping[str, str]) -> list[str]:
+    """One line for each model whose window answers, but badly; a refused one has none."""
+    lines = []
+    for name, own in (("", values), *other_model_values(values)):
+        _, simple, complex_ = _answer_room(own)
+        where = f"models.{name}: " if name else ""
+        if not own.get("LLM_MODEL_REASONING") or max(simple, complex_) <= 0:
+            continue
+        if min(simple, complex_) <= 0:
+            kind, key = (("simple", "LLM_THINKING_RESERVE_TOKENS_SIMPLE") if simple <= 0
+                         else ("complex", "LLM_THINKING_RESERVE_TOKENS_COMPLEX"))
+            lines.append(f"{where}LLM_MAX_MODEL_LEN leaves no room for a {kind} question, so each of them is "
+                         f"refused: raise it, or lower {key}")
+        elif min(simple, complex_) < ANSWER_ROOM_LOW:
+            lines.append(f"{where}LLM_MAX_MODEL_LEN leaves {min(simple, complex_)} tokens for the question, the "
+                         "chat and the passages: answers rest on few passages, and a long question is refused")
+    return lines
+
+
 def require_callers_keys_encrypted(values: Mapping[str, str]) -> None:
     """The agent's start-up rule for CALLER_MODEL_KEYS_ENABLED (config.Settings), restated word for
     word: a caller's key reaches the model gateway over TLS only. One address serves every model of
@@ -2281,6 +2327,7 @@ def require_every_model_starts(values: Mapping[str, str]) -> None:
             require_research_mode_starts(own)
             require_plan_effort_sent(own)
             require_chat_compact_fits(own)
+            require_answer_window(own)
         except ValueError as exc:
             raise ValueError(f"models.{name}: {exc}") from None
 
@@ -2319,11 +2366,14 @@ def main(argv: list[str] | None = None) -> int:
         require_plan_effort_sent(os.environ)
         require_callers_keys_encrypted(os.environ)
         require_chat_compact_fits(os.environ)
+        require_answer_window(os.environ)
         require_every_model_starts(os.environ)
         qdrant_sizing(os.environ)
         ingest_resources(os.environ)
         agent_resources(os.environ)
         if (said := smf_not_offered(os.environ)) is not None:
+            print(f"    Notice: {said}")
+        for said in answer_window_notices(os.environ):
             print(f"    Notice: {said}")
     except ValueError as exc:
         print(f"FAIL: {exc}", file=sys.stderr)

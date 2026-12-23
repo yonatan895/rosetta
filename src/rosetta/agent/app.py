@@ -172,6 +172,7 @@ from rosetta.agent.served_models import (
     ModelDiscovery,
     ServedModel,
     other_model_settings,
+    require_answer_window,
 )
 from rosetta.agent.serving import ServingGate, ServingGeneration
 from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
@@ -1766,6 +1767,7 @@ async def lifespan(_app: FastAPI):
     # Refuses to start on a model whose settings do not fit together.
     extra = other_model_settings(settings)
     served = [settings, *(model_settings for _, model_settings in extra.values())]
+    require_answer_window(served)
     for model_settings in served:
         model_settings.take_chats_of(max(item.chat_compact_at_tokens for item in served))
     for name, (_, model_settings) in extra.items():

@@ -433,6 +433,50 @@ def test_a_compact_threshold_the_pod_would_refuse_stops_validate_the_mapper_and_
         Settings(_env_file=None, chat_compact_at_tokens=most + 1)
 
 
+_MODEL = {"LLM_MODEL_REASONING": "m", "LLM_BASE_URL": "http://vllm:8000/v1"}
+
+
+@pytest.mark.parametrize(("env", "outcome"), [
+    ({"LLM_MAX_MODEL_LEN": "10880"}, "refused"),  # 2560 + 8192 + 128
+    ({"LLM_MAX_MODEL_LEN": "10881"}, "leaves 1 tokens for the question"),
+    ({"LLM_MAX_MODEL_LEN": "17880"}, None),
+    ({"LLM_MAX_MODEL_LEN": "16384", "LLM_THINKING_RESERVE_TOKENS_COMPLEX": "16384"},
+     "leaves no room for a complex question"),
+    ({"LLM_MAX_MODEL_LEN": "4096", "LLM_MODEL_REASONING": ""}, None),  # no model: nothing to answer with
+])
+def test_a_window_its_reserves_fill_stops_validate_the_mapper_config_check_and_the_start(env, outcome, tmp_path):
+    """One token of room is let through with a notice: a window that answers today is never refused."""
+    from scripts.airgap.config_tool import check_config
+
+    from rosetta.agent.served_models import require_answer_window
+
+    env = {**_MODEL, **env}
+    out = tmp_path / "values.yaml"
+    model = Settings(_env_file=None, llm_model_id="m1", **{key.lower(): value for key, value in env.items()})
+    checked = run_tool("model_config.py", env=env)
+    mapped = run_tool("map_values.py", "--without-ingest-job", "--out", str(out), env=env)
+    errors = check_config({"OPENWEBUI_ENABLED": "false", **env})[0]
+    if outcome == "refused":
+        numbers = ("LLM_MAX_MODEL_LEN is 10880, and the reserves leave no room in it for a question: "
+                   "LLM_RESERVED_OUTPUT_TOKENS 2560, LLM_THINKING_RESERVE_TOKENS_SIMPLE 8192, "
+                   "LLM_THINKING_RESERVE_TOKENS_COMPLEX 8192 and a margin of 128. Set LLM_MAX_MODEL_LEN to the "
+                   "window the model is served with, or lower the reserves")
+        assert checked.stderr == mapped.stderr == f"FAIL: {numbers}\n" and not out.exists()
+        assert numbers in errors
+        with pytest.raises(RuntimeError) as refused:
+            require_answer_window([model])
+        assert str(refused.value) == f"model m1: {numbers}"
+        other = {"id": "b", "label": "B", "settings": env}
+        several = run_tool("model_config.py", env={**_MODEL, tunables.MODELS_ENV: json.dumps(
+            {"keys": sorted(env), "models": [{**other, "id": "a", "settings": _MODEL}, other]})})
+        assert several.stderr == f"FAIL: models.b: {numbers}\n"
+    else:
+        assert checked.returncode == mapped.returncode == 0, checked.stderr + mapped.stderr
+        require_answer_window([model])
+        assert not [error for error in errors if "LLM_MAX_MODEL_LEN" in error]
+        assert (f"Notice: LLM_MAX_MODEL_LEN {outcome}" in checked.stdout) if outcome else "Notice" not in checked.stdout
+
+
 def test_unset_writes_no_values_and_no_environment(tmp_path):
     values, docs = render(tmp_path, {})
     assert "tunables" not in values and tunable_env(docs) == {}
@@ -466,6 +510,11 @@ def test_set_values_reach_exactly_the_declared_pods_and_change_nothing_else(pick
         for pod in tunables.PODS}
     for entry in SITE_KEYS:
         assert agent_reads(monkeypatch, entry, tunables.shown(chosen[entry.name])) == chosen[entry.name]
+    # A stopped agent pod outlives its longest turn, so TOOL_RESEARCH_DEADLINE_S moves these two
+    # (test_agent_pod_outlives_its_longest_turn holds their values).
+    for doc in (*docs, *plain):
+        if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "rag-agent":
+            del doc["spec"]["progressDeadlineSeconds"], doc["spec"]["template"]["spec"]["terminationGracePeriodSeconds"]
     assert without_tunables(docs) == plain
     # In name order after the pod's own entries, so a new key never moves an existing one.
     for doc in docs:

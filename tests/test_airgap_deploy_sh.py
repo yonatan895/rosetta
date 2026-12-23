@@ -465,9 +465,9 @@ def test_a_deploy_of_several_models_shows_each_ones_changes_and_checks_each_wind
     e comes first in it and is disabled."""
     done, seen = _models_run(
         tree, {"max_model_len": 262144},
-        models="models:\n  e: {model: model-e, window: 1024, label: E, enabled: false}\n"
-               "  b: {model: model-b, window: 262144, description: For long questions}\n  a: {model: model-a, window: 1024}\n"
-               "  d: {model: model-d, window: 4096}\n",
+        models="models:\n  e: {model: model-e, window: 20000, label: E, enabled: false}\n"
+               "  b: {model: model-b, window: 262144, description: For long questions}\n  a: {model: model-a, window: 20000}\n"
+               "  d: {model: model-d, window: 20000}\n",
         live_models=[{"id": "b", "label": "B", "settings": {"LLM_MODEL_REASONING": "model-b", "LLM_MAX_MODEL_LEN": "8192"}},
                      {"id": "c", "label": "C", "settings": {"LLM_MODEL_REASONING": "model-c", "LLM_MAX_MODEL_LEN": "8192"}}])
     shown = done.stdout[done.stdout.index("==> Model settings of this release\n"):].splitlines()
@@ -478,7 +478,7 @@ def test_a_deploy_of_several_models_shows_each_ones_changes_and_checks_each_wind
     assert shown[shown.index("    Against the running release:") + 1:][:6] == [
         "    LLM_MODEL_ID: a -> b",
         "    LLM_MAX_MODEL_LEN: 8192 -> 262144",
-        "    a: LLM_MAX_MODEL_LEN: 1048576 -> 1024",
+        "    a: LLM_MAX_MODEL_LEN: 1048576 -> 20000",
         "    a: LLM_ANSWER_OUTPUT_CEILING: 65536 -> (default)",
         "    d: a new model",
         "    c: no longer served; a chat that used it is told to choose another model",
@@ -486,7 +486,7 @@ def test_a_deploy_of_several_models_shows_each_ones_changes_and_checks_each_wind
     assert ("    Chats on the standard entries, which a answered, are answered by b; the entries of b's own go away"
             in shown)
     # One list for all three; the one too large window is refused by its model's name.
-    assert done.returncode == 1 and "models.a: LLM_MAX_MODEL_LEN is 1024, above the 512 tokens" in done.stderr
+    assert done.returncode == 1 and "models.a: LLM_MAX_MODEL_LEN is 20000, above the 512 tokens" in done.stderr
     assert "models.b" not in done.stderr and "models.d" not in done.stderr
     assert len(seen) == 1 and _mutations_before_refusal(tree) == []
 
@@ -4943,6 +4943,20 @@ def test_a_misspelt_zos_key_refuses_the_deploy(tree, source):
     assert ("E_ZOS_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN?): z/OS read keys "
             "must be exact") in r.stderr
     assert "upgrade" not in _helm_log(tree)
+
+
+def test_an_unknown_key_in_airgap_env_stops_the_deploy_before_any_change(tree):
+    """A retired key left empty and another program's variable go through: an older file still deploys."""
+    env_file = tree[0] / "airgap.env"
+    env_file.write_text("REQUEST_DEADLINE=canary-value\n")
+    refused = _run(tree, ("AIRGAP_ENV", str(env_file)))
+    assert refused.returncode != 0 and _mutations(tree) == []
+    assert "unknown key REQUEST_DEADLINE (did you mean REQUEST_DEADLINE_S" in refused.stderr
+    assert "E_UNKNOWN_KEY" in refused.stderr and "canary-value" not in refused.stdout + refused.stderr
+    env_file.write_text("UI_ENABLED=\nHELM_CACHE_HOME=/var/tmp/helm\n")
+    passed = _run(tree, ("AIRGAP_ENV", str(env_file)))
+    assert passed.returncode == 0, passed.stderr
+    assert "Notice: HELM_CACHE_HOME is not a key of this release" in passed.stdout
 
 
 _ZOS_GUARD_C = "z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c))"
