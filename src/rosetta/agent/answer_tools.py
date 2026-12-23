@@ -843,7 +843,7 @@ def build_plan_messages(
     corrections: str = "",
     site_map: str = "",
     view: PlanView | None = None,
-    observation_chars: int = PLAN_OBSERVATION_CHARS,
+    observation_chars: int | None = None,
     max_excerpts: int | None = None,
     excerpt_chars: int | None = None,
 ) -> list[ChatMessage]:
@@ -862,6 +862,9 @@ def build_plan_messages(
     tools and after the calls made, and `site_map` its section of the site map, right after the
     query; empty: the prompt as before. `view` (`plan_memory`, the notes key) gives the excerpts to
     show, the part of each long read in place of its head, and the planner's notes, which stand last."""
+    observation_chars = PLAN_OBSERVATION_CHARS if observation_chars is None else observation_chars
+    max_excerpts = PLAN_MAX_EXCERPTS if max_excerpts is None else max_excerpts
+    excerpt_chars = PLAN_EXCERPT_CHARS if excerpt_chars is None else excerpt_chars
     sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
     if site_map:
         sections.append(site_map)
@@ -895,11 +898,11 @@ def build_plan_messages(
             lambda size: _PLAN_DELIMITER_RE.sub(DELIMITER_TEXT, collapsed[:size]), limit
         )
 
-    excerpts = [(hit, None) for hit in _usable_hits(hits)[:max_excerpts or PLAN_MAX_EXCERPTS]] if view is None else list(
+    excerpts = [(hit, None) for hit in _usable_hits(hits)[:max_excerpts]] if view is None else list(
         zip(view.hits, view.texts, strict=True))
     excerpt_blocks = "\n\n".join(
         f"[{index}] {clip(hit.cite, PLAN_LABEL_CHARS)} | {clip(hit.heading, PLAN_LABEL_CHARS)}\n"
-        f"{part or clip(hit.text, excerpt_chars or PLAN_EXCERPT_CHARS)}"
+        f"{part or clip(hit.text, excerpt_chars)}"
         for index, (hit, part) in enumerate(excerpts, start=1)
     )
     # Once more over the joined body: a delimiter split between a heading and its text.
@@ -1151,9 +1154,9 @@ async def run_tool_research(
     earlier: Sequence[str] = (),
     in_flight: InFlight | None = None,
     said: Sequence[str] = (),
-    observation_chars: int = PLAN_OBSERVATION_CHARS,
-    max_excerpts: int = PLAN_MAX_EXCERPTS,
-    excerpt_chars: int = PLAN_EXCERPT_CHARS,
+    observation_chars: int | None = None,
+    max_excerpts: int | None = None,
+    excerpt_chars: int | None = None,
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
     target, step, timeout_s)` makes the one audited call of a validated action; this function
@@ -1206,7 +1209,10 @@ async def run_tool_research(
     for, the newest search's excerpts first, and the notes the planner made on lines it was shown;
     a prompt that does not fit with them is asked as with the key off. No bound moves.
     `observation_chars` is what a planning prompt shows of one read and `max_excerpts` and
-    `excerpt_chars` how many excerpts it shows and how much of each."""
+    `excerpt_chars` how many excerpts it shows and how much of each (None: the PLAN_ constants)."""
+    observation_chars = PLAN_OBSERVATION_CHARS if observation_chars is None else observation_chars
+    max_excerpts = PLAN_MAX_EXCERPTS if max_excerpts is None else max_excerpts
+    excerpt_chars = PLAN_EXCERPT_CHARS if excerpt_chars is None else excerpt_chars
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
@@ -1535,7 +1541,7 @@ async def run_tool_research(
         if may_follow and followed is None and FOLLOW_TOOL in listed:
             site_section = "\n\n".join(filter(None, (FOLLOW_OFFER, site_section)))
         if followed is not None:
-            here = in_heads(followed, observations, observation_chars, _neutralize, view.whole_lines if view else ())
+            here = in_heads(followed, observations, observation_chars, _neutralize, view.whole if view else ())
             corrections = "\n\n".join(filter(None, (_neutralize(here.statement()), corrections)))
         return build_plan_messages(
             searched=searched, catalogue=listed, observations=observations, hits=held, searches=searches,

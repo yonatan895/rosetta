@@ -2621,6 +2621,13 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   log; the pipeline prints `HELD before the switch` and deploys nothing). The
   alias, A's generation and A's answers are untouched, for as long as you like;
   rerunning it embeds nothing.
+- **Chat shares the embedding endpoint with the build.** Every question is embedded by the endpoint the build
+  keeps busy, also when the build runs in another namespace that uses the same endpoint. Run it in quiet hours.
+  Fewer requests at once keep chat quicker and the build longer: `INGEST_WORKERS=1` and a lower
+  `EMBED_REQUEST_STREAMS`. A release from before 2026-12-23 takes an agent pod out of service when its
+  readiness check waits longer than a second for that endpoint, so with such an A look at
+  `$KC -n "$NS" get pods -l app=rag-agent` in the first minutes. For a trial in another namespace, a folder of
+  20 to 30 manuals shows as much as the whole corpus.
 - **What the build copies.** The build does not copy A's points into B's generation
   first: every one of them would be replaced. It reads A's point payloads once (no text, no
   vector), logs `action: rebuild_copy` with `result: skipped`, and its `publish_stage` line

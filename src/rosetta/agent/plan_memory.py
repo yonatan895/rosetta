@@ -257,7 +257,7 @@ class PlanView:
 
     blocks: tuple[str | None, ...]
     shown: tuple[Mapping[int, tuple[int, int]] | None, ...]
-    whole_lines: tuple[frozenset[int] | None, ...]
+    whole: tuple[Mapping[int, bool] | None, ...]
     hits: tuple[SearchHit, ...]
     texts: tuple[str | None, ...]
     not_shown: str
@@ -284,7 +284,7 @@ class PlanMemory:
         remembered = [text for note in self.notes for text in (note.remark, *note.lines)]
         blocks: list[str | None] = []
         shown: list[Mapping[int, tuple[int, int]] | None] = []
-        whole: list[frozenset[int] | None] = []
+        whole: list[Mapping[int, bool] | None] = []
         for at, read in enumerate(reads):
             if not read.has_content or not read.cuttable or not read.brought_text():
                 blocks.append(None)
@@ -303,7 +303,7 @@ class PlanMemory:
                     price=(lambda line: len(self._escape(line))) if read.records else len), self._limit, read.lead)
             blocks.append(read.framed(text))
             shown.append(part.spans())
-            whole.append(frozenset(piece.number for piece in part.pieces if piece.whole))
+            whole.append({piece.number: piece.whole for piece in part.pieces})
         newest = [hit for found in reversed(searched) for hit in found]
         if newest and len(hits) > self._most_hits:
             new = {hit.chunk_id for hit in newest}

@@ -3370,7 +3370,7 @@ rows looked for. The member asked for is an ordinary read, and no list is asked 
 the stop is `error`, and the log has the type of the error alone. An in-stream procedure keeps the level of the text that calls it.
 
 **What the model got.** `follow.fit` runs once the shares of the answer prompt are known and counts each member's lines in
-its finished block: `read in full`, `read in part (n of m lines)`, or `read but left out for space` when fewer than
+its finished block: `read in full`, `read in part (n of m lines)` (n whole lines; 0 when only a part of a line is there), or `read but left out for space` when fewer than
 `ROOM_MIN_CHARS` (240) would remain; that block is then dropped. The map of the prompt, the reader's line and the ledger line
 say the same. In a planning prompt the map counts the heads shown there.
 

@@ -841,9 +841,10 @@ async def test_the_general_search_is_offered_only_where_it_is_listed_and_a_catal
     (32768, 1, 1, None), (8192, 1, 1, "names_only"), (5632, 1, 1, "left_out"),
     # Its field names alone are longer than what the catalogue says: the templates give way, not this line.
     (9984, 400, 30, None)])
+@pytest.mark.parametrize("notes", [False, True])  # the notes key never costs a step one of these forms
 @pytest.mark.anyio
 async def test_a_small_window_names_the_fields_only_then_leaves_the_general_search_out_and_plans_on(
-    window: int, fields: int, count: int, form: str | None, monkeypatch: pytest.MonkeyPatch
+    window: int, fields: int, count: int, form: str | None, notes: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Kills: every planning call of a small model lost to one tool's line; a template shortened while this line could
     # be; a "shorter" form that is longer; the tool gone with no word.
@@ -858,7 +859,8 @@ async def test_a_small_window_names_the_fields_only_then_leaves_the_general_sear
     ledger = await answer_tools.run_tool_research(
         searched=("What is LFAREA?",), hits=[_hit()], step0=None, catalogue=BOTH, read=Reads(), search=Searches(),
         splunk_offers=(*templates, general),
-        deps=AnswerCoreDeps(settings=_splunk_settings(llm_max_model_len=window, tool_research_plan_max_tokens=4096),
+        deps=AnswerCoreDeps(settings=_splunk_settings(llm_max_model_len=window, tool_research_plan_max_tokens=4096,
+                                                      tool_research_notes_enabled=notes),
                             llm=model, retrieve=None, tokenizer=_Counter(2)))  # type: ignore[arg-type]
     prompt = model.calls[0]["messages"][1].content  # type: ignore[index]
     assert ledger.stop_reason == "model_done" and templates[0].line() in prompt
