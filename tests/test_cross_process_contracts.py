@@ -675,7 +675,7 @@ def test_docs_pipe_caps_headers_timeouts_and_route_link_to_agent(monkeypatch: py
         request_deadline_s=270.0,
     )
     assert live_state.entry_tag("tool_research", tr_settings, raw_tr) == tr_headers[docs_pipe.ZOS_AUDIT_HEADER]
-    # Mode secret must never satisfy ordinary z/OS reads, and vice versa.
+    # Neither gate takes the other's secret.
     assert live_state.entry_tag("zos_read", zos_settings, raw_tr) is None
     assert live_state.entry_tag("tool_research", tr_settings, raw_ordinary) is None
 
