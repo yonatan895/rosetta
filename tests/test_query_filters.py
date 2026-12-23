@@ -1821,3 +1821,46 @@ def test_with_the_keys_unset_the_sparse_text_and_the_requests_are_the_ordinary_o
     asyncio.run(async_search(Reader(fake), Recording(), "c", question, limit=5, settings=_settings()))
     assert sparse_sent == [[question]]
     assert len(batches) == 1 and [r.filter for r in batches[0]] == [None, None]
+
+
+@pytest.mark.parametrize(("error", "falls_back"), [
+    (b'{"status":{"error":"Wrong input: Not existing vector name error: bm25_headings"}}', True),
+    (b'{"status":{"error":"Wrong input: Vector dimension error: expected dim: 4, got 2"}}', False),
+], ids=["index without the heading words", "any other refusal"])
+def test_the_heading_key_changes_nothing_on_an_index_without_heading_words(error, falls_back, caplog):
+    """The pinned server refuses a whole batch that names an unknown vector. The search is then the
+    one with the key off, and the log says so once for the collection, however many searches run. Each
+    of a search's batches (ordinary, name phrase, identifier fill) asks for the heading words first."""
+    client, embedder = _coded_collection(_CODED | {12: "IEC030I for //SYSUT1 DD DSN=PROD.PAY.MASTER"})
+    collection = f"c-{falls_back}"  # the line is written once per collection and process
+    asked_for: list[str] = []
+
+    class Server(AsyncReaderAdapter):
+        async def query_batch_points(self, _name, *, requests):
+            asked_for.append(requests[1].using)
+            if any(r.using == "bm25_headings" for r in requests):
+                raise UnexpectedResponse(400, "Bad Request", error, httpx.Headers())
+            return client.query_batch_points("c", requests=requests)
+
+    from rosetta.retrieve.query import async_search
+
+    def asked(enabled):
+        hits, _, timings = asyncio.run(async_search(
+            Server(client), embedder, collection, "IEC030I B37-04 reading PROD.PAY.MASTER", limit=8, settings=_settings(
+                retrieve_heading_entries_enabled=enabled, retrieve_name_phrase_enabled=True,
+                retrieve_identifier_fill_enabled=True)))
+        assert timings["identifier_filled"] > 0
+        return [hit.model_dump() for hit in hits]
+
+    with caplog.at_level(logging.WARNING, logger="retrieve"):
+        if not falls_back:
+            with pytest.raises(UnexpectedResponse):
+                asked(True)
+            return
+        off, off_batches = asked(False), len(asked_for)
+        assert off_batches >= 3 and set(asked_for) == {"bm25"}
+        asked_for.clear()
+        assert asked(True) == asked(True) == off
+        assert sorted(asked_for) == ["bm25"] * 2 * off_batches + ["bm25_headings"] * 2 * off_batches
+    [record] = [r for r in caplog.records if "heading_entries_absent" in r.getMessage()]
+    assert json.loads(record.getMessage())["collection"] == collection

@@ -83,6 +83,43 @@ def bm25_text(text: str) -> str:
     return _DATA_SET_RE.sub(lambda m: m[0] + (" data set " if m[1] else " dataset "), text)
 
 
+def headings_without_text(chunks: list[Chunk]) -> dict[str, str]:
+    """Chunk id -> heading path, for the first passage below each heading that holds no text of its
+    own; when several such headings open on one passage, the deepest, whose path holds the others'.
+    `chunks` is one document's, in reading order."""
+    with_text = {chunk.heading_path for chunk in chunks}
+    seen: set[str] = set()
+    entries: dict[str, str] = {}
+    for chunk in chunks:
+        above = chunk.heading_path
+        while " > " in above:
+            above = above.rsplit(" > ", 1)[0]
+            if above in with_text or above in seen:
+                break
+            seen.add(above)
+            entries.setdefault(chunk.chunk_id, above)
+    return entries
+
+
+def heading_entry_input(
+    heading: str, product: str | None, version: str | None, doc_id: str, title: str
+) -> str:
+    """The words of a heading's entry: the recipe of a passage without a body."""
+    return build_embed_text(product, version, doc_id, title, heading, "")
+
+
+def stronger_words(
+    passage: tuple[list[int], list[float]], entry: tuple[list[int], list[float]]
+) -> tuple[list[int], list[float]]:
+    """Each word at the larger of its two weights. An entry's words are all in its passage (header,
+    title and the start of the heading path), so both word vectors hold the same words on every
+    point and the server derives the same document frequencies from either."""
+    weights = dict(zip(*passage, strict=True))
+    for word, weight in zip(*entry, strict=True):
+        weights[word] = max(weight, weights.get(word, 0.0))
+    return list(weights), list(weights.values())
+
+
 def dense_input_sha256(text: str) -> str:
     """Stored as `dense_input_sha256`: SHA-256, 64 lower-case hex, of the UTF-8 bytes of
     `dense_embed_input`'s string. Anything an embedder adds after it (a server-side prefix,

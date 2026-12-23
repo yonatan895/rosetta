@@ -362,6 +362,10 @@ class Settings(BaseSettings):
     # and a numbered member (IEASYS00) also finds its documented form (IEASYSxx)
     # (retrieve/query.py async_search, docs/retrieval.md section 7e).
     retrieve_identifier_fill_enabled: bool = False
+    # A search's word requests read the vector in which the first passage below a heading without
+    # text carries that heading's words more strongly (retrieve/query.py word_reader,
+    # docs/retrieval.md section 7f).
+    retrieve_heading_entries_enabled: bool = False
     # The phrase request's own time limit; on expiry the search is the ordinary one.
     retrieve_name_phrase_timeout_ms: int = Field(default=2000, ge=100, le=10000)
     ingest_text_phrase_index_enabled: bool = False

@@ -88,6 +88,38 @@ def test_vllm_embedder_encodes_queries_and_documents_with_their_own_bm25_encoder
     assert embedder.sparse_query([]) == [] and len(calls) == 2
 
 
+def test_a_headings_words_are_prepared_like_the_words_of_the_passage_that_carries_them(monkeypatch):
+    """The entry of a heading without text goes to the BM25 encoder through the same word rule as the
+    passage, so the passage's two word vectors hold the same words, prepared ones included."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from rosetta.ingest import embed as embed_mod
+    from rosetta.ingest.chunk import Chunk
+
+    read: list[str] = []
+
+    class FakeBm25:
+        def embed(self, texts):
+            for text in texts:
+                read.append(text)
+                words = sorted({sum(ord(c) << i for i, c in enumerate(word)) for word in text.split()})
+                yield SimpleNamespace(indices=np.array(words), values=np.array([1 / len(words)] * len(words)))
+
+    monkeypatch.setattr(embed_mod, "_bm25_model", lambda name, cache_dir: FakeBm25())
+    embedder = embed_mod.VllmEmbedder(Settings(embed_mode="vllm", _env_file=None))
+    monkeypatch.setattr(embedder, "dense", lambda texts: [[1.0] for _ in texts])
+    chunk = Chunk(chunk_id="c1", doc_id="SITE-1", heading_path="IF a data set is NOT found > Weekly", page_start=1,
+                  page_label="", chunk_type="narrative", text="body", message_ids=[], members=[], ordinal=0)
+    vectors = embed_mod.embed_batch([chunk], "z/OS", None, "Guide", embedder)
+    [lifted] = embed_mod.with_heading_words([chunk], vectors, "z/OS", None, "Guide", embedder)
+    heading = "z/OS SITE-1\nGuide\nIF_ a data set dataset  is NOT_ found"
+    assert read == [f"{heading} > Weekly\nbody", heading]
+    own, stored = vectors[0][1], lifted.heading_words
+    assert stored is not None and set(stored[0]) == set(own[0]) and max(stored[1]) > max(own[1])
+
+
 def test_bm25_text_makes_the_words_the_encoder_would_drop_or_never_match():
     from rosetta.ingest.embed_text import bm25_text
 

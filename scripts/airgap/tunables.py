@@ -1103,6 +1103,12 @@ TUNABLES: tuple[Tunable, ...] = (
             "place, the result is today's. A list with free places filled goes through candidate selection. "
             "False: today's hits only. A trap question is never filled (docs/retrieval.md section 7e).",
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RETRIEVE_HEADING_ENTRIES_ENABLED", "bool", False, _AGENT, "measured",
+            "Every search also finds a heading that holds no text of its own (a chapter title with only topics "
+            "below it): a match on its words lifts the first passage below it. No extra request, no model call; the "
+            "heading itself is never a hit. No existing key does this: the weights and boosts treat all words of a "
+            "passage alike. False: the word search of before (docs/retrieval.md section 7f).",
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_CANDIDATES", "int", 50, _AGENT, "measured",
             "Fused candidates the cross-encoder scores when it runs, and the depth each leg then reads; one "
             "search sends ceil(this / RERANK_BATCH_SIZE) requests, one after another. Below the hits asked for, "

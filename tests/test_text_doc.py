@@ -12,6 +12,7 @@ import math
 import random
 import re
 import uuid
+import zlib
 from pathlib import Path
 
 import pytest
@@ -739,6 +740,61 @@ def test_the_parse_worker_stores_a_text_document_without_a_pdf_step(tmp_path, mo
     from rosetta.retrieve.query import format_citation
 
     assert format_citation(STEM, TITLE, H_RUN, "", 1, 1) == f"{STEM} {TITLE}, {H_RUN}, p. PDF 2"
+
+
+def test_a_heading_without_text_lifts_the_first_passage_below_it_only_with_the_key_on(tmp_path, monkeypatch):
+    """From the file to the search: the parse worker, the stored points, then the same question with
+    the key off and on, on an index with the heading words and on one that never had them."""
+    from contextlib import closing
+
+    from qdrant_client import QdrantClient, models
+
+    from rosetta.config import Settings
+    from rosetta.ingest.qdrant_io import collection_vector_configs, upsert_chunks
+    from rosetta.retrieve.query import search
+
+    class Words:
+        """BM25's document weights over short texts: a word counts more in a shorter one."""
+
+        def dense(self, texts):  # no two alike, so the dense leg has no tie to break
+            return [[1.0, len(t) / 1000] for t in texts]
+
+        def dense_query(self, queries):
+            return [[1.0, 0.0] for _ in queries]
+
+        def sparse(self, texts):
+            return [(sorted(set(ids)), [2.2 / (1 + 1.2 * (0.25 + 0.75 * len(ids) / 20))] * len(set(ids)))
+                    for ids in ([zlib.crc32(w.encode()) for w in re.findall(r"\w+", t.lower())] for t in texts)]
+
+        def sparse_query(self, queries):
+            return [(ids, [1.0] * len(ids)) for ids, _ in self.sparse(queries)]
+
+    _worker_settings(monkeypatch)
+    monkeypatch.setattr(run_ingest, "_get_embedder", lambda _settings: Words())
+    long_body = " ".join(f"word{i}" for i in range(60))
+    path = _write(tmp_path, "SITE-BACKUP-1.md", "# Volume guide\n\n## Appendix\n\nbackup window " + "x " * 20
+                  + f"\n\n## Backup window\n\n### Weekly\n\n{long_body}\n\n### Monthly\n\n{long_body} again\n")
+    _, parsed, chunks, vectors, _ = run_ingest._parse_one(_task(path, tmp_path))
+    with closing(QdrantClient(":memory:")) as client:
+        dense, sparse = collection_vector_configs(2)
+        for name, kept in (("with", sparse), ("without", {"bm25": sparse["bm25"]})):
+            client.create_collection(name, vectors_config=dense, sparse_vectors_config=kept)
+        upsert_chunks(client, Settings(_env_file=None, dense_dim=2, qdrant_collection="with"), parsed, chunks, vectors)
+        points = client.scroll("with", limit=10, with_payload=True, with_vectors=True)[0]
+        client.upsert("without", [models.PointStruct(id=p.id, payload=p.payload, vector={
+            name: vector for name, vector in p.vector.items() if name != "bm25_headings"}) for p in points])
+
+        heading = {str(p.id): p.payload["heading_path"] for p in points}
+
+        def asked(collection, enabled):
+            hits, _, _ = search(client, Words(), collection, "backup window", limit=3, settings=Settings(
+                _env_file=None, rrf_weight_sparse_nl=10.0, retrieve_heading_entries_enabled=enabled))
+            return [(heading[hit.chunk_id], hit.score) for hit in hits]
+
+        off = asked("with", False)
+        assert len(points) == len(chunks) == 3
+        assert off == asked("without", False) and off[0][0] == "Appendix"
+        assert asked("with", True)[0][0] == "Backup window > Weekly"
 
 
 @pytest.mark.parametrize(

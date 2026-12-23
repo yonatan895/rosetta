@@ -1306,7 +1306,7 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
 
 - Dense: cosine, on-disk, HNSW `m=16 ef_construct=128`, INT8 scalar
   quantization (`quantile=0.99`, `always_ram`) by default; sparse BM25 leg with IDF and
-  an on-disk index; on-disk payloads. `dense_quantization` (site tunable
+  an on-disk index, and a [second word vector](#heading-entries) configured alike; on-disk payloads. `dense_quantization` (site tunable
   `DENSE_QUANTIZATION`) selects `turboquant_bits4` instead for a data collection this
   release creates (`ensure_collection`, the staging clone); control collections keep
   INT8. `dense_quantization_form` reads a collection's form back from the server
@@ -1370,9 +1370,38 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   its line is in the block (§2). Every chunk of a text document carries `text_kind`
   (`markdown` or `plain_text`); no PDF's does. Point id = `chunk_id` (UUID5 over the
   revision-keyed chunk key); vectors
-  `{dense, bm25}`; upserts loop `batch_size` (default 128, bounds 16–256)
+  `{dense, bm25, bm25_headings}`; upserts loop `batch_size` (default 128, bounds 16–256)
   with `wait=True`; idempotent by UUID5, no app-level retry — client
   timeouts bound the calls.
+- <a id="heading-entries"></a>**Heading entries: the second word vector `bm25_headings`.** A
+  heading that holds no text of its own (a chapter title with only topics below it) is on no
+  passage by itself: only the heading paths below it repeat its words, among the words of their
+  own text. Such a heading gets an entry of words alone: the manual's header line, its title and
+  the heading path, weighted by BM25 as a passage without a body would be
+  (`embed_text.heading_entry_input`), with no embedding and no model call.
+  - **Stored on a passage, never as a point.** Every passage stores its words a second time as
+    `bm25_headings`, with the weights of `bm25`. Only the first passage below such a heading, in
+    reading order, differs: there each word takes the larger of its two weights
+    (`embed_text.stronger_words`; when several such headings open on one passage, the deepest,
+    whose path holds the others). The entry's words are all words of that passage, so none is added.
+  - **What follows.** An entry has no id, no payload and no `chunk_type`, so no count, scroll,
+    read by id, facet, label, catalogue or export can return one, whatever the key says, and
+    point ids, expected counts and completion digests are those of the passages. Replacing,
+    deleting, resuming, copying and restoring a document handle its entries because they are
+    part of its points. The content seal covers every named vector, this one included; dense reuse
+    takes the `dense` vector alone and the word vectors are computed again.
+  - **Other searches keep their scores.** The pinned server takes the document count and the
+    document frequencies of a word from the index of the vector a request names, so a second vector
+    cannot move a `bm25` score. Entries as points in `bm25` would: each adds a document and
+    raises the frequency of its words. A collection of their own would leave the scores alone too,
+    but needs its own seal, alias switch, snapshot and disposal.
+  - **Read** by the search only with `RETRIEVE_HEADING_ENTRIES_ENABLED`
+    ([retrieval](retrieval.md#heading-entries)); without the key nothing reads the vector.
+  - **Cost:** a second copy of the word vector and its on-disk index, about 16 to 20 bytes for each
+    different word of a passage, so some 2 KB for one of 100 words, on every replica; the parse worker
+    computes the entries' weights. A segment still being written holds its word indexes in memory.
+  - **Collections.** Control collections are configured with the vector and leave it empty. A rules
+    change (§9), so an index without it is of an earlier rules version.
 - <a id="dense-input-digest"></a>`dense_input_sha256`: the SHA-256 (64 lower-case
   hex) of the UTF-8 bytes of the string the dense leg embedded for that point
   (`embed_text.dense_embed_input`: header, title, heading path, the contextual prefix

@@ -283,6 +283,7 @@ def capture_query(
         _split_paths_for,
         _to_hit,
         sparse_query_text,
+        word_reader,
     )
     from rosetta.retrieve.rerank import format_rerank_text
 
@@ -302,7 +303,7 @@ def capture_query(
         sparse_idx, sparse_val = embedder.sparse_query([sparse_query_text(settings, eq)])[0]
         leg_vecs.append((dense_vec, sparse_idx, sparse_val))
     prefetched = asyncio.run(_prefetch_leg_points(
-        AsyncReaderAdapter(client), collection, leg_vecs, flt, retry_flts, prefetch_limit,
+        word_reader(AsyncReaderAdapter(client), settings), collection, leg_vecs, flt, retry_flts, prefetch_limit,
         _dense_search_params(settings),
     ))
     legs: list[dict[str, Any]] = [
@@ -338,6 +339,7 @@ def capture_query(
         "legs": len(legs),
         "split_mode": _split_mode,
         "depth": prefetch_limit,
+        "heading_entries": settings is not None and settings.retrieve_heading_entries_enabled,
         "ce_depth": ce_depth if ce_scored else None,
     }
     try:

@@ -16,6 +16,7 @@ import time
 import unicodedata
 from collections import defaultdict
 from collections.abc import Callable, Coroutine, Sequence
+from functools import lru_cache
 from itertools import zip_longest
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -23,14 +24,17 @@ from opentelemetry import trace
 from opentelemetry.trace import SpanKind
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 from qdrant_client import models
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 if TYPE_CHECKING:
     from rosetta.config import Settings
 
 from rosetta.logs import error_type, json_log
 from rosetta.ports import (
+    BM25_HEADINGS,
     AsyncQdrantReader,
     AsyncReaderAdapter,
+    BatchReader,
     Embedder,
     QdrantReader,
     Reranker,
@@ -1131,6 +1135,42 @@ def _fills_identifier_places(
     )
 
 
+@lru_cache(maxsize=64)
+def _log_no_heading_entries(collection: str) -> None:
+    """One line per collection and process: RETRIEVE_HEADING_ENTRIES_ENABLED changes nothing there."""
+    log.warning(json_log("retrieve", "heading_entries_absent", collection=collection))
+
+
+class _HeadingWordsReader:
+    """A search's reader with RETRIEVE_HEADING_ENTRIES_ENABLED on (docs/retrieval.md section 7f): each
+    `bm25` request reads `bm25_headings` instead, everything else in it unchanged. An index without
+    that vector refuses the batch; it is then sent as it was."""
+
+    def __init__(self, reader: BatchReader) -> None:
+        self._reader = reader
+
+    async def query_batch_points(
+        self, collection_name: str, *, requests: list[models.QueryRequest]
+    ) -> list[models.QueryResponse]:
+        try:
+            return await self._reader.query_batch_points(collection_name, requests=[
+                request.model_copy(update={"using": BM25_HEADINGS}) if request.using == "bm25" else request
+                for request in requests
+            ])
+        except UnexpectedResponse as exc:
+            if exc.status_code != 400 or f"Not existing vector name error: {BM25_HEADINGS}".encode() not in exc.content:
+                raise
+        _log_no_heading_entries(collection_name)
+        return await self._reader.query_batch_points(collection_name, requests=requests)
+
+
+def word_reader(client: BatchReader, settings: Settings | None) -> BatchReader:
+    """The reader a search's prefetches go through; `client` itself with the key off."""
+    if settings is None or not settings.retrieve_heading_entries_enabled:
+        return client
+    return _HeadingWordsReader(client)
+
+
 async def _gather_fail_fast[T](*coros: Coroutine[Any, Any, T]) -> list[T]:
     """Run coroutines concurrently, preserving input order and cancelling
     still-running siblings if any coroutine fails or is cancelled."""
@@ -1162,7 +1202,7 @@ def _in_turns[T](lists: Sequence[Sequence[T]], key: Callable[[T], str]) -> list[
 
 
 async def _prefetch_one_leg(
-    client: AsyncQdrantReader,
+    client: BatchReader,
     collection: str,
     dense_vec: list[float],
     sparse_idx: list[int],
@@ -1196,7 +1236,7 @@ async def _prefetch_one_leg(
 
 
 async def _prefetch_leg_points(
-    client: AsyncQdrantReader,
+    client: BatchReader,
     collection: str,
     leg_vecs: list[tuple[list[float], list[int], list[float]]],
     flt: models.Filter | None,
@@ -1251,7 +1291,7 @@ async def _prefetch_leg_points(
 
 
 async def _phrase_prefetch(
-    client: AsyncQdrantReader,
+    client: BatchReader,
     collection: str,
     leg_vecs: list[tuple[list[float], list[int], list[float]]],
     flt: models.Filter | None,
@@ -1315,6 +1355,7 @@ async def async_search(
     if fill_identifiers or mark_carried:
         payload_fields = (*payload_fields, "members", "system_codes")  # read by carried_identifiers
     phrase_flt = name_phrase_filter(settings, query)
+    reader = word_reader(client, settings)
 
     active_reranker, rerank_active, bypass_reason = _resolve_active_reranker(
         settings, reranker, query, identifiers.has_identifiers
@@ -1388,7 +1429,7 @@ async def async_search(
         ):
             t0 = time.monotonic()
             ordinary = _prefetch_leg_points(
-                client,
+                reader,
                 collection,
                 leg_vecs,
                 flt,
@@ -1403,7 +1444,7 @@ async def async_search(
             else:
                 phrase_task = asyncio.create_task(
                     _phrase_prefetch(
-                        client, collection, leg_vecs, flt, phrase_flt, prefetch_limit,
+                        reader, collection, leg_vecs, flt, phrase_flt, prefetch_limit,
                         _dense_search_params(settings),
                         settings.retrieve_name_phrase_timeout_ms / 1000 if settings else None,
                         payload_fields,
@@ -1559,7 +1600,7 @@ async def async_search(
                 """The question's own pool under another filter, ranked by itself."""
                 t0 = time.monotonic()
                 pools = await _prefetch_leg_points(
-                    client, collection, leg_vecs, further_flt, (), prefetch_limit,
+                    reader, collection, leg_vecs, further_flt, (), prefetch_limit,
                     _dense_search_params(settings), payload_fields,
                 )
                 timings["qdrant_ms"] += int((time.monotonic() - t0) * 1000)

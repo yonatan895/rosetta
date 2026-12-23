@@ -1878,14 +1878,14 @@ def test_table_associations_round_trip_through_stored_and_queried_payload(tmp_pa
     from qdrant_client import QdrantClient, models
 
     from rosetta.config import Settings
-    from rosetta.ingest.qdrant_io import upsert_chunks
+    from rosetta.ingest.qdrant_io import collection_vector_configs, upsert_chunks
 
     path = _table_pdf(tmp_path / "original-table.pdf")
     chunks = _pipeline_chunks(path)
     settings = Settings(qdrant_collection="fidelity", dense_dim=2, _env_file=None)
     with closing(QdrantClient(":memory:")) as client:
         client.create_collection("fidelity", vectors_config={"dense": models.VectorParams(size=2, distance=models.Distance.COSINE)},
-                                 sparse_vectors_config={"bm25": models.SparseVectorParams()})
+                                 sparse_vectors_config=collection_vector_configs(2)[1])
         upsert_chunks(client, settings, parse_pdf(path), chunks,
                       [([1.0, 0.0], ([1], [1.0])) for _ in chunks])
         stored = client.retrieve("fidelity", ids=[chunks[0].chunk_id], with_payload=True)[0]

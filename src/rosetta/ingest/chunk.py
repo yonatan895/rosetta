@@ -439,6 +439,9 @@ class Chunk:
     # The page number printed on the chunk's pages, a range like page_label's, read from the
     # pages (chrome.printed_page_numbers); empty unless every page of the span shows its own.
     printed_page: str = ""
+    # The word weights stored as `bm25_headings` when they are not the passage's own: set by the
+    # parse worker on the first passage below a heading without text (docs/ingest.md#heading-entries).
+    heading_words: tuple[list[int], list[float]] | None = None
 
 
 _WHITESPACE_RE = re.compile(r"\s+")
