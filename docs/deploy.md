@@ -4465,6 +4465,36 @@ never issues a command. The z/OS user needs READ to that library.
 **Measure it.** [Score the first read](eval.md#site-map-first-read) with your own questions, per model, before and
 after. Turn it off: remove `SITE_MAP_FILE` and re-run `airgap:deploy`.
 
+<a id="tool-research-follow"></a>
+**A job is read together with the members it uses.** Off by default. One optional `airgap.env` key, a
+measured [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_FOLLOW_ENABLED` (`true`/`false`). It needs
+tool research with `dataset_read` listed. With it on, one read of a question may bring a member and the members it
+uses: procedures, INCLUDE and control members, the members a LOADxx or IEASYSxx names, the REXX members a REXX calls
+([what is followed](agent.md#members-together)). The answer shows one line, and under it each name with
+the place where it stands and whether it was read.
+
+- **What z/OS sees.** At most 12 reads for such a call, one after another, each with its own logon and each decided by
+  the bridge and the security product as before. The call counts as one under `TOOL_RESEARCH_MAX_ZOS_CALLS`, so a question
+  makes 13 z/OS reads at most with the default of 2, and 17 with 6. Members counted, one question never makes more than 20
+  z/OS reads and 30 live reads in all; the call takes fewer members when less is left. It ends at the first refused logon and at the second refused name.
+  If the following of names itself fails, the answer says so and uses the one member; the agent's log then has `tool research follow call failed`.
+- **Set `ZOS_FTP_MAX_SESSIONS` with it**, for example to 2 ([session cap](#zos-session-cap)). Without it there is no limit
+  over all questions together, and no queue in which another person's read goes first.
+- **Where the security product decides** ([no lists](#zos-no-lists)), also list `member_list` in `TOOL_RESEARCH_TOOLS` and `ZOS_READ_ENABLED_TOOLS`. z/OS gives
+  one reply for a member that is missing and one that may not be read. With member lists, a procedure that
+  stands in the third library of a `JCLLIB` is found with 5 logons, and each further one takes 1; nine names missing in one library
+  take one try and one list. Without them, the call stops after two such replies.
+- **How much was used.** The answer says of each member whether the model got it in full, in part, or not at all because there was
+  no room. If members are often left out, the job is too large for the model's window: ask about one procedure of it.
+- **Time.** The members share `TOOL_RESEARCH_STAGE_BUDGET_S` (20 s by default) with the planning calls. Names left when it
+  ends are listed as not reached. Raise it if you see that often.
+- **With a [site map](#site-map)** procedures are also looked for in your PROCLIB libraries, REXX members are found, and
+  system symbols have values. Without one only `JCLLIB ORDER` and full names lead on.
+
+Before switching it on, run the [qualification](eval.md#tool-research-qualification) with it off and on. To test it, ask
+"which control members does the job in YOUR.JCL(JOBNAME) use?" and compare the list under the answer with the job. Turn it off:
+remove the line and re-run `airgap:deploy`.
+
 <a id="tool-research-plan-effort"></a>
 **The reasoning effort of tool-research planning.** One optional `airgap.env` key, a measured
 [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_PLAN_EFFORT` (`lowest`, `low`,

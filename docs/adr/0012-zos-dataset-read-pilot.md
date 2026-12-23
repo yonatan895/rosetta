@@ -101,6 +101,7 @@
 - **Still proposed (off by default; not yet accepted by the maintainer):**
   - **Tool groups and no name lists (proposed 2026-12-22, built):** `ZOS_TOOL_GROUPS` replaces `ZOS_READ_APPROVED_ROLES`, and the word `security-product` may stand in place of a list ([amendment](#amendment-proposed-2026-12-22-tool-groups-and-no-name-lists)).
   - **The lists shown to the tool-research planner (accepted 2026-12-23, off by default):** the entries that fit, to permitted callers only; the lists' authority is unchanged ([ADR-0017](0017-tool-directed-research.md#amendment-accepted-2026-12-23-the-sites-names-and-corrections-for-the-planner)).
+  - **A member read with the members it uses (proposed 2026-12-23, built, off by default):** one tool-research call may read up to 12 members, each by this record's checks as a read of its own; D1, D2 and G1 stand ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
   - **Logon stop (proposed 2026-12-22, built):** after a refused logon none is sent until an operator acts; the former cool-down let one more through every 15 minutes ([amendment](#amendment-proposed-2026-12-22-a-refused-logon-stops-all-logons)).
   - **Worker-node egress topology (proposed 2026-12-11):** worker-node addresses as a second topology beside `EgressIP` (`ZOS_BRIDGE_NODES` node affinity, empty by default).
   - **Spool read by DD name (proposed 2026-12-20):** `jes_spool_read` takes `ddname` (`JESMSGLG` or `JESYSMSG`) in place of `spool_id`; same scope (ADR-0017's job tools).

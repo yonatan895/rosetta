@@ -756,6 +756,8 @@ async def _prepare_prompt(
     if input_data.tool_ledger is not None:
         if input_data.tool_ledger.observations:
             mode_kw = {**mode_kw, "zos": input_data.tool_ledger.observations}
+        if input_data.tool_ledger.followed is not None:
+            mode_kw = {**mode_kw, "followed": input_data.tool_ledger.followed}
         if input_data.tool_ledger.site is not None:
             mode_kw = {**mode_kw, "site_note": input_data.tool_ledger.site.statement()}
     elif input_data.zos is not None:
@@ -995,6 +997,8 @@ def _read_notice(
         # whose text reached the prompt, so a reader of that field never sees none.
         # A search's line counts its excerpts in the final packed prompt, not the hits appended.
         supplied = {e.chunk_id for e in prepared.evidence.entries if e.included_chars > 0}
+        if prepared.followed is not None:
+            ledger = replace(ledger, followed=prepared.followed)
         text = ledger.text(prepared.zos_omitted_each, supplied)
         facts = ledger.facts(prepared.zos_omitted_each)
         if input_data.answer_notice is not None and not any(
