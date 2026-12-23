@@ -1042,14 +1042,19 @@ class TestTaskCiConsumers(unittest.TestCase):
         self.assertIn("scripts/ci_evidence.py --lane unit_tests", command)
         self.assertNotIn("-- python -m pytest", command)
         gate = jobs["test"]
-        self.assertEqual(gate["needs"], ["select", "unit"])
+        self.assertEqual(gate["needs"], ["select", "unit", "agent-models"])
         self.assertEqual(gate["if"], "always()")
         step = gate["steps"][0]
         self.assertEqual(step["env"]["UNIT_RESULT"], "${{ needs.unit.result }}")
-        for result in ("success", "failure", "cancelled", "skipped", ""):
-            proc = subprocess.run(["sh", "-eu", "-c", step["run"]],
-                                  env={"SELECT_RESULT": "success", "UNIT_REQUIRED": "true", "UNIT_RESULT": result}, check=False)
-            self.assertEqual(proc.returncode == 0, result == "success")
+        self.assertEqual(step["env"]["MODELS_RESULT"], "${{ needs.agent-models.result }}")
+        self.assertEqual(jobs["agent-models"]["if"], jobs["unit"]["if"])
+        done = {"SELECT_RESULT": "success", "UNIT_REQUIRED": "true", "UNIT_RESULT": "success", "MODELS_RESULT": "success"}
+        skipped = {"UNIT_REQUIRED": "false", "UNIT_RESULT": "skipped", "MODELS_RESULT": "skipped"}
+        cases = [({job: result}, result == "success") for job in ("UNIT_RESULT", "MODELS_RESULT")
+                 for result in ("success", "failure", "cancelled", "skipped", "")]
+        for change, accepted in [*cases, (skipped, True)]:
+            proc = subprocess.run(["sh", "-eu", "-c", step["run"]], env={**done, **change}, check=False)
+            self.assertEqual(proc.returncode == 0, accepted, change)
 
     def test_load_step_preserves_failure_skip_and_no_tests_guards(self):
 

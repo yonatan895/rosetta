@@ -140,16 +140,6 @@ jobs:
         run: >-
           python scripts/suite_ceiling.py check --nodes "$RUNNER_TEMP/evidence-unit-1/evidence.json"
           --base "$CEILING_BASE" --summary "$GITHUB_STEP_SUMMARY"
-      # A pull request that does not reach the agents VM's process models leaves the second step skipped.
-      - name: Choose the agents VM's process models
-        id: agent_models
-        if: ${{ !cancelled() && matrix.shard == 2 }}
-        env:
-          MODELS_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
-        run: python scripts/agent_models.py choose --base "$MODELS_BASE" --summary "$GITHUB_STEP_SUMMARY" --output "$GITHUB_OUTPUT"
-      - name: Run the agents VM's process models
-        if: ${{ !cancelled() && matrix.shard == 2 && steps.agent_models.outputs.run != 'no' }}
-        run: python scripts/agent_models.py run
       - name: Retain native execution evidence
         if: always()
         uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
@@ -158,24 +148,63 @@ jobs:
           path: ${{ runner.temp }}/evidence-unit-${{ matrix.shard }}
           if-no-files-found: error
 
-  # Keeps the required status name; a failed, cancelled or skipped shard must
-  # not turn into a successful aggregate.
+  # Beside the shards: one shard's time already varies by half between runners.
+  # A pull request that does not reach these models leaves the last step skipped.
+  agent-models:
+    needs: select
+    if: contains(fromJSON(needs.select.outputs.lanes), 'unit_tests')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0; Python packages use the target hash lock below
+        with:
+          python-version: "3.14.8"
+      - name: Cache dev wheelhouse
+        id: wheels
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .tools/python-wheels/dev
+          key: dev-wheelhouse-${{ runner.os }}-${{ runner.arch }}-py3.14.8-${{ hashFiles('locks/cp314-linux-x86_64.json', 'requirements.dev.lock.txt') }}
+      - name: Prepare dev Python from cached wheelhouse (hash-verified offline)
+        if: steps.wheels.outputs.cache-hit == 'true'
+        run: python scripts/prepare_python.py --python "$(command -v python)" --wheelhouse .tools/python-wheels/dev
+        timeout-minutes: 4
+      - name: Acquire and verify dev Python wheelhouse on cache miss
+        if: steps.wheels.outputs.cache-hit != 'true'
+        run: python scripts/prepare_python.py --python "$(command -v python)" --wheelhouse .tools/python-wheels/dev --connected --download-workers 8
+        timeout-minutes: 4
+      - name: Choose the agents VM's process models
+        id: agent_models
+        env:
+          MODELS_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+        run: python scripts/agent_models.py choose --base "$MODELS_BASE" --summary "$GITHUB_STEP_SUMMARY" --output "$GITHUB_OUTPUT"
+      - name: Run the agents VM's process models
+        if: steps.agent_models.outputs.run != 'no'
+        run: python scripts/agent_models.py run
+
+  # Keeps the required status name; a failed, cancelled or skipped shard or
+  # models job must not turn into a successful aggregate.
   test:
-    needs: [select, unit]
+    needs: [select, unit, agent-models]
     if: always()
     runs-on: ubuntu-26.04
     timeout-minutes: 2
     permissions: {}
     steps:
-      - name: Require all eight unit shards
+      - name: Require all eight unit shards and the process models
         env:
           SELECT_RESULT: ${{ needs.select.result }}
           UNIT_REQUIRED: ${{ contains(fromJSON(needs.select.outputs.lanes || '[]'), 'unit_tests') }}
           UNIT_RESULT: ${{ needs.unit.result }}
+          MODELS_RESULT: ${{ needs.agent-models.result }}
         run: |
           test "$SELECT_RESULT" = success
           if test "$UNIT_REQUIRED" = true; then
             test "$UNIT_RESULT" = success
+            test "$MODELS_RESULT" = success
           fi
 
   hazards:
