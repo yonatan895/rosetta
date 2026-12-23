@@ -140,6 +140,16 @@ jobs:
         run: >-
           python scripts/suite_ceiling.py check --nodes "$RUNNER_TEMP/evidence-unit-1/evidence.json"
           --base "$CEILING_BASE" --summary "$GITHUB_STEP_SUMMARY"
+      # A pull request that does not reach the agents VM's process models leaves the second step skipped.
+      - name: Choose the agents VM's process models
+        id: agent_models
+        if: ${{ !cancelled() && matrix.shard == 2 }}
+        env:
+          MODELS_BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+        run: python scripts/agent_models.py choose --base "$MODELS_BASE" --summary "$GITHUB_STEP_SUMMARY" --output "$GITHUB_OUTPUT"
+      - name: Run the agents VM's process models
+        if: ${{ !cancelled() && matrix.shard == 2 && steps.agent_models.outputs.run != 'no' }}
+        run: python scripts/agent_models.py run
       - name: Retain native execution evidence
         if: always()
         uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1

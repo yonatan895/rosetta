@@ -322,7 +322,7 @@ KITPATHS = [
     "tests/fixtures/opencode/", ".github/workflows/devkit", "scripts/ci/workspace_isolation_kind.sh",
     "tests/advisor_", "tests/agents_", "tests/devkit_", "tests/helpers_agents_", "tests/helpers_broker_",
     "tests/helpers_devkit_", "tests/helpers_opencode_", "tests/opencode_", "tests/test_devkit_",
-    "tests/test_specs_agent_", "tests/test_isolation_proof.py", "tests/test_workspace_manifests.py",
+    "tests/specs_agent_", "tests/test_isolation_proof.py", "tests/test_workspace_manifests.py",
     "tests/unit-durations.json",
 ]
 _KIT_REASON = ("stored state on a site VM and cluster (site.env keys, fence files, Podman names and secrets, PVCs, "
