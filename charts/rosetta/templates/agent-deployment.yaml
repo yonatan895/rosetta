@@ -8,7 +8,7 @@ metadata:
 spec:
   replicas: {{ .Values.replicaCount }}
   # Where a namespace quota holds no further pod, a new pod waits for an old one to end.
-  progressDeadlineSeconds: {{ add 300 (int (include "rosetta.agentGraceSeconds" .)) }}
+  progressDeadlineSeconds: {{ include "rosetta.progressDeadline" (dict "ctx" . "own" (add 300 (int (include "rosetta.agentGraceSeconds" .)))) }}
   selector:
     matchLabels:
       app: rag-agent

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx2
 
+from rosetta import limits
 from rosetta.config import bearer_auth_headers, new_http_client
 from rosetta.logs import error_type
 
@@ -26,11 +27,12 @@ from rosetta.ports import Reranker
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]{2,}")
 
-# Server window is 2048 tokens; at the corpus worst case (1.18 chars/token) a few 3000-char
-# passages overflow it and no 2000-char one does, so a batch every leg 4xx-rejects retries at 2000.
-RERANK_PASSAGE_MAX_CHARS = 3000
+# The release's length is for a server window of 2048 tokens; at the corpus worst case (1.18
+# chars/token) a few 3000-char passages overflow it and no 2000-char one does, so a batch every leg
+# 4xx-rejects retries at two thirds. A site sets it for its reranker's window (limits.py).
+RERANK_PASSAGE_MAX_CHARS = limits.held("rerank.passage_chars", 3000)
 
-RERANK_RETRY_PASSAGE_MAX_CHARS = 2000
+RERANK_RETRY_PASSAGE_MAX_CHARS = RERANK_PASSAGE_MAX_CHARS * 2 // 3
 
 
 def _rerank_body_label(chunk_type: str) -> str | None:

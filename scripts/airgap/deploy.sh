@@ -139,14 +139,15 @@ argocd_sync() {
         die "cannot write the Argo CD Application"
     run $KC apply -f dist/argocd-application.json
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
-    _as_end=$(($(date +%s) + 600))
+    _as_wait=$(at_least_rollout_wait 600)
+    _as_end=$(($(date +%s) + _as_wait))
     while :; do
         _as_rc=0
         _as_said=$(argocd_live | python3 -I scripts/airgap/argocd_application.py synced dist/argocd-application.json) || _as_rc=$?
         [ "$_as_rc" != 0 ] || break
         [ "$_as_rc" = 3 ] || die "E_ARGOCD_SYNC: Argo CD did not apply this release: $_as_said"
         [ "$(date +%s)" -lt "$_as_end" ] ||
-            die "E_ARGOCD_TIMEOUT: Argo CD did not finish applying this release within 600s: $_as_said"
+            die "E_ARGOCD_TIMEOUT: Argo CD did not finish applying this release within ${_as_wait}s: $_as_said"
         sleep 3
     done
     echo "==> Argo CD applied both charts at $_as_charts"
@@ -210,7 +211,7 @@ wait_old_agent_pods() {
 
 wait_rollout() {
     target=$1
-    timeout_s=$2
+    timeout_s=$(at_least_rollout_wait "$2")
     until $KC -n "$NAMESPACE" rollout status "$target" --timeout="${timeout_s}s"; do
         [ "$target" != "deploy/rag-agent" ] || ! agent_rollout_goes_on || continue
         echo "::error::Rollout failed for $target" >&2
@@ -285,29 +286,32 @@ fi
 # The Splunk gateway is waited for after the docs platform: it serves only once its start-up backend check
 # passes (startup probe 300 s) and may restart on a first enable until the site config is right.
 if release_runs splunk_gateway && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
-    if ! $KC -n "$NAMESPACE" rollout status deploy/rag-splunk-gateway --timeout=330s; then
+    _wait=$(at_least_rollout_wait 330)
+    if ! $KC -n "$NAMESPACE" rollout status deploy/rag-splunk-gateway --timeout="${_wait}s"; then
         echo "==> Diagnostic: Splunk gateway start-up (the splunk_gateway_start line names the reason)" >&2
         $KC -n "$NAMESPACE" logs deploy/rag-splunk-gateway --tail=20 2>/dev/null || true
-        die "Splunk gateway rag-splunk-gateway is not Ready within 330s; the rest of the release, the docs front end included, is deployed. Fix the gateway configuration (docs/deploy.md#splunk-gateway-deploy, steps 7-8) and re-run airgap:deploy, or set SPLUNK_GATEWAY_ENABLED=false"
+        die "Splunk gateway rag-splunk-gateway is not Ready within ${_wait}s; the rest of the release, the docs front end included, is deployed. Fix the gateway configuration (docs/deploy.md#splunk-gateway-deploy, steps 7-8) and re-run airgap:deploy, or set SPLUNK_GATEWAY_ENABLED=false"
     fi
     verify_running_images splunk_gateway
 fi
 # The GitLab gateway likewise: it serves only once its start-up token scope check passes.
 if release_runs gitlab_gateway && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
-    if ! $KC -n "$NAMESPACE" rollout status deploy/rag-gitlab-gateway --timeout=330s; then
+    _wait=$(at_least_rollout_wait 330)
+    if ! $KC -n "$NAMESPACE" rollout status deploy/rag-gitlab-gateway --timeout="${_wait}s"; then
         echo "==> Diagnostic: GitLab gateway start-up (the gitlab_gateway_start line names the reason)" >&2
         $KC -n "$NAMESPACE" logs deploy/rag-gitlab-gateway --tail=20 2>/dev/null || true
-        die "GitLab gateway rag-gitlab-gateway is not Ready within 330s; the rest of the release, the docs front end included, is deployed. Fix the gateway configuration (docs/deploy.md#gitlab-gateway-deploy, steps 7-8) and re-run airgap:deploy, or set GITLAB_GATEWAY_ENABLED=false"
+        die "GitLab gateway rag-gitlab-gateway is not Ready within ${_wait}s; the rest of the release, the docs front end included, is deployed. Fix the gateway configuration (docs/deploy.md#gitlab-gateway-deploy, steps 7-8) and re-run airgap:deploy, or set GITLAB_GATEWAY_ENABLED=false"
     fi
     verify_running_images gitlab_gateway
 fi
 # The z/OS bridge connects per call, never at start: not Ready is a pod or config
 # fault (a refused setting exits 2 with a fixed line).
 if release_runs zos_bridge && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
-    if ! $KC -n "$NAMESPACE" rollout status deploy/rag-mcp-ftp --timeout=180s; then
+    _wait=$(at_least_rollout_wait 180)
+    if ! $KC -n "$NAMESPACE" rollout status deploy/rag-mcp-ftp --timeout="${_wait}s"; then
         echo "==> Diagnostic: z/OS bridge start-up (the 'mcp bridge:' line names the setting)" >&2
         $KC -n "$NAMESPACE" logs deploy/rag-mcp-ftp --tail=20 2>/dev/null || true
-        die "z/OS bridge rag-mcp-ftp is not Ready within 180s; the rest of the release is deployed. Fix the bridge configuration (docs/deploy.md#zos-read-deploy) and re-run airgap:deploy, or set ZOS_READ_ENABLED=false"
+        die "z/OS bridge rag-mcp-ftp is not Ready within ${_wait}s; the rest of the release is deployed. Fix the bridge configuration (docs/deploy.md#zos-read-deploy) and re-run airgap:deploy, or set ZOS_READ_ENABLED=false"
     fi
     verify_running_images zos_bridge
 fi

@@ -25,7 +25,7 @@ spec:
   strategy:
     type: Recreate
   # The new pod starts after the old one has ended; its first start may take 600 s.
-  progressDeadlineSeconds: {{ add $turn 30 660 }}
+  progressDeadlineSeconds: {{ include "rosetta.progressDeadline" (dict "ctx" . "own" (add $turn 30 660)) }}
   selector:
     matchLabels:
       app: rag-openwebui
@@ -306,6 +306,9 @@ spec:
                 secretKeyRef:
                   name: {{ . }}
                   key: statement-key
+            {{- end }}
+            {{- with include "rosetta.limitsEnv" (dict "pod" "openwebui" "ctx" $) }}
+            {{- trim . | nindent 12 }}
             {{- end }}
             {{- if include "rosetta.chatImages" . }}
             # Pasted images in temporary chats (V1/V2): inline data URLs, nothing stored,

@@ -200,6 +200,24 @@ def test_ingest_and_generations_run_with_an_arms_value_preflight_would_refuse(ge
         assert "arms" not in (gen_tree / "dist" / f"rosetta-{name}-values.yaml").read_text()
 
 
+def test_the_limits_file_reaches_the_ingest_job_and_the_generations_wait(gen_tree):
+    """The generations Job keeps its own deadline, no retry and no ingest limit: only the wait for it moves."""
+    (gen_tree / "limits.yaml").write_text(
+        "ingest:\n  job_deadline_s: 172800\n  job_retries: 0\n  scan_page_size: 500\ngenerations:\n  wait_s: 7200\n",
+        encoding="utf-8")
+    site = (("CORPUS_PVC", "my-manuals-pvc"), ("LIMITS_FILE", "limits.yaml"))
+    listed = _run(gen_tree, "list", extra=site)
+    ingest = _run_with_args(gen_tree / "scripts" / "airgap" / "ingest.sh", _env(gen_tree, site), gen_tree, ())
+    for result in (listed, ingest):
+        assert result.returncode == 0, result.stderr
+    assert "job/generations --timeout=7200s" in listed.stdout
+    jobs = {name: (gen_tree / "dist" / f"{name}-rendered.yaml").read_text() for name in ("generations", "ingest")}
+    assert "backoffLimit: 0" in jobs["generations"] and "activeDeadlineSeconds: 86400" in jobs["generations"]
+    assert "backoffLimit: 0" in jobs["ingest"] and "activeDeadlineSeconds: 172800" in jobs["ingest"]
+    assert "INGEST_SCAN_PAGE_SIZE" not in jobs["generations"]
+    assert rendered_env(jobs["ingest"], "ingest")["INGEST_SCAN_PAGE_SIZE"] == "500"
+
+
 def test_the_generations_render_opts_out_of_zos_reads(gen_tree):
     """An enabled z/OS deployment still runs it: no z/OS input or CA file is read, no bridge rendered."""
     result = _run(gen_tree, "list", "--format", "json", extra=(

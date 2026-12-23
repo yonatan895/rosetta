@@ -23,10 +23,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final, Literal
 
+from rosetta import limits
+
 WINDOW_S: Final = 900.0
 REPEAT_S: Final = 600.0
-CALLER_MAX: Final = 4
-BRIDGE_MAX: Final = 12
+CALLER_MAX: Final = limits.held("zos.max_refused_names_per_person", 4)
+BRIDGE_MAX: Final = limits.held("zos.max_refused_names", 12)
 GOOD_MAX: Final = 1000
 GOOD_REFUSALS_MAX: Final = 3
 

@@ -34,6 +34,7 @@ ALLOWED_TOP_LEVEL_FILES: frozenset[str] = frozenset({
     "/ROADMAP.md",
     "/Taskfile.yml",
     "/airgap.env.example",
+    "/limits.yaml.example",
     "/models.yaml.example",
 })
 

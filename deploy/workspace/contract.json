@@ -314,6 +314,23 @@
       ]
     }
   },
+  "runner_inputs": {
+    "_comment": "The one volume a runner configuration may mount: read-only in every job, holding the pinned Task archive and the BM25 cache. The template's pod fills the claim once and is then deleted (docs/runbooks/gitlab-pipeline.md).",
+    "template": "deploy/workspace/runner-inputs.template.yaml",
+    "claim": {
+      "name": "mfr-runner-inputs",
+      "mount_path": "/opt/mfr-inputs",
+      "read_only": true
+    }
+  },
+  "runner_environment": {
+    "_comment": "The one 'environment' list a runner configuration may set, or none. .gitlab-ci.yml sets the same paths itself; the list is for a release whose file does not.",
+    "values": [
+      "QDRANT__STORAGE__STORAGE_PATH=/tmp/qdrant/storage",
+      "QDRANT__STORAGE__SNAPSHOTS_PATH=/tmp/qdrant/snapshots",
+      "QDRANT__STORAGE__TEMP_PATH=/tmp/qdrant/temp"
+    ]
+  },
   "ephemeral_roles": {
     "sign": {
       "_comment": "F6 ephemeral signing pod role (GH#1207 Rev 2 §3b, D3). Created for one signing when workstation-to-Vault is unavailable (sign-vault) or as encrypted-key fallback (sign zero-egress), then deleted immediately. Never mounts /work or any Secret.",

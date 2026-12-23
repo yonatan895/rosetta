@@ -3474,6 +3474,32 @@ after the table.
   `SITE_EVAL_ARMS` ([deploy](deploy.md#near-passages)).
 - To go back, take the key out and deploy.
 
+Nothing is removed from the extension surface.
+
+## 2026-12-23 One general Splunk search, over the sources your site opens
+
+The Splunk templates answer only what somebody foresaw. With this tool the model can ask Splunk other questions: the largest groups, a
+count over time, first and last seen, two periods compared, what happened round one moment.
+
+- **Off by default, and it sees nothing until you write a list.** It needs a **catalogue** (`backend.catalogue` in
+  `SPLUNK_GATEWAY_CONFIG_FILE`): the sources, their fields and what they mean. Every field is hidden until the file opens it. No new key.
+- The model never writes search text. The gateway composes each search from checked parts, and refuses one that would read
+  more than 2,000,000 events (`max_events` in the file), with what may pass. Where only a filter makes a search small enough, it asks the index for
+  the number first.
+- An answer says which time range was searched, how many events a filter could not test, and for no rows whether the systems
+  asked for had any event at all. A comparison leaves out a system that sent nothing in one of its periods, and names it.
+- Numbers are compared as numbers: 12 finds `0012`. State a field's width with `digits` so that the index can answer.
+- **To try it:** in the gateway pod run `python -m rosetta.gateways.splunk --draft-catalogue` for the one source you ask about most, read and
+  correct the proposal, run `--check-catalogue FILE --run`, and deploy. Qualify with
+  `--tools splunk_search,splunk_explore`, then add `splunk_explore` to `TOOL_RESEARCH_TOOLS` (beside `splunk_search`), validate and deploy. Ask 20
+  past questions whose answers you know. Every step, and when to switch it off again: [team tools](team-tools.md#splunk-explore).
+- A wrong catalogue stops the Splunk gateway, templates included, so validate and deploy refuse it with the gateway's own check.
+- Where a planning step's prompt does not hold the tool's lines, that step shows field names only, or does not offer the tool; planning goes on. One log line a
+  turn, `tool_research_splunk_explore_does_not_fit`, says so.
+- To go back, take `splunk_explore` off `TOOL_RESEARCH_TOOLS` and deploy.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-23 A chat keeps its earlier scripts whole, and "fix it" is a request about the code
 
 **A default changes: `CHAT_MAX_PRIOR_TURN_CHARS` is 60000, not 4000.** It is how much of each earlier chat message the
@@ -3709,6 +3735,75 @@ Only with `CHAT_COMPACT_AT_TOKENS` (or a model's `compact_at`) set. Unset, nothi
 
 Nothing is removed from the extension surface.
 
+## 2026-12-23 The GitLab pipeline starts on OpenShift, and says what is missing
+
+Three faults of ours stopped the pipeline in the gap: Qdrant could not write its data as OpenShift's random user, the file
+named the service images by a digest that the bundle never brings, and the runner examples had no place for two files that
+the jobs need. Start with [the guide](runbooks/gitlab-pipeline.md): what you see, the cause, the fix.
+
+- **Two new first jobs.** `setup` checks variables, runner files, kit image, code owners and tag protection, and names every
+  fault at once with its fix. `setup-services` starts Qdrant and OpenObserve and asks them. If one fails, nothing else runs.
+- **Qdrant writes below `/tmp`** in every job. No setting is needed.
+- **Service images** are named by the digests that `airgap:load` pushes. After the load, run
+  `sh scripts/airgap/ci_service_images.sh <CI_APPROVED_REGISTRY>` on the bastion: it copies them to the CI path when that is
+  another one, and prints whether `CI_QDRANT_IMAGE` and `CI_OPENOBSERVE_IMAGE` must be set.
+- **Runner examples** mount one read-only volume, `mfr-runner-inputs`, and wait 900 seconds for a pod. The isolation proof
+  accepts exactly this volume.
+- `CI_TASK_ARCHIVE` and `CI_BM25_CACHE_DIR` are now needed by every pipeline, because `setup` checks both.
+- The refusals of an unprotected tag and of `CI_HELM_ARCHIVE` moved from `hygiene` to `setup`.
+
+**If you repaired the pipeline by hand, undo this after the import:**
+
+- Your edits in `.gitlab-ci.yml`: take the release's file whole. If an edit is listed in `gap/patches.md`, retire it there.
+- Your own Qdrant or OpenObserve digests: set the two variables above instead, only if the command prints them.
+- A copy of the images under the `images.txt` digest: no longer used.
+- `QDRANT__STORAGE__...` project variables: delete them, they never reached Qdrant. The same names in the runner's
+  `environment`: take the line out.
+- Your own volume or ConfigMap for the Task archive and the BM25 files: it may stay when it is read-only and the two variables
+  point into it, but the isolation proof accepts only `mfr-runner-inputs`.
+- Keep the pull Secret in the runner's namespace, the runner tags and your resource limits.
+
+Then run `python3 -I scripts/gap_codeowners.py refresh` and commit: `scripts/gitlab_setup.sh` is now a protected file.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 limits.yaml for limits without a key
+
+Some limits were constants of the release, so a site that reached one had to wait for the next release.
+
+- **Off until you write it.** One optional file, `limits.yaml` beside `airgap.env`, named by the new key `LIMITS_FILE`.
+  Without it, and for every limit it leaves out, nothing changes.
+- Copy `limits.yaml.example`, take the comment sign away from what you change, set `LIMITS_FILE=limits.yaml`, run
+  `airgap:validate` and `airgap:deploy`. [The table](deploy.md#limits-file) says for each limit what it is, its default
+  and range, what a user notices when it is reached, and which pods restart.
+- A wrong name, type or value, and a contradiction with another setting, are refused before anything is deployed, with
+  the line.
+- With the key set, the host's Python needs PyYAML.
+- To go back, take the limit out of the file, or remove the key and move the file away, and deploy. The one exception is
+  `openobserve.storage_size`: a volume that has grown never shrinks, so keep that line.
+- Longer lists of names and pages in the summary of a long chat (`chat.kept_names_chars`, `chat.kept_citations`) take only
+  room that is free in the prompt; `airgap:validate` says when CHAT_COMPACT_AT_TOKENS leaves too little.
+- `chat.message_max_chars` also sets the largest request that the proxy in front of Open WebUI takes, and
+  `deploy.rollout_wait_s` also how long Kubernetes lets a workload stand still before it calls it failed.
+- What it holds: how much of a live read, a manual excerpt, a chat message or a long chat the model sees; rows, bytes and
+  templates of Splunk; bytes of GitLab files, z/OS members and job logs; how long an ingest, its Job and the deploy
+  commands wait; the size and memory of OpenObserve; the part of requests that is traced. The two counts of refused z/OS
+  names can only be lowered.
+- For the GitLab fork: `scripts/airgap/limits_file.py` and `src/rosetta/limits.py` run on the bastion, so they are on the
+  protected list (`python3 -I scripts/gap_codeowners.py refresh` after the import). A `limits.yaml` is ignored by git.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 More live reads in one answer
+
+- The highest values of four keys go up and no default changes: `TOOL_RESEARCH_MAX_STEPS` to 30, `TOOL_RESEARCH_MAX_ZOS_CALLS`
+  to 20, `TOOL_RESEARCH_MAX_SPLUNK_CALLS` to 8, `TOOL_RESEARCH_MAX_GITLAB_CALLS` to 12.
+- New key `TOOL_RESEARCH_MAX_SOURCE_CALLS` (1 to 30, default 12): the reads of z/OS, Splunk and GitLab together, a fixed 12 so
+  far. For long investigations raise it together with the source's own key, the steps and
+  `TOOL_RESEARCH_STAGE_BUDGET_S`; `airgap:validate` says which of them still holds an answer back.
+- `INGEST_SWAP_INDEX_WAIT_S` now takes up to 172800 seconds. It must stay below the deadline of the ingest Job, 86400 seconds
+  unless `ingest.job_deadline_s` of `limits.yaml` says more.
+
 ## 2026-12-23 Tool research sees the lines that matter and keeps notes
 
 In tool research the model that plans the next read saw the first 4,000 characters of each read and nothing of its own
@@ -3725,3 +3820,4 @@ earlier conclusions. The first long read of a turn could take the answer's room 
 - To go back, take the key out and deploy.
 
 Nothing is removed from the extension surface.
+
