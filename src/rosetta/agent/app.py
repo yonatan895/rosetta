@@ -358,7 +358,7 @@ _NO_TOOLS = _ToolEntry(tag=None, research=False, catalogue=(), live_refused=Fals
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TurnFacts:
     """What is decided about a turn before it is answered (docs/agent.md#turn-facts): made once,
-    after the last entry check of its route, and handed on as an argument. A field has no default,
+    after its route's model, mode, key and serving-gate checks, and handed on as an argument. A field has no default,
     so a turn whose check has not run cannot be made. What a turn does afterwards is not here
     (`_RequestSpan`)."""
 

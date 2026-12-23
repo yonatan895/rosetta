@@ -307,11 +307,12 @@ def entry_tag(gate: EntryGate, settings: Settings, headers: Iterable[tuple[bytes
 
     Secrets compare as SHA-256 digests in constant time, hiding value and length.
     """
-    enabled, secret = {
-        "zos_read": (settings.zowe_mcp_enabled, settings.zowe_mcp_pipe_secret),
-        "tool_research": (settings.tool_research_enabled, settings.tool_research_entry_secret),
-    }[gate]
-    configured = usable_pipe_secret(secret) if enabled else None
+    # Only the asked gate's own Settings are read, its secret only while its switch is on.
+    secret = {
+        "zos_read": lambda: settings.zowe_mcp_enabled and settings.zowe_mcp_pipe_secret,
+        "tool_research": lambda: settings.tool_research_enabled and settings.tool_research_entry_secret,
+    }[gate]()
+    configured = usable_pipe_secret(secret or None)
     if configured is None:
         return None
     presented: list[bytes] = []
