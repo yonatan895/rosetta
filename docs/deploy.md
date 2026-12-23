@@ -4573,6 +4573,26 @@ the model. `TOOL_RESEARCH_REPLAN_ENABLED` has no effect while this is on. Before
 only in your own library, naming the kind of library alone ("prog00 from parmlib"). Turn it off: remove
 the line and re-run `airgap:deploy`.
 
+<a id="tool-research-notes"></a>
+**The tool-research planner sees the lines that matter and keeps notes.** Off by default. One optional
+`airgap.env` key, a measured [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_NOTES_ENABLED`
+(`true`/`false`). Unset renders no variable and every prompt is unchanged. With it on:
+
+- Of a long read the planner sees the start and the lines that match the question, its own notes or another
+  read, with how many lines are missing. Without it, it sees the first 4,000 characters. Every line of a read
+  has its number there, which costs a few tokens a line.
+- It may keep short notes on lines it was shown and sees them in its later steps. Nobody else sees them: not
+  the reader, the answer model, the feedback store or a log.
+- After a further search, the new excerpts are shown to it first.
+- When the answer cannot hold every read whole, each gets a fair share, and the lines that match are kept. The
+  lines of a cut read are marked as in the planner's view.
+
+It makes no further read and moves no limit; planning replies become a little longer
+(`TOOL_RESEARCH_PLAN_MAX_TOKENS`). Before switching it on, run the [qualification](eval.md#tool-research-qualification)
+with it off and on. To test it, ask about a member whose deciding line stands near its end, and a
+question that needs several long members; compare the reads made and the answer with the key off. Turn it off:
+remove the line and re-run `airgap:deploy`.
+
 <a id="site-map"></a>
 **A site map tells tool research where your libraries are.** Off without a file. The file names your systems
 and their system symbols, your kinds of library (parmlib, proclib, ...) in search order, the members a site

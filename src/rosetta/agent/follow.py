@@ -23,6 +23,7 @@ from bisect import bisect_left
 from collections import deque
 from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import zip_longest
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
@@ -163,16 +164,18 @@ class Limits:
 
 @dataclass(frozen=True)
 class Shown:
-    """How much of one read's own text a prompt holds; "cut" says that the read itself was cut at its
-    size limit, so that the member has more lines than were counted."""
+    """How much of one read's own text a prompt holds: the "lines" that stand there whole; "cut" says
+    that the read itself was cut at its size limit, so that the member has more lines than were
+    counted; "some" that a part of its text is there, though it may be no whole line."""
 
     lines: int
     total: int
     cut: bool = False
+    some: bool = False
 
     @property
     def words(self) -> str:
-        if not self.lines and self.total:
+        if not self.lines and not self.some:
             return NO_ROOM
         if self.lines >= self.total and not self.cut:
             return IN_FULL
@@ -342,8 +345,8 @@ def fit(followed: Followed, reads: Sequence[SourceResult], blocks: Sequence[str]
             if cut and len(one.body) - cut < ROOM_MIN_CHARS:
                 cut, block = len(one.body), ""
             held = shown_in(one, block)
-            # A line longer than the room is shown without its end.
-            shown[one.target] = replace(held, lines=max(1, held.lines)) if block else replace(held, lines=0)
+            # A line longer than the room is shown without its end: a part, and no whole line.
+            shown[one.target] = replace(held, some=True) if block else replace(held, lines=0)
         cuts.append(cut)
         if block:
             kept.append(block)
@@ -351,12 +354,23 @@ def fit(followed: Followed, reads: Sequence[SourceResult], blocks: Sequence[str]
 
 
 def in_heads(followed: Followed, reads: Iterable[SourceResult], max_chars: int, escape: Callable[[str], str],
-             ) -> Followed:
-    """The map as a planning prompt holds the reads: the first `max_chars` characters of each."""
+             lines_shown: Sequence[Mapping[int, bool] | None] = ()) -> Followed:
+    """The map as a planning prompt holds the reads: the first `max_chars` characters of each, or with
+    the notes key the part of it with `lines_shown` (by place, each line's number and whether it is whole; None: its
+    first characters)."""
     members = {one.name for one in followed.of("read")}
+
+    def held(one: SourceResult, lines: Mapping[int, bool] | None) -> Shown:
+        if lines is None:
+            head = one.head_block(max_chars, escape)
+            return replace(shown_in(one, head, escape), some=head != one.head_block(0, escape))
+        total = len(_own_text(one).rstrip("\n").split("\n"))
+        own = [whole for number, whole in lines.items() if number <= total]
+        return Shown(sum(own), total, one.outcome == "truncated", some=bool(own))
+
     return replace(followed, shown={
-        one.target: shown_in(one, one.head_block(max_chars, escape), escape) for one in reads
-        if one.target in members and isinstance(one, ZosObservation) and one.tool == TOOL})
+        one.target: held(one, lines) for one, lines in zip_longest(reads, lines_shown)
+        if one is not None and one.target in members and isinstance(one, ZosObservation) and one.tool == TOOL})
 
 
 def longest(followed: Followed) -> Followed:

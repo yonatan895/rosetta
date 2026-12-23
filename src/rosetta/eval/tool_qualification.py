@@ -2088,6 +2088,7 @@ class ModelRecorder:
 
     async def chat(self, messages: Sequence[Any], *args: Any, **kwargs: Any) -> Any:
         from rosetta.agent.answer_tools import is_planning_prompt
+        from rosetta.agent.plan_memory import NOTES_FORM, split_notes
 
         planning = bool(messages) and is_planning_prompt(messages[0].content)
         self.shown.append("\n".join(str(m.content) for m in messages))
@@ -2108,7 +2109,9 @@ class ModelRecorder:
                 self.cancelled[-1] = True
             raise
         if planning and isinstance(getattr(result, "content", None), str):
-            self.plans[-1] = result.content
+            # A reply is judged without the notes its prompt offered, as the agent reads it.
+            self.plans[-1] = (split_notes(result.content)[0] if NOTES_FORM in messages[0].content
+                              else result.content)
         if planning:
             self.cut[-1] = getattr(result, "finish_reason", None) == "length"
         name = getattr(result, "served_model", None)
