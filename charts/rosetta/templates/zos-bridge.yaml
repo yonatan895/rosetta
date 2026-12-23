@@ -172,6 +172,9 @@ spec:
                 fieldRef:
                   apiVersion: v1
                   fieldPath: status.hostIP
+            {{- with include "rosetta.limitsEnv" (dict "pod" "zosBridge" "ctx" $) }}
+            {{- trim . | nindent 12 }}
+            {{- end }}
           # Not Ready while logons are stopped after a refused one (ADR-0012 D9); the
           # Service keeps the address, so the agent still gets the bridge's own answer.
           readinessProbe:

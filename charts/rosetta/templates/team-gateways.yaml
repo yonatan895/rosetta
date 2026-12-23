@@ -130,6 +130,9 @@ spec:
                   name: {{ $.Values.toolResearch.gitlab.secretName }}
                   key: agent-secret
             {{- end }}
+            {{- with include "rosetta.limitsEnv" (dict "pod" (printf "%sGateway" $g.name) "ctx" $) }}
+            {{- trim . | nindent 12 }}
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /healthz

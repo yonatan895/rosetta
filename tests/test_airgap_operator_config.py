@@ -216,8 +216,8 @@ def test_every_operator_env_key_from_airgap_env_file_only_reaches_map_values_and
 
     make_bin_tree(tmp_path, ["common.sh"])
     write_stub(tmp_path / "bin" / "helm", "#!/bin/sh\necho v4.3.0+g0000000\n")
-    # The models file and the site map are files to read, not values to pass on (their own tests below).
-    keys = [key for key in operator_env_keys() if key not in ("LLM_MODELS_FILE", "SITE_MAP_FILE")]
+    # The models file, the site map and the limits file are files to read, not values to pass on (their own tests below).
+    keys = [key for key in operator_env_keys() if key not in ("LLM_MODELS_FILE", "SITE_MAP_FILE", "LIMITS_FILE")]
 
     map_log = tmp_path / "map_env.json"
     mc_log = tmp_path / "mc_env.json"
@@ -543,6 +543,8 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
         "charts/rosetta/values.schema.json",
         "scripts/airgap/models.schema.json",
         "models.yaml.example",
+        "scripts/airgap/limits.schema.json",
+        "limits.yaml.example",
         "docs/deploy.md",
     ):
         dst = tmp_path / rel
@@ -606,7 +608,8 @@ def test_check_sync_compares_schema_and_preflight_bounds(tmp_path, monkeypatch):
 
     for rel in ("scripts/airgap/common.sh", "taskfiles/airgap.yml", "airgap.env.example",
                 "tests/fixtures/extension-surface.json",
-                "scripts/airgap/models.schema.json", "models.yaml.example", "docs/deploy.md"):
+                "scripts/airgap/models.schema.json", "models.yaml.example",
+                "scripts/airgap/limits.schema.json", "limits.yaml.example", "docs/deploy.md"):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / rel, tmp_path / rel)
     schema_rel = "charts/rosetta/values.schema.json"

@@ -18,10 +18,11 @@ from fractions import Fraction
 from urllib.parse import urlsplit
 
 try:
-    from scripts.airgap import tunables
+    from scripts.airgap import limits_file, tunables
 except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+    import limits_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
 
 REASONING_INTEGER_FIELDS = {
@@ -2281,6 +2282,7 @@ def require_every_model_starts(values: Mapping[str, str]) -> None:
             require_research_mode_starts(own)
             require_plan_effort_sent(own)
             require_chat_compact_fits(own)
+            limits_file.require_limits_fit(own)
         except ValueError as exc:
             raise ValueError(f"models.{name}: {exc}") from None
 
@@ -2319,12 +2321,17 @@ def main(argv: list[str] | None = None) -> int:
         require_plan_effort_sent(os.environ)
         require_callers_keys_encrypted(os.environ)
         require_chat_compact_fits(os.environ)
+        # The rules of limits.yaml between its limits and the keys above.
+        limits_file.require_limits_fit(os.environ)
         require_every_model_starts(os.environ)
         qdrant_sizing(os.environ)
         ingest_resources(os.environ)
         agent_resources(os.environ)
         if (said := smf_not_offered(os.environ)) is not None:
             print(f"    Notice: {said}")
+        for own in (os.environ, *(values for _, values in other_model_values(os.environ))):
+            for said in limits_file.notices(own):
+                print(f"    Notice: {said}")
     except ValueError as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

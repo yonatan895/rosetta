@@ -55,6 +55,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 from starlette.routing import BaseRoute
 
+from rosetta import limits
 from rosetta.agent import caller_key, chat_compact, state_of_play, turn_record, where_used
 from rosetta.agent.admission import (
     AdmissionController,
@@ -92,7 +93,6 @@ from rosetta.agent.answer_core import (
     retrieve_for_answer,
 )
 from rosetta.agent.answer_tools import (
-    PLAN_OBSERVATION_CHARS,
     SOURCE_TOOLS,
     InFlight,
     Observation,
@@ -1384,7 +1384,7 @@ async def _attach_tool_research(
                 return await to_its_end(
                     partial(list_named_library, step=step, timeout_s=timeout_s,
                             max_rows=settings.tool_research_listing_rows,
-                            max_chars=PLAN_OBSERVATION_CHARS),
+                            max_chars=settings.tool_research_plan_observation_chars),
                     settings, zowe_mcp, request.state.request_id, target, tag,
                 )
         with use_span(owner.span, end_on_exit=False):
@@ -1778,6 +1778,8 @@ async def lifespan(_app: FastAPI):
     log.info(json_log("lifespan", "settings_away_from_default", settings=settings.away_from_default(),
                       settings_digest=settings_digest,
                       digest_settings=answer_settings_away_from_default(settings)))
+    if changed := limits.startup_line("agent", os.environ):
+        log.info(changed)
     # Refuses to start on a model whose settings do not fit together.
     extra = other_model_settings(settings)
     served = [settings, *(model_settings for _, model_settings in extra.values())]

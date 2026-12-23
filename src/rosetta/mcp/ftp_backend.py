@@ -217,8 +217,10 @@ class FtpDirectory:
     LIST learns a member form only from a listing it can read; "no members found" learns
     nothing and tries no other."""
 
-    def __init__(self, ftp: Any, *, forms: NameForms, use: NameFormUse | None = None) -> None:
+    def __init__(self, ftp: Any, *, forms: NameForms, use: NameFormUse | None = None,
+                 max_lines: int = LISTING_MAX_LINES) -> None:
         self._ftp = ftp
+        self._max_lines = max_lines
         self._forms = forms
         self._use = use
 
@@ -229,7 +231,7 @@ class FtpDirectory:
             command = f"LIST {name}"
             with NameCommand(self._ftp, command) as watch:
                 lines, stopped = self._list(
-                    command, LISTING_MAX_LINES, stop=True, members=True, on_line=watch.data
+                    command, self._max_lines, stop=True, members=True, on_line=watch.data
                 )
             return parse_member_listing(lines, stopped=stopped)
 
@@ -307,7 +309,7 @@ class FtpDirectory:
 
 def ftp_directory(ftp: Any, config: FTPConfig, use: NameFormUse | None = None) -> FtpDirectory:
     """The FTP directory backend writing names in the process's forms (``config.name_forms``)."""
-    return FtpDirectory(ftp, forms=config.name_forms, use=use)
+    return FtpDirectory(ftp, forms=config.name_forms, use=use, max_lines=config.listing_max_lines)
 
 
 def build_verified_tls_context(ca_file: str | None = None) -> ssl.SSLContext:

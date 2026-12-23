@@ -3454,3 +3454,21 @@ and the agent's pod went out of service.
 - To go back, take the key out and deploy.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 limits.yaml for limits without a key
+
+Some limits were constants of the release, so a site that reached one had to wait for the next release.
+
+- **Off until you write it.** One optional file, `limits.yaml` beside `airgap.env`, named by the new key `LIMITS_FILE`.
+  Without it, and for every limit it leaves out, nothing changes.
+- Copy `limits.yaml.example`, take the comment sign away from what you change, set `LIMITS_FILE=limits.yaml`, run
+  `airgap:validate` and `airgap:deploy`. [The table](deploy.md#limits-file) says for each limit what it is, its default
+  and range, what a user notices when it is reached, and which pods restart.
+- A wrong name, type or value, and a contradiction with another setting, are refused before anything is deployed, with
+  the line.
+- With the key set, the host's Python needs PyYAML.
+- To go back, take the limit out of the file, or remove the key and move the file away, and deploy.
+- For the GitLab fork: `scripts/airgap/limits_file.py` and `src/rosetta/limits.py` run on the bastion, so they are on the
+  protected list (`python3 -I scripts/gap_codeowners.py refresh` after the import). A `limits.yaml` is ignored by git.
+
+Nothing is removed from the extension surface.

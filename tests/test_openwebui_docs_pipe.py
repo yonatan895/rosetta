@@ -389,6 +389,23 @@ def test_admin_valve_sets_the_cap():
         docs_pipe.Pipe.Valves(MAX_BODY_CHARS=0)
 
 
+def test_the_deployments_message_limit_replaces_the_stored_valve_and_is_named_at_load(monkeypatch, capsys):
+    """chat.message_max_chars of limits.yaml: a valve an admin stored earlier would keep the old limit."""
+    monkeypatch.setenv("RAG_CHAT_MAX_BODY_CHARS", "200000")
+    fresh = fresh_docs_pipe()
+    assert capsys.readouterr().out == '{"action": "limits_changed", "limits": ["chat.message_max_chars"]}\n'
+    pipe, fake = fresh.Pipe(), FakeAgent()
+    pipe.valves.MAX_BODY_CHARS = 131072
+    run_pipe(fake, pipe=pipe, messages=_messages(("user", "x" * 200_000)))
+    assert _body_chars(fake.bodies()[0]) == 200_000
+    refused, _ = run_pipe(fake, pipe=pipe, messages=_messages(("user", "x" * 200_001)))
+    assert refused == fresh.TOO_LONG.format(limit=200_000) and len(fake.requests) == 1
+    for bad in ("many", "500001", "999"):
+        monkeypatch.setenv("RAG_CHAT_MAX_BODY_CHARS", bad)
+        with pytest.raises(ValueError, match=r"^chat\.message_max_chars \(limits\.yaml\) must be a whole number from 1000 to 500000$"):
+            fresh_docs_pipe()
+
+
 
 _UNUSABLE = "Ask a question in plain text; attachments and images are not supported."
 # Open WebUI v0.13.4 add_file_context's text part (utils/middleware.py), spelled out.

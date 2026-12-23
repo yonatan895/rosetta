@@ -80,6 +80,7 @@ SIGNING_CLOSURE = (
     'scripts/airgap/check_pod_images.py', 'scripts/airgap/check_route_exposure.py',
     'scripts/airgap/collection-policy.env', 'scripts/airgap/common.sh', 'scripts/airgap/image_identity.sh',
     'scripts/airgap/image_manifest.py', 'scripts/airgap/legacy_layout.py', 'scripts/airgap/load.sh',
+    'scripts/airgap/limits_file.py',
     'scripts/airgap/map_values.py', 'scripts/airgap/model_config.py', 'scripts/airgap/models.schema.json',
     'scripts/airgap/models_file.py', 'scripts/airgap/pack.sh',
     'scripts/airgap/reference-docs.json', 'scripts/airgap/reference_docs.py', 'scripts/airgap/release_facts.py',
@@ -96,15 +97,15 @@ SIGNING_CLOSURE = (
     'scripts/tools/install-helm.sh', 'scripts/tools/install-task.sh',
     'scripts/tools/oc-pin.txt', 'scripts/tools/oras-pin.txt', 'scripts/tools/oras-windows-pin.txt',
     'scripts/tools/task-artifact.sh', 'scripts/tools/task-pin.txt',
-    'src/rosetta/site_map.py',
+    'src/rosetta/limits.py', 'src/rosetta/site_map.py',
 )
 # Same-name package or module forms in the closure's sys.path dirs could load instead of the
 # reviewed code, so each is protected, present or not (derived by tests/helpers_signing_closure.py).
-SIGNING_IMPORT_DIRS = ('scripts', 'scripts/airgap', 'scripts/gap')
+SIGNING_IMPORT_DIRS = ('scripts', 'scripts/airgap', 'scripts/gap', 'src/rosetta')
 SIGNING_IMPORT_NAMES = (
     'allowlist', 'charts_image', 'check_app_ownership', 'dependency_lock', 'devkit_key', 'image_inventory', 'image_layers',
     'image_manifest',
-    'license_inventory', 'model_config', 'release_facts', 'scripts', 'sign_vault', 'tunables',
+    'license_inventory', 'limits', 'limits_file', 'model_config', 'models_file', 'release_facts', 'scripts', 'sign_vault', 'tunables',
 )
 # Compiled Python runs without its source, even under python3 -I: never tracked in the fork.
 COMPILED = re.compile(r'(?:^|/)__pycache__/|\.(?:pyc|pyo|so|pyd)$', re.IGNORECASE)

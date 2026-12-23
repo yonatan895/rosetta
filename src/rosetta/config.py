@@ -29,6 +29,7 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from rosetta import limits
 from rosetta.model_args import EffortTransport, ModelRequestArgs, parse_body_fields
 from rosetta.retrieve.hebrew import DEFAULT_PREFIXES as HEBREW_DEFAULT_PREFIXES
 from rosetta.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PATTERN
@@ -542,8 +543,10 @@ class Settings(BaseSettings):
     previous_group_statement_key: str | None = None
     tool_research_max_steps: int = Field(default=6, ge=1, le=12)
     tool_research_max_zos_calls: int = Field(default=2, ge=1, le=6)
+    # Characters of each live read in the planning prompt (reads.planner_chars, limits.py).
+    tool_research_plan_observation_chars: int = Field(default=4000, ge=2000, le=60000)
     # Member rows one member_list observation keeps, newest first; the planning prompt's head of
-    # an observation (answer_tools.PLAN_OBSERVATION_CHARS) bounds it too, whichever is smaller.
+    # an observation (tool_research_plan_observation_chars) bounds it too, whichever is smaller.
     tool_research_listing_rows: int = Field(default=50, ge=1, le=100)
     # Model-written manuals searches per answer, apart from the first retrieval.
     tool_research_max_searches: int = Field(default=2, ge=1, le=4)
@@ -873,6 +876,18 @@ class Settings(BaseSettings):
         for key in (self.group_statement_key, self.previous_group_statement_key):
             if key and key.strip() in others - {""}:
                 raise ValueError("GROUP_STATEMENT_KEY must not hold the value of another secret of the docs Pipe")
+        return self
+
+    @model_validator(mode="after")
+    def _changed_limits_fit(self) -> Settings:
+        """The rules of limits.yaml (limits.RULES) this process can judge, as the deploy did."""
+        def value(name: str) -> limits.Number:
+            entry = limits.BY_NAME.get(name)
+            held: limits.Number = getattr(self, (entry.env["agent"] if entry else name).lower())
+            return held
+
+        for name, said in limits.broken(value, pod="agent"):
+            raise ValueError(f"{name} ({limits.FILE}): {said}")
         return self
 
     @model_validator(mode="after")

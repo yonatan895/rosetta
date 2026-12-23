@@ -100,11 +100,14 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
         # validate.sh and config.sh invoke config_tool.py and operator_keys.py.
         # release_fact reads MANIFEST.txt and SHA256SUMS through release_facts.py.
         scripts = [*scripts, "model_config.py", "map_values.py", "operator_keys.py", "config_tool.py",
-                   "site_eval_arms.py", "tunables.py", "release_facts.py", "models_file.py", "models.schema.json"]
+                   "site_eval_arms.py", "tunables.py", "release_facts.py", "models_file.py", "models.schema.json",
+                   "limits_file.py"]
         # site_eval_arms.py loads the arms grammar and allow-list from the package, by path.
         (tmp_path / "src" / "rosetta" / "eval").mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / "src" / "rosetta" / "eval" / "site_arms.py",
                     tmp_path / "src" / "rosetta" / "eval" / "site_arms.py")
+        # limits_file.py loads the table of limits so.
+        shutil.copy(REPO / "src" / "rosetta" / "limits.py", tmp_path / "src" / "rosetta" / "limits.py")
     if "pack.sh" in scripts:
         scripts = [*scripts, "reference_docs.py", "charts_image.py"]
     if any(name in scripts for name in ("pack.sh", "load.sh", "deploy.sh", "ingest.sh", "generations.sh")):

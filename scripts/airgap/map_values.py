@@ -16,7 +16,7 @@ import typing
 from pathlib import Path
 
 try:
-    from scripts.airgap import tunables
+    from scripts.airgap import limits_file, tunables
     from scripts.airgap.model_config import (
         MODEL_CONFIG_KEYS,
         SIZING_ENV_KEYS,
@@ -54,6 +54,7 @@ try:
 except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
     sys.path.append(str(Path(__file__).resolve().parent))
+    import limits_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
     from model_config import (  # type: ignore[no-redef]  # Direct bastion-script execution.
         MODEL_CONFIG_KEYS,
@@ -387,6 +388,9 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         tool_research = {**tool_research, "siteMap": site_map}
     if generations_args:
         tunable_values = {}
+    # The changed limits of limits.yaml, which common.sh has checked: per pod, the ones it reads.
+    # Only the deploy render holds a pod that reads one.
+    limit_values = limits_file.chart_values(os.environ) if deploy_only else {}
 
     # ADR-0012 D6 cross-process bridge/agent byte-cap and timeout pairing, after tunables
     # so ZOWE_MCP_TIMEOUT_S keeps its own range refusal first.
@@ -419,6 +423,8 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     try:
         reasoning_overrides(os.environ)
         require_chat_compact_fits(os.environ)
+        if deploy_only:
+            limits_file.require_limits_fit(os.environ)
     except ValueError as exc:
         die(str(exc))
 
@@ -669,6 +675,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         **({"groupStatement": statement} if statement else {}),
         **({"siteEval": site_eval} if site_eval else {}),
         **({"tunables": tunable_values} if tunable_values else {}),
+        **({"limits": limit_values} if limit_values else {}),
         "route": {
             "timeoutSeconds": route_timeout_s,
             "destinationCA": route_ca,

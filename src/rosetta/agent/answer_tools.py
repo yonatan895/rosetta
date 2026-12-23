@@ -182,7 +182,8 @@ SOURCES: Final[Mapping[str, Source]] = MappingProxyType({
     ),
 })
 
-# Fixed lengths of what a planning prompt shows (ADR-0017 D2).
+# Fixed lengths of what a planning prompt shows (ADR-0017 D2); a site may change the last one
+# (reads.planner_chars, limits.py), so this is its default.
 PLAN_MAX_EXCERPTS: Final = 8
 PLAN_EXCERPT_CHARS: Final = 1000
 PLAN_LABEL_CHARS: Final = 200
@@ -775,6 +776,7 @@ def build_plan_messages(
     site_names: str = "",
     corrections: str = "",
     site_map: str = "",
+    observation_chars: int = PLAN_OBSERVATION_CHARS,
 ) -> list[ChatMessage]:
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
     fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads included). Excerpt and
@@ -830,7 +832,7 @@ def build_plan_messages(
     excerpt_blocks = neutralize_frames(excerpt_blocks)
     sections.append(f"{data_open(EXCERPTS_DATA)}\n{excerpt_blocks}\n{data_close(EXCERPTS_DATA)}")
     sections.extend(
-        obs.head_block(PLAN_OBSERVATION_CHARS, _neutralize)
+        obs.head_block(observation_chars, _neutralize)
         for obs in observations
         if obs.has_content or isinstance(obs, GitLabObservation)
     )
@@ -1399,6 +1401,7 @@ async def run_tool_research(
                 splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
                 earlier=shown, reads_per_step=per_step, no_call=no_call,
                 site_names=site_section, corrections=corrections, site_map=map_section,
+                observation_chars=settings.tool_research_plan_observation_chars,
             )
             for shown in ((earlier, ()) if earlier else ((),))
         ]

@@ -19,6 +19,16 @@ Shared helpers; no general-purpose PodSpec framework. Protected defaults
 {{- end }}
 {{- end -}}
 
+{{/* The changed limits of limits.yaml that a pod reads (src/rosetta/limits.py), written the same way
+     from limits.<pod>.<VARIABLE>. A limit is in the env of each pod that reads it and of no other,
+     so changing one restarts exactly those. */}}
+{{- define "rosetta.limitsEnv" -}}
+{{- range $name, $value := (dig .pod (dict) (.ctx.Values.limits | default (dict))) }}
+- name: {{ $name }}
+  value: {{ include "rosetta.tunableValue" $value }}
+{{- end }}
+{{- end -}}
+
 {{- /* A tunable's value as env text (a whole float64 without its ".0"). */ -}}
 {{- define "rosetta.tunableValue" -}}
 {{- if and (kindIs "float64" .) (eq (floor .) .) }}{{ int64 . | toString | quote }}{{ else }}{{ . | toString | quote }}{{ end -}}

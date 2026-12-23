@@ -4337,20 +4337,21 @@ def _row_order(rows: list[str]) -> list[str]:
     return [name for _, name in sorted(keyed, key=lambda k: (k[0], [-ord(c) for c in k[1]]), reverse=True)]
 
 
-def test_member_list_stops_at_the_directory_line_ceiling() -> None:
-    rows = [STATS_HEADER, *(_stat_row(i) for i in range(1, 10_001))]  # 10,001 lines
-    reply, fakes = _bridge_call("member_list", {"library": LIB}, _ml_config(),
+@pytest.mark.parametrize(("own", "lines"), [({}, 10_000), ({"listing_max_lines": 12_000}, 12_000)])
+def test_member_list_stops_at_the_directory_line_ceiling(own: dict, lines: int) -> None:
+    rows = [STATS_HEADER, *(_stat_row(i) for i in range(1, lines + 1))]  # one line more
+    reply, fakes = _bridge_call("member_list", {"library": LIB}, _ml_config(**own),
                                 lists={"'USER.JCL'": LIB_ENTRY, "'USER.JCL(*)'": rows})
     result = reply["result"]
     text = result["content"][0]["text"]
     assert fakes[0].aborted is True
     assert result["structuredContent"]["truncated"] is True
     assert result["structuredContent"]["truncation"] == "line_cap"
-    assert result["structuredContent"]["members"] == 9_999  # the header was the first line read
-    assert ("The bridge stopped reading the directory after 10000 lines, so the newest members may be "
+    assert result["structuredContent"]["members"] == lines - 1  # the header was the first line read
+    assert (f"The bridge stopped reading the directory after {lines} lines, so the newest members may be "
             "missing. A longer prefix narrows the list.") in text
     shown = [line.split()[0] for line in text.splitlines() if re.match(r"M\d{7} ", line)]
-    assert shown == _row_order(rows[1:10_000])[: len(shown)]
+    assert shown == _row_order(rows[1:lines])[: len(shown)]
 
 
 def test_member_list_cuts_at_the_byte_cap_at_a_row_end() -> None:

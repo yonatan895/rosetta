@@ -23,7 +23,7 @@ from typing import Any, Final
 
 import httpx2
 
-from rosetta import call_parts
+from rosetta import call_parts, limits
 from rosetta.gateways.common import (
     GatewayConfig,
     GatewayConfigError,
@@ -2406,6 +2406,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("splunk gateway: the options are --site-probe and --check-templates", file=sys.stderr)
         return 2
     configure_gateway_logging()
+    try:
+        if changed := limits.startup_line("splunkGateway", os.environ):
+            log.info(changed)
+    except ValueError as exc:
+        log.error(json.dumps({"action": "splunk_gateway_start", "decision": "config_error", "detail": str(exc)}))
+        return 2
     try:
         report = asyncio.run(_checked(build_gateway()))
         gateway = build_gateway()

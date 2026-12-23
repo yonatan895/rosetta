@@ -16,10 +16,11 @@ from collections.abc import Mapping
 from pathlib import Path
 
 try:
-    from scripts.airgap import model_config, operator_keys, site_eval_arms, tunables
+    from scripts.airgap import limits_file, model_config, operator_keys, site_eval_arms, tunables
 except ModuleNotFoundError:
     # Run as a file (`python3 -I`): search sibling after stdlib.
     sys.path.append(str(Path(__file__).resolve().parent))
+    import limits_file  # type: ignore[no-redef]
     import model_config  # type: ignore[no-redef]
     import operator_keys  # type: ignore[no-redef]
     import site_eval_arms  # type: ignore[no-redef]
@@ -199,6 +200,9 @@ def render_show(
     # The keys every site sets come first (the registry's site_sets flag), each line as its
     # section below shows it.
     lines[1:1] = ["", "[Keys every site sets]", *(shown[entry.name] for entry in operator_keys.site_sets_keys())]
+    # Only with a limits file: the limits it changes, which are no keys of the registry.
+    if described := limits_file.describe(values):
+        lines += ["", *described]
     return "\n".join(lines) + "\n"
 
 
@@ -483,7 +487,8 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
         _add_unique(errors, str(exc))
 
     for rule in (model_config.require_plan_effort_sent, model_config.require_model_tools_allowed,
-                 model_config.require_model_modes_on, model_config.require_every_model_starts):
+                 model_config.require_model_modes_on, limits_file.require_limits_fit,
+                 model_config.require_every_model_starts):
         try:
             rule(effective)
         except ValueError as exc:

@@ -35,6 +35,7 @@ import sys
 from pathlib import Path
 from typing import Literal, cast
 
+from rosetta import limits
 from rosetta import tracing as tracing_mod
 from rosetta.mcp.backend import ZOS_BACKEND_ENV, parse_zos_backend
 from rosetta.mcp.bridge import (
@@ -120,6 +121,7 @@ def _config_from_env() -> FTPConfig:
         spool_stream_max_bytes=_int("MCP_FTP_SPOOL_STREAM_MAX_BYTES", 16 * 1024 * 1024),
         spool_stream_max_s=_float("MCP_FTP_SPOOL_STREAM_MAX_S", 8.0),
         max_sessions=_int("MCP_FTP_MAX_SESSIONS", 0),
+        listing_max_lines=int(limits.read("zos.max_listing_lines", "zosBridge", os.environ)),
         call_timeout_s=_optional_float("MCP_FTP_CALL_TIMEOUT_S"),
         dataset_attributes=_env_bool("MCP_DATASET_ATTRIBUTES"),
         # Unset or empty: the corrected forms. A malformed form refuses here, naming the key.
@@ -289,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(f"mcp bridge: invalid configuration ({exc})", file=sys.stderr)
         return 2
+    if changed := limits.startup_line("zosBridge", os.environ):
+        print(changed, file=sys.stderr)
 
     raw_auth_token = os.environ.get("MCP_BRIDGE_AUTH_TOKEN", "").strip()
     auth_token: str | None = raw_auth_token or None

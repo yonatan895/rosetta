@@ -288,6 +288,9 @@ spec:
                   name: {{ . }}
                   key: statement-key
             {{- end }}
+            {{- with include "rosetta.limitsEnv" (dict "pod" "openwebui" "ctx" $) }}
+            {{- trim . | nindent 12 }}
+            {{- end }}
             {{- if include "rosetta.chatImages" . }}
             # Pasted images in temporary chats (V1/V2): inline data URLs, nothing stored,
             # forwarded by the Pipe. Caps equal the agent's Settings defaults (a chart
