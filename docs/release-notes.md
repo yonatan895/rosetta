@@ -3475,6 +3475,8 @@ Some z/OS and Splunk results looked complete although a part was missing. No key
 - **A finished z/OS read is no longer lost at the end of its session.** When the z/OS server did not answer `QUIT`, the last
   command, a complete read was replaced by "timed out" after the whole wait, at the default too. It is now answered
   within about a second, and the bridge's log has the line `mcp bridge: FTP session closed without an answer to QUIT`.
+  The same holds for a job list, data set, file or member list cut at its size limit when the server does not answer
+  `ABOR`: the cut result is returned, marked as cut as before, and the line ends in `ABOR`.
 - **Site map.** When a question names more systems, or fits more kinds of library, than are shown, the text says how many.
 - The site probe's `zos.jes_spool_mapping` line names the form of the job id and of the completion on your system.
 - To see it: run the site probe with `--job-id`, then ask for the status of a job with a number above 99999.

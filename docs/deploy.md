@@ -5429,8 +5429,8 @@ the bridge keeps no limit and no request, answer or log line changes.
   [call deadline](#zos-call-deadline) ends. A bridge the agent cannot connect to is
   `upstream_error` ("the z/OS bridge call failed"). Once a call has its session, each
   step (connect, each reply, each data read) waits up to the FTP
-  timeout, and the whole call ends at its call deadline; `QUIT` has 1 s in all
-  (`ftp_backend.QUIT_WAIT_S`), and the spool stream has
+  timeout, and the whole call ends at its call deadline; `QUIT`, and the `ABOR` of a read
+  stopped at a cap, have 1 s in all each (`ftp_backend.QUIT_WAIT_S`), and the spool stream has
   shorter totals of its own (`MCP_FTP_SPOOL_STREAM_MAX_S`,
   `MCP_FTP_SPOOL_STREAM_MAX_BYTES`). A server that stops answering in a
   transfer keeps a slot for up to one FTP timeout and a second after its last byte (the
@@ -5517,7 +5517,8 @@ not cut: it ends within its own wait and logs on to nothing. A stdio bridge
 started with the value runs each call under it from when it reads the call;
 `--probe` and `--site-probe` have none. After every call, whatever ended it, the bridge closes
 the FTP control connection itself once `QUIT` was tried, answered or not (the log then says `mcp bridge: FTP
-session closed without an answer to QUIT`). A bridge
+session closed without an answer to QUIT`). A read stopped at a cap sends `ABOR` first; when that gets no answer
+the connection is closed without a `QUIT` (the line then ends in `ABOR`) and the cut result is still returned. A bridge
 given a value at or below its spool stream total (`MCP_FTP_SPOOL_STREAM_MAX_S`,
 at least 8 s unless set) refuses to start with `call_timeout_s must be above spool_stream_max_s`
 (only a value set by hand can be that low: the chart renders 15 s or more).

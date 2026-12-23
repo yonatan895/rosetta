@@ -71,9 +71,10 @@ TEXT_FORMAT_SITES: tuple[str, ...] = ("NOTRAILINGBLANKS", "SBSENDEOL=CRLF")
 SESSION_STAGES: tuple[str, ...] = ("connected", "tls", "logon", "protected", "passive")
 
 _RECV_CHUNK = 8192
-# How long a session's end waits for the reply to QUIT, however long the FTP waits are. The reply
-# says nothing the call uses and a server answers in one round trip; a second also covers a lost
-# packet sent again. Then the connection is closed, which ends the session for the server too.
+# How long the end of a session waits for the reply to QUIT, and a read cut at a cap for the reply to
+# ABOR, however long the FTP waits are. Neither reply says anything the call uses and a server answers
+# in one round trip; a second also covers a lost packet sent again. Then the connection is closed,
+# which ends the session for the server too.
 QUIT_WAIT_S = 1.0
 _JES_IDENT_RE = re.compile(r"^[A-Z#$@][A-Z0-9#$@]{0,7}$")
 # What stands after a job row's class (ADR-0012 D2): a return code or an abend code, a fixed word,
@@ -309,8 +310,7 @@ class FtpDirectory:
         try:
             self._ftp.retrlines(command, collect)
         except _LineCeiling:
-            with contextlib.suppress(Exception):  # best-effort abort only
-                self._ftp.abort()
+            _abort(self._ftp)
             return lines, True
         except ftplib.error_perm as exc:
             reply = str(exc).strip()
@@ -414,6 +414,48 @@ def _shut(sock: object) -> None:
     if isinstance(sock, socket.socket):
         with contextlib.suppress(OSError):
             socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
+def _answered(ftp: Any, command: Literal["quit", "abort"]) -> bool:
+    """Send QUIT or ABOR and wait for its reply, at most ``QUIT_WAIT_S`` in all and never more than
+    half of what the call has left, so what was read still reaches the caller. Without a reply in
+    that time the connection is shut and logged, and the caller closes it."""
+    sock = getattr(ftp, "sock", None)  # None: a read cut short has closed it already
+    deadline = current_call_deadline()
+    wait_s = QUIT_WAIT_S if deadline is None else min(QUIT_WAIT_S, max(0.0, deadline.remaining() / 2))
+    cut = threading.Event()
+
+    def cut_off() -> None:
+        cut.set()
+        _shut(sock)
+
+    # Shut from outside: a socket timeout would start again with every byte the server sends.
+    timer = threading.Timer(wait_s, cut_off)
+    timer.daemon = True
+    replied = True
+    try:
+        timer.start()
+        getattr(ftp, command)()
+    except ftplib.Error:  # answered, with a refusal; or half a line, when it was cut
+        pass
+    except Exception:  # noqa: BLE001 — best effort: nothing read depends on it
+        replied = False
+    finally:
+        timer.cancel()
+    if replied and not cut.is_set():
+        return True
+    if sock is not None:
+        name = "QUIT" if command == "quit" else "ABOR"
+        print(f"mcp bridge: FTP session closed without an answer to {name}", file=sys.stderr, flush=True)
+    return False
+
+
+def _abort(ftp: Any) -> None:
+    """End a transfer that was cut at a cap. What was read stands whatever the server does: without
+    an answer to ABOR the connection is closed here, and no QUIT follows."""
+    if not _answered(ftp, "abort"):
+        with contextlib.suppress(Exception):
+            ftp.close()
 
 
 def _cut_at_deadline(ftp: Any, pass_reply_s: float) -> None:
@@ -645,8 +687,7 @@ def _capped_retr(ftp: Any, command: str, max_bytes: int) -> tuple[bytes, bool]:
 
     truncated = _receive_ascii(ftp, command, accept) == "stopped"
     if truncated:
-        with contextlib.suppress(Exception):  # best-effort abort only
-            ftp.abort()
+        _abort(ftp)
     else:
         ftp.voidresp()
     return bytes(buf), truncated
@@ -878,8 +919,7 @@ class FTPSession:
             try:
                 reply = self.ftp.retrlines(f"LIST {job_id}" if job_id else "LIST", _collect)
             except _StopListing:
-                with contextlib.suppress(Exception):  # best-effort abort only
-                    self.ftp.abort()
+                _abort(self.ftp)
             if not saw_header:
                 raise JesUnavailable("LIST lacks the JESINTERFACELEVEL=2 header")
             return JobListing(unread, server_limit or _SERVER_LIMIT_RE.search(reply or "") is not None)
@@ -956,34 +996,18 @@ class FTPSession:
             raise translate_ftp_error(exc) from exc
 
     def close(self) -> None:
-        """End the session once: ``QUIT``, at most ``QUIT_WAIT_S`` in all and never more than half
-        of what the call has left, so its answer still reaches the caller; then the connection
+        """End the session once: ``QUIT`` with a short bound (`_answered`), then the connection
         closed whatever the server answered (ftplib closes it only after an answered QUIT), then
         the ``auto`` name-form report. A second call sends nothing."""
         if self._closed:
             return
         self._closed = True
-        sock = getattr(self.ftp, "sock", None)  # None: a read cut short has closed it already
-        deadline = current_call_deadline()
-        wait_s = QUIT_WAIT_S if deadline is None else min(QUIT_WAIT_S, max(0.0, deadline.remaining() / 2))
-        # Shut from outside: a socket timeout would start again with every byte the server sends.
-        timer = threading.Timer(wait_s, _shut, (sock,))
-        timer.daemon = True
         try:
-            unanswered = False
             try:
-                timer.start()
-                self.ftp.quit()
-            except ftplib.Error:  # answered, with a refusal
-                pass
-            except Exception:  # noqa: BLE001 — best-effort QUIT only
-                unanswered = sock is not None
+                _answered(self.ftp, "quit")
             finally:
-                timer.cancel()
                 with contextlib.suppress(Exception):
                     self.ftp.close()
-            if unanswered:
-                print("mcp bridge: FTP session closed without an answer to QUIT", file=sys.stderr, flush=True)
         finally:
             _report_name_forms(self.name_use)
 

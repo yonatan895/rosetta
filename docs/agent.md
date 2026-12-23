@@ -4184,7 +4184,9 @@ trap queries stay on the manuals path.
   read's name form is learned when its `RETR` is accepted
   ([deploy](deploy.md#zos-call-deadline)). The session's
   `close()` always closes the control connection after `QUIT`, answered or
-  not, within `ftp_backend.QUIT_WAIT_S` (1 s), and a result complete before it stands. `dataset_read` and `job_status` output is capped at
+  not, within `ftp_backend.QUIT_WAIT_S` (1 s), and a result complete before it stands. A read stopped at a cap
+  sends `ABOR` under the same bound; without an answer the connection is closed with no `QUIT`, and the cut result
+  stands, marked as cut. `dataset_read` and `job_status` output is capped at
   `MCP_FTP_MAX_BYTES` with a truncation suffix. `jes_spool_read` keeps the
   start and end of a job log instead: a file whose screened and neutralized text fits the cap
   less 1 KiB returns whole, a longer one keeps its first quarter and last three

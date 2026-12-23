@@ -2341,9 +2341,11 @@ class _MiniFTPSServer:
     def __init__(self, *, certfile: Path | None = None, keyfile: Path | None = None, reject_auth: bool = False,
                  replies: dict[str, bytes] | None = None, pass_replies: list[bytes] | None = None,
                  banner: bytes = b"220 mini-ftps ready\r\n", trickle: str | None = None,
-                 pass_delay_s: float = 0.0, text: bytes = b"", quit_hangs: int = 0) -> None:
+                 pass_delay_s: float = 0.0, text: bytes | dict[str, bytes] = b"", quit_hangs: int = 0,
+                 no_final: str = "") -> None:
         self._banner = banner
-        self._text = text  # what every RETR sends, over a passive data connection
+        self._text = text  # what every RETR and LIST sends (or each by its command), over a passive data connection
+        self._no_final = no_final  # the transfer command whose final reply never comes
         self._quit_hangs = quit_hangs  # so many QUITs get no answer; the connection stays open
         self._pass_delay_s = pass_delay_s  # before each PASS reply
         # A command whose reply does not end: one byte every 50 ms for 3 s or until the client goes away.
@@ -2388,6 +2390,7 @@ class _MiniFTPSServer:
     def _handle(self, raw_conn: socket.socket) -> None:
         conn: socket.socket = raw_conn
         conn.settimeout(2.0)
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_OOBINLINE, 1)  # ABOR is sent as urgent data
         try:
             conn.sendall(self._banner)
             buf = b""
@@ -2441,17 +2444,19 @@ class _MiniFTPSServer:
                     data = socket.create_server(("127.0.0.1", 0))
                     port = data.getsockname()[1]
                     conn.sendall(f"227 ok (127,0,0,1,{port >> 8},{port & 255})\r\n".encode())
-                elif upper.startswith("RETR "):
+                elif upper.startswith(("RETR ", "LIST")):
                     conn.sendall(b"125 go\r\n")
                     peer, _ = data.accept()
                     data.close()
                     if isinstance(conn, ssl.SSLSocket):
                         peer = conn.context.wrap_socket(peer, server_side=True)
-                    peer.sendall(self._text)
-                    if isinstance(peer, ssl.SSLSocket):
-                        peer.unwrap()
+                    with contextlib.suppress(OSError):  # the client may stop reading before the end
+                        peer.sendall(self._text if isinstance(self._text, bytes) else self._text[upper])
+                        if isinstance(peer, ssl.SSLSocket):
+                            peer.unwrap()
                     peer.close()
-                    conn.sendall(b"250 done\r\n")
+                    if upper != self._no_final:
+                        conn.sendall(b"250 done\r\n")
                 else:
                     conn.sendall(b"200 Ok\r\n")
         except (OSError, ssl.SSLError):
@@ -3159,6 +3164,47 @@ def test_a_read_is_answered_soon_whatever_the_server_does_with_quit(
     assert logged.count("mcp bridge: FTP session closed without an answer to QUIT\n") == (
         2 if "trickle" in hangs else 1)
     assert "SYS1" not in logged and "READER" not in logged
+
+
+@pytest.mark.parametrize(("mode", "unanswered", "tool", "args", "cut", "marked"), [
+    ("plain", {"replies": {"ABOR": b""}}, "job_status", {"job_name": "PAYROLL", "owner": "READER"}, "LIST",
+     bridge.TRUNCATION_SUFFIX),
+    ("ftps", {"trickle": "ABOR"}, "dataset_read", {"dataset": "SYS1.PARMLIB"}, "RETR 'SYS1.PARMLIB'",
+     bridge.TRUNCATION_SUFFIX),
+    ("plain", {"trickle": "ABOR"}, "member_list", {"library": "USER.JCL"}, "LIST 'USER.JCL(*)'",
+     bridge.LISTING_LINE_CAP_LINE.format(n=4)),
+], ids=["plain-silent-jobs", "ftps-drips-data-set", "plain-drips-members"])
+def test_what_was_read_up_to_a_cap_is_kept_when_the_server_does_not_answer_abor(
+    mode: str, unanswered: dict, tool: str, args: dict, cut: str, marked: str, tmp_path: Path, monkeypatch, capsys,
+) -> None:
+    """The cut result comes back marked as cut, well before the call's deadline, with the slot free and
+    the socket closed; the next read logs on once and is cut the same way."""
+    monkeypatch.setattr(ftp_backend, "LISTING_MAX_LINES", 4)
+    certs = _generate_tls_fixtures(tmp_path) if mode == "ftps" else {}
+    jobs = JES_FIXTURE[:1] + [f"PAYROLL  JOB{n:05d} READER   OUTPUT A        RC=0000" for n in range(500)]
+    text = {"LIST": jobs, "RETR 'SYS1.PARMLIB'": ["CAP-OK"] * 500, "LIST 'USER.JCL'": LIB_ENTRY,
+            "LIST 'USER.JCL(*)'": STATS_ROWS * 4}
+    with _MiniFTPSServer(certfile=certs.get("good_crt"), keyfile=certs.get("good_key"), no_final=cut, **unanswered,
+                         text={k: "".join(f"{row}\r\n" for row in rows).encode() for k, rows in text.items()}) as srv:
+        cfg = _jes_config(host="localhost", port=srv.port, transport_mode=mode, timeout_s=1.5, spool_stream_max_s=0.1,
+                          ca_file=str(certs["ca_crt"]) if certs else None, call_timeout_s=1.5, max_sessions=1,
+                          max_bytes=1000, library_allowlist=("USER.JCL",),
+                          enabled_tools=("dataset_read", "job_status", "member_list"))
+        cap, breaker = bridge.session_cap(cfg), LogonBreaker()
+        call = {**_READ_CALL, "params": {"name": tool, "arguments": args}}
+        for reads in (1, 2):
+            reply = server.handle_request(call, cfg, ftp_backend.connect_backend, breaker=breaker, session_call=cap.arrive())
+            assert marked in reply["result"]["content"][0]["text"]
+            assert cap._open == 0 and srv.connections == reads
+        assert sum(c.startswith("PASS ") for c in srv.received_commands) == 2
+    assert capsys.readouterr().err.count("mcp bridge: FTP session closed without an answer to ABOR\n") == 2
+
+
+def test_a_transfer_without_its_final_reply_is_not_taken_for_complete() -> None:
+    with _MiniFTPSServer(text=b"CAP-OK\r\n", no_final="RETR 'SYS1.PARMLIB'") as srv:
+        cfg = _config(host="localhost", port=srv.port, timeout_s=0.5, spool_stream_max_s=0.1, call_timeout_s=0.5)
+        reply = server.handle_request(_READ_CALL, cfg, ftp_backend.connect_backend)
+    assert reply["result"]["content"][0]["text"] == "timeout: FTP operation timed out"
 
 
 def test_a_result_complete_before_the_deadline_is_kept_when_the_close_outlasts_it() -> None:
