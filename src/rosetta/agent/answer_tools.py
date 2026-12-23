@@ -1498,7 +1498,7 @@ async def run_tool_research(
         if may_follow and followed is None and FOLLOW_TOOL in listed:
             site_section = "\n\n".join(filter(None, (FOLLOW_OFFER, site_section)))
         if followed is not None:
-            here = in_heads(followed, observations, observation_chars, _neutralize, view.whole_lines if view else ())
+            here = in_heads(followed, observations, observation_chars, _neutralize, view.whole if view else ())
             corrections = "\n\n".join(filter(None, (_neutralize(here.statement()), corrections)))
         return build_plan_messages(
             searched=searched, catalogue=listed, observations=observations, hits=held, searches=searches,

@@ -37,6 +37,8 @@ from tests.test_answer_tools import (
     _search_ask,
     _search_settings,
 )
+from tests.test_follow import JOB
+from tests.test_follow import _run as _walked
 
 pytestmark = pytest.mark.anyio
 
@@ -239,12 +241,48 @@ def _followed(count: int, size: int, last: str = "") -> follow.Followed:
     return follow.Followed(job, reads, tuple(entries))
 
 
+@pytest.mark.parametrize("notes", [False, True])
+def test_a_followed_member_is_in_full_only_when_its_whole_text_stands_in_the_prompt(notes):
+    """Generated jobs whose members are one line or few, read by the walk itself, in the finished
+    planning prompt and answer prompt: the text there decides what the map must say."""
+    said: Counter[tuple[str, str, bool]] = Counter()
+    for seed in range(60):
+        r = random.Random(seed)
+        names = [f"A.C(M{n})" for n in range(r.randint(1, 5))]
+        texts = {name: "\n".join(f"{name} " + " ".join(f"{r.randrange(10**7):07}" for _ in range(r.choice((3, 60, 700, 2500))))
+                                 for _ in range(r.choice((1, 1, 1, 3)))) + r.choice(("", "\n")) for name in names}
+        job = "//S EXEC PGM=X\n" + "".join(f"//D{n} DD DISP=SHR,DSN={name}\n" for n, name in enumerate(names))
+        found = _walked({JOB: job, **texts})[1]
+        reads, view = found.observations, None
+        if notes:
+            view = plan_memory.PlanMemory(["what does it use?"], answer_tools._neutralize, read_chars=4000, excerpts=8,
+                                          excerpt_chars=1000).view(reads, [], [])
+        here = follow.in_heads(found, reads, 4000, answer_tools._neutralize, view.whole if view else ())
+        planning = answer_tools.build_plan_messages(searched=["q"], catalogue=["dataset_read"], observations=reads, hits=[],
+                                                    corrections=here.statement(), view=view)
+        answer = build_chat_messages(
+            [ChatMessage(role="user", content="What does it use?")], [_hit("h1", "frame area")], followed=found,
+            settings=_on(llm_max_model_len=r.choice((16384, 32768, 131072))), tokenizer=FallbackTokenizer(),
+            zos=read_parts.TurnReads(reads, {}) if notes else reads)
+        for kind, prompt in (("plan", planning), ("answer", answer.messages)):
+            content = re.sub(r"(?m)^\d+: ", "", prompt[-1].content)
+            for name, text in texts.items():
+                own = text.rstrip("\n")
+                state = "in full" if own in content else "in part (" if any(
+                    own[at:at + 15] in content for at in range(8, len(own) - 14, 8)) else "but left out for space"
+                assert f"- {name}: read {state}" in content, (seed, kind, name, state)
+                said[kind, state, "\n" in own] += 1
+    # Both kinds of member are cut in both prompts, and some are whole.
+    assert all(said[kind, state, lines] >= 5 for kind in ("plan", "answer") for lines in (False, True)
+               for state in ("in full", "in part (")), said
+
+
 def test_the_map_of_a_followed_job_counts_the_lines_the_notes_view_shows():
     found = _followed(1, 260, _DECIDING)
     memory = plan_memory.PlanMemory(["where is QPARM07?"], answer_tools._neutralize, read_chars=4000, excerpts=8,
                                     excerpt_chars=1000)
     view = memory.view(found.observations, [], [])
-    here = follow.in_heads(found, found.observations, 4000, answer_tools._neutralize, view.whole_lines)
+    here = follow.in_heads(found, found.observations, 4000, answer_tools._neutralize, view.whole)
     for block, name in zip(view.blocks, ("TEST.JCL(QJOB01)", "TEST.CNTL(M00)"), strict=True):
         numbered = len(re.findall(r"(?m)^\d+: ", block or ""))
         total = _member(260, _DECIDING).rstrip("\n").count("\n") + 1
