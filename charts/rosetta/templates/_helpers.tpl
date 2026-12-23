@@ -29,6 +29,17 @@ Shared helpers; no general-purpose PodSpec framework. Protected defaults
 {{- end }}
 {{- end -}}
 
+{{- /* The progressDeadlineSeconds line of a Deployment, or nothing: the chart's own (`own`, 0 where the
+     Kubernetes default of 600 holds), and with deploy.rollout_wait_s of limits.yaml at least ten times
+     that wait. kubectl ends a wait as soon as this time is over, and the deploy waits for one
+     workload after the other, so the last one may have stood still through all the waits before. */ -}}
+{{- define "rosetta.progressDeadline" -}}
+{{- $wait := mul 10 (int64 (dig "deployments" "ROLLOUT_WAIT_S" 0 (.ctx.Values.limits | default dict))) -}}
+{{- if or .own (gt $wait 600) -}}
+progressDeadlineSeconds: {{ max $wait .own }}
+{{- end -}}
+{{- end -}}
+
 {{- /* A tunable's value as env text (a whole float64 without its ".0"). */ -}}
 {{- define "rosetta.tunableValue" -}}
 {{- if and (kindIs "float64" .) (eq (floor .) .) }}{{ int64 . | toString | quote }}{{ else }}{{ . | toString | quote }}{{ end -}}
@@ -229,6 +240,14 @@ byte-identical to their blocks in files/openwebui/proxy.nginx.conf (tests pin it
 {{- end -}}
 {{- if not (include "rosetta.chatImages" .) -}}
 {{- $conf = replace (include "rosetta.openwebuiChatImagesLocation" .) "" $conf -}}
+{{- end -}}
+{{- /* chat.message_max_chars of limits.yaml: 8 bytes for each character, in whole MiB. The shipped 131072
+     characters are the file's 1m. An unsaved or an edited chat sends a message two or three times in
+     one request, and a Hebrew letter is 2 bytes. The chat-images location holds the same text. */ -}}
+{{- with dig "openwebui" "RAG_CHAT_MAX_BODY_CHARS" 0 (.Values.limits | default dict) -}}
+{{- $mib := add 1 (div (sub (mul 8 (int64 .)) 1) 1048576) -}}
+{{- $conf = replace "client_max_body_size 1m;" (printf "client_max_body_size %dm;" $mib) $conf -}}
+{{- $conf = replace "client_max_body_size 55m;" (printf "client_max_body_size %dm;" (add 54 $mib)) $conf -}}
 {{- end -}}
 {{- /* The proxy's 600 s idle limits never undercut the Route's timeout (ROUTE_TIMEOUT_S):
      above 600 s both take its value, after the removals above, whose text holds them too. */ -}}

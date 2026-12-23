@@ -162,7 +162,8 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   refuses fails each probe at once and one that hangs fails it after 10 or 11 s; three failed probes
   take the pod out of service, as before. With `WORD_SEARCH_FALLBACK_ENABLED` on, an embedding endpoint that is away
   does not: the ping has 10 s in all, connect attempts included, its failure is remembered for 30 s also when
-  `/healthz` cut it, and the next probe answers at once. The kubelet starts a container's next probe only when the last one has
+  `/healthz` cut it, and the next probe answers at once. `search.embed_wait_s` of [limits.yaml](deploy.md#limits-file)
+  sets the ping's limit: above 10 s `/healthz` ends first, and only the questions of the fallback wait longer. The kubelet starts a container's next probe only when the last one has
   ended, so a probe longer than its period of 10 s delays the next and never adds one beside it.
   There is no `startupProbe`, and `/livez` keeps its 3 s: an outage of a dependency never restarts
   the agent.

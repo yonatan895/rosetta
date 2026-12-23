@@ -2162,7 +2162,7 @@ def limits_example() -> str:
     for group, entries in _limit_groups().items():
         lines += ["", f"# {group}:"]
         for entry in entries:
-            for text in (entry.what, f"Range: {entry.range()}. {entry.highest}", f"When reached: {entry.reached}",
+            for text in (entry.what, f"Range: {entry.range()}. {entry.why_not_more()}", f"When reached: {entry.reached}",
                          f"Moves with: {entry.moves_with}"):
                 lines += textwrap.wrap(text, 100, initial_indent="#   # ", subsequent_indent="#   #   ")
             lines.append(f"#   {entry.name.partition('.')[2]}: {_LIMITS.shown(entry.default)}")
@@ -2175,7 +2175,7 @@ def limits_doc() -> str:
     for entry in _LIMITS.LIMITS:
         pods = _limits_file.restarts(entry)
         lines.append(f"| `{entry.name}` | {_LIMITS.shown(entry.default)} | {entry.range()} | {entry.what} | "
-                     f"{entry.reached} | {entry.highest} | {entry.moves_with} | {pods} |")
+                     f"{entry.reached} | {entry.why_not_more()} | {entry.moves_with} | {pods} |")
     return "\n".join([*lines, "", LIMITS_DOC_END])
 
 

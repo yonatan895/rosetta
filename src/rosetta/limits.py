@@ -29,7 +29,7 @@ _N = TypeVar("_N", int, float)
 
 FILE = "limits.yaml"
 # Each reader of limits, by its key in the chart values, and what restarts when one changes. The
-# ingest Job's own fields and OpenObserve's are chart fields, not variables of a process.
+# ingest Job's own fields, OpenObserve's and the Deployments' patience are chart fields, not variables of a process.
 PODS: Mapping[str, str] = {
     "agent": "rag-agent",
     "openwebui": "rag-openwebui",
@@ -40,6 +40,7 @@ PODS: Mapping[str, str] = {
     "openobserveVolume": "nothing: the volume grows",
     "ingest": "the next ingest Job",
     "ingestJob": "the next ingest Job",
+    "deployments": "nothing: no pod starts again",
     "deploy": "nothing: the deploy scripts read it",
 }
 # Rendered with the ingest Job, never with the release; and in no chart values at all.
@@ -82,6 +83,7 @@ class Limit:
     moves_with: str = "Nothing."  # what else to look at when it changes
     # Keys of the operator file, with their defaults, of which one must be on for this to do anything.
     needs: Mapping[str, bool] = field(default_factory=dict)
+    measured: bool = False  # whether the highest value was run, and not only reasoned
 
     @property
     def only_lowered(self) -> bool:
@@ -89,6 +91,9 @@ class Limit:
 
     def range(self) -> str:
         return f"{shown(self.minimum)} to {shown(self.maximum)}" + (", can only be lowered" if self.only_lowered else "")
+
+    def why_not_more(self) -> str:
+        return self.highest + ("" if self.measured or self.only_lowered else " The highest value is not measured.")
 
     def form(self) -> str:
         """What a value must be, as a refusal says it."""
@@ -131,7 +136,8 @@ LIMITS: tuple[Limit, ...] = (
         "Nothing is shown. An older page is no longer in the summary, so a later question can lose sight of it.",
         ("A summary of 400 pages is about 80000 characters in the chat and in the prompt; more is a list nobody "
          "reads."),
-        "LLM_MAX_MODEL_LEN: the kept pages are part of every later prompt of the chat.",
+        ("CHAT_COMPACT_AT_TOKENS: a quarter of it is the room for the whole summary in a prompt. Pages beyond the "
+         "default 40 take only what is free there."),
         needs={"CHAT_COMPACT_AT_TOKENS": False},
     ),
     Limit(
@@ -142,7 +148,8 @@ LIMITS: tuple[Limit, ...] = (
         "Nothing is shown. At the default about 90 data set names are kept, the most used and the newest first.",
         ("At 20000 it is about 900 names. A summary is read before every answer, so do not raise it where chats "
          "seldom name things."),
-        "LLM_MAX_MODEL_LEN: the names are part of every later prompt of the chat.",
+        ("CHAT_COMPACT_AT_TOKENS: a quarter of it is the room for the whole summary in a prompt. Names beyond the "
+         "default 2000 characters take only what is free there."),
         needs={"CHAT_COMPACT_AT_TOKENS": False},
     ),
     Limit(
@@ -154,16 +161,20 @@ LIMITS: tuple[Limit, ...] = (
          "whole chat."),
         ("\"This message is longer than the documentation service accepts\", with the limit; older messages of a "
          "chat are left out to fit it."),
-        ("The proxy in front of Open WebUI takes 1 MiB for one request, and a Hebrew character is 2 bytes. Each "
-         "open request holds its text in memory."),
-        "LLM_MAX_MODEL_LEN: of a message that does not fit the window only the start and the end are used.",
+        ("Each open request holds its text in memory. The proxy in front of Open WebUI takes 8 bytes for each "
+         "character (1 MiB at the default): a temporary or an edited chat sends a message more than once, and a "
+         "Hebrew character is 2 bytes."),
+        ("LLM_MAX_MODEL_LEN: of a message that does not fit the window only the start and the end are used. "
+         "REQUEST_MAX_BODY_BYTES must hold 4 bytes for each character."),
+        measured=True,
     ),
     Limit(
         "deploy.rollout_wait_s", 0, 0, 7200,
-        {"deploy": "ROLLOUT_WAIT_S"},
+        {"deploy": "ROLLOUT_WAIT_S", "deployments": "ROLLOUT_WAIT_S"},
         ("scripts/airgap/common.sh:ROLLOUT_WAIT_S",),
-        ("The least time in seconds that the deploy waits for each workload to become ready; 0 keeps the waits of "
-         "the release (120 to 660)."),
+        ("The least time in seconds that the deploy waits for each workload to become ready. Kubernetes then also "
+         "lets a workload stand still for ten times as long before it calls it failed, because the waits follow "
+         "each other. 0 keeps both as the release has them (waits of 120 to 990 as shipped)."),
         ("\"rollout of ... did not succeed within ...\", or the same for a gateway or Argo CD: the release is "
          "applied, and the later steps of the deploy did not run."),
         ("Two hours for one workload is a fault, not a slow start. A high value only delays the message of a "
@@ -188,6 +199,7 @@ LIMITS: tuple[Limit, ...] = (
          "a higher value changes nothing."),
         "backend.max_file_bytes and limits.max_result_bytes of the GitLab gateway file; reads.window_share.",
         needs=_TOOLS,
+        measured=True,
     ),
     Limit(
         "guidance.max_kinds", 6, 1, 40,
@@ -246,7 +258,7 @@ LIMITS: tuple[Limit, ...] = (
         "Too high, Qdrant or the ingest runs out of memory, or a read times out. Lower it then.",
         ("One passage is about 56 KB on the wire at 4096 dimensions, so 10000 are about 560 MB for each reader. "
          "Raise it only with memory to spare."),
-        "INGEST_SEAL_READERS and INGEST_COPY_STREAMS multiply it; INGEST_MEMORY_LIMIT; QDRANT_INGEST_TIMEOUT_S.",
+        "INGEST_SEAL_READERS and INGEST_COPY_STREAMS multiply it, in Qdrant too; INGEST_MEMORY_LIMIT; QDRANT_INGEST_TIMEOUT_S.",
     ),
     Limit(
         "ingest.upsert_streams", 4, 1, 8,
@@ -269,10 +281,10 @@ LIMITS: tuple[Limit, ...] = (
         "openobserve.storage_size", "10Gi", "5Gi", "10Ti",
         {"openobserveVolume": "OPENOBSERVE_STORAGE_SIZE"},
         ("charts/rosetta/values.yaml:openobserve.storage.size",),
-        "Size of the volume for logs, metrics and traces.",
+        "Size of the volume for logs, metrics and traces. It can only grow.",
         "OpenObserve drops new records without a message, and the dashboard stops at that time.",
-        ("It counts against the storage quota. An existing volume grows only if its storage class allows it, and "
-         "never shrinks: do not write less than it has now."),
+        ("It counts against the storage quota. An existing volume grows only if its storage class allows it. It never "
+         "shrinks: once the volume has grown, a smaller size, or taking this line out, makes the deploy fail."),
         "OPENOBSERVE_RETENTION_DAYS and tracing.sample_ratio.",
     ),
     Limit(
@@ -338,12 +350,14 @@ LIMITS: tuple[Limit, ...] = (
         "search.embed_wait_s", 10.0, 1.0, 60.0,
         {"agent": "HEALTH_EMBED_TIMEOUT_S"},
         ("src/rosetta/config.py:Settings.health_embed_timeout_s",),
-        ("Seconds after which an embedding endpoint that has not answered counts as away, in the health check and "
-         "in WORD_SEARCH_FALLBACK_ENABLED."),
-        ("The pod is not ready, or with the fallback \"At least one search for this answer could use only the words "
-         "of the question\"."),
-        "After a minute the user has gone. Raise it when the endpoint is slow while an ingest runs.",
-        "EMBED_TIMEOUT_S ends the wait earlier when it is lower.",
+        ("Seconds after which an embedding endpoint that has not answered counts as away. With "
+         "WORD_SEARCH_FALLBACK_ENABLED on it is the wait of each question and of the readiness check; with it off, of "
+         "the readiness check alone."),
+        ("With the fallback on: \"At least one search for this answer could use only the words of the question\", and the "
+         "pod stays ready. With it off: three readiness checks in a row that fail take the pod out of service."),
+        ("After a minute the user has gone. The readiness check ends after 11 seconds in all, so with the fallback off "
+         "a value above 10 changes nothing."),
+        "WORD_SEARCH_FALLBACK_ENABLED.",
     ),
     Limit(
         "search.message_identifiers", 12, 12, 100,
@@ -374,6 +388,7 @@ LIMITS: tuple[Limit, ...] = (
         ("1000 rows of 1000 bytes are 1 MiB. Without a large model window a higher value changes nothing."),
         "limits.max_result_bytes of the Splunk gateway file; reads.window_share.",
         needs=_TOOLS,
+        measured=True,
     ),
     Limit(
         "splunk.max_rows", 200, 50, 1000,
@@ -384,6 +399,7 @@ LIMITS: tuple[Limit, ...] = (
         "The Splunk gateway takes at most 1000 rows. A search that counts gives a better answer than more rows.",
         "backend.max_rows and limits.max_rows of the Splunk gateway file; splunk.max_result_bytes.",
         needs=_TOOLS,
+        measured=True,
     ),
     Limit(
         "splunk.max_templates", 12, 1, 200,
@@ -426,6 +442,7 @@ LIMITS: tuple[Limit, ...] = (
         ("The bridge reads for at most 8 seconds, so on most lines a higher value changes nothing. Every byte is "
          "read from z/OS each time."),
         needs=_ZOS,
+        measured=True,
     ),
     Limit(
         "zos.max_read_bytes", 262144, 65536, 950000,
@@ -438,6 +455,7 @@ LIMITS: tuple[Limit, ...] = (
          "higher value changes nothing."),
         "reads.window_share.",
         needs=_ZOS,
+        measured=True,
     ),
     Limit(
         "zos.max_refused_names", 12, 1, 12,
@@ -554,6 +572,71 @@ def _pages_fit(values: Mapping[str, Number]) -> str:
             "INGEST_MEMORY_LIMIT; the ingest may run out of memory")
 
 
+def _streams_hold_pages(values: Mapping[str, Number]) -> str:
+    streams, page = values["INGEST_COPY_STREAMS"], values["ingest.scan_page_size"]
+    if streams <= 1 or page <= amount(BY_NAME["ingest.scan_page_size"].default):
+        return ""
+    return (f"each of the {shown(streams)} INGEST_COPY_STREAMS reads such a page at the same time, together about "
+            f"{int(streams * page * 56 / 1024)} MiB in the ingest and as much again in Qdrant; watch the memory of both")
+
+
+def _summary_has_room(values: Mapping[str, Number]) -> str:
+    """By the summary's own price: a token for each character of a name, 60 for a page, 4000 for its words and reads."""
+    names, pages = values["chat.kept_names_chars"], values["chat.kept_citations"]
+    raised = names > amount(BY_NAME["chat.kept_names_chars"].default) or pages > amount(BY_NAME["chat.kept_citations"].default)
+    room = values["CHAT_COMPACT_AT_TOKENS"] / 4
+    if not raised or not room or names + 60 * pages + 4000 <= room:
+        return ""
+    return (f"the summary of a long chat gets a quarter of CHAT_COMPACT_AT_TOKENS in a prompt, here {int(room)} tokens, "
+            "which cannot hold all that chat.kept_names_chars and chat.kept_citations allow: what goes beyond their "
+            "defaults is then shown only in part. Raise CHAT_COMPACT_AT_TOKENS, or lower one of them")
+
+
+def _body_holds_message(values: Mapping[str, Number]) -> str:
+    if 4 * values["chat.message_max_chars"] <= values["REQUEST_MAX_BODY_BYTES"]:
+        return ""
+    return "REQUEST_MAX_BODY_BYTES must be at least 4 bytes for each character of a message: raise it, or lower this limit"
+
+
+# /healthz ends after this many seconds in all (agent/app.py HEALTHZ_TIMEOUT_S; a test holds them equal).
+READINESS_ENDS_S = 11
+# The wait for the vector of a question while the word-search fallback is off (Settings.embed_timeout_s, no key).
+_EMBED_TIMEOUT_S = 60
+
+
+def _only_the_check_waits(values: Mapping[str, Number]) -> str:
+    wait, usual = values["search.embed_wait_s"], amount(BY_NAME["search.embed_wait_s"].default)
+    if values["WORD_SEARCH_FALLBACK_ENABLED"] or wait == usual:
+        return ""
+    alone = "WORD_SEARCH_FALLBACK_ENABLED is off, so this is the wait of the readiness check alone"
+    if wait > usual:
+        return f"{alone}, which ends after {READINESS_ENDS_S} seconds in all: a value above {shown(usual)} changes nothing"
+    return (f"{alone}: an embedding endpoint that takes longer than this puts the agent out of service, although it "
+            "could still answer")
+
+
+def _a_turn_holds_its_waits(values: Mapping[str, Number]) -> str:
+    waits = {"Qdrant": values["search.qdrant_timeout_s"],
+             "the embedding endpoint": (values["search.embed_wait_s"] if values["WORD_SEARCH_FALLBACK_ENABLED"]
+                                        else _EMBED_TIMEOUT_S)}
+    if values["RERANK_ENABLED"]:
+        waits["the reranker"] = values["RERANK_TIMEOUT_S"]
+    if values["TOOL_RESEARCH_ENABLED"] and not values["TOOL_RESEARCH_DEADLINE_S"]:
+        waits["the live reads"] = values["TOOL_RESEARCH_STAGE_BUDGET_S"]
+    if not values["REQUEST_DEADLINE_S"] or sum(waits.values()) < values["REQUEST_DEADLINE_S"]:
+        return ""
+    return (f"the longest waits of one answer for {', '.join(waits)} are together {shown(sum(waits.values()))} seconds, "
+            "not less than REQUEST_DEADLINE_S: an answer that meets all of them ends with an error")
+
+
+def _the_job_holds_its_waits(values: Mapping[str, Number]) -> str:
+    if (not values["INGEST_SWAP_INDEX_WAIT_S"]
+            or values["ingest.index_build_wait_s"] + values["INGEST_SWAP_INDEX_WAIT_S"] < values["ingest.job_deadline_s"]):
+        return ""
+    return ("ingest.index_build_wait_s and INGEST_SWAP_INDEX_WAIT_S are together not less than ingest.job_deadline_s: "
+            "the cluster can stop the Job in the second wait")
+
+
 def _records_fit(values: Mapping[str, Number]) -> str:
     days = values["OPENOBSERVE_RETENTION_DAYS"] * values["tracing.sample_ratio"]
     if days * 10 * 2**30 <= 14 * values["openobserve.storage_size"]:
@@ -589,6 +672,8 @@ RULES: tuple[Rule, ...] = (
     Rule(("search.embed_wait_s",), _below(
         "search.embed_wait_s", "REQUEST_DEADLINE_S", "it must be below REQUEST_DEADLINE_S, the time of one whole answer",
         unset=True), {"REQUEST_DEADLINE_S": 270}),
+    Rule(("chat.message_max_chars",), _body_holds_message, {"REQUEST_MAX_BODY_BYTES": 25165824},
+         pods=("agent",)),
     Rule(("zos.max_refused_names", "zos.max_refused_names_per_person"), _refusals_fit, pods=("zosBridge",)),
     Rule(("ingest.index_build_wait_s", "ingest.job_deadline_s"), _below(
         "ingest.index_build_wait_s", "ingest.job_deadline_s",
@@ -607,9 +692,15 @@ RULES: tuple[Rule, ...] = (
           ("splunk.max_rows", (f"{SPLUNK_FILE} limits.max_rows", f"{SPLUNK_FILE} backend.max_rows")),
           ("splunk.max_result_bytes", (f"{SPLUNK_FILE} limits.max_result_bytes",)),
           ("gitlab.max_read_bytes", (f"{GITLAB_FILE} limits.max_result_bytes", f"{GITLAB_FILE} backend.max_file_bytes")))),
-    Rule(("search.embed_wait_s",), lambda values: "" if values["search.embed_wait_s"] <= values["EMBED_TIMEOUT_S"] else
-         "EMBED_TIMEOUT_S is lower and ends the wait first", {"EMBED_TIMEOUT_S": 60}, warns=True),
+    Rule(("search.embed_wait_s",), _only_the_check_waits, {"WORD_SEARCH_FALLBACK_ENABLED": 0}, warns=True),
+    Rule(("search.qdrant_timeout_s", "search.embed_wait_s"), _a_turn_holds_its_waits, {
+        "REQUEST_DEADLINE_S": 270, "WORD_SEARCH_FALLBACK_ENABLED": 0, "RERANK_ENABLED": 0, "RERANK_TIMEOUT_S": 5,
+        "TOOL_RESEARCH_ENABLED": 0, "TOOL_RESEARCH_STAGE_BUDGET_S": 20, "TOOL_RESEARCH_DEADLINE_S": 0}, warns=True),
+    Rule(("ingest.index_build_wait_s", "ingest.job_deadline_s"), _the_job_holds_its_waits,
+         {"INGEST_SWAP_INDEX_WAIT_S": 0}, warns=True),
+    Rule(("chat.kept_names_chars", "chat.kept_citations"), _summary_has_room, {"CHAT_COMPACT_AT_TOKENS": 0}, warns=True),
     Rule(("ingest.job_deadline_s",), _launcher_waits, {"INGEST_TIMEOUT": 0}, warns=True),
+    Rule(("ingest.scan_page_size",), _streams_hold_pages, {"INGEST_COPY_STREAMS": 1}, warns=True),
     Rule(("ingest.scan_page_size",), _pages_fit, {"INGEST_SEAL_READERS": 1, "INGEST_COPY_STREAMS": 1,
                                                   "INGEST_MEMORY_LIMIT": 32 * 2**30}, warns=True),
     Rule(("openobserve.storage_size", "tracing.sample_ratio"), _records_fit, {"OPENOBSERVE_RETENTION_DAYS": 14}, warns=True),

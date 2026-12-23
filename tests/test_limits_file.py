@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 import yaml
 from scripts import extension_surface as surface
-from scripts.airgap import limits_file, operator_keys
+from scripts.airgap import limits_file, model_config, operator_keys
 
 from rosetta import limits
 from rosetta.agent import (
@@ -30,6 +30,7 @@ from rosetta.agent import (
     splunk_tool,
     user_message,
 )
+from rosetta.agent import app as app_mod
 from rosetta.agent.tokenizer import FallbackTokenizer
 from rosetta.config import Settings
 from rosetta.gateways import common as gateways_common
@@ -101,12 +102,11 @@ def test_every_default_is_what_the_release_holds() -> None:
         own = {("limits", True): gateways_common.Limits, ("backend", True): splunk.SplunkBackend,
                ("backend", False): gitlab.GitLabBackend}.get((section, field.startswith(limits.SPLUNK_FILE)))
         assert (getattr(own, name) if own else gitlab.LONG_TEXT_LIMIT_DEFAULTS[name]) == default, field
-    # The longest message, in Hebrew (2 bytes a letter), passes the chat proxy and the smallest body cap a site can set.
-    message = next(entry for entry in limits.LIMITS if entry.name == "chat.message_max_chars")
-    proxy = (REPO / "charts/rosetta/files/openwebui/proxy.nginx.conf").read_text(encoding="utf-8")
-    cap = registry["REQUEST_MAX_BODY_BYTES"].min_value
-    assert "        client_max_body_size 1m;" in proxy and cap == 1024 * 1024
-    assert 2 * int(message.maximum) < 1024 * 1024
+    # What the texts of search.embed_wait_s and the sum of a turn's waits are computed from.
+    assert app_mod.HEALTHZ_TIMEOUT_S == limits.READINESS_ENDS_S
+    assert Settings.model_fields["embed_timeout_s"].default == limits._EMBED_TIMEOUT_S
+    assert limits.BY_NAME["chat.kept_names_chars"].default == chat_compact.USUAL_NAMES_CHARS
+    assert limits.BY_NAME["chat.kept_citations"].default == chat_compact.USUAL_CITED
 
 
 def _show(tmp_path: Path, text: str | bytes | None, operator: str = "LIMITS_FILE=limits.yaml\n", *,
@@ -258,6 +258,18 @@ def test_a_changed_limit_reaches_its_pods_and_restarts_no_other(tmp_path: Path, 
                   side[store[1]]["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"].pop("memory"))
                  for side in (before, after)]
         assert asked == [("10Gi", "1Gi"), ("10Ti", "32Gi")]
+        # deploy.rollout_wait_s: no Deployment is called failed while the deploy still waits, and no pod restarts for it.
+        patience = [{name: doc["spec"].pop("progressDeadlineSeconds", 600) for (kind, name), doc in side.items()
+                     if kind == "Deployment"} for side in (before, after)]
+        assert set(patience[1].values()) == {72000} and min(patience[0].values()) == 600 and len(patience[0]) >= 7
+        # chat.message_max_chars: the proxy takes the longest message four times over, in Hebrew.
+        proxy = [(side.pop(("ConfigMap", "rag-openwebui-proxy"))["data"]["nginx.conf"],
+                  side["Deployment", "rag-openwebui"]["spec"]["template"]["metadata"]["annotations"].pop("checksum/proxy-config"))
+                 for side in (before, after)]
+        for (conf, _), characters in zip(proxy, (131072, 500000), strict=True):
+            takes = {int(size) * 2**20 for size in re.findall(r"client_max_body_size (\d+)m;", conf)}
+            assert min(takes) >= 4 * len((chr(0x5D0) * characters).encode())
+        assert proxy[0][0].replace("size 1m;", "size 4m;").replace("size 55m;", "size 58m;") == proxy[1][0] != proxy[0][0]
         # The night's evaluation runs the agent of the release, limits included; nothing of it restarts.
         assert before.pop(("CronJob", "rag-site-eval")) != after.pop(("CronJob", "rag-site-eval"))
     assert before == after  # and nothing else
@@ -339,6 +351,10 @@ def test_each_limit_of_the_agent_moves_what_it_limits(monkeypatch: pytest.Monkey
      "one answer may make, are together more than 57344 characters, half of the model's window (LLM_MAX_MODEL_LEN); "
      "lower one of them")),
     ("reads: {planner_chars: 8224}\n", {"LLM_MAX_MODEL_LEN": "32768"}, ""),
+    ("chat: {message_max_chars: 300000}\n", {"REQUEST_MAX_BODY_BYTES": "1199999"},
+     ("chat.message_max_chars: REQUEST_MAX_BODY_BYTES must be at least 4 bytes for each character of a message: raise it, "
+      "or lower this limit")),
+    ("chat: {message_max_chars: 300000}\n", {"REQUEST_MAX_BODY_BYTES": "1200000"}, ""),
     # The default is never judged: a site without a changed limit is refused nothing.
     ("reads: {planner_chars: 4000}\n", {"LLM_MAX_MODEL_LEN": "8192"}, ""),
     ("search: {qdrant_timeout_s: 60}\n", {"REQUEST_DEADLINE_S": "60", "TOOL_RESEARCH_ENABLED": "false"},
@@ -375,6 +391,27 @@ def test_a_limit_that_contradicts_another_setting_is_refused_by_the_deploy_and_b
             limits.startup_line(judge[0], env)
 
 
+def test_a_longer_wait_for_qdrant_counts_in_the_time_of_research_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The deploy and the agent add the same seconds, at the edge where the release's own wait still fits."""
+    def both(**more: str) -> list[str]:
+        env = {"RESEARCH_MODE_ENABLED": "true", "REQUEST_DEADLINE_S": "200", **more}
+        said = []
+        with monkeypatch.context() as patched:
+            for key, value in env.items():
+                patched.setenv(key, value)
+            for judge in (lambda: model_config.require_research_mode_starts(env), lambda: Settings(_env_file=None)):  # type: ignore[call-arg]
+                try:
+                    judge()
+                except ValueError as refused:
+                    said.append(str(refused))
+        return said
+
+    (tmp_path / "limits.yaml").write_text("search:\n  qdrant_timeout_s: 120\n", encoding="utf-8")
+    assert both() == []
+    deploy, agent = both(**_resolved(tmp_path))
+    assert "RESEARCH_MODE_ENABLED=true needs REQUEST_DEADLINE_S above" in deploy and "REQUEST_DEADLINE_S" in agent
+
+
 def test_what_makes_a_limit_useless_or_costly_is_a_notice(tmp_path: Path) -> None:
     """One file, judged against a site where every one of its limits has no or only part of its effect."""
     files = {}
@@ -385,8 +422,9 @@ def test_what_makes_a_limit_useless_or_costly_is_a_notice(tmp_path: Path) -> Non
     (tmp_path / "limits.yaml").write_text(
         "chat:\n  kept_citations: 80\ngitlab:\n  max_read_bytes: 1048576\ningest:\n  job_deadline_s: 172800\n"
         "  scan_page_size: 10000\nopenobserve:\n  storage_size: 20Gi\nreads:\n  planner_chars: 5000\n"
-        "search:\n  embed_wait_s: 30\nsplunk:\n  max_rows: 500\n", encoding="utf-8")
-    keys = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_LISTING_ROWS": "100", "EMBED_TIMEOUT_S": "20",
+        "search:\n  embed_wait_s: 30\n  qdrant_timeout_s: 100\nsplunk:\n  max_rows: 500\n", encoding="utf-8")
+    keys = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_LISTING_ROWS": "100", "INGEST_COPY_STREAMS": "8",
+            "REQUEST_DEADLINE_S": "180",
             "SPLUNK_GATEWAY_CONFIG_FILE": str(files["splunk"]), "GITLAB_GATEWAY_CONFIG_FILE": str(files["gitlab"]),
             "TOOL_RESEARCH_MAX_ZOS_CALLS": "20", "TOOL_RESEARCH_MAX_GITLAB_CALLS": "8",
             "INGEST_TIMEOUT": "3600", "INGEST_SEAL_READERS": "16", "INGEST_MEMORY_LIMIT": "8Gi",
@@ -402,25 +440,42 @@ def test_what_makes_a_limit_useless_or_costly_is_a_notice(tmp_path: Path) -> Non
         (4, ("gitlab.max_read_bytes: one such read is larger than the part of the model's window that all live reads of an "
             "answer share, so its end is cut all the same; raise reads.window_share or LLM_MAX_MODEL_LEN for it to have "
             "its effect")),
-        (15, ("splunk.max_rows: the gateway gives less, so this has no effect above it: raise "
+        (16, ("splunk.max_rows: the gateway gives less, so this has no effect above it: raise "
              "SPLUNK_GATEWAY_CONFIG_FILE backend.max_rows too")),
         (4, ("gitlab.max_read_bytes: the gateway gives less, so this has no effect above it: raise "
             "GITLAB_GATEWAY_CONFIG_FILE limits.max_result_bytes too")),
-        (13, "search.embed_wait_s: EMBED_TIMEOUT_S is lower and ends the wait first"),
+        (13, ("search.embed_wait_s: WORD_SEARCH_FALLBACK_ENABLED is off, so this is the wait of the readiness check alone, "
+             "which ends after 11 seconds in all: a value above 10 changes nothing")),
+        (14, ("search.qdrant_timeout_s: the longest waits of one answer for Qdrant, the embedding endpoint, the live reads "
+             "are together 180 seconds, not less than REQUEST_DEADLINE_S: an answer that meets all of them ends with an "
+             "error")),
         (6, ("ingest.job_deadline_s: the ingest command stops waiting after INGEST_TIMEOUT, while the Job may run on until "
             "this limit; raise INGEST_TIMEOUT to it")),
+        (7, ("ingest.scan_page_size: each of the 8 INGEST_COPY_STREAMS reads such a page at the same time, together about "
+            "4375 MiB in the ingest and as much again in Qdrant; watch the memory of both")),
         (7, ("ingest.scan_page_size: pages of this size, for INGEST_SEAL_READERS or INGEST_COPY_STREAMS readers at once, "
             "take more than half of INGEST_MEMORY_LIMIT; the ingest may run out of memory")),
         (9, ("openobserve.storage_size: OPENOBSERVE_RETENTION_DAYS keeps more days for this volume than the release's 14 "
             "days in 10Gi; a full volume drops new records without a message, so watch how full it is")),
         (2, "chat.kept_citations: it has no effect while CHAT_COMPACT_AT_TOKENS is off or not set"))]
-    enough = {**keys, "TOOL_RESEARCH_LISTING_ROWS": "50", "LLM_MAX_MODEL_LEN": "1048576", "EMBED_TIMEOUT_S": "60",
+    enough = {**keys, "TOOL_RESEARCH_LISTING_ROWS": "50", "LLM_MAX_MODEL_LEN": "1048576",
+              "WORD_SEARCH_FALLBACK_ENABLED": "true", "INGEST_COPY_STREAMS": "1", "REQUEST_DEADLINE_S": "270",
               "INGEST_TIMEOUT": "172800", "INGEST_MEMORY_LIMIT": "32Gi", "OPENOBSERVE_RETENTION_DAYS": "28",
               "TOOL_RESEARCH_MAX_STEPS": "20", "TOOL_RESEARCH_MAX_SOURCE_CALLS": "28", "CHAT_COMPACT_AT_TOKENS": "100000"}
     files["splunk"].write_text('{"backend": {"max_rows": 500}, "limits": {"max_rows": 500}}', encoding="utf-8")
     files["gitlab"].write_text('{"limits": {"max_result_bytes": 1048576}}', encoding="utf-8")
     assert [one.partition(": ")[2].partition(":")[0] for one in limits_file.notices({**enough, **_resolved(tmp_path)})] == [
         "gitlab.max_read_bytes"]  # 1 MiB is a little more than a quarter of the 1M window
+    # 80 pages need 2000 + 60 * 80 + 4000 tokens, a quarter of 43200.
+    room = limits_file.notices({**enough, "CHAT_COMPACT_AT_TOKENS": "43199", **_resolved(tmp_path)})[-1]
+    assert room == (
+        "limits.yaml line 2: chat.kept_citations: the summary of a long chat gets a quarter of CHAT_COMPACT_AT_TOKENS in a "
+        "prompt, here 10799 tokens, which cannot hold all that chat.kept_names_chars and chat.kept_citations allow: what goes "
+        "beyond their defaults is then shown only in part. Raise CHAT_COMPACT_AT_TOKENS, or lower one of them")
+    (tmp_path / "limits.yaml").write_text("ingest:\n  index_build_wait_s: 43200\n", encoding="utf-8")
+    assert limits_file.notices({"INGEST_SWAP_INDEX_WAIT_S": "43200", **_resolved(tmp_path)}) == [
+        ("limits.yaml line 2: ingest.index_build_wait_s: ingest.index_build_wait_s and INGEST_SWAP_INDEX_WAIT_S are together "
+         "not less than ingest.job_deadline_s: the cluster can stop the Job in the second wait")]
 
 
 def test_a_pod_names_its_changed_limits_and_no_value_at_start() -> None:
@@ -429,3 +484,37 @@ def test_a_pod_names_its_changed_limits_and_no_value_at_start() -> None:
     assert json.loads(limits.startup_line("agent", env)) == {
         "action": "limits_changed", "limits": ["chat.message_max_chars", "search.qdrant_timeout_s"]}
     assert limits.startup_line("splunkGateway", env) == ""
+    # The bridge judges the pair of refused names itself.
+    with pytest.raises(ValueError, match="zos.max_refused_names_per_person must not be higher"):
+        limits.startup_line("zosBridge", {"LIMIT_ZOS_MAX_REFUSED_NAMES": "3"})
+
+
+@pytest.mark.parametrize(("names_chars", "pages"), [(10000, 40), (2000, 400), (20000, 400)])
+def test_a_longer_list_in_the_summary_never_costs_what_the_release_would_show(
+    monkeypatch: pytest.MonkeyPatch, names_chars: int, pages: int
+) -> None:
+    """From a prompt too small for the release's own lists to one that holds the longest: every line, name and page of
+    the summary at the defaults is still there, and what is left out is counted."""
+    names = tuple(f"USER.LIB{n:05d}.DATA" for n in range(names_chars // 20))
+    cited = tuple(f"SA22-{n:04d}-00 Synthetic Reference, Chapter 2 > IEA{n:03d}I, p. {n}-6" for n in range(pages))
+    reads = tuple(f"dataset_read USER.PARMLIB(MEM{n:03d}) read from z/OS: complete" for n in range(12))
+    written = "\n".join(f"The person set value {n} and asked what follows." for n in range(60))
+
+    def entry(room: int, *held: tuple[str, ...]) -> str:
+        return chat_compact.prompt_entry(f"{written}\n\n{chat_compact.Carried(*held).lines()}", room)[0]
+
+    every = (*written.split("\n"), *names, *cited, *reads)
+
+    cut = set()
+    for room in (2000, 4000, 6000, 8000, 12000, 20000, 60000):
+        usual = entry(room, names[-100:], cited[-40:], reads)
+        with monkeypatch.context() as patched:
+            patched.setattr(chat_compact, "MAX_NAMES_CHARS", names_chars)
+            patched.setattr(chat_compact, "MAX_CITED", pages)
+            longer = entry(room, names, cited, reads)
+        assert {one for one in every if one in usual} <= {one for one in every if one in longer}, room
+        kept = sum(one in longer for one in (*names, *cited))
+        said = [int(found) for found in re.findall(r"(\d+) more, not shown", longer)]
+        assert not said or sum(said) == len(names) + len(cited) - kept
+        cut.add(bool(said))
+    assert cut == {True, False}

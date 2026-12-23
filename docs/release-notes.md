@@ -3652,7 +3652,12 @@ Some limits were constants of the release, so a site that reached one had to wai
 - A wrong name, type or value, and a contradiction with another setting, are refused before anything is deployed, with
   the line.
 - With the key set, the host's Python needs PyYAML.
-- To go back, take the limit out of the file, or remove the key and move the file away, and deploy.
+- To go back, take the limit out of the file, or remove the key and move the file away, and deploy. The one exception is
+  `openobserve.storage_size`: a volume that has grown never shrinks, so keep that line.
+- Longer lists of names and pages in the summary of a long chat (`chat.kept_names_chars`, `chat.kept_citations`) take only
+  room that is free in the prompt; `airgap:validate` says when CHAT_COMPACT_AT_TOKENS leaves too little.
+- `chat.message_max_chars` also sets the largest request that the proxy in front of Open WebUI takes, and
+  `deploy.rollout_wait_s` also how long Kubernetes lets a workload stand still before it calls it failed.
 - What it holds: how much of a live read, a manual excerpt, a chat message or a long chat the model sees; rows, bytes and
   templates of Splunk; bytes of GitLab files, z/OS members and job logs; how long an ingest, its Job and the deploy
   commands wait; the size and memory of OpenObserve; the part of requests that is traced. The two counts of refused z/OS

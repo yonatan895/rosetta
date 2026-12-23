@@ -25,7 +25,7 @@ spec:
   strategy:
     type: Recreate
   # The new pod starts after the old one has ended; its first start may take 600 s.
-  progressDeadlineSeconds: {{ add $turn 30 660 }}
+  {{ include "rosetta.progressDeadline" (dict "ctx" . "own" (add $turn 30 660)) }}
   selector:
     matchLabels:
       app: rag-openwebui

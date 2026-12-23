@@ -1,6 +1,8 @@
 # One limit of each pod that reads any, so that every branch of the chart renders.
 chat:
   message_max_chars: 200000
+deploy:
+  rollout_wait_s: 900
 ingest:
   job_deadline_s: 172800
   scan_page_size: 500

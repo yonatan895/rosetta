@@ -2204,7 +2204,9 @@ def test_spool_stream_settings_are_validated_and_read_from_env(monkeypatch) -> N
 
     monkeypatch.setenv("MCP_FTP_SPOOL_STREAM_MAX_BYTES", "1048576")
     monkeypatch.setenv("MCP_FTP_SPOOL_STREAM_MAX_S", "5.5")
+    monkeypatch.setenv("MCP_FTP_LISTING_MAX_LINES", "20000")
     env_cfg = _config_from_env()
+    assert (cfg.listing_max_lines, env_cfg.listing_max_lines) == (10000, 20000)
     assert env_cfg.spool_stream_max_bytes == 1048576 and env_cfg.spool_stream_max_s == 5.5
     monkeypatch.setenv("MCP_FTP_SPOOL_STREAM_MAX_S", "20")
     with pytest.raises(ValueError):
@@ -3184,11 +3186,10 @@ def test_a_read_is_answered_soon_whatever_the_server_does_with_quit(
      bridge.LISTING_LINE_CAP_LINE.format(n=4)),
 ], ids=["plain-silent-jobs", "ftps-drips-data-set", "plain-drips-members"])
 def test_what_was_read_up_to_a_cap_is_kept_when_the_server_does_not_answer_abor(
-    mode: str, unanswered: dict, tool: str, args: dict, cut: str, marked: str, tmp_path: Path, monkeypatch, capsys,
+    mode: str, unanswered: dict, tool: str, args: dict, cut: str, marked: str, tmp_path: Path, capsys,
 ) -> None:
     """The cut result comes back marked as cut, well before the call's deadline, with the slot free and
     the socket closed; the next read logs on once and is cut the same way."""
-    monkeypatch.setattr(ftp_backend, "LISTING_MAX_LINES", 4)
     certs = _generate_tls_fixtures(tmp_path) if mode == "ftps" else {}
     jobs = JES_FIXTURE[:1] + [f"PAYROLL  JOB{n:05d} READER   OUTPUT A        RC=0000" for n in range(500)]
     text = {"LIST": jobs, "RETR 'SYS1.PARMLIB'": ["CAP-OK"] * 500, "LIST 'USER.JCL'": LIB_ENTRY,
@@ -3197,7 +3198,7 @@ def test_what_was_read_up_to_a_cap_is_kept_when_the_server_does_not_answer_abor(
                          text={k: "".join(f"{row}\r\n" for row in rows).encode() for k, rows in text.items()}) as srv:
         cfg = _jes_config(host="localhost", port=srv.port, transport_mode=mode, timeout_s=1.5, spool_stream_max_s=0.1,
                           ca_file=str(certs["ca_crt"]) if certs else None, call_timeout_s=1.5, max_sessions=1,
-                          max_bytes=1000, library_allowlist=("USER.JCL",),
+                          listing_max_lines=4, max_bytes=1000, library_allowlist=("USER.JCL",),
                           enabled_tools=("dataset_read", "job_status", "member_list"))
         cap, breaker = bridge.session_cap(cfg), LogonBreaker()
         call = {**_READ_CALL, "params": {"name": tool, "arguments": args}}

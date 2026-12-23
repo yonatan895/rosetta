@@ -9,6 +9,9 @@ metadata:
     app: openobserve
 spec:
   replicas: 1
+  {{- with include "rosetta.progressDeadline" (dict "ctx" $ "own" 0) }}
+  {{ . }}
+  {{- end }}
   strategy:
     type: Recreate
     rollingUpdate: null

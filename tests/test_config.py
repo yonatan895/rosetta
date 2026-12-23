@@ -964,7 +964,7 @@ def test_every_setting_is_classed_as_shaping_answers_or_not():
         "contextual_embed_enabled"}
 
 
-def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers():
+def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers(monkeypatch):
     """The digest names values, not the order or the process that read them; a Setting classed
     out never moves it, and a default that changes does (it is a different configuration)."""
     plain = Settings(_env_file=None)
@@ -979,6 +979,9 @@ def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers():
     moved = {name for name in Settings.model_fields
              if answer_settings_digest(plain.model_copy(update={name: "another value"})) != digest}
     assert moved == ANSWER_SETTINGS
+    # A changed limit that is no Setting makes another configuration too.
+    monkeypatch.setenv("LIMIT_READS_PLANNER_CHARS", "8000")
+    assert answer_settings_digest(plain) != digest
 
 
 @pytest.mark.parametrize("held", ["GROUP_STATEMENT_KEY", "PREVIOUS_GROUP_STATEMENT_KEY"])
