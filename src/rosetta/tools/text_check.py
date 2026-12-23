@@ -209,9 +209,9 @@ def question_term_counts(questions: Sequence[str], stored_texts: Sequence[str], 
     """Lexical leg only: the sparse model's terms of each question against the terms of the
     document's stored chunks."""
     vocabulary: set[int] = set()
-    for vector in model.embed(list(stored_texts)):
-        vocabulary.update(int(i) for i in vector.indices)
-    terms = [{int(i) for i in vector.indices} for vector in model.query_embed(list(questions))]
+    for indices, _ in model.sparse(list(stored_texts)):
+        vocabulary.update(indices)
+    terms = [set(indices) for indices, _ in model.sparse_query(list(questions))]
     return {
         "questions": len(terms),
         "questions_with_no_term_in_document": sum(1 for found in terms if not found & vocabulary),
@@ -250,9 +250,11 @@ def _client_and_settings() -> tuple[Any, Any]:
 
 
 def _sparse_model(settings: Any) -> Any:
-    from rosetta.ingest.embed import _bm25_model
+    """The product's own encoder of both sides, with the weights loaded, or refused, here."""
+    from rosetta.ingest.embed import VllmEmbedder, _bm25_model
 
-    return _bm25_model(settings.bm25_model, settings.bm25_cache_dir)
+    _bm25_model(settings.bm25_model, settings.bm25_cache_dir)
+    return VllmEmbedder(settings)
 
 
 def run(

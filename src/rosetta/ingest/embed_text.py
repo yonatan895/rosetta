@@ -1,11 +1,13 @@
 """The strings each chunk embeds, and the digest stored for the dense one: an extraction-rules
 module (`rules_version._RULE_MODULES`), so an edit to the recipe, to which leg takes the
-contextual prefix, or to the digest moves the extraction rules version, and a collection is never
-resumed with two recipes in it. It imports only rule modules and the standard library."""
+contextual prefix, to the words the BM25 encoder reads, or to the digest moves the extraction
+rules version, and a collection is never resumed with two recipes in it. It imports only rule
+modules and the standard library."""
 
 from __future__ import annotations
 
 import hashlib
+import re
 
 from rosetta.ingest.chunk import Chunk
 
@@ -51,6 +53,26 @@ def sparse_embed_input(chunk: Chunk, product: str | None, version: str | None, t
     """The sparse (BM25) leg never takes the contextual prefix: it must keep matching the raw
     terms operators type, never model prose."""
     return chunk_embed_text(chunk, product, version, title)
+
+
+# Words the BM25 encoder drops as English filler that are operators and conditions in JCL, REXX and
+# command syntax. Only the spelling in capitals is a term; DO, WHEN and WHERE are not listed, because
+# a question typed in capitals holds them as filler.
+_KEPT_IN_CAPITALS_RE = re.compile(r"\b(IF|THEN|WHILE|UNTIL|AND|OR|NOT|NO|ON|OFF|ALL|ANY|HAVING)\b")
+_DATA_SET_RE = re.compile(r"\b(?:data(?:\s+|-)sets?|(dataset)s?)\b", re.IGNORECASE)
+# Python's \w holds Hebrew letters, so a prefix written against a name is one word with it.
+_HEBREW_JUNCTION_RE = re.compile("(?<=[א-ת])(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])(?=[א-ת])")
+
+
+def bm25_text(text: str) -> str:
+    """The text the BM25 encoder reads, for a stored chunk and for a question alike: every encode
+    call goes through here, or the two sides stop matching. A Hebrew letter that touches a Latin
+    letter or a digit is parted from it; the listed words in capitals gain an underscore, which
+    takes them off the encoder's list of dropped words; "data set" and "dataset" each gain the
+    other spelling. The dense leg, the stored text and the hash mode never see it."""
+    text = _HEBREW_JUNCTION_RE.sub(" ", text)
+    text = _KEPT_IN_CAPITALS_RE.sub(r"\1_", text)
+    return _DATA_SET_RE.sub(lambda m: m[0] + (" data set " if m[1] else " dataset "), text)
 
 
 def dense_input_sha256(text: str) -> str:

@@ -77,15 +77,29 @@ def test_vllm_embedder_encodes_queries_and_documents_with_their_own_bm25_encoder
     monkeypatch.setattr(embed_mod, "_bm25_model", lambda name, cache_dir: FakeBm25())
     embedder = embed_mod.VllmEmbedder(Settings(embed_mode="vllm", _env_file=None))
 
-    assert embedder.sparse(["IEFBR14 abend IEFBR14 abend code"]) == [([7, 9], [1.899, 1.67])]
-    queries = embedder.sparse_query(["IEFBR14 abend IEFBR14 abend code"])
+    assert embedder.sparse(["IEFBR14 abend IEFBR14 abend IF NOT"]) == [([7, 9], [1.899, 1.67])]
+    queries = embedder.sparse_query(["IEFBR14 abend IEFBR14 abend IF NOT"])
     assert queries == [([7, 9], [1.0, 1.0])]
     assert all(type(v) is float for _, values in queries for v in values)
     assert calls == [
-        ("embed", ["IEFBR14 abend IEFBR14 abend code"]),
-        ("query_embed", ["IEFBR14 abend IEFBR14 abend code"]),
+        ("embed", ["IEFBR14 abend IEFBR14 abend IF_ NOT_"]),  # one word rule on both sides
+        ("query_embed", ["IEFBR14 abend IEFBR14 abend IF_ NOT_"]),
     ]
     assert embedder.sparse_query([]) == [] and len(calls) == 2
+
+
+def test_bm25_text_makes_the_words_the_encoder_would_drop_or_never_match():
+    from rosetta.ingest.embed_text import bm25_text
+
+    read = {
+        "//S2 IF (S1.RC = 0 AND NOT ABEND) THEN": "//S2 IF_ (S1.RC = 0 AND_ NOT_ ABEND) THEN_",
+        "If the step ends, do not go on. NOT_FOUND ANDROID": "If the step ends, do not go on. NOT_FOUND ANDROID",
+        "a data set, Data-Sets": "a data set dataset , Data-Sets dataset ",
+        "one dataset; DATASETS": "one dataset data set ; DATASETS data set ",
+        "metadata set, data setting, data_set, data, set": "metadata set, data setting, data_set, data, set",
+        "בPARMLIB של IEASYS00ו": "ב PARMLIB של IEASYS00 ו",
+    }
+    assert {text: bm25_text(text) for text in read} == read
 
 
 def test_hash_sparse_query_matches_sparse_so_hash_baselines_hold():
