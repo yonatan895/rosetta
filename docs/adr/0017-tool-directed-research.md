@@ -2437,11 +2437,19 @@ the map in turns without tool research. Nothing here issues a command.
 - **Why:** a summary held only the names of the live reads, so a long
   investigation lost what its answers had concluded from them.
 - **Findings.** What an answer concluded from a live read is given to the
-  summary call under the read's name and time. The text of a read is not: fenced
-  blocks and lines that look copied are replaced by a count
-  ([contract](../agent.md#chat-auto-compact)). This is a rule about the shape of a
-  line, for size, age and injected instructions. It is no secrecy boundary: the
-  user and the model already hold the whole answer in the same chat.
+  summary call under the read's name and time. Copied source text is replaced by a
+  count of lines; short quotations stay. This is a rule about the shape of lines,
+  for size, age and injected instructions, and the
+  [contract](../agent.md#chat-auto-compact) names what it does not recognise. It is
+  no secrecy boundary: the user and the model already hold the whole answer in the
+  same chat.
+- **Source and time are the original ones or openly unknown.** Code never gives a
+  finding a read or a time it cannot prove: it says how many reads it can be, or
+  that the time is not known. The credential rule screens a finding's words and
+  leaves the name and time of its read.
+- **Corrections.** A conclusion that a later answer or the user corrected is not
+  kept as a finding beside the correction. The correction is kept, and the summary
+  may say what was corrected.
 - **A finding is not evidence.** Each stands with its source and time, as read
   then. The prompt says that it is no present state and no evidence, and that the
   source has to be read again when it matters. It is never a citation source

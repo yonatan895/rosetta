@@ -3461,8 +3461,10 @@ Only with `CHAT_COMPACT_AT_TOKENS` (or a model's `compact_at`) set. Unset, nothi
 
 - **Findings stay.** An answer that used a live read of z/OS, Splunk or GitLab was in the summary by the name of the read
   only. Now what it concluded is in the summary too, each line with the source and time of the read. Copied text stays
-  out: fenced blocks and lines that look like JCL, a log or a table are replaced by a count of lines.
-- That rule looks at the shape of a line. Text of a read that an answer repeats in plain sentences goes into the summary.
+  out: three or more copied lines (JCL, a log, a table, JSON, a script) are replaced by a count of lines; short quotations stay.
+- That rule looks at the shape of lines. Text of a read that an answer repeats in plain sentences goes into the summary.
+- When it is not known which read a finding came from, it says so: "one of 3 live reads", or "time not known".
+- A conclusion that a later message corrected is not kept as a finding; the summary keeps the correction.
 - Follow-up answers are told that a finding is what was read then, not the present state and no evidence.
 - **The summary comes later in chats with live reads.** Their text no longer counts toward the threshold, because the next
   question does not send it again. A chat about the manuals alone is summarised when it was before. When older messages

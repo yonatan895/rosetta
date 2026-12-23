@@ -31,7 +31,7 @@ from typing import Final
 from rosetta.agent import read_findings, state_of_play
 from rosetta.agent.answer_core import client_history
 from rosetta.agent.answer_tools import LEDGER_HEADER, carries_source_observation
-from rosetta.agent.earlier_reads import MAX_EARLIER_READS, MAX_LEDGER_LINES
+from rosetta.agent.earlier_reads import MAX_EARLIER_READS, MAX_LEDGER_LINES, MAX_LINE_CHARS
 from rosetta.agent.prompt_frames import (
     CHAT_END,
     CHAT_START,
@@ -45,6 +45,7 @@ from rosetta.agent.user_message import (
     UNCOUNTED_MARGIN,
     bound_tokens,
     conservative_tokens,
+    elision_marker,
     fit_message,
     is_prose_line,
     pasted_identifiers,
@@ -83,9 +84,9 @@ SYSTEM_PROMPT: Final = (
 # The same prompt for a chat with live reads. PROPOSED, PENDING THE MAINTAINER: a heading for what was
 # concluded from them, and a sentence at the end of rules 3 and 7.
 FINDINGS_LINE: Final = (
-    "Findings: what the assistant concluded from a live read of a site system, one line for each conclusion. A message that used live reads begins with their names and times. End the line with the read the conclusion came from, copied exactly with its round brackets, for example (z/OS A.B.C(MEMBER), acquired_at 2026-01-31T08:00:00Z). Write what was read then, never that the system is so now.\n"
+    "Findings: what the assistant concluded from a live read of a site system, one line for each conclusion. A message that used live reads begins with their names and times. Statements from the manuals are no findings. End the line with the read the conclusion came from, copied exactly with its round brackets, for example (z/OS A.B.C(MEMBER), acquired_at 2026-01-31T08:00:00Z). Write what was read then, never that the system is so now.\n"
 )
-FINDINGS_KEPT: Final = " Keep each finding with its read and time; leave one out only when a later read of the same thing replaced it."
+FINDINGS_KEPT: Final = " Keep each finding with its read and time. Leave one out when a later read of the same thing replaced it, or when a later message corrected it: then write under Corrections what was corrected and what holds now."
 HEADINGS_KEPT: Final = " Keep the headings in English."
 SYSTEM_PROMPT_FINDINGS: Final = (
     SYSTEM_PROMPT.replace("Decisions: ", f"{FINDINGS_LINE}Decisions: ", 1)
@@ -328,8 +329,9 @@ def read_history(messages: Sequence[ChatMessage], *, at: int) -> History:
     if used is None:
         return History(shown, tuple(live))
     # An older answer's block may hold what the model copied, or what a person typed into it.
-    written = split_text(used.text)[0]
-    summary = without_credentials(written) + used.text[len(written):]
+    written, carried = split_text(used.text)
+    known = read_findings.known_reads(written, carried.reads, _names_every_read(carried.reads))
+    summary = read_findings.bound(_screened(written, known), known, MAX_BLOCK_CHARS) + used.text[len(written):]
     return History(shown, tuple(live), summary, used.covers, used.check)
 
 
@@ -451,7 +453,7 @@ def ledger_messages(summary: str | None) -> list[ChatMessage]:
 
 def _shown(message: ChatMessage) -> tuple[str, tuple[read_findings.Reading, ...]]:
     """A covered message as the summary call may see it, and the live reads it was written from."""
-    if message.role == "assistant" and (found := read_findings.shown(message.content, without_credentials)):
+    if message.role == "assistant" and (found := read_findings.shown(message.content, _screened)):
         return found
     if carries_source_observation([message]):
         return LEFT_OUT, ()
@@ -497,32 +499,76 @@ def _names(text: str) -> tuple[set[str], set[str]]:
     return own - secret, secret
 
 
-def without_credentials(text: str) -> str:
+def without_credentials(text: str, untouched: Callable[[str], list[tuple[int, int]]] | None = None) -> str:
     """The text with each value that stands as a password replaced by a fixed mark, every line kept.
 
     The model is told not to copy one and sometimes does. The words and logon forms are those of
     `_names`; the rule is narrower, since a name taken out here is lost to the chat: an operand's
     value goes whatever it is, a value in a sentence only when it has the look of a password. A
-    password that no such word or form announces stays."""
+    password that no such word or form announces stays.
+
+    `untouched` gives the parts of a line that the rule passes over: it reads the line as if they were
+    not there, and they stand in the result as they were."""
     out: list[str] = []
     block = 0
     hanging = False
-    for line in text.split("\n"):
+    for whole in text.split("\n"):
+        line, parts = whole, []
+        for start, end in reversed(untouched(whole) if untouched is not None else []):
+            parts.append((start, whole[start:end]))
+            line = line[:start] + line[end:]
+        parts = _places_without(parts[::-1])
         word = _SECRET_WORD.search(line)
         logon = len(line) <= _LOGON_LINE_CHARS and _LOGON_BLOCK.match(line) is not None
         if line.strip():
             if word or hanging or block or logon:
-                out.append(_line_without_credentials(line, hanging=hanging, block=block > 0, logon=logon))
+                spans = _credentials(line, hanging=hanging, block=block > 0, logon=logon)
+                out.append(_replaced(line, spans, parts))
             else:
-                out.append(line)
+                out.append(whole)
             block = _LOGON_LINES if logon else max(0, block - 1)
             hanging = word is not None and _NO_VALUE_YET.fullmatch(line, word.end()) is not None
         else:
-            out.append(line)
+            out.append(whole)
     return "\n".join(out)
 
 
-def _line_without_credentials(line: str, *, hanging: bool, block: bool, logon: bool) -> str:
+def _places_without(parts: Iterable[tuple[int, str]]) -> list[tuple[int, str]]:
+    """Each part with its place in the line that holds none of them."""
+    places, taken = [], 0
+    for start, text in parts:
+        places.append((start - taken, text))
+        taken += len(text)
+    return places
+
+
+def _replaced(line: str, spans: Iterable[tuple[int, int]], parts: Sequence[tuple[int, str]]) -> str:
+    """The line with a mark in the place of each span, and the parts back in theirs."""
+    kept: list[str] = []
+    at = 0
+    left = list(parts)
+
+    def words(end: int) -> None:
+        nonlocal at
+        while left and left[0][0] <= end:
+            place, text = left.pop(0)
+            kept.extend((line[at:max(at, place)], text))
+            at = max(at, place)
+        kept.append(line[at:end])
+        at = end
+
+    for start, end in sorted(spans):
+        if start < at or line.startswith((REMOVED, REMOVED[1:]), start):
+            continue
+        words(start)
+        kept.append(REMOVED)
+        at = end
+    words(len(line))
+    return "".join(kept)
+
+
+def _credentials(line: str, *, hanging: bool, block: bool, logon: bool) -> list[tuple[int, int]]:
+    """Where the values stand in a line that the credential rule takes out."""
     known = {name.upper(): member for name, member in _line_names(line)}
     signs_on = hanging or _SIGN_ON.search(line) is not None  # once a line, not once a match
 
@@ -585,14 +631,14 @@ def _line_without_credentials(line: str, *, hanging: bool, block: bool, logon: b
         # The line that opens a logon block names the host or the user first, then a password.
         if last and likely(last["value"]) and (not logon or len(last["before"].split()) == 2):
             spans.append(last.span("value"))
-    kept: list[str] = []
-    at = 0
-    for start, end in sorted(spans):
-        if start < at or line.startswith((REMOVED, REMOVED[1:]), start):
-            continue
-        kept += [line[at:start], REMOVED]
-        at = end
-    return "".join([*kept, line[at:]])
+    return spans
+
+
+def _screened(text: str, known: read_findings.Known) -> str:
+    """The text without credentials, the names and times of live reads in it as they were. What
+    stands in the place of a name and is no read of this chat is screened by itself."""
+    text = read_findings.other_names(text, known, without_credentials)
+    return without_credentials(text, lambda line: read_findings.untouched(line, known, without_credentials))
 
 
 def _is_own_line(line: str) -> bool:
@@ -631,6 +677,12 @@ def _newest(items: Iterable[str], most: int, most_chars: int | None = None) -> t
             break
         kept.append(item)
     return tuple(reversed(kept))
+
+
+def _names_every_read(reads: Sequence[str]) -> bool:
+    """Whether a summary's list of live reads can have lost none to its bounds."""
+    size = sum(len(line) + 2 for line in reads)
+    return len(reads) < MAX_EARLIER_READS and size <= MAX_READS_CHARS - MAX_LINE_CHARS - 2
 
 
 def carry(previous: Carried, covered: Sequence[ChatMessage], shown: Sequence[str]) -> Carried:
@@ -708,11 +760,13 @@ class Outcome:
 
 
 def clean(
-    text: str, finish_reason: str, reads: Sequence[read_findings.Reading] = (), previous: str = "",
+    text: str, finish_reason: str, known: read_findings.Known = read_findings.NONE, previous: str = "",
+    new: Sequence[read_findings.Reading] = (),
 ) -> tuple[str, bool]:
     """The model's text as a summary, "" when it is none, and whether its end is missing: no
-    citations section, no repeated line, no password, every finding with its read and time, cut at
-    its last full line when it ended early or is too long."""
+    citations section, no repeated line, no password, every finding with its read and time or an open
+    mark, cut at its last full line when it ended early or is too long. `known` holds the reads a
+    finding can come from, the `new` ones of these messages among them."""
     body = state_of_play.draft_body(text).strip()
     ended_early = finish_reason == "length" or len(body) > MAX_SUMMARY_CHARS
     if ended_early:
@@ -720,14 +774,14 @@ def clean(
         body = cut[:cut.rfind("\n")] if "\n" in cut else cut
     seen: set[str] = set()
     lines = []
-    for line in body.split("\n"):
+    for line in (read_findings.one_line_each(body) if known.reads else body).split("\n"):
         key = line.strip()
         if key and key in seen:
             continue
         seen.add(key)
         lines.append(line.rstrip())
-    body = without_credentials("\n".join(lines)).strip()
-    body = read_findings.bound(body, reads, MAX_SUMMARY_CHARS, previous).strip()
+    body = _screened("\n".join(lines), known).strip()
+    body = read_findings.bound(body, known, MAX_SUMMARY_CHARS, previous, new).strip()
     return (body if len(body) >= MIN_SUMMARY_CHARS else ""), ended_early
 
 
@@ -751,6 +805,8 @@ def _next_part(
     lead = ""
     if previous is not None:
         earlier = fit_message(previous, room // 4)[0]
+        if earlier != previous and system == SYSTEM_PROMPT_FINDINGS:
+            earlier = _whole_lines(earlier, previous)
         lead = f"{PREVIOUS_HEADER}\n{neutralize_chat(neutralize_frames(earlier))}\n\n"
     left = room - conservative_tokens(system) - conservative_tokens(lead) - 128
     end = at
@@ -762,6 +818,16 @@ def _next_part(
     framed = "\n".join([HEAD.format(first=first + at, last=first + end - 1), CHAT_START,
                         lead + "\n\n".join(blocks[at:end]), CHAT_END])
     return [ChatMessage(role="system", content=system), ChatMessage(role="user", content=framed)], end
+
+
+_OMITTED: Final = re.compile(re.escape(elision_marker(0).strip()).replace("0", "[0-9]+", 1))
+
+
+def _whole_lines(shortened: str, text: str) -> str:
+    """The shortened text without the two lines that the cut went through: no half finding stands
+    without its read, and none beside the read of another."""
+    lines = set(text.split("\n"))
+    return "\n".join(line for line in shortened.split("\n") if line in lines or _OMITTED.fullmatch(line))
 
 
 def _blocks(shown: Sequence[str], covered: Sequence[ChatMessage], first: int, room: int) -> list[str]:
@@ -796,9 +862,10 @@ async def write_summary(
         lambda: [_shown(m) for sent in map(_without_failure, due.covered)
                  for m in (client_history([sent]) or [sent])])
     shown = [text for text, _ in found]
-    # The reads a finding can come from: those the earlier summary names, then each part's own.
-    known = read_findings.mentioned(previous or "")
-    system = SYSTEM_PROMPT_FINDINGS if known or any(reads for _, reads in found) else SYSTEM_PROMPT
+    # The reads a finding can come from: those the earlier summary carries, then each part's own.
+    known = read_findings.known_reads(previous or "", carried.reads, _names_every_read(carried.reads))
+    new: list[read_findings.Reading] = []
+    system = SYSTEM_PROMPT_FINDINGS if known.reads or any(reads for _, reads in found) else SYSTEM_PROMPT
     first = due.covers + 1
     blocks = await asyncio.to_thread(_blocks, shown, due.covered, first, room)
     at = parts = 0
@@ -808,11 +875,13 @@ async def write_summary(
         """The cleaned text, whether its end is missing, and the prompt's size by the server."""
         async with asyncio.timeout(max(0.0, left())):
             result = await chat(messages, reasoning_effort=effort, temperature=0.0, max_tokens=max_tokens)
-        return *clean(result.content or "", result.finish_reason, known, previous or ""), result.usage.prompt_tokens or 0
+        text, cut = clean(result.content or "", result.finish_reason, known, previous or "", new)
+        return text, cut, result.usage.prompt_tokens or 0
 
     while at < len(blocks) and error is None:
         messages, end = await asyncio.to_thread(_next_part, blocks, at, first, previous, room, system)
-        known += [read for _, reads in found[at:end] for read in reads]
+        new = [read for _, reads in found[at:end] for read in reads]
+        known = known.more(new)
         started = time.monotonic()
         try:
             text, cut, size = await ask(messages, cap)
