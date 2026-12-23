@@ -584,6 +584,8 @@ class ToolLedger:
             "rag.tool_research_searches": len(self.searches),
             "rag.tool_research_stop_reason": self.stop_reason,
             **({"rag.tool_research_refused": len(self.refused)} if self.refused else {}),
+            **({"rag.investigation_round": self.investigation[0], "rag.investigation": self.investigation[1]}
+               if self.investigation is not None else {}),
             **({"rag.tool_research_first_read": self.first_read} if self.first_read else {}),
             **({"rag.tool_research_notes": self.notes[0],
                 "rag.tool_research_notes_dropped": self.notes[1]} if self.notes is not None else {}),

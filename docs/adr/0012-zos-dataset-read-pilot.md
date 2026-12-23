@@ -539,6 +539,8 @@
    logon per run instead.
    **Proposed amendment (2026-12-22, built):** no cool-down; [a refused logon stops all logons until an operator
    acts](#amendment-proposed-2026-12-22-a-refused-logon-stops-all-logons), and the probe shares the bridge's count.
+   **Proposed amendment (2026-12-24, off by default):** An investigation (ADR-0017) ends at the first refused logon, for all
+   sources, and after two names that z/OS refused in libraries not read before in the same round.
 
 ## Shared credentials (replaces ADR-0011's z/OS row for the pilot)
 

@@ -2015,6 +2015,7 @@ readers:
 | `tool_research_replan_enabled` | `false` | [tool-directed research](#tool-directed-research), ADR-0017 as amended 2026-12-19: a step that made no call (every read refused, or a reply that is no action) is stated to the next planning call by its fixed sentence and planned again, once in a row and inside every bound (the tool-research table's Replan row); operator key `TOOL_RESEARCH_REPLAN_ENABLED`, a measured [site tunable](deploy.md#tool-research-replan) |
 | `tool_research_guidance_enabled` / `tool_research_listed_libraries` / `tool_research_listed_datasets` | `false` / empty / empty | [tool-directed research](#tool-directed-research), ADR-0017 as amended 2026-12-23: the planner is shown the site's fitting z/OS names and what was wrong with a request that brought nothing (the tool-research table's Guidance row). Operator key `TOOL_RESEARCH_GUIDANCE_ENABLED`, a measured [site tunable](deploy.md#tool-research-guidance). The chart fills the other two from the bridge's lists while the key is on; a value that is no list of exact names stops the start |
 | `tool_research_notes_enabled` | `false` | [tool-directed research](#tool-directed-research), ADR-0017 as proposed 2026-12-23: the planner sees the relevant part of a long read, the newest excerpts first and its own notes, and the answer shares its room for reads fairly (the tool-research table's Notes row); operator key `TOOL_RESEARCH_NOTES_ENABLED`, a measured [site tunable](deploy.md#tool-research-notes) |
+| `investigation_reads` | 0, off (0..30) | [An investigation](#investigation), ADR-0017 as proposed 2026-12-24: the most reads of one round, which a tool-research message starting with the word investigate asks for. Above 0 refused at start unless `tool_research_tools` names a z/OS, Splunk or GitLab tool |
 | `tool_research_site_map` | empty | [tool-directed research](#tool-directed-research), ADR-0017 as amended 2026-12-23 (S25 to S30): the site map as one line of JSON, which the chart fills from the file `SITE_MAP_FILE` names ([deploy](deploy.md#site-map)) while guidance is on. A value `site_map.load` refuses stops the start. Never logged |
 | `tool_research_follow_enabled` | `false` | [A member with the members it uses](#members-together), ADR-0017 as proposed 2026-12-23: one `dataset_read` of a question may ask for the member together with the members it uses. Without `dataset_read` in the turn's catalogue it does nothing. Operator key `TOOL_RESEARCH_FOLLOW_ENABLED`, a measured [site tunable](deploy.md#tool-research-follow) |
 | `tool_research_splunk_url` / `tool_research_splunk_secret` / `tool_research_max_splunk_calls` / `tool_research_max_splunk_templates` / `tool_research_splunk_timeout_s` / `tool_research_splunk_paced_check` | unset / unset / 2 (1..4) / 12 (1..200) / 60.0 (5..120) / false | The [Splunk search](#tool-directed-research) (ADR-0017 D4): the Splunk gateway's URL and the agent's own bearer secret for it (never Open WebUI's; at least 32 of A-Z a-z 0-9 _ -; never logged), required only while `splunk_search` is listed; no client is built otherwise. Operator key `TOOL_RESEARCH_SPLUNK_SECRET` (a Secret name), the chart renders the URL; the call ceiling and timeout are [site tunables](deploy.md#site-tunables). `tool_research_splunk_paced_check` (operator key `TOOL_RESEARCH_SPLUNK_PACED_CHECK`) is the operator's record of ADR-0017 D6's paced check; with `splunk_search` listed start-up also needs an operation deadline above 300 s, and the record lifts D6's interim bound on `tool_research_deadline_s` ([paced lift](#tool-research-paced-lift)) |
@@ -3377,6 +3378,43 @@ The planner and the answer model get the map (`Followed.statement`): per name th
 reason and the member and line it stands in, and the values an EXEC gave in place of a procedure's own.
 After the ledger the answer has one line and the map in a `<details>` block (`Followed.paragraph`). The
 step's span gets `rag.tool_step_members` and `rag.tool_step_follow_stop`.
+
+<a id="investigation"></a>
+### An investigation
+
+ADR-0017 S46 to S50, proposed 2026-12-24. While `investigation_reads` is above 0, a tool-research turn with a live
+source and no image is a round when its message starts with the word `investigate` and a question, or with `more` or
+`continue` right under an answer that opens with a log. Any other turn is as before. `agent/investigate.py` runs the
+round, `investigation.py` holds its state and decides the verdict, `investigation_log.py` writes the log and reads
+it back, `investigation_report.py` writes the report, and `investigation_texts.py` owns every word.
+
+**A step** is one planning call and up to three reads, one after another. The prompt holds the question, the tools
+that may still be called, the causes with their counts of lines, the reads made, names not read, excerpts, the texts of the
+last step (each up to 40,000 characters, less until the prompt fits) and the notes. The reply gives notes by read and line, causes
+and the next reads. Every read passes `validated_target`, the name rules, `read_once` and the caller's `read`, so group,
+bridge, gateway, audit and ledger are those of tool research. Splunk searches carry the investigation mark (ADR-0015 D10).
+[Following members](#members-together) is offered once a round while its key is on; the [notes key](#tool-directed-research) is not needed.
+
+**Limits of a round:** `investigation_reads`, never above 30 live or 20 z/OS reads, the read of the question's own data set counted; for Splunk, GitLab and the
+manuals their own keys; `MODEL_CALLS_MAX` (20). `tool_research_max_steps`, `_max_zos_calls`, `_max_source_calls` and
+`_stage_budget_s` size an ordinary question and do not bound a round: it takes the time up to the operation deadline less the answer reserve.
+
+**The ends** are `ENDS` in `investigation_texts.py`. After an end that a read brought, one more call may take notes from the
+last texts. The verdict's call then has a quarter of the answer reserve.
+
+**The verdict** is code's (`Investigation.finding`): it counts only lines copied in this round. A text the prompt held in part
+could not have ruled a cause out. A manuals search has a number in the log and is neither a read nor evidence; a statement may cite its excerpt.
+
+**What is sent.** Content deltas: the log in a `<details>` block as it happens, then the ledger inside it, then the report.
+The final frame has `observations`, `tool_research` with `investigation_round` and `investigation`
+(`supported` | `likely` | `not_found`, or `no_notes` | `no_verdict` | `failed`), `verification_state` `unverified_draft`, and
+as citations only the excerpts that a statement names. `usage` is the verdict call's.
+
+**Without a report** (the last three words) the log is closed with its end and the turn is answered as a tool-research turn
+is, from the same ledger. An error leaves its type in the log line `investigation failed`.
+
+**In history** the log's lines are dropped from every prompt (`investigation_log.in_history`); the reads and the report stay. A
+stopped round alone is left out. The next round reads the log as untrusted text: it restores the question, causes, reads and pointers, never evidence.
 
 <a id="state-of-play"></a>
 ## State of play

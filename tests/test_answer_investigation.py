@@ -488,6 +488,7 @@ _ANSWER = {"cause": "A", "claims": [{"text": "The step had 64 MB.", "notes": [2]
 async def test_a_round_ends_with_a_report_of_lines_that_were_read():
     ran = await _investigate(_FIRST, _SECOND, _THIRD, _ANSWER, hits=[_passage("given")])
     assert ran.reads == [_NIGHT, _STDREG] and len(ran.prompts) == 4 == ran.ledger.steps
+    assert ran.ledger.span_attributes()["rag.investigation"] == "likely"
     assert ran.report is not None
     report = ran.report.text
     assert report.startswith(VERDICT_LINES["likely"].format(cause="the region is too small"))
