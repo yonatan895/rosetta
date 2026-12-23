@@ -420,6 +420,9 @@ class _RequestSpan:
         self.facts: TurnFacts | None = None
         self.record_endpoint: FeedbackEndpoint = "answer"
         self.answered = False
+        # The manual excerpts the model holds while its answer is not finished: a failed chat
+        # stream's error frame carries them (docs/agent.md#passages-of-a-failed-answer).
+        self.supplied: tuple[SuppliedExcerpt, ...] = ()
         self.reads = ReadList()
         self.sources_refused: tuple[str, ...] = ()
         self.research_searches: int | None = None
@@ -472,6 +475,9 @@ class _RequestSpan:
             ticket.release()
             if held:
                 record_admission(self.endpoint, delta=-1)
+
+    def supplies(self, supplied: tuple[SuppliedExcerpt, ...]) -> None:
+        self.supplied = supplied
 
     def answer_begins(self) -> None:
         """The answer core is about to call the model (or to send the fixed text of a turn
@@ -3325,7 +3331,7 @@ async def _stream_answer_core(
     Closed before a final or error frame, the turn is recorded as generation_incomplete."""
     core_events = execute_answer_core_stream(
         core_input, deps, parent_span=owner.span, on_answer=owner.answer_begins,
-        deadline_left=owner.remaining, deadline_s=owner.deadline_s,
+        on_supplied=owner.supplies, deadline_left=owner.remaining, deadline_s=owner.deadline_s,
     )
     bounded = _deadline_iter(owner, core_events)
     try:
@@ -3339,10 +3345,13 @@ async def _stream_answer_core(
                     yield token_frame(delta)
             elif item["type"] == "final":
                 owner.stream_terminal = True
+                owner.supplied = ()  # the final frame lists the answer's own
                 for frame in final_frames(item["output"]):
                     yield frame
     except Exception as exc:  # noqa: BLE001 — streaming SSE generator traps upstream error
         owner.stream_terminal = True
+        if isinstance(exc, caller_key.ModelKeyRefused):
+            owner.supplied = ()  # a refusal, not a failed answer
         _record_stream_failure(owner, endpoint, action, kind, hit_count, exc)
         for frame in error_frames(*stream_error_fields(exc)):
             yield frame
@@ -4132,7 +4141,7 @@ async def _chat_stream(
         token_frame=lambda delta: format_openai_chunk(chat_id, llm_model, delta_content=delta),
         final_frames=final_frames,
         error_frames=lambda code, message: (
-            format_openai_error(code, message), format_openai_done()
+            format_openai_error(code, message, owner.supplied), format_openai_done()
         ),
     )
     try:

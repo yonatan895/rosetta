@@ -123,6 +123,9 @@ DEFAULT_MAX_BODY_CHARS = 131072  # the agent's Settings.chat_max_body_chars defa
 TOO_LONG = ("This message is longer than the documentation service accepts "
             "({limit} characters). Shorten it and retry.")
 NO_EXCERPT = "Excerpt text is not available in this response."
+# Under the fixed text of a failed answer, before the passages the model had been given.
+FOUND = "No answer was completed. These passages were found for your question:"
+FOUND_LABEL = "found by the search, no answer completed"
 # House guides: a corpus doc-id naming convention, not vendor parsing.
 HOUSE_DOC_PREFIX = "HOUSE-"
 HOUSE_NOTE = "house guidance"
@@ -497,10 +500,12 @@ def _agent_client(valve_url: str, timeout: httpx.Timeout,
 class _Failure(Exception):
     """A fixed user-visible failure; carries the fixed text, never upstream text."""
 
-    def __init__(self, text: str, *, incomplete: bool) -> None:
+    def __init__(self, text: str, *, incomplete: bool, supplied: object = None) -> None:
         super().__init__(text)
         self.text = text
         self.incomplete = incomplete
+        # The excerpts the model held when its answer failed (docs/agent.md#passages-of-a-failed-answer).
+        self.found = [e for e in supplied if isinstance(e, dict)] if isinstance(supplied, list) else []
 
 
 def _error_text(code: object) -> str:
@@ -955,12 +960,12 @@ def _plain(value: object) -> object:
     return value
 
 
-def _source_events(final: dict[str, Any]) -> list[dict[str, Any]]:
+def _source_events(final: dict[str, Any], label: str | None = None) -> list[dict[str, Any]]:
     citations = final.get("citations")
     if not isinstance(citations, list):
         return []
     supplied = [e for e in final.get("supplied_evidence") or [] if isinstance(e, dict)]
-    base = "inferred, not grounding" if final.get("citations_inferred") is True else "source-matched"
+    base = label or ("inferred, not grounding" if final.get("citations_inferred") is True else "source-matched")
     mark_house = _source_matched(final)
     events: list[dict[str, Any]] = []
     for citation in citations:
@@ -1111,7 +1116,7 @@ async def _deltas(lines: AsyncIterator[str], final: dict[str, Any], agent_list: 
                 yield held
             error = frame["error"]
             raise _Failure(_error_text(error.get("code") if isinstance(error, dict) else None),
-                           incomplete=True)
+                           incomplete=True, supplied=frame.get("supplied_evidence"))
         choices = frame.get("choices")
         if not isinstance(choices, list) or not choices:
             # An include_usage-style frame, or a progress frame.
@@ -1541,7 +1546,11 @@ class Pipe:
                 await status(verdict, True)
                 return
             text = shown.close() + shown.newlines()
-            yield text + ("\n\n" if shown.emitted else "") + failure.text
+            cites = list(dict.fromkeys(c for e in failure.found if isinstance(c := e.get("citation"), str)))
+            found = f"\n\n{FOUND}\n\n" + "\n".join(f"- {_plain(c)}" for c in cites) if cites else ""
+            yield text + ("\n\n" if shown.emitted else "") + failure.text + found
+            for source in _source_events({"citations": cites, "supplied_evidence": failure.found}, FOUND_LABEL):
+                await event(source)
             # "Cut off" only when some answer text was shown before the failure; a stream
             # that failed before any (the agent reports failures of its work before the
             # answer in the stream) is a failed request.

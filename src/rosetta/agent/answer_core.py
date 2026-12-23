@@ -1266,6 +1266,7 @@ async def execute_answer_core_stream(
     parent_span: trace.Span | None = None,
     *,
     on_answer: Callable[[], None] | None = None,
+    on_supplied: Callable[[tuple[SuppliedExcerpt, ...]], None] | None = None,
     deadline_left: Callable[[], float | None] | None = None,
     deadline_s: float | None = None,
     buffered: bool = False,
@@ -1276,7 +1277,7 @@ async def execute_answer_core_stream(
 
     `on_answer` is called once, where the answer begins: just before the model's stream call,
     after the prompt is built and a read's notice is yielded, or before the fixed text of a
-    turn with no excerpts."""
+    turn with no excerpts. `on_supplied` gets the manual excerpts of each prompt the model is sent."""
     settings = deps.settings
     input_data = _prepare_chat_input(input_data, settings)
     _base_url, llm_model = assert_reasoning_model(settings)
@@ -1337,6 +1338,8 @@ async def execute_answer_core_stream(
     call = _ModelCall()
     streamed = _excerpt_numbers(settings, prepared, input_data.is_chat)
 
+    if on_supplied is not None:
+        on_supplied(prepared.supplied)
     if on_answer is not None:
         on_answer()
     # Closed with the turn: a client that leaves closes the model's stream at once.
@@ -1351,6 +1354,8 @@ async def execute_answer_core_stream(
         if shorter is None:
             raise
         prepared = shorter
+        if on_supplied is not None:
+            on_supplied(prepared.supplied)
         cap = _output_cap(settings, complexity, prepared)
         call = _ModelCall()
         streamed = _excerpt_numbers(settings, prepared, input_data.is_chat)  # the numbers of this prompt
