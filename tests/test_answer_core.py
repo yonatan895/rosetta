@@ -4574,7 +4574,7 @@ async def test_the_findings_follow_an_answer_whose_scripts_stay_as_written(mode)
         f"Found in script 1:\n- Line 4: {_NO_COMMA}", script_findings.SECTION_END])
     assert output.answer == f"The job copies A.B [1].\n\n{section}"
     assert output.script == f"{_BAD_JCL}\n\n{_GOOD_JCL}" and output.citations == [agent_hit().cite]
-    assert output.script_check == {"script_checks": 2, "script_findings": 1}
+    assert output.script_check.facts == {"script_checks": 2, "script_findings": 1}
     assert len(model.calls) == 1
     assert shown == ([model.script[0][0], f"\n\n{section}"] if mode == "stream" else [])
 
@@ -4606,8 +4606,8 @@ async def test_a_fault_of_the_form_check_leaves_the_answer_and_logs_its_type_onl
     assert [r.getMessage() for r in caplog.records] == ["script check failed (ValueError)"]
 
 
-_FORM_SECTION = script_findings.check_answer(_script_answer(_BAD_JCL, _GOOD_JCL, _BAD_JCL)[0]).section()
-_NO_FINDING = script_findings.check_answer(_script_answer(_GOOD_JCL)[0]).section()
+_FORM_SECTION = script_findings.check_answer(_script_answer(_BAD_JCL, _GOOD_JCL, _BAD_JCL)[0]).section
+_NO_FINDING = script_findings.check_answer(_script_answer(_GOOD_JCL)[0]).section
 
 
 @pytest.mark.parametrize(("role", "sent", "held"), [

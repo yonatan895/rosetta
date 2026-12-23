@@ -3029,9 +3029,9 @@ def _without_blank_edges(code: str) -> str:
 
 
 def split_fences(content: str) -> tuple[str, list[tuple[str, str]]]:
-    """(text without its script fences, the scripts as (tag, code)). Thinking is dropped, a
-    KEPT_FENCE_LANGS block stays as written and any other fence is unwrapped. One left-to-right
-    pass (per-fence replacement would be O(n^2))."""
+    """(text without its script fences, the scripts as (tag, code) with their blank first lines).
+    Thinking is dropped, a KEPT_FENCE_LANGS block stays as written and any other fence is unwrapped.
+    One left-to-right pass (per-fence replacement would be O(n^2))."""
     scripts: list[tuple[str, str]] = []
     parts: list[str] = []
     cursor = 0
@@ -3050,7 +3050,7 @@ def split_fences(content: str) -> tuple[str, list[tuple[str, str]]]:
             code = "\n".join(
                 line[min(len(indent), len(line) - len(line.lstrip(" "))):]
                 for line in match.group(2).split("\n"))
-            scripts.append((lang, _without_blank_edges(code)))
+            scripts.append((lang, code.rstrip()))
         elif lang not in ("thought", "thinking"):
             parts[-1] = head + newline
             parts.append(_without_blank_edges(match.group(2)))
@@ -3076,7 +3076,7 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
     doc_ids = evidence.doc_ids
 
     text_processed, scripts = split_fences(content)
-    script = "\n\n".join(code for _, code in scripts if code) if scripts else None
+    script = "\n\n".join(_without_blank_edges(code) for _, code in scripts if code) if scripts else None
     script_lang = scripts[0][0] if scripts else None
 
     # Scan the tail before headers: a blank-separated list stays one bibliography and an

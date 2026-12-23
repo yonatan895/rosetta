@@ -1508,7 +1508,12 @@ anywhere, and there is no further model call.
   `**Form check of the scripts**` at the end of the answer text, before the `**Citations:**` list:
   what was checked, what was not and why, the findings, at most 10 for each script and the number of the
   others, and a fixed sentence that nothing was compiled, run, tested or changed. A stream gets it as
-  one more piece after the model's text, a buffered answer has it in `answer`. Citations,
+  one more piece after the model's text. A buffered `/v1/chat` answer shows each script in a block of
+  its own with the section behind them, not all scripts in one block as with the key off. So script N
+  is the Nth JCL, REXX, HLASM or C block above the section, and a line number counts in that block,
+  blank lines included. `/v1/answer` has the section at the end of `answer`; its `script` joins the
+  scripts in the same order with a blank line between them, without blank lines at the start of one,
+  so there the numbers count in each script, not in the joined text. Citations,
   `verification_state`, `script` and `script_review_required` are what they are without it.
 - *A later turn of the chat.* In every prompt the section of an earlier answer is replaced by one
   short note in brackets with its findings, which says that a program added it

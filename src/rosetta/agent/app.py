@@ -1107,7 +1107,7 @@ def _output_log_fields(
     if output.excerpt_numbers_unsupplied:
         fields["excerpt_numbers_unsupplied"] = output.excerpt_numbers_unsupplied
     if output.script_check is not None:
-        fields |= output.script_check
+        fields |= output.script_check.facts
     if facts.key_class is not None:
         fields["model_key"] = facts.key_class
     return fields | _identity_fields(facts)
@@ -4246,7 +4246,9 @@ async def _chat_response(
     content = output.answer
     # parse_answer moves script fences into `script`; buffered chat clients read only content,
     # so the script returns as one language-tagged fence. Streams keep raw deltas.
-    if output.script is not None:
+    if output.script_check is not None:
+        content = output.script_check.with_scripts(content)
+    elif output.script is not None:
         content += f"\n\n```{output.script_lang or ''}\n{output.script}\n```"
     content += _cut_off_text(output) + numbers_text(output.excerpt_numbers)
     if output.citations:

@@ -111,6 +111,7 @@ _JCL_OPERATIONS: Final = _words(
 _JCL_NAME_RE = re.compile(r"[A-Z@#$][A-Z0-9@#$]{0,7}(?:\.[A-Z@#$][A-Z0-9@#$]{0,7})?")
 _NO_COMMA: Final = "this line holds operands, and the statement before it does not end with a comma."
 _JCL_PLAIN_RE = re.compile(r"[A-Z0-9@#$._-]+")
+_THEN_RE = re.compile(r"\bTHEN\b", re.IGNORECASE)
 _DLM_RE = re.compile(r"DLM=(?:'((?:[^']|'')+)'|([^,\s']+))")
 _SEQUENCE_RE = re.compile(r"[0-9]{8}")
 
@@ -148,6 +149,7 @@ class _Statement:
     more: bool = False  # the next record has to continue it
     full: bool = False  # its last record is filled to column 71
     remark: bool = False  # a mark in column 72 lets its comment go on in the next record
+    then: bool = False  # an IF whose THEN was read
 
 
 def _balanced(operand: str) -> bool:
@@ -179,7 +181,7 @@ class _Jcl:
     def close(self) -> None:
         """The statement read so far is complete."""
         statement, self.statement = self.statement, None
-        if statement is None or statement.more or statement.operation == "IF":
+        if statement is None or statement.more:
             return
         if statement.quoted:
             self.check.add(statement.line, "an apostrophe opened in this statement is not closed.")
@@ -207,10 +209,11 @@ class _Jcl:
 
     def _take(self, statement: _Statement, text: str, start: int, number: int) -> None:
         """Read the operand field from start on, then whether the next record continues it."""
-        if statement.operation in ("IF", "ELSE", "ENDIF", "PEND"):
-            statement.operand += " " + text[start:_LAST]
-            statement.more = False
+        if statement.operation in ("IF", "ELSE", "ENDIF", "PEND", "ENDCNTL"):
+            # An expression, or nothing but a remark: neither is read as operands.
+            statement.then = _THEN_RE.search(text, start) is not None
             return
+        already = "'" if statement.quoted else ""
         end, quoted = _operand_end(text, start, statement.quoted)
         if end > _LAST:
             head, open_at_71 = _operand_end(text[:_LAST], start, statement.quoted)
@@ -228,14 +231,11 @@ class _Jcl:
             end, quoted = _LAST, open_at_71
         statement.quoted = quoted
         statement.operand += text[start:end]
-        self._dots(statement.operand)
+        if _ELLIPSIS_RE.search(re.sub(r"'[^']*(?:'|$)", "", already + text[start:end])):
+            self.elided = True
         statement.more = quoted or (end > start and text[end - 1] == ",")
         statement.full = len(text) >= _LAST
         statement.remark = not statement.more and len(text) == _LAST + 1
-
-    def _dots(self, operand: str) -> None:
-        if _ELLIPSIS_RE.search(re.sub(r"'[^']*(?:'|$)", "", operand)):
-            self.elided = True
 
     def continued(self, number: int, text: str) -> bool:
         """Whether the record continues the open statement; adds what is wrong with it."""
@@ -245,10 +245,9 @@ class _Jcl:
         body = text[2:]
         blank = text.startswith("// ") and body.strip() != ""
         if statement.operation == "IF":
-            if blank and not re.search(r"\bTHEN\b", statement.operand.upper()):
-                statement.operand += " " + body.strip()
-                return True
-            return False
+            goes_on = blank and not statement.then
+            statement.then = statement.then or _THEN_RE.search(body) is not None
+            return goes_on
         if statement.remark and blank:
             statement.remark = len(text) == _LAST + 1
             return True
@@ -267,8 +266,8 @@ class _Jcl:
             return False
         if not blank:
             self.check.add(number, "the statement before ends with a comma, and this line does not continue it: "
-                                   "either the comma is one too many, or this line holds the next operand and has "
-                                   "to start with // and a blank.")
+                                   "either the comma is one too many, or the line with the next operand is missing, or "
+                                   "this line holds it and has to start with // and a blank.")
             statement.more = False
             self.statement = None
             return False
@@ -461,16 +460,31 @@ def _rexx_tokens(code: str, check: Check) -> Iterator[tuple[int, str, str]]:
             line += 1
 
 
+def _rexx_joined(tokens: Iterator[tuple[int, str, str]]) -> Iterator[tuple[int, str, str]]:
+    """The tokens without each comma that ends a line and that line's end: together they are a
+    blank, so the clause goes on."""
+    comma: tuple[int, str, str] | None = None
+    for token in tokens:
+        if comma is not None and token[1] != "omission":
+            held, comma = comma, None
+            if token[1] == "newline":
+                continue
+            yield held
+        if token[2] == ",":
+            comma = token
+        else:
+            yield token
+
+
 def _check_rexx(code: str, check: Check) -> bool:
     opened: list[tuple[str, int]] = []
     start = True  # the next token opens a clause
     condition = False  # the clause is an IF or a WHEN, whose THEN opens another
-    last = ""
     broken = False
     pending: tuple[int, str] | None = None  # a keyword, until the next token shows it is no name
     unmatched: list[Finding] = []
     elided = False
-    for line, kind, text in _rexx_tokens(code, check):
+    for line, kind, text in _rexx_joined(_rexx_tokens(code, check)):
         if kind == "broken":
             broken = True
             break
@@ -480,9 +494,6 @@ def _check_rexx(code: str, check: Check) -> bool:
         # A symbol of dots alone; dots inside a longer symbol belong to a compound name.
         elided = elided or text == "…" or len(text) >= 3 and not text.strip(".")
         if kind == "newline":
-            if last == ",":
-                last = ""
-                continue
             text = ";"
         if pending is not None:
             keyword_line, word = pending
@@ -495,7 +506,6 @@ def _check_rexx(code: str, check: Check) -> bool:
                         unmatched.append(Finding(keyword_line, "this END closes no DO or SELECT."))
                 else:
                     opened.append((word, keyword_line))
-        last = text
         if text == ";" or text == ":":
             start, condition = True, False
             continue
@@ -580,12 +590,13 @@ class _Line:
 _ATTRIBUTE_RE = re.compile(r"(?<![A-Z0-9@#$_])[LTKNISDOM]'(?=[A-Z@#$_=*&]|$)", re.IGNORECASE)
 
 
-def _hlasm_field(text: str) -> tuple[int, bool, str]:
-    """Where the operand field text starts with ends (its first blank outside a string), whether a
-    string is still open there, and what of the field stands outside strings."""
+def _hlasm_field(text: str, start: int, quoted: bool) -> tuple[int, bool, str]:
+    """Where the part of an operand field from start on ends (its first blank outside a string),
+    whether a string is still open there, and what of the part stands outside strings. `quoted`: one is
+    open at start."""
     outside: list[str] = []
-    quoted = False
-    for at, char in enumerate(text):
+    for at in range(start, len(text)):
+        char = text[at]
         if char == "'":
             if quoted or at == 0 or not _ATTRIBUTE_RE.match(text, at - 1):
                 quoted = not quoted
@@ -601,7 +612,8 @@ _MARK: Final = (
     "in column 16: either the text of this line runs too far, or the next line has to go on in column 16.")
 _COMMA_AND_MARK: Final = (
     "this line ends with a comma and has a mark in column 72, and the next line does not go on in column 16: "
-    "either the comma and the mark are too many, or the next line holds the next operand and has to start there.")
+    "either the comma and the mark are too many, or the line with the next operand is missing, or the next line "
+    "holds it and has to start there.")
 
 
 class _HlasmReader:
@@ -614,15 +626,17 @@ class _HlasmReader:
         self.elided = False
         self.comma = False  # the operand ends with a comma, so another follows
         self.runs = False  # the operand fills the line to column 71 and goes on in the next
+        self.quoted = False  # a string of the operand is open where it was read to
 
     def _take(self, piece: str, *, marked: bool) -> None:
         """More of the current statement's operand field, up to column 71."""
         assert self.current is not None
-        text = self.current.operand + (piece if marked else piece.rstrip())
-        end, quoted, outside = _hlasm_field(text)
-        operand = self.current.operand = text[:end]
-        self.comma = operand.endswith(",") and operand != "," and not quoted
-        self.runs = marked and end == len(text) and bool(operand)
+        before = self.current.operand[-2:]  # an apostrophe is judged by the two characters before it
+        text = before + (piece if marked else piece.rstrip())
+        end, self.quoted, outside = _hlasm_field(text, len(before), self.quoted)
+        self.current.operand += text[len(before):end]
+        self.comma = text[:end].endswith(",") and self.current.operand != "," and not self.quoted
+        self.runs = marked and end == len(text) and bool(self.current.operand)
         self.elided = self.elided or _ELLIPSIS_RE.search(outside) is not None
 
     def _open(self, number: int, text: str, line: str, *, marked: bool) -> None:
@@ -634,7 +648,7 @@ class _HlasmReader:
         self.current = _Line(number, name.upper(), operation.upper(), "")
         self.out.append(self.current)
         self.elided = self.elided or _ELLIPSIS_RE.search(name + operation) is not None
-        self.comma = self.runs = False
+        self.comma = self.runs = self.quoted = False
         after = text[at:]
         if after.strip() and operation.upper() not in _NO_OPERAND:
             self._take(line[at + len(after) - len(after.lstrip()):_LAST], marked=marked)
@@ -888,11 +902,14 @@ _C_PAIRS: Final = {")": "(", "}": "{", "]": "["}
 _C_TRIGRAPHS: Final = {"=": "#", "'": "^", "(": "[", ")": "]", "<": "{", ">": "}", "!": "|", "-": "~"}
 _C_DIGRAPH_RE = re.compile(r"<[%:]|[%:]>")
 _C_CONDITIONAL_RE = re.compile(r"^[ \t]*#[ \t]*(?:else|elif)\b", re.MULTILINE)
+_C_IF_RE = re.compile(r"^[ \t]*#[ \t]*if", re.MULTILINE)
 _C_OFF_RE = re.compile(r"^[ \t]*#[ \t]*if[ \t]+0\b", re.MULTILINE)
 _C_DIRECTIVE_RE = re.compile(r"[ \t]*#[ \t]*([a-z]*)")
 _C_BODY_RE = re.compile(r"/\*.*?\*/|\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'|\\\n|(?P<end>\n|//|/\*)", re.DOTALL)
 # A line that is nothing but a name in capitals, or a call of one: a macro that may hold a bracket.
-_C_MACRO_LINE_RE = re.compile(r"^[ \t]*([A-Z_][A-Z0-9_]{2,})(?:[ \t]*\(.*\))?[ \t]*(?://.*|/\*.*\*/[ \t]*)?$", re.MULTILINE)
+# A line of more than 200 characters counts by its name alone, so the time stays linear.
+_C_MACRO_LINE_RE = re.compile(
+    r"^[ \t]*([A-Z_][A-Z0-9_]{2,})(?:(?=.{200})|(?:[ \t]*\(.{0,200}\))?[ \t]*(?://.*|/\*.{0,200}\*/[ \t]*)?$)", re.MULTILINE)
 
 
 def _c_line_end(code: str, at: int) -> int:
@@ -1012,6 +1029,8 @@ def _check_c(code: str, check: Check) -> bool:
         reason = "it writes brackets as digraphs"
     elif mismatch is None and not opened:
         return True
+    elif _C_IF_RE.search(code):  # one of them may stand in a part that is left out
+        reason = "the preprocessor chooses between parts of it"
     elif as_text:
         reason = "a macro of it turns code into text"
     elif any(name not in own_macros for name in _C_MACRO_LINE_RE.findall(code)):

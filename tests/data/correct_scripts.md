@@ -3870,3 +3870,59 @@ BOXES    CSECT
 DOTS     DC    C'WAIT...'
          END   BOXES                THE END, THAT IS ALL
 ```
+
+## jcl remarks on statements without operands
+```jcl
+//REMARKS  JOB (ACCT),'REMARKS',CLASS=A
+//P1       PROC
+//PS1     EXEC PGM=IEFBR14
+//P1       PEND    DON'T CHANGE (OLD
+//S1      EXEC P1
+//CHK      IF (S1.PS1.RC = 0) THEN
+//S2      EXEC PGM=IEFBR14
+//         ELSE    IT DIDN'T RUN (SEE S1
+//S3      EXEC PGM=IEFBR14
+//         ENDIF   STEP'S END (1) AND 2)
+//S4      EXEC PGM=IEFBR14
+```
+
+## rexx groups after a continued THEN, ELSE, WHEN and OTHERWISE
+```rexx
+/* REXX */
+parse arg n
+do i = 1 to n
+  if i > 4 then,
+    do
+      say 'too big'
+      leave
+    end
+  else, /* the usual case */
+    select
+      when i = 1 then,
+        do
+          say 'first'
+        end
+      otherwise,
+        do
+          say i
+        end
+    end
+end
+exit 0
+```
+
+## c a brace opened under one of two conditions
+```c
+int check(int a, int b)
+{
+#ifdef DEBUG
+  if (a) {
+#endif
+#ifndef DEBUG
+  if (b) {
+#endif
+    return 1;
+  }
+  return 0;
+}
+```

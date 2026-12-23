@@ -596,8 +596,8 @@ class AnswerCoreOutput:
     # citation, and how many numbers named no supplied excerpt (docs/agent.md#excerpt-numbers).
     excerpt_numbers: tuple[str, ...] = ()
     excerpt_numbers_unsupplied: int = 0
-    # With ANSWER_SCRIPT_CHECK_ENABLED: how many scripts were checked, and how many findings there are.
-    script_check: dict[str, int] | None = None
+    # With ANSWER_SCRIPT_CHECK_ENABLED: the check of the scripts, whose section ends `answer`.
+    script_check: script_findings.ScriptFindings | None = None
 
 
 class CoreToken(TypedDict):
@@ -1420,9 +1420,8 @@ async def execute_answer_core_stream(
             and output.finish_reason == "stop" and not output.parsed.abstained
             and (found := await _check_scripts(call.text)) is not None):
         # The scripts stand as the model wrote them; the section comes after the whole text.
-        section, facts = found
-        yield {"type": "token", "delta": f"\n\n{section}", "ttft_ms": None}
-        output = replace(output, answer=f"{output.answer}\n\n{section}".lstrip("\n"), script_check=facts)
+        yield {"type": "token", "delta": f"\n\n{found.section}", "ttft_ms": None}
+        output = replace(output, answer=f"{output.answer}\n\n{found.section}".lstrip("\n"), script_check=found)
     if buffered:
         # Of the prompt that was answered; a stream has already shown its own.
         notice, zos_facts = _answer_notice(input_data, prepared, hits)
@@ -1431,12 +1430,11 @@ async def execute_answer_core_stream(
     )}
 
 
-async def _check_scripts(content: str) -> tuple[str, dict[str, int]] | None:
-    """The section on the form of an answer's scripts and its counts (docs/agent.md#script-check);
-    None without a script. A fault of the check leaves the answer as it is."""
+async def _check_scripts(content: str) -> script_findings.ScriptFindings | None:
+    """The form check of an answer's scripts (docs/agent.md#script-check); None without a script. A
+    fault of the check leaves the answer as it is."""
     try:
-        found = await asyncio.to_thread(script_findings.check_answer, content)
-        return None if found is None else (found.section(), found.facts())
+        return await asyncio.to_thread(script_findings.check_answer, content)
     except Exception as exc:  # noqa: BLE001 — only its type is logged: the text may hold a script
         log.warning("script check failed (%s)", error_type(exc))
         return None

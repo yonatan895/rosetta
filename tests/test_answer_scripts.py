@@ -13,7 +13,7 @@ from rosetta.agent.script_check import check_script
 CORRECT = (Path(__file__).parent / "data" / "correct_scripts.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("language,count", [("jcl", 53), ("rexx", 44), ("hlasm", 68), ("c", 45)])
+@pytest.mark.parametrize("language,count", [("jcl", 54), ("rexx", 45), ("hlasm", 68), ("c", 46)])
 def test_no_correct_script_of_the_collection_has_a_finding(language, count):
     scripts = [(title, fence[1], fence[2]) for title, block in
                re.findall(rf"^## {language} (.*?)\n(.*?)(?=^## |\Z)", CORRECT, re.MULTILINE | re.DOTALL)
@@ -57,6 +57,7 @@ MODULE = "M        CSECT\n         USING M,15\n"
     ("rexx", "say 1 */", [(1, "closes no comment")]),
     ("rexx", "do i = 1 to 3\nif i = 2 then do\nsay i\nend", [(1, "DO has no END")]),
     ("rexx", "select\nwhen a then nop\notherwise do\nnop\nend", [(1, "SELECT has no END")]),
+    ("rexx", "if a then,\n  do\n  say 1", [(2, "DO has no END")]),
     ("rexx", "if a then\nsay 1\nend", [(3, "closes no DO")]),
     ("rexx", "do 2; nop; end; end", [(1, "closes no DO")]),
     # Dots that the language gives a meaning, or that stand in text, leave no part out.
@@ -76,6 +77,8 @@ MODULE = "M        CSECT\n         USING M,15\n"
     ("hlasm", MODULE + "         B     NOWHERE\n         BR    14\n         END", [(3, "NOWHERE")]),
     ("hlasm", MODULE + "         LA    1,=A(GONE)\n         END", [(3, "GONE")]),
     ("hlasm", MODULE + "T        DC    A(GONE,T),C'NOT(HERE)'\n         END", [(3, "GONE")]),
+    # The string goes on over column 71, and the operand after it.
+    ("hlasm", MODULE + "T        DC    C'".ljust(71, "A") + "X\n               B, C',A(GONE)\n         END", [(3, "GONE")]),
     ("hlasm", MODULE + "         LR    R1,15\n         END", [(3, "R1")]),
     ("hlasm", MODULE + "A        DS    CL3\n         MVC   A(L'A),=C'B C'\n         B     GONE\n         END", [(5, "GONE")]),
     ("hlasm", MODULE + "         BR    14\nA        DS    F", [(4, "no END")]),
@@ -105,6 +108,7 @@ def test_a_certain_fault_is_found_in_its_line(tag, code, found):
     ("hlasm", MODULE + "         BR    14", "a missing END", "may be a part"),
     ("c", "int f(void) {\n  ...\n", "braces and parentheses", "left out"),
     ("c", "int f(void) {\n  // ... unchanged\n", "braces and parentheses", "left out"),
+    ("c", "int f(void) {\n#ifdef A\n  if (1) {\n#endif\n}", "braces and parentheses", "the preprocessor"),
     ("c", "#define OPEN {\nvoid f(void) OPEN }", "braces and parentheses", "a macro"),
 ])
 def test_a_rule_that_cannot_judge_is_named_with_its_reason(tag, code, rule, reason):

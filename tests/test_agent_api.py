@@ -1853,6 +1853,39 @@ def test_parse_answer_repeated_fences_finish_well_under_five_seconds():
     assert elapsed < 5.0, f"repeated-fence parse took {elapsed:.2f}s (expected O(n))"
 
 
+@pytest.mark.parametrize("stream", [False, True], ids=["buffered", "stream"])
+def test_a_form_check_in_chat_counts_in_the_scripts_shown_above_it(monkeypatch, servable_representation_gate, stream):
+    """Each number of the section names a line of a block the reader sees before it, and so does the
+    note of the next prompt."""
+    fence = "`" * 3
+    jcl = f"{fence}jcl\n//COPY JOB (A),'N',CLASS=A\n//S1 EXEC PGM=IEFBR14\n{fence}"
+    rexx = f"{fence}rexx\n\nsay 1\n\nsay 'x\n{fence}"
+    llm = FakeLLM()
+    chat = llm.chat
+
+    def answer(messages, *args, **kwargs):
+        chat(messages)
+        return ChatResult(content=f"First.\n\n{jcl}\n\nSecond.\n\n{rexx}\n\nCitations:\n- {_hit().cite}",
+                          finish_reason="stop", usage=TokenUsage())
+
+    llm.chat = answer
+    ask = {"role": "user", "content": "Write a JCL job and a REXX exec for IEA500I."}
+    with agent_client(monkeypatch, llm=llm, search=MagicMockSearch().search,
+                      env={"ANSWER_SCRIPT_CHECK_ENABLED": "true"}) as c:
+        resp = c.post("/v1/chat", json={"stream": stream, "messages": [ask]})
+        assert resp.status_code == 200
+        shown = ("".join(f["choices"][0]["delta"].get("content") or "" for f in answer_frames(resp.text))
+                 if stream else resp.json()["choices"][0]["message"]["content"])
+        c.post("/v1/chat", json={"messages": [ask, {"role": "assistant", "content": shown},
+                                              {"role": "user", "content": "Fix the script."}]})
+    order = [shown.index(part) for part in (
+        "Second.", jcl, rexx, "**Form check of the scripts**", "Found in script 2:\n- Line 4: a string", "**Citations:**")]
+    assert order[1:] == sorted(order[1:]) and shown.count(fence) == 4
+    held = next(m.content for m in llm.last_messages if m.role == "assistant")
+    assert held.index(jcl) < held.index(rexx) < held.index("It found in script 2: Line 4: a string")
+    assert "**Form check of the scripts**" not in held
+
+
 def test_build_messages_context_budgeting():
 
     hit1 = _hit().model_copy(update={"text": "A" * 5000})

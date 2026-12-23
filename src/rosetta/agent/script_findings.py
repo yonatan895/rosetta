@@ -29,27 +29,31 @@ _SHOWN_FINDINGS: Final = 10  # per script
 
 @dataclass(frozen=True)
 class ScriptFindings:
-    """The checks of one answer's JCL, REXX, HLASM and C blocks, each with the block's number."""
+    """The check of one answer's scripts."""
 
-    checks: list[tuple[int, Check]]
+    section: str  # the end of the answer: what was checked, what was not and why, and the findings
+    facts: dict[str, int]  # counts for the answer's log line, never a name or text
+    scripts: list[tuple[str, str]]  # every script of the answer as (tag, code), its lines as counted
 
-    def section(self) -> str:
-        """The end of the answer: what was checked, what was not and why, and the findings."""
-        parts = [SECTION, "\n".join(_summary(number, check) for number, check in self.checks)]
-        for number, check in self.checks:
-            if check.findings:
-                lines = [f"- Line {finding.line}: {finding.text}" for finding in check.findings[:_SHOWN_FINDINGS]]
-                if (more := len(check.findings) - _SHOWN_FINDINGS) > 0:
-                    lines.append(f"- {more} more.")
-                parts.append("\n".join([f"Found in script {number}:", *lines]))
-        if len(parts) == 2:
-            parts.append(NOTHING_FOUND)
-        return "\n\n".join([*parts, SECTION_END])
+    def with_scripts(self, answer: str) -> str:
+        """An answer that ends with the section, for a client that gets the scripts in the text: each
+        in a block of its own before the section, so that its numbers name what is shown."""
+        fences = [f"```{tag}\n{code}\n```" for tag, code in self.scripts]
+        body = answer.removesuffix(self.section).rstrip("\n")
+        return "\n\n".join([*([body] if body else []), *fences, self.section])
 
-    def facts(self) -> dict[str, int]:
-        """Counts for the answer's log line, never a name or text."""
-        return {"script_checks": len(self.checks),
-                "script_findings": sum(len(check.findings) for _, check in self.checks)}
+
+def _section(checks: list[tuple[int, Check]]) -> str:
+    parts = [SECTION, "\n".join(_summary(number, check) for number, check in checks)]
+    for number, check in checks:
+        if check.findings:
+            lines = [f"- Line {finding.line}: {finding.text}" for finding in check.findings[:_SHOWN_FINDINGS]]
+            if (more := len(check.findings) - _SHOWN_FINDINGS) > 0:
+                lines.append(f"- {more} more.")
+            parts.append("\n".join([f"Found in script {number}:", *lines]))
+    if len(parts) == 2:
+        parts.append(NOTHING_FOUND)
+    return "\n\n".join([*parts, SECTION_END])
 
 
 def _summary(number: int, check: Check) -> str:
@@ -63,14 +67,19 @@ def _summary(number: int, check: Check) -> str:
 
 
 def check_answer(content: str) -> ScriptFindings | None:
-    """The check of every JCL, REXX, HLASM and C block of an answer; None when it has none."""
-    codes = [(tag, code) for tag, code in split_fences(content)[1] if tag in LANGUAGE_OF_TAG]
+    """The check of every JCL, REXX, HLASM and C block of an answer, counted in their order; None
+    when none was checked."""
+    scripts = [(tag, code) for tag, code in split_fences(content)[1] if code]
+    codes = [(tag, code) for tag, code in scripts if tag in LANGUAGE_OF_TAG]
     checks = [(number, check) for number, (tag, code) in enumerate(codes, 1)
-              if code and (check := check_script(tag, code)) is not None]
-    return ScriptFindings(checks) if checks else None
+              if (check := check_script(tag, code)) is not None]
+    if not checks:
+        return None
+    return ScriptFindings(_section(checks), {
+        "script_checks": len(checks), "script_findings": sum(len(check.findings) for _, check in checks)}, scripts)
 
 
-# The section as section() writes it, line by line, so that no other text is ever taken for a part.
+# The section as _section writes it, line by line, so that no other text is ever taken for a part.
 _SECTION_RE = re.compile(
     rf"\n{{0,2}}{re.escape(SECTION)}\n((?:\n|- Script \d+ \([^\n]*\n|{re.escape(NOTHING_FOUND)}\n|Found in script \d+:\n"
     rf"|- Line \d+: [^\n]*\n|- \d+ more\.\n)*){re.escape(SECTION_END)}")
