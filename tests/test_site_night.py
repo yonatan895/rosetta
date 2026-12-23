@@ -1770,7 +1770,8 @@ def test_the_real_agent_counts_selection_the_window_and_whole_reading_in_its_fin
             system = messages[0].content
             if system.startswith("You choose which manual excerpts"):
                 self.selections += 1
-                return ChatResult(content="[1]", finish_reason="stop")
+                return ChatResult(content=f'[{{"need": "{CANARY}", "excerpts": [1]}}, {{"need": "x", "excerpts": []}}]',
+                                  finish_reason="stop")
             if system == PLAN_SYSTEM_PROMPT:
                 return ChatResult(content='{"done": true}', finish_reason="stop")
             return ChatResult(content=f"Answer {CANARY}.\n\nCitations:\n- {gold.cite}\n", finish_reason="stop")
@@ -1792,7 +1793,8 @@ def test_the_real_agent_counts_selection_the_window_and_whole_reading_in_its_fin
               "identifier_filled": 5, "select_identifier_calls": 1}
     with agent_client(monkeypatch, search=lambda *a, **k: ([gold, other], "nl", dict(counts)),
                       env={"ANSWER_SELECT_ENABLED": "true", "ANSWER_HIT_LIMIT": "1",
-                           "ANSWER_SELECT_CANDIDATES": "2", "ANSWER_EXPAND_ENABLED": "false"}) as c:
+                           "ANSWER_SELECT_CANDIDATES": "2", "ANSWER_EXPAND_ENABLED": "false",
+                           "ANSWER_SELECT_BY_NEED_ENABLED": "true"}) as c:
         llm = StagedLLM()
         monkeypatch.setattr(app_mod, "llm", llm)
         plain = asker(c, "answer").ask(row)
@@ -1812,6 +1814,7 @@ def test_the_real_agent_counts_selection_the_window_and_whole_reading_in_its_fin
     assert (staged["offered"], staged["window"], staged["whole"]) == (2, 3, 1)
     assert (bypassed["research"], bypassed["offered"]) == (1, 0)     # research turns bypass selection
     assert (kept["research"], kept["offered"]) == (1, 2)
+    assert [got["needs"] for got in (plain, staged, bypassed, kept)] == [2, 2, 0, 2]
     assert llm.selections == 3
 
 
@@ -2570,7 +2573,7 @@ def make_arm(*pairs: tuple[str, str], kinds: tuple[tuple[str, int], ...] = (),
 # The row counts every run of the fakes reports; an arm's effect replaces some of them.
 BASE_COUNTS = {"packed": 16, "docs": 4, "neighbours": 0, "reranked": 0, "research": 0, "offered": 0,
                "window": 0, "whole": 0, "select_timeouts": 0, "rerank_depth": 0, "reranked_identifiers": 0,
-               "page_repeats": 0, "filled": 0, "selected_identifiers": 0}
+               "page_repeats": 0, "filled": 0, "selected_identifiers": 0, "needs": 0}
 
 
 class ArmAgent(FakeAgent):
@@ -3118,13 +3121,14 @@ _RERANK_ON = {"RERANK_ENABLED": "true"}
     ("RETRIEVE_MAX_CHUNKS_PER_PAGE:3", {}, (("page_repeats", 1),), "answer", False),
     ("RETRIEVE_IDENTIFIER_FILL_ENABLED:true", {}, (("filled", 1),), "answer", False),
     ("ANSWER_SELECT_IDENTIFIERS_ENABLED:true", {}, (("selected_identifiers", 1),), "answer", False),
+    ("ANSWER_SELECT_BY_NEED_ENABLED:true", {}, (("needs", 1),), "answer", False),
 ], ids=["more candidates", "fewer candidates", "window on", "window wider", "window opposite ways",
         "window on with its sizes", "whole reading", "research keeps selection",
         "research on keeping selection", "candidates on research turns that keep selection",
         "a selection bound where none was", "a looser selection bound", "longer candidate excerpts",
         "excerpt numbers", "deeper rerank",
         "rerank on, shallower", "identifier questions reranked", "more chunks per page",
-        "identifier places filled", "identifier questions selected"])
+        "identifier places filled", "identifier questions selected", "selection by need"])
 def test_each_new_arm_key_is_shown_by_its_own_kind(
         arms: str, site: dict[str, str], kinds: tuple[tuple[str, int], ...], route: str, positions: bool) -> None:
     """The kind that shows each key, in the arm's direction; a window size beside the window
@@ -3150,6 +3154,7 @@ def test_each_new_arm_key_is_shown_by_its_own_kind(
     ("ANSWER_SELECT_TIMEOUT_S:5+RESEARCH_MAX_ROUNDS:1", _RESEARCH_ON),    # research turns bypass selection
     ("ANSWER_SELECT_EXCERPT_CHARS:4000", {"ANSWER_SELECT_CANDIDATES": "12"}),   # no selection call to read them
     ("ANSWER_SELECT_IDENTIFIERS_ENABLED:true", {"ANSWER_SELECT_CANDIDATES": "12"}),
+    ("ANSWER_SELECT_BY_NEED_ENABLED:true", {"ANSWER_SELECT_CANDIDATES": "12"}),
     ("RERANK_CANDIDATES:200", {}),                                        # rerank stays off
     ("RERANK_IDENTIFIERS_ENABLED:true", {}),
     ("RERANK_CANDIDATES:200+RERANK_ENABLED:false", _RERANK_ON),
@@ -3160,6 +3165,7 @@ def test_each_new_arm_key_is_shown_by_its_own_kind(
         "candidates on research turns", "candidates with research turned on",
         "bound with selection off", "bound with candidates within the hit limit", "bound on research turns",
         "excerpts with candidates within the hit limit", "identifiers with candidates within the hit limit",
+        "needs with candidates within the hit limit",
         "depth with rerank off", "identifiers with rerank off", "depth with rerank turned off",
         "depth past the research start-up rule"])
 def test_an_arm_whose_setting_cannot_act_at_this_site_is_not_applicable(arms: str, site: dict[str, str]) -> None:
@@ -3191,9 +3197,10 @@ def _shown(arms: str, site: dict[str, str], base: dict[str, int], cand: dict[str
     ("RETRIEVE_MAX_CHUNKS_PER_PAGE:3", {}, {"page_repeats": 0}, {"page_repeats": 4}),
     ("RETRIEVE_IDENTIFIER_FILL_ENABLED:true", {}, {"filled": 0}, {"filled": 9}),
     ("ANSWER_SELECT_IDENTIFIERS_ENABLED:true", {}, {"selected_identifiers": 0}, {"selected_identifiers": 1}),
+    ("ANSWER_SELECT_BY_NEED_ENABLED:true", {}, {"needs": 0}, {"needs": 3}),
 ], ids=["candidates", "window", "window hits", "whole", "research selection", "research on with selection",
         "selection bound", "rerank depth", "rerank depth with rerank turned on", "identifiers reranked",
-        "chunks per page", "identifier places filled", "identifier questions selected"])
+        "chunks per page", "identifier places filled", "identifier questions selected", "selection by need"])
 def test_a_new_arm_is_shown_when_its_count_moves_and_void_when_it_does_not(
         arms: str, site: dict[str, str], base: dict[str, int], moved: dict[str, int]) -> None:
     assert _shown(arms, site, base, moved) is True

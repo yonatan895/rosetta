@@ -252,6 +252,9 @@ class _SelectingLLM(FakeLLM):
      {"rag.select_mode": "fallback", "rag.select_reason": "invalid_output", "rag.select_selected": 0}, 0),
     (RuntimeError(" / ".join(CANARIES)),
      {"rag.select_mode": "fallback", "rag.select_reason": "model_error", "rag.select_selected": 0}, 0),
+    # The need list (the key is set for this reply): its words are model text and go nowhere.
+    (json.dumps([{"need": CANARY_QUERY, "excerpts": [3]}, {"need": CANARY_EXC, "excerpts": []}]),
+     {"rag.select_mode": "selected", "rag.select_selected": 1, "rag.select_needs": 2, "rag.select_needs_empty": 1}, 2),
 ])
 def test_candidate_selection_records_only_labels_and_counts(
     client, caplog, monkeypatch, path, stream, root_name, reply, attributes, kept
@@ -265,6 +268,7 @@ def test_candidate_selection_records_only_labels_and_counts(
     monkeypatch.setattr(app_mod, "llm", llm)
     monkeypatch.setattr(app_mod.settings, "answer_select_enabled", True)
     monkeypatch.setattr(app_mod.settings, "answer_hit_limit", 1)
+    monkeypatch.setattr(app_mod.settings, "answer_select_by_need_enabled", kept == 2)
     with caplog.at_level(logging.INFO):
         if path == "/v1/answer":
             resp = c.post(path, json={"query": CANARY_QUERY, "stream": stream})

@@ -94,7 +94,9 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   fell back also adds `select_fallback`, the fallback's fixed reason label (`timeout`,
   `model_error`, `invalid_output`, `stage_budget` or `prompt_budget`, as
   `rag.select_reason`; with `prompt_budget` the prompt did not fit and no call was made); no other
-  turn carries it. The scheduled site evaluation reads them
+  turn carries it. With `ANSWER_SELECT_BY_NEED_ENABLED` a turn whose reply could be read also adds
+  `select_needs` (needs it listed; 0 for a plain list of numbers) and `select_needs_empty` (those of
+  them without a passage; [selection by need](#selection-by-need)). The scheduled site evaluation reads them
   to see that an arm took effect ([eval](eval.md#scheduled-evaluation-at-a-site)).
   `temperature` is an optional per-request override of
   `Settings.llm_temperature` (0.0–2.0, no inf/NaN; out-of-range 422s before
@@ -1819,6 +1821,7 @@ readers:
 | `read_whole_enabled` / `read_whole_token_budget` / `read_whole_max_documents` / `read_whole_max_chunks` / `read_whole_page_size` / `read_whole_budget_s` / `read_whole_libraries` / `read_whole_companions` | `false` / 65536 (1024..786432) / 4 (1..16) / 256 (1..1024) / 64 (8..256) / 10.0 (above 0, at most 60) / empty / empty | [read whole](#read-whole): after expansion, the whole text document or listed library member each hit is from, by rank, when count and ordinals show it whole and within the token budget, with the named companions, and the fixed line counting them. Default off (byte-identical when off). [Site tunables](deploy.md#read-whole), each with an operator key of its own name |
 | `answer_select_enabled` / `answer_select_candidates` | `true` / 40 (2..100) | [candidate selection](#candidate-selection): one lowest-effort reasoning call picks which of one retrieval's `answer_select_candidates` hits are the answer's `answer_hit_limit` hits; on an anchored follow-up whose antecedent names an identifier, the antecedent leg's head (at most `answer_hit_limit // 2` hits) is pinned and the model picks the rest. Off is byte-identical to a deployment without selection. On by default. Operator key `ANSWER_SELECT_ENABLED` (chart `models.reasoning.answerSelectEnabled`; unset renders no variable); `ANSWER_SELECT_CANDIDATES` is a measured [site tunable](deploy.md#site-tunables) of its own name |
 | `answer_select_identifiers_enabled` | `false` | [candidate selection](#candidate-selection): a question that names an identifier goes through selection when its list is full, each place kept for a hit that carries the same named identifiers. One more search and the selection call on such a turn. Off is byte-identical to a release without the key. Operator key `ANSWER_SELECT_IDENTIFIERS_ENABLED`, a measured [site tunable](deploy.md#site-tunables) of its own name |
+| `answer_select_by_need_enabled` | `false` | [selection by need](#selection-by-need): the selection call lists what the question needs and picks for each need; every need's best excerpt is packed first, and from two needs on the list is filled only to 8 hits. Off is byte-identical to a release without the key. Operator key `ANSWER_SELECT_BY_NEED_ENABLED`, a measured [site tunable](deploy.md#site-tunables) of its own name, also set per model |
 | `answer_select_excerpt_chars` | 600 (100..8192) | [candidate selection](#candidate-selection): characters of each candidate's text the selection call reads; at 600 the prompt is byte-identical to a release without the key. Above it a prompt past the served window makes no call (`prompt_budget`). Operator key `ANSWER_SELECT_EXCERPT_CHARS`, a measured [site tunable](deploy.md#site-tunables) of its own name |
 | `answer_select_timeout_s` | 0, no bound (0..299) | [candidate selection](#candidate-selection): seconds an ordinary turn's selection call may take before it is cancelled and the turn packs the failure order with reason `timeout`; a research turn that keeps selection takes the smaller of this and `research_stage_budget_s`. 0 is no bound of the stage's own (the model client's `answer_timeout_s` and the request deadline, as before). An operational [site tunable](deploy.md#site-tunables) of its own name, `ANSWER_SELECT_TIMEOUT_S` (1..299; unset keeps 0) |
 | `answer_expand_enabled` / `answer_expand_budget` / `answer_expand_per_hit` | `true` / 16 (0..128) / 4 (1..16) | [neighbour expansion](#neighbour-expansion): after retrieval and selection, a hit's reading-order neighbours within two pages are appended as separate hits, at most `answer_expand_per_hit` per hit and `answer_expand_budget` per turn (0 adds none). Off is byte-identical to a deployment without expansion. On by default. Operator key `ANSWER_EXPAND_ENABLED` (chart `models.reasoning.answerExpandEnabled`; unset renders no variable); `ANSWER_EXPAND_BUDGET` (operator range 1..128; 0 is reachable only through the environment, the switch turns expansion off) and `ANSWER_EXPAND_PER_HIT` are measured [site tunables](deploy.md#site-tunables) of their own names |
@@ -2679,10 +2682,55 @@ pinned hits and then the head of the wider retrieval; that this equals the
 `trap` | `few_candidates` | `model_error` | `invalid_output` | `research_mode` | `tool_research` | `stage_budget` |
 `timeout` | `prompt_budget`; absent when selected), `rag.select_candidates` (hits held, pinned included),
 `rag.select_selected` (model-chosen hits packed) and `rag.select_pinned`
-(pinned hits packed; 0 when nothing is pinned); the call is an `answer.select` child span. A failure logs the
+(pinned hits packed; 0 when nothing is pinned), and with [selection by need](#selection-by-need)
+`rag.select_needs` and `rag.select_needs_empty`; the call is an `answer.select` child span. A failure logs the
 error class only, an unusable reply the fixed label `invalid_output`, never its text. Timings gain no key: the call's time is inside the request's
 elapsed time, not `llm_ms`. Stage order is fixed: retrieve, select, then
 [expand](#neighbour-expansion).
+
+<a id="selection-by-need"></a>
+### Selection by need
+
+**Status: implemented, default off; the instructions to the model are proposed, pending the
+maintainer** (`answer_select_by_need_enabled`; operator key `ANSWER_SELECT_BY_NEED_ENABLED`, a
+[site tunable](deploy.md#selection-by-need), also `evidence.select_by_need` of one model). **Decision
+owner:** `agent/answer_select.py` (`SELECT_NEEDS_SYSTEM_PROMPT`, `parse_needs`, `NEED_FLOOR`).
+
+Off, the prompt, the reading of the reply, the packed hits, the spans and the response are those of the
+table above. On, the same single call (same effort, bounds, candidates, data frame and failure order)
+gets other instructions and another last line: list what the answer needs, then the excerpt numbers for
+each need. The model never decides how many places a need gets; code does:
+
+| Step | Rule |
+|---|---|
+| Reply | One JSON array under the reply rule above, of objects such as `{"need": "how to start it", "excerpts": [3, 1]}`. An object without a text `need` or a list `excerpts` is not read. The first 8 needs are read (`NEED_LIMIT`). A need repeated in the same words, white space and case aside, gets no second turn. In `excerpts` a number counts as in the plain form: an offered candidate, once |
+| Order | Pinned hits, then every need's best excerpt in the order of the needs, then every need's second, and so on. An excerpt that serves two needs is packed once, at its first place |
+| How many, two needs or more | What was picked. Below 8 hits, pinned included (`NEED_FLOOR`), unpicked candidates fill up in retrieval order; above it nothing is filled in |
+| How many, one need | As without the key: the picks, then retrieval order up to `answer_hit_limit`. Most questions have one need, and with the same picks such a turn packs the same excerpts as before |
+| Upper bound | `answer_hit_limit`, as before (less the pinned hits, it is the prompt's "at most"). `answer_select_candidates`, up to 100, is only how many the model may choose from. The cut takes the last rounds first, so a need keeps its best excerpt unless there are more needs than places. The prompt budget trims from the tail in the same order. To let a broad question take more, raise `answer_hit_limit`, keeping it below the candidate count: a turn with two needs or more takes it only when picked, but a one-need turn, a bypassed one and a failed call fill it |
+| Named identifiers | Unchanged. A list whose places belong to named identifiers (`answer_select_identifiers_enabled`) keeps every place, and pinned hits stay first: the needs decide only the order in which picks are tried |
+| Failure | The reasons and the whole `answer_hit_limit` list above. A reply in which no need has an excerpt is `invalid_output`, as an empty array is |
+
+- **The needs are model text, not evidence.** They end where the reply is read: only their number, and the
+  number without an excerpt, go on (`select_needs`, `select_needs_empty` and the two span attributes). They
+  are in no answer prompt, response, log, metric or span. A need without an excerpt changes nothing the
+  user sees.
+- **A model that ignores the form.** A plain array of numbers, the form without the key, is read as one
+  need's list and packed as without the key; `select_needs` is then 0. Any other form, such as an object
+  around the array, falls back to the retrieval order.
+- **Hebrew questions.** The needs are asked for in English: Hebrew abbreviations hold a quotation mark, which
+  a model may leave unescaped, and such a reply is no JSON and falls back. A need in Hebrew is otherwise read
+  the same.
+- **What a candidate's text can do.** At most what it could before: make the model pick or leave out offered
+  excerpts. It cannot name one that was not offered, gain a second turn by repeating a need, or pass the
+  limits on needs and places.
+- **Later stages.** The [reading window](#reading-window) opens around the first `answer_window_hits` hits (8
+  by default), which are now the best excerpts of the needs. [Neighbour expansion](#neighbour-expansion) has
+  fewer hits to start from on a short list. A research turn that keeps selection starts with a shorter
+  first round, so more follow-up hits fit `research_max_packed_excerpts`. A
+  comparison searched as two questions is offered as one merged list, and the model may name each side as a
+  need. The reranker's order is the order offered, filled from and fallen back to. The per-page and
+  per-manual caps acted on the candidates and are not applied again.
 
 <a id="neighbour-expansion"></a>
 ## Neighbour expansion

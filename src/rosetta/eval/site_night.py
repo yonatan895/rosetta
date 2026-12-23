@@ -162,7 +162,7 @@ UNIT_FIELDS = (
     "refused", "finish", "state", "prompt_tokens", "completion_tokens", "reasoning_tokens",
     "seconds", "error", "calls", "packed", "docs", "neighbours", "reranked", "research",
     "offered", "window", "whole", "select_timeouts", "rerank_depth", "reranked_identifiers",
-    "page_repeats", "filled", "selected_identifiers",
+    "page_repeats", "filled", "selected_identifiers", "needs",
 )
 
 # PROPOSED, PENDING THE MAINTAINER (what evidence makes a recommendation; ADR-0020 decision 8,
@@ -1233,6 +1233,8 @@ class Night:
             filled=_count(answer.get("filled")) if answered else None,
             # Selection calls ANSWER_SELECT_IDENTIFIERS_ENABLED let an identifier question make.
             selected_identifiers=_count(answer.get("selected_identifiers")) if answered else None,
+            # Needs the selection reply listed (ANSWER_SELECT_BY_NEED_ENABLED); 0 for a plain list.
+            needs=_count(answer.get("needs")) if answered else None,
         )
         assert tuple(sorted(unit)) == tuple(sorted(UNIT_FIELDS))
         return unit
@@ -1503,7 +1505,8 @@ _SHOW_FIELD = {site_arms.PACKED: ("packed", "mean"), site_arms.SPREAD: ("docs", 
                site_arms.RERANK_IDENTIFIERS: ("reranked_identifiers", "rows"),
                site_arms.PAGE_REPEATS: ("page_repeats", "mean"),
                site_arms.FILLED: ("filled", "rows"),
-               site_arms.SELECTED_IDENTIFIERS: ("selected_identifiers", "rows")}
+               site_arms.SELECTED_IDENTIFIERS: ("selected_identifiers", "rows"),
+               site_arms.NEEDS: ("needs", "rows")}
 
 
 def _run_stat(rows: Sequence[dict[str, Any]], have: dict[tuple[str, str], dict[str, Any]],
@@ -2136,7 +2139,7 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
         "reranked_identifiers": stage("rerank_identifier_passes"),
         "page_repeats": None if pages is None else len(pages) - len(set(pages)),
         "filled": stage("identifier_filled"),
-        "selected_identifiers": stage("select_identifier_calls"),
+        "selected_identifiers": stage("select_identifier_calls"), "needs": stage("select_needs"),
         "verdict": row.get("verdict"), "gold_packed": packed, "gold_cited": cited,
         "refused": bool(isinstance(answer, str) and is_abstention(
             answer, supplied=supplied, doc_ids=doc_ids)),
@@ -2388,7 +2391,7 @@ def _direction(kind: str, serving: Any, value: str) -> int | None:
     None when it does not move it (equal)."""
     if kind in (site_arms.NEIGHBOURS, site_arms.RERANKED, site_arms.RESEARCH, site_arms.WINDOW,
                 site_arms.WHOLE, site_arms.RESEARCH_SELECT, site_arms.RERANK_IDENTIFIERS,
-                site_arms.FILLED, site_arms.SELECTED_IDENTIFIERS):
+                site_arms.FILLED, site_arms.SELECTED_IDENTIFIERS, site_arms.NEEDS):
         return 1 if value == "true" else -1
     if kind == site_arms.SELECT_TIMEOUT:
         # A lower bound cuts more calls; unset (0) is no bound, so any value cuts more.
@@ -2455,12 +2458,13 @@ def arm_plan(env: dict[str, str], settings: Any, keys: site_arms.Arm) -> ArmPlan
 
 def _can_act(named: set[str], keys: dict[str, str], candidate: Any, research: bool) -> bool:
     """Whether the candidate's configuration lets the arm's settings act at all: selection's
-    candidate count, excerpt length, call bound and identifier key, and research selection, need selection on, and the count must exceed the
+    candidate count, excerpt length, call bound, identifier key and need list, and research selection, need selection on, and the count must exceed the
     hit limit (at or below it selection is bypassed) and, on research turns, research selection
     on (research turns bypass selection without it); the reading window lives inside neighbour
     expansion, and its sizes need the window on; research selection needs research mode on in
     the candidate; the rerank depth and the identifier key need the reranker on."""
-    calls = {site_arms.OFFERED, site_arms.SELECT_TIMEOUT, site_arms.SELECTED_IDENTIFIERS}   # need a selection call to act
+    calls = {site_arms.OFFERED, site_arms.SELECT_TIMEOUT, site_arms.SELECTED_IDENTIFIERS,
+             site_arms.NEEDS}   # need a selection call to act
     selecting = bool(named & calls) or "ANSWER_SELECT_EXCERPT_CHARS" in keys
     if (selecting or site_arms.RESEARCH_SELECT in named) and not candidate.answer_select_enabled:
         return False
