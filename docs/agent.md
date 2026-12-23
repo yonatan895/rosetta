@@ -1310,7 +1310,10 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
 - A listed citation that differs from exactly one supplied citation only in
   dash form, surrounding white space or closing punctuation (`. , ; :`) counts
   as that one, and the supplied string is what is returned
-  (`cites.supplied_matcher`). Two such candidates, or any other difference
+  (`cites.supplied_matcher`). A supplied citation that names
+  [both pages](retrieval.md#both-pages) is also matched by its PDF page alone (`p. PDF 47` or `p. 47`,
+  the text of answers before it named both), unless that number is the printed page of another
+  supplied one; its printed page alone matches nothing. Two such candidates, or any other difference
   (case, heading, page, spacing inside), are rejected and counted as below.
   `cites_repaired` counts the listed lines matched this way; the answer log
   carries it only when it is not 0.

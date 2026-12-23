@@ -1185,7 +1185,7 @@ def test_header_and_marker_patterns_equal_the_agents():
 
 
 SECTION_CASES = {
-    "cites": PROSE + f"\n\nCitations:\n{CITE_A}\n{REJECTED}\n",
+    "cites": PROSE + f"\n\nCitations:\n{CITE_A}\n{CITE_B.replace('9-2', '25 (PDF page 47)')}\n{REJECTED}\n",
     "bullets": PROSE + f"\nCitations:\n- {CITE_A}\n- not a citation at all\n",
     "alias-bullet": PROSE + f"\nSources:\n- a bullet the alias does not consume\n{CITE_A}\n",
     "blank-ends": PROSE + f"\nReferences:\n{CITE_A}\n\nA closing note.\n",

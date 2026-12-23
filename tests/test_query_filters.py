@@ -789,9 +789,9 @@ def test_search_pure_scope_filter_zero_matches_no_redundant_fallback(embedder):
 
 
 def _page_point(pid: str, doc_id: str, page_label: str, page_start: int | None,
-                page_end: object = "absent") -> models.ScoredPoint:
+                page_end: object = "absent", **fields: object) -> models.ScoredPoint:
     return _spoint(pid, doc_id, page_label=page_label, page_start=page_start, page_end=page_end,
-                   text=f"widget text {pid}")
+                   text=f"widget text {pid}", **fields)
 
 
 @pytest.mark.parametrize(
@@ -815,6 +815,29 @@ def test_format_citation_physical_page_fallback(page_label, page_start, page_end
         m = CITATION_LINE_RE.match(cite)
         assert m is not None and m.group("page") == tail.removeprefix(", p. ")
         assert valid_citations(f"Set it.\n\nCitations:\n- {cite}\n", {cite}) == [cite]
+
+
+@pytest.mark.parametrize(("page_label", "pages", "printed", "tail"), [
+    ("", (46, 46), "25", "p. 25 (PDF page 47)"),
+    ("47", (46, 46), "25", "p. 25 (PDF page 47)"),  # the PDF's own label is only its page number
+    ("47–48", (46, 47), "25–26", "p. 25–26 (PDF page 47–48)"),
+    ("47", (46, 46), "47", "p. 47"),  # the same number: today's text, in both of its forms
+    ("", (46, 46), "47", "p. PDF 47"),
+    ("1-17", (46, 46), "25", "p. 1-17"),  # the PDF names a printed page itself
+    ("", (46, 47), "25", "p. PDF 47–48"),  # one end only
+    ("", (46, 46), "25–26", "p. PDF 47"),
+    ("47", (46, 46), "25, p. 9", "p. 47"),  # stored text that is no page number
+], ids=["no-label", "pdf-label", "range", "same-label", "same", "printed-label", "one-end", "one-page", "no-number"])
+def test_a_citation_names_the_printed_page_and_the_pdf_page_where_they_differ(page_label, pages, printed, tail):
+    from rosetta.agent.cites import CITATION_LINE_RE, valid_citations
+    from rosetta.retrieve.query import _to_hit
+
+    hit = _to_hit(_page_point("a", "WX10-0001-00", page_label, *pages, printed_page=printed), 1.0)
+    assert hit.cite == f"WX10-0001-00 Widget Guide, Chapter 1. Widgets, {tail}"
+    assert (hit.page_label, hit.page_start, hit.page_end) == (page_label, *pages)
+    m = CITATION_LINE_RE.match(hit.cite)
+    assert m is not None and m.group("page") == tail.removeprefix("p. ")
+    assert valid_citations(f"Set it.\n\nCitations:\n- {hit.cite}\n", {hit.cite}) == [hit.cite]
 
 
 def test_to_hit_projects_physical_page_span():
@@ -933,7 +956,7 @@ def test_diversify_buckets_by_physical_page_not_printed_label():
 def test_search_cites_physical_pages_for_unlabeled_manual():
     from rosetta.retrieve.query import RETRIEVE_PAYLOAD_FIELDS
 
-    assert {"page_start", "page_end"} <= set(RETRIEVE_PAYLOAD_FIELDS)
+    assert {"page_start", "page_end", "printed_page"} <= set(RETRIEVE_PAYLOAD_FIELDS)
     points = [
         _page_point("u0", "WX10-0001-00", "", 0, 1),
         _page_point("u2", "WX10-0001-00", "", 2, 2),

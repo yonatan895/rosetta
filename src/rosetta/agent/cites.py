@@ -11,7 +11,7 @@ import string
 from collections.abc import Callable
 from collections.abc import Set as AbstractSet
 
-# docno, title, heading path, page (printed label or `PDF n[–m]`)
+# docno, title, heading path, page (printed label, `PDF n[–m]` or `n[–m] (PDF page n[–m])`)
 CITATION_LINE_RE = re.compile(
     r"^\s*(?P<doc_id>[A-Z]{2,4}\d{2}-\d{4}(?:-\d{2})?)\s+(?P<title>.+?),\s+"
     r"(?P<heading>.+?),\s+p\.\s+(?P<page>.+?)\s*$"
@@ -95,7 +95,11 @@ def normalize_citation_line(line: str) -> str:
         if candidate.startswith("<") and candidate.endswith(">"):
             candidate = candidate[1:-1].strip()
         if candidate.startswith("(") and candidate.endswith(")"):
-            candidate = candidate[1:-1].strip()
+            # "(2) Guide ..., p. 25 (PDF page 47)" is not wrapped: its first parenthesis closes
+            # before the next one opens.
+            opens, closes = candidate.find("(", 1), candidate.find(")")
+            if closes == len(candidate) - 1 or -1 < opens < closes:
+                candidate = candidate[1:-1].strip()
         if candidate == before:
             break
     return candidate
@@ -107,12 +111,19 @@ _normalize_citation_line = normalize_citation_line
 DASH_FORMS = dict.fromkeys(
     map(ord, "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"), "-")
 _CITE_EDGE = string.whitespace + "\xa0.,;:"
+# A cite that names both pages (retrieve.query.format_citation), dash forms already read as one.
+_BOTH_PAGES_RE = re.compile(r"(?P<lead>.*, p\. )(?P<printed>[0-9-]+) \(PDF page (?P<pdf>[0-9-]+)\)")
 
 
 def supplied_matcher(allowed: AbstractSet[str]) -> Callable[[str], str | None]:
     """The supplied citation a listed one stands for, else None: the same string, or the only
     supplied citation it equals once dash forms, surrounding white space and closing punctuation
-    are set aside. Two such citations, or any other difference, match nothing."""
+    are set aside. Two such citations, or any other difference, match nothing.
+
+    A supplied citation that names both pages is also meant by its PDF page alone, `p. PDF 47` or
+    `p. 47`, as an answer cited it before the printed page was shown; not when that number is
+    another supplied citation's printed page. Its printed page alone is not enough: it may be the
+    PDF page of a passage that was not supplied."""
 
     def form(cite: str) -> str:
         return cite.strip().rstrip(_CITE_EDGE).translate(DASH_FORMS)
@@ -121,6 +132,12 @@ def supplied_matcher(allowed: AbstractSet[str]) -> Callable[[str], str | None]:
     for cite in allowed:
         key = form(cite)
         by_form[key] = None if key in by_form else cite
+    both = {cite: m for key, cite in by_form.items() if cite and (m := _BOTH_PAGES_RE.fullmatch(key))}
+    printed = {m["lead"] + m["printed"] for m in both.values()}
+    for cite, m in both.items():
+        for key in (f"{m['lead']}PDF {m['pdf']}", m["lead"] + m["pdf"]):
+            if key not in printed:
+                by_form.setdefault(key, cite)
 
     def match(candidate: str) -> str | None:
         if candidate in allowed:

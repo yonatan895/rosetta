@@ -237,22 +237,29 @@ def test_the_edition_is_the_one_line_that_names_it(tmp_path, payloads, second, e
     assert payload.get("edition") == expected
 
 
-@pytest.mark.parametrize(("footers", "read", "sections", "stored"), [
+@pytest.mark.parametrize(("footers", "read", "sections", "stored", "cited"), [
     # Two unnumbered pages, then a folio beside a running foot, alternately before and after it;
     # the last section runs over two pages.
     (["", "", *[f"{n} Widget Guide" if n % 2 else f"Chapter 1. Widgets {n}" for n in range(1, 7)]],
-     [None, None, 1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6, 7], [None, None, "1", "2", "3", "4", "5\N{EN DASH}6"]),
+     [None, None, 1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6, 7], [None, None, "1", "2", "3", "4", "5\N{EN DASH}6"],
+     ["p. PDF 1", "p. PDF 2", "p. 1 (PDF page 3)", "p. 2 (PDF page 4)", "p. 3 (PDF page 5)", "p. 4 (PDF page 6)",
+      "p. 5\N{EN DASH}6 (PDF page 7\N{EN DASH}8)"]),
     # A page whose folio was not read has none, though its neighbours do, nor has a span with it.
-    (["1", "2", "3", "", "5", "6"], [1, 2, 3, None, 5, 6], [1, 2, 3, 6], ["1", "2", None, "6"]),
+    (["1", "2", "3", "", "5", "6"], [1, 2, 3, None, 5, 6], [1, 2, 3, 6], ["1", "2", None, "6"],
+     ["p. PDF 1", "p. PDF 2", "p. PDF 3\N{EN DASH}5", "p. PDF 6"]),
     # Two countings on most pages: neither is certain.
-    ([f"{n} Widget Guide\nFigure {n + 40}" for n in range(1, 7)], [None] * 6, [1, 4], [None, None]),
+    ([f"{n} Widget Guide\nFigure {n + 40}" for n in range(1, 7)], [None] * 6, [1, 4], [None, None],
+     ["p. PDF 1\N{EN DASH}3", "p. PDF 4\N{EN DASH}6"]),
     # Numbered on fewer than half of its pages, and too short to tell.
-    ([*[str(n) for n in range(1, 6)], *[""] * 7], [None] * 12, [1, 6], [None, None]),
-    (["1", "2", "3", "4"], [None] * 4, [1, 3], [None, None]),
+    ([*[str(n) for n in range(1, 6)], *[""] * 7], [None] * 12, [1, 6], [None, None],
+     ["p. PDF 1\N{EN DASH}5", "p. PDF 6\N{EN DASH}12"]),
+    (["1", "2", "3", "4"], [None] * 4, [1, 3], [None, None],
+     ["p. PDF 1\N{EN DASH}2", "p. PDF 3\N{EN DASH}4"]),
 ], ids=["running-foot", "one-page-unread", "two-countings", "few-pages", "short"])
-def test_the_printed_page_number_is_stored_only_where_the_page_shows_it(tmp_path, payloads, footers, read, sections, stored):
-    """Beside the PDF page, never in its place: the citation's page stays the PDF's own."""
+def test_the_printed_page_number_is_stored_only_where_the_page_shows_it(tmp_path, payloads, footers, read, sections, stored, cited):
+    """Beside the PDF page, never in its place: a citation names both where they differ."""
     from rosetta.ingest.chrome import printed_page_numbers
+    from rosetta.retrieve.query import hit_from_payload
 
     path = _pdf(tmp_path / "guide.pdf", [f"Topic {chr(65 + i)}\n{_BODY}\n{footer}" for i, footer in enumerate(footers)],
                 sections=sections)
@@ -262,3 +269,4 @@ def test_the_printed_page_number_is_stored_only_where_the_page_shows_it(tmp_path
     points = payloads(path)
     assert [p.get("printed_page") for p in points] == stored
     assert {p["page_label"] for p in points} == {""}
+    assert [hit_from_payload("id", p, 1.0).cite.rpartition(", ")[2] for p in points] == cited

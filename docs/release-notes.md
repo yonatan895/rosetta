@@ -3185,7 +3185,8 @@ Nothing is removed from the extension surface.
   `V2R5` or `Version 2 Release 5` is one release.
 - To drop the old number, only run the rebuild: it replaces the manual. `--retire-doc` with the old number is refused
   at the start (`still present in the walked corpus`) while the manual's file is in the folder.
-- The edition line and the page number printed on the page are stored too. Nothing shows them yet: citations keep the PDF page.
+- The edition line is stored too; nothing shows it yet. The page number printed on the page is stored for the citations
+  (the entry on printed pages below).
 
 There is no key. To go back, serve the generation before the rebuild with the release before. Nothing is removed from the extension surface.
 
@@ -3212,3 +3213,20 @@ headings, on the first passage below each ([ingest](ingest.md#heading-entries)).
 - To go back, take the key out and deploy. No rebuild is needed for that.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 A citation names the printed page and the PDF page
+
+A manual's printed page numbers often start after the cover and the contents, so the page a citation named was not the
+number on the page.
+
+- **What a reader sees:** `p. 25 (PDF page 47)` in place of `p. PDF 47`, or of `p. 47` where 47 was only the PDF page. Look
+  for 25 on the page, or go to page 47 in the PDF viewer. A passage over two pages reads `p. 25–26 (PDF page 47–48)`. The
+  source list, the search results and the excerpts the model reads use the same text.
+- **Nothing changes** where the two numbers are the same, where the printed number could not be read with certainty
+  ([when it is stored](ingest.md#printed-page)), and where the PDF itself names its pages as printed (`p. 1-17`).
+- It needs the rebuild that this release asks for. Until then citations read as before.
+- Saved answers, feedback and exports keep the text they were stored with. When the model repeats a citation from an
+  earlier answer by its PDF page only, it still counts as that passage's citation.
+- A client that reads the page out of the citation text must accept the new form. The page fields of a result are unchanged.
+
+There is no key. To go back, run the release before. Nothing is removed from the extension surface.

@@ -148,9 +148,9 @@ _REFERENCE = re.compile(r"Answer reference: `[0-9a-f]{12}`")
 # before the citation grammar reads it (that grammar's lazy fields cost the square of a line's
 # length). The longest: "<doc id> <title>, <heading>, p. <page>" with the formatter's bounds
 # (retrieve.query.format_citation: CITE_TITLE_MAX_CHARS 200, CITE_HEADING_MAX_CHARS 400,
-# CITE_LABEL_MAX_CHARS 32, which also covers the "PDF n-m" form). A doc id has no bound of its
-# own for a PDF (its file stem); assumed at most 255, a file name's limit on the hosts that
-# ingest (a text document's id is at most 100).
+# CITE_LABEL_MAX_CHARS 32, which also covers "PDF n-m" and "n-m (PDF page n-m)"). A doc id has
+# no bound of its own for a PDF (its file stem); assumed at most 255, a file name's limit on the
+# hosts that ingest (a text document's id is at most 100).
 _DOC_ID_MAX_CHARS = 255
 _CITATION_MAX_CHARS = (
     _DOC_ID_MAX_CHARS + len(" ") + CITE_TITLE_MAX_CHARS + len(", ") + CITE_HEADING_MAX_CHARS

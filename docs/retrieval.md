@@ -75,11 +75,15 @@ optional `product`/`version`, optional `rerank_score`, optional `units`, and
 the physical PDF span `page_start`/`page_end` (0-based, inclusive).
 The `{page}` part is the printed `page_label` when ingest stored one;
 otherwise it is the physical span `PDF n` or `PDF n–m` (1-based), so every
-citation carries a location an engineer can open in the retained PDF. This
-is a PDF page number, not a printed folio; the folio, where ingest read one, is stored as
-`printed_page` ([ingest §4](ingest.md#printed-page)) and is not shown. Points without a stored
+citation carries a location an engineer can open in the retained PDF. <a id="both-pages"></a>That
+is a PDF page number, not a printed folio. Where the point has the folio as `printed_page`
+([ingest §4](ingest.md#printed-page)) and it differs, the citation names both,
+`p. 25 (PDF page 47)` or `p. 25–26 (PDF page 47–48)`: in place of `PDF n`, and of a `page_label`
+that only repeats the PDF page number. Any other label, equal numbers, a folio for one end of
+the span only, and an index without `printed_page` keep the text above. `page_label` and the page
+fields stay as stored. Points without a stored
 `page_start` keep the page-less form; points without `page_end` read as
-single-page. Both forms keep the `, p. <page>` tail that
+single-page. All forms keep the `, p. <page>` tail that
 `cites.is_citation_shaped` validates (doc-number or supplied filename-stem
 doc id).
 
@@ -111,9 +115,9 @@ filtered on the indexed `source_rev`.
 ## 2. Prefetch and filters
 
 Filters go in prefetch, never after ANN. Both legs carry the same filter
-object and the same 12-field payload projection (`doc_id, title,
+object and the same 13-field payload projection (`doc_id, title,
 heading_path, page_label, chunk_type, product, version, message_ids, text,
-units, page_start, page_end`),
+units, page_start, page_end, printed_page`),
 so lexical and semantic candidates are scoped identically before any fusion.
 
 - Prefetch depth is 40 per leg, rising to the rerank-candidate count
