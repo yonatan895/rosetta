@@ -7,7 +7,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import hashlib
-import inspect
 import json
 import logging
 import re
