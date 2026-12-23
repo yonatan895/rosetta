@@ -104,6 +104,16 @@ def test_the_guard_is_unusable_below_150_admitted_samples_and_admits_only_rebuil
     assert _guard(_live_store(149)).result == "guard_unusable"
 
 
+def test_the_guard_rebuilds_an_input_from_the_version_it_was_embedded_with():
+    """Where the stored release differs from the embedded version the payload names both; read
+    with the release alone, such a generation could never serve its vectors again."""
+    store = _live_store(200)
+    for point in store.collections[LIVE]:
+        point.payload |= {"version": None, "embedded_version": "3.1"}
+    guard = _guard(store)
+    assert (guard.result, guard.admitted) == ("pass", 200)
+
+
 def test_the_guard_finds_no_digest_on_a_generation_written_before_the_field():
     guard = _guard(_live_store(260, digest=False))
     assert (guard.result, guard.sampled, guard.admitted) == ("no_digest", 0, 0)

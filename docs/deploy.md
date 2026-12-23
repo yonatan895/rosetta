@@ -1304,7 +1304,8 @@ cannot schedule on one node — proven).
     - payload indexes, roughly twice the bytes of the indexed fields.
   - On disk, read through the page cache:
     - the float32 originals, `n × DENSE_DIM × 4 B`, which rescoring reads;
-    - sparse vectors plus their inverted index, about 1.5× the stored non-zeros;
+    - sparse vectors plus their inverted index, about 1.5× the stored non-zeros, for each of the
+      two word vectors a passage stores ([ingest](ingest.md#heading-entries));
     - payload, about 1.5× its raw size.
   - Add about 50% for point metadata and the optimizer's temporary segments, and leave page cache
     for the rescore reads. These are estimates; the real figures come from
@@ -1322,6 +1323,10 @@ cannot schedule on one node — proven).
     both generations by the formulas above. That margin is a lab figure and was not measured
     at a production size, so it is not a sizing rule; the lab figures and what was not
     measured are in [ingest](ingest.md#deferred-optimizers-measured).
+    They were taken with one word index. The second one ([ingest](ingest.md#heading-entries)) is held in
+    memory too while segments are written, with deferred optimizers for the whole new generation until its
+    index build. By estimate, not measured: 12 bytes for each different word of a passage, up to twice
+    that as the lists grow, so 1.2 to 2.4 GB for a million passages of 100 words on each replica.
 
 <a id="dense-quantization"></a>
 - Dense quantization (site tunable `DENSE_QUANTIZATION`, ingest Job, class measured).
@@ -3420,6 +3425,39 @@ checked as before. Nothing checks that the numbered excerpt supports the stateme
   `SITE_EVAL_ARMS`; [what that comparison cannot show](eval.md#excerpt-number-arm).
 - **Going back.** Remove the line and re-run `airgap:deploy`. Earlier chat answers keep the numbers
   they were shown with.
+
+<a id="selection-by-need"></a>
+**Selection by need.** Off by default. One optional key, a [site tunable](#site-tunables) of the agent:
+`ANSWER_SELECT_BY_NEED_ENABLED` (`true`/`false`); with a models file it can be set for one model
+(`evidence.select_by_need`), which suits it: whether a model keeps to the reply form depends on the model. It needs
+`ANSWER_SELECT_ENABLED`, no re-ingest and no further model call. The selection call then lists what the
+question needs and picks excerpts for each need, and a question for which two needs or more each have an
+excerpt of their own is answered from what was picked instead of a list always filled to `ANSWER_HIT_LIMIT`
+([agent contract](agent.md#selection-by-need)). The maintainer approved the new instructions
+to the model on 2026-12-23.
+- **Which questions to ask.** About 20 real ones, each with and without the key, in a development
+  deployment: 8 with several parts ("how do I define it, who may start it, and what does it log"), 4
+  comparisons, 4 simple ones, 2 in Hebrew, 2 with a part that the manuals do not cover. None should
+  name a message or member: such a question is not selected from without `ANSWER_SELECT_IDENTIFIERS_ENABLED`.
+- **Which counts to read**, in the terminal response of each:
+
+  | Count | What it should be |
+  |---|---|
+  | `select_needs` | 2 or more for a question with several parts, 1 for a simple one. 0: the model ignored the form |
+  | `select_needs_empty` | above 0 for a part that the manuals do not cover, else mostly 0 |
+  | `select_fallback` | absent. `invalid_output` more often than without the key: the model does not keep to the form |
+  | `prompt_tokens` | lower on questions with several parts that were found, about the same on simple ones and where only one part was found |
+
+- **Then read the answers** to the questions with several parts side by side: is each part answered, from the
+  right page? Fewer excerpts are only worth having when no part is lost.
+- **When to keep it on.** Fallbacks are no more frequent than without the key, `select_needs` is 2 or more on most
+  questions with several parts, no answer lost a part it had, and some gained one. Otherwise turn it off,
+  or set it only for the model that passes. `ANSWER_SELECT_CANDIDATES=100` is worth trying with
+  it: first change one key, then the other.
+- **As an evaluation arm.** `SITE_EVAL_ARMS=ANSWER_SELECT_BY_NEED_ENABLED:true` shows whether the model keeps to
+  the form and whether anything is lost. It cannot show the gain: a
+  [generated question](eval.md#scheduled-evaluation-at-a-site) is written from one passage and mostly has one need.
+- **Going back.** Remove the line and re-run `airgap:deploy`.
 
 <a id="read-whole"></a>
 **Read whole.** Off by default. Eight optional `airgap.env` keys, all [site
@@ -6073,6 +6111,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `evidence.per_manual` | `RETRIEVE_MAX_CHUNKS_PER_DOC` | 1 to 100 | 5 |
 | `evidence.select_candidates` | `ANSWER_SELECT_CANDIDATES` | 2 to 100 | 40 |
 | `evidence.select_excerpt_chars` | `ANSWER_SELECT_EXCERPT_CHARS` | 100 to 8192 | 600 |
+| `evidence.select_by_need` | `ANSWER_SELECT_BY_NEED_ENABLED` | true, false | false |
 | `evidence.expand_budget` | `ANSWER_EXPAND_BUDGET` | 1 to 128 | 16 |
 | `evidence.window_budget` | `ANSWER_WINDOW_BUDGET` | 0 to 1024 | 256 |
 | `evidence.document_front` | `ANSWER_DOCUMENT_FRONT_CHUNKS` | 0 to 128 | 0 |
@@ -6155,7 +6194,7 @@ a value outside its range with a fixed message that does not show the value. Cha
 | `SITE_EVAL_ROWS` | int 48..400 | 200 | rows per comparison; a change closes the open comparison |
 | `SITE_EVAL_CONCURRENCY` | int 1..4 | 1 | answers in flight at once, never more than the stop allows; question generation stays one call at a time; above `REQUEST_MAX_CONCURRENT` (when that is set) validate refuses it |
 | `SITE_EVAL_STOP_AFTER_FAILURES` | int 1..10 | 3 | failed calls in a row (generator calls and answers, every step) that end the night as `endpoint_pressure`; no more are started |
-| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); an arm may set depth, chunks per manual and per page, selection, `ANSWER_SELECT_CANDIDATES`, `ANSWER_SELECT_IDENTIFIERS_ENABLED` and `ANSWER_SELECT_TIMEOUT_S` (whole seconds), neighbour expansion, the reading window (`ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET`), `READ_WHOLE_ENABLED`, the efforts and thinking reserves, rerank, `RERANK_CANDIDATES`, `RERANK_IDENTIFIERS_ENABLED`, `RETRIEVE_IDENTIFIER_FILL_ENABLED`, `RETRIEVE_HEADING_ENTRIES_ENABLED`, research mode, its limits and `RESEARCH_SELECT_ENABLED` (the list is `ARM_KEYS`; what shows each in the rows, and when an arm closes as not applicable: [eval](eval.md#scheduled-evaluation-at-a-site)); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/rosetta/eval/site_arms.py`), so it cannot act as shell text when `airgap.env` is sourced, bare or quoted: it sets this key and nothing else. `airgap.env` is still a shell file the operator owns: a space followed by another `KEY=value` on the arms line itself (a second assignment typed after the value) is an assignment of its own, as on any line of a shell file, and a broken line elsewhere in it (an unclosed quote, `eval`) is outside what any one key can guard. Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/rosetta/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL` (the reranker's URL, model and key may be set while serving keeps `RERANK_ENABLED` off: [rerank depth arms](eval.md#rerank-depth-arms)), a research-mode key (a limit, or `RESEARCH_SELECT_ENABLED`, which acts on research turns only) while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
+| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); an arm may set depth, chunks per manual and per page, selection, `ANSWER_SELECT_CANDIDATES`, `ANSWER_SELECT_IDENTIFIERS_ENABLED`, `ANSWER_SELECT_BY_NEED_ENABLED` and `ANSWER_SELECT_TIMEOUT_S` (whole seconds), neighbour expansion, the reading window (`ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET`), `READ_WHOLE_ENABLED`, the efforts and thinking reserves, rerank, `RERANK_CANDIDATES`, `RERANK_IDENTIFIERS_ENABLED`, `RETRIEVE_IDENTIFIER_FILL_ENABLED`, `RETRIEVE_HEADING_ENTRIES_ENABLED`, research mode, its limits and `RESEARCH_SELECT_ENABLED` (the list is `ARM_KEYS`; what shows each in the rows, and when an arm closes as not applicable: [eval](eval.md#scheduled-evaluation-at-a-site)); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/rosetta/eval/site_arms.py`), so it cannot act as shell text when `airgap.env` is sourced, bare or quoted: it sets this key and nothing else. `airgap.env` is still a shell file the operator owns: a space followed by another `KEY=value` on the arms line itself (a second assignment typed after the value) is an assignment of its own, as on any line of a shell file, and a broken line elsewhere in it (an unclosed quote, `eval`) is outside what any one key can guard. Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/rosetta/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL` (the reranker's URL, model and key may be set while serving keeps `RERANK_ENABLED` off: [rerank depth arms](eval.md#rerank-depth-arms)), a research-mode key (a limit, or `RESEARCH_SELECT_ENABLED`, which acts on research turns only) while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
 
 **The pod.** One CronJob (`concurrencyPolicy: Forbid`) whose Job runs
 `python -m rosetta.eval.site_night --root /lab` in the agent image, container

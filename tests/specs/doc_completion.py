@@ -14,7 +14,7 @@ Run ``R`` (``run_ingest._run_publish_locked`` -> ``_run_impl``):
           parsed tracked document they are written as results complete, up to ``end``
   parse   ``_parse_one``; a failure is an ``error`` record without ``source_rev``
   u0..u5  ``_upsert_one``: u0 ``is_doc_complete``/``empty`` + ``plan_refresh_deletes``; u1
-          ``delete_completion`` + ``delete_revision_completions``; u2 ``delete_by_revision``; u3/u4
+          ``delete_revision_completions``; u2 ``delete_by_revision``; u3/u4
           ``upsert_chunks`` batches; u5 ``verify_doc_points`` + ``write_completion``; failure: ``error``
   append  ``append_record`` (parent only)
   end     rc 1 on a failed document, else ``verify_all_complete`` then the cutover (one step;

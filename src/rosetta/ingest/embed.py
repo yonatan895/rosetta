@@ -25,6 +25,7 @@ from rosetta.ingest.chunk import Chunk
 
 # The embedded strings' recipe is a rule module: an edit to it moves the rules version.
 from rosetta.ingest.embed_text import (
+    bm25_text,
     dense_embed_input,
     heading_entry_input,
     headings_without_text,
@@ -256,7 +257,7 @@ class VllmEmbedder:
         if not texts:
             return []
         model = _bm25_model(self._bm25_model_name, self._bm25_cache_dir)
-        return [(doc.indices.tolist(), doc.values.tolist()) for doc in model.embed(texts)]
+        return [(doc.indices.tolist(), doc.values.tolist()) for doc in model.embed([bm25_text(t) for t in texts])]
 
     def sparse_query(self, queries: list[str]) -> list[SparseVector]:
         """BM25 query encoding: each distinct query term at
@@ -268,7 +269,7 @@ class VllmEmbedder:
         model = _bm25_model(self._bm25_model_name, self._bm25_cache_dir)
         return [
             (q.indices.tolist(), [float(v) for v in q.values.tolist()])
-            for q in model.query_embed(queries)
+            for q in model.query_embed([bm25_text(q) for q in queries])
         ]
 
 

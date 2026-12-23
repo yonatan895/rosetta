@@ -74,6 +74,7 @@ def model(index: int) -> dict[str, str]:
         "CHAT_COMPACT_AT_TOKENS": str(32000 + index), "ANSWER_DOCUMENT_FRONT_CHUNKS": str(7 + index),
         "LLM_LARGE_PROMPT_BUDGET_ENABLED": ("false", "true")[index % 2],
         "ANSWER_EXCERPT_NUMBERS_ENABLED": ("true", "false")[index % 2],
+        "ANSWER_SELECT_BY_NEED_ENABLED": ("false", "true")[index % 2],
     }
 
 

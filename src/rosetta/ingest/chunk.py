@@ -436,6 +436,9 @@ class Chunk:
     # document's reading order, across sections and pages. Not the per-section `ordinal` of the
     # chunk key, and not part of identity. None only for chunks built outside make_chunks.
     reading_position: int | None = None
+    # The page number printed on the chunk's pages, a range like page_label's, read from the
+    # pages (chrome.printed_page_numbers); empty unless every page of the span shows its own.
+    printed_page: str = ""
     # The word weights stored as `bm25_headings` when they are not the passage's own: set by the
     # parse worker on the first passage below a heading without text (docs/ingest.md#heading-entries).
     heading_words: tuple[list[int], list[float]] | None = None
@@ -1758,7 +1761,8 @@ def _fresh_after_cap(
 
 
 def make_chunks(
-    parsed: ParsedDoc, page_texts: list[str], page_labels: list[str | None] | None = None
+    parsed: ParsedDoc, page_texts: list[str], page_labels: list[str | None] | None = None,
+    printed_pages: list[int | None] | None = None,
 ) -> list[Chunk]:
     doc_id = parsed.doc_id or parsed.path.stem
     # Chunk identity keys on the source revision (issue #361): the payload
@@ -1843,6 +1847,10 @@ def make_chunks(
                     units=_stored_spans(spans),
                     page_end=page_end,
                     reading_position=len(chunks),
+                    printed_page=_page_label_range([
+                        None if n is None else str(n)
+                        for n in (printed_pages or [])[page_start : page_end + 1]
+                    ]),
                 )
             )
 

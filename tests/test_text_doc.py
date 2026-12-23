@@ -1019,14 +1019,13 @@ class _Terms:
         self.words: dict[str, int] = {}
 
     def _vector(self, text: str):
-        from types import SimpleNamespace
+        found = [self.words.setdefault(w, len(self.words)) for w in text.lower().split()]
+        return found, [1.0] * len(found)
 
-        return SimpleNamespace(indices=[self.words.setdefault(w, len(self.words)) for w in text.lower().split()])
-
-    def embed(self, texts):
+    def sparse(self, texts):
         return [self._vector(t) for t in texts]
 
-    def query_embed(self, texts):
+    def sparse_query(self, texts):
         return [self._vector(t) for t in texts]
 
 

@@ -60,7 +60,7 @@ def main():
         owner, name = {
             "sidecar": (run_ingest, "write_publish_state"),
             "rekey": (representation, "rekey_manifest"),
-            "invalidated": (run_ingest, "delete_completion"),
+            "invalidated": (run_ingest, "delete_revision_completions"),
             "deleted": (run_ingest, "delete_by_revision"),
             "points": (run_ingest, "upsert_chunks"),
             "completion": (run_ingest, "write_completion"),

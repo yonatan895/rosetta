@@ -126,14 +126,26 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
 
 `doc_id` precedence:
 1. `FILENAME_DOCNO_RE` on `stem.upper()` — the filename wins.
-2. Most-frequent `DOCNO_RE` match in the first 4 pages (or fewer for short
+2. The number the cover states: the only `DOCNO_RE` number on the first page,
+   on a line of its own. One without an edition (`SC99-0002`) takes the full form
+   of the same number when the first 4 pages give it.
+3. Without one (no number there, several, or one inside a sentence), the
+   most frequent `DOCNO_RE` match in the first 4 pages (or fewer for short
    docs).
-3. Fallback: `path.stem`.
+4. Fallback: `path.stem`.
+
+Rule 2 is there because an edition notice names the edition it replaces: by
+frequency alone the older number, equal in count and lower in sort order,
+won, and the manual was cited under it. Two files whose covers state one
+number are refused while the run is planned, before any document is parsed
+or embedded, with both file names
+([collisions](#identity-contract-and-proof-boundaries)); `--dry-run`
+plans the same way and writes nothing.
 
 - `FILENAME_DOCNO_RE` is anchored with a trailing guard and is deliberately
   **not** `regexes.DOCNO_RE`: sharing the pattern would churn UUID5 point
   ids.
-- `_doc_id_from_text` breaks equal-count ties with `max` over the
+- `_doc_id_from_pages` breaks equal-count ties with `max` over the
   **sorted** set of matches. The sort is load-bearing: `PYTHONHASHSEED`
   differs per spawn worker, so an unsorted tie-break flips `doc_id` between
   runs (found on a real z/OS corpus — DCF books carry several form numbers
@@ -143,11 +155,29 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   a generic version returns `(None, "X.Y")`; title prefers the PDF metadata
   title, then the first non-identifier line of the first 10 lines, then
   `doc_id`, then `"Untitled"`.
+- <a id="document-release"></a>**Release and edition.** The version read from
+  the text is the first the first 4 pages name, often that of a required
+  product. It stays the label that the embedded header and `source_rev`
+  hold, so correcting a release moves no vector and no point id; what
+  is stored as `version` for readers and filters is `extract_release`.
+  `V2R5`, `Version 2 Release 5` and `2.5` are one release. The pointed form is easily a
+  section, a date or another product's level, so it counts only after `Version` or `Release`, beside the
+  product (`z/OS 3.1`, `3.1 of z/OS`, not `requires z/OS 2.4` or `2.4 or later`), or as the cover's one line that is only such a
+  number.
+  It takes a release only when two of three places state it (the edition
+  notice, "This edition applies to ...", the cover and the metadata title),
+  none states another as often, the cover does not state a different one, and,
+  when the product was read from the text too, the pages state it as a release
+  of that product. Otherwise the document has none: a wrong release is worse than
+  none. A version from the command line or the folder layout is stored as it is
+  and the text is not asked. `edition` is the one line of the first 4 pages
+  that is an edition and nothing else ("Ninth edition (July 2013)"), as printed.
+  A document that states none of this is ingested as before.
 - Final precedence for product/version/title:
   CLI > path layout (when not `unknown`/`""`) > text detection >
   `unknown`/`None`. Vendor: CLI > `detect_vendor` below the corpus root >
-  `"unknown"`; the layout's vendor segment is not used. `parse_pdf` is the
-  one place that resolves it, for the build workers and for publication's
+  `"unknown"`; the layout's vendor segment is not used. `parse_open_pdf`
+  (which `parse_pdf` calls) is the one place that resolves it, for the build workers and for publication's
   retirement check alike (the build path used to match markers
   against the absolute path while publication took the layout's vendor, so
   the two could compute different source revisions). Both paths reach it
@@ -994,7 +1024,14 @@ for citations and filters.
   first rule starts after page 0 makes PyMuPDF's `get_label()` raise
   `IndexError` on the earlier pages; extraction treats those labels as absent
   (`ibm_pdf._page_label`) instead of failing the document; labels are one
-  bounded, sanitized line (§2). A rule prefix
+  bounded, sanitized line (§2). <a id="printed-page"></a>`printed_page` is the number
+  the pages themselves print, in the same single or range form, stored beside the label
+  and the PDF pages and never in their place: many PDFs label every page with its PDF number.
+  `chrome.printed_page_numbers` reads it before chrome stripping: a number of up to 4 digits
+  that starts or ends an edge line and lies as far from the page's place in the file as on at
+  least half of the document's pages (and at least 5). A page that does not show its own
+  number has none, a chunk has one only when all its pages do, and a document with two such
+  countings, roman folios or folios like `2-14` has none. Citations do not show it yet. A rule prefix
   written as a PDF hex string comes back verbatim (`<FEFF0033002D>1`) and is
   decoded to the printed label (`3-1`): UTF-16BE after the `FEFF`
   byte-order mark, or an even-length string that decodes to printable ASCII.
@@ -1235,7 +1272,25 @@ encode documents; retrieval encodes queries only with `dense_query` and
   default cache). `sparse` is FastEmbed's BM25 document encoder
   (term-frequency saturation, length normalization); `sparse_query` is its
   query encoder (each distinct term at weight 1; Qdrant applies IDF), so a
-  repeated query term is not weighted like a document's.
+  repeated query term is not weighted like a document's. Weights and lengths
+  are the library's defaults (k 1.2, b 0.75, average length 256).
+- <a id="bm25-words"></a>**The words BM25 reads.** Both encoders get their text through
+  `embed_text.bm25_text`, for stored chunks and for questions alike. The encoder
+  lower-cases, splits at everything but letters, digits and the underscore, drops
+  English filler words and cuts word endings. Three things are changed before it:
+  - `IF`, `THEN`, `WHILE`, `UNTIL`, `AND`, `OR`, `NOT`, `NO`, `ON`, `OFF`, `ALL`,
+    `ANY` and `HAVING` written in capitals are kept as terms of their own (they are
+    operators and conditions in JCL, REXX and commands); in small letters they are
+    dropped as filler. `DO`, `WHEN` and `WHERE` are dropped in both, because a
+    question typed in capitals holds them as filler;
+  - "data set" (also with a hyphen or a line end, and in the plural) and "dataset" each
+    gain the other spelling;
+  - a Hebrew letter that touches a Latin letter or a digit is parted from it, so
+    `בPARMLIB` holds the term `PARMLIB`.
+  The dense leg, the stored `text` and hash mode are not touched, so a change here embeds
+  nothing again and moves no chunk id. The function is under the rules version: the
+  contract's `extraction_rules` field refuses an index made with other words
+  (`sparse_model` and `sparse_weights_revision` do not name them).
 - Timeouts: embed calls 60s (`embed_timeout_s`); ingest-side Qdrant calls
   use a 120s timeout vs 30s on the query side — split because the call
   shapes differ.
@@ -1286,12 +1341,17 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   ([interrupted copy](#interrupted-copy)).
 - `ensure_collection` verifies the stored dim against settings on both the
   named-vector and single-vector schemas, raising `DimMismatchError`.
-- Point payload (20 fields + optional `context`): `vendor, product, version,
+- Point payload (20 fields + optional `context`, `embedded_version`, `edition` and `printed_page`): `vendor, product, version,
   doc_id, source_rev, title, heading_path, page_label, page_start, page_end,
   chunk_type, message_ids, members, system_codes, sha256, rules_v, access_label, text,
   dense_input_sha256, reading_position` (points written
   without `page_end` read as single-page); `context` only when present — never
-  indexed, observability only. Structured chunks (code/table/SYSIN) add an
+  indexed, observability only. `embedded_version` is there when the stored `version`
+  differs from the version in the embedded header ([release](#document-release)), empty when that
+  header has none; whoever rebuilds the embedded string from a payload reads it through
+  `embed_text.embedded_version` ([dense reuse](#dense-reuse)'s guard does). `edition` (§2) and
+  `printed_page` (§4) are there when they were read. None of the three is indexed,
+  embedded or shown. Structured chunks (code/table/SYSIN) add an
   optional `units` list of `[start, end, kind]` atomic/prose spans over the
   stripped text for prompt packing — additive and unindexed;
   prose chunks omit the key, so their payloads are byte-identical to before.
@@ -1703,9 +1763,9 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   Written only after every batch is acknowledged and the stored points
   verify (count + per-point sha/rules/revision + recomputed digests);
   refreshes invalidate the revision's markers before deleting points, so a
-  failed refresh leaves no valid completion and retries safely. Every other
-  revision a refresh deletes (its lineage revisions, swept residue) loses its
-  markers with its points, under whichever `doc_id` recorded them
+  failed refresh leaves no valid completion and retries safely. This revision and every
+  other one a refresh deletes (its lineage revisions, swept residue) lose their
+  markers with their points, under whichever `doc_id` recorded them
   (`delete_revision_completions`): no zero-point marker is left. Zero-chunk
   docs are an explicit `empty` outcome — never published, never skippable.
 - Downstream consumers: `doc_id/product/version/vendor/chunk_type/
@@ -1791,7 +1851,7 @@ thread pool.
   stored field mapping), `ingest/text_doc.py` (the text-document reader) and
   `ingest/embed_text.py` (the string each chunk embeds: header, title, heading path,
   optional context, body; which leg takes the context; the stored digest of the
-  dense string)). The set is
+  dense string; the words the BM25 encoder reads)). The set is
   closed under package imports: `tests/test_rules_version.py` fails if a rule module
   imports one outside it, or if any field is stored other than through
   `payload.point_payload`. Any edit to these files, comments included, changes
@@ -1951,7 +2011,10 @@ thread pool.
   markers under the old `doc_id` before the upsert, so the
   ordinary rerun cuts over. Committed coexisting revisions are left alone —
   replacing one needs its lineage, otherwise the write
-  would be the overwrite bug. A revision is committed when one of its
+  would be the overwrite bug. The walked revision itself is replaced under every
+  `doc_id` it is stored under: other extraction rules can read another number from the
+  same bytes, and what was left under the earlier one would refuse the migration
+  commit after every document was embedded. A revision is committed when one of its
   markers bound to this collection, or to the live generation the staging
   was cloned from, verifies against the stored points. A marker
   bound to any other collection never certifies. The staging clone
@@ -2133,8 +2196,8 @@ thread pool.
    document, or build into a new collection). Retiring revision A (`--retire-doc DOCID@SOURCEREV`)
    preserves sibling revision B across planning, walked-document conflict
    checks, migration commit exclusions, deletion, and residue audits.
-   Retired document revisions that reappear in the walk (or whole documents
-   reappearing when retired wholesale) in the run that retires them, and unknown
+   Retired document revisions that reappear in the walk, also under another document id read
+   from the same bytes (or whole documents reappearing when retired wholesale) in the run that retires them, and unknown
    retirement names or unapproved revisions, fail closed before any mutation. In a
    later ordinary run without the retirement, a returning file is an ordinary
    addition and is served again. The removal deletes points from a clone of live:

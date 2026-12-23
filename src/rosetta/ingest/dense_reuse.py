@@ -25,7 +25,12 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from rosetta.config import Settings
 from rosetta.ingest.completion import completion_collection_for
-from rosetta.ingest.embed_text import build_embed_text, dense_embed_input, dense_input_sha256
+from rosetta.ingest.embed_text import (
+    build_embed_text,
+    dense_embed_input,
+    dense_input_sha256,
+    embedded_version,
+)
 from rosetta.ingest.representation import (
     STATE_COMMITTED,
     build_manifest,
@@ -153,7 +158,7 @@ def _rebuilt_input(payload: Mapping[str, object]) -> str | None:
     """The dense string a stored point's payload rebuilds (embed_text's recipe), or None."""
     try:
         return build_embed_text(
-            payload.get("product") or None, payload.get("version") or None,  # type: ignore[arg-type]
+            payload.get("product") or None, embedded_version(payload),  # type: ignore[arg-type]
             str(payload["doc_id"]), str(payload.get("title") or ""),
             str(payload.get("heading_path") or ""), str(payload["text"]),
             context=payload.get("context") or None,  # type: ignore[arg-type]

@@ -16,18 +16,6 @@ def test_extracts_ibm_metadata_title_and_toc(synthetic_pdf):
     assert parsed.page_count == 8
 
 
-def test_doc_id_tie_break_is_lexicographic():
-    """Set order depends on PYTHONHASHSEED (spawn workers differ), so an unbroken tie would
-    change doc_id between runs and churn resume."""
-    from rosetta.ingest.ibm_pdf import _doc_id_from_text
-
-    text = "Cover: GC20-0001-00  Manual: SX26-3723-06\nGC20-0001-00 again\nSX26-3723-06 again"
-    assert _doc_id_from_text(text) == "GC20-0001-00"
-    # A strictly-more-frequent doc number still wins outright.
-    text2 = "ZZ99-9999-00\nAA11-1111-00\nAA11-1111-00"
-    assert _doc_id_from_text(text2) == "AA11-1111-00"
-
-
 def test_parse_pdf_sha256_override_and_fallback(synthetic_pdf):
     """Resume skip logic keys on ParsedDoc.sha256, so the caller's digest must land verbatim."""
     from rosetta.ingest.ibm_pdf import sha256_file

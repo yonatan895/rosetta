@@ -1481,6 +1481,8 @@ def _keep_stage_counts(owner: _RequestSpan, found: RetrievalResult) -> None:
     owner.stage_counts = {
         "select_offered": found.select_offered,
         "select_fallback": found.select_fallback,
+        "select_needs": found.select_needs,
+        "select_needs_empty": found.select_needs_empty,
         "window_added": found.window_added,
         "front_added": found.front_added,
         "read_whole_documents": None if found.read_whole is None else len(found.read_whole.units),

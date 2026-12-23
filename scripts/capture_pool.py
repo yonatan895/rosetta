@@ -339,6 +339,7 @@ def capture_query(
         "legs": len(legs),
         "split_mode": _split_mode,
         "depth": prefetch_limit,
+        "heading_entries": settings is not None and settings.retrieve_heading_entries_enabled,
         "ce_depth": ce_depth if ce_scored else None,
     }
     try:

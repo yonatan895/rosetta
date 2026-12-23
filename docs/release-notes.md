@@ -3124,7 +3124,70 @@ dashboard stays until you delete it.
 - There is no key. A question that reads no source, with tool research off, sends the same prompt as before. To go back,
   deploy the release before.
 
+## 2026-12-23 Word search keeps NOT and IF, and finds "data set" and "dataset" alike
+
+This changes the words stored for the word search (BM25), so it takes effect with the rebuild of the index that
+this release needs anyway. It embeds nothing again, moves no chunk id and has no key.
+
+- **Words of JCL, REXX and commands.** `IF`, `THEN`, `WHILE`, `UNTIL`, `AND`, `OR`, `NOT`, `NO`, `ON`, `OFF`,
+  `ALL`, `ANY` and `HAVING` written in capitals are now search words. Before, the word search dropped them, so a
+  pasted line such as `IF (S1.RC = 0 AND NOT ABEND) THEN` lost its operators. In small letters they are still
+  dropped as filler. `DO`, `WHEN` and `WHERE` are still dropped in every spelling.
+- **"data set" and "dataset"** (also "data-set" and the plurals) find each other.
+- **A Hebrew letter written against a name** (`בPARMLIB`) no longer hides the name from the word search.
+- To try it on the rebuilt index: search once for "dataset" and once for "data set" with the same other words,
+  and paste one line of JCL that holds `IF` and `NOT`.
+- An agent of this release does not answer from an index built before it, and an earlier agent does not
+  answer from the new index ([the words](ingest.md#bm25-words)).
+
 Nothing is removed from the extension surface.
+
+## 2026-12-23 The selection call can pick excerpts for each thing a question needs, by key
+
+With the key unset, requests, prompts, answers and response keys do not change. One recorded value
+does: the settings digest on answers' log lines and feedback records is a new one, as with any
+release that adds a counted setting ([agent](agent.md#settings-digest)).
+- `ANSWER_SELECT_BY_NEED_ENABLED` (new, measured, default false): the candidate-selection call lists what
+  the question needs and the excerpts for each need. Every need gets its best excerpt before any gets its
+  second. When two needs or more each have an excerpt of their own, the question is answered from what was
+  picked, filled only to 8 excerpts, never more than `ANSWER_HIT_LIMIT`; every other question is packed as
+  before, also one whose second need found nothing. It is still one call at the
+  lowest effort, and no ingest run is needed ([agent](agent.md#selection-by-need)).
+- With the key set, a turn whose selection reply could be read carries `select_needs` and
+  `select_needs_empty` in its terminal response. A client that rejects unknown response keys must
+  accept them first.
+- The maintainer approved the new instructions to the model on 2026-12-23.
+- To try it: set it in a development deployment, re-run `airgap:validate` and `airgap:deploy`, and ask the
+  questions of the [test page](deploy.md#selection-by-need), which says what each count should be and when
+  to keep the key on. With a models file it can be set for one model (`evidence.select_by_need`).
+  `SITE_EVAL_ARMS` may set it.
+- To go back: remove the line, or the model's field, and re-run `airgap:deploy`. A release before this one
+  does not know the key: take it out before going back.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 A manual is cited under the number and release on its cover
+
+- **The document number is the one the cover states.** Before, it was the number the first pages repeat most, so some
+  manuals were cited under the number of the edition they replace. A manual whose cover states no single number, a file
+  named by its form number and a document without any number keep the id they had.
+- **The release a manual is shown with is its own, or none.** Before, it was the first release the first pages name, often
+  that of a required product. Now two places in the manual must state it. The folder layout and `--version` still win.
+- This needs the rebuild with `--reingest` that this release asks for. With `INGEST_DENSE_REUSE=reuse` only the manuals whose
+  number changed are embedded again for it: the release is stored beside the embedded text, which keeps the old value.
+- **The rebuild can stop at its start with `revision collision`:** two files have the same number on their covers. The message
+  names both, nothing was embedded or written, and the served documents stay as they are. If they are copies, keep one. If they
+  are two editions or volumes, rename each file so that its name starts with its own form number. Then run it again.
+- A question that gives an old number with its edition (`-00`) no longer finds that manual by number; the number without the
+  edition finds every edition. Your own evaluation rows that expect an old number need the new one.
+- A search limited to a `version` no longer returns a manual without a confirmed release. Put such manuals in the
+  `vendor/product/version` folders to set it; a manual that moves there is embedded again. Release 2.5 written as `2.5`,
+  `V2R5` or `Version 2 Release 5` is one release.
+- To drop the old number, only run the rebuild: it replaces the manual. `--retire-doc` with the old number is refused
+  at the start (`still present in the walked corpus`) while the manual's file is in the folder.
+- The edition line and the page number printed on the page are stored too. Nothing shows them yet: citations keep the PDF page.
+
+There is no key. To go back, serve the generation before the rebuild with the release before. Nothing is removed from the extension surface.
 
 ## 2026-12-23 A heading that holds no text of its own can be found, by key
 
@@ -3137,10 +3200,11 @@ headings, on the first passage below each ([ingest](ingest.md#heading-entries)).
 - With `true`, a question that matches such a heading finds the first passage below it, cited as itself. The
   heading is never shown, cited or sent to the model. A search makes the same number of requests and no
   model call ([retrieval](retrieval.md#heading-entries)).
-- **What it costs, also while off:** a second copy of the word index, about 2 KB for a passage of 100 different
-  words, on every Qdrant replica, on disk. During the rebuild both generations exist, so check the free space
-  first ([storage](deploy.md#sizing-note)). No passage is embedded for it and no point is added. The rebuild takes a
-  little longer; how much has not been measured.
+- **What it costs, also while off:** a second word index on every Qdrant replica. These are estimates, not measured.
+  On disk: about 2 KB for a passage of 100 different words, 2 GB for a million of them; during the rebuild both
+  generations exist, so check the free space first ([storage](deploy.md#sizing-note)). In memory: during the rebuild, until
+  the new generation's index is built, 1.2 to 2.4 GB more for a million such passages ([memory](deploy.md#publish-memory)).
+  No passage is embedded for it and no point is added. The rebuild takes a little longer; how much has not been measured.
 - To try it: after the rebuild, set the key to `true` and deploy, then ask for a chapter by its title. To compare
   it on your own questions first, list `RETRIEVE_HEADING_ENTRIES_ENABLED:true` in `SITE_EVAL_ARMS`. Write some
   of the questions by hand in the words of chapter titles: generated questions are made from a passage's text, so
