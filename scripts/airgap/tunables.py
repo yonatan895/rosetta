@@ -680,7 +680,9 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=1, maximum=12,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_ZOS_CALLS", "int", 2, _AGENT, "measured",
-            "z/OS reads of a tool-research turn, step 0 included (ADR-0017 D2).",
+            "z/OS reads of a tool-research turn, step 0 included (ADR-0017 D2). A read with "
+            "TOOL_RESEARCH_FOLLOW_ENABLED counts as one here; with its members counted, one question never makes "
+            "more than 20 z/OS reads and 30 live reads in all.",
             minimum=1, maximum=6,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_SPLUNK_CALLS", "int", 2, _AGENT, "measured",
@@ -774,8 +776,10 @@ TUNABLES: tuple[Tunable, ...] = (
             "One dataset_read of a tool-research question may ask for a member together with the members it "
             "uses: the agent's code follows the names in the text (procedures, INCLUDE and control members, "
             "system parameter members, REXX calls), at most 12 members and 4 levels, one read at a time, "
-            "each checked like any other read. It counts as one call under TOOL_RESEARCH_MAX_ZOS_CALLS and "
-            "has no effect unless TOOL_RESEARCH_TOOLS lists dataset_read. Set ZOS_FTP_MAX_SESSIONS with it. "
+            "each checked like any other read. It counts as one call under TOOL_RESEARCH_MAX_ZOS_CALLS; with "
+            "its members counted, one question never makes more than 20 z/OS reads and 30 live reads in all, and "
+            "the call takes fewer members when less is left. It has no effect unless TOOL_RESEARCH_TOOLS lists dataset_read. Set ZOS_FTP_MAX_SESSIONS with it; "
+            "where the security product decides what may be read, list member_list too. "
             "No existing key does this: a higher TOOL_RESEARCH_MAX_ZOS_CALLS lets the model make more single "
             "reads, each a planning call (docs/deploy.md#tool-research-follow).",
             lifecycle="rollout",

@@ -6,22 +6,28 @@ ADR-0017, amendment proposed 2026-12-23). Only with TOOL_RESEARCH_FOLLOW_ENABLED
 an ordinary read, one at a time; each comes back as its own observation. "member_references" says
 which names stand in a text; this module decides which of them are read, within "Limits", and keeps
 the map: one entry for each name, also for those not read, with where it stands and why.
+Where z/OS gives one answer for a member that is missing and one that may not be read, a library with
+others after it in the search is asked for its member list first ("list_first"): a library that gave its
+list can be read, so a member not on the list is missing, and no name is refused to find that out.
+"fit" says after the shares of a prompt are known how much of each member the model gets.
 PROPOSED BYTES, PENDING THE MAINTAINER: every text here and in member_references.NOT_FOLLOWED."""
 
 from __future__ import annotations
 
 import asyncio
 import re
+from bisect import bisect_left
 from collections import deque
 from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from rosetta.agent.live_state import LIVE_CAP_MARKER, TRUNCATION_SUFFIX, ZosObservation
+from rosetta.agent.live_state import LIVE_CAP_MARKER, TRUNCATION_SUFFIX, ZosListing, ZosObservation
 from rosetta.agent.member_references import (
     BY_RULE,
     NOT_FOLLOWED,
+    Brought,
     Changed,
     Reference,
     Scope,
@@ -31,9 +37,12 @@ from rosetta.agent.member_references import (
     read,
     what_is,
 )
+from rosetta.agent.prompt_frames import neutralize_frames
+from rosetta.agent.source_result import SourceResult
 from rosetta.site_map import SiteMap, System
 
 TOOL: Final = "dataset_read"
+LISTING_TOOL: Final = "member_list"
 ARGUMENT: Final = "with_members"
 # The bounds of one call and how many a question may have (ADR-0017 as proposed 2026-12-23).
 READS_MAX: Final = 12
@@ -42,16 +51,22 @@ REFUSED_NAMES_MAX: Final = 2
 NO_ANSWERS_MAX: Final = 2
 CALLS_MAX: Final = 1
 ENTRIES_MAX: Final = 100  # names of one map listed one by one; more are counted
+# Members a library did not hold, one after another, before it is asked for its list of the next one:
+# the bridge counts further ones against the person (mcp/refused_names.py GOOD_REFUSALS_MAX).
+MISSES_MAX: Final = 2
+# Characters of a cut text below which the model is told that it has none of it: three lines.
+ROOM_MIN_CHARS: Final = 240
 
-State = Literal["read", "not_found", "refused", "not_followed", "not_reached"]
-Stop = Literal["finished", "reads_used_up", "levels", "refused_names", "logon_refused", "source_busy", "source_off",
+State = Literal["read", "not_found", "not_readable", "refused", "not_followed", "not_reached"]
+Stop = Literal["finished", "reads_used_up", "question_reads", "levels", "refused_names", "logon_refused", "source_busy", "source_off",
                "time", "too_much"]
 STATES: Final[Mapping[State, str]] = MappingProxyType({
-    "read": "read", "not_found": "not found", "refused": "refused", "not_followed": "not followed",
+    "read": "read", "not_found": "not found", "not_readable": "not found, or may not be read", "refused": "refused", "not_followed": "not followed",
     "not_reached": "not reached"})
 # Why names were left, as the reader and the prompts are told; "finished" says nothing.
 STOPS: Final[Mapping[Stop, str]] = MappingProxyType({
-    "reads_used_up": "the limit of members for one request was reached",
+    "reads_used_up": "the limit of reads for one request was reached",
+    "question_reads": "the limit of live reads for one question was reached",
     "levels": "the limit of levels was reached",
     "refused_names": "two names were refused",
     "logon_refused": "the z/OS logon is blocked",
@@ -83,6 +98,13 @@ PLACE: Final = "; {how} in {member} line {line}{more}"
 MORE_PLACES: Final = " and {count} more"
 PART: Final = "only its first part, so names after that are missing here"
 PASSED: Final = "after {names} did not give it"
+UNCHECKED: Final = "{names} could not be checked, so the job may use a member there"
+ALSO_ASKED: Final = "also looked for: {names}"
+# What the model got of a member that was read. Lines are the member's own.
+IN_FULL: Final = "read in full"
+IN_PART: Final = "read in part ({shown} of {total} lines)"
+IN_PART_CUT: Final = "read in part ({shown} of more than {total} lines)"
+NO_ROOM: Final = "read but left out for space"
 OPEN_END: Final = "the system's own libraries, which are not known here, were not searched"
 CHANGED_HEADING: Final = "Values given in place of a procedure's own:"
 CHANGED: Final = "- &{symbol} is {value}, not {default}; {member} line {line}"
@@ -97,21 +119,47 @@ LEFT_OUT: Final = "- {count} more names, not listed here"
 OWN_TEXT: Final = "Names inside control members, and in data after DD *, are not looked for."
 STOPPED: Final = "Not everything was followed: {why}."
 RULE: Final = (
-    "Nothing is known of what a name above holds when it was not read: say that it was not read, and never state its "
-    "content. The names are given with the changed values already filled in."
+    "Nothing is known of what a name above holds when it was not read or was left out for space: say so, and never "
+    "state its content. Of a name read in part, only the lines given here are known. The names are given with the "
+    "changed values already filled in."
 )
-LINE: Final = "Read {root} and {used} it uses."
+LINE: Final = "Read {root} and {used} it uses{how}."
+ALL_IN_FULL: Final = ", all in full"
+COUNT_IN_FULL: Final = "{count} in full"
+COUNT_IN_PART: Final = "{count} in part"
+COUNT_NO_ROOM: Final = "{count} left out for space ({names})"
+ROOT_IN_PART: Final = "Only a part of {root} itself was used."
+ROOT_NO_ROOM: Final = "The text of {root} itself was left out for space."
+# The ledger line of a member that was read and then left out.
+NO_ROOM_LINE: Final = "z/OS read of {target} not used{when}, outcome: {outcome}: its text was left out for space."
 LINE_NONE: Final = "Read {root}, and none of the members it uses."
 SUMMARY: Final = "What {root} uses, and where each name stands"
 
 
 @dataclass(frozen=True)
 class Limits:
-    """What one call may still use. "refused_names" are those of earlier calls."""
+    """What one call may still use."""
 
-    reads: int = READS_MAX
+    reads: int = READS_MAX  # fewer than this: what the question has left
     levels: int = LEVELS_MAX
-    refused_names: int = 0
+
+
+@dataclass(frozen=True)
+class Shown:
+    """How much of one read's own text a prompt holds; "cut" says that the read itself was cut at its
+    size limit, so that the member has more lines than were counted."""
+
+    lines: int
+    total: int
+    cut: bool = False
+
+    @property
+    def words(self) -> str:
+        if not self.lines and self.total:
+            return NO_ROOM
+        if self.lines >= self.total and not self.cut:
+            return IN_FULL
+        return (IN_PART_CUT if self.cut else IN_PART).format(shown=self.lines, total=self.total)
 
 
 @dataclass(frozen=True)
@@ -130,15 +178,15 @@ class Entry:
     places: int = 1
     note: str = ""
 
-    def text(self) -> str:
-        """The entry as one line."""
+    def text(self, shown: Shown | None = None) -> str:
+        """The entry as one line; "shown" is what the prompt holds of a name that was read."""
         why = NOT_FOLLOWED.get(self.reason, "").format(detail=self.detail) if self.state == "not_followed" else (
             STOPS.get(self.reason, "") if self.state == "not_reached" else "")  # type: ignore[call-overload]
         why = why or (ZosObservation._TEXTS[self.reason][1] if self.reason in ZosObservation._TEXTS else "")
         reasons = ", ".join(one for one in (why, self.note) if one)
         more = MORE_PLACES.format(count=self.places - 1) if self.places > 1 else ""
         return ENTRY.format(
-            name=self.name, state=STATES[self.state], reason=f" ({reasons})" if reasons else "",
+            name=self.name, state=shown.words if shown and self.state == "read" else STATES[self.state], reason=f" ({reasons})" if reasons else "",
             place=PLACE.format(how=self.how, member=self.found_in, line=self.line, more=more) if self.found_in else "")
 
 
@@ -154,6 +202,8 @@ class Followed:
     stop: Stop = "finished"
     refused_names: int = 0
     left_out: int = 0
+    # By name, what the prompt that is meant holds of each text that was read; empty: not said.
+    shown: Mapping[str, Shown] = field(default_factory=dict)
 
     @property
     def root_read(self) -> bool:
@@ -175,7 +225,7 @@ class Followed:
         ruled = {reason: list(dict.fromkeys(one.name for one in self.entries if one.reason == reason))
                  for reason in BY_RULE_TEXTS}
         return "\n".join([
-            *(one.text() for one in self.entries if one.reason not in BY_RULE),
+            *(one.text(self.shown.get(one.name)) for one in self.entries if one.reason not in BY_RULE),
             *([LEFT_OUT.format(count=self.left_out)] if self.left_out else []),
             *([CHANGED_HEADING] if self.changed else []),
             *(CHANGED.format(symbol=one.symbol, value=_shown(one.value), default=_shown(one.default), member=one.found_in, line=one.line)
@@ -191,10 +241,13 @@ class Followed:
     def paragraph(self) -> str:
         """What the reader sees after the list of reads: one line, and the map folded beneath."""
         short = self.root.partition("(")[2].removesuffix(")") or self.root
-        used = len(self.of("read")) - 1
-        parts = [LINE.format(root=short, used=f"{used} member{'' if used == 1 else 's'}") if used > 0
-                 else LINE_NONE.format(root=short)]
-        for state in ("not_found", "refused", "not_reached", "not_followed"):
+        used = [one.name for one in self.of("read") if one.name != self.root]
+        parts = [LINE.format(root=short, used=f"{len(used)} member{'' if len(used) == 1 else 's'}", how=self._how(used))
+                 if used else LINE_NONE.format(root=short)]
+        whole = self.shown.get(self.root)
+        if whole is not None and whole.words != IN_FULL:
+            parts.append((ROOT_NO_ROOM if whole.words == NO_ROOM else ROOT_IN_PART).format(root=short))
+        for state in ("not_found", "not_readable", "refused", "not_reached", "not_followed"):
             names = list(dict.fromkeys(one.name for one in self.entries if one.state == state and one.reason not in BY_RULE))
             if names:
                 parts.append(f"{len(names)} {STATES[state]}: {_some(names, 3)}.")
@@ -205,9 +258,88 @@ class Followed:
         return (f"{' '.join(parts)}\n\n<details>\n<summary>{SUMMARY.format(root=short)}</summary>\n\n"
                 f"{fence}\n{safe}\n{fence}\n</details>")
 
+    def _how(self, used: Sequence[str]) -> str:
+        """How much of the members the model got, in the reader's words."""
+        words = {name: self.shown[name].words for name in used if name in self.shown}
+        if len(words) < len(used):
+            return ""
+        full = sum(one == IN_FULL for one in words.values())
+        if full == len(used):
+            return ALL_IN_FULL
+        none = [name for name, one in words.items() if one == NO_ROOM]
+        part = len(used) - full - len(none)
+        return ": " + ", ".join(filter(None, (
+            COUNT_IN_FULL.format(count=full) if full else "", COUNT_IN_PART.format(count=part) if part else "",
+            COUNT_NO_ROOM.format(count=len(none), names=_some(none, 3)) if none else "")))
+
+    def ledger_line(self, read: SourceResult, omitted: int) -> str:
+        """The ledger's line of one read of the turn: its own, but for a member of this call whose
+        text did not reach the prompt."""
+        shown = self.shown.get(read.target)
+        if shown is None or shown.words != NO_ROOM or not isinstance(read, ZosObservation) or read.tool != TOOL:
+            return read.ledger_line(omitted)
+        return NO_ROOM_LINE.format(target=read.target, when=read._when, outcome=read.outcome)
+
     def names(self) -> str:
         """The exact names code established, each of which counts as named to a later read."""
         return "\n".join(one.name for one in self.entries if one.state != "not_followed")
+
+
+def _own_text(one: SourceResult) -> str:
+    return one.body.removesuffix(LIVE_CAP_MARKER).removesuffix(TRUNCATION_SUFFIX)
+
+
+def shown_in(one: SourceResult, block: str, escape: Callable[[str], str] = neutralize_frames) -> Shown:
+    """How many of the read's own lines stand in `block`, in their order: counted in the text the
+    model gets, so it holds whichever part of the read was chosen for it."""
+    own = escape(_own_text(one)).rstrip("\n").split("\n")
+    places: dict[str, list[int]] = {}
+    for at, line in enumerate(own):
+        places.setdefault(line, []).append(at)
+    found = following = 0
+    for line in block.split("\n"):
+        here = places.get(line, ())
+        next_one = bisect_left(here, following)
+        if next_one < len(here):
+            found, following = found + 1, here[next_one] + 1
+    return Shown(found, len(own), one.outcome == "truncated")
+
+
+def fit(followed: Followed, reads: Sequence[SourceResult], blocks: Sequence[str], omitted: Sequence[int],
+        ) -> tuple[Followed, list[str], list[int]]:
+    """The map as the answer prompt holds the reads, given each read's block and the characters cut
+    from it: a member of which less than `ROOM_MIN_CHARS` is left loses its block and is named as left
+    out, for a few characters of a text tell the model nothing and look like a read."""
+    members = {one.name for one in followed.of("read")}
+    kept: list[str] = []
+    cuts: list[int] = []
+    shown: dict[str, Shown] = {}
+    for one, block, cut in zip(reads, blocks, omitted, strict=True):
+        if one.target in members and isinstance(one, ZosObservation) and one.tool == TOOL:
+            if cut and len(one.body) - cut < ROOM_MIN_CHARS:
+                cut, block = len(one.body), ""
+            held = shown_in(one, block)
+            # A line longer than the room is shown without its end.
+            shown[one.target] = replace(held, lines=max(1, held.lines)) if block else replace(held, lines=0)
+        cuts.append(cut)
+        if block:
+            kept.append(block)
+    return replace(followed, shown=shown), kept, cuts
+
+
+def in_heads(followed: Followed, reads: Iterable[SourceResult], max_chars: int, escape: Callable[[str], str],
+             ) -> Followed:
+    """The map as a planning prompt holds the reads: the first `max_chars` characters of each."""
+    members = {one.name for one in followed.of("read")}
+    return replace(followed, shown={
+        one.target: shown_in(one, one.head_block(max_chars, escape), escape) for one in reads
+        if one.target in members and isinstance(one, ZosObservation) and one.tool == TOOL})
+
+
+def longest(followed: Followed) -> Followed:
+    """The map at its longest: what its room is reckoned with before the shares are known."""
+    most = Shown(10**7 - 1, 10**7, cut=True)
+    return replace(followed, shown={one.name: most for one in followed.of("read")})
 
 
 def _shown(written: str) -> str:
@@ -245,13 +377,19 @@ class _Next:
     libraries: tuple[str, ...] = ()
 
 
+type _Asking = Generator[tuple[str, str, Reference], ZosObservation | None]
+
+
 @dataclass
 class _Walk:
-    """The decisions of one call, without a wait: a generator hands out each read to make."""
+    """The decisions of one call, without a wait: a generator hands out each read to make, as
+    (tool, target, the name it is for)."""
 
     site: Site
     limits: Limits
     seen: dict[str, ZosObservation]
+    listings: dict[str, ZosListing] = field(default_factory=dict)  # by target, of this question
+    list_first: bool = False
     entries: dict[tuple[str, str, str], Entry] = field(default_factory=dict)
     queue: deque[_Next] = field(default_factory=deque)
     changed: list[Changed] = field(default_factory=list)
@@ -260,6 +398,13 @@ class _Walk:
     unanswered: int = 0
     reads: int = 0
     left_out: int = 0
+    # Libraries that gave a text or a list in this question, that refused their list, those with a
+    # refused name that may only be missing, and the members in a row that one did not hold.
+    readable: set[str] = field(default_factory=set)
+    closed: set[str] = field(default_factory=set)
+    doubted: dict[str, int] = field(default_factory=dict)
+    misses: dict[str, int] = field(default_factory=dict)
+    looked_for: dict[str, set[str]] = field(default_factory=dict)  # by library
 
     def enter(self, one: Entry) -> None:
         key = (one.name, one.state, one.detail)
@@ -271,12 +416,22 @@ class _Walk:
         else:
             self.left_out += 1
 
-    def note(self, observation: ZosObservation) -> None:
-        """What one read says of going on."""
+    def note(self, target: str, observation: ZosObservation) -> None:
+        """What one read or listing says of going on."""
         self.reads += 1
+        library = target.partition("(")[0]
         code = observation.code or ""
         if observation.has_content:
+            self.readable.add(library)
+            self.misses.pop(library, None)
+            # The names refused before were only missing.
+            self.refused -= self.doubted.pop(library, 0)
             return
+        if code == "not_readable" and library in self.readable:
+            self.misses[library] = self.misses.get(library, 0) + 1
+            return
+        if code == "not_readable":
+            self.doubted[library] = self.doubted.get(library, 0) + 1
         self.refused += code in _REFUSED_CODES
         self.unanswered += code in ("timeout", "upstream_error", "tool_error")
         if code in _STOP_CODES:
@@ -286,10 +441,51 @@ class _Walk:
         elif self.unanswered >= NO_ANSWERS_MAX:
             self.stop = "source_busy"
 
-    def fetch(self, one: Reference, path: tuple[str, ...]) -> Generator[tuple[str, Reference], ZosObservation | None,
-                                                                    tuple[str, ZosObservation] | None]:
+    def ask(self, tool: str, target: str, one: Reference, level: int) -> Generator[
+            tuple[str, str, Reference], ZosObservation | None, ZosObservation | Stop]:
+        """One read or listing, or why none is made."""
+        if self.stop != "finished":
+            return self.stop
+        if level > self.limits.levels:
+            return "levels"
+        if self.reads >= self.limits.reads:
+            return "reads_used_up" if self.limits.reads >= READS_MAX else "question_reads"
+        answer = yield tool, target, one
+        if answer is None:
+            self.stop = "time"
+            return self.stop
+        self.note(target, answer)
+        return answer
+
+    def listed(self, library: str, member: str) -> bool | None:
+        """Whether a list of this question has the member; None when none can say."""
+        self.looked_for.setdefault(library, set()).add(member)
+        said = None
+        for target in (f"{library}(*)", f"{library}({member}*)"):
+            listing = self.listings.get(target)
+            if listing is not None and member in listing.named:
+                return True
+            if listing is not None and listing.named_all:
+                said = False
+        return said
+
+    def list_wanted(self, library: str, member: str, further: bool) -> str:
+        """The list to ask for before a member of this library is, empty when none is needed: where the
+        search may go on after it, where an earlier name was refused, and where members were missing."""
+        if not self.list_first or library in self.closed or self.listed(library, member) is not None:
+            return ""
+        target = f"{library}(*)"
+        if target in self.listings:
+            target = f"{library}({member}*)" if self.misses.get(library, 0) >= MISSES_MAX else target
+        elif not further and library not in self.doubted:
+            return ""
+        return "" if target in self.listings else target
+
+    def fetch(self, one: Reference, path: tuple[str, ...]) -> Generator[
+            tuple[str, str, Reference], ZosObservation | None, tuple[str, ZosObservation] | None]:
         """Read what one name stands for in its search order. The first library that holds it is the
-        one in use, so the search ends at a library that is not known or could not be asked."""
+        one in use, so the search ends at a library that is not known or gave no answer, and says so
+        where an earlier one may hold the name without this service seeing it."""
         level = len(path) + 1
         base = Entry(_shown(one.written), "not_followed", one.reason, _shown(one.detail), _shown(one.how), one.found_in,
                      one.line, level)
@@ -297,12 +493,14 @@ class _Walk:
             self.enter(base)
             return None
         passed: list[str] = []
+        unchecked: list[str] = []
 
         def ended(state: State, reason: str, name: str, *notes: str) -> None:
-            before = [PASSED.format(names=_some(passed))] if passed and name not in passed else []
+            before = [text.format(names=_some(names)) for text, names in ((PASSED, passed), (UNCHECKED, unchecked))
+                      if names and state not in ("not_found", "not_readable")]
             self.enter(replace(base, name=name, state=state, reason=reason, note=", ".join([*before, *notes])))
 
-        for library in one.libraries:
+        for place, library in enumerate(one.libraries):
             if library is None:
                 ended("not_followed", "order", one.member)
                 return None
@@ -311,20 +509,31 @@ class _Walk:
                 ended("read", "", target)
                 return None
             observation = self.seen.get(target)
-            if observation is None:
-                stop: Stop | None = (
-                    self.stop if self.stop != "finished" else "levels" if level > self.limits.levels
-                    else "reads_used_up" if self.reads >= self.limits.reads else None)
-                if stop is None:
-                    observation = yield target, one
-                    if observation is None:
-                        self.stop = stop = "time"
-                    else:
-                        self.seen[target] = observation
-                        self.note(observation)
-                if observation is None:
-                    ended("not_reached", stop or "time", target)
+            wanted = "" if observation else self.list_wanted(
+                library, one.member, one.open_end or place + 1 < len(one.libraries))
+            if wanted:
+                listing = yield from self.ask(LISTING_TOOL, wanted, one, level)
+                if isinstance(listing, str):
+                    ended("not_reached", listing, target)
                     return None
+                if isinstance(listing, ZosListing) and listing.has_content:
+                    self.listings[wanted] = listing
+                elif listing.code in _NOT_GIVEN:
+                    self.closed.add(library)
+                else:
+                    observation = listing
+            if observation is None:
+                if library in self.closed:
+                    unchecked.append(target)
+                    continue
+                if self.list_first and self.listed(library, one.member) is False:
+                    passed.append(target)
+                    continue
+                answer = yield from self.ask(TOOL, target, one, level)
+                if isinstance(answer, str):
+                    ended("not_reached", answer, target)
+                    return None
+                observation = self.seen[target] = answer
             if observation.has_content:
                 ended("read", "", target, *([PART] if observation.outcome == "truncated" else []))
                 return target, observation
@@ -332,20 +541,21 @@ class _Walk:
             if code not in _NOT_GIVEN:
                 ended("refused" if observation.outcome == "denied" or code in _STOP_CODES else "not_reached", code, target)
                 return None
-            passed.append(target)
-        ended("not_found", observation.code or "" if observation else "", passed[0],
-              *([f"also asked for: {_some(passed[1:])}"] if passed[1:] else []), *([OPEN_END] if one.open_end else []))
+            (passed if code == "not_found" or library in self.readable else unchecked).append(target)
+        asked = [f"{library}({one.member})" for library in one.libraries]
+        ended("not_readable" if unchecked else "not_found", "", asked[0],
+              *([ALSO_ASKED.format(names=_some(asked[1:]))] if asked[1:] else []), *([OPEN_END] if one.open_end else []))
         return None
 
-    def run(self, root: str) -> Generator[tuple[str, Reference], ZosObservation | None]:
+    def run(self, root: str) -> _Asking:
         library, _, member = root.partition("(")
         asked = Reference("", root, "", 0, member.removesuffix(")"), (library,))
         if member:
             found = yield from self.fetch(asked, ())
         else:  # a sequential data set: its one name is the whole of it
-            observation = self.seen.get(root) or (yield root, asked)
+            observation = self.seen.get(root) or (yield TOOL, root, asked)
             if observation is not None and root not in self.seen:
-                self.note(observation)
+                self.note(root, observation)
             self.enter(Entry(root, "read" if observation and observation.has_content else "not_reached",
                              observation.code or "" if observation else "time"))
             found = (root, observation) if observation and observation.has_content else None
@@ -354,20 +564,20 @@ class _Walk:
             self.seen[root] = found[1]
         while self.queue:
             yield from self.through(self.queue.popleft())
-        leftover = next((one.reason for one in self.entries.values() if one.state == "not_reached"
-                         and one.reason in ("reads_used_up", "levels")), None)
-        if self.stop == "finished" and leftover is not None:
-            self.stop = "reads_used_up" if leftover == "reads_used_up" else "levels"
+        if self.stop == "finished":
+            for reason in ("levels", "question_reads", "reads_used_up"):
+                if any(one.state == "not_reached" and one.reason == reason for one in self.entries.values()):
+                    self.stop = reason
 
-    def through(self, one: _Next) -> Generator[tuple[str, Reference], ZosObservation | None]:
+    def through(self, one: _Next) -> _Asking:
         """Every name of one text. An INCLUDE's text goes in at its place; a procedure or another
         member is read at once and gone through after this text is done."""
-        body = self.seen[one.target].body.removesuffix(LIVE_CAP_MARKER).removesuffix(TRUNCATION_SUFFIX)
+        body = _own_text(self.seen[one.target])
         what = one.what if one.what == "procedure" else what_is(one.target, body)
         scope = one.scope or Scope()
         scope.changed = self.changed
         reading = read(body, what, one.target, self.site, scope, one.libraries)
-        brought: tuple[str, str] | None = None
+        brought: Brought | None = None
         paths = {one.target: one.path}
         try:
             while True:
@@ -380,7 +590,7 @@ class _Walk:
                 target, observation = found
                 if reference.how == "INCLUDE":
                     paths[target] = (*path, target)
-                    brought = (target, observation.body)
+                    brought = target, _own_text(observation), observation.outcome != "truncated"
                 elif reference.what == "procedure" or reference.what in ("ieasys", "rexx"):
                     order = tuple(name for name in reference.libraries if name is not None)
                     self.queue.append(_Next(target, (*path, target), reference.what, reference.scope, order))
@@ -391,30 +601,35 @@ class _Walk:
             self.queue.clear()
 
 
-def _step(steps: Generator[tuple[str, Reference], ZosObservation | None], answer: ZosObservation | None,
-          ) -> tuple[str, Reference] | None:
+def _step(steps: _Asking, answer: ZosObservation | None) -> tuple[str, str, Reference] | None:
     try:
         return steps.send(answer)
     except StopIteration:
         return None
 
 
-def refused_among(made: Iterable[ZosObservation]) -> int:
-    """How many names z/OS or the approved list refused among these reads."""
-    return sum(one.code in _REFUSED_CODES for one in made)
-
-
 async def follow(
     root: str, read_one: Callable[[str, str], Awaitable[ZosObservation]], *, site: Site | None = None,
     held: Iterable[ZosObservation] = (), limits: Limits | None = None, more_time: Callable[[], bool] = lambda: True,
-    on_read: Callable[[str, Reference], None] | None = None,
+    on_read: Callable[[str, Reference], None] | None = None, list_first: bool = False,
 ) -> Followed:
-    """Read "root" and the members it uses. "read_one(tool, target)" makes one read with every check
-    of an ordinary one, and is awaited alone; no read starts once "more_time" is false. "held" are the
-    reads made before: none is made again, and the text of one is gone through. "on_read" is told the
-    name and where it stands just before each read. Nothing is repeated after a failure."""
-    limits = limits or Limits()
-    walk = _Walk(site or Site(), limits, {one.target: one for one in held if one.tool == TOOL}, refused=limits.refused_names)
+    """Read "root" and the members it uses. "read_one(tool, target)" makes one read or member list with
+    every check of an ordinary one, and is awaited alone; no read starts once "more_time" is false.
+    "held" are the turn's z/OS calls so far: none is made again, the text of one is gone through, and
+    the names refused among them count. "on_read" is told the name and where it stands just before each
+    read. "list_first": the bridge cannot tell a missing member from one that may not be read, and
+    member lists may be read. Nothing is repeated after a failure."""
+    walk = _Walk(site or Site(), limits or Limits(), {}, list_first=list_first)
+    # The answers with a text first: a name refused in a library that can be read is only missing.
+    for one in sorted(held, key=lambda one: not one.has_content):
+        walk.note(one.target, one)
+        if isinstance(one, ZosListing) and one.has_content:
+            walk.listings[one.target] = one
+        elif one.tool == TOOL:
+            walk.seen[one.target] = one
+    # Of the calls before only the refused names bear on this one: a further one ends it.
+    walk.reads, walk.unanswered, walk.stop = 0, 0, "finished"
+    walk.misses.clear()
     made: list[ZosObservation] = []
     steps = walk.run(root)
     answer: ZosObservation | None = None
@@ -422,12 +637,15 @@ async def follow(
     while (wanted := await asyncio.to_thread(_step, steps, answer)) is not None:
         answer = None
         if more_time():
+            tool, target, reference = wanted
             if on_read is not None:
-                on_read(*wanted)
-            answer = await read_one(TOOL, wanted[0])
+                on_read(target, reference)
+            answer = await read_one(tool, target)
             made.append(answer)
-    return Followed(root, tuple(made), tuple(walk.entries.values()), tuple(dict.fromkeys(walk.changed)), walk.stop,
-                    walk.refused, walk.left_out)
+    return Followed(
+        root, tuple(one.only(walk.looked_for.get(one.target.partition("(")[0], ()))
+                    if isinstance(one, ZosListing) and one.has_content else one for one in made),
+        tuple(walk.entries.values()), tuple(dict.fromkeys(walk.changed)), walk.stop, walk.refused, walk.left_out)
 
 
 def taken(args: Mapping[str, Any] | None) -> tuple[Mapping[str, Any] | None, bool]:

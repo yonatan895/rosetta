@@ -3198,7 +3198,7 @@ included.
 <a id="members-together"></a>
 ### A member with the members it uses
 
-ADR-0017 S31 to S36, proposed 2026-12-23. With `tool_research_follow_enabled` a planner may add
+ADR-0017 S31 to S37, proposed 2026-12-23. With `tool_research_follow_enabled` a planner may add
 `"with_members": true` to one `dataset_read` of a question, in a reply with that one read. The offer
 stands after the tools until it was used. `agent/follow.py` makes the call and owns the texts;
 `agent/member_references.py` says which names stand in a text.
@@ -3208,24 +3208,39 @@ procedure or INCLUDE is looked for among the in-stream ones, then along `JCLLIB 
 map's PROCLIB libraries. LOADxx: the IEASYSxx, IEASYMxx and NUCLSTxx members, along its `PARMLIB`
 statements and `SYS1.PARMLIB`. IEASYSxx: the members of the parameters in its table, along the libraries it was itself found
 through. REXX: `CALL name`, `%name` and `EXEC 'lib(member)'`, the first two only when the site map holds
-the library. Symbols come from `EXEC`, `PROC`, `SET` and, when one system is meant, the
-[site map](deploy.md#site-map), which is used only while guidance is on. A DD override replaces the
-procedure's data set.
+the library. Symbols come from `EXEC`, `PROC`, `SET` and, when one system is meant and the job can have set none of the
+name, the [site map](deploy.md#site-map), which is used only while guidance is on. A DD override, also one an INCLUDE after
+the EXEC brings, replaces the procedure's data set.
 
 **Not followed, and said so:** every other name, with a reason of `NOT_FOLLOWED`: a symbol without a value, a
 library that is not known, a generation or temporary data set, a member the job writes, a load module, a DD that points back.
 Programs, data sets without a member and parameters outside the table get one line each. After an INCLUDE
-that was not read, no symbol set before it is trusted. Each data set of a concatenation is taken by
+that was not read in full, no symbol set before it is trusted, nor a system symbol, nor a DD it may override. Symbols of one
+statement that depend on each other, a symbol inside apostrophes and a job with two JCLLIB statements end a name too. Each data set of a concatenation is taken by
 itself. Names in control members and after `DD *` are not looked for; the map says that too.
 
-**Bounds:** `READS_MAX` (12 members with the first), `LEVELS_MAX` (4), no member twice, one read at a time,
+**Bounds:** `READS_MAX` (12 with the first, member lists counted), `LEVELS_MAX` (4), no member twice, one read at a time,
 none once the stage's time is spent. It ends at the first refused logon, at `REFUSED_NAMES_MAX` (2) and at
-`NO_ANSWERS_MAX` (2). The call counts as one z/OS call. When its first member brings nothing it was an ordinary failed read, and
+`NO_ANSWERS_MAX` (2). The call counts as one z/OS call, and its
+members count under `ZOS_READS_MAX` (20) and `LIVE_READS_MAX` (30) of one question (`answer_tools.py`). When its first member brings nothing it was an ordinary failed read, and
 the argument may be used again.
 A member already read is not read again; its text is followed.
 
 **Each member is an ordinary read** (`_read_one`, then the caller's `read`): group, bridge, audit line, ledger line and
-observation. The planner and the answer model get the map (`Followed.statement`): per name the state, the
+observation.
+
+**Missing or not permitted.** While the bridge has no list of data sets and the turn's catalogue has `member_list`, a library
+after which the search may go on is asked for its member list first. One that gave a list or a member can be read, so what
+it does not hold is `not found` and no refused name. After two such misses in a row in a library whose list was cut, the
+list of the one name is asked for, before the bridge would count a third. The ledger and the prompt keep only the rows looked for.
+Without `member_list` a miss in an unknown library counts as refused.
+
+**What the model got.** `follow.fit` runs once the shares of the answer prompt are known and counts each member's lines in
+its finished block: `read in full`, `read in part (n of m lines)`, or `read but left out for space` when fewer than
+`ROOM_MIN_CHARS` (240) would remain; that block is then dropped. The map of the prompt, the reader's line and the ledger line
+say the same. In a planning prompt the map counts the heads shown there.
+
+The planner and the answer model get the map (`Followed.statement`): per name the state, the
 reason and the member and line it stands in, and the values an EXEC gave in place of a procedure's own.
 After the ledger the answer has one line and the map in a `<details>` block (`Followed.paragraph`). The
 step's span gets `rag.tool_step_members` and `rag.tool_step_follow_stop`.

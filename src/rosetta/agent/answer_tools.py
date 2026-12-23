@@ -37,9 +37,18 @@ from rosetta.agent.answer_research import (
     plan_retry_cap_sync,
     screen_followup_query,
 )
+from rosetta.agent.follow import (
+    LISTING_TOOL,
+    READS_MAX,
+    Followed,
+    Limits,
+    follow,
+    in_heads,
+    site_of,
+    taken,
+)
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
-from rosetta.agent.follow import Followed, Limits, follow, refused_among, site_of, taken
 from rosetta.agent.gitlab_tool import TOOL_LINES as GITLAB_TOOL_LINES
 from rosetta.agent.gitlab_tool import GitLabObservation
 from rosetta.agent.gitlab_tool import cut_short as gitlab_cut_short
@@ -105,6 +114,10 @@ log = logging.getLogger(__name__)
 MAX_PLANNING_CALLS: Final = 12
 MAX_SOURCE_CALLS: Final = 12
 SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 6, "splunk": 4, "gitlab": 6})
+# What one question may read when a member is read with the members it uses, each counted, whatever the
+# Settings allow (ADR-0017 S34): z/OS reads, and live reads of every source together.
+ZOS_READS_MAX: Final = 20
+LIVE_READS_MAX: Final = 30
 # Model-written manuals searches, counted apart from source calls. The hits they add are
 # bounded by research mode's own packed cap, the Setting `research_max_packed_excerpts`
 # (ADR-0013 D4).
@@ -495,7 +508,7 @@ class ToolLedger:
             + (
                 call.ledger_line(next(packed))
                 if isinstance(call, ManualsSearch)
-                else call.ledger_line(next(cuts, 0) if call.has_content else 0)
+                else self._read_line(call, next(cuts, 0) if call.has_content else 0)
             )
             for index, call in enumerate(
                 _in_call_order(self.observations, self.searches), start=1
@@ -511,6 +524,9 @@ class ToolLedger:
         if not lines:
             return named[0] if named else None
         return "\n\n".join(["\n".join([LEDGER_HEADER, *lines]) if called else lines[0], *named])
+
+    def _read_line(self, made: Observation, omitted: int) -> str:
+        return made.ledger_line(omitted) if self.followed is None else self.followed.ledger_line(made, omitted)
 
     def facts(self, omitted: Sequence[int] = ()) -> list[dict[str, Any]]:
         """The response's `observations`: ids, times and counts only."""
@@ -1160,6 +1176,8 @@ async def run_tool_research(
     # Requests refused before anything was sent, which only the total counts (the guidance key).
     unsent = sum(1 for obs in observations if guide is not None and guide.unsent(obs))
     calls["zos"] = len(observations) - unsent
+    # Members (and member lists) read beyond the one call they were counted as.
+    members_read = 0
     asked: set[tuple[str, str]] = {("dataset_read", obs.target) for obs in observations}
     searched_keys: set[str] = {normalize_query(text) for text in searched}
     seen_ids: set[str] = {hit.chunk_id for hit in held}
@@ -1186,7 +1204,9 @@ async def run_tool_research(
             return "packed_cap" if _room() <= 0 else None
         reads_ahead = sum(count for name, count in ahead.items() if SOURCES[name].lane == "read")
         if (calls[source] + ahead.get(source, 0) >= ceilings[source]
-                or sum(calls.values()) + unsent + reads_ahead >= MAX_SOURCE_CALLS):
+                or sum(calls.values()) + unsent + reads_ahead >= MAX_SOURCE_CALLS
+                or source == "zos" and calls["zos"] + members_read + ahead.get("zos", 0) >= ZOS_READS_MAX
+                or sum(calls.values()) + unsent + members_read + reads_ahead >= LIVE_READS_MAX):
             return "source_call_limit"
         return None
 
@@ -1283,11 +1303,13 @@ async def run_tool_research(
         async def one_read(tool: str, target: str) -> ZosObservation:
             return cast(ZosObservation, await _read_one(_Read(tool, target, "zos", 0), step, False, None))
 
-        zos = [obs for obs in observations if isinstance(obs, ZosObservation)]
         return await follow(
-            root.target, one_read, held=zos, more_time=lambda: _left() > 0,
+            root.target, one_read, held=[obs for obs in observations if isinstance(obs, ZosObservation)],
+            more_time=lambda: _left() > 0,
             site=site_of(guide.map, guide.systems(), root.target) if guide is not None else None,
-            limits=Limits(refused_names=refused_among(zos)))
+            limits=Limits(min(READS_MAX, ZOS_READS_MAX - calls["zos"] - members_read,
+                              LIVE_READS_MAX - sum(calls.values()) - unsent - members_read)),
+            list_first=LISTING_TOOL in catalogue and settings.zos_names_unlisted("datasets"))
 
     lanes: Mapping[str, Callable[[_Read, int, bool, int | None], Awaitable[Observation | _Searched]]] = {
         "read": _read_one, "search": _search_one,
@@ -1417,7 +1439,8 @@ async def run_tool_research(
         if may_follow and followed is None and FOLLOW_TOOL in offered:
             site_section = "\n\n".join(filter(None, (FOLLOW_OFFER, site_section)))
         if followed is not None:
-            corrections = "\n\n".join(filter(None, (_neutralize(followed.statement()), corrections)))
+            here = in_heads(followed, observations, PLAN_OBSERVATION_CHARS, _neutralize)
+            corrections = "\n\n".join(filter(None, (_neutralize(here.statement()), corrections)))
         candidates = [
             build_plan_messages(
                 searched=searched, catalogue=offered, observations=observations, hits=held,
@@ -1573,12 +1596,13 @@ async def run_tool_research(
             in_a_row = False
 
             if with_members:
-                # Counted as one z/OS call; its own bound holds the reads of members (follow.READS_MAX).
+                # Counted as one z/OS call; its own bound and the question's hold the reads of members.
                 notes.started("read")
                 result_map = await _follow(admitted[0], step)
                 notes.ended()
                 last_called = (FOLLOW_TOOL,)
-                asked.update((obs.tool, obs.target) for obs in result_map.observations)
+                asked.update((obs.tool, obs.target) for obs in result_map.observations if obs.tool == FOLLOW_TOOL)
+                members_read += max(0, len(result_map.observations) - 1)
                 observations.extend(result_map.observations)
                 if result_map.observations and guide is not None and guide.unsent(result_map.observations[0]):
                     unsent += 1

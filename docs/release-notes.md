@@ -3461,11 +3461,13 @@ Nothing is removed from the extension surface.
   tool research with `dataset_read` listed.
 - With `true`, a question about a job no longer takes one planning step for each member. The agent's code follows the names in
   the JCL: procedures, INCLUDE and control members; also the members a LOADxx or IEASYSxx names, and REXX calls.
-- The answer shows one line, such as "Read PAYD010 and 8 members it uses. 1 not found: PROD.INCLUDE(PAYOLD).", and under it a list
-  that opens: each name, whether it was read, why not, and the member and line where it stands.
+- The answer shows one line, such as "Read PAYD010 and 8 members it uses, all in full. 1 not found: PROD.INCLUDE(PAYOLD).", and under it a list
+  that opens: each name, whether the model got it in full, in part or not at all, why not, and the member and line where it stands.
 - A name with a symbol that has no known value, or in a library that is not known, is listed and never guessed.
-- **What it costs z/OS:** at most 12 reads for each such call, one after another, once a question. Every read is checked and
-  logged like any other. Set `ZOS_FTP_MAX_SESSIONS` with it, for example to 2.
+- **What it costs z/OS:** at most 12 reads for each such call, one after another, once a question. With them counted, one question never
+  makes more than 20 z/OS reads and 30 live reads in all. Every read is checked and logged like any other. Set `ZOS_FTP_MAX_SESSIONS` with it, for example to 2.
+- Where the security product decides what may be read, list `member_list` too: a job whose procedures stand in a later library is then
+  followed, and a member that is only missing is not held against the person.
 - To try it: set the key to `true`, deploy, and ask which control members a job uses
   ([deploy](deploy.md#tool-research-follow)). It works better with a site map.
 - To go back, take the key out and deploy.

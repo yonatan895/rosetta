@@ -4653,7 +4653,7 @@ def test_a_member_with_the_members_it_uses_is_as_many_ordinary_reads(following, 
     assert final["tool_research"] == {"stop_reason": "model_done", "steps": 2, "source_calls": 5, "searches": 0}
     ledger, line, details = text.split("\n\n")[:3]
     assert ledger.startswith(f"{_TOOL_HEADER}\n{_read_line(1, _JOB)}\n{_read_line(2, read[1])}\n3. z/OS read of SYS1.SECRET")
-    assert line == ("Read PAYD010 and 2 members it uses. 1 not found: USER.JCL(PAYGONE). 1 refused: SYS1.SECRET(KEYS).")
+    assert line == ("Read PAYD010 and 2 members it uses, all in full. 1 not found: USER.JCL(PAYGONE). 1 refused: SYS1.SECRET(KEYS).")
     assert details.startswith("<details>\n<summary>What PAYD010 uses")
     shown = f"- SYS1.SECRET(KEYS): refused (the target is not on the approved list); DD S1.A in {_JOB} line 4"
     answer = _final_prompt(following, True)[-1].content
@@ -4674,23 +4674,104 @@ def test_a_refused_logon_is_tried_once_in_a_question(following, logons_good, log
     assert following.ftp.logons == logons and says in text
 
 
-def test_where_the_security_product_decides_a_follow_stops_at_two_refused_names(following, monkeypatch):
-    """The member the question names was read before the first plan: its text is followed, not read
-    again. The member that comes after the second refusal is stated and never asked for."""
+def test_where_the_security_product_decides_only_real_refusals_stop_a_follow(following, monkeypatch):
+    """The bridge has one answer for a member that is missing and one that may not be read. A library
+    before the last of a search is asked for its member list, one logon, so the two procedures that
+    stand in the third library are found and no name is held against the person. The two libraries
+    that do refuse are two refused names, which end the call. The member the question names was read
+    before the first plan: it is followed, not read again."""
     import ftplib
 
+    from rosetta.mcp import refused_names
+
+    libraries = ("USER.JCL", "USER.LIB1", "USER.LIB2", "USER.PROCLIB")
+    refused = ("SYS1.SECRET", "SYS1.OTHER")
+    following.ftp.files["'USER.JCL(PAYD010)'"] = (
+        b"//PAYD010 JOB 1\n// JCLLIB ORDER=(USER.LIB1,USER.LIB2,USER.PROCLIB)\n//S1 EXEC PAYPROC\n//S2 EXEC PAYTWO\n"
+        b"//A DD DISP=SHR,DSN=USER.JCL(PAYGONE)\n//B DD DISP=SHR,DSN=SYS1.SECRET(KEYS)\n"
+        b"//C DD DISP=SHR,DSN=SYS1.OTHER(KEYS)\n")
+    following.ftp.files["'USER.PROCLIB(PAYTWO)'"] = b"//PAYTWO PROC\n"
     following.ftp.lists = {f"'{name}'": [_LIST_ENTRY[0], _LIST_ENTRY[1].replace("USER.JCL", name)]
-                           for name in ("USER.JCL", "USER.PROCLIB")}
-    following.ftp.lists["'SYS1.SECRET'"] = ftplib.error_perm("550 refused")
-    following.bridge(library_allowlist=(), security_product_decides=("datasets",))
+                           for name in (*libraries, *refused)}
+    following.ftp.lists |= {f"'{name}'": ftplib.error_perm("550 refused") for name in refused}
+    following.ftp.lists |= {
+        "'USER.LIB1(*)'": [_LIST_ROWS[0], _LIST_ROWS[1]], "'USER.LIB2(*)'": ftplib.error_perm("550 No members found."),
+        "'USER.PROCLIB(*)'": [_LIST_ROWS[0], *(f"{name:<8}{_LIST_ROWS[1][8:]}" for name in ("PAYPROC", "PAYTWO"))]}
+    charged = []
+    settle = refused_names.RefusedNames.settle
+    monkeypatch.setattr(refused_names.RefusedNames, "settle", lambda self, name, charge, **kw: (
+        settle(self, name, charge, **kw), charged.append(len(self._charged)))[0])
+    following.bridge(library_allowlist=(), security_product_decides=("datasets",),
+                     enabled_tools=("dataset_read", "member_list"))
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_security_product_decides", "datasets")
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", "dataset_read,member_list")
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", "member_list"))
     following.plan(_WITH_MEMBERS)
     text, final = _ask(following, f"What does {_JOB} set for IEA500I?", True, tool_research=True)
     assert [(o["target"], o["code"]) for o in final["observations"]] == [
-        (_JOB, None), ("USER.PROCLIB(PAYPROC)", None), ("SYS1.SECRET(KEYS)", "not_readable"),
-        ("USER.JCL(PAYGONE)", "not_readable")]
-    assert _retrs(following).count(f"RETR '{_JOB}'") == 1
-    assert ("1 not reached: USER.JCL(PAYCTL). Not everything was followed: two names were refused.") in text
+        (_JOB, None), ("USER.LIB1(*)", "row_cap"), ("USER.LIB2(*)", None), ("USER.PROCLIB(*)", None),
+        ("USER.PROCLIB(PAYPROC)", None), ("USER.PROCLIB(PAYTWO)", None), ("USER.JCL(PAYGONE)", "not_readable"),
+        ("SYS1.SECRET(KEYS)", "not_readable"), ("SYS1.OTHER(KEYS)", "not_readable")]
+    assert following.ftp.logons == 9 and charged[-3:] == [0, 1, 2]
+    assert "1 not found: USER.JCL(PAYGONE). 2 not found, or may not be read: SYS1.SECRET(KEYS), SYS1.OTHER(KEYS)." in text
+    assert "1 not reached: USER.JCL(PAYCTL). Not everything was followed: two names were refused." in text
+
+
+@pytest.mark.parametrize(("window", "job_chars", "member_chars", "whole", "none"), [
+    (32768, 15_200, 13_600, 0, 11), (32768, 1_150, 680, 5, 5), (131072, 15_200, 13_600, 1, 9), (131072, 1_150, 680, 11, 0),
+])
+def test_the_map_says_read_only_of_text_the_model_got(following, monkeypatch, window, job_chars, member_chars, whole, none):
+    names = [f"USER.JCL(PAYC{n:02})" for n in range(11)]
+
+    def text(name, chars, first=""):
+        body = first + "".join(f"//* {name} LINE {n:04} OF THE TEXT\n" for n in range(400))
+        return body[: body.rfind("\n", 0, chars) + 1]
+    job = "//PAYD010 JOB 1\n//S1 EXEC PGM=X\n" + "".join(f"//D{n} DD DISP=SHR,DSN={name}\n" for n, name in enumerate(names))
+    texts = {_JOB: text("PAYD010", job_chars, job), **{name: text(name, member_chars) for name in names}}
+    following.ftp.files = {f"'{name}'": body.encode() for name, body in texts.items()}
+    monkeypatch.setattr(app_mod.settings, "llm_max_model_len", window)
+    following.plan(_WITH_MEMBERS, '{"done": true}')
+    shown, _ = _ask(following, "What is IEA500I?", True, tool_research=True)
+    answer = _final_prompt(following, True)[-1].content
+    states = {}
+    for name in names:
+        lines = texts[name].splitlines()
+        got = sum(line in answer.split("\n") for line in lines)
+        states[name] = ("in full" if got == len(lines) else f"in part ({got} of {len(lines)} lines)" if got
+                        else "but left out for space")
+        assert f"- {name}: read {states[name]}; DD " in answer and f"- {name}: read {states[name]}; DD " in shown
+        assert (f"{name} not used" in shown) == (got == 0) == (f"target={name}" not in answer)
+    counted = [sum(word in state for state in states.values()) for word in ("in full", "left out")]
+    assert counted == [whole, none]
+    part = 11 - whole - none
+    assert ("Read PAYD010 and 11 members it uses" + (", all in full." if whole == 11 else ": " + ", ".join(filter(None, (
+        f"{whole} in full" if whole else "", f"{part} in part" if part else "", f"{none} left out for space (")))))  in shown
+
+
+@pytest.mark.parametrize("own_limit", ["ZOS_READS_MAX", "LIVE_READS_MAX"])
+def test_a_question_never_reads_more_than_its_sum_with_the_members_counted(following, monkeypatch, own_limit):
+    """Whatever a site allows for ordinary calls: after 14 of them a follow has room for 6 reads and not
+    for its own 12, says so, and no z/OS read comes after it."""
+    from rosetta.agent import answer_tools
+
+    assert (answer_tools.ZOS_READS_MAX, answer_tools.LIVE_READS_MAX) == (20, 30)
+    monkeypatch.setattr(answer_tools, "ZOS_READS_MAX", 99)
+    monkeypatch.setattr(answer_tools, "LIVE_READS_MAX", 99)
+    monkeypatch.setattr(answer_tools, own_limit, 20)
+    monkeypatch.setattr(answer_tools, "MAX_SOURCE_CALLS", 30)
+    monkeypatch.setattr(answer_tools, "SOURCE_CALL_CEILINGS", {"zos": 20, "splunk": 4, "gitlab": 6})
+    monkeypatch.setattr(app_mod.settings, "tool_research_max_zos_calls", 20)
+    monkeypatch.setattr(app_mod.settings, "tool_research_reads_per_step", 7)
+    names = [f"USER.JCL(M{n:02})" for n in range(25)]
+    following.ftp.files = {f"'{name}'": b"X\n" for name in names}
+    following.ftp.files[f"'{_JOB}'"] = ("//S1 EXEC PGM=X\n" + "".join(
+        f"//D DD DISP=SHR,DSN={name}\n" for name in names[14:])).encode()
+    following.plan(*(json.dumps({"reads": [json.loads(_tool_ask(name)) for name in names[at : at + 7]]}) for at in (0, 7)),
+                   _WITH_MEMBERS, _tool_ask(names[24]))
+    text, final = _ask(following, "What is IEA500I?", True, tool_research=True)
+    assert (len(_retrs(following)), final["tool_research"]["source_calls"]) == (20, 20)
+    assert final["tool_research"]["stop_reason"] == "source_call_limit"
+    assert "Not everything was followed: the limit of live reads for one question was reached." in text
 
 
 def test_access_withdrawn_during_a_follow_ends_it(following, monkeypatch):

@@ -5,29 +5,35 @@ against the real bridge app is in tests/test_chat_api.py."""
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 import pytest
 
 from rosetta import site_map
 from rosetta.agent import follow, member_references
-from rosetta.agent.live_state import _OUTCOMES, ZosObservation
+from rosetta.agent.live_state import _OUTCOMES, ZosListing, ZosObservation
+from rosetta.agent.prompt_frames import neutralize_frames
 
 JOB = "PROD.JCL(PAYD010)"
-SITE = member_references.Site({"SYSNAME": "PRDA"}, ("SYS2.PROCLIB",), (("SYS2.EXEC", "SYS1.EXEC"),))
+SITE = member_references.Site({"SYSNAME": "PRDA", "ENV": "SYSENV"}, ("SYS2.PROCLIB",), (("SYS2.EXEC", "SYS1.EXEC"),))
 
 
 def _run(there, root=JOB, *, site=None, **kwargs):
     """(the names read, the result): a member of "there" has that text, or that code; any other
-    is not found."""
+    is not found. A library's list is there as "LIB(*)" with its members, or a code."""
     sent, open_reads = [], []
 
     async def read_one(tool, target):
-        assert tool == "dataset_read" and not open_reads  # one at a time
+        assert (tool == "member_list") == target.endswith("*)") and not open_reads  # one at a time
         open_reads.append(target)
         await asyncio.sleep(0)
         open_reads.pop()
         sent.append(target)
-        text = there.get(target, "not_found")
+        text = there.get(target, there.get("*", "not_found"))
+        if isinstance(text, tuple):
+            rows = [f"{name:<8}  no statistics" for name in text if name != "MORE"]
+            return ZosListing(target, "complete", body="\n".join(rows), members=len(text), named=frozenset(text),
+                              named_all="MORE" not in text)
         code = text if text in _OUTCOMES else None
         return ZosObservation(target, _OUTCOMES[code][0] if code else "complete", code, body="" if code else text)
 
@@ -115,10 +121,79 @@ def test_a_name_that_is_not_followed_is_listed_with_its_reason_and_never_read(st
     assert follow.NOT_FOLLOWED[reason].partition("{")[0] in result.map_text() or reason in follow.BY_RULE
 
 
+_LIB = "// JCLLIB ORDER=(PROD.A,PROD.B)\n"
+_DD = "//D DD DISP=SHR,DSN="
+_STEP = "//S EXEC PGM=X\n"
+_READS_M = f"//P1 EXEC PGM=X\n{_DD}&A..CNTL(M)\n"
+
+
+@pytest.mark.parametrize(("job", "members", "sent", "last"), [
+    # The job's own procedure comes before every library, whatever way it is named.
+    (f"{_LIB}//P PROC\n{_STEP}{_DD}ONE.CNTL(M)\n// PEND\n// SET N=P\n//S EXEC PROC=&N\n", {"PROD.A(P)": "x"},
+     ["ONE.CNTL(M)"], ("ONE.CNTL(M)", "read", "")),
+    (f"{_LIB}//P PROC\n{_STEP}{_DD}ONE.CNTL(M)\n// PEND\n//S EXEC PROC='P'\n", {"PROD.A(P)": "x"},
+     ["ONE.CNTL(M)"], ("ONE.CNTL(M)", "read", "")),
+    # A system symbol holds only where the job can have set none of its name.
+    (f"{_STEP}{_DD}&ENV..CNTL(M)\n", {}, ["SYSENV.CNTL(M)"], ("SYSENV.CNTL(M)", "read", "")),
+    (f"{_LIB}// INCLUDE MEMBER=I\n{_STEP}{_DD}&ENV..CNTL(M)\n", {"PROD.A(I)": "denied"}, ["PROD.A(I)"],
+     ("&ENV..CNTL(M)", "not_followed", "include")),
+    # Symbols of one statement get their values at the same time: none depends on another.
+    (f"{_LIB}// SET H=JOB\n//S EXEC P\n", {"PROD.A(P)": f"// PROC H=DEF,L=&H..CNTL\n{_STEP}{_DD}&L(M)\n"},
+     ["PROD.A(P)"], ("&L(M)", "not_followed", "same")),
+    (f"// SET A=TWO,B=&A..CNTL\n{_STEP}{_DD}&B(M)\n", {}, [], ("&B(M)", "not_followed", "same")),
+    (f"{_LIB}// SET A=ONE\n//S EXEC P,A=TWO,B=&A\n", {"PROD.A(P)": f"{_STEP}{_DD}&B..CNTL(M)\n"}, ["PROD.A(P)"],
+     ("&B..CNTL(M)", "not_followed", "same")),
+    # Of a symbol given twice the first text holds on EXEC and PROC, the last on SET.
+    (f"{_LIB}//S EXEC P,A=ONE,A=TWO\n", {"PROD.A(P)": _READS_M}, ["PROD.A(P)", "ONE.CNTL(M)"], ("ONE.CNTL(M)", "read", "")),
+    (f"{_LIB}//S EXEC P\n", {"PROD.A(P)": f"// PROC A=ONE,A=TWO\n{_READS_M}"}, ["PROD.A(P)", "ONE.CNTL(M)"],
+     ("ONE.CNTL(M)", "read", "")),
+    (f"// SET A=ONE,A=TWO\n{_READS_M}", {}, ["TWO.CNTL(M)"], ("TWO.CNTL(M)", "read", "")),
+    # A nested procedure: the value of the outer EXEC, but the inner procedure's own default before it.
+    (f"{_LIB}//S EXEC P,A=ONE\n", {"PROD.A(P)": "//T EXEC Q\n", "PROD.A(Q)": _READS_M},
+     ["PROD.A(P)", "PROD.A(Q)", "ONE.CNTL(M)"], ("ONE.CNTL(M)", "read", "")),
+    (f"{_LIB}//S EXEC P,A=ONE\n", {"PROD.A(P)": "//T EXEC Q\n", "PROD.A(Q)": f"// PROC A=DEF\n{_READS_M}"},
+     ["PROD.A(P)", "PROD.A(Q)", "DEF.CNTL(M)"], ("DEF.CNTL(M)", "read", "")),
+    # A SET inside a procedure ends with it.
+    (f"{_LIB}// SET A=ONE\n//S EXEC P\n{_READS_M}", {"PROD.A(P)": "// SET A=TWO\n"}, ["PROD.A(P)", "ONE.CNTL(M)"],
+     ("ONE.CNTL(M)", "read", "")),
+    # Two values of one symbol in a procedure: not decided.
+    (f"{_LIB}//S EXEC P,A=ONE\n", {"PROD.A(P)": f"// SET A=TWO\n{_READS_M}"}, ["PROD.A(P)"],
+     ("&A..CNTL(M)", "not_followed", "two_values")),
+    # An override reaches the steps of the procedure its EXEC names, one level down only; the job's own
+    # procedure calling another is gone through with the statements that stand after its EXEC.
+    (f"{_LIB}//P PROC\n//T EXEC Q\n//P1.D DD DSN=NEW.CNTL(M)\n// PEND\n//S EXEC P\n//P1.D DD DSN=JOB.CNTL(M)\n",
+     {"PROD.A(Q)": f"// SET A=OLD\n{_READS_M}"}, ["JOB.CNTL(M)", "PROD.A(Q)", "NEW.CNTL(M)"],
+     ("&A..CNTL(M)", "not_followed", "replaced")),
+    # The override of an INCLUDE after the EXEC counts; of one that was not read nothing is known.
+    (f"{_LIB}//S EXEC P\n// INCLUDE MEMBER=I\n", {"PROD.A(P)": f"// SET A=OLD\n{_READS_M}", "PROD.A(I)": f"//P1.{_DD[2:]}NEW.CNTL(M)\n"},
+     ["PROD.A(P)", "PROD.A(I)", "NEW.CNTL(M)"], ("&A..CNTL(M)", "not_followed", "replaced")),
+    (f"{_LIB}//S EXEC P\n// INCLUDE MEMBER=I\n", {"PROD.A(P)": f"// SET A=OLD\n{_READS_M}", "PROD.A(I)": "denied"},
+     ["PROD.A(P)", "PROD.A(I)"], ("&A..CNTL(M)", "not_followed", "include_dd")),
+    # An INCLUDE sets a symbol for the statements after it, in either arm of an IF, for neither is skipped.
+    (f"{_LIB}// SET A=ONE\n// IF RC=0 THEN\n// INCLUDE MEMBER=I\n// ELSE\n{_READS_M}// ENDIF\n", {"PROD.A(I)": "// SET A=TWO\n"},
+     ["PROD.A(I)", "TWO.CNTL(M)"], ("TWO.CNTL(M)", "read", "")),
+    # Inside apostrophes a DSN= or SET value is not filled in; an empty value is a value.
+    (f"// SET A=ONE\n{_STEP}{_DD}'&A..CNTL(M)'\n", {}, [], ("'&A..CNTL(M)'", "not_followed", "quoted")),
+    (f"{_LIB}//S EXEC P,A=\n", {"PROD.A(P)": f"// PROC A=OLD\n{_STEP}{_DD}X&A..CNTL(M)\n"}, ["PROD.A(P)", "X.CNTL(M)"],
+     ("X.CNTL(M)", "read", "")),
+    # The first library that has the name; with two JCLLIB statements the order is not known.
+    (f"{_LIB}//S EXEC P\n", {"PROD.A(P)": "x", "PROD.B(P)": "x"}, ["PROD.A(P)"], ("PROD.A(P)", "read", "")),
+    (f"{_LIB}// JCLLIB ORDER=PROD.C\n//S EXEC P\n", {}, [], ("P", "not_followed", "order")),
+], ids=["own-by-symbol", "own-quoted", "system-symbol", "system-symbol-lost-include", "same-proc", "same-set", "same-exec",
+        "twice-exec", "twice-proc", "twice-set", "nested-exec-value", "nested-default", "set-ends", "two-values", "override-nested",
+        "include-override", "include-override-lost", "if-include-set", "quoted", "null-value", "two-libraries", "two-jcllibs"])
+def test_a_name_is_what_the_jcl_rules_make_of_it_or_is_not_followed(job, members, sent, last):
+    """MVS JCL Reference, "Procedures and symbols": a name that is read is the one the job uses."""
+    made, result = _run({JOB: "//J JOB 1\n" + job, "*": "x", **members}, site=SITE)
+    assert made[1:] == sent
+    assert last in [entry[:3] for entry in _map(result) if entry[2] not in follow.BY_RULE]
+    assert not {e.name for e in result.of("read")} - {JOB, *sent}
+
+
 def test_a_loop_of_includes_ends_and_no_member_is_read_twice():
     def text(name):
-        return f"// JCLLIB ORDER=PROD.INC\n// INCLUDE MEMBER={name}\n//S DD DISP=SHR,DSN=PROD.CNTL(ONE)\n"
-    sent, result = _run({JOB: text("A"), "PROD.INC(A)": text("B"), "PROD.INC(B)": text("A"), "PROD.CNTL(ONE)": "x"})
+        return f"// INCLUDE MEMBER={name}\n//S DD DISP=SHR,DSN=PROD.CNTL(ONE)\n"
+    sent, result = _run({JOB: "// JCLLIB ORDER=PROD.INC\n" + text("A"), "PROD.INC(A)": text("B"), "PROD.INC(B)": text("A"), "PROD.CNTL(ONE)": "x"})
     assert sent == [JOB, "PROD.INC(A)", "PROD.INC(B)", "PROD.CNTL(ONE)"] and result.stop == "finished"
     assert next(e.places for e in result.entries if e.name == "PROD.CNTL(ONE)") == 3
 
@@ -131,7 +206,9 @@ def test_forty_references_end_at_twelve_reads_and_the_rest_are_listed():
         (f"PROD.CNTL(M{n})", "not_reached", "reads_used_up", "PAYD010", n + 2) for n in range(11, 40)]
     assert result.paragraph().startswith(
         "Read PAYD010 and 11 members it uses. 29 not reached: PROD.CNTL(M11), PROD.CNTL(M12), PROD.CNTL(M13) and 26 "
-        "more. Not everything was followed: the limit of members for one request was reached.\n\n<details>\n")
+        "more. Not everything was followed: the limit of reads for one request was reached.\n\n<details>\n")
+    sent, result = _run({JOB: "//S EXEC PGM=X\n" + job, "*": "x"}, limits=follow.Limits(3))
+    assert len(sent) == 3 and "Not everything was followed: the limit of live reads for one question was reached." in result.paragraph()
 
 
 def test_the_fifth_level_is_listed_and_not_read():
@@ -173,10 +250,80 @@ def test_a_library_that_may_hold_the_name_ends_the_search_and_the_open_end_is_sa
     assert sent == [JOB] and _map(result)[-1][1:3] == ("not_followed", "order")
     sent, result = _run({JOB: job.format("PROD.A,PROD.B"), "PROD.A(PAYPROC)": "denied", **there})
     assert sent[1:] == ["PROD.A(PAYPROC)"] and _map(result)[-1][1:3] == ("refused", "denied")
+    # Where z/OS does not tell "missing" from "may not be read", the later member is read and says so.
+    sent, result = _run({JOB: job.format("PROD.A,PROD.B"), "PROD.A(PAYPROC)": "not_readable", **there})
+    assert sent[1:] == ["PROD.A(PAYPROC)", "PROD.B(PAYPROC)"]
+    assert ("- PROD.B(PAYPROC): read (PROD.A(PAYPROC) could not be checked, so the job may use a member there); "
+            f"EXEC in {JOB} line 2") in result.map_text()
     sent, result = _run({JOB: job.format("PROD.A")})
     assert follow.OPEN_END in result.map_text()
     sent, result = _run({JOB: job.format("PROD.A")}, site=SITE)
     assert sent[1:] == ["PROD.A(PAYPROC)", "SYS2.PROCLIB(PAYPROC)"] and follow.OPEN_END not in result.map_text()
+
+
+def _calls(*names):
+    return "// JCLLIB ORDER=(PROD.A,PROD.B,PROD.C)\n" + "".join(f"//S EXEC {name}\n" for name in names)
+
+
+@pytest.mark.parametrize(("job", "there", "sent", "refused", "stop"), [
+    # One list for each library the search may go on after, whatever the number of procedures.
+    (_calls("P", "Q", "R"), {"PROD.A(*)": ("X",), "PROD.B(*)": (), "PROD.C(*)": ("P", "Q"), "PROD.C(P)": "x", "PROD.C(Q)": "x"},
+     ["PROD.A(*)", "PROD.B(*)", "PROD.C(*)", "PROD.C(P)", "PROD.C(Q)"], 0, "finished"),
+    # A library that refuses its list is one refused name, and is not asked again; two end the call.
+    (_calls("P", "Q"), {"PROD.B(*)": ("P", "Q"), "PROD.B(P)": "x", "PROD.B(Q)": "x"},
+     ["PROD.A(*)", "PROD.B(*)", "PROD.B(P)", "PROD.B(Q)"], 1, "finished"),
+    (_calls("P", "Q"), {"PROD.C(P)": "x"}, ["PROD.A(*)", "PROD.B(*)"], 2, "refused_names"),
+    # A list that was cut shows that the library can be read; after two missing members in a row the
+    # list of one name is asked for, before the bridge counts a third.
+    (_calls("P", "Q", "R").replace(",PROD.B,PROD.C", ",PROD.B"),
+     {"PROD.A(*)": ("X", "MORE"), "PROD.A(R*)": (), "PROD.B(*)": ("P", "Q", "R"), "PROD.B(P)": "x",
+      "PROD.B(Q)": "x", "PROD.B(R)": "x"},
+     ["PROD.A(*)", "PROD.A(P)", "PROD.B(*)", "PROD.B(P)", "PROD.A(Q)", "PROD.B(Q)", "PROD.A(R*)", "PROD.B(R)"], 0, "finished"),
+    # One library only: a list is asked for once a name in it was refused, and takes the refusal back.
+    (f"{_STEP}{_DD}PROD.X(M)\n{_DD}PROD.X(N)\n{_DD}PROD.X(O)\n", {"PROD.X(*)": ("O",), "PROD.X(O)": "x"},
+     ["PROD.X(M)", "PROD.X(*)", "PROD.X(O)"], 0, "finished"),
+], ids=["lists", "one-refused", "two-refused", "list-cut", "one-library"])
+def test_a_missing_member_is_no_refused_name_where_the_library_can_be_read(job, there, sent, refused, stop):
+    made, result = _run({JOB: job, "*": "not_readable", **there}, list_first=True)
+    assert (made[1:], result.refused_names, result.stop) == (sent, refused, stop)
+    assert {e.name for e in result.of("read")} == {JOB} | {name for name in sent if "*" not in name and there.get(name)}
+
+
+def test_a_list_or_text_of_the_question_shows_that_a_library_can_be_read():
+    """Also without lists of its own; and the reader is given only the rows that were looked for."""
+    job = f"{_STEP}{_DD}PROD.X(M)\n{_DD}PROD.X(N)\n{_DD}PROD.X(O)\n"
+    held = [ZosObservation("PROD.X(M)", "unavailable", "not_readable"), ZosObservation("PROD.X(Z)", "complete", body="x")]
+    made, result = _run({JOB: job, "*": "not_readable", "PROD.X(O)": "x"}, held=held)
+    assert (made[1:], result.refused_names, result.stop) == (["PROD.X(N)", "PROD.X(O)"], 0, "finished")
+    assert "2 not found: PROD.X(M), PROD.X(N)." in result.paragraph()
+    _, result = _run({JOB: _calls("P"), "PROD.A(*)": ("X", "P"), "PROD.A(P)": "x"}, list_first=True)
+    listing = result.observations[1]
+    assert (listing.target, listing.outcome, listing.body.count("\n")) == ("PROD.A(*)", "truncated", 1)
+    assert listing.body.startswith("P ") and "Members not shown: 1." in listing.body
+
+
+def test_the_map_and_the_line_say_how_much_of_each_member_the_model_got():
+    lines = "".join(f"//* LINE {n:03} {'X' * 50}\n" for n in range(20))
+    job = f"{_STEP}{_DD}A.C(FULL)\n{_DD}A.C(PART)\n{_DD}A.C(NONE)\n{_DD}A.C(CUT)\n"
+    _, result = _run({JOB: job, "A.C(FULL)": lines, "A.C(PART)": lines, "A.C(NONE)": lines, "A.C(CUT)": lines})
+    reads = [replace(one, outcome="truncated", code="byte_cap") if "CUT" in one.target else one for one in result.observations]
+    cuts = [0, 0, len(lines) - 10 * 66, len(lines) - 5, 0]
+    blocks = [one.prompt_block(10**6)[0].replace(lines, lines[: len(lines) - cut]) for one, cut in zip(reads, cuts, strict=True)]
+    fitted, kept, omitted = follow.fit(result, reads, blocks, cuts)
+    assert kept == [blocks[0], blocks[1], blocks[2], blocks[4]] and omitted == [0, 0, cuts[2], len(lines), 0]
+    text = fitted.map_text()
+    for said in ("A.C(FULL): read in full;", "A.C(PART): read in part (10 of 20 lines);",
+                 "A.C(NONE): read but left out for space;", "A.C(CUT): read in part (20 of more than 20 lines)"):
+        assert f"- {said}" in text
+    assert fitted.paragraph().startswith(
+        "Read PAYD010 and 4 members it uses: 1 in full, 2 in part, 1 left out for space (A.C(NONE)).\n")
+    assert fitted.ledger_line(reads[3], omitted[3]) == (
+        "z/OS read of A.C(NONE) not used, outcome: complete: its text was left out for space.")
+    assert fitted.ledger_line(reads[2], omitted[2]) == reads[2].ledger_line(omitted[2])
+    # The lines are counted in the prompt's own text, whichever of them were chosen.
+    chosen = "a header\n[lines in all: 20]\n" + lines.split("\n")[3] + "\n[not shown]\n" + lines.split("\n")[19]
+    assert follow.shown_in(reads[1], chosen, neutralize_frames) == follow.Shown(2, 20)
+    assert len(follow.longest(result).statement()) >= len(fitted.statement())
 
 
 def test_system_members_and_rexx_are_followed_where_the_library_is_known():
