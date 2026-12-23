@@ -97,15 +97,16 @@ SIGNING_CLOSURE = (
     'scripts/tools/install-helm.sh', 'scripts/tools/install-task.sh',
     'scripts/tools/oc-pin.txt', 'scripts/tools/oras-pin.txt', 'scripts/tools/oras-windows-pin.txt',
     'scripts/tools/task-artifact.sh', 'scripts/tools/task-pin.txt',
+    'src/rosetta/gateways/config_file.py', 'src/rosetta/gateways/smf_templates.json', 'src/rosetta/gateways/splunk_file.py',
     'src/rosetta/limits.py', 'src/rosetta/site_map.py',
 )
 # Same-name package or module forms in the closure's sys.path dirs could load instead of the
 # reviewed code, so each is protected, present or not (derived by tests/helpers_signing_closure.py).
-SIGNING_IMPORT_DIRS = ('scripts', 'scripts/airgap', 'scripts/gap', 'src/rosetta')
+SIGNING_IMPORT_DIRS = ('scripts', 'scripts/airgap', 'scripts/gap', 'src/rosetta', 'src/rosetta/gateways')
 SIGNING_IMPORT_NAMES = (
-    'allowlist', 'charts_image', 'check_app_ownership', 'dependency_lock', 'devkit_key', 'image_inventory', 'image_layers',
+    'allowlist', 'charts_image', 'check_app_ownership', 'config_file', 'dependency_lock', 'devkit_key', 'image_inventory', 'image_layers',
     'image_manifest',
-    'license_inventory', 'limits', 'limits_file', 'model_config', 'models_file', 'release_facts', 'scripts', 'sign_vault', 'tunables',
+    'license_inventory', 'limits', 'limits_file', 'model_config', 'models_file', 'release_facts', 'scripts', 'sign_vault', 'splunk_file', 'tunables',
 )
 # Compiled Python runs without its source, even under python3 -I: never tracked in the fork.
 COMPILED = re.compile(r'(?:^|/)__pycache__/|\.(?:pyc|pyo|so|pyd)$', re.IGNORECASE)

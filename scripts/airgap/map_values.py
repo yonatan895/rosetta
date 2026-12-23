@@ -44,6 +44,7 @@ try:
         require_one_text_around_hits,
         require_plan_effort_sent,
         require_research_mode_starts,
+        require_splunk_templates_fit,
         require_zos_bridge_agent_bounds,
         route_timeout,
         site_eval_config,
@@ -85,6 +86,7 @@ except ModuleNotFoundError:
         require_one_text_around_hits,
         require_plan_effort_sent,
         require_research_mode_starts,
+        require_splunk_templates_fit,
         require_zos_bridge_agent_bounds,
         route_timeout,
         site_eval_config,
@@ -430,6 +432,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         require_chat_compact_fits(os.environ)
         if deploy_only:
             require_answer_window(os.environ)
+        require_splunk_templates_fit(os.environ)
         limits_file.require_limits_fit(os.environ)
     except ValueError as exc:
         die(str(exc))

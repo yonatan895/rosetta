@@ -10,7 +10,7 @@ metadata:
 spec:
   replicas: 1
   {{- with include "rosetta.progressDeadline" (dict "ctx" $ "own" 0) }}
-  {{ . }}
+  progressDeadlineSeconds: {{ . }}
   {{- end }}
   selector:
     matchLabels:

@@ -30,7 +30,7 @@ from collections.abc import (
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
-from typing import Literal
+from typing import Final, Literal
 
 import anyio
 import httpx2
@@ -182,11 +182,13 @@ from rosetta.agent.source_result import utc_now
 from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
 from rosetta.agent.splunk_gateway import search as splunk_search
 from rosetta.agent.splunk_tool import (
+    MAX_ROWS,
+    SITE_FULL_LINES,
     SiteOffer,
     SplunkObservation,
     SplunkOffer,
     audit_name,
-    offers_from_listing,
+    read_listing,
     shown_target,
 )
 from rosetta.agent.sse import (
@@ -1239,21 +1241,31 @@ async def _start_gitlab_schemas(gateway: GitLabGateway) -> dict | None:
         return None
 
 
+# Site templates not offered that the start-up line names, with the check each failed.
+NOT_OFFERED_NAMED: Final = 20
+
+
 async def _start_splunk_offers(gateway: SplunkGateway) -> tuple[SplunkOffer, ...] | None:
     """The templates the gateway lists for the agent, the SMF ones and the site templates its
     operator marked (ADR-0017 S13), None when they could not be read (the catalogue then fails
     closed until restart; the agent still starts). When the gateway lists a site template, one
-    line counts those offered and those this agent cannot represent, which are not offered."""
+    line counts those offered and those not, and names each of the latter with the failed check (the
+    first NOT_OFFERED_NAMED). Above SITE_FULL_LINES site templates it also says when the agent asks
+    for fewer rows than the gateway allows; below, validate alone does."""
     try:
         listing = await gateway.listing()
     except SplunkToolError as exc:
         log.warning(json_log("lifespan", "tool_research_splunk", error=exc.code))
         return None
-    offers, refused = offers_from_listing(listing)
+    listed = read_listing(listing, settings.tool_research_max_splunk_templates)
+    offers, refused, lowered = listed.offers, listed.not_offered, listed.rows_lowered
     sites = sum(isinstance(offer, SiteOffer) for offer in offers)
+    lowered = lowered if sites > SITE_FULL_LINES else ()
     if sites or refused:
-        (log.warning if refused else log.info)(json_log(
-            "lifespan", "tool_research_splunk_site_templates", offered=sites, not_offered=refused))
+        (log.warning if refused or lowered else log.info)(json_log(
+            "lifespan", "tool_research_splunk_site_templates", offered=sites, not_offered=len(refused),
+            **({"failed_checks": dict(refused[:NOT_OFFERED_NAMED])} if refused else {}),
+            **({"rows_lowered_to": MAX_ROWS, "rows_lowered_for": len(lowered)} if lowered else {})))
     return offers
 
 
@@ -4242,7 +4254,8 @@ async def _chat_stream(
     try:
         async for frame in answer:
             if (frame == done and answered and (due := _compaction_due(req, answered[0], deps.settings)) is not None
-                    and (seconds := _summary_seconds(owner, own_period=not tool_research)) is not None):
+                    and (seconds := _summary_seconds(
+                        owner, own_period=not tool_research or answered[0].turns_omitted > 0)) is not None):
                 # The answer's own finish frame is out: what follows can only add to it.
                 added = _summary_frames(
                     owner, due, deps, chat_id, llm_model, steps.next(), seconds)
@@ -4264,14 +4277,16 @@ COMPACT_MIN_S = 30.0
 
 def _summary_seconds(owner: _RequestSpan, *, own_period: bool) -> float | None:
     """How long a summary may take; None: not on this turn. An ordinary stream gives it a period
-    of its own, as long as the turn's. A buffered answer is not sent before it, and a tool-research
-    turn's operation deadline holds the whole turn (ADR-0017 D6): both have what is left."""
+    of its own, as long as the request deadline. A buffered answer is not sent before it, and a
+    tool-research turn's operation deadline holds the whole turn (ADR-0017 D6): both have what is
+    left. A streamed tool-research turn that had to leave older messages out has the period of an
+    ordinary stream: turns that all end late would otherwise never bring the chat a summary."""
     left = owner.remaining()
     if left is None:
         return settings.answer_timeout_s
     if own_period:
         # The delivery of its frames is bounded by the same new period, plus the time to send them.
-        budget = owner.deadline_s or settings.answer_timeout_s
+        budget = settings.request_deadline_s or settings.answer_timeout_s
         owner.rebound(time.monotonic() - owner.started + budget + COMPACT_SEND_MARGIN_S)
         return budget
     left -= COMPACT_SEND_MARGIN_S
@@ -4282,13 +4297,17 @@ def _compaction_due(
     req: ChatRequest, output: AnswerCoreOutput, model_settings: Settings,
 ) -> chat_compact.Plan | None:
     """The compaction this answer makes due by the threshold of the model that wrote it
-    (docs/agent.md#chat-auto-compact). The count is the model server's own of the answer's prompt;
-    without one, the prompt builder's."""
+    (docs/agent.md#chat-auto-compact). The count is the model server's own of the answer's prompt,
+    without one the prompt builder's, less the share of this turn's live reads: the next question
+    does not send them again. The excerpts stay in it: the next question brings as many of its own.
+    It decides when a summary is written and nothing else: each prompt is fitted to the window by
+    its own count, and messages left out there are a reason for a summary whatever this says."""
     if not model_settings.chat_compact_at_tokens:
         return None
+    counted = output.usage.prompt_tokens or output.prompt_tokens or 0
     return chat_compact.plan(
         req.history, model_settings.chat_compact_at_tokens,
-        prompt_tokens=output.usage.prompt_tokens or output.prompt_tokens or 0,
+        prompt_tokens=counted - int(counted * output.live_share),
         omitted=output.turns_omitted,
     )
 

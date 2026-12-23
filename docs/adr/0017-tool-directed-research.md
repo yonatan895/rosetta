@@ -180,7 +180,7 @@
   - `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` + `ANSWER_OBSERVATION_EVIDENCE_ENABLED` (2026-12-16): explore and answer from live observations without manual excerpts (D1, D2, D7).
   - `TOOL_RESEARCH_EARLIER_READS_ENABLED` / `TOOL_RESEARCH_EARLIER_READS_MAX` (2026-12-16): show closed-grammar earlier ledger reads to the planner (D1).
   - `LLM_LENGTH_RETRY_ENABLED` (2026-12-17): one doubled-cap retry on a length-truncated planning reply (`plan_length`, D1).
-  - **S13 site search templates:** operator-marked Splunk templates (`offer_to_agent`, up to 12).
+  - **S13 site search templates:** operator-marked Splunk templates (`offer_to_agent`, up to 12; proposed 2026-12-23: the site's number, up to 200).
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
@@ -717,6 +717,15 @@
      keeps the existing one. Its value is a default change with its own
      approved concern and paced verification; this record fixes only the
      mechanism and D2's start-up inequality.
+     *Proposed 2026-12-23 (pending the maintainer):* the summary of a long chat
+     (`CHAT_COMPACT_AT_TOKENS`) that follows the finished answer stays inside this
+     deadline, except on a turn that had to leave older messages out of its
+     prompt: that summary has a period of its own, as on every other streamed
+     turn, one more `REQUEST_DEADLINE_S` from the end of the answer. The answer
+     keeps the operation deadline and is sent in full before that period starts.
+     The stream can then stay open past the operation deadline, and past 300 s
+     before the paced check of the interim rule; a connection that is cut there
+     loses the summary and nothing of the answer.
    - *Keepalive.* The response starts as soon as the request has been
      validated and admitted, before the first retrieval, step 0 and the
      loop. From then until the first answer token the agent writes an SSE
@@ -1508,12 +1517,12 @@ The maintainer decided all five on 2026-12-03, each as recommended.
 2. **Bounds, checked when the gateway's configuration is loaded.** A marked template has
    parameters of the identifier, enum and integer kinds only (proposed 2026-12-22: also the two z/OS
    name kinds of the SMF templates) and no index parameter; at most 6
-   parameters, an enum at most 16 values; a description of 1 to 300 and parameter descriptions of
+   parameters, an enum at most 16 values (proposed 2026-12-23: 64); a description of 1 to 300 and parameter descriptions of
    at most 120 printable ASCII characters, with no backtick, angle or square bracket, that the
    agent's frame neutraliser leaves unchanged; a name no repository template has; a macro call only
    while unverified macros are not allowed, so ADR-0015 D9's start-up check has read and linted
    every macro the template reaches; and one example argument set valid for its parameters, window
-   and rows. At most 12 templates are marked. A
+   and rows. At most 12 templates are marked (proposed 2026-12-23: decision 11). A
    marked template outside the bounds is a configuration error: the gateway does not start (exit 2,
    `config_error`, the field named and no value).
 3. **The agent reads them at start-up**, with the SMF templates, from the gateway's listing for its
@@ -1556,6 +1565,38 @@ The maintainer decided all five on 2026-12-03, each as recommended.
    agent built before it offers no template whose `site_template` holds an unknown key. This sentence needs
    no new qualification run (D8): the run plays the repository's own templates, none of which
    sets the key, so it would read the same prompt as before.
+11. **How many templates, and what a prompt shows of them (PROPOSED 2026-12-23, pending the maintainer).**
+   The maintainer asked that the model can explore all of a site's data. The number of marked
+   templates becomes the site's (`TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES`, the same in both pods;
+   default 12, 1 to 200), and an enum may hold 64 values: sixteen made a site write several templates where one would do.
+   Six parameters and 300 characters of description stay.
+   - *Up to 12 templates that fit the window, every prompt byte and every way the loop ends are as before.* Above, a prompt holds twelve
+     whole lines and, for each other template, its name and the first sentence of its description, under a fixed
+     heading; every template is named and callable. Code chooses the twelve by shared words (question,
+     last read, names, values, descriptions); no model and no search takes part.
+   - *A refused call of a short-listed template* puts its whole line into the next prompt, once per
+     template and turn. It costs one planning call, no source call, and does not end the loop. Every other refused
+     call ends it, or is planned again, as before.
+   - *Why 200.* Measured with a real tokenizer: 200 ordinary templates take about 7,700 tokens this way
+     (41,000 all whole), 200 with a 64-value enum 14,300, against about 21,000 free in a 32,768 window. 200 at every bound
+     take 105,000 and fit from 131,072 up, but their file is over the 1 MiB of a ConfigMap. So the size is
+     checked, not only the number. validate has no tokenizer: it states a range, refuses what cannot fit even at the
+     lowest price and warns when the highest may not fit. The agent decides by each prompt it sends.
+   - *One rule for a prompt that does not fit.* For each planning step, from that step's own prompt and by the check that would
+     refuse it, the longest form of the list that fits: the usual one; fewer whole lines (12 down to 4), the others short;
+     the others by name alone, under a heading that says so, with ever fewer whole lines; the last of the operator's
+     order left out; at last the tool not offered in that step. So the list never ends the planning of a turn
+     that goes on without it, for any number of templates. One log line a turn counts the steps and the shortest
+     form. A form chosen once for the turn was tried and rejected: it filled the window before the first read.
+   - *One set of rules for the file.* validate and deploy run the gateway's own reader of its file (a module that runs on
+     the bastion's Python), so no file can pass there and stop the gateway, except for what only Splunk can show.
+   - *Qualification.* The run is repeated for each model after templates are added. It plays the repository's
+     own templates, so it is no evidence that a model picks well among many of a site's: one question for each new
+     template is asked as well. No run with more than 12 templates has been made with any model.
+   - *Alternatives:* no number, the marks alone (rejected: one mistaken edit would fill every prompt); a tool that searches
+     the templates (rejected: one more step for each question, and a template the model does not
+     know of is not asked for); a word per template naming its source, to group the short lines (not built: a new listing
+     field and a new text; worth it if the runs show wrong picks among similar names).
 
 *Not built, pending a later change:* the per-template question of the site qualification command
 (one generated question per template, passing when the action names it with the example's values),
@@ -1572,7 +1613,7 @@ that caps rows per kind (rejected for now: the template's own pipeline can do it
 
 | Guarantee | Established by | Who can change it | Valid for | Required evidence |
 |---|---|---|---|---|
-| G19. The agent is offered a site template only by its operator's mark, and only inside the bounds | The gateway's configuration check at its start-up; the agent's read at its own | The operator, through the gateway's configuration and a restart | Per process | Tests that an unmarked template is not listed for the agent's caller and a call naming it is refused, that a marked template outside the bounds stops the gateway's start, that a listed template outside the bounds is not offered by the agent, and that with no mark every prompt byte is unchanged |
+| G19. The agent is offered a site template only by its operator's mark, and only inside the bounds | The gateway's configuration check at its start-up; the agent's read at its own | The operator, through the gateway's configuration and a restart | Per process | Tests that an unmarked template is not listed for the agent's caller and a call naming it is refused, that a marked template outside the bounds stops the gateway's start, that a listed template outside the bounds is not offered by the agent and is named in its start-up line, that with more than 12 every template is named in the prompt, and that with no mark every prompt byte is unchanged |
 
 ### Clauses relied on, confirmed or amended
 
@@ -2529,3 +2570,44 @@ reads, a question spends its steps on names that code can read off the text.
 - *A new tool:* every list of tools, group rule and qualification would need it, for the same reads.
 - *One FTP session for all members:* fewer logons, but it holds the session while others wait, and the
   bridge would have to follow names itself.
+
+<a id="a-chat-summary-keeps-findings"></a>
+## Proposed amendment (2026-12-23): a chat summary keeps findings
+
+- **Status:** the two changes were approved by the maintainer on 2026-12-23; the
+  sentences here and the prompt texts are PROPOSED. Behind
+  `CHAT_COMPACT_AT_TOKENS` (unset: off). Unset, every request, prompt and frame
+  is byte for byte as before.
+- **Why:** a summary held only the names of the live reads, so a long
+  investigation lost what its answers had concluded from them.
+- **Findings.** What an answer concluded from a live read is given to the
+  summary call under the read's name and time. Copied source text is replaced by a
+  count of lines; short quotations and the answer's own lists stay, since losing a
+  conclusion is worse than letting a copied line through. This is a rule about the shape of lines,
+  for size, age and injected instructions, and the
+  [contract](../agent.md#chat-auto-compact) names what it does not recognise. It is
+  no secrecy boundary: the user and the model already hold the whole answer in the
+  same chat.
+- **Source and time are the original ones or openly unknown, except that code
+  cannot notice a read that the model itself puts wrongly.** Code does not work
+  out which read a finding belongs to. When a summary is written, a finding in the
+  same words as one in the summary before keeps only the read it had there, and any
+  other finding only a read of the messages just covered; it is given a read only
+  when the model had exactly one. In every other case it says that the read and its
+  time are not known. When a stored summary is read, code gives and changes no read
+  and no time. The credential rule leaves the exact name and time of a read of this
+  chat and screens every other word.
+- **Corrections.** A conclusion that a later answer or the user corrected is not
+  kept as a finding beside the correction. The correction is kept, and the summary
+  may say what was corrected.
+- **A finding is not evidence.** Each stands with its source and time, as read
+  then. The prompt says that it is no present state and no evidence, and that the
+  source has to be read again when it matters. It is never a citation source
+  (D7; ADR-0003: a read never grounds a manual citation).
+- **What stays.** The read's marker stays in the summary, so the rule on answer
+  records (D7, ADR-0005), the state of play and the earlier reads behave as
+  before. No new store: the summary is part of the user's chat (ADR-0007 S1).
+- **The count.** The text of a turn's live reads does not count toward the
+  threshold, because the next question does not send it again. No prompt is
+  fitted by this count. How long the summary of a tool-research turn may take is
+  D6's, with the sentence proposed there on 2026-12-23.

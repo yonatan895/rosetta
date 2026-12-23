@@ -334,7 +334,8 @@ def test_each_limit_of_the_agent_moves_what_it_limits(monkeypatch: pytest.Monkey
          // 1024, {65536: 63, 1048576: 1023}),
         (chat_compact, "MAX_NAMES_CHARS", lambda: sum(len(one) + 2 for one in chat_compact._carried_names(
             (), [f"I use the library {one} now" for one in names])) // 100, {2000: 20, 20000: 200}),
-        (chat_compact, "MAX_CITED", lambda: len(chat_compact.carry(chat_compact.Carried((), (), ()), cited, ()).cited),
+        (chat_compact, "MAX_CITED", lambda: len(chat_compact.carry(
+            chat_compact.Carried((), (), ()), cited, [one.content for one in cited]).cited),
          {40: 40, 55: 55}),
         (rerank, "RERANK_PASSAGE_MAX_CHARS", lambda: len(rerank.format_rerank_text(hits[0])), {3000: 3000, 10000: 10000}),
     )

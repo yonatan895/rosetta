@@ -29,14 +29,14 @@ Shared helpers; no general-purpose PodSpec framework. Protected defaults
 {{- end }}
 {{- end -}}
 
-{{- /* The progressDeadlineSeconds line of a Deployment, or nothing: the chart's own (`own`, 0 where the
+{{- /* The progressDeadlineSeconds of a Deployment, or nothing: the chart's own (`own`, 0 where the
      Kubernetes default of 600 holds), and with deploy.rollout_wait_s of limits.yaml at least ten times
      that wait. kubectl ends a wait as soon as this time is over, and the deploy waits for one
      workload after the other, so the last one may have stood still through all the waits before. */ -}}
 {{- define "rosetta.progressDeadline" -}}
 {{- $wait := mul 10 (int64 (dig "deployments" "ROLLOUT_WAIT_S" 0 (.ctx.Values.limits | default dict))) -}}
 {{- if or .own (gt $wait 600) -}}
-progressDeadlineSeconds: {{ max $wait .own }}
+{{- max $wait .own -}}
 {{- end -}}
 {{- end -}}
 

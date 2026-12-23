@@ -404,12 +404,12 @@ LIMITS: tuple[Limit, ...] = (
     Limit(
         "splunk.max_templates", 12, 1, 200,
         {"agent": "TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES", "splunkGateway": "TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES"},
-        ("src/rosetta/agent/splunk_tool.py:SITE_MAX_TEMPLATES",
-         "src/rosetta/gateways/splunk.py:AGENT_MAX_TEMPLATES",),
+        ("src/rosetta/config.py:Settings.tool_research_max_splunk_templates",
+         "src/rosetta/gateways/splunk_file.py:AGENT_TEMPLATES_DEFAULT",),
         "Search templates of the Splunk gateway file that may be offered to the agent.",
         "The Splunk gateway refuses its file and does not start.",
-        ("Every offered template is described in every planning call. With many similar templates the model "
-         "chooses the wrong one more often."),
+        ("Every planning call names every offered template: the twelve that fit the question best in whole, the others "
+         "shortened. With many similar templates the model chooses the wrong one more often."),
         "LLM_MAX_MODEL_LEN.",
         needs=_TOOLS,
     ),

@@ -224,8 +224,9 @@
 #   #   splunk.max_result_bytes.
 #   max_rows: 200
 #   # Search templates of the Splunk gateway file that may be offered to the agent.
-#   # Range: 1 to 200. Every offered template is described in every planning call. With many similar
-#   #   templates the model chooses the wrong one more often. The highest value is not measured.
+#   # Range: 1 to 200. Every planning call names every offered template: the twelve that fit the
+#   #   question best in whole, the others shortened. With many similar templates the model chooses
+#   #   the wrong one more often. The highest value is not measured.
 #   # When reached: The Splunk gateway refuses its file and does not start.
 #   # Moves with: LLM_MAX_MODEL_LEN.
 #   max_templates: 12

@@ -543,11 +543,12 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
         except ValueError as exc:
             _add_unique(errors, str(exc))
 
-    try:
-        model_config.require_chat_compact_fits(effective)
-        model_config.require_answer_window(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
+    for rule in (model_config.require_chat_compact_fits, model_config.require_answer_window,
+                 model_config.require_splunk_templates_fit):
+        try:
+            rule(effective)
+        except ValueError as exc:
+            _add_unique(errors, str(exc))
 
     try:
         model_config.require_callers_keys_encrypted(effective)

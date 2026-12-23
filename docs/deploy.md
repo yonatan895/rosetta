@@ -5067,6 +5067,10 @@ is the site procedure for the service-account role.
 
       The commands name every fault and its place, and print the composed search to paste into Splunk. Repeat until it is right and fast.
    6. Add it to `backend.templates` (and its indexes to `allowed_indexes`), check the whole file the same way and deploy.
+      Up to 12 may be marked unless the site raises the number (to at most 200:
+      [how many, and what the model then sees](team-tools.md#splunk-agent-templates)). validate prints the share of the
+      window they take. After adding templates, run the [tool qualification](eval.md#tool-research-qualification) again for each model,
+      and ask one question for each new template: the run plays the repository's templates, not yours.
 
    For counts over long windows, a [counting template](team-tools.md#splunk-counting-templates) is faster when the fields are
    indexed; `--run` says whether they are.
@@ -5078,13 +5082,13 @@ is the site procedure for the service-account role.
    says `Use "earliest": "-4h" unless the question needs a longer window.`, with your value; when
    you leave it out, nothing is said and the built-in `-1h` is not shown. Set it to the start
    most questions need: a shorter window is the surest way to a faster search. The agent
-   reads it at its start, so restart the agent once the gateway is Ready. It needs no new
+   reads it at its start, so restart the agent once the gateway is Ready. The key needs no new
    [qualification](eval.md#tool-research-qualification) run, which plays the repository's own
    templates and not yours: ask one question that leaves the time open and read the window in the
    answer's list of searches. A marked template outside the bounds stops the gateway at
    start (exit 2, `config_error`); the agent's start-up line
-   `tool_research_splunk_site_templates` counts the templates it offered and any it could not
-   (a warning). The site probe's `splunk.agent_templates` check runs each example once.
+   `tool_research_splunk_site_templates` counts the templates it offered and names any it could not
+   with the check that failed (a warning). The site probe's `splunk.agent_templates` check runs each example once.
 
    The file is site configuration: keep it at the site and never commit it to this
    repository. Set `SPLUNK_GATEWAY_CONFIG_FILE` to its path.
@@ -6483,7 +6487,7 @@ the example, `scripts/airgap/limits.schema.json` for an editor, the chart's sche
 | `search.qdrant_timeout_s` | 30 | 5 to 120 | Seconds that the agent waits for one search in Qdrant. | "search failed", or an answer without excerpts. | A search that needs two minutes is a fault of Qdrant, not a slow one. It must end before the answer's own deadline. The highest value is not measured. | REQUEST_DEADLINE_S and, with research mode, its stage budget. | rag-agent |
 | `splunk.max_result_bytes` | 65536 | 65536 to 1048576 | Bytes of one Splunk result that the agent keeps. | The answer says that rows were left out. | 1000 rows of 1000 bytes are 1 MiB. Without a large model window a higher value changes nothing. | limits.max_result_bytes of the Splunk gateway file; reads.window_share. | rag-agent |
 | `splunk.max_rows` | 200 | 50 to 1000 | Rows of one Splunk result that the agent keeps. | The answer says that rows were left out. | The Splunk gateway takes at most 1000 rows. A search that counts gives a better answer than more rows. | backend.max_rows and limits.max_rows of the Splunk gateway file; splunk.max_result_bytes. | rag-agent |
-| `splunk.max_templates` | 12 | 1 to 200 | Search templates of the Splunk gateway file that may be offered to the agent. | The Splunk gateway refuses its file and does not start. | Every offered template is described in every planning call. With many similar templates the model chooses the wrong one more often. The highest value is not measured. | LLM_MAX_MODEL_LEN. | rag-agent and rag-splunk-gateway |
+| `splunk.max_templates` | 12 | 1 to 200 | Search templates of the Splunk gateway file that may be offered to the agent. | The Splunk gateway refuses its file and does not start. | Every planning call names every offered template: the twelve that fit the question best in whole, the others shortened. With many similar templates the model chooses the wrong one more often. The highest value is not measured. | LLM_MAX_MODEL_LEN. | rag-agent and rag-splunk-gateway |
 | `tracing.sample_ratio` | 1 | 0 to 1, can only be lowered | Part of the requests of which a trace is stored; 1 is all, 0 none. | A question whose trace you look for was not stored. | 1 is all of them. Lower it only when the volume of OpenObserve fills; logs and metrics stay complete. | openobserve.storage_size and OPENOBSERVE_RETENTION_DAYS. | rag-agent and rag-splunk-gateway and rag-gitlab-gateway and rag-mcp-ftp and the next ingest Job |
 | `zos.max_listing_lines` | 10000 | 1000 to 50000 | Lines the z/OS bridge reads of one library's directory, one for each member. | "The bridge stopped reading the directory after 10000 lines, so the newest members may be missing." | 50000 lines are about 4 MB in the bridge. The list must still arrive within the time of one z/OS call. The highest value is not measured. | ZOWE_MCP_TIMEOUT_S. | rag-mcp-ftp |
 | `zos.max_log_scan_bytes` | 16777216 | 1048576 to 67108864 | Bytes of one job log that the z/OS bridge reads through to find its end. | Of a longer log only the start is shown, and the answer says so. | The bridge reads for at most 8 seconds, so on most lines a higher value changes nothing. Every byte is read from z/OS each time. | Nothing. | rag-mcp-ftp |
@@ -6989,7 +6993,7 @@ topic past two short follow-ups in a row ([rules](agent.md#follow-up-topic)); go
 remove the line and re-run `airgap:deploy`. Its effect on answers is not measured, and the
 site night asks single questions, so no arm of it can show the key. The site tunable
 `CHAT_COMPACT_AT_TOKENS` (32000 to 1000000, unset: off) replaces both history caps: a chat is
-kept whole until an answer's prompt reaches that size, then its older part becomes a summary
+kept whole until an answer's prompt, without the text of its live reads, reaches that size, then its older part becomes a summary
 the model writes ([chat auto-compact](agent.md#chat-auto-compact)). For a 262,144-token window
 and the default reserves, 235000 fits; `airgap:validate` names the highest value that does. With a
 [models file](#models-file) each model has its own value there, `compact_at`. Raise
