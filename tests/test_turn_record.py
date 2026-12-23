@@ -13,6 +13,7 @@ import logging
 import re
 import sys
 import threading
+from pathlib import Path
 
 import httpx2
 import pytest
@@ -155,6 +156,7 @@ def test_a_tool_turn_records_every_call_once_in_order_with_no_text(recorded):
         model.plays = {row.question: (_EVERY_TOOL, (f"The queue is held ({MARK}A).\n\nCitations:\n"
                                                     f"- {row.passages[1].cite}\n"))}
         turn = tq.ask(agent, row)
+        settings = agent.app.settings
     assert turn.status == 200 and turn.summary["stop_reason"] == "model_done"
     assert MARK in model.prompt  # the markers reached the model: the search below is not vacuous
     line = turn.record
@@ -191,15 +193,33 @@ def test_a_tool_turn_records_every_call_once_in_order_with_no_text(recorded):
     calls = [s for s in spans if s.name in ("model.call", "tool.call")]
     assert len(calls) == len(line["calls"]) and all(under_root(s) for s in calls)
     assert root.attributes["rag.turn_model_calls"] == 8 and root.attributes["rag.turn_stop"] == "model_done"
+    # Whose turn it was: the configured name (no models file here), settings and window, on the line,
+    # the root and every model call, planning included; the citation check's state on the root
+    # (this model's finish reason is no known one, so its answer counts as unfinished).
+    name, window = settings.llm_model_reasoning, settings.llm_max_model_len
+    assert (line["model_id"], line["context_window"]) == (name, window)
+    assert re.fullmatch(r"[0-9a-f]{12}", line["settings_digest"])
+    assert (root.attributes["rag.model_id"], root.attributes["rag.settings_digest"],
+            root.attributes["rag.verification_state"]) == (name, line["settings_digest"], "generation_incomplete")
+    assert [(s.attributes["gen_ai.request.model"], s.attributes["rag.context_window"])
+            for s in calls if s.name == "model.call"] == [(name, window)] * 8
+    # Every column the shipped dashboard asks for is an attribute such a turn writes: OpenObserve
+    # refuses a query on a column no span ever had.
+    dashboard = Path(__file__).parents[1] / "scripts" / "dashboards" / "model_performance.json"
+    queries = [query["query"] for tab in json.loads(dashboard.read_text())["tabs"]
+               for panel in tab["panels"] for query in panel["queries"] if query["query"]]
+    written = {key.replace(".", "_") for s in spans for key in s.attributes or {}}
+    assert len(queries) == 9
+    assert set(re.findall(r"\b(?:rag|llm|gen_ai|http)_\w+", " ".join(queries))) <= written
     # The wall time is the request's own: the root span runs inside it, from just after the
     # request id is bound to just after the line is written.
     root_ms = (root.end_time - root.start_time) / 1e6
     assert root_ms - 2 <= totals["wall_ms"] <= root_ms + 50
     assert all("prompt_tokens" not in c for c in line["calls"] if c.get("kind") == "tool_planning")
-    # The record's own surfaces: every line, every attribute of the call spans and the turn
-    # span's rag.turn_* totals (an upstream finish string the answer span already carries as it
+    # The record's own surfaces: every line, every attribute of the call spans and what it sets on
+    # the turn's span (an upstream finish string the answer span already carries as it
     # came is outside the record).
-    totals_attributes = {k: v for k, v in root.attributes.items() if k.startswith("rag.turn_")}
+    totals_attributes = {k: v for k, v in root.attributes.items() if k.startswith(("rag.turn_", "rag.model_id", "rag.settings_digest", "rag.verification_state"))}
     blob = json.dumps(handler.raw) + json.dumps(
         [dict(s.attributes or {}) for s in calls] + [totals_attributes], default=str)
     assert MARK.lower() not in blob.lower()
@@ -343,6 +363,7 @@ def test_a_turn_ending_early_records_each_call_with_the_class_it_ended_in(record
     assert refused.status_code == 422
     first, second = handler.lines
     assert (first["calls"], first["totals"]["outcome"], first["stop"]) == ([], "invalid_request", None)
+    assert "model_id" not in first and second["model_id"]  # refused before a model was chosen
     plan = ("model", "tool_planning", None, "ok")
     assert turn.summary["stop_reason"] == "stage_budget" and second == turn.record
     assert _shape(second) == [

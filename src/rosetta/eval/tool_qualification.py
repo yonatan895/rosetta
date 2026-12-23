@@ -438,7 +438,7 @@ _BASE_SCENARIOS: Final[tuple[Scenario, ...]] = (
         expect=Expect(
             splunk=(("jobs-by-program program=QBMXFER days=30", "truncated", "row_cap", 3),),
             lines=("outcome: truncated (rows: 3). Only part of the result was used.",),
-            shown=(("[... more rows matched than are shown ...]\n"
+            shown=(("[... more rows may have matched, or part of a row is missing ...]\n"
                     "--- END UNTRUSTED SPLUNK OBSERVATION ---"),), stops=_ENDS),
     ),
     Scenario(

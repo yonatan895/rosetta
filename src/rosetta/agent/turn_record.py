@@ -8,10 +8,12 @@ it returned and the characters of it the answer prompt kept. At the end of the t
 totals; each call is one `model.call` or `tool.call` span under the span that was current
 when it started.
 
-Counts, durations and closed words only: no text a user, a manual, a source or a model wrote,
-no model name, endpoint or secret. The record observes and never steers: nothing here raises
-into a turn, changes a request or a reply, or waits; a fault inside it is caught at this
-module's boundary and logged as one fixed line (`turn_record_fault`, the error class only).
+Counts, durations and closed words, and what the operator configured to answer the turn (the
+model's id and name, its window and the settings digest, `note_model`): no text a user, a
+manual, a source or a model wrote, no model name an endpoint reported, no endpoint or secret.
+The record observes and never steers: nothing here raises into a turn, changes a request or a
+reply, or waits; a fault inside it is caught at this module's boundary and logged as one fixed
+line (`turn_record_fault`, the error class only).
 
 One record per HTTP request, bound where the request id is bound (`app.RequestIdentityMiddleware`)
 in a context variable, so concurrent turns in one process never share one, and tasks and
@@ -154,6 +156,9 @@ class TurnRecord:
         self.faulted = False
         self.stop: str | None = None
         self.refused: list[list[int | str]] = []
+        # What the operator configured to answer the turn; empty until `note_model`.
+        self.identity: dict[str, str | int] = {}
+        self.model_attributes: dict[str, str | int] = {}
 
     def open(self, fields: dict[str, Any], span_name: str,
              attributes: Mapping[str, Any]) -> _Entry | None:
@@ -261,8 +266,10 @@ class ModelCall:
         self.attempt += 1
         fields: dict[str, Any] = {"type": "model", "kind": self.kind, "attempt": self.attempt,
                                   "stream": stream, "cap": self.cap, "effort": self.effort}
-        attributes = {"gen_ai.operation.name": "chat", "rag.call_kind": self.kind}
+        attributes: dict[str, str | int] = {
+            "gen_ai.operation.name": "chat", "rag.call_kind": self.kind, **self.record.model_attributes}
         if self.kind == "prompt_count":
+            # No model either: a backend that sums tokens by model would add the count to them.
             attributes = {"rag.call_kind": self.kind}
         self.entry = self.record.open(fields, "model.call", attributes)
         self.attempt_t0 = self.entry.t0 if self.entry is not None else self.record.clock()
@@ -583,6 +590,22 @@ def prompt_kept(observations: Sequence[object], omitted_each: Sequence[int]) -> 
         _fault(record, exc)
 
 
+def note_model(*, model_id: str, name: str | None, settings_digest: str | None,
+               context_window: int) -> None:
+    """The model that answers this turn, stated once when the request's model is fixed and before
+    any call: configured values only, never what an endpoint reported. Without a models file the
+    model has no id, and its configured name stands for it."""
+    record = _TURN.get()
+    if record is None:
+        return
+    shown = model_id or name
+    record.identity = {**({"model_id": shown} if shown else {}),
+                       **({"settings_digest": settings_digest} if settings_digest else {}),
+                       "context_window": context_window}
+    record.model_attributes = {**({"gen_ai.request.model": name} if name else {}),
+                               "rag.context_window": context_window}
+
+
 def note_stop(stop: object) -> None:
     """The loop's stop reason (a closed word of the tool or research loop)."""
     record = _TURN.get()
@@ -643,9 +666,11 @@ def totals(calls: Sequence[Mapping[str, Any]], intervals: Sequence[tuple[str, fl
     }
 
 
-def finish(record: TurnRecord | None, span: trace.Span | None, *, outcome: str) -> None:
-    """End the turn's record: seal it, set the totals on the turn's span and write the one
-    `turn_calls` line. Called once, before the turn's span ends; never raises."""
+def finish(record: TurnRecord | None, span: trace.Span | None, *, outcome: str,
+           verification_state: str | None = None) -> None:
+    """End the turn's record: seal it, set the totals, the turn's model and the citation
+    check's state on the turn's span and write the one `turn_calls` line. Called once, before
+    the turn's span ends; never raises."""
     if record is None:
         return
     try:
@@ -671,9 +696,12 @@ def finish(record: TurnRecord | None, span: trace.Span | None, *, outcome: str) 
                 **{f"rag.turn_{key}": value for key, value in sums.items()},
                 "rag.turn_outcome": end,
                 **({"rag.turn_stop": stop} if stop is not None else {}),
+                **{f"rag.{key}": value for key, value in record.identity.items()
+                   if key != "context_window"},
+                **({"rag.verification_state": verification_state} if verification_state else {}),
             })
         log.info(json_log(record.request_id, "turn_calls", calls=calls,
-                          totals={**sums, "outcome": end}, stop=stop,
+                          totals={**sums, "outcome": end}, stop=stop, **record.identity,
                           **({"refused": refused} if refused else {})))
     except Exception as exc:  # noqa: BLE001
         _fault(record, exc)

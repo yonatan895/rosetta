@@ -10,6 +10,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import itertools
 import json
 import logging
 import re
@@ -37,6 +38,7 @@ from rosetta.agent.serve import _TlsMark
 from rosetta.agent.tokenizer import CompletionUsageTokenizer
 from rosetta.logs import JsonFormatter, error_type
 from rosetta.ports import ChatResult, TokenUsage
+from tests.fakes import ServingGateFake
 from tests.helpers_agent_local import agent_client, agent_hit, chat_frames
 from tests.helpers_groups import permit_live_sources
 from tests.test_metrics import _points
@@ -305,17 +307,18 @@ class _RecordingLLM(FakeLLM):
 _OFF_FOLLOW_UP = [{"role": "user", "content": "What does IEA500I mean?"},
                   {"role": "assistant", "content": "Earlier."},
                   {"role": "user", "content": "What should the operator do next?"}]
-_ANSWER_ROOT = ["http.request_id", "rag.citations", "rag.evidence", "rag.has_script", "rag.hits",
-                "rag.query_kind", "rag.stream"]
+_MODEL_ROOT = ["rag.model_id", "rag.settings_digest", "rag.verification_state"]
+_ANSWER_ROOT = sorted(["http.request_id", "rag.citations", "rag.evidence", "rag.has_script", "rag.hits",
+                       "rag.query_kind", "rag.stream", *_MODEL_ROOT])
 
 
 @pytest.mark.parametrize("path,payload,root_name,root_keys,timing", [
     ("/v1/answer", {"query": "plain question"}, "v1.answer", _ANSWER_ROOT, True),
     ("/v1/answer", {"query": "plain question", "stream": True}, "v1.answer", _ANSWER_ROOT, True),
     ("/v1/chat", {"messages": [{"role": "user", "content": "plain question"}]}, "v1.chat",
-     ["http.request_id", "rag.stream"], False),
+     sorted(["http.request_id", "rag.stream", *_MODEL_ROOT]), False),
     ("/v1/chat", {"messages": _OFF_FOLLOW_UP}, "v1.chat",
-     ["http.request_id", "rag.followup_mode", "rag.stream"], False),
+     sorted(["http.request_id", "rag.followup_mode", "rag.stream", *_MODEL_ROOT]), False),
 ])
 @pytest.mark.parametrize("select", [False, True])
 def test_neighbour_expansion_off_leaves_the_request_as_it_was(
@@ -1070,37 +1073,43 @@ def test_the_agent_logs_its_changed_settings_once_at_start_and_none_of_their_tex
     assert lines and not any(canary in blob for canary in CANARIES)
 
 
-@pytest.mark.parametrize("asked_at,signed_for,names", [
-    ("/v1/chat", "/v1/chat", {"Storage"}),
-    ("/v1/chat/completions", "/v1/chat/completions", {"Storage"}),
-    ("/v1/chat/completions", "/v1/chat", set()),
-], ids=["chat", "alias", "signed-for-the-other-route"])
-def test_a_chat_request_holds_the_groups_signed_for_it(
-    monkeypatch, servable_representation_gate, asked_at, signed_for, names
-):
-    """docs/agent.md#user-groups through the served routes: what a consumer finds on the request,
-    also when it waited longer than a statement's 60 s for its slot."""
-    key, held = "k" * 40, []
-    keep = app_mod._keep_user_groups
+def _turns(monkeypatch) -> list:
+    """Every turn's facts the agent makes from here on."""
+    made, real = [], app_mod.TurnFacts
+    monkeypatch.setattr(app_mod, "TurnFacts", lambda **facts: made.append(real(**facts)) or made[-1])
+    return made
+
+
+def test_a_chat_request_holds_the_groups_signed_for_it(monkeypatch, servable_representation_gate):
+    """docs/agent.md#user-groups through the served routes: what a consumer finds in the turn's facts,
+    also when the request waited longer than a statement's 60 s for its slot."""
+    key, proven = "k" * 40, app_mod._user_groups
 
     def after_a_wait(request, body):
         request.state.started -= 100.0
-        keep(request, body)
-        held.append(request.state.user_groups)
+        return proven(request, body)
 
-    monkeypatch.setattr(app_mod, "_keep_user_groups", after_a_wait)
+    monkeypatch.setattr(app_mod, "_user_groups", after_a_wait)
+    turns = _turns(monkeypatch)
     body = json.dumps({"messages": [{"role": "user", "content": "What is IEA500I?"}]}).encode()
     stamp, stated = str(int(time.time()) - 100), base64.urlsafe_b64encode(b'{"groups": ["Storage"]}').decode()
-    # The contract's own words (docs/agent.md), not the code's function.
-    text = "\n".join(("v1", stamp, "n", signed_for, "", hashlib.sha256(body).hexdigest(), stated))
-    mac = hmac.new(key.encode(), text.encode(), hashlib.sha256).hexdigest()
     with agent_client(monkeypatch, llm=FakeLLM(), search=MagicSearch(), env={
         "OTEL_EXPORTER_OTLP_ENDPOINT": "", "GROUP_STATEMENT_KEY": key,
     }) as c:
-        resp = c.post(asked_at, content=body, headers={
-            "Content-Type": "application/json", "X-Rosetta-Groups": f"v1.{stamp}.n.{stated}.{mac}"})
-    assert resp.status_code == 200
-    assert [(set(found.names), bool(found)) for found in held] == [(names, bool(names))]
+        for asked_at, signed_for, names in (
+            ("/v1/chat", "/v1/chat", {"Storage"}),
+            ("/v1/chat/completions", "/v1/chat/completions", {"Storage"}),
+            ("/v1/chat/completions", "/v1/chat", set()),
+        ):
+            nonce = f"n{len(turns)}"
+            # The contract's own words (docs/agent.md), not the code's function.
+            text = "\n".join(("v1", stamp, nonce, signed_for, "", hashlib.sha256(body).hexdigest(), stated))
+            mac = hmac.new(key.encode(), text.encode(), hashlib.sha256).hexdigest()
+            resp = c.post(asked_at, content=body, headers={
+                "Content-Type": "application/json", "X-Rosetta-Groups": f"v1.{stamp}.{nonce}.{stated}.{mac}"})
+            assert resp.status_code == 200
+            assert turns[-1].groups == names and "Storage" not in repr(turns[-1])
+    assert len(turns) == 3
 
 
 def test_an_unproven_group_statement_leaves_the_turn_as_it_was_and_logs_only_its_cause(
@@ -1217,9 +1226,9 @@ def test_a_callers_model_key_is_sent_alone_and_recorded_nowhere(
     neither the key nor the gateway's text reaches the reply, a log line, a span or a metric."""
     provider, exporter = _provider()
     gateway = _Gateway(reply)
-    readable, credential = [], app_mod.model_credential
-    monkeypatch.setattr(app_mod, "model_credential", lambda request: (
-        readable.append("x-model-key" in request.headers), credential(request))[1])
+    readable, groups = [], app_mod._user_groups
+    monkeypatch.setattr(app_mod, "_user_groups", lambda request, body: (
+        readable.append("x-model-key" in request.headers), groups(request, body))[1])
     with _caller_key_agent(monkeypatch, gateway) as c:
         monkeypatch.setattr(app_mod, "tracer", provider.get_tracer("test"))
         monkeypatch.setattr(answer_core_mod, "tracer", provider.get_tracer("test"))
@@ -1270,6 +1279,42 @@ def test_a_turn_without_a_usable_model_key_ends_before_any_work(
     assert code in logs
     for canary in (_USER_KEY, _DEPARTMENT_KEY, _STATEMENT_KEY, "sk canary"):
         assert canary not in logs + resp.text
+
+
+def test_a_refused_request_makes_no_turn_and_an_accepted_one_makes_one(monkeypatch, servable_representation_gate):
+    """docs/agent.md#turn-facts: a turn's facts exist only after its route's entry checks, so
+    nothing that takes them runs for a refused request, and it searches and asks a model nothing."""
+    gateway, search = _Gateway(), MagicSearch(exc=AssertionError("searched"))
+    turns, keyed = _turns(monkeypatch), {"x-model-key": _USER_KEY}
+    chat, answer, question = "/v1/chat", "/v1/answer", "What is IEA500I?"
+    ask = {chat: {"messages": [{"role": "user", "content": question}]}, answer: {"query": question}}
+    off = "is not enabled on this deployment"
+    refused = [row for path in ask for row in (
+        (path, {}, 401, "model_key_missing"),
+        (path, {"stream": True}, 503, "representation_unavailable"),
+        (path, {}, 503, "not_configured"),
+    )] + [
+        # ADR-0013 D5: never a silent ordinary answer, also for an explicit false.
+        (chat, {"research_mode": True}, 422, f"research mode {off}"),
+        ("/v1/chat/completions", {**ask[chat], "research_mode": False, "stream": True}, 422, "research_mode_disabled"),
+        (chat, {"tool_research": True, "stream": True}, 422, f"tool research {off}"),
+        (chat, {"state_of_play": True, "stream": True}, 422, "state_of_play_disabled"),
+    ]
+    with _caller_key_agent(monkeypatch, gateway, search=search) as c:
+        for path, body, status, said in refused:
+            with monkeypatch.context() as patch:
+                if said == "representation_unavailable":
+                    patch.setattr(app_mod, "serving_gate", ServingGateFake(outcome="unavailable"))
+                if said == "not_configured":
+                    patch.setattr(app_mod.settings, "llm_model_reasoning", None)
+                resp = c.post(path, json={**ask.get(path, {}), **body}, headers={} if said == "model_key_missing" else keyed)
+            assert (resp.status_code, turns) == (status, []) and said in resp.json().values(), (path, said, resp.text)
+        assert gateway.keys == []
+        search.exc = None
+        for path, stream in itertools.product(ask, (False, True)):
+            assert c.post(path, json={**ask[path], "stream": stream}, headers=keyed).status_code == 200
+            assert [turn.key_class for turn in turns] == ["personal"]
+            turns.clear()
 
 
 def test_a_department_key_follows_the_mappings_order_and_the_mount(

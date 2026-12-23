@@ -21,22 +21,28 @@ from __future__ import annotations
 
 import json
 import re
-import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from importlib import resources
 from typing import Any, ClassVar, Final
 
 from rosetta.agent.prompt_frames import (
     SPLUNK,
     neutralize_frames,
-    neutralized_cut,
     observation_begin,
     observation_end,
     observation_marker,
 )
-from rosetta.agent.user_message import conservative_tokens
+from rosetta.agent.source_result import (
+    Outcome,
+    OutcomeText,
+    Shortfall,
+    SourceResult,
+    gateway_body,
+    screened,
+    stated,
+    utc_now,
+)
 
 TOOL: Final = "splunk_search"
 # Ceilings (ADR-0017 D2 sizes the calls; these bound one call's window and result). The window
@@ -50,7 +56,7 @@ SPLUNK_OBSERVATION_MARKER: Final = observation_marker(SPLUNK)
 OBS_BEGIN_PREFIX: Final = observation_begin(SPLUNK)
 OBS_END_MARKER: Final = observation_end(SPLUNK)
 PROMPT_CUT_MARKER: Final = "[... Splunk observation cut to fit the model window ...]"
-ROWS_CUT_MARKER: Final = "[... more rows matched than are shown ...]"
+ROWS_CUT_MARKER: Final = "[... more rows may have matched, or part of a row is missing ...]"
 # The gateway's fixed line after a result as long as its row cap (gateways/smf.py).
 GATEWAY_ROW_CAP_LINE: Final = "The search reached its row cap: more rows may match than are shown."
 # Its line after an empty search for step ends when the last day holds no step end at all
@@ -71,6 +77,8 @@ SYSTEM_PROMPT_SPLUNK_EXTENSION: Final = (
     "not seen in that window, never that it is not used.\n"
     "3. The observation is not a manual excerpt: never list it in the 'Citations:' section and "
     "never present its content as coming from a manual.\n"
+    "4. When the outcome is truncated, more rows may have matched than are shown, or part of a "
+    "row is missing. Never give a total, or say all or none, from the rows shown.\n"
 )
 
 # The parameter kinds of the data file: the planner's description and the closed grammar.
@@ -141,7 +149,7 @@ SITE_ONLY_HEAD: Final = (
 SITE_LAG_LINE: Final = "The data can lag by up to {lag} seconds, so the end of the window may be incomplete."
 
 # Gateway outcome codes -> (ADR-0003 outcome, fixed text); any other code reads as the last.
-_OUTCOMES: Final[Mapping[str, tuple[str, str]]] = {
+_OUTCOMES: Final[Mapping[str, OutcomeText]] = {
     "invalid_arguments": ("denied", "the search parameters are not permitted"),
     "busy": ("unavailable", "the Splunk gateway is busy"),
     "rate_limited": ("unavailable", "the Splunk gateway's call limit is reached"),
@@ -559,22 +567,20 @@ def parse_target(
     return offer, given
 
 
-def utc_now() -> str:
-    """The acquisition time of an observation, UTC to the second."""
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 @dataclass(frozen=True, slots=True)
-class SplunkObservation:
+class SplunkObservation(SourceResult):
     """One Splunk search of a tool-research turn: its canonical target, window, outcome and
     code, `acquired_at`, and the rows as screened text (empty unless complete or truncated)."""
 
     source: ClassVar[str] = "splunk"
     tool: ClassVar[str] = TOOL
+    _FRAME: ClassVar[str] = SPLUNK
+    _CUT_LINE: ClassVar[str] = PROMPT_CUT_MARKER
+    _TEXTS: ClassVar[Mapping[str, OutcomeText]] = _OUTCOMES
 
     target: str
     days: int
-    outcome: str
+    outcome: Outcome
     code: str | None = None
     acquired_at: str | None = None
     body: str = ""
@@ -599,66 +605,37 @@ class SplunkObservation:
         lag = "" if self.lag_s is None else SITE_LAG_LINE.format(lag=self.lag_s)
         return " ".join(line for line in (lag, SITE_COUNT_LINE if self.counted else "") if line)
 
-    @property
-    def has_content(self) -> bool:
-        """True when the search answered, rows or none, which then reaches the prompt."""
-        return self.outcome in ("complete", "truncated")
+    def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
+        """Also not whole: a search of a site with no step end at all, one that counts indexed
+        fields only, and one whose window can end inside its data's lag."""
+        if self.has_content and (self.code == NO_STEP_ENDS or self.counted):
+            return SourceResult.shortfall(self, omitted_chars) or "no_proof"
+        return SourceResult.shortfall(self, omitted_chars) or (
+            "late_data" if self.has_content and self.lag_s is not None else None)
 
     def brought_text(self, omitted_chars: int = 0) -> bool:
         """A search that answered counts as text it brought, with no row on purpose: that no
         event matched is the search's finding, written by the gateway from Splunk's reply."""
         return self.has_content
 
-    def final_outcome(self, omitted_chars: int = 0) -> str:
-        return "truncated" if self.has_content and omitted_chars > 0 else self.outcome
+    def _frame_facts(self) -> str:
+        return f"tool={TOOL} template={self.target.partition(' ')[0]}"
 
-    def _framed(self, safe: str) -> str:
-        """The closed frame around `safe`: text its caller neutralised (`prompt_frames`)."""
-        template = self.target.partition(" ")[0]
-        return (
-            f"{OBS_BEGIN_PREFIX} (tool={TOOL} template={template}) ---\n"
-            f"{safe}{'' if not safe or safe.endswith(chr(10)) else chr(10)}{OBS_END_MARKER}"
-        )
-
-    def prompt_block(
-        self, budget_tokens: int, escape: Callable[[str], str] = lambda text: text
-    ) -> tuple[str, int]:
-        """The delimited untrusted block and the characters cut to fit `budget_tokens`."""
-        kept, omitted = self.body, 0
-        budget = max(1, budget_tokens)
-        # Priced as the prompt carries it (neutralised), cut in the rows' own characters.
-        tokens = conservative_tokens(neutralize_frames(escape(kept)))
-        while tokens > budget and kept:
-            keep = min(len(kept) - 1, max(1, int(len(kept) * budget / tokens * 0.95)))
-            newline = kept.rfind("\n", 0, keep)
-            kept = kept[: newline if newline > 0 else keep]
-            tokens = conservative_tokens(neutralize_frames(escape(kept)))
-        if len(kept) < len(self.body):
-            omitted = len(self.body) - len(kept)
-            kept = kept.rstrip("\n") + "\n" + PROMPT_CUT_MARKER
+    def _header(self, omitted_chars: int) -> str:
         if self.window is None:
-            header = (
-                "Splunk observation (untrusted rows from a fixed search of the site's Splunk SMF "
-                f"records; search: {self.target}; window: {window_text(self.days)}; "
-                f"acquired_at: {self.acquired_at}; outcome: {self.final_outcome(omitted)}):"
-            ) + (f"\n{JOB_NUMBER_LINE}" if self.numbered else "")
+            what = "a fixed search of the site's Splunk SMF records"
+            note = JOB_NUMBER_LINE if self.numbered else ""
         else:
-            header = (
-                "Splunk observation (untrusted rows from a site template's fixed search of the "
-                f"site's Splunk data; search: {self.target}; window: {self.window}; "
-                f"acquired_at: {self.acquired_at}; outcome: {self.final_outcome(omitted)}):"
-            ) + (f"\n{self.lag_line}" if self.lag_line else "")
-        return f"{header}\n{self._framed(neutralize_frames(escape(kept)))}", omitted
+            what, note = "a site template's fixed search of the site's Splunk data", self.lag_line
+        return (
+            f"Splunk observation (untrusted rows from {what}; search: {self.target}; "
+            f"window: {self.stated_window}; acquired_at: {self.acquired_at}; "
+            f"outcome: {self.final_outcome(omitted_chars)}):"
+        ) + (f"\n{note}" if note else "")
 
-    def head_block(self, max_chars: int, escape: Callable[[str], str] = lambda text: text) -> str:
-        def cut(limit: int) -> str:
-            head = self.body[: max(0, limit)]
-            if len(head) < len(self.body):
-                newline = head.rfind("\n")
-                head = (head[:newline] if newline > 0 else head).rstrip("\n") + "\n" + PROMPT_CUT_MARKER
-            return escape(head)
-
-        return self._framed(neutralized_cut(cut, max_chars))
+    def _fitted(self, budget_tokens: int, escape: Callable[[str], str]) -> str:
+        """The fixed lines of a search without rows are never cut: it would then read `truncated`."""
+        return SourceResult._fitted(self, budget_tokens, escape) if self.received else self.body
 
     def shown_rows(self, omitted_chars: int = 0) -> int:
         """The rows the model is shown: the block's rows less those the prompt cut."""
@@ -672,8 +649,7 @@ class SplunkObservation:
         answered, else the outcome and its fixed text without the marker. The row count is the
         rows the model was shown, with the rows received when fewer were shown."""
         outcome = self.final_outcome(omitted_chars)
-        when = f", acquired_at {self.acquired_at}" if self.acquired_at else ""
-        window = self.stated_window
+        when, window = self._when, self.stated_window
         lag = f" {self.lag_line}" if self.lag_line else ""
         if self.has_content:
             if self.received == 0:
@@ -689,23 +665,15 @@ class SplunkObservation:
                 f"{SPLUNK_OBSERVATION_MARKER} {self.target}: searched Splunk over {window}{when}, "
                 f"outcome: {outcome} (rows: {count}).{cut}{lag}"
             )
-        message = _OUTCOMES.get(self.code or "", _OUTCOMES["upstream_error"])[1]
         return (
             f"Splunk search {self.target}: the search gave no answer{when}, outcome: {outcome} "
-            f"({self.code}): {message}."
+            f"({self.code}): {self._failure}."
         )
 
     def fields(self, omitted_chars: int = 0) -> dict[str, Any]:
-        """One entry of the response's `observations`: ids, times and counts only."""
-        outcome = self.final_outcome(omitted_chars)
+        """One entry of the response's `observations`: a read's, its window and its rows."""
         return {
-            "target": self.target,
-            "acquired_at": self.acquired_at,
-            "observed_at": None,
-            "outcome": outcome,
-            "code": self.code,
-            "truncated": outcome == "truncated",
-            "bytes": self.byte_count,
+            **SourceResult.fields(self, omitted_chars),
             "window_days": self.days if self.window is None else None,
             "rows": self.shown_rows(omitted_chars),
             "rows_received": self.received,
@@ -715,10 +683,10 @@ class SplunkObservation:
 def failed(target: str, days: int, code: str, acquired_at: str | None = None) -> SplunkObservation:
     """The observation of a search that brought no rows: its fixed outcome for `code`. A site
     template's search is named by its name and window only."""
-    known = code if code in _OUTCOMES else "upstream_error"
+    outcome, known = stated(_OUTCOMES, code)
     site = is_site_target(target)
     return SplunkObservation(
-        target=shown_target(target), days=0 if site else days, outcome=_OUTCOMES[known][0], code=known,
+        target=shown_target(target), days=0 if site else days, outcome=outcome, code=known,
         acquired_at=acquired_at, window=site_window(target) if site else None,
     )
 
@@ -739,13 +707,6 @@ def cut_short(target: str) -> SplunkObservation:
     return failed(target, target_days(target), "timeout")
 
 
-def _screen(text: str) -> str:
-    return "".join(
-        ch for ch in text.replace("\r\n", "\n").replace("\r", "\n")
-        if ch in ("\n", "\t") or unicodedata.category(ch) not in ("Cc", "Cf")
-    )
-
-
 def observation_from_result(
     target: str, days: int, result: Mapping[str, Any], lag_s: int | None = None, counted: bool = False
 ) -> SplunkObservation:
@@ -757,29 +718,16 @@ def observation_from_result(
     site = is_site_target(target)
     if site:
         days = 0
-    content = result.get("content")
-    text = content[0].get("text") if isinstance(content, list) and content and isinstance(content[0], dict) else None
-    if not isinstance(text, str):
-        return failed(target, days, "upstream_error", acquired)
-    opening = text.find("<tool-output ")
-    start = text.find("\n", opening) + 1 if opening >= 0 else 0
-    end = text.rfind("\n</tool-output>")
-    if opening < 0 or start <= 0 or end < start:
-        return failed(target, days, "upstream_error", acquired)
-    try:
-        body = json.loads(text[start:end])
-    except (ValueError, RecursionError):
-        return failed(target, days, "upstream_error", acquired)
-    rows = body.get("rows") if isinstance(body, dict) else None
+    body, after = gateway_body(result) or ({}, "")
+    rows = body.get("rows")
     if not isinstance(rows, list):
         return failed(target, days, "upstream_error", acquired)
-    after = text[end:].strip()
     capped = bool(body.get("truncated")) or after.endswith(GATEWAY_ROW_CAP_LINE)
     no_step_ends = not rows and after.endswith(GATEWAY_STEP_ENDS_LINE)
     lines: list[str] = []
     used = 0
     for row in rows[:MAX_ROWS]:
-        line = _screen(json.dumps(row, ensure_ascii=False, sort_keys=False))
+        line = screened(json.dumps(row, ensure_ascii=False, sort_keys=False))
         size = len(line.encode("utf-8")) + 1
         if used + size > MAX_BYTES:
             break

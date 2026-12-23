@@ -1,0 +1,225 @@
+# mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
+"""What one call to a source gave (ADR-0003 decision 6; ADR-0017 D4, D7): the closed outcome
+words, whether the result is the whole of what was asked, and what the z/OS, Splunk and GitLab
+observations have in common. Each source module keeps its own targets, texts and ledger line."""
+
+from __future__ import annotations
+
+import json
+import unicodedata
+from collections.abc import Callable, Iterable, Mapping
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal
+
+from rosetta.agent.prompt_frames import (
+    neutralize_frames,
+    neutralized_cut,
+    observation_begin,
+    observation_end,
+)
+from rosetta.agent.user_message import conservative_tokens
+
+type Outcome = Literal[
+    "complete", "truncated", "not_found", "denied", "unavailable", "dry_run", "no_target"
+]
+# Why a result cannot support "none", "all" or a count: it was cut (at a row or byte limit, or to
+# fit the prompt), the source said that it held part back or that finding nothing proves nothing,
+# its latest data may be missing, or the call gave no answer.
+type Shortfall = Literal[
+    "row_limit", "byte_limit", "prompt_cut", "held_back", "no_proof", "late_data",
+    "timed_out", "busy", "refused", "not_found", "failed", "not_made",
+]
+# A fixed table row of a source: a code's outcome and its fixed text.
+type OutcomeText = tuple[Outcome, str]
+
+_CUTS: Final[Mapping[str | None, Shortfall]] = {
+    "row_cap": "row_limit", "line_cap": "row_limit", "byte_cap": "byte_limit", "cut": "byte_limit",
+}
+# The codes that say more than their outcome does.
+_CODES: Final[Mapping[str, Shortfall]] = {
+    "timeout": "timed_out", "busy": "busy", "rate_limited": "busy", "not_readable": "refused",
+    "unauthorized": "refused", "upstream_refused": "refused", "logon_failed": "refused",
+}
+_NO_ANSWER: Final[Mapping[Outcome, Shortfall]] = {
+    "not_found": "not_found", "denied": "refused", "unavailable": "failed",
+    "dry_run": "not_made", "no_target": "not_made",
+}
+
+
+def shortfall(outcome: Outcome, code: str | None) -> Shortfall | None:
+    """Why a result of `outcome` and `code` is not whole, None when it is. ValueError for an
+    outcome outside the closed set, for a cut that does not say what cut it (or a cut's code on
+    another outcome), and for a call without an answer that does not say why."""
+    if (code in _CUTS) == (outcome == "truncated"):
+        if outcome == "truncated":
+            return _CUTS[code]
+        if outcome == "complete":
+            return None
+        if outcome in _NO_ANSWER and code is not None:
+            return _CODES.get(code, _NO_ANSWER[outcome])
+    raise ValueError("a source result states a known outcome and what cut or stopped it")
+
+
+def stated(texts: Mapping[str, OutcomeText], code: str) -> tuple[Outcome, str]:
+    """The outcome and code a source states for `code`; one its table does not hold (another
+    release's gateway or bridge) is a failed call."""
+    known = code if code in texts else "upstream_error"
+    return texts[known][0], known
+
+
+def utc_now() -> str:
+    """The acquisition time of an observation, UTC to the second."""
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def screened(text: str) -> str:
+    """Source text with one form of line end and no control or format character but the tab."""
+    return "".join(
+        ch for ch in text.replace("\r\n", "\n").replace("\r", "\n")
+        if ch in ("\n", "\t") or unicodedata.category(ch) not in ("Cc", "Cf")
+    )
+
+
+def gateway_body(result: Mapping[str, Any]) -> tuple[dict[str, Any], str] | None:
+    """The JSON object a gateway framed in its answer and the gateway's own lines after the
+    frame, None when the answer does not hold one."""
+    content = result.get("content")
+    text = content[0].get("text") if isinstance(content, list) and content and isinstance(content[0], dict) else None
+    if not isinstance(text, str):
+        return None
+    opening = text.find("<tool-output ")
+    start = text.find("\n", opening) + 1 if opening >= 0 else 0
+    end = text.rfind("\n</tool-output>")
+    try:
+        body = json.loads(text[start:end]) if 0 < start <= end else None
+    except (ValueError, RecursionError):
+        return None
+    return (body, text[end:].strip()) if isinstance(body, dict) else None
+
+
+class SourceResult:
+    """The common part of one source call's observation, for the frozen dataclasses of the three
+    source modules. A result that does not state a known outcome, or an incomplete one that does
+    not say why, cannot be built."""
+
+    __slots__ = ()
+
+    source: ClassVar[str]
+    # The source's frame name (`prompt_frames`), its cut line and its table of codes.
+    _FRAME: ClassVar[str]
+    _CUT_LINE: ClassVar[str]
+    _TEXTS: ClassVar[Mapping[str, OutcomeText]]
+
+    if TYPE_CHECKING:  # the fields every source's dataclass declares
+        @property
+        def target(self) -> str: ...
+        @property
+        def outcome(self) -> Outcome: ...
+        @property
+        def code(self) -> str | None: ...
+        @property
+        def acquired_at(self) -> str | None: ...
+        @property
+        def body(self) -> str: ...
+        @property
+        def byte_count(self) -> int: ...
+
+    def __post_init__(self) -> None:
+        shortfall(self.outcome, self.code)
+
+    def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
+        """Why this result, with `omitted_chars` cut to fit a prompt, does not support "none",
+        "all" or a count; None when it is the whole of what was asked."""
+        return shortfall(self.outcome, self.code) or ("prompt_cut" if omitted_chars > 0 else None)
+
+    @property
+    def has_content(self) -> bool:
+        """True when the call was answered (a search with rows or none), which then reaches the
+        prompt."""
+        return self.outcome in ("complete", "truncated")
+
+    def final_outcome(self, omitted_chars: int = 0) -> Outcome:
+        """The outcome once prompt fitting is known: a cut read is `truncated`."""
+        return "truncated" if self.has_content and omitted_chars > 0 else self.outcome
+
+    @property
+    def _when(self) -> str:
+        return f", acquired_at {self.acquired_at}" if self.acquired_at else ""
+
+    @property
+    def _failure(self) -> str:
+        """The fixed text of a call that brought nothing."""
+        return self._TEXTS.get(self.code or "", self._TEXTS["upstream_error"])[1]
+
+    def ledger_line(self, omitted_chars: int = 0) -> str:
+        raise NotImplementedError
+
+    def _frame_facts(self) -> str:
+        raise NotImplementedError
+
+    def _header(self, omitted_chars: int) -> str:
+        raise NotImplementedError
+
+    def _framed(self, safe: str) -> str:
+        """The source's one closed frame around `safe`: text its caller neutralised
+        (`prompt_frames.neutralize_frames`) once its parts were joined, so a lookalike of any
+        prompt frame's delimiter is inert, not only of this frame's."""
+        return (
+            f"{observation_begin(self._FRAME)} ({self._frame_facts()}) ---\n"
+            f"{safe}{'' if not safe or safe.endswith(chr(10)) else chr(10)}{observation_end(self._FRAME)}"
+        )
+
+    def _shorter(self, text: str, keep: int) -> str:
+        """At most `keep` characters of `text`, at a line end when there is one."""
+        newline = text.rfind("\n", 0, keep)
+        return text[: newline if newline > 0 else keep]
+
+    def _fitted(self, budget_tokens: int, escape: Callable[[str], str]) -> str:
+        """The part of the text that fits `budget_tokens`, priced as the prompt carries it
+        (neutralised) and cut in the source's own characters."""
+        kept, budget = self.body, max(1, budget_tokens)
+        while kept and (tokens := conservative_tokens(neutralize_frames(escape(kept)))) > budget:
+            kept = self._shorter(kept, min(len(kept) - 1, max(1, int(len(kept) * budget / tokens * 0.95))))
+        return kept
+
+    def prompt_block(
+        self, budget_tokens: int, escape: Callable[[str], str] = lambda text: text
+    ) -> tuple[str, int]:
+        """The delimited untrusted block and the characters cut to fit `budget_tokens`."""
+        kept = self._fitted(budget_tokens, escape)
+        omitted = len(self.body) - len(kept)
+        if omitted:
+            kept = kept.rstrip("\n") + "\n" + self._CUT_LINE
+        return f"{self._header(omitted)}\n{self._framed(neutralize_frames(escape(kept)))}", omitted
+
+    def head_block(self, max_chars: int, escape: Callable[[str], str] = lambda text: text) -> str:
+        """The same frame around at most `max_chars` of the text, cut at a line end with the
+        visible marker: what a planning prompt shows of a read (ADR-0017 D2)."""
+        def cut(limit: int) -> str:
+            head = self.body[: max(0, limit)]
+            if len(head) < len(self.body):
+                head = self._shorter(head, len(head)).rstrip("\n") + "\n" + self._CUT_LINE
+            return escape(head)
+
+        return self._framed(neutralized_cut(cut, max_chars))
+
+    def fields(self, omitted_chars: int = 0) -> dict[str, Any]:
+        """One read as the response states it: ids, times and counts only."""
+        outcome = self.final_outcome(omitted_chars)
+        return {
+            "target": self.target, "acquired_at": self.acquired_at, "observed_at": None,
+            "outcome": outcome, "code": self.code, "truncated": outcome == "truncated",
+            "bytes": self.byte_count,
+        }
+
+
+def nothing_read(results: Iterable[SourceResult]) -> str:
+    """The answer prompt's statement of the calls among `results` that brought nothing, "" when
+    every one was answered. Each is its own ledger line, so the model is told no more than the
+    user reads: fixed words and a target of the source's grammar, never a source's text."""
+    lines = [result.ledger_line() for result in results if not result.has_content]
+    if not lines:
+        return ""
+    return neutralize_frames(
+        f"Reads that brought nothing: {' '.join(lines)} They show nothing about the site: never take "
+        "one as proof that something does not exist or did not happen.")

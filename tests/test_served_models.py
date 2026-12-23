@@ -515,7 +515,7 @@ def test_the_credential_belongs_to_the_call_and_one_callers_refusal_stays_theirs
         assert ask(client, "chat").status_code == 200
         assert {call["key"] for call in gateway.calls} == {"agent-key"}
         with monkeypatch.context() as patch:
-            patch.setattr(app_mod, "model_credential", lambda _request: ModelCredential("one-caller", callers=True))
+            patch.setattr(app_mod, "model_credential", lambda *_: ModelCredential("one-caller", callers=True))
             gateway.refuse = {"one-caller": 403}
             gateway.calls.clear()
             assert ask(client, "chat").status_code == 200
@@ -678,8 +678,8 @@ def test_a_summary_is_written_by_the_model_that_answered_in_its_slot_and_with_it
     monkeypatch, gateway, servable_representation_gate
 ):
     seen = []
-    monkeypatch.setattr(app_mod, "model_credential", lambda request: ModelCredential(
-        f"key-of-{app_mod._settings_of(request).llm_model_id}"))
+    monkeypatch.setattr(app_mod, "model_credential", lambda model, _: ModelCredential(
+        f"key-of-{app_mod._settings_of(model).llm_model_id}"))
     gateway.summarising = lambda: seen.append(
         (app_mod.other_models["small"].admission.active, app_mod.model_admission.active))
     with Switching(monkeypatch, gateway, "client") as chat:

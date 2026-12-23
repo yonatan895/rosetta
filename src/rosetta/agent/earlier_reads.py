@@ -82,7 +82,8 @@ _ZOS_READ: Final = re.compile(
 _ZOS_LISTING: Final = re.compile(
     rf"{_ZOS_MARK} (?P<target>[^ ]+): member list read from z/OS{_WHEN}, outcome: "
     r"(?:(?P<outcome>truncated) \(members shown: [0-9]+; more exist\)\. Only part of the list was used\."
-    r"|(?P<whole>complete) \(members: [0-9]+, with a changed date: [0-9]+\)\.)",
+    r"|(?P<whole>complete) \(members: [0-9]+, with a changed date: [0-9]+\)\.)"
+    rf"(?: {re.escape(live_state.LISTING_UNREAD)})?",
     re.ASCII,
 )
 _ZOS_FAILED: Final = re.compile(rf"z/OS read of (?P<target>[^ ]+) not used{_WHEN}, {_FAILED}", re.ASCII)

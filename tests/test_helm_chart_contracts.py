@@ -2815,6 +2815,7 @@ def test_openobserve_backend_contract():
         "ZO_TELEMETRY": "false",
         "ZO_MODEL_PRICING_ENABLED": "false",
         "ZO_MMDB_DISABLE_DOWNLOAD": "true",
+        "ZO_COMPACT_DATA_RETENTION_DAYS": "14",
     }
     for name, key in (("ZO_ROOT_USER_EMAIL", "root-user-email"), ("ZO_ROOT_USER_PASSWORD", "root-user-password")):
         assert "value" not in env[name]
@@ -2830,6 +2831,13 @@ def test_openobserve_backend_contract():
     sized = run_new_template({"openobserve": {"storage": {"size": "20Gi"}}})
     assert sized["PersistentVolumeClaim", "openobserve-data"]["spec"]["resources"]["requests"][
         "storage"] == "20Gi"
+    # OpenObserve does not start below 3 days, and 0 would switch its retention off.
+    kept = run_new_template({"openobserve": {"retentionDays": 3650}})["Deployment", "openobserve"]
+    assert {"name": "ZO_COMPACT_DATA_RETENTION_DAYS", "value": "3650"} in (
+        kept["spec"]["template"]["spec"]["containers"][0]["env"])
+    for days in (0, 2, 3651, "14"):
+        r = _helm_template_with_values({**base_values(), "openobserve": {"retentionDays": days}})
+        assert r.returncode != 0 and "retentionDays" in r.stderr, days
 
 
 def test_openobserve_egress_policy_denies_all():

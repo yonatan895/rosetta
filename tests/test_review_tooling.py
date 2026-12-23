@@ -1042,14 +1042,19 @@ class TestTaskCiConsumers(unittest.TestCase):
         self.assertIn("scripts/ci_evidence.py --lane unit_tests", command)
         self.assertNotIn("-- python -m pytest", command)
         gate = jobs["test"]
-        self.assertEqual(gate["needs"], ["select", "unit"])
+        self.assertEqual(gate["needs"], ["select", "unit", "agent-models"])
         self.assertEqual(gate["if"], "always()")
         step = gate["steps"][0]
         self.assertEqual(step["env"]["UNIT_RESULT"], "${{ needs.unit.result }}")
-        for result in ("success", "failure", "cancelled", "skipped", ""):
-            proc = subprocess.run(["sh", "-eu", "-c", step["run"]],
-                                  env={"SELECT_RESULT": "success", "UNIT_REQUIRED": "true", "UNIT_RESULT": result}, check=False)
-            self.assertEqual(proc.returncode == 0, result == "success")
+        self.assertEqual(step["env"]["MODELS_RESULT"], "${{ needs.agent-models.result }}")
+        self.assertEqual(jobs["agent-models"]["if"], jobs["unit"]["if"])
+        done = {"SELECT_RESULT": "success", "UNIT_REQUIRED": "true", "UNIT_RESULT": "success", "MODELS_RESULT": "success"}
+        skipped = {"UNIT_REQUIRED": "false", "UNIT_RESULT": "skipped", "MODELS_RESULT": "skipped"}
+        cases = [({job: result}, result == "success") for job in ("UNIT_RESULT", "MODELS_RESULT")
+                 for result in ("success", "failure", "cancelled", "skipped", "")]
+        for change, accepted in [*cases, (skipped, True)]:
+            proc = subprocess.run(["sh", "-eu", "-c", step["run"]], env={**done, **change}, check=False)
+            self.assertEqual(proc.returncode == 0, accepted, change)
 
     def test_load_step_preserves_failure_skip_and_no_tests_guards(self):
 
@@ -3094,6 +3099,8 @@ class TestVerifierUpdateDecision(unittest.TestCase):
                 jobs.append(job)
                 artifacts.append(artifact)
                 archives[api.prefix + f"actions/artifacts/{artifact['id']}/zip"] = packed
+            models = {**native['job'], 'id': 460, 'name': 'agent-models'}
+            jobs.append(models)
             original_get, original_raw = api.get, api.raw
             def with_native_jobs(endpoint):
                 if endpoint.endswith('/pulls/3'):
@@ -3105,7 +3112,7 @@ class TestVerifierUpdateDecision(unittest.TestCase):
                 if endpoint.endswith('/123'):
                     return native['run']
                 if '/123/attempts/2/jobs?' in endpoint:
-                    return {'total_count': 2, 'jobs': jobs}
+                    return {'total_count': len(jobs), 'jobs': jobs}
                 if '/123/artifacts?' in endpoint:
                     return {'total_count': 2, 'artifacts': artifacts}
                 return original_get(endpoint)
@@ -3132,12 +3139,16 @@ class TestVerifierUpdateDecision(unittest.TestCase):
                     self.assertEqual(rejected['lane_statuses']['unit_tests'], 'unverified')
                 artifacts[1] = original_artifact
                 archives[api.prefix + 'actions/artifacts/791/zip'] = original_archive
-                for conclusion in ('failure', 'skipped', 'cancelled'):
-                    with self.subTest(conclusion=conclusion):
-                        jobs[1]['conclusion'] = conclusion
-                        rejected = collect_native(api, pr, root)
-                        self.assertNotEqual(rejected['lane_statuses']['unit_tests'], 'success')
-                jobs[1]['conclusion'] = 'success'
+                for job in (jobs[1], models):
+                    for conclusion in ('failure', 'skipped', 'cancelled'):
+                        with self.subTest(job=job['name'], conclusion=conclusion):
+                            job['conclusion'] = conclusion
+                            rejected = collect_native(api, pr, root)
+                            self.assertEqual(rejected['lane_statuses']['unit_tests'], conclusion)
+                    job['conclusion'] = 'success'
+                jobs.remove(models)
+                self.assertNotIn('unit_tests', collect_native(api, pr, root)['lane_statuses'])  # Missing blocks.
+                jobs.append(models)
                 for defect in ('missing coverage', 'different collection'):
                     with self.subTest(defect=defect):
                         bad = copy.deepcopy(report)  # second shard's otherwise valid receipt
