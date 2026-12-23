@@ -55,9 +55,19 @@
         "code": {
           "splunk_name": "CODE",
           "kind": "name",
-          "about": "completion code, four digits, or an abend such as S0C7",
+          "about": "completion as written: 0012, or an abend such as S0C7",
           "open": true,
           "indexed": true
+        },
+        "condition": {
+          "splunk_name": "CONDCODE",
+          "kind": "number",
+          "about": "condition code of a step that did not abend",
+          "open": true,
+          "indexed": true,
+          "present": 0.99,
+          "digits": 4,
+          "note": "Every event writes it as four digits, such as 0012, so the index can look a number up. Without digits it would be compared in every event."
         },
         "cpu": {
           "splunk_name": "CPUSEC",

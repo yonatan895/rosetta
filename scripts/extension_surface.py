@@ -45,7 +45,9 @@ INPUTS = (EXAMPLE, Path("scripts/__init__.py"), Path("scripts/airgap"), Path("Ta
           RELEASE_NOTES, SNAPSHOT,
           # validate's allow-list of keys a site evaluation arm may set, shared with the night.
           Path("src/rosetta/eval/site_arms.py"),
-          # The deploy mapper reads the Splunk gateway's site field-name rule from this data file.
+          # The deploy mapper runs the Splunk gateway's own rules for its file, which read this data file.
+          Path("src/rosetta/gateways/config_file.py"), Path("src/rosetta/gateways/splunk_file.py"),
+          Path("src/rosetta/gateways/splunk_catalogue.py"),
           Path("src/rosetta/gateways/smf_templates.json"))
 CATEGORIES = ("airgap_env_keys", "retired_env_keys", "task_names", "chart_values",
               "script_flags", "gap_paths", "bundle_layout")

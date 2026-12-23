@@ -2807,6 +2807,29 @@ def test_live_turns_are_recorded_by_the_key_with_their_reads_and_none_of_their_t
     assert [read["source"] for read in json.loads(failed.telemetry["reads"])] == ["zos", "splunk"]
 
 
+def test_a_window_that_does_not_hold_the_general_search_plans_without_it_and_one_line_says_so(splunking, monkeypatch):
+    """Kills: a small model that loses all planning to one tool's line, or the tool gone with no word."""
+    from rosetta.agent.splunk_explore import ExploreOffer
+
+    general = ExploreOffer("\n".join(["steps: " + "one field and its meaning " * 57] * 4), {"steps": frozenset({"job"})})
+    monkeypatch.setattr(app_mod, "splunk_offers", (*app_mod.splunk_offers, general))
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", "splunk_search", "splunk_explore"))
+    said: list[str] = []
+    monkeypatch.setattr(app_mod.log, "warning", said.append)
+    listed = []
+    for window in (131072, 16384):
+        monkeypatch.setattr(app_mod, "splunk_fitted", {})
+        monkeypatch.setattr(app_mod.settings, "llm_max_model_len", window)
+        splunking.plan(json.dumps({"tool": "splunk_search", "args": {
+            "template": "job-steps", "parameters": {"job": "PAYJOB1", "days": 3}}}), '{"done": true}')
+        _, final = _ask(splunking, "What is IEA500I?", True, tool_research=True)
+        assert [o["tool"] for o in final["observations"]] == ["splunk_search"]
+        listed.append("- splunk_explore: one general search" in splunking.plans[-1][1].content)
+    assert listed == [True, False]
+    (line,) = [json.loads(one) for one in said if "tool_research_splunk_templates_do_not_fit" in one]
+    assert (line["window"], line["left_out"], line["general_search_left_out"]) == (16384, 0, True)
+
+
 @pytest.fixture
 def site_splunking(tools, monkeypatch, tmp_path, caplog):
     """`splunking` with the gateway suite's site template marked for the agent, its offers read
@@ -2843,22 +2866,96 @@ def site_splunking(tools, monkeypatch, tmp_path, caplog):
     return tools
 
 
+def test_the_start_up_line_names_each_template_the_agent_leaves_out_and_the_check_it_failed(caplog):
+    """Kills: a template that disappears for the agent with only a count to find it by; a value of it in the
+    line; a row limit the agent lowers without a word, or a new warning for a site with the number it had."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from tests.test_answer_tools import _entry
+
+    listing = {"good": _entry(), "wide": _entry(props={"sev": {"type": "string", "enum": [f"PLANTED{i}" for i in range(65)]}}),
+               "more": _entry()}
+    listing["good"]["inputSchema"]["properties"]["rows"]["maximum"] = 500
+
+    class Gateway:
+        def __init__(self, listed):
+            self.listed = listed
+
+        async def listing(self):
+            return self.listed
+
+    twelve = {f"t{i:02d}": _entry() for i in range(11)} | {"good": listing["good"]}
+    lines = []
+    app_mod.log.addHandler(caplog.handler)  # the agent's logger does not propagate
+    try:
+        with pytest.MonkeyPatch.context() as patch, caplog.at_level("INFO", logger=app_mod.log.name):
+            for most, listed in ((1, listing), (12, twelve), (13, {**twelve, "t12": _entry()})):
+                patch.setattr(app_mod, "settings", SimpleNamespace(tool_research_max_splunk_templates=most), raising=False)
+                asyncio.run(app_mod._start_splunk_offers(Gateway(listed)))  # type: ignore[arg-type]
+                line = json.loads(caplog.records[-1].getMessage())
+                assert line.pop("action") == "tool_research_splunk_site_templates"
+                lines.append((caplog.records[-1].levelname, {k: v for k, v in line.items() if k != "request_id"}))
+    finally:
+        app_mod.log.removeHandler(caplog.handler)
+    assert lines == [
+        ("WARNING", {"offered": 1, "not_offered": 2, "failed_checks": {
+            "wide": "parameter sev: more than 64 values", "more": "past the agent's number of 1"}}),
+        ("INFO", {"offered": 12, "not_offered": 0}),
+        ("WARNING", {"offered": 13, "not_offered": 0, "rows_lowered_to": 200, "rows_lowered_for": 1})]
+
+
+def test_a_model_whose_window_holds_fewer_templates_is_offered_those_and_one_line_says_so(monkeypatch):
+    """Kills: a small model losing every planning call to the templates, or some of them with no word, a line for every turn, or a choice of the start that a server which counts later cannot mend."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from rosetta.agent.splunk_tool import read_listing
+    from tests.test_answer_tools import _Counter, _entry, _splunk_settings
+
+    offers = read_listing({f"own_{i:03d}": _entry(description="Records by region and hour" + ", one row each" * 6 + ". " + "One row each " * 12)
+                           for i in range(100)}, 200).offers
+    small = SimpleNamespace(id="small", settings=_splunk_settings(llm_max_model_len=13312, tool_research_plan_max_tokens=4096))
+    monkeypatch.setattr(app_mod, "splunk_offers", offers)
+    monkeypatch.setattr(app_mod, "splunk_fitted", {})
+    silent = _Counter(2, answers=False)
+    said: list[str] = []
+    monkeypatch.setattr(app_mod.log, "warning", said.append)
+    priced = [asyncio.run(app_mod._model_splunk_offers(small, silent)) for _ in range(2)]
+    counted = [asyncio.run(app_mod._model_splunk_offers(small, _Counter(2))) for _ in range(2)]
+    assert priced[0] == priced[1] and counted[0] == counted[1]
+    assert 0 < len(priced[0].offers) < len(counted[0].offers) == 100
+    lines = [json.loads(one) for one in said]
+    assert {line["action"] for line in lines} == {"tool_research_splunk_templates_do_not_fit"}
+    left_out = 100 - len(priced[0].offers)
+    assert [{k: v for k, v in line.items() if k not in ("action", "request_id")} for line in lines] == [
+        {"model_id": "small", "window": 13312, "whole": 4, "short": 96 - left_out, "names_only": True,
+         "left_out": left_out, "counted_by": "estimate"},
+        {"model_id": "small", "window": 13312, "whole": 4, "short": 96, "names_only": True,
+         "left_out": 0, "counted_by": "server"}]
+
+
 def test_a_site_template_search_reaches_splunk_as_rendered_and_lines_name_only_its_template_and_window(
-        site_splunking, caplog):
+        site_splunking, monkeypatch, caplog):
     """ADR-0017 S13: the planner names a marked template, its typed parameters and a window through
     the one Splunk action; the gateway runs exactly that template's search; the ledger, the response
     and the audit line name the template and the window and never a parameter value or a row."""
     import logging
     import re
 
-    from rosetta.agent.splunk_tool import SYSTEM_PROMPT_SPLUNK_EXTENSION
+    from rosetta.agent.splunk_lines import Fitted, Shown
+    from rosetta.agent.splunk_tool import SITE_NAMES_HEADING, SYSTEM_PROMPT_SPLUNK_EXTENSION
 
+    # The model's window holds names only: the turn's prompt is written so, and the template can still be called.
+    offers = app_mod.splunk_offers
+    monkeypatch.setattr(app_mod, "splunk_fitted", {None: Fitted(offers, offers, shown=Shown(0, names_only=True))})
     site_splunking.plan(json.dumps({"tool": "splunk_search", "args": {"template": "cics_abends", "parameters": {
         "tran": "QX01", "severity": "HIGH", "min_count": 5, "earliest": "-4h", "latest": "now"}}}),
         '{"done": true}')
     with caplog.at_level(logging.DEBUG):
         text, final = _ask(site_splunking, "Which regions saw abends of transaction QX01?", True,
                            tool_research=True)
+    assert f"{SITE_NAMES_HEADING}\n  - cics_abends\n" in site_splunking.plans[0][1].content
     (query,) = site_splunking.splunk.queries
     assert re.fullmatch(re.escape(
         'search (index="app_test" OR index="app_other") earliest=-4h latest=now (tran="QX01" severity="HIGH") '

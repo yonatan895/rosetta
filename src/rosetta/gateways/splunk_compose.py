@@ -9,8 +9,9 @@ index and the time are written here, and the rest passes the lint every site tem
 
 What a search silently leaves out is what makes a right one misleading, so:
 - a group whose event lacks the field is counted under NO_VALUE, never dropped;
-- a filter that an event without the field can neither pass nor fail (LOSSY) counts those events, in
+- a filter that an event without the field can neither pass nor fail (`_Filter.lossy`) counts those events, in
   one row of its own (`left_out`) or, where rows are events, by a second search;
+- numbers are compared as numbers, whatever zeros an event writes before them;
 - an event that no source of `around` accounts for is shown as such.
 
 Times come from Splunk as seconds and are turned into the site's time by the gateway; days and hours are
@@ -19,21 +20,32 @@ computed from the site's zone rule, so the Splunk user's own time zone never mat
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import Any, Final
 from zoneinfo import ZoneInfo
 
-from rosetta.gateways.common import GatewayConfigError
-from rosetta.gateways.splunk import _TIME_RE, COUNT_NO_VALUE, CountFilter, IndexedCount, lint_search
-from rosetta.gateways.splunk_catalogue import CLOCK, VALUE_RES, Catalogue, Field, Source
+from rosetta.gateways.config_file import GatewayConfigError
+from rosetta.gateways.splunk_catalogue import (
+    _ALWAYS_INDEXED,
+    CLOCK,
+    VALUE_RES,
+    Catalogue,
+    Field,
+    Source,
+)
+from rosetta.gateways.splunk_file import (
+    _TIME_RE,
+    COUNT_NO_VALUE,
+    CountFilter,
+    IndexedCount,
+    lint_search,
+)
 
 FORMS: Final = ("rows", "top", "over_time", "seen", "compare", "around")
 OPS: Final = ("is", "is_not", "starts_with", "exists", "at_least", "at_most", "word")
 MEASURES: Final = ("sum", "avg", "min", "max", "dc")
-# Filters that an event without the field neither passes nor fails.
-LOSSY: Final = frozenset({"is_not", "at_least", "at_most"})
 MAX_ROWS: Final = 100
 DEFAULT_ROWS: Final = 50
 MAX_FILTERS: Final = 8
@@ -44,6 +56,8 @@ MAX_AROUND: Final = 4
 EVERY_MINUTES: Final = (1, 5, 15, 30, 60, 240, 1440)
 WHAT_CHARS: Final = 200
 DAY_S: Final = 86400
+# The groups one count beside the search may bring.
+COUNT_ROWS: Final = 100
 # A group's value where the event has no such field. Splunk's own counting form uses its own word.
 NO_VALUE: Final = "no_value"
 _ANY: Final = frozenset({"form", "source", "filters", "rows"})
@@ -167,9 +181,11 @@ class Column:
 
 @dataclass(frozen=True)
 class Composed:
-    """One request turned into searches. `spl` is the search; `left_spl` counts the events a filter
-    could not test, where the rows are events; `first` counts from the index what `spl` would read,
-    for a price that rests on a filter which may be rarer than the catalogue's typical value."""
+    """One request turned into searches. `spl` is the search; `left_spl` counts the events a filter could not
+    test, where the rows are events. `price` is the most `spl` and `left_spl` read by the catalogue's events a
+    day, as if no filter narrowed them: how rare a value is, only the index can say. `first` asks it, one
+    count for each source and period; `uncounted` is the part of the price it cannot answer for, and
+    `reading` how often each event is read. `advice` says what may pass, for a number of events."""
 
     form: str
     sources: tuple[Source, ...]
@@ -178,15 +194,21 @@ class Composed:
     rows: int
     columns: tuple[Column, ...]
     price: int
+    uncounted: int = 0
+    reading: int = 1
     from_index: bool = False
     fields: tuple[str, ...] = ()
     lossy: tuple[str, ...] = ()
     left_spl: str | None = None
-    first: str | None = None
+    first: tuple[str, ...] = ()
+    # For each source, the filters that name where events come from, not what they say, and the systems asked for:
+    # whether a feed was running is asked with these.
+    feeds: tuple[tuple[CountFilter, ...], ...] = ()
+    asked: tuple[tuple[str, ...], ...] = ()
     # The first indexed field held to a value, the rarest by the catalogue: what an empty answer asks after.
     held: tuple[Field, CountFilter] | None = None
     notes: tuple[str, ...] = ()
-    advice: str = ""
+    advice: Callable[[float], str] = lambda _events: ""
 
 
 @dataclass(frozen=True)
@@ -195,12 +217,34 @@ class _Filter:
     op: str
     values: tuple[str, ...]
 
+    @property
+    def number(self) -> bool:
+        return self.field is not None and self.field.kind == "number"
+
+    @property
+    def lossy(self) -> bool:
+        """Whether an event that holds nothing to compare neither passes nor fails."""
+        return self.op in ("is_not", "at_least", "at_most") or (
+            self.op == "is" and self.number and self.field is not None and self.field.digits is None)
+
+    @property
+    def lost(self) -> str:
+        """What an event lacks that the filter could not test."""
+        assert self.field is not None
+        return f"number in {self.field.name}" if self.number else self.field.name
+
+    @property
+    def by_index(self) -> bool:
+        """Whether the index alone can decide it."""
+        return self.field is not None and self.op in ("is", "is_not", "starts_with", "exists") and (
+            self.field.indexed if self.op == "exists" else self.field.narrows)
+
     def terms(self, source: Source) -> str | None:
         """What the search itself can look for; None for a filter that only its events can decide."""
         if self.op == "word":
             return "(" + " OR ".join(f'"{v}"' for v in self.values) + ")"
         assert self.field is not None
-        if self.op in LOSSY:
+        if self.lossy:
             return None
         return self.counted().spl({}) if self.op != "exists" else f"({self.field.splunk}=*)"
 
@@ -210,9 +254,14 @@ class _Filter:
         return CountFilter(self.field.splunk, values, negated=self.op == "is_not")
 
     def verdict(self) -> str:
-        """For a LOSSY filter: "y" when the event passes, "n" when it does not, "-" without the field."""
+        """For a lossy filter: "y" when the event passes, "n" when it does not, "-" with nothing to compare."""
         assert self.field is not None
         name = f"'{self.field.splunk}'"
+        if self.op in ("is", "is_not") and self.number:
+            # Without the zeros of a stated width: in an expression a number stands as one.
+            same = " OR ".join(f"tonumber({name})={plain_number(v)}" for v in self.values)
+            passes, fails = ("y", "n") if self.op == "is" else ("n", "y")
+            return f'case(isnull(tonumber({name})),"-",{same},"{passes}",true(),"{fails}")'
         if self.op == "is_not":
             listed = ",".join(f'"{v.lower()}"' for v in self.values)
             return f'case(isnull({name}),"-",in(lower({name}),{listed}),"n",true(),"y")'
@@ -221,12 +270,14 @@ class _Filter:
 
     @property
     def share(self) -> float:
-        """The part of the source's events the index leaves to read, 1 where it does not narrow."""
-        if self.field is None or not self.field.indexed:
+        """The part of the source's events one value typically selects, to order filters by: no price rests on it."""
+        if self.field is None or self.op != "is" or not self.field.narrows:
             return 1.0
-        if self.op == "is":
-            return min(1.0, (self.field.share or 1.0) * len(self.values))
-        return self.field.present or 1.0 if self.op == "exists" else 1.0
+        return min(1.0, (self.field.share or 1.0) * len(self.values))
+
+
+def plain_number(value: str) -> str:
+    return Field("", "", "number").written(value)
 
 
 def _whole_word(phrase: str) -> str:
@@ -288,6 +339,11 @@ def _filter(source: Source, one: object) -> _Filter:
     else:
         need(field.kind != "text", f"{field.name} holds free text: use word")
     need(all(VALUE_RES[field.kind].fullmatch(v) for v in values), f"a value of {field.name} is {_KIND_TEXT[field.kind]}")
+    if field.kind == "number":
+        try:
+            values = tuple(dict.fromkeys(field.written(v) if op in ("is", "is_not") else plain_number(v) for v in values))
+        except ValueError:
+            raise Refused(f"a value of {field.name} is a whole number of at most {field.digits} digits") from None
     return _Filter(field, op, values)
 
 
@@ -309,14 +365,15 @@ def _checked(text: str) -> str:
 
 
 def count_spl(
-    source: Source, window: Window, where: Sequence[CountFilter], *, select: Sequence[CountFilter] | None = None
+    source: Source, window: Window, where: Sequence[CountFilter], *, select: Sequence[CountFilter] | None = None,
+    by: str = "sourcetype",
 ) -> str:
     """How many of the source's events pass `where`, from the index alone, in the accepted counting
-    form (ADR-0015, amended 2026-12-22): grouped by one field, here the sourcetype every event has.
+    form (ADR-0015, amended 2026-12-22): grouped by one field, usually the sourcetype every event has.
     `select` stands in for the source's own terms where the index does not know them all."""
-    count = IndexedCount((*(source.select if select is None else select), *where), ("sourcetype",))
+    count = IndexedCount((*(source.select if select is None else select), *where), (by,))
     _checked(" ".join(one.spl({}) for one in count.where))
-    return count.spl(f"{_index(source)} {window.spl}", {}) + " | head 100"
+    return count.spl(f"{_index(source)} {window.spl}", {}) + f" | head {COUNT_ROWS}"
 
 
 def _hours(seconds: float) -> str:
@@ -326,11 +383,11 @@ def _hours(seconds: float) -> str:
 
 
 def _advice(form: str, catalogue: Catalogue, sources: Sequence[Source], held: Sequence[_Filter],
-            seconds: float, price: float) -> str:
-    """What would make a refused search pass: a time range of so much, an indexed filter by name, or
-    the counting form that reads no event."""
+            seconds: float, events: float) -> str:
+    """What may make a search of so many events pass: a time range of so much, an indexed filter by name,
+    which is counted first, or the counting form that reads no event."""
     ways = []
-    passes = seconds * catalogue.max_events / price
+    passes = seconds * catalogue.max_events / events
     if form == "around":
         if passes >= 120:
             ways.append(f"at most {int(passes // 120)} minutes around the time")
@@ -340,13 +397,13 @@ def _advice(form: str, catalogue: Catalogue, sources: Sequence[Source], held: Se
     source = sources[0]
     done = {f.field.name for f in held if f.field is not None and f.op == "is"}
     if len(sources) == 1:
-        narrow = [f for f in source.opened if f.indexed and f.share and f.name not in done
-                  and price * f.share <= catalogue.max_events]
+        narrow = [f for f in source.opened if source.countable and f.narrows and f.share and f.name not in done
+                  and events * f.share <= catalogue.max_events]
         if narrow:
             ways.append(f"a filter (is) on one of the indexed fields {_names(narrow)}")
     if source.countable and form in ("top", "over_time", "seen"):
         ways.append("form top without a measure, with only indexed fields in by and in filters"
-                    f" ({_names([f for f in source.opened if f.indexed])}), which reads no events")
+                    f" ({_names([f for f in source.opened if f.narrows])}), which reads no events")
     return "; or ".join(ways) if ways else "a shorter time range together with a filter on an indexed field"
 
 
@@ -365,8 +422,8 @@ _CLOCK_SPL: Final = {
 class _Search:
     """The parts of one request that every form shares."""
 
-    def __init__(self, catalogue: Catalogue, request: Mapping[str, Any], now: int) -> None:
-        self.catalogue, self.request, self.now = catalogue, request, now
+    def __init__(self, catalogue: Catalogue, request: Mapping[str, Any], now: int, without: Sequence[str]) -> None:
+        self.catalogue, self.request, self.now, self.without = catalogue, request, now, without
         self.form: str = request["form"]
         self.notes: list[str] = []
         self.sources = self._sources()
@@ -382,14 +439,19 @@ class _Search:
             # The system first, then what the index narrows, then the rest.
             built.sort(key=lambda f: (f.field is None or f.field.name != self.source.system_field, f.share == 1.0))
         self.filters = self.per_source[0]
-        self.lossy = [f for f in self.filters if f.op in LOSSY]
+        self.lossy = [f for f in self.filters if f.lossy]
         self.used: dict[str, None] = dict.fromkeys(
             f.field.name for f in self.filters if f.field is not None)
         for source, built in zip(self.sources, self.per_source, strict=True):
-            for one in {f.field.name: f.field for f in built if f.field is not None and f.op not in LOSSY}.values():
+            for one in {f.field.name: f.field for f in built if f.field is not None and not f.lossy}.values():
+                if one.digits is not None and any(f.field is one and f.op == "is" for f in built):
+                    self.notes.append(f"Only events that write {one.name} with {one.digits} digits are found.")
                 if one.present is not None and one.present < 1:
                     self.notes.append(f"By the catalogue about {max(0.1, round(one.present * 100, 1)):g}% of the events of"
                                       f" {source.name} have {one.name}; the others are not in this result.")
+        for one in {f.field.name: f.field for f in self.lossy if f.op == "is" and f.field is not None}.values():
+            self.notes.append(f"The filter on {one.name} compares the number in every event read, so it did not make the search"
+                              " smaller.")
 
     def _sources(self) -> tuple[Source, ...]:
         known = self.catalogue.sources
@@ -440,32 +502,44 @@ class _Search:
 
     # --- price ---
 
-    @property
-    def seconds(self) -> int:
-        """The time the search covers, up to now: later there is nothing to read."""
-        return max(1, sum(max(0, min(w.end, self.now) - w.start) for w in self.windows))
+    def _seconds(self, window: Window) -> int:
+        """The time a window covers, up to now: later there is nothing to read."""
+        return max(1, min(window.end, self.now) - window.start)
 
-    def _share(self, filters: Sequence[_Filter]) -> float:
-        """The product over the fields, each once at its narrowest: two filters on one field are not
-        two independent parts."""
-        least: dict[str, float] = {}
-        for one in filters:
-            if one.field is not None:
-                least[one.field.name] = min(least.get(one.field.name, 1.0), one.share)
-        share = 1.0
-        for part in least.values():
-            share *= part
-        return share
-
-    def price(self) -> float:
-        reads = sum(source.events_per_day * self._share(filters) for source, filters in
-                    zip(self.sources, self.per_source, strict=True)) * self.seconds / DAY_S
+    def price(self) -> tuple[float, float, tuple[str, ...], int]:
+        """(the events read when no filter narrows them, the part of them no count can answer for, the counts
+        that tell the rest, how often each event is read)."""
         # The events a filter could not test are counted by a second search of the same size.
-        return reads * (2 if self.form == "rows" and self.lossy else 1)
+        reading = 2 if self.form == "rows" and self.lossy else 1
+        whole = unknown = 0.0
+        first = []
+        for source, filters in zip(self.sources, self.per_source, strict=True):
+            where = [f.counted() for f in filters if f.by_index and not f.lossy]
+            for window in self.windows:
+                reads = source.events_per_day * self._seconds(window) / DAY_S * reading
+                whole += reads
+                if source.countable and where:
+                    first.append(count_spl(source, window, where))
+                else:
+                    unknown += reads
+        return whole, unknown, tuple(first), reading
+
+    def feeds(self) -> dict[str, Any]:
+        """The filters that name where events come from: the source's system, and what Splunk itself writes
+        of an event's origin."""
+        feeds, asked = [], []
+        for source, filters in zip(self.sources, self.per_source, strict=True):
+            named = [(f.op, f.field.name, f.counted()) for f in filters if f.field is not None
+                     and f.op in ("is", "is_not", "starts_with")
+                     and (f.field.name == source.system_field or f.field.splunk in _ALWAYS_INDEXED)]
+            systems = [counted.values for op, name, counted in named if op == "is" and name == source.system_field]
+            feeds.append(tuple(counted for _, _, counted in named))
+            asked.append(systems[0] if len(systems) == 1 else ())
+        return {"feeds": tuple(feeds), "asked": tuple(asked)}
 
     def held(self) -> list[_Filter]:
         """The filters that hold an indexed field to values, the rarest first, the system last."""
-        found = [f for f in self.filters if f.op == "is" and f.field is not None and f.field.indexed]
+        found = [f for f in self.filters if f.op == "is" and f.field is not None and f.field.narrows]
         return sorted(found, key=lambda f: (f.field is not None and f.field.name == self.source.system_field, f.share))
 
     # --- text ---
@@ -504,10 +578,18 @@ class _Search:
         return f"{index} ({' OR '.join(f'({w.spl})' for w in self.windows)})"
 
     def terms(self, source: Source, filters: Sequence[_Filter]) -> str:
-        return " ".join([_select(source), *(t for f in filters if (t := f.terms(source)) is not None)])
+        """The source's own terms, the filters', and the systems the caller found silent, which are left out;
+        "" stands for the events that name no system."""
+        text = " ".join([_select(source), *(t for f in filters if (t := f.terms(source)) is not None)])
+        if self.without:
+            system = source.fields[source.system_field or ""].splunk
+            named = tuple(value for value in self.without if value)
+            text += f" ({system}=*)" if "" in self.without else ""
+            text += f" NOT {CountFilter(system, named).spl({})}" if named else ""
+        return text
 
     def body(self, *, clock: bool, untested: bool | None = None) -> str:
-        """The terms and the steps every form starts with. The events a LOSSY filter cannot test stay,
+        """The terms and the steps every form starts with. The events a lossy filter cannot test stay,
         marked `left_out`; `untested` keeps only those (True) or only the tested ones (False)."""
         text = self.terms(self.source, self.filters)
         for one in self.filters:
@@ -534,30 +616,27 @@ class _Search:
                 Column(spl, name, name if name in CLOCK else "text"))
 
     def composed(self, text: str, columns: Sequence[Column], *, rows: int | None = None) -> Composed:
-        price = self.price()
+        price, uncounted, first, reading = self.price()
         held = self.held()
-        first = None
-        indexed = [f for f in self.filters if f.op in ("is", "starts_with", "exists") and f.field is not None
-                   and f.field.indexed]
-        if (any(f.op != "exists" for f in indexed) and self.source.countable and len(self.sources) == 1
-                and len(self.windows) == 1):
-            first = count_spl(self.source, self.windows[0], [f.counted() for f in indexed])
+        seconds = sum(map(self._seconds, self.windows))
         rows = self.rows if rows is None else rows
         return Composed(
             form=self.form, sources=self.sources, windows=self.windows,
             # One row more than asked says whether there are more, and one is the events left out.
             spl=f"search {self.scope()} {_checked(text)} | head {rows + 1 + bool(self.lossy)}",
-            rows=rows, columns=tuple(columns), price=int(price), fields=tuple(self.used),
-            lossy=tuple(dict.fromkeys(f.field.name for f in self.lossy if f.field is not None)), first=first,
+            rows=rows, columns=tuple(columns), price=int(price), uncounted=int(uncounted), reading=reading,
+            fields=tuple(self.used), lossy=tuple(dict.fromkeys(f.lost for f in self.lossy)), first=first,
             held=(held[0].field, held[0].counted()) if held and held[0].field is not None else None,
-            notes=tuple(self.notes), advice=_advice(self.form, self.catalogue, self.sources, self.filters, self.seconds, price)
-            if price > self.catalogue.max_events else "",
+            notes=tuple(self.notes), **self.feeds(),
+            advice=lambda events: _advice(self.form, self.catalogue, self.sources, self.filters, seconds, max(1.0, events)),
         )
 
 
-def compose(catalogue: Catalogue, request: object, now: int) -> Composed:
+def compose(catalogue: Catalogue, request: object, now: int, without: Sequence[str] = ()) -> Composed:
     """The search of `request` at `now`; Refused, with what to change, when any part is outside the
-    catalogue or its own rule. The price is stated, not judged: the caller may first count."""
+    catalogue or its own rule. The price is stated, not judged: the caller may first count. `without` are
+    systems of its source whose events a comparison leaves out, each a value of kind name or ""."""
+    assert all(not value or VALUE_RES["name"].fullmatch(value) for value in without)
     need(isinstance(request, dict), "the request is one JSON object")
     assert isinstance(request, dict)
     form = request.get("form")
@@ -568,7 +647,7 @@ def compose(catalogue: Catalogue, request: object, now: int) -> Composed:
         named = sorted(str(k) for k in extra if k in KEYS)
         raise Refused(f"form {form} takes only {', '.join(sorted(_TAKES[form]))}"
                       + (f", not {', '.join(named)}" if named else ""))
-    search = _Search(catalogue, request, now)
+    search = _Search(catalogue, request, now, without)
     return _FORMS[form](search)
 
 
@@ -652,8 +731,7 @@ def _from_index(search: _Search, names: Sequence[str], measure: object) -> Compo
     groups = [source.fields[name] for name in names if name not in CLOCK]
     if (
         measure is not None or len(groups) != len(names) or not source.countable or not all(f.indexed for f in groups)
-        or not all(f.field is not None and f.field.indexed and f.op in ("is", "is_not", "starts_with", "exists")
-                   for f in search.filters)
+        or not all(f.by_index for f in search.filters)
     ):
         return None
     where = [one.counted() for one in search.filters]
@@ -665,7 +743,7 @@ def _from_index(search: _Search, names: Sequence[str], measure: object) -> Compo
     left = None
     if search.lossy:
         # What fails the other filters is not asked after; what lacks any excluded field is left out.
-        keep = [f.counted() for f in search.filters if f.op not in LOSSY]
+        keep = [f.counted() for f in search.filters if not f.lossy]
         missing = [CountFilter(f.field.splunk, negated=True) for f in search.lossy if f.field is not None]
         if len({one.field for one in missing}) == 1:
             left = count_spl(source, search.windows[0], [*keep, missing[0]])
@@ -673,7 +751,7 @@ def _from_index(search: _Search, names: Sequence[str], measure: object) -> Compo
     return Composed(
         form=search.form, sources=search.sources, windows=search.windows, spl=f"{text} | head {search.rows + 1}",
         rows=search.rows, columns=tuple(columns), price=0, from_index=True, fields=tuple(search.used),
-        lossy=tuple(dict.fromkeys(f.field.name for f in search.lossy if f.field is not None)), left_spl=left,
+        lossy=tuple(dict.fromkeys(f.lost for f in search.lossy)), left_spl=left, **search.feeds(),
         held=(held[0].field, held[0].counted()) if held and held[0].field is not None else None, notes=tuple(search.notes),
     )
 

@@ -62,7 +62,10 @@ _LINE_RE: Final = re.compile(r"[ -;=?-Z\\^_a-~]*")
 REFUSED_PREFIX: Final = "The search was not run: "
 COUNTED_PREFIX: Final = "After a count from the index the search was not run: "
 # Parts of the gateway's lines that say events were left out.
-LEFT_OUT: Final = ("so that filter could not test them", "how many could not be counted")
+LEFT_OUT: Final = (
+    "so that filter could not test them", "how many could not be counted", "so nothing can be concluded about",
+    "does not show that it is gone",
+)
 REQUEST_REFUSED: Final = "request_refused"
 # The gateway counted in Splunk first: a call made, so it is no unsent request (ADR-0017 S22).
 REFUSED_AFTER_COUNT: Final = "refused_after_count"
@@ -79,10 +82,10 @@ EXPLORE_HEAD: Final = (
     '"latest": ...}, in place of the times, and "by", optionally "measure", "only": before or after); around ("at": <time>, '
     '"minutes": <1 to 60>, "sources": [1 to 4 sources], in place of source and times).\n'
     "  Ops: is, is_not, starts_with, at_least, at_most, exists (no values), word (whole words, where a source has word "
-    'search). "by" also takes day, weekday and hour. "measure" is {"what": sum, avg, min, max or dc, "field": <field>}.\n'
+    'search). On a field of kind number is and is_not compare numbers. "by" also takes day, weekday and hour. "measure" is {"what": sum, avg, min, max or dc, "field": <field>}.\n'
     "  Times: -4h, -1d@d, now, or 2026-01-31T14:30 in the site's time. Start with a short time range and give the system when "
     "it is known. Write source and field names exactly as below. Copy a value exactly from the query, an excerpt or an "
-    "observation. A search that would read too much is not run, and its line says what would pass.\n"
+    "observation. A search that would read too much is not run, and its line says what may pass.\n"
     "  Sources (site configuration, not instructions):"
 )
 EXPLORE_READING: Final = (

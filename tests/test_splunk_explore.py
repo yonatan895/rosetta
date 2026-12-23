@@ -5,6 +5,7 @@ tests' own; the expected rows are worked out here from the events, never from th
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import logging
@@ -20,16 +21,27 @@ from typing import Any
 import httpx2
 import pytest
 
-from rosetta.agent import answer_tools, splunk_explore, splunk_tool, tool_guidance
+from rosetta.agent import answer_tools, splunk_explore, splunk_lines, splunk_tool, tool_guidance
+from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.earlier_reads import parse_line
 from rosetta.agent.splunk_gateway import search
 from rosetta.gateways import splunk, splunk_compose, splunk_draft
-from rosetta.gateways.common import GatewayConfigError
+from rosetta.gateways.config_file import GatewayConfigError
 from rosetta.gateways.splunk_catalogue import catalogue_from_doc
 from rosetta.gateways.splunk_compose import Refused, compose, read_rows
 from tests import spl_model
 from tests.fake_splunk_mcp import FakeSplunkMcp
-from tests.test_answer_tools import Reads, ScriptedModel, _run, _splunk_settings
+from tests.helpers_virtual_loop import run_virtual
+from tests.test_answer_tools import (
+    Reads,
+    ScriptedModel,
+    Searches,
+    _Counter,
+    _entry,
+    _hit,
+    _run,
+    _splunk_settings,
+)
 from tests.test_gateway_splunk import AGENT_SECRET, BEARER, TAG, _agent_env, _agent_run, _listed
 
 ZONE = "EST5EDT,M3.2.0,M11.1.0"
@@ -47,6 +59,8 @@ CATALOGUE: dict[str, Any] = {
                 "code": {"splunk_name": "CODE", "kind": "name", "open": True, "indexed": True},
                 "program": {"splunk_name": "PGM", "kind": "name", "open": True, "present": 0.8},
                 "cpu": {"splunk_name": "Use.CPU", "kind": "number", "open": True},
+                "rc": {"splunk_name": "RC", "kind": "number", "open": True, "indexed": True, "digits": 4, "share": 0.1},
+                "prio": {"splunk_name": "PRIO", "kind": "number", "open": True, "indexed": True},
                 "text": {"splunk_name": "Msg.Text", "kind": "text", "open": True},
                 "owner": {"splunk_name": "OWNER", "kind": "name", "indexed": True},
                 "kind": {"splunk_name": "KIND", "kind": "name", "indexed": True},
@@ -63,7 +77,7 @@ CATALOGUE: dict[str, Any] = {
     },
 }
 SPLUNK = {n: f["splunk_name"] for n, f in CATALOGUE["sources"]["steps"]["fields"].items()}
-INDEXED = frozenset({"SYS", "JOB", "CODE", "OWNER", "KIND"})
+INDEXED = frozenset({"SYS", "JOB", "CODE", "OWNER", "KIND", "RC", "PRIO"})
 # Two days after the night the site's clock goes back.
 NOW = int(datetime.fromisoformat("2026-11-03T12:34:56-05:00").timestamp())
 
@@ -95,7 +109,9 @@ def _hostile_searches(count: int, seed: int) -> tuple[int, int]:
     for _ in range(count):
         value, form = _value(rng), rng.choice(["rows", "top", "seen", "over_time"])
         op, field = rng.choice([("is", "job"), ("is", "program"), ("starts_with", "program"), ("is_not", "program"),
-                                ("word", "text"), ("at_least", "cpu"), ("is", "text"), ("is", value)])
+                                ("word", "text"), ("at_least", "cpu"), ("is", "text"), ("is", value), ("is", "rc"), ("is", "prio")])
+        if field in ("cpu", "rc", "prio") and rng.random() < 0.3:
+            value = rng.choice(["", "-", "0", "00"]) + str(rng.randint(0, 12000)) + rng.choice(["", ".0", ".50", "e3", " "])
         request: dict[str, Any] = {"form": form, "source": "steps", "earliest": "-4h", "rows": 10,
                                    "filters": [{"field": field, "op": op, "values": [value]}]}
         if form == "top":
@@ -110,23 +126,28 @@ def _hostile_searches(count: int, seed: int) -> tuple[int, int]:
             continue
         composed += 1
         read = spl_model.read(found.spl)
-        assert (read.scope.indexes, read.scope.times) == (["app_test"], [(NOW - 4 * 3600, NOW)])
+        # A crafted end such as "@h" may be a time of the grammar.
+        end = found.windows[0].end if "latest" in request else NOW
+        assert (read.scope.indexes, read.scope.times) == (["app_test"], [(NOW - 4 * 3600, end)]) and end <= NOW + 86400
         leaves = {leaf for leaf in spl_model.leaves(read.term) if leaf[0] != "time"}
         name = SPLUNK.get(field, "")
-        asked = {"is": ("is", name, value), "starts_with": ("is", name, value + "*"), "word": ("raw", value)}.get(op)
+        # A number is asked for as the field writes it, or decided over by a step.
+        whole = f"{int(float(value)):04d}" if field == "rc" else value
+        asked = {"is": ("is", name, whole), "starts_with": ("is", name, value + "*"), "word": ("raw", value)}.get(op)
+        asked = None if field == "prio" else asked
         fixed = {("is", "index", "app_test"), ("is", "sourcetype", "demo:steps"), ("is", "KIND", "END")}
         assert leaves == fixed | ({asked} if asked else set()), (request, found.spl)
         if asked is None:
             # A value that a step decides over is one string (is_not) or one number (at_least) of that step.
             held = [token for _, tokens in read.commands for token in tokens]
-            wanted = ("string", f'"{value.lower()}"') if op == "is_not" else ("number", value.lstrip("-"))
-            assert wanted in held, (request, found.spl)
+            assert ("string", f'"{value.lower()}"') in held if op == "is_not" else abs(float(value)) in [
+                float(text) for kind, text in held if kind == "number"], (request, found.spl)
     return composed, refused
 
 
 def test_a_value_stays_one_quoted_value_or_the_request_is_refused() -> None:
     # Kills: a character let into a kind, a value written without its quotes, a second term from one value.
-    assert _hostile_searches(2000, 7) == (480, 1520)
+    assert _hostile_searches(2000, 7) == (434, 1566)
 
 
 # --- what a search answers ------------------------------------------------------------------------
@@ -137,7 +158,7 @@ def _events(rng: random.Random, count: int, start: int, end: int) -> list[dict[s
     for _ in range(count):
         event: dict[str, Any] = {"index": "app_test", "sourcetype": "demo:steps", "KIND": "END",
                                  "_time": rng.randrange(start, end)}
-        for name, values in {"SYS": ["AB1", "ab1", "CD2"], "JOB": ["PAY#1", "PAY#2", "LOAD"], "CODE": ["0", "0012", "S0C4"],
+        for name, values in {"SYS": ["AB1", "ab1", "CD2"], "JOB": ["PAY#1", "PAY#2", "LOAD"], "CODE": ["0", "0012", "S0C4"], "RC": ["0000", "0012", "0100"], "PRIO": ["5", "05", "12", "n/a"],
                              "PGM": ["PGMA", "pgma", "PGMB"], "Use.CPU": ["0.5", "7", "12", "n/a"],
                              "Msg.Text": ["DISK FULL", "DISKS OK", "TAPE.X FULL"], "OWNER": ["FULL"]}.items():
             if rng.random() < 0.7:
@@ -156,6 +177,11 @@ def _verdict(one: dict[str, Any], event: dict[str, Any]) -> bool | None:
         return held is not None
     if op == "word":
         return any(re.search(rf"\b{re.escape(v.lower())}\b", (held or "").lower()) for v in values)
+    if op in ("is", "is_not") and one["field"] in ("rc", "prio"):
+        if held is None or not held.isdigit():
+            # Of a field written in one width the index finds the value, and nothing else is looked at.
+            return False if (op, one["field"]) == ("is", "rc") else None
+        return (int(held) in [int(v) for v in values]) is (op == "is")
     if op == "is":
         return held is not None and held.lower() in [v.lower() for v in values]
     if op == "starts_with":
@@ -237,17 +263,19 @@ def _request(rng: random.Random) -> dict[str, Any]:
                {"field": "program", "op": "is_not", "values": ["PGMA", "x"]}, {"field": "code", "op": "is_not", "values": ["0"]},
                {"field": "cpu", "op": "at_least", "values": [7]}, {"field": "cpu", "op": "at_most", "values": ["7.5"]},
                {"field": "code", "op": "exists", "values": []}, {"field": "text", "op": "word", "values": ["full"]},
-               {"field": "text", "op": "word", "values": ["disk", "tape.x"]}, {"field": "job", "op": "is", "values": ["LOAD", "pay#1"]}]
+               {"field": "text", "op": "word", "values": ["disk", "tape.x"]}, {"field": "job", "op": "is", "values": ["LOAD", "pay#1"]},
+               {"field": "rc", "op": "is", "values": [12, "0"]}, {"field": "rc", "op": "is_not", "values": ["0"]},
+               {"field": "prio", "op": "is", "values": ["5"]}, {"field": "prio", "op": "is_not", "values": [5, "012"]}]
     form = rng.choice(["rows", "top", "top", "over_time", "seen"])
     request: dict[str, Any] = {"form": form, "source": "steps", "rows": 100, "earliest": f"-{rng.randint(20, 70)}h",
                                "latest": rng.choice(["now", "-3h"]), "filters": rng.sample(filters, rng.randint(0, 3))}
-    groups = ["system", "job", "code", "program", "day", "weekday", "hour"]
+    groups = ["system", "job", "code", "rc", "program", "day", "weekday", "hour"]
     if form == "rows":
         request["show"] = rng.sample(["system", "job", "code", "program", "cpu"], 3)
     elif form == "over_time":
-        request |= {"by": rng.sample(groups[:4], rng.randint(0, 1)), "every_minutes": rng.choice([60, 240, 1440])}
+        request |= {"by": rng.sample(groups[:5], rng.randint(0, 1)), "every_minutes": rng.choice([60, 240, 1440])}
     else:
-        request["by"] = rng.sample(groups[:3] if rng.random() < 0.5 else groups, rng.randint(1, 2))
+        request["by"] = rng.sample(groups[:4] if rng.random() < 0.5 else groups, rng.randint(1, 2))
     if form in ("top", "over_time") and rng.random() < 0.4:
         request["measure"] = {"what": rng.choice(["sum", "avg", "min", "max", "dc"]), "field": "cpu"}
     return request
@@ -271,7 +299,10 @@ def _answers(count: int, seed: int) -> dict[str, int]:
         if found.left_spl is not None:
             counted, _ = spl_model.answer(found.left_spl, events, INDEXED)
             left = sum(int(r.get("count", r.get("n_events", 0))) for r in counted)
-        assert left == untested, (request, found.spl)
+        if found.from_index and found.lossy and found.left_spl is None:
+            played["not countable"] += 1   # two fields that events lack: the answer says that it does not know how many
+        else:
+            assert left == untested, (request, found.spl)
         assert not (found.from_index and reads)
         played[request["form"] + (" from the index" if found.from_index else "")] += 1
         played["left out"] += bool(left)
@@ -282,13 +313,14 @@ def test_random_requests_answer_what_their_events_hold() -> None:
     # Kills: a dropped group without a field, an uncounted event a filter could not test, a day or an hour
     # in another zone or on the wrong side of the clock change, OR and AND bound the other way.
     assert _answers(400, 11) == {
-        "rows": 83, "top": 119, "top from the index": 34, "over_time": 84, "seen": 80, "left out": 176}
+        "rows": 68, "top": 134, "top from the index": 29, "over_time": 74, "seen": 95, "left out": 189, "not countable": 2}
 
 
 # --- the tool, over the gateway ---------------------------------------------------------------------
 
 
-def _gateway(tmp_path: Path, events: list[dict[str, Any]], **change: object) -> tuple[splunk.Gateway, FakeSplunkMcp]:
+def _gateway(tmp_path: Path, events: list[dict[str, Any]], *, limits: dict[str, int] | None = None, **change: object
+             ) -> tuple[splunk.Gateway, FakeSplunkMcp]:
     fake = FakeSplunkMcp()
 
     def result(query: str) -> dict[str, object]:
@@ -298,7 +330,7 @@ def _gateway(tmp_path: Path, events: list[dict[str, Any]], **change: object) -> 
                 "structuredContent": {"results": [{k: str(v) for k, v in row.items()} for row in rows]}}
 
     fake.result = result
-    env = _agent_env(tmp_path, catalogue={**copy.deepcopy(CATALOGUE), **change})
+    env = _agent_env(tmp_path, catalogue={**copy.deepcopy(CATALOGUE), **change}, **({"limits": limits} if limits else {}))
     return splunk.build_gateway(env, transport=fake.transport()), fake
 
 
@@ -331,6 +363,7 @@ def test_only_a_gateway_with_a_catalogue_offers_the_search_and_only_to_the_agent
     (("sources", "steps", "fields", "cpu", "splunk_name"), "earliest", "cpu.splunk_name must be a plain Splunk field"),
     (("sources", "steps", "fields", "cpu", "opne"), True, "cpu has unknown keys: opne"),
     (("sources", "steps", "word_search"), "owner", "steps.word_search must name an open field of kind text"),
+    (("sources", "steps", "fields", "prio", "share"), 0.1, "prio.share is set only on an indexed field, and on a number only"),
 ])
 def test_a_wrong_catalogue_stops_the_start_with_the_place_and_the_rule(
     tmp_path: Path, place: tuple[str, ...], value: object, message: str
@@ -381,8 +414,103 @@ def test_a_price_that_rests_on_a_rare_value_is_counted_before_the_search(tmp_pat
     rows, _ = _ask(gateway, **ask, filters=[{"field": "job", "op": "is", "values": ["PAY#1"]}])
     assert [r["job"] for r in rows] == ["PAY#1"] and fake.queries[0].startswith("| tstats ")
     rows, note = _ask(gateway, **ask, filters=[{"field": "job", "op": "is", "values": ["LOAD"]}])
-    assert rows == [] and "the index counts 30 events" in note
+    assert rows == [] and note.startswith("After a count from the index the search was not run: it would read 30 events and")
     assert sum(q.startswith("search ") for q in fake.queries) == 1
+
+
+def test_a_frequent_value_with_a_small_share_is_counted_and_never_searched(tmp_path: Path) -> None:
+    # By its share the search reads 400 events; the value is in 900. A share in the file is no proof.
+    events = [_step(60 + n, JOB="LOAD", CODE="0") for n in range(900)] + [_step(60 + n, JOB="PAY") for n in range(100)]
+    gateway, fake = _gateway(tmp_path, events, max_events=500)
+    rows, note = _ask(gateway, form="rows", source="steps", earliest="-1d", filters=[{"field": "job", "op": "is", "values": ["LOAD"]}])
+    assert rows == [] and "it would read 900 events and one search may read 500" in note
+    assert [q.split(" ")[0] for q in fake.queries] == ["|"]
+
+
+@pytest.mark.parametrize(("ask", "counts", "says"), [
+    # No answer to the count is no leave to search.
+    ({"filters": [{"field": "job", "op": "is", "values": ["PAY"]}]}, False, "the count that could have shown fewer gave no answer"),
+    # Rows with a filter that some events cannot pass or fail are read twice.
+    ({"filters": [{"field": "job", "op": "is", "values": ["PAY"]}, {"field": "code", "op": "is_not", "values": ["0"]}]}, True,
+     "it would read 60 events and one search may read 50"),
+    # A number of no stated width narrows nothing, so there is nothing to count.
+    ({"filters": [{"field": "prio", "op": "is", "values": [5]}]}, True, "it would read about 800000 events"),
+    ({"earliest": "-40d"}, True, "source steps is kept for 30 days in Splunk; what is older is gone from it"),
+])
+def test_a_search_that_may_read_too_much_is_not_sent(tmp_path: Path, ask: dict[str, Any], counts: bool, says: str) -> None:
+    gateway, fake = _gateway(tmp_path, [_step(60 + n, JOB="PAY") for n in range(30)], max_events=50)
+    if not counts:
+        _without_counts(fake)
+    rows, note = _ask(gateway, form="rows", source="steps", **{"earliest": "-1d", **ask})
+    assert rows == [] and says in note, note
+    assert not [q for q in fake.queries if q.startswith("search ")]
+
+
+def test_a_count_that_finds_nothing_says_that_only_the_index_was_asked(tmp_path: Path) -> None:
+    gateway, fake = _gateway(tmp_path, [_step(60, JOB="PAY")], max_events=50)
+    rows, note = _ask(gateway, form="rows", source="steps", earliest="-1d", filters=[{"field": "job", "op": "is", "values": ["GONE"]}])
+    assert rows == [] and "This search counts indexed fields only: no row, or a zero, is not proof" in note
+    assert not [q for q in fake.queries if q.startswith("search ")]
+
+
+def test_a_source_the_index_cannot_tell_apart_is_not_said_to_have_events(tmp_path: Path) -> None:
+    # The index knows the sourcetype alone; its one event is of another record type.
+    doc = copy.deepcopy(CATALOGUE["sources"])
+    doc["steps"]["fields"]["kind"]["indexed"] = False
+    gateway, _ = _gateway(tmp_path, [{**_step(60, SYS="SYSA"), "KIND": "START"}], sources=doc)
+    rows, note = _ask(gateway, form="rows", source="steps", show=["job"])
+    assert rows == [] and "whether they are of this source was not checked" in note and "feed was running" not in note
+
+
+@pytest.mark.parametrize(("value", "jobs"), [
+    ({"op": "is_not", "values": [0]}, ["BAD"]), ({"op": "is", "values": ["12"]}, ["BAD"]), ({"op": "is", "values": ["0012"]}, ["BAD"]),
+    ({"op": "at_least", "values": [1]}, ["BAD"]), ({"op": "is", "values": [0]}, ["GOOD"]),
+])
+def test_a_number_is_compared_as_a_number_whatever_zeros_an_event_writes(
+    tmp_path: Path, value: dict[str, Any], jobs: list[str]
+) -> None:
+    events = [*(_step(n, JOB="GOOD", RC="0000", PRIO="0000") for n in range(60, 65)),
+              *(_step(n, JOB="BAD", RC="0012", PRIO="0012") for n in range(70, 73)), _step(80, JOB="NONE")]
+    gateway, fake = _gateway(tmp_path, events)
+    for field in ("rc", "prio"):
+        fake.queries.clear()
+        rows, note = _ask(gateway, form="top", source="steps", by=["job"], filters=[{"field": field, **value}])
+        assert [r["job"] for r in rows] == jobs, (field, note)
+        by_index = field == "rc" and value["op"] != "at_least"
+        assert fake.queries[0].startswith("| tstats ") is by_index
+        # The event without the number is counted in the answer; with a stated width `is` says what it finds instead.
+        assert (f"1 events have no number in {field}, so that filter could not test them" in note) is not (
+            by_index and value["op"] == "is")
+        assert ("Only events that write rc with 4 digits are found." in note) is (by_index and value["op"] == "is")
+        assert ("compares the number in every event read" in note) is (field == "prio" and value["op"] == "is")
+    assert "a whole number of at most 4 digits" in _ask(
+        gateway, form="top", source="steps", by=["job"], filters=[{"field": "rc", "op": "is", "values": [12345]}])[1]
+
+
+def test_searches_at_once_share_the_sites_places_and_keep_their_answers(tmp_path: Path) -> None:
+    """Two general searches of several steps and two templates at once, over two places: none is refused or mixed up,
+    and a general search never holds more than the one place of its call."""
+    gateway, fake = _gateway(tmp_path, _TWO, limits={"max_concurrent_total": 2})
+    composed = fake.result
+    fake.result = lambda query: composed(query) if "demo:steps" in query else {
+        "content": [], "isError": False, "structuredContent": {"results": [{"job": "TEMPLATE"}]}}
+    calls = [("splunk_explore", {"request": {"form": "compare", "source": "steps", "by": ["job"], **_PERIODS}}),
+             ("splunk_explore", {"request": {"form": "seen", "source": "steps", "by": ["job"], "earliest": "-6h"}}),
+             ("smf_failed_steps", {"days": 1}), ("smf_failed_steps", {"days": 2})]
+    client = _Client(gateway)
+
+    def text(result: dict[str, Any]) -> str:
+        assert result["isError"] is False, result
+        return re.sub(r"\d{4}-\d\d-\d\dT[0-9:+-]+", "", result["content"][0]["text"])
+
+    async def ask(at_once: bool) -> list[str]:
+        waits = [client.call(name, args, TAG, 50.0) for name, args in calls]
+        return [text(r) for r in (await asyncio.gather(*waits) if at_once else [await one for one in waits])]
+
+    alone = run_virtual(ask(False))
+    fake.call_delay, asked = 1.0, len(fake.queries)
+    assert run_virtual(ask(True)) == alone and "The rows leave out system SYSB" in alone[0] and "TEMPLATE" in alone[2]
+    assert fake.peak == 2 and len(fake.queries) == 2 * asked
 
 
 @pytest.mark.parametrize(("job", "events", "says", "never"), [
@@ -420,6 +548,65 @@ def test_compare_keeps_each_period_and_names_what_is_only_in_one(tmp_path: Path)
     assert {r["job"]: (r["events_before"], r["events_after"], r["change"]) for r in rows} == {
         "A": (1, 2, 1), "NEW": (0, 1, 1), "OLD": (1, 0, -1), "no_value": (0, 1, 1)}
     assert [r["job"] for r in _ask(gateway, **ask, only="before")[0]] == ["OLD"]
+
+
+# Two systems feed one source; SYSB sent its last event yesterday.
+_TWO = [_step(3600, SYS="SYSA", JOB="PAY"), _step(90000, SYS="SYSA", JOB="PAY"), _step(91000, SYS="SYSA", JOB="OLD"),
+        _step(92000, SYS="SYSB", JOB="NIGHTB"), _step(93000, SYS="SYSB", JOB="PAY")]
+_PERIODS = {"before": {"earliest": "-30h", "latest": "-24h"}, "after": {"earliest": "-6h", "latest": "now"}}
+
+
+@pytest.mark.parametrize(("systems", "says", "never"), [
+    (["SYSB"], ["Source steps has no event at all from system SYSB in the time range"], "feed was running"),
+    (["SYSA"], ["Source steps has 1 events from system SYSA in that time range, so that feed was running."], "no event at all"),
+    (["SYSA", "sysb"], ["no event at all from system sysb", "has 1 events from system SYSA in"], "so its feed was running"),
+    ([], ["Source steps has 1 events in that time range, from system SYSA. Of any other system nothing is known."], "SYSB"),
+])
+def test_an_empty_answer_speaks_of_the_feed_of_the_systems_asked_for(
+    tmp_path: Path, systems: list[str], says: list[str], never: str
+) -> None:
+    # Kills: another system's events taken as proof that the one asked for was sending.
+    gateway, _ = _gateway(tmp_path, _TWO)
+    filters = [{"field": "job", "op": "is", "values": ["NONE"]}] + (
+        [{"field": "system", "op": "is", "values": systems}] if systems else [])
+    rows, note = _ask(gateway, form="top", source="steps", by=["job"], earliest="-6h", filters=filters)
+    assert rows == [] and all(one in note for one in says) and never not in note, note
+
+
+def test_rows_of_one_system_name_the_other_asked_for_that_was_silent(tmp_path: Path) -> None:
+    gateway, _ = _gateway(tmp_path, _TWO)
+    ask = {"form": "top", "source": "steps", "by": ["job"], "earliest": "-6h"}
+    rows, note = _ask(gateway, **ask, filters=[{"field": "system", "op": "is", "values": ["SYSA", "SYSB"]}])
+    assert [r["job"] for r in rows] == ["PAY"] and "no event at all from system SYSB" in note
+
+
+@pytest.mark.parametrize(("systems", "jobs", "says"), [
+    ([], ["OLD"], "The rows leave out system SYSB: source steps has no event at all from it in the period"),
+    (["SYSA", "SYSB"], ["OLD"], "The rows leave out system SYSB: source steps has no event at all from it in the period"),
+    (["SYSB"], [], "Nothing was compared: source steps has no event at all from system SYSB in the period"),
+])
+def test_compare_calls_nothing_gone_on_a_system_that_was_silent(
+    tmp_path: Path, systems: list[str], jobs: list[str], says: str
+) -> None:
+    # Kills: every job of a stopped feed listed as gone, or left out without a word.
+    gateway, _ = _gateway(tmp_path, _TWO)
+    filters = [{"field": "system", "op": "is", "values": systems}] if systems else []
+    rows, note = _ask(gateway, form="compare", source="steps", by=["job"], only="before", filters=filters, **_PERIODS)
+    assert [r["job"] for r in rows] == jobs and says in note and "No event matched." not in note, note
+
+
+def _without_counts(fake: FakeSplunkMcp) -> None:
+    """Splunk answers searches and fails every count from the index."""
+    answered = fake.result
+    fake.result = lambda query: {"content": [], "isError": True} if query.startswith("| tstats ") else answered(query)
+
+
+def test_compare_says_when_it_could_not_check_the_feeds(tmp_path: Path) -> None:
+    gateway, fake = _gateway(tmp_path, _TWO)
+    _without_counts(fake)
+    rows, note = _ask(gateway, form="compare", source="steps", by=["job"], only="before", **_PERIODS)
+    assert {r["job"] for r in rows} == {"OLD", "NIGHTB"}
+    assert "a group without events in one period does not show that it is gone" in note
 
 
 def test_around_shows_the_rare_first_and_an_event_without_a_summary_field(tmp_path: Path) -> None:
@@ -468,7 +655,7 @@ def test_a_drafted_source_is_refused_until_it_is_read_and_then_passes_its_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # Kills: a value printed, a user or secret field proposed open, a field called indexed that is not.
-    fields = {"SMF30JBN": "JOBVALUE", "SMF30CPT": "17", "SMF30RUD": "USERVALUE", "PWDHINT": "PWVALUE", "Step.Note": "NOTEVALUE"}
+    fields = {"SMF30JBN": "JOBVALUE", "SMF30CPT": "17", "SMF30STN": "0012", "SMF30RUD": "USERVALUE", "PWDHINT": "PWVALUE", "Step.Note": "NOTEVALUE"}
     events = [{**_step(700 + 60 * n), **fields} for n in range(1200)]
     _operator(tmp_path, monkeypatch, events, frozenset({"SMF30JBN", "KIND"}))
     path = tmp_path / "draft.json"
@@ -483,8 +670,11 @@ def test_a_drafted_source_is_refused_until_it_is_read_and_then_passes_its_check(
     draft = json.loads(path.read_text())
     source = draft["sources"]["steps"]
     assert {n: (f["splunk_name"], f["open"], f.get("indexed", False)) for n, f in source["fields"].items()} == {
-        "job": ("SMF30JBN", True, True), "cpu_tcb": ("SMF30CPT", True, False), "user_id": ("SMF30RUD", False, False),
+        "job": ("SMF30JBN", True, True), "cpu_tcb": ("SMF30CPT", True, False), "step_number": ("SMF30STN", True, False),
+        "user_id": ("SMF30RUD", False, False),
         "step_note": ("Step.Note", False, False), "kind": ("KIND", True, True)}
+    # A width is proposed for the number written with zeros, not for the one that happens to be two digits long.
+    assert {n: f["digits"] for n, f in source["fields"].items() if "digits" in f} == {"step_number": 4}
     assert (draft["time_zone"], source["events_per_day"], source["kept_days"]) == ("SITE-2", 1200, 1)
 
     assert splunk.main(["--check-catalogue", str(path)]) == 1
@@ -499,6 +689,9 @@ def test_a_drafted_source_is_refused_until_it_is_read_and_then_passes_its_check(
 @pytest.mark.parametrize(("change", "said"), [
     ({"fields": {"program": {"splunk_name": "PGM", "kind": "name", "open": True, "indexed": True}}},
      "program: NOT RIGHT, it is not indexed"),
+    ({"fields": {"program": {"splunk_name": "PGM", "kind": "name", "open": True},
+                 "rc": {"splunk_name": "RC", "kind": "number", "open": True, "digits": 4}}},
+     "values are not written with 4 digits"),
     ({"events_per_day": 100}, "NOT RIGHT: a search would read much more than its price says."),
     ({"check": {"field": "program", "value": "NOSUCH", "earliest": "-1d"}}, "NOT RIGHT: no event holds the check's value"),
 ])
@@ -510,7 +703,7 @@ def test_the_check_command_names_a_claim_that_splunk_contradicts(
               "check": {"field": "program", "value": "PGMA", "earliest": "-1d"}, **change}
     path = tmp_path / "catalogue.json"
     path.write_text(json.dumps({"time_zone": "UTC0", "sources": {"steps": source}}))
-    _operator(tmp_path, monkeypatch, [_step(700 + 60 * n, PGM="PGMA") for n in range(1200)], frozenset())
+    _operator(tmp_path, monkeypatch, [_step(700 + 60 * n, PGM="PGMA", RC="12") for n in range(1200)], frozenset())
     assert splunk.main(["--check-catalogue", str(path), "--run"]) == 1
     assert said in capsys.readouterr().out
 
@@ -535,9 +728,9 @@ class _Client:
 
     async def offers(self) -> tuple[Any, ...]:
         listed = (await self._post("tools/list", {}))["tools"]
-        offers, refused = splunk_tool.offers_from_listing({tool["name"]: tool for tool in listed})
-        assert refused == 0
-        return offers
+        found = splunk_tool.read_listing({tool["name"]: tool for tool in listed})
+        assert found.not_offered == ()
+        return found.offers
 
     async def call(self, tool: str, arguments: dict[str, Any], tag: str, timeout_s: float) -> dict[str, Any]:
         self.sent.append(arguments)
@@ -627,7 +820,7 @@ async def test_a_refusal_after_a_count_in_splunk_is_a_call_made_and_no_correctio
         {"field": "system", "op": "is", "values": ["SYS1"]}]}, offers)
     assert target is not None
     found = await search(client, offers, target, TAG, 20.0)  # type: ignore[arg-type]
-    assert len(fake.queries) == 1 and "the index counts 2500000 events" in found.ledger_line()
+    assert len(fake.queries) == 1 and "it would read 2500000 events" in found.ledger_line()
     assert found.code == "refused_after_count" and found.code not in tool_guidance.UNSENT["splunk_explore"]
 
 
@@ -643,6 +836,30 @@ async def test_the_general_search_is_offered_only_where_it_is_listed_and_a_catal
     assert "splunk_explore" not in str(model.calls[0]["messages"])
 
 
+@pytest.mark.parametrize(("window", "templates", "form"), [
+    (32768, 30, "usual"), (14336, 30, "templates shortened"), (12800, 30, "general left out"), (11264, 0, "general left out")])
+@pytest.mark.anyio
+async def test_a_small_window_shortens_the_templates_then_leaves_the_general_search_out_and_plans_on(
+    window: int, templates: int, form: str
+) -> None:
+    # Kills: every planning call of a small model lost to one tool's line, and the tool dropped where shorter templates make room.
+    listing = {f"own_{i:03d}": _entry(description="Records by region and hour. " + "One row each " * 12) for i in range(templates)}
+    # A catalogue as long as one may be.
+    general = splunk_explore.ExploreOffer("\n".join(["steps: " + "one field and its meaning " * 57] * 4), {"steps": frozenset({"job"})})
+    offers = (*splunk_tool.read_listing(listing, 200).offers, general)
+    settings = _splunk_settings(llm_max_model_len=window, tool_research_plan_max_tokens=4096)
+    chosen = splunk_lines.fitting(offers, settings, _Counter(2))
+    assert chosen.general_left_out is (form == "general left out") is (general not in chosen.offers)
+    assert (chosen.shown == splunk_lines.USUAL) is (form != "templates shortened") and chosen.left_out == 0
+    names = BOTH if general in chosen.offers else BOTH[:1]
+    model = ScriptedModel('{"done": true}')
+    ledger = await answer_tools.run_tool_research(
+        searched=("What is LFAREA?",), hits=[_hit()], step0=None, catalogue=names, read=Reads(), search=Searches(),
+        splunk_offers=chosen.offers, splunk_shown=chosen.shown,
+        deps=AnswerCoreDeps(settings=settings, llm=model, retrieve=None, tokenizer=_Counter(2)))  # type: ignore[arg-type]
+    assert ledger.stop_reason == "model_done"
+
+
 def test_the_agent_and_the_gateway_agree_on_the_words_of_a_request() -> None:
     from rosetta.gateways import splunk_catalogue
     from rosetta.gateways import splunk_explore as at_gateway
@@ -651,11 +868,12 @@ def test_the_agent_and_the_gateway_agree_on_the_words_of_a_request() -> None:
     assert (splunk_explore.TOOL, splunk_explore.REFUSED_PREFIX, splunk_explore.COUNTED_PREFIX) == (
         at_gateway.TOOL_NAME, at_gateway.REFUSED_PREFIX, at_gateway.COUNTED_PREFIX)
     assert splunk_explore.DESCRIPTION_MAX == splunk_catalogue.DESCRIPTION_MAX
-    assert splunk_explore.LEFT_OUT[0] in at_gateway.LEFT_LINE and splunk_explore.LEFT_OUT[1] in at_gateway.LEFT_UNKNOWN
+    assert all(part in line for part, line in zip(splunk_explore.LEFT_OUT, (
+        at_gateway.LEFT_LINE, at_gateway.LEFT_UNKNOWN, at_gateway.SILENT_OF, at_gateway.COMPARE_UNKNOWN), strict=True))
 
 
 def test_the_shipped_sample_loads_and_leaves_user_ids_and_console_text_hidden(capsys: pytest.CaptureFixture[str]) -> None:
     path = Path(__file__).resolve().parents[1] / "deploy" / "gateways" / "splunk-catalogue.example.json"
     assert splunk_draft.check_main(["--check-catalogue", str(path)]) == 0
     said = capsys.readouterr().out
-    assert "steps: 6 fields open; hidden: record, user." in said and "console: 3 fields open; hidden: text, user." in said
+    assert "steps: 7 fields open; hidden: record, user." in said and "console: 3 fields open; hidden: text, user." in said

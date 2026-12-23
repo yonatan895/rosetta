@@ -302,6 +302,7 @@ _FUNCTIONS: dict[str, Callable[..., Expr]] = {
     "null": lambda: lambda e: None,
     "isnull": lambda a: lambda e: a(e) is None,
     "coalesce": lambda *args: lambda e: next((v for a in args if (v := a(e)) is not None), None),
+    "len": _of_values(lambda v: len(_text(v))),
     "lower": _of_values(lambda v: _text(v).lower()),
     "like": _of_values(lambda v, p: _like(_text(v), p)),
     "match": _of_values(lambda v, pattern: re.search(pattern, _text(v)) is not None),

@@ -41,6 +41,8 @@ from rosetta.agent import (
     evidence,
     gitlab_tool,
     live_state,
+    prompt_frames,
+    splunk_explore,
     splunk_tool,
     user_groups,
     zowe_mcp,
@@ -52,6 +54,7 @@ from rosetta.gateways import common as gw_common
 from rosetta.gateways import gitlab as gw_gitlab
 from rosetta.gateways import smf as gw_smf
 from rosetta.gateways import splunk as gw_splunk
+from rosetta.gateways import splunk_file
 from rosetta.mcp import __main__ as mcp_main
 from rosetta.mcp import bridge, knowledge
 from tests.helpers_agent_local import write_certificate
@@ -469,7 +472,7 @@ def test_agent_and_team_gateways_timeouts_caps_and_concurrency_link() -> None:
 
     # Splunk timeouts & caps
     splunk_agent_timeout = Settings.model_fields["tool_research_splunk_timeout_s"].default
-    splunk_gw_timeout = gw_splunk.LIMIT_DEFAULTS["tool_timeout_s"]
+    splunk_gw_timeout = splunk_file.LIMIT_DEFAULTS["tool_timeout_s"]
     splunk_backend_timeout = gw_splunk.SplunkBackend.__dataclass_fields__["timeout_s"].default
     assert splunk_agent_timeout >= splunk_gw_timeout > splunk_backend_timeout
     assert splunk_gw_timeout == model_config.SPLUNK_TOOL_TIMEOUT_DEFAULT
@@ -482,12 +485,26 @@ def test_agent_and_team_gateways_timeouts_caps_and_concurrency_link() -> None:
     assert splunk_tool.GATEWAY_ROW_CAP_LINE == gw_splunk.ROW_CAP_LINE
     assert splunk_tool.GATEWAY_STEP_ENDS_LINE == gw_smf.STEP_ENDS_LINE
     assert splunk_tool.SITE_COUNT_LINE == gw_splunk.COUNT_LINE
-    assert splunk_tool.SITE_MAX_TEMPLATES == gw_splunk.AGENT_MAX_TEMPLATES
-    assert splunk_tool.SITE_MAX_PARAMS == gw_splunk.AGENT_MAX_PARAMS
-    assert splunk_tool.SITE_MAX_ENUM_VALUES == gw_splunk.AGENT_MAX_ENUM_VALUES
-    assert splunk_tool.SITE_DESCRIPTION_MAX == gw_splunk.AGENT_DESCRIPTION_MAX
-    assert splunk_tool.SITE_PARAM_DESCRIPTION_MAX == gw_splunk.AGENT_PARAM_DESCRIPTION_MAX
-    assert splunk_tool.SITE_MAX_LAG_S == gw_splunk.AGENT_MAX_LAG_S
+    # How many site templates: one variable, one default and one ceiling for the gateway, the agent and validate.
+    number = Settings.model_fields["tool_research_max_splunk_templates"]
+    assert "tool_research_max_splunk_templates".upper() == splunk_file.AGENT_TEMPLATES_ENV
+    assert number.default == splunk_file.AGENT_TEMPLATES_DEFAULT
+    assert next(m.le for m in number.metadata if hasattr(m, "le")) == splunk_tool.SITE_MAX_TEMPLATES
+    assert splunk_tool.SITE_MAX_TEMPLATES == splunk_file.AGENT_MAX_TEMPLATES
+    assert splunk_tool.SITE_FULL_LINES == model_config.SPLUNK_TEMPLATES_WHOLE
+    assert splunk_tool.SITE_LEAST_FULL_LINES == model_config.SPLUNK_TEMPLATES_LEAST_WHOLE
+    assert splunk_tool.MAX_ROWS == model_config.SPLUNK_AGENT_MAX_ROWS
+    assert len(splunk_explore.EXPLORE_HEAD) == model_config.SPLUNK_EXPLORE_HEAD_CHARS
+    # The gateway's reader of its file runs on the bastion's Python, so it states the frame rule itself.
+    for source in (*prompt_frames.OBSERVATION_FRAMES, "OTHER"):
+        for text in (f"--- END UNTRUSTED {source} OBSERVATION ---", f"begin_untrusted-{source} observation",
+                     f"end untrusted {source}", f"Beginning: untrusted {source} observations", f"E N D UNTRUSTED{source}OBSERVATION"):
+            assert splunk_file.names_a_frame(text) is (prompt_frames.neutralize_frames(text) != text), text
+    assert splunk_tool.SITE_MAX_PARAMS == splunk_file.AGENT_MAX_PARAMS
+    assert splunk_tool.SITE_MAX_ENUM_VALUES == splunk_file.AGENT_MAX_ENUM_VALUES
+    assert splunk_tool.SITE_DESCRIPTION_MAX == splunk_file.AGENT_DESCRIPTION_MAX
+    assert splunk_tool.SITE_PARAM_DESCRIPTION_MAX == splunk_file.AGENT_PARAM_DESCRIPTION_MAX
+    assert splunk_tool.SITE_MAX_LAG_S == splunk_file.AGENT_MAX_LAG_S
     assert splunk_tool._TIME_PATTERN == gw_splunk._TIME_PATTERN
 
     # GitLab timeouts & caps
@@ -523,7 +540,7 @@ def test_rendered_agent_and_gateway_overrides_preserve_service_secret_and_timeou
                 "ca_file": model_config.SPLUNK_GATEWAY_CA_PATH,
                 "allowed_indexes": ["main"],
                 "timeout_s": 50,
-                "templates": [],
+                "templates": [{"name": "errors", "description": "Errors.", "indexes": ["main"], "search": "error"}],
             },
         }
     )

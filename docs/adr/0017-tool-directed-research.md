@@ -174,7 +174,7 @@
   - `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` + `ANSWER_OBSERVATION_EVIDENCE_ENABLED` (2026-12-16): explore and answer from live observations without manual excerpts (D1, D2, D7).
   - `TOOL_RESEARCH_EARLIER_READS_ENABLED` / `TOOL_RESEARCH_EARLIER_READS_MAX` (2026-12-16): show closed-grammar earlier ledger reads to the planner (D1).
   - `LLM_LENGTH_RETRY_ENABLED` (2026-12-17): one doubled-cap retry on a length-truncated planning reply (`plan_length`, D1).
-  - **S13 site search templates:** operator-marked Splunk templates (`offer_to_agent`, up to 12).
+  - **S13 site search templates:** operator-marked Splunk templates (`offer_to_agent`, up to 12; proposed 2026-12-23: the site's number, up to 200).
   - **S31 the general Splunk search:** `splunk_explore`, over the site's catalogue ([amendment](#proposed-amendment-the-general-splunk-search)).
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
@@ -1493,12 +1493,12 @@ The maintainer decided all five on 2026-12-03, each as recommended.
 2. **Bounds, checked when the gateway's configuration is loaded.** A marked template has
    parameters of the identifier, enum and integer kinds only (proposed 2026-12-22: also the two z/OS
    name kinds of the SMF templates) and no index parameter; at most 6
-   parameters, an enum at most 16 values; a description of 1 to 300 and parameter descriptions of
+   parameters, an enum at most 16 values (proposed 2026-12-23: 64); a description of 1 to 300 and parameter descriptions of
    at most 120 printable ASCII characters, with no backtick, angle or square bracket, that the
    agent's frame neutraliser leaves unchanged; a name no repository template has; a macro call only
    while unverified macros are not allowed, so ADR-0015 D9's start-up check has read and linted
    every macro the template reaches; and one example argument set valid for its parameters, window
-   and rows. At most 12 templates are marked. A
+   and rows. At most 12 templates are marked (proposed 2026-12-23: decision 11). A
    marked template outside the bounds is a configuration error: the gateway does not start (exit 2,
    `config_error`, the field named and no value).
 3. **The agent reads them at start-up**, with the SMF templates, from the gateway's listing for its
@@ -1541,6 +1541,37 @@ The maintainer decided all five on 2026-12-03, each as recommended.
    agent built before it offers no template whose `site_template` holds an unknown key. This sentence needs
    no new qualification run (D8): the run plays the repository's own templates, none of which
    sets the key, so it would read the same prompt as before.
+11. **How many templates, and what a prompt shows of them (PROPOSED 2026-12-23, pending the maintainer).**
+   The maintainer asked that the model can explore all of a site's data. The number of marked
+   templates becomes the site's (`TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES`, the same in both pods;
+   default 12, 1 to 200), and an enum may hold 64 values: sixteen made a site write several templates where one would do.
+   Six parameters and 300 characters of description stay.
+   - *Up to 12 templates that fit the window, every prompt byte and every way the loop ends are as before.* Above, a prompt holds twelve
+     whole lines and, for each other template, its name and the first sentence of its description, under a fixed
+     heading; every template is named and callable. Code chooses the twelve by shared words (question,
+     last read, names, values, descriptions); no model and no search takes part.
+   - *A refused call of a short-listed template* puts its whole line into the next prompt, once per
+     template and turn. It costs one planning call, no source call, and does not end the loop. Every other refused
+     call ends it, or is planned again, as before.
+   - *Why 200.* Measured with a real tokenizer: 200 ordinary templates take about 7,700 tokens this way
+     (41,000 all whole), 200 with a 64-value enum 14,300, against about 21,000 free in a 32,768 window. 200 at every bound
+     take 105,000 and fit from 131,072 up, but their file is over the 1 MiB of a ConfigMap. So the size is
+     checked, not only the number. validate has no tokenizer: it states a range, refuses what cannot fit even at the
+     lowest price and warns when the highest may not fit. The agent counts at its start, so that a small window
+     never costs every planning call.
+   - *A window too small, in this order:* fewer whole lines (12 down to 4), the others short; the others by name alone,
+     under a heading that says so; only then the last of the operator's order left out. One log line counts those whole, short and
+     left out. The same holds for 12 or fewer that do not fit. 200 templates with four lists of 64 codes each in a 32,768
+     window: 9 whole, 191 short, none left out.
+   - *One set of rules for the file.* validate and deploy run the gateway's own reader of its file (a module that runs on
+     the bastion's Python), so no file can pass there and stop the gateway, except for what only Splunk can show.
+   - *Qualification.* The run is repeated for each model after templates are added. It plays the repository's
+     own templates, so it is no evidence that a model picks well among many of a site's: one question for each new
+     template is asked as well. No run with more than 12 templates has been made with any model.
+   - *Alternatives:* no number, the marks alone (rejected: one mistaken edit would fill every prompt); a tool that searches
+     the templates (rejected: one more step for each question, and a template the model does not
+     know of is not asked for); a word per template naming its source, to group the short lines (not built: a new listing
+     field and a new text; worth it if the runs show wrong picks among similar names).
 
 *Not built, pending a later change:* the per-template question of the site qualification command
 (one generated question per template, passing when the action names it with the example's values),
@@ -1557,7 +1588,7 @@ that caps rows per kind (rejected for now: the template's own pipeline can do it
 
 | Guarantee | Established by | Who can change it | Valid for | Required evidence |
 |---|---|---|---|---|
-| G19. The agent is offered a site template only by its operator's mark, and only inside the bounds | The gateway's configuration check at its start-up; the agent's read at its own | The operator, through the gateway's configuration and a restart | Per process | Tests that an unmarked template is not listed for the agent's caller and a call naming it is refused, that a marked template outside the bounds stops the gateway's start, that a listed template outside the bounds is not offered by the agent, and that with no mark every prompt byte is unchanged |
+| G19. The agent is offered a site template only by its operator's mark, and only inside the bounds | The gateway's configuration check at its start-up; the agent's read at its own | The operator, through the gateway's configuration and a restart | Per process | Tests that an unmarked template is not listed for the agent's caller and a call naming it is refused, that a marked template outside the bounds stops the gateway's start, that a listed template outside the bounds is not offered by the agent and is named in its start-up line, that with more than 12 every template is named in the prompt, and that with no mark every prompt byte is unchanged |
 
 ### Clauses relied on, confirmed or amended
 
@@ -2441,7 +2472,8 @@ the map in turns without tool research. Nothing here issues a command.
 5. **A value from a result can only become a value:** it returns in a request under the same characters, inside quotes the gateway
    writes. It can name no source, field or form that the catalogue does not hold.
 6. **The tool's line** in the planning prompt is repository text and the catalogue's (operator configuration, X34), at most 6,000 characters of
-   it. What did not fit is stated in the source's own line.
+   it. What did not fit is stated in the source's own line. Where the line does not fit a model's window, S13's order holds with this tool as the last of the
+   offers: less of each template, then this tool left out for that model with one log line, then the last template; planning goes on.
 7. **Shown of a call:** form, sources, times and the catalogue's field names, never a value. The gateway's note stands in the ledger: the time range,
    what the rows leave out, what an empty result means. A search that left events out is `held_back` and one with no rows or from the index is no proof (S19).
 8. **Qualification (D8):** four rows (a needed search, an empty one, one too wide, a hostile row).

@@ -467,11 +467,17 @@ defaults: keep it at the site.
 - **The catalogue is the boundary of what is seen.** It is the site's file, read at start; a wrong one stops the start. A field is hidden until it
   is opened. A hidden field is answered exactly as an unknown one, in every form. The token user's role stays the
   boundary underneath (E1).
-- **The price is checked first.** Expected events above the file's limit (default 2,000,000) are refused before the search
-  runs, with what would pass; indexed filters may first be counted from the index.
-- **More than one search per call.** D2's one search per call gets a second exception, for this tool only: at most one count before the main
-  search and a few after it (events a filter could not test; for no rows, whether the source has any event and whether the value ever occurs). They run one after the
-  other inside the call's own time and rate; one that does not fit is stated as not checked.
+- **The price is checked first.** The price is the source's events a day times the time range, as if no filter narrowed it. Above the
+  file's limit (default 2,000,000) the search runs only after a count from the index, under the same filters, shows that it reads less; without such a count
+  it is refused, with what may pass. How rare a value usually is, as the file states it, is never taken as proof.
+- **More than one search per call.** D2's one search per call gets a second exception, for this tool only, always counts beside one main
+  search: before it, one for each source and period where the price needs it, and for a comparison one for each period that shows which systems sent events; after it,
+  the events a filter could not test, whether the systems asked for sent any event, and whether the value ever occurs. A call makes at most ten searches, one after the
+  other inside its own time, place and rate; one that does not fit is stated as not checked, and a price that could not be counted is a refusal.
+- **Nothing is gone on a silent system.** A comparison leaves out, and names, each system that sent no event at all in one of its periods. An empty
+  answer speaks of the feed of the systems asked for, never of another's.
+- **Numbers are compared as numbers.** The file may state the one width in which a number is written; the search then uses the padded text and the index. Without it
+  the number is compared in each event read, the filter lowers no price, and the events without a number are counted in the answer.
 - **Counting.** Counts from the index use the accepted counting form unchanged: filters and one to four fields, no
   `span`. *Proposed as a separate decision, not built:* "The gateway may also count by time: `BY _time span=1h` or
   `span=1d`, those two values only, written by the gateway for the general search's form over time and never given by a template or a

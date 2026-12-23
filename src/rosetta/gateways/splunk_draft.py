@@ -27,12 +27,13 @@ from pathlib import Path
 from typing import Any, Final
 
 from rosetta.gateways import splunk
-from rosetta.gateways.common import GatewayConfigError, GatewayError
-from rosetta.gateways.splunk import CountFilter, IndexedCount, SplunkMcpClient
+from rosetta.gateways.config_file import GatewayConfigError, GatewayError
+from rosetta.gateways.splunk import SplunkMcpClient
 from rosetta.gateways.splunk_catalogue import (
     _COLUMNS,
     _NAME_RE,
     _SELECT_VALUE_RE,
+    MAX_DIGITS,
     MAX_EVENTS,
     MAX_FIELDS,
     Catalogue,
@@ -52,6 +53,7 @@ from rosetta.gateways.splunk_compose import (
     read_rows,
     shown_time,
 )
+from rosetta.gateways.splunk_file import SPLUNK_MAX_EVENTS, CountFilter, IndexedCount
 from rosetta.gateways.splunk_probe import EXAMPLE_PACE_S
 
 SAMPLE_EVENTS: Final = 2000
@@ -157,7 +159,7 @@ async def _rows(client: SplunkMcpClient, spl: str, what: str) -> list[Mapping[st
     deadline = asyncio.get_running_loop().time() + client.backend.timeout_s
     try:
         async with asyncio.timeout_at(deadline):
-            output = splunk.result_output(client.backend, await client.run_query(spl, deadline), splunk.SPLUNK_MAX_EVENTS)
+            output = splunk.result_output(client.backend, await client.run_query(spl, deadline), SPLUNK_MAX_EVENTS)
     except (GatewayError, TimeoutError) as exc:
         code = exc.code if isinstance(exc, GatewayError) else "upstream_timeout"
         _say(f"{what}: NO ANSWER: {_CODES.get(code, code)}")
@@ -247,19 +249,20 @@ async def _draft(client: SplunkMcpClient, name: str, index: str, select: Sequenc
     listed = listed[:MAX_FIELDS]
     built: dict[str, dict[str, Any]] = {}
     lines: dict[str, list[str]] = {"harmless": [], "look": []}
+    widths = await _widths(client, sample, [one for one in listed if _kind(one) == "number"])
     for one in listed:
         group, known = sorted_out(one), _KNOWN.get(one.splunk.upper())
         own = _own_name(one.splunk, set(built))
-        kind = "number" if one.numeric and one.numeric >= one.events else "name"
-        if known:
-            kind = known[1] if known[1] != "number" or kind == "number" else "name"
+        kind, digits = _kind(one), widths.get(one.splunk)
         present = min(1.0, round(one.events / held, 3)) or 0.001
         spec: dict[str, Any] = {"splunk_name": one.splunk, "kind": kind, "about": known[2] if known else "",
                                 "open": group == "harmless"}
+        if digits is not None:
+            spec["digits"] = digits
         if "." not in one.splunk:
             share = await _indexed_share(client, source, day, one, a_day, present)
             if share is not None:
-                spec |= {"indexed": True, "share": share}
+                spec |= {"indexed": True} if kind == "number" and digits is None else {"indexed": True, "share": share}
         if present < 1:
             spec["present"] = present
         if group == "look":
@@ -267,7 +270,8 @@ async def _draft(client: SplunkMcpClient, name: str, index: str, select: Sequenc
         built[own] = spec
         lines[group].append(
             f"{own} = {one.splunk}: {'indexed, ' if spec.get('indexed') else ''}in {present * 100:g}% of the sample, about"
-            f" {one.distinct} values" + (f"; {known[2]} (check this)" if known else "; write what it means"))
+            f" {one.distinct} values" + (f", written with {digits} digits" if digits else "")
+            + (f"; {known[2]} (check this)" if known else "; write what it means"))
     _print_groups(lines, groups["out"], beyond)
     kept = await _kept(client, source, now)
     hours = int(24 * MAX_EVENTS / a_day)
@@ -281,6 +285,31 @@ async def _draft(client: SplunkMcpClient, name: str, index: str, select: Sequenc
     _say(f"The index holds events of {kept} days ago" + ("" if kept < AGES_DAYS[-1] else " or more") +
          "; kept_days is that number: check it with the Splunk owner.")
     return {"time_zone": _zone_rule(offset), "sources": {name: draft}}
+
+
+def _kind(field: Seen) -> str:
+    """The kind proposed: a number only where every value of the sample is one."""
+    kind = "number" if field.numeric and field.numeric >= field.events else "name"
+    known = _KNOWN.get(field.splunk.upper())
+    return kind if known is None or known[1] == "number" else known[1]
+
+
+async def _widths(client: SplunkMcpClient, sample: str, fields: Sequence[Seen]) -> dict[str, int]:
+    """The width of each number that the sample writes with leading zeros and always as long; only lengths and
+    counts are read. Numbers that merely happen to be equally long are not taken for it."""
+    if not fields:
+        return {}
+    marks = ", ".join(f"w{i}=len('{f.splunk}'), d{i}=if(match('{f.splunk}',\"^[0-9]+$\"),1,0), z{i}=if(match('{f.splunk}',\"^0[0-9]\"),1,0)"
+                      for i, f in enumerate(fields))
+    sums = ", ".join(f"min(w{i}) AS a{i}, max(w{i}) AS b{i}, sum(d{i}) AS n{i}, sum(z{i}) AS o{i}, count(w{i}) AS h{i}"
+                     for i in range(len(fields)))
+    rows = await _rows(client, f"{sample} | eval {marks} | stats {sums}", "The width of the numbers")
+    found = {}
+    for i, one in enumerate(fields):
+        least, most, digits, zeros, held = (_whole((rows or [{}])[0].get(f"{key}{i}")) for key in "abnoh")
+        if 0 < least == most <= MAX_DIGITS and digits == held and zeros:
+            found[one.splunk] = least
+    return found
 
 
 async def _indexed_share(client: SplunkMcpClient, source: Source, day: Window, field: Seen, a_day: int, present: float
@@ -450,8 +479,11 @@ async def _measure(client: SplunkMcpClient, catalogue: Catalogue, source: Source
     length = max(60, min(READ_WINDOW_S, int(DAY_S * catalogue.max_events / source.events_per_day)))
     window = Window(end - length, end)
     fields = list(source.fields.values())
-    marks = ", ".join(f"c{i}=if(isnull('{f.splunk}'),0,1)" for i, f in enumerate(fields))
-    sums = ", ".join(f"sum(c{i}) AS n{i}" for i in range(len(fields)))
+    marks = ", ".join([
+        *(f"c{i}=if(isnull('{f.splunk}'),0,1)" for i, f in enumerate(fields)),
+        *(f"d{i}=if(match('{f.splunk}',\"^{'[0-9]' * f.digits}$\"),1,0)" for i, f in enumerate(fields) if f.digits)])
+    sums = ", ".join([*(f"sum(c{i}) AS n{i}" for i in range(len(fields))),
+                      *(f"sum(d{i}) AS m{i}" for i, f in enumerate(fields) if f.digits)])
     terms = " ".join(one.spl({}) for one in source.select)
     rows = await _rows(client, f'search index="{source.index}" {window.spl} {terms} | eval {marks} | stats count AS n, {sums}'
                                " | head 1", "The fields")
@@ -462,7 +494,12 @@ async def _measure(client: SplunkMcpClient, catalogue: Catalogue, source: Source
         _say(f"NOT TESTED: no event in the {length // 60} minutes that were read, so no field was checked. Try again later.", 4)
         return False
     for i, field in enumerate(fields):
-        good &= await _field(client, source, field, window, events, _whole(rows[0].get(f"n{i}")))
+        held = _whole(rows[0].get(f"n{i}"))
+        good &= await _field(client, source, field, window, events, held)
+        if field.digits and held and (fit := _whole(rows[0].get(f"m{i}"))) < held:
+            good = False
+            _say(f"{field.name}: NOT RIGHT: {held - fit} of {held} values are not written with {field.digits} digits, so a filter on one"
+                 ' number misses them. Correct "digits", or take it out.', 4)
     return good
 
 
@@ -497,8 +534,15 @@ async def _known_answer(client: SplunkMcpClient, catalogue: Catalogue, source: S
         _say(f"The check was not run: {exc}", 4)
         return False
     if composed.price > catalogue.max_events:
-        _say(f"The check was not run: it would read about {composed.price} events. Give it a later earliest.", 4)
-        return False
+        reads = composed.price
+        if composed.first and not composed.uncounted:
+            counted = await _rows(client, composed.first[0], "The count before the check")
+            if counted is None:
+                return False
+            reads = sum(_whole(row.get("count")) for row in counted)
+        if reads > catalogue.max_events:
+            _say(f"The check was not run: it would read about {reads} events. Give it a later earliest.", 4)
+            return False
     rows = await _rows(client, composed.spl, "The check")
     if rows is None:
         return False

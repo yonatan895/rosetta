@@ -65,7 +65,9 @@ def test_registry_and_config_tool_are_stdlib_only_under_python_I():
 
 # The operator's host runs these with its own python3, 3.9 or newer (pyproject.toml, the note
 # on bastion scripts); the documented bastion pod's 3.14 would hide a newer construct.
-HOST_PYTHON_SCRIPTS = sorted((REPO / "scripts" / "airgap").glob("*.py"))
+HOST_PYTHON_SCRIPTS = [*sorted((REPO / "scripts" / "airgap").glob("*.py")),
+                       # The Splunk gateway's rules for its file, which model_config runs (_splunk_file).
+                       *(REPO / "src" / "rosetta" / "gateways" / name for name in ("config_file.py", "splunk_file.py", "splunk_catalogue.py"))]
 # The registry, the tunables it reads and the scripts that import them: standard library only.
 HOST_PYTHON_IMPORT_CHAIN = ("tunables", "model_config", "operator_keys", "map_values", "config_tool")
 
@@ -119,7 +121,8 @@ def test_the_operator_scripts_run_on_the_hosts_python_39():
     if python39 is None:
         return
     program = ("import sys; sys.path.append(sys.argv[1]); "
-               + "; ".join(f"import {name}" for name in HOST_PYTHON_IMPORT_CHAIN))
+               + "; ".join(f"import {name}" for name in HOST_PYTHON_IMPORT_CHAIN)
+               + "; model_config._splunk_file().repository_tools()")
     r = subprocess.run([python39, "-I", "-c", program, str(REPO / "scripts" / "airgap")],
                        cwd=REPO, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, check=False)
     assert r.returncode == 0, r.stderr
@@ -707,7 +710,9 @@ def test_config_check_mirrors_the_splunk_gateway_refusals(tmp_path):
 
     config = tmp_path / "splunk-gateway.json"
     config.write_text(json.dumps({"gateway": "splunk", "backend": {
-        "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test"}}))
+        "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test",
+        "allowed_indexes": ["main"], "templates": [
+            {"name": "errors", "description": "Errors.", "indexes": ["main"], "search": "error"}]}}))
     ca = tmp_path / "splunk-ca.pem"
     ca.write_text((REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text())
     enabled = {
@@ -766,7 +771,9 @@ def test_config_check_mirrors_the_gitlab_gateway_refusals(tmp_path):
         "allowed_groups": ["team-example"]}}))
     splunk_config = tmp_path / "splunk-gateway.json"
     splunk_config.write_text(json.dumps({"gateway": "splunk", "backend": {
-        "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test"}}))
+        "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test",
+        "allowed_indexes": ["main"], "templates": [
+            {"name": "errors", "description": "Errors.", "indexes": ["main"], "search": "error"}]}}))
     enabled = {
         "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer", "GITLAB_GATEWAY_SECRET": "gitlab-gw",
         "GITLAB_GATEWAY_CONFIG_FILE": str(config), "GITLAB_GATEWAY_CA_FILE": str(ca),

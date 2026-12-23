@@ -5,7 +5,10 @@ the site and read once at start; a wrong one stops the start with the place and 
 Everything is on the safe side until the file says otherwise: a field is hidden until it is opened,
 a source has no word search until a field of text is named for it, and a field counts as indexed only
 where the file says so (`--check-catalogue --run` compares that with Splunk). Contract:
-docs/team-tools.md#splunk-explore."""
+docs/team-tools.md#splunk-explore.
+
+The gateway reads it as a part of its file (splunk_file.py), and so do validate and deploy on the bastion:
+it runs on Python 3.9 with the standard library alone, there as a plain module beside that one."""
 
 from __future__ import annotations
 
@@ -13,20 +16,32 @@ import io
 import re
 import struct
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any, Final
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any, Final
 from zoneinfo import ZoneInfo
 
-from rosetta.gateways.common import GatewayConfigError
-from rosetta.gateways.splunk import (
-    _AGENT_TEXT_RE,
-    _COUNT_FIELD_RE,
-    _COUNT_RESERVED,
-    _INDEX_RE,
-    _TIME_OR_INDEX_RE,
-    CountFilter,
-    time_bounds,
-)
+if TYPE_CHECKING or __package__:
+    from rosetta.gateways.config_file import GatewayConfigError
+    from rosetta.gateways.splunk_file import (
+        _COUNT_FIELD_RE,
+        _COUNT_RESERVED,
+        _INDEX_RE,
+        _TIME_OR_INDEX_RE,
+        CountFilter,
+        _agent_text_ok,
+        time_bounds,
+    )
+else:  # On the bastion: the files beside this one, whatever `rosetta` the host has installed.
+    from config_file import GatewayConfigError
+    from splunk_file import (
+        _COUNT_FIELD_RE,
+        _COUNT_RESERVED,
+        _INDEX_RE,
+        _TIME_OR_INDEX_RE,
+        CountFilter,
+        _agent_text_ok,
+        time_bounds,
+    )
 
 # The most events one search may read, unless the file sets its own.
 MAX_EVENTS: Final = 2_000_000
@@ -36,6 +51,7 @@ MAX_SELECT: Final = 4
 MAX_EXAMPLES: Final = 5
 MAX_SUMMARY: Final = 6
 ABOUT_MAX: Final = 160
+MAX_DIGITS: Final = 12
 KINDS: Final = ("name", "number", "text")
 # What a value of a kind may hold. Refused outside it, never escaped or repaired: no quote, pipe,
 # bracket, backslash, backtick, wildcard, comma or line break, and ASCII only.
@@ -63,14 +79,16 @@ _SOURCE_KEYS: Final = frozenset({
     "word_search", "fields", "check", "note",
 })
 _FIELD_KEYS: Final = frozenset({
-    "splunk_name", "kind", "about", "open", "indexed", "share", "present", "examples", "note",
+    "splunk_name", "kind", "about", "open", "indexed", "share", "present", "digits", "examples", "note",
 })
 
 
 @dataclass(frozen=True)
 class Field:
     """One field of a source: `name` is the model's word for it, `splunk` Splunk's. `share` is the part of
-    the source's events one typical value selects, `present` the part that holds the field at all."""
+    the source's events one typical value selects, a guide for what a refusal proposes and never a proof;
+    `present` the part that holds the field at all. `digits` is the one width in which every event writes this
+    number, with leading zeros."""
 
     name: str
     splunk: str
@@ -80,7 +98,27 @@ class Field:
     indexed: bool = False
     share: float | None = None
     present: float | None = None
+    digits: int | None = None
     examples: tuple[str, ...] = ()
+
+    @property
+    def narrows(self) -> bool:
+        """Whether the index finds the events that hold one value: of a number, which Splunk's index keeps as
+        text, only where every event writes it in one width."""
+        return self.indexed and (self.kind != "number" or self.digits is not None)
+
+    def written(self, value: str) -> str:
+        """A number as Splunk is asked for it: in the field's width, else without a zero that says nothing.
+        ValueError when the width cannot hold it."""
+        sign, plain = value[:1] == "-", value.lstrip("-")
+        whole, _, part = plain.partition(".")
+        whole, part = whole.lstrip("0") or "0", part.rstrip("0")
+        if self.digits is not None:
+            if part or len(whole) > self.digits or (sign and whole != "0"):
+                raise ValueError("not a number of the field's width")
+            return whole.zfill(self.digits)
+        plain = f"{whole}.{part}" if part else whole
+        return f"-{plain}" if sign and plain != "0" else plain
 
 
 @dataclass(frozen=True)
@@ -158,13 +196,8 @@ def _object(doc: object, where: str, keys: frozenset[str], needed: Sequence[str]
 
 def _about(doc: Mapping[str, Any], where: str, *, empty: bool) -> str:
     """Text the agent's planner reads as it is, so it is short, printable and changes no frame."""
-    from rosetta.agent.prompt_frames import neutralize_frames
-
     text = doc.get("about", "")
-    if (
-        not isinstance(text, str) or len(text) > ABOUT_MAX or not (empty or text)
-        or not _AGENT_TEXT_RE.fullmatch(text) or neutralize_frames(text) != text
-    ):
+    if not isinstance(text, str) or not _agent_text_ok(text, ABOUT_MAX, empty=empty):
         raise _fail(f"{where}.about", f"must be {0 if empty else 1} to {ABOUT_MAX} printable ASCII characters with no"
                                       " backtick, angle or square bracket")
     return text
@@ -217,19 +250,23 @@ def _field(name: object, doc: object, where: str) -> Field:
     if indexed and not _COUNT_FIELD_RE.fullmatch(splunk):
         raise _fail(f"{at}.indexed", "must be false for a name with a dot: such a field cannot be counted from the index")
     share, present = _part(given, "share", at), _part(given, "present", at)
-    if share is not None and not indexed:
-        raise _fail(f"{at}.share", "is set only on an indexed field: another one does not make a search smaller")
+    digits = _whole(given, "digits", at, 1, MAX_DIGITS) if "digits" in given else None
+    if digits is not None and given["kind"] != "number":
+        raise _fail(f"{at}.digits", "is set only on a field of kind number")
+    one = Field(name, splunk, given["kind"], _about(given, at, empty=True), _yes(given, "open", at), indexed, share, present,
+                digits)
+    if share is not None and not one.narrows:
+        raise _fail(f"{at}.share", "is set only on an indexed field, and on a number only with digits: another one does not make"
+                                   " a search smaller")
     examples = given.get("examples", [])
     if (
         not isinstance(examples, list) or len(examples) > MAX_EXAMPLES
         or not all(isinstance(v, str) and VALUE_RES[given["kind"]].fullmatch(v) for v in examples)
     ):
         raise _fail(f"{at}.examples", f"must be a list of at most {MAX_EXAMPLES} values of the field's kind")
-    opened = _yes(given, "open", at)
-    if examples and not opened:
+    if examples and not one.open:
         raise _fail(f"{at}.examples", "is set only on an open field")
-    return Field(name, splunk, given["kind"], _about(given, at, empty=True), opened, indexed, share, present,
-                 tuple(examples))
+    return replace(one, examples=tuple(examples))
 
 
 def _select(doc: object, where: str) -> tuple[CountFilter, ...]:
@@ -337,7 +374,7 @@ DESCRIPTION_MAX: Final = 6000
 
 def _field_text(one: Field, *, full: bool) -> str:
     marks = [one.kind] if one.kind != "name" else []
-    marks += ["indexed"] if one.indexed else []
+    marks += ["indexed" if one.narrows else "indexed for by only"] if one.indexed else []
     text = one.name + (f" ({', '.join(marks)})" if marks else "")
     if one.about:
         text += f" = {one.about}"

@@ -4091,7 +4091,8 @@ def _splunk_env(tree, *, auth=None, **env):
     config = root / "site-splunk-gateway.json"
     doc = {"gateway": "splunk", "backend": {
         "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test:8089",
-        "allowed_indexes": ["main"], "templates": []}}
+        "allowed_indexes": ["main"], "templates": [
+            {"name": "errors", "description": "Errors.", "indexes": ["main"], "search": "error"}]}}
     if auth is not None:
         doc["auth"] = auth
     config.write_text(json.dumps(doc))
@@ -4164,7 +4165,9 @@ def test_a_gateway_that_is_not_ready_fails_after_the_docs_platform_is_complete(t
 
 
 def test_splunk_gateway_oidc_mode_reads_no_bearer_secret(tree):
-    r = _splunk_deploy(tree, auth={"allowed_groups": ["splunk-users"]}, SPLUNK_GATEWAY_AUTH_MODE="oidc",
+    auth = {"issuer": "https://idp.example.test/adfs", "audience": "urn:splunk", "allowed_groups": ["splunk-users"],
+            "jwks_url": "https://idp.example.test/keys"}
+    r = _splunk_deploy(tree, auth=auth, SPLUNK_GATEWAY_AUTH_MODE="oidc",
                        SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", SPLUNK_BEARER_B64="")
     assert r.returncode == 0, r.stderr
     assert "oidc mode" in r.stdout and "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS" in r.stdout
@@ -5275,9 +5278,6 @@ def test_gateways_only_the_agent_calls_need_no_own_litellm_key(tree):
     """TEAM_MODEL_EGRESS_CIDRS empty, with a tool of each gateway listed, turns the Team models off:
     the deploy says so, does not ask for Open WebUI's own LiteLLM key, and gives that pod no tool
     server."""
-    data = tree[0] / "src" / "rosetta" / "gateways"  # the site field-name rule the mapper reads
-    data.mkdir(parents=True)
-    shutil.copy(REPO / "src" / "rosetta" / "gateways" / "smf_templates.json", data)
     r = _gitlab_tools_deploy(
         tree, splunk=True, TEAM_MODEL_EGRESS_CIDRS="", MISSING_KEY="openwebui-llm-api-key",
         TOOL_RESEARCH_TOOLS="splunk_search,read_file", TOOL_RESEARCH_SPLUNK_SECRET="tools-splunk",
