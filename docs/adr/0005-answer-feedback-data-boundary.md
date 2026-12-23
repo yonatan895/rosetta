@@ -40,6 +40,10 @@
   *(Amendment, [ADR-0017](0017-tool-directed-research.md) C9: Docs-model chats
   may also hold Splunk and GitLab observations; answer records are suppressed
   for them.)*
+  *(Amendment, proposed 2026-12-23; as built, off by default, awaiting the maintainer's
+  decision: with `FEEDBACK_LIVE_AND_FAILED_ENABLED` the store also holds answers of turns
+  that read z/OS, Splunk or GitLab, answers in chats that hold such a reading, and turns
+  that ended in an error. See "Live and failed turns" below.)*
 - **Consequences / rules:**
   - No observability backend choice (the SigNoz/ClickHouse or OpenObserve
     qualification) may ingest question, answer, excerpt or
@@ -139,3 +143,33 @@
   blocked at the proxy). The Action writes nothing to Open WebUI's database.
   Rater attribution stays deferred (D5): the agent port cannot prove a
   user identity that Open WebUI asserts, so neither route accepts one.
+- **Amends (proposed 2026-12-23; as built, off by default, awaiting the maintainer's
+  decision): live and failed turns.** With `FEEDBACK_LIVE_AND_FAILED_ENABLED` (default off,
+  needs `FEEDBACK_ENABLED`) the agent also records, on the same route and under the same
+  best-effort rule:
+  - *Live turns:* finished answers of a turn that read z/OS, Splunk or GitLab, or whose
+    chat holds such a reading. The record is an answer record and also lists each read:
+    source, tool, the target as the answer's own ledger names it, outcome, time and size.
+  - *Failed turns:* the question, an empty answer, the fixed error code and the reads made.
+    Not a turn the user stopped or left, not a request refused before the turn was formed,
+    and never a part of an unfinished answer.
+
+  What a source returned, planning text, excerpt text and a user's identity are never
+  stored; an answer is stored with what it quotes. Temporary chats, and chat turns whose
+  caller does not state the chat, stay out, as above.
+  *Window:* these records are kept 90 days, and never longer than
+  `FEEDBACK_RETENTION_DAYS`. The service's purge applies it whether the key is on or off;
+  copies expire with it.
+  *Screening:* while the key is on, the question, answer, script and read targets of every
+  record, and every rating comment, pass the product's credential screens before they leave
+  the agent. A record that cannot be screened is not stored. A password that nothing
+  announces is not found, and users are told not to paste one.
+  *Readers:* the project team, for every record, whichever source the answer used, although
+  it is wider than the group that may search a source. Reading is by commands in the
+  store's pod; no route returns stored text.
+  *Export:* an export leaves these records and their ratings out unless its operator asks
+  for them, and an export that holds them never goes to the coding agents' machine
+  ([ADR-0011](0011-gateway-caller-classes.md)).
+  *Users are told* by a notice in Open WebUI while the key is on.
+  With the key off nothing here applies, and the suppression rules of ADR-0012 D6 and
+  ADR-0017 D4 stand as written.

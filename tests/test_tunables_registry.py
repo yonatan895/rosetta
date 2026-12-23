@@ -146,6 +146,12 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
 COMPANIONS = {name: {"LLM_REASONING_EFFORTS": "low,medium,high,xhigh"} for name in (
     "TOOL_RESEARCH_PLAN_EFFORT", "LLM_REASONING_EFFORT_QUICK", "LLM_REASONING_EFFORT_THOROUGH")}
 COMPANIONS["CHAT_COMPACT_AT_TOKENS"] = {"LLM_MAX_MODEL_LEN": "1048576"}
+# The store the key adds to: the operator's keys, and what the chart then gives the agent.
+COMPANIONS["FEEDBACK_LIVE_AND_FAILED_ENABLED"] = {
+    "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback", "FEEDBACK_URL": "http://rag-feedback:8080",
+    "FEEDBACK_API_KEY": "synthetic"}
+# What the operator sets beside all the site keys at once: the window the highest threshold needs and the store.
+BESIDE = {**COMPANIONS["CHAT_COMPACT_AT_TOKENS"], "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback"}
 
 
 def companion(entry: tunables.Tunable) -> dict[str, str]:
@@ -447,9 +453,8 @@ def zero_led(value: tunables.Value) -> str:
 ], ids=["lowest", "highest", "sample", "leading zeros"])
 def test_set_values_reach_exactly_the_declared_pods_and_change_nothing_else(pick, spell, tmp_path, monkeypatch):
     chosen = {entry.name: pick(entry) for entry in SITE_KEYS}
-    beside = COMPANIONS["CHAT_COMPACT_AT_TOKENS"]  # the window the highest threshold needs
-    values, docs = render(tmp_path, {**beside, **{name: spell(value) for name, value in chosen.items()}})
-    _, plain = render(tmp_path, beside)
+    values, docs = render(tmp_path, {**BESIDE, **{name: spell(value) for name, value in chosen.items()}})
+    _, plain = render(tmp_path, BESIDE)
     assert yaml.safe_load(values)["tunables"] == {
         pod: {entry.name: chosen[entry.name] for entry in SITE_KEYS if pod in entry.pods}
         for pod in tunables.PODS}
@@ -473,7 +478,7 @@ def test_set_values_reach_exactly_the_declared_pods_and_change_nothing_else(pick
 def test_the_generations_job_gets_no_tunable_and_a_refused_value_still_stops_it(tmp_path):
     out = tmp_path / "generations.yaml"
     env = {entry.name: tunables.shown(sample(entry)) for entry in SITE_KEYS}
-    env |= COMPANIONS["CHAT_COMPACT_AT_TOKENS"]
+    env |= BESIDE
     done = run_tool("map_values.py", "--out", str(out), "--generations-arg", "list", env=env)
     assert done.returncode == 0, done.stderr
     assert "tunables" not in out.read_text(encoding="utf-8")
@@ -565,7 +570,7 @@ def test_airgap_config_lists_and_bounds_every_tunable_from_the_registry(tmp_path
     shown = config_tool.render_show(chosen, cli_keys=set(chosen))
     for name, text in chosen.items():
         assert f"  {name} = {text}  [set (env)]\n" in shown
-    errors, _ = config_tool.check_config({**BASE, **COMPANIONS["CHAT_COMPACT_AT_TOKENS"], **chosen})
+    errors, _ = config_tool.check_config({**BASE, **BESIDE, **chosen})
     assert not [error for error in errors if any(name in error for name in NAMES)]
     # One message per refused key, the registry's own, with the looser spellings of the
     # older keys ("1" for a boolean) refused too.

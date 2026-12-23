@@ -1361,6 +1361,8 @@ def test_feedback_selection_round_trips_with_independent_defaults(monkeypatch, m
     ({**FEEDBACK_ON, "FEEDBACK_RETENTION_DAYS": "1e2"}, "FEEDBACK_RETENTION_DAYS must be"),
     ({**FEEDBACK_ON, "FEEDBACK_RETENTION_DAYS": "-5"}, "FEEDBACK_RETENTION_DAYS must be"),
     ({**FEEDBACK_ON, "AGENT_NETWORK_POLICY": "false"}, "requires AGENT_NETWORK_POLICY to be enabled"),
+    ({"FEEDBACK_LIVE_AND_FAILED_ENABLED": "true"},
+     "FEEDBACK_LIVE_AND_FAILED_ENABLED=true needs FEEDBACK_ENABLED=true"),
     # Shapes are checked even while the feature is off: a typo fails today.
     ({"FEEDBACK_RETENTION_DAYS": "forever"}, "FEEDBACK_RETENTION_DAYS must be"),
 ])

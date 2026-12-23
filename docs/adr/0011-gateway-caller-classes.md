@@ -86,6 +86,8 @@
        above extends the earlier "production source system or live gateway"
        wording to feedback-store and Open WebUI chat text; that extension
        awaits confirmation.)*
+       *(Amendment, proposed 2026-12-23: the export leaves out live and failed turns,
+       ADR-0005, and one that holds them is never this exception.)*
   2. **D2, one gateway layer serves both classes: the ADR-0010 gateways.**
      - *Shared:* the gateway code base (caller verification, output capping,
        redaction and framing, fixed errors, limits, the decision log), the

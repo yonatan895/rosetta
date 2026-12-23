@@ -2307,6 +2307,29 @@ def test_openwebui_chat_images_on_sets_the_caps_banner_and_pipe_switch(owui_char
     assert agent["CHAT_IMAGES_ENABLED"]["value"] == "true"
 
 
+@pytest.mark.parametrize(("days", "images", "words"), [
+    (365, True, "for 365 days, or 90 days when z/OS, Splunk or GitLab was used"),
+    (60, False, "for 60 days. This includes answers that used z/OS, Splunk or GitLab"),
+])
+def test_users_are_told_while_the_store_also_keeps_live_and_failed_turns(owui_chart, days, images, words):
+    """ADR-0005: the switch that gives the agent the key also shows the notice, beside the images one,
+    with the days the store purges by; with it off the front end renders as before."""
+    store = {"feedback": {"enabled": True, "secretName": "fb", "retentionDays": days},
+             "networkPolicy": {"enabled": True}, **(IMAGES_ON if images else {})}
+    key = "FEEDBACK_LIVE_AND_FAILED_ENABLED"
+    off = _owui(owui_chart, {**store, "tunables": {"agent": {key: False}}})
+    assert off["Deployment", "rag-openwebui"] == _owui(owui_chart, store)["Deployment", "rag-openwebui"]
+    on = _owui(owui_chart, {**store, "tunables": {"agent": {key: True}}})
+    assert env_map(on["Deployment", "rag-agent"])[key]["value"] == "true"
+    banners = json.loads(env_map(on["Deployment", "rag-openwebui"], "openwebui")["WEBUI_BANNERS"]["value"])
+    assert [b["id"] for b in banners] == [
+        *(["rosetta-chat-images"] if images else []), f"rosetta-conversations-kept-{days}-{min(days, 90)}"]
+    notice = banners[-1]
+    assert set(notice) == {"id", "type", "content", "dismissible", "timestamp"} and type(notice["timestamp"]) is int
+    assert words in notice["content"] and "Do not paste passwords." in notice["content"]
+    assert "Temporary chats are not saved." in notice["content"]
+
+
 RESEARCH_ON = {"models": {"reasoning": {"researchModeEnabled": True}}}
 
 

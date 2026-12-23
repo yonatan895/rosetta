@@ -46,6 +46,9 @@ class FeedbackClient:
         self._client = client or httpx2.AsyncClient(timeout=settings.feedback_timeout_s)
         self._owned = client is None
         self._drain_timeout_s = settings.feedback_drain_timeout_s
+        # With live and failed turns kept, everything sent is screened for passwords first
+        # (feedback/screen.py); a text that cannot be screened is not sent.
+        self._screens = settings.feedback_live_and_failed_enabled
         self._worker: asyncio.Task[None] | None = None
 
     def start(self) -> None:
@@ -63,6 +66,10 @@ class FeedbackClient:
         while True:
             record = await self._queue.get()
             try:
+                if self._screens:
+                    from rosetta.feedback.screen import screened_record
+
+                    record = await asyncio.to_thread(screened_record, record)
                 response = await self._client.post(f"{self._base}/v1/answers", json=record.model_dump(),
                                                    headers=self._headers)
                 if response.status_code == 201:
@@ -85,6 +92,10 @@ class FeedbackClient:
 
     async def rate(self, rating: Rating) -> RateOutcome:
         try:
+            if self._screens:
+                from rosetta.feedback.screen import screened_rating
+
+                rating = await asyncio.to_thread(screened_rating, rating)
             response = await self._client.post(f"{self._base}/v1/ratings", json=rating.model_dump(),
                                                headers=self._headers)
         except Exception as exc:  # noqa: BLE001

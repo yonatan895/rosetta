@@ -893,6 +893,9 @@ upload it.
     > feedback-export.jsonl)
   ```
 
+  It leaves out the records of [live and failed turns](deploy.md#feedback-live-and-failed) and says how many. For a
+  backup, or the team's own analysis, add `--with-live-and-failed`; such a file never goes to the coding agents' machine
+  and is deleted within those records' 90 days.
   It reads one snapshot and closes the store before writing. Exporting at the
   instant the scheduled purge fires can add one `deferred` purge count; the
   retry ladder converges.
@@ -954,7 +957,7 @@ cannot say which one mattered (the report lists the releases and corpus builds i
 Alternate when you can, A, B, A, B over comparable days, because groups from different weeks
 differ in their questions too; answers under one digest from separate deploys add up in one
 group. Records follow `FEEDBACK_RETENTION_DAYS`, so export before A expires. Turns that read
-z/OS, Splunk or GitLab write no record and are not in the comparison. The report is
+z/OS, Splunk or GitLab, and turns that failed, are never in the comparison, kept or not. The report is
 monitoring, not a pass rate: use it to choose what to measure with the
 [evaluation](eval.md), which asks both configurations the same questions.
 

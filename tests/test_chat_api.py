@@ -2694,6 +2694,54 @@ def test_tool_research_searches_splunk_through_its_gateway_as_an_untrusted_obser
 
 
 
+def test_live_turns_are_recorded_by_the_key_with_their_reads_and_none_of_their_text(splunking, monkeypatch):
+    """ADR-0005, live and failed turns: the record lists each read as the ledger names it and holds
+    nothing a source returned; the turn can be rated, so it no longer says it is suppressed. A turn that
+    fails after a read lists it too, a follow-up in the chat is of the same class, and a temporary
+    chat leaves nothing."""
+    monkeypatch.setattr(app_mod.settings, "feedback_live_and_failed_enabled", True)
+    plan = (json.dumps({"tool": "splunk_search", "args": {
+        "template": "job-steps", "parameters": {"job": "PAYJOB1", "days": 3}}}), '{"done": true}')
+
+    def ask(**kw):
+        splunking.plan(*plan)
+        return _ask(splunking, _ZOS_QUESTION, True, tool_research=True, **kw)
+
+    text, final = ask()
+    assert "feedback_suppressed" not in final and len(final["observations"]) == 2
+    (record,) = splunking.feedback.records
+    assert record.query == _ZOS_QUESTION and record.answer
+    assert (record.telemetry["record_class"], record.telemetry["earlier_read"]) == ("live", False)
+    reads = json.loads(record.telemetry["reads"])
+    assert all(type(read.pop("ms")) is int for read in reads)
+    assert reads == [
+        {"source": o["source"], "tool": o["tool"], "target": o["target"], "outcome": "complete", "code": None,
+         "bytes": o["bytes"]} for o in final["observations"]]
+    assert [read["target"] for read in reads] == [_MEMBER, "job-steps job=PAYJOB1 days=3"]
+    assert "MAXUSER" not in record.model_dump_json() and "web-00" not in record.model_dump_json()
+
+    history = [{"role": "user", "content": _ZOS_QUESTION}, {"role": "assistant", "content": text}]
+    _, final = _ask(splunking, "And what else?", True, history=history)
+    later = splunking.feedback.records[1].telemetry
+    assert "feedback_suppressed" not in final
+    assert (later["record_class"], later["earlier_read"], later["reads"]) == ("live", True, "[]")
+
+    ask(headers={**_TOOL_HEADERS, "X-Rosetta-Chat": "temporary"})
+    assert len(splunking.feedback.records) == 2
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("SYNTHETIC-UPSTREAM")
+        yield
+
+    monkeypatch.setattr(splunking.fake_llm, "chat_stream", broken)
+    splunking.plan(*plan)
+    splunking.post("/v1/chat", json={"messages": [{"role": "user", "content": _ZOS_QUESTION}], "stream": True,
+                                     "tool_research": True}, headers=_TOOL_HEADERS)
+    failed = splunking.feedback.records[2]
+    assert (failed.answer, failed.telemetry["error_code"]) == ("", "upstream_error")
+    assert [read["source"] for read in json.loads(failed.telemetry["reads"])] == ["zos", "splunk"]
+
+
 @pytest.fixture
 def site_splunking(tools, monkeypatch, tmp_path, caplog):
     """`splunking` with the gateway suite's site template marked for the agent, its offers read

@@ -14,6 +14,7 @@ import pytest
 
 from rosetta.agent import gitlab_tool, live_state
 from rosetta.agent.live_state import LiveResult, classify_live_need, fetch_live
+from rosetta.agent.read_list import ReadList
 from rosetta.agent.zowe_mcp import HttpZoweMCP, ZoweMCPError, build_zowe_mcp, probe_zowe_mcp
 from rosetta.config import Settings
 
@@ -1306,7 +1307,7 @@ async def test_the_read_target_is_screened_off_the_event_loop(monkeypatch, timeo
     monkeypatch.setattr(app_mod, "settings", agent_settings, raising=False)
     monkeypatch.setattr(app_mod, "docs_question_target", target)
     monkeypatch.setattr(app_mod, "observe_docs_question", lambda *args, **kwargs: None)
-    owner = SimpleNamespace(request=SimpleNamespace(state=SimpleNamespace(request_id="req-1")),
+    owner = SimpleNamespace(reads=ReadList(), request=SimpleNamespace(state=SimpleNamespace(request_id="req-1")),
                             span=trace.INVALID_SPAN)
     core_input = AnswerCoreInput(query="Read USER.TEST.DATA", hits=[object()])  # type: ignore[list-item]
     asyncio.get_running_loop().call_later(0.05, released.set)
@@ -1365,7 +1366,7 @@ async def test_a_further_zos_read_of_a_step_keeps_its_slot_until_its_bridge_call
                         "tool_catalogue": ("dataset_read", "member_list"),
                         "tool_reads_in_flight": flight}.items():
         monkeypatch.setattr(app_mod, name, value, raising=False)
-    owner = SimpleNamespace(request=SimpleNamespace(state=SimpleNamespace(request_id="req-1")),
+    owner = SimpleNamespace(reads=ReadList(), request=SimpleNamespace(state=SimpleNamespace(request_id="req-1")),
                             span=trace.INVALID_SPAN, remaining=lambda: None, endpoint="chat")
     facts = turn_facts(tag="audit", research=True, catalogue=("dataset_read", "member_list"))
     hit = SearchHit(chunk_id="h1", doc_id="SA23-1380-00", title="Synthetic Reference", heading="LFAREA",

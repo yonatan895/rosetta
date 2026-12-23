@@ -305,12 +305,16 @@ spec:
             # One dismissible notice with a fixed id and timestamp: the browser
             # remembers a dismissal by id.
             - name: WEBUI_BANNERS
-              value: {{ list (dict "id" "rosetta-chat-images" "type" "info" "content" "Paste screenshots in a temporary chat. Images go to the reasoning model: do not paste screens that show passwords or personal data." "dismissible" true "timestamp" 1794873600) | toJson | quote }}
+              value: {{ concat (list (dict "id" "rosetta-chat-images" "type" "info" "content" "Paste screenshots in a temporary chat. Images go to the reasoning model: do not paste screens that show passwords or personal data." "dismissible" true "timestamp" 1794873600)) (include "rosetta.conversationNotice" . | fromJsonArray) | toJson | quote }}
             {{- else }}
             # Chat images off: every model is declared not image-capable, so Open WebUI
             # refuses a paste up front instead of the Pipe dropping it.
             - name: DEFAULT_MODEL_METADATA
               value: {{ dict "capabilities" (dict "vision" false) | toJson | quote }}
+            {{- with include "rosetta.conversationNotice" . | fromJsonArray }}
+            - name: WEBUI_BANNERS
+              value: {{ . | toJson | quote }}
+            {{- end }}
             {{- end }}
             {{- if include "rosetta.modelResearchEntry" (dict "root" . "own" (dig "agent" "LLM_MODES" "" (.Values.tunables | default dict))) }}
             # Research mode (ADR-0013 D5): the docs Pipe lists its research entry. The

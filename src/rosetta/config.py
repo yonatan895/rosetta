@@ -689,6 +689,9 @@ class Settings(BaseSettings):
     # Answer feedback (ADR-0005), best-effort off the answer path. No rater identity:
     # the agent port is reachable without the OAuth proxy.
     feedback_enabled: bool = False
+    # Also keep answers that used a live source and turns that failed, marked, screened for
+    # passwords and for at most 90 days (feedback/store.py).
+    feedback_live_and_failed_enabled: bool = False
     feedback_url: str | None = None
     feedback_api_key: str | None = None
     feedback_queue_size: int = Field(default=256, ge=1, le=10000)
@@ -897,6 +900,8 @@ class Settings(BaseSettings):
             self.feedback_url and self.feedback_api_key and self.feedback_api_key.strip()
         ):
             raise ValueError("FEEDBACK_ENABLED requires FEEDBACK_URL and FEEDBACK_API_KEY")
+        if self.feedback_live_and_failed_enabled and not self.feedback_enabled:
+            raise ValueError("FEEDBACK_LIVE_AND_FAILED_ENABLED=true needs FEEDBACK_ENABLED=true")
         return self
 
     def research_search_overrun_s(self) -> float:

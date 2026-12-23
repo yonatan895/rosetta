@@ -635,6 +635,21 @@ Compatibility and lifecycle decisions:
     bearer-protected `/metrics`; the suggested alert
     (`time() - rag_feedback_purge_last_success_timestamp_seconds > 2 * 86400`)
     is platform-owned and not shipped.
+    <a id="feedback-live-and-failed"></a>
+  - **Live and failed turns (proposed, default off).** `FEEDBACK_LIVE_AND_FAILED_ENABLED=true` in `airgap.env`, a
+    [site tunable](#site-tunables) of the agent, also keeps answers that used z/OS, Splunk or GitLab, with
+    the list of reads, and questions that ended in an error
+    ([what is stored](agent.md#live-and-failed-turns)). Without `FEEDBACK_ENABLED=true` it is refused by validate, the mapper
+    and the agent's start-up (`FEEDBACK_LIVE_AND_FAILED_ENABLED=true needs FEEDBACK_ENABLED=true`).
+    - *Before turning it on:* these answers can quote live system data. Whoever may `exec` into the store's pod or read its
+      volume, snapshots and backups can read them, so check who that is
+      (`oc adm policy who-can create pods/exec -n "$NAMESPACE"`).
+    - *Users are told:* the same switch makes Open WebUI show a notice that conversations are saved and read, for how long, and not to paste
+      passwords. A user can dismiss it; it returns when a number of days changes.
+    - *Window:* 90 days, or `FEEDBACK_RETENTION_DAYS` when that is shorter; also after the key is turned off.
+    - *Going back to a release without the key:* it opens the store and treats these records as ordinary ones, kept for the general
+      window, exported and counted. Set `FEEDBACK_RETENTION_DAYS=90` or less while on it, and give
+      nobody outside the team an export made there.
   - **Lifecycle.** The pod runs the same image as the agent, so every release
     restarts it; records sent meanwhile are dropped and counted and ratings
     return `feedback_unavailable` (ADR-0005). The deploy waits for
@@ -5518,7 +5533,8 @@ addresses and paths are never shown):
   write. The message names the key and the file, asks for the value written
   once on one line, single-quoted when it holds `$`, and never shows it.
 - `FEEDBACK_ENABLED=true` is **not** refused (D6, Option 7A): the agent
-  suppresses the answer record on observation-bearing turns instead.
+  suppresses the answer record on observation-bearing turns instead, unless
+  [live turns are kept](#feedback-live-and-failed).
 
 Shapes are checked even while the switch is off, so a typo does not wait for
 the day reads are enabled. The ingest and generations renders force
@@ -5820,7 +5836,8 @@ else follows from the entry.
   `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true` without `ANSWER_OBSERVATION_EVIDENCE_ENABLED=true`
   is refused by validate, the mapper and the agent's start-up with
   `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true`
-  ([without excerpts](#tool-research-without-excerpts)).
+  ([without excerpts](#tool-research-without-excerpts)). `FEEDBACK_LIVE_AND_FAILED_ENABLED` needs
+  `FEEDBACK_ENABLED` in the same way ([live and failed turns](#feedback-live-and-failed)).
 - **A direct Helm caller.** Validate and the mapper refuse the text form; the chart sees a
   YAML value and refuses one of the wrong type or outside the range, a key the registry does
   not declare and a pod the entry does not list, and its refusal shows the number. So a

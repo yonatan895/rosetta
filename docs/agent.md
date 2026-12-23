@@ -405,6 +405,25 @@ retention: [observability](observability.md#data-tiers).
     answer was generated at, the model identities, the extraction-rules version
     and the release (`IMAGE_SHA`);
   - the agent's finalize time, from which retention counts.
+<a id="live-and-failed-turns"></a>
+- **Live and failed turns** (ADR-0005, proposed amendment of 2026-12-23). With
+  `FEEDBACK_LIVE_AND_FAILED_ENABLED` off, the default, a turn that read z/OS, Splunk or GitLab, a later turn of
+  its chat, and a turn that ended in an error leave no record. With it on:
+  - *Live turn:* an ordinary record whose telemetry also holds `record_class: "live"`, `earlier_read` (the chat held a
+    reading before) and `reads`, a JSON list of source, tool, target, outcome, code, `ms` and `bytes`, in the order the reads
+    ended (`agent/read_list.py`). The target is the one the answer's ledger names. What a read returned is not there; the answer
+    is stored with what it quotes. The final frame no longer carries `feedback_suppressed`, so the docs Pipe shows the
+    answer reference and the turn can be rated.
+  - *Failed turn:* the question, an empty answer, `record_class: "failed"`, `error_code` (the code the turn's outcome is counted
+    under, `internal` for an unforeseen fault), `elapsed_ms` and `reads`. The part a stream had sent is not kept. Not recorded:
+    a turn whose user stopped it or left, and a request refused before the turn was formed (a refused body, `overloaded`, a corpus
+    that is not servable). `_RequestSpan.end` is the one place that hands it over.
+  - *Passwords:* every record and rating comment, ordinary ones too, passes the gateways', the z/OS bridge's and the
+    chat summary's credential screens in the client's own task, off the answer path (`feedback/screen.py`). A text that cannot be
+    screened is not sent (`failed`). A password that nothing announces, such as one after a user name or alone on a line, is not found.
+  - *Window:* the service purges marked records after 90 days, or after `FEEDBACK_RETENTION_DAYS` when that is shorter, whatever the
+    key says now. Schema and export format are unchanged.
+  - The rules on temporary and unstated chats below hold for both. State-of-play turns are never recorded.
 <a id="temporary-chats"></a>
 - **Temporary chats are not recorded** (ADR-0005). A `/v1/chat*` turn is recorded only when it
   carries exactly one header `X-Rosetta-Chat: ordinary` and no `temporary_chat: true`. The docs Pipe
@@ -523,7 +542,9 @@ retention: [observability](observability.md#data-tiers).
   conflict refuses the whole import unless `--keep-existing`. Refusals are a
   fixed code on stderr and exit 2 (never row text); the header's `retention_days` is informational, import uses the importer's own; success prints counts
   (`inserted`, `duplicate`, `conflict`, `superseded`, `expired`; `expired` rows
-  are removed by the next purge). Tests: `tests/test_feedback_exchange.py`. Local tasks: `feedback:export DB= OUT=`, `feedback:import IN= DB= [MERGE=1] [KEEP_EXISTING=1]`.
+  are removed by the next purge). Tests: `tests/test_feedback_exchange.py`. An export leaves out the records of [live and failed turns](#live-and-failed-turns) and their
+  ratings and prints how many on stderr; `--with-live-and-failed` includes them, for a backup or the team's own analysis, never for the coding
+  agents' machine. Local tasks: `feedback:export DB= OUT=`, `feedback:import IN= DB= [MERGE=1] [KEEP_EXISTING=1]`.
   **Report** (`python -m rosetta.feedback.report --in FILE|- [--out FILE|-] [--format md|json]`,
   task `feedback:report IN= [OUT=] [FORMAT=]`, D5): reads an export file only, never the live store, through
   the same `parse_export` as import (so it refuses what import refuses, same codes, plus `dangling_rating`
@@ -548,6 +569,9 @@ retention: [observability](observability.md#data-tiers).
   input: it has no pass rate and no gate. Output is deterministic for a file except `stale` and
   `trace_expected`, which compare with the run-time clock. `--out FILE` is created `O_EXCL`, mode 0600, and
   refused inside a git work tree. Tests: `tests/test_feedback_report.py`.
+  An export made with live and failed turns adds one section, "Live and failed turns", and changes no other figure: records by
+  class, ratings, failed turns by error code, reads by source and outcome with their times, and the `request_id`s of the
+  bad ratings; a read's target is never read.
   Deployment (the single-replica StatefulSet `rag-feedback`, the kept claim
   `rag-feedback-data`, the operator Secret and the agent-only NetworkPolicy,
   default off) is in the chart: [deploy.md](deploy.md#feedback-service).
@@ -1875,6 +1899,7 @@ readers:
 | `otel_exporter_otlp_endpoint` / `otel_sample_ratio` / `otel_export_queue_size` / `otel_export_timeout_ms` | unset = tracing off / 1.0 / 2048 / 5000 | tracing setup |
 | `metrics_enabled` | `false` = /metrics 404s | Prometheus exposition for UWM scrapes |
 | `feedback_enabled` / `feedback_url` / `feedback_api_key` | `false` / unset / unset (enabled requires both) | answer records and ratings; the key is a Secret reference, never logged |
+| `feedback_live_and_failed_enabled` | `false` (true requires `feedback_enabled`) | the store also keeps [live and failed turns](#live-and-failed-turns), and every record is screened for passwords first |
 | `feedback_queue_size` / `feedback_timeout_s` / `feedback_drain_timeout_s` | 256 / 2.0 / 2.0 | bounded record queue (full = dropped and counted); service call timeout; shutdown drain bound |
 | `feedback_store_path` / `feedback_service_token` / `feedback_retention_days` | `/data/feedback.sqlite3` / unset / 180 | feedback service process only (ADR-0005); the token is a Secret reference, never logged |
 | `feedback_purge_first_delay_s` / `feedback_purge_interval_s` | 30 / 86400 | feedback service only: first scheduled purge after start, then every interval (60 s to 7 days); the 60/300/900 s then hourly retry ladder is a code constant |
@@ -3069,7 +3094,7 @@ included.
 | Answer prompt (D5, D7) | Each source with an observation in the answer prompt appends its Observation Protocol to the system prompt. Reads that brought nothing are one entry after the observations ([outcomes](#source-result)). With `ANSWER_OBSERVATION_EVIDENCE_ENABLED` on (off by default), the [Live Evidence Protocol](#live-evidence) follows them and the instruction and closing lines name the observations as evidence beside the excerpts; the decline line is then for a question neither answers. Citations, `verification_state`, the ledger and `observations` are unchanged. A turn answered from observations alone (Pre-loop stops, above) uses the same prompt with no excerpt: the excerpt block keeps its header line and holds nothing |
 | Ledger (D2, D6, D7) | The agent writes it as the first stream text, before any model token: `Live reads for this answer:`, then one numbered line per call in order (the `[z/OS observation]` citation line when its text reached the prompt; otherwise the fixed outcome text without the marker; for a search `Follow-up search of the manuals, outcome: complete (excerpts found: N, added: M, in the answer: K).`, or its fixed failed or not-finished line, never its query; M is the number of excerpts the search appended, after the packed cap, and K counts those of them that are in the answer prompt, taken from the final packed prompt (`PromptEvidence.entries`) and not from the hits appended, so a window that trims them all reads `in the answer: 0`; a planning prompt, built before packing, states the same search as `(excerpts found: N, added: M)`, the same word for the same number), then, when the loop did not end on `done`, `The investigation ended early: <fixed text per stop reason>.` (`answer_tools.STOP_SENTENCES`). No call and `done`: no ledger. A read marker in chat text can be written by the model or pasted by a person, so the ledger and notices are the chat's record, not proof of a read; the code-written [final status](#openwebui-docs-pipe) states the sources read |
 | Response (D7) | The finish chunk adds `observations` (one object per call in order: `source`, `tool` and the `zos_observation` fields; a Splunk search adds `window_days` and `rows`) and `tool_research` (`stop_reason`, `steps`, `source_calls`, `searches`: the model-written searches made, 0..2; counts, never query text; and `refused_reads`, only when a reply that named several reads had one refused beside reads that ran, or with `TOOL_RESEARCH_REPLAN_ENABLED` on when any read was refused). A search is not an observation and adds no `observations` entry; its hits join `hits`. `zos_observation` stays and names z/OS reads only: the first read whose text reached the prompt, else the first read. `citations` and `verification_state` are computed from manual citations only |
-| Feedback (D4) | A turn that made any source call sets `feedback_suppressed` and writes no answer record; marked-history suppression is unchanged, and a chat whose history carries `[Splunk observation]` or `[GitLab observation]` is suppressed too, whatever the tool switches say, whether or not the tool is listed (as for the z/OS marker) (without the z/OS history notice). A model answer that itself contains `[Splunk observation]` or `[GitLab observation]` is not recorded either, on both answer routes (`/v1/answer` and `/v1/chat`, JSON and stream), as with the z/OS marker, with the tool listed or not. A turn whose only calls were manuals searches is an ordinary recorded answer: its record holds the ledger's counts and never a query |
+| Feedback (D4) | A turn that made any source call sets `feedback_suppressed` and writes no answer record; marked-history suppression is unchanged, and a chat whose history carries `[Splunk observation]` or `[GitLab observation]` is suppressed too, whatever the tool switches say, whether or not the tool is listed (as for the z/OS marker) (without the z/OS history notice). A model answer that itself contains `[Splunk observation]` or `[GitLab observation]` is not recorded either, on both answer routes (`/v1/answer` and `/v1/chat`, JSON and stream), as with the z/OS marker, with the tool listed or not. A turn whose only calls were manuals searches is an ordinary recorded answer: its record holds the ledger's counts and never a query. With `FEEDBACK_LIVE_AND_FAILED_ENABLED` these turns are recorded as [live turns](#live-and-failed-turns) instead |
 | Audit and telemetry (D4) | One `live_fetch` line per call with `step` (0 for step 0; the calls of one step share its number) and `source` added to the existing fields and the audit tag, exactly one on every line with z/OS reads on or off: the tag of the entry check, for a search and for a z/OS read alike. The mode's secret, and whether a request presented it, is in no log, span, metric, response or frame; for a search `route` is `live`, `source` is `manuals`, `tools` is `["manuals_search"]`, `targets` is empty, `bytes` is 0 and `degraded` is null, `upstream_error` (failed) or `timeout` (the stage stopped waiting: the answer reserve or a disconnect). Root span: `rag.tool_research_steps`, `rag.tool_research_calls`, `rag.tool_research_searches`, `rag.tool_research_stop_reason`; one `answer.tool_step` span per step (a [length](#length-recovery) retry shares its step's span) with `rag.tool_step`, `rag.tool_step_action` (`none` \| `done` \| `malformed` \| `refused` \| `tool`) and, after a call, `rag.tool_step_source` and `rag.tool_step_outcome` (for a search `manuals` and `complete` \| `unavailable`, with the counts `rag.tool_step_hits` and `rag.tool_step_new_hits`). For a Splunk search `route` is `live`, `source` is `splunk`, `tools` is `["splunk_search"]`, `targets` is the template's name only (never a parameter value; for a site template its name and window, `<template> earliest=E latest=L`), `bytes` the block's size and `degraded` null or the fixed outcome code. For a GitLab read `source` is `gitlab`, `tools` is the tool's name, `targets` is empty (never a project, path, ref or job id) and `bytes` and `degraded` as for Splunk. Planning replies, arguments that failed validation, search queries, Splunk parameter values, GitLab arguments and observation text never enter a log, span, metric label or feedback record. The response's ledger and `observations` state a Splunk target, and a GitLab read's project and path or job number only for a read that returned text, cut and neutralised as the GitLab reads row states (never its ref); any other GitLab read is named there by fixed words |
 
 <a id="state-of-play"></a>
@@ -4105,7 +4130,9 @@ trap queries stay on the manuals path.
   that may read, below; any other request gets the reads-off frame, and the
   marker-history suppression itself still applies), and the docs Pipe
   then omits its `Answer reference:` line (the feedback store refuses a
-  rating for an id it holds no record of).
+  rating for an id it holds no record of). All of this holds while
+  `FEEDBACK_LIVE_AND_FAILED_ENABLED` is off; with it on these turns are recorded as
+  [live turns](#live-and-failed-turns).
 - **Docs-path read (ADR-0012 D1, D6).** Owner:
   `live_state.observe_docs_question`, called only by
   `/v1/chat*` (`_attach_zos_observation`).
