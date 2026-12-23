@@ -846,6 +846,9 @@ async def write_summary(
     shown = [text for text, _ in found]
     names = read_findings.names(carried.reads).union(read.named() for _, reads in found for read in reads)
     live = bool(names or carried.reads)
+    # The list holds the newest reads only; a finding of an older one still names it, screened when
+    # the stored summary was read. `bound` lets it stand beside that finding and no other.
+    names |= read_findings.stated(previous or "")
     system = SYSTEM_PROMPT_FINDINGS if live else SYSTEM_PROMPT
     first = due.covers + 1
     blocks = await asyncio.to_thread(_blocks, shown, due.covered, first, room)

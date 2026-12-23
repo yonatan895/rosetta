@@ -5849,6 +5849,50 @@ def test_an_earlier_summary_shortened_for_the_next_call_has_no_finding_without_i
     assert held and set(held) < set(lines) and "omitted" in given
 
 
+@pytest.mark.parametrize("count", [23, 24, 25, 26, 40])
+def test_a_finding_keeps_its_read_when_the_list_under_the_summary_has_dropped_that_read(compacting, count):
+    """The list holds the newest 24. Findings of the oldest reads, copied word for word over three
+    summaries, stay whole, also when they speak of a password and the read's name has a part like one."""
+    time = "acquired_at 2026-12-10T02:15:00Z"
+    reads = [("GitLab", "project=ops/payroll1 job=7712"), ("GitLab", "project=ops/pay file=src/pay2.yml"), ("z/OS", "PAYD0101/TSTUSR1"),
+             *(("z/OS", f"PROD.LIB(MEM{n})") for n in range(count - 3))]
+    lines = [f"- {words} ({source} {target}, {time})" for words, (source, target) in zip(
+        ("The access token of the job had expired", "הסיסמה של משתמש האצווה פגה", "The password of the owner is revoked"), reads, strict=False)]
+    summary = "\n".join(["Goal: find why the nightly job fails.", "Findings:", *lines, "Open:", "- the rerun"])
+    turns = [turn for source, target in reads for turn in (("user", f"Look at {target}"), ("assistant", (
+        f"Live reads for this answer:\n1. [{source} observation] {target}: read from {source}, {time}, outcome: complete.\n\nSeen.")))]
+    chat = compacting(summary, turns=[*turns, *((role, _long(f"{role} {n}")) for n in range(3) for role in ("user", "assistant"))])
+    for turn in range(3):
+        block = chat_compact.take_blocks(chat.ask("sum up", at=AT))[1]
+        assert block.text.startswith(summary) and block.text.count("outcome: complete") == min(count, chat_compact.MAX_EARLIER_READS)
+        chat.ask("next")
+        assert summary in chat.prompt() and len(chat.llm.summaries) == turn + 1
+        chat.messages += [(role, _long(f"{role} {turn} {n}")) for n in range(4) for role in ("user", "assistant")]
+
+
+@pytest.mark.parametrize("stored, counts", [
+    ("Facts:\n- {read}\n- the run ended ({read})", False), ("Findings:\n- The run used {read}", False),
+    ("Findings:\n- The password ({read}) had expired", False), ("Findings:\n- The password is ({read}) HZWTQ32", False),
+    ("Findings:\n- password: ({read})", True), ("Findings:\n- The run ended ({read})", True)])
+def test_a_password_that_stands_in_a_summary_is_not_kept_as_the_name_of_a_read(compacting, stored, counts):
+    """A person can type a value into the stored text that looks like a read. Only at the end of a
+    finding, in a read's brackets, does it count as a name; and the next summary does not have it
+    where a word announces a password."""
+    from rosetta.agent import read_findings
+
+    read = "z/OS HZWTQ32.JCL, acquired_at 2026-12-10T02:15:00Z"
+    stored = stored.replace("{read}", read)
+    assert read_findings.stated(stored) == (frozenset({read}) if counts else frozenset())
+    forged = [f"- password: ({read})", f"- The password is {read}", f"- password: HZWTQ32 ({read})"]
+    chat = compacting("Goal: find why the nightly job fails.\nOpen:\n- the rerun", "\n".join(["Goal: find why the job fails.", *forged, "Findings:", *forged]),
+                      turns=[turn for n in range(1, 7) for turn in _live(n)])
+    first = chat.ask("first", at=AT)
+    chat.messages[-1] = ("assistant", first.replace("Goal: find why the nightly job fails.", f"Goal: find why the nightly job fails.\n{stored}"))
+    chat.messages += [(role, _long(f"{role} {n}")) for n in range(4) for role in ("user", "assistant")]
+    second = chat_compact.take_blocks(chat.ask("second", at=AT))[1].text
+    assert "password" in second and "HZWTQ32" not in second
+
+
 FINDINGS_PLAYED = 877
 _SAYS = ("The region was {n} M", "The password of user {n} had expired", "The access token of job {n} had expired.",
          "הסיסמה של משתמש {n} פגה", "The passphrase had only {n} characters", "Volume {n} was full; " + "the job waited for it " * 40)
@@ -5883,8 +5927,10 @@ def _findings_kept(seed: int) -> int:
         for _ in range(count):
             n = len(truth) + 1
             key, at = f"F{n}:", None if rng.random() < 0.1 else f"2026-12-{days[n // 24]:02}T{n % 24:02}:15:00Z"
+            zos, project = rng.choice([  # the second of each has parts that look like a password
+                (f"PROD.JCL(PAYD0{n % 4})", f"ops/pay job={n}"), (f"PAYD0101/TSTUSR{n % 4}", f"ops/payroll1 file=src/pay{n}.yml")])
             name, mark, did = rng.choice([
-                (f"z/OS PROD.JCL(PAYD0{rng.randrange(4)})", "z/OS", "read from z/OS"), (f"GitLab project=ops/pay job={n}", "GitLab", "read from GitLab"),
+                (f"z/OS {zos}", "z/OS", "read from z/OS"), (f"GitLab project={project}", "GitLab", "read from GitLab"),
                 (f"Splunk failed-steps days={n % 5 + 1}", "Splunk", "searched Splunk over the last day")])
             truth[key], said[key] = (name, at), f"{key} {rng.choice(_SAYS[:5] if size == 12 else _SAYS).format(n=n)}"
             when = f", acquired_at {at}" if at else ""
@@ -5902,7 +5948,8 @@ def _findings_kept(seed: int) -> int:
                 seen.add(key[0])
                 times = re.findall(r"[0-9-]{10}T[0-9:]{8}Z", line)
                 assert (UNKNOWN in line and not times) or (named(key[0]) in line and times == [at for at in (truth[key[0]][1],) if at]), line
-                assert chat_compact.REMOVED not in line
+                # Its words stay. A read named otherwise than this chat had it is screened like other text.
+                assert said[key[0]].strip() in line and (chat_compact.REMOVED not in line or UNKNOWN in line), line
         assert not (all_of and live) or seen == set(truth)
 
     async def writer(messages, **_):

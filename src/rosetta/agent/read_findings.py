@@ -100,8 +100,11 @@ _WHEN: Final = re.compile(rf"(?<!\w)(?:acquired_at {_TIME}|{UNSTATED})(?!\w|:\w)
 _SOURCES: Final = "|".join(re.escape(match["source"]) for marker in observation_markers()
                           if (match := _READ.match(f"{marker} -: ")) is not None)
 _SOURCE: Final = re.compile(rf"(?<![\w/])(?:{_SOURCES}) (?=\S)", re.ASCII)
-_NAME: Final = re.compile(rf"(?:{_SOURCES}) [^\s;]+(?: [\w-]+=[^\s;]+)*, ", re.ASCII)
+_PLAIN: Final = r"(?:\(credential removed\)|[^\s;])+"  # a part of a name, what the credential rule left of it included
+_NAME: Final = re.compile(rf"(?:{_SOURCES}) {_PLAIN}(?: [\w-]+={_PLAIN})*, ", re.ASCII)
 _STATED: Final = re.compile(rf"(?<![\w/])(?:{_SOURCES}) [^\n]{{1,600}}?, {_WHEN.pattern}|{UNKNOWN}", re.ASCII)
+_ONE_READ: Final = rf"{_NAME.pattern}{_WHEN.pattern}"
+_READS_AT_END: Final = re.compile(rf"\((?P<names>{_ONE_READ}(?:; {_ONE_READ})*)\)[\s.*_]*\Z", re.ASCII)
 _ANY_TIME: Final = re.compile(rf"(?<![\w:.+-]){_TIME}(?!\w|:\w)", re.ASCII)
 _NOTHING: Final = frozenset({"", "none", "nothing", "n/a"})
 
@@ -316,6 +319,13 @@ class Given:
 def names(lines: Iterable[str]) -> frozenset[str]:
     """The reads that these ledger lines state, as a finding names them."""
     return frozenset(read.named() for line in lines if (read := reading(line)) is not None)
+
+
+def stated(text: str) -> frozenset[str]:
+    """The reads that the findings of a stored summary name in the place for it: at the end of the
+    line, in brackets of their own. What only looks like a read in any other place is none."""
+    ends = (_READS_AT_END.search(line) for line, inside in _in_findings(text.split("\n")) if inside)
+    return frozenset(name for end in ends if end is not None for name in end["names"].split("; "))
 
 
 def references(line: str, known: frozenset[str]) -> list[tuple[int, int]]:

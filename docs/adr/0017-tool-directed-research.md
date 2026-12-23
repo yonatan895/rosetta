@@ -2444,14 +2444,15 @@ the map in turns without tool research. Nothing here issues a command.
   [contract](../agent.md#chat-auto-compact) names what it does not recognise. It is
   no secrecy boundary: the user and the model already hold the whole answer in the
   same chat.
-- **Source and time are the original ones or openly unknown.** Code does not work
+- **Source and time are the original ones or openly unknown, except that code
+  cannot notice a read that the model itself puts wrongly.** Code does not work
   out which read a finding belongs to. When a summary is written, a finding in the
   same words as one in the summary before keeps only the read it had there, and any
   other finding only a read of the messages just covered; it is given a read only
   when the model had exactly one. In every other case it says that the read and its
   time are not known. When a stored summary is read, code gives and changes no read
-  and no time. The credential rule leaves the
-  exact name and time of a read of this chat and screens every other word.
+  and no time. The credential rule leaves the exact name and time of a read of this
+  chat and screens every other word.
 - **Corrections.** A conclusion that a later answer or the user corrected is not
   kept as a finding beside the correction. The correction is kept, and the summary
   may say what was corrected.
