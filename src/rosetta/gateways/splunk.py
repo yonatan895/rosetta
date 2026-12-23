@@ -1340,9 +1340,10 @@ def _agent_caller(
 ) -> tuple[dict[str, Any], Template | None]:
     """The agent's caller (ADR-0017 D4), or nothing while its secret is unset: its secret, its
     SMF tools (smf.py) built from the site names file, then the operator templates marked for it
-    (ADR-0017 S13, proposed), and its own per-caller limits; and the search for any step end. The
+    (ADR-0017 S13, proposed), then the general search of a configuration with a catalogue
+    (splunk_explore.py), and its own per-caller limits; and the search for any step end. The
     secret and the names file come together; neither alone starts."""
-    from rosetta.gateways import smf
+    from rosetta.gateways import smf, splunk_explore
 
     secret = env.get(AGENT_SECRET_ENV, "")
     names_file = env.get(smf.NAMES_FILE_ENV, "")
@@ -1362,7 +1363,7 @@ def _agent_caller(
         own["max_concurrent_per_user"] = limits.max_concurrent_total
     return {
         "agent_secret": secret,
-        "agent_tools": [*smf.smf_tools(client, built), *agent_template_tools(client)],
+        "agent_tools": [*smf.smf_tools(client, built), *agent_template_tools(client), *splunk_explore.explore_tools(client)],
         "agent_limits": dataclasses.replace(limits, **own),
     }, next((tool.step_end for tool in built if tool.step_end is not None), None)
 
@@ -1405,7 +1406,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Start-up: configuration, then the backend check, then serve. Any
     failure exits non-zero with a fixed reason; the token is never logged.
     `--site-probe` runs the read-only site probe, and `--check-templates` the check of
-    candidate templates (splunk_check.py), instead of serving."""
+    candidate templates (splunk_check.py), `--draft-catalogue` and `--check-catalogue` the two
+    commands for the catalogue of the general search (splunk_draft.py), instead of serving."""
     from rosetta.gateways.common import serve
 
     args = list(sys.argv[1:] if argv is None else argv)
@@ -1416,7 +1418,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             from rosetta.gateways import splunk_check
 
             return splunk_check.main(args)
-        print("splunk gateway: the options are --site-probe and --check-templates", file=sys.stderr)
+        for option, command in (("--draft-catalogue", "draft_main"), ("--check-catalogue", "check_main")):
+            if any(arg.split("=")[0] == option for arg in args):
+                from rosetta.gateways import splunk_draft
+
+                found: int = getattr(splunk_draft, command)(args)
+                return found
+        print("splunk gateway: the options are --site-probe, --check-templates, --draft-catalogue and --check-catalogue",
+              file=sys.stderr)
         return 2
     configure_gateway_logging()
     try:
@@ -1452,6 +1461,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "templates": len(gateway.backend.templates),
                 "macros": report.macros,
                 **({} if gateway.agent_tools is None else {"agent_tools": gateway.agent_tools}),
+                **({} if gateway.backend.catalogue is None else {"catalogue_sources": len(gateway.backend.catalogue.sources)}),
             }
         )
     )

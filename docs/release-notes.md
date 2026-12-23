@@ -3474,6 +3474,32 @@ after the table.
   `SITE_EVAL_ARMS` ([deploy](deploy.md#near-passages)).
 - To go back, take the key out and deploy.
 
+Nothing is removed from the extension surface.
+
+## 2026-12-23 One general Splunk search, over the sources your site opens
+
+The Splunk templates answer only what somebody foresaw. With this tool the model can ask Splunk other questions: the largest groups, a
+count over time, first and last seen, two periods compared, what happened round one moment.
+
+- **Off by default, and it sees nothing until you write a list.** It needs a **catalogue** (`backend.catalogue` in
+  `SPLUNK_GATEWAY_CONFIG_FILE`): the sources, their fields and what they mean. Every field is hidden until the file opens it. No new key.
+- The model never writes search text. The gateway composes each search from checked parts, and refuses one that would read
+  more than 2,000,000 events (`max_events` in the file), with what may pass. Where only a filter makes a search small enough, it asks the index for
+  the number first.
+- An answer says which time range was searched, how many events a filter could not test, and for no rows whether the systems
+  asked for had any event at all. A comparison leaves out a system that sent nothing in one of its periods, and names it.
+- Numbers are compared as numbers: 12 finds `0012`. State a field's width with `digits` so that the index can answer.
+- **To try it:** in the gateway pod run `python -m rosetta.gateways.splunk --draft-catalogue` for the one source you ask about most, read and
+  correct the proposal, run `--check-catalogue FILE --run`, and deploy. Qualify with
+  `--tools splunk_search,splunk_explore`, then add `splunk_explore` to `TOOL_RESEARCH_TOOLS` (beside `splunk_search`), validate and deploy. Ask 20
+  past questions whose answers you know. Every step, and when to switch it off again: [team tools](team-tools.md#splunk-explore).
+- A wrong catalogue stops the Splunk gateway, templates included, so validate and deploy refuse it with the gateway's own check.
+- Where a planning step's prompt does not hold the tool's lines, that step shows field names only, or does not offer the tool; planning goes on. One log line a
+  turn, `tool_research_splunk_explore_does_not_fit`, says so.
+- To go back, take `splunk_explore` off `TOOL_RESEARCH_TOOLS` and deploy.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-23 A chat keeps its earlier scripts whole, and "fix it" is a request about the code
 
 **A default changes: `CHAT_MAX_PRIOR_TURN_CHARS` is 60000, not 4000.** It is how much of each earlier chat message the

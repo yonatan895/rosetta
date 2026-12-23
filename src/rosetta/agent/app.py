@@ -179,6 +179,8 @@ from rosetta.agent.served_models import (
 )
 from rosetta.agent.serving import ServingGate, ServingGeneration
 from rosetta.agent.source_result import utc_now
+from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
+from rosetta.agent.splunk_explore import is_explore_target
 from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
 from rosetta.agent.splunk_gateway import search as splunk_search
 from rosetta.agent.splunk_tool import (
@@ -1485,7 +1487,8 @@ async def _splunk_search(
 ) -> SplunkObservation:
     """One Splunk search of a tool-research turn (ADR-0017 D4): the canonical target's template
     and parameters through the gateway as the agent's own caller, with the turn's audit tag.
-    The audit line names the template and outcome only; rows are never logged or kept."""
+    The audit line names the template (of a general search its form, source, fields and times) and the
+    outcome only; rows are never logged or kept."""
     observation: SplunkObservation | None = None
     try:
         observation = await splunk_search(splunk_gateway, splunk_offers, target, tag, timeout_s)
@@ -1494,6 +1497,7 @@ async def _splunk_search(
         # A search the stage stopped waiting for is audited as the timeout it is stated as.
         audit_splunk_search(
             request.state.request_id, tag, step=step, template=audit_name(target),
+            tool=SPLUNK_EXPLORE if is_explore_target(target) else "splunk_search",
             byte_count=0 if observation is None else observation.byte_count,
             degraded="timeout" if observation is None
             else None if observation.has_content else observation.code,

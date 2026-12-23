@@ -50,6 +50,7 @@ from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.images import ImageRead, TurnImages
 from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.prompt_frames import neutralize_frames
+from rosetta.agent.splunk_explore import ExploreOffer
 from rosetta.agent.user_message import conservative_tokens, derive_retrieval_query
 from rosetta.config import Settings
 from rosetta.gateways import gitlab as gitlab_gw
@@ -346,7 +347,7 @@ def test_ceilings_are_constants_and_settings_can_only_lower_them():
     assert dict(answer_tools.SOURCE_TOOLS) == {
         "dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
         "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-        "job_status": "zos", "jes_spool_read": "zos"}
+        "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk"}
     assert tuple(answer_tools.SOURCE_TOOLS) == config.TOOL_RESEARCH_TOOL_NAMES
     for table in (answer_tools.SOURCE_TOOLS, answer_tools.SOURCE_CALL_CEILINGS):
         assert isinstance(table, MappingProxyType)
@@ -1232,7 +1233,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.agent.answer", "rosetta.agent.answer_research",
         "rosetta.agent.answer_core", "rosetta.agent.core_ports",
         "rosetta.agent.live_state", "rosetta.agent.prompt_frames",
-        "rosetta.agent.splunk_tool", "rosetta.agent.gitlab_tool", "rosetta.agent.source_result",
+        "rosetta.agent.splunk_tool", "rosetta.agent.splunk_explore", "rosetta.agent.gitlab_tool", "rosetta.agent.source_result",
         "rosetta.agent.splunk_lines",   # which site templates a prompt shows whole
         "rosetta.agent.tool_lines",   # which form of a tool's lines fits a step's prompt
         "rosetta.agent.tool_guidance",   # the planner's fixed texts and the site's names
@@ -1457,7 +1458,8 @@ def test_every_declared_tool_gets_its_sources_start_up_refusals(monkeypatch: pyt
 # own list, given unread (None) and empty, and what meets it. A source added to the table needs an
 # entry here, which is its decision; the manuals search is the agent's own retrieval.
 def _registrations(tool: str) -> dict[str, tuple[dict[str, object], tuple[dict[str, object], ...]]]:
-    offers = splunk_tool.offers_from_registered({"smf_failed_steps": {"properties": {"days": {"maximum": 30}}}})
+    offers = (*splunk_tool.offers_from_registered({"smf_failed_steps": {"properties": {"days": {"maximum": 30}}}}),
+              ExploreOffer("steps: Steps.", {"steps": frozenset({"job"})}))
     return {
         "zos": ({"registered": [tool]}, ({"registered": None}, {"registered": []})),
         "manuals": ({}, ()),
@@ -3206,6 +3208,49 @@ async def test_of_two_tools_with_shorter_lines_each_gives_way_before_one_is_left
     forms = {"a": [lambda: "AAAA", lambda: "AA", lambda: "A"], "b": [lambda: "BBB", lambda: "BB", lambda: "B"]}
     chosen = await tool_lines.ToolLines(fits, None).choose(forms, write)
     assert (None if chosen is None else chosen.messages[0].content.removeprefix("Tools: ")) == sent
+
+
+@hypothesis.settings(max_examples=200, deadline=None)
+@hypothesis.given(first=st.lists(st.integers(1, 400), min_size=1, max_size=3, unique=True),
+                  second=st.lists(st.integers(1, 900), min_size=1, max_size=214, unique=True),
+                  room=st.integers(-1, 1000), price=st.integers(1, 3), earlier=st.booleans())
+# As many forms as 200 templates have, and a room for the last one that the most counts are needed to find.
+@hypothesis.example(first=[999], second=list(range(1, 215)), room=23, price=3, earlier=True)
+def test_the_tools_left_when_one_is_left_out_stand_as_they_would_without_it(
+        first: list[int], second: list[int], room: int, price: int, earlier: bool):
+    """Kills: thirty templates cut to one name because a longer tool's line did not fit beside them; a tool left
+    out that had a form that fits; more questions to the model's server than the guide states."""
+    counts: list[int] = []
+
+    def forms(lengths: list[int]) -> list[Callable[[], str]]:
+        return [partial("x".__mul__, length) for length in sorted(lengths, reverse=True)]
+
+    def writes() -> list[Callable[[Mapping[str, str]], list[ChatMessage]]]:
+        return [lambda lines, more=more: [ChatMessage(role="user", content="." + "x" * more + "".join(lines.values()))]
+                for more in ((50, 0) if earlier else (0,))]
+
+    def fits(messages: list[ChatMessage], counter: object) -> bool:
+        if counter is not None:
+            counts.append(1)
+        return (len(messages[0].content) - 1) * (price if counter is None else 1) <= room
+
+    async def chosen(offered: dict[str, list[Callable[[], str]]]) -> tool_lines.Chosen | None:
+        counts.clear()
+        return await tool_lines.ToolLines(fits, _Counter(1)).choose(offered, *writes())  # type: ignore[arg-type]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(tool_lines, "SHORTER_COUNTS_S", 60.0)
+        both = asyncio.run(chosen({"general": forms(first), "templates": forms(second)}))
+        assert len(counts) <= 9 + 1 + earlier
+        alone = asyncio.run(chosen({"templates": forms(second)}))
+    longest = next((at for at, length in enumerate(sorted(second, reverse=True)) if length <= room), None)
+    if min(first) + min(second) <= room:
+        assert both is not None and None not in both.forms.values()
+    elif both is None:
+        assert alone is None and room < 0
+    else:
+        assert both.forms == {"general": None, "templates": longest}
+        assert alone is not None and alone.forms["templates"] == longest
 
 
 _CODES = [f"CICSP{chr(65 + i // 10)}{i % 10:02d}" for i in range(64)]

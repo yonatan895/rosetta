@@ -545,7 +545,7 @@ it, read-only would be only a client-side filter.
 Contract / scope: the read-only Splunk gateway process, templates only, over the site's Splunk MCP Server
 Status: implemented with evidence (process, client, tools and site probe); chart, NetworkPolicy and Open WebUI registration: deploy.md#splunk-gateway-deploy, default off; site checks pending
 Source of authority: ADR-0010 (TD2, TD3, TD5, TD6, TD7), ADR-0015 (approved by the maintainer 2026-11-25 in session, accepted by merging; bearer mode B2 approved as a named exception)
-Decision owner: src/rosetta/gateways/splunk.py (build_gateway, check_backend, SplunkMcpClient, compose_spl), src/rosetta/gateways/splunk_file.py (backend_from_document, template_from_doc)
+Decision owner: src/rosetta/gateways/splunk.py (build_gateway, check_backend, SplunkMcpClient, compose_spl), src/rosetta/gateways/splunk_file.py (backend_from_document, template_from_doc), src/rosetta/gateways/splunk_catalogue.py (the general search's catalogue)
 Inputs and identities: GATEWAY_CONFIG_FILE (backend section below); SPLUNK_MCP_TOKEN; SPLUNK_AUTH_MODE; SPLUNK_GATEWAY_BEARER_SECRET (bearer mode); SPLUNK_GATEWAY_AGENT_SECRET and SPLUNK_SMF_NAMES_FILE (the agent's caller, default unset)
 Producers -> persisted state -> consumers: Open WebUI tool call, or the agent's tool-research Splunk search -> gateway (one in-memory MCP session) -> Splunk MCP Server run-query tool -> framed rows to the model; at start-up, the knowledge-object tool's macro definitions -> the macro check (held in memory only for the check)
 Evidence: tests/test_gateway_splunk.py (fake Splunk MCP Server following MCP 2025-06-18; records each request and the exact SPL; any non-POST is a recorded violation)
@@ -560,8 +560,9 @@ naming the allowlisted macro when the macro check refused one (never its
 definition). On success it logs the mode, the negotiated protocol, whether a
 session was issued, the template count and `"macros"` (`verified`,
 `unverified`, or null when no template calls one). The token and the bearer secret are never logged.
-`--site-probe` runs the read-only site checks instead of serving, and
-`--check-templates` checks templates offline (both below).
+`--site-probe` runs the read-only site checks instead of serving,
+`--check-templates` checks templates offline, and `--draft-catalogue` and `--check-catalogue` serve the
+[general search](#splunk-explore) (all below).
 
 **Deployment.** The chart objects, the Open WebUI registration, the site
 procedure and the rollback are in
@@ -848,6 +849,7 @@ the site writes its own indexes and templates.
 | `allow_unverified_macros` | false | start even when the macro definitions cannot be read; the token user's role is then the only bound on what a macro reads or runs |
 | `macro_source` | below | where the macro check reads definitions |
 | `templates` | required | 1 to 256 templates (below) |
+| `catalogue` | none | what the agent's [general search](#splunk-explore) may read; needs `result_source` other than `text` |
 
 **Templates.** Each template is an object:
 
@@ -952,6 +954,99 @@ only events that pass the template's own required filters, because a field may b
 same index. It names each field the index does not know for at least nine in ten of the events that hold it (events come and go
 between two searches), and says how many of those events lack a field. Compare
 the rows with `--compare` against an ordinary template that counts the same.
+
+<a id="splunk-explore"></a>
+**The general search for the agent (`splunk_explore`; ADR-0015 D2 and ADR-0017 S46, amendments proposed).** One tool for
+questions no template answers. The model gives checked parts (a form, a source, filters, a time range) and never search text;
+the gateway composes the search (`splunk_compose.py`), prices it and may refuse it before it runs
+(`splunk_explore.py`). It is served to the agent's caller only, and only while the configuration holds
+`backend.catalogue`. Off by default: without that section the gateway lists no such tool, and without the name
+`splunk_explore` in `TOOL_RESEARCH_TOOLS` (beside `splunk_search`) the agent offers none. Only members of
+`SPLUNK_TOOL_GROUPS` get it, and `LLM_TOOLS` can take it from one model.
+
+*Forms:* `rows` (events), `top` (largest groups), `over_time`, `seen` (first and last time), `compare` (two
+periods), `around` (what up to four sources hold round one moment). At most 100 rows. A time without an offset is the site's.
+Percentages and the pairing of two events are not built.
+
+*What stays closed.* The catalogue is the whole of what the model may see: a field that is not in it, or is in it without
+`"open": true`, cannot be shown, filtered, grouped or counted, and a request that names it gets the answer an unknown name
+gets. Word search exists only in a source that names an open field of kind `text` in `word_search`. A value holds only
+letters, digits, blanks and `_ . : # $ @ / = + -`; anything else is refused, never escaped. The gateway's log line of a call
+holds the form, the sources, the catalogue's field names and the price, never a value.
+
+*The price.* Events a day × time range, against `max_events`, as if no filter made the search smaller. Above it, a search with
+filters the index can answer is counted first from the index, for each source and period, and runs only when the count is small enough;
+without such a filter, or without an answer to the count, it is refused with the time range or the filter that may pass. A
+`share` in the file never lets a search run: it only chooses which filter a refusal proposes. A `top` with a plain count over indexed fields only is answered from the index
+and reads no event, so it has no such limit; its answer carries the counting line.
+
+*Numbers.* On a field of kind `number`, `is` and `is_not` compare numbers, so 12 finds `0012`. Splunk's index holds text, so say with
+`digits` how wide the field is written when every event writes it equally wide with leading zeros (`"digits": 4` for `0012`): the search then looks for
+the padded text and the index answers. Without `digits` the number is compared in every event read: the filter does not make the search
+smaller, the answer says so, and events without a number are counted beside the rows.
+
+*What the answer says beside its rows:* the time range in the site's time; how many events a filter could not test because they
+lack the field; and for no rows whether the source had any event at all in that range, whether the value occurs at all in the days
+that are kept, and that a count is no proof. "Any event" is asked with the request's own filters on `system_field` and on Splunk's
+`host`, `source` and `sourcetype`, so a system that sent nothing is named even while others did.
+
+*Comparisons.* Before `compare` runs, the index is asked which systems sent events in each period. One that sent none in either is left out of the
+rows and named, because a silent feed looks the same as jobs that are gone. This needs `system_field`; without it only a wholly
+silent source is noticed. A feed that stopped for a part of a period is not noticed.
+
+*Searches of one call.* They run one after the other in the one place the call holds; each counts in the gateway's rates. A call makes 1 to 5 as a rule and at
+most 10 (`around` with four sources and no rows). All but the first share the gateway's 20 repeated searches a minute, over all callers, so in a busy
+minute a search that must be counted first is refused; the same request may pass a minute later. Any other count that finds no time or rate left is stated as not made.
+
+*The file.* `backend.catalogue`, checked at the start: a wrong one stops the gateway, templates included. validate and deploy run the
+same check (`gateways/splunk_catalogue.py`) and refuse such a file, whether or not the tool is listed; what the file claims about Splunk only
+`--check-catalogue --run` compares.
+A sample with invented names: [splunk-catalogue.example.json](../deploy/gateways/splunk-catalogue.example.json).
+
+| Key | Rule |
+|---|---|
+| `time_zone` | the site's POSIX rule, such as `UTC0` or `EST5EDT,M3.2.0,M11.1.0` (the image holds no zone names) |
+| `max_events` | the most events one search may read; default 2,000,000 |
+| `sources` | 1 to 12, by the name the model will use |
+| source: `about`, `index`, `select` | one sentence on what one event is; one of `allowed_indexes`; `sourcetype` and up to 3 more fields with their values, on every search |
+| source: `events_per_day`, `kept_days`, `usual` | measured numbers, for the price; the start used when none is given (default `-1d`) |
+| source: `system_field`, `summary`, `word_search`, `check` | the indexed field to filter first; the fields shown when none are named; the text field for words; a `field`, `value` and `earliest` you know to be there |
+| field: `splunk_name`, `kind`, `about`, `examples` | the name in Splunk; `name`, `number` or `text`; what the model reads of it |
+| field: `open` | default `false`, hidden |
+| field: `indexed`, `share`, `present` | written at index time (default `false`); the part of the events one usual value selects, a guide for refusals only (on a number only with `digits`); the part that holds the field |
+| field: `digits` | 1 to 12, on a `number` only: every event writes it this wide, with leading zeros |
+
+`note` is free text at any level and is read by people only.
+
+*The first source, step by step.* One source is a complete catalogue; start with the one you ask about most.
+
+1. In the gateway pod: `python -m rosetta.gateways.splunk --draft-catalogue`. It lists index, sourcetype and events a day.
+2. Again with `--index I --sourcetype S --name steps` (and `--select FIELD=VALUE` for a record type). It prints a proposal with
+   the fields sorted into "looks harmless", "look at it" (proposed hidden) and "left out", and `digits` for a number the sample writes with leading
+   zeros and always equally wide. It reads names, counts and lengths, never prints
+   a value, and writes no file unless `--write FILE` names a new one.
+3. Read each line. Write the `about` texts, correct `time_zone`, close every field that not every member of the group may
+   read, and add a `check`. User IDs and message text stay hidden unless their owner agrees. Then delete the line
+   `delete_this_line_when_read`, which the gateway refuses.
+4. `--check-catalogue FILE` (no Splunk needed) prints the time in both zones, what is hidden and what the model will read.
+   With `--run`, in the gateway pod, it measures the events a day, which fields are really indexed, how many events hold
+   each, whether every value has its `digits`, and the known answer. A field wrongly marked `indexed` gives counts that are too low: do not go on while it says NOT RIGHT.
+5. Paste the file as `backend.catalogue`, deploy, and [qualify](eval.md#tool-research-qualification) with
+   `--tools splunk_search,splunk_explore`. Then add `splunk_explore` to `TOOL_RESEARCH_TOOLS`, validate and deploy.
+
+*Try it with 20 past questions.* Take 20 real questions with answers you know: about 8 a template cannot answer, 4 with an answer of
+"nothing", 4 that are too broad, 2 on a hidden field and 2 round one moment. Ask each in the tool-research entry and compare with
+Splunk. Note for each: right, honest ("not known", "not run") or wrong; and how many searches it took.
+
+*Switch it off again* (take the name off `TOOL_RESEARCH_TOOLS` and deploy; the catalogue may stay) when one answer states as fact
+what the rows do not show and the answer's own lines do not correct it; when more than 3 of the 20 are wrong; when an answer shows something the
+group may not read (then also close the field); or when Splunk's owner sees its searches waiting behind these. When most
+refusals are the price, change `usual` or `max_events` with Splunk's owner, not the switch.
+
+*A small model window.* The tool's lines take up to about 7,600 characters of each planning prompt. A step whose prompt does not hold them shows each
+source with its field names only, then less of each template, and at last does not offer this tool: the templates then stand as they would without it, and
+planning goes on. One line per turn,
+`tool_research_splunk_explore_does_not_fit`, says in how many `steps` and the shortest `form` (`names_only` or `left_out`); validate states the size and warns.
 
 <a id="splunk-check-templates"></a>
 **Checking templates before a deploy.** `python -m rosetta.gateways.splunk --check-templates

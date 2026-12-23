@@ -110,7 +110,7 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
         shutil.copy(REPO / "src" / "rosetta" / "limits.py", tmp_path / "src" / "rosetta" / "limits.py")
         # model_config.py runs the Splunk gateway's own rules for its file and reads its site field-name rule.
         (tmp_path / "src" / "rosetta" / "gateways").mkdir(parents=True, exist_ok=True)
-        for name in ("config_file.py", "splunk_file.py", "smf_templates.json"):
+        for name in ("config_file.py", "splunk_file.py", "splunk_catalogue.py", "smf_templates.json"):
             shutil.copy(REPO / "src" / "rosetta" / "gateways" / name, tmp_path / "src" / "rosetta" / "gateways" / name)
     if "pack.sh" in scripts:
         scripts = [*scripts, "reference_docs.py", "charts_image.py"]

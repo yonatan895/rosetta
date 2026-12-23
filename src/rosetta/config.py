@@ -91,14 +91,14 @@ SplitMerge = Literal["by_document", "by_evidence"]
 TOOL_RESEARCH_TOOL_SOURCES: Mapping[str, str] = MappingProxyType(
     {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
      "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-     "job_status": "zos", "jes_spool_read": "zos"}
+     "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk"}
 )
 TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools the site qualification command has scenarios for (ADR-0017 D8, D10): only these may
 # be listed. Equal to the tools the command's rows name, and to the mapper's copy (test-pinned).
 TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
     "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log", "member_list",
-    "job_status", "jes_spool_read")
+    "job_status", "jes_spool_read", "splunk_explore")
 # LLM_TOOLS: the names above, comma-separated, or none (the registry's pattern, test-pinned).
 MODEL_TOOLS_PATTERN = f"^(?:|none|(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)})(?:,(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)}))*)$"
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays

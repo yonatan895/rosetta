@@ -667,9 +667,10 @@ def _splunk_file():  # type: ignore[no-untyped-def]
     beside = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "src", "rosetta", "gateways")
     sys.path.append(beside)   # searched after the standard library, like the sibling modules above
     try:
+        import splunk_catalogue  # noqa: F401 - splunk_file asks for it by name when a file holds a catalogue
         import splunk_file
     except ModuleNotFoundError:
-        raise ValueError("the Splunk gateway's rules for its file (src/rosetta/gateways/splunk_file.py) are "
+        raise ValueError("the Splunk gateway's rules for its file (src/rosetta/gateways/splunk_file.py, splunk_catalogue.py) are "
                          "missing in this checkout") from None
     finally:
         sys.path.remove(beside)
@@ -1328,7 +1329,7 @@ def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
 # source that has them is covered by them.
 TOOL_RESEARCH_TOOL_SOURCES = {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
                               "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-                              "job_status": "zos", "jes_spool_read": "zos"}
+                              "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk"}
 TOOL_RESEARCH_TOOLS = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools with scenarios in the site qualification command (ADR-0017 D8, D10): a copy of
 # config.TOOL_RESEARCH_QUALIFIED_TOOLS, for the same reason (a test pins the two equal).
@@ -1595,6 +1596,44 @@ def splunk_templates_size(values: Mapping[str, str]) -> str | None:
                f"({rows}) allows" if rows > asked else ""))
 
 
+# The general search's own lines in a planning prompt before its sources (the agent's EXPLORE_HEAD; pinned in
+# tests/test_cross_process_contracts.py), in characters.
+SPLUNK_EXPLORE_HEAD_CHARS = 1589
+
+
+def splunk_explore_size(values: Mapping[str, str]) -> str | None:
+    """What validate says of the general search's lines in the smallest window that plans with it, beside the
+    marked templates as usual."""
+    def plans(own: Mapping[str, str]) -> bool:
+        return (parse_strict_bool("TOOL_RESEARCH_ENABLED", own.get("TOOL_RESEARCH_ENABLED", ""), False)
+                and "splunk_explore" in _zos_items(own.get("TOOL_RESEARCH_TOOLS", ""))
+                and "splunk_explore" in (own.get("LLM_TOOLS") or "splunk_explore").split(","))
+
+    planning = [own for own in (values, *(own for _, own in other_model_values(values))) if plans(own)]
+    if not planning or not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
+        return None
+    text = _site_text("SPLUNK_GATEWAY_CONFIG_FILE", values.get("SPLUNK_GATEWAY_CONFIG_FILE", ""))
+    catalogue = _splunk_backend(values, text).catalogue
+    if catalogue is None:
+        return None
+    import splunk_catalogue  # loaded with the gateway's rules just now (_splunk_file)
+
+    listed, hidden = splunk_catalogue.describe(catalogue)
+    # Each source's line stands behind "  - ".
+    chars = SPLUNK_EXPLORE_HEAD_CHARS + len(listed) + 5 * len(catalogue.sources)
+    least, most = (math.ceil(chars / SPLUNK_TEXT_CHARS_PER_TOKEN[kind]) for kind in (1, 0))
+    window, room = min(map(_model_window, planning)), min(map(_splunk_room, planning)) - SPLUNK_PLANNING_REST_TOKENS[1]
+    templates = _marked_templates(values)[2][2]
+    return (f"The general Splunk search (splunk_explore) adds {chars} characters to each planning prompt, {least} to {most} "
+            f"tokens by the kind of text; its catalogue holds {len(catalogue.sources)} sources."
+            + (f" {hidden} open fields are not listed for lack of room: shorten the about texts or hide fields nobody asks about."
+               if hidden else "")
+            + (f" WARNING: it may not fit the smallest window that plans with it ({window} tokens). The agent counts at each "
+               "step. A step it does not fit shows each source with its field names only, then less of each template, and only then "
+               "does not offer the general search. It logs tool_research_splunk_explore_does_not_fit. Shorten the catalogue, or "
+               "give that model fewer tools" if most + templates > room else ""))
+
+
 TOOL_RESEARCH_SPLUNK_PACED_KEY = "TOOL_RESEARCH_SPLUNK_PACED_CHECK"
 TOOL_RESEARCH_SPLUNK_D6_REFUSAL = (
     "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered "
@@ -1658,6 +1697,24 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
         raise ValueError("SPLUNK_GATEWAY_CONFIG_FILE backend.max_window_s must be at least one day (86400) while a "
                          "TOOL_RESEARCH_SPLUNK_SMF key is set: the gateway refuses to start otherwise")
     return {"secretName": secret, "smf": smf}
+
+
+def _tool_research_explore(values: Mapping[str, str], tools: list[str]) -> None:
+    """splunk_explore beside splunk_search, whose guards it shares, and with a catalogue in the gateway's
+    configuration. What the catalogue holds the gateway's own rules have checked by now (_splunk_backend); what it claims
+    of Splunk only --check-catalogue --run compares."""
+    if "splunk_search" not in tools:
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_explore without splunk_search: the general search is offered "
+                         "beside the fixed ones, whose checks it shares. Add splunk_search to TOOL_RESEARCH_TOOLS, or "
+                         "remove splunk_explore from it")
+    try:
+        catalogue = json.loads(_site_text("SPLUNK_GATEWAY_CONFIG_FILE", values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))["backend"]["catalogue"]
+    except (ValueError, KeyError, TypeError):
+        catalogue = None
+    if not isinstance(catalogue, dict):
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_explore without a catalogue: the general search may read only "
+                         "what backend.catalogue of SPLUNK_GATEWAY_CONFIG_FILE names. Write one "
+                         "(docs/team-tools.md#splunk-explore), or remove splunk_explore from TOOL_RESEARCH_TOOLS")
 
 
 def _tool_research_gitlab(values: Mapping[str, str], secret: str) -> None:
@@ -1901,6 +1958,8 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     operation_deadline = rule["tool_research_deadline_s"] or deadline
     if "splunk" in sources and not (paced_check and operation_deadline > OPERATION_DEADLINE_INTERIM_S):
         raise ValueError(TOOL_RESEARCH_SPLUNK_D6_REFUSAL)
+    if "splunk_explore" in tools:
+        _tool_research_explore(values, tools)
     if any(tool not in TOOL_RESEARCH_QUALIFIED_TOOLS for tool in tools):
         raise ValueError("TOOL_RESEARCH_TOOLS names a tool with no scenarios in the site qualification command "
                          "(ADR-0017 D8, D10): it cannot be listed until its scenarios exist; tool names are not "
@@ -2616,6 +2675,8 @@ def main(argv: list[str] | None = None) -> int:
         for said in disabled_window_warnings(os.environ):
             print(f"    WARNING: {said}")
         if (said := splunk_templates_size(os.environ)) is not None:
+            print(f"    Notice: {said}")
+        if (said := splunk_explore_size(os.environ)) is not None:
             print(f"    Notice: {said}")
         for said in dict.fromkeys(said for own in (os.environ, *(values for _, values in other_model_values(os.environ)))
                                   for said in limits_file.notices(own)):

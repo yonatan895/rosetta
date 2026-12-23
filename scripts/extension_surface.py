@@ -49,6 +49,7 @@ INPUTS = (EXAMPLE, Path("scripts/__init__.py"), Path("scripts/airgap"), Path("Ta
           Path("src/rosetta/limits.py"),
           # The deploy mapper runs the Splunk gateway's own rules for its file, which read this data file.
           Path("src/rosetta/gateways/config_file.py"), Path("src/rosetta/gateways/splunk_file.py"),
+          Path("src/rosetta/gateways/splunk_catalogue.py"),
           Path("src/rosetta/gateways/smf_templates.json"))
 CATEGORIES = ("airgap_env_keys", "retired_env_keys", "task_names", "chart_values",
               "script_flags", "gap_paths", "bundle_layout")

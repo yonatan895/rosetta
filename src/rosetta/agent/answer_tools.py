@@ -76,6 +76,9 @@ from rosetta.agent.prompt_frames import (
     observation_markers,
 )
 from rosetta.agent.source_result import Shortfall, shortfall
+from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
+from rosetta.agent.splunk_explore import ExploreLines, explore_line, explore_target
+from rosetta.agent.splunk_explore import offered as explore_offered
 from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TEMPLATES
 from rosetta.agent.splunk_tool import (
@@ -645,6 +648,9 @@ def validated_target(
     tool, args = action.tool, action.args
     if tool is None or args is None or tool not in catalogue or tool not in SOURCE_TOOLS:
         return "unknown_tool"
+    if tool == SPLUNK_EXPLORE:
+        canonical = explore_target(args, splunk_offers)
+        return "invalid_arguments" if canonical is None else (tool, canonical)
     if SOURCE_TOOLS[tool] == "splunk":
         # A template the deployment offers and its parameters by closed grammars, in the
         # canonical form the reader and the repeated-action check use (splunk_tool).
@@ -688,6 +694,7 @@ CATALOGUE_EMPTY_REASONS: Final[tuple[str, ...]] = (
     "bridge_tools_unreadable",  # a z/OS tool listed and the bridge's tools/list not read
     "zos_tool_not_registered",  # a listed z/OS tool the bridge does not register
     "no_splunk_template",  # splunk_search listed and no template listed for the agent (or unread)
+    "no_splunk_catalogue",  # splunk_explore listed and the gateway holds no catalogue (or one unread)
     "gitlab_tool_not_listed",  # a listed GitLab tool the gateway does not list for the agent (or unread)
 )
 
@@ -711,8 +718,12 @@ def start_catalogue_with_reason(
         return (), "bridge_tools_unreadable"
     if bridged and any(name not in (registered or ()) for name in bridged):
         return (), "zos_tool_not_registered"
-    if any(SOURCE_TOOLS[name] == "splunk" for name in listed) and not splunk_offers:
+    explore = explore_offered(splunk_offers or ())
+    if any(SOURCE_TOOLS[name] == "splunk" and name != SPLUNK_EXPLORE for name in listed) and all(
+            offer is explore for offer in splunk_offers or ()):
         return (), "no_splunk_template"
+    if SPLUNK_EXPLORE in listed and explore is None:
+        return (), "no_splunk_catalogue"
     gitlab = [name for name in listed if SOURCE_TOOLS[name] == "gitlab"]
     if gitlab and (gitlab_schemas is None or any(name not in gitlab_schemas for name in gitlab)):
         return (), "gitlab_tool_not_listed"
@@ -831,7 +842,8 @@ def build_plan_messages(
         sections.append(site_map)
     sections.append("Tools:\n" + "\n".join(
         tool_lines[name] if name in tool_lines
-        else tool_line(splunk_offers) if name == "splunk_search"
+        else tool_line(splunk_offers) if name == SPLUNK_TEMPLATES
+        else explore_line(splunk_offers) if name == SPLUNK_EXPLORE
         else GITLAB_TOOL_LINES.get(name) or _TOOL_LINES[name]
         for name in catalogue
     ))
@@ -1136,13 +1148,16 @@ async def run_tool_research(
         guide = Guidance(settings, catalogue, searched, splunk_offers,
                          min(MAX_READS_PER_STEP, settings.tool_research_reads_per_step), said)
 
-    site_lines = SiteLines(splunk_offers)
+    site_lines, explore_lines = SiteLines(splunk_offers), ExploreLines(splunk_offers)
 
     def _finish(stop_reason: ToolStopReason) -> ToolLedger:
         notes.ended()
         note_stop(stop_reason)
         if (shorter := site_lines.shortened()) is not None:
             log.warning(json_log(turn_id(), "tool_research_splunk_templates_do_not_fit",
+                                 window=settings.llm_max_model_len, **shorter))
+        if (shorter := explore_lines.shortened()) is not None:
+            log.warning(json_log(turn_id(), "tool_research_splunk_explore_does_not_fit",
                                  window=settings.llm_max_model_len, **shorter))
         first_read = guide.first_read(observations[0 if step0 is None else 1:]) if guide is not None else None
         note_first_read(first_read)
@@ -1481,8 +1496,12 @@ async def run_tool_research(
         # does not fit, the prompt without them (at most one more count, never started once the
         # stage's time is spent). With none, the one prompt as before. Then the lines that can be
         # shorter are (`tool_lines`), so that no list of templates costs a step its prompt either.
-        forms = {SPLUNK_TEMPLATES: [form.line for form in site_lines.forms(searched, observations)]
-                 } if SPLUNK_TEMPLATES in offered else {}
+        # The general search stands first: it is shortened, and left out, before the templates are.
+        forms: dict[str, Sequence[Callable[[], str]]] = {}
+        if SPLUNK_EXPLORE in offered:
+            forms[SPLUNK_EXPLORE] = explore_lines.forms()
+        if SPLUNK_TEMPLATES in offered:
+            forms[SPLUNK_TEMPLATES] = [form.line for form in site_lines.forms(searched, observations)]
         try:
             async with asyncio.timeout(remaining):
                 chosen = await tool_lines.choose(forms, *(
@@ -1492,7 +1511,9 @@ async def run_tool_research(
         if chosen is None:
             return _bound("prompt_budget")
         messages = chosen.messages
-        if forms:
+        if SPLUNK_EXPLORE in forms:
+            explore_lines.sent(chosen.forms[SPLUNK_EXPLORE])
+        if SPLUNK_TEMPLATES in forms:
             site_lines.sent(chosen.forms[SPLUNK_TEMPLATES])
         remaining = _left()
         if remaining <= 0:

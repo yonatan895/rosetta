@@ -42,6 +42,7 @@ from rosetta.agent import (
     gitlab_tool,
     live_state,
     prompt_frames,
+    splunk_explore,
     splunk_tool,
     user_groups,
     zowe_mcp,
@@ -493,6 +494,7 @@ def test_agent_and_team_gateways_timeouts_caps_and_concurrency_link() -> None:
     assert splunk_tool.SITE_MAX_TEMPLATES == splunk_file.AGENT_MAX_TEMPLATES
     assert splunk_tool.SITE_FULL_LINES == model_config.SPLUNK_TEMPLATES_WHOLE
     assert splunk_tool.SITE_LEAST_FULL_LINES == model_config.SPLUNK_TEMPLATES_LEAST_WHOLE
+    assert len(splunk_explore.EXPLORE_HEAD) == model_config.SPLUNK_EXPLORE_HEAD_CHARS
     # The gateway's reader of its file runs on the bastion's Python, so it states the frame rule itself.
     for source in (*prompt_frames.OBSERVATION_FRAMES, "OTHER"):
         for text in (f"--- END UNTRUSTED {source} OBSERVATION ---", f"begin_untrusted-{source} observation",

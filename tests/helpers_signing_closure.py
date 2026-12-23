@@ -31,6 +31,8 @@ ROOT_VARIABLES: Mapping[tuple[str, str], str] = {
 REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
     ('src/rosetta/gateways/splunk_file.py', 'import rosetta'):
         (None, 'only inside the package, in the gateway; model_config.py loads the plain module, with config_file.py'),
+    ('src/rosetta/gateways/splunk_catalogue.py', 'import rosetta'):
+        (None, 'only inside the package, in the gateway; model_config.py loads the plain module, with splunk_file.py'),
     ('scripts/airgap/common.sh', '$AIRGAP_ENV'):
         (None, 'the operator settings file, untracked by policy (AGENTS.md)'),
     ('scripts/airgap/common.sh', './airgap.env'):

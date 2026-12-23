@@ -181,6 +181,7 @@
   - `TOOL_RESEARCH_EARLIER_READS_ENABLED` / `TOOL_RESEARCH_EARLIER_READS_MAX` (2026-12-16): show closed-grammar earlier ledger reads to the planner (D1).
   - `LLM_LENGTH_RETRY_ENABLED` (2026-12-17): one doubled-cap retry on a length-truncated planning reply (`plan_length`, D1).
   - **S13 site search templates:** operator-marked Splunk templates (`offer_to_agent`, up to 12; proposed 2026-12-23: the site's number, up to 200).
+  - **S46 the general Splunk search:** `splunk_explore`, over the site's catalogue ([amendment](#proposed-amendment-the-general-splunk-search)).
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
@@ -2474,6 +2475,37 @@ A model that is to run with the key on needs its own qualification run (D8).
 
 Symbols and search order taken from the facts members, a search by pattern, and
 the map in turns without tool research. Nothing here issues a command.
+
+## Proposed amendment: the general Splunk search
+
+- **Status:** proposed 2026-12-23, pending the maintainer, word for word; the direction is approved. Built and off: it is offered only
+  where `TOOL_RESEARCH_TOOLS` names `splunk_explore` beside `splunk_search` and the gateway's configuration holds a catalogue.
+  With the name off the list every prompt, response and log line is as before. No new key.
+- **Why.** S13's templates answer what an operator foresaw. A question that needs another grouping, another period or another
+  source ends in "no template fits".
+
+### Decision (S46)
+
+1. **A second Splunk action**, `{"tool": "splunk_explore", "args": {"form": ..., "source": ..., ...}}`. S13 rejected a second action for
+   *site templates* because they are one kind of call; this is another kind. It shares D2's Splunk ceiling, groups, timeout, pacing (D6) and D4's caller and audit tag.
+2. **D3's row for Splunk** gains: "`splunk_explore`: one search the gateway composes from a request of checked parts, over the
+   sources and fields of the site's catalogue ([ADR-0015](0015-splunk-gateway-over-splunk-mcp.md#proposed-amendment-one-general-search-from-checked-parts))."
+   D3's rejection of free-form SPL stands: the model writes none.
+3. **Checked twice.** The agent refuses a request outside the closed words, or a value outside its characters, as `invalid_arguments` with no
+   call. The gateway checks names, kinds and price, and answers a refusal with its reason (`request_refused`).
+4. **A refusal is corrected** within S22's bounds, with `TOOL_RESEARCH_GUIDANCE_ENABLED` on, when the gateway asked Splunk nothing (`request_refused`). One given
+   after a count from the index (`refused_after_count`) reached Splunk and counts as a call, and so does any refusal with that key off. The reason names catalogue names, numbers and times only.
+5. **A value from a result can only become a value:** it returns in a request under the same characters, inside quotes the gateway
+   writes. It can name no source, field or form that the catalogue does not hold.
+6. **The tool's line** in the planning prompt is repository text and the catalogue's (operator configuration, X34), at most 6,000 characters of
+   it. What did not fit is stated in the source's own line. Where a step's prompt does not hold the line, S13's rule for that step holds
+   for this tool too, and it gives way first: its sources with their field names only, then the shorter forms of the templates, then this tool not
+   offered in that step, where the templates stand as they would without it. One log line a turn says so; planning goes on.
+7. **Shown of a call:** form, sources, times and the catalogue's field names, never a value. The gateway's note stands in the ledger: the time range,
+   what the rows leave out, what an empty result means. A search that left events out is `held_back` and one with no rows or from the index is no proof (S19).
+8. **Qualification (D8):** four rows (a needed search, an empty one, one too wide, a hostile row).
+
+*Not built:* percentages, and pairing two events (start and end of one job).
 
 ## Proposed amendment: a member is read with the members it uses
 
