@@ -4835,13 +4835,19 @@ def test_a_round_after_a_stopped_one_is_a_live_turn_though_it_reads_nothing(sear
     assert final["feedback_suppressed"] is True and searching.feedback.records == []
 
 
-@pytest.mark.parametrize(("reads", "question"), [(0, f"investigate {_ZOS_QUESTION}"), (5, _ZOS_QUESTION)])
-def test_without_the_key_or_the_word_a_turn_is_an_ordinary_one(searching, monkeypatch, reads, question):
+@pytest.mark.parametrize(("reads", "question", "only"), [
+    (0, f"investigate {_ZOS_QUESTION}", ""), (5, _ZOS_QUESTION, ""),
+    (5, f"investigate {_ZOS_QUESTION}", "manuals_search")])
+def test_without_the_key_the_word_or_a_live_tool_a_turn_is_an_ordinary_one(searching, monkeypatch, reads, question, only):
+    if only:
+        monkeypatch.setattr(app_mod, "tool_catalogue", (only,))
+        monkeypatch.setattr(app_mod.settings, "tool_research_tools", only)
+
     def seen(value):
         monkeypatch.setattr(app_mod.settings, "investigation_reads", value)
-        searching.plan(_tool_ask("BIG.DATA.SET"), '{"done": true}')
+        searching.plan(*([] if only else [_tool_ask("BIG.DATA.SET")]), '{"done": true}')
         shown = _ask(searching, question, True, tool_research=True)
-        return shown, searching.plans[-2:], _final_prompt(searching, True)
+        return shown, searching.plans[-1 if only else -2:], _final_prompt(searching, True)
 
     turn = seen(reads)
     assert "<details>" not in turn[0][0] and turn[0][1]["tool_research"].keys().isdisjoint({"investigation"})

@@ -1077,10 +1077,6 @@ class Settings(BaseSettings):
             raise ValueError(
                 "TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true"
             )
-        if self.investigation_reads and not any(TOOL_RESEARCH_TOOL_SOURCES[name] != "manuals" for name in names):
-            raise ValueError(
-                "INVESTIGATION_READS above 0 requires TOOL_RESEARCH_TOOLS to name a tool of z/OS, Splunk or GitLab"
-            )
         if not self.tool_research_enabled:
             return self
         # Each guard is its source's, so it holds for every tool of that source (ADR-0017 D3, D4).

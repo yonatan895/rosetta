@@ -844,8 +844,8 @@ def build_plan_messages(
     site_map: str = "",
     view: PlanView | None = None,
     observation_chars: int = PLAN_OBSERVATION_CHARS,
-    max_excerpts: int = PLAN_MAX_EXCERPTS,
-    excerpt_chars: int = PLAN_EXCERPT_CHARS,
+    max_excerpts: int | None = None,
+    excerpt_chars: int | None = None,
 ) -> list[ChatMessage]:
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
     fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads included). Excerpt and
@@ -895,11 +895,11 @@ def build_plan_messages(
             lambda size: _PLAN_DELIMITER_RE.sub(DELIMITER_TEXT, collapsed[:size]), limit
         )
 
-    excerpts = [(hit, None) for hit in _usable_hits(hits)[:max_excerpts]] if view is None else list(
+    excerpts = [(hit, None) for hit in _usable_hits(hits)[:max_excerpts or PLAN_MAX_EXCERPTS]] if view is None else list(
         zip(view.hits, view.texts, strict=True))
     excerpt_blocks = "\n\n".join(
         f"[{index}] {clip(hit.cite, PLAN_LABEL_CHARS)} | {clip(hit.heading, PLAN_LABEL_CHARS)}\n"
-        f"{part or clip(hit.text, excerpt_chars)}"
+        f"{part or clip(hit.text, excerpt_chars or PLAN_EXCERPT_CHARS)}"
         for index, (hit, part) in enumerate(excerpts, start=1)
     )
     # Once more over the joined body: a delimiter split between a heading and its text.
