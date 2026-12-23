@@ -394,6 +394,18 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout",
             exit_evidence="the site night's ANSWER_WINDOW_ENABLED arm result (goes or stays with that key)",
             review_by="2027-02-01"),
+    # The near passages (docs/deploy.md#near-passages).
+    Tunable("ANSWER_NEAR_TOKENS", "int", 0, _AGENT, "measured",
+            "Tokens of further text one answer reads around its hits, chosen by the question: of the "
+            "passages within 8 places of a hit in the same manual, the ones closest in meaning to the "
+            "question are added, best first, until this many tokens are used. 0 is off; 6000 is a first "
+            "value to try. No model call and no new embedding. Not together with ANSWER_WINDOW_ENABLED. A "
+            "generation built before the reading position adds none (docs/deploy.md#near-passages).",
+            minimum=0, maximum=32000,
+            model_field="evidence.near_tokens", lifecycle="rollout",
+            exit_evidence="the site night's ANSWER_NEAR_TOKENS arm result beside its ANSWER_HIT_LIMIT and "
+            "ANSWER_WINDOW_ENABLED arms",
+            review_by="2027-02-01"),
     # The document front (docs/deploy.md#document-front).
     Tunable("ANSWER_DOCUMENT_FRONT_CHUNKS", "int", 0, _AGENT, "measured",
             "A question that names exactly one stored document and nothing inside it gets that "
@@ -1137,6 +1149,16 @@ TUNABLES: tuple[Tunable, ...] = (
             "heading itself is never a hit. No existing key does this: the weights and boosts treat all words of a "
             "passage alike. False: the word search of before (docs/retrieval.md section 7f).",
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("WORD_SEARCH_FALLBACK_ENABLED", "bool", False, _AGENT, "measured",
+            "When the embedding endpoint is unavailable (no connection, a timeout, HTTP 429, 502, 503 or 504), "
+            "search with the word search alone and say so in the answer. The pod then stays ready while the "
+            "endpoint is away. A question waits about 10 s for it, at worst about 31 s (38 s with "
+            "HTTP_CONNECT_RETRIES=5). No existing key does this. False: "
+            "such a question fails with an error, as before (docs/retrieval.md section 7g).",
+            lifecycle="rollout",
+            exit_evidence="an outage of the embedding endpoint at a deployment shows whether the limited answers "
+                          "help: graduate to the default or retire the key",
+            review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_CANDIDATES", "int", 50, _AGENT, "measured",
             "Fused candidates the cross-encoder scores when it runs, and the depth each leg then reads; one "
             "search sends ceil(this / RERANK_BATCH_SIZE) requests, one after another. Below the hits asked for, "

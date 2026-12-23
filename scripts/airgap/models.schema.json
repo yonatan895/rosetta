@@ -286,6 +286,13 @@
         "minimum": 0,
         "maximum": 1024
        },
+       "near_tokens": {
+        "x-key": "ANSWER_NEAR_TOKENS",
+        "description": "Tokens of further text one answer reads around its hits, chosen by the question: of the passages within 8 places of a hit in the same manual, the ones closest in meaning to the question are added, best first, until this many tokens are used. 0 is off; 6000 is a first value to try. No model call and no new embedding. Not together with ANSWER_WINDOW_ENABLED. A generation built before the reading position adds none (docs/deploy.md#near-passages).",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 32000
+       },
        "document_front": {
         "x-key": "ANSWER_DOCUMENT_FRONT_CHUNKS",
         "description": "A question that names exactly one stored document and nothing inside it gets that document's first this-many chunks in reading order beside its hits, in the prompt room those leave; 20 is a first value to try. 0 is off. A generation built before the reading position adds none (docs/deploy.md#document-front).",

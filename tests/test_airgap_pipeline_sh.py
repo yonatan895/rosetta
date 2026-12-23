@@ -167,7 +167,7 @@ def _rules_change_pipeline(pipe_tree, *args, ingest_exit=0, **env):
     write_stub(pipe_tree / "bin" / "custom-kc", '#!/bin/sh\necho probe >> "$STAGE_LOG"\n')
     r = _run_pipeline(pipe_tree, *args, extra_env={
         "AIRGAP_DRYRUN": "0", "KC": "custom-kc", "STAGE_LOG": str(log), "CORPUS_PVC": "corpus",
-        "INGEST_REINGEST": "true", "INGEST_TIMEOUT": "86400", **env})
+        "INGEST_REINGEST": "true", **env})
     return r, (log.read_text().splitlines() if log.exists() else [])
 
 
@@ -188,7 +188,6 @@ def test_a_rules_change_builds_the_new_generation_before_the_deploy(pipe_tree):
     ({"INGEST_REINGEST": ""}, (), "INGEST_REINGEST=true;"),
     ({"CORPUS_PVC": ""}, (), "CORPUS_PVC;"),
     ({"INGEST_TIMEOUT": "3600"}, (), "INGEST_TIMEOUT=86400;"),
-    ({"INGEST_TIMEOUT": ""}, (), "INGEST_TIMEOUT=86400;"),
     ({}, ("--skip-ingest",), "no --skip-ingest;"),
 ])
 def test_a_rules_change_without_the_operators_word_refuses_before_any_ingest(pipe_tree, env, args, named):
@@ -200,9 +199,10 @@ def test_a_rules_change_without_the_operators_word_refuses_before_any_ingest(pip
     assert "the current release keeps answering" in r.stderr
 
 
-def test_a_failed_ingest_skips_the_deploy_and_names_the_state(pipe_tree):
-    r, stages = _rules_change_pipeline(pipe_tree, ingest_exit=1)
-    assert r.returncode != 0
+@pytest.mark.parametrize("ingest_exit", [1, 124], ids=["failed", "stopped-waiting"])
+def test_an_ingest_without_a_completed_job_skips_the_deploy_and_names_the_state(pipe_tree, ingest_exit):
+    r, stages = _rules_change_pipeline(pipe_tree, ingest_exit=ingest_exit)
+    assert r.returncode == ingest_exit
     assert stages == ["validate", "load", "deploy-refused", "ingest"]
     assert "E_REEMBED_NOT_DEPLOYED" in r.stderr and "keeps answering" in r.stderr
 

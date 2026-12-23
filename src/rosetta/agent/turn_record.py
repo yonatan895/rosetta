@@ -40,6 +40,7 @@ from opentelemetry import trace
 from rosetta import call_parts
 from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES
 from rosetta.logs import error_type, json_log
+from rosetta.ports import WORD_SEARCH_ONLY
 from rosetta.tracing import bind_module_tracer, start_span
 
 LOGGER_NAME: Final = "rosetta.turn_calls"
@@ -58,7 +59,7 @@ MODEL_KINDS: Final = frozenset({
 TOOL_NAMES: Final = frozenset({
     "retrieval", "manuals_search", "dataset_read", "member_list", "splunk_search", "read_file",
     "read_job_log", "job_status", "jes_spool_read", "identifier_lookups", "neighbour_expansion",
-    "document_front", "read_whole",
+    "near_passages", "document_front", "read_whole",
 })
 OUTCOMES: Final = frozenset({
     "ok", "empty", "refused", "unavailable", "timeout", "cancelled", "error", "fallback",
@@ -422,12 +423,12 @@ class ToolCall:
     def set(self, *, outcome: str | None = None, items: object = None, chars: object = None,
             byte_count: object = None, new_items: object = None,
             legs: Mapping[str, object] | None = None, would_skip: bool = False,
-            slot_ms: object = None) -> None:
+            slot_ms: object = None, tokens: object = None) -> None:
         try:
             if outcome is not None:
                 self.fields["outcome"] = _word(outcome, OUTCOMES, "error")
             for key, value in (("items", items), ("chars", chars), ("bytes", byte_count),
-                               ("new_items", new_items), ("slot_ms", slot_ms)):
+                               ("new_items", new_items), ("slot_ms", slot_ms), ("tokens", tokens)):
                 if _count(value) is not None:
                     self.fields[key] = value
             if would_skip:
@@ -486,6 +487,8 @@ class ToolCall:
                      new_items=new_items,
                      legs={name: value for name, value in timings.items() if name.endswith("_ms")}
                      if isinstance(timings, Mapping) else None)
+            if isinstance(timings, Mapping) and timings.get(WORD_SEARCH_ONLY):
+                self.fields[WORD_SEARCH_ONLY] = True
         except Exception as exc:  # noqa: BLE001
             _fault(self.record, exc)
 

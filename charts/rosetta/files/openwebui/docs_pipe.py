@@ -118,6 +118,9 @@ NO_TEXT_TURN = "Ask a question in plain text; attachments and images are not sup
 TRIMMED = "Earlier messages in this chat were not sent"
 # The agent omitted the middle of an over-long question (`message_omitted_chars` > 0).
 SHORTENED = "Your message was too long for the model; its middle part was not read"
+# The agent's SAME_CODE_LINE (`same_code` in the final response). It is known when the answer has
+# ended, so it opens the closing status, which stands above the answer.
+SAME_CODE = "The code below is the same as in the previous answer."
 DEFAULT_MAX_BODY_CHARS = 131072  # the agent's Settings.chat_max_body_chars default
 # The last message alone exceeds the request-size guard; states the limit, never text.
 TOO_LONG = ("This message is longer than the documentation service accepts "
@@ -1450,7 +1453,7 @@ class Pipe:
         # The agent had no room for older messages (docs/agent.md#chat-auto-compact).
         left_out = final.get("turns_omitted")
         trimmed = trimmed or (type(left_out) is int and left_out > 0)
-        return (_status_text(final)
+        return ((f"{SAME_CODE} · " if final.get("same_code") is True else "") + _status_text(final)
                 + (f" · {_research_note(final)}" if research else "")
                 + (f" · {SHORTENED}" if shortened else "")
                 + (f" · {IMAGE_READ_FAILED}" if read_failed else "")

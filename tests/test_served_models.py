@@ -72,6 +72,7 @@ def model(index: int) -> dict[str, str]:
         "LLM_TEMPERATURE": ("0", "0.35", "0.7", "1.5", "2")[index],
         # Fits the window above with both reserves.
         "CHAT_COMPACT_AT_TOKENS": str(32000 + index), "ANSWER_DOCUMENT_FRONT_CHUNKS": str(7 + index),
+        "ANSWER_NEAR_TOKENS": str(900 + index),
         "LLM_LARGE_PROMPT_BUDGET_ENABLED": ("false", "true")[index % 2],
         "ANSWER_EXCERPT_NUMBERS_ENABLED": ("true", "false")[index % 2],
         "ANSWER_SELECT_BY_NEED_ENABLED": ("false", "true")[index % 2],

@@ -228,7 +228,7 @@ def test_request_body_bounds_are_enforced():
     ("answer_hit_limit", 1, 100), ("retrieve_max_chunks_per_doc", 1, 100),
     ("answer_expand_budget", 0, 128), ("answer_expand_per_hit", 1, 16),
     ("answer_window_per_side", 1, 32), ("answer_window_budget", 0, 1024),
-    ("answer_window_hits", 1, 100), ("answer_document_front_chunks", 0, 128),
+    ("answer_window_hits", 1, 100), ("answer_near_tokens", 0, 32000), ("answer_document_front_chunks", 0, 128),
 ])
 def test_answer_depth_bounds_are_enforced(field, low, high):
     """The air-gap mapper and chart schema mirror these ranges; neighbour-expansion
@@ -357,6 +357,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "retrieve_name_phrase_enabled": False,
     "retrieve_identifier_fill_enabled": False,
     "retrieve_heading_entries_enabled": False,
+    "word_search_fallback_enabled": False,
     "retrieve_split_merge": "by_document",
     "retrieve_name_phrase_timeout_ms": 2000,
     "ingest_text_phrase_index_enabled": False,
@@ -389,6 +390,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_window_per_side": 8,
     "answer_window_budget": 256,
     "answer_window_hits": 8,
+    "answer_near_tokens": 0,
     "answer_document_front_chunks": 0,
     "answer_currency_line_enabled": False,
     "answer_script_check_enabled": False,
@@ -479,7 +481,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "chat_followup_topic_enabled": False,
     "chat_max_body_chars": 131072,
     "chat_max_turns": 10,
-    "chat_max_prior_turn_chars": 4000,
+    "chat_max_prior_turn_chars": 60_000,
     "chat_images_enabled": False,  # off until the site's --probe-image passes
     "chat_image_max_bytes": 5242880,
     "chat_image_max_count": 3,

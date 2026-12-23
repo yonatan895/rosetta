@@ -17,7 +17,13 @@ import pytest
 from rosetta.agent import app as app_mod
 from rosetta.agent import chat_compact, user_groups
 from rosetta.agent.answer import build_chat_messages
-from rosetta.agent.answer_core import CUT_OFF_LINE, CUT_OFF_SUFFIX, SUMMARY_CUT_LINE
+from rosetta.agent.answer_core import (
+    CUT_OFF_LINE,
+    CUT_OFF_SUFFIX,
+    SUMMARY_CUT_LINE,
+    WORD_SEARCH_ONLY_LINE,
+)
+from rosetta.agent.code_follow_up import SAME_CODE_LINE
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit
@@ -322,12 +328,11 @@ def test_a_prior_turn_at_the_raised_cut_ceiling_keeps_the_same_cut_rule():
     assert prepared.messages[2].content == prior[:200_000] + " ... [history truncated]"
 
 
-@pytest.mark.parametrize("cut", [None, 1000, 4000])
+@pytest.mark.parametrize("cut", [1000, 4000])
 def test_build_chat_messages_pruning_and_cap(cut):
     from rosetta.config import Settings
 
-    settings = None if cut is None else Settings(_env_file=None, chat_max_prior_turn_chars=cut)
-    limit = 4000 if cut is None else cut  # the default, written out independently of the field
+    settings = Settings(_env_file=None, chat_max_prior_turn_chars=cut)
     huge_prev_answer = "Here is the explanation.\n" + ("x" * 5000) + "\nRetrieved manual excerpts:\n[1] Chunk\n[2] Chunk2"
     past_messages = [
         ChatMessage(role="user", content="Explain IEA500I"),
@@ -351,7 +356,7 @@ def test_build_chat_messages_pruning_and_cap(cut):
     assert assembled[2].role == "assistant"
     assert "Retrieved manual excerpts:" not in assembled[2].content
     assert "[history truncated]" in assembled[2].content
-    assert assembled[2].content == huge_prev_answer[:limit] + " ... [history truncated]"
+    assert assembled[2].content == huge_prev_answer[:cut] + " ... [history truncated]"
 
     assert assembled[3].role == "user"
     assert "Retrieved manual excerpts:" in assembled[3].content
@@ -369,9 +374,9 @@ def test_max_prior_turn_chars_reads_settings_default():
     from rosetta.agent import answer
     from rosetta.config import Settings
 
-    assert Settings.model_fields["chat_max_prior_turn_chars"].default == 4000
-    assert answer._max_prior_turn_chars(None) == 4000
-    assert answer._max_prior_turn_chars(Settings(_env_file=None)) == 4000
+    assert Settings.model_fields["chat_max_prior_turn_chars"].default == 60_000
+    assert answer._max_prior_turn_chars(None) == 60_000
+    assert answer._max_prior_turn_chars(Settings(_env_file=None)) == 60_000
     assert answer._max_prior_turn_chars(
         Settings(_env_file=None, chat_max_prior_turn_chars=1000)) == 1000
 
@@ -1902,6 +1907,20 @@ def test_zos_block_takes_a_quarter_of_the_free_window(zos, monkeypatch):
     kept = user[user.index("PARM00000=VALUE"):user.index("[... z/OS observation cut")]
     window = 32768 - 1024
     assert window / 6 < conservative_tokens(kept) <= window / 4
+
+
+def test_the_line_on_a_word_search_follows_the_read_notice_that_later_turns_look_for(zos, monkeypatch):
+    found = app_mod.retrieve_search
+
+    def limited(*args, **kwargs):
+        hits, kind, timings = found(*args, **kwargs)
+        return hits, kind, {**timings, "word_search_only": 1}
+
+    monkeypatch.setattr(app_mod, "retrieve_search", limited)
+    answer, final = _ask(zos, _ZOS_QUESTION, True)
+    notice, line, _ = answer.split("\n\n", 2)
+    assert notice.startswith("[z/OS observation]") and line == WORD_SEARCH_ONLY_LINE
+    assert final["word_search_only"] is True
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -5218,6 +5237,9 @@ def test_a_chat_request_holds_its_assistant_messages_without_the_agents_length_l
         ("assistant", f"{ledger}\n\nA"),
         ("assistant", f"{ledger}\r\n\r\nA"),
         ("assistant", f"{ledger} and more\n\nA"),
+        ("assistant", f"{WORD_SEARCH_ONLY_LINE}\n\nA"),
+        ("assistant", f"{SAME_CODE_LINE}\n\nA"),
+        ("assistant", f"{ledger}\n\n{WORD_SEARCH_ONLY_LINE}\r\n\r\nA"),
         ("user", "Q"),
     ]
     request = app_mod.ChatRequest.model_validate(
@@ -5225,7 +5247,35 @@ def test_a_chat_request_holds_its_assistant_messages_without_the_agents_length_l
     stated = f"Live reads for this answer:\n1. a read\n{malformed}"
     assert [m.content for m in request.messages] == [
         f"A{CUT_OFF_SUFFIX}", "A", f"A{_LIST}", f"A{CUT_OFF_SUFFIX} and more", "A\r\n", "A\n",
-        _LIST, f"{stated}\n\nA", f"{stated}\r\n\r\nA", f"{ledger} and more\n\nA", "Q"]
+        _LIST, f"{stated}\n\nA", f"{stated}\r\n\r\nA", f"{ledger} and more\n\nA",
+        "A", "A", f"{stated}\n\nA", "Q"]
+
+
+@pytest.mark.parametrize(("message", "finish", "told"), [
+    ("Still the same error, please correct it", "stop", True),
+    ("Show me the code again", "stop", False),
+    ("Still the same error, please correct it", "length", False),
+], ids=["change-request", "asked-to-see-it", "cut-off"])
+def test_an_answer_with_the_previous_answers_code_says_so_above_it(chat_client, message, finish, told):
+    """The buffered chat response: the approved sentence is its first line, and the field is there,
+    only for a finished answer to a request to change the code. That turn is a coding turn."""
+    from rosetta.agent.answer import SYSTEM_PROMPT_CODING_EXTENSION
+
+    script = "```rexx\n/* REXX */\nsay 'one'\n```"
+    seen = []
+
+    def chat(messages, reasoning_effort=None, temperature=None):
+        seen.append(messages)
+        return ChatResult(content=f"Here it is.\n\n{script}\n", finish_reason=finish, usage=TokenUsage())
+
+    chat_client.fake_llm.chat = chat
+    body = chat_client.post("/v1/chat", json={"messages": [
+        {"role": "user", "content": "Write a REXX exec"}, {"role": "assistant", "content": f"Corrected.\n\n{script}"},
+        {"role": "user", "content": message}]}).json()
+    content = body["choices"][0]["message"]["content"]
+    assert content.startswith("The code below is the same as in the previous answer.\n\nHere it is.") is told
+    assert body.get("same_code") is (True if told else None) and content.count(SAME_CODE_LINE) == told
+    assert seen[-1][0].content.endswith(SYSTEM_PROMPT_CODING_EXTENSION) is message.startswith("Still")
 
 
 # --- Chat auto-compact (docs/agent.md#chat-auto-compact) -------------------------------------------
@@ -5807,9 +5857,10 @@ def test_a_chat_larger_than_one_call_is_summarised_in_parts_that_each_fit(compac
     assert first in chat.prompt() and "question1 " not in chat.prompt()
 
 
-def test_with_no_threshold_a_long_chat_is_cut_and_ends_as_before(chat_client):
-    """No key: the last ten messages, each cut to 4,000 characters, no summary, no new frame; and
+def test_with_no_threshold_a_long_chat_is_cut_and_ends_as_before(chat_client, monkeypatch):
+    """No key: the last ten messages, each cut to the history cap (4,000 characters here), no summary, no new frame; and
     one message keeps its own size limit when the key is on (the chat's limit is the raised one)."""
+    monkeypatch.setattr(app_mod.settings, "chat_max_prior_turn_chars", 4000)
     turns = [{"role": r, "content": f"{r}{n} " + "x" * 5000} for n in range(9) for r in ("user", "assistant")]
     res = chat_client.post("/v1/chat", json={"messages": [*turns, {"role": "user", "content": "IEA500I"}], "stream": True})
     _system, *history, final = chat_client.fake_llm.stream_calls[0]["messages"]

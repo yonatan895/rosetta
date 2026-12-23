@@ -12,7 +12,7 @@ reference: this file §7. Design overview: `docs/architecture.md` §3.
 → ingest → smoke — with `set -eu`, so a stage failure stops the run with
 no rollback. When the live generation was built under other extraction rules,
 deploy's `E_RULES_CHANGED` refusal is not a stop: with `INGEST_REINGEST=true`,
-`CORPUS_PVC` and `INGEST_TIMEOUT` of at least 86400 the order is validate → load →
+`CORPUS_PVC` and `INGEST_TIMEOUT` unset or at least 86400 the order is validate → load →
 ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)):
 
 - `--skip-load` / `--skip-ingest` skip their stage; `--dry-run` exports
@@ -43,7 +43,8 @@ ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#
 Standalone `sh scripts/tools/run-task.sh airgap:deploy` only waits for workload readiness. The agent
 `/healthz` check covers Qdrant and embedding connectivity, the served
 generation's representation contract, **and** the rerank leg when
-`RERANK_ENABLED=true` (HTTP 503 for any non-servable state);
+`RERANK_ENABLED=true` (HTTP 503 for any non-servable state; with `WORD_SEARCH_FALLBACK_ENABLED=true` an
+unavailable embedding endpoint is `embed: false` with HTTP 200, [agent](agent.md#word-search-only));
 `/livez` is the process-only liveness probe. Kubelet probes reach the pod port
 directly. No Route reaches the agent (ADR-0018), so no anonymous external caller
 can trigger the `/healthz` Qdrant, embedding or serving-gate evaluation.
@@ -1732,10 +1733,21 @@ cannot schedule on one node — proven).
   size `INGEST_WORK_SIZE` for the existing scratch plus about
   `ingest.workers` x the largest PDF at peak (`ingest_max_pdf_bytes` defaults
   to 0, unbounded). A full volume fails only the affected document with
-  `ParseScratchError`; previous runs are deleted before re-apply
-  (Jobs are immutable); completion waits up to `INGEST_TIMEOUT` (default
-  1h) while a background tailer streams pod logs, dumping logs and events
-  on timeout. A Job that has failed for good (its retry spent or its
+  `ParseScratchError`. <a id="ingest-job-replacement"></a>Jobs are immutable, so a
+  finished earlier `job/ingest` (`Complete` or `Failed`) is deleted first, by a delete
+  conditional on the uid of the Job that was judged finished. A Job that has not
+  finished, or cannot be read, refuses the run before any change, naming its start, its
+  last log line and the one way to replace it:
+  `sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`. The other launchers
+  never delete a running Job: `generations.sh` refuses (below), `site_eval.sh` and
+  `rank_sweep.sh` create Jobs under new names. Completion waits up to
+  `INGEST_TIMEOUT` while a background tailer streams pod logs; unset, it is the Job's own
+  deadline (`INGEST_JOB_DEADLINE_S` in `common.sh`, the one value the launchers read), and
+  a lower value is obeyed with one line that says the Job may run on. When the wait ends first, the launcher
+  prints logs and events, says that it stopped waiting and that the Job may still run
+  until its own deadline, and exits 124 (a failed Job: 1); `pipeline.sh` ends with the
+  same code. The task runner reports every failure as 201; `run-task.sh --exit-code` passes
+  the script's own code on. A Job that has failed for good (its retry spent or its
   deadline passed: the `Failed` condition) ends the wait at once with exit 1,
   so `airgap:ingest && airgap:deploy` skips the deploy.
   <a id="ingest-quota-refusal"></a>While it waits, `airgap:ingest` also
@@ -1972,7 +1984,7 @@ cannot schedule on one node — proven).
   never grant `anyuid`: the owning production values remove fixed IDs and
   actual `restricted-v2` admission is required.
 - Smoke needs only a namespace: it execs into the agent pod (no Route or
-  port-forward required), fails closed on degraded `/healthz`, treats empty
+  port-forward required), fails closed on degraded `/healthz` and on `embed: false`, treats empty
   search results as SKIP (infrastructure ready, corpus not ingested) rather
   than failure, and never touches `/v1/answer` (needs a reasoning model).
   With tracing on (the default) it also fails closed unless a `v1.search`
@@ -3772,6 +3784,33 @@ deploy, and every answer are unchanged.
   it: its questions are written from one passage by a model that is not shown the document's
   number, so the key is not one `SITE_EVAL_ARMS` may set. Compare two answer passes over
   questions that name a manual.
+- **Going back.** Remove the line and re-run `airgap:deploy`.
+
+<a id="near-passages"></a>
+**Near passages.** Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables)
+of the agent: `ANSWER_NEAR_TOKENS` (0 to 32000, default 0, off); in a models file
+`evidence.near_tokens`, per model. Unset renders no variable: manifests, release values, the
+output of validate and deploy, and every answer are unchanged.
+- **What it does.** Of the passages at most 8 places before or after a hit in the same manual, the ones closest in
+  meaning to the question are added to the prompt, best first, until this many tokens are used
+  ([agent contract](agent.md#near-passages)). The hits and their neighbours stay. No model call and no new
+  embedding.
+- **Not together with the reading window.** The window adds the text around the hits whatever the question is.
+  `airgap:validate` and `airgap:deploy` refuse `ANSWER_NEAR_TOKENS` above 0 with `ANSWER_WINDOW_ENABLED=true`.
+- **What it needs.** A generation that stores the reading position ([ingest](ingest.md#reading-position)). On an
+  older one it adds nothing, `near_added` is 0 and the agent logs `near_passages_no_positions` once. The key
+  itself needs no re-ingest.
+- **Cost.** At most the number, in prompt tokens, per answer (by the agent's own estimate). In Qdrant: one read of
+  the hits, one small read per manual among them, one scoring request and reads of at most 32 texts, usually one or two and
+  at worst 8 at 16 hits and 50 at 100, all within the Setting `evidence_timeout_s` (10 s, no operator key). A failure leaves the answer with its hits.
+- **A small window.** The hits keep their room at any value; what does not fit is left out, lowest score first.
+  In a chat a high value takes room from the older turns, as the reading window does.
+- **Trying it at a site.** Set `ANSWER_NEAR_TOKENS=6000`, run `airgap:validate` and `airgap:deploy`, and ask a
+  question whose answer goes on past the passage found. `near_added` in the response says how many passages
+  joined; at 0 the trace's `rag.near_reason` says why. Or compare it on generated questions with the hit limit and the
+  window: `SITE_EVAL_ARMS=ANSWER_NEAR_TOKENS:6000,ANSWER_HIT_LIMIT:32,ANSWER_WINDOW_ENABLED:true`
+  ([site evaluation](#scheduled-site-evaluation)).
+- **What is not measured.** Answers of the site's own model.
 - **Going back.** Remove the line and re-run `airgap:deploy`.
 
 <a id="reading-window"></a>
@@ -6022,7 +6061,8 @@ Hebrew take more; a chunk is at most about 3,500 characters, so count about 1,00
 | 4 | `ANSWER_SELECT_CANDIDATES` (to 100) | more candidates the selection call chooses from | about 250 tokens per extra candidate in the selection call, at 600 characters each |
 | 5 | `ANSWER_SELECT_EXCERPT_CHARS` (to 8192) | how much of each candidate that call reads | candidates x extra characters / 4 tokens in the selection call; the check that decides whether the prompt fits counts more, about half a token per character of prose and up to one for dumps |
 | 6 | `ANSWER_DOCUMENT_FRONT_CHUNKS` (to 128) | the first chunks of a manual, for a question that names that manual and nothing inside it ([document front](#document-front)) | about 1,000 tokens per chunk, on those questions only |
-| 7 | `ANSWER_WINDOW_ENABLED` and its sizes | the text around the best hits ([reading window](#reading-window)) | at most `ANSWER_WINDOW_HITS` x 2 x `ANSWER_WINDOW_PER_SIDE` chunks, and at most `ANSWER_WINDOW_BUDGET`, about 1,000 tokens each |
+| 7 | `ANSWER_NEAR_TOKENS` (to 32000) | of the text around the hits, the passages closest to the question ([near passages](#near-passages)); instead of step 8 | at most that many tokens in the answer call |
+| 8 | `ANSWER_WINDOW_ENABLED` and its sizes | the text around the best hits ([reading window](#reading-window)) | at most `ANSWER_WINDOW_HITS` x 2 x `ANSWER_WINDOW_PER_SIDE` chunks, and at most `ANSWER_WINDOW_BUDGET`, about 1,000 tokens each |
 
 - **Selection turns itself off** when `ANSWER_HIT_LIMIT` reaches `ANSWER_SELECT_CANDIDATES` (40
   unset): nothing is left to choose. To keep it at 60 hits, set the candidates above 60 as well.
@@ -6171,16 +6211,16 @@ alias publication is the only ingest mode (the Job carries no mode switch, the
 chart schema refuses `ingest.aliasPublish`, and the values mapper refuses any
 non-empty `INGEST_ALIAS_PUBLISH`, a retired key), and the shared ingest-work progress path is fixed so one authorized
 publisher at a time is enforceable (host-local target lock, no distributed
-lock claim). Replacing the immutable Job waits for foreground deletion of its
+lock claim). Replacing the immutable Job waits (up to 300 s) for foreground deletion of its
 prior pods before applying the replacement; a deletion failure aborts the
-launcher. The scratch PVC and its durable progress remain intact. The log
+launcher, and a Job that has not finished is never replaced without its uid
+([replacement](#ingest-job-replacement)). The scratch PVC and its durable progress remain intact. The log
 overlay follows successive retry pods and stops its owned stream when the Job
 wait returns; Job completion, not log activity, determines success. SIGTERM or
 SIGINT to the launcher terminates and reaps its local wait, poll and log children
 and exits with status 143 or 130. Cancellation does not delete the cluster Job:
-`job/ingest` in the selected namespace may still be running. Inspect/reconcile
-that Job explicitly; the supported replacement launcher still waits for its
-foreground deletion before starting another writer. CI uses
+`job/ingest` in the selected namespace may still be running, and the next launch is
+refused until it has ended. CI uses
 explicit synthetic values, never an attestation bypass. No
 real registry, URL, token or private environment file enters git or the transfer
 artifact.
@@ -6368,7 +6408,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `request.token_count` | `LLM_TOKEN_COUNT_SOURCE` | tokenize, completion_usage, auto, estimate | auto |
 | `request.large_prompt_budget` | `LLM_LARGE_PROMPT_BUDGET_ENABLED` | true, false | false |
 | `history.turns` | `CHAT_MAX_TURNS` | 1 to 200 | 10 |
-| `history.turn_chars` | `CHAT_MAX_PRIOR_TURN_CHARS` | 200 to 200000 | 4000 |
+| `history.turn_chars` | `CHAT_MAX_PRIOR_TURN_CHARS` | 200 to 200000 | 60000 |
 | `evidence.hits` | `ANSWER_HIT_LIMIT` | 1 to 100 | 16 |
 | `evidence.per_manual` | `RETRIEVE_MAX_CHUNKS_PER_DOC` | 1 to 100 | 5 |
 | `evidence.select_candidates` | `ANSWER_SELECT_CANDIDATES` | 2 to 100 | 40 |
@@ -6376,6 +6416,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `evidence.select_by_need` | `ANSWER_SELECT_BY_NEED_ENABLED` | true, false | false |
 | `evidence.expand_budget` | `ANSWER_EXPAND_BUDGET` | 1 to 128 | 16 |
 | `evidence.window_budget` | `ANSWER_WINDOW_BUDGET` | 0 to 1024 | 256 |
+| `evidence.near_tokens` | `ANSWER_NEAR_TOKENS` | 0 to 32000 | 0 |
 | `evidence.document_front` | `ANSWER_DOCUMENT_FRONT_CHUNKS` | 0 to 128 | 0 |
 | `evidence.research_excerpts` | `RESEARCH_MAX_PACKED_EXCERPTS` | 1 to 256 | 24 |
 | `evidence.excerpt_numbers` | `ANSWER_EXCERPT_NUMBERS_ENABLED` | true, false | false |
@@ -6666,7 +6707,7 @@ behaviour before this change.
 | Setting | Before | Now | Old behaviour |
 |---|---|---|---|
 | `CHAT_FOLLOWUP_ANCHOR_ENABLED` | false | true | `CHAT_FOLLOWUP_ANCHOR_ENABLED=false` |
-| `CHAT_MAX_PRIOR_TURN_CHARS` | 1000 | 4000 | `CHAT_MAX_PRIOR_TURN_CHARS=1000` |
+| `CHAT_MAX_PRIOR_TURN_CHARS` (60000 since the [later change](#default-change-earlier-messages)) | 1000 | 4000 | `CHAT_MAX_PRIOR_TURN_CHARS=1000` |
 | `LLM_TOKEN_COUNT_SOURCE` | `tokenize` | `auto` | `LLM_TOKEN_COUNT_SOURCE=tokenize` |
 | `OPENWEBUI_RATINGS_ENABLED` (chart `openwebui.ratings.enabled`) | off (no `airgap.env` key) | follows `FEEDBACK_ENABLED` | `OPENWEBUI_RATINGS_ENABLED=false` |
 | `LLM_MAX_MODEL_LEN` (ceiling 131072 -> 262144) | 32768 | 262144 | the served window, e.g. `LLM_MAX_MODEL_LEN=32768` |
@@ -6693,6 +6734,20 @@ behaviour before this change.
   `OPENWEBUI_RATINGS_ENABLED=true` without `FEEDBACK_ENABLED=true` is refused
   (mapper and chart). Ratings have not yet run on a live Open WebUI
   ([status](agent.md#openwebui-ratings)).
+
+<a id="default-change-earlier-messages"></a>
+### Default change: earlier chat messages up to 60,000 characters
+
+| Setting (chart `models.reasoning.*`) | Before | Now | Old behaviour |
+|---|---|---|---|
+| `CHAT_MAX_PRIOR_TURN_CHARS` (`chatMaxPriorTurnChars`; `history.turn_chars` in `models.yaml`) | 4000 | 60000 | `CHAT_MAX_PRIOR_TURN_CHARS=4000` |
+
+A script of an earlier turn reaches the next question whole when the window has room for it, so the
+model can correct the code it wrote; otherwise it is shortened, with a mark, never below the 4,000
+characters sent before. A site that sets the key keeps its value. An answer that fitted before still
+fits ([earlier messages](agent.md#earlier-messages)). What it costs: longer prompts in long chats,
+so a later first word where the model server does not reuse the chat's beginning, and on a window of
+32k or 64k some extra prompt counts.
 
 <a id="default-changes-1368"></a>
 ### Default changes: candidate selection and neighbour expansion on
@@ -6749,7 +6804,7 @@ the new default; the last column restores the behaviour before this change.
 condensation). The chat history caps `CHAT_MAX_TURNS` and
 `CHAT_MAX_PRIOR_TURN_CHARS` map to `models.reasoning.chatMaxTurns` and
 `chatMaxPriorTurnChars`; unset renders neither variable, so the pod keeps the
-application defaults (10 and 4000; 1000 before the [default changes](#default-changes-1274)). `CHAT_FOLLOWUP_ANCHOR_ENABLED` maps to
+application defaults (10 and 60000; 4000 before the [default change](#default-change-earlier-messages)). `CHAT_FOLLOWUP_ANCHOR_ENABLED` maps to
 `models.reasoning.followupAnchorEnabled` and renders only when set; unset keeps
 the application default, on since the [default changes](#default-changes-1274). The
 [site tunable](#site-tunables) `CHAT_FOLLOWUP_TOPIC_ENABLED` (`true`/`false`, unset: off)

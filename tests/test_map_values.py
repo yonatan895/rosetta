@@ -5044,6 +5044,23 @@ def test_a_hit_limit_that_leaves_research_mode_no_follow_up_place_is_refused_as_
     _agent_settings(monkeypatch, {**values, "RESEARCH_MODE_ENABLED": "false"})
 
 
+def test_near_passages_beside_the_reading_window_are_refused_as_the_agent_refuses_them(monkeypatch, mapper_env):
+    """validate, the deploy mapper and the agent's own start, one rule."""
+    from pydantic import ValidationError
+    from scripts.airgap.config_tool import check_config
+
+    both = {"ANSWER_NEAR_TOKENS": "6000", "ANSWER_WINDOW_ENABLED": "true"}
+    refusal = ("ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED=true cannot both be on: the agent refuses to "
+               "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false")
+    assert [error for error in check_config(both)[0] if "ANSWER_NEAR" in error] == [refusal]
+    with pytest.raises(ValidationError, match="cannot both be on"):
+        _agent_settings(monkeypatch, both)
+    for name, value in both.items():
+        monkeypatch.setenv(name, value)
+    result, _ = mapper_env()
+    assert result.returncode == 1 and refusal in result.stderr
+
+
 @pytest.mark.parametrize("mode", [None, "", "false", "0", "no"])
 def test_research_mode_off_checks_no_start_up_bound(monkeypatch, mapper_env, mode):
     """With the mode off the agent starts whatever the stage budget and the deadline are, so

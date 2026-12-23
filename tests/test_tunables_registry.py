@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import annotated_types
@@ -152,6 +153,14 @@ COMPANIONS["FEEDBACK_LIVE_AND_FAILED_ENABLED"] = {
     "FEEDBACK_API_KEY": "synthetic"}
 # What the operator sets beside all the site keys at once: the window the highest threshold needs and the store.
 BESIDE = {**COMPANIONS["CHAT_COMPACT_AT_TOKENS"], "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback"}
+
+
+def together(pick: Callable[[tunables.Tunable], tunables.Value]) -> dict[str, tunables.Value]:
+    """Every site key at once with the value `pick` gives it, but for one pair no pod starts with:
+    the reading window gives way to the near passages
+    (test_near_passages_beside_the_reading_window_are_refused_...)."""
+    chosen = {entry.name: pick(entry) for entry in SITE_KEYS}
+    return {**chosen, "ANSWER_WINDOW_ENABLED": False} if chosen["ANSWER_NEAR_TOKENS"] else chosen
 
 
 def companion(entry: tunables.Tunable) -> dict[str, str]:
@@ -500,7 +509,7 @@ def zero_led(value: tunables.Value) -> str:
     (sample, tunables.shown), (lambda entry: ends(entry)[1], zero_led),
 ], ids=["lowest", "highest", "sample", "leading zeros"])
 def test_set_values_reach_exactly_the_declared_pods_and_change_nothing_else(pick, spell, tmp_path, monkeypatch):
-    chosen = {entry.name: pick(entry) for entry in SITE_KEYS}
+    chosen = together(pick)
     values, docs = render(tmp_path, {**BESIDE, **{name: spell(value) for name, value in chosen.items()}})
     _, plain = render(tmp_path, BESIDE)
     assert yaml.safe_load(values)["tunables"] == {
@@ -530,7 +539,7 @@ def test_set_values_reach_exactly_the_declared_pods_and_change_nothing_else(pick
 
 def test_the_generations_job_gets_no_tunable_and_a_refused_value_still_stops_it(tmp_path):
     out = tmp_path / "generations.yaml"
-    env = {entry.name: tunables.shown(sample(entry)) for entry in SITE_KEYS}
+    env = {name: tunables.shown(value) for name, value in together(sample).items()}
     env |= BESIDE
     done = run_tool("map_values.py", "--out", str(out), "--generations-arg", "list", env=env)
     assert done.returncode == 0, done.stderr
@@ -619,7 +628,7 @@ def test_airgap_config_lists_and_bounds_every_tunable_from_the_registry(tmp_path
     for entry in SITE_KEYS:
         default = "<unset>" if entry.unset_means else tunables.shown(entry.default)
         assert f"  {entry.name} = {default}  [default]\n" in shown
-    chosen = {entry.name: tunables.shown(sample(entry)) for entry in SITE_KEYS}
+    chosen = {name: tunables.shown(value) for name, value in together(sample).items()}
     shown = config_tool.render_show(chosen, cli_keys=set(chosen))
     for name, text in chosen.items():
         assert f"  {name} = {text}  [set (env)]\n" in shown

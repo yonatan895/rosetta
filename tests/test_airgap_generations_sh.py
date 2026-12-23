@@ -1110,6 +1110,7 @@ def test_the_agent_is_restored_whatever_the_job_outcome(site, env):
     assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
     ops = _operations(tree).splitlines()
     if env["JOB_OUTCOME"] == "hang":
+        assert "stopped waiting: job/generations in namespace test-ns has not finished" in result.stderr
         # The unfinished Job is deleted before any reader comes back.
         assert _index(ops, "delete --raw", last=True) > _index(ops, "create -f")
         assert _index(ops, "delete --raw", last=True) < _index(ops, "patch deployment", last=True)

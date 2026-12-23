@@ -3692,7 +3692,8 @@ PDF_SCOPE_ENTRY_MODULES = (
 # because it loads the docs Pipe by file path, which that walk cannot follow.
 NO_PDF_OFFLINE_ENTRY_MODULES = ("rosetta.tools.docx_unify.__main__", "rosetta.eval.site_night",
                                 "rosetta.eval.keypoints", "rosetta.eval.judge_rule_compare",
-                                "rosetta.eval.citation_classes")
+                                "rosetta.eval.citation_classes", "rosetta.agent.site_map_check",
+                                "rosetta.eval.site_map_first_read")
 PDF_LIBRARIES = ("pymupdf", "fitz")
 SRC = Path(__file__).resolve().parents[1] / "src"
 

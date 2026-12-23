@@ -50,13 +50,16 @@ class AgentResources:
     ) -> RetrievalResult:
         """The one retrieval wiring for every route. `settings` carries the validated physical
         collection; without `limit` the hit count is `answer_hit_limit`."""
+        # Asked for only with the near passages on: off, the call is as before.
+        vectors: list[list[float]] = []
+        kept = {"question_vectors": vectors} if settings.answer_near_tokens else {}
         hits, kind, timings = await maybe_await(self.search(
             self.qdrant, self.embedder, settings.qdrant_collection, query,
             product=product, version=version,
             limit=settings.answer_hit_limit if limit is None else limit, settings=settings,
-            reranker=self.reranker,
+            reranker=self.reranker, **kept,
         ))
-        return RetrievalResult(hits, kind, timings)
+        return RetrievalResult(hits, kind, timings, question_vectors=tuple(vectors))
 
     async def lookup(
         self, identifiers: QueryIdentifiers, text: str, *, product: str | None,

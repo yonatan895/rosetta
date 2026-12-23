@@ -375,6 +375,9 @@ class Settings(BaseSettings):
     # text carries that heading's words more strongly (retrieve/query.py word_reader,
     # docs/retrieval.md section 7f).
     retrieve_heading_entries_enabled: bool = False
+    # A question whose vector cannot be had because the embedding endpoint is away is searched by
+    # its words alone, and the answer says so (agent/word_fallback.py, docs/retrieval.md section 7g).
+    word_search_fallback_enabled: bool = False
     # The phrase request's own time limit; on expiry the search is the ordinary one.
     retrieve_name_phrase_timeout_ms: int = Field(default=2000, ge=100, le=10000)
     ingest_text_phrase_index_enabled: bool = False
@@ -447,6 +450,10 @@ class Settings(BaseSettings):
     # Only the first answer_window_hits hits, in the order packing labels them, get a window; the
     # rest keep the walk. At or above the number of hits, every hit; 100 is answer_hit_limit's ceiling.
     answer_window_hits: int = Field(default=8, ge=1, le=100)
+    # Near passages (docs/agent.md#near-passages): of the passages within 8 reading positions of a
+    # hit, those whose stored vector is nearest the question's join the prompt, best first, until
+    # this many tokens are used. 0: off, no read. Needs stored reading_position.
+    answer_near_tokens: int = Field(default=0, ge=0, le=32000)
     # Document front (docs/agent.md#document-front): a question naming exactly one stored document
     # and nothing inside it gets that document's first this-many chunks in reading order beside
     # its hits, in the prompt room those leave. 0: off, no read. Needs stored reading_position.
@@ -687,9 +694,9 @@ class Settings(BaseSettings):
     # Abuse-only body cap; the Pipe valve MAX_BODY_CHARS must carry the same value.
     chat_max_body_chars: int = Field(default=131072, ge=1000, le=1048576)
     chat_max_turns: int = Field(default=10, ge=1, le=200)
-    # Characters kept of each prior chat message; chat_max_body_chars refuses a longer request
-    # first.
-    chat_max_prior_turn_chars: int = Field(default=4000, ge=200, le=200_000)
+    # Characters kept of each prior chat message while the prompt fits the window
+    # (docs/agent.md#earlier-messages); chat_max_body_chars refuses a longer request first.
+    chat_max_prior_turn_chars: int = Field(default=60_000, ge=200, le=200_000)
     # Chat auto-compact (docs/agent.md#chat-auto-compact): the chat is sent whole until an answer's
     # prompt reaches this many tokens, then its older part becomes a summary. 0 = off. It replaces
     # the two caps above and raises the chat's body limit (chat_body_limit).
@@ -774,7 +781,8 @@ class Settings(BaseSettings):
     http_max_connections: int = Field(default=200, ge=10, le=2000)
     http_max_keepalive_connections: int = Field(default=100, ge=5, le=1000)
 
-    # A cold vLLM can take ~10 s to answer the embed ping.
+    # A cold vLLM can take ~10 s to answer the embed ping. With WORD_SEARCH_FALLBACK_ENABLED a
+    # question's own embed call waits no longer than the ping either.
     health_qdrant_timeout_s: float = 5.0
     health_embed_timeout_s: float = 10.0
     # The rerank probe is a real GPU call, so its outcome is cached for the TTL.
@@ -970,6 +978,13 @@ class Settings(BaseSettings):
             raise ValueError(
                 "RESEARCH_MODE_ENABLED requires ANSWER_HIT_LIMIT below RESEARCH_MAX_PACKED_EXCERPTS"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _one_way_to_add_text_around_hits(self) -> Settings:
+        # Restated by scripts/airgap/model_config.py (require_one_text_around_hits).
+        if self.answer_near_tokens and self.answer_window_enabled:
+            raise ValueError("ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED cannot both be on")
         return self
 
     def department_key_entries(self) -> list[tuple[str, str]]:

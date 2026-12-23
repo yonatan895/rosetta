@@ -33,6 +33,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "rrf_weight_sparse_identifier", "rrf_sparse_boost_syntax", "rrf_sparse_boost_table",
     "retrieve_max_chunks_per_page", "retrieve_prefetch_limit", "retrieve_max_chunks_per_doc",
     "retrieve_identifier_fill_enabled", "retrieve_heading_entries_enabled", "retrieve_split_merge",
+    "word_search_fallback_enabled", "health_embed_timeout_s",  # the fallback's wait for the vector
     "answer_hit_limit", "chat_followup_anchor_enabled", "chat_followup_topic_enabled",
     # Rerank.
     "rerank_enabled", "rerank_model", "rerank_endpoint_order", "rerank_candidates",
@@ -42,7 +43,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "answer_select_identifiers_enabled", "answer_select_by_need_enabled", "answer_expand_enabled",
     "answer_expand_budget", "answer_expand_per_hit", "answer_window_enabled",
     "answer_window_per_side", "answer_window_budget", "answer_window_hits",
-    "answer_document_front_chunks",
+    "answer_near_tokens", "answer_document_front_chunks",
     "identifier_lookups_enabled", "identifier_lookups_max",
     "identifier_lookups_packed_excerpts", "read_whole_enabled", "read_whole_token_budget",
     "read_whole_max_documents", "read_whole_max_chunks",
@@ -126,7 +127,7 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
     # Read by a start-up check only; the deadline it admits is counted.
     "tool_research_splunk_paced_check",
     # Health probes.
-    "health_qdrant_timeout_s", "health_embed_timeout_s", "health_rerank_timeout_s",
+    "health_qdrant_timeout_s", "health_rerank_timeout_s",
     "health_rerank_ttl_s",
     # Logs, metrics, traces and the feedback record, written about an answer.
     "llm_model_id", "llm_models", "log_level", "metrics_enabled", "otel_sample_ratio", "otel_export_queue_size",

@@ -3429,6 +3429,113 @@ Nothing is removed from the extension surface.
 - For the GitLab fork: `src/rosetta/site_map.py` runs on the bastion, so it is on the protected list
   (`python3 -I scripts/gap_codeowners.py refresh` after the import).
 
+## 2026-12-23 Answers while the embedding endpoint is away
+
+A question needs the embedding endpoint for the search by meaning. While that endpoint was unavailable, every question failed
+and the agent's pod went out of service.
+
+- **Off by default.** `WORD_SEARCH_FALLBACK_ENABLED` (measured, default false). While it is off, nothing changes.
+- With `true`, such a question is answered from the word search alone. The answer opens with "At least one search for
+  this answer could use only the words of the question, so relevant passages may be missing.", every response carries `word_search_only: true`, and an
+  answer without excerpts does not say that the manuals lack the subject. The pod stays ready, with `embed: false` in
+  `/healthz`. The full search returns by itself, at most 40 s after the endpoint does.
+- An unknown host name, a refused certificate, a wrong key, a wrong vector dimension, too long a question and a Qdrant
+  failure are reported as before.
+- **A wrong port, or `http://` to a TLS port, looks like an endpoint that is away:** the new pod becomes ready and gives limited
+  answers. `airgap:deploy` accepts that; `airgap:smoke` refuses it, because it now also fails when `/healthz` shows
+  `embed: false`. With the key on, run it after each deploy
+  ([which wrong settings are told apart](retrieval.md#word-search-fallback)).
+- **What it costs:** with the key on, a question waits about 10 s for its vector while the endpoint is away, at worst about 31 s
+  (38 s with `HTTP_CONNECT_RETRIES=5`), not 60 s for each attempt. An endpoint that needs more than 10 s to begin its reply
+  gives a word search.
+- To see it: such requests have the outcome `word_search_only` on the panel "Turns that did not end well, by reason".
+- To try it: set the key to `true` and deploy. In a development namespace, make the embedding endpoint unreachable, ask a
+  question and look for the opening line; restore the endpoint, ask again after 40 s, and the line is gone.
+- To go back, take the key out and deploy.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 More of the text around a hit, chosen by the question
+
+The passage a search finds often stands beside the one that completes it: the steps after the overview, the note
+after the table.
+
+- **Off by default.** `ANSWER_NEAR_TOKENS` (measured, 0 to 32000, default 0; `evidence.near_tokens` for one model of a
+  models file). While it is 0, nothing changes.
+- Above 0, of the passages at most 8 places from a hit in the same manual, those closest in meaning to the question are
+  added to the prompt, best first, until that many tokens are used. The hits and their neighbours stay, and each added
+  passage has its own citation. No model call and no new embedding.
+- It cannot be on together with `ANSWER_WINDOW_ENABLED`: validate, deploy and the agent refuse the pair.
+- It needs a generation that stores the reading position; on an older one it adds nothing and says so once in the log.
+  While the embedding endpoint is away it adds nothing.
+- To see it: `near_added` in the response, and `near_passages` with its passages and tokens in the turn record.
+- To try it: set `ANSWER_NEAR_TOKENS=6000`, validate and deploy, and ask a question whose answer goes on past the passage
+  found. To compare it with a higher hit limit and the window on generated questions, name all three in
+  `SITE_EVAL_ARMS` ([deploy](deploy.md#near-passages)).
+- To go back, take the key out and deploy.
+
+## 2026-12-23 A chat keeps its earlier scripts whole, and "fix it" is a request about the code
+
+**A default changes: `CHAT_MAX_PRIOR_TURN_CHARS` is 60000, not 4000.** It is how much of each earlier chat message the
+model is sent. At 4,000 characters a longer script reached the next question without its end, so the model could not correct it
+and often returned it unchanged.
+
+- **To keep the old behaviour** set `CHAT_MAX_PRIOR_TURN_CHARS=4000` in `airgap.env` (or `history.turn_chars: 4000` for one
+  model in `models.yaml`) and deploy. A site that sets the key already keeps its value. With `CHAT_COMPACT_AT_TOKENS` set the key
+  has no effect, as before.
+- No question is refused and no earlier message is left out because of it: when the window has no room, the longest messages are
+  cut first, around their code and with a mark, and never below the 4,000 characters sent before
+  ([the rule](agent.md#earlier-messages)). The request-size limit of 131,072 characters stays.
+- Long chats send longer prompts, so the first word can come later. On a window of 32k or 64k some questions need a few more
+  prompt counts. Search and tool planning are the same.
+
+Two more changes need no key:
+
+- After an answer or a message with a script or program, "fix it", "line 120 gives ASMA044E", "still the same error" or "add error
+  handling" now gets the coding instructions and the higher reasoning effort, as "fix the script" did
+  ([code follow-ups](agent.md#code-follow-ups)). A question about something else does not, and an operator command or a single
+  statement in an answer is no program. Hebrew messages are read this way only
+  with `QUERY_HEBREW_MARKERS_ENABLED=true`. `ANSWER_CODING_MODE_ENABLED=false` turns it off with the rest of coding mode.
+- When such a request is answered with exactly the code of the previous answer, the reader is told "The code below is the same as
+  in the previous answer." In Open WebUI it opens the status above the answer when the answer has ended; a buffered
+  `/v1/chat` response has it as its first line; both carry `same_code: true` ([rule](agent.md#same-code)).
+- To see it: paste a script of more than 4,000 characters, ask for a change near its end, then write "fix it".
+
+## 2026-12-23 A new ingest no longer deletes one that is still running
+
+`airgap:ingest` deleted `job/ingest` before it created its own, also when that Job was still working. A launcher
+that had stopped waiting reported a failure, and running the command again then cost the hours already spent.
+
+- **A Job that has not finished refuses the new run** before any change. The refusal names when the Job started, its last
+  log line, how to watch it, and the one command that replaces it:
+  `sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`. A Job that cannot be read refuses too. A Job that is
+  Complete or Failed is replaced as before. `airgap:pipeline` gets the same refusal from its ingest stage.
+- **The end of the wait is no longer reported as a failed Job.** The launcher says that it stopped waiting, that the Job
+  may still run until its own deadline, and what to do. It exits 124; a Job that failed still gives 1. `airgap:pipeline`
+  ends with the same code; through the task runner, `run-task.sh --exit-code` shows it. A Job that completes at that
+  moment counts as completed.
+- **Without `INGEST_TIMEOUT` the launcher now waits as long as the Job itself may run** (24 hours), not one hour. A value that
+  is set is still obeyed, with one line saying that the Job may run on afterwards. **Take the line `INGEST_TIMEOUT=3600` out of
+  your `airgap.env`:** the example file shipped it as an active setting, so a file copied from it still ends the wait after
+  one hour. The example no longer sets it. Run a long ingest in a session that survives a disconnect.
+- A value that is not a whole number of seconds is now refused before anything changes.
+- **Until this release is installed,** check `oc -n "$NAMESPACE" get job ingest` before you start an ingest again: the
+  releases before it delete the running Job without a word.
+- A script of your own that starts an ingest over a running one on purpose now needs the command above
+  ([replacement](deploy.md#ingest-job-replacement)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 Ingest says which files it left out
+
+Ingest reads `.pdf`, `.md` and, when switched on, `.txt`. Files of any other type were left out without a word.
+
+- One line now counts them by type and names up to five: `"action": "files_left_out"`. A dry run prints it too.
+- To see it after an ingest: `oc -n "$NAMESPACE" logs job/ingest | grep files_left_out`. No line means that none was left out.
+  Word documents and other types become readable through the converters
+  ([adding documents](install_and_ops.md#adding-documents)).
+- The exit code, what is stored and the extraction rules are unchanged: no rebuild.
+
 Nothing is removed from the extension surface.
 
 ## 2026-12-23 Answers survive a deploy, passages survive a failed model, and two wrong settings are refused
@@ -3439,8 +3546,9 @@ Nothing is removed from the extension surface.
   moves ([deploy](deploy.md#agent-shutdown)). The first deploy of this release still cuts answers after 30 s, because the
   old pods keep their old limit.
 - **A slow endpoint no longer takes the agent out of service.** The readiness probe waits 12 s instead of 1 s, and
-  `/healthz` answers within 11 s (`503 health_timeout`). An endpoint that is away still makes the pods unready, and never
-  restarts them ([readiness time](agent.md#readiness-time)).
+  `/healthz` answers within 11 s (`503 health_timeout`). An endpoint that is away still makes the pods unready (an
+  embedding endpoint does not with `WORD_SEARCH_FALLBACK_ENABLED` on), and never restarts them
+  ([readiness time](agent.md#readiness-time)).
 - **When the model fails, the passages stay.** Under the unchanged error text the chat now shows "No answer was completed.
   These passages were found for your question:", the citations and the passages as sources. Live readings are not in it.
   An API client finds them as `supplied_evidence` in the same error frame
