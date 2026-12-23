@@ -88,8 +88,13 @@ if [ "$DEPLOY_RC" -ne 0 ]; then
     echo ">>> STAGE 3/5: CORPUS INGESTION FIRST (PVC: $CORPUS_PVC): the live generation was built under other extraction rules"
     echo "    The current release answers until the Job switches the alias; the deploy follows at once."
     echo "    Going back after the switch: sh scripts/airgap/retire_legacy.sh --rollback --confirm $LEGACY_COLLECTION --to $LIVE_BEFORE, then airgap:deploy from the earlier release's workspace ($REEMBED_RUNBOOK)"
-    sh scripts/airgap/ingest.sh ||
-        die "E_REEMBED_NOT_DEPLOYED: the ingest stage did not end with a completed Job, so the deploy did not run. While job/ingest is not Complete the alias has not moved and the current release keeps answering; if it completes later, run sh scripts/tools/run-task.sh airgap:deploy at once, or, with INGEST_HOLD_BEFORE_SWITCH=true, where it holds instead of switching, the pipeline again without the key ($REEMBED_RUNBOOK)."
+    # The ingest's own exit code goes on (124: it stopped waiting, the Job may still run).
+    INGEST_RC=0
+    sh scripts/airgap/ingest.sh || INGEST_RC=$?
+    if [ "$INGEST_RC" -ne 0 ]; then
+        echo "FAIL: E_REEMBED_NOT_DEPLOYED: the ingest stage did not end with a completed Job, so the deploy did not run. While job/ingest is not Complete the alias has not moved and the current release keeps answering; if it completes later, run sh scripts/tools/run-task.sh airgap:deploy at once, or, with INGEST_HOLD_BEFORE_SWITCH=true, where it holds instead of switching, the pipeline again without the key ($REEMBED_RUNBOOK)." >&2
+        exit "$INGEST_RC"
+    fi
     INGEST_PERFORMED=1
     if [ "$(bool_flag INGEST_HOLD_BEFORE_SWITCH false)" = true ]; then
         echo ""

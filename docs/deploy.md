@@ -1695,10 +1695,19 @@ cannot schedule on one node — proven).
   size `INGEST_WORK_SIZE` for the existing scratch plus about
   `ingest.workers` x the largest PDF at peak (`ingest_max_pdf_bytes` defaults
   to 0, unbounded). A full volume fails only the affected document with
-  `ParseScratchError`; previous runs are deleted before re-apply
-  (Jobs are immutable); completion waits up to `INGEST_TIMEOUT` (default
-  1h) while a background tailer streams pod logs, dumping logs and events
-  on timeout. A Job that has failed for good (its retry spent or its
+  `ParseScratchError`. <a id="ingest-job-replacement"></a>Jobs are immutable, so a
+  finished earlier `job/ingest` (`Complete` or `Failed`) is deleted first, by a delete
+  conditional on the uid of the Job that was judged finished. A Job that has not
+  finished, or cannot be read, refuses the run before any change, naming its start, its
+  last log line and the one way to replace it:
+  `sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`. The other launchers
+  never delete a running Job: `generations.sh` refuses (below), `site_eval.sh` and
+  `rank_sweep.sh` create Jobs under new names. Completion waits up to
+  `INGEST_TIMEOUT` (default
+  1h) while a background tailer streams pod logs. When the wait ends first, the launcher
+  prints logs and events, says that it stopped waiting and that the Job may still run
+  until its own deadline, and exits 124 (a failed Job: 1); `pipeline.sh` ends with the
+  same code. A Job that has failed for good (its retry spent or its
   deadline passed: the `Failed` condition) ends the wait at once with exit 1,
   so `airgap:ingest && airgap:deploy` skips the deploy.
   <a id="ingest-quota-refusal"></a>While it waits, `airgap:ingest` also
@@ -6133,16 +6142,16 @@ alias publication is the only ingest mode (the Job carries no mode switch, the
 chart schema refuses `ingest.aliasPublish`, and the values mapper refuses any
 non-empty `INGEST_ALIAS_PUBLISH`, a retired key), and the shared ingest-work progress path is fixed so one authorized
 publisher at a time is enforceable (host-local target lock, no distributed
-lock claim). Replacing the immutable Job waits for foreground deletion of its
+lock claim). Replacing the immutable Job waits (up to 300 s) for foreground deletion of its
 prior pods before applying the replacement; a deletion failure aborts the
-launcher. The scratch PVC and its durable progress remain intact. The log
+launcher, and a Job that has not finished is never replaced without its uid
+([replacement](#ingest-job-replacement)). The scratch PVC and its durable progress remain intact. The log
 overlay follows successive retry pods and stops its owned stream when the Job
 wait returns; Job completion, not log activity, determines success. SIGTERM or
 SIGINT to the launcher terminates and reaps its local wait, poll and log children
 and exits with status 143 or 130. Cancellation does not delete the cluster Job:
-`job/ingest` in the selected namespace may still be running. Inspect/reconcile
-that Job explicitly; the supported replacement launcher still waits for its
-foreground deletion before starting another writer. CI uses
+`job/ingest` in the selected namespace may still be running, and the next launch is
+refused until it has ended. CI uses
 explicit synthetic values, never an attestation bypass. No
 real registry, URL, token or private environment file enters git or the transfer
 artifact.

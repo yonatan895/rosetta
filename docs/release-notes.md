@@ -3454,3 +3454,22 @@ and the agent's pod went out of service.
 - To go back, take the key out and deploy.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 A new ingest no longer deletes one that is still running
+
+`airgap:ingest` deleted `job/ingest` before it created its own, also when that Job was still working. A launcher
+that had stopped waiting reported a failure, and running the command again then cost the hours already spent.
+
+- **A Job that has not finished refuses the new run** before any change. The refusal names when the Job started, its last
+  log line, how to watch it, and the one command that replaces it:
+  `sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`. A Job that cannot be read refuses too. A Job that is
+  Complete or Failed is replaced as before. `airgap:pipeline` gets the same refusal from its ingest stage.
+- **The end of the wait is no longer reported as a failed Job.** The launcher says that it stopped waiting, that the Job
+  may still run until its own deadline, and what to do. It exits 124; a Job that failed still gives 1. `airgap:pipeline`
+  ends with the same code. A Job that completes at that moment counts as completed.
+- **Until this release is installed,** check `oc -n "$NAMESPACE" get job ingest` before you start an ingest again: the
+  releases before it delete the running Job without a word.
+- A script of your own that starts an ingest over a running one on purpose now needs the command above
+  ([replacement](deploy.md#ingest-job-replacement)).
+
+Nothing is removed from the extension surface.

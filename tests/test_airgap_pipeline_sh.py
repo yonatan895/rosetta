@@ -200,9 +200,10 @@ def test_a_rules_change_without_the_operators_word_refuses_before_any_ingest(pip
     assert "the current release keeps answering" in r.stderr
 
 
-def test_a_failed_ingest_skips_the_deploy_and_names_the_state(pipe_tree):
-    r, stages = _rules_change_pipeline(pipe_tree, ingest_exit=1)
-    assert r.returncode != 0
+@pytest.mark.parametrize("ingest_exit", [1, 124], ids=["failed", "stopped-waiting"])
+def test_an_ingest_without_a_completed_job_skips_the_deploy_and_names_the_state(pipe_tree, ingest_exit):
+    r, stages = _rules_change_pipeline(pipe_tree, ingest_exit=ingest_exit)
+    assert r.returncode == ingest_exit
     assert stages == ["validate", "load", "deploy-refused", "ingest"]
     assert "E_REEMBED_NOT_DEPLOYED" in r.stderr and "keeps answering" in r.stderr
 

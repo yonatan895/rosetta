@@ -1055,12 +1055,19 @@ Once the manual PDF corpus PVC is provisioned and populated:
 # Launch one-shot ingest Job against corpus PVC. The launcher waits INGEST_TIMEOUT
 # (default 3600 s), then exits 1 while the Job runs on (deadline 86400 s): for a
 # corpus that takes longer, set INGEST_TIMEOUT=86400 in airgap.env first.
-# A new airgap:ingest (or airgap:pipeline with CORPUS_PVC) deletes a job/ingest
-# that is still running before it starts its own: after the launcher exits on its
-# wait, follow the Job below and launch again only once
-# `oc -n "$NAMESPACE" get job ingest` shows it Complete or Failed.
 sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=mainframe-manuals-pvc
 ```
+
+<a id="ingest-still-running"></a>
+**The launcher stopped, the Job did not.** `stopped waiting: job/ingest ... has not
+finished` means that only the launcher gave up; the Job works on. Follow it below and
+do not start another. A second `airgap:ingest` (or `airgap:pipeline` with
+`CORPUS_PVC`) is refused while the Job runs and says when it started, its last log
+line and how to watch it; once `oc -n "$NAMESPACE" get job ingest` shows it Complete
+or Failed, the next run replaces it as usual. To stop a running Job on purpose and
+start a new one, run the command the refusal prints
+(`sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`): the uid is that
+one Job's, so the same command from the shell history never stops a later one.
 
 Monitor ingest progress:
 ```bash
@@ -1860,7 +1867,7 @@ run again. Do this only after that refusal (`publish state records staging …
 for different inputs`): a rerun with unchanged inputs resumes the recorded build,
 and a held build is lost with its file ([upgrade](#upgrade-across-a-rules-change)).
 The file is on the `ingest-work` claim (the Job's `/work`), which is
-ReadWriteOnce: delete `job/ingest`, start a pod that mounts `ingest-work`,
+ReadWriteOnce: delete `job/ingest` (Complete or Failed, never a running one), start a pod that mounts `ingest-work`,
 remove `publish-<alias>.json` from that mount, delete the pod and run the
 ingest again. The abandoned staging collection stays: `generations.sh list`
 shows it as `NOT_MANAGED` (a reason such as `NO_RECEIPT`), no command of this release
@@ -3401,7 +3408,7 @@ earlier release refuses the state file with `unrecognized publish state`; a held
 candidate is past its index build and does not block it.
 
 **Recover after a refused run.** Remove the recorded build: delete
-`job/ingest`, start a pod that mounts the `ingest-work` claim, delete
+`job/ingest` (once it is Failed), start a pod that mounts the `ingest-work` claim, delete
 `publish-<alias>.json` from it, delete the pod
 ([adding documents](#adding-documents) has the same steps), then run again with
 the files and keys you want. The refused staging stays: Check G lists it as
