@@ -4052,7 +4052,10 @@ release value or script output changes, whatever the keys below hold.
   `unavailable`, stated in the answer's read list as "the z/OS JES interface is unavailable":
   take the tools off `TOOL_RESEARCH_TOOLS` until the z/OS team enables the JES interface for the
   id. `zos.jes_spool_mapping` reports whether the id the listing gives `JESMSGLG` holds the job
-  log on this server; when it does not, keep `jes_spool_read` off.
+  log on this server; when it does not, keep `jes_spool_read` off. Its `job_id_form` (`JOB+5`,
+  `J+7`) and `completion_form` (`code`, `text`, `none`, `not_understood`) say how this server writes that
+  job's row. [What a job list leaves out](agent.md#zos-job-list) is said in it. The server's own limit on
+  one list (`JESENTRYLIMIT`, 200 entries unless the z/OS team changed it) is theirs to raise.
 - **Before turning it on.** Each tool is switched on only after its qualification receipt
   (ADR-0017 D8), and a change of `TOOL_RESEARCH_PLAN_EFFORT` needs a new one
   ([planning effort](#tool-research-plan-effort)): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>` (Task entry:
@@ -4380,7 +4383,8 @@ bridge and the security product decide each read. It is the main source of names
 takes its place. When a model asks for the library a manual names (`SYS1.<KIND>`, or a name you list under the kind's
 `manual_names`), the site's own is read instead, and the answer says so. A library that one of your own procedures
 names is read as asked. If a question names no system, the last one the user named in that chat is meant, else your
-`default_system`; without one the answer asks. Under the reads the answer says of which system the names
+`default_system`; without one the answer asks. At most three systems and six kinds are
+shown for one question, and the text says how many more fit. Under the reads the answer says of which system the names
 from the file are, and when that is the default. A system the file does not have is seen there: check that line. A library that was read or listed
 since the bridge started does not count against the limit on refused names, until three members in a row were
 not given from it, so a search through your usual libraries is safe. To let a turn try three libraries, set `TOOL_RESEARCH_MAX_ZOS_CALLS=3` or more (2 by default).
@@ -5473,22 +5477,23 @@ the bridge keeps no limit and no request, answer or log line changes.
   stream and the extra commands of a name form `auto` included (they run on
   the call's own session).
 - **The wait.** A call that finds no slot waits in the bridge, in the order
-  calls reach the cap, until `MCP_FTP_TIMEOUT_S` (15 s) after its request
+  calls reach the cap, until `MCP_FTP_TIMEOUT_S` (15 s, or a longer `ZOWE_MCP_TIMEOUT_S`) after its request
   arrived. Time queued for a worker thread counts, and the wait for the logon
   slot (D9) takes what is left of the same deadline, so a call opens its
   connection within one FTP timeout of arriving or not at all. A call out of
   time opens nothing and is answered `timeout`, the code of a slow FTP step.
-  At the shipped timeouts (`ZOWE_MCP_TIMEOUT_S` and the FTP timeout both
-  15 s) the agent's own client mostly gives up at the same instant, before it
+  Unless the FTP timeout is set by hand, both equal `ZOWE_MCP_TIMEOUT_S`, so
+  the agent's own client mostly gives up at the same instant, before it
   reads that answer, and records `timeout` too: whichever ends first, the turn
   states that the z/OS bridge timed out. So does a call the bridge's
   [call deadline](#zos-call-deadline) ends. A bridge the agent cannot connect to is
   `upstream_error` ("the z/OS bridge call failed"). Once a call has its session, each
-  step (connect, each reply, each data read, `QUIT`) waits up to the FTP
-  timeout, and the whole call ends at its call deadline; the spool stream has
+  step (connect, each reply, each data read) waits up to the FTP
+  timeout, and the whole call ends at its call deadline; `QUIT`, and the `ABOR` of a read
+  stopped at a cap, have 1 s in all each (`ftp_backend.QUIT_WAIT_S`), and the spool stream has
   shorter totals of its own (`MCP_FTP_SPOOL_STREAM_MAX_S`,
   `MCP_FTP_SPOOL_STREAM_MAX_BYTES`). A server that stops answering in a
-  transfer keeps a slot for up to two FTP timeouts after its last byte (the
+  transfer keeps a slot for up to one FTP timeout and a second after its last byte (the
   data wait, then the `QUIT` wait) or until the call deadline, whichever
   comes first; one that keeps sending a byte now and then keeps it until the
   call deadline (in its logon's `PASS` reply, until one FTP timeout after the
@@ -5547,12 +5552,16 @@ with reads on: the agent's default 15 s when the tunable is unset), so the agent
 wait and the bridge's deadline cannot differ. A bridge started without the value
 (by hand, the probes) applies no total deadline: it cannot know how long its
 caller waits, and a deadline shorter than that wait would cut calls the caller
-still waits for. Each FTP step still waits up to `MCP_FTP_TIMEOUT_S`; a
+still waits for. The waits inside a call follow the value (`bridge.ftp_waits`): one FTP step
+may take all of it, and the reading of one job log 8/15 of it, so 15 s and 8 s at the default and
+60 s and 32 s at 60; `MCP_FTP_TIMEOUT_S` and `MCP_FTP_SPOOL_STREAM_MAX_S` in the bridge's environment
+go first. Raise the key when long job logs come back without their end. A
 server that keeps sending a byte now and then restarts those waits, never the
 deadline. When it passes, the bridge shuts down the call's control connection and
 the data connection of its transfer (a read blocked on either ends at once),
 closes the session, gives its slot back under the cap and answers `timeout`
-("FTP operation timed out"), whatever the cut reads returned. The agent has
+("FTP operation timed out"), whatever the cut reads returned. A result that was complete
+before it is kept: the close that follows can neither replace it nor hold it back for more than a second. The agent has
 stopped waiting by then (its wait started before the request reached the
 bridge), so it misses no answer it could still have read; either way it records
 `timeout`, as above. The cut does
@@ -5567,9 +5576,11 @@ learns only from a listing it read (see name forms). A connection attempt under 
 not cut: it ends within its own wait and logs on to nothing. A stdio bridge
 started with the value runs each call under it from when it reads the call;
 `--probe` and `--site-probe` have none. After every call, whatever ended it, the bridge closes
-the FTP control connection itself once `QUIT` was tried, answered or not. A bridge
+the FTP control connection itself once `QUIT` was tried, answered or not (the log then says `mcp bridge: FTP
+session closed without an answer to QUIT`). A read stopped at a cap sends `ABOR` first; when that gets no answer
+the connection is closed without a `QUIT` (the line then ends in `ABOR`) and the cut result is still returned. A bridge
 given a value at or below its spool stream total (`MCP_FTP_SPOOL_STREAM_MAX_S`,
-8 s) refuses to start with `call_timeout_s must be above spool_stream_max_s`
+at least 8 s unless set) refuses to start with `call_timeout_s must be above spool_stream_max_s`
 (only a value set by hand can be that low: the chart renders 15 s or more).
 
 <a id="zos-source-address"></a>

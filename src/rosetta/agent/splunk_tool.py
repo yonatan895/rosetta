@@ -25,6 +25,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from importlib import resources
+from types import MappingProxyType
 from typing import Any, ClassVar, Final
 
 from rosetta.agent.prompt_frames import (
@@ -68,6 +69,15 @@ GATEWAY_STEP_ENDS_LINE: Final = (
     "failed: the site's SMF names or the SMF feed may need a check."
 )
 NO_STEP_ENDS: Final = "no_step_ends"
+# Its line when that could not be checked (gateways/smf.py STEP_ENDS_UNCHECKED_LINE).
+GATEWAY_STEP_ENDS_UNCHECKED_LINE: Final = (
+    "It could not be checked whether the last day holds any step end, so this does not show that nothing ran or "
+    "failed."
+)
+STEP_ENDS_UNCHECKED: Final = "step_ends_unchecked"
+# The gateway's closing lines of an empty search for step ends, by the code each one has here.
+STEP_ENDS_LINES: Final[Mapping[str, str]] = MappingProxyType({
+    NO_STEP_ENDS: GATEWAY_STEP_ENDS_LINE, STEP_ENDS_UNCHECKED: GATEWAY_STEP_ENDS_UNCHECKED_LINE})
 
 SYSTEM_PROMPT_SPLUNK_EXTENSION: Final = (
     "\nSplunk Observation Protocol (this request includes rows read from the site's Splunk SMF "
@@ -632,10 +642,10 @@ class SplunkObservation(SourceResult):
         return " ".join(line for line in (lag, SITE_COUNT_LINE if self.counted else "") if line)
 
     def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
-        """Also not whole: a search of a site with no step end at all, one that counts indexed
+        """Also not whole: a search of a site with no step end at all or none checked for, one that counts indexed
         fields only, one over data set use (its `limits`), and one whose window can end inside its
         data's lag."""
-        if self.has_content and (self.code == NO_STEP_ENDS or self.counted or self.limits is not None):
+        if self.has_content and (self.code in STEP_ENDS_LINES or self.counted or self.limits is not None):
             return SourceResult.shortfall(self, omitted_chars) or "no_proof"
         return SourceResult.shortfall(self, omitted_chars) or (
             "late_data" if self.has_content and self.lag_s is not None else None)
@@ -682,10 +692,11 @@ class SplunkObservation(SourceResult):
         lag = f" {self.lag_line}" if self.lag_line else ""
         if self.has_content:
             if self.received == 0:
+                step_ends = STEP_ENDS_LINES.get(self.code or "")
                 return (
                     f"{SPLUNK_OBSERVATION_MARKER} {self.target}: searched Splunk over {window}{when}, "
                     f"outcome: {outcome}: not seen in the window."
-                    f"{f' {GATEWAY_STEP_ENDS_LINE}' if self.code == NO_STEP_ENDS else ''}{lag}"
+                    f"{f' {step_ends}' if step_ends else ''}{lag}"
                 )
             shown = self.shown_rows(omitted_chars)
             count = str(shown) if shown == self.received else f"{shown} of {self.received} received"
@@ -752,7 +763,7 @@ def observation_from_result(
     if not isinstance(rows, list):
         return failed(target, days, "upstream_error", acquired)
     capped = bool(body.get("truncated")) or after.endswith(GATEWAY_ROW_CAP_LINE)
-    no_step_ends = not rows and after.endswith(GATEWAY_STEP_ENDS_LINE)
+    step_ends = None if rows else next((code for code, line in STEP_ENDS_LINES.items() if after.endswith(line)), None)
     lines: list[str] = []
     used = 0
     for row in rows[:MAX_ROWS]:
@@ -765,12 +776,12 @@ def observation_from_result(
     cut = capped or len(lines) < len(rows)
     if not rows:
         shown = f"No rows: not seen in the window ({site_window(target) if site else window_text(days)})."
-        shown += f" {GATEWAY_STEP_ENDS_LINE}" if no_step_ends else ""
+        shown += f" {STEP_ENDS_LINES[step_ends]}" if step_ends else ""
     else:
         shown = "\n".join([*lines, *([ROWS_CUT_MARKER] if cut else [])])
     return SplunkObservation(
         target=shown_target(target), days=days, outcome="truncated" if cut else "complete",
-        code="row_cap" if cut else NO_STEP_ENDS if no_step_ends else None, acquired_at=acquired, body=shown,
+        code="row_cap" if cut else step_ends, acquired_at=acquired, body=shown,
         byte_count=len(shown.encode("utf-8")), rows=len(lines), received=len(rows),
         window=site_window(target) if site else None, lag_s=lag_s if site else None,
         counted=counted and site,

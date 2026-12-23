@@ -172,6 +172,14 @@
      `JESMSGLG` and `JESYSMSG` only — `JESJCL`, `SYSPRINT` and `SYSOUT` are
      excluded to preserve E3 sensitivity and avoid hitting the 256 KiB cap.
      Any off-allowlist job, prefix or DD is `denied` with no `RETR`.
+     *Proposed 2026-12-23, pending the maintainer:* a job id is `JOB` and five
+     digits or `J` and seven, as the z/OS 2.2 and 3.2 manuals give it (JES2 and
+     JES3 choose by the number, JES2 for all jobs of a complex at once), compared
+     by number; six or seven digits after `JOB` are sent in the second form.
+     Known completions are `RC=` and `ABEND=` with a code, `JCL ERROR`,
+     `SYS FAIL`, `-DUP-` and `-HELD-`; other text is shown as listed, in safe
+     characters. What a list leaves out (rows of other kinds, unread lines, the
+     server's own `JESENTRYLIMIT`) is counted, said, and makes the result a part.
      *Proposed 2026-12-20, pending the maintainer:* `jes_spool_read` may
      name `ddname` (`JESMSGLG` or `JESYSMSG`) instead of `spool_id`,
      exactly one of the two. The bridge then reads the lowest spool id its
@@ -381,8 +389,8 @@
      screening pairs them and no value whose key fell in the gap survives.
      Whole lines are trimmed last.
      `MCP_FTP_SPOOL_STREAM_MAX_BYTES`
-     (16 MiB) and `MCP_FTP_SPOOL_STREAM_MAX_S` (8 s, below the agent's default
-     15 s call timeout) stop a longer stream, which returns the head with a
+     (16 MiB) and `MCP_FTP_SPOOL_STREAM_MAX_S` (8 s at the agent's default
+     15 s call timeout, the same share of a longer one) stop a longer stream, which returns the head with a
      stop marker; a `LIST` BYTE-COUNT above the byte ceiling reads the head
      only. `dataset_read` and `job_status` stay head-only.
    - *(2026-11-22 amendment.)* Open private key at a job-log gap:
@@ -513,7 +521,8 @@
        printable ASCII);
      - `zos.jes_interface_level2`: the `LIST` header; `zos.jes_spool_mapping`:
        the listed `JESMSGLG` id returns a job log banner, not another DD's
-       records (APAR PI98636).
+       records (APAR PI98636); it names the form of the listed job id and of the
+       completion, in closed words.
 
      Still a site check, judged from the receipt or by hand: the unit of the
      JES `LIST` BYTE-COUNT column (`zos.jes_spool_mapping` records
