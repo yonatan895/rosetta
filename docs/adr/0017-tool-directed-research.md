@@ -1934,7 +1934,7 @@ compared with one with it off before any default decision.
    The signature covers the route, the audit tag, the exact body, a time and a nonce.
 3. **Deny is the default.** No statement, an unproven one, a failed table read, two groups of one
    name or a list too long to send all give no groups, with a fixed cause in the agent's log.
-4. **One resolver.** Consumers read `request.state.user_groups`. The user's own verified token
+4. **One resolver.** Consumers read the groups of the turn's facts (`TurnFacts.groups`). The user's own verified token
    (T9) replaces what fills it, and changes no consumer.
 
 ### The rejection's reasons, answered

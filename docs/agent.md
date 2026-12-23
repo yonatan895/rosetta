@@ -1776,7 +1776,7 @@ no file or one model nothing here applies.
   out a model that answers.
 - **The key.** A model must be in the file and allowed by the key of the call. The credential is an
   argument of each model call and prompt count (`ports.ModelCredential`), decided in one place,
-  `model_credential` in `agent/app.py`; today it is the agent's own key.
+  `model_credential` in `agent/app.py`: the caller's key ([caller's key](#caller-model-keys)) or the agent's own.
 - **Which settings plain search uses.** `/v1/search` calls no model and uses the first model's
   `evidence.per_manual`.
 - **What grows with the number of models.** In each replica one HTTP client with its connections and one
@@ -2968,7 +2968,7 @@ action parser, validation, planning prompt, loop, ledger),
 `live_state` (name grammar `exact_dataset_name`, the audited read
 `read_named_dataset`, the observation frame, the audit record),
 `answer_research.screen_followup_query` (the user-query screens of a manuals
-search, ADR-0013 D3), `live_state.tool_research_entry_tag` (the mode's secret and
+search, ADR-0013 D3), `live_state.entry_tag` (the mode's secret and
 tag), `app.require_tool_research` (entry), `app._mode_catalogue` (the tools an
 admitted turn may use),
 `app._start_tool_catalogue` (catalogue), `app._attach_tool_research` (the
@@ -2991,7 +2991,7 @@ included.
 
 | Step | Rule |
 |---|---|
-| Entry (D1, D4, D6) | `tool_research` on `/v1/chat` and `/v1/chat/completions` only. Checked in this order before retrieval or any model call: (1) mode on, `live_state.tool_research_entry_tag` returns a tag (exactly one `X-Zos-Pipe-Secret` equal to `tool_research_entry_secret` and exactly one well-formed `X-Zos-Audit-Tag`: the z/OS read's header pair, compared as the read's secret is, with z/OS reads on or off; none while the Setting is unset or unusable), and the mode's catalogue is not empty, else `422 tool_research_disabled` for any boolean value. A request that carries the field is compared with the mode's secret and no other: `live_state.docs_read_tag`, the ordinary read's unchanged gate, is never asked about it, so the z/OS read's secret on such a request is refused as a wrong one is. The mode's catalogue (`app._mode_catalogue`) is the start-up catalogue, with its z/OS tools only while `ZOWE_MCP_ENABLED` is on, and with the live tools of the sources the user may use ([which live tools](#tool-groups)); a user left with no live tool gets an ordinary documentation turn with a fixed first line, not a refusal. The mode's secret admits the request, and a z/OS read in the admitted turn needs no second secret: step 0 and every model-named read are made while `dataset_read` is in that catalogue, under the turn's tag, and never otherwise (with `manuals_search` alone listed a turn makes no step 0, with z/OS reads on or off; this rule is the build's, pending the maintainer's approval, ADR-0017 D4). What keeps such a read behind the z/OS read's guards is the deployment: start-up refuses `dataset_read` without `ZOWE_MCP_ENABLED`, and validate, deploy and the chart refuse it without z/OS reads and every guard of them ([deploy](deploy.md#owui-tool-research)). So revoking `ZOWE_MCP_PIPE_SECRET` stops the ordinary read and not a read in the mode; switching z/OS reads off stops both, and `dataset_read` off the tool list stops the read in the mode. A z/OS tool outside the catalogue is not in the planning prompt, and naming it ends the loop as an unknown tool; (2) `false` is an ordinary turn, which plans no z/OS read (its secret is the mode's, not the read's; that an explicit `false` is compared with the mode's secret is the build's rule, pending the maintainer's approval, ADR-0017 D4); (3) with `research_mode: true`, `422 research_modes_exclusive`; (4) `stream` not true, `422 tool_research_stream_only`. `/v1/answer` and the console have no field |
+| Entry (D1, D4, D6) | `tool_research` on `/v1/chat` and `/v1/chat/completions` only. Checked in this order before retrieval or any model call: (1) mode on, `live_state.entry_tag` returns a tag for `tool_research` (exactly one `X-Zos-Pipe-Secret` equal to `tool_research_entry_secret` and exactly one well-formed `X-Zos-Audit-Tag`: the z/OS read's header pair, compared as the read's secret is, with z/OS reads on or off; none while the Setting is unset or unusable), and the mode's catalogue is not empty, else `422 tool_research_disabled` for any boolean value. A request that carries the field is compared with the mode's secret and no other: the ordinary read's gate (`zos_read`, the same function) is never asked about it, so the z/OS read's secret on such a request is refused as a wrong one is. The mode's catalogue (`app._mode_catalogue`) is the start-up catalogue, with its z/OS tools only while `ZOWE_MCP_ENABLED` is on, and with the live tools of the sources the user may use ([which live tools](#tool-groups)); a user left with no live tool gets an ordinary documentation turn with a fixed first line, not a refusal. The mode's secret admits the request, and a z/OS read in the admitted turn needs no second secret: step 0 and every model-named read are made while `dataset_read` is in that catalogue, under the turn's tag, and never otherwise (with `manuals_search` alone listed a turn makes no step 0, with z/OS reads on or off; this rule is the build's, pending the maintainer's approval, ADR-0017 D4). What keeps such a read behind the z/OS read's guards is the deployment: start-up refuses `dataset_read` without `ZOWE_MCP_ENABLED`, and validate, deploy and the chart refuse it without z/OS reads and every guard of them ([deploy](deploy.md#owui-tool-research)). So revoking `ZOWE_MCP_PIPE_SECRET` stops the ordinary read and not a read in the mode; switching z/OS reads off stops both, and `dataset_read` off the tool list stops the read in the mode. A z/OS tool outside the catalogue is not in the planning prompt, and naming it ends the loop as an unknown tool; (2) `false` is an ordinary turn, which plans no z/OS read (its secret is the mode's, not the read's; that an explicit `false` is compared with the mode's secret is the build's rule, pending the maintainer's approval, ADR-0017 D4); (3) with `research_mode: true`, `422 research_modes_exclusive`; (4) `stream` not true, `422 tool_research_stream_only`. `/v1/answer` and the console have no field |
 | Start-up (D2, D3, D10) | `TOOL_RESEARCH_TOOLS` may name only tools of the source table (`config.TOOL_RESEARCH_TOOL_NAMES`: `dataset_read`, `manuals_search`, `splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status`, `jes_spool_read`) that the qualification command has scenarios for (`config.TOOL_RESEARCH_QUALIFIED_TOOLS`), needs `TOOL_RESEARCH_ENABLED`, the z/OS tools (`dataset_read`, `member_list`, `job_status`, `jes_spool_read`) need `ZOWE_MCP_ENABLED`, and `splunk_search` needs `tool_research_splunk_url` (http or https) and `tool_research_splunk_secret` (at least 32 of A-Z a-z 0-9 _ -), and `read_file` or `read_job_log` need `tool_research_gitlab_url` and `tool_research_gitlab_secret` under the same rule; otherwise start-up is refused. Each of these guards, and the paced-check rule (D6), is its source's (`config.TOOL_RESEARCH_TOOL_SOURCES`), so it holds for every tool of that source; the deploy mapper's guards and its caller-path rule are per source too, the chart's name tools, and tests check every tool of the table against each of them and against the qualification oracle's ledger marks. With a GitLab read listed the agent reads the GitLab gateway's `tools/list` once in lifespan as its own caller; a listed GitLab tool the gateway does not list for the agent (or an unreadable list) leaves the catalogue empty, which refuses the mode (a fixed code logged only). With `splunk_search` listed the agent reads the gateway's `tools/list` once in lifespan as its own caller; the templates it lists (the SMF templates and any site template marked for it) are the ones offered, and none (unreadable, or no site names set) leaves the catalogue empty, which refuses the mode (counts and a fixed code logged only). Enabling also requires `request_deadline_s > 0` and `tool_research_stage_budget_s + tool_research_answer_reserve_s < the operation deadline` (252 s at the defaults, whatever tools are listed): `tool_research_deadline_s` when it is set (D6), else `request_deadline_s`. No tool timeout is in the sum (`zowe_mcp_timeout_s` for `dataset_read`; one search's `embed_timeout_s + qdrant_timeout_s`, plus the timeouts of its rerank requests with rerank on, for `manuals_search`): the wait for a call is cut at the answer reserve at run time (the reserve row below), so a call slower than the time left before the reserve shortens the investigation and is stated as not finished, and it never takes the answer's time. At the defaults that time is 37 s from handler entry with a 270 s deadline and 66 s with 299 s, the first retrieval and step 0 included; with `splunk_search` listed the deadline is above 300 s (D6), so 68 s at 301 s. The rule is ADR-0017 D2's, decided 2026-12-08. `tool_research_deadline_s` is refused at 300 s or more (`config.TOOL_RESEARCH_DEADLINE_CEILING_S`, exclusive, the same error as a plain bound), so it stays below the route timeout, until `tool_research_splunk_paced_check` is true: then at 3600 s or more (`TOOL_RESEARCH_DEADLINE_LIFTED_CEILING_S`, the route timeout's own ceiling; validate, deploy and the chart hold it below the route itself, [paced lift](#tool-research-paced-lift)). The catalogue is fixed in lifespan until restart: the operator's list when the bridge's `tools/list` registers every z/OS name on it, else empty (list unreadable, a listed z/OS tool not registered, no bridge), which refuses the mode and logs counts only. While the catalogue is empty with a tool listed, the start-up line `tool_research_catalogue` adds `reason`, one fixed word of `answer_tools.CATALOGUE_EMPTY_REASONS`, the first that applies of `unknown_tool`, `bridge_tools_unreadable` (no bridge, or its list unreadable), `zos_tool_not_registered`, `no_splunk_template` and `gitlab_tool_not_listed` (also when the gateway's list is unread); an offered catalogue, or the mode with nothing listed, logs the two counts alone, as before, and no line names a tool or a value. Validate, deploy and the chart refuse a listed z/OS tool the bridge's enabled list does not name, so `zos_tool_not_registered` marks a deployment made outside them. A tool the bridge registers and the operator does not list is not offered. The client's closed list (`zowe_mcp.ALLOWLIST`) is the bridge's whole registry, the four reads and `member_list` (a test pins the two equal), so a bridge that registers any part of it, the listing included, starts the agent with no `zowe_mcp_unreachable` line whatever the operator lists; a tool outside it is reported by that line and never called. `manuals_search` is the agent's own retrieval: it needs the operator's listing and no registration, and nothing of the z/OS read. With `manuals_search` the only tool listed a turn runs with `ZOWE_MCP_ENABLED` off and no bridge: no z/OS Setting but that switch is read (every Docs turn reads it), no bridge call is made, and step 0 does not run. The catalogue is never `zowe_mcp.ALLOWLIST` |
 | Candidate selection and research mode (D1) | On a tool turn candidate selection bypasses with `rag.select_reason="tool_research"` and makes no call; the ADR-0013 stage does not run |
 | Step 0 (D1) | The [Docs-path read](#source-observations) from the user's own text: same target, bridge call, audit line and frame. It counts as the first z/OS call (also when it was refused without a call) and is not a planning call. It runs before the stage budget starts and is bounded by the answer reserve (below). Like the Docs-path read it needs retrieved excerpts, except while `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` is on with a source tool in the catalogue (`answer_tools.without_excerpts`; D1 as proposed 2026-12-16, below) |
@@ -3657,6 +3657,36 @@ Assumptions still to prove on the pinned image: `httpx` ships in it,
 and v0.13.4 passes `__task__`/`__metadata__` and renders `source` and `status`
 events as documented.
 
+<a id="turn-facts"></a>
+## The facts of a turn
+
+**Decision owner:** `TurnFacts` in `agent/app.py`. **Evidence:** the turn tests in
+[telemetry privacy](../tests/test_telemetry_privacy.py).
+
+What the entry checks decide about an answered turn is one frozen object, made once and handed on as
+an argument. No fact has a default and none can be changed, so a check that has not run, or a
+misspelled fact, is an error in mypy and at run time, never a silent "no". No key is in it; the
+groups, the audit tag, the question and the model's settings are left out of its text form.
+
+| Fact | Established by |
+|---|---|
+| `model` | `_choose_model`: the id is served (`model_not_served`), and the model's own slot is held |
+| `groups` | `_user_groups`: the [signed statement](#user-groups), checked against the exact body while it is read. Empty on `/v1/answer` |
+| `key_class` | `model_credential` through [the caller's key](#caller-model-keys): whose key the turn's calls carry, after `_require_reasoning_model` |
+| `build` | `serving_settings`: the serving gate held for this corpus build |
+| `question` | the turn's validation: the user's own text, for the feedback record alone |
+| `chat` | `_chat_mark`: what the caller stated of the [chat](#temporary-chats); `None` on `/v1/answer` |
+| `observed_before` | `_observed_before`: a source reading carried in the chat's history or summary |
+| `tools` | `require_tool_research`: the audit tag of the one gate asked (`live_state.entry_tag`), whether the tool-research stage runs, and the tools the user may use in it |
+
+Before the checks have run there is no turn to use: `_answer_response` and `_chat_response` are the
+only code that makes one, each after its route's model, mode, key and serving-gate checks, and
+everything that reads a source, answers or records takes it as an argument. Only the bound on the text
+to embed is checked after it. A test drives the refusals and finds that none made a turn. Python cannot forbid another caller of the constructor;
+a new one is a change of this boundary. A state of play makes none: it retrieves, reads and records
+nothing. The facts permit no source by themselves: `_permitted` still asks the user's groups where a
+source is called. What a turn does later (a source was read, a stage's counts) is on `_RequestSpan`.
+
 <a id="user-groups"></a>
 ## User groups
 
@@ -3665,9 +3695,8 @@ docs Pipe states the user's groups"). **Decision owner:** `src/rosetta/agent/use
 the Pipe's side is `_group_headers` in `docs_pipe.py`. **Evidence:** the group tests in
 [the cross-process contracts](../tests/test_cross_process_contracts.py).
 
-Which Open WebUI groups is the user behind this request in? A consumer reads
-`request.state.user_groups` of a `/v1/chat*` request: `names`, empty unless proven, and `cause`. It is
-false in a condition while it holds no name.
+Which Open WebUI groups is the user behind this request in? A consumer reads `groups` of the
+[turn's facts](#turn-facts): the names, empty unless proven. The cause is logged only.
 The statement permits nothing by itself, and every other route and client has no groups.
 
 - **On** when the chart value `groupStatement.secretName` names a Secret with the data key
@@ -4013,8 +4042,8 @@ trap queries stay on the manuals path.
   `HttpZoweMCP` maps `isError` responses to fixed messages and stable codes only
   (never echoing upstream text).
 - **Feedback suppression (ADR-0012 Option 7A):** `_record_feedback` in
-  `agent/app.py` suppresses recording whenever `request.state.feedback_suppressed`
-  is set, any message in chat history carries `ZOS_OBSERVATION_MARKER`
+  `agent/app.py` suppresses recording whenever the turn read a source
+  (`_feedback_suppressed`), any message in chat history carries `ZOS_OBSERVATION_MARKER`
   (`[z/OS observation]`), or the finalized answer carries that marker, while
   normal manual-only turns continue recording when `FEEDBACK_ENABLED=true`.
   A turn that planned a read sets `feedback_suppressed` whatever its outcome.
@@ -4033,7 +4062,7 @@ trap queries stay on the manuals path.
     only when it carries exactly one `X-Zos-Pipe-Secret` equal to `zowe_mcp_pipe_secret`
     (`ZOWE_MCP_PIPE_SECRET`, the docs Pipe's secret from an operator Secret
     both pods reference) and exactly one well-formed `X-Zos-Audit-Tag`.
-    Owner: `live_state.docs_read_tag`, decided once per request. The compare
+    Owner: `live_state.entry_tag` (`zos_read`), asked once, at entry. The compare
     is `hmac.compare_digest` over the SHA-256 digests of both values. The
     configured value counts only when it is at least 32 of A-Z a-z 0-9 _ -
     after stripping surrounding whitespace; otherwise no request makes the

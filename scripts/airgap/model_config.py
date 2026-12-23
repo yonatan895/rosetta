@@ -1590,7 +1590,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
         # renders switch the mode off and keep the deadline keys.
         return {"splunk": {"pacedCheck": True}} if paced_check else None
     # The mode's own secret and one audit tag are what the agent takes a tool-research request
-    # by (app.require_tool_research, live_state.tool_research_entry_tag), with z/OS reads on or
+    # by (app.require_tool_research, live_state.entry_tag), with z/OS reads on or
     # off. A z/OS tool is the only tool that also needs the read's own switch and guards, and
     # those are all a read in the mode needs: the refusal above is what keeps it behind them.
     if tools:

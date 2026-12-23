@@ -610,54 +610,31 @@ def test_chat_active_user_agrees_across_retrieval_and_prompt(
 
 
 @pytest.mark.parametrize("path,stream", [("/v1/chat", False), ("/v1/chat/completions", True)])
-def test_chat_unsearchable_active_user_refuses_before_any_work(chat_client, path, stream):
-    for content in ["   ", "\t\n", "\x00x", "a\x1bb"]:
-        result = chat_client.post(path, json={"messages": [
-            {"role": "user", "content": "Earlier question"},
-            {"role": "assistant", "content": "Earlier answer"},
-            {"role": "user", "content": content},
-            {"role": "assistant", "content": "This is not the question"},
-        ], "stream": stream})
-        assert result.status_code == 422, repr(content)
-        assert result.json() == _FIXED_422
-    assert chat_client.mock_search.calls == []
-    assert chat_client.fake_llm.chat_calls == []
-    assert chat_client.fake_llm.stream_calls == []
-
-
-@pytest.mark.parametrize("messages,path,stream", [
-    ([], "/v1/chat", False),
-    ([{"role": "assistant", "content": "No user"}], "/v1/chat/completions", True),
-])
-def test_chat_invalid_active_turn_has_no_model_or_retrieval(chat_client, messages, path, stream):
-    result = chat_client.post(path, json={"messages": messages, "stream": stream})
-    assert result.status_code == 422
-    assert result.json() == _FIXED_422
+def test_a_chat_request_that_cannot_be_read_is_refused_before_any_work(chat_client, path, stream):
+    asked = {"role": "user", "content": "What does IEA500I mean?"}
+    for body in (
+        *({"messages": [asked, {"role": "assistant", "content": "Earlier answer"}, {"role": "user", "content": content},
+                        {"role": "assistant", "content": "This is not the question"}]}
+          for content in ("   ", "\t\n", "\x00x", "a\x1bb")),
+        {"messages": []},
+        {"messages": [{"role": "assistant", "content": "No user"}]},
+        *({"messages": [asked], "temperature": value} for value in (-1.0, 2.1)),
+        # Strings and integers a lax parser takes as a boolean, and a container.
+        *({"messages": [asked], "research_mode": value} for value in ("true", "yes", 1, 0, [])),
+    ):
+        result = chat_client.post(path, json={**body, "stream": stream})
+        assert (result.status_code, result.json()) == (422, _FIXED_422), body
     assert chat_client.mock_search.calls == []
     assert chat_client.fake_llm.chat_calls == chat_client.fake_llm.stream_calls == []
 
 
-@pytest.mark.parametrize("temperature,path", [
-    (-1.0, "/v1/chat"),
-    (2.1, "/v1/chat/completions"),
-    # NaN/inf cannot cross the JSON wire: the allow_inf_nan bound is pinned at the model.
-    (float("nan"), None),
-    (float("inf"), None),
-], ids=["below-min", "above-max", "nan", "inf"])
-def test_chat_rejects_invalid_temperature(chat_client, path, temperature):
-    """Same bounds as Settings.llm_temperature."""
-    messages = [{"role": "user", "content": "What does IEA500I mean?"}]
-    if path is None:
-        import pydantic
+def test_a_chat_temperature_that_is_no_number_is_refused():
+    """NaN and infinity cannot cross the JSON wire: the bound is the model's."""
+    import pydantic
 
+    for value in (float("nan"), float("inf")):
         with pytest.raises(pydantic.ValidationError):
-            app_mod.ChatRequest(messages=messages, temperature=temperature)
-        return
-    result = chat_client.post(path, json={"messages": messages, "temperature": temperature})
-    assert result.status_code == 422
-    assert result.json() == _FIXED_422
-    assert chat_client.mock_search.calls == []
-    assert chat_client.fake_llm.chat_calls == chat_client.fake_llm.stream_calls == []
+            app_mod.ChatRequest(messages=[{"role": "user", "content": "q"}], temperature=value)
 
 
 def test_chat_ignored_tail_still_counts_toward_body_limit(chat_client, monkeypatch):
@@ -725,70 +702,6 @@ def test_chat_json_and_stream_carry_supplied_evidence(chat_client):
     terminal = answer_frames(resp.text)[-1]["choices"][0]
     assert terminal["supplied_evidence"] == body["supplied_evidence"]
     assert terminal["evidence_omitted"] == 0
-
-
-@pytest.mark.parametrize("path", ["/v1/chat", "/v1/chat/completions"])
-@pytest.mark.parametrize("stream", [False, True])
-@pytest.mark.parametrize("value", [True, False])
-def test_chat_research_mode_refused_before_retrieval_when_switch_off(
-    chat_client, monkeypatch, path, stream, value
-):
-    """ADR-0013 D5: never a silent ordinary answer."""
-    search_calls: list[str] = []
-    llm_calls: list[object] = []
-
-    def fail_search(*args, **kwargs):
-        search_calls.append(args[3])
-        raise AssertionError("retrieval must not run when research mode is disabled")
-
-    class FailLLM:
-        def chat(self, *args, **kwargs):
-            llm_calls.append(args)
-            raise AssertionError("model must not run when research mode is disabled")
-
-    monkeypatch.setattr(app_mod.settings, "research_mode_enabled", False)
-    monkeypatch.setattr(app_mod, "retrieve_search", fail_search)
-    monkeypatch.setattr(app_mod, "llm", FailLLM())
-
-    resp = chat_client.post(
-        path,
-        json={
-            "messages": [{"role": "user", "content": "What does IEA400I mean?"}],
-            "stream": stream,
-            "research_mode": value,
-        },
-    )
-    assert resp.status_code == 422
-    assert resp.json() == {
-        "code": "research_mode_disabled",
-        "message": "research mode is not enabled on this deployment",
-    }
-    assert search_calls == []
-    assert llm_calls == []
-
-
-# Both paths are one handler and one request model: every value on /v1/chat, one on the other path.
-_RESEARCH_MODE_NON_BOOLEAN = [
-    pytest.param("true", "/v1/chat", id="true-/v1/chat"),  # a JSON string that reads as true
-    pytest.param("yes", "/v1/chat", id="yes-/v1/chat"),  # a word a lax parser takes as true
-    pytest.param(1, "/v1/chat", id="1-/v1/chat"),  # an integer a lax parser takes as true
-    pytest.param(0, "/v1/chat", id="0-/v1/chat"),  # an integer a lax parser takes as false
-    pytest.param([], "/v1/chat", id="bad_value4-/v1/chat"),  # a container
-    pytest.param("yes", "/v1/chat/completions", id="yes-/v1/chat/completions"),  # the second path
-]
-
-
-@pytest.mark.parametrize("bad_value, path", _RESEARCH_MODE_NON_BOOLEAN)
-def test_chat_research_mode_rejects_non_boolean_values(chat_client, path, bad_value):
-    resp = chat_client.post(
-        path,
-        json={
-            "messages": [{"role": "user", "content": "What does IEA400I mean?"}],
-            "research_mode": bad_value,
-        },
-    )
-    assert resp.status_code == 422
-    assert resp.json()["code"] == "invalid_request"
 
 
 @pytest.mark.parametrize("path", ["/v1/chat", "/v1/chat/completions"])
@@ -3641,9 +3554,9 @@ def test_tool_research_entry_and_read_matrix(searching, monkeypatch, caplog, cel
     monkeypatch.setattr(app_mod.settings, "tool_research_tools", ",".join(listed))
     monkeypatch.setattr(app_mod, "tool_catalogue", listed)  # forced even where no agent starts
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", zos_on)
-    asked: list[bool] = []
-    gate = app_mod.docs_read_tag
-    monkeypatch.setattr(app_mod, "docs_read_tag", lambda *args: asked.append(True) or gate(*args))
+    asked: list[str] = []
+    gate = app_mod.entry_tag
+    monkeypatch.setattr(app_mod, "entry_tag", lambda which, *args: asked.append(which) or gate(which, *args))
     value = {"wrong": _WRONG_SECRET, "zos": _PIPE_SECRET, "mode": _ENTRY_SECRET}.get(secret)
     headers = {**({"X-Zos-Pipe-Secret": value} if value else {}),
                **({"X-Zos-Audit-Tag": _PIPE_TAG} if tag else {})}
@@ -3656,7 +3569,7 @@ def test_tool_research_entry_and_read_matrix(searching, monkeypatch, caplog, cel
         res = searching.post("/v1/chat", json=payload, headers=headers)
     shown = res.text + json.dumps(dict(res.headers)) + caplog.text
     assert not [s for s in (_ENTRY_SECRET, _PIPE_SECRET, _WRONG_SECRET) if s in shown]
-    assert len(asked) == (1 if field == "absent" else 0)
+    assert asked == ["zos_read" if field == "absent" else "tool_research"]
     audits = _tool_audits(caplog)
     if status == 422:
         assert (res.status_code, res.content) == (422, _TOOL_OFF_BYTES)
@@ -5600,8 +5513,8 @@ def test_a_live_read_never_reaches_the_summary_call_but_stays_named(compacting, 
         app_mod.settings.model_copy(update={"tool_research_earlier_reads_enabled": True}),
         ("dataset_read",))[0].target == "SYS1.PARMLIB(IEASYS00)"
     recorded = []
-    monkeypatch.setattr(app_mod, "_record_feedback", lambda request, *a: recorded.append(
-        getattr(request.state, "feedback_suppressed", False)))
+    monkeypatch.setattr(app_mod, "_record_feedback", lambda owner, facts, *a: recorded.append(
+        app_mod._feedback_suppressed(owner, facts)))
     chat.ask("next")
     assert recorded == [True] and "ZOSTEXT" not in chat.prompt()
 

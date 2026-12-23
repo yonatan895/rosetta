@@ -1010,9 +1010,9 @@ def test_chat_core_runs_without_the_raw_body_or_parsed_json_on_the_request(env):
     seen: list[tuple[bool, bool]] = []
     real = app_mod._chat_response
 
-    async def spy(req, response, owner):
+    async def spy(req, response, owner, groups):
         seen.append((hasattr(owner.request, "_body"), hasattr(owner.request, "_json")))
-        return await real(req, response, owner)
+        return await real(req, response, owner, groups)
 
     env.setattr(app_mod, "_chat_response", spy)
 

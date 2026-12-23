@@ -503,10 +503,9 @@ def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None
     assert app_source.count("observe_docs_question") == 3  # its import and `_attach_zos_observation`
     assert inspect.getsource(app_mod._attach_zos_observation).count("observe_docs_question") == 2
     # The chat preparation (the local checks and all the remote work before the answer)
-    # attaches no read and names nothing of z/OS but the carried marker's check.
+    # attaches no read and names nothing of z/OS.
     for shared in (app_mod._prepare_chat_local, app_mod._prepare_chat_remote):
-        assert "zos" not in inspect.getsource(shared).replace(
-            "_messages_carry_zos_observation", "")
+        assert "zos" not in inspect.getsource(shared)
 
 
 def test_mock_mode_never_reaches_prod_manifests() -> None:
@@ -642,6 +641,7 @@ def test_option_7a_record_feedback_suppression_on_zos_observation_turns(monkeypa
 
     from rosetta.agent import app as app_mod
     from rosetta.agent.answer import ChatMessage
+    from tests.helpers_groups import turn_facts
 
     submitted: list = []
 
@@ -660,27 +660,22 @@ def test_option_7a_record_feedback_suppression_on_zos_observation_turns(monkeypa
             reasoning_effort="low",
         )
 
-    def _req(request_id: str, *, suppressed: bool = False):
-        state = SimpleNamespace(request_id=request_id, feedback_query="What is LFAREA?", chat_recordable=True)
-        if suppressed:
-            state.feedback_suppressed = True
-        return SimpleNamespace(state=state)
+    def record(request_id: str, output, *, live_read: bool = False, **facts) -> None:
+        owner = SimpleNamespace(request=SimpleNamespace(state=SimpleNamespace(request_id=request_id)),
+                                live_read=live_read)
+        app_mod._record_feedback(owner, turn_facts(**facts), "chat", output, {})
 
-    # 1. Suppressed via request.state.feedback_suppressed (live-fetch turn)
-    app_mod._record_feedback(_req("000000000001", suppressed=True), "chat", _output(), {})
+    # 1. Suppressed: this turn read a source, or the chat carries the reading of an earlier one
+    record("000000000001", _output(), live_read=True)
+    record("000000000001", _output(), observed_before="zos")
+    record("000000000001", _output(), observed_before="other")
     assert submitted == []
 
     # 2. Suppressed when answer carries the fixed z/OS observation citation marker
-    app_mod._record_feedback(
-        _req("000000000002"),
-        "chat",
-        _output(f"Member content shows LFAREA {app_mod.ZOS_OBSERVATION_MARKER}"),
-        {},
-    )
+    record("000000000002", _output(f"Member content shows LFAREA {app_mod.ZOS_OBSERVATION_MARKER}"))
     assert submitted == []
     # ... and the GitLab one, with no GitLab tool listed (the marker rule is always on)
-    app_mod._record_feedback(_req("000000000004"), "chat",
-                             _output(f"The build runs make {gitlab_tool.GITLAB_OBSERVATION_MARKER}"), {})
+    record("000000000004", _output(f"The build runs make {gitlab_tool.GITLAB_OBSERVATION_MARKER}"))
     assert submitted == []
 
     # 3. Prior chat messages carrying the observation marker flag suppression
@@ -697,7 +692,7 @@ def test_option_7a_record_feedback_suppression_on_zos_observation_turns(monkeypa
     assert app_mod._messages_carry_zos_observation(manual_only) is False
 
     # 4. Next ordinary manual-only turn records feedback normally
-    app_mod._record_feedback(_req("000000000003"), "chat", _output(), {})
+    record("000000000003", _output())
     assert len(submitted) == 1
     assert submitted[0].request_id == "000000000003"
 
@@ -1084,7 +1079,7 @@ _TAG = "ab" * 32
 
 
 def _gate(headers: list[tuple[bytes, bytes]], **overrides) -> str | None:
-    return live_state.docs_read_tag(_settings(**{"zowe_mcp_pipe_secret": _SECRET, **overrides}), headers)
+    return live_state.entry_tag("zos_read", _settings(**{"zowe_mcp_pipe_secret": _SECRET, **overrides}), headers)
 
 
 def _pipe(secret: bytes = _SECRET.encode(), tag: bytes = _TAG.encode()) -> list[tuple[bytes, bytes]]:
@@ -1099,9 +1094,9 @@ def test_the_pipe_secret_and_one_tag_open_a_read_and_return_the_tag() -> None:
     assert _gate(_pipe(tag=b"0" * 64)) == "0" * 64
 
 
-@pytest.mark.parametrize("configured", [f"  {_SECRET}\n", f"\t{_SECRET} "])
-def test_surrounding_whitespace_is_not_part_of_the_configured_secret(configured) -> None:
-    assert _gate(_pipe(), zowe_mcp_pipe_secret=configured) == _TAG
+def test_surrounding_whitespace_is_not_part_of_the_configured_secret() -> None:
+    for configured in (f"  {_SECRET}\n", f"\t{_SECRET} "):
+        assert _gate(_pipe(), zowe_mcp_pipe_secret=configured) == _TAG
 
 
 @pytest.mark.parametrize("headers", [
@@ -1176,7 +1171,7 @@ _ENTRY_SECRET = "entry-secret_0123456789-ABCDEFGHIJKLmn"
 
 def _entry_gate(headers: list[tuple[bytes, bytes]], **overrides) -> str | None:
     """The gate on an agent with z/OS reads off, no bridge and no z/OS secret."""
-    return live_state.tool_research_entry_tag(Settings(**{
+    return live_state.entry_tag("tool_research", Settings(**{
         "_env_file": None, "tool_research_enabled": True, "request_deadline_s": 270.0,
         "tool_research_entry_secret": _ENTRY_SECRET, **overrides}), headers)
 
@@ -1295,7 +1290,7 @@ async def test_the_read_target_is_screened_off_the_event_loop(monkeypatch, timeo
 
     from rosetta.agent import app as app_mod
     from rosetta.agent.answer_core import AnswerCoreInput
-    from tests.helpers_groups import GROUP, PROVEN
+    from tests.helpers_groups import GROUP, turn_facts
 
     released = threading.Event()
     waited: list[bool] = []
@@ -1311,13 +1306,12 @@ async def test_the_read_target_is_screened_off_the_event_loop(monkeypatch, timeo
     monkeypatch.setattr(app_mod, "settings", agent_settings, raising=False)
     monkeypatch.setattr(app_mod, "docs_question_target", target)
     monkeypatch.setattr(app_mod, "observe_docs_question", lambda *args, **kwargs: None)
-    request = SimpleNamespace(state=SimpleNamespace(
-        request_id="req-1", zos_history=False, user_groups=PROVEN))
-    owner = SimpleNamespace(request=request, span=trace.INVALID_SPAN)
+    owner = SimpleNamespace(request=SimpleNamespace(state=SimpleNamespace(request_id="req-1")),
+                            span=trace.INVALID_SPAN)
     core_input = AnswerCoreInput(query="Read USER.TEST.DATA", hits=[object()])  # type: ignore[list-item]
     asyncio.get_running_loop().call_later(0.05, released.set)
     await app_mod._attach_zos_observation(
-        owner, core_input, "Read USER.TEST.DATA", tag="audit",  # type: ignore[arg-type]
+        owner, core_input, turn_facts(tag="audit"), "Read USER.TEST.DATA",  # type: ignore[arg-type]
         timeout_s=timeout_s, on_step=lambda *_: None)
     assert waited == [True]
     # The agent's own settings, so the Hebrew shapes are read as the key says.
@@ -1346,7 +1340,7 @@ async def test_a_further_zos_read_of_a_step_keeps_its_slot_until_its_bridge_call
     from rosetta.agent.answer_core import AnswerCoreDeps, AnswerCoreInput
     from rosetta.ports import ChatResult
     from rosetta.retrieve.query import SearchHit
-    from tests.helpers_groups import GROUP, PROVEN
+    from tests.helpers_groups import GROUP, turn_facts
 
     answered = threading.Event()
 
@@ -1371,10 +1365,9 @@ async def test_a_further_zos_read_of_a_step_keeps_its_slot_until_its_bridge_call
                         "tool_catalogue": ("dataset_read", "member_list"),
                         "tool_reads_in_flight": flight}.items():
         monkeypatch.setattr(app_mod, name, value, raising=False)
-    request = SimpleNamespace(scope={"headers": []}, state=SimpleNamespace(
-        request_id="req-1", tool_research_decided=True, tool_research_tag="audit", user_groups=PROVEN))
-    owner = SimpleNamespace(request=request, span=trace.INVALID_SPAN, remaining=lambda: None,
-                            endpoint="chat")
+    owner = SimpleNamespace(request=SimpleNamespace(state=SimpleNamespace(request_id="req-1")),
+                            span=trace.INVALID_SPAN, remaining=lambda: None, endpoint="chat")
+    facts = turn_facts(tag="audit", research=True, catalogue=("dataset_read", "member_list"))
     hit = SearchHit(chunk_id="h1", doc_id="SA23-1380-00", title="Synthetic Reference", heading="LFAREA",
                     page_start=1, page_label="1", chunk_type="narrative", text="LFAREA sets the area.",
                     score=0.9, cite="SA23-1380-00 Synthetic Reference, LFAREA, p. 1", message_ids=[])
@@ -1382,7 +1375,7 @@ async def test_a_further_zos_read_of_a_step_keeps_its_slot_until_its_bridge_call
     deps = AnswerCoreDeps(settings=agent_settings, llm=Planner(), retrieve=None)  # type: ignore[arg-type]
     slot = flight.slot("zos")
     try:
-        await app_mod._attach_tool_research(owner, core_input, deps)  # type: ignore[arg-type]
+        await app_mod._attach_tool_research(owner, core_input, facts, deps)  # type: ignore[arg-type]
         assert core_input.tool_ledger is not None
         # The step stopped waiting for the further read and the turn went on without it.
         assert [o.outcome for o in core_input.tool_ledger.observations] == ["complete", "unavailable"]
