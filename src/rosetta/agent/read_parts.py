@@ -109,6 +109,10 @@ def looked_for(
     return worth
 
 
+# Characters of a line, as (line from 1, from character, to character).
+type Span = tuple[int, int, int]
+
+
 class Piece(NamedTuple):
     """Characters `start` to `end` of line `number` (from 1), which is `length` long."""
 
@@ -142,6 +146,11 @@ class Part:
     def not_shown(self) -> int:
         return self.total - len({piece.number for piece in self.pieces})
 
+    @property
+    def complete(self) -> bool:
+        """Whether every line is there, whole."""
+        return self.not_shown == 0 and all(piece.whole for piece in self.pieces)
+
     def left_out(self) -> list[tuple[int, int]]:
         """The runs of lines of which nothing is shown, as (first, last)."""
         runs, before = [], 0
@@ -161,7 +170,7 @@ class Part:
             return "\n".join(lines)
         gaps = {first: last for first, last in self.left_out()}
         before = 0
-        for piece in _joined(self.pieces):
+        for piece in self.pieces:
             if before + 1 in gaps and piece.number != before:
                 lines.append(GAP_LINE.format(first=before + 1, last=gaps[before + 1]))
             lines.append(_written(piece, self.numbered))
@@ -192,17 +201,23 @@ def _joined(pieces: Iterable[Piece]) -> Iterator[Piece]:
         yield held
 
 
+def _own_lines(total: int, price: Callable[[str], int], pieces: bool) -> tuple[int, int]:
+    """The price of the line on what is missing (with `pieces` it can name lines shown in part) and
+    of the line at a gap, in a text of `total` lines."""
+    return (price((LINES_PARTLY_LINE if pieces else LINES_LINE).format(total=total, left=total, partly=total) + "\n"),
+            price(GAP_LINE.format(first=total, last=total) + "\n"))
+
+
 class Ranked:
     """A text's pieces with the order in which its matches are taken (`rank_lines`): `starts` holds
     where each piece begins, as (line from 0, character); a line's last piece ends with it."""
 
     def __init__(self, lines: list[str], starts: list[tuple[int, int]], order: list[int],
-                 price: Callable[[str], int], numbered: bool, from_end: bool) -> None:
+                 price: Callable[[str], int], numbered: bool, from_end: bool, start_first: bool) -> None:
         self._lines, self._starts, self._order, self.total = lines, starts, order, len(lines)
         self._price, self._numbered, self._from_end = price, numbered, from_end
-        self._gap = price(GAP_LINE.format(first=self.total, last=self.total) + "\n")
-        self._summary = price(LINES_PARTLY_LINE.format(
-            total=self.total, left=self.total, partly=self.total) + "\n")
+        self._summary, self._gap = _own_lines(self.total, price, len(starts) > len(lines))
+        self._start_first = start_first
 
     def _piece(self, at: int) -> Piece:
         line, start = self._starts[at]
@@ -213,13 +228,14 @@ class Ranked:
 
     def _cost(self, group: Sequence[int], chosen: Collection[int]) -> int:
         """What taking `group`, neighbours in the text, adds: a piece that continues the one before it
-        needs no line of its own about its place, and lines beside chosen ones open no gap."""
+        needs no line of its own about its place, and lines beside chosen ones, or at an end of the
+        text, open no further gap (`part` has set one aside)."""
         cost = 0
         for at in group:
             piece = self._piece(at)
             joined = piece.start > 0 and (at - 1 in chosen or at - 1 in group)
             cost += self._price((piece.text if joined else _written(piece, self._numbered)) + "\n")
-        beside = any(near in chosen for at in group for near in (at - 1, at + 1))
+        beside = any(near in chosen or near in (-1, len(self._starts)) for at in group for near in (at - 1, at + 1))
         return cost if beside else cost + self._gap
 
     def part(self, limit: int) -> Part:
@@ -243,7 +259,8 @@ class Ranked:
                     left -= cost
                 waiting = next(head, None)
 
-        start(left // HEAD_PART if self._order else left)
+        if not self._order or self._start_first:
+            start(left // HEAD_PART if self._order else left)
         misses = 0
         for at in self._order:
             if misses >= _MISSES_MAX or left <= 0:
@@ -262,7 +279,7 @@ class Ranked:
             else:
                 misses += 1
         start(left)
-        return Part(tuple(map(self._piece, sorted(chosen))), self.total, self._numbered)
+        return Part(tuple(_joined(map(self._piece, sorted(chosen)))), self.total, self._numbered)
 
 
 def split_lines(text: str) -> list[str]:
@@ -275,23 +292,33 @@ def split_lines(text: str) -> list[str]:
 
 def rank_lines(
     text: str, worth: Mapping[str, float], *, price: Callable[[str], int] = len, numbered: bool = False,
-    from_end: bool = False, whole_up_to: int = PIECE_CHARS, piece_chars: int = PIECE_CHARS,
-    first: Collection[int] = (),
+    from_end: bool = False, whole: Callable[[int, str], bool] = lambda number, line: len(line) <= PIECE_CHARS,
+    piece_chars: int = PIECE_CHARS, first: Collection[Span] = (), start_first: bool = True,
 ) -> Ranked:
-    """Weigh the lines of `text` by what of `worth` (`looked_for`) each holds. A line longer than
-    `whole_up_to` characters is taken in pieces of `piece_chars`. `first` are line numbers taken before any match."""
+    """Weigh the lines of `text` by what of `worth` (`looked_for`) each holds. A line that
+    `whole` (its number, the line) does not take whole is taken in pieces of `piece_chars`. `first` are
+    spans taken before any match; with `start_first` the start of the text has a part of the room
+    before the matches."""
     lines = split_lines(text)
     starts: list[tuple[int, int]] = []
     held: list[tuple[int, str]] = []   # (piece, what it holds), once each
     holding: Counter[str] = Counter()
+    score: dict[int, float] = {}
+    before: dict[int, list[Span]] = {}
+    for span in first:
+        before.setdefault(span[0], []).append(span)
     for number, line in enumerate(lines):
         base, length = len(starts), len(line)
-        if length <= whole_up_to:
+        if whole(number + 1, line):
             size = max(1, length)
             starts.append((number, 0))
         else:
             size = piece_chars
             starts.extend((number, start) for start in range(0, length, size))
+        for _, begin, stop in before.get(number + 1, ()):
+            for at in range(base + min(begin, max(0, length - 1)) // size,
+                            base + max(0, min(stop, length) - 1) // size + 1):
+                score[at] = _FIRST
         if not worth or not line:
             continue
         seen: set[tuple[int, str]] = set()
@@ -303,29 +330,40 @@ def rank_lines(
                         seen.add((at, key))
                         held.append((at, key))
                         holding[key] += 1
-    score: dict[int, float] = {}
-    if first:
-        score = {at: _FIRST for at, (number, start) in enumerate(starts) if start == 0 and number + 1 in first}
     each = {key: worth[key] / sqrt(count) for key, count in holding.items()}
     for at, key in held:
         score[at] = score.get(at, 0.0) + each[key]
     # Best first; equal ones stay in the order of the text.
     order = sorted(sorted(score), key=score.__getitem__, reverse=True)
-    return Ranked(lines, starts, order, price, numbered, from_end)
+    return Ranked(lines, starts, order, price, numbered, from_end, start_first)
 
 
 def rank_read(
     read: SourceResult, worth: Mapping[str, float], *, limit: int, price: Callable[[str], int] = len,
-    numbered: bool = False, first: Collection[int] = (),
+    numbered: bool = False, first: Collection[Span] = (),
 ) -> Ranked:
-    """`rank_lines` for one read, by its source's own rules: a record of a search or a listing is
-    never cut while it fits `limit`, the fixed lines around such a list are taken first, and a CI job log is
-    read from its end."""
+    """`rank_lines` for one read, by its source's own rules: of a search or a listing the fixed
+    lines around its records are taken first, then the records that match, and a record is cut only
+    when it does not fit `limit` with those lines; a CI job log is read from its end."""
     records = read.records
-    fixed = {n for n in range(1, len(split_lines(read.body)) + 1) if n not in records} if records else set()
-    return rank_lines(read.body, worth, price=price, numbered=numbered, from_end=read.keeps_end,
-                      whole_up_to=max(PIECE_CHARS, limit // 2) if records else PIECE_CHARS,
-                      first={*first, *fixed})
+    if not records:
+        return rank_lines(read.body, worth, price=price, numbered=numbered, from_end=read.keeps_end, first=first)
+    lines = split_lines(read.body)
+
+    def cost(number: int, line: str) -> int:
+        return price(_written(Piece(number, 0, len(line), len(line), line), numbered) + "\n")
+
+    fixed = [(number, line) for number, line in enumerate(lines, 1) if number not in records]
+    summary, gap = _own_lines(len(lines), price, False)
+    room = limit - summary - gap - sum(cost(number, line) for number, line in fixed)
+
+    def fits(number: int, line: str) -> bool:
+        # Records before it and after it: a second gap.
+        between = records.start < number < records.stop - 1
+        return number not in records or cost(number, line) + (gap if between else 0) <= room
+
+    return rank_lines(read.body, worth, price=price, numbered=numbered, whole=fits, start_first=False,
+                      first=[*((number, 0, len(line)) for number, line in fixed), *first])
 
 
 def whole_part(read: SourceResult) -> Part:
@@ -374,12 +412,14 @@ def fair_shares(needs: Sequence[int], total: int, floors: Sequence[int] | None =
 
 
 def _omitted(read: SourceResult, part: Part) -> int:
-    """The characters cut, as the ledger counts them: of a list of records, those after as many
-    records as are shown."""
+    """The characters cut, as the ledger counts them: 0 only when every line is there, whole. Of a
+    list of records, those after as many records as are shown whole: a piece of one is not one."""
+    if part.complete:
+        return 0
     records = read.records
     if records:
-        shown = len({piece.number for piece in part.pieces if piece.number in records})
-        return len(read.body) - len("\n".join(split_lines(read.body)[: records.start - 1 + shown]))
+        shown = sum(piece.whole and piece.number in records for piece in part.pieces)
+        return max(1, len(read.body) - len("\n".join(split_lines(read.body)[: records.start - 1 + shown])))
     omitted = len(read.body) - sum(
         piece.end - piece.start + (piece.end == piece.length) for piece in part.pieces)
     if omitted < len(read.body) and not read.brought_text(omitted) and any(
@@ -390,9 +430,19 @@ def _omitted(read: SourceResult, part: Part) -> int:
     return max(1, omitted)
 
 
-def _cut_block(read: SourceResult, ranked: Ranked, budget: int) -> tuple[str, int]:
+def _inert_tokens(text: str) -> int:
+    return conservative_tokens(neutralize_frames(text))
+
+
+def _cut_block(
+    read: SourceResult, worth: Mapping[str, float], budget: int, first: Collection[Span],
+) -> tuple[str, int]:
     """The read's block within `budget` tokens, priced as the prompt carries it (neutralised)."""
-    size = budget - conservative_tokens(read.cut_block("", 1))
+    size = budget - conservative_tokens(read.cut_block("", 1)) - conservative_tokens(read.lead)
+    # Whether a record fits is asked of the text the prompt carries; the lines of a long text are
+    # priced as they are and the whole is measured below.
+    ranked = rank_read(read, worth, limit=size, first=first,
+                       price=_inert_tokens if read.records else conservative_tokens)
     while True:
         part = ranked.part(max(0, size))
         omitted = _omitted(read, part)
@@ -405,12 +455,12 @@ def _cut_block(read: SourceResult, ranked: Ranked, budget: int) -> tuple[str, in
 
 def fair_blocks(
     reads: Sequence[SourceResult], budget: int, *, question: Sequence[str] = (),
-    noted: Mapping[int, Collection[int]] | None = None,
+    noted: Mapping[int, Collection[Span]] | None = None,
 ) -> list[tuple[str, int]]:
     """Each read's block for the answer prompt and the characters cut from it, all of them within
     `budget` tokens (or, where the budget is below that, each at its smallest: its header and how
     many lines it has). A read that fits its share is the block it always was. `noted` are, per
-    place in `reads`, line numbers kept before any other."""
+    place in `reads`, the spans of its lines kept before any other."""
     whole = [read.prompt_block(max(1, conservative_tokens(read.body) * 40)) for read in reads]
     needs = [conservative_tokens(block) for block, _ in whole]
     floors = [
@@ -426,9 +476,7 @@ def fair_blocks(
             blocks.append(whole[at])
             continue
         worth = looked_for(question, (read.target,), (), others(everywhere, names[at]))
-        ranked = rank_read(read, worth, limit=share, price=conservative_tokens,
-                           first=(noted or {}).get(at, ()))
-        blocks.append(_cut_block(read, ranked, share))
+        blocks.append(_cut_block(read, worth, share, (noted or {}).get(at, ())))
     return blocks
 
 
@@ -438,22 +486,26 @@ def others(everywhere: Mapping[str, int], own: Collection[str]) -> list[str]:
 
 
 class TurnReads(tuple[SourceResult, ...]):
-    """The reads of a turn whose answer prompt shares its room fairly, with the lines the planner
-    noted, by place in the turn. Line numbers only: none of the planner's words."""
+    """The reads of a turn whose answer prompt shares its room fairly, with the places the
+    planner noted, by place in the turn. Places only: none of the planner's words."""
 
-    noted: Mapping[int, frozenset[int]]
+    noted: Mapping[int, frozenset[Span]]
 
-    def __new__(cls, reads: Iterable[SourceResult], noted: Mapping[int, frozenset[int]]) -> Self:
+    def __new__(cls, reads: Iterable[SourceResult], noted: Mapping[int, frozenset[Span]]) -> Self:
         made = super().__new__(cls, reads)
         made.noted = noted
         return made
 
-    def blocks(self, today: Sequence[tuple[str, int]], question: Sequence[str]) -> list[tuple[str, int]]:
+    def blocks(
+        self, today: Sequence[tuple[str, int]], question: Sequence[str], room: int = 0,
+    ) -> list[tuple[str, int]]:
         """`today`, the block and the characters cut of each read that brought text, in order, with
-        the tokens they take shared fairly (`fair_blocks`). As they are where that would take more, or
-        in so little room that a read which shows text would show none: no answer is lost to it."""
+        the `room` in tokens they were cut to, or what they take of it, shared fairly (`fair_blocks`).
+        As they are where that would take more, or in so little room that a read which shows text
+        would show none: no answer is lost to it."""
         kept = [(at, read) for at, read in enumerate(self) if read.has_content]
-        budget = sum(conservative_tokens(block) for block, _ in today)
+        # In very little room the frames alone take more than the room.
+        budget = max(room, sum(conservative_tokens(block) for block, _ in today))
         fair = fair_blocks([read for _, read in kept], budget, question=question,
                            noted={place: self.noted.get(at, frozenset()) for place, (at, _) in enumerate(kept)})
         lost = any(read.brought_text(before) and not read.brought_text(after)

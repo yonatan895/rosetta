@@ -2451,29 +2451,31 @@ notes live as long as one turn's loop.
   place in the planning prompt is shown as its start and the lines that hold a
   name, number, code or time of the question, the call, a note or another read,
   with the lines around them. Each line of a read has its number, and the text
-  says how many lines are not shown and where. A row of a search or a listing is not cut
-  while it fits; a CI job log keeps its end. Code chooses, without a model call, and the
-  same input gives the same part. A read that fits is shown whole, its lines numbered
-  too, so the model never counts; the numbers count in its length. The answer prompt
-  has no numbers.
+  says how many lines are not shown and where. A row of a search or a listing is cut only
+  when it does not fit alone, and a row not there whole is not counted as shown: a result
+  reads `complete` only when every row is there whole. A CI job log keeps its end. Code
+  chooses, without a model call, and the same input gives the same part. A read that fits
+  is shown whole, its lines numbered too, so the model never counts; the numbers count in
+  its length. The answer prompt has no numbers.
 - **S42. Notes.** A planning reply may add up to six short remarks, each on a line
   or up to five lines of a read. Code keeps one only when the prompt showed that
   line and the source wrote it, and copies the line itself. A bad note is
   dropped and counted; the call beside it is judged as if the note were not
-  there. Later planning prompts of the turn show the notes as data, in a frame
-  no other text can open or close, at most 4,000 characters, oldest left out
-  first and that said.
+  there. Characters of a remark that no prompt can carry are taken out. Later
+  planning prompts of the turn show the notes as data, in a frame no other text can
+  open or close, at most 4,000 characters, oldest left out first and that said.
 - **S43. New excerpts first.** When the excerpts held are more than the places, the
   latest search's stand first. One line says how many are not shown. What the
   answer may cite does not change.
 - **S44. A fair share.** When the answer prompt cannot hold every read whole, the
-  tokens the reads take today are divided again: each read gets the same share,
+  room the reads have today is divided again: each read gets the same share,
   and one that needs less leaves the rest to the others. A cut read is chosen as in S41,
-  its noted lines first. The reads never take more than today, and in room so small
-  that a read shown today would show no line, they stay as today.
+  its noted lines first, of a long line the part with the noted words. The reads never
+  get more room than today, and in room so small that a read shown today would show no
+  line, they stay as today.
 - **S45. The answer model gets no note.** Neither the remark nor the copied line
   reaches it: a remark is a model's words and could be read as fact. Only the
-  numbers of the noted lines are used (S44). No note is in the ledger, a
+  places of the noted lines are used (S44). No note is in the ledger, a
   citation, the feedback store, a log or a span; the root span counts them.
 
 ### Guarantees

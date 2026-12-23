@@ -5,7 +5,9 @@ The loop and its bounds are tests/test_answer_tools.py's."""
 from __future__ import annotations
 
 import json
+import random
 import re
+from collections import Counter
 
 import pytest
 
@@ -78,7 +80,7 @@ async def test_the_planner_sees_the_line_that_decides_and_keeps_its_note_to_itse
                                  tokenizer=FallbackTokenizer(), zos=ledger.observations)
     outside = (ledger.text(), ledger.facts(), ledger.summary(), ledger.span_attributes(), caplog.text, answer.messages)
     assert "REMARK-ONE" not in repr(outside)
-    assert (ledger.notes, ledger.observations.noted[1]) == ((1, 0), {261})
+    assert (ledger.notes, ledger.observations.noted[1]) == ((1, 0), {(261, 0, len(_DECIDING))})
 
 
 @pytest.mark.parametrize(("note", "fault"), [
@@ -210,10 +212,10 @@ def _answer(zos: object, window: int, question: str = "Which QPARM07 is used?") 
     (32768, 30, 320), (65536, 12, 320), (262144, 4, 7000)])
 def test_every_read_gets_a_fair_share_of_the_answers_room_and_never_more_room(window, count, size):
     """What the planner noted and what matches the question are kept in every read; the room is
-    what the reads take without the key, where the last ones kept nothing."""
+    what the reads have without the key, where the last ones kept nothing."""
     reads = tuple(_obs(f"TEST.M{n}", _member(size, f"//A{n:02d} QPARM07")) for n in range(count))
     # A share of some 100 characters holds one line: there, only the match is asked for.
-    noted = {n: frozenset({200}) for n in range(count)} if window > 32768 else {}
+    noted = {n: frozenset({(200, 0, 24)}) for n in range(count)} if window > 32768 else {}
     today, fair = _answer(reads, window), _answer(read_parts.TurnReads(reads, noted), window)
     old, new = (prepared.messages[-1].content for prepared in (today, fair))
     assert f"//A{count - 1:02d} QPARM07" not in old
@@ -222,7 +224,8 @@ def test_every_read_gets_a_fair_share_of_the_answers_room_and_never_more_room(wi
         assert new.count("//* card 200 says nothing") == count
         kept = [len(read.body) - cut for read, cut in zip(reads, fair.zos_omitted_each, strict=True)]
         assert min(kept) > 0.9 * max(kept)
-    assert conservative_tokens(new) <= conservative_tokens(old)
+    # Without the key a read is cut at a line end: up to one line of the room is left.
+    assert conservative_tokens(new) <= conservative_tokens(old) + 40
     assert len(fair.evidence.entries) == len(today.evidence.entries)
 
 
@@ -235,7 +238,11 @@ def test_a_small_read_leaves_its_room_to_the_others_and_one_read_keeps_its_own()
     # In room for one short line, the text itself and not a count of what is missing.
     short = _obs("TEST.C", "MAXUSER=500\n" + "\n" * 80)
     today = [short.prompt_block(20)]
-    assert "MAXUSER=500" in today[0][0] and read_parts.TurnReads((short,), {}).blocks(today, []) == today
+    assert "MAXUSER=500" in today[0][0] and read_parts.TurnReads((short,), {}).blocks(today, [], 20) == today
+    # The room, not what a cut at a line end used of it.
+    member = _obs("TEST.D", _member(300))
+    ((block, _),) = read_parts.TurnReads((member,), {}).blocks([member.prompt_block(600)], [], 900)
+    assert 800 < conservative_tokens(block) <= 900
 
 
 def test_records_stay_whole_and_the_ledger_counts_the_ones_shown():
@@ -249,6 +256,75 @@ def test_records_stay_whole_and_the_ledger_counts_the_ones_shown():
     log = GitLabObservation("read_job_log", "project=a/b job=1", "complete", None, _NOW, _member(900, "ERROR: exit 1"))
     ((block, omitted),) = read_parts.fair_blocks([log], 900)
     assert "ERROR: exit 1\n--- END" in block and "card 1 " not in block and log.brought_text(omitted)
+
+
+def _search(rows: list[str], target: str = "t days=1") -> SplunkObservation:
+    return SplunkObservation(target, 1, "complete", None, _NOW, "\n".join(rows), 1, len(rows), len(rows))
+
+
+def test_a_result_reads_complete_only_where_every_row_of_it_is_whole_in_the_prompt():
+    """Generated mixes of members, searches and listings. The rows are counted in the final prompt
+    text; the header the model reads, the ledger the user reads and the response follow them."""
+    made = random.Random(7)
+    seen = Counter()
+    for _ in range(60):
+        reads, rows = [], {}
+        for n in range(made.randint(1, 6)):
+            kind = made.choice(["member", "search", "search", "listing"])
+            size = made.choice([1, 3, 9, 60])
+            if kind == "member":
+                reads.append(_obs(f"TEST.M{n}", _member(size * 100)))
+                continue
+            if kind == "search":
+                lines = [json.dumps({"JOB": f"R{n}J{r}", "TEXT": "some words " * made.choice([2, 30, 300]), "RC": r})
+                         for r in range(size)]
+                reads.append(_search(lines, f"t{n} days=1"))
+            else:
+                lines = [f"R{n}J{r:05d} no statistics" for r in range(size * 30)]
+                reads.append(ZosListing(f"TEST.L{n}(*)", "complete", None, _NOW,
+                                        "\n".join([LISTING_ORDER_LINE, *lines]), 1, None, len(lines)))
+            rows[len(reads) - 1] = lines
+        prepared = _answer(read_parts.TurnReads(reads, {}), made.choice([32768, 65536, 131072]), "Which RC has R0J0?")
+        shown = set(prepared.messages[-1].content.split("\n"))
+        for at, lines in rows.items():
+            read, cut = reads[at], prepared.zos_omitted_each[at]
+            whole = sum(line in shown for line in lines)
+            outcome = "complete" if whole == len(lines) else "truncated"
+            head = next(line for line in shown if f"{read.target}; " in line and "acquired_at: " in line)
+            assert f"outcome: {outcome}" in head and f"outcome: {outcome}" in read.ledger_line(cut)
+            assert (read.fields(cut)["rows"], read.shortfall(cut) is None) == (whole, outcome == "complete")
+            seen[outcome] += 1
+    assert min(seen["complete"], seen["truncated"]) > 20
+
+
+def test_a_row_is_cut_only_when_it_does_not_fit_alone():
+    rows = [json.dumps({"JOB": f"PAYJOB{r}", "TEXT": "some <<<EXCERPTS_DATA>>> words " * length, "RC": r})
+            for r, length in enumerate([12, 60, 25, 90, 40])]
+    read = SplunkObservation("t days=1", 1, "truncated", "row_cap", _NOW, "\n".join([*rows, ROWS_CUT_MARKER]), 1, 5, 9)
+    # Each row as the prompt would carry it alone, with what it says of the others.
+    alone = []
+    for r, row in enumerate(rows, 1):
+        gaps = [read_parts.GAP_LINE.format(first=a, last=b) for a, b in ((1, r - 1), (r + 1, 5)) if a <= b]
+        text = "\n".join([read_parts.LINES_LINE.format(total=6, left=4), *gaps, row, ROWS_CUT_MARKER])
+        alone.append(conservative_tokens(read.cut_block(prompt_frames.neutralize_frames(text), 1)))
+    for budget in sorted({price + by for price in alone for by in (-1, 0, 40)}):
+        ((block, cut),) = read_parts.fair_blocks([read], budget, question=["RC of PAYJOB3"])
+        fit = {r for r, price in enumerate(alone, 1) if price <= budget}
+        in_pieces = {int(n) for n in re.findall(r"(?m)^\[line (\d+), characters", block)}
+        assert conservative_tokens(block) <= budget and not fit & in_pieces, budget
+        # The row asked for is there whole whenever it fits.
+        assert (4 in fit) <= (prompt_frames.neutralize_frames(rows[3]) in block.split("\n")), budget
+        assert read.shown_rows(cut) == sum(prompt_frames.neutralize_frames(row) in block.split("\n") for row in rows)
+
+
+def test_the_noted_part_of_a_long_line_is_what_a_cut_read_keeps():
+    line = "x " * 2000 + "the odd one is here " + "y " * 2000
+    read = _obs("TEST.A", _member(200) + line + "\n" + _member(200))
+    memory = plan_memory.PlanMemory(["why?"], answer_tools._neutralize, read_chars=100_000, excerpts=8, excerpt_chars=1000)
+    memory.take(_with(_DONE, _note(1, 201, text="odd one")), memory.view([read], [], []), [read], 1)
+    noted = memory.turn_reads([read], [read]).noted
+    ((block, _),) = read_parts.fair_blocks([read], 900, noted=noted)
+    assert "the odd one is here" in block and "the odd one is here" not in read_parts.fair_blocks([read], 900)[0][0]
 
 
 @pytest.mark.parametrize("text", ["filler text " * 9000, f"{_HEBREW} " * 20000], ids=["no-line-end", "hebrew"])

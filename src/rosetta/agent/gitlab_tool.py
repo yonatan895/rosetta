@@ -127,8 +127,9 @@ def path_allowed(path: str) -> bool:
         return False
     return all(
         segment not in ("", ".", "..")
-        and len(segment.encode("utf-8")) <= _SEGMENT_MAX_BYTES
+        # First: half a surrogate pair has no byte length.
         and all(ch in _PATH_MARKS or unicodedata.category(ch)[0] in "LNM" for ch in segment)
+        and len(segment.encode("utf-8")) <= _SEGMENT_MAX_BYTES
         for segment in path.split("/")
     )
 

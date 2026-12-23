@@ -1149,7 +1149,7 @@ async def run_tool_research(
             search_timings, tuple(refused),
             guide.note(observations) if guide is not None and stop_reason != "trap_query" else None,
             first_read,
-            (len(memory.notes), memory.dropped) if memory is not None else None,
+            notes=(len(memory.notes), memory.dropped) if memory is not None else None,
         )
         if parent_span is not None:
             parent_span.set_attributes(ledger.span_attributes())

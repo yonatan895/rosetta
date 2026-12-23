@@ -2060,7 +2060,7 @@ def _build_prompt(
         else:
             room = max_context_chars // 4
         # One share for all blocks, spent in acquisition order (ADR-0017 D2).
-        share = int(max(0, room) * ZOS_WINDOW_SHARE)
+        share = shared_room = int(max(0, room) * ZOS_WINDOW_SHARE)
         for observation in zos_blocks:
             zos_block, omitted = observation.prompt_block(share)
             share = max(0, share - conservative_tokens(zos_block))
@@ -2070,7 +2070,7 @@ def _build_prompt(
             # The notes key (agent/read_parts.py): the same room, never more, shared by every read.
             at = len(context_entries) - len(zos_blocks)
             today = list(zip(context_entries[at:], zos_omitted_each, strict=True))
-            shared = zos.blocks(today, (query, search_text))
+            shared = zos.blocks(today, (query, search_text), shared_room)
             context_entries[at:] = [block for block, _ in shared]
             zos_omitted_each = [omitted for _, omitted in shared]
         zos_omitted = zos_omitted_each[0]

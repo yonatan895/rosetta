@@ -3119,7 +3119,7 @@ async def test_a_permitted_read_reaches_gitlab_as_one_get_of_its_exact_path_with
     ("read_file", {"project": "team/app", "file_path": "a/" + "b" * 254 + ".md"}),  # a segment over 255 bytes
     ("read_file", {"project": "team/app", "file_path": "a/" + "ש" * 128 + ".md"}),  # the same in a 2-byte script
     *[("read_file", {"project": "team/app", "file_path": f"a{ch}b.md"})
-      for ch in "\t\u00a0\u2003\u3000\u200b\u200d\u2066\u202e\ufeff" + _BRACKETS],
+      for ch in chr(0xD83D) + "\t\u00a0\u2003\u3000\u200b\u200d\u2066\u202e\ufeff" + _BRACKETS],
     ("splunk_search", {"template": "job-steps", "parameters": {"days": 1}}),  # not in this catalogue
 ])
 async def test_any_other_gitlab_action_is_refused_before_any_call(tmp_path: Path, tool: str, args: dict):

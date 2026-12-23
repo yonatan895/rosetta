@@ -87,6 +87,12 @@ class Note:
     lines: tuple[str, ...]
     remark: str
     step: int
+    # Where the copy begins in each of the lines.
+    starts: tuple[int, ...] = ()
+
+
+class _Long(str):
+    """A number of the reply too long to be one."""
 
 
 class _Pairs(dict[str, Any]):
@@ -108,7 +114,8 @@ def split_notes(reply: str) -> tuple[str, object]:
     caller's to parse, by its own strict rule; a reply this cannot take apart is returned as it
     is, so nothing wrong with the rest is hidden and nothing wrong with the notes reaches it."""
     try:
-        parsed = json.loads(reply, object_pairs_hook=_pairs)
+        parsed = json.loads(reply, object_pairs_hook=_pairs,
+                            parse_int=lambda digits: int(digits) if len(digits) < 100 else _Long(digits))
     except (ValueError, RecursionError):
         return reply, None
     if not isinstance(parsed, _Pairs) or "notes" not in parsed:
@@ -119,12 +126,17 @@ def split_notes(reply: str) -> tuple[str, object]:
     faulty = bool(parsed.repeated - {"notes"})
     while held and not faulty:
         value = held.pop()
-        if isinstance(value, _Pairs):
+        if isinstance(value, _Long):
+            faulty = True
+        elif isinstance(value, _Pairs):
             faulty = bool(value.repeated)
             held.extend(value.values())
         elif isinstance(value, list):
             held.extend(value)
-    return (reply, None) if faulty else (json.dumps(rest), raw)
+    try:
+        return (reply, None) if faulty else (json.dumps(rest), raw)
+    except RecursionError:
+        return reply, None
 
 
 def _place(value: object) -> tuple[int, int] | None:
@@ -140,13 +152,20 @@ def _squeezed(text: str) -> str:
     return " ".join(text.split())
 
 
-def _copied(line: str, words: str, seen: tuple[int, int]) -> str:
-    """A line as a note holds it: whole, or of a long one the part with the words, else the part shown."""
+def _clean(text: str) -> str:
+    """Words of the model that any prompt can carry: no half of a surrogate pair, which no encoding
+    of the prompt takes, no control or format character, one space for any run of them."""
+    return _squeezed(screened(text.encode("utf-8", "ignore").decode("utf-8")))
+
+
+def _copied(line: str, words: str, seen: tuple[int, int]) -> tuple[int, str]:
+    """A line as a note holds it, after where that begins: whole, or of a long one the part with the
+    words, else the part shown."""
     if len(line) <= NOTE_LINE_CHARS:
-        return line
+        return 0, line
     at = line.casefold().find(words.casefold()) if words else -1
     start = min(max(0, at - NOTE_LINE_CHARS // 4) if at >= 0 else seen[0], len(line) - NOTE_LINE_CHARS)
-    return line[start : start + NOTE_LINE_CHARS]
+    return start, line[start : start + NOTE_LINE_CHARS]
 
 
 def _taken(entry: object, calls: Sequence[object], step: int, shown: Shown | None) -> Note | NoteFault:
@@ -154,7 +173,7 @@ def _taken(entry: object, calls: Sequence[object], step: int, shown: Shown | Non
         return "not_a_note"
     number, place, words, remark = entry["read"], _place(entry["line"]), entry.get("text", ""), entry["note"]
     if (isinstance(number, bool) or not isinstance(number, int) or place is None or not isinstance(words, str)
-            or not isinstance(remark, str) or not remark.strip()):
+            or not isinstance(remark, str) or not (remark := _clean(remark))):
         return "not_a_note"
     read = calls[number - 1] if 1 <= number <= len(calls) else None
     if not isinstance(read, SourceResult) or not read.has_content:
@@ -162,7 +181,7 @@ def _taken(entry: object, calls: Sequence[object], step: int, shown: Shown | Non
     seen = shown.get(number) if shown is not None else None
     lines = split_lines(read.body)
     first, last = place[0], min(place[1], place[0] + NOTE_LINES_MAX - 1)
-    words = _squeezed(words)
+    words = _clean(words)
 
     def holds(at: int) -> bool:
         return words.casefold() in _squeezed(lines[at - 1]).casefold()
@@ -180,12 +199,12 @@ def _taken(entry: object, calls: Sequence[object], step: int, shown: Shown | Non
     copied = [source_line(read, at) for at in range(first, last + 1)]
     if any(line is None for line in copied) or not any(line and line.strip() for line in copied):
         return "no_such_line"
+    places = [_copied(line or "", words, (seen or {}).get(at, (0, 0))) for at, line in enumerate(copied, first)]
     named = getattr(read, "named", None)  # a GitLab read is named by fixed words
     return Note(
         number, named if isinstance(named, str) else f"{getattr(read, 'tool', read.source)} {read.target}",
-        first, last,
-        tuple(_copied(line or "", words, (seen or {}).get(at, (0, 0))) for at, line in enumerate(copied, first)),
-        _squeezed(screened(remark))[:NOTE_REMARK_CHARS], step)
+        first, last, tuple(line for _, line in places), remark[:NOTE_REMARK_CHARS], step,
+        tuple(start for start, _ in places))
 
 
 def take_notes(
@@ -277,7 +296,8 @@ class PlanMemory:
                 # Too long, or only with its numbers.
                 text, part = self._cut(rank_read(read, looked_for(
                     self._searched, (read.target,), remembered, others(everywhere, self._names[at])),
-                    limit=self._limit, numbered=True), self._limit, read.lead)
+                    limit=self._limit - len(read.lead) + 1, numbered=True,
+                    price=(lambda line: len(self._escape(line))) if read.records else len), self._limit, read.lead)
             blocks.append(read.framed(text))
             shown.append(part.spans())
         newest = [hit for found in reversed(searched) for hit in found]
@@ -288,10 +308,11 @@ class PlanMemory:
         not_shown = "" if left <= 0 else EXCERPTS_NOT_SHOWN.format(count=left) + (NEWEST_FIRST if newest else "")
         kept = tuple(hits[: self._most_hits])
         worth = looked_for(self._searched, (), remembered, everywhere)
+        piece = self._excerpt_chars // _EXCERPT_PIECES
         texts = tuple(
             None if len(_squeezed(hit.text)) <= self._excerpt_chars else self._cut(
-                rank_lines(hit.text.strip(), worth, whole_up_to=self._excerpt_chars // _EXCERPT_PIECES,
-                           piece_chars=max(1, self._excerpt_chars // _EXCERPT_PIECES)), self._excerpt_chars)[0]
+                rank_lines(hit.text.strip(), worth, whole=lambda number, line: len(line) <= piece,
+                           piece_chars=max(1, piece)), self._excerpt_chars)[0]
             for hit in kept)
         return PlanView(tuple(blocks), tuple(shown), kept, texts, not_shown,
                         notes_section(self.notes, NOTES_CHARS, self._escape))
@@ -299,7 +320,7 @@ class PlanMemory:
     def _cut(self, ranked: Ranked, most: int, lead: str = "") -> tuple[str, Part]:
         """The part of a text a prompt shows in at most `most` characters, `lead` before it, inert:
         cut again while making it inert lengthened it past that."""
-        size = most
+        size = most + 1  # the line end after the last line is not in the text
         while True:
             part = ranked.part(max(0, size - len(lead)))
             text = self._escape(lead + part.text)
@@ -322,9 +343,9 @@ class PlanMemory:
         return rest
 
     def turn_reads(self, reads: Sequence[SourceResult], calls: Sequence[object]) -> TurnReads:
-        """The turn's reads as the answer prompt takes them, with the lines noted in each."""
+        """The turn's reads as the answer prompt takes them, with the places noted in each."""
         numbers = [number for number, call in enumerate(calls, 1) if isinstance(call, SourceResult)]
         return TurnReads(reads, {
-            at: frozenset(line for note in self.notes if note.read == number
-                          for line in range(note.first, note.last + 1))
+            at: frozenset((line, start, start + len(text)) for note in self.notes if note.read == number
+                          for line, (start, text) in enumerate(zip(note.starts, note.lines, strict=True), note.first))
             for at, number in enumerate(numbers)})
