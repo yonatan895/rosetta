@@ -266,6 +266,14 @@ TUNABLES: tuple[Tunable, ...] = (
             exit_evidence="the site night's ANSWER_SELECT_IDENTIFIERS_ENABLED arm result: graduate to the "
                           "default or retire the key",
             review_by="2027-02-01"),
+    Tunable("ANSWER_SELECT_BY_NEED_ENABLED", "bool", False, _AGENT, "measured",
+            "With ANSWER_SELECT_ENABLED on, the candidate-selection call lists what the question needs and "
+            "the excerpts for each need. Every need gets its best excerpt before any gets its second. When two "
+            "needs or more each have an excerpt of their own, a short choice is filled only to 8 excerpts, "
+            "never past ANSWER_HIT_LIMIT; else the list is filled as without the key. False keeps one list of "
+            "excerpts, filled to ANSWER_HIT_LIMIT (docs/agent.md#selection-by-need).",
+            model_field="evidence.select_by_need", lifecycle="rollout", exit_evidence=_ANSWER_MEASUREMENT,
+            review_by=_PAIRED_REVIEW_BY),
     Tunable("ANSWER_SELECT_TIMEOUT_S", "int", 0, _AGENT, "operational",
             "Seconds an ordinary turn's candidate-selection call may take; then the call is "
             "cancelled and the turn packs the retrieval order, as when selection fails. A research "
@@ -659,8 +667,9 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=1, maximum=6,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_SPLUNK_CALLS", "int", 2, _AGENT, "measured",
-            "Splunk searches of a tool-research turn; the key can only lower the ceiling.",
-            minimum=1, maximum=2,
+            "Splunk searches of a tool-research turn; 3 or 4 needs a look at the shared Splunk "
+            "user's search quota first (docs/deploy.md#splunk-searches-per-turn).",
+            minimum=1, maximum=4,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_SPLUNK_TIMEOUT_S", "float", 60.0, _AGENT, "operational",
             "Seconds the agent waits for one Splunk search of a tool-research turn.",
@@ -750,14 +759,14 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_SPLUNK_IN_FLIGHT", "int", 1, _AGENT, "operational",
             "Further Splunk searches of tool-research steps (those after a step's first read) in "
-            "flight at once, for all turns of one agent pod; keep it at or under the gateway's "
-            "limit for the agent divided by the agent pods. Used above one read per step.",
+            "flight at once, for all turns of one agent pod; at most the gateway's limit for the "
+            "agent, where a call over that limit waits for a short time. Used above one read per step.",
             minimum=1, maximum=8,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_GITLAB_IN_FLIGHT", "int", 1, _AGENT, "operational",
             "Further GitLab reads of tool-research steps (those after a step's first read) in "
-            "flight at once, for all turns of one agent pod; keep it at or under the gateway's "
-            "limit for the agent divided by the agent pods. Used above one read per step.",
+            "flight at once, for all turns of one agent pod; at most the gateway's limit for the "
+            "agent, where a call over that limit waits for a short time. Used above one read per step.",
             minimum=1, maximum=8,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_SEARCHES_IN_FLIGHT", "int", 2, _AGENT, "operational",
@@ -1094,6 +1103,12 @@ TUNABLES: tuple[Tunable, ...] = (
             "place, the result is today's. A list with free places filled goes through candidate selection. "
             "False: today's hits only. A trap question is never filled (docs/retrieval.md section 7e).",
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("RETRIEVE_HEADING_ENTRIES_ENABLED", "bool", False, _AGENT, "measured",
+            "Every search also finds a heading that holds no text of its own (a chapter title with only topics "
+            "below it): a match on its words lifts the first passage below it. No extra request, no model call; the "
+            "heading itself is never a hit. No existing key does this: the weights and boosts treat all words of a "
+            "passage alike. False: the word search of before (docs/retrieval.md section 7f).",
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_CANDIDATES", "int", 50, _AGENT, "measured",
             "Fused candidates the cross-encoder scores when it runs, and the depth each leg then reads; one "
             "search sends ceil(this / RERANK_BATCH_SIZE) requests, one after another. Below the hits asked for, "
@@ -1205,7 +1220,8 @@ def describe(values: Mapping[str, str]) -> list[str]:
 MODELS_ENV = "AIRGAP_MODELS"
 
 # Operator keys other than tunables that the Task bridge does not carry.
-FILE_ONLY_KEYS: tuple[str, ...] = ("LLM_MODELS_FILE", "QDRANT_OPERATOR_SECRET_ENABLED", "ARGOCD_PROJECT")
+FILE_ONLY_KEYS: tuple[str, ...] = (
+    "LLM_MODELS_FILE", "OPENOBSERVE_RETENTION_DAYS", "QDRANT_OPERATOR_SECRET_ENABLED", "ARGOCD_PROJECT")
 
 
 def refuse_task_variables(names: str) -> None:

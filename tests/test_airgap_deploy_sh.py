@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 import yaml
@@ -80,6 +81,10 @@ def test_packaging_pr_gate_checks_vendored_qdrant_chart():
 
 STUB_BIN = """#!/bin/sh
 printf '%s\\n' "$@" >> "$HELM_LOG"
+# After the release is applied, the client call that names CLIENT_HANGS answers a minute late.
+if [ -n "${{CLIENT_HANGS:-}}" ] && grep -qx upgrade "$HELM_LOG"; then
+  case "$*" in *"$CLIENT_HANGS"*) sleep 60 ;; esac
+fi
 case "$*" in
   'config current-context')
     # The kube context the deploy's KC would use: KUBECONFIG's, else the
@@ -98,6 +103,10 @@ case "$*" in
     [ -n "${{FAKE_QDRANT_URL:-}}" ] && [ "${{EXEC_FAIL:-}}" != 1 ] || {{ echo 'error: container not found' >&2; exit 1; }}
     while [ "$1" != "--" ]; do shift; done; shift
     exec env QDRANT_URL="$FAKE_QDRANT_URL" QDRANT_API_KEY="$FAKE_READ_KEY" "$@" ;;
+  *' -- python3 -I /app/scripts/load_dashboard.py '*)
+    # The release's own loader, run for real against the test's OpenObserve.
+    [ -n "${{OO_LOADER:-}}" ] || {{ cat >/dev/null; echo 'OpenObserve dashboard: stub'; exit 0; }}
+    exec python3 -I "$OO_LOADER" --url "$OO_URL" --auth-stdin ;;
   *'get deployment rag-agent '*)
     [ -z "${{LIVE_AGENT_FILE:-}}" ] || cat "$LIVE_AGENT_FILE" ;;
   *'exec -i deploy/rag-agent -c agent -- python3 -I - '*)
@@ -240,7 +249,7 @@ cat "$f"
 
 @pytest.fixture
 def tree(tmp_path):
-    make_bin_tree(tmp_path, ["common.sh", "deploy.sh", "map_values.py"])
+    make_bin_tree(tmp_path, ["common.sh", "deploy.sh", "dashboard.sh", "map_values.py"])
     copy_chart(tmp_path)
     for values in ("qdrant-openshift.values.yaml", "qdrant-operator-secret.values.yaml"):
         shutil.copy(REPO / "charts" / values, tmp_path / "charts")
@@ -1087,6 +1096,7 @@ def test_with_a_project_argo_cd_gets_what_helm_would_have_rendered(tree):
                              ("QDRANT_EXTRA_VALUES", extra), ("CI_REHEARSAL", "1"), ("PULL_SECRET", "registry-pull"), run=_argo_run)
     assert r.returncode == 0, r.stderr
     assert "Route rag-openwebui verified" in r.stdout and "docs Pipe installed" in r.stdout
+    assert "OpenObserve dashboard: stub" in r.stdout
     assert "ServiceMonitor" in (tree[0] / "dist/app-disabled-cleanup.json").read_text()
     log = _helm_log(tree)
     assert "upgrade\n" not in log and "apply\n-f\ndist/argocd-application.json" in log
@@ -1318,6 +1328,93 @@ def test_missing_openobserve_credentials_refuse_before_any_mutation(tree, missin
     assert ok.returncode == 0, ok.stderr
 
 
+class _OpenObserve(BaseHTTPRequestHandler):
+    """The dashboards API as v1.1.2 answers it: without a title it lists the folder "default"
+    only, with one every folder, by substring; a stale hash is refused."""
+
+    def _answer(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _handle(self):
+        boards, url = self.server.boards, urlsplit(self.path)
+        query = dict(parse_qsl(url.query))
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "null")
+        if self.headers.get("Authorization") != "Basic " + b64(f"test-user:{self.server.password}"):
+            return self._answer(401, {"message": "upstream-text"})
+        if self.command == "GET":
+            wanted = query.get("title", "").lower()
+            return self._answer(200, {"dashboards": [
+                board for board in boards if wanted in board["title"].lower()
+                and (wanted or board["folder_id"] == "default")]})
+        if self.command == "POST":
+            boards.append({"title": body["title"], "dashboard_id": f"id{len(boards)}", "hash": "1",
+                           "folder_id": query["folder"], "body": body})
+            return self._answer(200, {})
+        board = next(b for b in boards if b["dashboard_id"] == url.path.rpartition("/")[2])
+        if query["hash"] != board["hash"]:
+            return self._answer(409, {"message": "upstream-text"})
+        board.update(folder_id=query["folder"], hash=board["hash"] + "1", body=body)
+        return self._answer(200, {})
+
+    do_GET = do_POST = do_PUT = _handle
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_deploy_loads_the_dashboard_and_a_failed_load_only_warns(tree):
+    server = HTTPServer(("127.0.0.1", 0), _OpenObserve)
+    server.boards, server.password = [], "Test-pass1"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    env = (("OO_LOADER", str(REPO / "scripts/load_dashboard.py")),
+           ("OO_URL", f"http://127.0.0.1:{server.server_port}"))
+    try:
+        first = _run(tree, *env, ("OPENOBSERVE_RETENTION_DAYS", "30"))
+        assert first.returncode == 0 and '"Model performance": created' in first.stdout, first.stderr
+        assert "OpenObserve keeps traces and metrics for 30 days (OPENOBSERVE_RETENTION_DAYS); older data is deleted" in first.stdout
+        # A person moves it to a folder of the team, edits it and keeps a copy under another title.
+        (board,) = server.boards
+        shipped = board["body"]
+        board.update(folder_id="team", hash="7", body={"edited": True})
+        copy = {**board, "title": "Model performance (ours)", "dashboard_id": "copy"}
+        server.boards.append(dict(copy))
+        by_hand = _run(tree, *env, script="dashboard.sh")
+        assert by_hand.returncode == 0 and "updated in place" in by_hand.stdout, by_hand.stderr
+        assert server.boards == [{**board, "folder_id": "team",
+                                  "body": {**shipped, "dashboardId": board["dashboard_id"]}}, copy]
+        # The Secret's password is not OpenObserve's: the deploy ends well with one warning.
+        wrong = ("OO_PASSWORD_B64", b64("Wrong-pass-1"))
+        warned = _run(tree, *env, wrong)
+        assert warned.returncode == 0 and "Next: " in warned.stdout
+        (warning,) = [line for line in warned.stderr.splitlines() if line.startswith("WARNING")]
+        assert "refused the credentials of Secret openobserve-credentials" in warning
+        assert warning.endswith("sh scripts/airgap/dashboard.sh")
+        refused = _run(tree, *env, wrong, script="dashboard.sh")
+        assert refused.returncode == 1 and refused.stderr.startswith("FAIL: the OpenObserve dashboard was not loaded")
+        shown = warned.stdout + warned.stderr + refused.stdout + refused.stderr + _helm_log(tree)
+        assert not [text for text in ("Wrong-pass-1", b64("Wrong-pass-1"), "upstream-text") if text in shown]
+        assert len(server.boards) == 2
+        # A client call that hangs is stopped on this host and is a warning like any other.
+        for call, reason in (("root-user-email", "cannot read root-user-email"), ("root-user-password", "cannot read root-user-email"),
+                             ("load_dashboard.py", "the load did not end in time and was stopped.")):
+            tree[1].unlink()
+            hung = _run(tree, *env, ("CLIENT_HANGS", call), ("AIRGAP_TEST_CLIENT_LIMIT_S", "1"))
+            assert hung.returncode == 0 and "Next: " in hung.stdout, call
+            assert f"dashboard was not loaded: {reason}" in hung.stderr
+    finally:
+        server.shutdown()
+        server.server_close()
+    # No bundled OpenObserve: nothing to load, and the command by hand says so.
+    tree[1].unlink()
+    off = ("OTEL_EXPORTER_OTLP_ENDPOINT", "off")
+    assert _run(tree, off).returncode == 0 and "load_dashboard" not in _helm_log(tree)
+    assert "no bundled OpenObserve" in _run(tree, off, script="dashboard.sh").stderr
+
+
 # ------------------------------------------------------- ServiceMonitor
 
 
@@ -1362,10 +1459,11 @@ def test_gateway_keys_wired_when_secret_set(tree):
 
 
 def _policy_inventory(tree, **meta_extra):
-    meta = {"name": "rag-agent-ingress", "namespace": "ns", **meta_extra}
     path = tree[0] / "existing-policy.json"
     path.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": [
-        {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": meta},
+        {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+         "metadata": {"name": name, "namespace": "ns", **meta_extra}}
+        for name in ("rag-agent-ingress", "rag-qdrant-ingress")
     ]}))
     return str(path)
 
@@ -1377,6 +1475,8 @@ def test_agent_networkpolicy_is_rendered_by_default_and_announced(tree):
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert "kind: NetworkPolicy" in rendered and "name: rag-agent-ingress" in rendered
     assert "==> NetworkPolicy rag-agent-ingress: agent HTTP 8080 only from this namespace" in r.stdout
+    assert "name: rag-qdrant-ingress" in rendered
+    assert "==> Qdrant NetworkPolicy rag-qdrant-ingress: Qdrant 6333 and 6334 only from" in r.stdout
 
 
 def test_next_ordinary_deploy_adopts_the_owned_networkpolicy(tree):
@@ -1422,10 +1522,11 @@ def test_disabling_the_networkpolicy_leaves_removal_to_the_release(tree):
     r = _run(tree, ("AGENT_NETWORK_POLICY", "false"))
     assert r.returncode == 0, r.stderr
     rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
-    # AGENT_NETWORK_POLICY governs only the agent ingress policy (docs/deploy.md
+    # AGENT_NETWORK_POLICY governs the agent and Qdrant ingress policies (docs/deploy.md
     # #agent-networkpolicy); the OpenObserve egress-deny policy is its own
     # object and stays rendered.
-    assert "name: rag-agent-ingress" not in rendered
+    assert "name: rag-agent-ingress" not in rendered and "name: rag-qdrant-ingress" not in rendered
+    assert "==> Qdrant NetworkPolicy off (AGENT_NETWORK_POLICY=false)" in r.stdout
     assert "name: openobserve-egress-deny" in rendered
     assert "off (AGENT_NETWORK_POLICY=false)" in r.stdout
     assert "upgrade" in _helm_log(tree)
@@ -1941,11 +2042,15 @@ def test_zos_name_list_that_sourcing_changes_refuses_deploy_before_mutation(tree
     assert not _helm_log(tree)
 
 
-def test_openwebui_without_an_admin_key_says_the_pipe_is_not_installed(tree):
-    r = _owui_deploy(tree, admin_key=False)
+@pytest.mark.parametrize("feedback", [False, True])
+def test_openwebui_without_an_admin_key_says_the_pipe_is_not_installed(tree, feedback):
+    """The Pipe of an earlier release goes on answering, so the notice says what the feedback store may miss."""
+    r = _owui_deploy(tree, *(FEEDBACK_ENV if feedback else ()), admin_key=False)
     assert r.returncode == 0, r.stderr
-    assert "docs Pipe NOT installed" in r.stdout
-    assert "exec" not in _helm_log(tree).split()
+    assert "docs Pipe NOT installed" in r.stdout and "goes on answering with it." in r.stdout
+    assert ("chats may not be saved in the feedback store" in r.stdout) is feedback
+    words = _helm_log(tree).split()   # the one exec is the OpenObserve dashboard's, in the agent
+    assert [words[at + 2] for at, word in enumerate(words) if word == "exec"] == ["deploy/rag-agent"]
 
 
 # Every file of ConfigMap rag-openwebui-pipe the deploy installs from. The kubelet swaps the

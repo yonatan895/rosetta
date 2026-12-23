@@ -91,7 +91,10 @@ spec:
               values: [3]
           - action: Ignore
             onPodConditions:
+              # The API server fills this default in for a Job, not for a CronJob's template: without it the
+              # CronJob is refused and the release stops halfway.
               - type: DisruptionTarget
+                status: "True"
       # The window plus 20 minutes. No generator call or answer starts after the window's end,
       # and the night's agent process is killed there; a generator call admitted before it may
       # finish. This deadline is the only hard bound on a call still in flight (docs/deploy.md).

@@ -36,6 +36,10 @@ class RetrievalResult:
     select_offered: int | None = None
     # Why the selection call fell back (a SelectReason label); None when it did not.
     select_fallback: str | None = None
+    # Needs the selection reply listed and those it gave no offered hit (ANSWER_SELECT_BY_NEED_ENABLED):
+    # counts, never a need's words. None when no need list was asked for or read.
+    select_needs: int | None = None
+    select_needs_empty: int | None = None
     # The follow-up query that found each chunk research mode added, by chunk id; None when none
     # did. For neighbour expansion's identifier rule only: never logged, traced or returned.
     followup_queries: dict[str, str] | None = None

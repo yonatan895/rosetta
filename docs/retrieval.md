@@ -75,10 +75,15 @@ optional `product`/`version`, optional `rerank_score`, optional `units`, and
 the physical PDF span `page_start`/`page_end` (0-based, inclusive).
 The `{page}` part is the printed `page_label` when ingest stored one;
 otherwise it is the physical span `PDF n` or `PDF n–m` (1-based), so every
-citation carries a location an engineer can open in the retained PDF. This
-is a PDF page number, not a printed folio. Points without a stored
+citation carries a location an engineer can open in the retained PDF. <a id="both-pages"></a>That
+is a PDF page number, not a printed folio. Where the point has the folio as `printed_page`
+([ingest §4](ingest.md#printed-page)) and it differs, the citation names both,
+`p. 25 (PDF page 47)` or `p. 25–26 (PDF page 47–48)`: in place of `PDF n`, and of a `page_label`
+that only repeats the PDF page number. Any other label, equal numbers, a folio for one end of
+the span only, and an index without `printed_page` keep the text above. `page_label` and the page
+fields stay as stored. Points without a stored
 `page_start` keep the page-less form; points without `page_end` read as
-single-page. Both forms keep the `, p. <page>` tail that
+single-page. All forms keep the `, p. <page>` tail that
 `cites.is_citation_shaped` validates (doc-number or supplied filename-stem
 doc id).
 
@@ -91,7 +96,7 @@ format characters (bidi overrides, zero-width) are dropped, whitespace
 collapses, and the field is bounded (`title` 200, `heading` 400, label 32
 characters; an ellipsis marks a cut). The `SearchHit` fields carry that
 text. A label that is over its bound or carries a comma, a `p.` page
-designation or a doc number is not a plain location: it is served as `""`
+designation, the words `PDF page` or a doc number is not a plain location: it is served as `""`
 and the cite names the physical `PDF n` page instead. Inside the cite only,
 the title and heading also lose any `p.`/`pp.` page designation and any
 IBM doc number other than the hit's own `doc_id` (or its base without the
@@ -110,19 +115,23 @@ filtered on the indexed `source_rev`.
 ## 2. Prefetch and filters
 
 Filters go in prefetch, never after ANN. Both legs carry the same filter
-object and the same 12-field payload projection (`doc_id, title,
+object and the same 13-field payload projection (`doc_id, title,
 heading_path, page_label, chunk_type, product, version, message_ids, text,
-units, page_start, page_end`),
+units, page_start, page_end, printed_page`),
 so lexical and semantic candidates are scoped identically before any fusion.
 
 - Prefetch depth is 40 per leg, rising to the rerank-candidate count
   (default 50) when the rerank leg is active.
-- `build_filter` ANDs its clauses: exact `product`, exact `version`, and
+- `build_filter` ANDs its clauses: exact `product`, exact `version` (a document
+  whose release ingest could not confirm has none and never matches a version:
+  [release](ingest.md#document-release)), and
   `MatchAny` within each identifier field (`doc_id`, `message_ids`,
   `members`, `system_codes`). Empty input yields no filter rather than a
   match-nothing. Ingest reads `message_ids` and `members` from a chunk's
   text and from its own outline leaf (in a text document without one, its
-  file name) when that names exactly one identifier ([ingest §4](ingest.md#4-chunking-chunkpy)), so a member
+  file name) when that names exactly one identifier, and gives a chunk that continues a message or
+  completion-code entry that entry's identifier ([ingest §4](ingest.md#4-chunking-chunkpy)), so the part of
+  an entry that says what to do passes the filter on the entry's identifier, and a member
   library's chunk passes the filter on its own name although its text does not
   repeat it, also when a manual chunk that names the member keeps the filter
   non-empty; a range heading (`ID - ID`) marks none of its chunks.
@@ -136,8 +145,16 @@ so lexical and semantic candidates are scoped identically before any fusion.
   `rules_version` and ingest are unaffected.
  - Empty-filtered recovery: when a filter was applied and both prefetch legs
   return zero points (multi-identifier AND with no co-carrying chunk, or a
-  filter with no match in this corpus), the retrieval path retries once
-  at the same prefetch depth with doc/member predicates relaxed. Caller
+  filter with no match in this corpus), the retrieval path retries at the
+  same prefetch depth. When the question names a message id and a completion
+  code, the first retry asks for each of the two by itself, in one request
+  (`build_alternative_filters`), ranks the message's chunks and the code's
+  apart and takes from them in turn: a pasted `ABC123I ... ABEND=SB37` reaches
+  the message's entry and the code's, however many chunks name the message.
+  Members and form numbers play no part in those two filters: a job step or
+  data set name in the pasted line is often shaped like a member (`STEP01`).
+  For every other question, and when no chunk carries the message or the
+  code, the retry has the doc/member predicates relaxed. Caller
   product/version scope remains exact. For each requested message/system-code
   field, the fallback admits missing/null/empty metadata or any matching code;
   chunks annotated solely with different codes are excluded in both prefetch
@@ -145,7 +162,7 @@ so lexical and semantic candidates are scoped identically before any fusion.
   admitting a known wrong-code sibling after an empty exact lookup. Matching
   chunks may carry additional codes; metadata is not proof of answer relevance.
   Non-empty
-  filtered results never pay the second call, unless the identifier fill is on (§7e). The retry lands on the trace
+  filtered results never pay a further call, unless the identifier fill is on (§7e). The retry lands on the trace
   as boolean `rag.filter_fallback` (bounded, never free text).
 - Every dense request (first attempt, empty-filtered retry, each split leg,
   pool capture) carries `SearchParams` from `_dense_search_params`:
@@ -162,7 +179,8 @@ so lexical and semantic candidates are scoped identically before any fusion.
   default change. The BM25 leg never carries params. Changing a value
   needs a new measurement against exact search, not a reasoning argument.
   The three are site tunables for that measurement ([tuning keys](#tuning-keys)).
-- The legs are named `dense` and `bm25`, dense first. Each leg passes
+- The legs are named `dense` and `bm25`, dense first; with
+  `RETRIEVE_HEADING_ENTRIES_ENABLED` the `bm25` request reads another stored vector (section 7f). Each leg passes
   `requests=[QueryRequest(filter=flt, ...)]` into one `query_batch_points`
   call (builders in `_build_prefetch_requests`).
 
@@ -695,6 +713,8 @@ dev host; the server's cost of a sparse query that long is not measured.
 What does not change: the dense leg, the identifiers and filters, `query_kind`, the rerank
 text and `embedded_texts` (the embed-input bound is a dense-leg bound; the BM25 encoder is
 local). A question without a Hebrew letter sends the same BM25 text as with the key off.
+A prefix written against a Latin name (`בPARMLIB`) is parted from it on both sides, key or
+no key ([ingest](ingest.md#bm25-words)).
 No model is called. It is a fixed,
 reviewable list applied deterministically. It is not model-written query
 rewriting (HyDE and step-back rewrote the query with a model call per
@@ -974,7 +994,7 @@ fails it. It has not run (no containers on the build host). The index's memory a
 
 The identifier filter ANDs the families a question names (§2), so one chunk that carries them
 all is the whole result, and naming more can leave the answer with less: `IEC030I B37-04 abend
-SB37` returns only chunks that carry both the message and the code, and a word shaped like a member
+SB37` returns only chunks that carry both the message and the code when there is one, and a word shaped like a member
 (`base64`) filters the topic's own chunks out. With `RETRIEVE_IDENTIFIER_FILL_ENABLED=true`
 (`retrieve_identifier_fill_enabled`), for a question that names an identifier and is not a
 trap:
@@ -982,7 +1002,7 @@ trap:
 1. **First, what the key-off search returned and carries a named identifier:** the hits of the
    search with the key off whose stored identifiers hold at least one exactly as the question
    names it (for a form number, a chunk of that manual), in that search's order. The rule is the
-   same when no chunk carries every named identifier and the relaxed filter answered (§2): "What
+   same when no chunk carries every named identifier and a retry answered (§2): "What
    does SC23-1003 say about IEASYS03?" keeps, of the hits it has without the key, those of that
    manual and those that carry the member.
 2. **Then the documented form of a numbered member.** Manuals document `IEASYS00` as `IEASYSxx`.
@@ -1034,6 +1054,36 @@ per-page cap silently became per-document. Hits without a projected
 So "max 1 per page" holds until the pool runs dry, then completeness wins.
 Callers must not assume page-diversity in short pools.
 
+<a id="heading-entries"></a>
+## 7f. Headings without text of their own (default off)
+
+"How do I plan the migration" may be the title of a chapter that holds only topics. No passage is that
+chapter, and the passages below it carry its title among all the words of their own text, so the
+search ranks them low. Ingest stores the words of such a heading, more strongly weighted, on the
+first passage below it, in a second word vector ([ingest](ingest.md#heading-entries)).
+
+With `RETRIEVE_HEADING_ENTRIES_ENABLED=true` (`retrieve_heading_entries_enabled`, default false)
+every `bm25` request of a search names `bm25_headings` instead (`query.word_reader`), in the
+ordinary prefetch, its unfiltered and relaxed retries, the name phrase (section 7c) and the
+identifier fill (section 7e). Nothing else changes: the number of requests, the query's words, the
+filters, depths, fusion weights, caps and rerank are the same, and no model is called.
+
+- **What a match on a heading returns** is the first passage below it, in reading order, as an
+  ordinary hit with its own text and citation. It must pass the question's own filters: a passage
+  without the identifier or outside the document asked for is not returned for its heading.
+- **Which scores move.** Both vectors hold the same words on every point, so a word's weight in the
+  collection is the same in both, and only those first passages can score higher. As they rise,
+  another passage can leave the list.
+- **Not covered:** the exact lookup of an identifier (`identifier_lookup`) reads `bm25` always.
+- **An index without the vector** refuses the request with "Not existing vector name error"; the
+  search then repeats it as with the key off and logs `action: heading_entries_absent` once for each
+  collection and process. The agent does not serve an index of an earlier rules version, so this is
+  met by tools that search a collection directly. Any other refusal is raised as before.
+
+Off, the requests are those of the sections above, byte for byte, and an entry changes no result.
+Pool capture follows the key and records it (`_meta.heading_entries`), so a replay compares the two from two captures. At a deployment it is an arm
+of the [scheduled evaluation](eval.md#scheduled-evaluation-at-a-site).
+
 <a id="tuning-keys"></a>
 ## 9. Site tuning keys (defaults unchanged)
 
@@ -1061,6 +1111,7 @@ measured there.
 | `RETRIEVE_MAX_CHUNKS_PER_PAGE` (1..10) | the per-page cap of section 8 |
 | `RETRIEVE_SPLIT_MERGE` (`by_document` / `by_evidence`, default `by_document`) | how a comparative question's two sides are merged (section 3b) |
 | `RETRIEVE_IDENTIFIER_FILL_ENABLED` (true/false, default false) | an identifier question's free places are filled, and a numbered member finds its `xx` form (section 7e): at most two more prefetches per path, one after another, and on the answer path a filled list adds one wider search and the selection call |
+| `RETRIEVE_HEADING_ENTRIES_ENABLED` (true/false, default false) | a heading without text of its own is found through the first passage below it (section 7f); no further request |
 | `RERANK_CANDIDATES` (10..300, default 50) | fused candidates the cross-encoder scores, and the points each dense and BM25 request reads per path while it runs. One search sends ceil(this / `RERANK_BATCH_SIZE`) rerank requests, one after another: at a batch of 32, 2 at 50, 4 at 100, 7 at 200 and 10 at 300. Below the hits asked for, the unscored rest follows in fused order (section 6) |
 | `RERANK_IDENTIFIERS_ENABLED` (true/false, default false) | with `RERANK_ENABLED=true`, an identifier question is reranked too (section 6): the requests and per-leg depth of the row above, on questions that otherwise send no rerank request |
 | `RERANK_FUSION_ALPHA` (0..1) | the cross-encoder's weight in the blend (section 6) |
@@ -1144,7 +1195,13 @@ feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
   families it misses, added from real-corpus measurement — CICS `DFH` cards
   with 0–2 middle letters and no trailing severity (`DFHAC2006`,
   `DFHSI1579`), IMS `DFS` codes with optional severity (`DFS058` alongside
-  `DFS058I`), and 4-letter-prefix codes (`DSNA670I`, `TSSC001E`).
+  `DFS058I`), and 4-letter-prefix codes (`DSNA670I`, `TSSC001E`). JES3 `IAT` and
+  XL C/C++ `CCN` ids have four digits and an optional severity (`IAT6140`,
+  `IAT8337L`, `CCN3012`); JES2 `HASP` ids have three or four digits and an
+  optional severity, `HASPH` ones three and a severity. The `$` of `$HASP395` is
+  no part of the identifier: `$HASP395` and `HASP395` are both read and stored as
+  `HASP395`. Module and member names of these products have letters where the
+  digits stand (`IATUX29`) and are not read.
 - **Members** `MEMBER_RE`: 3–8 uppercase letters ending in `xx` (PARMLIB
   convention: `IEASYSxx`) or 2 digits. Case-sensitive by design at ingest.
   Query-side only (`filters.MEMBER_QUERY_RE`): the same shape
@@ -1191,5 +1248,6 @@ feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
   Ingest records the canonical form per entry of a code section (`docs/ingest.md`) in `system_codes`; a bare entry
   takes the `W`-prefix only inside a wait-state section, so both sides agree.
 - **Front/back-matter titles** `SKIP_ALWAYS_RE`: notices, trademarks,
-  reader comments, bibliography, copyright, index — matched at title end
-  because IBM titles carry prefixes ("Appendix A. Notices").
+  reader comments, bibliography, copyright, index — the whole title, alone or
+  after an appendix or chapter number ("Appendix A. Notices"). A longer title
+  that ends with one of the words ("Defining an alternate index") is a topic.

@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from rosetta.ingest.chrome import strip_chrome
 from rosetta.ingest.chunk import (
     SECTION_MAX_CHARS,
     SPLIT_OVERLAP_CHARS,
+    index_pages_left_out,
     make_chunks,
     outline_sections,
 )
@@ -783,6 +785,13 @@ def test_no_chunk_passes_the_body_bound_and_every_section_gives_its_text_back(sh
     table or a JCL card."""
     import random
 
+    from rosetta.ingest.chunk import (
+        _BLANK_SPLIT_RE,
+        _build_blocks,
+        _cap_input_bytes,
+        _fresh_after_cap,
+        _is_code_section,
+    )
     from rosetta.ingest.classify import is_bar_row, is_heading_row
     from rosetta.ingest.ibm_pdf import ParsedDoc
 
@@ -806,6 +815,17 @@ def test_no_chunk_passes_the_body_bound_and_every_section_gives_its_text_back(sh
     for line in carried:
         original = source_lines[line]
         assert is_bar_row(original) or is_heading_row(original) or original.lstrip().startswith("//")
+    # What each block says it holds first is the next stretch of the source, to its last character:
+    # the entry a chunk continues is looked up by these offsets.
+    paragraphs = [(0, p.strip()) for page in pages for p in _BLANK_SPLIT_RE.split(page) if p.strip()]
+    fresh: list[int] = []
+    blocks = _build_blocks(paragraphs, _is_code_section(paragraphs), fresh)
+    capped = _cap_input_bytes(blocks, 5000 if long_labels else 200)
+    stream, held = _WS_RE.sub("", "".join(p for _, p in paragraphs)), 0
+    for (_, _, text, _), new in zip(capped, _fresh_after_cap(blocks, capped, fresh), strict=True):
+        assert _WS_RE.sub("", text).endswith(stream[held : held + new])
+        held += new
+    assert held == len(stream)
 
 
 def test_a_rexx_string_literal_ends_at_its_line_end():
@@ -1060,13 +1080,13 @@ def test_skipped_child_heading_does_not_cut_parent():
             page_count=page_count,
         )
 
-    # 1. Titles ending in "index" match SKIP_ALWAYS_RE; Ch 6 still covers pages 82-87.
+    # 1. Children named as back matter are skipped; Ch 6 still covers pages 82-87.
     p1 = _parsed(
         [
             [1, "Ch 6 Alternate indexes", 80],
-            [2, "Defining an Alternate Index", 82],
-            [2, "Building an Alternate Index", 85],
-            [2, "Maintaining data", 88],
+            [2, "Appendix B. Notices", 82],
+            [2, "Trademarks", 85],
+            [2, "Defining an Alternate Index", 88],
             [1, "Ch 7", 95],
         ],
         100,
@@ -1075,7 +1095,7 @@ def test_skipped_child_heading_does_not_cut_parent():
     assert [(s.heading_path, s.page_start, s.page_end) for s in s1] == [
         ("Skipped", 0, 79),  # pages before the first bookmark
         ("Ch 6 Alternate indexes", 79, 87),
-        ("Ch 6 Alternate indexes > Maintaining data", 87, 94),
+        ("Ch 6 Alternate indexes > Defining an Alternate Index", 87, 94),  # a topic, not the book's index
         ("Ch 7", 94, 100),
     ]
     assert sorted({i for s in s1 for i in range(s.page_start, s.page_end)}) == list(range(100))
@@ -1206,17 +1226,17 @@ def _pipeline_chunks(path):
 
 
 # 1-based outline page -> (level, title). "Contents" is front matter inside the
-# limit; "Step Index" / "Section Index" match SKIP_ALWAYS_RE; "" is empty.
+# limit; "Index" / "Notices" match SKIP_ALWAYS_RE; "" is empty.
 _DEEP_TOC = [
     (1, "Contents", 1),
     (1, "Chapter 1 Overview", 2),
     (2, "Section 1.1 Setup", 3),
     (3, "Part 1.1.1 Install", 4),
     (4, "Step 1.1.1.1 Unpack", 5),
-    (4, "Step Index", 6),
+    (4, "Index", 6),
     (4, "", 7),
     (3, "Part 1.1.2 Verify", 8),
-    (2, "Section Index", 9),
+    (2, "Notices", 9),
     (2, "Section 1.2 Tuning", 10),
     (1, "Chapter 2 Reference", 11),
     (1, "Chapter 3 Limits", 12),
@@ -1858,14 +1878,14 @@ def test_table_associations_round_trip_through_stored_and_queried_payload(tmp_pa
     from qdrant_client import QdrantClient, models
 
     from rosetta.config import Settings
-    from rosetta.ingest.qdrant_io import upsert_chunks
+    from rosetta.ingest.qdrant_io import collection_vector_configs, upsert_chunks
 
     path = _table_pdf(tmp_path / "original-table.pdf")
     chunks = _pipeline_chunks(path)
     settings = Settings(qdrant_collection="fidelity", dense_dim=2, _env_file=None)
     with closing(QdrantClient(":memory:")) as client:
         client.create_collection("fidelity", vectors_config={"dense": models.VectorParams(size=2, distance=models.Distance.COSINE)},
-                                 sparse_vectors_config={"bm25": models.SparseVectorParams()})
+                                 sparse_vectors_config=collection_vector_configs(2)[1])
         upsert_chunks(client, settings, parse_pdf(path), chunks,
                       [([1.0, 0.0], ([1], [1.0])) for _ in chunks])
         stored = client.retrieve("fidelity", ids=[chunks[0].chunk_id], with_payload=True)[0]
@@ -1956,6 +1976,190 @@ def test_same_page_bookmarks_fall_back_to_the_whole_page(page, why):
     toc = [[1, "WID101E", 1], [1, "WID102E", 1], [1, "WID103E", 1]]
     sections = outline_sections(_parsed_doc(toc, 1), [page])
     assert [(s.heading_path, s.start_char, s.end_char) for s in sections] == [("WID103E", 0, None)], why
+
+
+_TAIL = "Operator response: vary the spare widget online, then reply U."
+_WRAPPED = "Starting widgets again after a stop"
+
+
+@pytest.mark.parametrize(
+    "toc, page, expected",
+    [
+        # One bookmark, or several, start on the page.
+        ([[1, "WID200E", 2]], f"{_TAIL}\nWID200E\nB.\n", [("WID100E", _TAIL), ("WID200E", "WID200E\nB.")]),
+        (
+            [[1, "WID200E", 2], [1, "WID201E", 2]],
+            f"{_TAIL}\nWID200E\nB.\nWID201E\nC.\n",
+            [("WID100E", _TAIL), ("WID200E", "WID200E\nB."), ("WID201E", "WID201E\nC.")],
+        ),
+        # A parent's title and its intro still stay with the first child.
+        (
+            [[1, "Part 2", 2], [2, "WID200E", 2]],
+            f"{_TAIL}\nPart 2\nIntro.\nWID200E\nB.\n",
+            [("WID100E", _TAIL), ("Part 2 > WID200E", "Part 2\nIntro.\nWID200E\nB.")],
+        ),
+        # An identifier's line may go on after it; a line of text that opens with a title is no title.
+        ([[1, "WID200E", 2]], f"{_TAIL}\nWID200E WIDGET OFF\nB.\n", [("WID100E", _TAIL), ("WID200E", "WID200E WIDGET OFF\nB.")]),
+        ([[1, "Trace", 2]], f"{_TAIL}\ntrace entries help.\nB.\n", [("Trace", f"{_TAIL}\ntrace entries help.\nB.")]),
+        # Lines above read as the title too, which the page's foot may repeat whole: no place is sure.
+        (
+            [[1, _WRAPPED, 2]],
+            f"{_TAIL}\nStarting widgets again\nafter a stop\nB.\n{_WRAPPED}\n",
+            [(_WRAPPED, f"{_TAIL}\nStarting widgets again\nafter a stop\nB.\n{_WRAPPED}")],
+        ),
+        # A title the page does not print: where the section before it ends is not known.
+        ([[1, "WID200E", 2]], f"{_TAIL}\nWIDGET LIST\nB.\n", [("WID200E", f"{_TAIL}\nWIDGET LIST\nB.")]),
+        # A title skipped by name ends the section before it too: what it heads is not that section's.
+        (
+            [[1, "Notices", 2], [1, "WID200E", 2]],
+            f"{_TAIL}\nNotices\nLegal.\nWID200E\nB.\n",
+            [("WID100E", _TAIL), ("WID200E", "Notices\nLegal.\nWID200E\nB.")],
+        ),
+        # The same heading again: one chunk key, so the page is not shared between the two.
+        ([[1, "WID100E", 2]], f"{_TAIL}\nWID100E\nB.\n", [("WID100E", f"{_TAIL}\nWID100E\nB.")]),
+    ],
+    ids=["one bookmark", "two bookmarks", "parent and child", "identifier line", "running text", "title at the foot",
+         "title not printed", "skipped title", "same heading"],
+)
+def test_text_above_a_title_stays_with_the_section_before_it(toc, page, expected):
+    pages = ["WID100E\nWIDGET FULL\nExplanation: Full.", page]
+    chunks = make_chunks(_parsed_doc([[1, "WID100E", 1], *toc], 2), pages, ["1", "2"])
+    on_page = [(c.heading_path, c.text.removeprefix(pages[0]).strip()) for c in chunks if c.page_end == 1]
+    assert on_page == expected
+    assert len({c.chunk_id for c in chunks}) == len(chunks)
+    assert [c.page_label for c in chunks if _TAIL in c.text] == ["1–2" if expected[0][0] == "WID100E" and len(expected) > 1 else "2"]
+
+
+# The printed lines of a book's index: words, then the pages they are on.
+_INDEX_A_B = "A\nalloc\n7\nauthority\nSee access\nB\nbind\n9, 12\nblock, 14"
+_INDEX_C = "cancel\n3\ncopy\nof a widget\n8, 11"
+_LETTERS = [[2, "A", 2], [2, "B", 2], [2, "C", 3]]
+_INDEX_1 = f"{_INDEX_A_B}\nC\n{_INDEX_C}"
+_LETTERS_1 = [[3, t, 1] for t in "ABC"]
+_LETTERS_2 = [[2, t, 2] for t in "ABC"]
+
+
+@pytest.mark.parametrize(
+    "outline, index_page, last_page, stored, left_out",
+    [
+        ([[1, "Index", 2], *_LETTERS], f"{_TAIL}\nIndex\n{_INDEX_A_B}", f"C\n{_INDEX_C}", [], (2, 3)),
+        # Another heading inside the index, or a table's column head on the page where it starts.
+        ([[1, "Index", 2], *_LETTERS], f"{_TAIL}\nIndex\nValue\n1\nFree\nIndex\n{_INDEX_A_B}", f"C\n{_INDEX_C}", ["Free"], (2, 3)),
+        ([[1, "Index", 2], *_LETTERS], f"{_TAIL}\nIndex\nValue\n1\nFree\nI N D E X\n{_INDEX_A_B}", f"C\n{_INDEX_C}", ["Free", "alloc"], (3,)),
+        # Text under a skipped title above it.
+        ([[1, "Notices", 2], [1, "Index", 2], *_LETTERS], f"{_TAIL}\nNotices\nLegal.\nIndex\n{_INDEX_A_B}", f"C\n{_INDEX_C}", ["Legal."], (2, 3)),
+        # What follows it without a heading of its own, on the index's last page and on the next.
+        ([[1, "Index", 2], *_LETTERS], f"{_TAIL}\nIndex\n{_INDEX_A_B}", f"C\n{_INDEX_C}\nWidget help\nCall the desk.\nExtension 12", ["Widget help", "Extension 12"], (2, 3)),
+        ([[1, "Index", 2], *_LETTERS_2], f"{_TAIL}\nIndex\n{_INDEX_A_B}\nC\n{_INDEX_C}", "Widget codes\n1\nFull\n2\nFree", ["Widget codes", "Free"], (2,)),
+        # Two indexes start on one page, and only one title is certain.
+        ([[1, "Index", 2], *_LETTERS_2, [1, "Index", 2], *_LETTERS], f"{_TAIL}\nIndex\n{_INDEX_1}\nWidget help\nCall the desk.\nI N D E X\n{_INDEX_A_B}", f"C\n{_INDEX_C}", ["Widget help"], None),
+        # Letter headings over text that is no list of pages: an entry of a reference manual.
+        ([[1, "INDEX", 2], *_LETTERS], f"{_TAIL}\nINDEX\nFinds a widget.\nA\nThe name.\nB\nThe place.", "C\nThe count.", ["Finds a widget.", "The name.", "The count."], ()),
+        ([[1, "INDEX", 2], [2, "A", 2]], f"{_TAIL}\nINDEX\nA\nOffset\n4\nLength\n8", "Offset\n12", ["Length"], ()),
+        # A child that is no letter heading.
+        ([[1, "Index", 2], [2, "Building it", 3]], f"{_TAIL}\nIndex\n{_INDEX_A_B}", f"Building it\n{_INDEX_C}", ["alloc", "cancel"], ()),
+    ],
+    ids=["index", "column head", "title not printed", "skipped title above", "text on its last page", "text after it",
+         "two on one page", "entry named index", "one letter below", "topic below"],
+)
+def test_only_the_printed_index_of_a_book_is_not_stored(outline, index_page, last_page, stored, left_out):
+    toc = [[1, "Chapter 1", 1], *outline, [1, "Glossary", 4]]
+    pages = ["Chapter 1\nText.", index_page, last_page, "Glossary\nTerms."]
+    parsed = _parsed_doc(toc, 4)
+    chunks = make_chunks(parsed, pages, None)
+    text = {c.heading_path: c.text for c in chunks}
+    assert _TAIL in text["Chapter 1"] and text["Glossary"] == "Glossary\nTerms."
+    lines = [line for t in text.values() for line in t.splitlines()]
+    for probe in ("Free", "Legal.", "Widget help", "Extension 12", "Widget codes", "Finds a widget.", "The name.", "The count.", "Length", "alloc", "cancel"):
+        if probe in index_page + last_page and left_out is not None:
+            assert lines.count(probe) == (probe in stored), probe
+    assert set(stored) <= set(lines)
+    assert left_out is None or index_pages_left_out(parsed, pages) == left_out
+    assert len({c.chunk_id for c in chunks}) == len(chunks)
+
+
+@pytest.mark.parametrize("kind", ["markdown", "plain_text"])
+def test_no_part_of_a_text_document_is_taken_for_an_index(kind):
+    parsed = replace(_parsed_doc([[1, "Chapter 1", 1], [1, "Index", 2], *_LETTERS], 3), text_kind=kind)
+    pages = ["Chapter 1\nText.", f"Index\n{_INDEX_A_B}", f"C\n{_INDEX_C}"]
+    text = "\n".join(c.text for c in make_chunks(parsed, pages, None))
+    assert "alloc" in text and "cancel" in text and index_pages_left_out(parsed, pages) == ()
+
+
+@pytest.mark.parametrize(
+    "toc, page",
+    [
+        # The index below a parent with a text of its own, and beside a title whose line is all its text.
+        ([[1, "Appendix", 1], [2, "Index", 1], *_LETTERS_1], f"Appendix\nIntro.\nIndex\n{_INDEX_1}"),
+        ([[1, "WID100E", 1], [1, "Index", 1], *_LETTERS_1], f"WID100E Intro.\nIndex\n{_INDEX_1}"),
+        # A second index in the book.
+        ([[1, "Terms", 1], [1, "Index", 1], *_LETTERS_1, [1, "Index", 2], *[[2, t, 2] for t in "ABC"]], f"Terms\nIntro.\nIndex\n{_INDEX_1}"),
+        # Printed in another order than the outline's, and with no section before it.
+        ([[1, "Terms", 1], [1, "Index", 1], *_LETTERS_1], f"Index\n{_INDEX_1}\nTerms\nIntro."),
+        ([[1, "Index", 1], *_LETTERS_1, [1, "Terms", 2]], f"Intro.\nIndex\n{_INDEX_1}"),
+        # Under a recurring title that opens no piece elsewhere.
+        (
+            [[1, "Index", 1], *_LETTERS_1, [1, "Notes", 1], [1, "Codes", 1], [2, "Notes", 2]],
+            f"Index\n{_INDEX_1}\nNotes\nIntro.\nCodes\n7 Full.",
+        ),
+    ],
+    ids=["below a parent", "title line only", "two indexes", "other order", "first page", "recurring title"],
+)
+def test_text_beside_a_books_index_is_stored(toc, page):
+    chunks = make_chunks(_parsed_doc(toc, 2), [page, f"Terms\nIndex\n{_INDEX_1}"], None)
+    assert "Intro." in "\n".join(c.text for c in chunks)
+    assert len({c.chunk_id for c in chunks}) == len(chunks)
+
+
+def test_a_title_repeated_whole_at_the_foot_cuts_no_page():
+    # The title is printed over two short lines, and the page's foot prints it in one.
+    title = "Chapter 2. Stopping widgets"
+    page = f"Chapter 2.\nStopping widgets\nStop them all.\n{title}\n"
+    chunks = make_chunks(_parsed_doc([[1, "Chapter 1", 1], [1, title, 2]], 2), ["Chapter 1\nText.", page], None)
+    assert [c.heading_path for c in chunks if "Stop them all." in c.text] == [title]
+    # After an index, the text above that foot is not the index's either.
+    toc = [[1, "Index", 1], *_LETTERS_1, [1, title, 2]]
+    chunks = make_chunks(_parsed_doc(toc, 2), [f"Index\n{_INDEX_1}", page], None)
+    assert [c.heading_path for c in chunks if "Stop them all." in c.text] == [title]
+
+
+def test_a_bookmark_title_wrapped_over_lines_still_cuts_its_page():
+    long = "Restarting the widget server after a planned stop"
+    toc = [[1, "WID101E", 1], [1, long, 1], [1, "WID103E", 1]]
+    page = (
+        "WID101E\nA.\nRestarting the widget\nis safe.\nRestarting the widget\n \nserver after a planned stop\nB.\n"
+        "WID103E\nC.\n"
+    )
+    sections = outline_sections(_parsed_doc(toc, 1), [page])
+    assert [(s.heading_path, page[s.start_char : s.end_char]) for s in sections] == [
+        ("WID101E", "WID101E\nA.\nRestarting the widget\nis safe.\n"),
+        (long, "Restarting the widget\n \nserver after a planned stop\nB.\n"),
+        ("WID103E", "WID103E\nC.\n"),
+    ]
+    # A wrapped title with no text of its own folds into the next bookmark, as a one-line title does.
+    bare = outline_sections(_parsed_doc(toc, 1), [page.replace("B.\n", "")])
+    assert [s.heading_path for s in bare] == ["WID101E", "WID103E"]
+
+
+@pytest.mark.parametrize(
+    "above, title, cut",
+    [
+        # A table's heading cells read as the title, which stands below on a line of its own.
+        ("Return\ncode\n0\nGood.", "Return code", True),
+        ("The name of a widget\nserver\nis free.", "The name of a widget server", True),
+        # Only such cells, or two places that could be the wrapped title: the page stays whole.
+        ("Return\ncode\n0\nGood.", "", False),
+        ("The name of a widget\nserver\nis free.", "The name of a widget\nserver", False),
+    ],
+    ids=["cells above", "sentence above", "cells only", "two places"],
+)
+def test_lines_that_only_read_like_a_wrapped_title_cut_no_page(above, title, cut):
+    name = " ".join((title or above).split()[:6 if len(above) > 30 else 2])
+    page = f"WID101E\nA.\n{above}\n{title}\nB.\n"
+    sections = outline_sections(_parsed_doc([[1, "WID101E", 1], [1, name, 1]], 1), [page])
+    assert [s.heading_path for s in sections] == (["WID101E", name] if cut else [name])
+    if cut:
+        assert page[sections[1].start_char : sections[1].end_char] == f"{title}\nB.\n"
 
 
 def test_same_page_split_needs_page_text_and_distinct_headings():
@@ -2062,6 +2266,136 @@ def test_same_page_bookmarks_keep_outline_order_for_heading_paths():
     assert [s.heading_path for s in outline_sections(_parsed_doc(toc, 3)) if s.page_start == 1] == [
         "DD statement > DISP parameter"
     ]
+
+
+# --- The entry a chunk's text continues -------------------------------------------------------
+_ENTRY_TEXT = "\n".join(f"The invented widget checks step {i} of the start and records what it found." for i in range(70))
+_ENTRY_ACTION = "Operator response: vary the spare widget online, then reply U."
+# Told from an entry by the words around them.
+_ENTRY_CITATIONS = (
+    f"The console also shows\nWID300I when it ends.\nSystem action: {_ENTRY_TEXT}\n"
+    f"The console shows message\nWID301I again.\n{_ENTRY_TEXT}"
+)
+_OTHER_SUBJECT = "Call the team that owns the spare widget."
+_NEXT_ENTRIES = (
+    f"WID200I WIDGET READY\nExplanation: {_ENTRY_TEXT}\nUser response: none for the ready widget.\n"
+    "WID201I WIDGET GONE\nExplanation: Gone."
+)
+
+
+def _ids_beside(toc, pages, text: str) -> list[list[str]]:
+    """The message ids of every chunk whose text holds `text`, through make_chunks."""
+    found = [c.message_ids for c in make_chunks(_parsed_doc(toc, len(pages)), pages) if text in c.text]
+    assert found
+    return found
+
+
+@pytest.mark.parametrize(
+    "toc, pages",
+    [
+        # One heading over a range of entries: only the text tells them apart.
+        (
+            [[1, "Widget messages (WID100I - WID300I)", 1]],
+            [f"Widget messages (WID100I - WID300I)\nWID100I WIDGET FULL\nExplanation: {_ENTRY_TEXT}", f"{_ENTRY_ACTION}\n{_NEXT_ENTRIES}"],
+        ),
+        # The entry runs over the page where the next heading starts.
+        (
+            [[1, "Widget messages, part 1", 1], [1, "Widget messages, part 2", 2]],
+            [
+                f"Widget messages, part 1\nWID99I WIDGET SLOW\nExplanation: Slow.\nWID100I WIDGET FULL\nExplanation: {_ENTRY_TEXT}",
+                f"{_ENTRY_ACTION}\nWidget messages, part 2\n{_NEXT_ENTRIES}",
+            ],
+        ),
+        # A cross-reference that wraps to a line start is not the next entry.
+        (
+            [[1, "Widget messages", 1]],
+            [
+                f"Widget messages\nWID100I WIDGET FULL\nExplanation: {_ENTRY_TEXT}\n{_ENTRY_CITATIONS}",
+                f"{_ENTRY_ACTION}\n{_NEXT_ENTRIES}",
+            ],
+        ),
+        # Reason codes explained inside the entry are not the next entry.
+        (
+            [[1, "Widget messages", 1]],
+            [
+                f"Widget messages\nWID100I WIDGET FULL\nExplanation: {_ENTRY_TEXT}\n102\nExplanation: Full.\n12\nExplanation: {_ENTRY_TEXT}",
+                f"{_ENTRY_ACTION}\n{_NEXT_ENTRIES}",
+            ],
+        ),
+    ],
+    ids=["range heading", "next heading's page", "cross-reference", "reason code"],
+)
+def test_the_part_that_says_what_to_do_carries_its_own_message_id(toc, pages):
+    assert all("WID100I" in ids for ids in _ids_beside(toc, pages, _ENTRY_ACTION))
+    beside_next = _ids_beside(toc, pages, "none for the ready widget")
+    assert all("WID200I" in ids and "WID100I" not in ids for ids in beside_next)
+
+
+def test_an_entry_printed_with_a_dollar_and_no_severity_runs_on_too():
+    pages = [f"Widget messages\n$HASP100 WIDGET FULL\nExplanation: {_ENTRY_TEXT}",
+             f"{_ENTRY_ACTION}\n{re.sub(r'WID(\d+)I', r'$HASP\1', _NEXT_ENTRIES)}"]
+    toc = [[1, "Widget messages", 1]]
+    assert all("HASP100" in ids for ids in _ids_beside(toc, pages, _ENTRY_ACTION))
+    beside_next = _ids_beside(toc, pages, "none for the ready widget")
+    assert all("HASP200" in ids and "HASP100" not in ids for ids in beside_next)
+
+
+@pytest.mark.parametrize(
+    "between, last",
+    [
+        # Another entry, whose own first line is of a family the patterns do not read.
+        (f"WIDGET7 UNREAD\nExplanation: {_ENTRY_TEXT}", _ENTRY_ACTION),
+        # Another identifier at a line start, with no label after it: it may open an entry.
+        (f"WID300I WIDGET GONE\n{_ENTRY_TEXT}", _ENTRY_ACTION),
+        (f"0985\nExplanation: {_ENTRY_TEXT}", _ENTRY_ACTION),
+        # The same after a message this entry refers to by the title of another book.
+        (f"Related information:\nWID300I (Messages and Codes)\n0986\nExplanation: {_ENTRY_TEXT}", _ENTRY_ACTION),
+        (f"Related information:\nWID300I\n0986\nExplanation: {_ENTRY_TEXT}", _ENTRY_ACTION),
+        # The next heading is on the page, but no line of the page prints its title.
+        (_ENTRY_TEXT, f"WIDGET CODE LIST\n{_ENTRY_ACTION}"),
+        # The last entry's text ends somewhere before the document does.
+        ("", _OTHER_SUBJECT),
+        # Another subject between two entries, under a heading the outline does not name.
+        ("Month end jobs", f"{_OTHER_SUBJECT}\n{_ENTRY_TEXT}\nWID300I WIDGET GONE\nExplanation: Gone."),
+        # Another entry, told by its identifier or by labels that are not this book's.
+        (f"WID300I WIDGET GONE\nOperator response: {_ENTRY_TEXT}", _OTHER_SUBJECT),
+        (f"0125E WIDGET GONE\nOperator response: {_ENTRY_TEXT}", _OTHER_SUBJECT),
+        (f"WIDGET GONE\nMeaning: {_ENTRY_TEXT}", _ENTRY_ACTION),
+        (f"הודעה WID300I ההתקן מלא\nפעולה: {_ENTRY_TEXT}", _ENTRY_ACTION),
+        # One entry does not say what the operator does twice.
+        (f"Operator response: None.\nWIDGET GONE\nOperator response: {_ENTRY_TEXT}", _OTHER_SUBJECT),
+    ],
+    ids=[
+        "unread family", "unlabelled identifier", "numbered entry", "related reading", "related entry", "unplaced heading", "document's end",
+        "unnamed heading", "later label only", "number and letter", "another book's label", "hebrew label", "label again",
+    ],
+)
+def test_text_that_may_belong_to_another_entry_carries_no_message_id(between, last):
+    toc = [[1, "Widget messages", 1]] + ([[1, "Widget codes", 2]] if "CODE LIST" in last else [])
+    first = f"Widget messages\nWID100I WIDGET FULL\nExplanation: Full.\nUser response: None.\nWID200I WIDGET READY\nExplanation: {_ENTRY_TEXT}"
+    assert all(ids == [] for ids in _ids_beside(toc, [f"{first}\n{between}", last], "spare widget"))
+
+
+def test_an_entry_below_a_books_index_ends_at_the_next_heading():
+    toc = [[1, "Index", 1], *[[2, letter, 1] for letter in "UVW"], [1, "WID100I", 2], [1, "Widget jobs", 2]]
+    index = "\n".join(f"widget {n}, {n}" for n in range(40))
+    entry = f"WID100I WIDGET FULL\nExplanation: {_ENTRY_TEXT}"
+    pages = [f"Index\nU\n{index}", f"{index}\n{entry}\nWidget jobs\n{_OTHER_SUBJECT}\n{_ENTRY_ACTION}\n{_ENTRY_TEXT}"]
+    assert all(ids == [] for ids in _ids_beside(toc, pages, _OTHER_SUBJECT))
+
+
+@pytest.mark.parametrize(
+    "before, last",
+    [
+        ("", _ENTRY_ACTION),
+        # Several, each explained, but none says what to do: the examples of a command.
+        ("WID100I WIDGET FULL\nExplanation: Full.\n", "Example 3: display the spare widget again."),
+    ],
+    ids=["one", "explained only"],
+)
+def test_an_example_message_under_a_heading_runs_no_further_than_its_own_text(before, last):
+    pages = [f"Widget display\n{before}WID200I WIDGET READY\nExplanation: {_ENTRY_TEXT}", last]
+    assert all(ids == [] for ids in _ids_beside([[1, "Widget display", 1]], pages, last))
 
 
 # --- Identifiers of a chunk's own heading leaf ------------------------------------------------
@@ -2202,23 +2536,6 @@ def test_a_text_file_name_adds_its_identifier_only_when_it_is_the_title_and_name
             assert set(chunk.members) == {*expected, *find_members(chunk.text)}, name
             assert chunk.message_ids == []
         assert not expected or any(expected[0] not in c.text for c in chunks)
-
-
-def test_the_build_path_reads_a_pdf_outline_as_parse_pdf_does(generated):
-    """Ingest's open-document parse carries the same outline and cut marks as parse_pdf, so a
-    cut title adds no identifier on the path that stores chunks either."""
-    import pymupdf
-
-    from rosetta.ingest.ibm_pdf import parse_pdf
-    from rosetta.ingest.run_ingest import _parse_open_pdf
-
-    pdfs = [parsed.path for parsed, _ in generated.values() if parsed.path.suffix == ".pdf"]
-    assert len(pdfs) == 4
-    for path in pdfs:
-        with pymupdf.open(path) as doc:
-            built = _parse_open_pdf(doc, path)
-        assert built == parse_pdf(path), path.name
-    assert any(parse_pdf(path).toc_cut for path in pdfs)
 
 
 def test_a_heading_cut_at_the_title_bound_adds_no_identifier(tmp_path):

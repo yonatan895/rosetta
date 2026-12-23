@@ -48,6 +48,9 @@ UNIT_SHARD_ARGS = [*UNIT_PLUGIN_ARGS, '--unit-shard=$CI_NODE_INDEX', '--unit-sha
 AUTOLOAD_OFF = 'export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1'
 # GitHub's first unit shard checks the suite ceiling from its collection record; GitLab's first test job collects.
 CEILING_LINE = 'if [ "$CI_NODE_INDEX" = 1 ]; then python scripts/suite_ceiling.py check; fi'
+# One job of each pipeline runs the agents VM's process models: chosen on a merge request, always elsewhere.
+MODELS_LINE = ('if [ "$CI_NODE_INDEX" = 3 ]; then python scripts/agent_models.py run'
+               ' --base "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}"; fi')
 # The plugin set GitHub's native unit evidence must record (scripts/unit_evidence.py).
 GITHUB_UNIT_PLUGINS = ['_pytest', 'anyio.pytest_plugin', 'tests/ci_shard.py', 'tests/conftest.py']
 # Job timeouts: each job's GitHub counterpart (workflow, job). A GitLab timeout
@@ -521,6 +524,8 @@ def violations(doc):
     github_ceiling = [s for s in GITHUB['jobs']['unit']['steps'] if 'suite_ceiling.py' in s.get('run', '')]
     if ceiling != [CEILING_LINE] or len(github_ceiling) != 1 or ' check ' not in github_ceiling[0]['run']:
         found.append('test: one job of each pipeline must check the suite ceiling')
+    if [s for s in lines(all_jobs['test']) if 'agent_models.py' in s] != [MODELS_LINE]:
+        found.append("test: one job must run the agents VM's process models")
     if not any(s.startswith('python scripts/agent_doctor.py --python') for s in lines(all_jobs['test'])):
         found.append('test: prerequisite doctor missing')
     if 'TASK_CONTRACTS_REQUIRE_RUNNER' not in all_jobs['test'].get('variables', {}):
@@ -962,6 +967,7 @@ NEGATIVE_CONTROLS = {
         d, UNIT_LINE.replace(' --unit-durations=tests/unit-durations.json', '')),
     'extra plugin in the unit lane': lambda d: set_unit_line(d, UNIT_LINE + ' -p no:randomly'),
     'suite ceiling not checked': lambda d: d['test']['script'].remove(CEILING_LINE),
+    'process models not run': lambda d: d['test']['script'].remove(MODELS_LINE),
     'doctor removed': lambda d: d['test']['script'].remove(
         'python scripts/agent_doctor.py --python "$(command -v python)"'),
     'runner contracts allowed to skip': lambda d: d['test']['variables'].clear(),
@@ -1257,10 +1263,10 @@ def test_timeout_and_plugin_rules_each_catch_their_weakening(rule, name):
 
 def test_timeouts_are_the_scaled_github_ceilings():
     # Independent expectation: GitHub's timeout-minutes (select 5, check-context 5,
-    # lint 10, unit 15 over 8 shards, hazards 10 with 4 workers, sim 20 over 3
+    # lint 10, unit 20 over 8 shards, hazards 10 with 4 workers, sim 20 over 3
     # processes, gate-l1 15, load 20, agent-probes 15) scaled to GitLab's 4 shards, 1 worker and 1 process.
     assert {n: timeout_ceiling(n, GITLAB) for n in TIMEOUT_COUNTERPARTS} == {
-        'select': 5, 'hygiene': 5, 'lint': 10, 'test': 30, 'hazards': 40, 'sim': 60, 'gate-l1': 15,
+        'select': 5, 'hygiene': 5, 'lint': 10, 'test': 40, 'hazards': 40, 'sim': 60, 'gate-l1': 15,
         'load': 20, 'agent-probes': 15}
     # sim takes 40m, under its 60m ceiling: 60m is GitLab's default project timeout
     # and would not bound a hung sim holding the single `gate` slot.

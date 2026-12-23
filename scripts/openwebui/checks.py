@@ -259,19 +259,19 @@ TOOL_STAGE_BUDGET_S = 20.0
 # names, a planning call that asks for a search, that search, then the answer. What ends the
 # stage is the corpus's to decide and the final frame's to state: a search that added
 # excerpts is followed by the planning call that says done; one that found nothing new ends
-# the stage itself (the agent's rule), with no further planning call. With a search the
-# stand-in fails, the turn ends inside it.
+# the stage itself (the agent's rule), with no further planning call. With a first retrieval
+# the stand-in fails, the turn ends inside it.
 TOOL_STEPS_BY_STOP = {
     "model_done": ("search", "read", "planning", "search", "planning", "answering"),
     "no_new_hits": ("search", "read", "planning", "search", "answering"),
 }
 TOOL_TURN_STEPS = TOOL_STEPS_BY_STOP["model_done"]
-TOOL_FAILED_STEPS = ("search", "read", "planning", "search")
+TOOL_FAILED_STEPS = ("search",)
 PLANNING_CALLS = max(steps.count("planning") for steps in TOOL_STEPS_BY_STOP.values())
 TOOL_RESEARCH_MODEL = f"{DOCS_FUNCTION}.tool_research"
 TOOL_RESEARCH_TOOLS = ("dataset_read", "manuals_search")
 TOOL_STOP_REASONS = tuple(TOOL_STEPS_BY_STOP)
-# A search that fails after the response started: the HTTP error's code and message in a frame.
+# A first retrieval that fails after the response started: the HTTP error's code and message in a frame.
 STREAM_FAILURE = {"code": "upstream_error", "message": "retrieval failed"}
 # The docs Pipe's texts for the above (docs_pipe.py; a test pins these copies).
 PIPE_STEP = "Step {step}: {text}"
@@ -457,8 +457,8 @@ def _failure_sha256(text: str) -> str:
 
 
 def check_stream_failed(label: str, turn: dict) -> Verdict:
-    """A tool-research turn whose model-written search fails after the response started: the
-    stream still starts at once and states its steps up to the search that failed, then one
+    """A tool-research turn whose first retrieval fails after the response started: the
+    stream still starts at once and states the search that failed, then one
     error frame with the fixed code and message and [DONE]: no answer text, no final frame,
     nothing after either, and no long silence on the way."""
     problems = step_problems(turn.get("progress"), TOOL_FAILED_STEPS, open_kind="search")
@@ -523,7 +523,7 @@ def check_owui_steps(result: dict, polls: object, turns: tuple[tuple[str, ...], 
 
 
 def check_owui_failed(result: dict, polls: object, content_sha256: str | None) -> Verdict:
-    """The failed search in Open WebUI: the statuses up to the search, the failure label as
+    """The failed first retrieval in Open WebUI: the search's status, the failure label as
     the closing status, and the Pipe's fixed text as the whole saved message, with no source."""
     expected = [*pipe_step_texts(TOOL_FAILED_STEPS), PIPE_FAILED]
     final, _shown_s, differs = _shown(polls, expected)
@@ -577,9 +577,9 @@ def check_tool_research_on(agent: dict, openwebui: dict, catalogues: list[dict |
 
 def check_search_audit(log_text: str, good_tag: str, failed_tag: str) -> Verdict:
     """The agent's audit lines of the model-written searches, every replica's log: one
-    complete search for the direct probe's turn and one failed for the failed probe's, and
-    under the Open WebUI user's tag exactly one of each: Open WebUI and the Pipe sent each
-    turn once and repeated nothing after the failure."""
+    complete search for the direct probe's turn, none for the failed probe's (its first
+    retrieval failed before any), and under the Open WebUI user's tag exactly one: Open WebUI
+    and the Pipe sent the answered turn once."""
     by_tag: dict[str, list[object]] = {}
     for line in log_text.splitlines():
         try:
@@ -589,8 +589,7 @@ def check_search_audit(log_text: str, good_tag: str, failed_tag: str) -> Verdict
         if isinstance(doc, dict) and doc.get("action") == "live_fetch" and doc.get("tools") == ["manuals_search"]:
             by_tag.setdefault(str(doc.get("audit_tag")), []).append(doc.get("degraded"))
     others = [outcomes for tag, outcomes in by_tag.items() if tag not in (good_tag, failed_tag)]
-    ok = (by_tag.get(good_tag) == [None] and by_tag.get(failed_tag) == [STREAM_FAILURE["code"]]
-          and len(others) == 1 and sorted(map(str, others[0])) == sorted(["None", STREAM_FAILURE["code"]]))
+    ok = by_tag.get(good_tag) == [None] and failed_tag not in by_tag and others == [[None]]
     return _v("paced-tool-audit", ok, tags=len(by_tag), direct_good=by_tag.get(good_tag),
               direct_failed=by_tag.get(failed_tag), other_tags=len(others),
               other_outcomes=sorted(map(str, others[0])) if len(others) == 1 else None)

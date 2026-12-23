@@ -31,6 +31,8 @@ ALLOWED = {
     ('route.openshift.io/v1', 'Route', 'rag-agent'),
     ('monitoring.coreos.com/v1', 'ServiceMonitor', 'rag-agent'),
     ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-agent-ingress'),
+    # The application release owns the policy of the Qdrant release's pods.
+    ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-qdrant-ingress'),
     ('apps/v1', 'Deployment', 'jaeger'),
     ('v1', 'Service', 'jaeger'),
     ('v1', 'ConfigMap', 'jaeger-config'),

@@ -1,0 +1,31 @@
+# What z/OS reads and a gateway CA exclude: the agent's metrics scraped from another namespace,
+# callers admitted from named namespaces, an identity provider's own CA; and one gateway alone.
+METRICS_ENABLED=true
+AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES=portal
+FEEDBACK_ENABLED=true
+FEEDBACK_SECRET=feedback-token
+SITE_EVAL_ENABLED=true
+GATEWAY_API_KEY_SECRET=gateway-keys
+LLM_BASE_URL=https://gateway.example.invalid/v1
+LLM_MODEL_REASONING=reasoner
+OPENWEBUI_ENABLED=true
+OPENWEBUI_SECRET=docs-secrets
+OPENWEBUI_HOST=docs.example.invalid
+OPENWEBUI_OIDC_PROVIDER_URL=https://idp.example.invalid/.well-known/openid-configuration
+OPENWEBUI_OIDC_CLIENT_ID=docs
+OPENWEBUI_OIDC_ALLOWED_ROLES=staff
+OPENWEBUI_OIDC_ADMIN_ROLES=docs-admins
+OPENWEBUI_IDP_EGRESS_CIDRS=192.0.2.0/28
+OPENWEBUI_IDP_CA_FILE=scripts/ci/chart-options/ca.pem
+TEAM_MODEL_EGRESS_CIDRS=198.51.100.0/24
+SPLUNK_GATEWAY_ENABLED=true
+SPLUNK_GATEWAY_AUTH_MODE=bearer
+SPLUNK_GATEWAY_SECRET=splunk-gateway
+SPLUNK_GATEWAY_CONFIG_FILE=deploy/gateways/splunk-gateway.example.json
+SPLUNK_GATEWAY_CA_FILE=scripts/ci/chart-options/ca.pem
+SPLUNK_EGRESS_CIDRS=192.0.2.32/32
+SPLUNK_TOOL_GROUPS=team-example,docs-admins
+TOOL_RESEARCH_ENABLED=true
+TOOL_RESEARCH_TOOLS=manuals_search
+TOOL_RESEARCH_PIPE_SECRET=tools-pipe
+TOOL_RESEARCH_AUDIT_SECRET=tools-audit

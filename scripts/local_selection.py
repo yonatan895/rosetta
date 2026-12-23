@@ -28,6 +28,8 @@ BROAD_PATTERNS = sorted(SHARED_TEST_INPUTS) + [
 SLOW_MODULES = ('tests/test_ingest_publish.py',)
 # Spawn nested qa:local/pytest runs that collide when concurrent; never auto-selected, not even in T2.
 HARNESS_TESTS = frozenset({'tests/test_local_verify.py'})
+# The agents VM's process models: test modules the unit lane does not collect (scripts/agent_models.py runs them).
+MODEL_PREFIX = 'specs_agent_'
 GUARDED_PATTERNS = ['src/**', 'scripts/**']
 CONTEXT_MAP = 'docs/agent-workflow.md'
 _LINK = re.compile(r'\]\(([^)#\s]+)')
@@ -48,7 +50,7 @@ def module_name(path: str) -> str | None:
 def is_test_module(path: str) -> bool:
     name = PurePosixPath(path).name
     return path.startswith('tests/') and path.count('/') == 1 and (
-        name.startswith('test_') or name.endswith('_test.py')) and name.endswith('.py')
+        name.startswith(('test_', MODEL_PREFIX)) or name.endswith('_test.py')) and name.endswith('.py')
 
 
 @dataclasses.dataclass(frozen=True)
@@ -59,10 +61,10 @@ class Graph:
     evidence: dict[str, frozenset[str]]    # boundary path -> context-map evidence test paths
 
 
-def _imports(name: str, is_package: bool, tree: ast.AST) -> set[str]:
+def _imports(name: str, is_package: bool, nodes: list[ast.AST]) -> set[str]:
     found: set[str] = set()
     package = name if is_package else name.rpartition('.')[0]
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Import):
             targets = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom):
@@ -117,9 +119,10 @@ def build_graph(root: Path = ROOT) -> Graph:
             except (SyntaxError, UnicodeDecodeError):
                 tree = ast.Module(body=[], type_ignores=[])
             paths[name] = rel
-            for target in _imports(name, file.name == '__init__.py', tree):
+            nodes = list(ast.walk(tree))
+            for target in _imports(name, file.name == '__init__.py', nodes):
                 importers[target].add(name)
-            strings[name] = tuple(sorted({n.value for n in ast.walk(tree)
+            strings[name] = tuple(sorted({n.value for n in nodes
                                           if isinstance(n, ast.Constant) and isinstance(n.value, str)}))
     return Graph(paths, {k: frozenset(v) for k, v in importers.items()}, strings, _context_evidence(root))
 

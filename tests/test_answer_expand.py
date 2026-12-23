@@ -689,7 +689,7 @@ def stored_manual():
 
     from rosetta.ingest.chunk import make_chunks
     from rosetta.ingest.ibm_pdf import ParsedDoc
-    from rosetta.ingest.qdrant_io import upsert_chunks
+    from rosetta.ingest.qdrant_io import collection_vector_configs, upsert_chunks
 
     toc = [[1, "Widget guide", 1], [2, "Long procedure", 2], [2, "Messages", 5],
            [3, "WID101E", 5], [3, "WID102E", 5], [3, "WID103E", 5], [3, "WID104E", 6]]
@@ -704,7 +704,7 @@ def stored_manual():
     client = QdrantClient(":memory:")
     client.create_collection(
         "expand", vectors_config={"dense": models.VectorParams(size=2, distance=models.Distance.COSINE)},
-        sparse_vectors_config={"bm25": models.SparseVectorParams()})
+        sparse_vectors_config=collection_vector_configs(2)[1])
     upsert_chunks(client, settings, parsed, chunks, [([1.0, 0.0], ([1], [1.0])) for _ in chunks])
     yield chunks, client
     client.close()

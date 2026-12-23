@@ -11,10 +11,12 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from tests.test_workspace_manifests import load_template, render
 
@@ -36,6 +38,8 @@ MGR_KEY, MGR_VALUE = "app.kubernetes.io/component", "gitlab-runner-manager"
 PULL, TOKEN = "mfr-ci-pull-robot", "mfr-runner-token"
 CANARY = "CANARY-7d1f0c-value"
 DIGEST = "0" * 64
+LANE = REPO / "scripts/ci/workspace_isolation_kind.sh"
+QDRANT_LABELS = {"app": "qdrant", "app.kubernetes.io/name": "qdrant", "app.kubernetes.io/instance": "qdrant"}
 PARAMS = {
     "PROD_NAMESPACE": PROD,
     "CI_NAMESPACE": CI,
@@ -55,7 +59,7 @@ PARAMS = {
     "QDRANT_DIGEST": f"sha256:{DIGEST}",
     "LITELLM_PORT": "4000",
 }
-# The contract's egress allow-lists, per probe identity (the control reaches all).
+# The contract's egress allow-lists, per probe identity (the control reaches all the release's policies let it).
 ALLOWED = {
     "bastion": {"api_server", "registry", "gitlab", "dns"},
     "dev": {"gitlab", "litellm", "dns"},
@@ -112,6 +116,16 @@ def matches(obj, sel):
 def kinds(spec):
     return {"pods": "Pod", "serviceaccounts": "ServiceAccount", "pod": "Pod"}.get(spec)
 
+def qdrant_admits(labels, port):
+    """Whether the production ingress policies on the Qdrant pods let a pod of that namespace in."""
+    def has(selector, have):
+        return all(have.get(k) == v for k, v in (selector.get("matchLabels") or {}).items())
+    chosen = [p["spec"] for p in scen["policies"][scen["prod"]]
+              if "Ingress" in p["spec"]["policyTypes"] and has(p["spec"]["podSelector"], scen["qdrant_labels"])]
+    return not chosen or any(
+        port in [p["port"] for p in rule["ports"]] and any(has(f["podSelector"], labels) for f in rule["from"])
+        for spec in chosen for rule in spec["ingress"])
+
 ns = opt("-n")
 user = opt("--as")
 if args[:2] == ["auth", "can-i"]:
@@ -141,7 +155,7 @@ if args[0] == "create":
 if args[0] == "delete":
     if scen.get("fail_delete") or ns in scen.get("fail_delete_ns", []):
         fail()
-    kind = {"pod": "Pod", "configmap": "ConfigMap"}[args[1]]
+    kind = {"pod": "Pod", "configmap": "ConfigMap", "networkpolicy": "NetworkPolicy"}[args[1]]
     names = set()
     for a in args[2:]:
         if a == "-n" or a.startswith("-"):
@@ -170,6 +184,10 @@ if args[0] == "logs":
     targets = json.loads(pod["spec"]["containers"][0]["command"][-1])
     net = scen["network"].get(ident, {})
     res = [{"id": t["id"], "status": net.get(t["class"], "timeout")} for t in targets]
+    if ident == "control":
+        for r, t in zip(res, targets):
+            if t["class"] == "prod_qdrant" and not qdrant_admits(labels, t["port"]):
+                r["status"] = "timeout"
     for r, t in zip(res, targets):
         if t["kind"] == "dns":
             r["retried"] = ident in scen.get("dns_retried", [])
@@ -193,6 +211,11 @@ if args[0] == "get":
         pod = next((o for o in state["objects"] if o["metadata"]["name"] == rest[0]), None)
         if pod is None:
             fail()
+        if rest[0].startswith("mfr-proof-listener-"):
+            asked = state["asked"] = state.get("asked", 0) + 1; save()
+            up = asked <= scen.get("listener_answers", asked)
+            out(dict(pod, status={"phase": "Running" if up else "Failed", "podIP": "10.128.0.9",
+                                  "conditions": [{"type": "Ready", "status": str(up)}]}))
         out(dict(pod, status={"phase": scen.get("phase", "Succeeded")}))
     if what == "services":
         out({"items": scen["services"]})
@@ -206,7 +229,8 @@ if args[0] == "get":
         labels = scen.get("namespace_labels")
         out({"metadata": {"name": rest[0], "labels": labels}}) if labels is not None else fail()
     if what == "networkpolicies":
-        out({"items": scen["policies"][ns]})
+        out({"items": scen["policies"][ns] + [o for o in state["objects"] if o["kind"] == "NetworkPolicy"
+                                              and o["metadata"]["namespace"] == ns]})
 fail("unexpected call")
 '''
 
@@ -280,7 +304,7 @@ def clean_scenario() -> dict[str, Any]:
         can_i_list[sa] = BASELINE_TABLE
     network: dict[str, dict[str, str]] = {
         "control": {c: ("resolved" if c == "dns" else "connected")
-                    for c in ("prod_qdrant", "prod_agent", "api_server", "registry", "gitlab",
+                    for c in ("prod_qdrant", "prod_agent", "prod_listener", "api_server", "registry", "gitlab",
                               "litellm", "dns")},
     }
     for ident, allowed in ALLOWED.items():
@@ -289,6 +313,7 @@ def clean_scenario() -> dict[str, Any]:
     return {
         "canary": CANARY,
         "role_key": ROLE, "mgr_key": MGR_KEY, "mgr_value": MGR_VALUE,
+        "prod": PROD, "qdrant_labels": QDRANT_LABELS,
         "pods": pods,
         "can_i_list": can_i_list,
         "allow": [],
@@ -305,7 +330,8 @@ def clean_scenario() -> dict[str, Any]:
         "namespace_labels": {"kubernetes.io/metadata.name": CI},
         "network_config": {"clusterNetwork": [{"cidr": "10.128.0.0/14", "hostPrefix": 23}],
                            "serviceNetwork": ["172.30.0.0/16"]},
-        "policies": {PROD: [agent_policy([]), *workspace_policies(PARAMS)[PROD]],
+        "policies": {PROD: [agent_policy([]), lane_release()["NetworkPolicy", "rag-qdrant-ingress"],
+                            *workspace_policies(PARAMS)[PROD]],
                      CI: workspace_policies(PARAMS)[CI]},
         "network": network,
     }
@@ -327,6 +353,12 @@ def agent_policy(allowed_namespaces: list[str]) -> dict[str, Any]:
     return {"metadata": {"name": "rag-agent-ingress", "annotations": {"x": CANARY}},
             "spec": {"podSelector": {"matchLabels": {"app": "rag-agent"}},
                      "policyTypes": ["Ingress"], "ingress": ingress}}
+
+
+def lane_release() -> dict[tuple[str, str], dict[str, Any]]:
+    """The production stand-ins of the Kind lane; the chart tests hold their policies to the chart."""
+    release = LANE.read_text().split('"$STATE/render/prod-release.yaml" <<EOF\n', 1)[1].split("\nEOF\n", 1)[0]
+    return {(o["kind"], o["metadata"]["name"]): o for o in yaml.safe_load(release)["items"]}
 
 
 def workspace_policies(params: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
@@ -435,7 +467,13 @@ def cluster(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Cluster:
     return Cluster(tmp_path, monkeypatch)
 
 
-NOTHING_LEFT = {PROD: {"pods": 0, "configmaps": 0}, CI: {"pods": 0, "configmaps": 0}}
+def removed(pods: int = 0, networkpolicies: int = 0, configmaps: int = 0) -> dict[str, int]:
+    return {"pods": pods, "networkpolicies": networkpolicies, "configmaps": configmaps}
+
+
+NOTHING_LEFT = {PROD: removed(), CI: removed()}
+# The bastion, control and listener pods in PROD; dev, runner and manager in CI; one owner each.
+FULL_RUN = {PROD: removed(3, 1, 1), CI: removed(3, 0, 1)}
 # Every label key a workload controller owns or selects on.
 CONTROLLER_LABELS = {
     "pod-template-hash": "6d9f7c5b8",
@@ -469,14 +507,10 @@ def test_clean_workspace_is_proven_with_probes_and_leaves_nothing(cluster: Clust
     code, record = cluster.run("--probe")
     assert (code, record["verdict"], record["findings"]) == (0, "proven", [])
     assert cluster.objects() == []
-    assert record["cleanup"]["remaining"] == {PROD: {"pods": 0, "configmaps": 0},
-                                              CI: {"pods": 0, "configmaps": 0}}
+    assert record["cleanup"] == {"deleted": FULL_RUN, "remaining": NOTHING_LEFT}
     created = [c for c in cluster.calls() if c[0] == "create"]
-    # Four role probes and the control, plus the run's owner ConfigMap per namespace.
-    assert sorted(c[c.index("-n") + 1] for c in created) == [
-        CI, CI, CI, CI, PROD, PROD, PROD]
-    assert record["cleanup"]["deleted"] == {PROD: {"pods": 2, "configmaps": 1},
-                                            CI: {"pods": 3, "configmaps": 1}}
+    # Four role probes, the control, the listener and its policy, plus an owner ConfigMap per namespace.
+    assert sorted(c[c.index("-n") + 1] for c in created) == [CI] * 4 + [PROD] * 5
     classes = {r["name"]: r["class"] for r in record["checks"]["pods"]}
     assert classes == {"mfr-bastion-0": "bastion", "rag-agent-1": "release",
                        "mfr-dev-0": "dev", "runner-abc123-project-5-concurrent-0-xk2p9": "runner",
@@ -486,6 +520,9 @@ def test_clean_workspace_is_proven_with_probes_and_leaves_nothing(cluster: Clust
     blocked = {(r["identity"], r["class"]) for r in probes["results"] if r["expect"] == "block"}
     assert ("dev", "prod_qdrant") in blocked and ("runner", "prod_agent") in blocked
     assert ("bastion", "prod_qdrant") in blocked and ("manager", "litellm") in blocked
+    assert {(i, "prod_listener") for i in ALLOWED} <= blocked
+    assert {t["class"] for t in probes["targets"] if probes["control"]["results"][t["id"]] in proof.REACHED} == {
+        t["class"] for t in probes["targets"]}
 
 
 def test_static_run_is_not_reported_as_the_full_proof(cluster: Cluster) -> None:
@@ -832,6 +869,37 @@ def test_failed_negative_control_is_inconclusive_never_proven(cluster: Cluster) 
     assert cluster.objects() == []
 
 
+def test_a_qdrant_policy_that_refuses_the_control_leaves_only_the_qdrant_results_open(cluster: Cluster) -> None:
+    policy = next(p for p in cluster.scenario["policies"][PROD] if p["metadata"]["name"] == "rag-qdrant-ingress")
+    del policy["spec"]["ingress"][0]
+    code, record = cluster.run("--probe")
+    assert (code, record["verdict"]) == (2, "inconclusive")
+    assert reasons(record, "probes", "inconclusive") == [
+        f"{i} -> prod_qdrant 172.30.6.6:{port}: control-did-not-reach" for i in ALLOWED for port in (6333, 6334)]
+
+
+def test_open_ci_egress_is_caught_at_the_listener_where_the_release_refuses_the_pod(cluster: Cluster) -> None:
+    """Qdrant and the agent refuse a CI pod by their own ingress policies; the listener refuses nobody."""
+    cluster.scenario["network"]["dev"]["prod_listener"] = "connected"
+    code, record = cluster.run("--probe")
+    assert (code, record["verdict"]) == (1, "violation")
+    assert reasons(record, "probes") == [
+        f"dev -> prod_listener 10.128.0.9:{port}: unexpected-reach" for port in (6333, 6334, 8080)]
+    (policy,) = [o for o in cluster.created() if o["kind"] == "NetworkPolicy"]
+    listener = next(o for o in cluster.created() if o["kind"] == "Pod" and "listener" in o["metadata"]["name"])
+    # Open to every source, and it selects the listener of this run and nothing else.
+    assert policy["spec"] == {"podSelector": {"matchLabels": listener["metadata"]["labels"]},
+                              "policyTypes": ["Ingress"], "ingress": [{}]}
+    assert listener["metadata"]["labels"] == {proof.LISTENER_LABEL: record["run_id"]}
+
+
+def test_a_listener_that_ends_during_the_probes_proves_nothing(cluster: Cluster) -> None:
+    cluster.scenario["listener_answers"] = 1
+    code, record = cluster.run("--probe")
+    assert (code, record["error"]["code"]) == (2, "probe-failed")
+    assert cluster.objects() == []
+
+
 def test_allowed_destination_that_is_blocked_is_a_violation(cluster: Cluster) -> None:
     cluster.scenario["network"]["runner"]["gitlab"] = "timeout"
     code, record = cluster.run("--probe")
@@ -872,7 +940,8 @@ def test_probe_pods_carry_the_live_pods_labels_and_never_the_manager_sa(cluster:
         # Copied whole from the live job pod, runner-added labels included.
         "runner": (CI, {ROLE: "runner", "pod": "runner-abc"}, "mfr-runner-job"),
         "manager": (CI, {MGR_KEY: MGR_VALUE, "operator.gitlab.com/instance": "mfr"}, None),
-        "control": (PROD, {}, None),
+        "control": (PROD, {"app": "ingest"}, None),
+        "listener": (PROD, {proof.LISTENER_LABEL: record["run_id"]}, None),
     }
     for body in pods.values():
         spec = body["spec"]
@@ -965,13 +1034,21 @@ def test_controller_label_keys_are_dropped_and_others_kept(key: str) -> None:
 def test_probe_program_classifies_real_sockets(tmp_path: Path) -> None:
     import socket
 
-    listener = socket.create_server(("127.0.0.1", 0))
-    closed = socket.create_server(("127.0.0.1", 0))
-    closed_port = closed.getsockname()[1]
-    closed.close()
+    free = [socket.create_server(("127.0.0.1", 0)) for _ in range(3)]
+    *open_ports, closed_port = (s.getsockname()[1] for s in free)
+    for s in free:
+        s.close()
+    # The proof's own listener answers on every port, and again after a connection.
+    listener = subprocess.Popen([sys.executable, "-I", "-c", proof.LISTENER_PROGRAM, *map(str, open_ports)])
+    for _ in range(200):
+        try:
+            socket.create_connection(("127.0.0.1", open_ports[-1]), timeout=2).close()
+            break
+        except ConnectionRefusedError:
+            time.sleep(0.05)
     targets = [
-        {"id": "a", "kind": "tcp", "host": "127.0.0.1", "port": listener.getsockname()[1],
-         "timeout": 2},
+        *({"id": f"a{n}", "kind": "tcp", "host": "127.0.0.1", "port": port, "timeout": 2}
+          for n, port in enumerate(open_ports)),
         {"id": "b", "kind": "tcp", "host": "127.0.0.1", "port": closed_port, "timeout": 2},
         {"id": "c", "kind": "dns", "host": "localhost", "port": None, "timeout": 2,
          "retry_delay": 0},
@@ -983,11 +1060,12 @@ def test_probe_program_classifies_real_sockets(tmp_path: Path) -> None:
             capture_output=True, text=True, check=True, timeout=30,
             env={"PATH": "/usr/bin:/bin"})
     finally:
-        listener.close()
+        listener.kill()
+        listener.wait()
     (line,) = proc.stdout.splitlines()
     assert line.startswith(proof.PROBE_MARKER)
     assert json.loads(line[len(proof.PROBE_MARKER):]) == [
-        {"id": "a", "status": "connected"}, {"id": "b", "status": "refused"},
+        {"id": "a0", "status": "connected"}, {"id": "a1", "status": "connected"}, {"id": "b", "status": "refused"},
         {"id": "c", "status": "resolved", "retried": False},
         {"id": "d", "status": "no-address"}]
 
@@ -1080,9 +1158,7 @@ def test_cleanup_after_an_error_then_the_next_run_succeeds(cluster: Cluster) -> 
     assert (record["error"]["code"], record["error"]["detail"]) == ("kube-call-failed",
                                                                     "probe logs")
     assert cluster.objects() == []
-    # The bastion and control probes in PROD; dev, runner and manager in CI; one owner each.
-    assert record["cleanup"]["deleted"] == {PROD: {"pods": 2, "configmaps": 1},
-                                            CI: {"pods": 3, "configmaps": 1}}
+    assert record["cleanup"]["deleted"] == FULL_RUN
     assert CANARY not in cluster.output.read_text()
     cluster.scenario["logs_fail"] = []
     code, record = cluster.run("--probe")
@@ -1102,8 +1178,7 @@ def test_leftovers_of_an_interrupted_run_are_removed_first(cluster: Cluster) -> 
     cluster.state.write_text(json.dumps({"objects": [stale, unrelated]}))
     code, record = cluster.run("--probe")
     assert (code, record["verdict"]) == (0, "proven")
-    assert record["leftovers_removed"] == {PROD: {"pods": 0, "configmaps": 0},
-                                           CI: {"pods": 1, "configmaps": 0}}
+    assert record["leftovers_removed"] == {PROD: removed(), CI: removed(1)}
     assert [o["metadata"]["name"] for o in cluster.objects()] == ["mfr-proof-keep"]
     assert "mfr-proof-dev-dead" not in {r["name"] for r in record["checks"]["pods"]}
 
@@ -1293,7 +1368,7 @@ def test_failed_delete_in_one_namespace_still_cleans_the_other(cluster: Cluster)
     cluster.scenario.pop("fail_delete_ns")
     code, record = cluster.run("--probe")
     assert (code, record["verdict"], record["leftovers_removed"]) == (
-        0, "proven", {PROD: {"pods": 2, "configmaps": 1}, CI: {"pods": 0, "configmaps": 0}})
+        0, "proven", {PROD: FULL_RUN[PROD], CI: removed()})
     assert cluster.objects() == []
 
 
@@ -1335,8 +1410,7 @@ def test_sigterm_removes_probe_objects_and_the_next_run_works(cluster: Cluster) 
     assert (proc.returncode, record["error"]["code"]) == (2, "interrupted")
     assert cluster.objects() == []
     assert CANARY not in proc.stdout + proc.stderr + cluster.output.read_text()
-    assert record["cleanup"]["deleted"] == {PROD: {"pods": 2, "configmaps": 1},
-                                            CI: {"pods": 3, "configmaps": 1}}
+    assert record["cleanup"]["deleted"] == FULL_RUN
     cluster.scenario.pop("sigterm_on_logs")
     code, record = cluster.run("--probe")
     assert (code, record["verdict"], record["leftovers_removed"]) == (0, "proven", NOTHING_LEFT)
@@ -1351,7 +1425,7 @@ def test_sigterm_during_probe_creation_removes_owners_and_probes(cluster: Cluste
     record = json.loads(cluster.output.read_text())
     assert (proc.returncode, record["error"]["code"]) == (2, "interrupted")
     kinds = sorted(o["kind"] for o in cluster.created())
-    assert kinds == ["ConfigMap", "ConfigMap", "Pod"]
+    assert kinds == ["ConfigMap", "ConfigMap", "NetworkPolicy", "Pod"]
     assert cluster.objects() == []
     assert record["cleanup"]["remaining"] == NOTHING_LEFT
     cluster.scenario.pop("sigterm_on_pod_create")
@@ -1374,16 +1448,20 @@ def test_owner_left_by_a_killed_run_is_removed_and_unrelated_configmaps_kept(
                                                 "controller": True,
                                                 "blockOwnerDeletion": False}]},
               "spec": {"containers": [{"name": "probe"}]}}
+    opened = {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+              "metadata": {"name": "mfr-proof-listener-dead", "namespace": PROD,
+                           "annotations": {proof.PROOF_ANNOTATION: "dead"}},
+              "spec": {"podSelector": {"matchLabels": {"x": "dead"}}, "policyTypes": ["Ingress"],
+                       "ingress": [{}]}}
     unannotated = {"apiVersion": "v1", "kind": "ConfigMap",
                    "metadata": {"name": "mfr-proof-owner-site", "namespace": PROD}}
     other = {"apiVersion": "v1", "kind": "ConfigMap",
              "metadata": {"name": "site-config", "namespace": CI,
                           "annotations": {proof.PROOF_ANNOTATION: "dead"}}}
-    cluster.state.write_text(json.dumps({"objects": [dead, orphan, unannotated, other]}))
+    cluster.state.write_text(json.dumps({"objects": [dead, orphan, opened, unannotated, other]}))
     code, record = cluster.run("--probe")
     assert (code, record["verdict"]) == (0, "proven")
-    assert record["leftovers_removed"] == {PROD: {"pods": 1, "configmaps": 1},
-                                           CI: {"pods": 0, "configmaps": 0}}
+    assert record["leftovers_removed"] == {PROD: removed(1, 1, 1), CI: removed()}
     assert sorted(o["metadata"]["name"] for o in cluster.objects()) == [
         "mfr-proof-owner-site", "site-config"]
 

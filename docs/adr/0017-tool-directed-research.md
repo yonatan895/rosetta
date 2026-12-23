@@ -34,6 +34,13 @@
   **Amended 2026-12-16 (maintainer):** "Yes", answering "Do you want me to raise the per-turn ceilings in this cut as well: GitLab reads from 2 to 6 and the all-sources total from 6 to 12, defaults unchanged, Splunk left at 2?": D2's GitLab
   ceiling becomes 6 and the site-source total 12; no default changes. Marked
   "Amended 2026-12-16" in D2, D10 step 6, C6 and "Consequences".
+  **Amended 2026-12-22 (maintainer):** "yes, raise the Splunk maximum to 4":
+  D2's Splunk ceiling becomes 4, in place of the "Splunk left at 2" above; the
+  default stays 2 and the total 12. Marked "Amended 2026-12-22" in D2.
+  **Amended 2026-12-22 (maintainer):** "Amendment: a failing search, a full
+  source and a dead source" at the end of this record (S14 to S16).
+  **Amended 2026-12-23 (maintainer):** "Amendment: an incomplete read is no proof" at the
+  end of this record (S19).
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -45,6 +52,10 @@
   2026-12-16" in D1 and D2.
   **Proposed amendment (pending the maintainer):** "Amendment: site search
   templates offered to the agent" at the end of this record (S13).
+  Its point 10, the usual start of the window, was approved on 2026-12-22.
+  **Amended 2026-12-22 (maintainer):** "yes, add that sentence for the built-in searches": the
+  planning prompt states the usual window of the four fixed SMF templates. Marked "Amended
+  2026-12-22" in D3.
   **Proposed amendment (pending the maintainer):** "Proposed amendment: the
   member listing in the z/OS catalogue" at the end of this record; D3
   stands as written until he accepts it.
@@ -147,11 +158,12 @@
 
 - **Accepted & available (all off by default; `TOOL_RESEARCH_ENABLED=false`, `TOOL_RESEARCH_TOOLS=""`):**
   - **Stage & exclusion (D1):** sibling stage on streaming chat routes only (`/v1/chat`, `/v1/chat/completions`), exclusive per request with research mode (ADR-0013) and candidate selection; strict JSON planner reply (`{"done": true}` or `{"tool": ..., "args": ...}`), no native `tools` argument; step 0 runs ADR-0012's deterministic read first when `dataset_read` is listed.
-  - **Defaults & code ceilings (D2, amended 2026-12-09/10/16):** defaults / ceilings are 6 / 12 planning steps, 2 / 6 z/OS calls, 2 / 2 Splunk calls, 2 / 6 GitLab calls, 12 total site-source calls, 2 / 4 model-written manuals searches (5 total with first round), 20 s / 900 s stage budget and 8,192 / 32,768 planning tokens. Start-up requires `stage_budget + answer_reserve < operation_deadline` (no tool timeout in the sum); loop ends without a planning call once no catalogue tool remains.
+  - **Defaults & code ceilings (D2, amended 2026-12-09/10/16/22):** defaults / ceilings are 6 / 12 planning steps, 2 / 6 z/OS calls, 2 / 4 Splunk calls, 2 / 6 GitLab calls, 12 total site-source calls, 2 / 4 model-written manuals searches (5 total with first round), 20 s / 900 s stage budget and 8,192 / 32,768 planning tokens. Start-up requires `stage_budget + answer_reserve < operation_deadline` (no tool timeout in the sum); loop ends without a planning call once no catalogue tool remains.
   - **Catalogue & built tools (D3, D10):** closed four-source table (`z/OS`, `Splunk`, `GitLab`, `manuals`) intersected with `TOOL_RESEARCH_TOOLS` at start-up. Built default-off tools: `dataset_read`, `manuals_search`, `splunk_search` (4 fixed SMF templates; gated by `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` and operation deadline > 300 s, lifting the interim < 300 s cap up to route timeout / 3,599 s), and GitLab `read_file` / `read_job_log`.
   - **Identity, audit, streaming & grounding (D4–D7):** entry requires the mode's own Pipe-held secret (`TOOL_RESEARCH_PIPE_SECRET`) and a well-formed HMAC audit tag (using z/OS audit key when on, else `TOOL_RESEARCH_AUDIT_SECRET`); agent calls Splunk/GitLab gateways as `service:rag-agent`. Every streaming chat turn starts headers before first retrieval with keepalive comments and live start/end progress frames; observations remain untrusted data, never manual citations (`verification_state` unchanged), suppress feedback and `Answer reference:`, and appear in the agent-written ledger.
   - **Role-tiered capabilities (accepted 2026-12-03, T1–T11):** off until tiers are configured (ceiling 4 tiers); per-tier Pipe secrets, Open WebUI stored model grants + drift check, per-tier gateway profiles (`service:rag-agent/<tier>`), chat sharing refused, decoupled z/OS bridge option (T10).
   - **A step that made no call is planned again (D1, D2 amendment of 2026-12-19, accepted in principle by the maintainer):** behind `TOOL_RESEARCH_REPLAN_ENABLED` (off by default); once in a row, inside every bound; the planner is told each such step by the ledger's fixed sentence.
+  - **An incomplete read is no proof (amended 2026-12-23, S19):** the answer model is told of every read that brought nothing, and the models that a cut or failed read supports no "none", "all" or count.
 - **Still proposed (off by default; not yet accepted by the maintainer):**
   - **Live tools are permitted by group** (2026-12-22, built): `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS` replace D4's approved-role rule and the role tiers above ([amendment](#proposed-amendment-live-tools-are-permitted-by-group)).
   - `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` + `ANSWER_OBSERVATION_EVIDENCE_ENABLED` (2026-12-16): explore and answer from live observations without manual excerpts (D1, D2, D7).
@@ -309,7 +321,8 @@
    - *Site-source calls:* at most 12 per request (4 until 2026-12-09, 6 until
      2026-12-16), step 0 included, and per source: z/OS at most 6 (2 until
      2026-12-09, ADR-0003 decision 7's number, which the ordinary read path
-     keeps), Splunk at most 2, GitLab at most 6 (2 until 2026-12-16). A
+     keeps), Splunk at most 4 (2 until 2026-12-22), GitLab at most 6 (2 until
+     2026-12-16). A
      refused or failed call counts.
    - *Manuals searches:* counted apart from source calls: at most 5 with the
      first retrieval included, so 4 model-written ones (3 and 2 until
@@ -349,7 +362,8 @@
      z/OS reads at most 6 and Splunk searches at most 2, together at most 6
      source calls per request, step 0 included, so the Splunk tool widens no
      approved total; two searches leave room for four reads. (Until
-     2026-12-16: the total is then 12, see that amendment below.)
+     2026-12-16: the total is then 12, see that amendment below; Splunk is 4
+     from 2026-12-22.)
    - The step and total-source-call ceilings are this record's proposal,
      sized for one chain of three reads, a search and `done`; the z/OS and
      search ceilings are existing ones.
@@ -428,6 +442,24 @@
    `rate_limited`) and is an `unavailable` observation with its fixed text,
    counted against the ceilings and not retried, as for Splunk; at six reads
    a turn about 20 turns a minute read before that.
+   **Amended 2026-12-22 (maintainer):** "yes, raise the Splunk maximum to 4".
+   Splunk searches at most 4; `tool_research_max_splunk_calls` takes 1 to 4
+   and keeps its default of 2, so a site that sets no key is unchanged. It
+   replaces "Splunk left at 2" of 2026-12-16; the total stays 12 and every
+   other ceiling stands. *The arithmetic (the build's, no new ruling):* the
+   source ceilings add up to 16, and one source with the search now reaches at
+   most 8 planning calls for Splunk (6 at the default). Made one per step,
+   four searches wait up to 240 s at the default timeout and 480 s at its
+   ceiling, so all four reach their timeouts only with a stage budget above
+   three of them plus the planning calls that start them, under an operation
+   deadline that holds it (at the ceiling above 713 s: the 232 s reserve, its
+   1 s guard and 480 s). *What guards the shared quota (G8):* the gateway,
+   not this ceiling. It still holds the agent to 3 searches at once (or the site's
+   `max_concurrent_total`, amended 2026-12-22, ADR-0015 D10) and 60 a
+   minute for all its users together, so a fourth search of one step waits
+   for a slot there and fifteen turns a minute at four searches reach the
+   rate. The shared Splunk user's own quota is the site's: 3 or 4 is set only
+   after a look at it ([deploy](../deploy.md#splunk-searches-per-turn)).
    - *Tokens:* observations get one fixed share of the model window between
      them (today's quarter for the single z/OS block becomes the share for
      all blocks; `live_state.ZOS_WINDOW_SHARE`), split in acquisition order
@@ -483,10 +515,11 @@
      still write no sentence.
    - *Failures:* a tool call that is refused, not found or unavailable is an
      observation outcome (ADR-0003 decision 6), stated in the ledger, and
-     the loop may continue. A failed manuals search stays the fixed
+     the loop may continue. So is a manuals search of the loop that fails
+     (since 2026-12-22, S14). A failed first retrieval stays the fixed
      retrieval failure (code `upstream_error`, message "retrieval failed";
      ADR-0013 D6) and an expired deadline the fixed `deadline_exceeded`.
-     Each ends the turn. The stage runs inside the response stream (D6), so
+     Each of the two ends the turn. The stage runs inside the response stream (D6), so
      each is carried as the stream's error frame with that code and message,
      followed by the end of the stream; the turn is recorded as failed with
      the same outcome label, span status and log lines as the HTTP error it
@@ -510,6 +543,17 @@
    | 2. Splunk template search | A template name and its typed parameters | The template's own parameter types (ADR-0015 D3: rejected, never escaped) | The gateway composes the SPL; index allowlist, time and row bounds, macros (ADR-0015 D2, D9). The model never writes SPL | User class through E1. Agent class: none |
    | 3. GitLab reads | A read tool, a project path, and that tool's arguments | The gateway's argument schema; a free-text code-search string also passes the user-query screens of ADR-0013 D3 | Project allowlists, GET-only client, caps (ADR-0014 D3) | User class through E4. Agent class: none |
    | Manuals search | One query string | ADR-0013 D2 and D3 unchanged: the request's own scope, the user-query screens, no repair | Retrieval, unchanged; `/v1/search` still never calls a model | User class through E2 |
+
+   *Amended 2026-12-22 (approved by the maintainer): the usual window of an SMF search.* The only
+   number a fixed template's line shows is its longest window, which invites a search of all of it.
+   After what `days` is, the tool's line now says
+   `Use 1 unless the question needs a longer window; if nothing is found, search again with more days.`
+   It is said only while a fixed template is offered that can search more than one day. It is
+   guidance: the model still gives `days`, code fills in nothing, and no limit changes. The wider
+   search is another target, not a repeated action, and spends one of the turn's Splunk calls (two by default), so a
+   question about two jobs that are both empty over one day can widen neither. Two windows named in
+   one step are both made and both counted. The sentence changes the prompt every model with this
+   tool plans on, so each needs a new qualification run (D8). No gain has been measured.
 
    `job_status` and `jes_spool_read` join the z/OS catalogue only where the
    site has opted them in under ADR-0012 D7 and the operator also lists them
@@ -983,8 +1027,8 @@ ADR-0012) — was confirmed by the maintainer on 2026-12-19.
 
 - An opted-in answer costs up to 12 planning calls (all reachable when the
   listed tools allow twelve calls; at most 10 with one source and the search), 12 source
-  calls (at most 6 z/OS reads, 2 Splunk searches and 6 GitLab reads) and 4
-  follow-up searches (D2 as amended 2026-12-09 and 2026-12-16), and takes longer; it holds an admission slot for that time. An ordinary
+  calls (at most 6 z/OS reads, 4 Splunk searches and 6 GitLab reads) and 4
+  follow-up searches (D2 as amended 2026-12-09, 2026-12-16 and 2026-12-22), and takes longer; it holds an admission slot for that time. An ordinary
   request is byte-identical to today, except for D6's rule for every
   streaming chat turn.
 - **Residual risk, stated plainly:** text in a member, an event or a file
@@ -1421,7 +1465,7 @@ The maintainer decided all five on 2026-12-03, each as recommended.
   marked, and the agent's start-up read of the gateway's listing is where it is offered.
 - **Why.** The repository's four SMF templates answer only what the release foresaw. A site's
   operators know its indexes, fields and macros, and a question that needs several feeds took
-  several searches, each spending one of D2's two Splunk calls. An operator template that reads
+  several searches, each spending one of D2's Splunk calls. An operator template that reads
   them in one search answers in one call, without a release.
 
 ### Decision (S13)
@@ -1434,7 +1478,8 @@ The maintainer decided all five on 2026-12-03, each as recommended.
    differ from the Team models' for the same index. The Team-model caller's listing and calls are
    unchanged, mark or no mark.
 2. **Bounds, checked when the gateway's configuration is loaded.** A marked template has
-   parameters of the identifier, enum and integer kinds only and no index parameter; at most 6
+   parameters of the identifier, enum and integer kinds only (proposed 2026-12-22: also the two z/OS
+   name kinds of the SMF templates) and no index parameter; at most 6
    parameters, an enum at most 16 values; a description of 1 to 300 and parameter descriptions of
    at most 120 printable ASCII characters, with no backtick, angle or square bracket, that the
    agent's frame neutraliser leaves unchanged; a name no repository template has; a macro call only
@@ -1471,6 +1516,18 @@ The maintainer decided all five on 2026-12-03, each as recommended.
    whose fixture gateway marks its own templates. The gateway's site probe runs each marked
    template's example once, paced, and records counts and a verdict in the shared receipt form
    (names only in the site-private block).
+10. **The usual start of the window** (the sentence and when it is shown: approved by the maintainer
+   2026-12-22). When the operator
+   wrote `default_earliest` on a marked template, the gateway lists the value and the template's
+   line gains, directly after "The window spans at most N seconds.", the sentence
+   `Use "earliest": "-4h" unless the question needs a longer window.` with the operator's value. Without
+   the key the line keeps every byte: the built-in `-1h` is not the operator's word and is not
+   shown. The model still gives `earliest` and `latest`; code fills in neither. The agent checks the
+   value against the relative-time grammar and the window, and does not offer a template that
+   fails, as for its lag. The value is listed beside `_meta.site_template`, not in it, because an
+   agent built before it offers no template whose `site_template` holds an unknown key. This sentence needs
+   no new qualification run (D8): the run plays the repository's own templates, none of which
+   sets the key, so it would read the same prompt as before.
 
 *Not built, pending a later change:* the per-template question of the site qualification command
 (one generated question per template, passing when the action names it with the example's values),
@@ -1607,10 +1664,10 @@ It changes these and no other, and only with the key above 1:
   session of the bridge's one user (the bridge opens one logon at a time and,
   unless `ZOS_FTP_MAX_SESSIONS` is set, holds no session limit of its own;
   the site's FTP server does); the Splunk
-  gateway holds the agent to 3 searches in flight and the GitLab gateway to 4
+  gateway holds the agent to 3 searches in flight (or the site's total, ADR-0015 D10 as amended 2026-12-22) and the GitLab gateway to 4
   calls in flight, for all its users together (ADR-0015 D10, ADR-0014 D4 as
-  amended), and a call over either is an `unavailable` observation that
-  counts and is not retried; a manuals search is an embedding and a Qdrant
+  amended), and a call over either waits there for a short time (S15) and is
+  then an `unavailable` observation that counts and is not retried; a manuals search is an embedding and a Qdrant
   query on services every user shares. Step 0 and the ordinary read are not
   counted. With several agent pods the bound is each pod's. A slot comes back
   when the step stops waiting for its read, except a z/OS read's (the
@@ -1656,7 +1713,7 @@ It changes these and no other, and only with the key above 1:
   disconnect cancels every read of the step and waits for each to end (a
   z/OS read's worker thread cannot be cancelled: the step stops waiting for
   it and its slot, F4, comes back when the thread ends); a search that fails
-  fails the turn as before, after the reads beside it are cancelled.
+  is recorded as unavailable and the reads beside it finish (S14).
 - **F7. What is recorded.** One audit line, one `tool.call` span and one
   entry of the turn's call record per read, with its own duration; the lines
   of one step carry the same step number. The step span carries the number of
@@ -1877,7 +1934,7 @@ compared with one with it off before any default decision.
    The signature covers the route, the audit tag, the exact body, a time and a nonce.
 3. **Deny is the default.** No statement, an unproven one, a failed table read, two groups of one
    name or a list too long to send all give no groups, with a fixed cause in the agent's log.
-4. **One resolver.** Consumers read `request.state.user_groups`. The user's own verified token
+4. **One resolver.** Consumers read the groups of the turn's facts (`TurnFacts.groups`). The user's own verified token
    (T9) replaces what fills it, and changes no consumer.
 
 ### The rejection's reasons, answered
@@ -1992,3 +2049,206 @@ member from copying what they read. Access to single documents is a separate dec
 
 Each key goes when the user's own verified token reaches the source (T9): then the source decides. Until
 then the keys are site facts with no default, so none graduates to a default value.
+
+## Amendment: a failing search, a full source and a dead source
+
+- Date: 2026-12-22
+- Status: the maintainer approved the outcomes on 2026-12-22: a failed manuals
+  search no longer loses the turn (S14); one limit per source that counts
+  every read, with a short wait in place of an immediate refusal (S15); and a
+  five-second connection limit in place of a rule that skips a dead source
+  (S16: "yes, approve both the connection limit and the time range line").
+  Approved the same day: the two texts of S14, S15's `QUEUE_WAIT_SHARE` and
+  `QUEUE_PER_SLOT`, and its rule for a full queue ("Yes, I approve that"). The build's
+  own, no ruling: S15's `ANSWER_MARGIN_S` and the two values of S16's count.
+
+### Why
+
+A turn that reads several sources at once met three faults that threw good
+work away. A follow-up search that raised cancelled the reads beside it and
+lost the whole turn. The agent's keys of reads in flight (F4) do not count a
+step's first read, and no agent pod sees the others, so several turns together
+went over a gateway's cap and the calls above it were refused at once, though
+a slot would have been free seconds later. A source that did not answer the
+connection held a call for the call's whole time.
+
+### Decisions
+
+- **S14. A search of the loop that fails is an unavailable search.** It is one
+  entry of the ledger and one of the list of calls the planner reads: "Follow-up
+  search of the manuals not used, outcome: unavailable: the search failed.", or
+  the line the loop already had when it ran out of time. It counts against the
+  search ceiling, and its query cannot be asked again in the turn
+  (`duplicate_query`). The search is then withdrawn for the rest of the turn:
+  embedding and Qdrant serve every search, and one that failed says the next
+  would likely fail too. When that leaves no tool to offer, or the model asks for
+  a search again, the loop ends as `search_failed` ("a follow-up search of the
+  manuals failed"), never as `no_new_hits`: no search says what the manuals hold.
+  The reads beside it finish and are kept, and the
+  answer is written from what the turn holds. The first retrieval still fails
+  the turn (D2), research mode is unchanged (ADR-0013 D6), and a client that
+  leaves or an expired deadline ends the turn as before.
+- **S15. The one limit of a source is where every caller meets it.** For Splunk
+  and GitLab that is the gateway's limiter; for z/OS the bridge's session cap,
+  unchanged. A call that finds the caps full waits in a queue at the gateway.
+  - *How long:* at most half of the call's own time
+    (`QUEUE_WAIT_SHARE = 0.5`): the time its caller says it still waits, at most
+    the gateway's `tool_timeout_s`. So a call that waited longest still has as
+    long to run as it waited. After that it is `busy`, as before.
+  - *How many:* at most three waiting calls per slot of the caller's cap
+    (`QUEUE_PER_SLOT = 3`), and twice that per slot of the gateway-wide cap.
+  - *When it is full:* the turn that holds the most calls, running and waiting,
+    gives up the place of its newest waiting call, which is then `busy`, while it
+    holds at least two more than the turn that asks. Otherwise the new call is `busy` at
+    once. So a user with nothing running or waiting finds a place unless every
+    turn with a waiting call holds that one only.
+  - *Who is next:* the caller with the fewest calls running, then the turn (by its audit tag)
+    with the fewest, then the one that waited longest. So Open WebUI's users and
+    the agent's do not starve each other, nor does one turn of many reads the others.
+  - *Its caller's time:* the agent states it in `X-Rag-Time-Left-Ms`, read
+    from the agent's caller only. The gateway answers half a second before it
+    (`ANSWER_MARGIN_S = 0.5`, or half the time when that is less).
+  - *A caller that left:* a waiting call leaves the queue. A running GitLab read
+    is stopped and gives its slot back. A running Splunk search keeps its slot until
+    the call to Splunk has ended or its time is up, because Splunk may run it on
+    and the quota counts it.
+  - The caps are unchanged and the rates per minute still refuse at once; a waiting
+    call counts as made.
+  - The agent's keys of F4 keep their meaning: a brake of each pod on the further
+    reads of its steps, no longer the thing that keeps a gateway under its cap.
+    A manuals search has no gateway; its key and the admission of turns bound it.
+- **S16. A source that cannot be connected to fails in five seconds**
+  (`CONNECT_TIMEOUT_S = 5`), on the way from the agent to a gateway and from a
+  gateway to Splunk or GitLab. The HTTP client applies the limit to the
+  name lookup with the TCP connection, and once more to the TLS handshake. The
+  call is then `unavailable`, not timed out. There is no rule that skips a source
+  after some failures. The turn record marks the reads such a rule would have
+  skipped (`would_skip`: three reads in a row that found the source unavailable,
+  `SKIP_AFTER_FAULTS = 3`, the last under 30 seconds before, `SKIP_FOR_S = 30`)
+  with what they brought, so that one can be judged later. A z/OS read is never
+  marked: the bridge's logon stop is its only breaker, and nothing here adds a
+  logon or repeats a call.
+
+- **S17. A Splunk search that surely did not run is asked again** (approved in
+  outcome 2026-12-22: "robust timeouts, retrying and exponential backoffs"; the
+  values too, 2026-12-22). The Splunk gateway is the one place that repeats, and only it.
+  - *What:* a 429, Splunk's own text for a full quota of searches ("maximum number of
+    concurrent"), as a 503 or in a tool error, and, when it came within a second of the
+    request (`AT_ONCE_S = 1`), a 503 without that text or a refused connection. A later 503 may
+    come from a proxy whose Splunk went away under the search. A connection that timed out is
+    not tried again: S16's five seconds are its whole cost.
+    Nothing else: a timeout or a connection that broke after the request was sent may have
+    left the search running; a full disk ("maximum disk usage quota", "minimum free disk
+    space") is no passing load, though its text names the same concurrency fields; a
+    refused argument or permission and an error of an unknown form would fail again.
+  - *When:* at most three more tries, after a random pause between half and the whole of 2, 4 and
+    8 seconds (`RETRY_PAUSES_S`), a stated `Retry-After` added to it in full. None starts
+    with under 10 seconds of the call's time left (`LEAST_TRY_S`: after the longest wait in line and
+    the longest pauses 16 are left, so it stops only a try after a long `Retry-After` or in a call
+    given little time), or once its caller has left. A further try ends with its call, and the slot is
+    then free. The refusal's text is read for a second at most (`REFUSAL_TEXT_S`). Each counts under the per-minute rates, and
+    all callers together get 20 a minute (`AGAIN_PER_MINUTE`), a third of the default rate.
+  - *Its slot:* a call keeps it while it pauses. The slot stands for room at Splunk, which
+    has just said there is none; given back, it would only bring the next waiting call to the same refusal.
+  - *A search out of time* is called off with MCP's cancel notice, sent once and within two seconds
+    (`CANCEL_NOTICE_S`). Nothing rests on it: whether the server then stops the search is not known.
+    None is sent when only the caller left, because a server that obeys sends no answer and the slot would wait for one.
+  - *What is seen:* codes and sentences are unchanged. The decision line names the class of a
+    failure in one word (`cause`) and the `tries`; Splunk's text goes nowhere.
+  - z/OS calls are never repeated. GitLab reads are not repeated either.
+- **S18. The turn record says where the time of a source call went** (approved 2026-12-22).
+  The gateway or the bridge that serves a call measures the one part the call is in, so the parts do not
+  overlap, and states them in the result's `_meta` (`rosetta/call-parts`): whole numbers under
+  closed names. A gateway sends them to the agent's caller only. An older peer ignores them,
+  and a call without them has none in the record. No prompt, answer or ledger holds them
+  ([turn record](../agent.md#turn-record)).
+
+### The time a Splunk search has
+
+At the defaults the agent waits 60 s for a search, the gateway ends a call at
+60 s and one request to Splunk at 50 s. A search that starts at once has its
+50 s as before. One that waited the longest has under 30 s left. The stage
+budget (20 s) starts no new read after it but does not cut one under way. To
+give a search its full 50 s after the longest wait, the agent's
+`TOOL_RESEARCH_SPLUNK_TIMEOUT_S` and the gateway's `tool_timeout_s` would both
+have to be about 101 s; neither default is changed here.
+
+### Guarantees
+
+- G4 (the loop ends): unchanged bounds. A queue wait is inside the read's own timeout.
+- G6 (the user sees every call): a failed search is a ledger line; every read
+  that was started has exactly one.
+- G8 (a shared quota): the caps hold for every interleaving of callers, turns and
+  pods, because one process counts them; one gateway replica is still required.
+
+### Alternatives
+
+- Counting a step's first read in the agent's own keys: a pod still cannot see
+  the others, and one user's turn would wait for another's.
+- A longer queue: a call that waits past half its time is likely to be cut in Splunk,
+  which costs the quota and answers nobody.
+- Skipping a source after some failures, with one trial call: a rule with a state
+  of its own, which loses reads that would have answered. The connection limit
+  takes most of the cost of a dead source without it.
+
+## Amendment: an incomplete read is no proof
+
+- Date: 2026-12-23
+- Status: accepted by the maintainer on 2026-12-23 ("yes", relayed by the
+  coordinating session), each text below word for word; the two Splunk texts in a
+  second answer of that day ("Yes", relayed likewise).
+
+### Why
+
+A read that was cut, or that failed, could end as "there is none", "these are
+all" or a count. The ledger told the user; the models were told only in part.
+The answer model did not learn of a failed read at all, on a tool-research
+turn or on an ordinary turn with its one z/OS read, and a job log shortened
+by its bridge or gateway read `complete`.
+
+### Decision (S19)
+
+A result that is not whole supports neither "none" nor "all" nor a count, and the models
+are told so in these words, wherever the case can arise:
+
+- A z/OS or GitLab job log whose source left a part out is `truncated`, with the
+  ledger's existing "Only part of the text was used."
+- A listing's ledger line ends with "Some directory lines could not be read, so members
+  may be missing." when the bridge left out lines of the directory.
+- Rule 4 of the z/OS protocol: "An observation whose outcome is truncated is only a
+  part. Never conclude from it that something does not exist, that a list is complete, or
+  how many there are; say that only a part was read."
+- Rule 4 of the Splunk protocol: "When the outcome is truncated, more rows may have matched
+  than are shown, or part of a row is missing. Never give a total, or say all or none, from
+  the rows shown." The block of a cut result ends with "[... more rows may have matched, or
+  part of a row is missing ...]". Both say "may": `truncated` also stands for a shortened
+  field and for a result exactly as long as the row cap.
+- Rule 4 of the GitLab protocol: "When the outcome is truncated, or a line says that part
+  of a log was left out, never conclude that something is absent from the file or log."
+- The answer prompt, after the observations: "Reads that brought nothing: <their ledger lines>
+  They show nothing about the site: never take one as proof that something does
+  not exist or did not happen." On ordinary turns too.
+- The planning prompt: "A read that was cut, failed or timed out does not show that
+  something is absent; when the question needs the rest, ask for a narrower read."
+- The `job_status` tool line: "The list may leave out jobs, so it never shows that no other job
+  exists." JES can cap its list, and the bridge does not detect it.
+- The `manuals_search` tool line: "It returns the best matches, never every match."
+
+### Guarantee
+
+- G5: the entry of reads that brought nothing holds no text of a source or an error, only
+  ledger lines: fixed words and a target of its source's grammar (or a refused name the user
+  typed, at most 64 printable ASCII characters). It passes the shared neutraliser. A
+  failed GitLab read names no project or path, as in the ledger.
+- The texts are advice to a model, not a check: nothing in code refuses an answer
+  that ignores them. Their effect on answers is not measured.
+- A turn that reads no source, with tool research off, keeps every byte of its prompt.
+
+### Alternatives
+
+The build's own, no ruling:
+
+- A site key: not built. A switch would leave a site on the behaviour this corrects, and
+  the qualification would have to cover both.
+- A check of the finished answer for "none" or "all": not built. No reliable test
+  tells a claim about the site from one about the manuals.

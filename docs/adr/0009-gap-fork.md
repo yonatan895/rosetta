@@ -238,10 +238,13 @@ exception: they apply from the acceptance of this section.
   namespace is selected by a default-deny policy plus its egress
   allow-list. In the CI namespace, one default-deny egress policy selects
   every pod (`podSelector: {}`), the runner manager included, and each role
-  gets its allow-list from the table. Production Qdrant has no
-  NetworkPolicy, so this egress policy is what keeps CI pods off it (its
-  API keys still guard the data). The agent is also guarded on the ingress
-  side: the chart's agent policy admits only pods of its own namespace,
+  gets its allow-list from the table. Production Qdrant and
+  the agent are also guarded on the ingress side. Qdrant (since 2026-12-22):
+  the chart's Qdrant policy, on by default, admits only the release's own
+  clients and the Qdrant peers (its API keys still guard the data). A site can
+  switch it off, so the egress policy must keep CI pods off Qdrant by itself,
+  and the isolation proof shows that apart from Qdrant's own refusal. The
+  agent: the chart's agent policy admits only pods of its own namespace,
   unless `networkPolicy.allowedNamespaces` lists another. The site config
   never lists the CI namespace there.
 - **Production authority.** Of the F9-defined pods, only the bastion
@@ -365,8 +368,10 @@ exception: they apply from the acceptance of this section.
   - live network probes from each F9-defined role and from a probe pod
     carrying the runner manager's labels, including the API server addresses
     (D-3), probes from the CI namespace to production Qdrant and the agent,
-    and a negative control that shows the probe reaches a target once the
-    policy is absent;
+    a control in the production namespace that shows each target answers a
+    pod the release admits, and a listener there that no ingress policy
+    guards, so a block at it is the role's own egress policy (since
+    2026-12-22);
   - the production release's `networkPolicy.allowedNamespaces`, showing it
     does not list the CI namespace.
 - **Test data.** Tests and development never write to the production

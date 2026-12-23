@@ -11,8 +11,16 @@ from rosetta.agent.tool_groups import LIVE_SOURCES
 from rosetta.agent.user_groups import UserGroups
 
 GROUP = "CORP\\live tools"
-# What a checked statement of a member of GROUP leaves on the request.
+# What a checked statement of a member of GROUP proves.
 PROVEN = UserGroups(frozenset({GROUP, "everyone"}))
+
+
+def turn_facts(*, tag=None, research=False, catalogue=(), **facts) -> app_mod.TurnFacts:
+    """An ordinary recordable chat turn of that user, but for what is stated."""
+    return app_mod.TurnFacts(**{
+        "model": None, "groups": PROVEN.names, "key_class": None, "build": None, "question": "", "chat": "ordinary",
+        "observed_before": None, "tools": app_mod._ToolEntry(
+            tag=tag, research=research, catalogue=catalogue, live_refused=False), **facts})
 
 
 class _Proven:

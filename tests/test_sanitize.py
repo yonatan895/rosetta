@@ -20,6 +20,9 @@ def test_sanitize_page_text_drops_controls_and_keeps_content() -> None:
     text = "    //OUTDATA DD DSN=X,\n\t//            UNIT=SYSDA\nGröße: 512M 日本語 🙂"
     assert sanitize_page_text(text) == text
 
+    # A page or line break character between two words keeps them apart; beside a blank it goes.
+    assert sanitize_page_text("it ends\x0cSECOND\x0b\x0cpart \x0cruns\n\x0con") == "it ends SECOND part runs\non"
+
     assert sanitize_page_text("") == ""
     assert sanitize_page_text("plain narrative prose.") == "plain narrative prose."
 

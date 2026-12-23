@@ -4,13 +4,9 @@
 within small bounds: invariants, step invariants, deadlock and recoverability
 (a goal stays reachable through ordinary steps), each with a shortest
 counterexample; witnesses guard against a vacuous model. Models, each checked
-by its `tests/test_specs_<model>.py`:
+by its `tests/test_specs_<model>.py` (the agents VM's: `tests/specs_<model>.py`):
 - `publication.py`: publication lifecycle and disposal;
 - `doc_completion.py`: one walked document's points, marker and ledger record;
-- `dispose_launcher.py`: the site data-disposal launcher (reader proof, stop,
-  Job, exit-trap restore, rerun);
-- `serving_gate.py`: the publication model's steps beside agent pods' caches,
-  probes and requests;
 - `gap_import.py`: the gap release import and its patch ledger across
   crashes, reruns and operators;
 - `agent_notes.py`: the agents VM advisor's notes from candidate to relay
@@ -26,10 +22,15 @@ by its `tests/test_specs_<model>.py`:
 The agents VM's real-code pins of the defects these models pin on main are
 host-run, in `tests/agents_specs_pins_contracts.py`.
 
+The unit lane does not collect the agents VM's four models:
+`scripts/agent_models.py` runs them, with their conformance tests, when a change
+reaches the tools they describe, `checker.py` or the models, and on every run
+that is not a pull or merge request; otherwise it reports them as skipped.
+
 Trace conformance (`conformance.py`, `completion_conformance.py`,
 `gap_import_conformance.py` for the real gap import shell script; the agents VM's
 models share `agents_conformance.py`, their projections live in their
-`tests/test_specs_<model>_conformance.py`) records the
+`tests/specs_<model>_conformance.py`) records the
 real code with a test-side recorder, projects the stored state after every
 event onto the model and requires a model step for every change; its unit-lane
 mutants (one real step skipped or moved) must fail on a named event. A step

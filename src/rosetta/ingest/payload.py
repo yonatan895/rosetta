@@ -15,6 +15,11 @@ from rosetta.ingest.embed_text import dense_embed_input, dense_input_sha256
 from rosetta.ingest.ibm_pdf import ParsedDoc
 from rosetta.ingest.identity import parsed_source_rev
 
+# The access label of a document no line of the corpus's labels file covers: an explicit word on
+# every chunk, so a missing field only ever means "written before the field" and never "open".
+# `access_labels.apply` sets any other label (docs/ingest.md#access-labels).
+DEFAULT_ACCESS_LABEL = "everyone"
+
 
 def normalize_context(text: str, max_chars: int) -> str:
     """The stored contextual prefix recipe (issue #78): collapse whitespace
@@ -35,7 +40,8 @@ def point_payload(
     payload: dict[str, Any] = {
         "vendor": parsed.vendor,
         "product": parsed.product,
-        "version": parsed.version,
+        # What a reader sees and filters on; `embedded_version` below where it differs.
+        "version": parsed.stored_version,
         "doc_id": chunk.doc_id,
         # Source-revision key (issue #361): the destructive key since
         # the 361B migration — locks, deletes, completions, and chunk
@@ -59,6 +65,7 @@ def point_payload(
         "system_codes": chunk.system_codes,
         "sha256": parsed.sha256,
         "rules_v": rules_v,
+        "access_label": DEFAULT_ACCESS_LABEL,
         "text": chunk.text,
         # What the dense leg embedded (docs/ingest.md section 8): a checksum of the exact
         # input, with the prefix when one was used. Never indexed, filtered or ranked on.
@@ -75,6 +82,15 @@ def point_payload(
     # make_chunks has none, and a point without it is expanded as before.
     if chunk.reading_position is not None:
         payload["reading_position"] = chunk.reading_position
+    # The version label the header line embeds and `source_rev` holds ("" for none), only where
+    # the stored version differs: with it the payload still rebuilds the embedded string.
+    if (parsed.version or "") != (parsed.stored_version or ""):
+        payload["embedded_version"] = parsed.version or ""
+    if parsed.edition:
+        payload["edition"] = parsed.edition
+    # Beside page_label and the PDF pages, which the citation keeps showing.
+    if chunk.printed_page:
+        payload["printed_page"] = chunk.printed_page
     if chunk.units:
         payload["units"] = [[span.start, span.end, span.kind] for span in chunk.units]
     if context:

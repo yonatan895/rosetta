@@ -46,6 +46,16 @@ self-sustaining test, iterate and verify loop; the same
 - [principle-encode-lessons-in-structure](principle-encode-lessons-in-structure/SKILL.md): a recurring correction becomes a check.
 - [principle-separate-before-serializing-shared-state](principle-separate-before-serializing-shared-state/SKILL.md): own state per actor; serialize only real invariants.
 
+## Written here
+
+Skills this repository wrote itself, with no upstream copy:
+
+<!-- skills-allowlist:start -->
+- socratic-tutor
+<!-- skills-allowlist:end -->
+
+- [socratic-tutor](socratic-tutor/SKILL.md): teach a person a topic until it sticks; only when asked.
+
 ## Qdrant operations
 
 These directories are verbatim upstream content from `qdrant/skills`, pinned in

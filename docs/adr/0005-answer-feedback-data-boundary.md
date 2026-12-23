@@ -72,6 +72,13 @@
      question, answer, script, citations, supplied-evidence citations and a
      scalar telemetry snapshot. No rating is needed. This is the content flow
      this ADR exists for, best effort and off the answer's critical path.
+     *(Amendment, maintainer decision 2026-12-22: a turn of an Open WebUI
+     temporary chat is not recorded. It leaves no question, answer, rating or
+     reference in the store. The agent cannot tell such a chat by itself, so it
+     records an `/v1/chat` turn only when the caller states it as an ordinary
+     chat's, which the docs Pipe does; an unstated turn, from any caller, is
+     answered and not recorded ([contract](../agent.md#temporary-chats)).
+     Records written before cannot be told apart and expire with the window.)*
   2. **Ratings, inbound on two new console routes.** `/ui/feedback` and
      `/ui/feedback/form` forward a bounded rating (vocabulary codes plus a
      comment of at most 2000 characters) for an already recorded answer.

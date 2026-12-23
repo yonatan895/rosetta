@@ -8,10 +8,12 @@ it returned and the characters of it the answer prompt kept. At the end of the t
 totals; each call is one `model.call` or `tool.call` span under the span that was current
 when it started.
 
-Counts, durations and closed words only: no text a user, a manual, a source or a model wrote,
-no model name, endpoint or secret. The record observes and never steers: nothing here raises
-into a turn, changes a request or a reply, or waits; a fault inside it is caught at this
-module's boundary and logged as one fixed line (`turn_record_fault`, the error class only).
+Counts, durations and closed words, and what the operator configured to answer the turn (the
+model's id and name, its window and the settings digest, `note_model`): no text a user, a
+manual, a source or a model wrote, no model name an endpoint reported, no endpoint or secret.
+The record observes and never steers: nothing here raises into a turn, changes a request or a
+reply, or waits; a fault inside it is caught at this module's boundary and logged as one fixed
+line (`turn_record_fault`, the error class only).
 
 One record per HTTP request, bound where the request id is bound (`app.RequestIdentityMiddleware`)
 in a context variable, so concurrent turns in one process never share one, and tasks and
@@ -26,14 +28,17 @@ import contextvars
 import json
 import logging
 import statistics
+import sys
 import threading
 import time
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any, Final
 
 from opentelemetry import trace
 
+from rosetta import call_parts
+from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES
 from rosetta.logs import error_type, json_log
 from rosetta.tracing import bind_module_tracer, start_span
 
@@ -69,6 +74,9 @@ _KIND: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "rosetta_model_kind", default=None)
 _ATTEMPT: contextvars.ContextVar[ModelCall | None] = contextvars.ContextVar(
     "rosetta_model_attempt", default=None)
+
+_TOOL: contextvars.ContextVar[ToolCall | None] = contextvars.ContextVar(
+    "rosetta_tool_call", default=None)
 
 
 def _fault(record: TurnRecord | None, exc: BaseException) -> None:
@@ -148,6 +156,9 @@ class TurnRecord:
         self.faulted = False
         self.stop: str | None = None
         self.refused: list[list[int | str]] = []
+        # What the operator configured to answer the turn; empty until `note_model`.
+        self.identity: dict[str, str | int] = {}
+        self.model_attributes: dict[str, str | int] = {}
 
     def open(self, fields: dict[str, Any], span_name: str,
              attributes: Mapping[str, Any]) -> _Entry | None:
@@ -255,8 +266,10 @@ class ModelCall:
         self.attempt += 1
         fields: dict[str, Any] = {"type": "model", "kind": self.kind, "attempt": self.attempt,
                                   "stream": stream, "cap": self.cap, "effort": self.effort}
-        attributes = {"gen_ai.operation.name": "chat", "rag.call_kind": self.kind}
+        attributes: dict[str, str | int] = {
+            "gen_ai.operation.name": "chat", "rag.call_kind": self.kind, **self.record.model_attributes}
         if self.kind == "prompt_count":
+            # No model either: a backend that sums tokens by model would add the count to them.
             attributes = {"rag.call_kind": self.kind}
         self.entry = self.record.open(fields, "model.call", attributes)
         self.attempt_t0 = self.entry.t0 if self.entry is not None else self.record.clock()
@@ -407,14 +420,17 @@ class ToolCall:
 
     def set(self, *, outcome: str | None = None, items: object = None, chars: object = None,
             byte_count: object = None, new_items: object = None,
-            legs: Mapping[str, object] | None = None) -> None:
+            legs: Mapping[str, object] | None = None, would_skip: bool = False,
+            slot_ms: object = None) -> None:
         try:
             if outcome is not None:
                 self.fields["outcome"] = _word(outcome, OUTCOMES, "error")
             for key, value in (("items", items), ("chars", chars), ("bytes", byte_count),
-                               ("new_items", new_items)):
+                               ("new_items", new_items), ("slot_ms", slot_ms)):
                 if _count(value) is not None:
                     self.fields[key] = value
+            if would_skip:
+                self.fields["would_skip"] = True
             if legs:
                 self.fields["legs"] = {
                     key: value for key, value in legs.items()
@@ -503,8 +519,14 @@ class tool_call:
         self.step = step
         self.active = active
         self.call = ToolCall(None, None)
+        self.token: contextvars.Token[ToolCall | None] | None = None
 
     def __enter__(self) -> ToolCall:
+        call = self._opened()
+        self.token = _TOOL.set(call)
+        return call
+
+    def _opened(self) -> ToolCall:
         record = _TURN.get()
         if record is None or record.sealed or not self.active:
             return self.call
@@ -521,6 +543,8 @@ class tool_call:
 
     def __exit__(self, exc_type: object, exc: BaseException | None, tb: object) -> None:
         call = self.call
+        if self.token is not None:
+            _TOOL.reset(self.token)
         if call.record is None or call.entry is None:
             return
         try:
@@ -529,6 +553,21 @@ class tool_call:
             call.record.close(call.entry, **fields)
         except Exception as fault:  # noqa: BLE001
             _fault(call.record, fault)
+
+
+def note_parts(result: object) -> None:
+    """The parts of the current source call's time, as the gateway or bridge that served it states
+    them in `result` (`call_parts`): none when it states none. Called by the source clients, in
+    the call's own task or a worker thread of it."""
+    call = _TOOL.get()
+    if call is None:
+        return
+    try:
+        legs, counts = call_parts.figures(result)
+        call.set(legs=legs)
+        call.fields.update(counts)
+    except Exception as exc:  # noqa: BLE001
+        _fault(call.record, exc)
 
 
 def prompt_kept(observations: Sequence[object], omitted_each: Sequence[int]) -> None:
@@ -549,6 +588,22 @@ def prompt_kept(observations: Sequence[object], omitted_each: Sequence[int]) -> 
                     entry.fields["kept_chars"] = max(0, len(body) - cut)
     except Exception as exc:  # noqa: BLE001
         _fault(record, exc)
+
+
+def note_model(*, model_id: str, name: str | None, settings_digest: str | None,
+               context_window: int) -> None:
+    """The model that answers this turn, stated once when the request's model is fixed and before
+    any call: configured values only, never what an endpoint reported. Without a models file the
+    model has no id, and its configured name stands for it."""
+    record = _TURN.get()
+    if record is None:
+        return
+    shown = model_id or name
+    record.identity = {**({"model_id": shown} if shown else {}),
+                       **({"settings_digest": settings_digest} if settings_digest else {}),
+                       "context_window": context_window}
+    record.model_attributes = {**({"gen_ai.request.model": name} if name else {}),
+                               "rag.context_window": context_window}
 
 
 def note_stop(stop: object) -> None:
@@ -611,9 +666,11 @@ def totals(calls: Sequence[Mapping[str, Any]], intervals: Sequence[tuple[str, fl
     }
 
 
-def finish(record: TurnRecord | None, span: trace.Span | None, *, outcome: str) -> None:
-    """End the turn's record: seal it, set the totals on the turn's span and write the one
-    `turn_calls` line. Called once, before the turn's span ends; never raises."""
+def finish(record: TurnRecord | None, span: trace.Span | None, *, outcome: str,
+           verification_state: str | None = None) -> None:
+    """End the turn's record: seal it, set the totals, the turn's model and the citation
+    check's state on the turn's span and write the one `turn_calls` line. Called once, before
+    the turn's span ends; never raises."""
     if record is None:
         return
     try:
@@ -639,9 +696,12 @@ def finish(record: TurnRecord | None, span: trace.Span | None, *, outcome: str) 
                 **{f"rag.turn_{key}": value for key, value in sums.items()},
                 "rag.turn_outcome": end,
                 **({"rag.turn_stop": stop} if stop is not None else {}),
+                **{f"rag.{key}": value for key, value in record.identity.items()
+                   if key != "context_window"},
+                **({"rag.verification_state": verification_state} if verification_state else {}),
             })
         log.info(json_log(record.request_id, "turn_calls", calls=calls,
-                          totals={**sums, "outcome": end}, stop=stop,
+                          totals={**sums, "outcome": end}, stop=stop, **record.identity,
                           **({"refused": refused} if refused else {})))
     except Exception as exc:  # noqa: BLE001
         _fault(record, exc)
@@ -729,3 +789,56 @@ def parse_line(message: str) -> dict[str, Any] | None:
     if not isinstance(payload, dict) or payload.get("action") != "turn_calls":
         return None
     return payload
+
+
+# ---- where the time of the source calls went -----------------------------------------------
+
+_PART_WORDS: Final = {
+    "slot_ms": "waiting for a slot in the agent", "queue_ms": "waiting for a slot at the service",
+    "session_ms": "connection and logon", "source_ms": "the source's own work",
+    "transfer_ms": "transfer", "pause_ms": "pauses before further tries",
+}
+
+
+def by_source(lines: Iterable[Mapping[str, Any]]) -> list[tuple[str, int, int, int, str]]:
+    """Per source of the tool calls in `lines`: its name, the calls, the median and the slowest
+    total in milliseconds (the wait for the agent's own slot included), and the part that took
+    most of their time with its share. `not stated` is time no part covers: all of it for a call
+    whose service sent no parts."""
+    totals_ms: dict[str, list[int]] = {}
+    parts: dict[str, dict[str, int]] = {}
+    for line in lines:
+        for call in line.get("calls") or ():
+            source = TOOL_RESEARCH_TOOL_SOURCES.get(str(call.get("tool"))) if isinstance(call, Mapping) else None
+            if source is None or source == "manuals":
+                continue
+            legs = call.get("legs")
+            spent = {name: _count(value) or 0 for name, value in
+                     {**(legs if isinstance(legs, Mapping) else {}), "slot_ms": call.get("slot_ms")}.items()
+                     if name in _PART_WORDS}
+            total = (_count(call.get("ms")) or 0) + spent.get("slot_ms", 0)
+            totals_ms.setdefault(source, []).append(total)
+            sums = parts.setdefault(source, {})
+            for name, value in spent.items():
+                sums[_PART_WORDS[name]] = sums.get(_PART_WORDS[name], 0) + value
+            sums["not stated"] = sums.get("not stated", 0) + max(0, total - sum(spent.values()))
+    out = []
+    for source, values in sorted(totals_ms.items()):
+        most = max(parts[source], key=lambda word: parts[source][word])
+        share = round(100 * parts[source][most] / (sum(values) or 1))
+        out.append((source, len(values), round(statistics.median(values)), max(values), f"{most} {share}%"))
+    return out
+
+
+def main() -> int:
+    """`python -m rosetta.agent.turn_record`: the agent's log on standard input, one line per
+    source on standard output."""
+    lines = (parse_line(line) for line in sys.stdin)
+    print(f"{'source':8} {'calls':>6} {'median ms':>10} {'slowest ms':>11}  largest part")
+    for source, calls, median, slowest, part in by_source(line for line in lines if line is not None):
+        print(f"{source:8} {calls:6} {median:10} {slowest:11}  {part}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

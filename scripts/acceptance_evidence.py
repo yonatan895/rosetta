@@ -59,6 +59,11 @@ PRODUCERS = (
 )
 
 
+# Required beside the unit shards. It leaves no receipt: its conclusion counts only with every
+# shard's receipt of the same run, which bind that run to the candidate and its workflow bytes.
+MODELS_PRODUCER = NativeProducer('ci.yml', 'agent-models', 'agent-models', 'unit_tests', '', 'conclusion')
+
+
 def require(condition: bool) -> None:
     if not condition:
         raise ValueError('native evidence identity or execution does not satisfy policy')

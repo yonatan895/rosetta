@@ -156,7 +156,7 @@ _SEC_CONTEXT = "Optional ingest: contextual retrieval prefixes (default off)"
 _SEC_TRACING = "Tracing (ON by default)"
 _SEC_CHAT = "Chat and retrieval behavior"
 _SEC_METRICS = "Optional metrics (default off)"
-_SEC_NETPOL = "Agent ingress NetworkPolicy (default ON)"
+_SEC_NETPOL = "Agent and Qdrant ingress NetworkPolicies (default ON)"
 _SEC_FEEDBACK = "Answer-feedback service (ADR-0005, default OFF)"
 _SEC_OWUI = "Open WebUI docs front end (ADR-0007, default ON)"
 _SEC_TEAM = "Team tools: Splunk gateway (ADR-0015)"
@@ -656,6 +656,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         lifecycle="interlock",
     ),
     OperatorKey(
+        "OPENOBSERVE_RETENTION_DAYS", _SEC_TRACING, "int", 14,
+        "Days the bundled OpenObserve keeps traces and metrics; older ones are deleted (3..3650).",
+        frozenset({"shell_snapshot", "example", "preflight", "mapper"}),
+        helm_path="openobserve.retentionDays", min_value=3, max_value=3650,
+        lifecycle="capacity",
+    ),
+    OperatorKey(
         "OTEL_DEPLOYMENT_ENVIRONMENT", _SEC_TRACING, "str", "",
         "OpenTelemetry deployment.environment resource attribute on emitted spans.",
         _EX_CHART, helm_path="tracing.deploymentEnvironment",
@@ -800,10 +807,11 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         lifecycle="derived",
     ),
 
-    # --- Agent ingress NetworkPolicy ---
+    # --- Agent and Qdrant ingress NetworkPolicies ---
     OperatorKey(
         "AGENT_NETWORK_POLICY", _SEC_NETPOL, "bool", True,
-        "Render rag-agent-ingress NetworkPolicy restricting HTTP 8080 to approved namespaces.",
+        "Render the rag-agent-ingress (agent HTTP 8080 from approved namespaces) and rag-qdrant-ingress "
+        "(Qdrant ports from their clients and peers) NetworkPolicies.",
         _EX_MAP, helm_path="networkPolicy.enabled",
         lifecycle="interlock",
     ),
@@ -1354,7 +1362,9 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     OperatorKey(
         "TOOL_RESEARCH_SPLUNK_SMF30", _SEC_TOOL_RESEARCH, "str", "",
         "Site names of the SMF 30 records for splunk_search, comma-separated name=value: index, sourcetype, "
-        "retention_days, job, step, procstep, program, completion, abend, subtype (unset: no SMF 30 templates).",
+        "retention_days, job, step, procstep, program, completion, abend, subtype, and optionally subtype_value "
+        "(the step-end subtype, 4 when left out), good_code (a good step's code as written, zeros only; "
+        "faster failed-steps search) and job_number (the field that holds SMF30JNM) (unset: no SMF 30 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf30",
         lifecycle="site-fact",
     ),

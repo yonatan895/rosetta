@@ -13,11 +13,12 @@ import logging
 import time
 import uuid
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any
 
-from rosetta.config import Settings
+from rosetta.config import Settings, StagingSettings
 from rosetta.ingest.build import (
     BUILD_SCHEMA,
     BuildBinding,
@@ -31,6 +32,7 @@ from rosetta.ingest.catalog import (
     verify_source_catalog,
 )
 from rosetta.ingest.completion import (
+    RetirePlan,
     VerificationSnapshot,
     completion_collection_for,
     completion_collection_name,
@@ -131,74 +133,66 @@ def publish_state_path(progress: Path, alias: str) -> Path:
     return lock_path.with_name(lock_path.name.removesuffix(".lock") + ".json")
 
 
-def write_publish_state(
-    progress: Path,
-    alias: str,
-    staging: str,
-    gen_fp: str,
-    corpus_fp: str,
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None = None,
-    retire_docs: tuple[str, ...] | None = None,
-    *,
-    build_id: str | None = None,
-    previous: str | None = None,
-    forced: bool = True,
-    dense_reuse: str | None = None,
-    server_copy: bool = False,
-    uncopied: bool = False,
-    deferred_optimizers: int | str | None = None,
-) -> None:
-    """Record the in-flight build atomically (tmp + rename). `forced` is sticky across
-    attempts of one build (a `--reingest` build never carries); absent reads as forced.
-    `dense_reuse` (on, revoking or off; omitted when None, which reads as off) is the build's
-    dense reuse state (docs/ingest.md#dense-reuse); a caller rewriting the record passes it on.
-    `server_copy` writes the mark of a server-side staging copy that is not yet proven
-    (docs/ingest.md#server-side-copy; the field is omitted otherwise); a caller rewriting
-    the record passes the mark on until the copy is proven. `uncopied` writes the guard field
-    of a staging created without a copy of live (PUBLISH_STATE_GUARD_FIELDS); a caller
-    rewriting the record passes it on until the candidate is sealed. `deferred_optimizers`
-    writes the guard field that holds what `restore_optimizers` restores
-    (docs/ingest.md#deferred-optimizers; omitted when None); it is in the record from before
-    the request that turns the staging's optimizers off until a run has seen the staging
-    built again, and every rewrite of the record in between passes it on."""
-    path = publish_state_path(progress, alias)
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BuildAttempt:
+    """The state of a running rebuild, as the publish state file holds it: read and checked
+    once (read_publish_state), changed with dataclasses.replace, written whole. No field has a
+    default, so a record that leaves one out is refused by the type checker and at run time."""
+
+    alias: str
+    staging: str
+    gen_fp: str
+    corpus_fp: str
+    build_id: str  # empty only in a record of the old format, which no run resumes or writes
+    previous: str | None
+    # Sticky across attempts of one build (a `--reingest` build never carries).
+    forced: bool
+    retire_docs: tuple[str, ...] | None
+    retire_plan: RetirePlan | None
+    # The build's dense reuse state (docs/ingest.md#dense-reuse): on, revoking or off; None reads as off.
+    dense_reuse: str | None
+    # A server-side staging copy that is not yet proven (docs/ingest.md#server-side-copy).
+    server_copy: bool
+    # UNCOPIED_FIELD: until the candidate is sealed.
+    uncopied: bool
+    # DEFERRED_OPTIMIZERS_FIELD: from before the request that turns the staging's optimizers off
+    # until a run has seen the staging built again.
+    deferred_optimizers: int | str | None
+
+    @property
+    def old_format(self) -> bool:
+        return not self.build_id
+
+
+def write_publish_state(progress: Path, state: BuildAttempt) -> None:
+    """Record the in-flight build atomically (tmp + rename). A field that is not set is left out."""
+    path = publish_state_path(progress, state.alias)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    payload: dict = {
-        "version": PUBLISH_STATE_VERSION,
-        "build_id": canonical_build_id(build_id) if build_id is not None else str(uuid.uuid4()),
-        "previous": previous,
-        "alias": alias,
-        "staging": staging,
-        "gen_fp": gen_fp,
-        "corpus_fp": corpus_fp,
-        "forced": bool(forced),
+    optional: dict[str, Any] = {
+        "dense_reuse": state.dense_reuse,
+        "server_copy": SERVER_COPY_MARK if state.server_copy else None,
+        UNCOPIED_FIELD: state.uncopied or None,
+        DEFERRED_OPTIMIZERS_FIELD: state.deferred_optimizers,
+        "retire_docs": state.retire_docs,
+        "retire_plan": None if state.retire_plan is None else {
+            doc_id: {key: sorted(value) if isinstance(value, (set, frozenset)) else value
+                     for key, value in entry.items()}
+            for doc_id, entry in state.retire_plan.items()
+        },
     }
-    if dense_reuse is not None:
-        payload["dense_reuse"] = dense_reuse
-    if server_copy:
-        payload["server_copy"] = SERVER_COPY_MARK
-    if uncopied:
-        payload[UNCOPIED_FIELD] = True
-    if deferred_optimizers is not None:
-        payload[DEFERRED_OPTIMIZERS_FIELD] = deferred_optimizers
-    if any(field in payload for field in PUBLISH_STATE_GUARD_FIELDS):
-        payload["version"] = PUBLISH_STATE_GUARDED_VERSION
-    if retire_docs is not None:
-        payload["retire_docs"] = list(retire_docs)
-    if retire_plan is not None:
-        serialized_plan: dict[str, dict[str, Any]] = {}
-        for doc_id, p in sorted(retire_plan.items()):
-            entry: dict[str, Any] = dict(p)
-            revs_val = entry.get("revs")
-            if isinstance(revs_val, (set, frozenset)):
-                entry["revs"] = sorted(revs_val)
-            serialized_plan[doc_id] = entry
-        payload["retire_plan"] = serialized_plan
-    tmp.write_text(
-        json.dumps(payload, sort_keys=True),
-        encoding="utf-8",
-    )
+    guarded = any(optional[field] is not None for field in PUBLISH_STATE_GUARD_FIELDS)
+    tmp.write_text(json.dumps({
+        "version": PUBLISH_STATE_GUARDED_VERSION if guarded else PUBLISH_STATE_VERSION,
+        "build_id": canonical_build_id(state.build_id),
+        "previous": state.previous,
+        "alias": state.alias,
+        "staging": state.staging,
+        "gen_fp": state.gen_fp,
+        "corpus_fp": state.corpus_fp,
+        "forced": state.forced,
+        **{field: value for field, value in optional.items() if value is not None},
+    }, sort_keys=True), encoding="utf-8")
     tmp.replace(path)
 
 
@@ -217,9 +211,9 @@ def _publish_state_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _validate_recorded_retirements(state: dict) -> None:
-    """The recorded plan must express exactly the recorded request, never widen it;
-    v1 records may omit either field."""
+def _recorded_retirements(state: dict) -> RetirePlan | None:
+    """The recorded plan, None when absent. It must express exactly the recorded request,
+    never widen it; v1 records may omit either field."""
     requests: dict[str, set[str | None]] | None = None
     if "retire_docs" in state:
         flags = state["retire_docs"]
@@ -233,7 +227,7 @@ def _validate_recorded_retirements(state: dict) -> None:
                 raise ValueError("invalid recorded retirement request")
             requests.setdefault(doc_id, set()).add(rev.strip() if sep else None)
     if "retire_plan" not in state:
-        return
+        return None
     plan = state["retire_plan"]
     if not isinstance(plan, dict):
         raise TypeError("invalid recorded retirement plan")
@@ -264,10 +258,10 @@ def _validate_recorded_retirements(state: dict) -> None:
                 raise ValueError("recorded whole-document retirement disagrees")
             if None not in selected and entry["revs"] != selected:
                 raise ValueError("recorded revision retirement disagrees")
-    state["retire_plan"] = normalized
+    return normalized
 
 
-def read_publish_state(progress: Path, alias: str) -> dict | None:
+def read_publish_state(progress: Path, alias: str) -> BuildAttempt | None:
     """The recorded build, None when absent; a corrupt sidecar raises (never guess)."""
     path = publish_state_path(progress, alias)
     if not path.exists():
@@ -297,9 +291,8 @@ def read_publish_state(progress: Path, alias: str) -> dict | None:
             f"unrecognized publish state at {path}: refusing to guess the "
             "recorded build — remove it explicitly to abandon it, then rerun."
         )
-    if state["version"] == PUBLISH_STATE_GUARDED_VERSION:
-        state["version"] = PUBLISH_STATE_VERSION  # handed on as the current version, its fields kept
-    if state["version"] == PUBLISH_STATE_VERSION:
+    old_format = state["version"] == 1
+    if not old_format:
         try:
             canonical_build_id(state.get("build_id"))
             if "previous" not in state or (state["previous"] is not None and
@@ -307,46 +300,47 @@ def read_publish_state(progress: Path, alias: str) -> dict | None:
                 raise ValueError("invalid previous target")
         except (ValueError, TypeError) as exc:
             raise RuntimeError("invalid build identity in publish state; refusing to infer it") from exc
-    if "forced" in state and type(state["forced"]) is not bool:
-        raise RuntimeError(
-            f"invalid forced flag in publish state at {path}: refusing to guess the "
-            "recorded build — remove it explicitly to abandon it, then rerun."
-        )
-    if "dense_reuse" in state and state["dense_reuse"] not in ("on", "revoking", "off"):
-        raise RuntimeError(
-            f"invalid dense reuse state in publish state at {path}: refusing to guess the "
-            "recorded build — remove it explicitly to abandon it, then rerun."
-        )
-    if UNCOPIED_FIELD in state and state[UNCOPIED_FIELD] is not True:
-        raise RuntimeError(
-            f"invalid uncopied mark in publish state at {path}: refusing to guess the "
-            "recorded build — remove it explicitly to abandon it, then rerun."
-        )
-    if "server_copy" in state and state["server_copy"] != SERVER_COPY_MARK:
-        raise RuntimeError(
-            f"invalid server copy mark in publish state at {path}: refusing to guess the "
-            "recorded build — remove it explicitly to abandon it, then rerun."
-        )
-    if DEFERRED_OPTIMIZERS_FIELD in state and not _is_restorable_threads(state[DEFERRED_OPTIMIZERS_FIELD]):
-        raise RuntimeError(
-            f"invalid deferred optimizers record in publish state at {path}: refusing to guess the "
-            "recorded build — remove it explicitly to abandon it, then rerun."
-        )
+    for field, name, valid in (
+        ("forced", "forced flag", lambda value: type(value) is bool),
+        ("dense_reuse", "dense reuse state", lambda value: value in ("on", "revoking", "off")),
+        (UNCOPIED_FIELD, "uncopied mark", lambda value: value is True),
+        ("server_copy", "server copy mark", lambda value: value == SERVER_COPY_MARK),
+        (DEFERRED_OPTIMIZERS_FIELD, "deferred optimizers record", _is_restorable_threads),
+    ):
+        if field in state and not valid(state[field]):
+            raise RuntimeError(
+                f"invalid {name} in publish state at {path}: refusing to guess the "
+                "recorded build — remove it explicitly to abandon it, then rerun."
+            )
     try:
-        _validate_recorded_retirements(state)
+        retire_plan = _recorded_retirements(state)
     except (ValueError, TypeError) as exc:
         raise RuntimeError(
             f"invalid retirement authorization in publish state at {path}: "
             "refusing to guess the recorded build — restore its valid record "
             "or explicitly abandon it before retrying."
         ) from exc
-    return state
+    return BuildAttempt(
+        alias=alias,
+        staging=state["staging"],
+        gen_fp=state["gen_fp"],
+        corpus_fp=state["corpus_fp"],
+        build_id="" if old_format else state["build_id"],
+        previous=state.get("previous"),
+        forced=state.get("forced", True),  # absent (an earlier release's record) reads as forced
+        retire_docs=tuple(state["retire_docs"]) if "retire_docs" in state else None,
+        retire_plan=retire_plan,
+        dense_reuse=state.get("dense_reuse"),
+        server_copy="server_copy" in state,
+        uncopied=UNCOPIED_FIELD in state,
+        deferred_optimizers=state.get(DEFERRED_OPTIMIZERS_FIELD),
+    )
 
 
 def commit_retired_inventory(
     progress: Path,
     inventory: dict[str, InventoryRecord],
-    retire_plan: dict[str, dict[str, set[str] | bool]],
+    retire_plan: RetirePlan,
 ) -> int:
     """Append a `retired` record for each upserted/skipped record the plan covers, so
     later runs do not demand its chunks. Returns the count."""
@@ -886,7 +880,8 @@ def resolve_publish_staging(
     has_retirements: bool = False,
     quantization_differs: bool = False,
     text_index_missing: bool = False,
-    state: dict | None,
+    labels_differ: bool = False,
+    state: BuildAttempt | None,
     forced_record: dict | None = None,
 ) -> tuple[str, bool]:
     """Select (staging, resumed). The decisions, in this order (docs/ingest.md, "What a
@@ -908,31 +903,19 @@ def resolve_publish_staging(
        repair generation (live is never built into); otherwise a known live form that
        differs from the key builds a separate generation by clone and carry (live itself is
        never re-quantized), and so does a live without the full-text phrase index while that
-       key is on (`text_index_missing`; live itself is never indexed in place); otherwise
+       key is on (`text_index_missing`; live itself is never indexed in place), and a live
+       that holds another access label for a walked document (`labels_differ`); otherwise
        live is re-certified read-only."""
     base = staging_name_for(settings.qdrant_collection, gen_fp, corpus_fp)
-    matched = (
-        state
-        if state is not None
-        and state.get("gen_fp") == gen_fp
-        and state.get("corpus_fp") == corpus_fp
-        else None
-    )
-    if state is not None and matched is None:
-        raise RuntimeError(
-            f"publish state records staging {state.get('staging')!r} for different "
-            f"inputs (gen {state.get('gen_fp')!r}, corpus {state.get('corpus_fp')!r}): "
-            "refusing a build the current inputs cannot explain — remove the "
-            "state file explicitly to abandon the recorded build, then rerun."
-        )
-    if matched is not None:
-        recorded = matched.get("staging")
-        if not isinstance(recorded, str) or not recorded:
+    if state is not None:
+        if (state.gen_fp, state.corpus_fp) != (gen_fp, corpus_fp):
             raise RuntimeError(
-                "publish state records these inputs but names no staging: "
-                "refusing to guess the recorded build — remove the state file "
-                "explicitly to abandon it, then rerun."
+                f"publish state records staging {state.staging!r} for different "
+                f"inputs (gen {state.gen_fp!r}, corpus {state.corpus_fp!r}): "
+                "refusing a build the current inputs cannot explain — remove the "
+                "state file explicitly to abandon the recorded build, then rerun."
             )
+        recorded = state.staging
         if recorded == live:
             # Crash between swap and sidecar cleanup: the caller takes the read-only
             # steady-state path, never a build into live.
@@ -970,7 +953,7 @@ def resolve_publish_staging(
         )
         if is_live_steady:
             forced = force_reingest and not published_forced
-            if forced or has_retirements or quantization_differs or text_index_missing:
+            if forced or has_retirements or quantization_differs or text_index_missing or labels_differ:
                 return _fresh_staging_candidate(client, base, live), False
             return live, False
     if client.collection_exists(base) or client.collection_exists(completion_collection_for(base)):
@@ -1087,7 +1070,7 @@ class RebuildCopy:
 
 
 def ensure_staging(
-    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str | None,
+    client: QdrantPoints, settings: Settings, staging_settings: StagingSettings, live: str | None,
     *, rebuild: RebuildCopy | None = None,
 ) -> str:
     """Prepare staging; returns sealed | reused | repaired | cloned | uncopied | fresh. Reuse is
@@ -1200,7 +1183,7 @@ def finish_interrupted_copy(
 
 
 def _transfer_staging_metadata(
-    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str
+    client: QdrantPoints, settings: Settings, staging_settings: StagingSettings, live: str
 ) -> None:
     """Copy live's completions into staging and re-key the manifest verbatim, then verify
     it equals live's (a pending live must not become a committed staging); raises otherwise."""
@@ -1211,7 +1194,7 @@ def _transfer_staging_metadata(
 
 
 def _transfer_controls(
-    client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str, live_record: Any
+    client: QdrantPoints, settings: Settings, staging_settings: StagingSettings, live: str, live_record: Any
 ) -> None:
     """`_transfer_staging_metadata` given live's manifest record as its caller read it."""
     from rosetta.ingest.qdrant_io import clone_collection
@@ -1264,7 +1247,7 @@ def verify_searchable_coverage(
     src_labels: str,
     *,
     retired: frozenset[str] = frozenset(),
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None = None,
+    retire_plan: RetirePlan | None = None,
     pending_removals: frozenset[str] = frozenset(),
     snapshot: VerificationSnapshot | None = None,
 ) -> list[str]:
@@ -1319,7 +1302,7 @@ def verify_all_complete(
     rules_v: str,
     src_labels: str,
     retired: frozenset[str] = frozenset(),
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None = None,
+    retire_plan: RetirePlan | None = None,
     *,
     snapshot: VerificationSnapshot | None = None,
 ) -> list[str]:
@@ -1589,7 +1572,7 @@ def _is_point_retired(
     doc_id: str | None,
     source_rev: str | None,
     retired: frozenset[str],
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None,
+    retire_plan: RetirePlan | None,
 ) -> bool:
     if not doc_id or doc_id not in retired:
         return False
@@ -1607,7 +1590,7 @@ def _retired_still_present(
     staging_settings: Settings,
     staging: str,
     doc_id: str,
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None,
+    retire_plan: RetirePlan | None,
     valid_pairs: set[tuple[str, str]] | None = None,
     *,
     remaining_override: set[str | None] | None = None,
@@ -1641,7 +1624,7 @@ def audit_unmarked_residue(
     inventory: dict[str, InventoryRecord],
     rules_v: str,
     retired: frozenset[str] = frozenset(),
-    retire_plan: dict[str, dict[str, set[str] | bool]] | None = None,
+    retire_plan: RetirePlan | None = None,
     *,
     pending_removals: frozenset[str] = frozenset(),
     snapshot: VerificationSnapshot | None = None,
@@ -1758,7 +1741,7 @@ def plan_approved_removals(
     flags: tuple[str, ...],
     inventory: dict[str, InventoryRecord],
     catalog_approved: dict[str, set[str]] | None = None,
-) -> tuple[dict[str, dict[str, set[str] | bool]], frozenset[str]]:
+) -> tuple[RetirePlan, frozenset[str]]:
     """Validate --retire-doc flags against the inventory (plus `catalog_approved`, set only
     under `--authorize-from-catalog`). Returns (delete plan, retired doc_ids); anything
     unapproved raises before any mutation."""
@@ -1836,13 +1819,20 @@ def catalog_retirement_approvals(
 
 def apply_approved_removals(
     client: QdrantPoints,
-    staging_settings: Settings,
-    plan: dict[str, dict[str, set[str] | bool]],
+    staging_settings: StagingSettings,
+    plan: RetirePlan,
 ) -> dict[str, int]:
     """Delete approved revisions (markers and points) from staging; returns
-    {doc_id: revision count} for the run log."""
+    {doc_id: revision count} for the run log. The aliases are read once before the first delete:
+    a target that is an alias, or that an alias points at, is refused."""
     from rosetta.ingest.qdrant_io import delete_by_revision
 
+    pair = {staging_settings.qdrant_collection, completion_collection_name(staging_settings)}
+    if any(pair & {a.alias_name, a.collection_name} for a in client.get_aliases().aliases):
+        raise RuntimeError(
+            f"{staging_settings.qdrant_collection!r} is an alias or a collection an alias points at: approved "
+            "removals delete only from a staging build that serves nobody — nothing was removed."
+        )
     removed: dict[str, int] = {}
     for doc_id in sorted(plan):
         revs = plan[doc_id]["revs"]

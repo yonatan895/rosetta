@@ -218,8 +218,7 @@ def delete_safe(run: Run) -> dict[str, str]:
             or targeting - {data_alias, control_alias}):
         raise Refused(f"E_CHANGED: the aliases of build {g.build_id} changed; nothing more changed, list again")
     state, sidecar = read_sidecar(run.progress, run.alias)
-    if state == "unreadable" or (sidecar is not None and g.physical in (sidecar.get("staging"),
-                                                                       sidecar.get("previous"))):
+    if state == "unreadable" or (sidecar is not None and g.physical in (sidecar.staging, sidecar.previous)):
         raise Refused(f"E_SIDECAR: the publish sidecar is unreadable or names {g.physical}; nothing more changed")
     try:
         stored = read_tombstone(run.entry, g.control)

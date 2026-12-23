@@ -73,6 +73,7 @@ KIT_COMMANDS: dict[str, str] = {
     "sort": "rpm:coreutils-single",
     "tail": "rpm:coreutils-single",
     "tar": "rpm:tar",
+    "timeout": "rpm:coreutils-single",
     "tr": "rpm:coreutils-single",
     "uname": "rpm:coreutils-single",
     "uniq": "rpm:coreutils-single",
