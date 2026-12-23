@@ -4229,13 +4229,17 @@ def _compaction_due(
     req: ChatRequest, output: AnswerCoreOutput, model_settings: Settings,
 ) -> chat_compact.Plan | None:
     """The compaction this answer makes due by the threshold of the model that wrote it
-    (docs/agent.md#chat-auto-compact). The count is the model server's own of the answer's prompt;
-    without one, the prompt builder's."""
+    (docs/agent.md#chat-auto-compact). The count is the model server's own of the answer's prompt,
+    without one the prompt builder's, less the share of this turn's live reads: the next question
+    does not send them again. The excerpts stay in it: the next question brings as many of its own.
+    It decides when a summary is written and nothing else: each prompt is fitted to the window by
+    its own count, and messages left out there are a reason for a summary whatever this says."""
     if not model_settings.chat_compact_at_tokens:
         return None
+    counted = output.usage.prompt_tokens or output.prompt_tokens or 0
     return chat_compact.plan(
         req.history, model_settings.chat_compact_at_tokens,
-        prompt_tokens=output.usage.prompt_tokens or output.prompt_tokens or 0,
+        prompt_tokens=counted - int(counted * output.live_share),
         omitted=output.turns_omitted,
     )
 

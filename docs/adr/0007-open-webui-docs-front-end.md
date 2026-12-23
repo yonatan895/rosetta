@@ -496,11 +496,13 @@ Work down the list and stop at the first home that fits:
   after it, so that stopping a summary never costs the answer its reference.
 - **What it does not change.** The summary is stored only in the user's Open WebUI
   chat, under S1 to S4: no new store (ADR-0005). An answer that used a z/OS, Splunk
-  or GitLab read is not given to the summary call; its notice line, with the marker,
-  is carried in the summary, so the feedback rule of ADR-0012 D6 and ADR-0017 and
-  the state-of-play refusal hold as before. Text that a later answer quoted from a
-  read can be in the summary: it goes to the model and the chat that already
-  hold it.
+  or GitLab read is given to the summary call as what it concluded, without the
+  lines that look copied from the read
+  ([ADR-0017](0017-tool-directed-research.md#a-chat-summary-keeps-findings)); its notice line,
+  with the marker, is carried in the summary, so the feedback rule of ADR-0012 D6
+  and ADR-0017 and the state-of-play refusal hold as before. Text that an answer
+  repeated from a read in its own sentences can be in the summary: it goes to the
+  model and the chat that already hold it.
 - **Rejected.** A cache in the agent's memory: replicas do not share it and a
   restart loses it, so a long chat would be summarised again and again. A store of
   the agent's own: a second home for chat text. Summarising before the answer: the

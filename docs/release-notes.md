@@ -3454,3 +3454,24 @@ and the agent's pod went out of service.
 - To go back, take the key out and deploy.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 A chat's summary keeps what was found in live reads
+
+Only with `CHAT_COMPACT_AT_TOKENS` (or a model's `compact_at`) set. Unset, nothing changes.
+
+- **Findings stay.** An answer that used a live read of z/OS, Splunk or GitLab was in the summary by the name of the read
+  only. Now what it concluded is in the summary too, each line with the source and time of the read. Copied text stays
+  out: fenced blocks and lines that look like JCL, a log or a table are replaced by a count of lines.
+- That rule looks at the shape of a line. Text of a read that an answer repeats in plain sentences goes into the summary.
+- Follow-up answers are told that a finding is what was read then, not the present state and no evidence.
+- **The summary comes later in chats with live reads.** Their text no longer counts toward the threshold, because the next
+  question does not send it again. A chat about the manuals alone is summarised when it was before. When older messages
+  do not fit beside the reads, that answer is written without them, the reader is told so as before, and a summary follows at once.
+- No configured value becomes invalid: `airgap:validate` refuses and accepts the same thresholds.
+- Summaries already stored in chats stay valid. The next summary of such a chat keeps findings from then on.
+- To try it: set a low threshold (32000) in a development deployment, ask several questions that read a member, wait for the
+  line about the summary, open it and look for "Findings". Then ask what was found earlier.
+- How well a model writes and uses findings is not measured.
+- To go back, take the key out and deploy.
+
+Nothing is removed from the extension surface.

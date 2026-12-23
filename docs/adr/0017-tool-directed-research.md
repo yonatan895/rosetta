@@ -2417,3 +2417,30 @@ A model that is to run with the key on needs its own qualification run (D8).
 
 Symbols and search order taken from the facts members, a search by pattern, and
 the map in turns without tool research. Nothing here issues a command.
+
+<a id="a-chat-summary-keeps-findings"></a>
+## Proposed amendment (2026-12-23): a chat summary keeps findings
+
+- **Status:** the two changes were approved by the maintainer on 2026-12-23; the
+  sentences here and the prompt texts are PROPOSED. Behind
+  `CHAT_COMPACT_AT_TOKENS` (unset: off). Unset, every request, prompt and frame
+  is byte for byte as before.
+- **Why:** a summary held only the names of the live reads, so a long
+  investigation lost what its answers had concluded from them.
+- **Findings.** What an answer concluded from a live read is given to the
+  summary call under the read's name and time. The text of a read is not: fenced
+  blocks and lines that look copied are replaced by a count
+  ([contract](../agent.md#chat-auto-compact)). This is a rule about the shape of a
+  line, for size, age and injected instructions. It is no secrecy boundary: the
+  user and the model already hold the whole answer in the same chat.
+- **A finding is not evidence.** Each stands with its source and time, as read
+  then. The prompt says that it is no present state and no evidence, and that the
+  source has to be read again when it matters. It is never a citation source
+  (D7; ADR-0003: a read never grounds a manual citation).
+- **What stays.** The read's marker stays in the summary, so the rule on answer
+  records (D7, ADR-0005), the state of play and the earlier reads behave as
+  before. No new store: the summary is part of the user's chat (ADR-0007 S1).
+- **The count.** The text of a turn's live reads does not count toward the
+  threshold, because the next question does not send it again. No prompt is
+  fitted by this count, and D6 still holds the summary of a tool-research turn
+  inside the turn's own deadline.

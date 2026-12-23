@@ -5276,7 +5276,7 @@ class CompactLLM:
                "usage": TokenUsage(prompt_tokens=self.prompt_tokens, completion_tokens=2, total_tokens=2)}
 
     async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
-        if messages[0].content != chat_compact.SYSTEM_PROMPT:
+        if messages[0].content not in (chat_compact.SYSTEM_PROMPT, chat_compact.SYSTEM_PROMPT_FINDINGS):
             self._answered(messages)
             return ChatResult(content=f"Answer {len(self.answers)}.{self.says}", finish_reason="stop",
                               usage=TokenUsage(prompt_tokens=self.prompt_tokens))
@@ -5287,6 +5287,8 @@ class CompactLLM:
             await asyncio.sleep(60)
         if isinstance(outcome, Exception):
             raise outcome
+        if callable(outcome):
+            outcome = outcome(messages[1].content)
         return outcome if isinstance(outcome, ChatResult) else ChatResult(
             content=outcome, finish_reason="stop", usage=TokenUsage())
 
@@ -5607,21 +5609,28 @@ def test_names_people_use_are_not_pushed_out_by_a_pasted_log():
     assert "PROGAB12" in kept and sum(len(n) + 2 for n in kept) <= chat_compact.MAX_NAMES_CHARS
 
 
-def test_a_live_read_never_reaches_the_summary_call_but_stays_named(compacting, monkeypatch):
-    """A covered answer that read a site source: the call gets a line in its place; the block names
-    the read, so the next turn stays out of the feedback store, the chat still has no state of
-    play, and earlier reads still finds it."""
+def test_the_text_of_a_live_read_never_reaches_the_summary_call_but_its_finding_and_name_do(
+        compacting, monkeypatch):
+    """A covered answer that read a site source: the call gets what it concluded under the read's name
+    and time, no copied line and no credential; a marker where the agent writes none costs the whole
+    message. The block names the read, so the next turn stays out of the feedback store, the chat still
+    has no state of play, and earlier reads still finds it."""
     zos = "[z/OS observation] SYS1.PARMLIB(IEASYS00): read from z/OS, acquired_at 2026-12-10T02:15:00Z, outcome: complete."
     splunk = "[Splunk observation] failed-steps days=1: searched Splunk over the last day, outcome: complete (rows: 1)."
-    turns = [("user", _long("question1", 1500)), ("assistant", f"Live reads for this answer:\n1. {zos}\n\nZOSTEXT"),
-             ("user", _long("question2")), ("assistant", f"Live reads for this answer:\n1. {splunk}\n\nSPLUNKTEXT"),
+    turns = [("user", _long("question1", 1500)), ("assistant", f"Live reads for this answer:\n1. {zos}\n\nThe region of 8M is too small.\n```\nZOSTEXT\n```\nThe password is HZWTQ32."),
+             ("user", f"TYPED {splunk}"), ("assistant", f"{zos}\n\nMISPLACED {splunk}"),
+             ("user", _long("question2")), ("assistant", f"Live reads for this answer:\n1. {splunk}\n\nOne step failed on that day.\n| SPLUNKTEXT | 1 |"),
              ("user", _long("question3")), ("assistant", _long("reply3"))]
     chat = compacting(turns=turns)
     content = chat.ask("at the threshold", at=AT)
     (call,) = chat.llm.summaries
-    assert "ZOSTEXT" not in call[1].content and "SPLUNKTEXT" not in call[1].content
-    assert "A z/OS reading was taken out here: SYS1.PARMLIB(IEASYS00), read at" in call[1].content
-    assert chat_compact.LEFT_OUT in call[1].content
+    assert call[0].content == chat_compact.SYSTEM_PROMPT_FINDINGS
+    assert not [text for text in ("ZOSTEXT", "SPLUNKTEXT", "HZWTQ32", "TYPED", "MISPLACED") if text in call[1].content]
+    assert ("- (z/OS SYS1.PARMLIB(IEASYS00), acquired_at 2026-12-10T02:15:00Z)\n\nThe region of 8M is too small.\n"
+            "(1 line of copied text left out)\n") in call[1].content
+    assert ("- (Splunk failed-steps days=1, at an unstated time)\n\nOne step failed on that day.\n"
+            "(1 line of copied text left out)\n") in call[1].content
+    assert call[1].content.count(chat_compact.LEFT_OUT) == 2
     summary = chat_compact.take_blocks(content)[1].text
     assert zos in summary and splunk in summary
     assert app_mod.earlier_reads(
@@ -5633,6 +5642,133 @@ def test_a_live_read_never_reaches_the_summary_call_but_stays_named(compacting, 
         app_mod._feedback_suppressed(owner, facts)))
     chat.ask("next")
     assert recorded == [True] and "ZOSTEXT" not in chat.prompt()
+
+
+def _live(n: int, words: int = 900) -> tuple[tuple[str, str], tuple[str, str]]:
+    return ("user", f"What does member {n} hold?"), ("assistant", (
+        f"Live reads for this answer:\n1. [z/OS observation] PROD.LIB(MEM{n}): read from z/OS, "
+        f"acquired_at 2026-12-10T02:{n:02}:00Z, outcome: complete.\n\n{_long(f'FINDING-{n} the value is {n}', words)}"))
+
+
+def test_a_chat_of_live_answers_keeps_every_finding_with_its_read_and_time_over_two_summaries(compacting):
+    """The writer copies what it is given: with the read, with one this chat never had, or with none.
+    Code puts the read and its time at the end of each line, so the second summary's input holds every
+    finding of the first and those since; and the next prompt says what a finding is not."""
+    def writes(given: str) -> str:
+        lines = []
+        for n in dict.fromkeys(re.findall(r"FINDING-([0-9]+)", given)):
+            read = f"(z/OS PROD.LIB(MEM{n}), acquired_at 2026-12-10T02:{int(n):02}:00Z)"
+            lines.append(f"- FINDING-{n} the value is {n} " + (
+                read, "", "(z/OS OTHER.LIB(X), acquired_at 2026-12-11T00:00:00Z)", f"in PROD.LIB(MEM{n})")[int(n) % 4])
+        return "\n".join(["Goal: find the value.", "Findings:", *lines, "Open:", "- nothing was decided yet"])
+
+    chat = compacting(writes, turns=[m for n in range(1, 13) for m in _live(n)])
+    chat.ask("first", at=AT)
+    first = len(chat.llm.summaries)
+    chat.messages += [m for n in range(13, 25) for m in _live(n)]
+    content = chat.ask("second", at=AT)
+    given = chat.llm.summaries[first][1].content
+    before = given.partition("--- message ")[0]
+    held = [line for line in before.split("\n") if "FINDING-" in line]
+    kept = {int(n) for n in re.findall(r"FINDING-([0-9]+)", given)}
+    assert len(held) >= 8 and kept == set(range(1, max(kept) + 1)) and max(kept) > 13
+    assert all(re.search(r"\([^\n]*acquired_at 2026-12-10T02:[0-9]{2}:00Z(?: until [^ ]+)?\)$", line) for line in held)
+    assert "OTHER.LIB" not in before and all(
+        f"(z/OS PROD.LIB(MEM{n}), acquired_at 2026-12-10T02:{n:02}:00Z)" in before for n in (3, 4, 7, 8))
+    written = chat_compact.split_text(chat_compact.take_blocks(content)[1].text)[0]
+    assert written.endswith("Open:\n- nothing was decided yet")
+    chat.ask("next")
+    assert chat_compact.FINDINGS_HEAD in chat.prompt() and "FINDING-1 " in chat.prompt()
+    assert chat_compact.FINDINGS_HEAD not in chat_compact.prompt_entry("Goal: no live read here, only the manuals.", AT)[0]
+
+
+# What an answer says stays; what looks copied from its read is counted. "-" marks a line that goes.
+COPIED = {
+    "a sentence full of names": "PROD.LIB(PAYROLL) calls PAYR010 and PAYR012 is missing in PROD.LOAD.",
+    "bullets with codes": "- IEF450I shows S0C7 in STEP020.\n- 02:14:07 the step abended.\n**Region:** 8M",
+    "a script without case": "הצעד STEP020 נפל עם S0C7 כי בשדה יש רווחים.",
+    "a few values": "- MAXUSER=500\n- CLPA",
+    "one quoted line": "It says `IEF450I PAYROLL1 STEP020 - ABEND=S0C7` at the end.",
+    "a table in words": "| Region | 16M was given | 8M was given |",
+    "a fence": "The step is wrong:\n-```jcl\n-//S1 EXEC PGM=A\n-```\nChange it.",
+    "a fence that never ends": "It was cut:\n-~~~\n-the text of the member\n-Change it.",
+    "bare JCL": "It holds:\n-//S1 EXEC PGM=A\n-//* THIS IS A COMMENT OF THE MEMBER\nThe step is not needed.",
+    "a log": "It shows:\n-02.14.05 JOB01234  $HASP373 PAYROLL1 STARTED\n-2026-12-10 02:15:07 the connection to the host failed",
+    "a table of values": "The newest one:\n-| PAYR010 | 2026/12/09 | 311 |",
+    "columns": "The set is:\n-ENTRY  APF  VOLUME   DSNAME\n-1      A    RES001   SYS1.LINKLIB",
+    "a long quotation of lines": "It says:\n->the first line of the file\n->the second line of it\n->the third line of it\n->the fourth line of it",
+    "many values": "It sets:\n" + "\n".join(f"-MAXVAL{n}={n}," for n in range(12)),
+}
+
+
+@pytest.mark.parametrize("shape", COPIED)
+def test_an_answers_own_words_stay_and_lines_that_look_copied_are_counted(shape):
+    from rosetta.agent.read_findings import own_words
+
+    lines = COPIED[shape].split("\n")
+    if shape in ("bullets with codes", "a few values"):  # their dashes are the answer's
+        gone, sent = [], lines
+    else:
+        gone = [line[1:] for line in lines if line.startswith("-")]
+        sent = [line.removeprefix("-") for line in lines]
+    kept = own_words("\n".join(sent)).split("\n")
+    assert [line for line in sent if line not in gone] == [line for line in kept if "copied text left out" not in line]
+    assert len([line for line in kept if "copied text left out" in line]) == bool(gone)
+
+
+def test_a_finding_of_a_read_the_line_does_not_name_says_how_many_it_can_be():
+    """One read known: it is that one. More: how many, and from when to when; the mark survives a
+    second summary and the credential rule. The oldest findings go when the text is too long."""
+    from rosetta.agent.read_findings import Reading, bound
+
+    reads = [Reading("z/OS", f"A.B(M{n})", f"acquired_at 2026-12-1{n}T00:00:00Z") for n in range(3)]
+    text = "Goal: x\nFindings: The password of the user has expired.\n- none\nOpen:\n- y"
+    assert "expired. (z/OS A.B(M0), acquired_at 2026-12-10T00:00:00Z)\n- none\nOpen:" in bound(text, reads[:1], 9_999)
+    some = "(one of 3 live reads, acquired_at 2026-12-10T00:00:00Z until 2026-12-12T00:00:00Z)"
+    once = bound(text, reads, 9_999)
+    assert some in once and bound(once, reads, 9_999, previous=once) == once == chat_compact.without_credentials(once)
+    assert bound(text, [], 9_999) == text
+    assert bound("Goal: x\nFindings:\n- old\n- new\nOpen:\n- y", reads[:1], 90).count("\n") == 4
+
+
+@pytest.mark.parametrize("at, read, window, due", [
+    (AT, False, 262_144, True), (AT, True, 262_144, False), (20 * AT, True, 262_144, True), (AT, True, 49_152, True)])
+def test_the_text_of_this_turns_live_read_does_not_bring_a_summary_nearer(compacting, monkeypatch, at, read, window, due):
+    """The server's count less the read's share is held against the threshold: the next question does
+    not send the read again. Older messages that had no room beside the read still start a summary,
+    whatever the count, and every prompt stays inside the window."""
+    from rosetta.agent.live_state import ZosObservation
+    from rosetta.agent.user_message import conservative_tokens
+
+    chat = compacting(turns=[(r, _long(f"{r}{n}")) for n in range(12) for r in ("user", "assistant")],
+                      LLM_MAX_MODEL_LEN=str(window))
+    attach = app_mod._attach_zos_observation
+
+    async def attached(owner, core_input, *args, **kwargs):
+        await attach(owner, core_input, *args, **kwargs)
+        if read:
+            core_input.zos = ZosObservation(target="A.B(C)", outcome="complete", acquired_at="2026-12-10T02:15:00Z",
+                                            body="//STEP1 EXEC PGM=IEFBR14,COND=(0,NE)\n" * 900)
+
+    monkeypatch.setattr(app_mod, "_attach_zos_observation", attached)
+    chat.ask("what now", at=at)
+    assert bool(chat.llm.summaries) == due
+    assert sum(conservative_tokens(m.content) for m in chat.llm.answers[-1]) <= window - 2560 - 8192 - 128
+
+
+def test_the_reads_share_never_takes_away_more_than_the_reads_whichever_way_the_server_counts():
+    """The chat's own size decides on a summary, so an error in the price of a read may bring one
+    earlier and never hide a long chat, for a listing beside prose and for prose beside a listing."""
+    from rosetta.agent.answer import _least_share
+    from rosetta.agent.tokenizer import estimate_tokens
+    from rosetta.agent.user_message import conservative_tokens
+
+    listing, prose = "//STEP1 EXEC PGM=IEFBR14,COND=(0,NE)\n" * 90, "The operator reads the return code. " * 90
+    for read, rest in ((listing, prose), (prose, listing)):
+        share = _least_share([read], [rest, read])
+        assert 0.2 < share < 0.8
+        for count in (estimate_tokens, conservative_tokens):
+            assert share * (count(read) + count(rest)) <= count(read) + 1
 
 
 def test_a_summary_is_framed_data_that_can_neither_close_its_frame_nor_be_cited(compacting):
