@@ -860,8 +860,7 @@ async def test_a_small_window_names_the_fields_only_then_leaves_the_general_sear
         deps=AnswerCoreDeps(settings=_splunk_settings(llm_max_model_len=window, tool_research_plan_max_tokens=4096),
                             llm=model, retrieve=None, tokenizer=_Counter(2)))  # type: ignore[arg-type]
     prompt = model.calls[0]["messages"][1].content  # type: ignore[index]
-    assert ledger.stop_reason == "model_done" and "- own_000" in prompt
-    assert (templates[0].line() in prompt) is (form != "left_out")
+    assert ledger.stop_reason == "model_done" and templates[0].line() in prompt
     assert (general.line() in prompt) is (form is None)
     assert ("steps: only its field names fit here: field_number_0.\n" in prompt + "\n") is (form == "names_only")
     assert ("splunk_explore" in prompt) is (form != "left_out")

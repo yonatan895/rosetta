@@ -2475,7 +2475,7 @@ the map in turns without tool research. Nothing here issues a command.
 6. **The tool's line** in the planning prompt is repository text and the catalogue's (operator configuration, X34), at most 6,000 characters of
    it. What did not fit is stated in the source's own line. Where a step's prompt does not hold the line, S13's rule for that step holds
    for this tool too, and it gives way first: its sources with their field names only, then the shorter forms of the templates, then this tool not
-   offered in that step. One log line a turn says so; planning goes on.
+   offered in that step, where the templates stand as they would without it. One log line a turn says so; planning goes on.
 7. **Shown of a call:** form, sources, times and the catalogue's field names, never a value. The gateway's note stands in the ledger: the time range,
    what the rows leave out, what an empty result means. A search that left events out is `held_back` and one with no rows or from the index is no proof (S19).
 8. **Qualification (D8):** four rows (a needed search, an empty one, one too wide, a hostile row).

@@ -3151,6 +3151,49 @@ async def test_of_two_tools_with_shorter_lines_each_gives_way_before_one_is_left
     assert (None if chosen is None else chosen.messages[0].content.removeprefix("Tools: ")) == sent
 
 
+@hypothesis.settings(max_examples=200, deadline=None)
+@hypothesis.given(first=st.lists(st.integers(1, 400), min_size=1, max_size=3, unique=True),
+                  second=st.lists(st.integers(1, 900), min_size=1, max_size=214, unique=True),
+                  room=st.integers(-1, 1000), price=st.integers(1, 3), earlier=st.booleans())
+# As many forms as 200 templates have, and a room for the last one that the most counts are needed to find.
+@hypothesis.example(first=[999], second=list(range(1, 215)), room=23, price=3, earlier=True)
+def test_the_tools_left_when_one_is_left_out_stand_as_they_would_without_it(
+        first: list[int], second: list[int], room: int, price: int, earlier: bool):
+    """Kills: thirty templates cut to one name because a longer tool's line did not fit beside them; a tool left
+    out that had a form that fits; more questions to the model's server than the guide states."""
+    counts: list[int] = []
+
+    def forms(lengths: list[int]) -> list[Callable[[], str]]:
+        return [partial("x".__mul__, length) for length in sorted(lengths, reverse=True)]
+
+    def writes() -> list[Callable[[Mapping[str, str]], list[ChatMessage]]]:
+        return [lambda lines, more=more: [ChatMessage(role="user", content="." + "x" * more + "".join(lines.values()))]
+                for more in ((50, 0) if earlier else (0,))]
+
+    def fits(messages: list[ChatMessage], counter: object) -> bool:
+        if counter is not None:
+            counts.append(1)
+        return (len(messages[0].content) - 1) * (price if counter is None else 1) <= room
+
+    async def chosen(offered: dict[str, list[Callable[[], str]]]) -> tool_lines.Chosen | None:
+        counts.clear()
+        return await tool_lines.ToolLines(fits, _Counter(1)).choose(offered, *writes())  # type: ignore[arg-type]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(tool_lines, "SHORTER_COUNTS_S", 60.0)
+        both = asyncio.run(chosen({"general": forms(first), "templates": forms(second)}))
+        assert len(counts) <= 9 + 1 + earlier
+        alone = asyncio.run(chosen({"templates": forms(second)}))
+    longest = next((at for at, length in enumerate(sorted(second, reverse=True)) if length <= room), None)
+    if min(first) + min(second) <= room:
+        assert both is not None and None not in both.forms.values()
+    elif both is None:
+        assert alone is None and room < 0
+    else:
+        assert both.forms == {"general": None, "templates": longest}
+        assert alone is not None and alone.forms["templates"] == longest
+
+
 _CODES = [f"CICSP{chr(65 + i // 10)}{i % 10:02d}" for i in range(64)]
 
 

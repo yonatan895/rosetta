@@ -1043,7 +1043,8 @@ group may not read (then also close the field); or when Splunk's owner sees its 
 refusals are the price, change `usual` or `max_events` with Splunk's owner, not the switch.
 
 *A small model window.* The tool's lines take up to about 7,600 characters of each planning prompt. A step whose prompt does not hold them shows each
-source with its field names only, then less of each template, and at last does not offer this tool; planning goes on. One line per turn,
+source with its field names only, then less of each template, and at last does not offer this tool: the templates then stand as they would without it, and
+planning goes on. One line per turn,
 `tool_research_splunk_explore_does_not_fit`, says in how many `steps` and the shortest `form` (`names_only` or `left_out`); validate states the size and warns.
 
 <a id="splunk-check-templates"></a>
