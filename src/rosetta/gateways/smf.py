@@ -22,22 +22,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from rosetta.gateways.common import (
-    GatewayConfigError,
-    GatewayError,
-    Tool,
-    ToolContext,
-    ToolOutput,
-)
-from rosetta.gateways.splunk import (
-    ROW_CAP_LINE,
-    Param,
-    Template,
-    compose_spl,
-    result_output,
-    run_search,
-    template_from_doc,
-)
+from rosetta.gateways.common import Tool, ToolContext, ToolOutput
+from rosetta.gateways.config_file import GatewayConfigError, GatewayError
+from rosetta.gateways.splunk import compose_spl, result_output, run_search
+from rosetta.gateways.splunk_file import ROW_CAP_LINE, Param, Template, template_from_doc
 
 if TYPE_CHECKING:
     from rosetta.gateways.splunk import SplunkBackend, SplunkMcpClient

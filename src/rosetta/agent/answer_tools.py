@@ -20,6 +20,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
@@ -74,6 +75,8 @@ from rosetta.agent.prompt_frames import (
     observation_markers,
 )
 from rosetta.agent.source_result import Shortfall, shortfall
+from rosetta.agent.splunk_lines import SiteLines
+from rosetta.agent.splunk_tool import TOOL as SPLUNK_TEMPLATES
 from rosetta.agent.splunk_tool import (
     SplunkObservation,
     SplunkOffer,
@@ -82,6 +85,7 @@ from rosetta.agent.splunk_tool import (
 from rosetta.agent.splunk_tool import cut_short as splunk_cut_short
 from rosetta.agent.splunk_tool import validated_target as splunk_target
 from rosetta.agent.tool_guidance import DATASET_TOOLS, Guidance, SiteNote
+from rosetta.agent.tool_lines import ToolLines
 from rosetta.agent.turn_record import (
     ToolCall,
     model_kind,
@@ -89,9 +93,10 @@ from rosetta.agent.turn_record import (
     note_refused,
     note_stop,
     tool_call,
+    turn_id,
 )
 from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES, Settings
-from rosetta.logs import error_type
+from rosetta.logs import error_type, json_log
 from rosetta.ports import ChatMessage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
@@ -796,6 +801,7 @@ def build_plan_messages(
     hits: Sequence[SearchHit],
     searches: Sequence[ManualsSearch] = (),
     splunk_offers: Sequence[SplunkOffer] = (),
+    tool_lines: Mapping[str, str] = MappingProxyType({}),
     earlier: Sequence[str] = (),
     reads_per_step: int = 1,
     no_call: Sequence[tuple[int, ToolStopReason]] = (),
@@ -810,7 +816,7 @@ def build_plan_messages(
     step offers: the loop passes the request's catalogue less every tool that can no longer
     be called, whose earlier calls stay among the calls made. `splunk_offers` are the
     templates of a request whose catalogue holds the Splunk tool (none otherwise): the tool's
-    line lists them. Every untrusted text is kept from opening or closing any frame, a Splunk
+    line lists them all whole, unless `tool_lines` states a tool's line for this step. Every untrusted text is kept from opening or closing any frame, a Splunk
     frame included whether or not the tool is offered. `reads_per_step` above 1 changes the
     system prompt only (`plan_system_prompt`). `no_call` are the turn's steps that made no call,
     each with its stop reason, stated after the calls made (none: the prompt as before).
@@ -821,7 +827,8 @@ def build_plan_messages(
     if site_map:
         sections.append(site_map)
     sections.append("Tools:\n" + "\n".join(
-        tool_line(splunk_offers) if name == "splunk_search"
+        tool_lines[name] if name in tool_lines
+        else tool_line(splunk_offers) if name == "splunk_search"
         else GITLAB_TOOL_LINES.get(name) or _TOOL_LINES[name]
         for name in catalogue
     ))
@@ -1126,9 +1133,14 @@ async def run_tool_research(
         guide = Guidance(settings, catalogue, searched, splunk_offers,
                          min(MAX_READS_PER_STEP, settings.tool_research_reads_per_step), said)
 
+    site_lines = SiteLines(splunk_offers)
+
     def _finish(stop_reason: ToolStopReason) -> ToolLedger:
         notes.ended()
         note_stop(stop_reason)
+        if (shorter := site_lines.shortened()) is not None:
+            log.warning(json_log(turn_id(), "tool_research_splunk_templates_do_not_fit",
+                                 window=settings.llm_max_model_len, **shorter))
         first_read = guide.first_read(observations[0 if step0 is None else 1:]) if guide is not None else None
         note_first_read(first_read)
         ledger = ToolLedger(
@@ -1188,6 +1200,10 @@ async def run_tool_research(
     stage_deadline = clock() + settings.tool_research_stage_budget_s
     # One effort for every planning call of the turn, its prompt-fit count and its retry cap.
     plan_effort = settings.tool_research_plan_effort_resolved()
+    tool_lines = ToolLines(
+        lambda messages, counter: _planning_prompt_fits_sync(
+            messages, settings, counter, plan_effort, settings.tool_research_plan_max_tokens),
+        deps.tokenizer)
     last_called: tuple[str, ...] = ()
     # Set by a follow-up search that failed, or that added nothing while the loop went on
     # (`unseeded` only), to the stop that states which: the search is not offered again, and a
@@ -1415,6 +1431,32 @@ async def run_tool_research(
         except TimeoutError:
             return None
 
+    def _written(offered: Sequence[str], forms: Collection[str], shown: Sequence[str],
+                 lines: Mapping[str, str]) -> list[ChatMessage] | None:
+        """The step's planning prompt with `lines`, those of the tools in `forms` it still offers, and
+        the earlier reads `shown`; None when that leaves no tool to offer."""
+        listed = [tool for tool in offered if tool not in forms or tool in lines]
+        if offered and not listed:
+            return None
+        map_section = guide.map_section(observations) if guide is not None else ""
+        # The two lists' names are the fallback: only where nothing of a site map fits.
+        site_section = guide.names_section(observations) if guide is not None and not map_section else ""
+        corrections = "\n\n".join(filter(None, (
+            *((guide.read_section(observations), guide.corrections_section(observations, listed))
+              if guide is not None else ()),
+            site_lines.section(observations, listed),
+        )))
+        if may_follow and followed is None and FOLLOW_TOOL in listed:
+            site_section = "\n\n".join(filter(None, (FOLLOW_OFFER, site_section)))
+        if followed is not None:
+            here = in_heads(followed, observations, PLAN_OBSERVATION_CHARS, _neutralize)
+            corrections = "\n\n".join(filter(None, (_neutralize(here.statement()), corrections)))
+        return build_plan_messages(
+            searched=searched, catalogue=listed, observations=observations, hits=held, searches=searches,
+            tool_lines=lines, earlier=shown, reads_per_step=per_step, no_call=no_call,
+            site_names=site_section, corrections=corrections, site_map=map_section,
+        )
+
     while True:
         if steps >= max_steps:
             return _bound("step_limit")
@@ -1433,42 +1475,21 @@ async def run_tool_research(
             return _bound(reached)
         # The earlier reads never cost a step its prompt: the prompt with them, and only when it
         # does not fit, the prompt without them (at most one more count, never started once the
-        # stage's time is spent). With none, the one prompt as before.
-        map_section = guide.map_section(observations) if guide is not None else ""
-        # The two lists' names are the fallback: only where nothing of a site map fits.
-        site_section = guide.names_section(observations) if guide is not None and not map_section else ""
-        corrections = "\n\n".join(filter(None, (
-            guide.read_section(observations), guide.corrections_section(observations, offered),
-        ))) if guide is not None else ""
-        if may_follow and followed is None and FOLLOW_TOOL in offered:
-            site_section = "\n\n".join(filter(None, (FOLLOW_OFFER, site_section)))
-        if followed is not None:
-            here = in_heads(followed, observations, PLAN_OBSERVATION_CHARS, _neutralize)
-            corrections = "\n\n".join(filter(None, (_neutralize(here.statement()), corrections)))
-        candidates = [
-            build_plan_messages(
-                searched=searched, catalogue=offered, observations=observations, hits=held,
-                searches=searches,
-                splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
-                earlier=shown, reads_per_step=per_step, no_call=no_call,
-                site_names=site_section, corrections=corrections, site_map=map_section,
-            )
-            for shown in ((earlier, ()) if earlier else ((),))
-        ]
-        fits = False
+        # stage's time is spent). With none, the one prompt as before. Then the lines that can be
+        # shorter are (`tool_lines`), so that no list of templates costs a step its prompt either.
+        forms = {SPLUNK_TEMPLATES: [form.line for form in site_lines.forms(searched, observations)]
+                 } if SPLUNK_TEMPLATES in offered else {}
         try:
             async with asyncio.timeout(remaining):
-                for messages in candidates:
-                    fits = await asyncio.to_thread(
-                        _planning_prompt_fits_sync, messages, settings, deps.tokenizer, plan_effort,
-                        settings.tool_research_plan_max_tokens,
-                    )
-                    if fits:
-                        break
+                chosen = await tool_lines.choose(forms, *(
+                    partial(_written, offered, forms, shown) for shown in ((earlier, ()) if earlier else ((),))))
         except TimeoutError:
             return _bound("stage_budget")
-        if not fits:
+        if chosen is None:
             return _bound("prompt_budget")
+        messages = chosen.messages
+        if forms:
+            site_lines.sent(chosen.forms[SPLUNK_TEMPLATES])
         remaining = _left()
         if remaining <= 0:
             return _bound("stage_budget")
@@ -1531,6 +1552,7 @@ async def run_tool_research(
             written = [*searched, *earlier, *(obs.body for obs in observations)]
             admitted: list[_Read] = []
             turned_down: list[ToolStopReason] = []
+            brought_back = False
             ahead: dict[str, int] = {}
             with_members = False
             for asked_for in named:
@@ -1579,10 +1601,15 @@ async def run_tool_research(
                         admitted.append(_Read(tool, target, source, calls.get(source, 0) + ahead[source]))
                 if refusal is not None:
                     turned_down.append(refusal)
-                    if per_step > 1 or replan or guide is not None:
+                    # A site template named by its short line: its full line is the next prompt's.
+                    back = (refusal == "invalid_arguments" and asked_for.tool in offered
+                            and SOURCE_TOOLS.get(asked_for.tool or "") == "splunk"
+                            and site_lines.brings_back(asked_for.args))
+                    brought_back = brought_back or back
+                    if per_step > 1 or replan or guide is not None or back:
                         refused.append((step, refusal))
                         note_refused(step, refusal)
-                    if guide is not None and refusal in REPLANNED:
+                    if guide is not None and refusal in REPLANNED and not back:
                         guide.refused(step, asked_for.tool, asked_for.args, refusal, unnamed=unnamed,
                                       key=no_library)
             if per_step > 1:
@@ -1594,7 +1621,7 @@ async def run_tool_research(
                 # Every read of the step was refused: the loop ends under the first one's reason,
                 # unless the replan key gives it one more planning call.
                 step_span.set_attribute("rag.tool_step_action", "refused")
-                if _planned_again(step, turned_down):
+                if brought_back or _planned_again(step, turned_down):
                     continue
                 return _finish(turned_down[0])
             in_a_row = False

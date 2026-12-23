@@ -5195,6 +5195,10 @@ is the site procedure for the service-account role.
 
       The commands name every fault and its place, and print the composed search to paste into Splunk. Repeat until it is right and fast.
    6. Add it to `backend.templates` (and its indexes to `allowed_indexes`), check the whole file the same way and deploy.
+      Up to 12 may be marked unless the site raises the number (to at most 200:
+      [how many, and what the model then sees](team-tools.md#splunk-agent-templates)). validate prints the share of the
+      window they take. After adding templates, run the [tool qualification](eval.md#tool-research-qualification) again for each model,
+      and ask one question for each new template: the run plays the repository's templates, not yours.
 
    For counts over long windows, a [counting template](team-tools.md#splunk-counting-templates) is faster when the fields are
    indexed; `--run` says whether they are.
@@ -5206,13 +5210,13 @@ is the site procedure for the service-account role.
    says `Use "earliest": "-4h" unless the question needs a longer window.`, with your value; when
    you leave it out, nothing is said and the built-in `-1h` is not shown. Set it to the start
    most questions need: a shorter window is the surest way to a faster search. The agent
-   reads it at its start, so restart the agent once the gateway is Ready. It needs no new
+   reads it at its start, so restart the agent once the gateway is Ready. The key needs no new
    [qualification](eval.md#tool-research-qualification) run, which plays the repository's own
    templates and not yours: ask one question that leaves the time open and read the window in the
    answer's list of searches. A marked template outside the bounds stops the gateway at
    start (exit 2, `config_error`); the agent's start-up line
-   `tool_research_splunk_site_templates` counts the templates it offered and any it could not
-   (a warning). The site probe's `splunk.agent_templates` check runs each example once.
+   `tool_research_splunk_site_templates` counts the templates it offered and names any it could not
+   with the check that failed (a warning). The site probe's `splunk.agent_templates` check runs each example once.
 
    The file is site configuration: keep it at the site and never commit it to this
    repository. Set `SPLUNK_GATEWAY_CONFIG_FILE` to its path.
@@ -7029,7 +7033,7 @@ topic past two short follow-ups in a row ([rules](agent.md#follow-up-topic)); go
 remove the line and re-run `airgap:deploy`. Its effect on answers is not measured, and the
 site night asks single questions, so no arm of it can show the key. The site tunable
 `CHAT_COMPACT_AT_TOKENS` (32000 to 1000000, unset: off) replaces both history caps: a chat is
-kept whole until an answer's prompt reaches that size, then its older part becomes a summary
+kept whole until an answer's prompt, without the text of its live reads, reaches that size, then its older part becomes a summary
 the model writes ([chat auto-compact](agent.md#chat-auto-compact)). For a 262,144-token window
 and the default reserves, 235000 fits; `airgap:validate` names the highest value that does. With a
 [models file](#models-file) each model has its own value there, `compact_at`. Raise

@@ -31,6 +31,8 @@ ROOT_VARIABLES: Mapping[tuple[str, str], str] = {
 REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
     ('scripts/airgap/common.sh', '$_settings'):
         (None, 'eval of the quoted assignments scripts/airgap/env_file.py prints (reached)'),
+    ('src/rosetta/gateways/splunk_file.py', 'import rosetta'):
+        (None, 'only inside the package, in the gateway; model_config.py loads the plain module, with config_file.py'),
     ('scripts/devkit/install.sh', '$KIT/image_manifest.py'):
         ('scripts/airgap/image_manifest.py', 'the kit copy scripts/devkit/pack.sh makes of it'),
     ('scripts/gap/import_release.sh', 'bootstrap.sh'):
@@ -663,8 +665,9 @@ class _Derivation:
                 self.reach(candidate)
 
     def python_roots(self, here: str) -> list[str]:
-        """sys.path entries a reached program can have: the root and every reached script's directory."""
-        return sorted({'', here, *(posixpath.dirname(p) for p in self.closure
+        """sys.path entries a reached program can have: the root, every reached script's directory, and
+        the gateways', which model_config.py appends for the Splunk gateway's own reader of its file."""
+        return sorted({'', 'src/rosetta/gateways', here, *(posixpath.dirname(p) for p in self.closure
                                    if p.endswith('.py') and p not in COPIED)})
 
     def module(self, name: str, names: Iterable[str], label: str, here: str) -> None:

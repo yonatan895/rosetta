@@ -2385,14 +2385,10 @@ def _splunk_validate(tree, kubectl=SPLUNK_KUBECTL, indexes=(), **env):
     import json
 
     _openwebui_tree(tree)
-    # The gateway's data file, whose site field-name rule the mapper reads from the checkout.
-    data = tree / "src" / "rosetta" / "gateways"
-    data.mkdir(parents=True, exist_ok=True)
-    shutil.copy(REPO / "src" / "rosetta" / "gateways" / "smf_templates.json", data)
     config = tree / "site-splunk-gateway.json"
-    backend = {"ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test"}
-    if indexes:
-        backend["allowed_indexes"] = list(indexes)
+    backend = {"ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test",
+               "allowed_indexes": list(indexes or ("main",))}
+    backend["templates"] = [{"name": "errors", "description": "Errors.", "indexes": backend["allowed_indexes"], "search": "error"}]
     config.write_text(json.dumps({"gateway": "splunk", "backend": backend}))
     ca = tree / "site-splunk-ca.pem"
     ca.write_text((REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text())
@@ -2534,8 +2530,13 @@ def test_validate_splunk_gateway_off_needs_no_groups_and_oidc_mode_passes_with_t
     assert off.returncode == 0, off.stderr
     assert "Splunk gateway:    off (SPLUNK_GATEWAY_ENABLED=false)" in off.stdout
     config = tree / "site-splunk-gateway-oidc.json"
-    config.write_text(json.dumps({"gateway": "splunk", "auth": {"allowed_groups": ["splunk-users"]}, "backend": {
-        "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test"}}))
+    config.write_text(json.dumps({
+        "gateway": "splunk", "auth": {"issuer": "https://idp.example.test/adfs", "audience": "urn:splunk",
+                                      "jwks_url": "https://idp.example.test/keys", "allowed_groups": ["splunk-users"]},
+        "backend": {
+            "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test",
+            "allowed_indexes": ["main"], "templates": [
+                {"name": "errors", "description": "Errors.", "indexes": ["main"], "search": "error"}]}}))
     oidc = _splunk_validate(tree, SPLUNK_GATEWAY_AUTH_MODE="oidc", SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28",
                             SPLUNK_GATEWAY_CONFIG_FILE=str(config))
     assert oidc.returncode == 0, oidc.stderr

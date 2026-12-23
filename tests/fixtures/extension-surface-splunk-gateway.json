@@ -1,6 +1,9 @@
 {
   "gateway": "splunk",
   "auth": {
+    "issuer": "https://idp.example.invalid/adfs",
+    "audience": "urn:splunk",
+    "jwks_url": "https://idp.example.invalid/keys",
     "allowed_groups": [
       "splunk-users"
     ]
@@ -11,6 +14,15 @@
     "allowed_indexes": [
       "main"
     ],
-    "templates": []
+    "templates": [
+      {
+        "name": "errors",
+        "description": "Errors.",
+        "indexes": [
+          "main"
+        ],
+        "search": "error"
+      }
+    ]
   }
 }
