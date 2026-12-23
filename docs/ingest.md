@@ -1235,7 +1235,25 @@ encode documents; retrieval encodes queries only with `dense_query` and
   default cache). `sparse` is FastEmbed's BM25 document encoder
   (term-frequency saturation, length normalization); `sparse_query` is its
   query encoder (each distinct term at weight 1; Qdrant applies IDF), so a
-  repeated query term is not weighted like a document's.
+  repeated query term is not weighted like a document's. Weights and lengths
+  are the library's defaults (k 1.2, b 0.75, average length 256).
+- <a id="bm25-words"></a>**The words BM25 reads.** Both encoders get their text through
+  `embed_text.bm25_text`, for stored chunks and for questions alike. The encoder
+  lower-cases, splits at everything but letters, digits and the underscore, drops
+  English filler words and cuts word endings. Three things are changed before it:
+  - `IF`, `THEN`, `WHILE`, `UNTIL`, `AND`, `OR`, `NOT`, `NO`, `ON`, `OFF`, `ALL`,
+    `ANY` and `HAVING` written in capitals are kept as terms of their own (they are
+    operators and conditions in JCL, REXX and commands); in small letters they are
+    dropped as filler. `DO`, `WHEN` and `WHERE` are dropped in both, because a
+    question typed in capitals holds them as filler;
+  - "data set" (also with a hyphen or a line end, and in the plural) and "dataset" each
+    gain the other spelling;
+  - a Hebrew letter that touches a Latin letter or a digit is parted from it, so
+    `בPARMLIB` holds the term `PARMLIB`.
+  The dense leg, the stored `text` and hash mode are not touched, so a change here embeds
+  nothing again and moves no chunk id. The function is under the rules version: the
+  contract's `extraction_rules` field refuses an index made with other words
+  (`sparse_model` and `sparse_weights_revision` do not name them).
 - Timeouts: embed calls 60s (`embed_timeout_s`); ingest-side Qdrant calls
   use a 120s timeout vs 30s on the query side — split because the call
   shapes differ.
@@ -1762,7 +1780,7 @@ thread pool.
   stored field mapping), `ingest/text_doc.py` (the text-document reader) and
   `ingest/embed_text.py` (the string each chunk embeds: header, title, heading path,
   optional context, body; which leg takes the context; the stored digest of the
-  dense string)). The set is
+  dense string; the words the BM25 encoder reads)). The set is
   closed under package imports: `tests/test_rules_version.py` fails if a rule module
   imports one outside it, or if any field is stored other than through
   `payload.point_payload`. Any edit to these files, comments included, changes
