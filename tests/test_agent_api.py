@@ -1984,7 +1984,7 @@ def test_coding_request_classifier_leaves_lookups_and_diagnostics_alone(query):
     "draft " + " \t" * 60000,
     "מה " * 40000,
     pytest.param("$" * 16000 + " מה זה ?", id="one-line-of-signs"),
-])
+], ids=lambda message: message[:12].strip())
 def test_coding_classifier_is_linear_on_a_maximal_message(message):
     """The classifier and the prose rule read the whole message (up to the 131072-char body cap),
     which can be one line."""
@@ -2174,7 +2174,7 @@ def test_spl_request_classifier_leaves_lookups_and_near_misses_alone(query):
     "_time" + ",col" * 20000 + "\n1,2",
     ("index=" + "a" * 50 + " ") * 2000,
     "sourcetype=" + "x" * 120000,
-])
+], ids=lambda message: message[:12].strip())
 def test_spl_classifier_is_linear_on_a_maximal_message(message):
     from rosetta.agent.answer import is_spl_request
 

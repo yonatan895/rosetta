@@ -3064,6 +3064,8 @@ Nothing is removed from the extension surface.
 - There is no new key. The agent, the gateways and the bridge can be of different releases: the times are then
   missing, nothing else. To go back, deploy the release before.
 
+Nothing is removed from the extension surface.
+
 ## 2026-12-22 Ingest refuses to delete from the collection that serves
 
 - A publish run with `--retire-doc` (`INGEST_RETIRE_DOCS`) reads the Qdrant aliases once more before it
