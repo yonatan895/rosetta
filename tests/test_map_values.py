@@ -4063,7 +4063,7 @@ def test_validate_builds_a_templates_lines_as_the_agent_writes_them(monkeypatch)
                                          max_window_s=backend.max_window_s, max_rows=backend.max_rows)
         offer = splunk_check._planner_line(backend, built)
         assert offer is not None
-        assert model_config._template_lines(built, 77) == (offer.line(), offer.short_line())
+        assert model_config._template_lines(built, 77) == (offer.line(), offer.short_line(), offer.short_line(name_only=True))
     assert offer.short_line() == "  - own_000: Jobs of vol. 3, e.g. PAYROLL, with a CPU share above 0.5."
 
 
@@ -4131,7 +4131,11 @@ def test_validate_states_the_templates_share_of_the_window_and_refuses_what_cann
     assert "of the smallest window that reads them (32768 tokens)" in said
     assert "WARNING" not in said
     with pytest.raises(ValueError, match="the agent would leave some of them out"):
-        model_config.require_splunk_templates_fit({**fits, "LLM_MAX_MODEL_LEN": "12288"})
+        model_config.require_splunk_templates_fit({**fits, "LLM_MAX_MODEL_LEN": "10752"})
+    # Shown shorter they still fit this window: said, not refused.
+    tight = {**fits, "LLM_MAX_MODEL_LEN": "13312"}
+    model_config.require_splunk_templates_fit(tight)
+    assert "fewer whole lines (12 down to 4), then the others by name only" in str(model_config.splunk_templates_size(tight))
     # Between the two prices: long value lists that a tokenizer may or may not fit are said, not refused.
     listed = {"type": "enum", "values": [f"DB2P{i:02d}" for i in range(64)]}
     for enums, warned in ((0, False), (6, True)):

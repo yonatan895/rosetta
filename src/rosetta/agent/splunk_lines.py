@@ -3,7 +3,8 @@
 2026-12-23), when the deployment offers more than `splunk_tool.SITE_FULL_LINES` of them.
 
 Up to that number every template is shown in full, as before. Above it the best matching ones are,
-and every other keeps one short line, so none is hidden and the model may call any of them. The
+and every other keeps one short line, so none is hidden and the model may call any of them. A model
+whose window does not hold that is shown less of each before one is left out (`fitting`). The
 choice is a count of shared words: no model, no search, the same for the same turn. A call that
 does not hold a short-listed template's parameters brings its full line back once, with no search."""
 
@@ -12,12 +13,19 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from rosetta.agent.answer_research import _planning_prompt_bound_sync
-from rosetta.agent.splunk_tool import SITE_FULL_LINES, TOOL, SiteOffer, SplunkOffer, tool_line
+from rosetta.agent.splunk_tool import (
+    SITE_FULL_LINES,
+    SITE_LEAST_FULL_LINES,
+    TOOL,
+    SiteOffer,
+    SplunkOffer,
+    tool_line,
+)
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, Tokenizer
 
@@ -58,60 +66,95 @@ def _words(text: str) -> set[str]:
 
 
 @dataclass(frozen=True)
+class Shown:
+    """How the site templates stand in a planning prompt: how many of them whole at most, and
+    whether every other is its name alone."""
+
+    whole: int = SITE_FULL_LINES
+    names_only: bool = False
+
+
+USUAL: Final = Shown()
+
+
+@dataclass(frozen=True)
 class Fitted:
-    """The templates one served model is offered, of those the deployment offers (`given`).
-    `counted` is False when the model's server did not count: the choice is then by the safe price."""
+    """The templates one served model is offered, of those the deployment offers (`given`), and how
+    they are shown. `counted` is False when the model's server did not count: the choice is then by
+    the safe price."""
 
     given: Sequence[SplunkOffer]
     offers: tuple[SplunkOffer, ...]
     left_out: int = 0
     counted: bool = True
+    shown: Shown = USUAL
+
+    def counts(self) -> tuple[int, int]:
+        """How many site templates a prompt shows whole, and how many short."""
+        sites = sum(isinstance(offer, SiteOffer) for offer in self.offers)
+        return min(sites, self.shown.whole), max(0, sites - self.shown.whole)
 
 
-def _largest_line(offers: Sequence[SplunkOffer]) -> str:
+def _largest_line(offers: Sequence[SplunkOffer], shown: Shown) -> str:
     """The most the tool's lines can take of a planning prompt: whole, the site templates whose
-    whole line adds most to their short one."""
+    whole line adds most to their short one. Shown otherwise than usual, a template a call brings
+    back takes the place of a whole one (`SiteLines.full`), so only its heading is added."""
     sites = [offer for offer in offers if isinstance(offer, SiteOffer)]
-    if len(sites) <= SITE_FULL_LINES:
+    if len(sites) <= shown.whole:
         return tool_line(offers)
-    longest = sorted(sites, key=lambda site: len(site.short_line()) - len(site.line()))
-    return tool_line(offers, {site.name for site in longest[:SITE_FULL_LINES]})
+    longest = sorted(sites, key=lambda site: len(site.short_line(shown.names_only)) - len(site.line()))
+    lines = tool_line(offers, {site.name for site in longest[:shown.whole]}, shown.names_only)
+    return lines if shown == USUAL else f"{lines}\n\n{RETURNED_HEADING}"
 
 
 def fitting(
     offers: Sequence[SplunkOffer], settings: Settings, tokenizer: Tokenizer | None, before: Fitted | None = None
 ) -> Fitted:
-    """The first site templates, in the operator's order, whose largest section fits a planning
-    prompt of this model's window before its first read. The server is asked only when the safe
-    price does not already fit; while it does not count, `before` (an earlier choice) stands.
-    Never none at all: without a template the tool could not be listed. May send requests."""
+    """How this model is offered the site templates so that their largest section fits a planning
+    prompt of its window before its first read. Whatever fits as usual stays as usual. Else, in this
+    order: fewer whole lines, down to SITE_LEAST_FULL_LINES; the others by name alone; and only then
+    the last of the operator's order left out. The server is asked only when the safe price does not
+    already fit; while it does not count, `before` (an earlier choice) stands. Never none at all:
+    without a template the tool could not be listed. May send requests."""
     sites = [offer for offer in offers if isinstance(offer, SiteOffer)]
     smf = [offer for offer in offers if not isinstance(offer, SiteOffer)]
     room = settings.llm_max_model_len - settings.tool_research_plan_max_tokens - settings.llm_token_safety_margin
+    answers = [False] if tokenizer is None else []
 
-    def fits(count: int, counter: Tokenizer | None) -> tuple[bool, bool]:
-        """Whether the first `count` fit, and whether the server said so."""
-        section = ChatMessage(role="user", content=_largest_line([*smf, *sites[:count]]))
+    def fits(count: int, shown: Shown, counter: Tokenizer | None) -> bool:
+        """Whether the first `count` fit, shown so; `answers` keeps whether the server said it."""
+        section = ChatMessage(role="user", content=_largest_line([*smf, *sites[:count]], shown))
         taken = _planning_prompt_bound_sync([section], settings, counter, None, room - REST_PRICED)
         counted = taken is None or bool(getattr(counter, "remote_confirmed", False))
-        return taken is not None and taken <= room - (REST_COUNTED if counted else REST_PRICED), counted
+        if counter is not None:
+            answers.append(counted)
+        return taken is not None and taken <= room - (REST_COUNTED if counted else REST_PRICED)
 
-    if not sites or fits(len(sites), None)[0]:
+    def most(low: int, high: int, holds: Callable[[int], bool]) -> int:
+        """The largest number from `low`, taken to hold, to below `high`, known not to."""
+        while high - low > 1:
+            middle = (low + high) // 2
+            low, high = (middle, high) if holds(middle) else (low, middle)
+        return low
+
+    everything = len(sites)
+    if not sites or fits(everything, USUAL, None):
         return Fitted(offers, tuple(offers))
-    fit, counted = fits(len(sites), tokenizer)
-    if fit:
-        return Fitted(offers, tuple(offers), counted=counted)
-    if not counted and before is not None:
+    if fits(everything, USUAL, tokenizer):
+        return Fitted(offers, tuple(offers), counted=all(answers))
+    if not all(answers) and before is not None:
         return before
-    kept, over = 0, len(sites)
-    while over - kept > 1:
-        middle = (kept + over) // 2
-        if fits(middle, tokenizer if counted else None)[0]:
-            kept = middle
-        else:
-            over = middle
-    kept = kept or int(not smf)
-    return Fitted(offers, (*smf, *sites[:kept]), len(sites) - kept, counted)
+    judge = tokenizer if all(answers) else None
+    kept, shown = everything, Shown(SITE_LEAST_FULL_LINES)
+    if everything > shown.whole and fits(everything, shown, judge):
+        shown = Shown(most(shown.whole, min(everything, SITE_FULL_LINES), lambda n: fits(everything, Shown(n), judge)))
+    else:
+        shown = Shown(SITE_LEAST_FULL_LINES, names_only=True)
+        if everything <= shown.whole or not fits(everything, shown, judge):
+            kept = most(0, everything, lambda n: fits(n, shown, judge)) or int(not smf)
+    if not all(answers) and before is not None:
+        return before
+    return Fitted(offers, (*smf, *sites[:kept]), everything - kept, all(answers), shown)
 
 
 def _searched_with(observations: Sequence[Observation]) -> set[str]:
@@ -122,10 +165,11 @@ def _searched_with(observations: Sequence[Observation]) -> set[str]:
 class SiteLines:
     """One turn's choice of the site templates shown in full, and the ones a call brought back."""
 
-    def __init__(self, offers: Sequence[SplunkOffer]) -> None:
+    def __init__(self, offers: Sequence[SplunkOffer], shown: Shown = USUAL) -> None:
         sites = [offer for offer in offers if isinstance(offer, SiteOffer)]
         # Empty: every template is shown in full and nothing here changes a prompt or the loop.
-        self._sites = sites if len(sites) > SITE_FULL_LINES else []
+        self._sites = sites if len(sites) > shown.whole else []
+        self._shown = shown
         self._words: dict[str, dict[str, int]] = {}
         for site in self._sites:
             naming = _words(" ".join([site.name, *(f"{p.name} {' '.join(p.values)}" for p in site.params)])
@@ -141,7 +185,8 @@ class SiteLines:
     def full(self, searched: Sequence[str], observations: Sequence[Observation]) -> Collection[str] | None:
         """The names shown in full by the next planning prompt, None for all: the templates this turn
         searched with, then those that share the most telling words with the question and with the
-        last read's name and columns; of equals, the one the site's operator put first."""
+        last read's name and columns; of equals, the one the site's operator put first. Shown otherwise
+        than usual, one fewer for each template brought back, whose whole line stands in `section`."""
         if not self._sites:
             return None
         asked = set().union(*(_words(text) for text in searched))
@@ -156,7 +201,8 @@ class SiteLines:
         waiting = self._waiting(used)
         left = [site for site in self._sites if site not in waiting]
         ranked = sorted(left, key=lambda site: (site.name not in used, -score(site)))
-        self._full = frozenset(site.name for site in ranked[:SITE_FULL_LINES])
+        places = self._shown.whole - (0 if self._shown == USUAL else len(waiting))
+        self._full = frozenset(site.name for site in ranked[:max(0, places)])
         return self._full
 
     def brings_back(self, args: Mapping[str, Any] | None) -> bool:

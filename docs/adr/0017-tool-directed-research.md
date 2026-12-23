@@ -1545,7 +1545,7 @@ The maintainer decided all five on 2026-12-03, each as recommended.
    templates becomes the site's (`TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES`, the same in both pods;
    default 12, 1 to 200), and an enum may hold 64 values: sixteen made a site write several templates where one would do.
    Six parameters and 300 characters of description stay.
-   - *Up to 12 templates every prompt byte and every way the loop ends are as before.* Above, a prompt holds twelve
+   - *Up to 12 templates that fit the window, every prompt byte and every way the loop ends are as before.* Above, a prompt holds twelve
      whole lines and, for each other template, its name and the first sentence of its description, under a fixed
      heading; every template is named and callable. Code chooses the twelve by shared words (question,
      last read, names, values, descriptions); no model and no search takes part.
@@ -1556,8 +1556,12 @@ The maintainer decided all five on 2026-12-03, each as recommended.
      (41,000 all whole), 200 with a 64-value enum 14,300, against about 21,000 free in a 32,768 window. 200 at every bound
      take 105,000 and fit from 131,072 up, but their file is over the 1 MiB of a ConfigMap. So the size is
      checked, not only the number. validate has no tokenizer: it states a range, refuses what cannot fit even at the
-     lowest price and warns when the highest may not fit. The agent counts at its start and offers each model
-     the first templates its window holds, with one log line, so that a small window never costs every planning call.
+     lowest price and warns when the highest may not fit. The agent counts at its start, so that a small window
+     never costs every planning call.
+   - *A window too small, in this order:* fewer whole lines (12 down to 4), the others short; the others by name alone,
+     under a heading that says so; only then the last of the operator's order left out. One log line counts those whole, short and
+     left out. The same holds for 12 or fewer that do not fit. 200 templates with four lists of 64 codes each in a 32,768
+     window: 9 whole, 191 short, none left out.
    - *One set of rules for the file.* validate and deploy run the gateway's own reader of its file (a module that runs on
      the bastion's Python), so no file can pass there and stop the gateway, except for what only Splunk can show.
    - *Qualification.* The run is repeated for each model after templates are added. It plays the repository's

@@ -101,6 +101,8 @@ KIND_TEXT: Final[Mapping[str, str]] = {
 # shows whole lines; of more, that many whole and the others short (splunk_lines.py).
 SITE_MAX_TEMPLATES: Final = 200
 SITE_FULL_LINES: Final = 12
+# A model whose window does not hold that is shown fewer whole, never fewer than these.
+SITE_LEAST_FULL_LINES: Final = 4
 SITE_MAX_PARAMS: Final = 6
 SITE_MAX_ENUM_VALUES: Final = 64
 SITE_DESCRIPTION_MAX: Final = 300
@@ -140,6 +142,12 @@ SITE_SHORT_HEADING: Final = (
     "More site templates, each by its name and the first sentence of its description only. Any of them "
     'can be used too. To see what one takes, name it with "parameters": {}: nothing is searched, and '
     "its full line comes back for the next step:"
+)
+# The same for a model whose window holds only the names. PROPOSED BYTES, PENDING THE MAINTAINER.
+SITE_NAMES_HEADING: Final = (
+    "More site templates, each by its name only. Any of them can be used too. To see what one is for and "
+    'what it takes, name it with "parameters": {}: nothing is searched, and its full line comes back for '
+    "the next step:"
 )
 # Where a sentence may end, and the words whose point ends none ("e.g.", "No. 5").
 _SENTENCE_END_RE: Final = re.compile(r"[.!?](?= +[A-Z0-9(]|$)")
@@ -286,8 +294,11 @@ class SiteOffer:
             text += " Parameter notes: " + " ".join(notes)
         return text
 
-    def short_line(self) -> str:
-        """The name and the description's first sentence (all of it when no sentence ends in it)."""
+    def short_line(self, name_only: bool = False) -> str:
+        """The name and the description's first sentence (all of it when no sentence ends in it), or
+        the name alone."""
+        if name_only:
+            return f"  - {self.name}"
         return f"  - {self.name}: {neutralize_frames(first_sentence(self.description))}"
 
     def lags_into(self, latest: str) -> bool:
@@ -519,14 +530,17 @@ def offers_from_registered(registered: Mapping[str, Mapping[str, Any]]) -> tuple
     return tuple(offers)
 
 
-def tool_line(offers: Sequence[SplunkOffer], full: Collection[str] | None = None) -> str:
+def tool_line(
+    offers: Sequence[SplunkOffer], full: Collection[str] | None = None, names_only: bool = False
+) -> str:
     """What a planning prompt shows of the tool: repository text and the window the site allows.
     Today's text with the SMF templates, then, when a site template is offered, the heading that
     says the site wrote it, the preference for the fewest searches, and the site templates
     (ADR-0017 S13). The usual window is the SMF templates' own: it is said only while one of them
     is offered that can search more than one day. With no SMF template offered the line names none
     and does not explain their "days". `full` names the site templates shown whole (None: all);
-    every other has its short line under a heading of their own (splunk_lines.py)."""
+    every other has its short line, with `names_only` its name alone, under a heading of their own
+    (splunk_lines.py)."""
     smf = [offer for offer in offers if isinstance(offer, SmfOffer)]
     sites = [offer for offer in offers if isinstance(offer, SiteOffer)]
     usual = SMF_USUAL_DAYS if any(offer.max_days > 1 for offer in smf) else ""
@@ -543,7 +557,8 @@ def tool_line(offers: Sequence[SplunkOffer], full: Collection[str] | None = None
     if sites:
         short = [] if full is None else [offer for offer in sites if offer.name not in full]
         lines += [f"{SITE_HEADING} {SITE_PREFERENCE}", *(offer.line() for offer in sites if offer not in short)]
-        lines += [SITE_SHORT_HEADING, *(offer.short_line() for offer in short)] if short else []
+        heading = SITE_NAMES_HEADING if names_only else SITE_SHORT_HEADING
+        lines += [heading, *(offer.short_line(names_only) for offer in short)] if short else []
     return "\n".join(lines)
 
 

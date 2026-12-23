@@ -1454,9 +1454,11 @@ def smf_not_offered(values: Mapping[str, str]) -> str | None:
 
 # The operator's own Splunk templates offered to the agent (docs/team-tools.md#splunk-agent-templates).
 # What each may hold and how many there may be is the gateway's own rule, run here (_splunk_backend). A
-# planning prompt shows SPLUNK_TEMPLATES_WHOLE of them whole; the agent asks for SPLUNK_AGENT_MAX_ROWS
+# planning prompt shows SPLUNK_TEMPLATES_WHOLE of them whole, and in a window that does not hold that no
+# fewer than SPLUNK_TEMPLATES_LEAST_WHOLE and the others by name before one is left out; the agent asks for SPLUNK_AGENT_MAX_ROWS
 # rows at most. The lines are built here as the agent writes them (agent/splunk_tool.py, held equal by a test).
 SPLUNK_TEMPLATES_WHOLE = 12
+SPLUNK_TEMPLATES_LEAST_WHOLE = 4
 SPLUNK_AGENT_MAX_ROWS = 200
 # This host has no tokenizer, so a size is two numbers. Characters a token, (fewest, most), counted with the
 # tokenizers of Qwen3 and Gemma: value lists from 1.0 (numbers) and 1.2 (codes such as S0C4 or DB2P01) to 7.5
@@ -1477,8 +1479,9 @@ _ABBREVIATED = re.compile(
     r"(?:^|[ (])(?:(?:[a-z]\.){2,}|(?:approx|cf|excl|incl|max|min|nos?|resp|vols?|vs)\.)$", re.IGNORECASE)
 
 
-def _template_lines(template, rows: int) -> tuple[str, str]:  # type: ignore[no-untyped-def]
-    """The whole and the short line of one marked template (the gateway's `Template`) in the agent's prompt."""
+def _template_lines(template, rows: int) -> tuple[str, str, str]:  # type: ignore[no-untyped-def]
+    """The whole line, the short one and the name alone of one marked template (the gateway's `Template`)
+    in the agent's prompt."""
     required, optional, notes = [], "", []
     for param in template.params:
         text = (f'"<one of {", ".join(param.values)}>"' if param.kind == "enum"
@@ -1500,30 +1503,34 @@ def _template_lines(template, rows: int) -> tuple[str, str]:  # type: ignore[no-
     ends = (description[:at.end()] for at in _SENTENCE_END.finditer(description))
     first = next((one for one in ends if not _ABBREVIATED.search(one)), description)
     return (f'{head}{description} Parameters: {{{given}}}{optional}, optionally "rows": <1 to {rows}>. {said}',
-            head + first)
+            head + first, f"  - {template.name}")
 
 
-def _marked_templates(values: Mapping[str, str]) -> tuple[int, int, tuple[int, int], int]:
-    """(templates marked for the agent, the most characters they take of one planning prompt, the tokens
-    those are at the most and at the least characters a token, the gateway's row limit); zeros without
-    the gateway. Refused is what the gateway refuses to start with."""
+def _marked_templates(values: Mapping[str, str]) -> tuple[int, int, tuple[int, int, int], int]:
+    """(templates marked for the agent, the most characters they take of one planning prompt, their
+    tokens, the gateway's row limit); zeros without the gateway. The tokens are three: shown the shortest
+    way before one is left out at the most characters a token, then as usual at the most and at the
+    least. Refused is what the gateway refuses to start with."""
     if not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
-        return 0, 0, (0, 0), 0
+        return 0, 0, (0, 0, 0), 0
     backend = _splunk_backend(values, _site_text("SPLUNK_GATEWAY_CONFIG_FILE",
                                                  values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))
     marked = [template for template in backend.templates if template.offer_to_agent]
-    pairs = []
-    for template in marked:
-        whole, short = _template_lines(template, min(backend.max_rows, SPLUNK_AGENT_MAX_ROWS))
-        pairs.append((whole, short, sum(len(", ".join(param.values)) for param in template.params)))
-    # The most a prompt can hold: the templates whose whole line adds most to their short one.
-    pairs.sort(key=lambda pair: len(pair[1]) - len(pair[0]))
-    shown = [(len(whole) + 1, listed) for whole, _, listed in pairs[:SPLUNK_TEMPLATES_WHOLE]]
-    shown += [(len(short) + 1, 0) for _, short, _ in pairs[SPLUNK_TEMPLATES_WHOLE:]]
-    chars, listed = sum(size for size, _ in shown), sum(size for _, size in shown)
-    most, least = (math.ceil(listed / SPLUNK_LIST_CHARS_PER_TOKEN[kind]
-                             + (chars - listed) / SPLUNK_TEXT_CHARS_PER_TOKEN[kind]) for kind in (0, 1))
-    return len(marked), chars, (least, most), backend.max_rows
+    lines = [(_template_lines(template, min(backend.max_rows, SPLUNK_AGENT_MAX_ROWS)),
+              sum(len(", ".join(param.values)) for param in template.params)) for template in marked]
+
+    def taken(whole: int, short: int) -> tuple[int, int, int]:
+        """The most characters of a prompt with `whole` whole lines and the others in the form `short`, then
+        their tokens at the least and at the most: whole are those whose whole line adds most."""
+        order = sorted(lines, key=lambda line: len(line[0][short]) - len(line[0][0]))
+        listed = sum(size for _, size in order[:whole])
+        chars = sum(len(forms[0 if at < whole else short]) + 1 for at, (forms, _) in enumerate(order))
+        least, most = (math.ceil(listed / SPLUNK_LIST_CHARS_PER_TOKEN[kind]
+                                 + (chars - listed) / SPLUNK_TEXT_CHARS_PER_TOKEN[kind]) for kind in (1, 0))
+        return chars, least, most
+
+    chars, least, most = taken(SPLUNK_TEMPLATES_WHOLE, 1)
+    return len(marked), chars, (taken(SPLUNK_TEMPLATES_LEAST_WHOLE, 2)[1], least, most), backend.max_rows
 
 
 def _plans_splunk(values: Mapping[str, str]) -> bool:
@@ -1547,22 +1554,24 @@ def _splunk_room(values: Mapping[str, str]) -> int:
 
 def require_splunk_templates_fit(values: Mapping[str, str]) -> None:
     """The gateway's own check of its file, then that the marked templates can fit the window of this
-    model: refused only when they cannot even with the most characters a token. Call it after the
+    model: refused only when they cannot in the shortest form the agent has before it leaves one out, even
+    with the most characters a token. Call it after the
     owners of the keys it reads."""
-    marked, _, (least, _), _ = _marked_templates(values)
+    marked, _, (least, _, _), _ = _marked_templates(values)
     if not marked or not _plans_splunk(values):
         return
     room = _splunk_room(values) - SPLUNK_PLANNING_REST_TOKENS[0]
     if least > room:
         raise ValueError(f"the {marked} Splunk templates marked with offer_to_agent take at least "
-                         f"{least} tokens of a planning prompt, and this model's window "
+                         f"{least} tokens of a planning prompt even with {SPLUNK_TEMPLATES_LEAST_WHOLE} shown whole and "
+                         "the others by name only, and this model's window "
                          f"(LLM_MAX_MODEL_LEN) leaves at most {max(0, room)}: the agent would leave some of them out. "
                          "Shorten descriptions and value lists, or mark fewer")
 
 
 def splunk_templates_size(values: Mapping[str, str]) -> str | None:
     """What validate says of the marked templates' share of the smallest window that reads them."""
-    marked, chars, (least, most), rows = _marked_templates(values)
+    marked, chars, (_, least, most), rows = _marked_templates(values)
     planning = [own for own in (values, *(own for _, own in other_model_values(values))) if _plans_splunk(own)]
     if not marked or not planning:
         return None
@@ -1574,7 +1583,9 @@ def splunk_templates_size(values: Mapping[str, str]) -> str | None:
             f"prompt, {least} to {most} tokens by the kind of text: {share} of the smallest window that reads them "
             f"({window} tokens)."
             + (f" WARNING: they may not fit: that model may have only {max(0, room)} tokens for them. The agent counts "
-               "when it starts, offers the first templates that fit and logs how many it left out" if most > room else "")
+               f"when it starts. If they do not fit it shows fewer whole lines ({SPLUNK_TEMPLATES_WHOLE} down to "
+               f"{SPLUNK_TEMPLATES_LEAST_WHOLE}), then the others by name only, and only then leaves out the last of the "
+               "file. It logs how many are whole, short and left out" if most > room else "")
             + (" " if most <= room else ". ")
             + "After adding templates, run the tool "
             "qualification again for each model and ask one question for each new template"

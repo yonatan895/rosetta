@@ -3047,36 +3047,52 @@ class _Counter:
         return sum(len(m.content) for m in messages) // self.chars
 
 
-@pytest.mark.parametrize(("window", "counter", "left_out", "counted"), [
-    (1_000_000, _Counter(1), 0, True),      # the safe price already fits: the server is not asked
-    (20480, _Counter(4), 0, True),          # it fits by the server's count alone
-    (16384, _Counter(2), None, True),       # it does not, by the server's count
-    (16384, _Counter(2, answers=False), None, False),
+@pytest.mark.parametrize(("count", "window", "counter", "form"), [
+    (100, 1_000_000, _Counter(1), "usual"),     # the safe price already fits: the server is not asked
+    (100, 14336, _Counter(4), "usual"),         # it fits by the server's count alone
+    (100, 16384, _Counter(2), "fewer whole"),
+    (12, 11264, _Counter(2), "fewer whole"),    # 12 or fewer keep every line whole only while they fit
+    (100, 12288, _Counter(3), "names"),
+    (100, 9216, _Counter(3), "left out"),
+    (100, 13312, _Counter(3, answers=False), "left out"),
 ])
-def test_the_first_templates_a_models_window_holds_are_offered_and_the_rest_counted(
-        window: int, counter: _Counter, left_out: int | None, counted: bool):
-    """Kills: a site with more templates than a small model holds losing every planning call of it."""
-    from rosetta.agent.answer_research import _planning_prompt_fits_sync
-
-    listing = {f"own_{i:03d}": _entry(description=f"Records of feed {i} " + "by region and hour " * 9 + "to now.") for i in range(100)}
+async def test_a_small_window_shows_less_of_each_template_before_it_leaves_one_out(
+        count: int, window: int, counter: _Counter, form: str):
+    """Kills: a site with more templates than a small model holds losing every planning call of it, or a
+    template hidden from it while a shorter form of the others would have held them all."""
+    listing = {f"own_{i:03d}": _entry(description=f"Records of feed {i} by region and hour" + ", one row each" * 6 + ". "
+                                      + "One row each " * 12) for i in range(count)}
     offers = splunk_tool.read_listing(listing, 200).offers
     settings = _splunk_settings(llm_max_model_len=window, tool_research_plan_max_tokens=4096)
     chosen = splunk_lines.fitting(offers, settings, counter)
-    assert chosen.counted is counted and [*chosen.offers] == [*offers[:len(chosen.offers)]]
-    assert len(chosen.offers) + chosen.left_out == 100 and (counter.asked == 0) is (window == 1_000_000)
-    if left_out is not None:
-        assert chosen.left_out == left_out
-        return
-    assert 12 < len(chosen.offers) < 100
-    full = splunk_lines.SiteLines(chosen.offers).full(["What is LFAREA?"], ())
-    messages = answer_tools.build_plan_messages(searched=["What is LFAREA?"], catalogue=("splunk_search",), observations=(),
-                                                hits=[], splunk_offers=chosen.offers, splunk_full=full)
-    assert _planning_prompt_fits_sync(messages, settings, counter, None, 4096)
-    # A server that still does not count changes nothing; one that does is believed.
-    asked = counter.asked
-    again = splunk_lines.fitting(offers, settings, counter, chosen)
-    assert counted or (again is chosen and counter.asked == asked + 1)
-    assert splunk_lines.fitting(offers, settings, _Counter(100), chosen).left_out == 0
+    whole, short = chosen.counts()
+    assert [*chosen.offers] == [*offers[:whole + short]] and whole + short + chosen.left_out == count
+    assert chosen.counted is counter.remote_confirmed and (counter.asked == 0) is (window == 1_000_000)
+    names = chosen.shown.names_only
+    assert form == ("left out" if chosen.left_out else "names" if names else "usual" if whole == 12 else "fewer whole")
+    assert whole == 12 if form == "usual" else 4 <= whole < 12 if form == "fewer whole" else whole == 4
+    before = counter.asked
+    if not chosen.counted:
+        # A server that still does not count changes nothing; one that does is believed.
+        assert splunk_lines.fitting(offers, settings, counter, chosen) is chosen and counter.asked == before + 1
+        assert splunk_lines.fitting(offers, settings, _Counter(100), chosen).shown == splunk_lines.USUAL
+    # The turn's prompts: every offered name is there, and the last one's line comes back in a whole one's place.
+    last = chosen.offers[-1]
+    model = ScriptedModel(_splunk_ask(last.name), '{"done": true}')
+    ledger = await answer_tools.run_tool_research(
+        searched=("What is LFAREA?",), hits=[_hit()], step0=None, catalogue=("splunk_search",), read=Reads(),
+        search=Searches(), splunk_offers=chosen.offers, splunk_shown=chosen.shown,
+        deps=AnswerCoreDeps(settings=settings, llm=model, retrieve=None, tokenizer=counter))  # type: ignore[arg-type]
+    assert ledger.stop_reason == "model_done"
+    first, second = (call["messages"][1].content for call in model.calls)  # type: ignore[index]
+    heading, other = splunk_tool.SITE_SHORT_HEADING, splunk_tool.SITE_NAMES_HEADING
+    listed = first.split(other if names else heading)[1]
+    assert (heading in first, other in first) == (not names, names)
+    assert all(f"  - {offer.name}" in first for offer in chosen.offers)
+    assert (f"  - {last.name}\n" in listed) is names and (f"  - {last.name}: Records" in listed) is not names
+    assert first.count("Parameters: {") == whole
+    assert last.line() in second.split(splunk_lines.RETURNED_HEADING)[1]
+    assert second.count("Parameters: {") == (13 if form == "usual" else whole)
 
 
 @pytest.mark.parametrize(("latest", "lagged"), [("now", True), ("-1h", False)])

@@ -62,7 +62,7 @@ from rosetta.agent.prompt_frames import (
     observation_markers,
 )
 from rosetta.agent.source_result import Shortfall, shortfall
-from rosetta.agent.splunk_lines import SiteLines
+from rosetta.agent.splunk_lines import USUAL, Shown, SiteLines
 from rosetta.agent.splunk_tool import (
     SplunkObservation,
     SplunkOffer,
@@ -771,6 +771,7 @@ def build_plan_messages(
     searches: Sequence[ManualsSearch] = (),
     splunk_offers: Sequence[SplunkOffer] = (),
     splunk_full: Collection[str] | None = None,
+    splunk_names_only: bool = False,
     earlier: Sequence[str] = (),
     reads_per_step: int = 1,
     no_call: Sequence[tuple[int, ToolStopReason]] = (),
@@ -786,7 +787,7 @@ def build_plan_messages(
     be called, whose earlier calls stay among the calls made. `splunk_offers` are the
     templates of a request whose catalogue holds the Splunk tool (none otherwise): the tool's
     line lists them, the site templates named in `splunk_full` whole and the others short
-    (None: all whole). Every untrusted text is kept from opening or closing any frame, a Splunk
+    (None: all whole), by name alone with `splunk_names_only`. Every untrusted text is kept from opening or closing any frame, a Splunk
     frame included whether or not the tool is offered. `reads_per_step` above 1 changes the
     system prompt only (`plan_system_prompt`). `no_call` are the turn's steps that made no call,
     each with its stop reason, stated after the calls made (none: the prompt as before).
@@ -797,7 +798,7 @@ def build_plan_messages(
     if site_map:
         sections.append(site_map)
     sections.append("Tools:\n" + "\n".join(
-        tool_line(splunk_offers, splunk_full) if name == "splunk_search"
+        tool_line(splunk_offers, splunk_full, splunk_names_only) if name == "splunk_search"
         else GITLAB_TOOL_LINES.get(name) or _TOOL_LINES[name]
         for name in catalogue
     ))
@@ -1035,6 +1036,7 @@ async def run_tool_research(
     earlier: Sequence[str] = (),
     in_flight: InFlight | None = None,
     said: Sequence[str] = (),
+    splunk_shown: Shown = USUAL,
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
     target, step, timeout_s)` makes the one audited call of a validated action; this function
@@ -1061,7 +1063,8 @@ async def run_tool_research(
     it ended and the stage goes on or stops, as it ends: closed kinds and states only, never a
     name, a query, an argument or an outcome. `gitlab_schemas` are the input schemas the GitLab
     gateway lists for the agent; a GitLab action is validated against them. `splunk_offers` are the SMF templates the
-    gateway lists for the agent; a Splunk action is validated against them. `earlier` are the
+    gateway lists for the agent; a Splunk action is validated against them. `splunk_shown` is how many
+    of the site templates the model's window holds whole and how the others stand (`splunk_lines.fitting`). `earlier` are the
     prompt lines of reads earlier answers state (agent/earlier_reads.py), oldest first: each
     planning prompt lists them while it fits, the newest half kept each time it does not, none
     last; they are validated, counted and refused like nothing else, so they authorise nothing.
@@ -1139,7 +1142,7 @@ async def run_tool_research(
     no_call: list[tuple[int, ToolStopReason]] = []
     pending: ToolStopReason | None = None
     in_a_row = False
-    site_lines = SiteLines(splunk_offers)
+    site_lines = SiteLines(splunk_offers, splunk_shown)
     # Research mode's packed cap (ADR-0013 D4; the rule is `answer_research.packed_room`, on
     # research mode's own Setting): retrieved hits, the first round's and the searches', never
     # exceed it. That stage runs before neighbour expansion and this one after it, so the
@@ -1404,7 +1407,7 @@ async def run_tool_research(
                 searched=searched, catalogue=offered, observations=observations, hits=held,
                 searches=searches,
                 splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
-                splunk_full=splunk_full, earlier=shown, reads_per_step=per_step, no_call=no_call,
+                splunk_full=splunk_full, splunk_names_only=splunk_shown.names_only, earlier=shown, reads_per_step=per_step, no_call=no_call,
                 site_names=site_section, corrections=corrections, site_map=map_section,
             )
             for shown in ((earlier, ()) if earlier else ((),))

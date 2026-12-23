@@ -722,7 +722,7 @@ so first. Put the templates used most first: of equal matches the first is shown
 choices are harder for a model. The run plays the repository's own templates, never yours, so it does not show whether a
 model picks well among many: also ask one question for each new template and read which one the answer's list of searches names.
 
-- Up to 12, the planning prompt holds every template's whole line. Above 12 it holds twelve whole lines and one short
+- Up to 12, the planning prompt holds every template's whole line, as long as the model's window does (below). Above 12 it holds twelve whole lines and one short
   line (the name and the first sentence of the description) for every other, so begin each description with a sentence that says what
   the template is for. The twelve are chosen by code, the same for the same turn: the templates the turn already used, then
   those whose name, parameters, values and description share the most telling words with the question and with the last read.
@@ -736,12 +736,14 @@ model picks well among many: also ask one question for each new template and rea
 - validate says how many characters the marked templates take and between how many tokens that is, with the share of the smallest
   window that reads them. The bastion has no tokenizer, so it gives two numbers: at most a token for each character of a value list and for 2.7
   of other text, at least one for 7.5 and 5.4 (counted with two models' tokenizers: numbers and short codes are the dearest, words the cheapest).
-  It refuses only what cannot fit even at the lower number, and warns when the higher one may not fit.
+  It refuses only what cannot fit at the lowest price with 4 whole lines and the others by name, and warns when the higher number may not fit.
   200 ordinary templates take about 8,000 tokens; lists of many codes take far more.
-- The agent counts with the model's own server when it starts. When a model's window does not hold all the templates before the first read, that
-  model is offered the first ones of the file that fit, and one line `tool_research_splunk_templates_do_not_fit` says how many
-  are offered and left out and whether the server counted (`counted_by`: `server`, or `estimate`, a safe high price that is
-  replaced as soon as a later question finds the server counting).
+- The agent counts with the model's own server when it starts. When a model's window does not hold the lines above beside the rest of the first
+  prompt, that model is shown less of each template before any is hidden, in this order: fewer whole lines (12 down to 4), the
+  others short; then the others by name only; and only then the last of the file are left out. This holds for 12 or fewer templates too. One line
+  `tool_research_splunk_templates_do_not_fit` says how many are shown whole (`whole`), short (`short`, by name only with
+  `names_only`) and left out (`left_out`), and whether the server counted (`counted_by`: `server`, or `estimate`, a safe high
+  price that is replaced as soon as a later question finds the server counting). A line a call brings back then takes the place of a whole one.
 - The gateway and the agent hold the same number. While one pod is not yet restarted they can differ: an agent with the smaller number offers that many, the first of the file. The agent's start-up line
   `tool_research_splunk_site_templates` names the first 20 templates it does not offer and the check each
   failed (`failed_checks`). With more than 12 templates it also says when the agent asks for fewer rows (200) than `max_rows` allows (`rows_lowered_to`); validate says that for any number.

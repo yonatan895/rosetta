@@ -3460,7 +3460,7 @@ Nothing is removed from the extension surface.
 - **The number of templates marked `offer_to_agent` is the site's.** It stays 12 until you raise `splunk.max_templates`
   in the limits file (1 to 200; `TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES` in the gateway and agent pods). Above it the gateway
   does not start, as before, and validate now says so before a deploy.
-- With 12 or fewer nothing changes in a prompt. With more, each planning step shows the twelve best matching templates whole and
+- With 12 or fewer that fit the model's window nothing changes in a prompt. With more, each planning step shows the twelve best matching templates whole and
   every other by its name and the first sentence of its description. The model may call any of them; a call without the right
   parameters brings the whole line back and makes no search ([how it works](team-tools.md#splunk-agent-templates)).
 - An `enum` of a marked template may hold 64 values (was 16), and a gateway file 256 templates (was 64).
@@ -3471,8 +3471,9 @@ Nothing is removed from the extension surface.
   The Splunk server and the macros' definitions are still checked only when the gateway starts.
 - validate and `--check-templates` say how many templates are marked. validate also gives the least and the most tokens they can take of the
   smallest model window, refuses what cannot fit, warns about what may not, and refuses a gateway file above 1,000,000 bytes.
-- When a model's window does not hold all the templates, the agent offers it the first ones that fit and logs
-  `tool_research_splunk_templates_do_not_fit` with the number left out.
+- When a model's window does not hold the templates, the agent shows that model fewer whole lines (12 down to 4), then the others by name
+  only, and only then leaves out the last of the file. It logs `tool_research_splunk_templates_do_not_fit` with the numbers
+  shown whole, short and left out.
 - The agent's start-up line `tool_research_splunk_site_templates` now names the templates it leaves out and the check each failed. With
   more than 12 templates it also warns when it asks for fewer rows than `max_rows` allows.
 - To try it: raise the number, mark a thirteenth template, run validate, deploy, restart the agent once the gateway is Ready, and ask a

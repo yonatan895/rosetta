@@ -176,7 +176,7 @@ from rosetta.agent.served_models import (
 from rosetta.agent.serving import ServingGate, ServingGeneration
 from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
 from rosetta.agent.splunk_gateway import search as splunk_search
-from rosetta.agent.splunk_lines import Fitted, fitting
+from rosetta.agent.splunk_lines import USUAL, Fitted, fitting
 from rosetta.agent.splunk_tool import (
     MAX_ROWS,
     SITE_FULL_LINES,
@@ -1258,42 +1258,43 @@ async def _start_splunk_offers(gateway: SplunkGateway) -> tuple[SplunkOffer, ...
     return offers
 
 
-def _fit_splunk(model: ServedModel | None, counter: Tokenizer | None) -> tuple[SplunkOffer, ...]:
-    """The templates this model is offered: all, or the first ones its window holds, which one line
-    says. Chosen once; again at a later turn only while the model's server did not count. May send
+def _fit_splunk(model: ServedModel | None, counter: Tokenizer | None) -> Fitted:
+    """The templates this model is offered and how they are shown: as usual, or as its window holds
+    them (`splunk_lines.fitting`), which one line says. Chosen once; again at a later turn only while the model's server did not count. May send
     count requests: call it off the event loop."""
     name, model_settings = (None, settings) if model is None else (model.id, model.settings)
     before = splunk_fitted.get(name)
     if before is not None and before.given is not splunk_offers:
         before = None
     if before is not None and before.counted:
-        return before.offers
+        return before
     fitted = fitting(splunk_offers, model_settings, counter, before)
     splunk_fitted[name] = fitted
-    if fitted.left_out and fitted != before:
+    if (fitted.left_out or fitted.shown != USUAL) and fitted != before:
+        whole, short = fitted.counts()
         log.warning(json_log(
             "lifespan", "tool_research_splunk_templates_do_not_fit",
             model_id=name or settings.llm_model_reasoning, window=model_settings.llm_max_model_len,
-            offered=sum(isinstance(offer, SiteOffer) for offer in fitted.offers), left_out=fitted.left_out,
+            whole=whole, short=short, names_only=bool(short) and fitted.shown.names_only, left_out=fitted.left_out,
             counted_by="server" if fitted.counted else "estimate"))
-    return fitted.offers
+    return fitted
 
 
 # The longest a turn waits for the choice above when the start left it open.
 SPLUNK_FIT_WAIT_S: Final = 2.0
 
 
-async def _model_splunk_offers(model: ServedModel | None, counter: Tokenizer | None) -> tuple[SplunkOffer, ...]:
-    """The templates of the turn's model; the choice standing before, or all, when it takes too long."""
+async def _model_splunk_offers(model: ServedModel | None, counter: Tokenizer | None) -> Fitted:
+    """The templates of the turn's model; the choice standing before, or all as usual, when it takes too long."""
     fitted = splunk_fitted.get(None if model is None else model.id)
     current = fitted if fitted is not None and fitted.given is splunk_offers else None
     if current is not None and current.counted:
-        return current.offers
+        return current
     try:
         async with asyncio.timeout(SPLUNK_FIT_WAIT_S):
             return await asyncio.to_thread(_fit_splunk, model, counter)
     except TimeoutError:
-        return splunk_offers if current is None else current.offers
+        return Fitted(splunk_offers, splunk_offers, counted=False) if current is None else current
 
 
 def _permitted(owner: _RequestSpan, groups: frozenset[str], source: str, tag: str | None) -> bool:
@@ -1406,7 +1407,7 @@ async def _attach_tool_research(
     if tag is None:  # unreachable past require_tool_research; a call is never untagged
         return
 
-    offers = await _model_splunk_offers(facts.model, deps.tokenizer) if "splunk_search" in catalogue else ()
+    fitted = await _model_splunk_offers(facts.model, deps.tokenizer) if "splunk_search" in catalogue else Fitted((), ())
 
     async def read(tool: str, target: str, step: int, timeout_s: float) -> Observation:
         if (tool not in catalogue or SOURCE_TOOLS.get(tool) not in LIVE_SOURCES
@@ -1482,7 +1483,8 @@ async def _attach_tool_research(
         parent_span=owner.span,
         deadline_left=owner.remaining,
         on_step=on_step,
-        splunk_offers=offers,
+        splunk_offers=fitted.offers,
+        splunk_shown=fitted.shown,
         gitlab_schemas=gitlab_schemas,
         in_flight=tool_reads_in_flight,
         # The history's own reads, names only, once per turn; nothing with the key off. Only
@@ -1491,7 +1493,7 @@ async def _attach_tool_research(
         earlier=tuple(read.line() for read in earlier_reads(
             [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
             settings, catalogue,
-            splunk_offers=offers,
+            splunk_offers=fitted.offers,
             gitlab_schemas=gitlab_schemas,
         )),
         said=tuple(message.content for message in core_input.messages or [] if message.role == "user"),

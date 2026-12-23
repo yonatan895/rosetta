@@ -491,6 +491,7 @@ def test_agent_and_team_gateways_timeouts_caps_and_concurrency_link() -> None:
     assert next(m.le for m in number.metadata if hasattr(m, "le")) == splunk_tool.SITE_MAX_TEMPLATES
     assert splunk_tool.SITE_MAX_TEMPLATES == splunk_file.AGENT_MAX_TEMPLATES
     assert splunk_tool.SITE_FULL_LINES == model_config.SPLUNK_TEMPLATES_WHOLE
+    assert splunk_tool.SITE_LEAST_FULL_LINES == model_config.SPLUNK_TEMPLATES_LEAST_WHOLE
     assert splunk_tool.MAX_ROWS == model_config.SPLUNK_AGENT_MAX_ROWS
     # The gateway's reader of its file runs on the bastion's Python, so it states the frame rule itself.
     for source in (*prompt_frames.OBSERVATION_FRAMES, "OTHER"):
