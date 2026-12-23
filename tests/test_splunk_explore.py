@@ -20,7 +20,7 @@ from typing import Any
 import httpx2
 import pytest
 
-from rosetta.agent import answer_tools, splunk_explore, splunk_tool
+from rosetta.agent import answer_tools, splunk_explore, splunk_tool, tool_guidance
 from rosetta.agent.earlier_reads import parse_line
 from rosetta.agent.splunk_gateway import search
 from rosetta.gateways import splunk, splunk_compose, splunk_draft
@@ -574,6 +574,14 @@ async def test_a_request_reaches_the_gateway_unchanged_and_only_its_names_are_sh
     assert line.startswith(f"[Splunk observation] {shown}: one general search, acquired_at ") and "Time range from " in line
     assert "PAY#1" not in line and "DISK" not in line and '"job": "PAY#1"' in block and "Time range from " in block
     assert parse_line(line, offers) is None
+    # An answer over what a filter could not test, or over no rows, is told that it proves nothing.
+    for program, code in (("OTHER", "held_back"), ("PGM1", "no_proof")):
+        asked = {"form": "rows", "source": "steps", "earliest": "-4h", "filters": [
+            {"field": "job", "op": "is", "values": ["PAY#1" if code == "held_back" else "NONE"]},
+            {"field": "program", "op": "is_not", "values": [program]}]}
+        target = splunk_explore.explore_target(asked, offers)
+        assert target is not None
+        assert (await search(client, offers, target, TAG, 20.0)).shortfall() == code  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("change", [
@@ -610,6 +618,20 @@ async def test_a_refused_request_is_corrected_from_the_gateways_own_reason(tmp_p
 
 
 @pytest.mark.anyio
+async def test_a_refusal_after_a_count_in_splunk_is_a_call_made_and_no_correction(tmp_path: Path) -> None:
+    gateway, fake = _gateway(tmp_path, [])
+    fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": [{"count": "2500000"}]}}
+    client = _Client(gateway)
+    offers = await client.offers()
+    target = splunk_explore.explore_target({"form": "rows", "source": "messages", "earliest": "-4d", "filters": [
+        {"field": "system", "op": "is", "values": ["SYS1"]}]}, offers)
+    assert target is not None
+    found = await search(client, offers, target, TAG, 20.0)  # type: ignore[arg-type]
+    assert len(fake.queries) == 1 and "the index counts 2500000 events" in found.ledger_line()
+    assert found.code == "refused_after_count" and found.code not in tool_guidance.UNSENT["splunk_explore"]
+
+
+@pytest.mark.anyio
 async def test_the_general_search_is_offered_only_where_it_is_listed_and_a_catalogue_is_there(tmp_path: Path) -> None:
     offers = await _Client(_gateway(tmp_path, [])[0]).offers()
     listed = _splunk_settings(tool_research_tools=",".join(BOTH), zowe_mcp_enabled=False)
@@ -626,6 +648,14 @@ def test_the_agent_and_the_gateway_agree_on_the_words_of_a_request() -> None:
     from rosetta.gateways import splunk_explore as at_gateway
 
     assert (splunk_explore.FORMS, splunk_explore.KEYS) == (splunk_compose.FORMS, splunk_compose.KEYS)
-    assert (splunk_explore.TOOL, splunk_explore.REFUSED_PREFIX) == (at_gateway.TOOL_NAME, at_gateway.REFUSED_PREFIX)
+    assert (splunk_explore.TOOL, splunk_explore.REFUSED_PREFIX, splunk_explore.COUNTED_PREFIX) == (
+        at_gateway.TOOL_NAME, at_gateway.REFUSED_PREFIX, at_gateway.COUNTED_PREFIX)
     assert splunk_explore.DESCRIPTION_MAX == splunk_catalogue.DESCRIPTION_MAX
     assert splunk_explore.LEFT_OUT[0] in at_gateway.LEFT_LINE and splunk_explore.LEFT_OUT[1] in at_gateway.LEFT_UNKNOWN
+
+
+def test_the_shipped_sample_loads_and_leaves_user_ids_and_console_text_hidden(capsys: pytest.CaptureFixture[str]) -> None:
+    path = Path(__file__).resolve().parents[1] / "deploy" / "gateways" / "splunk-catalogue.example.json"
+    assert splunk_draft.check_main(["--check-catalogue", str(path)]) == 0
+    said = capsys.readouterr().out
+    assert "steps: 6 fields open; hidden: record, user." in said and "console: 3 fields open; hidden: text, user." in said

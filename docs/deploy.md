@@ -3808,7 +3808,7 @@ release values, the output of validate and deploy, and every answer are unchange
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
 switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
 on, comma-separated. The catalogue is the agent's: `dataset_read`, `manuals_search`,
-`splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status` and `jes_spool_read` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
+`splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status`, `jes_spool_read` and `splunk_explore` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
 operator scripts and the chart each keep a copy, and tests fail when the three differ). A tool
 with no scenarios in the site qualification command (ADR-0017 D8, D10;
 `config.TOOL_RESEARCH_QUALIFIED_TOOLS`, copied in the operator scripts) cannot be listed:
@@ -3848,6 +3848,9 @@ release value or script output changes, whatever the keys below hold.
   least 32 random bytes, as for the read's key. The Open WebUI pod reads it as
   `RAG_TOOL_RESEARCH_AUDIT_KEY`, only for this entry's calls; the other entries still send no
   header.
+- **The general Splunk search (`splunk_explore`, proposed).** Listed only beside `splunk_search`, whose rules below it shares, and
+  with `backend.catalogue` in `SPLUNK_GATEWAY_CONFIG_FILE`; validate, deploy and the chart refuse it otherwise. Writing the catalogue,
+  trying it and switching it off: [team tools](team-tools.md#splunk-explore).
 - **The Splunk search (`splunk_search`, ADR-0017 D4).** The agent becomes the Splunk gateway's
   second caller, `service:rag-agent`, and runs the gateway's fixed SMF templates
   ([team tools](team-tools.md#splunk-agent-caller)) and, when the site marks any, the site's

@@ -60,9 +60,12 @@ DESCRIPTION_MAX: Final = 6000
 NOTE_MAX: Final = 3000
 _LINE_RE: Final = re.compile(r"[ -;=?-Z\\^_a-~]*")
 REFUSED_PREFIX: Final = "The search was not run: "
+COUNTED_PREFIX: Final = "After a count from the index the search was not run: "
 # Parts of the gateway's lines that say events were left out.
 LEFT_OUT: Final = ("so that filter could not test them", "how many could not be counted")
 REQUEST_REFUSED: Final = "request_refused"
+# The gateway counted in Splunk first: a call made, so it is no unsent request (ADR-0017 S22).
+REFUSED_AFTER_COUNT: Final = "refused_after_count"
 UNKNOWN_FIELDS: Final = "a field the catalogue does not name"
 
 EXPLORE_HEAD: Final = (
@@ -225,6 +228,7 @@ def request_of(target: str, offers: Sequence[SplunkOffer]) -> dict[str, Any] | N
 
 _EXPLORE_OUTCOMES: Final[Mapping[str, OutcomeText]] = {
     **_OUTCOMES, REQUEST_REFUSED: ("denied", "the gateway did not run the search"),
+    REFUSED_AFTER_COUNT: ("denied", "the gateway counted the events and did not run the search"),
 }
 EXPLORE_CODES: Final = frozenset(_EXPLORE_OUTCOMES)
 
@@ -297,8 +301,9 @@ def observation_from_result(target: str, result: Mapping[str, Any]) -> ExploreOb
         or neutralize_frames(note) != note
     ):
         return failed(target, "upstream_error", acquired)
-    if note.startswith(REFUSED_PREFIX):
-        return failed(target, REQUEST_REFUSED, acquired, note)
+    for prefix, code in ((REFUSED_PREFIX, REQUEST_REFUSED), (COUNTED_PREFIX, REFUSED_AFTER_COUNT)):
+        if note.startswith(prefix):
+            return failed(target, code, acquired, note)
     lines = kept_rows(rows)
     cut = bool(body.get("truncated")) or note.endswith(GATEWAY_ROW_CAP_LINE) or len(lines) < len(rows)
     text = "\n".join([*lines, *([ROWS_CUT_MARKER] if cut else [])]) if rows else "No rows."

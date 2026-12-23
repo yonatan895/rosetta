@@ -48,6 +48,8 @@ log = logging.getLogger("gateway.splunk")
 TOOL_NAME: Final = "splunk_explore"
 # How the line after the frame starts when no search was run (the agent reads it: splunk_explore.py there).
 REFUSED_PREFIX: Final = "The search was not run: "
+# The same after the gateway asked the index for a count: that call reached Splunk, so it is a call made.
+COUNTED_PREFIX: Final = "After a count from the index the search was not run: "
 # The longest one count beside the main search may take, and the time kept free before the caller is
 # answered whatever happens; with less than LEAST_S left, nothing more is asked.
 COUNT_TIMEOUT_S: Final = 10.0
@@ -173,8 +175,8 @@ def _total(rows: Sequence[Mapping[str, Any]]) -> int | None:
     return total
 
 
-def _refusal(reason: str) -> ToolOutput:
-    text = f"{REFUSED_PREFIX}{reason}{'' if reason.endswith('.') else '.'}"
+def _refusal(reason: str, *, counted: bool = False) -> ToolOutput:
+    text = f"{COUNTED_PREFIX if counted else REFUSED_PREFIX}{reason}{'' if reason.endswith('.') else '.'}"
     return ToolOutput(rows=[], continuation=lambda _shown: text)
 
 
@@ -251,7 +253,7 @@ def explore_tools(client: SplunkMcpClient, clock: Callable[[], float] = time.tim
             reason, nothing = await _too_wide(call, composed)
             if reason is not None:
                 decision = "price_refused"
-                return _refusal(reason)
+                return _refusal(reason, counted=call.searches > 0)
             answer = read_rows(composed, [] if nothing else await call.rows(composed), catalogue.zone)
             text = " ".join(await _after(call, composed, answer, now))
             decision = "rows" if answer.rows else "nothing"

@@ -449,3 +449,35 @@ defaults: keep it at the site.
 - A result never proves "none" or "all": each carries its limits, an empty one too.
 - *Alternatives considered:* changing the older search in place (rejected: a site that uses it would get other
   rows without a decision); a stored map of jobs and files (not needed to answer from the days Splunk holds).
+
+## Proposed amendment: one general search from checked parts
+
+- **Status:** proposed 2026-12-23, pending the maintainer, word for word; the maintainer approved the direction the same
+  day ("yes, build the Splunk search tool, off by default"). Accepting it enables nothing.
+- **The sentence of D2 this changes.** "**D2, templates only.** The model never writes SPL (the original plan and ADR-0010
+  unchanged). Each site template becomes one tool with typed parameters." becomes: "**D2, no search text from the model.**
+  The model never writes SPL. Each site template becomes one tool with typed parameters. One general tool, for the
+  agent's caller only and only while the configuration holds a catalogue, takes a request of checked parts, from which the gateway composes
+  the search." The heading "templates only" in this record's title stays as history.
+- **What a request may hold.** One of six forms, sources and fields by the catalogue's names, a closed list of filter kinds, values
+  of a closed character set, times, and numbers in a range. Everything else of the search is written by the gateway:
+  index, time range, commands, row limit (at most 100), column names. D3 holds with one widening: a value may hold a blank and
+  `=`, `+`, `/`, `#`, `$`, `@`. It stands only inside double quotes; a quote, backslash, pipe, bracket, backtick, wildcard,
+  comma or line break is refused, never escaped. Each composed search passes the template lint before it runs.
+- **The catalogue is the boundary of what is seen.** It is the site's file, read at start; a wrong one stops the start. A field is hidden until it
+  is opened. A hidden field is answered exactly as an unknown one, in every form. The token user's role stays the
+  boundary underneath (E1).
+- **The price is checked first.** Expected events above the file's limit (default 2,000,000) are refused before the search
+  runs, with what would pass; indexed filters may first be counted from the index.
+- **More than one search per call.** D2's one search per call gets a second exception, for this tool only: at most one count before the main
+  search and a few after it (events a filter could not test; for no rows, whether the source has any event and whether the value ever occurs). They run one after the
+  other inside the call's own time and rate; one that does not fit is stated as not checked.
+- **Counting.** Counts from the index use the accepted counting form unchanged: filters and one to four fields, no
+  `span`. *Proposed as a separate decision, not built:* "The gateway may also count by time: `BY _time span=1h` or
+  `span=1d`, those two values only, written by the gateway for the general search's form over time and never given by a template or a
+  request." Until then a count over time reads the events, and its price says so.
+- **Audit.** One log line for each call: form, sources, the catalogue's field names, price, decision and number of searches; never a value.
+- *Alternatives considered:* search text from the model behind a lint (rejected: D3's reason, and a lint cannot price
+  a search or say what it left out); more templates only (kept, and preferred where one fits; they answer only what
+  somebody foresaw); escaping values (rejected, D3); reading the fields from Splunk at start (rejected: what
+  the model may see is a person's decision, and a start must not depend on the data of the day).

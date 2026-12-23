@@ -1,0 +1,145 @@
+{
+  "note": "Invented names. Write your own from the draft command (docs/team-tools.md#splunk-explore) and paste it as backend.catalogue of the gateway's configuration.",
+  "time_zone": "EST5EDT,M3.2.0,M11.1.0",
+  "max_events": 2000000,
+  "sources": {
+    "steps": {
+      "about": "One event for each batch job step that ended, a run or a failure.",
+      "index": "app_batch",
+      "select": {
+        "sourcetype": ["demo:steps"],
+        "RECORD": ["END"]
+      },
+      "events_per_day": 400000,
+      "kept_days": 90,
+      "usual": "-1d",
+      "system_field": "system",
+      "summary": ["job", "step", "program", "code"],
+      "check": {
+        "note": "A job you know ran in the last day.",
+        "field": "job",
+        "value": "DEMOJOB1",
+        "earliest": "-1d"
+      },
+      "fields": {
+        "system": {
+          "splunk_name": "SYSID",
+          "kind": "name",
+          "about": "z/OS system",
+          "open": true,
+          "indexed": true,
+          "share": 0.3,
+          "examples": ["SYSA"]
+        },
+        "job": {
+          "splunk_name": "JOB",
+          "kind": "name",
+          "about": "job name",
+          "open": true,
+          "indexed": true,
+          "share": 0.001
+        },
+        "step": {
+          "splunk_name": "STEP",
+          "kind": "name",
+          "about": "step name",
+          "open": true
+        },
+        "program": {
+          "splunk_name": "PGM",
+          "kind": "name",
+          "about": "program the step ran",
+          "open": true,
+          "present": 0.98
+        },
+        "code": {
+          "splunk_name": "CODE",
+          "kind": "name",
+          "about": "completion code, four digits, or an abend such as S0C7",
+          "open": true,
+          "indexed": true
+        },
+        "cpu": {
+          "splunk_name": "CPUSEC",
+          "kind": "number",
+          "about": "processor seconds",
+          "open": true
+        },
+        "record": {
+          "splunk_name": "RECORD",
+          "kind": "name",
+          "about": "",
+          "open": false,
+          "indexed": true,
+          "note": "Hidden: every search selects one value of it. It is listed so that counts can come from the index."
+        },
+        "user": {
+          "splunk_name": "USERID",
+          "kind": "name",
+          "about": "",
+          "open": false,
+          "note": "Hidden: it names a person. Who ran what is a question for the people who may see it in Splunk."
+        }
+      }
+    },
+    "console": {
+      "about": "One event for each console message.",
+      "index": "app_console",
+      "select": {
+        "sourcetype": ["demo:console"]
+      },
+      "events_per_day": 5000000,
+      "kept_days": 30,
+      "usual": "-4h",
+      "system_field": "system",
+      "summary": ["job", "message"],
+      "check": {
+        "note": "A message that is written every day.",
+        "field": "message",
+        "value": "DEMO001I",
+        "earliest": "-2h"
+      },
+      "fields": {
+        "system": {
+          "splunk_name": "SYSID",
+          "kind": "name",
+          "about": "z/OS system",
+          "open": true,
+          "indexed": true,
+          "share": 0.3,
+          "examples": ["SYSA"]
+        },
+        "message": {
+          "splunk_name": "MSGID",
+          "kind": "name",
+          "about": "message id",
+          "open": true,
+          "indexed": true,
+          "share": 0.05,
+          "examples": ["DEMO001I"]
+        },
+        "job": {
+          "splunk_name": "JOB",
+          "kind": "name",
+          "about": "job that wrote it",
+          "open": true,
+          "present": 0.7
+        },
+        "text": {
+          "splunk_name": "MSGTEXT",
+          "kind": "text",
+          "about": "",
+          "open": false,
+          "note": "Hidden: free text can hold user IDs, data set names and typed passwords. To allow word search, open it and add \"word_search\": \"text\" to this source."
+        },
+        "user": {
+          "splunk_name": "USERID",
+          "kind": "name",
+          "about": "",
+          "open": false,
+          "note": "Hidden: it names a person."
+        }
+      }
+    }
+  }
+}
