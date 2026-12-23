@@ -481,6 +481,7 @@ def test_agent_and_team_gateways_timeouts_caps_and_concurrency_link() -> None:
     assert gw_splunk.SplunkBackend.__dataclass_fields__["max_rows"].default <= splunk_tool.MAX_ROWS
     assert splunk_tool.GATEWAY_ROW_CAP_LINE == gw_splunk.ROW_CAP_LINE
     assert splunk_tool.GATEWAY_STEP_ENDS_LINE == gw_smf.STEP_ENDS_LINE
+    assert splunk_tool.GATEWAY_STEP_ENDS_UNCHECKED_LINE == gw_smf.STEP_ENDS_UNCHECKED_LINE
     assert splunk_tool.SITE_COUNT_LINE == gw_splunk.COUNT_LINE
     assert splunk_tool.SITE_MAX_TEMPLATES == gw_splunk.AGENT_MAX_TEMPLATES
     assert splunk_tool.SITE_MAX_PARAMS == gw_splunk.AGENT_MAX_PARAMS

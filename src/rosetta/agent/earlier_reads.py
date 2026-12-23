@@ -92,10 +92,11 @@ _DOCS_MANUALS_ONLY: Final = " This answer uses the manuals only."
 _SPLUNK_WINDOW: Final = r"the last day|the last [1-9][0-9]{0,2} days|the window from [^ ]+ to [^ ]+"
 _SPLUNK_LAG: Final = re.escape(splunk_tool.SITE_LAG_LINE).replace(re.escape("{lag}"), "(?P<lag>[1-9][0-9]{0,6})")
 _SPLUNK_LIMITS: Final = "|".join(re.escape(text) for text in sorted(splunk_tool.limits_texts(), key=len, reverse=True))
+_STEP_ENDS: Final = "|".join(re.escape(line) for line in splunk_tool.STEP_ENDS_LINES.values())
 _SPLUNK_READ: Final = re.compile(
     rf"{re.escape(splunk_tool.SPLUNK_OBSERVATION_MARKER)} (?P<target>[^:]+): searched Splunk over "
     rf"(?P<window>{_SPLUNK_WINDOW}){_WHEN}, outcome: (?P<outcome>complete|truncated)"
-    rf"(?:: not seen in the window\.(?: {re.escape(splunk_tool.GATEWAY_STEP_ENDS_LINE)})?"
+    rf"(?:: not seen in the window\.(?: (?:{_STEP_ENDS}))?"
     r"|(?P<rows> \(rows: [0-9]+(?: of [0-9]+ received)?\)\.)"
     r"(?P<cut> Only part of the result was used\.)?)"
     rf"(?: {_SPLUNK_LAG})?(?P<counted> {re.escape(splunk_tool.SITE_COUNT_LINE)})?(?: (?P<limits>{_SPLUNK_LIMITS}))?",

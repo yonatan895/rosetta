@@ -69,6 +69,7 @@ from rosetta.mcp.name_forms import (
     render,
 )
 from rosetta.mcp.refused_names import AskedName, RefusedNames
+from rosetta.zos_names import batch_job_number, listed_job_id, same_batch_job
 
 # Closed tool vocabulary (ADR-0003 decision 2): the four reads, and member_list as the
 # proposed amendment of ADR-0003 and ADR-0012 adds it. Any other tool is a new decision record.
@@ -108,6 +109,8 @@ SPOOL_STOP_MARKER = "[... z/OS bridge stopped reading after {n} bytes; the end w
 # validated against it. The chart renders the agent's timeout, this default included, into the
 # bridge as its call deadline (`call_timeout_s`); the bridge itself assumes none.
 AGENT_CALL_TIMEOUT_DEFAULT_S = 15.0
+FTP_TIMEOUT_DEFAULT_S = 15.0
+SPOOL_STREAM_DEFAULT_S = 8.0
 
 # Stable tool-error codes (client-visible; never exception or upstream text).
 NOT_FOUND = "not_found"
@@ -155,9 +158,19 @@ LISTING_LINE_CAP_LINE = (
     "missing. A longer prefix narrows the list."
 )
 
+# Fixed lines at the start of a job list that left something out (model-visible). PROPOSED BYTES,
+# PENDING THE MAINTAINER.
+JOBS_OTHER_KINDS_LINE = (
+    "Started tasks, TSO sessions and job groups left out: {n}. Only batch jobs are read."
+)
+JOBS_LEFT_OUT_LINE = "Lines left out because they could not be read as jobs: {n}."
+JOBS_SERVER_LIMIT_LINE = (
+    "The z/OS server stopped this list at its own limit, so jobs may be missing."
+)
+COMPLETION_AS_LISTED = "completion as listed: "
+
 _QUALIFIER_RE = re.compile(r"^[A-Z#$@][A-Z0-9#$@-]{0,7}$")
 _MEMBER_RE = re.compile(r"^[A-Z#$@][A-Z0-9#$@]{0,7}$")
-_JOB_ID_RE = re.compile(r"^JOB\d{5,7}$")
 _JES_IDENT_RE = re.compile(r"^[A-Z#$@][A-Z0-9#$@]{0,7}$")
 _SPOOL_ID_RE = re.compile(r"^\d{1,5}$")
 _CHANGED_RE = re.compile(r"^\d{4}/\d{2}/\d{2} \d{2}:\d{2}$")
@@ -394,7 +407,7 @@ class FTPConfig:
     user: str
     password: str
     port: int = 21
-    timeout_s: float = 15.0
+    timeout_s: float = FTP_TIMEOUT_DEFAULT_S
     max_bytes: int = 262144
     transport_mode: Literal["ftps", "plain"] = "ftps"
     plain_ftp_accepted: bool = False
@@ -411,7 +424,7 @@ class FTPConfig:
     security_product_decides: tuple[str, ...] = ()
     # jes_spool_read stream ceilings: past either, the read stops head-only.
     spool_stream_max_bytes: int = 16 * 1024 * 1024
-    spool_stream_max_s: float = 8.0
+    spool_stream_max_s: float = SPOOL_STREAM_DEFAULT_S
     # FTP sessions this process may have open at once (MCP_FTP_MAX_SESSIONS); 0: no limit.
     max_sessions: int = 0
     # A tools/call's total deadline from its arrival (MCP_FTP_CALL_TIMEOUT_S): the agent's z/OS
@@ -444,10 +457,11 @@ class FTPConfig:
             raise ValueError("max_bytes must be positive")
         if self.spool_stream_max_bytes < self.max_bytes:
             raise ValueError("spool_stream_max_bytes must be at least max_bytes")
-        if not 0 < self.spool_stream_max_s < AGENT_CALL_TIMEOUT_DEFAULT_S:
+        agent_wait_s = max(self.call_timeout_s or 0.0, AGENT_CALL_TIMEOUT_DEFAULT_S)
+        if not 0 < self.spool_stream_max_s < agent_wait_s:
             raise ValueError(
                 "spool_stream_max_s must be positive and below the agent's "
-                f"{AGENT_CALL_TIMEOUT_DEFAULT_S:g}s call timeout"
+                f"{agent_wait_s:g}s call timeout"
             )
         if self.max_sessions < 0:
             raise ValueError("max_sessions must be 0 (no limit) or a positive number of sessions")
@@ -1195,7 +1209,7 @@ def _tool_result(
     frame_tool: str | None = None,
     frame_target: str | None = None,
 ) -> dict[str, Any]:
-    # Job rows are typed fields, not the start of a file: a cut there hides no logon context.
+    # Job rows are checked fields, not the start of a file: a cut there hides no logon context.
     screened = screen_zos_text(text, cut=truncated and frame_tool != "job_status")
     if truncated:
         screened += TRUNCATION_SUFFIX
@@ -1297,9 +1311,9 @@ def _validate_job_id(value: str) -> str:
     if not stripped or " " in stripped:
         raise _InvalidParamsError("job_id must be a single exact JOBnnnnn identifier")
     upper = stripped.upper()
-    if not _JOB_ID_RE.fullmatch(upper):
+    if batch_job_number(upper) is None:
         raise _InvalidParamsError("job_id must match JOBnnnnn")
-    return upper
+    return listed_job_id(upper)
 
 
 def _validate_spool_id(value: str) -> str:
@@ -1343,6 +1357,13 @@ def _check_job_status_policy(
     ):
         raise _DeniedError("owner is outside the allowed JES owner prefixes")
     return clean_name, clean_owner, clean_id
+
+
+def ftp_waits(call_timeout_s: float | None) -> tuple[float, float]:
+    """(one FTP wait, the reading of one spool file) for a call that may take this long: the shipped
+    15 s and 8 s at the shipped call timeout and below it, and the same shares of a longer one."""
+    share = max(1.0, (call_timeout_s or 0.0) / AGENT_CALL_TIMEOUT_DEFAULT_S)
+    return FTP_TIMEOUT_DEFAULT_S * share, SPOOL_STREAM_DEFAULT_S * share
 
 
 def _validate_spool_ddname(value: str) -> str:
@@ -1719,18 +1740,22 @@ def job_status(
         matched_any_target = False
         allowed_any = False
         truncated = False
+        other_kinds = as_listed = 0
 
         def _accept(job: JobRecord) -> bool:
-            nonlocal used, matched_any_target, allowed_any, truncated
+            nonlocal used, matched_any_target, allowed_any, truncated, other_kinds, as_listed
             name = job.name.upper()
             jid = job.job_id.upper()
             own = job.owner.upper()
             status = job.status.upper()
-            if clean_id and jid != clean_id:
+            if clean_id and not same_batch_job(jid, clean_id):
                 return True
             if clean_name and name != clean_name:
                 return True
             if clean_owner and own != clean_owner:
+                return True
+            if not job.batch:
+                other_kinds += 1
                 return True
             matched_any_target = True
             if not _matches_jes_prefixes(cfg, name, own):
@@ -1738,7 +1763,8 @@ def job_status(
             allowed_any = True
             piece = f"{name} {jid} {status}"
             if job.completion:
-                piece += f" {job.completion}"
+                piece += f" {COMPLETION_AS_LISTED if job.completion_as_listed else ''}{job.completion}"
+                as_listed += job.completion_as_listed
             if rendered:
                 piece = "\n" + piece
             encoded = piece.encode("utf-8")
@@ -1750,7 +1776,7 @@ def job_status(
             used += len(encoded)
             return True
 
-        backend.list_jobs(
+        listing = backend.list_jobs(
             job_name=clean_name,
             owner=clean_owner,
             job_id=clean_id,
@@ -1759,12 +1785,32 @@ def job_status(
         if matched_any_target and not allowed_any:
             return _tool_error(DENIED, "requested z/OS target is not permitted")
         target_label = clean_id or f"{clean_name}/{clean_owner}"
-        return _tool_result(
-            "".join(rendered) or "No matching jobs.",
+        # Counts only. `truncated` tells the agent that this list proves no absence.
+        left_out = {
+            name: value
+            for name, value in (
+                ("other_kinds", other_kinds),
+                ("unread_lines", listing.unread_lines),
+                ("server_limit", listing.server_limit),
+            )
+            if value
+        }
+        notes = [
+            *([JOBS_SERVER_LIMIT_LINE] if listing.server_limit else []),
+            *([JOBS_LEFT_OUT_LINE.format(n=listing.unread_lines)] if listing.unread_lines else []),
+            *([JOBS_OTHER_KINDS_LINE.format(n=other_kinds)] if other_kinds else []),
+        ]
+        result = _tool_result(
+            "\n".join([*notes, "".join(rendered) or "No matching jobs."]),
             truncated,
             frame_tool="job_status",
             frame_target=target_label,
         )
+        facts = {
+            **({"truncated": True, **left_out} if left_out else {}),
+            **({"completions_as_listed": as_listed} if as_listed else {}),
+        }
+        return {**result, "structuredContent": facts} if facts else result
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
         code, message = _classify_error(exc)
         return _tool_error(code, message)
@@ -1794,7 +1840,8 @@ def jes_spool_read(
 
     try:
         detail = backend.describe_job(jid)
-        if detail.job.job_id.upper() != jid:
+        listed_id = detail.job.job_id.upper()
+        if not same_batch_job(listed_id, jid):
             return _tool_error(NOT_FOUND, "no such dataset, member, path, job, or spool file")
         if not _matches_jes_prefixes(cfg, detail.job.name, detail.job.owner):
             return _tool_error(DENIED, "requested z/OS target is not permitted")
@@ -1809,6 +1856,8 @@ def jes_spool_read(
             # of that DD among the ids a spool id may name (1 and up); a job with none: not found.
             of_dd = [num for num, (dd, _) in spool_dds.items() if dd == wanted_dd and num >= 1]
             if not of_dd:
+                if detail.server_limit:  # the file may be one the server did not list
+                    raise UpstreamError("the job's files were not all listed")
                 return _tool_error(NOT_FOUND, "no such dataset, member, path, job, or spool file")
             sid_num = min(of_dd)
             sid = str(sid_num)
@@ -1833,7 +1882,7 @@ def jes_spool_read(
             keys=_OpenKey(cfg.encoding),
         )
         stream_res = backend.stream_spool(
-            jid,
+            listed_id,  # the server's own spelling
             sid,
             capture.accept,
             deadline=active_clock() + cfg.spool_stream_max_s,

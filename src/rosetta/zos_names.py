@@ -1,6 +1,7 @@
 """The z/OS data set name grammar (ADR-0012 D1, D2), shared by the docs-path read target, the
 search's dotted-name phrase match (docs/retrieval.md#dotted-name-phrase) and the name sweep
-(docs/retrieval.md#name-sweep).
+(docs/retrieval.md#name-sweep); and the batch job id grammar (ADR-0012 D2), shared by the bridge
+and the agent.
 
 ASCII classes, no IGNORECASE, so a Unicode look-alike never folds into a name. Outside the
 extraction rules (ingest/rules_version.py): nothing stored is derived from it.
@@ -18,3 +19,31 @@ MVS_NAME_RE = re.compile(
     rf"({MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+)(\({MVS_MEMBER}\))?"
 )
 MVS_DSN_MAX = 44
+
+# A batch job's id. JES writes eight characters: JOB and five digits, or J and seven. Which one
+# depends on the job's number and on the system, which can write every number the second way, so two
+# ids are one job when their numbers are equal. JOB and six or seven digits is what a person writes.
+BATCH_JOB_ID = r"(?:JOB[0-9]{5,7}|J[0-9]{7})"
+_BATCH_JOB_ID_RE = re.compile(BATCH_JOB_ID)
+# Rows of the job list that are no batch job: a started task, a TSO session, a job group.
+_OTHER_JOB_ID_RE = re.compile(r"(?:(?:STC|TSU)[0-9]{5,7}|[STG][0-9]{7})")
+
+
+def batch_job_number(job_id: str) -> int | None:
+    """The number of an upper-case batch job id, None for anything else."""
+    return int(job_id.lstrip("JOB")) if _BATCH_JOB_ID_RE.fullmatch(job_id) else None
+
+
+def same_batch_job(one: str, other: str) -> bool:
+    number = batch_job_number(one)
+    return number is not None and number == batch_job_number(other)
+
+
+def listed_job_id(job_id: str) -> str:
+    """A batch job id in eight characters: JOB with six or seven digits becomes J with seven."""
+    number = batch_job_number(job_id)
+    return job_id if number is None or len(job_id) == 8 else f"J{number:07d}"
+
+
+def other_job_id(job_id: str) -> bool:
+    return _OTHER_JOB_ID_RE.fullmatch(job_id) is not None

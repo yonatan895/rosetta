@@ -3454,3 +3454,26 @@ and the agent's pod went out of service.
 - To go back, take the key out and deploy.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 Live reads say what they left out, and jobs numbered above 99999 are found
+
+Some z/OS and Splunk results looked complete although a part was missing. No key is added.
+
+- **Job numbers.** z/OS writes a job's id as `JOB` and five digits or as `J` and seven: from 100000 on, and on some
+  systems for every job. Rosetta read only the first form, so such a job was "No matching jobs." and its id was refused.
+  Both forms are now found, accepted in a question and used for the log, and `JOB12345` finds a job listed as `J0012345`.
+- **Job lists.** A list opens with a counted line when the z/OS server stopped it at its own limit, when lines could not be
+  read as jobs, and when started tasks, TSO sessions or job groups were left out. The answer's list of reads then says that
+  only a part was used.
+- **Completion.** Text that is not a known code, such as `RC unknown`, is shown as z/OS lists it. It was dropped before,
+  and `CC 0012` was shown as `RC=CC`.
+- **Empty searches for job steps.** The check that the SMF feed is alive now uses all the time that is left (it stopped after
+  10 s). When it cannot be made, the result and the answer's list of searches say so.
+- **Longer z/OS reads.** `ZOWE_MCP_TIMEOUT_S` above 15 now also lengthens the waits inside the read: at 60 s a job log is read
+  for up to 32 s instead of 8 s. At the default nothing changes. A z/OS server that stops answering then also holds its
+  session longer ([deploy](deploy.md#zos-call-deadline)).
+- **Site map.** When a question names more systems, or fits more kinds of library, than are shown, the text says how many.
+- The site probe's `zos.jes_spool_mapping` line names the form of the job id and of the completion on your system.
+- To see it: run the site probe with `--job-id`, then ask for the status of a job with a number above 99999.
+
+Nothing is removed from the extension surface.

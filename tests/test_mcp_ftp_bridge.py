@@ -1018,8 +1018,116 @@ def test_job_status_reports_abend_jcl_error_and_sys_fail_completions() -> None:
     assert "PAYROLL JOB00203 OUTPUT JCL ERROR\n" in text
     assert "PAYROLL JOB00204 OUTPUT SYS FAIL\n" in text
     assert "PAYROLL JOB00205 OUTPUT RC=0004\n" in text
-    assert "PAYROLL JOB00206 OUTPUT\n" in text
-    assert "<script>" not in text
+    assert "PAYROLL JOB00206 OUTPUT completion as listed: ABEND=?SCRIPT?\n" in text
+    assert "<script>" not in text.lower()
+
+
+_JES_HEAD = "JOBNAME  JOBID    OWNER    STATUS CLASS"
+
+
+def _status_of(rows: list[str], fake: FakeFTP | None = None, **asked: str) -> tuple[str, dict, FakeFTP]:
+    """The bridge's own text of one job_status call over these rows, its facts and the fake."""
+    fake = fake or FakeFTP()
+    fake.jes_lines = [_JES_HEAD, *rows]
+    out = bridge.job_status(bridge.FTPSession(fake, _jes_config()),
+                            **(asked or {"job_name": "PAYROLL", "owner": "READER"}))
+    assert out["isError"] is False, out
+    body = out["content"][0]["text"].split("\n", 1)[1].rpartition("\n" + bridge.OBS_END_MARKER)[0]
+    return body, out.get("structuredContent", {}), fake
+
+
+@pytest.mark.parametrize(("rest", "shown"), [
+    ("OUTPUT A        CC 0012 3 spool files", "OUTPUT completion as listed: CC 0012"),
+    ("OUTPUT A        ABEND S0C4 3 spool files", "OUTPUT completion as listed: ABEND S0C4"),
+    ("OUTPUT A        RC unknown 3 spool files", "OUTPUT completion as listed: RC UNKNOWN"),
+    ("OUTPUT A        RC=0004 FLUSHED", "OUTPUT completion as listed: RC=0004 FLUSHED"),
+    ("OUTPUT A        " + "X" * 60, "OUTPUT completion as listed: " + "X" * 40 + "..."),
+    ("OUTPUT  D  3 spool files RC=0000", "OUTPUT RC=0000"),
+    ("INPUT  A        -HELD-", "INPUT -HELD-"),
+    ("ACTIVE  D STEP=STEPNAME PROC=PROCSTEP CPUT= 7.27 ELAPT= 7.27", "ACTIVE"),
+    ("ACTIVE    STEP=         PROC=         CPUT= 7.48 ELAPT= 7.48", "ACTIVE"),
+    ("OUTPUT A 3 spool files", "OUTPUT"),
+])
+def test_a_completion_is_a_code_only_in_a_known_form_and_is_else_shown_as_listed(rest: str, shown: str) -> None:
+    body, facts, _ = _status_of([f"PAYROLL  JOB00123 READER   {rest}"])
+    assert body == f"PAYROLL JOB00123 {shown}"
+    assert facts.get("completions_as_listed", 0) == ("as listed" in shown)
+
+
+@pytest.mark.parametrize(("asked", "listed", "sent"), [
+    (None, "J0123456", "LIST"), ("J0123456", "J0123456", "LIST J0123456"),
+    ("JOB12345", "J0012345", "LIST JOB12345"), ("j0012345", "JOB12345", "LIST J0012345"),
+    ("JOB123456", "J0123456", "LIST J0123456"),
+])
+def test_a_job_is_found_by_its_number_in_either_form_jes_writes(asked: str | None, listed: str, sent: str) -> None:
+    """JES writes JOB and five digits, or J and seven; one complex may write every job the second way."""
+    other = "PAYROLL  J0999999 READER   OUTPUT A        RC=0008"
+    rows = [f"PAYROLL  {listed} READER   OUTPUT A        RC=0012", *([other] if asked else [])]
+    body, facts, fake = _status_of(rows, **({"job_id": asked} if asked else {}))
+    assert (body, facts, fake.commands[-1]) == (f"PAYROLL {listed} OUTPUT RC=0012", {}, sent)
+    if asked:   # its log is asked for in the server's own spelling, by one LIST and one RETR
+        fake = FakeFTP()
+        fake.jes_lines = [_JES_HEAD, rows[0], *JES_LIST_JOB00123[2:]]
+        fake.files[f"{listed}.2"] = b"IEF142I ENDED\n"
+        out = bridge.jes_spool_read(bridge.FTPSession(fake, _jes_config()), asked, ddname="JESMSGLG")
+        assert "IEF142I ENDED" in out["content"][0]["text"]
+        assert [c for c in fake.commands if c.startswith(("LIST", "RETR"))] == [sent, f"RETR {listed}.2"]
+
+
+@pytest.mark.parametrize("asked", ["STC00123", "S0000123", "J012345", "J01234567", "JOB0012", "JOB12345678"])
+def test_no_other_kind_or_form_of_job_id_is_sent_or_taken_for_the_job(asked: str) -> None:
+    fake = FakeFTP()
+    task = ["PAYROLL  STC00123 READER   ACTIVE A", *JES_LIST_JOB00123[2:]]
+    session = bridge.FTPSession(fake, _jes_config())
+    for out in (bridge.job_status(session, job_id=asked), bridge.jes_spool_read(session, asked, "2")):
+        assert out["content"][0]["text"].startswith("invalid_params:") and fake.commands == []
+    # A started task of the same number is not the job.
+    assert _status_of(task, job_id="JOB00123")[0].endswith("No matching jobs.")
+    fake.jes_lines = [_JES_HEAD, *task]
+    assert bridge.jes_spool_read(session, "JOB00123", "2")["content"][0]["text"].startswith("not_found:")
+
+
+_LIMIT = "JESENTRYLIMIT of 200 reached.  Additional entries not displayed"
+
+
+@pytest.mark.parametrize(("rows", "reply", "note", "facts"), [
+    (["PAYROLL  STC01234 READER   ACTIVE A", "PAYROLL  T0001234 READER   ACTIVE TSU"], "250 done",
+     "Started tasks, TSO sessions and job groups left out: 2. Only batch jobs are read.", {"other_kinds": 2}),
+    (["PAYROLL  JOB00124", "PAYROLL  X9 READER   OUTPUT A", "GARBAGE"], "250 done",
+     "Lines left out because they could not be read as jobs: 3.", {"unread_lines": 3}),
+    ([], f"250-{_LIMIT}\n250 List completed successfully.",
+     "The z/OS server stopped this list at its own limit, so jobs may be missing.", {"server_limit": True}),
+    ([_LIMIT], "250 done",
+     "The z/OS server stopped this list at its own limit, so jobs may be missing.", {"server_limit": True}),
+])
+def test_a_job_list_that_left_something_out_says_so_and_is_no_complete_result(
+    rows: list[str], reply: str, note: str, facts: dict,
+) -> None:
+    from rosetta.agent import live_state
+
+    class Replying(FakeFTP):
+        def retrlines(self, cmd: str, callback) -> str:
+            super().retrlines(cmd, callback)
+            return reply
+
+    # A row of another name, and the lines every listing has, are left out as before, without a word.
+    usual = ["OTHERJOB STC00999 OTHERUSR ACTIVE A", "", "--------", "1 spool files"]
+    for job, shown in (("PAYROLL  JOB00123 READER   OUTPUT A        RC=0000", "PAYROLL JOB00123 OUTPUT RC=0000"),
+                       (None, "No matching jobs.")):
+        body, stated, fake = _status_of([*([job] if job else []), *rows, *usual], Replying())
+        assert (body, stated) == (f"{note}\n{shown}", {"truncated": True, **facts})
+        assert sum(c.startswith("LIST") for c in fake.commands) == 1
+        held = live_state._observation("PAYROLL/READER", live_state.LiveResult(
+            route="live", texts=(body,), acquired_at="t", held_back=stated["truncated"]), live_state.ZosJobStatus)
+        assert held.outcome == "truncated" and held.shortfall() is not None
+        assert held.ledger_line().endswith("Only part of the text was used.")
+
+
+def test_a_log_whose_files_the_server_did_not_all_list_is_not_reported_as_absent() -> None:
+    fake = FakeFTP()
+    fake.jes_list_by_job["JOB00123"] = [*JES_LIST_JOB00123[:5], _LIMIT]
+    out = bridge.jes_spool_read(bridge.FTPSession(fake, _jes_config()), "JOB00123", ddname="JESYSMSG")
+    assert out["content"][0]["text"].startswith("upstream_error:")
 
 
 def test_jes_tools_fail_closed_without_the_interface_level_2_header() -> None:
@@ -2092,6 +2200,26 @@ def test_spool_stream_settings_are_validated_and_read_from_env(monkeypatch) -> N
     monkeypatch.setenv("MCP_FTP_SPOOL_STREAM_MAX_S", "20")
     with pytest.raises(ValueError):
         _config_from_env()
+
+
+@pytest.mark.parametrize(("call", "own", "waits"), [
+    (None, {}, (15.0, 8.0)), ("15.0", {}, (15.0, 8.0)), ("10", {}, (15.0, 8.0)),
+    ("60.0", {}, (60.0, 32.0)), ("120", {}, (120.0, 64.0)),
+    ("60", {"MCP_FTP_TIMEOUT_S": "20", "MCP_FTP_SPOOL_STREAM_MAX_S": "30"}, (20.0, 30.0)),
+])
+def test_the_ftp_waits_follow_the_calls_deadline_and_stay_as_shipped_at_its_default(
+    monkeypatch, call: str | None, own: dict[str, str], waits: tuple[float, float],
+) -> None:
+    from rosetta.mcp.__main__ import _config_from_env
+
+    for name, value in {"MCP_FTP_CALL_TIMEOUT_S": call, "MCP_FTP_TIMEOUT_S": None,
+                        "MCP_FTP_SPOOL_STREAM_MAX_S": None, **own}.items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    cfg = _config_from_env()
+    assert (cfg.timeout_s, cfg.spool_stream_max_s) == waits
 
 
 def test_job_status_output_is_byte_capped_and_stops_the_listing() -> None:
@@ -3542,6 +3670,7 @@ def test_site_probe_passes_every_check_with_one_logon_and_read_only_verbs() -> N
     assert spool["jesmsglg_spool_id"] == 2 and spool["header_shape"] == "job_log"
     assert spool["received_bytes"] == len(JOB_LOG) and spool["listed_byte_count"] == 120
     assert spool["byte_count_equal"] is False
+    assert (spool["job_id_form"], spool["completion_form"]) == ("JOB+5", "code")
     assert receipt.exit_code() == 0
     assert receipt.summary()["status"] == "inconclusive"
     _assert_read_only(fake)
@@ -3550,6 +3679,13 @@ def test_site_probe_passes_every_check_with_one_logon_and_read_only_verbs() -> N
     order = [c for c in fake.commands if c.startswith(("RETR", "LIST", "SITE FILETYPE"))]
     assert order[0].startswith("RETR '") and order[-1] == f"RETR {PROBE_JOB}.2"
     assert fake.commands[-1] == "QUIT"
+
+    # The other form of the id, and a completion that is not understood, are named and never shown.
+    fake.jes_list_by_job[PROBE_JOB] = [
+        PROBE_LIST[0], "MRKJOBQ  J0004711 MRKOWNQ  OUTPUT A        MRKSTATQ ODD", *PROBE_LIST[2:]]
+    fake.files["J0004711.2"] = JOB_LOG
+    spool = _probe(fake)[1]["zos.jes_spool_mapping"]
+    assert (spool["status"], spool["job_id_form"], spool["completion_form"]) == ("pass", "J+7", "not_understood")
 
 
 @pytest.mark.parametrize(

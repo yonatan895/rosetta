@@ -103,6 +103,7 @@ def _every_writer_line() -> list[tuple[object, int]]:
                  (SplunkObservation(target, days, "truncated", "row_cap", _AT, rows, 4, 2, 5), 0),
                  (SplunkObservation(target, days, "complete", None, _AT, "", 0, 0, 0), 0),
                  (SplunkObservation(target, days, "complete", splunk_tool.NO_STEP_ENDS, _AT, "", 0, 0, 0), 0),
+                 (SplunkObservation(target, days, "complete", splunk_tool.STEP_ENDS_UNCHECKED, _AT, "", 0, 0, 0), 0),
                  (SplunkObservation(target, days, "complete", None, None, rows, 4, 2, 2), 3)]
         made += [(splunk_tool.failed(target, days, code, _AT), 0) for code in splunk_tool._OUTCOMES]
         made.append((splunk_tool.cut_short(target), 0))
