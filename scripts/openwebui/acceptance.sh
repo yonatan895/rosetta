@@ -718,7 +718,6 @@ PY
     k -n "$APP_NS" wait --for=condition=Ready pod/zos-read-client --timeout=300s >/dev/null
     admit_route
     start_forwards
-    $PYH access-tools "$STATE"
     phase paced-tools
 }
 

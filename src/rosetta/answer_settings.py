@@ -71,7 +71,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "answer_observation_evidence_enabled", "answer_excerpt_numbers_enabled",
     "answer_script_check_enabled",
     "llm_reasoning_effort_simple", "llm_reasoning_effort_complex", "llm_reasoning_effort_quick",
-    "llm_reasoning_effort_thorough", "llm_reasoning_efforts", "llm_temperature", "llm_extra_body",
+    "llm_reasoning_effort_thorough", "llm_levels", "llm_reasoning_efforts", "llm_temperature", "llm_extra_body",
     "llm_effort_transport", "llm_max_model_len", "llm_reserved_output_tokens",
     "llm_thinking_reserve_tokens_simple", "llm_thinking_reserve_tokens_complex",
     "llm_answer_output_ceiling", "llm_length_retry_enabled", "llm_token_safety_margin",

@@ -238,6 +238,7 @@ def test_request_body_is_exactly_the_strict_chat_schema(chat_request):
             {"role": "user", "content": QUESTION},
         ],
         "stream": True,
+        "level": "medium",
     }
     # The agent's real strict model accepts it unchanged (extra="forbid").
     validated = chat_request.model_validate(body)
@@ -267,7 +268,7 @@ def test_a_folder_system_prompt_never_reaches_the_agent(system: dict[str, Any]):
     fake = FakeAgent()
     run_pipe(fake, messages=[system, *_FOLDER_TURNS])
     (body,) = fake.bodies()
-    assert body == {"messages": _FOLDER_TURNS, "stream": True}
+    assert body == {"messages": _FOLDER_TURNS, "stream": True, "level": "medium"}
 
 
 # --- History trimming to the agent's body cap -------------------------------
@@ -444,7 +445,7 @@ def test_hidden_tool_results_after_the_question_never_hide_it():
     (body,) = fake.bodies()
     assert body == {"messages": [{"role": "user", "content": "an earlier question"},
                                  {"role": "assistant", "content": "an earlier answer"},
-                                 {"role": "user", "content": QUESTION}], "stream": True}
+                                 {"role": "user", "content": QUESTION}], "stream": True, "level": "medium"}
 
 
 def test_only_hidden_tool_turns_after_an_assistant_turn_are_still_unusable():
@@ -570,61 +571,66 @@ def test_task_calls_never_reach_the_agent(marker: dict[str, Any]):
     assert events == []
 
 
-# --- Answer depth ------------------------------------------------------------
+# --- Answer levels ------------------------------------------------------------
 
 # provision_pipe.py PIPE_ID: Open WebUI v0.13.4 names a manifold entry `<function id>.<entry id>`
 # and passes that id as `body["model"]`.
 FUNCTION_ID = "mainframe_rag_docs"
 
 
-def test_pipe_lists_the_answer_depths_with_the_default_first():
-    """Default first: the fallback for a chat whose model id is gone. No class `name`: v0.13.4
-    would prefix it to every entry name."""
-    pipe = docs_pipe.Pipe()
-    assert pipe.pipes() == [
-        {"id": "standard", "name": "Rosetta"},
-        {"id": "quick", "name": "Rosetta \N{EN DASH} quick"},
-        {"id": "thorough", "name": "Rosetta \N{EN DASH} thorough"},
+def test_pipe_lists_three_levels_whatever_is_switched_on_and_served(monkeypatch):
+    """No class `name`: v0.13.4 would prefix it to every entry name."""
+    levels = [
+        {"id": "quick", "name": "Rosetta \N{EN DASH} Low"},
+        {"id": "standard", "name": "Rosetta \N{EN DASH} Medium"},
+        {"id": "thorough", "name": "Rosetta \N{EN DASH} High"},
     ]
-    assert not hasattr(pipe, "name")
+    pipe = docs_pipe.Pipe()
+    assert pipe.pipes() == levels and not hasattr(pipe, "name")
+    for name in ("RAG_TOOL_RESEARCH", "RAG_STATE_OF_PLAY", "RAG_RESEARCH_MODE", "RAG_CHAT_IMAGES"):
+        monkeypatch.setenv(name, "true")
+    monkeypatch.setenv("RAG_LEVELS", '{"high": {"images": true, "compact_at": 32000}}')
+    assert pipe.pipes() == levels
 
 
-@pytest.mark.parametrize("model,depth", [
-    pytest.param(f"{FUNCTION_ID}.quick", "quick", id="quick"),
-    pytest.param(f"{FUNCTION_ID}.thorough", "thorough", id="thorough"),
-    pytest.param(f"{FUNCTION_ID}.standard", "standard", id="standard"),
-    # An unknown id gets the agent's default, never a refusal (v0.13.4 refuses an unlisted id).
-    pytest.param(FUNCTION_ID, None, id="bare-function-id"),
-    pytest.param(f"{FUNCTION_ID}.retired", None, id="unknown-entry"),
-    pytest.param(f"other.{FUNCTION_ID}.quick", None, id="foreign-prefix"),
-    pytest.param(None, None, id="no-model"),
-    pytest.param(["quick"], None, id="not-a-string"),
+@pytest.mark.parametrize("model,level", [
+    (f"{FUNCTION_ID}.quick", "low"), (f"{FUNCTION_ID}.standard", "medium"), (f"{FUNCTION_ID}.thorough", "high"),
+    # An entry of an earlier release still answers (a stored chat reaches the Pipe only while its
+    # model is listed; a Team model or an API client may still name one).
+    (f"{FUNCTION_ID}.research", "high"), (f"{FUNCTION_ID}.tool_research", "medium"),
+    (f"other.{FUNCTION_ID}.quick", "medium"), (None, "medium"), (["quick"], "medium"),
 ])
-def test_answer_depth_sends_only_the_symbolic_depth(model: Any, depth: str | None, chat_request):
+def test_a_level_is_sent_by_its_name_alone(model: Any, level: str, chat_request):
+    """What a level means is the agent's: no effort, depth, model or mode is sent."""
     fake = FakeAgent()
     content, _events = run_pipe(fake, body_extra={"model": model})
     assert content.startswith("Answer.")
     (body,) = fake.bodies()
-    assert "reasoning_effort" not in body
-    if depth is None:
-        assert "reasoning_depth" not in body
-    else:
-        assert body["reasoning_depth"] == depth
-    validated = chat_request.model_validate(body)
-    assert validated.model_dump(exclude_unset=True) == body
+    assert set(body) == {"messages", "stream", "level"} and body["level"] == level
+    assert chat_request.model_validate(body).model_dump(exclude_unset=True) == body
 
 
-def test_answer_depth_never_counts_against_the_body_cap():
-    """The agent's cap (chat_body_chars) counts messages, product and version, not the depth."""
+def test_a_level_never_counts_against_the_body_cap():
+    """The agent's cap (chat_body_chars) counts messages, product and version, not the level."""
     fake = FakeAgent()
     messages = [*_history(8, 24000), {"role": "user", "content": QUESTION}]
     run_pipe(fake, messages=messages, body_extra={"model": f"{FUNCTION_ID}.quick"})
     (body,) = fake.bodies()
-    assert body["reasoning_depth"] == "quick"
+    assert body["level"] == "low"
     assert _body_chars(body) <= CAP < sum(len(m["content"]) for m in messages)
 
 
-def test_task_calls_from_any_depth_never_reach_the_agent():
+def test_images_follow_the_model_of_the_level(monkeypatch):
+    """The first model's switch is off; high is on a model that reads images."""
+    monkeypatch.setenv("RAG_LEVELS", '{"high": {"images": true}}')
+    image = [_image_turn(_image(PNG_URL))]
+    fake = FakeAgent()
+    run_pipe(fake, messages=image, body_extra={"model": f"{FUNCTION_ID}.thorough"})
+    assert "image_url" in json.dumps(fake.bodies())
+    assert run_pipe(None, messages=image, body_extra={"model": f"{FUNCTION_ID}.standard"})[0] == IMAGES_OFF_TEXT
+
+
+def test_task_calls_from_any_level_never_reach_the_agent():
     fake = FakeAgent()
     content, _events = run_pipe(fake, task="title_generation",
                                 body_extra={"model": f"{FUNCTION_ID}.thorough"})
@@ -1460,14 +1466,14 @@ def test_open_webui_pin_and_install_header():
     assert fields["title"] == "Rosetta"
     assert "requirements" not in fields
     imports = set(re.findall(r"^(?:from|import) (\w+)", source, flags=re.MULTILINE))
-    # `os` reads only the chart's switches (research mode, tool research, state of play
-    # and the auto-compact threshold), the audit keys, the read secret, the tool-research entry's secret and the group statement's key;
+    # `os` reads only the chart's switches (tool research, state of play
+    # and the auto-compact threshold), the audit keys, the read secret, tool research's secret and the group statement's key;
     # `hashlib` and `hmac` compute the audit tag, and with the others of the standard library
     # the group statement; `asyncio` keeps the time of a second call.
     assert imports <= {"__future__", "asyncio", "base64", "collections", "contextlib", "hashlib", "hmac", "json", "os", "re",
                        "secrets", "ssl", "time", "typing", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
-        "MODELS_ENV", "REFERENCE_ENV", "IMAGES_ENV", "RESEARCH_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
+        "LEVELS_ENV", "REFERENCE_ENV", "IMAGES_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
         "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
         "VALVE_ENCRYPTION_ENV", "COMPACT_ENV", "TURN_ENV"}
@@ -1847,7 +1853,7 @@ def test_round_trip_maps_the_real_strict_schema_refusal(real_agent):
     pytest.param("low,medium,xhigh", f"{FUNCTION_ID}.standard", "medium", id="standard"),
     pytest.param("low,medium,xhigh", FUNCTION_ID, "medium", id="bare-function-id"),
 ])
-def test_round_trip_each_depth_reaches_the_model_at_its_effort(real_agent, monkeypatch, efforts: str,
+def test_round_trip_each_level_reaches_the_model_at_its_effort(real_agent, monkeypatch, efforts: str,
                                                                model: str, effort: str):
     """The bare Function id is defensive only: v0.13.4 refuses an unlisted id before any Pipe call,
     and a pre-upgrade chat arrives through the frontend's DEFAULT_MODELS fallback."""
@@ -1882,195 +1888,28 @@ def test_round_trip_every_entry_answers_where_xhigh_is_not_offered(real_agent, m
     assert transport.efforts == [effort]
 
 
-# --- Research mode (ADR-0013 D5) ---------------------------------------------
-# One entry beyond the answer depths, listed only with RAG_RESEARCH_MODE=true.
+# --- Follow-up searches at the high level (ADR-0013 D5) ------------------------
 
-DEPTH_ENTRIES = [
-    {"id": "standard", "name": "Rosetta"},
-    {"id": "quick", "name": "Rosetta \N{EN DASH} quick"},
-    {"id": "thorough", "name": "Rosetta \N{EN DASH} thorough"},
-]
-RESEARCH_ENTRY = {"id": "research", "name": "Rosetta \N{EN DASH} research"}
-RESEARCH_MODEL = f"{FUNCTION_ID}.research"
-RESEARCH_OFF_TEXT = ("Research mode is not available in this deployment. "
-                     "Choose another Rosetta model and retry.")
+HIGH_MODEL = f"{FUNCTION_ID}.thorough"
 SOURCE_MATCHED = "Source-matched · 1 citation"
 
 
-@pytest.fixture
-def research_on(monkeypatch):
-    monkeypatch.setenv("RAG_RESEARCH_MODE", "true")
-
-
-def test_research_entry_is_listed_last_only_while_the_switch_is_exactly_true(monkeypatch):
-    """Last, so the default entry (chart DEFAULT_MODELS) is unchanged either way."""
-    monkeypatch.delenv("RAG_RESEARCH_MODE", raising=False)
-    assert docs_pipe.Pipe().pipes() == DEPTH_ENTRIES
-    for value in ("", "false", "1", "TRUE", "true ", "yes"):
-        monkeypatch.setenv("RAG_RESEARCH_MODE", value)
-        assert docs_pipe.Pipe().pipes() == DEPTH_ENTRIES, value
-    monkeypatch.setenv("RAG_RESEARCH_MODE", "true")
-    assert docs_pipe.Pipe().pipes() == [*DEPTH_ENTRIES, RESEARCH_ENTRY]
-
-
-def test_research_entry_sends_the_field_at_the_standard_depth(research_on, chat_request):
-    fake = FakeAgent()
-    run_pipe(fake, body_extra={"model": RESEARCH_MODEL})
-    (body,) = fake.bodies()
-    assert body["research_mode"] is True
-    assert body["reasoning_depth"] == "standard"
-    assert "reasoning_effort" not in body
-    validated = chat_request.model_validate(body)
-    assert validated.model_dump(exclude_unset=True) == body
-
-
-@pytest.mark.parametrize("model", [
-    f"{FUNCTION_ID}.standard", f"{FUNCTION_ID}.quick", f"{FUNCTION_ID}.thorough", FUNCTION_ID,
-    f"{FUNCTION_ID}.retired", f"other.{FUNCTION_ID}.research", None,
-])
-def test_the_switch_never_changes_another_entrys_request(monkeypatch, model):
-    """Every other id sends the same bytes with the switch on or off, never the field."""
-    sent: list[bytes] = []
-    for value in (None, "true"):
-        if value is None:
-            monkeypatch.delenv("RAG_RESEARCH_MODE", raising=False)
-        else:
-            monkeypatch.setenv("RAG_RESEARCH_MODE", value)
-        fake = FakeAgent()
-        run_pipe(fake, body_extra={"model": model})
-        (request,) = fake.requests
-        sent.append(request.content)
-        assert "research_mode" not in fake.bodies()[0]
-    assert sent[0] == sent[1]
-
-
-def test_a_further_models_entry_sends_its_id_and_every_other_entry_sends_what_it_did(monkeypatch, chat_request):
-    """The agent decides what is served: a removed model's id reaches it and gets the fixed text,
-    never another model's answer. Images follow the entry's own model."""
-    monkeypatch.setenv("RAG_MODELS", json.dumps([
-        {"id": "small", "name": "Small", "images": True}, {"id": "plain", "name": "Plain", "images": False}]))
-    fake = FakeAgent()
-    run_pipe(fake, body_extra={"model": f"{FUNCTION_ID}.model-small"})
-    (body,) = fake.bodies()
-    assert (body["model_id"], body["reasoning_depth"]) == ("small", "standard")
-    assert chat_request.model_validate(body).model_dump(exclude_unset=True) == body
-    image = [_image_turn(_image(PNG_URL))]
-    fake = FakeAgent()
-    run_pipe(fake, messages=image, body_extra={"model": f"{FUNCTION_ID}.model-small"})
-    assert "image_url" in json.dumps(fake.bodies())
-    for model in (f"{FUNCTION_ID}.model-plain", f"{FUNCTION_ID}.standard"):
-        assert run_pipe(None, messages=image, body_extra={"model": model})[0] == IMAGES_OFF_TEXT
-    sent = []
-    for listed in ("[]", "not json", json.dumps([{"id": "small", "name": "Small"}])):
-        monkeypatch.setenv("RAG_MODELS", listed)
-        for model in (f"{FUNCTION_ID}.standard", f"{FUNCTION_ID}.quick", FUNCTION_ID, f"other.{FUNCTION_ID}.model-small"):
-            fake = FakeAgent()
-            run_pipe(fake, body_extra={"model": model})
-            sent.append((model, fake.requests[0].content))
-    assert len(set(sent)) == 4 and not any(b"model_id" in content for _, content in sent)
-    gone = FakeAgent(status=422, body=json.dumps({"code": "model_not_served", "message": UPSTREAM_TEXT}).encode())
-    content, _ = run_pipe(gone, body_extra={"model": f"{FUNCTION_ID}.model-retired"})
-    assert content == "This model is not offered any more. Choose another Rosetta model to go on with this chat."
-    assert gone.bodies()[0]["model_id"] == "retired" and len(gone.requests) == 1
-
-
-def test_a_further_models_mode_entries_ask_that_model_in_that_mode(monkeypatch, chat_request):
-    for name, value in (("RAG_TOOL_RESEARCH", "false"), ("RAG_TOOL_RESEARCH_ENTRY_SECRET", "s" * 32),
-                        ("RAG_TOOL_RESEARCH_AUDIT_KEY", "k" * 32)):
-        monkeypatch.setenv(name, value)
-    monkeypatch.setenv("RAG_MODELS", json.dumps([
-        {"id": "small", "name": "Small", "images": False, "modes": ["tool_research", "research", "other"]}]))
-    assert [entry["id"] for entry in docs_pipe.Pipe().pipes()] == [
-        "standard", "quick", "thorough", "model-small", "model-small_research", "model-small_tool_research"]
-    fake = FakeAgent()
-    run_pipe(fake, body_extra={"model": f"{FUNCTION_ID}.model-small_tool_research"}, user={"id": "u1"})
-    (body,) = fake.bodies()
-    assert (body["model_id"], body["reasoning_depth"], body["tool_research"]) == ("small", "standard", True)
-    assert fake.requests[0].headers["x-zos-pipe-secret"] == "s" * 32
-    assert chat_request.model_validate(body).model_dump(exclude_unset=True) == body
-    fake = FakeAgent()
-    run_pipe(fake, body_extra={"model": f"{FUNCTION_ID}.model-small_research"})
-    (body,) = fake.bodies()
-    assert (body["model_id"], body["research_mode"], "tool_research" in body) == ("small", True, False)
-
-
-def test_switch_off_a_research_id_sends_what_an_unknown_entry_sends(monkeypatch):
-    """Off, Open WebUI does not list the entry, so a stored chat falls back to the default
-    entry before the Pipe (C28). An id that still arrives is treated like any unlisted one:
-    no field, no depth, never a research request."""
-    monkeypatch.delenv("RAG_RESEARCH_MODE", raising=False)
-    research, unknown = FakeAgent(), FakeAgent()
-    run_pipe(research, body_extra={"model": RESEARCH_MODEL})
-    run_pipe(unknown, body_extra={"model": f"{FUNCTION_ID}.retired"})
-    assert research.requests[0].content == unknown.requests[0].content
-    assert "research_mode" not in research.bodies()[0]
-
-
 @pytest.mark.parametrize("count,note", [
-    (1, "Research mode: 1 search"), (2, "Research mode: 2 searches"), (7, "Research mode: 7 searches"),
+    (2, " · Searched the documentation 2 times"), (7, " · Searched the documentation 7 times"),
+    # One search is every answer's; anything but a count within the agent's ceiling is not shown.
+    (1, ""), (8, ""), (True, ""), (2.0, ""), ("IEASYSxx LFAREA real storage", ""),
 ])
-def test_research_answer_banner_shows_only_the_search_count(research_on, count, note):
+def test_the_banner_counts_the_searches_of_an_answer_with_more_than_one(count, note):
     fake = FakeAgent(_frames("Answer.", meta=_final_meta(research_searches=count)))
-    content, events = run_pipe(fake, body_extra={"model": RESEARCH_MODEL})
+    content, events = run_pipe(fake, body_extra={"model": HIGH_MODEL})
     assert content == "Answer." + SHOWN_LIST_A
-    assert _final_status(events) == f"{SOURCE_MATCHED} · {note}"
-
-
-@pytest.mark.parametrize("count", [
-    pytest.param(None, id="absent"), 0, 8, -1, True, 2.0, "2",
-    pytest.param("IEASYSxx LFAREA real storage", id="text"),
-])
-def test_an_unusable_search_count_shows_the_fixed_note_without_a_number(research_on, count):
-    meta = _final_meta() if count is None else _final_meta(research_searches=count)
-    fake = FakeAgent(_frames("Answer.", meta=meta))
-    _content, events = run_pipe(fake, body_extra={"model": RESEARCH_MODEL})
-    assert _final_status(events) == f"{SOURCE_MATCHED} · Research mode"
+    assert _final_status(events) == SOURCE_MATCHED + note
     assert "LFAREA" not in json.dumps(events)
 
 
-def test_a_search_count_on_another_entry_is_ignored(research_on):
-    fake = FakeAgent(_frames("Answer.", meta=_final_meta(research_searches=2)))
-    _content, events = run_pipe(fake, body_extra={"model": f"{FUNCTION_ID}.standard"})
-    assert _final_status(events) == SOURCE_MATCHED
-
-
-def test_research_refused_by_the_agent_is_a_fixed_text_after_one_call(research_on):
-    """Rollout skew (listed here, off at the agent): the fixed text, never a second call
-    without the field and never an ordinary answer."""
-    envelope = json.dumps({"code": "research_mode_disabled", "message": UPSTREAM_TEXT}).encode()
-    fake = FakeAgent(status=422, body=envelope)
-    content, events = run_pipe(fake, body_extra={"model": RESEARCH_MODEL})
-    assert content == RESEARCH_OFF_TEXT
-    assert len(fake.requests) == 1 and fake.bodies()[0]["research_mode"] is True
-    assert _final_status(events) == "Request failed"
-    assert UPSTREAM_TEXT not in json.dumps(events)
-
-
-def test_research_turns_leave_no_state_in_the_pipe(research_on):
-    """V3: the same turn twice sends the same bytes and the Pipe keeps nothing between them."""
-    pipe = docs_pipe.Pipe()
-    before = dict(vars(pipe))
-    first, second = FakeAgent(), FakeAgent()
-    run_pipe(first, pipe=pipe, body_extra={"model": RESEARCH_MODEL})
-    run_pipe(second, pipe=pipe, body_extra={"model": RESEARCH_MODEL})
-    assert first.requests[0].content == second.requests[0].content
-    assert {k: v for k, v in vars(pipe).items() if k != "_transport"} == {
-        k: v for k, v in before.items() if k != "_transport"}
-
-
-def test_round_trip_research_entry_with_the_agent_switch_off_is_the_fixed_text(
-        real_agent, research_on):
-    transport, searches = real_agent
-    content, events = run_pipe(None, transport=transport, body_extra={"model": RESEARCH_MODEL})
-    assert content == RESEARCH_OFF_TEXT
-    assert searches == [] and transport.efforts == []
-    assert _final_status(events) == "Request failed"
-
-
-def test_round_trip_research_entry_reports_the_agents_search_count(real_agent, research_on,
-                                                                   monkeypatch):
+def test_round_trip_high_reports_the_agents_search_count(real_agent, monkeypatch):
     """The agent plans one follow-up at the lowest effort, searches it in the user's scope and
-    answers at the standard effort; the banner shows the two searches, not the query."""
+    answers at its own effort; the banner shows the two searches, not the query."""
     from rosetta.agent import app as app_mod
     from rosetta.ports import ChatResult, TokenUsage
 
@@ -2092,24 +1931,23 @@ def test_round_trip_research_entry_reports_the_agents_search_count(real_agent, r
             return answering.chat_stream(*args, **kwargs)
 
     monkeypatch.setattr(app_mod, "llm", PlanningLLM())
-    content, events = run_pipe(None, transport=transport, body_extra={"model": RESEARCH_MODEL},
+    content, events = run_pipe(None, transport=transport, body_extra={"model": HIGH_MODEL},
                                user={"id": "u1", "valves": {"product": "z/OS", "version": "3.1"}})
     assert content == f"Reissue the command.\n\n**Citations:**\n- {CITE_A}"
     assert searches == [{"query": QUESTION, "product": "z/OS", "version": "3.1"},
                         {"query": "IEA500I recovery steps", "product": "z/OS", "version": "3.1"}]
-    assert transport.efforts == ["low", "medium"]
+    assert transport.efforts == ["low", "high"]
     status = _final_status(events)
-    assert status == f"{SOURCE_MATCHED} · Research mode: 2 searches"
+    assert status == f"{SOURCE_MATCHED} · Searched the documentation 2 times"
     assert "recovery steps" not in json.dumps(events)
 
 
-def test_round_trip_research_entry_streams_through_keepalive_and_progress(real_agent, research_on,
-                                                                          monkeypatch):
-    """Every research switch on: the agent's stream for the research entry carries keepalive
+def test_round_trip_high_streams_through_keepalive_and_progress(real_agent, monkeypatch):
+    """Every research switch on: the agent's stream at the high level carries keepalive
     comments while the model is silent and a progress frame as each search and planning call
     of its stage starts and ends, the research stage stays within its search ceiling, and the
-    Pipe shows the same answer and banner as without them, with no keepalive or progress text
-    in content or events."""
+    Pipe shows the same answer and banner as without them, each step as its fixed status and no
+    keepalive in content or events."""
     import time
 
     from rosetta.agent import app as app_mod
@@ -2146,7 +1984,7 @@ def test_round_trip_research_entry_streams_through_keepalive_and_progress(real_a
 
     started = time.monotonic()
     content, events = run_pipe(None, transport=httpx.MockTransport(capture),
-                               body_extra={"model": RESEARCH_MODEL},
+                               body_extra={"model": HIGH_MODEL},
                                user={"id": "u1", "valves": {"product": "z/OS", "version": "3.1"}})
     assert time.monotonic() - started < 30.0
     (body,) = raw
@@ -2165,11 +2003,14 @@ def test_round_trip_research_entry_streams_through_keepalive_and_progress(real_a
     finish = [f for f in frames if f.get("choices") and f["choices"][0].get("finish_reason")]
     assert finish[-1]["choices"][0]["research_searches"] == len(searches) == 2
     assert len(searches) <= app_mod.settings.research_max_searches
-    assert transport.efforts == ["low", "medium"]
+    assert transport.efforts == ["low", "high"]
     assert content == f"Reissue the command.\n\n**Citations:**\n- {CITE_A}"
-    assert _final_status(events) == f"{SOURCE_MATCHED} · Research mode: 2 searches"
-    shown = content + json.dumps(events)
-    assert "keepalive" not in shown and "progress" not in shown
+    assert _final_status(events) == f"{SOURCE_MATCHED} · Searched the documentation 2 times"
+    assert [s["description"] for s in _statuses(events)][:-1] == [
+        "Searching the documentation…", "Step 1: Searched the documentation",
+        "Step 2: Planning the next step…", "Step 2: Planned the next step",
+        "Step 3: Searching the documentation…", "Step 3: Searched the documentation", "Step 4: Writing the answer…"]
+    assert "keepalive" not in content + json.dumps(events)
 
 
 # --- Pasted images -----------------------------------------------------------
@@ -2250,7 +2091,7 @@ def test_images_on_forwards_the_last_turns_images_and_drops_attached_files(image
         {"role": "user", "content": [{"type": "text", "text": QUESTION},
                                      {"type": "image_url", "image_url": {"url": PNG_URL}},
                                      {"type": "image_url", "image_url": {"url": PNG_URL_2}}]},
-    ], "stream": True}
+    ], "stream": True, "level": "medium"}
     assert "attached_files" not in fake.requests[0].content.decode()
     # The agent's real strict model accepts it with images on.
     monkeypatch.setattr(app_mod.settings, "chat_images_enabled", True)
@@ -2434,7 +2275,7 @@ def test_image_reads_round_trip_into_the_next_request_exactly(monkeypatch, refer
         {"role": "user", "content": "\n\n".join([typed, *carried] if typed else carried)},
         {"role": "assistant", "content": "Answer." + SHOWN_LIST_A},
         {"role": "user", "content": "And then?"},
-    ], "stream": True}
+    ], "stream": True, "level": "medium"}
     assert "data:image" not in fake.requests[0].content.decode()
     assert EARLIER_NOTE not in json.dumps(events)
 
@@ -2508,7 +2349,7 @@ def test_text_only_requests_are_byte_identical_with_images_on_or_off(monkeypatch
         shown.append(run_pipe(fake, messages=TEXT_ONLY_CHAT))
         sent.append(fake.requests[0].content)
     assert sent[0] == sent[1]
-    assert json.loads(sent[0]) == expected
+    assert json.loads(sent[0]) == {**expected, "level": "medium"}
     assert shown[0] == shown[1]
 
 
@@ -2582,7 +2423,7 @@ ZOS_NOTE = "Includes a z/OS observation — live text, not a manual citation"
 # The Pipe's request for QUESTION as recorded on cc6c5aaf, before the audit
 # tag existed. Only the two values httpx itself owns are read from httpx.
 RECORDED_BODY = (b'{"messages":[{"role":"user","content":"How do I recover from IEA500I?"}],'
-                 b'"stream":true}')
+                 b'"stream":true,"level":"medium"}')
 
 
 def _recorded_headers() -> list[tuple[bytes, bytes]]:
@@ -2594,7 +2435,7 @@ def _recorded_headers() -> list[tuple[bytes, bytes]]:
             (b"User-Agent", library["user-agent"].encode()),
             (b"accept", b"text/event-stream"),
             (b"X-Rosetta-Chat", b"ordinary"),
-            (b"Content-Length", b"87"),
+            (b"Content-Length", b"104"),
             (b"Content-Type", b"application/json")]
 
 
@@ -2888,29 +2729,21 @@ def test_every_observation_source_the_agent_has_shows_its_own_status_part():
             assert shown != unknown, (kind.source, tool)
 
 
-# --- Tool-directed research (ADR-0017 D10) -----------------------------------
-# One more entry that is not an answer depth, listed only with RAG_TOOL_RESEARCH=true. Its
-# turns always carry the mode's own secret and one audit tag, in the z/OS read's header pair
-# (ADR-0017 D4), or make no call.
+# --- Live tools (ADR-0017 D4, D10) --------------------------------------------
+# With RAG_TOOL_RESEARCH=true every call carries the mode's own secret and one audit tag, in the
+# z/OS read's header pair. Which source a user may use is the agent's to decide, by the signed groups.
 
-TOOLS_ENTRY = {"id": "tool_research", "name": "Rosetta \N{EN DASH} tool research"}
-TOOLS_MODEL = f"{FUNCTION_ID}.tool_research"
-TOOLS_OFF_TEXT = ("Tool research is not available in this deployment. "
-                  "Choose another Rosetta model and retry.")
-# The entry's request for QUESTION, spelled out byte for byte.
-TOOLS_BODY = (b'{"messages":[{"role":"user","content":"How do I recover from IEA500I?"}],'
-              b'"stream":true,"reasoning_depth":"standard","tool_research":true}')
 WORKING_STATUS = "Searching the documentation…"
-# The tool-research entry numbers its steps: its own first status is the first step's.
-TOOLS_WORKING_STATUS = "Step 1: Searching the documentation…"
 # The mode's own secret: an operator Secret value of the read secret's shape, never equal to it.
 ENTRY_SECRET = "site-entry-secret_9876543210-zyxwvutsrq"
+MODE_HEADERS = [(b"X-Zos-Audit-Tag", USER_TAG.encode()), (b"X-Zos-Pipe-Secret", ENTRY_SECRET.encode())]
+READ_HEADERS = [(b"X-Zos-Audit-Tag", USER_TAG.encode()), (b"X-Zos-Pipe-Secret", PIPE_SECRET.encode())]
 
 
 @pytest.fixture
 def tools_on(monkeypatch, audit_on):
-    """What the chart renders with the mode and z/OS reads both on: the entry switch and the
-    entry's secret beside the audit switch, its key and the read secret."""
+    """What the chart renders with the mode and z/OS reads both on: the mode's switch and secret
+    beside the audit switch, its key and the read secret."""
     monkeypatch.setenv("RAG_TOOL_RESEARCH", "true")
     monkeypatch.setenv("RAG_TOOL_RESEARCH_ENTRY_SECRET", ENTRY_SECRET)
     monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", PIPE_SECRET)
@@ -2918,8 +2751,8 @@ def tools_on(monkeypatch, audit_on):
 
 @pytest.fixture
 def tools_alone(monkeypatch):
-    """What the chart renders with the mode on and z/OS reads off: the entry switch, the
-    entry's secret and the entry's own audit key; no z/OS variable at all."""
+    """What the chart renders with the mode on and z/OS reads off: the mode's switch, secret and
+    own audit key; no z/OS variable at all."""
     for name in ("RAG_ZOS_AUDIT_TAG", "RAG_ZOS_AUDIT_KEY", "RAG_ZOS_PIPE_SECRET"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("RAG_TOOL_RESEARCH", "true")
@@ -2927,275 +2760,76 @@ def tools_alone(monkeypatch):
     monkeypatch.setenv("RAG_TOOL_RESEARCH_AUDIT_KEY", AUDIT_KEY)
 
 
-@pytest.mark.parametrize("research", [None, "true"])
-def test_tool_research_entry_is_listed_last_only_while_its_switch_is_exactly_true(
-        monkeypatch, research):
-    """Last, after the research entry when both are on, so the default entry and every
-    existing entry keep their place; off, the model list is what it was."""
-    if research is None:
-        monkeypatch.delenv("RAG_RESEARCH_MODE", raising=False)
-    else:
-        monkeypatch.setenv("RAG_RESEARCH_MODE", research)
-    before = DEPTH_ENTRIES if research is None else [*DEPTH_ENTRIES, RESEARCH_ENTRY]
-    monkeypatch.delenv("RAG_TOOL_RESEARCH", raising=False)
-    assert docs_pipe.Pipe().pipes() == before
-    for value in ("", "false", "1", "TRUE", "true ", " true", "yes"):
-        monkeypatch.setenv("RAG_TOOL_RESEARCH", value)
-        assert docs_pipe.Pipe().pipes() == before, value
-    monkeypatch.setenv("RAG_TOOL_RESEARCH", "true")
-    assert docs_pipe.Pipe().pipes() == [*before, TOOLS_ENTRY]
+def _carried(request: httpx.Request) -> list[tuple[bytes, bytes]]:
+    return [(n, v) for n, v in request.headers.raw if n.lower().startswith((b"x-zos", b"x-tool"))]
 
 
 @pytest.mark.parametrize("stream", [True, False])
-def test_tool_research_entry_sends_the_opt_in_with_the_secret_and_the_tag(
-        tools_on, chat_request, caplog, stream):
-    """The recorded request: method, URL, every header in order and the body bytes. The secret
-    header carries the mode's secret in the read secret's place, once, and the read secret is
-    not sent. The agent's strict model accepts the body unchanged, and neither secret is shown
-    anywhere."""
+@pytest.mark.parametrize("site", ["tools_on", "tools_alone"])
+def test_a_call_carries_the_modes_secret_and_the_tag_and_shows_neither(request, caplog, site, stream):
+    """The recorded request, header for header and byte for byte, with z/OS reads on and off: the
+    mode's secret in the read secret's place, once, and the body of a site without tools."""
+    request.getfixturevalue(site)
     caplog.set_level(logging.DEBUG)
     fake = FakeAgent()
-    content, events = run_pipe(fake, user=AUDIT_USER, stream=stream,
-                               body_extra={"model": TOOLS_MODEL})
-    (request,) = fake.requests
-    assert (request.method, str(request.url)) == ("POST", "http://rag-agent:8080/v1/chat")
+    content, events = run_pipe(fake, user=AUDIT_USER, stream=stream)
+    (sent,) = fake.requests
     recorded = _recorded_headers()
-    assert request.headers.raw == [
-        *recorded[:6], (b"X-Zos-Audit-Tag", USER_TAG.encode()),
-        (b"X-Zos-Pipe-Secret", ENTRY_SECRET.encode()),
-        (b"Content-Length", str(len(TOOLS_BODY)).encode()), recorded[7]]
-    assert PIPE_SECRET.encode() not in [value for _, value in request.headers.raw]
-    assert request.content == TOOLS_BODY
-    body = json.loads(request.content)
-    assert chat_request.model_validate(body).model_dump(exclude_unset=True) == body
-    assert "research_mode" not in body and "reasoning_effort" not in body
+    assert sent.headers.raw == [*recorded[:6], *MODE_HEADERS, *recorded[6:]]
+    assert sent.content == RECORDED_BODY
     shown = content + json.dumps(events) + "\n".join(r.getMessage() for r in caplog.records)
     for hidden in (PIPE_SECRET, ENTRY_SECRET, AUDIT_KEY, USER_TAG, USER_ID):
         assert hidden not in shown
 
 
-@pytest.mark.parametrize("stream", [True, False])
-def test_tool_research_entry_with_zos_reads_off_sends_its_own_secret_and_one_tag(
-        tools_alone, chat_request, caplog, stream):
-    """ADR-0017 D4: the entry needs nothing of the z/OS read. The recorded request is the one
-    it sends with z/OS reads on, header for header: the user's tag, keyed here by the mode's
-    own key, and the mode's secret in the secret header."""
-    caplog.set_level(logging.DEBUG)
-    fake = FakeAgent()
-    content, events = run_pipe(fake, user=AUDIT_USER, stream=stream,
-                               body_extra={"model": TOOLS_MODEL})
-    (request,) = fake.requests
-    recorded = _recorded_headers()
-    assert request.headers.raw == [
-        *recorded[:6], (b"X-Zos-Audit-Tag", USER_TAG.encode()),
-        (b"X-Zos-Pipe-Secret", ENTRY_SECRET.encode()),
-        (b"Content-Length", str(len(TOOLS_BODY)).encode()), recorded[7]]
-    assert request.content == TOOLS_BODY
-    shown = content + json.dumps(events) + "\n".join(r.getMessage() for r in caplog.records)
-    for hidden in (ENTRY_SECRET, AUDIT_KEY, USER_TAG, USER_ID):
-        assert hidden not in shown
-
-
-def test_a_user_has_one_tag_and_each_entry_sends_its_own_secret(tools_on, monkeypatch):
-    """With z/OS reads on the tag is the read's, keyed by the read's audit key, on the
-    tool-research entry too: an entry key that differs never makes a second tag. The secret
-    header carries one value per call: the mode's on the tool-research entry, the read's on
-    every other, as before the mode existed."""
-    monkeypatch.setenv("RAG_TOOL_RESEARCH_AUDIT_KEY", "another-audit-key-" + "k" * 32)
-    sent = []
-    for model in (TOOLS_MODEL, f"{FUNCTION_ID}.standard"):
-        fake = FakeAgent()
-        run_pipe(fake, user=AUDIT_USER, body_extra={"model": model})
-        headers = fake.requests[0].headers
-        sent.append((headers.get_list("x-zos-audit-tag"), headers.get_list("x-zos-pipe-secret")))
-    assert sent == [([USER_TAG], [ENTRY_SECRET]), ([USER_TAG], [PIPE_SECRET])]
-
-
-@pytest.mark.parametrize("read_secret", [None, "", "short-read-secret", PIPE_SECRET + " x"])
-def test_the_entry_does_not_need_the_reads_secret_on_the_pipe(tools_on, monkeypatch, read_secret):
-    """ADR-0017 D4, the producer's half of "revoking the z/OS Pipe secret does not stop a
-    tool-research read": with z/OS reads on and the read's secret unset or unusable on the
-    Open WebUI pod, the tool-research entry still sends the user's one tag and the mode's
-    secret, and an ordinary entry sends the tag alone (no read is then planned for it)."""
-    if read_secret is None:
-        monkeypatch.delenv("RAG_ZOS_PIPE_SECRET", raising=False)
-    else:
-        monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", read_secret)
-    sent = []
-    for model in (TOOLS_MODEL, f"{FUNCTION_ID}.standard"):
-        fake = FakeAgent()
-        run_pipe(fake, user=AUDIT_USER, body_extra={"model": model})
-        headers = fake.requests[0].headers
-        sent.append((headers.get_list("x-zos-audit-tag"), headers.get_list("x-zos-pipe-secret")))
-    assert sent == [([USER_TAG], [ENTRY_SECRET]), ([USER_TAG], [])]
-
-
-@pytest.mark.parametrize("model", [
-    f"{FUNCTION_ID}.standard", f"{FUNCTION_ID}.quick", f"{FUNCTION_ID}.thorough",
-    f"{FUNCTION_ID}.research", FUNCTION_ID, f"{FUNCTION_ID}.retired", None,
-])
-@pytest.mark.parametrize("entry_env", [
-    {}, {"RAG_TOOL_RESEARCH_AUDIT_KEY": None}, {"RAG_TOOL_RESEARCH_AUDIT_KEY": "k" * 31},
-    {"RAG_TOOL_RESEARCH_ENTRY_SECRET": None},
-])
-def test_with_zos_reads_off_no_other_entry_carries_the_entrys_secret_or_a_tag(
-        tools_alone, monkeypatch, model, entry_env):
-    """The entry's secret and key belong to the entry: every other id sends the request it
-    sends with nothing configured, and a missing or short entry key fails no other entry."""
-    for name, value in entry_env.items():
-        if value is None:
-            monkeypatch.delenv(name, raising=False)
-        else:
-            monkeypatch.setenv(name, value)
-    monkeypatch.setenv("RAG_RESEARCH_MODE", "true")
-    listed = FakeAgent()
-    run_pipe(listed, user=AUDIT_USER, body_extra={"model": model})
-    for name in ("RAG_TOOL_RESEARCH", "RAG_TOOL_RESEARCH_ENTRY_SECRET", "RAG_TOOL_RESEARCH_AUDIT_KEY"):
-        monkeypatch.delenv(name, raising=False)
-    plain = FakeAgent()
-    run_pipe(plain, user=AUDIT_USER, body_extra={"model": model})
-    (sent,), (bare,) = listed.requests, plain.requests
-    assert (sent.content, sent.headers.raw) == (bare.content, bare.headers.raw)
-    assert not [name for name, _ in sent.headers.raw if name.lower().startswith((b"x-zos", b"x-tool"))]
-
-
-@pytest.mark.parametrize("model", [
-    f"{FUNCTION_ID}.standard", f"{FUNCTION_ID}.quick", f"{FUNCTION_ID}.thorough",
-    f"{FUNCTION_ID}.research", FUNCTION_ID, f"{FUNCTION_ID}.retired",
-    f"other.{FUNCTION_ID}.tool_research", f"{FUNCTION_ID}.tool_research.x", None,
-])
-@pytest.mark.parametrize("research", [None, "true"])
-def test_the_tool_research_switch_never_changes_another_entrys_request(
-        monkeypatch, audit_on, model, research):
-    """Every other id sends the same bytes and headers with the switch on or off, never the
-    field; the research entry keeps its own request."""
-    monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", PIPE_SECRET)
-    if research is None:
-        monkeypatch.delenv("RAG_RESEARCH_MODE", raising=False)
-    else:
-        monkeypatch.setenv("RAG_RESEARCH_MODE", research)
-    sent: list[tuple[bytes, list[tuple[bytes, bytes]]]] = []
-    for value in (None, "true"):
-        if value is None:
-            monkeypatch.delenv("RAG_TOOL_RESEARCH", raising=False)
-            monkeypatch.delenv("RAG_TOOL_RESEARCH_ENTRY_SECRET", raising=False)
-        else:
-            monkeypatch.setenv("RAG_TOOL_RESEARCH", value)
-            monkeypatch.setenv("RAG_TOOL_RESEARCH_ENTRY_SECRET", ENTRY_SECRET)
-        fake = FakeAgent()
-        run_pipe(fake, user=AUDIT_USER, body_extra={"model": model})
-        (request,) = fake.requests
-        sent.append((request.content, request.headers.raw))
-        assert "tool_research" not in fake.bodies()[0]
-    assert sent[0] == sent[1]
-
-
-def test_switch_off_a_tool_research_id_sends_what_an_unknown_entry_sends(monkeypatch, audit_on):
-    """Off, Open WebUI does not list the entry. An id that still arrives is an unlisted one:
-    no field, no depth, never a tool-research request."""
-    monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", PIPE_SECRET)
-    monkeypatch.delenv("RAG_TOOL_RESEARCH", raising=False)
-    tools, unknown = FakeAgent(), FakeAgent()
-    run_pipe(tools, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
-    run_pipe(unknown, user=AUDIT_USER, body_extra={"model": f"{FUNCTION_ID}.retired"})
-    assert tools.requests[0].content == unknown.requests[0].content == RECORDED_BODY
-    assert tools.requests[0].headers.raw == unknown.requests[0].headers.raw
-
-
-@pytest.mark.parametrize(("env", "expected"), [
-    pytest.param({"RAG_ZOS_AUDIT_TAG": None}, TOOLS_OFF_TEXT, id="audit switch off and no entry key"),
-    pytest.param({"RAG_ZOS_AUDIT_TAG": "false"}, TOOLS_OFF_TEXT, id="audit switch false and no entry key"),
-    pytest.param({"RAG_TOOL_RESEARCH_ENTRY_SECRET": None}, TOOLS_OFF_TEXT, id="no entry secret"),
-    pytest.param({"RAG_TOOL_RESEARCH_ENTRY_SECRET": "s" * 31}, TOOLS_OFF_TEXT, id="short entry secret"),
-    pytest.param({"RAG_TOOL_RESEARCH_ENTRY_SECRET": ENTRY_SECRET + "!"}, TOOLS_OFF_TEXT,
-                 id="bad entry secret"),
-    pytest.param({"RAG_ZOS_AUDIT_KEY": None}, AUDIT_UNAVAILABLE, id="no audit key"),
-    pytest.param({"RAG_ZOS_AUDIT_KEY": "k" * 31}, AUDIT_UNAVAILABLE, id="short audit key"),
-])
-@pytest.mark.parametrize("stream", [True, False])
-def test_tool_research_entry_makes_no_call_without_the_secret_and_the_tag(
-        tools_on, monkeypatch, env, expected, stream):
-    """No turn asks for the mode unattributed: without a usable tag and the mode's secret
-    the entry answers a fixed text and the agent is never called. The read secret is not the
-    mode's: with it set and the mode's missing, the secret header is not filled with it."""
-    for name, value in env.items():
-        if value is None:
-            monkeypatch.delenv(name, raising=False)
-        else:
-            monkeypatch.setenv(name, value)
-    fake = FakeAgent()
-    content, events = run_pipe(fake, user=AUDIT_USER, stream=stream,
-                               body_extra={"model": TOOLS_MODEL})
-    assert content == expected
-    assert fake.requests == []
-    assert PIPE_SECRET not in content + json.dumps(events)
-    assert ENTRY_SECRET not in content + json.dumps(events)
-
-
 @pytest.mark.parametrize("env", [
-    pytest.param({"RAG_TOOL_RESEARCH_ENTRY_SECRET": None}, id="no entry secret"),
-    pytest.param({"RAG_TOOL_RESEARCH_ENTRY_SECRET": "s" * 31}, id="short entry secret"),
-    pytest.param({"RAG_TOOL_RESEARCH_AUDIT_KEY": None}, id="no entry audit key"),
-    pytest.param({"RAG_TOOL_RESEARCH_AUDIT_KEY": "k" * 31}, id="short entry audit key"),
-    pytest.param({"RAG_TOOL_RESEARCH_AUDIT_KEY": None, "RAG_ZOS_AUDIT_KEY": AUDIT_KEY},
-                 id="a read key while the read's switch is off"),
-    pytest.param({"RAG_TOOL_RESEARCH_ENTRY_SECRET": None, "RAG_ZOS_PIPE_SECRET": PIPE_SECRET},
-                 id="a read secret alone"),
+    # With z/OS reads on the tag is the read's: another key for the mode never makes a second tag.
+    {"RAG_TOOL_RESEARCH_AUDIT_KEY": "another-audit-key-" + "k" * 32},
+    # Revoking the read's secret does not stop the mode (ADR-0017 D4).
+    {"RAG_ZOS_PIPE_SECRET": None}, {"RAG_ZOS_PIPE_SECRET": "short-read-secret"},
 ])
-def test_tool_research_entry_with_zos_reads_off_makes_no_call_without_its_secret_and_tag(
-        tools_alone, monkeypatch, env):
+@pytest.mark.parametrize("entry", ["quick", "thorough", "tool_research"])
+def test_every_level_carries_the_modes_proof_whatever_the_reads_own_is(tools_on, monkeypatch, entry, env):
+    _set_env(monkeypatch, env)
+    fake = FakeAgent()
+    run_pipe(fake, user=AUDIT_USER, body_extra={"model": f"{FUNCTION_ID}.{entry}"})
+    assert _carried(fake.requests[0]) == MODE_HEADERS
+
+
+def _set_env(monkeypatch, env: dict[str, str | None]) -> None:
     for name, value in env.items():
         if value is None:
             monkeypatch.delenv(name, raising=False)
         else:
             monkeypatch.setenv(name, value)
+
+
+@pytest.mark.parametrize(("site", "env", "carried"), [
+    ("tools_on", {"RAG_TOOL_RESEARCH": "TRUE"}, READ_HEADERS),  # only the exact value true
+    ("tools_on", {"RAG_TOOL_RESEARCH_ENTRY_SECRET": None}, READ_HEADERS),
+    ("tools_on", {"RAG_TOOL_RESEARCH_ENTRY_SECRET": ENTRY_SECRET + "!"}, READ_HEADERS),
+    ("tools_alone", {"RAG_TOOL_RESEARCH_ENTRY_SECRET": "s" * 31}, []),
+    ("tools_alone", {"RAG_TOOL_RESEARCH_ENTRY_SECRET": None, "RAG_ZOS_PIPE_SECRET": PIPE_SECRET}, []),
+    ("tools_alone", {"RAG_TOOL_RESEARCH_AUDIT_KEY": "k" * 31}, []),
+    # A read key while the read's switch is off keys no tag.
+    ("tools_alone", {"RAG_TOOL_RESEARCH_AUDIT_KEY": None, "RAG_ZOS_AUDIT_KEY": AUDIT_KEY}, []),
+])
+def test_without_a_whole_proof_the_question_is_asked_as_on_a_site_without_live_tools(
+        request, monkeypatch, site, env, carried):
+    """Fail closed, never refused: the agent offers no live tool to a call without the pair."""
+    request.getfixturevalue(site)
+    _set_env(monkeypatch, env)
     fake = FakeAgent()
-    content, events = run_pipe(fake, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
-    assert content == TOOLS_OFF_TEXT and fake.requests == []
+    content, events = run_pipe(fake, user=AUDIT_USER)
+    assert content.startswith("Answer.") and _carried(fake.requests[0]) == carried
+    assert fake.requests[0].content == RECORDED_BODY
     assert ENTRY_SECRET not in content + json.dumps(events)
 
 
-@pytest.mark.parametrize("read_secret", [None, "s" * 31])
-def test_tool_research_entry_without_a_usable_read_secret_still_asks_with_its_own(
-        tools_on, monkeypatch, read_secret):
-    """The entry's call needs the mode's secret and the tag, and nothing of the read secret:
-    with that one missing or unusable the entry sends the same request."""
-    if read_secret is None:
-        monkeypatch.delenv("RAG_ZOS_PIPE_SECRET")
-    else:
-        monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", read_secret)
+def test_a_user_without_an_id_gets_no_tag_of_the_modes_and_an_ordinary_answer(tools_alone):
     fake = FakeAgent()
-    run_pipe(fake, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
-    (request,) = fake.requests
-    carried = [(n, v) for n, v in request.headers.raw if n.lower().startswith((b"x-zos", b"x-tool"))]
-    assert carried == [(b"X-Zos-Audit-Tag", USER_TAG.encode()),
-                       (b"X-Zos-Pipe-Secret", ENTRY_SECRET.encode())]
-
-
-def test_tool_research_entry_without_a_user_id_makes_no_call(tools_on):
-    fake = FakeAgent()
-    content, _ = run_pipe(fake, user={"name": "Dana Sentinel-Name"},
-                          body_extra={"model": TOOLS_MODEL})
-    assert content == AUDIT_UNAVAILABLE and fake.requests == []
-
-
-def test_tool_research_entry_with_zos_reads_off_and_no_user_id_makes_no_call(tools_alone):
-    fake = FakeAgent()
-    content, _ = run_pipe(fake, user={"name": "Dana Sentinel-Name"},
-                          body_extra={"model": TOOLS_MODEL})
-    assert content == TOOLS_OFF_TEXT and fake.requests == []
-
-
-def test_tool_research_refused_by_the_agent_is_a_fixed_text_after_one_call(tools_on):
-    """Rollout skew (listed here, refused at the agent): the fixed text, never a second call
-    without the field and never an ordinary answer."""
-    envelope = json.dumps({"code": "tool_research_disabled", "message": UPSTREAM_TEXT}).encode()
-    fake = FakeAgent(status=422, body=envelope)
-    content, events = run_pipe(fake, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
-    assert content == TOOLS_OFF_TEXT
-    assert len(fake.requests) == 1 and fake.bodies()[0]["tool_research"] is True
-    assert _final_status(events) == "Request failed"
-    assert UPSTREAM_TEXT not in json.dumps(events)
+    content, _ = run_pipe(fake, user={"name": "Dana Sentinel-Name"})
+    assert content.startswith("Answer.") and _carried(fake.requests[0]) == []
 
 
 def _progress_frames() -> list[str]:
@@ -3213,16 +2847,14 @@ def _progress_frames() -> list[str]:
 
 
 @pytest.mark.parametrize("stream", [True, False])
-def test_tool_research_entry_shows_progress_as_fixed_statuses_and_never_as_content(
-        tools_on, stream):
+def test_progress_is_shown_as_fixed_statuses_and_never_as_content(tools_on, stream):
     """ADR-0017 D6: each progress frame of the agent's own formatter becomes one fixed
     status; the first step's `started` frame repeats the Pipe's own first status and is not
     shown twice; keepalive comments are skipped; the answer and its banner are unchanged."""
-    content, events = run_pipe(FakeAgent(_progress_frames()), user=AUDIT_USER, stream=stream,
-                               body_extra={"model": TOOLS_MODEL})
+    content, events = run_pipe(FakeAgent(_progress_frames()), user=AUDIT_USER, stream=stream)
     assert content == "Follow the recovery procedure." + SHOWN_LIST_A
     assert _statuses(events) == [
-        {"description": TOOLS_WORKING_STATUS, "done": False},
+        {"description": WORKING_STATUS, "done": False},
         {"description": "Step 1: Searched the documentation", "done": False},
         {"description": "Step 2: Planning the next step…", "done": False},
         {"description": "Step 2: Planned the next step", "done": False},
@@ -3231,18 +2863,6 @@ def test_tool_research_entry_shows_progress_as_fixed_statuses_and_never_as_conte
     ]
     assert "keepalive" not in content + json.dumps(events)
     assert "progress" not in content + json.dumps(events)
-
-
-@pytest.mark.parametrize("research", [None, "true"])
-def test_progress_frames_on_every_other_entry_are_skipped_as_before(
-        tools_on, monkeypatch, research):
-    if research is not None:
-        monkeypatch.setenv("RAG_RESEARCH_MODE", research)
-    model = f"{FUNCTION_ID}.standard" if research is None else RESEARCH_MODEL
-    content, events = run_pipe(FakeAgent(_progress_frames()), user=AUDIT_USER,
-                               body_extra={"model": model})
-    assert content == "Follow the recovery procedure." + SHOWN_LIST_A
-    assert [s["description"] for s in _statuses(events)][:-1] == [WORKING_STATUS]
 
 
 PROGRESS_CANARY = "SYS1.PARMLIB(IEASYS00) LFAREA"
@@ -3267,10 +2887,9 @@ def test_progress_outside_the_closed_vocabulary_is_never_shown(tools_on, progres
     else of a frame is rendered, so no name, query or model text can ride on it."""
     frame = "data: " + json.dumps({"choices": [], "progress": progress,
                                    "note": PROGRESS_CANARY}) + "\n\n"
-    content, events = run_pipe(FakeAgent([frame, *_frames("Answer.")]), user=AUDIT_USER,
-                               body_extra={"model": TOOLS_MODEL})
+    content, events = run_pipe(FakeAgent([frame, *_frames("Answer.")]), user=AUDIT_USER)
     assert content == "Answer." + SHOWN_LIST_A
-    assert [s["description"] for s in _statuses(events)] == [TOOLS_WORKING_STATUS, SOURCE_MATCHED]
+    assert [s["description"] for s in _statuses(events)] == [WORKING_STATUS, SOURCE_MATCHED]
     assert PROGRESS_CANARY not in content + json.dumps(events)
 
 
@@ -3279,10 +2898,9 @@ def test_a_known_progress_frame_shows_only_its_fixed_text(tools_on):
         "choices": [], "note": PROGRESS_CANARY,
         "progress": {"step": 4, "kind": "planning", "state": "started",
                      "target": PROGRESS_CANARY, "query": PROGRESS_CANARY}}) + "\n\n"
-    _content, events = run_pipe(FakeAgent([frame, *_frames("Answer.")]), user=AUDIT_USER,
-                                body_extra={"model": TOOLS_MODEL})
+    _content, events = run_pipe(FakeAgent([frame, *_frames("Answer.")]), user=AUDIT_USER)
     assert [s["description"] for s in _statuses(events)] == [
-        TOOLS_WORKING_STATUS, "Step 4: Planning the next step…", SOURCE_MATCHED]
+        WORKING_STATUS, "Step 4: Planning the next step…", SOURCE_MATCHED]
     assert PROGRESS_CANARY not in json.dumps(events)
 
 
@@ -3311,10 +2929,9 @@ def test_a_live_read_frame_shows_its_fixed_text(tools_on):
     frames = ["data: " + json.dumps({"choices": [], "progress": {
         "step": step, "kind": "read", "state": state, "target": PROGRESS_CANARY}}) + "\n\n"
         for step, state in ((2, "started"), (3, "done"))]
-    _content, events = run_pipe(FakeAgent([*frames, *_frames("Answer.")]), user=AUDIT_USER,
-                                body_extra={"model": TOOLS_MODEL})
+    _content, events = run_pipe(FakeAgent([*frames, *_frames("Answer.")]), user=AUDIT_USER)
     assert [s["description"] for s in _statuses(events)] == [
-        TOOLS_WORKING_STATUS, "Step 2: Reading a live source…", "Step 3: Live read finished",
+        WORKING_STATUS, "Step 2: Reading a live source…", "Step 3: Live read finished",
         SOURCE_MATCHED]
     assert PROGRESS_CANARY not in json.dumps(events)
 
@@ -3356,10 +2973,10 @@ def test_tool_research_stream_that_fails_before_the_answer_is_a_failed_request(
     from rosetta.agent import sse
 
     fake = FakeAgent([*_stage_frames(*steps), sse.format_openai_error(code, message)])
-    content, events = run_pipe(fake, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+    content, events = run_pipe(fake, user=AUDIT_USER)
     assert content == docs_pipe.ERROR_MESSAGES[code] and message not in content
     assert _statuses(events) == [
-        {"description": TOOLS_WORKING_STATUS, "done": False},
+        {"description": WORKING_STATUS, "done": False},
         *({"description": text, "done": False} for text in shown),
         {"description": "Request failed", "done": True},
     ]
@@ -3372,7 +2989,7 @@ def test_tool_research_stream_that_fails_after_answer_text_keeps_the_cut_off_lab
 
     frames = _frames(LEDGER, "Follow the", done=False)[:2]
     fake = FakeAgent([*_stage_frames("search", "answering"), *frames, sse.format_openai_error()])
-    content, events = run_pipe(fake, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+    content, events = run_pipe(fake, user=AUDIT_USER)
     assert content.startswith(LEDGER) and content.endswith(docs_pipe.ERROR_MESSAGES["upstream_error"])
     assert _final_status(events) == "Incomplete generation — output was cut off"
     assert len(fake.requests) == 1
@@ -3394,7 +3011,7 @@ def test_tool_research_answer_shows_the_agents_ledger_and_the_observation_banner
                       {"source": "zos", "tool": "dataset_read", **_zos("denied", code="denied")}],
         tool_research={"stop_reason": "step_limit", "steps": 6, "source_calls": 2})
     fake = FakeAgent(_frames(LEDGER, "Follow the recovery procedure.", meta=meta))
-    content, events = run_pipe(fake, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+    content, events = run_pipe(fake, user=AUDIT_USER)
     assert content == LEDGER + "Follow the recovery procedure." + SHOWN_LIST_A
     assert _final_status(events) == f"{SOURCE_MATCHED} · {ZOS_NOTE}"
     assert len(fake.requests) == 1
@@ -3409,69 +3026,58 @@ def test_tool_research_turns_add_no_valve_and_leave_no_state_in_the_pipe(tools_o
     pipe = docs_pipe.Pipe()
     before = dict(vars(pipe))
     first, second = FakeAgent(_progress_frames()), FakeAgent(_progress_frames())
-    run_pipe(first, pipe=pipe, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
-    run_pipe(second, pipe=pipe, user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
-    assert first.requests[0].content == second.requests[0].content == TOOLS_BODY
+    run_pipe(first, pipe=pipe, user=AUDIT_USER)
+    run_pipe(second, pipe=pipe, user=AUDIT_USER)
+    assert first.requests[0].content == second.requests[0].content == RECORDED_BODY
     assert first.requests[0].headers.raw == second.requests[0].headers.raw
     assert {k: v for k, v in vars(pipe).items() if k != "_transport"} == {
         k: v for k, v in before.items() if k != "_transport"}
 
 
-def test_round_trip_tool_research_entry_with_the_agent_switch_off_is_the_fixed_text(
-        real_agent, tools_on):
+def test_round_trip_a_level_answers_as_ever_while_the_agent_has_the_mode_off(real_agent, tools_on):
     transport, searches = real_agent
-    content, events = run_pipe(None, transport=transport, user=AUDIT_USER,
-                               body_extra={"model": TOOLS_MODEL})
-    assert content == TOOLS_OFF_TEXT
-    assert searches == [] and transport.efforts == []
-    assert _final_status(events) == "Request failed"
+    content, events = run_pipe(None, transport=transport, user=AUDIT_USER)
+    assert content.startswith("Reissue the command.") and len(searches) == 1
+    assert _final_status(events) == SOURCE_MATCHED
 
 
 _FOLLOW_UP_ASK = '{"tool": "manuals_search", "args": {"query": "IEA500I follow-up %d"}}'
-# Tool-research turns that reach a ceiling (ADR-0017 D2): the tools listed, the Settings
-# lowered, the planning replies, the steps the stage makes after the first retrieval, the
-# stop reason and the ledger that opens the answer.
-CEILING_TURNS: dict[str, tuple[Any, ...]] = {
-    # The first round fills the cap and the search is the only tool listed.
-    "packed_cap": (
-        ("manuals_search",), {"research_max_packed_excerpts": 1}, [], [],
-        ("The investigation ended early: the limit on excerpts that follow-up searches of the "
-         "manuals can add was reached.")),
-    # The one permitted search was made and the search is the only tool listed.
-    "search_limit": (
-        ("manuals_search",), {"tool_research_max_searches": 1}, [_FOLLOW_UP_ASK % 1],
-        ["planning", "search"],
-        ("Live reads for this answer:\n1. Follow-up search of the manuals, outcome: complete "
-         "(excerpts found: 2, added: 1, in the answer: 1).\nThe investigation ended early: the "
-         "limit on follow-up searches of the manuals was reached.")),
+# Turns of a live question (ADR-0017 D2): the tools listed, the Settings lowered, the planning
+# replies, the steps the stage makes after the first retrieval, and the ledger that opens the
+# answer: a turn that read no live source has none. The key is the stop reason of a turn that read.
+LIVE_TURNS: dict[str, tuple[Any, ...]] = {
+    # A follow-up search adds an excerpt, and the planner is done without a live read.
+    "nothing_read": (
+        ("dataset_read", "manuals_search"), {}, [_FOLLOW_UP_ASK % 1, '{"done": true}'],
+        ["planning", "search", "planning"], ""),
     # The one permitted read was made and the read is the only tool listed.
     "source_call_limit": (
         ("dataset_read",), {"tool_research_max_zos_calls": 1},
         ['{"tool": "dataset_read", "args": {"dataset": "SYS1.DATA.N1"}}'], ["planning", "read"],
         ("Live reads for this answer:\n1. [z/OS observation] SYS1.DATA.N1: read from z/OS, "
          "acquired_at 2026-12-08T10:00:00Z, outcome: complete.\nThe investigation ended early: "
-         "the limit on live reads was reached.")),
+         "the limit on live reads was reached.\n\n")),
 }
 STEP_STATUSES = {"search": ("Searching the documentation…", "Searched the documentation"),
                  "planning": ("Planning the next step…", "Planned the next step"),
                  "read": ("Reading a live source…", "Live read finished")}
 
 
-@pytest.mark.parametrize("ceiling", sorted(CEILING_TURNS))
-def test_round_trip_tool_research_turn_at_a_ceiling_shows_the_steps_made_and_no_other(
+@pytest.mark.parametrize("ceiling", sorted(LIVE_TURNS))
+def test_round_trip_live_question_shows_the_steps_made_and_no_other(
         real_agent, tools_on, monkeypatch, ceiling):
     """ADR-0017 D2, D6, producer to consumer: a turn that ends at a ceiling with nothing left
     to offer makes no further planning call, so the agent states none and the Pipe shows none:
     every step shown as started is shown as ended before the next, and the answer step is
     last. The keepalive is what it was: comments while the model is silent before its first
     token and none after. An Open WebUI request that does not stream gets the same ledger,
-    statuses and stop reason."""
+    statuses and stop reason. A turn that read no live source ends as an ordinary one."""
     from rosetta.agent import app as app_mod
     from rosetta.agent import live_state
     from rosetta.ports import ChatResult, TokenUsage
     from tests.helpers_groups import permit_live_sources
 
-    catalogue, lowered, replies, made, ledger = CEILING_TURNS[ceiling]
+    catalogue, lowered, replies, made, ledger = LIVE_TURNS[ceiling]
     monkeypatch.setattr(live_state, "_utc_now", lambda: "2026-12-08T10:00:00Z")
     for name, value in {"zowe_mcp_enabled": True, "zowe_mcp_pipe_secret": PIPE_SECRET,
                         "tool_research_entry_secret": ENTRY_SECRET,
@@ -3522,14 +3128,14 @@ def test_round_trip_tool_research_turn_at_a_ceiling_shows_the_steps_made_and_no_
     steps = ["search", *made]
     stated = [(number, kind, state) for number, kind in enumerate(steps, start=1)
               for state in ("started", "done")] + [(len(steps) + 1, "answering", "started")]
-    shown = [f"Step {number}: {STEP_STATUSES[kind][state == 'done']}"
-             for number, kind, state in stated[:-1]] + [f"Step {len(steps) + 1}: Writing the answer…"]
+    shown = [WORKING_STATUS, *(f"Step {number}: {STEP_STATUSES[kind][state == 'done']}"
+                               for number, kind, state in stated[1:-1]), f"Step {len(steps) + 1}: Writing the answer…"]
     runs = []
     for stream in (True, False):
         script[:] = replies
         del raw[:], searches[:]
         content, events = run_pipe(None, transport=httpx.MockTransport(capture), stream=stream,
-                                   user=AUDIT_USER, body_extra={"model": TOOLS_MODEL})
+                                   user=AUDIT_USER, messages=_messages(("user", "Which IEA500I messages came today?")))
         (body,) = raw
         assert script == [], "every scripted planning reply was asked for, and no other"
         first_token = body.index(b"Reissue the command")
@@ -3544,48 +3150,43 @@ def test_round_trip_tool_research_turn_at_a_ceiling_shows_the_steps_made_and_no_
         assert all("progress" not in frame for frame in frames[answer:])
         terminal = frames[-1]["choices"][0]
         assert terminal["finish_reason"] == "stop", "the terminal chunk is the last frame"
-        assert terminal["tool_research"] == {
+        assert terminal.get("tool_research") == ({
             "stop_reason": ceiling, "steps": made.count("planning"),
-            "source_calls": made.count("read"), "searches": made.count("search")}
+            "source_calls": made.count("read"), "searches": made.count("search")} if "read" in made else None)
         assert len(searches) == 1 + made.count("search")
-        assert content.startswith(f"{ledger}\n\nReissue the command.")
+        assert content.startswith(f"{ledger}Reissue the command.")
         statuses = _statuses(events)
         assert [s["description"] for s in statuses[:-1]] == shown
         assert [s["done"] for s in statuses] == [False] * len(shown) + [True]
         assert "keepalive" not in content + json.dumps(events)
-        runs.append((content, statuses, terminal["tool_research"]))
+        runs.append((content, statuses, terminal.get("tool_research")))
     assert runs[0] == runs[1]
 
 
 
 # --- State of play (docs/agent.md#state-of-play) ------------------------------
-# One entry beyond the others, listed only with RAG_STATE_OF_PLAY=true; it never trims.
-
-SOP_ENTRY = {"id": "state_of_play", "name": "State of play"}
-SOP_MODEL = f"{FUNCTION_ID}.state_of_play"
-
+# A message of these words alone, while RAG_STATE_OF_PLAY=true; the whole chat goes, never trimmed.
 
 @pytest.fixture
 def sop_on(monkeypatch):
     monkeypatch.setenv("RAG_STATE_OF_PLAY", "true")
 
 
-def test_state_of_play_entry_is_listed_last_only_while_the_switch_is_exactly_true(monkeypatch):
-    monkeypatch.delenv("RAG_RESEARCH_MODE", raising=False)
-    monkeypatch.delenv("RAG_TOOL_RESEARCH", raising=False)
-    for value in (None, "TRUE", "1"):
-        if value is None:
-            monkeypatch.delenv("RAG_STATE_OF_PLAY", raising=False)
-        else:
-            monkeypatch.setenv("RAG_STATE_OF_PLAY", value)
-        assert docs_pipe.Pipe().pipes() == DEPTH_ENTRIES, value
-    monkeypatch.setenv("RAG_STATE_OF_PLAY", "true")
-    assert docs_pipe.Pipe().pipes() == [*DEPTH_ENTRIES, SOP_ENTRY]
+@pytest.mark.parametrize(("switch", "text", "asked"), [
+    ("true", "State of play", True), ("true", " state of play.\n", True),
+    ("true", "What is the state of play of APAR OA12345?", False),
+    ("TRUE", "State of play", False), (None, "State of play", False),
+])
+def test_only_the_words_alone_ask_for_a_state_of_play_while_the_switch_is_true(monkeypatch, switch, text, asked):
+    _set_env(monkeypatch, {"RAG_STATE_OF_PLAY": switch})
+    fake = FakeAgent()
+    run_pipe(fake, messages=_messages(("user", "job failed"), ("assistant", "An answer."), ("user", text)))
+    assert fake.bodies()[0].get("state_of_play") is (True if asked else None)
 
 
 def test_state_of_play_sends_the_whole_chat_and_passes_the_agents_text_unchanged(
         sop_on, chat_request, monkeypatch):
-    """The field at the standard depth, every turn, no searching status; the label, the
+    """The field, every turn, no searching status; the label, the
     coverage line and the carried-over block pass the citations filter unchanged, and a draft
     gets no answer reference (it cannot be rated)."""
     from rosetta.agent import chat_compact, state_of_play
@@ -3601,18 +3202,18 @@ def test_state_of_play_sends_the_whole_chat_and_passes_the_agents_text_unchanged
                                   extra=state_of_play.final_fields()),
               format_openai_done()]
     fake = FakeAgent(frames)
-    # A summary in the chat is left out: this entry reads the messages themselves.
+    # A summary in the chat is left out: the draft reads the messages themselves.
     monkeypatch.setenv(docs_pipe.COMPACT_ENV, "32000")
     turns = _messages(("user", "Noa: job failed"), ("assistant", "An answer."),
                       ("user", "State of play"))
     block = chat_compact.render(chat_compact.Block("Goal: SUMMARY", 0, 2, "", 32_000))
     stored = [turns[0], {**turns[1], "content": turns[1]["content"] + block}, turns[2]]
     # The person asking is not who wrote the earlier messages: no name from __user__ is sent.
-    content, events = run_pipe(fake, messages=stored, body_extra={"model": SOP_MODEL},
+    content, events = run_pipe(fake, messages=stored,
                                user={"id": "u2", "name": "Asker Name", "email": "asker@example.invalid"})
     (body,) = fake.bodies()
     assert b"Asker Name" not in fake.requests[0].content and b"asker@" not in fake.requests[0].content
-    assert body["state_of_play"] is True and body["reasoning_depth"] == "standard"
+    assert body["state_of_play"] is True and body["level"] == "medium"
     assert body["messages"] == turns
     assert chat_request.model_validate(body).model_dump(exclude_unset=True) == body
     assert content == f"{state_of_play.LABEL}\n\n{closing}"
@@ -3620,24 +3221,22 @@ def test_state_of_play_sends_the_whole_chat_and_passes_the_agents_text_unchanged
         {"description": "Unverified draft — no eligible citation", "done": True}]
 
 
-def test_state_of_play_over_the_cap_is_one_fixed_line_where_another_entry_trims(sop_on):
-    """A z/OS observation in an early message of a chat near the cap: the default entry drops
-    it to fit; this entry sends it whole, or nothing at all, so the agent's check sees it."""
+def test_state_of_play_over_the_cap_is_one_fixed_line_where_a_question_is_trimmed(sop_on):
+    """A z/OS observation in an early message of a chat near the cap: a question drops it
+    to fit; a state of play sends it whole, or nothing at all, so the agent's check sees it."""
     marked = "[z/OS observation] A.B.C(D): read from z/OS, outcome: complete."
     turns = _messages(("user", "q " + "x" * 1000), ("assistant", marked), ("user", "y" * 3000),
                       ("assistant", "an answer"), ("user", "State of play"))
     small, large = docs_pipe.Pipe(), docs_pipe.Pipe()
     small.valves.MAX_BODY_CHARS, large.valves.MAX_BODY_CHARS = 4000, 6000
     trimmed, kept, refused = FakeAgent(), FakeAgent(), FakeAgent()
-    run_pipe(trimmed, messages=turns, pipe=small)
-    run_pipe(kept, messages=turns, pipe=large, body_extra={"model": SOP_MODEL})
-    content, _ = run_pipe(refused, messages=turns, pipe=small,
-                          body_extra={"model": SOP_MODEL})
+    run_pipe(trimmed, messages=[*turns[:-1], {"role": "user", "content": "And now?"}], pipe=small)
+    run_pipe(kept, messages=turns, pipe=large)
+    content, _ = run_pipe(refused, messages=turns, pipe=small)
     assert marked not in json.dumps(trimmed.bodies())
     assert kept.bodies()[0]["messages"] == turns
     assert refused.requests == []
-    assert content == ("This chat is longer than the entry can read (4000 characters), so no "
-                       "state of play was written.")
+    assert content == "This chat is longer than a state of play can read (4000 characters), so none was written."
 
 
 @pytest.mark.parametrize(("code", "text"), [
@@ -3649,22 +3248,8 @@ def test_state_of_play_over_the_cap_is_one_fixed_line_where_another_entry_trims(
 ])
 def test_state_of_play_refusals_are_the_fixed_lines(sop_on, code, text):
     fake = FakeAgent(status=422, body=json.dumps({"code": code, "message": "agent text"}).encode())
-    content, _ = run_pipe(fake, body_extra={"model": SOP_MODEL})
+    content, _ = run_pipe(fake, messages=_messages(("user", "State of play")))
     assert content == text and len(fake.requests) == 1
-
-
-def test_the_state_of_play_switch_never_changes_another_entrys_request(monkeypatch):
-    sent: list[bytes] = []
-    for value in (None, "true"):
-        if value is None:
-            monkeypatch.delenv("RAG_STATE_OF_PLAY", raising=False)
-        else:
-            monkeypatch.setenv("RAG_STATE_OF_PLAY", value)
-        fake = FakeAgent()
-        run_pipe(fake, body_extra={"model": f"{FUNCTION_ID}.standard"})
-        sent.append(fake.requests[0].content)
-    assert sent[0] == sent[1] and b"state_of_play" not in sent[0]
-
 
 
 @pytest.mark.parametrize("cited", [False, True])

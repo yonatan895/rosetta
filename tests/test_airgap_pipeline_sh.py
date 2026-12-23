@@ -960,6 +960,7 @@ def test_a_stage_gets_as_far_with_a_models_file_as_without_it(pipe_tree, stage, 
     document = yaml.safe_load(_models_yaml(1, 0, 2))
     assert set(model(1)) == {name for name, key in OPERATOR_KEYS_BY_NAME.items() if key.model_field}
     document["models"]["m2"].update(enabled=False, description="Not served now")
+    document["levels"] = {"high": {"model": "m0"}}
     document["models"]["m0"]["tools"] = ["dataset_read", "manuals_search"]
     file_only = {entry.name for entry in TUNABLES if entry.models_only}
     first = {key: value for key, value in model(1).items() if key not in file_only}

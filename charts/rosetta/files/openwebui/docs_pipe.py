@@ -11,7 +11,7 @@ description: The documentation corpus through the agent's /v1/chat, with its val
 # tools, model calls, logging or other network. No identity leaves it: with z/OS reads on,
 # only a keyed hash of the user id does (ZOS_AUDIT_ENV), plus the read secret. The frontmatter has no `requirements:` line:
 # Open WebUI would pip-install at load time. Contract: docs/agent.md#openwebui-docs-pipe.
-# The tool-research entry sends the same keyed hash, with z/OS reads on or off, plus the
+# With tool research on every call sends the same keyed hash, with z/OS reads on or off, plus the
 # mode's secret in the read secret's place. With the group statement key set, each call also
 # carries the names of the user's Open WebUI groups, signed, and no user. With AGENT_TLS_URL_ENV set
 # (docs/agent.md#caller-model-keys) every call goes to that address over TLS, with the user's own
@@ -152,71 +152,57 @@ HOUSE_DOC_PREFIX = "HOUSE-"
 HOUSE_NOTE = "house guidance"
 TASK_REPLY = "Docs question"
 
-# Answer depths as Open WebUI manifold entries (`<Function id>.<id>`). The id is stored in
-# chats and model grants, so it never changes; it is sent as the symbolic `reasoning_depth`,
-# which the agent resolves. The first entry is the default (chart DEFAULT_MODELS).
-class Depth(NamedTuple):
+# The answer levels as Open WebUI manifold entries (`<Function id>.<id>`), the whole picker
+# (docs/agent.md#answer-levels). An entry's id is stored in chats and model grants, so it never changes;
+# `level` is what the agent is told, and the deployment decides what a level means. Open WebUI
+# shows a manifold entry's name alone: the description is a field of its model row, which
+# provision_pipe.py fills.
+class Entry(NamedTuple):
     id: str
+    level: str
     name: str
+    description: str
 
 
-DEPTHS: tuple[Depth, ...] = (
-    Depth("standard", "Rosetta"),
-    Depth("quick", "Rosetta \N{EN DASH} quick"),
-    Depth("thorough", "Rosetta \N{EN DASH} thorough"),
+ENTRIES: tuple[Entry, ...] = (
+    Entry("quick", "low", "Rosetta \N{EN DASH} Low", "Short answers to simple questions."),
+    Entry("standard", "medium", "Rosetta \N{EN DASH} Medium", "For most questions."),
+    Entry("thorough", "high", "Rosetta \N{EN DASH} High", "For hard questions. Takes longer."),
 )
-_DEPTH_IDS = frozenset(depth.id for depth in DEPTHS)
+# An entry of an earlier release: `research` was the thorough one, any other answers at medium.
+_LEVELS = {**{entry.id: entry.level for entry in ENTRIES}, "research": "high"}
+OTHER_LEVEL = "medium"
+# The levels whose model is not the first one, with what the Pipe needs of that model (set by the
+# chart): {"high": {"images": true, "compact_at": 400000}}.
+LEVELS_ENV = "RAG_LEVELS"
 
-# Research mode (ADR-0013 D5): one entry that is not an answer depth, listed last only while
-# the Open WebUI pod has RAG_RESEARCH_MODE=true (the chart sets it with the agent's switch).
-# It answers at the standard depth and adds `research_mode: true`; the agent runs the
-# follow-up searches and reports only their count, which the final banner shows.
-RESEARCH_ENV = "RAG_RESEARCH_MODE"
-RESEARCH = Depth("research", "Rosetta \N{EN DASH} research")
-RESEARCH_DEPTH = "standard"
+# Follow-up searches of the manuals (ADR-0013) at the high level: the agent reports their count.
 RESEARCH_MAX_SEARCHES = 7  # the agent's ceiling, first search included
-RESEARCH_NOTE = "Research mode"
+RESEARCH_NOTE = "Searched the documentation {count} times"
 
-# Tool-directed research (ADR-0017 D10): one more entry that is not an answer depth, listed
-# last only while the Open WebUI pod has RAG_TOOL_RESEARCH=true (the chart sets it with the
-# agent's switch). It answers at the standard depth and adds `tool_research: true`. The agent
-# runs the mode only for a request with the mode's own secret and one audit tag (ADR-0017
-# D4), so without both this entry makes no call. The agent plans and reads; its ledger
-# arrives as the answer's first text.
+# Live tools (ADR-0017 D4, D10): while RAG_TOOL_RESEARCH=true (the chart sets it with the agent's switch)
+# every call proves that it comes from this Pipe, with the mode's own secret and one audit tag. The
+# agent then offers the sources the user's signed groups permit, and none to a call without the proof.
 TOOL_RESEARCH_ENV = "RAG_TOOL_RESEARCH"
-TOOL_RESEARCH = Depth("tool_research", "Rosetta \N{EN DASH} tool research")
-TOOL_RESEARCH_DEPTH = "standard"
 # The mode's secret (the read secret's shape, never its value) travels in the read secret's
-# header on this entry's calls, in the read secret's place.
+# header, in the read secret's place.
 TOOL_RESEARCH_SECRET_ENV = "RAG_TOOL_RESEARCH_ENTRY_SECRET"
-# With z/OS reads off the entry's audit tag is keyed by this key; with them on, by the read's.
+# With z/OS reads off the audit tag is keyed by this key; with them on, by the read's.
 TOOL_RESEARCH_AUDIT_KEY_ENV = "RAG_TOOL_RESEARCH_AUDIT_KEY"
 
-# State of play (docs/agent.md#state-of-play): one entry that is not an answer depth, listed
-# last only while the Open WebUI pod has RAG_STATE_OF_PLAY=true (the chart sets it with the
-# agent's switch). It sends the whole chat with `state_of_play: true` and never trims it: a chat
-# over the body cap gets one fixed line and no call, so the agent's z/OS check sees every message.
+# State of play (docs/agent.md#state-of-play): a message of these words alone asks for the draft, while
+# the Open WebUI pod has RAG_STATE_OF_PLAY=true (the chart sets it with the agent's switch). The
+# whole chat is sent with `state_of_play: true` and never trimmed: a chat over the body cap gets
+# one fixed line and no call, so the agent's z/OS check sees every message.
 STATE_OF_PLAY_ENV = "RAG_STATE_OF_PLAY"
-STATE_OF_PLAY = Depth("state_of_play", "State of play")
-STATE_OF_PLAY_DEPTH = "standard"
-STATE_OF_PLAY_TOO_LONG = ("This chat is longer than the entry can read ({limit} characters), "
-                          "so no state of play was written.")
-
-# Several reasoning models (docs/agent.md#served-models): one entry for each served model after the
-# first, whose entries are the ones above. The chart sets RAG_MODELS from the value the agent's list
-# comes from. The entry's id holds the model's id in the operator's file, which goes to the agent as
-# `model_id`; it answers at the standard depth. A mode that the model's own settings name (`modes`)
-# is one more entry, its id `_` and the mode's after the model's, which holds no `_`.
-MODELS_ENV = "RAG_MODELS"
-MODEL_ENTRY = "model-"
-MODEL_ENTRY_NAME = "Rosetta \N{EN DASH} {name}"
-MODEL_MODES = {RESEARCH.id: "research", TOOL_RESEARCH.id: "tool research"}
-MODEL_DEPTH = "standard"
+_STATE_OF_PLAY = re.compile(r"\s*state of play\s*[.!?]?\s*", re.IGNORECASE)
+STATE_OF_PLAY_TOO_LONG = ("This chat is longer than a state of play can read ({limit} characters), "
+                          "so none was written.")
 
 # Chat auto-compact (docs/agent.md#chat-auto-compact): RAG_CHAT_COMPACT_AT_TOKENS is the agent's
-# CHAT_COMPACT_AT_TOKENS for the first model, set by the chart; RAG_MODELS holds each further
-# model's (`compact_at`). A long chat is then sent whole up to the characters a chat of the largest
-# of these can have. When the agent has summarised the older part, the summary is a folded block in
+# CHAT_COMPACT_AT_TOKENS for the first model, set by the chart; RAG_LEVELS holds that of a level
+# with another model (`compact_at`). A long chat is then sent whole up to the characters a chat of the
+# largest of these can have. When the agent has summarised the older part, the summary is a folded block in
 # that answer: the Pipe checks it against the messages it covers and sends the block in their place.
 # A block written for a smaller threshold than the asked model's stays in its answer, beside the
 # messages: the agent then decides whether the chat needs it. Copies of agent/chat_compact.py's block (the Pipe cannot import the agent).
@@ -236,8 +222,8 @@ _COMPACT_COVERS = re.compile(
 
 WORKING = "Searching the documentation…"
 # Progress frames (ADR-0017 D6): empty `choices` and one `progress` object from the agent's
-# closed vocabularies (agent/sse.py; a test pins this copy). The tool-research entry shows
-# each as one fixed status; a frame selects a text and gives a step number, nothing more.
+# closed vocabularies (agent/sse.py; a test pins this copy). Each is shown
+# as one fixed status; a frame selects a text and gives a step number, nothing more.
 PROGRESS_TEXTS: dict[tuple[str, str], str] = {
     ("search", "started"): WORKING,
     ("search", "done"): "Searched the documentation",
@@ -388,12 +374,12 @@ def _audit_headers(user: object) -> dict[str, str] | None:
 
 
 def _tool_research_headers(user: object, audit: dict[str, str]) -> dict[str, str] | None:
-    """The header pair of the tool-research entry's call (ADR-0017 D4): one audit tag and the
+    """The header pair of a call while tool research is on (ADR-0017 D4): one audit tag and the
     mode's own secret, in the pair the z/OS read uses. The mode's secret takes the secret
     header's place, so this call never carries the z/OS read's. The tag is `audit`'s (the
     z/OS read's) when that is on, so a user has one tag on every audit line; else the same
-    keyed hash under the mode's key. None when the tag or the secret cannot be given (no
-    agent call)."""
+    keyed hash under the mode's key. None when the tag or the secret cannot be given: the
+    call then goes without the proof, and the agent offers no live tool."""
     headers = {name: value for name, value in audit.items() if name == ZOS_AUDIT_HEADER}
     if not headers:
         user_id = user.get("id") if isinstance(user, dict) else None
@@ -697,11 +683,11 @@ def _threshold(value: object) -> int:
 
 
 def chat_limits(model: object, max_body_chars: int) -> ChatLimits:
-    """The limits for the entry `model`, as the agent has them (`Settings.chat_body_limit`): its model's
-    own threshold, and with one the chat size of the largest threshold served."""
+    """The limits for the entry `model`, within the agent's own (`Settings.chat_body_limit`): its model's
+    threshold, and with one the chat size of the largest threshold of a level."""
     first = _threshold(os.environ.get(COMPACT_ENV, ""))
-    others = {name: found["compact_at"] for name, found in other_models().items()}
-    at = others.get((other_model(model) or ("", ""))[0], first)
+    others = {level: found["compact_at"] for level, found in other_levels().items()}
+    at = others.get(selected_level(model), first)
     if not at:
         return ChatLimits(max_body_chars, max_body_chars, 0)
     largest = max([first, *others.values()])
@@ -854,50 +840,26 @@ def build_request(messages: object, user_valves: object) -> dict[str, Any] | Non
     return built if isinstance(built, dict) else None
 
 
-def _research_on() -> bool:
-    return os.environ.get(RESEARCH_ENV) == "true"
+def selected_level(model: object) -> str:
+    """The level of model id `<Function id>.<entry id>`; medium for an entry not listed any more."""
+    entry = model.split(".", 1)[1] if isinstance(model, str) and "." in model else ""
+    return _LEVELS.get(entry, OTHER_LEVEL)
 
 
-def is_research(model: object) -> bool:
-    """True for model id `<Function id>.research` while the research switch is on."""
-    return (_research_on() and isinstance(model, str) and "." in model
-            and model.split(".", 1)[1] == RESEARCH.id)
+def asks_state_of_play(messages: object) -> bool:
+    """Whether the newest message asks for a state of play, while the switch is on."""
+    last = messages[-1] if isinstance(messages, list) and messages else None
+    return (os.environ.get(STATE_OF_PLAY_ENV) == "true" and isinstance(last, dict) and last.get("role") == "user"
+            and not _image_urls(last.get("content")) and _STATE_OF_PLAY.fullmatch(_text(last.get("content"))) is not None)
 
 
-def is_tool_research(model: object) -> bool:
-    """True for model id `<Function id>.tool_research` while the tool-research switch is on."""
-    return (os.environ.get(TOOL_RESEARCH_ENV) == "true" and isinstance(model, str)
-            and "." in model and model.split(".", 1)[1] == TOOL_RESEARCH.id)
-
-
-def is_state_of_play(model: object) -> bool:
-    """True for model id `<Function id>.state_of_play` while the state-of-play switch is on."""
-    return (os.environ.get(STATE_OF_PLAY_ENV) == "true" and isinstance(model, str)
-            and "." in model and model.split(".", 1)[1] == STATE_OF_PLAY.id)
-
-
-def other_models() -> dict[str, dict[str, Any]]:
-    """The served models after the first, by id, in the operator's order."""
+def other_levels() -> dict[str, dict[str, Any]]:
+    """The levels whose model is not the first one, by name."""
     try:
-        entries = json.loads(os.environ.get(MODELS_ENV) or "[]")
-        return {str(entry["id"]): {"name": str(entry["name"]), "images": entry.get("images") is True,
-                                   "compact_at": _threshold(entry.get("compact_at")),
-                                   "modes": [mode for mode in MODEL_MODES if mode in entry.get("modes", ())]}
-                for entry in entries}
-    except (ValueError, TypeError, KeyError):
+        return {str(level): {"images": found.get("images") is True, "compact_at": _threshold(found.get("compact_at"))}
+                for level, found in json.loads(os.environ.get(LEVELS_ENV) or "{}").items()}
+    except (ValueError, AttributeError):
         return {}
-
-
-def other_model(model: object) -> tuple[str, str] | None:
-    """The model's id, served or not, and the mode in model id `<Function id>.model-<id>[_<mode>]`;
-    None for any other entry."""
-    if not isinstance(model, str) or "." not in model:
-        return None
-    entry = model.split(".", 1)[1]
-    if not entry.startswith(MODEL_ENTRY):
-        return None
-    name, _, mode = entry.removeprefix(MODEL_ENTRY).partition("_")
-    return name, mode
 
 
 def _progress_text(progress: object) -> str | None:
@@ -950,19 +912,9 @@ def _readings_note(final: dict[str, Any]) -> str:
 
 
 def _research_note(final: dict[str, Any]) -> str:
-    """The banner part of a research answer: the agent's search count, never query text."""
+    """The banner part of an answer with follow-up searches: the agent's count, never query text."""
     count = final.get("research_searches")
-    if type(count) is int and 1 <= count <= RESEARCH_MAX_SEARCHES:
-        return f"{RESEARCH_NOTE}: {count} search" + ("" if count == 1 else "es")
-    return RESEARCH_NOTE
-
-
-def selected_depth(model: object) -> str | None:
-    """The `reasoning_depth` for model id `<Function id>.<depth>`; None for an unknown depth."""
-    if not isinstance(model, str) or "." not in model:
-        return None
-    depth = model.split(".", 1)[1]
-    return depth if depth in _DEPTH_IDS else None
+    return RESEARCH_NOTE.format(count=count) if type(count) is int and 1 < count <= RESEARCH_MAX_SEARCHES else ""
 
 
 def _chars(content: str | list[dict[str, Any]]) -> int:
@@ -1168,20 +1120,20 @@ def _turn_seconds() -> float:
     return seconds if 0 < seconds < float("inf") else DEFAULT_TURN_S
 
 
-def _may_run_twice(lost: Exception, steps: set[str], request: dict[str, Any], tools: bool) -> bool:
+def _may_run_twice(lost: Exception, steps: set[str], request: dict[str, Any]) -> bool:
     """Whether a turn whose connection was lost with `steps` begun may be asked again. A turn that
     is known to have begun a z/OS read, or may have, is not: each read is a logon with the one user
     everybody reads with, and a logon without an answer counts towards the stop of all logons
-    (ADR-0012). The tool-research entry states each read before it starts (a statement lost with the
-    connection is not known here); on the others the agent reads only a data set that the question
-    names."""
+    (ADR-0012). An agent that states its steps states each read before it starts (a statement lost
+    with the connection is not known here); one that stated none reads only a data set that the
+    question names."""
     if isinstance(lost, NOT_SENT):
         return True  # the agent never had the question
     if not steps <= REPEATABLE_STEPS:
         return False
     if os.environ.get(ZOS_AUDIT_ENV) != "true":
         return True
-    named = not tools and _NAME_LIKE.search(_text(request["messages"][-1]["content"]))
+    named = not steps and _NAME_LIKE.search(_text(request["messages"][-1]["content"]))
     return "read" not in steps and not named
 
 
@@ -1438,17 +1390,7 @@ class Pipe:
         self._transport: httpx.AsyncBaseTransport | None = None
 
     def pipes(self) -> list[dict[str, str]]:
-        entries = (*DEPTHS, RESEARCH) if _research_on() else DEPTHS
-        if os.environ.get(TOOL_RESEARCH_ENV) == "true":
-            entries = (*entries, TOOL_RESEARCH)
-        if os.environ.get(STATE_OF_PLAY_ENV) == "true":
-            entries = (*entries, STATE_OF_PLAY)
-        listed = [{"id": entry.id, "name": entry.name} for entry in entries]
-        for name, model in other_models().items():
-            own = {"id": f"{MODEL_ENTRY}{name}", "name": MODEL_ENTRY_NAME.format(name=model["name"])}
-            listed += [own, *({"id": f"{own['id']}_{mode}", "name": f"{own['name']} \N{EN DASH} {MODEL_MODES[mode]}"}
-                              for mode in model["modes"])]
-        return listed
+        return [{"id": entry.id, "name": entry.name} for entry in ENTRIES]
 
     async def pipe(
         self,
@@ -1462,14 +1404,10 @@ class Pipe:
             # Never an agent call: it would retrieve, record a turn and carry user content.
             return TASK_REPLY
         user_valves = (__user__ or {}).get("valves")
-        images_on = os.environ.get(IMAGES_ENV) == "true"
-        model_id, mode = other_model(body.get("model")) or (None, "")
-        if model_id is not None:
-            # One the agent does not serve is its refusal (model_not_served), never another
-            # model's answer; the first model's own id, after a change of order, is served.
-            images_on = other_models().get(model_id, {"images": images_on})["images"]
+        level = selected_level(body.get("model"))
+        images_on = other_levels().get(level, {"images": os.environ.get(IMAGES_ENV) == "true"})["images"]
         limits = chat_limits(body.get("model"), self.valves.MAX_BODY_CHARS)
-        draft = is_state_of_play(body.get("model"))  # it reads the whole chat, never a summary
+        draft = asks_state_of_play(body.get("messages"))  # it reads the whole chat, never a summary
         built, earlier_dropped = _build(
             body.get("messages"), user_valves, images_on=images_on,
             max_images=self.valves.MAX_IMAGES, max_image_bytes=self.valves.MAX_IMAGE_BYTES,
@@ -1477,24 +1415,9 @@ class Pipe:
         request = built if isinstance(built, dict) else None
         if request is None:  # a fixed text instead of a call
             return built if isinstance(built, str) else NO_TEXT_TURN
-        research = is_research(body.get("model")) or mode == RESEARCH.id
-        tools = is_tool_research(body.get("model")) or mode == TOOL_RESEARCH.id
-        if research:
-            request["reasoning_depth"] = RESEARCH_DEPTH
-            request["research_mode"] = True
-        elif tools:
-            request["reasoning_depth"] = TOOL_RESEARCH_DEPTH
-            request["tool_research"] = True
-        elif draft:
-            request["reasoning_depth"] = STATE_OF_PLAY_DEPTH
-            request["state_of_play"] = True
-        elif model_id is not None:
-            request["reasoning_depth"] = MODEL_DEPTH
-        elif depth := selected_depth(body.get("model")):
-            request["reasoning_depth"] = depth
-        if model_id is not None:
-            request["model_id"] = model_id
+        request["level"] = level
         if draft:
+            request["state_of_play"] = True
             size = sum(_chars(t["content"]) for t in request["messages"]) + sum(
                 len(request.get(name, "")) for name in ("product", "version"))
             if size > limits.chat:
@@ -1507,11 +1430,8 @@ class Pipe:
         audit = _audit_headers(__user__)
         if audit is None:
             return AUDIT_UNAVAILABLE
-        if tools:
-            audit = _tool_research_headers(__user__, audit)
-            if audit is None:
-                # Never an unattributed mode request: the agent would refuse it with this code.
-                return ERROR_MESSAGES["tool_research_disabled"]
+        if os.environ.get(TOOL_RESEARCH_ENV) == "true":
+            audit = _tool_research_headers(__user__, audit) or audit
         if _KEYS_ON:
             key, refused = _model_key(__user__, body.get("model"))
             if refused is not None:
@@ -1524,7 +1444,7 @@ class Pipe:
             audit = {CHAT_HEADER: ORDINARY_CHAT, **audit}
         answer = self._answer(request, __event_emitter__, trimmed,
                               earlier_dropped=earlier_dropped, images_on=images_on, audit=audit,
-                              research=research, tools=tools, draft=draft, user=__user__,
+                              draft=draft, user=__user__,
                               compact=limits.at > 0 and not draft, rateable=temporary is False)
         if body.get("stream") is True:
             return _chunks(answer)
@@ -1547,17 +1467,16 @@ class Pipe:
         return (agent_list[0] if agent_list else pending) + reads + reference
 
     @staticmethod
-    def _verdict(final: dict[str, Any], images_on: bool, research: bool, earlier_dropped: bool,
-                 trimmed: bool) -> str:
+    def _verdict(final: dict[str, Any], images_on: bool, earlier_dropped: bool, trimmed: bool) -> str:
         omitted = final.get("message_omitted_chars")
         shortened = type(omitted) is int and omitted > 0
         read_failed = images_on and final.get("image_read_failed") is True
         # The agent had no room for older messages (docs/agent.md#chat-auto-compact).
         left_out = final.get("turns_omitted")
         trimmed = trimmed or (type(left_out) is int and left_out > 0)
-        readings = _readings_note(final)
+        readings, searches = _readings_note(final), _research_note(final)
         return ((f"{SAME_CODE} · " if final.get("same_code") is True else "") + _status_text(final)
-                + (f" · {_research_note(final)}" if research else "")
+                + (f" · {searches}" if searches else "")
                 + (f" · {SHORTENED}" if shortened else "")
                 + (f" · {IMAGE_READ_FAILED}" if read_failed else "")
                 + (f" · {EARLIER_IMAGE}" if earlier_dropped else "")
@@ -1568,7 +1487,6 @@ class Pipe:
                       trimmed: bool = False, *, earlier_dropped: bool = False,
                       images_on: bool = False,
                       audit: dict[str, str] | None = None,
-                      research: bool = False, tools: bool = False,
                       draft: bool = False, user: object = None,
                       compact: bool = False, rateable: bool = False) -> AsyncIterator[str]:
         async def event(payload: dict[str, Any]) -> None:
@@ -1587,9 +1505,9 @@ class Pipe:
             await event({"type": "status", "data": {"description": text, "done": done}})
 
         async def step(text: str) -> None:
-            # The Pipe's own first status already states the first step: a progress frame
-            # that would repeat the status on show is not shown twice.
-            if text != last_status:
+            # The Pipe's own first status already states the first step: neither it nor the status
+            # on show is shown twice.
+            if text not in (last_status, PROGRESS.format(step=1, text=WORKING)):
                 await status(text, False)
 
         shown = _CitationsFilter()
@@ -1600,11 +1518,9 @@ class Pipe:
                 await status(TRIMMED, False)
             if earlier_dropped:
                 await status(EARLIER_IMAGE, False)
-            # The tool-research entry numbers its steps (the agent's progress frames): its
-            # first status, shown before the request, is the first step's.
             # A state of play searches nothing: no first status.
             if not draft:
-                await status(PROGRESS.format(step=1, text=WORKING) if tools else WORKING, False)
+                await status(WORKING, False)
             final: dict[str, Any] = {}
             end: float | None = None  # when the turn's time is over; set for the second call
             while True:
@@ -1631,12 +1547,12 @@ class Pipe:
                             raise _Failure(_envelope_text(raw[:ERROR_BODY_MAX_BYTES]), incomplete=False)
                         lines = response.aiter_lines()
                         async for delta in _deltas(lines if end is None else _within(lines, end), final,
-                                                   agent_list, step if tools else None,
+                                                   agent_list, step,
                                                    added if compact else None, steps):
                             if delta is SUMMARISING:
                                 # The answer is complete: all of it, its sources and its verdict are shown
                                 # before the wait, so stopping that loses the summary alone.
-                                verdict = self._verdict(final, images_on, research, earlier_dropped, trimmed)
+                                verdict = self._verdict(final, images_on, earlier_dropped, trimmed)
                                 yield shown.close() + self._ending(final, agent_list, images_on, shown, rateable)
                                 for source in _source_events(final):
                                     await event(source)
@@ -1648,7 +1564,7 @@ class Pipe:
                     # Once, with nothing shown, and while the second call has as long as the first took.
                     if (end is not None or shown.emitted or final
                             or time.monotonic() - started > turn_s / 2
-                            or not _may_run_twice(lost, steps, request, tools)):
+                            or not _may_run_twice(lost, steps, request)):
                         raise
                 end = started + turn_s
                 shown = _CitationsFilter()  # an undecided line of the lost call is not text of this one
@@ -1667,7 +1583,7 @@ class Pipe:
                 yield text
             for source in _source_events(final):
                 await event(source)
-            await status(self._verdict(final, images_on, research, earlier_dropped, trimmed), True)
+            await status(self._verdict(final, images_on, earlier_dropped, trimmed), True)
         except _Failure as failure:
             if verdict is not None:
                 # Only the summary was lost: the answer is on show with its verdict.

@@ -12,8 +12,7 @@ Commands:
   dex-config STATE HASHES        print the Dex config (HASHES: one bcrypt hash per USERS line)
   login STATE USER               sign in; print role, groups and visible models
   api-key STATE                  admin: create an API key into STATE/admin-api-key (mode 600)
-  access STATE                   admin: create the groups, grant each Rosetta model (answer depth) to them
-  access-tools STATE             admin: grant the tool-research entry to the same groups
+  access STATE                   admin: create the groups, grant each Rosetta model (answer level) to them
   smoke STATE                    both users: sign in, models, one docs question, blocked paths
   health STATE                   Open WebUI /health through the router and Dex discovery
 
@@ -48,15 +47,13 @@ USERS = {
 }
 EMAIL_DOMAIN = "trial.test"
 DOCS_FUNCTION = "mainframe_rag_docs"  # provision_pipe.py PIPE_ID
-# docs_pipe.py DEPTHS as Open WebUI v0.13.4 models `<Function id>.<entry id>`; the first is default.
+# docs_pipe.py ENTRIES as Open WebUI v0.13.4 models `<Function id>.<entry id>`, in the picker's order.
 DOCS_MODELS = (
-    (f"{DOCS_FUNCTION}.standard", "Rosetta"),
-    (f"{DOCS_FUNCTION}.quick", "Rosetta \N{EN DASH} quick"),
-    (f"{DOCS_FUNCTION}.thorough", "Rosetta \N{EN DASH} thorough"),
+    (f"{DOCS_FUNCTION}.quick", "Rosetta \N{EN DASH} Low"),
+    (f"{DOCS_FUNCTION}.standard", "Rosetta \N{EN DASH} Medium"),
+    (f"{DOCS_FUNCTION}.thorough", "Rosetta \N{EN DASH} High"),
 )
-DOCS_MODEL = DOCS_MODELS[0][0]
-# docs_pipe.py TOOL_RESEARCH: listed last, and only while the deployment has tool research on.
-TOOL_RESEARCH_MODEL = (f"{DOCS_FUNCTION}.tool_research", "Rosetta \N{EN DASH} tool research")
+DOCS_MODEL = f"{DOCS_FUNCTION}.standard"  # the chart's DEFAULT_MODELS
 DOCS_GROUPS = ("internal-team", "docs-readers")
 # The site acceptance list (docs/deploy.md, allow-list proxy): each must be 403
 # "denied" from the proxy sidecar. The null-byte form is sent percent-encoded.
@@ -473,25 +470,6 @@ def cmd_access(state: str) -> None:
         sys.exit(1)
 
 
-def cmd_access_tools(state: str) -> None:
-    """docs/deploy.md, tool-directed research: the entry is granted to the docs groups like the others."""
-    s = Session(state)
-    if not s.login(ADMIN).get("signed_in"):
-        raise SystemExit("admin sign-in failed")
-    ids = s.group_ids()
-    missing = [g for g in DOCS_GROUPS if not ids.get(g)]
-    if missing:
-        out({"missing": missing})
-        sys.exit(1)
-    grants = [{"principal_type": "group", "principal_id": ids[g], "permission": "read"} for g in DOCS_GROUPS]
-    model, name = TOOL_RESEARCH_MODEL
-    status = s.api(ADMIN, "POST", "/api/v1/models/model/access/update",
-                   {"id": model, "name": name, "access_grants": grants})[0]
-    out({"groups": sorted(DOCS_GROUPS), "tool_research_access_update": status})
-    if status != 200:
-        sys.exit(1)
-
-
 def smoke_blocked(results, allowed_control: int) -> tuple[dict[str, str], bool]:
     """Judge the blocked paths with checks.py's rules: 403 `denied` or nginx's 400 for a NUL byte, and the
     control path 200. Via the router stand-in a 400 proves only that an nginx hop refused."""
@@ -559,7 +537,7 @@ def main(argv: list[str]) -> int:
         return 2
     command, state, rest = argv[0], argv[1], argv[2:]
     handlers: dict[str, Any] = {"secrets": cmd_secrets, "users": cmd_users, "dex-config": cmd_dex_config, "login": cmd_login,
-                "api-key": cmd_api_key,  "access": cmd_access, "access-tools": cmd_access_tools, "smoke": cmd_smoke,
+                "api-key": cmd_api_key,  "access": cmd_access, "smoke": cmd_smoke,
                 "health": cmd_health}
     if command not in handlers:
         print(__doc__, file=sys.stderr)

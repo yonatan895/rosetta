@@ -1392,7 +1392,9 @@ def test_a_models_file_that_is_not_plain_settings_is_refused(tmp_path, line, say
 @pytest.mark.parametrize(("text", "says"), [
     ("", "the file is empty"),
     ("models: {}\n", "line 1: models must map each model's id to its settings"),
-    ("models: {a: {model: m, window: 4096}}\nsite: {}\n", "line 1: the file must hold one field, models"),
+    ("models: {a: {model: m, window: 4096}}\nsite: {}\n", "line 1: the file must hold models and may hold levels, and nothing else"),
+    ("models: {a: {model: m, window: 4096}}\nlevels: {low: {model: b}}\n",
+     "line 2: levels.low.model must be the id of a served model of the models file"),
     ("models: {../a: {model: m, window: 4096}}\n", "line 1: a model's id must be 1 to 32 of a-z 0-9 and -"),
     ("models: {a: {model: m}}\n", "line 1: models.a must set window"),
     (b"models: \xff\n", "not UTF-8 text"),
@@ -1517,7 +1519,7 @@ def test_every_field_of_the_models_file_is_one_model_setting(tmp_path):
     # to its default: the values and the types are the registry's.
     text = re.sub(r"(?m)^    # ", "    ", (REPO / "models.yaml.example").read_text(encoding="utf-8"))
     without = re.findall(r"(?m)^ +\w+:   # ([A-Z_]+)", text)
-    models = models_file.load(re.sub(r"(?m)^ +\w+:   # .*\n", "", text), schema)
+    models, levels = models_file.load(re.sub(r"(?m)^ +\w+:   # .*\n", "", text), schema)
     assert {name: model.settings.get("LLM_MAX_MODEL_LEN") for name, model in models.items()} == {
         "large": "1048576", "small": "262144"}
     for model in models.values():
@@ -1525,4 +1527,4 @@ def test_every_field_of_the_models_file_is_one_model_setting(tmp_path):
         assert {key: value for key, value in model.settings.items() if key != "LLM_MAX_MODEL_LEN"
                 and value != tunables.shown(OPERATOR_KEYS_BY_NAME[key].default)} == {
             "LLM_MODEL_REASONING": "model-name-in-the-gateway", "LLM_EXTRA_BODY": "{}"}
-    assert list(yaml.safe_load(text)["models"]) == ["large", "small"]
+    assert list(yaml.safe_load(text)["models"]) == ["large", "small"] and levels is None

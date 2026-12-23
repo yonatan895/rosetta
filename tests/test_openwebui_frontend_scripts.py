@@ -64,6 +64,8 @@ class FakeOpenWebUI:
         self.status_override: int | None = None
         self.absent_status = 401
         self.functions_disabled = False  # ENABLE_FUNCTIONS=false: both listings are []
+        self.models: dict[str, dict] = {}  # the rows of the model table
+        self.models_status: int | None = None
 
 
 def _server(state, key_file, cert_file):
@@ -101,6 +103,17 @@ def _server(state, key_file, cert_file):
                 fn = state.functions.get(self.path[len(prefix):])
                 return self._reply(200, fn) if fn else self._reply(state.absent_status,
                                                                     {"detail": "not found"})
+            if self.path.startswith("/api/v1/models/"):
+                if state.models_status:
+                    return self._reply(state.models_status, {"detail": "UPSTREAM-SECRET-TEXT"})
+                if (method, self.path) == ("GET", "/api/v1/models/base"):
+                    return self._reply(200, [row for row in state.models.values() if not row["base_model_id"]])
+                if (method, self.path) == ("POST", "/api/v1/models/model/update"):
+                    # Fields left out of the form (grants, is_active) stay as they are.
+                    state.models[body["id"]].update(body)
+                    return self._reply(200, state.models[body["id"]])
+                if (method, self.path) == ("POST", "/api/v1/models/model/delete"):
+                    return self._reply(200, state.models.pop(body["id"], None) is not None)
             if method == "POST" and self.path == "/api/v1/functions/create":
                 if body["id"] in state.functions:
                     return self._reply(400, {"detail": "id taken"})
@@ -292,6 +305,41 @@ def test_installer_main_reads_the_key_from_stdin_only(owui, capsys, monkeypatch)
     out = capsys.readouterr().out
     assert out == f"docs Pipe installed: Function mainframe_rag_docs active, sha256 {PIPE_SHA}\n"
     assert KEY not in out and PIPE not in out
+
+
+def _row(entry, name, base=None, active=True, **meta):
+    return {"id": f"mainframe_rag_docs.{entry}", "base_model_id": base, "name": name, "meta": meta,
+            "params": {"temperature": 0}, "access_grants": [{"principal_id": "g1"}], "is_active": active}
+
+
+def test_installer_brings_the_model_rows_of_an_earlier_release_to_the_three_entries(owui):
+    """A row's name replaces the entry's, so the old names would stay in the picker for ever. What
+    an admin wrote, switched off or granted stays; the rows of entries that are gone go."""
+    state, client, _ = owui
+    team = {**_row("x", "Team", base="gateway-model"), "id": "team-assistant"}
+    other = {**_row("x", "Other"), "id": "team.gateway-model"}
+    for row in (_row("quick", "Rosetta – quick", hidden=True), _row("standard", "Our manuals", description="Ask here."),
+                _row("thorough", "mainframe_rag_docs.thorough", active=False), _row("tool_research", "Rosetta – tool research"),
+                _row("model_big_research", "Rosetta – Big – research"), team, other):
+        state.models[row["id"]] = row
+    lines = provision.provision(client, PIPE, PIPE_SHA)
+    assert lines[1:] == [
+        "model entry mainframe_rag_docs.quick updated", "model entry mainframe_rag_docs.thorough updated",
+        "model entry mainframe_rag_docs.model_big_research removed with its grants: no longer in the model picker",
+        "model entry mainframe_rag_docs.tool_research removed with its grants: no longer in the model picker"]
+    assert list(state.models.values()) == [
+        _row("quick", "Rosetta – Low", hidden=True, description="Short answers to simple questions."),
+        _row("standard", "Our manuals", description="Ask here."),
+        _row("thorough", "Rosetta – High", active=False, description="For hard questions. Takes longer."), team, other]
+    assert provision.provision(client, PIPE, PIPE_SHA)[1:] == []
+
+
+def test_installer_that_cannot_read_the_model_rows_still_installs_the_pipe(owui):
+    state, client, _ = owui
+    state.models_status = 500
+    assert provision.provision(client, PIPE, PIPE_SHA) == [
+        f"docs Pipe installed: Function mainframe_rag_docs active, sha256 {PIPE_SHA}",
+        "model entries not checked (HTTP 500): the next airgap:deploy tries again"]
 
 
 # ------------------------------------------------- rating Action

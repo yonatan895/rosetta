@@ -305,6 +305,9 @@ class Settings(BaseSettings):
     # The served models after the first, as the deployment renders them from that file
     # (agent/served_models.py reads it); empty: the settings above are the only model's.
     llm_models: str = ""
+    # What the answer levels low, medium and high mean: the models file's `levels` block as JSON
+    # (rosetta/levels.py reads it); empty: its defaults.
+    llm_levels: str = ""
     # Reasoning gateway key; unset keeps the keyless shape. Never logged.
     llm_api_key: str | None = None
     # A user's reasoning-model calls carry the caller's own or a department's key instead of

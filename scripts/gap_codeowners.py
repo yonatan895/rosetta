@@ -97,7 +97,7 @@ SIGNING_CLOSURE = (
     'scripts/tools/oc-pin.txt', 'scripts/tools/oras-pin.txt', 'scripts/tools/oras-windows-pin.txt',
     'scripts/tools/task-artifact.sh', 'scripts/tools/task-pin.txt',
     'src/rosetta/gateways/config_file.py', 'src/rosetta/gateways/smf_templates.json', 'src/rosetta/gateways/splunk_file.py',
-    'src/rosetta/site_map.py',
+    'src/rosetta/levels.py', 'src/rosetta/site_map.py',
 )
 # Same-name package or module forms in the closure's sys.path dirs could load instead of the
 # reviewed code, so each is protected, present or not (derived by tests/helpers_signing_closure.py).

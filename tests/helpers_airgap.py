@@ -105,6 +105,8 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
         (tmp_path / "src" / "rosetta" / "eval").mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / "src" / "rosetta" / "eval" / "site_arms.py",
                     tmp_path / "src" / "rosetta" / "eval" / "site_arms.py")
+        # models_file.py loads the rule of the answer levels so.
+        shutil.copy(REPO / "src" / "rosetta" / "levels.py", tmp_path / "src" / "rosetta" / "levels.py")
         # model_config.py runs the Splunk gateway's own rules for its file and reads its site field-name rule.
         (tmp_path / "src" / "rosetta" / "gateways").mkdir(parents=True, exist_ok=True)
         for name in ("config_file.py", "splunk_file.py", "smf_templates.json"):
