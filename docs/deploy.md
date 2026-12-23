@@ -635,8 +635,15 @@ Compatibility and lifecycle decisions:
     bearer-protected `/metrics`; the suggested alert
     (`time() - rag_feedback_purge_last_success_timestamp_seconds > 2 * 86400`)
     is platform-owned and not shipped.
+    <a id="feedback-notice"></a>
+  - **Users are told.** While the store is on, Open WebUI shows a notice that questions, answers and ratings are saved and
+    read by the project team, for how long, and not to paste passwords (`rosetta.conversationNotice`, one more entry of
+    `WEBUI_BANNERS`). It says whether [live and failed turns](#feedback-live-and-failed) are kept. A user can dismiss it; it returns
+    when a number of days or that key changes. Switching the store off and deploying restarts Open WebUI without it; an open page
+    shows it until it is reloaded. Every record and comment is also
+    [screened for passwords](agent.md#saved-text-screening) before it is stored; there is no key for either.
     <a id="feedback-live-and-failed"></a>
-  - **Live and failed turns (proposed, default off).** `FEEDBACK_LIVE_AND_FAILED_ENABLED=true` in `airgap.env`, a
+  - **Live and failed turns (default off).** `FEEDBACK_LIVE_AND_FAILED_ENABLED=true` in `airgap.env`, a
     [site tunable](#site-tunables) of the agent, also keeps answers that used z/OS, Splunk or GitLab, with
     the list of reads, and questions that ended in an error
     ([what is stored](agent.md#live-and-failed-turns)). Without `FEEDBACK_ENABLED=true` it is refused by validate, the mapper
@@ -644,8 +651,7 @@ Compatibility and lifecycle decisions:
     - *Before turning it on:* these answers can quote live system data. Whoever may `exec` into the store's pod or read its
       volume, snapshots and backups can read them, so check who that is
       (`oc adm policy who-can create pods/exec -n "$NAMESPACE"`).
-    - *Users are told:* the same switch makes Open WebUI show a notice that conversations are saved and read, for how long, and not to paste
-      passwords. A user can dismiss it; it returns when a number of days changes.
+    - *Users are told:* with the key on, the [notice](#feedback-notice) says that these are kept too, and for how long.
     - *Window:* 90 days, or `FEEDBACK_RETENTION_DAYS` when that is shorter; also after the key is turned off.
     - *Going back to a release without the key:* it opens the store and treats these records as ordinary ones, kept for the general
       window, exported and counted. Set `FEEDBACK_RETENTION_DAYS=90` or less while on it, and give

@@ -405,8 +405,18 @@ retention: [observability](observability.md#data-tiers).
     answer was generated at, the model identities, the extraction-rules version
     and the release (`IMAGE_SHA`);
   - the agent's finalize time, from which retention counts.
+<a id="saved-text-screening"></a>
+- **Passwords are screened out of every record and rating comment** (ADR-0005). The question, answer, script and
+  read targets, and the comment, pass the gateways', the z/OS bridge's and the chat summary's credential screens in the
+  client's own task, off the answer path (`feedback/screen.py`). The stored copy only is changed, a manual's own `PASSWORD(...)`
+  example included. A password that nothing announces, such as one after a user name or alone on a line, is not found.
+  - A text that cannot be screened is not sent: a record is counted `failed`, a rating is answered `feedback_unavailable`.
+  - A regular expression holds every running turn until it has read its text. So a text over 16,000 characters is first
+    screened in slices, and refused once they took 0.25 s of processor time (`ScreenTooSlow` in the log). An ordinary answer of
+    500,000 characters passes; the same length of nothing but secret words, which held the turns for 2.3 s, now holds them
+    for 0.08 s and is not stored.
 <a id="live-and-failed-turns"></a>
-- **Live and failed turns** (ADR-0005, proposed amendment of 2026-12-23). With
+- **Live and failed turns** (ADR-0005). With
   `FEEDBACK_LIVE_AND_FAILED_ENABLED` off, the default, a turn that read z/OS, Splunk or GitLab, a later turn of
   its chat, and a turn that ended in an error leave no record. With it on:
   - *Live turn:* an ordinary record whose telemetry also holds `record_class: "live"`, `earlier_read` (the chat held a
@@ -418,9 +428,6 @@ retention: [observability](observability.md#data-tiers).
     under, `internal` for an unforeseen fault), `elapsed_ms` and `reads`. The part a stream had sent is not kept. Not recorded:
     a turn whose user stopped it or left, and a request refused before the turn was formed (a refused body, `overloaded`, a corpus
     that is not servable). `_RequestSpan.end` is the one place that hands it over.
-  - *Passwords:* every record and rating comment, ordinary ones too, passes the gateways', the z/OS bridge's and the
-    chat summary's credential screens in the client's own task, off the answer path (`feedback/screen.py`). A text that cannot be
-    screened is not sent (`failed`). A password that nothing announces, such as one after a user name or alone on a line, is not found.
   - *Window:* the service purges marked records after 90 days, or after `FEEDBACK_RETENTION_DAYS` when that is shorter, whatever the
     key says now. Schema and export format are unchanged.
   - The rules on temporary and unstated chats below hold for both. State-of-play turns are never recorded.
@@ -1899,7 +1906,7 @@ readers:
 | `otel_exporter_otlp_endpoint` / `otel_sample_ratio` / `otel_export_queue_size` / `otel_export_timeout_ms` | unset = tracing off / 1.0 / 2048 / 5000 | tracing setup |
 | `metrics_enabled` | `false` = /metrics 404s | Prometheus exposition for UWM scrapes |
 | `feedback_enabled` / `feedback_url` / `feedback_api_key` | `false` / unset / unset (enabled requires both) | answer records and ratings; the key is a Secret reference, never logged |
-| `feedback_live_and_failed_enabled` | `false` (true requires `feedback_enabled`) | the store also keeps [live and failed turns](#live-and-failed-turns), and every record is screened for passwords first |
+| `feedback_live_and_failed_enabled` | `false` (true requires `feedback_enabled`) | the store also keeps [live and failed turns](#live-and-failed-turns) |
 | `feedback_queue_size` / `feedback_timeout_s` / `feedback_drain_timeout_s` | 256 / 2.0 / 2.0 | bounded record queue (full = dropped and counted); service call timeout; shutdown drain bound |
 | `feedback_store_path` / `feedback_service_token` / `feedback_retention_days` | `/data/feedback.sqlite3` / unset / 180 | feedback service process only (ADR-0005); the token is a Secret reference, never logged |
 | `feedback_purge_first_delay_s` / `feedback_purge_interval_s` | 30 / 86400 | feedback service only: first scheduled purge after start, then every interval (60 s to 7 days); the 60/300/900 s then hourly retry ladder is a code constant |

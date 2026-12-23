@@ -1725,6 +1725,16 @@ def test_a_target_off_the_allowlist_is_denied_with_no_content_and_says_so():
         assert not checks.check_zos_denied(_denied(**bad), ZOS_DENIED).ok, bad
 
 
+def test_a_live_turn_is_expected_to_be_suppressed_only_while_the_agent_keeps_none():
+    key = "FEEDBACK_LIVE_AND_FAILED_ENABLED"
+    for env, kept in (([{"name": key, "value": "true"}], True), ([{"name": key, "value": "false"}], False), ([], False)):
+        assert checks.keeps_live_turns(env) is kept
+        for suppressed in (True, None):
+            fits = suppressed is (None if kept else True)
+            assert checks.check_zos_read(_zos_turn(feedback_suppressed=suppressed), ZOS_TARGET, 149, kept=kept).ok is fits
+            assert checks.check_zos_denied(_denied(feedback_suppressed=suppressed), ZOS_DENIED, kept=kept).ok is fits
+
+
 def _ordinary(**over):
     turn = _zos_turn(first_line="", marker_in_content=False, zos_observation=None, feedback_suppressed=None)
     return {**turn, **over}

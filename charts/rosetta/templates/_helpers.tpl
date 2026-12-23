@@ -97,21 +97,27 @@ true
 {{- end -}}
 
 {{/*
-What Open WebUI's users are told while the feedback store also keeps live and failed turns
-(ADR-0005, proposed): a JSON list of one banner, else an empty one. The days are the store's own:
-its general window, and at most 90 for those turns (LIVE_AND_FAILED_DAYS in feedback/store.py).
-The browser remembers a dismissal by id, so a changed window shows it again.
+What Open WebUI's users are told while the feedback store is on (ADR-0005): a JSON list of one
+banner, else an empty one. The days are the store's own: its general window, and at most 90 for live
+and failed turns (LIVE_AND_FAILED_DAYS in feedback/store.py), which it names as kept only while they
+are. The browser remembers a dismissal by id, so another window or that switch shows it again.
 */}}
 {{- define "rosetta.conversationNotice" -}}
 {{- $banners := list -}}
-{{- if and .Values.feedback.enabled (eq (toString (dig "agent" "FEEDBACK_LIVE_AND_FAILED_ENABLED" false (.Values.tunables | default dict))) "true") -}}
+{{- if .Values.feedback.enabled -}}
 {{- $days := int .Values.feedback.retentionDays -}}
+{{- $span := ternary "1 day" (printf "%d days" $days) (eq $days 1) -}}
+{{- $id := printf "rosetta-conversations-kept-%d" $days -}}
+{{- $kept := printf ", for %s. This does not include answers that used z/OS, Splunk or GitLab, or questions that got an error." $span -}}
+{{- if eq (toString (dig "agent" "FEEDBACK_LIVE_AND_FAILED_ENABLED" false (.Values.tunables | default dict))) "true" -}}
 {{- $own := min 90 $days -}}
-{{- $kept := printf ", for %d days. This includes answers that used z/OS, Splunk or GitLab, and questions that got an error." $days -}}
+{{- $id = printf "%s-%d" $id $own -}}
+{{- $kept = printf ", for %s. This includes answers that used z/OS, Splunk or GitLab, and questions that got an error." $span -}}
 {{- if gt $days $own -}}
-{{- $kept = printf ": for %d days, or %d days when z/OS, Splunk or GitLab was used or an error came instead of an answer." $days $own -}}
+{{- $kept = printf ": for %s, or %d days when z/OS, Splunk or GitLab was used or an error came instead of an answer." $span $own -}}
 {{- end -}}
-{{- $banners = list (dict "id" (printf "rosetta-conversations-kept-%d-%d" $days $own) "type" "info" "content" (printf "Your questions, the answers and your ratings are saved and read by the project team to improve the assistant%s Temporary chats are not saved. Do not paste passwords." $kept) "dismissible" true "timestamp" 1798000000) -}}
+{{- end -}}
+{{- $banners = list (dict "id" $id "type" "info" "content" (printf "Your questions, the answers and your ratings are saved and read by the project team to improve the assistant%s Temporary chats are not saved. Do not paste passwords." $kept) "dismissible" true "timestamp" 1798000000) -}}
 {{- end -}}
 {{- $banners | toJson -}}
 {{- end -}}

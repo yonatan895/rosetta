@@ -353,10 +353,11 @@ _PASTED = "PASSWORD=Zq7xSECRET1\nLOGON OPER01/Zq7xSECRET2\nALTUSER OPER01 PASSWO
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("on", [False, True])
-async def test_text_is_screened_for_passwords_before_it_leaves_only_with_the_key(monkeypatch, on):
-    """ADR-0005: every record and comment, while live and failed turns are kept; a text that cannot be
-    screened is not sent. With the key off the request is as before."""
+@pytest.mark.parametrize("too_much", [None, "pwd." * 125_000])
+async def test_every_text_is_screened_for_passwords_before_it_leaves(monkeypatch, too_much):
+    """ADR-0005: every record and comment, whether live and failed turns are kept or not. A text that
+    cannot be screened, or whose screening would hold up the running turns (here some seconds in one
+    regular expression), is counted and not sent, and the next record is."""
     outcomes, sent = [], []
     monkeypatch.setattr("rosetta.feedback.client.record_feedback_record", outcomes.append)
 
@@ -368,21 +369,24 @@ async def test_text_is_screened_for_passwords_before_it_leaves_only_with_the_key
                           citations=[_CITE], telemetry={"n": 1, "reads": json.dumps(
                               [{"source": "gitlab", "target": "file=password=Zq7xSECRET5"}, {"target": None}])})
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
-        client = FeedbackClient(_settings(feedback_live_and_failed_enabled=on), client=http)
+        client = FeedbackClient(_settings(), client=http)
         client.start()
-        client.submit(record)
-        await asyncio.wait_for(client._queue.join(), 10)
-        assert await client.rate(Rating(request_id=RID, rating="bad", comment=_PASTED)) == "ok"
-        if on:
-            assert "SECRET" not in json.dumps(sent)
-            assert [read["target"] is None for read in json.loads(sent[0]["telemetry"]["reads"])] == [False, True]
-            assert sent[0]["query"].count("\n") == _PASTED.count("\n") and sent[0]["citations"] == [_CITE]
-            monkeypatch.setattr("rosetta.feedback.screen.screened", MagicMock(side_effect=RecursionError))
-            client.submit(record)
-            await asyncio.wait_for(client._queue.join(), 10)
-            assert (len(sent), outcomes) == (2, ["recorded", "failed"])
+        if too_much is None:
+            with monkeypatch.context() as broken:
+                broken.setattr("rosetta.feedback.screen.screened", MagicMock(side_effect=RecursionError))
+                client.submit(record)
+                await asyncio.wait_for(client._queue.join(), 10)
         else:
-            assert sent[0] == record.model_dump() and sent[1]["comment"] == _PASTED
+            client.submit(record.model_copy(update={"answer": too_much}))
+        client.submit(record.model_copy(update={"script": "//STEP1 EXEC PGM=IEFBR14\n" * 4000}))
+        client.submit(record)
+        await asyncio.wait_for(client._queue.join(), 20)
+        assert outcomes == ["failed", "recorded", "recorded"]
+        assert sent[0]["script"] == "//STEP1 EXEC PGM=IEFBR14\n" * 4000
+        assert await client.rate(Rating(request_id=RID, rating="bad", comment=_PASTED)) == "ok"
+        assert "SECRET" not in json.dumps(sent)
+        assert [read["target"] is None for read in json.loads(sent[1]["telemetry"]["reads"])] == [False, True]
+        assert sent[1]["query"].count("\n") == _PASTED.count("\n") and sent[1]["citations"] == [_CITE]
         await client.aclose()
 
 

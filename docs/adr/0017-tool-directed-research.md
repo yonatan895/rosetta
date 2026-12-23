@@ -645,8 +645,7 @@
      chat history may then hold Splunk and GitLab output as well as z/OS
      text, under ADR-0007 S1 to S4; the site owner's confirmation that this
      is covered (ADR-0010 go-live item 6) is required before a tool is on.
-     *Amendment (proposed 2026-12-23; as built, off by default, awaiting the maintainer's
-     decision):* with `FEEDBACK_LIVE_AND_FAILED_ENABLED` such a turn writes an answer
+     *Amendment (accepted 2026-12-23; off by default):* with `FEEDBACK_LIVE_AND_FAILED_ENABLED` such a turn writes an answer
      record as ADR-0005 allows, with the source, tool, target, outcome, time and size of
      each read and none of its content, and shows its answer reference; this holds for a
      tier's turns too (T7). G5, C9 and C16b read accordingly: the store may hold the answer

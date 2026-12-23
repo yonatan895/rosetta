@@ -428,8 +428,7 @@
      (preserving ADR-0011). The pilot improvement loop relies on content-free
      structured telemetry plus human-distilled synthetic repro fixtures from
      30-day Open WebUI chats.
-     *Amendment (proposed 2026-12-23; as built, off by default, awaiting the maintainer's
-     decision):* with `FEEDBACK_LIVE_AND_FAILED_ENABLED` the suppression above ends for
+     *Amendment (accepted 2026-12-23; off by default):* with `FEEDBACK_LIVE_AND_FAILED_ENABLED` the suppression above ends for
      ordinary, research and tool-research turns: the answer written from a reading is an
      [ADR-0005](0005-answer-feedback-data-boundary.md) record with its own window, screening
      and export rule, and the turn shows its answer reference. The observation itself still

@@ -40,8 +40,8 @@
   *(Amendment, [ADR-0017](0017-tool-directed-research.md) C9: Docs-model chats
   may also hold Splunk and GitLab observations; answer records are suppressed
   for them.)*
-  *(Amendment, proposed 2026-12-23; as built, off by default, awaiting the maintainer's
-  decision: with `FEEDBACK_LIVE_AND_FAILED_ENABLED` the store also holds answers of turns
+  *(Amendment, accepted 2026-12-23; off by default: with
+  `FEEDBACK_LIVE_AND_FAILED_ENABLED` the store also holds answers of turns
   that read z/OS, Splunk or GitLab, answers in chats that hold such a reading, and turns
   that ended in an error. See "Live and failed turns" below.)*
 - **Consequences / rules:**
@@ -143,8 +143,7 @@
   blocked at the proxy). The Action writes nothing to Open WebUI's database.
   Rater attribution stays deferred (D5): the agent port cannot prove a
   user identity that Open WebUI asserts, so neither route accepts one.
-- **Amends (proposed 2026-12-23; as built, off by default, awaiting the maintainer's
-  decision): live and failed turns.** With `FEEDBACK_LIVE_AND_FAILED_ENABLED` (default off,
+- **Amends (accepted 2026-12-23; off by default): live and failed turns.** With `FEEDBACK_LIVE_AND_FAILED_ENABLED` (default off,
   needs `FEEDBACK_ENABLED`) the agent also records, on the same route and under the same
   best-effort rule:
   - *Live turns:* finished answers of a turn that read z/OS, Splunk or GitLab, or whose
@@ -173,3 +172,17 @@
   *Users are told* by a notice in Open WebUI while the key is on.
   With the key off nothing here applies, and the suppression rules of ADR-0012 D6 and
   ADR-0017 D4 stand as written.
+- **Amends (accepted 2026-12-23): every saved text is screened, and users are always told.**
+  Two rules of the amendment above hold whenever the feedback store is on, with or without
+  `FEEDBACK_LIVE_AND_FAILED_ENABLED`:
+  - *Screening:* the question, answer and script of every record, and every rating comment,
+    pass the credential screens before they leave the agent. A text that cannot be screened,
+    or whose screening would hold up the running turns, is not stored; a record lost so is
+    counted. Citations are the manuals' own and are not screened. The stored copy can
+    therefore differ from what the user saw: a manual's own example of a password operand is
+    blanked too.
+  - *Notice:* Open WebUI tells its users that their questions, the answers and their ratings
+    are saved and read, by whom and for how long, and not to paste passwords. It names live
+    and failed turns as kept only while they are, and it goes when the store is switched off.
+
+  Records stored before are not screened; they expire with the window.

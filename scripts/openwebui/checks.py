@@ -934,9 +934,15 @@ def _zos_turn_detail(turn: dict) -> dict:
             "marker_in_content": turn.get("marker_in_content")}
 
 
-def check_zos_read(turn: dict, target: str, fixture_bytes: int) -> Verdict:
+def keeps_live_turns(agent_env: list[dict]) -> bool:
+    """Whether the agent's feedback store keeps live turns too: they then carry no `feedback_suppressed`."""
+    return any(e.get("name") == "FEEDBACK_LIVE_AND_FAILED_ENABLED" and e.get("value") == "true" for e in agent_env)
+
+
+def check_zos_read(turn: dict, target: str, fixture_bytes: int, *, kept: bool = False) -> Verdict:
     """An allowlisted member read: first line cites it (marker, outcome complete), the observation carries
-    exactly the fixture's bytes, the turn stays out of feedback, and the manuals answer is cited."""
+    exactly the fixture's bytes, the turn stays out of feedback unless live turns are KEPT, and the
+    manuals answer is cited."""
     obs = turn.get("zos_observation") or {}
     first = str(turn.get("first_line") or "")
     notice_ok = (first.startswith(f"{ZOS_MARKER} {target}: read from z/OS, acquired_at ")
@@ -944,11 +950,11 @@ def check_zos_read(turn: dict, target: str, fixture_bytes: int) -> Verdict:
     ok = (_zos_turn_ok(turn) and notice_ok and turn.get("marker_in_content") is True
           and obs.get("target") == target and obs.get("outcome") == "complete" and obs.get("code") is None
           and obs.get("truncated") is False and bool(obs.get("acquired_at")) and obs.get("bytes") == fixture_bytes
-          and turn.get("feedback_suppressed") is True)
+          and turn.get("feedback_suppressed") is (None if kept else True))
     return _v("zos-read-complete", ok, notice_ok=notice_ok, expected_bytes=fixture_bytes, **_zos_turn_detail(turn))
 
 
-def check_zos_denied(turn: dict, target: str) -> Verdict:
+def check_zos_denied(turn: dict, target: str, *, kept: bool = False) -> Verdict:
     """A member outside the allowlist: outcome denied in the fixed line and the observation (0 bytes),
     no observation marker or member text, and the manuals answer still served."""
     obs = turn.get("zos_observation") or {}
@@ -957,7 +963,8 @@ def check_zos_denied(turn: dict, target: str) -> Verdict:
                  and first.endswith(f", outcome: denied (denied): {ZOS_DENIED_TEXT}"))
     ok = (_zos_turn_ok(turn) and notice_ok and turn.get("marker_in_content") is False
           and not turn.get("fixture_seen") and obs.get("target") == target and obs.get("outcome") == "denied"
-          and obs.get("code") == "denied" and obs.get("bytes") == 0 and turn.get("feedback_suppressed") is True)
+          and obs.get("code") == "denied" and obs.get("bytes") == 0
+          and turn.get("feedback_suppressed") is (None if kept else True))
     return _v("zos-read-denied", ok, notice_ok=notice_ok, fixture_seen=len(turn.get("fixture_seen") or []),
               **_zos_turn_detail(turn))
 

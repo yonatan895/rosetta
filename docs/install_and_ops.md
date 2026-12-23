@@ -861,6 +861,7 @@ Rules, lifecycle and limits: [deploy.md](deploy.md#feedback-service).
    `airgap:validate` and `airgap:deploy`. Validation refuses a missing Secret
    name or key, a malformed size or retention, and `AGENT_NETWORK_POLICY=false`
    before anything changes. The deploy waits for `statefulset/rag-feedback`.
+   Open WebUI restarts with a [notice](deploy.md#feedback-notice) that text is saved and read.
 3. Check: `oc -n "$NAMESPACE" get statefulset,pvc,networkpolicy rag-feedback
    rag-feedback-data rag-feedback-ingress`; the pod is Ready; rate an answer in
    Open WebUI and confirm the next ordinary answer is recorded (rating it

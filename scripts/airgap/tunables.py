@@ -644,9 +644,9 @@ TUNABLES: tuple[Tunable, ...] = (
             "line naming what was read and when, and what later answers quoted stays. Premise: every "
             "reader of the site repository may read the allowlisted libraries (docs/deploy.md#state-of-play).",
             lifecycle="switch"),
-    # What the feedback store also keeps (ADR-0005, proposed amendment of 2026-12-23); the chart also
-    # shows Open WebUI's users the notice from the switch. model_config.feedback_config refuses it
-    # without the store.
+    # What the feedback store also keeps (ADR-0005, live and failed turns); the notice the chart shows
+    # Open WebUI's users names it from the switch. model_config.feedback_config refuses it without the
+    # store.
     Tunable("FEEDBACK_LIVE_AND_FAILED_ENABLED", "bool", False, _AGENT, "operational",
             "The feedback store also keeps answers that used z/OS, Splunk or GitLab, with the list of "
             "reads and never their text, and questions that ended in an error; both for at most 90 days. "
