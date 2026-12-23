@@ -2472,7 +2472,8 @@ notes live as long as one turn's loop.
   and one that needs less leaves the rest to the others. A cut read is chosen as in S41,
   its noted lines first, of a long line the part with the noted words. The reads never
   get more room than today, and in room so small that a read shown today would show no
-  line, they stay as today.
+  line, they stay as today. A prompt that would be refused with the room shared, or would hold
+  no excerpt, is built once more with the reads as today, so no question is refused because of this key.
 - **S45. The answer model gets no note.** Neither the remark nor the copied line
   reaches it: a remark is a model's words and could be read as fact. Only the
   places of the noted lines are used (S44). No note is in the ledger, a

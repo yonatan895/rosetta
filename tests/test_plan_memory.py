@@ -12,7 +12,8 @@ from collections import Counter
 import pytest
 
 from rosetta.agent import answer_tools, plan_memory, prompt_frames, read_parts
-from rosetta.agent.answer import build_chat_messages
+from rosetta.agent.answer import PromptBudgetExceeded, build_chat_messages
+from rosetta.agent.chat_turn import RequestTooLarge
 from rosetta.agent.gitlab_tool import GitLabObservation
 from rosetta.agent.live_state import LIVE_CAP_MARKER, ZosJobLog, ZosListing
 from rosetta.agent.source_result import SourceResult
@@ -227,6 +228,66 @@ def test_every_read_gets_a_fair_share_of_the_answers_room_and_never_more_room(wi
     # Without the key a read is cut at a line end: up to one line of the room is left.
     assert conservative_tokens(new) <= conservative_tokens(old) + 40
     assert len(fair.evidence.entries) == len(today.evidence.entries)
+
+
+class _Counted(FallbackTokenizer):
+    """A server's count of a prompt: a `part` of its upper bound, which dense text comes near."""
+
+    def __init__(self, confirmed: bool, part: float) -> None:
+        super().__init__()
+        self.remote_confirmed, self.part = confirmed, part
+
+    def count_messages(self, messages: object, **_: object) -> int:  # type: ignore[override]
+        return sum(int(conservative_tokens(m.content) * self.part) + 5 for m in messages)  # type: ignore[attr-defined]
+
+
+def test_no_question_answered_without_the_key_is_refused_with_it(caplog):
+    """Generated reads, messages, chats and windows, with a count of the server, one that no server
+    confirmed and the agent's own estimate. A prompt built once more is the one without the key."""
+    made = random.Random(3)
+    dense = "".join(made.choices("0123456789ABCDEF", k=60_000))
+    texts = [dense, dense, "{}[]()#$@!;:%&" * 4_000, f"{_HEBREW} " * 5_000, "why does the job stop here " * 2_200]
+    seen: Counter[str] = Counter()
+    caplog.set_level("INFO", logger="rosetta.agent.answer")
+    for at in range(90):
+        window = made.choice([16_384, 32_768, 65_536, 131_072, 262_144, 1_048_576])
+        reads = []
+        for n in range(made.choice([1, 1, 1, 6])):
+            text = made.choice(texts)[: made.choice([300, 9_000, 60_000])]
+            wide = made.choice([72, 3_000, 10 ** 6, 10 ** 6])
+            lines = [text[at:at + wide] for at in range(0, len(text), wide)]
+            reads.append(_search(lines[:200]) if wide == 3_000 else _obs(f"TEST.M{n}", "\n".join(["short", *lines])))
+        question = "Which QPARM07? " + made.choice(texts)[: made.choice([0, 1_900, 15_000, 60_000])]
+        chat = [ChatMessage(role=role, content=made.choice(texts)[:made.choice([200, 6_000])])
+                for role in ("user", "assistant") * made.choice([0, 0, 1, 3])]
+        most, part = made.choice([2_000, 20_000]), made.uniform(0.5, 1.0)
+        if at % 2:
+            # A line too long for the room, beside a message that leaves little of a small window.
+            window, reads, chat, most, part = 32_768, [_obs("TEST.M", f"short\n{dense}")], [], 20_000, made.uniform(0.8, 1.0)
+            question = f"Which QPARM07? {dense[:made.randint(12_000, 19_900)]}"
+        settings = _on(llm_max_model_len=window, query_max_chars=most,
+                       chat_compact_at_tokens=made.choice([0, 32_000]) if window > 60_000 else 0)
+        tokenizer = made.choice([_Counted(True, part), _Counted(False, part), FallbackTokenizer()])
+        hits = [_hit(f"h{n}", "frame area " * 60) for n in range(made.choice([0, 1, 8]))]
+
+        def ask(zos: object, *, given=(chat, question, hits, settings, tokenizer)) -> object:
+            before, asked, found, limits, counter = given
+            try:
+                prepared = build_chat_messages(
+                    [*before, ChatMessage(role="user", content=asked)], found, settings=limits, tokenizer=counter,
+                    zos=zos, earlier_chat="an earlier part" if before else None)  # type: ignore[arg-type]
+            except (PromptBudgetExceeded, RequestTooLarge):
+                return None
+            return prepared if not found or any(e.included_chars for e in prepared.evidence.entries) else None
+
+        without = ask(tuple(reads))
+        caplog.clear()
+        shared = ask(read_parts.TurnReads(reads, {}))
+        again = "built as with the notes key off" in caplog.text
+        assert without is None or shared is not None, (window, len(reads), len(question))
+        assert not again or shared == without
+        seen["refused" if without is None else "again" if again else "same" if shared == without else "shared"] += 1
+    assert min(seen[kind] for kind in ("again", "same", "shared")) >= 5, seen
 
 
 def test_a_small_read_leaves_its_room_to_the_others_and_one_read_keeps_its_own():
