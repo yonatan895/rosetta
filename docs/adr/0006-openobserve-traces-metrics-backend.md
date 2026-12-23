@@ -73,9 +73,6 @@
   v1.2.0 is the latest stable release (later tags are pre-releases only). Reason: it carries a
   batch of published upstream security fixes. The upstream LICENSE at
   tag v1.2.0 is GNU AGPL-3.0, byte-identical to v1.1.2's, so the licensing posture is unchanged.
-  Retention stays a site concern: the chart sets none and the product default is 3,650 days
-  (`ZO_COMPACT_DATA_RETENTION_DAYS`), so the S7 headroom budget and the site volume alert below
-  remain required.
   - **Re-qualification: not run yet; it is the merge gate for this pin.** Upgrade and rollback are
     unmeasured. The upstream source moves the metadata schema from version 97 to 136, so do not
     assume that v1.1.2 can reopen a volume v1.2.0 has started on; keep a copy of the volume taken
