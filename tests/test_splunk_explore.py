@@ -732,7 +732,8 @@ class _Client:
         assert found.not_offered == ()
         return found.offers
 
-    async def call(self, tool: str, arguments: dict[str, Any], tag: str, timeout_s: float) -> dict[str, Any]:
+    async def call(self, tool: str, arguments: dict[str, Any], tag: str, timeout_s: float, *,
+                   investigation: bool = False) -> dict[str, Any]:
         self.sent.append(arguments)
         return await self._post("tools/call", {"name": tool, "arguments": arguments})
 

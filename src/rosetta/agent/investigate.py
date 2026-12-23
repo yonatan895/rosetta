@@ -82,6 +82,8 @@ from rosetta.agent.prompt_frames import (
 )
 from rosetta.agent.read_parts import TurnReads, looked_for, relevant_part, source_line
 from rosetta.agent.source_result import utc_now
+from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
+from rosetta.agent.splunk_explore import offered as explore_offered
 from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TOOL
 from rosetta.agent.splunk_tool import SplunkOffer
@@ -569,7 +571,7 @@ class _Round:
             sections.append(self._text(read, worth, chars))
         notes = self._notes(short)
         if self.faults:
-            sections.append("\n".join([texts.ASK_FAULTS, *(f"- {fault}" for fault in self.faults)]))
+            sections.append("\n".join([texts.ASK_FAULTS, *(f"- {_neutralize(fault)}" for fault in self.faults)]))
         sections.append(texts.ASK_LAST if last else texts.ASK_LEFT.format(left=self.most - len(state.reads)))
         return _messages(texts.STEP_PROMPT, sections, notes)
 
@@ -579,6 +581,8 @@ class _Round:
             texts.ASK_VERDICT], self._notes(chars <= SHORT_FROM_CHARS))
 
     def _tool_line(self, tool: str, short: bool) -> str:
+        if tool == SPLUNK_EXPLORE and (explore := explore_offered(self.splunk_offers)) is not None:
+            return explore.short_line() if short else explore.line()
         if tool != SPLUNK_TOOL:
             return GITLAB_TOOL_LINES.get(tool) or _TOOL_LINES[tool]
         # The usual form of the templates, or the shortest that still names every one of them.
@@ -595,7 +599,8 @@ class _Round:
                 letter=letter, text=cause.text, speak_for=speak_for, against=against,
                 expect=texts.ASK_EXPECT.format(text=cause.expect) if cause.expect else "",
                 dropped=texts.ASK_DROPPED.format(text=cause.dropped) if cause.dropped else ""))
-        return "\n".join(lines)
+        # The model wrote them, from texts anybody may have written.
+        return _neutralize("\n".join(lines))
 
     def _notes(self, short: bool) -> str:
         """The notes in their numbers, which the verdict points at, in the frame of the planner's notes."""
@@ -625,8 +630,9 @@ class _Round:
     def _reads_made(self) -> str:
         def line(one: Read | Search) -> str:
             if isinstance(one, Read):
-                return texts.ASK_READ.format(number=one.number, tool=one.planned.tool, outcome=one.observation.outcome,
-                                             name=_neutralize(one.planned.target))
+                # As the ordinary planner is told: no value of a search, and why a request was refused.
+                seen = cast(Observation, one.observation)
+                return texts.ASK_READ.format(number=one.number, ledger_line=_neutralize(seen.ledger_line()))
             return (texts.ASK_SEARCH_FAILED if one.passages is None else texts.ASK_SEARCH).format(
                 number=one.number, passages=one.passages)
 

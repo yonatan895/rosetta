@@ -37,7 +37,6 @@ from rosetta.agent.answer_tools import (
     EARLIER_READ_WHEN,
     EARLIER_READS_NOW,
     LEDGER_HEADER,
-    LIVE_READS_MAX,
     MAX_MANUALS_SEARCHES,
     MAX_SOURCE_CALLS,
     STOP_SENTENCES,
@@ -62,8 +61,7 @@ MAX_EARLIER_READS: Final = 24
 # read with a long project path and a shown file path of 256 characters), so a line over
 # MAX_LINE_CHARS is dropped before any pattern reads it, and a message is read only up to
 # SCAN_CHARS, which holds the longest ledger plus the history notice before it.
-MAX_LEDGER_LINES: Final = max(MAX_SOURCE_CALLS + follow.CALLS_MAX * follow.READS_MAX,
-                              LIVE_READS_MAX) + MAX_MANUALS_SEARCHES + 1
+MAX_LEDGER_LINES: Final = MAX_SOURCE_CALLS + follow.CALLS_MAX * follow.READS_MAX + MAX_MANUALS_SEARCHES + 1
 MAX_LINE_CHARS: Final = 2048
 SCAN_CHARS: Final = 1024 + MAX_LEDGER_LINES * (MAX_LINE_CHARS + 1)
 

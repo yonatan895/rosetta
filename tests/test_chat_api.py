@@ -4819,6 +4819,22 @@ def test_the_splunk_searches_of_an_investigation_are_marked_at_its_gateway(splun
     assert marks == [False, True] and "1. splunk_search" in text and final["feedback_suppressed"] is True
 
 
+def test_a_round_after_a_stopped_one_is_a_live_turn_though_it_reads_nothing(searching, monkeypatch):
+    """The stopped answer has no list of reads that would say so; its log holds what was read."""
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
+    searching.plan(*_ROUND)
+    text, _ = _ask(searching, f"investigate {_ZOS_QUESTION}", True, tool_research=True)
+    history = [{"role": "user", "content": f"investigate {_ZOS_QUESTION}"},
+               {"role": "assistant", "content": text[: text.index("\n\n" + _TOOL_HEADER)]}]
+    # The member the question names is refused this time, so the round itself reads nothing.
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("manuals_search", "member_list"))
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", "manuals_search,member_list")
+    searching.plan('{"notes": [], "causes": [], "next": "report"}')
+    _, final = _ask(searching, "more", True, history=history, tool_research=True)
+    assert final["tool_research"]["investigation_round"] == 2 and final["observations"] == []
+    assert final["feedback_suppressed"] is True and searching.feedback.records == []
+
+
 @pytest.mark.parametrize(("reads", "question"), [(0, f"investigate {_ZOS_QUESTION}"), (5, _ZOS_QUESTION)])
 def test_without_the_key_or_the_word_a_turn_is_an_ordinary_one(searching, monkeypatch, reads, question):
     def seen(value):
