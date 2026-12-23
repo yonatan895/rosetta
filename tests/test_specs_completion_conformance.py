@@ -213,7 +213,7 @@ def _fault_point(world, pc: str):
     return {
         "parse": (run_ingest, "embed_batch", None),
         "u0": (run_ingest, "is_doc_complete", None),
-        "u1": (run_ingest, "delete_completion", None),
+        "u1": (run_ingest, "delete_revision_completions", None),
         "u2": (run_ingest, "delete_by_revision", None),
         "u3": (world.client, "upsert", _tracked_batch(world, 1)),
         "u4": (world.client, "upsert", _tracked_batch(world, 2)),

@@ -76,7 +76,8 @@ the physical PDF span `page_start`/`page_end` (0-based, inclusive).
 The `{page}` part is the printed `page_label` when ingest stored one;
 otherwise it is the physical span `PDF n` or `PDF n–m` (1-based), so every
 citation carries a location an engineer can open in the retained PDF. This
-is a PDF page number, not a printed folio. Points without a stored
+is a PDF page number, not a printed folio; the folio, where ingest read one, is stored as
+`printed_page` ([ingest §4](ingest.md#printed-page)) and is not shown. Points without a stored
 `page_start` keep the page-less form; points without `page_end` read as
 single-page. Both forms keep the `, p. <page>` tail that
 `cites.is_citation_shaped` validates (doc-number or supplied filename-stem
@@ -117,7 +118,9 @@ so lexical and semantic candidates are scoped identically before any fusion.
 
 - Prefetch depth is 40 per leg, rising to the rerank-candidate count
   (default 50) when the rerank leg is active.
-- `build_filter` ANDs its clauses: exact `product`, exact `version`, and
+- `build_filter` ANDs its clauses: exact `product`, exact `version` (a document
+  whose release ingest could not confirm has none and never matches a version:
+  [release](ingest.md#document-release)), and
   `MatchAny` within each identifier field (`doc_id`, `message_ids`,
   `members`, `system_codes`). Empty input yields no filter rather than a
   match-nothing. Ingest reads `message_ids` and `members` from a chunk's

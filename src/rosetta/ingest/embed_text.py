@@ -6,6 +6,8 @@ resumed with two recipes in it. It imports only rule modules and the standard li
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
+from typing import Any
 
 from rosetta.ingest.chunk import Chunk
 
@@ -51,6 +53,12 @@ def sparse_embed_input(chunk: Chunk, product: str | None, version: str | None, t
     """The sparse (BM25) leg never takes the contextual prefix: it must keep matching the raw
     terms operators type, never model prose."""
     return chunk_embed_text(chunk, product, version, title)
+
+
+def embedded_version(payload: Mapping[str, Any]) -> str | None:
+    """The version in a stored point's embedded header: its `version`, or `embedded_version`
+    where the stored release differs from the label that was embedded."""
+    return payload.get("embedded_version", payload.get("version")) or None
 
 
 def dense_input_sha256(text: str) -> str:

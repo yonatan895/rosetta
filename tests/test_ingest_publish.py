@@ -2431,7 +2431,7 @@ def test_storage_failure_before_the_lineage_delete_keeps_the_lineage(tmp_path, m
         raise RuntimeError("injected storage failure")
 
     with monkeypatch.context() as m:
-        m.setattr(run_ingest, "delete_completion", failing_delete)
+        m.setattr(run_ingest, "delete_revision_completions", failing_delete)
         assert _run_main(monkeypatch, corpus, progress) == 1
     failed = load_inventory(progress)[str(path)]
     assert failed.status == "error" and failed.source_rev not in (None, rev_a)
@@ -8657,15 +8657,24 @@ def test_a_rebuild_that_copies_nothing_says_so_in_its_record_from_before_the_sta
     assert at_creation[fake.aliases[ALIAS]] == (2, None)
 
 
+@pytest.mark.parametrize("copied", [False, True], ids=["uncopied", "copied"])
 def test_a_rebuild_over_other_rules_publishes_a_revision_live_holds_under_another_document_id(
-        tmp_path, monkeypatch):
-    """The earlier rules read another document id from the same bytes: the rebuild rewrites
-    every point of that revision under its own id, so the marker left under the earlier id
-    certifies no vector and does not hold the rebuild back."""
+        tmp_path, monkeypatch, copied):
+    """The earlier rules read another document id from the same bytes, and cut a chunk this
+    build no longer makes: the rebuild replaces that revision under every id it was stored
+    under, so neither the marker nor the chunk left there holds the publication back after
+    every document was embedded, whether or not the staging started as a copy of live."""
+    from rosetta.ingest import publish
+
     fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
     for record in [*fake.collections[gen_a], *fake.collections[f"{gen_a}__completions"]]:
         if (record.payload or {}).get("doc_id") == DOC_B:
             record.payload["doc_id"] = "SA22-9999-01"
+    old = next(p for p in fake.collections[gen_a] if p.payload["doc_id"] == "SA22-9999-01")
+    fake.collections[gen_a].append(models.PointStruct(
+        id="00000000-0000-0000-0000-000000000009", vector=old.vector, payload=dict(old.payload)))
+    if copied:
+        monkeypatch.setattr(publish.RebuildCopy, "needed", lambda self: True)
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
     assert fake.aliases[ALIAS] != gen_a and _live_doc_ids(fake) == {DOC_A, DOC_B}
 

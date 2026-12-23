@@ -142,3 +142,31 @@ def strip_chrome(page_texts: list[str]) -> list[str]:
     """Strip running headers/footers across a document."""
     chrome = chrome_lines(page_texts)
     return [strip_page(t, chrome) for t in page_texts]
+
+
+# Fewer pages agreeing on a page number could be a coincidence.
+MIN_NUMBERED_PAGES = 5
+
+
+def _edge_numbers(text: str) -> set[int]:
+    """Every number that starts or ends one of the page's edge lines: a folio alone, or beside
+    a running foot ("26 Widget Guide", "Chapter 2. Installing 25")."""
+    lines = text.splitlines()
+    top, bottom = _edges(lines)
+    ends = {word for i in top | bottom for word in (lines[i].split()[0], lines[i].split()[-1])}
+    return {int(word) for word in ends if len(word) <= 4 and word.isascii() and word.isdecimal()}
+
+
+def printed_page_numbers(page_texts: list[str]) -> list[int | None]:
+    """The number each page prints, where that is certain, read before chrome is stripped: a
+    number at the page's edge that lies as far from the page's place in the file as on at least
+    half of the document's pages. None on every other page (nothing is counted on from a
+    neighbour), and on all pages when two distances hold for so many (a page's figures are
+    numbered too)."""
+    numbers = [_edge_numbers(text) for text in page_texts]
+    distances = Counter(n - place for place, found in enumerate(numbers) for n in found)
+    needed = max(MIN_NUMBERED_PAGES, len(page_texts) / 2)
+    held = [distance for distance, pages in distances.items() if pages >= needed]
+    if len(held) != 1:
+        return [None] * len(page_texts)
+    return [place + held[0] if place + held[0] in found else None for place, found in enumerate(numbers)]
