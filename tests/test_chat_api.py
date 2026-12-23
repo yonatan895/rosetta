@@ -5207,6 +5207,9 @@ def test_a_plan_length_stop_sends_every_prompt_a_malformed_reply_stop_sends(tool
     done = ChatResult(content='{"done": true}', finish_reason="stop")
     monkeypatch.setattr(app_mod.settings, "tool_research_earlier_reads_enabled", True)
     monkeypatch.setattr(app_mod.settings, "chat_followup_anchor_enabled", False)
+    # Both prompts state the time: one clock, or the two turns can differ by a second.
+    monkeypatch.setattr(app_mod, "utc_now", lambda: _ZOS_NOW)
+    monkeypatch.setattr(reading_age, "utc_now", lambda: _ZOS_NOW)
     seen = []
     # The plan_length turn's text as a client stores a cut answer: with the cut-off line.
     for key, replies, tail in ((True, [cut, cut], CUT_OFF_SUFFIX), (False, [cut], "")):
