@@ -409,6 +409,7 @@ async def test_a_refused_or_failed_call_counts_and_the_loop_may_continue():
 
 async def test_the_planning_call_ceiling_holds_even_if_every_source_ceiling_were_higher(monkeypatch):
     monkeypatch.setattr(answer_tools, "SOURCE_CALL_CEILINGS", {"zos": 99})
+    monkeypatch.setattr(answer_tools, "ZOS_READS_MAX", 99)
     names = _names()
     model, reads = ScriptedModel(lambda: next(names)), Reads()
     ledger = await _run(model, reads, settings=_settings().model_copy(
@@ -436,6 +437,7 @@ async def test_thirty_reads_end_inside_the_stage_budget_and_the_answer_reserve(m
     """At the highest ceilings the time still decides: a turn whose steps are quick makes them all, one
     whose steps are slow ends with the budget, and one short of time leaves the answer its reserve."""
     monkeypatch.setattr(answer_tools, "SOURCE_CALL_CEILINGS", {"zos": 99})
+    monkeypatch.setattr(answer_tools, "ZOS_READS_MAX", 99)
     settings = _settings(tool_research_stage_budget_s=300.0, tool_research_deadline_s=0.0, request_deadline_s=600.0)
     settings = settings.model_copy(update={
         "tool_research_max_zos_calls": 30, "tool_research_max_steps": 30, "tool_research_max_source_calls": 30})
