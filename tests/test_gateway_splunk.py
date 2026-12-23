@@ -1860,6 +1860,47 @@ def test_a_template_whose_sources_are_not_named_is_not_listed(tmp_path: Path):
         "smf_jobs_by_dataset"]
 
 
+_USE_NAMES: dict[str, Any] = {
+    "smf14_15": {**SMF_NAMES["smf14_15"], "job": "g.job", "system": "G_SYS"},
+    "smf62_64": {**SMF_NAMES["smf62_64"], "system": "H_SYS", "opened": "h.ok", "opened_value": "Y"},
+}
+_NAMED = ("| eval mfr_type=tonumber(coalesce(G_RTY, H_RTY)) | where mfr_type=14 OR mfr_type=15 OR mfr_type=62 "
+          "| eval mfr_job=upper(trim(if(mfr_type=62, H_JOB, 'g.job'))), mfr_sys=upper(trim(if(mfr_type=62, H_SYS, G_SYS))), "
+          "mfr_name=upper(trim(if(mfr_type=62, H_DSN, G_DSN))) ")
+_SYSTEM = 'mfr_sys=if(isnull(mfr_sys) OR mfr_sys="", "unknown", mfr_sys) '
+_USED = ('| eval mfr_use=case(mfr_type=14, "input", mfr_type=15, "output", lower(trim(tostring(\'h.ok\')))=lower("Y"), '
+         '"vsam_open", true(), "vsam_open_unconfirmed") | stats count AS records, min(_time) AS first_seen, '
+         "max(_time) AS last_seen BY ")
+_FOLDED = 'replace(mfr_name, "\\.G\\d{4}V\\d{2}$", "")'
+
+
+def test_the_data_set_use_searches_count_a_missing_name_and_an_unconfirmed_open(tmp_path: Path):
+    """Kills: a record without a job, system or data set name dropped by the count; an open the record does
+    not show as successful, or a type 64 record, told as a use; a generation folded anywhere but at the end of
+    the name; the older data set search offered beside the one that takes its place."""
+    fake = FakeSplunkMcp()
+    gateway = splunk.build_gateway(_agent_env(tmp_path, names=_USE_NAMES), transport=fake.transport())
+    assert _listed(gateway.app, {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG}) == [
+        "smf_dataset_use", "smf_job_datasets"]
+    _agent_run(gateway, "smf_dataset_use", dataset="A.B$", days=1)
+    _agent_run(gateway, "smf_job_datasets", job="PAY#01", days=1)
+    by_name, by_job = (q.partition(" ```")[0].partition(" latest=now ")[2] for q in fake.queries)
+    old = '(sourcetype="st:b" (G_RTY="14" OR G_RTY="014" OR G_RTY="15" OR G_RTY="015") '
+    vsam = '(sourcetype="st:c" (H_RTY="62" OR H_RTY="062") '
+    assert by_name == (
+        f'({old}(G_DSN="A.B$" OR G_DSN="A.B$.G*V*")) OR {vsam}(H_DSN="A.B$" OR H_DSN="A.B$.G*V*"))) {_NAMED}'
+        f'| eval mfr_dsn={_FOLDED} | where mfr_dsn="A.B$" OR mfr_name="A.B$" '
+        f'| eval mfr_job=if(isnull(mfr_job) OR mfr_job="", "unknown", mfr_job), {_SYSTEM}{_USED}mfr_job, mfr_sys, mfr_use '
+        f"| sort 0 - last_seen {_SEEN} | rename mfr_job AS job, mfr_sys AS system, mfr_use AS use "
+        "| table job, system, use, records, first_seen, last_seen | head 100")
+    assert by_job == (
+        f'({old}g.job="PAY#01") OR {vsam}H_JOB="PAY#01")) {_NAMED}'
+        '| eval mfr_dsn=case(isnull(mfr_name) OR mfr_name="", "unknown", match(mfr_name, "^SYS\\d{5}\\.T\\d{6}\\."), '
+        f'"temporary", true(), {_FOLDED}), {_SYSTEM}{_USED}mfr_dsn, mfr_sys, mfr_use '
+        f"| sort 0 - last_seen {_SEEN} | rename mfr_dsn AS dataset, mfr_sys AS system, mfr_use AS use "
+        "| table dataset, system, use, records, first_seen, last_seen | head 100")
+
+
 def test_an_empty_window_and_a_row_cap_are_told_apart(tmp_path: Path):
     """Kills: a capped result read as complete, or an empty one as an error."""
     fake = FakeSplunkMcp()
@@ -2441,6 +2482,15 @@ def test_the_check_command_reports_every_templates_fault_at_its_place_and_shows_
         monkeypatch.setenv("SPLUNK_SMF_NAMES_FILE", str(tmp_path / "names.json"))
         rc, out = _check_command(tmp_path, capsys, SITE)
         assert (rc, said in out) == (0, told)
+    # So is one whose names turn on half of the data set use searches, or none of the open's outcome.
+    for names, told in ((SMF_NAMES, "It is missing in TOOL_RESEARCH_SPLUNK_SMF14_15 and TOOL_RESEARCH_SPLUNK_SMF62_64."),
+                        ({**_USE_NAMES, "smf62_64": SMF_NAMES["smf62_64"]}, "It is missing in TOOL_RESEARCH_SPLUNK_SMF62_64."),
+                        ({**_USE_NAMES, "smf62_64": {**SMF_NAMES["smf62_64"], "system": "S"}}, "add opened=<the field"),
+                        (_USE_NAMES, "")):
+        (tmp_path / "names.json").write_text(json.dumps(names))
+        rc, out = _check_command(tmp_path, capsys, SITE)
+        assert (rc, [s for s in ("not offered", "add opened=") if s in out]) == (
+            0, ["not offered"] if "missing" in told else ["add opened="] if told else []) and told in out
 
 
 @pytest.mark.parametrize(("fast", "rc", "said"), [

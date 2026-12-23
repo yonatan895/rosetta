@@ -4012,6 +4012,18 @@ def test_splunk_search_takes_each_smf_source_that_is_set(tmp_path):
                                                  "job": "G1", "dataset": "G2", "record_type": "G3"}}
 
 
+def test_validate_says_which_key_lacks_the_name_the_data_set_use_searches_need():
+    """Kills: a half-named pair that silently leaves both searches out, or a word about them to a site that
+    names neither source or both in full."""
+    from scripts.airgap.model_config import smf_not_offered
+
+    first, second = "TOOL_RESEARCH_SPLUNK_SMF14_15", "TOOL_RESEARCH_SPLUNK_SMF62_64"
+    said = smf_not_offered({first: SMF14_15_RAW + ",system=G4"})
+    assert said is not None and said.endswith(f"It is missing in {second}. The other searches are as before.")
+    assert smf_not_offered({first: SMF14_15_RAW + ",system=G4", second: SMF14_15_RAW + ",system=G4,opened=G5"}) is None
+    assert smf_not_offered({"TOOL_RESEARCH_SPLUNK_SMF30": SMF30_RAW}) is None
+
+
 @pytest.mark.parametrize(("raw", "want"), [
     pytest.param(SMF30_RAW + "host=F9", "TOOL_RESEARCH_SPLUNK_SMF30 may name only index, sourcetype, retention_days, "
                  "job, step, procstep, program, completion, abend, subtype, and optionally subtype_value, good_code, job_number; "

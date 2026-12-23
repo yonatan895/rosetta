@@ -1,5 +1,5 @@
 {
-  "about": "The fixed SMF search templates of the tool-research Splunk tool (ADR-0017 D3, ADR-0015 D2). Template text is fixed at build; site names (index, sourcetype, field names, retention) come from operator keys and fill the <<source.name>> slots; <<*.name>> joins a name over the template's configured sources, and <<e:source.name>> is a name in an eval expression, where one with a dot is written in single quotes. A source's optional names have a pattern of their own and a default or none; one without a pattern is a site field name; its step_end is the search terms of any step end (the site probe and the check behind an empty result). A template's with_name adds terms, and <<?source.name>>...<<?>> in a pipeline keeps its text, when the site gives that optional name. {param} placeholders take only validated parameter values, inside the template's double quotes. The gateway composes the search, the agent reads the names and parameter kinds. No site fact belongs here.",
+  "about": "The fixed SMF search templates of the tool-research Splunk tool (ADR-0017 D3, ADR-0015 D2). Template text is fixed at build; site names (index, sourcetype, field names, retention) come from operator keys and fill the <<source.name>> slots; <<*.name>> joins a name over the template's configured sources, and <<e:source.name>> is a name in an eval expression, where one with a dot is written in single quotes. A source's optional names have a pattern of their own and a default or none; one without a pattern is a site field name; its step_end is the search terms of any step end (the site probe and the check behind an empty result). A template's with_name adds terms, and <<?source.name>>...<<?>> in a pipeline keeps its text, when the site gives that optional name. A template's needs are optional names that each of its sources must give, or it is not offered (not_offered says so to the operator); one that is offered takes the place of the template in replaces; its limits are said of every result. {param} placeholders take only validated parameter values, inside the template's double quotes. The gateway composes the search, the agent reads the names and parameter kinds. No site fact belongs here.",
   "sources": {
     "smf30": {
       "title": "SMF 30 step-end records",
@@ -34,7 +34,12 @@
         "job",
         "dataset",
         "record_type"
-      ]
+      ],
+      "optional": {
+        "system": {
+          "about": "The field that holds the system identifier (SMF14SID, SMF15SID); no pattern: a site field name. It turns on the searches over data set use (dataset-use, job-datasets) once both data set sources give it."
+        }
+      }
     },
     "smf62_64": {
       "title": "SMF 62 and 64 VSAM records",
@@ -42,7 +47,20 @@
         "job",
         "dataset",
         "record_type"
-      ]
+      ],
+      "optional": {
+        "system": {
+          "about": "The field that holds the system identifier (SMF62SID); no pattern: a site field name. It turns on the searches over data set use (dataset-use, job-datasets) once both data set sources give it."
+        },
+        "opened": {
+          "about": "The field that says whether the open succeeded (the first bit of SMF62IND); no pattern: a site field name. Unset: every VSAM row is vsam_open_unconfirmed."
+        },
+        "opened_value": {
+          "about": "The value the opened field has when the open succeeded.",
+          "pattern": "[A-Za-z0-9_.:-]{1,64}",
+          "default": "1"
+        }
+      }
     }
   },
   "site_field_names": {
@@ -88,7 +106,12 @@
       "mfr_jnums",
       "mfr_last_jnum",
       "mfr_unnumbered",
-      "mfr_type"
+      "mfr_type",
+      "mfr_job",
+      "mfr_sys",
+      "mfr_name",
+      "mfr_dsn",
+      "mfr_use"
     ],
     "own_names": {
       "job": "job",
@@ -99,6 +122,7 @@
       "abend": "abend_code"
     }
   },
+  "not_offered": "Two built-in searches over data set use (dataset-use, job-datasets) are not offered: they need system=<the field that holds the SMF system identifier> in TOOL_RESEARCH_SPLUNK_SMF14_15 and in TOOL_RESEARCH_SPLUNK_SMF62_64. It is missing in {keys}. The other searches are as before.",
   "templates": [
     {
       "name": "jobs-by-program",
@@ -175,6 +199,55 @@
         "smf62_64": "sourcetype=\"<<smf62_64.sourcetype>>\" <<smf62_64.dataset>>=\"{dataset}\""
       },
       "pipeline": "| eval job=coalesce(<<e:*.job>>), mfr_type=tonumber(coalesce(<<e:*.record_type>>)) | eval use=case(mfr_type=14, \"input\", mfr_type=15, \"output\", mfr_type=62, \"vsam_open\", mfr_type=64, \"vsam_close\", true(), \"other\") | stats count AS records, min(_time) AS first_seen, max(_time) AS last_seen BY job, use | sort 0 - last_seen | eval first_seen=strftime(first_seen, \"%Y-%m-%dT%H:%M:%S%z\"), last_seen=strftime(last_seen, \"%Y-%m-%dT%H:%M:%S%z\") | table job, use, records, first_seen, last_seen"
+    },
+    {
+      "name": "dataset-use",
+      "tool": "smf_dataset_use",
+      "replaces": "jobs-by-dataset",
+      "description": "Which jobs used a data set: input or output (SMF 14 and 15), or opened (VSAM, SMF 62). The base name of a generation data group finds all its generations.",
+      "sources": [
+        "smf14_15",
+        "smf62_64"
+      ],
+      "any_source": false,
+      "needs": [
+        "system"
+      ],
+      "params": {
+        "dataset": "mvs_dataset"
+      },
+      "optional": {},
+      "terms": {
+        "smf14_15": "sourcetype=\"<<smf14_15.sourcetype>>\" (<<smf14_15.record_type>>=\"14\" OR <<smf14_15.record_type>>=\"014\" OR <<smf14_15.record_type>>=\"15\" OR <<smf14_15.record_type>>=\"015\") (<<smf14_15.dataset>>=\"{dataset}\" OR <<smf14_15.dataset>>=\"{dataset}.G*V*\")",
+        "smf62_64": "sourcetype=\"<<smf62_64.sourcetype>>\" (<<smf62_64.record_type>>=\"62\" OR <<smf62_64.record_type>>=\"062\") (<<smf62_64.dataset>>=\"{dataset}\" OR <<smf62_64.dataset>>=\"{dataset}.G*V*\")"
+      },
+      "pipeline": "| eval mfr_type=tonumber(coalesce(<<e:smf14_15.record_type>>, <<e:smf62_64.record_type>>)) | where mfr_type=14 OR mfr_type=15 OR mfr_type=62 | eval mfr_job=upper(trim(if(mfr_type=62, <<e:smf62_64.job>>, <<e:smf14_15.job>>))), mfr_sys=upper(trim(if(mfr_type=62, <<e:smf62_64.system>>, <<e:smf14_15.system>>))), mfr_name=upper(trim(if(mfr_type=62, <<e:smf62_64.dataset>>, <<e:smf14_15.dataset>>))) | eval mfr_dsn=replace(mfr_name, \"\\.G\\d{4}V\\d{2}$\", \"\") | where mfr_dsn=\"{dataset}\" OR mfr_name=\"{dataset}\" | eval mfr_job=if(isnull(mfr_job) OR mfr_job=\"\", \"unknown\", mfr_job), mfr_sys=if(isnull(mfr_sys) OR mfr_sys=\"\", \"unknown\", mfr_sys) | eval mfr_use=case(mfr_type=14, \"input\", mfr_type=15, \"output\"<<?smf62_64.opened>>, lower(trim(tostring(<<e:smf62_64.opened>>)))=lower(\"<<smf62_64.opened_value>>\"), \"vsam_open\"<<?>>, true(), \"vsam_open_unconfirmed\") | stats count AS records, min(_time) AS first_seen, max(_time) AS last_seen BY mfr_job, mfr_sys, mfr_use | sort 0 - last_seen | eval first_seen=strftime(first_seen, \"%Y-%m-%dT%H:%M:%S%z\"), last_seen=strftime(last_seen, \"%Y-%m-%dT%H:%M:%S%z\") | rename mfr_job AS job, mfr_sys AS system, mfr_use AS use | table job, system, use, records, first_seen, last_seen",
+      "limits": "This search shows records, not every use. It cannot show a VSAM file opened before the window, another file not closed in it, a Db2 table, or which program used a file: only the job is named, also when a driver such as IKJEFT01 started the program. No row, or a name that is missing, is not proof that it was not used.",
+      "row_note": "How to read the rows: use is input or output (SMF 14 and 15, written when the file is closed), vsam_open (SMF 62: opened, for reading or for writing) or vsam_open_unconfirmed (SMF 62, but the record does not show that the open succeeded). records is not a number of uses: one use can write several records. Generations of a data group are counted under its base name. Of several libraries under one DD name only one is recorded. unknown means that the record gave no name; temporary stands for the system's own temporary file names."
+    },
+    {
+      "name": "job-datasets",
+      "tool": "smf_job_datasets",
+      "description": "Which data sets one job used: input or output (SMF 14 and 15), or opened (VSAM, SMF 62).",
+      "sources": [
+        "smf14_15",
+        "smf62_64"
+      ],
+      "any_source": false,
+      "needs": [
+        "system"
+      ],
+      "params": {
+        "job": "mvs_name"
+      },
+      "optional": {},
+      "terms": {
+        "smf14_15": "sourcetype=\"<<smf14_15.sourcetype>>\" (<<smf14_15.record_type>>=\"14\" OR <<smf14_15.record_type>>=\"014\" OR <<smf14_15.record_type>>=\"15\" OR <<smf14_15.record_type>>=\"015\") <<smf14_15.job>>=\"{job}\"",
+        "smf62_64": "sourcetype=\"<<smf62_64.sourcetype>>\" (<<smf62_64.record_type>>=\"62\" OR <<smf62_64.record_type>>=\"062\") <<smf62_64.job>>=\"{job}\""
+      },
+      "pipeline": "| eval mfr_type=tonumber(coalesce(<<e:smf14_15.record_type>>, <<e:smf62_64.record_type>>)) | where mfr_type=14 OR mfr_type=15 OR mfr_type=62 | eval mfr_job=upper(trim(if(mfr_type=62, <<e:smf62_64.job>>, <<e:smf14_15.job>>))), mfr_sys=upper(trim(if(mfr_type=62, <<e:smf62_64.system>>, <<e:smf14_15.system>>))), mfr_name=upper(trim(if(mfr_type=62, <<e:smf62_64.dataset>>, <<e:smf14_15.dataset>>))) | eval mfr_dsn=case(isnull(mfr_name) OR mfr_name=\"\", \"unknown\", match(mfr_name, \"^SYS\\d{5}\\.T\\d{6}\\.\"), \"temporary\", true(), replace(mfr_name, \"\\.G\\d{4}V\\d{2}$\", \"\")), mfr_sys=if(isnull(mfr_sys) OR mfr_sys=\"\", \"unknown\", mfr_sys) | eval mfr_use=case(mfr_type=14, \"input\", mfr_type=15, \"output\"<<?smf62_64.opened>>, lower(trim(tostring(<<e:smf62_64.opened>>)))=lower(\"<<smf62_64.opened_value>>\"), \"vsam_open\"<<?>>, true(), \"vsam_open_unconfirmed\") | stats count AS records, min(_time) AS first_seen, max(_time) AS last_seen BY mfr_dsn, mfr_sys, mfr_use | sort 0 - last_seen | eval first_seen=strftime(first_seen, \"%Y-%m-%dT%H:%M:%S%z\"), last_seen=strftime(last_seen, \"%Y-%m-%dT%H:%M:%S%z\") | rename mfr_dsn AS dataset, mfr_sys AS system, mfr_use AS use | table dataset, system, use, records, first_seen, last_seen",
+      "limits": "This search shows records, not every use. It cannot show a VSAM file opened before the window, another file not closed in it, a Db2 table, or which program used a file: only the job is named, also when a driver such as IKJEFT01 started the program. No row, or a name that is missing, is not proof that it was not used.",
+      "row_note": "How to read the rows: use is input or output (SMF 14 and 15, written when the file is closed), vsam_open (SMF 62: opened, for reading or for writing) or vsam_open_unconfirmed (SMF 62, but the record does not show that the open succeeded). records is not a number of uses: one use can write several records. Generations of a data group are counted under its base name. Of several libraries under one DD name only one is recorded. unknown means that the record gave no name; temporary stands for the system's own temporary file names."
     }
   ]
 }

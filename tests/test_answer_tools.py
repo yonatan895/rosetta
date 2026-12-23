@@ -2702,6 +2702,21 @@ def test_a_listed_splunk_tool_with_no_template_from_the_gateway_fails_the_catalo
 
 
 
+@pytest.mark.parametrize("rows", [[], [{"job": "JOBA", "system": "S1", "use": "input", "records": "3"}]])
+async def test_a_data_set_use_result_states_what_it_cannot_show_to_the_model_and_the_user(tmp_path: Path, rows: list[dict[str, str]]):
+    """Kills: an empty or a whole result over data set use read as "nothing else used it" (its limits missing
+    from the block or from the answer's list of searches, or the result taken for the whole of what was asked)."""
+    from tests.test_gateway_splunk import _USE_NAMES
+
+    smf = await _Smf(tmp_path, names=_USE_NAMES).start()
+    smf.fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": rows}}
+    obs = await smf.search("dataset-use", dataset="A.B", days=1)
+    block, line = obs.prompt_block(10_000)[0], obs.ledger_line()
+    for said in ("a VSAM file opened before the window", "a Db2 table", "a driver such as IKJEFT01", "is not proof"):
+        assert said in block and said in line
+    assert (obs.outcome, obs.shortfall(), "vsam_open_unconfirmed" in block) == ("complete", "no_proof", bool(rows))
+
+
 # --- site search templates offered to the agent (ADR-0017 S13, proposed) ----------------------
 
 

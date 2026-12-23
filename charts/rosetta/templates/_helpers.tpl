@@ -834,14 +834,15 @@ gateway's own guard requires (rosetta.toolGroups). Renders nothing.
 {{- fail "toolResearch.tools names splunk_search with nothing to search with: set a block in toolResearch.splunk.smf (TOOL_RESEARCH_SPLUNK_SMF30, TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64 in airgap.env; the gateway's SMF templates have no default site names, ADR-0017 D3), or mark a template of your own with offer_to_agent in teamTools.splunk.config, or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- $common := list "index" "sourcetype" "retention_days" "job" -}}
-{{- /* What smf30 may add (gateways/smf_templates.json owns the patterns): name to pattern, "" for a field name. */ -}}
-{{- $may := dict "subtype_value" "[A-Za-z0-9_.:-]{1,64}" "good_code" "0{1,8}" "job_number" "" -}}
+{{- /* What each source may add (gateways/smf_templates.json owns the patterns): name to pattern, "" for a field name. */ -}}
+{{- $may := dict "smf30" (dict "subtype_value" "[A-Za-z0-9_.:-]{1,64}" "good_code" "0{1,8}" "job_number" "") "smf14_15" (dict "system" "") "smf62_64" (dict "system" "" "opened" "" "opened_value" "[A-Za-z0-9_.:-]{1,64}") -}}
+{{- $also := dict "smf30" "subtype_value, good_code, job_number" "smf14_15" "system" "smf62_64" "system, opened, opened_value" -}}
 {{- $wanted := dict "smf30" (concat $common (list "step" "procstep" "program" "completion" "abend" "subtype")) "smf14_15" (concat $common (list "dataset" "record_type")) "smf62_64" (concat $common (list "dataset" "record_type")) -}}
 {{- $allowed := $backend.allowed_indexes | default list -}}
 {{- range $source, $block := $smf -}}
 {{- $want := index $wanted $source -}}
 {{- $key := printf "TOOL_RESEARCH_SPLUNK_%s" (upper $source) -}}
-{{- $optional := ternary $may dict (eq $source "smf30") -}}
+{{- $optional := index $may $source -}}
 {{- $named := list -}}
 {{- if kindIs "map" $block -}}
 {{- range keys $block }}{{ if not (hasKey $optional .) }}{{ $named = append $named . }}{{ end }}{{ end -}}
@@ -851,7 +852,7 @@ gateway's own guard requires (rosetta.toolGroups). Renders nothing.
 {{- if not (and (kindIs "map" $block) (hasKey $block .)) }}{{ $exact = false }}{{ end -}}
 {{- end -}}
 {{- if not $exact -}}
-{{- fail (printf "toolResearch.splunk.smf.%s must have exactly the keys %s%s (ADR-0017 D3); names and values are not shown (%s in airgap.env)" $source (join ", " $want) (ternary ", and optionally subtype_value, good_code, job_number" "" (eq $source "smf30")) $key) -}}
+{{- fail (printf "toolResearch.splunk.smf.%s must have exactly the keys %s%s (ADR-0017 D3); names and values are not shown (%s in airgap.env)" $source (join ", " $want) (printf ", and optionally %s" (index $also $source)) $key) -}}
 {{- end -}}
 {{- range $name, $value := $block -}}
 {{- $text := toString $value -}}

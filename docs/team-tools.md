@@ -599,7 +599,8 @@ bearer secret), a request whose `Authorization: Bearer` equals the agent secret
 is the caller `service:rag-agent`, in either caller mode and beside it; any other
 request reaches the caller mode unchanged, with an `X-Rag-Audit-Tag` header
 removed. The agent caller is served the SMF tools (`smf_jobs_by_program`,
-`smf_job_steps`, `smf_failed_steps`, `smf_jobs_by_dataset`) and, of the
+`smf_job_steps`, `smf_failed_steps`, `smf_jobs_by_dataset`, or with the names they need
+[`smf_dataset_use` and `smf_job_datasets`](#splunk-data-set-use)) and, of the
 configured templates, only those marked `offer_to_agent`
 ([site templates for the agent](#splunk-agent-templates)); other callers never
 see the SMF tools, and see every configured template, marked or not, as before. A tag it sends must
@@ -611,7 +612,7 @@ person. Its limits are its own: 60 a minute, and 3 in flight or, when the site w
 count both callers, and `max_concurrent_per_user` in the file is not the agent's. The start line adds
 `agent_tools` (the tools served to it: the SMF tools and any marked template) only while the caller is configured.
 
-**SMF templates.** `gateways/smf_templates.json` holds the four templates' SPL
+**SMF templates.** `gateways/smf_templates.json` holds the templates' SPL
 text with slots for site names; `gateways/smf.py` fills them at start-up from
 `SPLUNK_SMF_NAMES_FILE`, a JSON object with up to three blocks, `smf30` (SMF 30
 subtype 4 step ends: `job`, `step`, `procstep`, `program`, `completion`,
@@ -650,6 +651,29 @@ Numbers wrap and are reused, so a run is the job name, the number and the time t
 says so before the rows (`splunk_tool.JOB_NUMBER_LINE`). Filters, window and row cap are unchanged.
 Without the name every search and row is as before, and `--check-templates` in the gateway pod says what is
 missing. `smf_jobs_by_dataset` has no job number.
+
+<a id="splunk-data-set-use"></a>
+**Which jobs used a data set, which data sets a job used.** Off until the site names them: when both
+`smf14_15` and `smf62_64` give `system` (the field that holds the SMF system identifier), the gateway
+serves `smf_dataset_use` (template `dataset-use`, in the place of `smf_jobs_by_dataset`) and
+`smf_job_datasets` (template `job-datasets`). With `system` in one of them only, or in none, neither is
+served, nothing else changes, and validate and `--check-templates` name the key that lacks it.
+
+- **What is read.** Types 14, 15 and 62, found by the data set's or job's name and the record type before the
+  pipeline. Type 64 is left out: it is written for each component of a cluster, under another name.
+- **Rows.** One per job (or data set), system and use, with the number of records and the first and last seen.
+  `use` is `input` (14), `output` (15), `vsam_open` or `vsam_open_unconfirmed` (62). Type 62 is also written for
+  an open that failed: `vsam_open` needs `opened` in `smf62_64`, the field that says that the open succeeded (from
+  SMF62IND), holding `opened_value` (1 to 64 of `A-Za-z0-9_.:-`; `1` when absent). Without `opened` every VSAM row is
+  unconfirmed. Whether a VSAM file was read or written is not told.
+- **Names.** A missing name counts as `unknown`: it is never dropped. `.GnnnnVnn` is removed only at the very end of
+  a name, so all generations count under the base; asking by the base finds all of them, asking by one
+  generation's full name finds that one. The system's own temporary names (`SYSyyddd.Thhmmss.`) count as `temporary`.
+- **Limits.** Every result, an empty one too, carries the data file's `limits` text to the model and to the
+  answer's list of searches, and is never taken as whole (`no_proof`): VSAM files opened before the window, other
+  files not closed in it, Db2 tables, and programs (only the job is named, also behind a driver such as IKJEFT01).
+- **Before relying on it,** ask for a data set and a job whose use is known. A wrong field name or a record type
+  written otherwise than `14` or `014` finds nothing, without an error.
 
 <a id="splunk-step-ends"></a>
 **No step end at all.** When a search over SMF 30 returns no row, the gateway asks once for one step
@@ -897,7 +921,7 @@ configuration, or a directory of `*.json` files, so an author can keep one file 
 names every template that is wrong, not the first only, with the place in the search and what to write instead, and
 for each right one prints the search its `example` composes, ready to paste into Splunk, and the line the planning
 prompt would hold. The indexes, macros and caps come from `--config FILE`, else the input's own
-`backend`, else `GATEWAY_CONFIG_FILE`; with none it says that they were not checked. When `SPLUNK_SMF_NAMES_FILE` (set in the gateway pod) names SMF 30 without a `job_number`, it says so; that is no fault.
+`backend`, else `GATEWAY_CONFIG_FILE`; with none it says that they were not checked. When `SPLUNK_SMF_NAMES_FILE` (set in the gateway pod) names SMF 30 without a `job_number`, or lacks a name of the [data set use searches](#splunk-data-set-use), it says so; that is no fault.
 
 - `--run` also runs each example once (for a counting template also two searches per index and three more per field in it, over the example's window: keep that short), one second apart, through the deployed configuration, token,
   time limit and row cap, and prints rows and seconds. A template with a required parameter needs an `example`, for the Team

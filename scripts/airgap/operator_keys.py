@@ -1355,14 +1355,17 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     OperatorKey(
         "TOOL_RESEARCH_SPLUNK_SMF14_15", _SEC_TOOL_RESEARCH, "str", "",
         "Site names of the SMF 14 and 15 records for splunk_search, comma-separated name=value: index, "
-        "sourcetype, retention_days, job, dataset, record_type (unset: no SMF 14/15 templates).",
+        "sourcetype, retention_days, job, dataset, record_type, and optionally system (the field that holds the system "
+        "id; with it here and in the SMF 62 key, the searches over data set use are offered) (unset: no SMF 14/15 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf14_15",
         lifecycle="site-fact",
     ),
     OperatorKey(
         "TOOL_RESEARCH_SPLUNK_SMF62_64", _SEC_TOOL_RESEARCH, "str", "",
         "Site names of the SMF 62 and 64 records for splunk_search, comma-separated name=value: index, "
-        "sourcetype, retention_days, job, dataset, record_type (unset: no SMF 62/64 templates).",
+        "sourcetype, retention_days, job, dataset, record_type, and optionally system (as for SMF 14/15), opened (the "
+        "field that says whether the open succeeded) and opened_value (what it holds when it did, 1 when left out) "
+        "(unset: no SMF 62/64 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf62_64",
         lifecycle="site-fact",
     ),
