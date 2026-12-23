@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib import resources
 from typing import Any, ClassVar, Final
@@ -56,7 +56,7 @@ SPLUNK_OBSERVATION_MARKER: Final = observation_marker(SPLUNK)
 OBS_BEGIN_PREFIX: Final = observation_begin(SPLUNK)
 OBS_END_MARKER: Final = observation_end(SPLUNK)
 PROMPT_CUT_MARKER: Final = "[... Splunk observation cut to fit the model window ...]"
-ROWS_CUT_MARKER: Final = "[... more rows matched than are shown ...]"
+ROWS_CUT_MARKER: Final = "[... more rows may have matched, or part of a row is missing ...]"
 # The gateway's fixed line after a result as long as its row cap (gateways/smf.py).
 GATEWAY_ROW_CAP_LINE: Final = "The search reached its row cap: more rows may match than are shown."
 # Its line after an empty search for step ends when the last day holds no step end at all
@@ -77,8 +77,8 @@ SYSTEM_PROMPT_SPLUNK_EXTENSION: Final = (
     "not seen in that window, never that it is not used.\n"
     "3. The observation is not a manual excerpt: never list it in the 'Citations:' section and "
     "never present its content as coming from a manual.\n"
-    "4. When the outcome is truncated, more rows matched than are shown. Never give a total, or "
-    "say all or none, from the rows shown.\n"
+    "4. When the outcome is truncated, more rows may have matched than are shown, or part of a "
+    "row is missing. Never give a total, or say all or none, from the rows shown.\n"
 )
 
 # The parameter kinds of the data file: the planner's description and the closed grammar.
@@ -633,9 +633,9 @@ class SplunkObservation(SourceResult):
             f"outcome: {self.final_outcome(omitted_chars)}):"
         ) + (f"\n{note}" if note else "")
 
-    @property
-    def _found_nothing(self) -> bool:
-        return self.received == 0
+    def _fitted(self, budget_tokens: int, escape: Callable[[str], str]) -> str:
+        """The fixed lines of a search without rows are never cut: it would then read `truncated`."""
+        return SourceResult._fitted(self, budget_tokens, escape) if self.received else self.body
 
     def shown_rows(self, omitted_chars: int = 0) -> int:
         """The rows the model is shown: the block's rows less those the prompt cut."""

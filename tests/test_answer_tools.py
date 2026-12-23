@@ -2538,7 +2538,7 @@ async def test_an_empty_window_is_stated_as_not_seen_in_it(tmp_path: Path):
     smf.fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": []}}
     obs = await smf.search("job-steps", job="PAY01", days=5)
     assert (obs.outcome, obs.rows) == ("complete", 0)
-    assert obs.prompt_block(0)[1] == 0   # a full prompt never makes it "more rows matched"
+    assert obs.prompt_block(0)[1] == 0   # a full prompt never makes it `truncated`
     # The fake holds no step end at all: the gateway's line says so, in the prompt and in the ledger.
     assert obs.body == f"No rows: not seen in the window (the last 5 days). {splunk_tool.GATEWAY_STEP_ENDS_LINE}"
     assert obs.ledger_line().endswith("searched Splunk over the last 5 days, "
@@ -2551,7 +2551,7 @@ async def test_a_search_at_its_row_cap_is_truncated_and_says_more_may_match(tmp_
     smf.fake.result = lambda query: {"content": [], "isError": False, "structuredContent": {"results": _rows(25)}}
     obs = await smf.search("failed-steps", days=1)
     assert (obs.outcome, obs.code, obs.rows) == ("truncated", "row_cap", 20)
-    assert obs.body.endswith("\n" + splunk_tool.ROWS_CUT_MARKER)
+    assert obs.body.endswith("\n[... more rows may have matched, or part of a row is missing ...]")
     assert "Only part of the result was used." in obs.ledger_line()
     assert obs.fields()["truncated"] is True and obs.shortfall() == "row_limit"
 
@@ -4080,8 +4080,9 @@ def test_a_listing_brings_text_only_with_a_member_row():
     assert unread.ledger_line().endswith(
         "with a changed date: 0). Some directory lines could not be read, so members may be missing.")
     assert _listing_from_bridge((), stopped=True, lines_read=9).brought_text() is False
-    one = _listing_from_bridge((MemberRow("IEASYS03", "2026/12/01 10:15", 120),))
+    one = _listing_from_bridge((MemberRow("IEASYS03", "2026/12/01 10:15", 120),), left_out=2, lines_read=3)
     assert one.brought_text() is True and one.shown_rows() == 1
+    assert one.prompt_block(80)[1] == 0 < one.prompt_block(60)[1]   # the closing line goes only with a row
     assert one.brought_text(len(one.body) - one.body.index("IEASYS03")) is False
 
 

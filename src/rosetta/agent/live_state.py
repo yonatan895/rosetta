@@ -13,7 +13,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
@@ -597,9 +597,11 @@ class ZosListing(ZosObservation):
     def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
         return ZosObservation.shortfall(self, omitted_chars) or ("held_back" if self.held_back else None)
 
-    @property
-    def _found_nothing(self) -> bool:
-        return self.members == 0
+    def _fitted(self, budget_tokens: int, escape: Callable[[str], str]) -> str:
+        """Cut only when a member row goes: without its closing lines alone the listing would read
+        `truncated`, "more exist", with every member shown."""
+        kept = ZosObservation._fitted(self, budget_tokens, escape)
+        return kept if self.shown_rows(len(self.body) - len(kept)) < self.shown_rows() else self.body
 
     def shown_rows(self, omitted_chars: int = 0) -> int:
         """The member rows of the text that reached a prompt: all of them, or those before the

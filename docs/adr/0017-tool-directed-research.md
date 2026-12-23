@@ -2195,7 +2195,8 @@ have to be about 101 s; neither default is changed here.
 
 - Date: 2026-12-23
 - Status: accepted by the maintainer on 2026-12-23 ("yes", relayed by the
-  coordinating session), each text below word for word.
+  coordinating session), each text below word for word; the two Splunk texts in a
+  second answer of that day ("Yes", relayed likewise).
 
 ### Why
 
@@ -2217,8 +2218,11 @@ are told so in these words, wherever the case can arise:
 - Rule 4 of the z/OS protocol: "An observation whose outcome is truncated is only a
   part. Never conclude from it that something does not exist, that a list is complete, or
   how many there are; say that only a part was read."
-- Rule 4 of the Splunk protocol: "When the outcome is truncated, more rows matched than
-  are shown. Never give a total, or say all or none, from the rows shown."
+- Rule 4 of the Splunk protocol: "When the outcome is truncated, more rows may have matched
+  than are shown, or part of a row is missing. Never give a total, or say all or none, from
+  the rows shown." The block of a cut result ends with "[... more rows may have matched, or
+  part of a row is missing ...]". Both say "may": `truncated` also stands for a shortened
+  field and for a result exactly as long as the row cap.
 - Rule 4 of the GitLab protocol: "When the outcome is truncated, or a line says that part
   of a log was left out, never conclude that something is absent from the file or log."
 - The answer prompt, after the observations: "Reads that brought nothing: <their ledger lines>

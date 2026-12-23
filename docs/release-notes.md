@@ -3111,7 +3111,10 @@ dashboard stays until you delete it.
   planner to ask for a narrower read when it needs the rest ([outcomes](agent.md#source-result)).
 - **A z/OS or GitLab job log that was shortened now says so**: `outcome: truncated. Only part of the text was used.`
   It read `complete` before, so expect the word more often; the text read is the same. The response's `observations` state it too.
-- A member list whose directory held unreadable lines says that members may be missing.
+- **A cut Splunk result now says that more rows may have matched, or that part of a row is missing.** It said that more
+  rows matched, also when only a field was shortened or the rows just reached the cap.
+- A member list whose directory held unreadable lines says that members may be missing. One shown with every member no
+  longer reads `truncated` because a full prompt cut its closing line.
 - **The planning prompt and tool lines change: run the [tool qualification](eval.md#tool-research-qualification)
   again for each model**, once for this release. Earlier changes in it ask for the same run.
 - The added words take some 30 to 160 tokens of an answer prompt for a cut or a failed read, so a long read in a small
