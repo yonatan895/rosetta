@@ -28,6 +28,8 @@ BROAD_PATTERNS = sorted(SHARED_TEST_INPUTS) + [
 SLOW_MODULES = ('tests/test_ingest_publish.py',)
 # Spawn nested qa:local/pytest runs that collide when concurrent; never auto-selected, not even in T2.
 HARNESS_TESTS = frozenset({'tests/test_local_verify.py'})
+# The agents VM's process models: test modules the unit lane does not collect (scripts/agent_models.py runs them).
+MODEL_PREFIX = 'specs_agent_'
 GUARDED_PATTERNS = ['src/**', 'scripts/**']
 CONTEXT_MAP = 'docs/agent-workflow.md'
 _LINK = re.compile(r'\]\(([^)#\s]+)')
@@ -48,7 +50,7 @@ def module_name(path: str) -> str | None:
 def is_test_module(path: str) -> bool:
     name = PurePosixPath(path).name
     return path.startswith('tests/') and path.count('/') == 1 and (
-        name.startswith('test_') or name.endswith('_test.py')) and name.endswith('.py')
+        name.startswith(('test_', MODEL_PREFIX)) or name.endswith('_test.py')) and name.endswith('.py')
 
 
 @dataclasses.dataclass(frozen=True)

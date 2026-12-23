@@ -2094,7 +2094,9 @@ thread pool.
    cutover until the operator either restores the file or names an explicit
    approved removal (`--retire-doc DOCID[@SOURCEREV]`, repeatable, planned
    under the target lock against the freshest approved inventory and applied
-   to staging with revision-scoped deletes before verification; the explicit
+   to staging with revision-scoped deletes before verification (the aliases are
+   read once first, and a target that is an alias or that an alias points at is
+   refused with nothing removed); the explicit
    `--authorize-from-catalog` flag additionally accepts revisions the live
    build published and committed, see the lost-inventory recovery above). Approved
    history without a source revision is unsupported legacy data and refuses

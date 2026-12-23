@@ -801,6 +801,9 @@ elif 'pods' in a and any(x.startswith('job-name=') for x in a):
         print('pod/generations-x\n' if pods else '', end='')
     else:
         print(pods, end='')
+    if env('PREDELETE_RACE') == 'judged' and name == 'generations' and once('raced-predelete'):
+        foreign_job()  # right after the read that judged the earlier Job finished
+        save()
 elif 'job' in a and any('metadata.uid' in x for x in a):
     pass
 elif 'apply' in a or 'create' in a:
@@ -809,6 +812,8 @@ elif 'apply' in a or 'create' in a:
         if race == 'scale':  # the agent is scaled by hand after the held-at-0 recheck
             dep['replicas'] = 2
             dep['rv'] += 1
+        elif race == 'pod':  # scaled up and back to 0 by hand: the count is as recorded, a pod is still there
+            s['pod_appears'] = 0
         elif race == 'foreign-job':  # another run created its Job after this run's preflight
             foreign_job()
         save()
@@ -1580,23 +1585,28 @@ def test_a_restore_refused_on_every_attempt_stops_at_the_bound_and_keeps_the_rec
     assert (dep["replicas"], dep["annotations"]) == (0, {PRIOR: "2", RECORDED: agent})
 
 
-def test_an_agent_scaled_between_the_recheck_and_the_job_creation_deletes_that_job_before_it_starts(site):
+@pytest.mark.parametrize(("race", "needle"), [
+    pytest.param("scale", "changed after the held-at-0 recheck", id="scaled-back"),
+    pytest.param("pod", "an agent pod appeared after the held-at-0 recheck", id="pod-appeared"),
+])
+def test_an_agent_back_between_the_recheck_and_the_job_creation_deletes_that_job_before_it_starts(site, race, needle):
     """Nothing binds the creation of the Job to the held-at-0 recheck's read:
-    the final check after the creation finds the agent scaled back, so the
-    run deletes the Job it created (by its uid) while it is still suspended:
-    it never had a pod. The live count stands, and the next ordinary
-    disposal records it and finishes."""
+    the final check after the creation finds the agent scaled back, or one of
+    its pods, so the run deletes the Job it created (by its uid) while it is
+    still suspended: it never had a pod. A live count stands, a held one is
+    restored, and the next ordinary disposal finishes."""
     tree, agent, _ = site
-    result = _dispose(tree, CREATE_RACE="scale")
+    result = _dispose(tree, CREATE_RACE=race)
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "changed after the held-at-0 recheck" in result.stderr and "never started" in result.stderr
+    assert needle in result.stderr and "never started" in result.stderr
     ops = _operations(tree)
     assert "--for=condition=complete" not in ops and "patch job" not in ops
     assert "started_uid" not in _state(tree)
     assert "delete --raw /apis/batch/v1/namespaces/test-ns/jobs/generations" in ops
     state = _state(tree)
     assert "generations" not in state["jobs"]
-    assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {PRIOR: "2", RECORDED: agent})
+    record = {PRIOR: "2", RECORDED: agent} if race == "scale" else {}
+    assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, record)
     _next_ordinary_disposal_restores(tree, 2)
 
 
@@ -1654,16 +1664,18 @@ def test_a_stopped_launcher_deletes_only_the_job_it_created(site, shell):
         proc.communicate(timeout=5)
 
 
-@pytest.mark.parametrize("execute", [True, False], ids=["dispose-execute", "dispose-dry-run"])
-def test_the_earlier_finished_job_is_removed_only_by_the_uid_judged_finished(site, execute):
-    """The preflight judges the earlier Job finished; before its delete,
-    another run's Job takes the name. The delete is conditional on the uid
-    that was judged, so the other run's Job stays and nothing changes."""
+@pytest.mark.parametrize(("execute", "race"), [(True, "judged"), (False, "foreign")],
+                         ids=["dispose-execute", "dispose-dry-run"])
+def test_the_earlier_finished_job_is_removed_only_by_the_uid_judged_finished(site, execute, race):
+    """The preflight judges the earlier Job finished; right after that read, or
+    as its delete arrives, another run's Job takes the name. The delete is
+    conditional on the uid that was judged, not on one read again, so the
+    other run's Job stays and nothing changes."""
     tree, agent, digest = site
     _cluster(tree, replicas=2, image=agent, running=digest,
              jobs={"ingest": "ingest|Complete=True,", "generations": "generations|Complete=True,"})
     args = _EXECUTE if execute else ("dispose", "--build-id", BUILD)
-    result = _dispose(tree, *args, PREDELETE_RACE="foreign")
+    result = _dispose(tree, *args, PREDELETE_RACE=race)
     assert result.returncode == 1
     assert "another job/generations" in result.stderr
     state = _state(tree)

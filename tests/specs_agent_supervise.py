@@ -5,7 +5,7 @@ property of each configuration except the violations pinned as expected, and rea
 witness; each Broken flag reproduces a real past defect and must be caught by exactly the
 property named for it (plus its declared consequences). Model:
 tests/specs/agent_supervise.py; its trace conformance against the real code:
-tests/test_specs_agent_supervise_conformance.py; practice: tests/specs/__init__.py.
+tests/specs_agent_supervise_conformance.py; practice: tests/specs/__init__.py.
 """
 
 from __future__ import annotations

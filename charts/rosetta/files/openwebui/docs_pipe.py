@@ -270,6 +270,14 @@ REFERENCE_LINE = "\n\nAnswer reference: `{request_id}`"
 _CHUNK_ID = re.compile(r"chatcmpl-([0-9a-f]{12})\Z")
 _REQUEST_ID_KEY = "__request_id"  # set on `final` by _deltas, never by the agent
 
+# Whether the agent may record a turn (docs/agent.md#temporary-chats): it keeps none that this Pipe
+# does not state as an ordinary chat's. An ordinary chat's call carries the header, which an older
+# agent ignores. A temporary chat's carries `temporary_chat: true` instead, a field an older agent
+# refuses: it would record the turn. Open WebUI's chat id decides and is never sent.
+CHAT_HEADER = "X-Rosetta-Chat"
+ORDINARY_CHAT = "ordinary"
+_CHANNEL_CHAT = "channel:"  # Open WebUI keeps a channel's messages; `temporary:` and `local:` chats it does not
+
 # Pasted images (RAG_CHAT_IMAGES=true, temporary chats only): only the last user turn's
 # `data:image/` URLs are sent; earlier images are replaced by the agent's transcripts, carried
 # in the answer, so nothing is re-sent and the Pipe stays stateless.
@@ -510,6 +518,16 @@ def _envelope_text(raw: bytes) -> str:
 def _valve(valves: object, name: str) -> str:
     value = valves.get(name) if isinstance(valves, dict) else getattr(valves, name, None)
     return value.strip() if isinstance(value, str) else ""
+
+
+def _temporary_chat(metadata: object) -> bool | None:
+    """Whether the call belongs to a temporary chat; None when Open WebUI gave no chat id at all. A
+    saved chat's id is a UUID and an API call without a chat has "", so any other prefix counts as
+    a chat that is not kept."""
+    chat_id = metadata.get("chat_id") if isinstance(metadata, dict) else None
+    if not isinstance(chat_id, str):
+        return None
+    return ":" in chat_id and not chat_id.startswith(_CHANNEL_CHAT)
 
 
 def _is_task(task: object, metadata: object, body: dict[str, Any]) -> bool:
@@ -1389,23 +1407,29 @@ class Pipe:
             if refused is not None:
                 return refused
             audit = {**audit, **key}
+        temporary = _temporary_chat(__metadata__)
+        if temporary:
+            request["temporary_chat"] = True
+        elif temporary is False:
+            audit = {CHAT_HEADER: ORDINARY_CHAT, **audit}
         answer = self._answer(request, __event_emitter__, trimmed,
                               earlier_dropped=earlier_dropped, images_on=images_on, audit=audit,
                               research=research, tools=tools, draft=draft, user=__user__,
-                              compact=limits.at > 0 and not draft)
+                              compact=limits.at > 0 and not draft, rateable=temporary is False)
         if body.get("stream") is True:
             return _chunks(answer)
         return "".join([text async for text in answer])
 
     @staticmethod
     def _ending(final: dict[str, Any], agent_list: list[str], images_on: bool,
-                shown: _CitationsFilter) -> str:
+                shown: _CitationsFilter, rateable: bool) -> str:
         """What follows the model's text: the validated list, the image reads, and the reference
         line last (the rating Action reads it there). They replace pending line ends."""
         request_id = final.get(_REQUEST_ID_KEY)
-        # No reference on a turn kept out of the feedback store (ADR-0012 D6): it cannot be rated.
+        # No reference on a turn kept out of the feedback store (ADR-0012 D6, a temporary chat): it
+        # cannot be rated.
         reference = (REFERENCE_LINE.format(request_id=request_id)
-                     if os.environ.get(REFERENCE_ENV) == "true" and isinstance(request_id, str)
+                     if rateable and os.environ.get(REFERENCE_ENV) == "true" and isinstance(request_id, str)
                      and final.get("feedback_suppressed") is not True
                      else "")
         reads = _image_reads_block(final) if images_on else ""
@@ -1434,7 +1458,7 @@ class Pipe:
                       audit: dict[str, str] | None = None,
                       research: bool = False, tools: bool = False,
                       draft: bool = False, user: object = None,
-                      compact: bool = False) -> AsyncIterator[str]:
+                      compact: bool = False, rateable: bool = False) -> AsyncIterator[str]:
         async def event(payload: dict[str, Any]) -> None:
             if emit is None:
                 return
@@ -1491,7 +1515,7 @@ class Pipe:
                         # The answer is complete: all of it, its sources and its verdict are shown
                         # before the wait, so stopping that loses the summary alone.
                         verdict = self._verdict(final, images_on, research, earlier_dropped, trimmed)
-                        yield shown.close() + self._ending(final, agent_list, images_on, shown)
+                        yield shown.close() + self._ending(final, agent_list, images_on, shown, rateable)
                         for source in _source_events(final):
                             await event(source)
                         await status(f"{verdict} · {PROGRESS_TEXTS[('compacting', 'started')]}", True)
@@ -1506,7 +1530,7 @@ class Pipe:
                 return
             if text := shown.close():
                 yield text
-            if text := self._ending(final, agent_list, images_on, shown):
+            if text := self._ending(final, agent_list, images_on, shown, rateable):
                 yield text
             for source in _source_events(final):
                 await event(source)

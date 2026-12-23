@@ -159,6 +159,7 @@ from rosetta.agent.metrics import (
     endpoint_for_path,
     record_admission,
     record_admission_rejected,
+    record_feedback_record,
     record_request,
     set_settings_digests,
     setup_metrics,
@@ -1322,7 +1323,8 @@ async def _attach_tool_research(
     async def search(query: str, step: int) -> RetrievalResult:
         """One screened model-written query through the turn's own retrieval call: the
         request's product and version, the server's limits, nothing from the model but the
-        text. A failure is the fixed retrieval failure of a first-round search."""
+        text. A failure is the loop's to state: the turn goes on (ADR-0017 F6), so it leaves the
+        log line and the audit line of a failed search and no failure on the turn's record."""
         degraded: str | None = "timeout"  # the stage stopped waiting before the search ended
         try:
             with use_span(owner.span, end_on_exit=False):
@@ -1334,9 +1336,10 @@ async def _attach_tool_research(
             return found
         except Exception as exc:
             degraded = "upstream_error"
-            raise _retrieval_failed(
-                owner, owner.endpoint, f"{owner.endpoint}_retrieval", exc
-            ) from exc
+            if not owner.ended:
+                log.warning(json_log(request.state.request_id, f"{owner.endpoint}_retrieval",
+                                     error=error_type(exc)))
+            raise
         finally:
             audit_manuals_search(request.state.request_id, tag, step=step, degraded=degraded)
 
@@ -1490,6 +1493,41 @@ def _json_with(response: Response | None, body: BaseModel, extra: dict):
     )
 
 
+def _states_ordinary_chat(request: Request) -> bool:
+    """The docs Pipe's statement that a turn may be recorded (docs/agent.md#temporary-chats). A Pipe
+    from before it cannot tell a temporary chat, and its calls look like any other caller's, so a
+    `/v1/chat*` turn without exactly this header is not recorded."""
+    return request.headers.getlist("x-rosetta-chat") == ["ordinary"]
+
+
+UNSTATED_CHAT_WARNING = (
+    "chat turns are answered but not saved in the feedback store: they do not say whether the chat is "
+    "temporary. Install this release's docs Pipe in Open WebUI (docs/deploy.md); a direct caller of "
+    "/v1/chat sends X-Rosetta-Chat. Turns since the last warning: %d"
+)
+UNSTATED_CHAT_WARN_EVERY_S = 3600.0
+
+
+class _UnstatedChats:
+    """Shows that turns go unrecorded because nothing states their chat: every one is counted, and
+    the first and then at most one an hour is logged, with their number and nothing about them."""
+
+    def __init__(self) -> None:
+        self.turns = 0
+        self.warned: float | None = None
+
+    def note(self) -> None:
+        record_feedback_record("unstated")
+        self.turns += 1
+        now = time.monotonic()
+        if self.warned is None or now - self.warned >= UNSTATED_CHAT_WARN_EVERY_S:
+            log.warning(UNSTATED_CHAT_WARNING, self.turns)
+            self.turns, self.warned = 0, now
+
+
+_unstated_chats = _UnstatedChats()
+
+
 def _record_feedback(
     request: Request, endpoint: FeedbackEndpoint, output: AnswerCoreOutput, fields: dict
 ) -> None:
@@ -1501,6 +1539,10 @@ def _record_feedback(
     # Every source's marker, from the one frame table (z/OS's included), read when called.
     if getattr(request.state, "feedback_suppressed", False) or any(
             marker in output.answer for marker in observation_markers()):
+        return
+    if endpoint in ("chat", "chat_stream") and not getattr(request.state, "chat_recordable", False):
+        if not getattr(request.state, "chat_temporary", False):
+            _unstated_chats.note()
         return
     request_id = request.state.request_id
     try:
@@ -1996,6 +2038,9 @@ class ChatRequest(BoundedRequestText):
     # an ordinary turn, an explicit null the fixed 422 a body without the field had for it, and
     # any boolean while STATE_OF_PLAY_ENABLED is off a 422 before any model call.
     state_of_play: StrictBool | None = None
+    # A temporary chat's turn, stated by the docs Pipe (docs/agent.md#temporary-chats): never
+    # recorded. Null and false are absent.
+    temporary_chat: StrictBool | None = None
     # Validated images of the latest user message; a content list is a 422 with images off.
     _images: tuple[TurnImage, ...] = PrivateAttr(default=())
     # The chat with its summary applied (docs/agent.md#chat-auto-compact).
@@ -3450,6 +3495,8 @@ async def chat_completions(request: Request, response: Response):
 
 async def _chat_from_body(request: Request, response: Response, owner: _RequestSpan):
     req = await _read_chat_request(request, owner)
+    request.state.chat_temporary = bool(req.temporary_chat)
+    request.state.chat_recordable = not req.temporary_chat and _states_ordinary_chat(request)
     owner.span.set_attribute("rag.stream", req.stream)
     return await _chat_response(req, response, owner)
 

@@ -2648,7 +2648,8 @@ you deploy ([who may use a live tool](deploy.md#tool-groups)):
   its meaning. Without a data set list the bridge stops sending new names after repeated refusals.
 - **A refused z/OS logon stops all logons.** The bridge used to try again every 15 minutes, which could
   get the shared user suspended. Now it sends none until an operator corrects the Secret and replaces the pod; the pod
-  shows not Ready meanwhile ([what to do](deploy.md#zos-logon-stop)). `MCP_FTP_LOGON_COOLDOWN_S` is gone; the chart never set it.
+  shows not Ready meanwhile ([what to do](deploy.md#zos-logon-stop)). Each logon is counted before it is sent, so
+  a container stopped during one keeps the count; two such logons in a row also stop, and the log line says which it was. `MCP_FTP_LOGON_COOLDOWN_S` is gone; the chart never set it.
 - **`/v1/answer` no longer reads z/OS.** It has no signed-in user. The chat routes keep the read.
 
 Going back to a release before this one: first take the three `*_TOOL_GROUPS` keys and the word
@@ -2899,6 +2900,29 @@ To go back, remove the key and restart the gateway and the agent.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-22 Temporary chats are no longer kept in the feedback store
+
+- With `FEEDBACK_ENABLED=true`, the question and answer of a turn in an Open WebUI temporary chat were stored
+  like any other. From this release they are not. The answer shows no "Answer reference" line, and the rating
+  buttons say that it cannot be rated. Ordinary chats are recorded and rated as before.
+- **Turns of temporary chats recorded by earlier releases stay in the store** until they are older than
+  `FEEDBACK_RETENTION_DAYS` (default 180). Nothing in a record says which chat it came from, so they cannot be
+  found and removed on their own. Exports, backups and volume snapshots taken before hold them too.
+- **Before the upgrade, check that the Open WebUI Secret still holds `admin-api-key`.** Without it the deploy
+  succeeds, prints `docs Pipe NOT installed` and leaves the old Pipe in place. Until the new Pipe is in, the
+  new agent records no chat turn at all, ordinary ones included, because the old Pipe does not say which chats
+  are temporary. The answers themselves are not affected, but what was not recorded cannot be added later.
+- The agent shows that state: a warning in its log that starts `chat turns are answered but not saved in the
+  feedback store` (at the first such turn, then at most once an hour with their number), and the outcome
+  `unstated` on `rag.feedback.records`. To end it, add the key and run `airgap:deploy` again.
+- A script that calls `/v1/chat` directly gets the same answers but no record, unless it sends the header
+  `X-Rosetta-Chat: ordinary`. `/v1/answer` is recorded as before.
+- A site that enforces temporary chats (`openwebui.chats.temporaryEnforced`) collects almost no records or ratings.
+- Going back to an earlier release: until its own Pipe is installed again, a temporary chat is refused as invalid.
+  After that, that release records temporary chats again.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-22 The planner is told to search one day of SMF records first
 
 - With `splunk_search` listed, the planning prompt now says of the built-in searches' `days`:
@@ -2920,6 +2944,137 @@ There is no key for the sentence: to go back, deploy the release before this one
 
 Nothing is removed from the extension surface.
 
+## 2026-12-22 The built-in SMF 30 searches fit more sites and say when the feed looks empty
+
+- `TOOL_RESEARCH_SPLUNK_SMF30` takes two more names, both optional. `subtype_value` is what the subtype
+  field holds on a step-end record, for a site where it is not `4`. `good_code` is the completion code of
+  a good step as the records write it, zeros only (`0000` or `0`): the failed-steps search then drops
+  good steps before its pipeline and returns the same rows. Without them each search keeps every byte.
+- When one of these searches finds nothing, the gateway now also looks for one step end of any job in
+  the last day. If there is none, the answer's list of searches says that the empty result does not show
+  that nothing ran or failed, and that the site's SMF names or feed may need a check
+  ([contract](team-tools.md#splunk-step-ends)). An empty search can cost one more search.
+- The site probe has a new check, `splunk.smf_step_ends`, when the SMF 30 names are set.
+- To try it: set `good_code`, deploy, ask which steps failed today, and compare the rows and the
+  time with the same search without the key. To see the warning, set a wrong `subtype_value` in a development
+  deployment and ask again.
+
+To go back, remove the two names and deploy. There is no key for the check of an empty search.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Splunk templates can be written and checked at the site
+
+- New command: `python -m rosetta.gateways.splunk --check-templates FILE` checks templates with no running
+  gateway and no deploy. It names every fault with its place and prints the composed search to paste into Splunk; `--run` runs each
+  example, and `--compare` shows the rows a faster form loses against a slow one
+  ([contract](team-tools.md#splunk-check-templates), [worked example](deploy.md#splunk-agent-site-template)).
+- Any template may now carry an `example`, so that `--run` can try a template of the Team model too. The gateway checks it at its start.
+- A template offered to the agent may take `mvs_name` and `mvs_dataset` parameters: names with `#`, `$` and
+  `@`, and full data set names. Templates of the Team model may use them too.
+- Tool research can run on the site's own templates alone: `splunk_search` no longer needs a
+  `TOOL_RESEARCH_SPLUNK_SMF…` key when a template has `"offer_to_agent": true`.
+- Field names in those keys may hold dots (`smf.JOB`).
+- The refusals of `splunk_search` with nothing to search with, of a field name, and of a parameter type
+  have new texts. Nothing changes for a configuration that uses none of this.
+
+To go back, remove the new types, dotted names, any `example` on a template without `offer_to_agent` and the own-templates-only setting before deploying the release before this one: it refuses them.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Splunk counting templates
+
+- A site template may carry a `tstats` object: filters and the fields to count by. The gateway writes the whole
+  command, the index, the time range and the row limit ([contract](team-tools.md#splunk-counting-templates)).
+  `tstats` stays refused in every search text and macro.
+- It counts indexed fields only. A filter over a field that is not indexed finds nothing, without an error, so each answer says
+  that no row is no proof. Run `--check-templates FILE --run` first: it names each field that is not indexed.
+- An excluding filter (`"not": true`) counts only events that hold the field. A step without a completion code is
+  left out of a count of failed steps; the check says how many such events the example's window has.
+- `no_indexed_value` in a row: the index holds no value of that field for those events.
+- To try it: write one beside an ordinary template that counts the same, and run the check with `--compare`.
+- No gain has been measured. Nothing changes without such a template.
+
+To go back, remove the templates with a `tstats` object: the release before this one refuses to start with them.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 The built-in SMF 30 searches show the job number
+
+- To turn it on, add one name to `TOOL_RESEARCH_SPLUNK_SMF30` and deploy: `job_number=<field>`, the Splunk field that
+  holds SMF30JNM, the JES job identifier.
+- The steps of a job and the failed steps then show a `job_number` column, so a failed run and its rerun can be told
+  apart. The search for jobs that ran a program keeps one row per job and adds `different_job_numbers` and `last_job_number`.
+- A record without a number shows `unknown`. Numbers are reused: a run is the job name, the number and the time
+  together, and the model reads that before the rows ([contract](team-tools.md#splunk-job-numbers)).
+- Without the name nothing changes and nothing is refused. The check command, run in the gateway pod, says that it is missing.
+- To try it: ask for the failed steps of a job that was rerun, and look for two numbers. If every row shows `unknown`,
+  the field name is wrong.
+
+To go back, remove the name before deploying the release before this one: it refuses a name it does not know.
+
+## 2026-12-22 Tool research keeps its answer when a search fails, and waits its turn at a full source
+
+- **A follow-up search of the manuals that fails no longer ends the answer.** The reads beside it are kept,
+  the ledger says "the search failed", and the answer is written from what was found. It is not tried again
+  in that answer; when nothing else is left to do, the last line says "a follow-up search of the manuals failed". When the first search of a question fails, the question still fails as before.
+- **A Splunk or GitLab call over the gateway's limit of calls at once waits for a free slot** instead of
+  being refused at once, for at most half of its own time. Users of Open WebUI and the agent take turns, and a
+  user whose many reads fill the queue gives up the newest of them to a user who has none. The
+  limits themselves and the calls per minute are unchanged. An answer can take longer where a read was
+  refused before ([limits](team-tools.md)).
+- A call whose user has left no longer holds its place in the GitLab gateway. A Splunk search that is
+  already running holds it until it has ended.
+- **A Splunk, GitLab or gateway address that does not answer fails in about five seconds** (ten when it accepts the
+  connection and stalls later), not after the whole time of the call. It now reads "Splunk is unavailable", "GitLab is
+  unavailable" or "the Splunk gateway call failed" ("the GitLab gateway call failed") where it read "timed out"; in
+  Open WebUI's own tools "the backend is unavailable" where it read "the backend did not answer in time". The turn's log line marks reads made while
+  a source looked dead (`would_skip`, [turn record](agent.md#turn-record)); no read is skipped.
+- **A z/OS host that does not answer is reported as "the z/OS bridge timed out"**, in ordinary answers too. At the
+  shipped limits it mostly read "the z/OS bridge call failed", which now means that the bridge itself could
+  not be reached or answered with an error. Nothing is asked of z/OS that was not asked before.
+- `TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 4 (before: 1 to 2; default 2). To use 3 or 4, look at the
+  search quota of the shared Splunk user first ([deploy](deploy.md#splunk-searches-per-turn)), set the key and run
+  `airgap:deploy`. To have the searches of one step run together, set `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` too.
+- `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` and `TOOL_RESEARCH_GITLAB_IN_FLIGHT` work as before. They no longer have to
+  keep the pods together under the gateway's limit, because the gateway lets a call wait.
+- The agent and the two gateways come from one image and are deployed together. With an older one beside a newer
+  one, calls work as before without the stated time, but a short call that waits ends as timed out, not as busy.
+- To go back, deploy the release before; set the key to 1 or 2 first, because it refuses 3 and 4.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Splunk searches are asked again when Splunk is full, and the log says where the time went
+
+- **A Splunk search that Splunk did not take is asked again** by the Splunk gateway: when the connection was
+  refused, Splunk said at once that it was overloaded, or its limit of searches at once was reached. Up to three more
+  tries with growing random pauses, inside the time the search has anyway. A search that timed out or may have run is
+  never repeated, and an address that does not answer still costs about five seconds. z/OS and GitLab reads are not repeated ([Splunk gateway](team-tools.md#splunk-gateway)).
+- The gateway's log line of a failed call names the reason in one word (`cause`), for example
+  `search_quota` or `disk_quota`. The texts users read are unchanged.
+- **The turn's log line splits the time of each live read** into waiting, connection and logon, the source's work and
+  transfer, with Splunk's own run time when its server returns it ([turn record](agent.md#turn-record)). One command
+  sums it up per source ([deploy](deploy.md#source-call-times)).
+- To try it: ask a question that needs a Splunk search, then run that command.
+- **More searches at once, when Splunk allows them.** A site that has written `limits.max_concurrent_total` in
+  the Splunk gateway's configuration now sets the agent's own limit with it, up or down; before, the agent stayed at 3. **If
+  the key is there already, check it before the upgrade.** Without it, 3 and 3 stay. To raise it, look up
+  `srchJobsQuota` of the token user's role first and raise `rate_per_minute_total` too
+  ([Splunk side](deploy.md#splunk-gateway-deploy)).
+- There is no new key. The agent, the gateways and the bridge can be of different releases: the times are then
+  missing, nothing else. To go back, deploy the release before.
+
+## 2026-12-22 Ingest refuses to delete from the collection that serves
+
+- A publish run with `--retire-doc` (`INGEST_RETIRE_DOCS`) reads the Qdrant aliases once more before it
+  removes the approved documents from the new collection. If that collection is an alias, or an alias
+  points at it, the run stops with a message that ends in `nothing was removed`. A build whose
+  settings do not name its own new collection, or name the served one, stops with `nothing was deleted`.
+- No known run did this; the checks are there so that a later mistake cannot. Nothing to do or set.
+  If you ever see either message, keep the log and do not delete anything by hand.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-22 OpenObserve keeps 14 days, and has a dashboard of the models' performance
 
 - **After this upgrade OpenObserve deletes traces and metrics older than 14 days, for good.** Until now nothing
@@ -2931,14 +3086,18 @@ Nothing is removed from the extension surface.
   tokens, window use and citation check per model, tool times, and the request ids of the failed and slowest turns
   ([dashboard](observability.md#model-performance-dashboard)). Each deploy replaces it, so make your changes in
   a copy with another title. If the load fails, the deploy still succeeds and prints the command that repeats it,
-  `sh scripts/airgap/dashboard.sh`.
+  `sh scripts/airgap/dashboard.sh`; a load that hangs is stopped.
+- The deploy prints one line with the days in force: `OpenObserve keeps traces and metrics for 14 days
+  (OPENOBSERVE_RETENTION_DAYS); older data is deleted`.
 - The `turn_calls` log line has three more fields, `model_id`, `settings_digest` and `context_window`; the turn's
   root span has the model id, the settings digest and the result of the citation check, and each model call's
   span the model's configured name and window ([turn record](agent.md#turn-record)). No question, answer or user is recorded.
-- With tracing off or an external collector nothing changes but the log line, and `OPENOBSERVE_RETENTION_DAYS` is
-  refused there.
+- With an external collector there is no dashboard and no limit from us, but the log line and the spans it receives
+  have the new values too: model id and name, settings digest, window and result of the citation check. With tracing off
+  only the log line changes. In both cases `OPENOBSERVE_RETENTION_DAYS` is refused: leave it out.
 
-To go back, deploy the release before. It sets no limit again, but what was deleted stays deleted, and the dashboard
-stays until you delete it.
+To go back, deploy the release before. If you set `OPENOBSERVE_RETENTION_DAYS` in `airgap.env`, take it out: the
+release before does not know the key, warns about it and sets no limit. What was deleted stays deleted, and the
+dashboard stays until you delete it.
 
 Nothing is removed from the extension surface.

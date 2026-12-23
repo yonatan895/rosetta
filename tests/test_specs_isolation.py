@@ -242,7 +242,7 @@ def test_spec_models_and_checker_are_isolated_from_rosetta() -> None:
         for rel in scanned
         if _top_level_names(ast.parse((SPECS_DIR / rel).read_text(encoding="utf-8"))) & _MODEL_MARKERS
     ]
-    assert len(model_files) >= 9
+    assert len(model_files) >= 8
     assert violations == [], "\n".join(violations)
 
 

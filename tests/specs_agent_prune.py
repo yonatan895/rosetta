@@ -4,7 +4,7 @@ The fixed model (main's prune, start and their guards) must hold every property 
 configuration except the violations pinned as expected, and reach every witness; each
 Broken flag reproduces a real past defect and must be caught by exactly the property named
 for it. Model: tests/specs/agent_prune.py; its trace conformance against the real code:
-tests/test_specs_agent_prune_conformance.py; practice: tests/specs/__init__.py.
+tests/specs_agent_prune_conformance.py; practice: tests/specs/__init__.py.
 """
 
 from __future__ import annotations

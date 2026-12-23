@@ -11,16 +11,19 @@ import dataclasses
 import hashlib
 import json
 import logging
+import random
 import re
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import httpx2
+import hypothesis
 import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from hypothesis import strategies as st
 from jwt.algorithms import ECAlgorithm, RSAAlgorithm
 
 from rosetta.mcp.tool_auth import (
@@ -972,6 +975,7 @@ def test_decision_log_carries_only_sub_gateway_and_decision(caplog: pytest.LogCa
 # Expected frames, codes and messages are written from docs/team-tools.md, not read back.
 
 from rosetta.gateways import common as gw
+from tests.helpers_virtual_loop import run_virtual
 
 CANARY = "CANARY-ARG-4f1e"
 TOOL_SCHEMA = {
@@ -1130,7 +1134,7 @@ def test_tool_code_never_sees_open_webui_headers_or_identity():
     ctx, _ = handler.calls[0]
     assert ctx.principal.sub == "user-1"
     assert [f.name for f in dataclasses.fields(gw.ToolContext)] == [
-        "gateway", "principal", "request_id", "sub_hash", "limits"
+        "gateway", "principal", "request_id", "sub_hash", "limits", "ends_at", "abandoned", "again"
     ]
 
 
@@ -1300,16 +1304,6 @@ def test_handler_failures_are_fixed_codes_and_never_their_text(caplog: pytest.Lo
     assert [f["error_type"] for f in faults] == ["ValueError"]
 
 
-def test_a_hanging_handler_times_out_with_a_fixed_code_and_frees_the_slot():
-    handler = _Handler()
-    handler.gate = asyncio.Event()  # never set
-    limits = gw.Limits(tool_timeout_s=0.05)
-    app = _gateway(handler, limits=limits)
-    first, second = _post_all(app, [_call(), _call(msg_id=2)])
-    assert _error_of(_result(first))["code"] == "upstream_timeout"
-    assert _error_of(_result(second))["code"] == "upstream_timeout"  # not "busy": the slot was released
-
-
 def test_one_call_per_user_at_a_time_and_others_proceed():
     handler = _Handler()
     handler.gate = asyncio.Event()
@@ -1324,67 +1318,248 @@ def test_one_call_per_user_at_a_time_and_others_proceed():
             first = asyncio.ensure_future(post(_token(), 1))
             while not handler.calls:
                 await asyncio.sleep(0.001)
-            busy = await post(_token(), 2)
+            second = asyncio.ensure_future(post(_token(), 2))
             other = asyncio.ensure_future(post(_token(sub="user-2"), 3))
             while len(handler.calls) < 2:
                 await asyncio.sleep(0.001)
+            assert [ctx.principal.sub for ctx, _ in handler.calls] == ["user-1", "user-2"]
             handler.gate.set()
-            return [await first, busy, await other]
+            return [await first, await second, await other]
 
-    first, busy, other = asyncio.run(run())
-    assert _frame(_result(first))
-    assert _error_of(_result(busy)) == {"code": "busy", "message": "another tool call for this user is still running"}
-    assert _frame(_result(other))
-    assert [ctx.principal.sub for ctx, _ in handler.calls] == ["user-1", "user-2"]
+    for answered in asyncio.run(run()):
+        assert _frame(_result(answered))
+    assert [ctx.principal.sub for ctx, _ in handler.calls] == ["user-1", "user-2", "user-1"]
 
 
-def test_rate_limit_is_per_user_sliding_and_refusals_do_not_count():
-    now = [1000.0]
-    limiter = gw.UserLimiter(gw.Limits(rate_per_minute=2), clock=lambda: now[0])
-    for _ in range(2):
-        with limiter.slot("u1"):
-            pass
-    for _ in range(3):  # refused calls are not counted
-        with pytest.raises(gw.GatewayError) as caught, limiter.slot("u1"):
-            pass
-        assert caught.value.code == "rate_limited"
-    with limiter.slot("u2"):
-        pass
-    now[0] += 59.9
-    with pytest.raises(gw.GatewayError), limiter.slot("u1"):
-        pass
-    now[0] += 0.1
-    with limiter.slot("u1"):
-        pass
-    now[0] += 120
-    with limiter.slot("u3"):
-        pass
-    assert set(limiter._calls) == {"u3"}  # idle users are forgotten
+class _Watched(gw.UserLimiter):
+    """The real queue, each of its decisions judged by counts of the test's own."""
+
+    def __init__(self, limits: gw.Limits, clock: Callable[[], float]) -> None:
+        super().__init__(limits, clock=clock)
+        self.per, self.total = limits.max_concurrent_per_user, limits.max_concurrent_total or 99
+        self.rate, self.total_rate, self.now = limits.rate_per_minute, limits.rate_per_minute_total or 999, clock
+        self.runs: list[tuple[str, str]] = []
+        self.starts: list[tuple[float, str]] = []
+        self.lost = 0
+
+    def count(self, sub: str, turn: str) -> tuple[int, int]:
+        return sum(who[0] == sub for who in self.runs), self.runs.count((sub, turn))
+
+    def holds(self, sub: str, turn: str) -> int:
+        return self.runs.count((sub, turn)) + sum((w.sub, w.turn) == (sub, turn) for w in self._waiting)
+
+    def minute(self, sub: str | None = None) -> int:
+        return sum(at > self.now() - 60.0 and sub in (None, who) for at, who in self.starts)
+
+    def _check_rates(self, sub: str, own: gw.Limits) -> None:
+        try:
+            super()._check_rates(sub, own)
+        except gw.GatewayError:
+            assert (self.minute(sub) + sum(w.sub == sub for w in self._waiting) >= self.rate
+                    or self.minute() + len(self._waiting) >= self.total_rate), "below the rate"
+            raise
+
+    def _take(self, sub: str, turn: str) -> gw.Slot:
+        mine = self.count(sub, turn)
+        assert mine[0] < self.per and len(self.runs) < self.total, "over a cap"
+        for w in self._waiting:  # whoever waits and could run has no fewer calls running
+            assert (its := self.count(w.sub, w.turn))[0] >= self.per or its >= mine, "passed over"
+        self.runs.append((sub, turn))
+        self.starts.append((self.now(), sub))
+        assert self.minute(sub) <= self.rate, "over the rate"
+        assert self.minute() <= self.total_rate, "over the total rate"
+        return super()._take(sub, turn)
+
+    def _released(self, sub: str, turn: str) -> None:
+        self.runs.remove((sub, turn))
+        super()._released(sub, turn)
+
+    def _place(self, sub: str, turn: str, own: gw.Limits) -> bool:
+        def full() -> list[gw._Waiting]:
+            its = [w for w in self._waiting if w.sub == sub]
+            return its if len(its) >= 3 * self.per else self._waiting[:] if len(self._waiting) >= 6 * self.total else []
+
+        rivals, mine, before = full(), self.holds(sub, turn), self._waiting[:]
+        most = max((self.holds(w.sub, w.turn) for w in rivals), default=0)
+        newest = [w for w in rivals if self.holds(w.sub, w.turn) == most][-1:]
+        room = super()._place(sub, turn, own)
+        lost = [w for w in before if w not in self._waiting]
+        assert room is (not rivals or most >= mine + 2), "a place refused or given wrongly"
+        assert not room or not full(), "a queue over its bound"
+        assert lost == (newest if room else []), "a place lost by another than the newest of who holds most"
+        self.lost += len(lost)
+        return room
 
 
-def test_gateway_wide_caps_cover_every_caller_and_are_off_by_default():
-    """Kills: a total cap counted per caller; a refused call counted against
-    the total rate; a total cap applied when unset (GitLab's behaviour)."""
+def test_the_queue_is_bounded_and_fair_and_loses_no_slot_whatever_meets():
+    """Calls of two callers, one of them for several users, wait, run, are given up, cancelled and
+    pushed out in any order. The rules are `UserLimiter.acquire`'s; afterwards every slot is free."""
+
+    async def turns(draw: random.Random) -> tuple[int, int]:
+        loop = asyncio.get_running_loop()
+        limiter = _Watched(gw.Limits(
+            max_concurrent_per_user=draw.choice([1, 2, 3]), max_concurrent_total=draw.choice([None, 1, 3]),
+            rate_per_minute=draw.choice([6, 999]), rate_per_minute_total=draw.choice([None, 9])), loop.time)
+
+        async def call() -> None:
+            await asyncio.sleep(draw.choice([0, 0, 1, 2, 5, 60]))
+            gone, wait_s, began = loop.create_future(), draw.choice([0, 1, 5, 30]), loop.time()
+            if draw.random() < 0.3:
+                loop.call_later(draw.choice([0, 1, 2, 5]), gone.set_result, None)
+            sub, turn = draw.choice([("team", "")] + [("agent", t) for t in "aaabc"])
+            try:
+                slot = await limiter.acquire(sub, turn=turn, wait_s=wait_s, gone=gone)
+            except gw.GatewayError, gw._Disconnected:
+                assert loop.time() <= began + wait_s + 0.2
+                return
+            try:
+                await asyncio.sleep(draw.choice([0, 1, 1.01, 2, 5]))
+            finally:
+                slot.release()
+                slot.release()  # a second release of one slot frees nothing
+
+        calls = [asyncio.ensure_future(call()) for _ in range(30)]
+        for _ in range(6):
+            await asyncio.sleep(draw.choice([0, 1, 1.01, 2]))
+            draw.choice(calls).cancel()
+        for ended in await asyncio.gather(*calls, return_exceptions=True):
+            assert ended is None or isinstance(ended, asyncio.CancelledError), ended
+        await asyncio.sleep(61.0)
+        assert not limiter.runs
+        fresh = [await limiter.acquire("agent") for _ in range(min(limiter.per, limiter.total))]
+        fresh[0].release()
+        assert set(limiter._calls) == {"agent"}  # idle callers are forgotten
+        return len(limiter.starts), limiter.lost
+
+    played = []
+    for seed in range(400):
+        try:
+            played.append(run_virtual(turns(random.Random(seed)), busy=random.Random(seed)))
+        except Exception as exc:
+            exc.add_note(f"seed {seed}")
+            raise
+    started, lost = map(sum, zip(*played, strict=True))
+    assert started > 4000 and lost > 200  # the turns met the rules, not only ran
+
+
+@dataclasses.dataclass(frozen=True)
+class _Ask:
+    caller: str
+    turn: int
+    at: float
+    runs: float
+    leaves: float | None
+    time_left: int | None
+
+
+_ASKS = st.builds(
+    _Ask, caller=st.sampled_from(["team", "agent"]), turn=st.integers(0, 1),
+    at=st.sampled_from([0.0, 0.0, 1.0, 5.0, 20.0]), runs=st.sampled_from([0.0, 0.5, 5.0, 25.0, 1000.0]),
+    leaves=st.sampled_from([None, None, 0.0, 0.5, 5.0, 40.0]),
+    time_left=st.sampled_from([None, None, 1, 2000, 12000, 9000000]),
+)
+
+
+@hypothesis.settings(max_examples=300, derandomize=True, database=None, deadline=None)
+@hypothesis.given(asks=st.lists(_ASKS, min_size=1, max_size=14), total=st.sampled_from([None, 1, 3]),
+                  own=st.integers(1, 3), finish=st.booleans())
+def test_every_call_ends_in_its_time_and_gives_its_slot_back(
+    asks: list[_Ask], total: int | None, own: int, finish: bool
+):
+    """Two callers of one gateway on a virtual clock; calls that run, hang, are dropped by their
+    client or state a short time, in any interleaving. Never more calls at the backend than
+    either cap; every call is answered once and by its time, a dropped one not at all; none
+    starts after half its time or for a client that left; a call nobody waits for is stopped at
+    once, or runs on in its slot where the backend may run on; afterwards every slot is free."""
+    limits = gw.Limits(max_concurrent_per_user=own, max_concurrent_total=total, tool_timeout_s=60.0,
+                       rate_per_minute=1000)
+    running: list[str] = []
+    spans: dict[str, tuple[float, float]] = {}
+    over: list[str] = []
+
+    async def handler(ctx: gw.ToolContext, args: dict[str, object]) -> gw.ToolOutput:
+        clock, sub, name = asyncio.get_running_loop().time, ctx.principal.sub, str(args["q"])
+        running.append(sub)
+        if running.count(sub) > own or (total is not None and len(running) > total):
+            over.append(name)
+        began = clock()
+        try:
+            await asyncio.sleep(1.0 if name == "after" else asks[ord(name) - ord("a")].runs)
+        finally:
+            running.remove(sub)
+            spans[name] = (began, clock())
+        return gw.ToolOutput(rows=[{"job": "J1"}])
+
+    tool = gw.Tool("find_jobs", "Find batch jobs.", TOOL_SCHEMA, handler)
+    secrets = {"team": "t" * 40, "agent": "a" * 40}
+    app = gw.create_gateway_app(
+        gw.GatewayConfig("splunk", None, limits=limits), [tool], bearer_secret=secrets["team"],
+        agent_secret=secrets["agent"], agent_tools=[tool], agent_limits=limits, finish_abandoned=finish)
+
+    async def post(name: str, ask: _Ask) -> tuple[float, str] | None:
+        """When and how the call was answered, None when nothing was sent."""
+        clock = asyncio.get_running_loop().time
+        await asyncio.sleep(ask.at)
+        headers = [(b"authorization", f"Bearer {secrets[ask.caller]}".encode())]
+        if ask.caller == "agent":
+            headers.append((b"x-rag-audit-tag", f"{ask.turn}".encode() * 64))
+            if ask.time_left is not None:
+                headers.append((b"x-rag-time-left-ms", str(ask.time_left).encode()))
+        body: list[dict[str, object]] = [
+            {"type": "http.request", "body": json.dumps(_call(arguments={"q": name})).encode()}]
+        sent: list[tuple[float, bytes]] = []
+
+        async def receive() -> dict[str, object]:
+            if body:
+                return body.pop()
+            await asyncio.sleep(10000.0 if ask.leaves is None else ask.leaves)
+            return {"type": "http.disconnect"}
+
+        async def send(message: dict[str, object]) -> None:
+            if message["type"] == "http.response.body":
+                sent.append((clock(), message["body"]))  # type: ignore[arg-type]
+
+        await app({"type": "http", "method": "POST", "path": "/mcp", "headers": headers}, receive, send)
+        assert len(sent) <= 1
+        if not sent:
+            return None
+        result = json.loads(sent[0][1])["result"]
+        return sent[0][0], json.loads(result["content"][0]["text"])["code"] if result["isError"] else "ok"
+
+    async def main() -> list[tuple[float, str] | None]:
+        answers = await asyncio.gather(*(post(chr(ord("a") + n), ask) for n, ask in enumerate(asks)))
+        await asyncio.sleep(200.0)  # the calls nobody waits for have ended too
+        assert running == [] and over == []
+        free = min(own, total or own)
+        began = asyncio.get_running_loop().time()
+        again = [post("after", _Ask("agent", 0, 0.0, 0.0, None, None)) for _ in range(free)]
+        assert await asyncio.gather(*again) == [(began + 1.0, "ok")] * free
+        return answers
+
+    answers = run_virtual(main())
+    for number, (ask, answer) in enumerate(zip(asks, answers, strict=True)):
+        stated = ask.time_left / 1000 if ask.caller == "agent" and ask.time_left is not None else None
+        time_s = 60.0 if stated is None else min(60.0, max(stated - 0.5, stated / 2))
+        left_at = float("inf") if ask.leaves is None else ask.at + ask.leaves
+        ends, span = ask.at + time_s, spans.get(chr(ord("a") + number))
+        if answer is None:
+            assert left_at <= ends + 1e-6
+        else:
+            assert answer[0] <= min(ends, left_at) + 1e-6
+        if span is None:
+            assert answer is None or answer[1] == "busy"
+            continue
+        assert span[0] <= min(ask.at + time_s / 2, left_at) + 1e-6
+        if answer is not None and answer[1] == "ok":
+            assert abs(answer[0] - span[1]) < 1e-6 and abs(span[1] - span[0] - ask.runs) < 1e-6
+        else:
+            assert answer is None or answer[1] == "upstream_timeout"
+            stopped = span[0] + min(ask.runs, 60.0) if finish else min(ends, left_at)
+            assert abs(span[1] - stopped) < 1e-6
+
+
+def test_gateway_wide_caps_are_off_by_default_and_positive_integers():
     assert (gw.Limits().max_concurrent_total, gw.Limits().rate_per_minute_total) == (None, None)
-    now = [1000.0]
-    limiter = gw.UserLimiter(gw.Limits(max_concurrent_per_user=5, max_concurrent_total=2, rate_per_minute=100,
-                                       rate_per_minute_total=3), clock=lambda: now[0])
-    with limiter.slot("u1"), limiter.slot("u2"):
-        with pytest.raises(gw.GatewayError) as caught, limiter.slot("u3"):
-            pass
-        assert caught.value.code == "busy"
-    with limiter.slot("u3"):
-        pass
-    for _ in range(2):  # refused calls are not counted against the total rate
-        with pytest.raises(gw.GatewayError) as caught, limiter.slot("u4"):
-            pass
-        assert caught.value.code == "rate_limited"
-    now[0] += 60
-    with limiter.slot("u4"):
-        pass
-    unlimited = gw.UserLimiter(gw.Limits(max_concurrent_per_user=1), clock=lambda: now[0])
-    with unlimited.slot("a"), unlimited.slot("b"), unlimited.slot("c"):
-        pass
     for bad in (0, -1, True, 1.5):
         with pytest.raises(gw.GatewayConfigError, match="limits.max_concurrent_total must be a positive integer"):
             gw.Limits(max_concurrent_total=bad)  # type: ignore[arg-type]
@@ -1571,6 +1746,27 @@ def test_upstream_body_cap_and_timeout_are_fixed_codes():
     assert caught.value.code == "upstream_timeout"
     assert "Authorization" not in repr(gw.UpstreamClient("https://h.test", timeout_s=1, max_bytes=1,
                                                           headers={"Authorization": "Bearer " + CANARY}))
+
+
+def test_a_new_connection_has_five_seconds_or_the_whole_time_when_that_is_less():
+    seen: list[tuple[float, float]] = []
+
+    def no_connection(request: httpx2.Request) -> httpx2.Response:
+        limits = request.extensions["timeout"]
+        seen.append((limits["connect"], limits["read"]))
+        raise httpx2.ConnectTimeout("no connection", request=request)
+
+    transport = httpx2.MockTransport(no_connection)
+    for timeout_s in (50.0, 2.0):
+        for call in (lambda client: client.request("GET", "/x"),
+                     lambda client: client.request_until("POST", "/x", until=lambda _: False, deadline_s=1),
+                     lambda client: client.stream_tail("GET", "/x", keep_bytes=1, max_read_bytes=1, deadline_s=1)):
+            client = gw.UpstreamClient("https://splunk.example.test", timeout_s=timeout_s, max_bytes=1,
+                                       allowed_methods=frozenset({"GET", "POST"}), transport=transport)
+            with pytest.raises(gw.GatewayError) as caught:
+                _within(3.0, call(client))
+            assert caught.value.code == "upstream_unavailable"
+    assert seen == [(5.0, 50.0)] * 3 + [(2.0, 2.0)] * 3
 
 
 def _stream_tail(transport: httpx2.AsyncBaseTransport, timeout_s: float = 2.0, **options: object) -> gw.UpstreamTail:

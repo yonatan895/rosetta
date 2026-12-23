@@ -4,7 +4,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
+from scripts import agent_models
 from scripts import local_selection as ls
+
+from tests.devtools import selection as one_pass
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -128,3 +132,41 @@ def test_harness_only_change_is_recorded_instead_of_selected(tree):
     selection = ls.select(['tests/test_local_verify.py'], root=tree)
     assert (selection.tests, selection.harness) == ((), ('tests/test_local_verify.py',))
     assert selection.as_record()['harness'] == ['tests/test_local_verify.py']
+
+
+@pytest.fixture(scope='module')
+def repo_index(repo_graph):
+    return one_pass.build_index(ROOT, repo_graph)
+
+
+@pytest.mark.parametrize('changed, reason', [
+    (['images/devkit/bin/mfr-agent-workers'], 'reaches them'),  # a described tool, run by path
+    (['tests/specs/checker.py'], 'reaches them'),
+    (['pyproject.toml'], 'can affect every test'),
+    (['src/rosetta/agent/app.py', 'images/devkit/bin/mfr-' + 'new-tool'], 'no test maps to images/devkit/bin/mfr-'),
+    ([], 'are not known'),  # an unreadable diff reads as no change
+    (['src/rosetta/agent/app.py', 'docs/agents-vm.md', 'README.md'], None),
+])
+def test_the_agents_vm_models_run_unless_every_changed_file_is_known_not_to_reach_them(repo_index, changed, reason):
+    found = agent_models.reason_to_run(changed, index=repo_index)
+    assert found is None if reason is None else reason in found
+
+
+def test_models_left_out_are_reported_as_skipped_and_run_without_a_base(tmp_path, monkeypatch, capsys):
+    ran = []
+    monkeypatch.setattr(agent_models, 'run', lambda: ran.append(1) or 7)
+    monkeypatch.setattr(agent_models, 'changed_paths', lambda base, cwd: ['README.md'])
+    summary, output = tmp_path / 'summary', tmp_path / 'output'
+    files = ['--summary', str(summary), '--output', str(output)]
+    assert agent_models.main(['choose', '--base', 'HEAD^1', *files]) == 0
+    assert output.read_text() == 'run=no\n' and summary.read_text().startswith('SKIPPED, not run: ')
+    assert agent_models.main(['run', '--base', 'HEAD^1']) == 0 and not ran
+    assert agent_models.main(['run', '--base', '']) == 7 and ran
+    assert 'passed' not in capsys.readouterr().out
+    # GitHub: only the word this script writes leaves the run step out, and only a pull request has a base.
+    steps = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']['unit']['steps']
+    choose, run = (s for s in steps if 'agent_models.py' in s.get('run', ''))
+    shard = '${{ !cancelled() && matrix.shard == 2'
+    assert choose['if'] == shard + ' }}' and run['if'] == shard + " && steps.agent_models.outputs.run != 'no' }}"
+    assert choose['id'] == 'agent_models' and run['run'] == 'python scripts/agent_models.py run'
+    assert choose['env'] == {'MODELS_BASE': "${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}"}

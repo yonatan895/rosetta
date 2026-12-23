@@ -3,7 +3,11 @@ httpx2 transport or replaced by a recording double."""
 
 from __future__ import annotations
 
+import contextlib
 import json
+import socket
+import threading
+import time
 
 import httpx2
 import pytest
@@ -75,8 +79,6 @@ def test_call_tool_posts_jsonrpc_and_injects_trace(monkeypatch) -> None:
 def test_calls_made_at_the_same_time_share_one_http_client(monkeypatch) -> None:
     """The reads of one step call the bridge from several threads at once (ADR-0017): the
     first use builds the client once, and every call gets its own reply."""
-    import threading
-    import time
 
     from rosetta.agent import zowe_mcp
 
@@ -126,6 +128,54 @@ def test_call_tool_rejects_off_allowlist_without_http() -> None:
         client.call_tool("job_submit", {})
     assert calls == []
     client.close()
+
+
+def test_a_silent_zos_host_is_a_timeout_when_bridge_and_agent_have_the_same_limit() -> None:
+    """The chart gives the bridge the agent's own limit, so the two end at the same instant and
+    the agent mostly gives up before it reads the bridge's answer: whichever ends first, the
+    read timed out. One connection per read, and a bridge that cannot be reached is no timeout."""
+    import uvicorn
+
+    from rosetta.mcp import ftp_backend, server
+    from rosetta.mcp.bridge import FTPConfig, LogonBreaker
+
+    limit_s, held = 0.3, []
+    with socket.create_server(("127.0.0.1", 0)) as host:
+        def silent() -> None:
+            with contextlib.suppress(OSError):
+                while True:
+                    held.append(host.accept()[0])  # accepted, and never a greeting
+
+        threading.Thread(target=silent, daemon=True).start()
+        config = FTPConfig(host="127.0.0.1", port=host.getsockname()[1], user="U", password="P",
+                           transport_mode="plain", plain_ftp_accepted=True, timeout_s=5.0,
+                           spool_stream_max_s=0.1, call_timeout_s=limit_s, dataset_allowlist=("A.B",))
+        bridge = uvicorn.Server(uvicorn.Config(
+            server.create_app(config, ftp_backend.connect_backend, auth_token="t" * 32, breaker=LogonBreaker()),
+            host="127.0.0.1", port=0, log_config=None))
+        thread = threading.Thread(target=bridge.run, daemon=True)
+        thread.start()
+        while not bridge.started:
+            time.sleep(0.01)
+        settings = _settings(
+            zowe_mcp_base_url=f"http://127.0.0.1:{bridge.servers[0].sockets[0].getsockname()[1]}",
+            zowe_mcp_auth_token="t" * 32, zowe_mcp_timeout_s=limit_s)
+        client = HttpZoweMCP(settings)
+
+        def read() -> tuple[str | None, str]:
+            seen = live_state.read_named_dataset(settings, client, "req-1", "A.B", "a" * 64, step=1)
+            return seen.code, seen.outcome
+
+        try:
+            assert [read() for _ in range(3)] == [("timeout", "unavailable")] * 3
+            assert len(held) == 3
+        finally:
+            bridge.should_exit = True
+            thread.join(10)
+            for connection in held:
+                connection.close()
+        assert read() == ("upstream_error", "unavailable")
+        client.close()
 
 
 def test_call_tool_failures_raise_stable_errors_and_never_echo_upstream_text() -> None:
@@ -611,7 +661,7 @@ def test_option_7a_record_feedback_suppression_on_zos_observation_turns(monkeypa
         )
 
     def _req(request_id: str, *, suppressed: bool = False):
-        state = SimpleNamespace(request_id=request_id, feedback_query="What is LFAREA?")
+        state = SimpleNamespace(request_id=request_id, feedback_query="What is LFAREA?", chat_recordable=True)
         if suppressed:
             state.feedback_suppressed = True
         return SimpleNamespace(state=state)
@@ -1235,7 +1285,6 @@ async def test_the_read_target_is_screened_off_the_event_loop(monkeypatch, timeo
     """The read's target runs the trap screen over the whole message (with the Hebrew shapes on,
     seconds at the body limit): it runs in a worker thread, so the loop keeps serving."""
     import asyncio
-    import threading
     from types import SimpleNamespace
 
     from opentelemetry import trace
@@ -1284,7 +1333,6 @@ async def test_a_further_zos_read_of_a_step_keeps_its_slot_until_its_bridge_call
     worker thread: the step stops waiting at the read's timeout and the turn goes on, and the
     process's one slot stays taken until the bridge answers."""
     import asyncio
-    import threading
     from types import SimpleNamespace
 
     from opentelemetry import trace

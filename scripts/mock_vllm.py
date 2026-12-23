@@ -18,9 +18,8 @@ rest over MOCK_PACED_STREAM_MS (non-stream sleeps both). The body equals an unpa
 A planning call of a marked turn (research mode, tool research) is never paced like an answer:
 it waits MOCK_PACED_PLAN_MS and returns a strict planning reply. Research mode: {"done": true}.
 Tool research: one manuals_search, then {"done": true} once the prompt lists a follow-up
-search. A marked turn that also carries MOCK_PACED_FAULT_MARKER (8-64 letters/digits) gets a
-search whose query holds that marker followed by EMBED; /v1/embeddings answers 503 for an
-input holding that token, so the model-written search fails and no other search does.
+search. /v1/embeddings answers 503 for an input holding MOCK_PACED_FAULT_MARKER (8-64
+letters/digits), so the first retrieval of a question that carries it fails.
 Rerank (CI gateway lane): POST .../score (vLLM text_1/text_2) and .../rerank (query/documents);
 candidate i of n scores (i+1)/n, reversing the order: proves the leg engaged, not quality.
 GET /stats counts requests per route, probe vs search. MOCK_RERANK_FAULT: score_unavailable
@@ -83,8 +82,6 @@ if PACED_FAULT_MARKER and not re.fullmatch(r"[A-Za-z0-9]{8,64}", PACED_FAULT_MAR
 if PACED_FAULT_MARKER and (not PACED_MARKER or PACED_MARKER in PACED_FAULT_MARKER
                            or PACED_FAULT_MARKER in PACED_MARKER):
     raise ValueError("MOCK_PACED_FAULT_MARKER needs MOCK_PACED_MARKER and neither may hold the other")
-# The token only the scripted planner writes: an embeddings input holding it answers 503.
-EMBED_FAULT_TOKEN = PACED_FAULT_MARKER + "EMBED" if PACED_FAULT_MARKER else ""
 
 # One lock: the same seed in a fresh process replays jitter and failures; draws never alter a successful reply's body.
 _rng = random.Random(SEED)
@@ -257,10 +254,7 @@ def _plan_content(kind: str, messages: list) -> str:
             break
     if kind != "tool" or _PLAN_SEARCH_MADE in user:
         return '{"done": true}'
-    query = PLAN_QUERY
-    if PACED_FAULT_MARKER and PACED_FAULT_MARKER in user:
-        query = f"{PLAN_QUERY} {EMBED_FAULT_TOKEN}"
-    return json.dumps({"tool": "manuals_search", "args": {"query": query}})
+    return json.dumps({"tool": "manuals_search", "args": {"query": PLAN_QUERY}})
 
 
 def _first_line(lines: list[str], limit: int = 160) -> str:
@@ -555,7 +549,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, {"error": {"message": "'input' must be a string or list of strings"}})
             return
         # Any case: a query may be folded on its way here.
-        if EMBED_FAULT_TOKEN and any(EMBED_FAULT_TOKEN.lower() in text.lower() for text in inputs):
+        if PACED_FAULT_MARKER and any(PACED_FAULT_MARKER.lower() in text.lower() for text in inputs):
             self._send(503, _INJECTED_FAILURE)
             return
         if EMBED_MAX_INPUTS and len(inputs) > EMBED_MAX_INPUTS:

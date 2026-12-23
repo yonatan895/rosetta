@@ -19,7 +19,8 @@ Stdio serves one call at a time, and the probes are processes of their own: none
 waits inside it: the chart always sets it to the agent's ZOWE_MCP_TIMEOUT_S (15 s by default), so
 the bridge stops when the agent has stopped waiting, answering `timeout`. Unset (a bridge started by
 hand): no total deadline, since such a bridge cannot know its caller's wait. The probes have none.
-`MCP_FTP_LOGON_STATE_FILE` keeps the count of refused logons over a container restart; the chart sets it.
+`MCP_FTP_LOGON_STATE_FILE` keeps the count of logons without a success over a container restart, also one
+during a logon; the chart sets it. While it cannot be written no logon is sent.
 `--mock DIR` (or `MCP_MOCK_DIR`) serves a deterministic fixture tree instead
 of the wire: test-only, never in prod manifests (hygiene-gated).
 """
@@ -38,7 +39,6 @@ from rosetta import tracing as tracing_mod
 from rosetta.mcp.backend import ZOS_BACKEND_ENV, parse_zos_backend
 from rosetta.mcp.bridge import (
     DEFAULT_ENABLED_TOOLS,
-    LOGON_STOPPED,
     FTPConfig,
     LogonBreaker,
     parse_dataset_allowlist,
@@ -317,8 +317,8 @@ def main(argv: list[str] | None = None) -> int:
         connect_fn = connect_backend
 
     breaker = _logon_breaker()
-    if breaker.is_open():
-        print(LOGON_STOPPED, file=sys.stderr, flush=True)
+    if why := breaker.why_stopped():
+        print(why, file=sys.stderr, flush=True)
     if args.transport == "stdio":
         tracing_mod.setup_tracing(
             os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"),

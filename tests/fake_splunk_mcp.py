@@ -78,6 +78,7 @@ class FakeSplunkMcp:
         self.call_status: int | None = None
         self.fail_notification = False
         self.call_delay = 0.0
+        self.running = self.peak = 0  # searches inside their `call_delay`: now, and at most
         self.macro_rows: list[dict[str, Any]] = []
         self.ko_arguments: list[dict[str, Any]] = []
         self.ko_error = False
@@ -101,7 +102,12 @@ class FakeSplunkMcp:
         message = json.loads(request.content)
         self.messages.append(message)
         if self.call_delay and message.get("method") == "tools/call":
-            await asyncio.sleep(self.call_delay)  # every concurrent call is in flight on the old session
+            self.running += 1
+            self.peak = max(self.peak, self.running)
+            try:
+                await asyncio.sleep(self.call_delay)  # every concurrent call is in flight on the old session
+            finally:
+                self.running -= 1
         if self.status_override is not None:
             return httpx2.Response(self.status_override, text=CANARY)
         method = message.get("method")
@@ -129,6 +135,8 @@ class FakeSplunkMcp:
                 return httpx2.Response(400, text=CANARY)
             if sid != self.current:
                 return httpx2.Response(404, text=CANARY)
+        if method == "notifications/cancelled":
+            return httpx2.Response(202)
         if method == "notifications/initialized":
             return httpx2.Response(500 if self.fail_notification else 202)
         if method == "tools/call" and self.expire_once:

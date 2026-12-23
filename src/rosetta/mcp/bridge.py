@@ -13,6 +13,7 @@ from __future__ import annotations
 import codecs
 import contextlib
 import contextvars
+import fcntl
 import functools
 import re
 import sys
@@ -23,7 +24,7 @@ from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import IO, Any, Literal
 
 from rosetta.agent.prompt_frames import (
     ZOS,
@@ -489,12 +490,24 @@ class FTPConfig:
         return render(self.member_form if member else self.dataset_form, dsn, member or None)
 
 
-# One refused logon stops all further ones. A password that went out and got no reply may have been
-# counted by the security product, so the second in a row stops them too.
+# One refused logon stops all further ones. A password that went out and whose answer was not recorded
+# may have been counted by the security product, so the second in a row stops them too.
 _LOGON_STOP = 2
+_LOGON_REFUSED = 3
 LOGON_STOPPED = (
     "mcp bridge: the z/OS FTP logon was refused, so no further logon is sent until an operator acts: correct the "
     "user's Secret and replace the pod (docs/deploy.md#zos-logon-stop)"
+)
+LOGON_UNANSWERED = (
+    "mcp bridge: two z/OS FTP logons in a row ended without a recorded answer, so no further logon is sent until an "
+    "operator acts: check whether this container or a site probe was stopped during a logon, whether the FTP server "
+    "answers, and with the security team whether the user is suspended; then replace the pod "
+    "(docs/deploy.md#zos-logon-stop)"
+)
+LOGON_COUNT_UNUSABLE = (
+    "mcp bridge: the count of z/OS FTP logons cannot be read or written, so no logon is sent: check that the "
+    "pod's /tmp volume is writable and not full, or replace the pod; the next read tries again "
+    "(docs/deploy.md#zos-logon-stop)"
 )
 
 
@@ -502,69 +515,120 @@ def _logon_count(exc: Exception) -> int:
     """What a failed session setup adds to the count: 0 when no password went out, or the server
     answered that its service is not available."""
     if isinstance(exc, LogonFailed):
-        return _LOGON_STOP
+        return _LOGON_REFUSED
     link: BaseException | None = exc
     while link is not None:
         if LOGON_MAY_COUNT in getattr(link, "__notes__", ()):
-            return 1 if isinstance(link, (OSError, EOFError)) else _LOGON_STOP
+            return 1 if isinstance(link, (OSError, EOFError)) else _LOGON_REFUSED
         link = link.__cause__
     return 0
 
 
 class LogonBreaker:
     """Stops logons before the security product suspends the shared user (ADR-0012 D9). One logon
-    is under way at a time. After a refused one, or two in a row that got no reply to the password,
-    none is sent until an operator acts: `reset()`, or a new pod. Time never starts them again.
-    `state_file` keeps the count over a restart of the container and shares it with the site
-    probe run beside the bridge."""
+    is under way at a time. Each is counted before it starts, as one without an answer, and the count is
+    corrected when the answer is known: a success clears it, a refusal stops. After a refused one, or two in
+    a row without an answer, none is sent until an operator acts: `reset()`, or a new pod. Time never starts
+    them again. `state_file` keeps the count over a restart of the container, whenever it dies, and shares
+    the count and the one logon at a time with the site probe run beside the bridge. A count that cannot
+    be written admits no logon."""
 
     def __init__(self, *, state_file: Path | None = None) -> None:
         self._state_file = state_file
         self._cond = threading.Condition(threading.Lock())
         self._count = 0
         self._in_flight = False
+        self._lock_file: IO[str] | None = None
+        self._unusable = False
+        self._told: str | None = None
 
-    def _stopped_locked(self) -> bool:
-        if self._state_file is not None:
-            try:
-                self._count = max(self._count, int(self._state_file.read_text(encoding="ascii")))
-            except FileNotFoundError:
-                pass
-            except (OSError, ValueError):  # it was written, and does not say how far
-                self._count = _LOGON_STOP
-        return self._count >= _LOGON_STOP
-
-    def _keep_locked(self, count: int) -> None:
-        self._count = count
+    def _claim_locked(self) -> bool:
+        """The turn to log on, held over every process that shares the file (the kernel takes it back when
+        one dies), with the count read under it. False: another process has it, or no lock can be had."""
         if self._state_file is None:
-            return
+            return True
+        try:
+            lock_file = open(f"{self._state_file}.lock", "w", encoding="ascii")  # noqa: SIM115 - held over the logon
+        except OSError:
+            self._unusable = True
+            return False
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            self._unusable = not isinstance(exc, BlockingIOError)
+            lock_file.close()
+            return False
+        self._unusable = False
+        self._lock_file = lock_file
+        # Below the stop the file has the newer word: the other process may have logged on since.
+        self._count = max(self._count, self._stored()) if self._count >= _LOGON_STOP else self._stored()
+        return True
+
+    def _release_locked(self) -> None:
+        if self._lock_file is not None:
+            self._lock_file.close()
+            self._lock_file = None
+
+    def _stored(self) -> int:
+        if self._state_file is None:
+            return 0
+        try:
+            return int(self._state_file.read_text(encoding="ascii"))
+        except FileNotFoundError:
+            return 0
+        except (OSError, ValueError):  # it was written, and does not say how far
+            return _LOGON_STOP
+
+    def _store_locked(self, count: int) -> bool:
+        """Whole or not at all: a kill leaves the old count or the new one."""
+        if self._state_file is None:
+            return True
         try:
             if count:
-                self._state_file.write_text(str(count), encoding="ascii")
+                new = Path(f"{self._state_file}.new")
+                new.write_text(str(count), encoding="ascii")
+                new.replace(self._state_file)
             else:
                 self._state_file.unlink(missing_ok=True)
         except OSError:
-            print("mcp bridge: the count of refused logons could not be saved; a container restart forgets it",
-                  file=sys.stderr, flush=True)
+            self._unusable = True
+            return False
+        self._unusable = False
+        return True
+
+    def _why(self, count: int) -> str | None:
+        if count >= _LOGON_STOP:
+            return LOGON_STOPPED if count >= _LOGON_REFUSED else LOGON_UNANSWERED
+        return LOGON_COUNT_UNUSABLE if self._unusable else None
+
+    def _tell(self, line: str | None) -> None:
+        """Log once why no logon is sent."""
+        if line and line != self._told:
+            print(line, file=sys.stderr, flush=True)
+        self._told = line
 
     @contextlib.contextmanager
     def logon_slot(self, *, wait_s: float) -> Iterator[None]:
-        """Admit one logon attempt; record its outcome when the block exits.
+        """Admit one logon attempt, counted before the block runs; record its outcome when it exits.
 
-        Raises `_LogonBreakerOpen` once stopped, `TimeoutError` after `wait_s`."""
+        Raises `_LogonBreakerOpen` once stopped or when the count cannot be kept, `TimeoutError` after
+        `wait_s`."""
         deadline = time.monotonic() + wait_s
         with self._cond:
-            while True:
-                if self._stopped_locked():
+            while self._in_flight or not self._claim_locked():
+                if self._unusable and not self._in_flight:
+                    self._tell(self._why(self._count))
                     raise _LogonBreakerOpen("FTP logon breaker is open")
-                if not self._in_flight:
-                    self._in_flight = True
-                    break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError("no logon slot within the FTP timeout")
-                self._cond.wait(remaining)
-        added: int | None = 0  # None: the logon succeeded
+                self._cond.wait(min(remaining, 0.1))  # another process cannot notify
+            if self._count >= _LOGON_STOP or not self._store_locked(self._count + 1):
+                self._release_locked()
+                self._tell(self._why(self._count))
+                raise _LogonBreakerOpen("FTP logon breaker is open")
+            self._in_flight = True
+        added: int | None = 1  # None: the logon succeeded
         try:
             yield
             added = None
@@ -574,23 +638,33 @@ class LogonBreaker:
         finally:
             with self._cond:
                 self._in_flight = False
-                if added is None:
-                    if self._count:
-                        self._keep_locked(0)
-                elif added:
-                    self._keep_locked(min(_LOGON_STOP, self._count + added))
-                    if self._count >= _LOGON_STOP:
-                        print(LOGON_STOPPED, file=sys.stderr, flush=True)
+                self._count = 0 if added is None else min(_LOGON_REFUSED, self._count + added)
+                self._store_locked(self._count)
+                self._release_locked()
                 self._cond.notify_all()
+                self._tell(self._why(self._count))
 
-    def reset(self) -> None:
+    def reset(self) -> bool:
+        """The operator's: logons start again. False, and nothing changed, while a logon is under way or
+        when the count cannot be written."""
         with self._cond:
-            self._keep_locked(0)
-            self._cond.notify_all()
+            if self._in_flight or not self._claim_locked():
+                return False
+            done = self._store_locked(0)
+            if done:
+                self._count = 0
+            self._release_locked()
+            self._tell(self._why(self._count))
+            return done
+
+    def why_stopped(self) -> str | None:
+        """The log line for the operator while no logon is sent. The count is only looked at here: the one
+        in the file can be that of a logon under way in the other process."""
+        with self._cond:
+            return self._why(self._count if self._in_flight else max(self._count, self._stored()))
 
     def is_open(self) -> bool:
-        with self._cond:
-            return self._stopped_locked()
+        return self.why_stopped() is not None
 
 
 class SessionCap:

@@ -214,6 +214,17 @@
      ],
      "title": "Temperature"
     },
+    "temporary_chat": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Temporary Chat"
+    },
     "tool_research": {
      "anyOf": [
       {
