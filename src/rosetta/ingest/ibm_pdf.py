@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import pairwise
@@ -26,6 +27,45 @@ PRODUCT_VERSION_RE = re.compile(
 # and groups as `\bV(\d+)\s*\.?\s*R(\d+)\b`, without trying every split of a blank run between
 # two blank quantifiers (a cost that grew with the square of the run).
 GENERIC_VR_RE = re.compile(r"\bV(\d+)\s*(?:\.\s*)?R(\d+)\b")
+# A release as covers, titles and edition notices write it, read on text whose blank runs are
+# one space each. In words: "Version 2 Release 2", "V2R2", "version 2, release 1".
+_RELEASE = r"\bV(?:ersion)?\.? ?(\d{1,2})[.,]? ?R(?:elease)?\.? ?(\d{1,2})(?!\d)"
+_RELEASE_RE = re.compile(_RELEASE, re.IGNORECASE)
+# Pointed: "2.5", "3.1.0", never part of a longer number or date, nor "2.4 or later". By itself it
+# can be a section or another product's level, so it counts only after the word, beside the
+# product, or as a cover line of its own.
+_POINTED = r"(?<![\d.])(\d{1,2})\.(\d{1,2})(?:\.0)?(?!\.?\d)(?! or (?:later|higher|above|newer)\b)"
+_POINTED_LINE_RE = re.compile(_POINTED)
+_POINTED_VERSION_RE = re.compile(r"\b(?:V|Version|Release) ?" + _POINTED, re.IGNORECASE)
+_PRODUCT = r"(z/?OS|z/?VM|z/?VSE|z/?TPF)"
+_MARK = "[\N{REGISTERED SIGN}\N{TRADE MARK SIGN}]?"
+# "IBM z/OS 3.1", with the word before it that makes it a requirement or another product's name.
+_PRODUCT_POINTED_RE = re.compile(
+    rf"(?:\b(for|requires?|needs?|on|under|from|with) )?(?:IBM{_MARK} )?\b{_PRODUCT}{_MARK} {_POINTED}",
+    re.IGNORECASE,
+)
+# "Version 2 Release 1 of z/OS" and "3.1 of z/OS", but not "Version 3 Release 1 of Widgets for z/OS".
+_OF_PRODUCT = r"(?:,? modification \d{1,2})?,? of (?:(?!for )[\w-]+ ){0,3}" + _PRODUCT + r"\b"
+_RELEASE_OF_PRODUCT_RE = re.compile(_RELEASE + _OF_PRODUCT, re.IGNORECASE)
+_POINTED_OF_PRODUCT_RE = re.compile(_POINTED + _OF_PRODUCT, re.IGNORECASE)
+# What an edition notice says the book is for, up to the sentence's own "and to all later ones".
+_EDITION_NOTICE_RE = re.compile(
+    r"\bth(?:is|ese) (?:editions?|documents?|books?|publications?|information|manuals?)\b[^.]{0,120}?"
+    r"\b(?:appl(?:y|ies)|refers?|pertains?) to (.{0,400})",
+    re.IGNORECASE,
+)
+_NOTICE_END_RE = re.compile(
+    r"until otherwise|,? and to (?:all|any|subsequent)|and (?:all|any) subsequent"
+    r"|this edition replaces|\N{COPYRIGHT SIGN}",
+    re.IGNORECASE,
+)
+# A line that is an edition and nothing else: "Ninth edition (July 2013)".
+_EDITION_LINE_RE = re.compile(
+    r"(?:(?:twenty-|thirty-)?(?:first|second|third|(?:four|fif|six|seven|eigh|nin|ten|eleven|twelf"
+    r"|(?:thir|four|fif|six|seven|eigh|nine)teen|twentie|thirtie)th)|\d{1,3}(?:st|nd|rd|th))"
+    r" edition(?:,? \(?(?:[a-z]{3,9}\.?,? )?(?:19|20)\d\d\)?)?",
+    re.IGNORECASE,
+)
 # Deliberately anchored, not regexes.DOCNO_RE: filename stems need the
 # start anchor + trailing-guard, and doc_id feeds UUID5 point ids — folding
 # this into the text-search form risks identity churn, not a cleanup.
@@ -92,6 +132,8 @@ class ParsedDoc:
     doc_id: str
     title: str
     product: str | None = None
+    # The version label: the operator's, or else the first one the first pages name. It is
+    # embedded and part of the source revision, so correcting it would move vectors and ids.
     version: str | None = None
     vendor: str = "unknown"
     toc: tuple[tuple[int, str, int], ...] = ()
@@ -115,6 +157,17 @@ class ParsedDoc:
     # For the ingest log too: the 1-based pages with text left out as a book's index
     # (chunk.index_pages_left_out); always empty for a text document.
     index_pages: tuple[int, ...] = ()
+    # True when no operator label gave `version`: what is stored as the document's version is
+    # then `release`, the one two places of the document state (None: they do not).
+    version_from_text: bool = False
+    release: str | None = None
+    # The edition line the first pages print, as printed; empty without exactly one.
+    edition: str = ""
+
+    @property
+    def stored_version(self) -> str | None:
+        """The version a reader sees and filters on."""
+        return self.release if self.version_from_text else self.version
 
 
 def sha256_file(path: Path) -> str:
@@ -125,14 +178,23 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _first_pages_text(doc: pymupdf.Document, pages: int = 4) -> str:
-    """One helper for every first-pages scan (doc numbers, product/version):
-    two regexes over one join will diverge, and the divergence is the bug."""
-    return "\n".join(doc[i].get_text() for i in range(min(pages, doc.page_count)))
+def _first_pages(doc: pymupdf.Document, pages: int = 4) -> list[str]:
+    """One helper for every first-pages scan (doc numbers, product/version, release, edition):
+    two scans over two readings will diverge, and the divergence is the bug."""
+    return [doc[i].get_text() for i in range(min(pages, doc.page_count))]
 
 
-def _doc_id_from_text(text: str) -> str | None:
-    matches = DOCNO_RE.findall(text)
+def _doc_id_from_pages(pages: list[str]) -> str | None:
+    """The number the cover states: the only one on the first page, on a line of its own; when it
+    has no edition, the same number with the edition the next pages give. A first page with none,
+    with several or with one inside a sentence states no usable number, and the most frequent
+    number of the first pages is taken."""
+    cover = pages[0] if pages else ""
+    numbers = set(DOCNO_RE.findall(cover))
+    matches = DOCNO_RE.findall("\n".join(pages))
+    if len(numbers) == 1 and numbers & {line.strip() for line in cover.splitlines()}:
+        number = numbers.pop()
+        matches = [m for m in matches if m.startswith(number + "-")] or [number]
     if not matches:
         return None
     # sorted() before max(): equal-count ties must not depend on set iteration
@@ -146,7 +208,7 @@ def _doc_id_from_doc(doc: pymupdf.Document, path: Path) -> str | None:
     m = FILENAME_DOCNO_RE.match(path.stem.upper())
     if m:
         return m.group(1)
-    return _doc_id_from_text(_first_pages_text(doc))
+    return _doc_id_from_pages(_first_pages(doc))
 
 
 def extract_doc_id(doc: pymupdf.Document, path: Path) -> str | None:
@@ -175,24 +237,92 @@ def resolve_doc_id(path: Path) -> str | None:
     except Exception:  # noqa: BLE001 — unreadable input is the worker's error, not prescan's
         return None
     try:
-        return _doc_id_from_text(_first_pages_text(doc)) or path.stem
+        return _doc_id_from_pages(_first_pages(doc)) or path.stem
     except Exception:  # noqa: BLE001 — same: never fail planning on file health
         return None
     finally:
         doc.close()
 
 
+def _product_name(raw: str) -> str:
+    return "z/OS" if raw.lower().replace("/", "") == "zos" else raw
+
+
 def extract_product_version(doc: pymupdf.Document) -> tuple[str | None, str | None]:
-    text = _first_pages_text(doc)
+    text = "\n".join(_first_pages(doc))
     m = PRODUCT_VERSION_RE.search(text)
     if m:
-        product = "z/OS" if m.group(1).lower().replace("/", "") == "zos" else m.group(1)
-        version = f"{m.group(2)}.{m.group(3)}" if m.group(2) else m.group(4)
-        return product, version
+        return _product_name(m.group(1)), f"{m.group(2)}.{m.group(3)}" if m.group(2) else m.group(4)
     m = GENERIC_VR_RE.search(text)
     if m:
         return None, f"{m.group(1)}.{m.group(2)}"
     return None, None
+
+
+def _release(version: str, release: str) -> str:
+    """One spelling for every form, so that V2R5, Version 2 Release 5 and 2.5 agree."""
+    return f"{int(version)}.{int(release)}"
+
+
+def _product_releases(text: str) -> set[tuple[str, str]]:
+    """Every (product, release) the text states."""
+    return {
+        *((_product_name(p), _release(v, r)) for p, v, r, _ in PRODUCT_VERSION_RE.findall(text) if v),
+        *((_product_name(p), _release(v, r)) for v, r, p in _RELEASE_OF_PRODUCT_RE.findall(text)),
+        *((_product_name(p), _release(v, r)) for word, p, v, r in _PRODUCT_POINTED_RE.findall(text) if not word),
+        *((_product_name(p), _release(v, r)) for v, r, p in _POINTED_OF_PRODUCT_RE.findall(text)),
+    }
+
+
+def _releases(text: str) -> set[str]:
+    return {
+        *(_release(v, r) for v, r in (*_RELEASE_RE.findall(text), *_POINTED_VERSION_RE.findall(text))),
+        *(release for _, release in _product_releases(text)),
+    }
+
+
+def _cover_releases(page: str) -> set[str]:
+    """The cover's releases, its one line that is only a pointed number below another line included:
+    a cover prints "2.5" on the line below the product."""
+    lines = [line for line in map(_metadata_line, page.splitlines()) if line]
+    pointed = [m for m in map(_POINTED_LINE_RE.fullmatch, lines[1:]) if m]
+    own = {_release(m[1], m[2]) for m in pointed} if len(pointed) == 1 else set()
+    return own | _releases(" ".join(lines))
+
+
+def extract_release(doc: pymupdf.Document, product: str | None) -> str | None:
+    """The document's own release, only where two of three places state it: the edition notice,
+    the cover and the metadata title. None when another release is stated as often, when the
+    cover states releases and this is not one of them, or when no first page states it as a
+    release of `product` (the product read from the text, None when there is none): a wrong
+    release is worse than none."""
+    pages = _first_pages(doc)
+    if not pages:
+        return None
+    text = " ".join(map(_metadata_line, pages))
+    notice = _EDITION_NOTICE_RE.search(text)
+    cover = _cover_releases(pages[0])
+    places = [
+        cover,
+        _releases(_NOTICE_END_RE.split(notice.group(1))[0]) if notice else set(),
+        _releases(_metadata_line((doc.metadata or {}).get("title") or "")),
+    ]
+    ranked = Counter(release for place in places for release in place).most_common(2)
+    if not ranked or ranked[0][1] < 2 or (len(ranked) > 1 and ranked[1][1] == ranked[0][1]):
+        return None
+    release = ranked[0][0]
+    if cover and release not in cover:
+        return None
+    if product is not None and (product, release) not in _product_releases(text):
+        return None
+    return release
+
+
+def extract_edition(doc: pymupdf.Document) -> str:
+    """The first pages' edition line as printed, or empty without exactly one."""
+    lines = {_metadata_line(line).rstrip(".") for page in _first_pages(doc) for line in page.splitlines()}
+    editions = [line for line in lines if _EDITION_LINE_RE.fullmatch(line)]
+    return editions[0] if len(editions) == 1 else ""
 
 
 # Issue #998: /Title, bookmark titles and /PageLabels are free-form metadata
@@ -251,37 +381,57 @@ def parse_pdf(
     corpus_root: Path | None = None,
     sha256: str | None = None,
 ) -> ParsedDoc:
-    """sha256: caller-supplied digest to avoid re-reading the file — callers
-    that already hashed for the inventory skip-check pass it through."""
+    """`parse_open_pdf` for a caller that does not hold the document open."""
     path = Path(path)
     doc = pymupdf.open(path)
     try:
-        doc_id = extract_doc_id(doc, path) or path.stem
-        text_product, text_version = extract_product_version(doc)
-        lp, lver = ("unknown", "")
-        if corpus_root is not None:
-            _, lp, lver = infer_from_path(path, corpus_root)
-        # The layout's vendor segment is not used (issue #839): vendor comes
-        # from markers below the root only, the rule the build path has
-        # always stored.
-        vendor_f = vendor or detect_vendor(path, corpus_root)
-        product_f = product or (lp if lp != "unknown" else text_product)
-        version_f = version or lver or text_version
-        toc, toc_cut = _bounded_toc(doc.get_toc(simple=True))
-        return ParsedDoc(
-            path=path,
-            sha256=sha256 or sha256_file(path),
-            doc_id=doc_id,
-            title=extract_title(doc, doc_id),
-            product=product_f,
-            version=version_f or None,
-            vendor=vendor_f or "unknown",
-            toc=toc,
-            toc_cut=toc_cut,
-            page_count=doc.page_count,
+        return parse_open_pdf(
+            doc, path, vendor=vendor, product=product, version=version,
+            corpus_root=corpus_root, sha256=sha256,
         )
     finally:
         doc.close()
+
+
+def parse_open_pdf(
+    doc: pymupdf.Document,
+    path: Path,
+    *,
+    vendor: str | None = None,
+    product: str | None = None,
+    version: str | None = None,
+    corpus_root: Path | None = None,
+    sha256: str | None = None,
+) -> ParsedDoc:
+    """sha256: caller-supplied digest to avoid re-reading the file — callers
+    that already hashed for the inventory skip-check pass it through."""
+    path = Path(path)
+    doc_id = extract_doc_id(doc, path) or path.stem
+    text_product, text_version = extract_product_version(doc)
+    lp, lver = ("unknown", "")
+    if corpus_root is not None:
+        _, lp, lver = infer_from_path(path, corpus_root)
+    # The layout's vendor segment is not used: vendor comes from markers
+    # below the root only.
+    vendor_f = vendor or detect_vendor(path, corpus_root)
+    label_product = product or (lp if lp != "unknown" else None)
+    label_version = version or lver
+    toc, toc_cut = _bounded_toc(doc.get_toc(simple=True))
+    return ParsedDoc(
+        path=path,
+        sha256=sha256 or sha256_file(path),
+        doc_id=doc_id,
+        title=extract_title(doc, doc_id),
+        product=label_product or text_product,
+        version=label_version or text_version or None,
+        vendor=vendor_f or "unknown",
+        toc=toc,
+        toc_cut=toc_cut,
+        page_count=doc.page_count,
+        version_from_text=not label_version,
+        release=None if label_version else extract_release(doc, None if label_product else text_product),
+        edition=extract_edition(doc),
+    )
 
 
 # --- Page text extraction (issues #85, #87, #271) ---------------------------

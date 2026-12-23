@@ -2538,23 +2538,6 @@ def test_a_text_file_name_adds_its_identifier_only_when_it_is_the_title_and_name
         assert not expected or any(expected[0] not in c.text for c in chunks)
 
 
-def test_the_build_path_reads_a_pdf_outline_as_parse_pdf_does(generated):
-    """Ingest's open-document parse carries the same outline and cut marks as parse_pdf, so a
-    cut title adds no identifier on the path that stores chunks either."""
-    import pymupdf
-
-    from rosetta.ingest.ibm_pdf import parse_pdf
-    from rosetta.ingest.run_ingest import _parse_open_pdf
-
-    pdfs = [parsed.path for parsed, _ in generated.values() if parsed.path.suffix == ".pdf"]
-    assert len(pdfs) == 4
-    for path in pdfs:
-        with pymupdf.open(path) as doc:
-            built = _parse_open_pdf(doc, path)
-        assert built == parse_pdf(path), path.name
-    assert any(parse_pdf(path).toc_cut for path in pdfs)
-
-
 def test_a_heading_cut_at_the_title_bound_adds_no_identifier(tmp_path):
     """The Markdown reader bounds a heading as the PDF reader bounds a bookmark, and says so."""
     from rosetta.ingest.text_doc import read_text_document

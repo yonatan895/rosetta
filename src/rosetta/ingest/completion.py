@@ -1052,15 +1052,15 @@ def plan_refresh_deletes(
     *,
     ancestor: str | None = None,
 ) -> set[str]:
-    """Revisions a refresh deletes: the current one, then every stored lineage revision other than
-    the walked one (under any doc_id) or, with no lineage, uncommitted residue; committed coexisting
-    revisions (incl. `ancestor`'s) stay. Raises before any delete (UnsupportedLegacyDataError on
-    sourceless points)."""
+    """Revisions a refresh deletes: the current one (under any doc_id: other extraction rules can
+    have read another from the same bytes), then every other stored lineage revision or, with no
+    lineage, uncommitted residue; committed coexisting revisions (incl. `ancestor`'s) stay. Raises
+    before any delete (UnsupportedLegacyDataError on sourceless points)."""
     present = stored_doc_revisions(client, settings, doc_id)
     if None in present:
         raise UnsupportedLegacyDataError(doc_id, _stray_sha16s(client, settings, doc_id))
     named = {r for r in present if r is not None}
-    dels = {source_rev} if source_rev in named else set()
+    dels = {source_rev} if source_rev in named or _revision_stored(client, settings, source_rev) else set()
     if lineage_revs:
         for rev in sorted(set(lineage_revs) - {source_rev}):
             if rev in named or _revision_stored(client, settings, rev):

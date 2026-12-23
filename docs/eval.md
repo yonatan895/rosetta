@@ -2059,8 +2059,8 @@ PYTHONPATH="$WS/src" python3 -m rosetta.eval.coverage \
   review.
 - A book is matched under the doc id ingest gave it
   ([ingest §2](ingest.md#2-parsing-and-metadata-ibm_pdfpy)). IBM file names
-  such as `dz9zs006.pdf` take the most frequent form number of the first
-  pages, and that can be a cited book's number. So `missing` or a number
+  such as `dz9zs006.pdf` take the number their cover states, and without one the
+  most frequent form number of the first pages, which can be a cited book's number. So `missing` or a number
   hit is a fetch guide, not proof of absence or presence.
 - The exit status is 0 for any completed run. It is 1 when the catalog
   cannot be read (no catalog, transport error, malformed page, or a build

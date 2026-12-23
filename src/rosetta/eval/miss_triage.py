@@ -34,8 +34,8 @@ ROW_TARGET = "row"  # the whole row's gold, for a miss with no not_retrieved gap
 TARGET_ORDER = ("A", "B", "C", "D")
 SCROLL_PAGE = 256
 # Payload fields the tool reads: the embedded text's parts plus locators.
-PAYLOAD_KEYS = ["product", "version", "doc_id", "title", "heading_path", "context", "text",
-                "page_label", "page_start", "page_end", "chunk_type"]
+PAYLOAD_KEYS = ["product", "version", "embedded_version", "doc_id", "title", "heading_path",
+                "context", "text", "page_label", "page_start", "page_end", "chunk_type"]
 _ROW_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 # Fixed refusal messages: they never echo report, pool or golden content.
@@ -294,7 +294,7 @@ def show_blocks(client: QdrantReader, collection: str, args: Sequence[str]) -> I
     """Stored chunks as the reader judges them: the embedded string
     (build_embed_text over the stored payload, unclipped). A plain argument
     is a chunk id; DOC_ID@PAGE_LABEL is every chunk on that printed page."""
-    from rosetta.ingest.embed_text import build_embed_text
+    from rosetta.ingest.embed_text import build_embed_text, embedded_version
 
     for arg in args:
         if "@" in arg:
@@ -309,7 +309,7 @@ def show_blocks(client: QdrantReader, collection: str, args: Sequence[str]) -> I
         for p in points:
             pl = p.payload or {}
             embedded = build_embed_text(
-                pl.get("product"), pl.get("version"), str(pl.get("doc_id") or ""),
+                pl.get("product"), embedded_version(pl), str(pl.get("doc_id") or ""),
                 str(pl.get("title") or ""), str(pl.get("heading_path") or ""),
                 str(pl.get("text") or ""), context=pl.get("context"))
             yield (f"=== {p.id} {pl.get('chunk_type') or 'narrative'} "

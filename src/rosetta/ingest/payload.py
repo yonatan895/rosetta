@@ -40,7 +40,8 @@ def point_payload(
     payload: dict[str, Any] = {
         "vendor": parsed.vendor,
         "product": parsed.product,
-        "version": parsed.version,
+        # What a reader sees and filters on; `embedded_version` below where it differs.
+        "version": parsed.stored_version,
         "doc_id": chunk.doc_id,
         # Source-revision key (issue #361): the destructive key since
         # the 361B migration — locks, deletes, completions, and chunk
@@ -81,6 +82,15 @@ def point_payload(
     # make_chunks has none, and a point without it is expanded as before.
     if chunk.reading_position is not None:
         payload["reading_position"] = chunk.reading_position
+    # The version label the header line embeds and `source_rev` holds ("" for none), only where
+    # the stored version differs: with it the payload still rebuilds the embedded string.
+    if (parsed.version or "") != (parsed.stored_version or ""):
+        payload["embedded_version"] = parsed.version or ""
+    if parsed.edition:
+        payload["edition"] = parsed.edition
+    # Beside page_label and the PDF pages, which the citation keeps showing.
+    if chunk.printed_page:
+        payload["printed_page"] = chunk.printed_page
     if chunk.units:
         payload["units"] = [[span.start, span.end, span.kind] for span in chunk.units]
     if context:

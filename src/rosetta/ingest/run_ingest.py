@@ -66,7 +66,7 @@ from rosetta.ingest.catalog import (
     read_source_catalog,
     write_source_catalog,
 )
-from rosetta.ingest.chrome import strip_chrome
+from rosetta.ingest.chrome import printed_page_numbers, strip_chrome
 from rosetta.ingest.chunk import Chunk, index_pages_left_out, make_chunks
 from rosetta.ingest.completion import (
     CompletionRecord,
@@ -83,7 +83,6 @@ from rosetta.ingest.completion import (
     completion_record,
     delete_bound_completions,
     delete_carried_completions,
-    delete_completion,
     delete_revision_completions,
     delete_superseded_completions,
     doc_generation_id,
@@ -126,14 +125,10 @@ from rosetta.ingest.embed_text import chunk_embed_text
 from rosetta.ingest.ibm_pdf import (
     FILENAME_DOCNO_RE,
     ParsedDoc,
-    _bounded_toc,
     _extract_page_texts,  # noqa: F401 - re-exported: docs/ingest.md section 2 names it here
-    extract_doc_id,
     extract_page_texts_counted,
-    extract_product_version,
-    extract_title,
+    parse_open_pdf,
     parse_pdf,
-    sha256_file,
 )
 from rosetta.ingest.identity import (
     RevisionCollisionError,
@@ -223,7 +218,7 @@ from rosetta.ingest.representation import (
 )
 from rosetta.ingest.rules_version import extraction_rules_version
 from rosetta.ingest.text_doc import TextDocument, read_header, read_text_document
-from rosetta.ingest.walk import detect_vendor, infer_from_path, is_text_document
+from rosetta.ingest.walk import is_text_document
 from rosetta.logs import configure_logging, error_type
 from rosetta.ports import QdrantPoints, QdrantReader, SparseVector
 from rosetta.regexes import DOCNO_RE, FRONT_MATTER_RE, SKIP_ALWAYS_RE
@@ -587,43 +582,6 @@ def walked_source_rev(parsed: ParsedDoc) -> str:
     return parsed_source_rev(parsed)
 
 
-def _parse_open_pdf(
-    doc: Any,
-    path: Path,
-    *,
-    vendor: str | None = None,
-    product: str | None = None,
-    version: str | None = None,
-    corpus_root: Path | None = None,
-    sha256: str | None = None,
-) -> ParsedDoc:
-    """Build ParsedDoc from an already-open PyMuPDF document using the exact
-    rule helpers in `ibm_pdf.py`/`walk.py`, avoiding a second open in
-    `_parse_one` without modifying any `rules_version`-hashed module (#1298)."""
-    path = Path(path)
-    doc_id = extract_doc_id(doc, path) or path.stem
-    text_product, text_version = extract_product_version(doc)
-    lp, lver = ("unknown", "")
-    if corpus_root is not None:
-        _, lp, lver = infer_from_path(path, corpus_root)
-    vendor_f = vendor or detect_vendor(path, corpus_root)
-    product_f = product or (lp if lp != "unknown" else text_product)
-    version_f = version or lver or text_version
-    toc, toc_cut = _bounded_toc(doc.get_toc(simple=True))
-    return ParsedDoc(
-        path=path,
-        sha256=sha256 or sha256_file(path),
-        doc_id=doc_id,
-        title=extract_title(doc, doc_id),
-        product=product_f,
-        version=version_f or None,
-        vendor=vendor_f or "unknown",
-        toc=toc,
-        toc_cut=toc_cut,
-        page_count=doc.page_count,
-    )
-
-
 def read_walked_text(
     path: Path,
     sha: str,
@@ -667,7 +625,7 @@ def parse_walked(
             corpus_root=corpus_root,
         ).parsed
     if doc is not None:
-        return _parse_open_pdf(
+        return parse_open_pdf(
             doc, path, vendor=vendor, product=product, version=version,
             corpus_root=corpus_root, sha256=sha,
         )
@@ -734,6 +692,7 @@ def _parse_one(args: ParseTask) -> tuple[Any, ...]:
                 raise ParseScratchError from None
             work_path, work_root = private_verified_copy(path, corpus_root, sha, tmp_dir)
         page_labels: list[str | None] | None
+        printed_pages: list[int | None] | None
         if text_document:
             # The text entry (docs/ingest.md section 2): the reader's pages go to the
             # chunker as they are. No PDF is opened, and chrome stripping is not applied
@@ -755,7 +714,7 @@ def _parse_one(args: ParseTask) -> tuple[Any, ...]:
             # header lines are never read (docs/ingest.md section 2, "Header block fields").
             text = read_header(text)
             parsed = text.parsed
-            stripped, page_labels = list(text.page_texts), None
+            stripped, page_labels, printed_pages = list(text.page_texts), None, None
         else:
             doc = pymupdf.open(work_path)
             try:
@@ -774,9 +733,10 @@ def _parse_one(args: ParseTask) -> tuple[Any, ...]:
                 parsed = replace(parsed, tag_characters_dropped=tags)
             finally:
                 doc.close()
+            printed_pages = printed_page_numbers(page_texts)
             stripped = strip_chrome(page_texts)
             parsed = replace(parsed, index_pages=index_pages_left_out(parsed, stripped))
-        chunks = make_chunks(parsed, stripped, page_labels)
+        chunks = make_chunks(parsed, stripped, page_labels, printed_pages)
         require_document_within("chunks", len(chunks), settings.ingest_max_doc_chunks)
         # Embed-input bound for the WHOLE document before any embed or
         # context-LLM call (the VllmEmbedder re-checks each remote batch).
@@ -1185,14 +1145,13 @@ def _upsert_one(
         # exists-check and the delete) is tolerated — real Qdrant failures
         # propagate so the doc errors instead of publishing alongside a
         # stale marker.
-        # Every other revision the plan deletes (lineage, swept residue)
-        # loses its markers with its points, under whichever doc_id they
-        # were recorded (issues #1005/#1006): a swept revision must never
-        # leave a zero-point marker behind.
+        # This revision and every other one the plan deletes (lineage, swept
+        # residue) loses its markers with its points, under whichever doc_id
+        # they were recorded: a deleted revision must never leave a zero-point
+        # marker behind, which would refuse the migration commit.
         others = (set(rev_deletes) | set(lineage_revs)) - {revision}
         try:
-            delete_completion(client, settings, parsed.doc_id, source_rev=revision)
-            for scope in sorted(others):
+            for scope in (revision, *sorted(others)):
                 delete_revision_completions(client, settings, scope)
         except UnexpectedResponse as exc:
             if exc.status_code != 404:
@@ -3111,13 +3070,15 @@ def _resolve_publication(
                 source_rev = walked_source_rev(parsed_walked)
             except DocIdRefused:
                 continue  # refused at ingest (#1022): no key exists to retire
-            doc_id = parsed_walked.doc_id
-            if doc_id and doc_id in retire_plan:
-                entry = retire_plan[doc_id]
+            # The revision too, not only the id: other extraction rules can have read another
+            # number from the same bytes, and the removal deletes by revision.
+            for doc_id, entry in retire_plan.items():
                 revs = entry.get("revs")
+                walked = isinstance(revs, (set, frozenset)) and source_rev in revs
                 if entry.get("whole"):
-                    conflicts.add(doc_id)
-                elif isinstance(revs, (set, frozenset)) and source_rev in revs:
+                    if walked or doc_id == parsed_walked.doc_id:
+                        conflicts.add(doc_id)
+                elif walked:
                     conflicts.add(f"{doc_id}@{source_rev}")
     if conflicts:
         raise RuntimeError(

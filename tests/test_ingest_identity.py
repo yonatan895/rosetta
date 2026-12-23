@@ -6,6 +6,7 @@ expected keys, never make-key == make-key self-comparisons.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -295,13 +296,20 @@ def test_filename_collision_aborts_before_any_work(tmp_path, capsys):
 
 
 def test_text_derived_collision_aborts(tmp_path):
+    """Two covers with one number, though the next page repeats another number in each: planning
+    refuses, names both files and writes nothing."""
     from rosetta.ingest.run_ingest import main
 
-    _write_text_pdf(tmp_path / "alpha-manual.pdf", ["SA22-7777-77", "Alpha edition prose."])
-    _write_text_pdf(tmp_path / "beta-manual.pdf", ["SA22-7777-77", "Beta edition prose."])
-    with pytest.raises(RevisionCollisionError, match="SA22-7777-77"):
-        main(["--src", str(tmp_path), "--progress", str(tmp_path / "inv.jsonl"),
-              "--workers", "1", "--dry-run"])
+    for name, other in (("alpha", "SA22-1111-01"), ("beta", "SA22-2222-02")):
+        doc = pymupdf.open()
+        for text in (f"{name} manual\nSA22-7777-77", f"Replaces {other}.\nSee {other}."):
+            doc.new_page().insert_text((72, 72), text)
+        doc.save(tmp_path / f"{name}-manual.pdf")
+        doc.close()
+    with pytest.raises(RevisionCollisionError) as err:
+        main(["--src", str(tmp_path), "--progress", str(tmp_path / "inv.jsonl"), "--workers", "1", "--dry-run"])
+    assert re.search(r"doc_id 'SA22-7777-77': alpha-manual\.pdf@\w+, beta-manual\.pdf@", str(err.value))
+    assert not (tmp_path / "inv.jsonl").exists()
 
 
 def test_duplicate_copies_ingest_winner_once(tmp_path, capsys):
