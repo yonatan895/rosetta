@@ -3820,6 +3820,7 @@ Nothing is removed from the extension surface.
   `TOOL_RESEARCH_STAGE_BUDGET_S`; `airgap:validate` says which of them still holds an answer back.
 - `INGEST_SWAP_INDEX_WAIT_S` now takes up to 172800 seconds. It must stay below the deadline of the ingest Job, 86400 seconds
   unless `ingest.job_deadline_s` of `limits.yaml` says more.
+
 ## 2026-12-24 An investigation of one problem, with its reads and causes shown
 
 Tool research answers one question from a few reads. It does not keep several possible causes side by side or say what would rule one out.
