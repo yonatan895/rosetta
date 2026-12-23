@@ -112,6 +112,8 @@ openobserve:
   # Null keeps OpenShift restricted-v2 (platform assigns UID/fsGroup). The image
   # runs as root, so Kind sets a non-root id (runAsUser/Group, fsGroup) here.
   runAsId: null
+  # Days traces and metrics are kept (ZO_COMPACT_DATA_RETENTION_DAYS); older days are deleted.
+  retentionDays: 14
   storage:
     size: 10Gi
 

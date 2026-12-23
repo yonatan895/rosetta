@@ -263,7 +263,7 @@ def _ci_wheel_steps():
 
 def test_ci_wheelhouse_cache_is_keyed_on_the_lock_and_never_restores_a_partial_match():
     steps = _ci_wheel_steps()
-    assert {"lint", "unit", "hazards", "sim", "gate-l1", "runner-canary"} <= set(steps)
+    assert {"lint", "unit", "agent-models", "hazards", "sim", "gate-l1", "runner-canary"} <= set(steps)
     for name, (cache, hit, miss) in steps.items():
         assert re.fullmatch(r"actions/cache@[0-9a-f]{40}", cache["uses"]), name
         assert cache["id"] == "wheels" and cache["with"]["path"] == ".tools/python-wheels/dev", name

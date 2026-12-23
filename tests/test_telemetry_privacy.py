@@ -301,17 +301,18 @@ class _RecordingLLM(FakeLLM):
 _OFF_FOLLOW_UP = [{"role": "user", "content": "What does IEA500I mean?"},
                   {"role": "assistant", "content": "Earlier."},
                   {"role": "user", "content": "What should the operator do next?"}]
-_ANSWER_ROOT = ["http.request_id", "rag.citations", "rag.evidence", "rag.has_script", "rag.hits",
-                "rag.query_kind", "rag.stream"]
+_MODEL_ROOT = ["rag.model_id", "rag.settings_digest", "rag.verification_state"]
+_ANSWER_ROOT = sorted(["http.request_id", "rag.citations", "rag.evidence", "rag.has_script", "rag.hits",
+                       "rag.query_kind", "rag.stream", *_MODEL_ROOT])
 
 
 @pytest.mark.parametrize("path,payload,root_name,root_keys,timing", [
     ("/v1/answer", {"query": "plain question"}, "v1.answer", _ANSWER_ROOT, True),
     ("/v1/answer", {"query": "plain question", "stream": True}, "v1.answer", _ANSWER_ROOT, True),
     ("/v1/chat", {"messages": [{"role": "user", "content": "plain question"}]}, "v1.chat",
-     ["http.request_id", "rag.stream"], False),
+     sorted(["http.request_id", "rag.stream", *_MODEL_ROOT]), False),
     ("/v1/chat", {"messages": _OFF_FOLLOW_UP}, "v1.chat",
-     ["http.request_id", "rag.followup_mode", "rag.stream"], False),
+     sorted(["http.request_id", "rag.followup_mode", "rag.stream", *_MODEL_ROOT]), False),
 ])
 @pytest.mark.parametrize("select", [False, True])
 def test_neighbour_expansion_off_leaves_the_request_as_it_was(

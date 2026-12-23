@@ -2,7 +2,8 @@
 
 The models (tests/specs/agent_*.py) and their tests (tests/specs_agent_*.py) describe the worker,
 notes and test tools of the agents VM. The unit lane does not collect them: it admits no skipped
-test, and they change only with those tools. One unit job of each pipeline calls this script.
+test, and they change only with those tools. GitHub's agent-models job and one GitLab unit job call
+this script.
 
   python scripts/agent_models.py choose --base REV [--summary FILE] [--output FILE]
   python scripts/agent_models.py run [--base REV]
@@ -21,6 +22,7 @@ and other prose no test names is no unknown file.
 from __future__ import annotations
 
 import argparse
+import gc
 import os
 import subprocess
 import sys
@@ -104,4 +106,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == '__main__':
+    gc.disable()  # The index keeps millions of syntax nodes; collecting only rescans them.
     raise SystemExit(main())
