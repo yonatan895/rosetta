@@ -1556,12 +1556,13 @@ The maintainer decided all five on 2026-12-03, each as recommended.
      (41,000 all whole), 200 with a 64-value enum 14,300, against about 21,000 free in a 32,768 window. 200 at every bound
      take 105,000 and fit from 131,072 up, but their file is over the 1 MiB of a ConfigMap. So the size is
      checked, not only the number. validate has no tokenizer: it states a range, refuses what cannot fit even at the
-     lowest price and warns when the highest may not fit. The agent counts at its start, so that a small window
-     never costs every planning call.
-   - *A window too small, in this order:* fewer whole lines (12 down to 4), the others short; the others by name alone,
-     under a heading that says so; only then the last of the operator's order left out. One log line counts those whole, short and
-     left out. The same holds for 12 or fewer that do not fit. 200 templates with four lists of 64 codes each in a 32,768
-     window: 9 whole, 191 short, none left out.
+     lowest price and warns when the highest may not fit. The agent decides by each prompt it sends.
+   - *One rule for a prompt that does not fit.* For each planning step, from that step's own prompt and by the check that would
+     refuse it, the longest form of the list that fits: the usual one; fewer whole lines (12 down to 4), the others short;
+     the others by name alone, under a heading that says so, with ever fewer whole lines; the last of the operator's
+     order left out; at last the tool not offered in that step. So the list never ends the planning of a turn
+     that goes on without it, for any number of templates. One log line a turn counts the steps and the shortest
+     form. A form chosen once for the turn was tried and rejected: it filled the window before the first read.
    - *One set of rules for the file.* validate and deploy run the gateway's own reader of its file (a module that runs on
      the bastion's Python), so no file can pass there and stop the gateway, except for what only Splunk can show.
    - *Qualification.* The run is repeated for each model after templates are added. It plays the repository's

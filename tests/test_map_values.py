@@ -4135,7 +4135,7 @@ def test_validate_states_the_templates_share_of_the_window_and_refuses_what_cann
     # Shown shorter they still fit this window: said, not refused.
     tight = {**fits, "LLM_MAX_MODEL_LEN": "13312"}
     model_config.require_splunk_templates_fit(tight)
-    assert "fewer whole lines (12 down to 4), then the others by name only" in str(model_config.splunk_templates_size(tight))
+    assert "fewer whole lines (12 down to 4), then the others by name only, then names alone, and only then leaves out" in str(model_config.splunk_templates_size(tight))
     # Between the two prices: long value lists that a tokenizer may or may not fit are said, not refused.
     listed = {"type": "enum", "values": [f"DB2P{i:02d}" for i in range(64)]}
     for enums, warned in ((0, False), (6, True)):

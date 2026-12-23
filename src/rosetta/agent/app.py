@@ -176,7 +176,6 @@ from rosetta.agent.served_models import (
 from rosetta.agent.serving import ServingGate, ServingGeneration
 from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
 from rosetta.agent.splunk_gateway import search as splunk_search
-from rosetta.agent.splunk_lines import USUAL, Fitted, fitting
 from rosetta.agent.splunk_tool import (
     MAX_ROWS,
     SITE_FULL_LINES,
@@ -284,8 +283,6 @@ tool_catalogue: tuple[str, ...] = ()
 # listed.
 splunk_gateway: SplunkGateway | None = None
 splunk_offers: tuple[SplunkOffer, ...] = ()
-# Of those, the ones each served model's window holds, by model id (None: the first model).
-splunk_fitted: dict[str | None, Fitted] = {}
 # The GitLab tools (ADR-0017 D3, D4): the agent's client of the GitLab gateway and the input
 # schemas the gateway lists for it, fixed in lifespan; None while no GitLab tool is listed.
 gitlab_gateway: GitLabGateway | None = None
@@ -1258,45 +1255,6 @@ async def _start_splunk_offers(gateway: SplunkGateway) -> tuple[SplunkOffer, ...
     return offers
 
 
-def _fit_splunk(model: ServedModel | None, counter: Tokenizer | None) -> Fitted:
-    """The templates this model is offered and how they are shown: as usual, or as its window holds
-    them (`splunk_lines.fitting`), which one line says. Chosen once; again at a later turn only while the model's server did not count. May send
-    count requests: call it off the event loop."""
-    name, model_settings = (None, settings) if model is None else (model.id, model.settings)
-    before = splunk_fitted.get(name)
-    if before is not None and before.given is not splunk_offers:
-        before = None
-    if before is not None and before.counted:
-        return before
-    fitted = fitting(splunk_offers, model_settings, counter, before)
-    splunk_fitted[name] = fitted
-    if (fitted.left_out or fitted.shown != USUAL) and fitted != before:
-        whole, short = fitted.counts()
-        log.warning(json_log(
-            "lifespan", "tool_research_splunk_templates_do_not_fit",
-            model_id=name or settings.llm_model_reasoning, window=model_settings.llm_max_model_len,
-            whole=whole, short=short, names_only=bool(short) and fitted.shown.names_only, left_out=fitted.left_out,
-            counted_by="server" if fitted.counted else "estimate"))
-    return fitted
-
-
-# The longest a turn waits for the choice above when the start left it open.
-SPLUNK_FIT_WAIT_S: Final = 2.0
-
-
-async def _model_splunk_offers(model: ServedModel | None, counter: Tokenizer | None) -> Fitted:
-    """The templates of the turn's model; the choice standing before, or all as usual, when it takes too long."""
-    fitted = splunk_fitted.get(None if model is None else model.id)
-    current = fitted if fitted is not None and fitted.given is splunk_offers else None
-    if current is not None and current.counted:
-        return current
-    try:
-        async with asyncio.timeout(SPLUNK_FIT_WAIT_S):
-            return await asyncio.to_thread(_fit_splunk, model, counter)
-    except TimeoutError:
-        return Fitted(splunk_offers, splunk_offers, counted=False) if current is None else current
-
-
 def _permitted(owner: _RequestSpan, groups: frozenset[str], source: str, tag: str | None) -> bool:
     """Whether the user behind the request may use a live source (agent/tool_groups.py), asked where
     a source is offered and again where it is called. A request without the docs Pipe's proven
@@ -1407,8 +1365,6 @@ async def _attach_tool_research(
     if tag is None:  # unreachable past require_tool_research; a call is never untagged
         return
 
-    fitted = await _model_splunk_offers(facts.model, deps.tokenizer) if "splunk_search" in catalogue else Fitted((), ())
-
     async def read(tool: str, target: str, step: int, timeout_s: float) -> Observation:
         if (tool not in catalogue or SOURCE_TOOLS.get(tool) not in LIVE_SOURCES
                 or not _permitted(owner, facts.groups, SOURCE_TOOLS[tool], tag)):
@@ -1483,8 +1439,7 @@ async def _attach_tool_research(
         parent_span=owner.span,
         deadline_left=owner.remaining,
         on_step=on_step,
-        splunk_offers=fitted.offers,
-        splunk_shown=fitted.shown,
+        splunk_offers=splunk_offers,
         gitlab_schemas=gitlab_schemas,
         in_flight=tool_reads_in_flight,
         # The history's own reads, names only, once per turn; nothing with the key off. Only
@@ -1493,7 +1448,7 @@ async def _attach_tool_research(
         earlier=tuple(read.line() for read in earlier_reads(
             [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
             settings, catalogue,
-            splunk_offers=fitted.offers,
+            splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
             gitlab_schemas=gitlab_schemas,
         )),
         said=tuple(message.content for message in core_input.messages or [] if message.role == "user"),
@@ -1817,8 +1772,6 @@ async def _check_count_sources(models: Sequence[ServedModel]) -> None:
     for model in models:
         try:
             await asyncio.to_thread(check_count_source, model.tokenizer, model.settings)
-            if splunk_offers and "splunk_search" in _model_catalogue(model):
-                await asyncio.to_thread(_fit_splunk, model, model.tokenizer)
         except Exception as exc:  # noqa: BLE001 — a warn-only check; the model counts per request
             log.warning(json_log("lifespan", "token_count_check", model_id=model.id, error=error_type(exc)))
 
@@ -1826,7 +1779,7 @@ async def _check_count_sources(models: Sequence[ServedModel]) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global settings, http, http_sync, qdrant, embedder, llm, tokenizer, reranker, zowe_mcp
-    global tool_catalogue, splunk_gateway, splunk_offers, splunk_fitted, gitlab_gateway, gitlab_schemas
+    global tool_catalogue, splunk_gateway, splunk_offers, gitlab_gateway, gitlab_schemas
     global tool_reads_in_flight
     global rerank_health, group_statements, word_fallback
     global serving_gate, admission, body_budget, feedback, settings_digest
@@ -1911,7 +1864,7 @@ async def lifespan(_app: FastAPI):
                 log.warning(json_log("lifespan", "zowe_mcp_unreachable", error=probe_error[:200]))
         # The Splunk tools (ADR-0017 D4), only when the operator lists one: the agent's own
         # gateway client and the templates the gateway lists for it, read once.
-        splunk_gateway, splunk_offers, splunk_fitted = None, (), {}
+        splunk_gateway, splunk_offers = None, ()
         offers: tuple[SplunkOffer, ...] | None = None
         if settings.tool_research_enabled and any(
             SOURCE_TOOLS.get(name) == "splunk" for name in settings.tool_research_tool_names()
@@ -1934,8 +1887,6 @@ async def lifespan(_app: FastAPI):
         tool_catalogue = await asyncio.to_thread(
             _start_tool_catalogue, zowe_mcp, offers, gitlab_schemas
         )
-        if "splunk_search" in _model_catalogue(None):
-            await asyncio.to_thread(_fit_splunk, None, tokenizer)
         tool_reads_in_flight = InFlight(settings) if settings.tool_research_enabled else None
         group_statements = GroupStatements(settings.group_statement_key, settings.previous_group_statement_key)
         # `owned` closes exactly what THIS lifespan created, once each, never a test double that

@@ -3471,9 +3471,9 @@ Nothing is removed from the extension surface.
   The Splunk server and the macros' definitions are still checked only when the gateway starts.
 - validate and `--check-templates` say how many templates are marked. validate also gives the least and the most tokens they can take of the
   smallest model window, refuses what cannot fit, warns about what may not, and refuses a gateway file above 1,000,000 bytes.
-- When a model's window does not hold the templates, the agent shows that model fewer whole lines (12 down to 4), then the others by name
-  only, and only then leaves out the last of the file. It logs `tool_research_splunk_templates_do_not_fit` with the numbers
-  shown whole, short and left out.
+- When a planning step's prompt does not hold the templates, that step shows fewer whole lines (12 down to 4), then the others by name
+  only, and only then leaves out the last of the file, at the end all of them. Planning no longer stops because of the templates. One
+  log line a turn, `tool_research_splunk_templates_do_not_fit`, gives the numbers of the shortest list.
 - The agent's start-up line `tool_research_splunk_site_templates` now names the templates it leaves out and the check each failed. With
   more than 12 templates it also warns when it asks for fewer rows than `max_rows` allows.
 - To try it: raise the number, mark a thirteenth template, run validate, deploy, restart the agent once the gateway is Ready, and ask a

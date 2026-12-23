@@ -610,6 +610,12 @@ def note_model(*, model_id: str, name: str | None, settings_digest: str | None,
                                "rag.context_window": context_window}
 
 
+def turn_id() -> str:
+    """The request id of the current turn, for a log line another module writes about it."""
+    record = _TURN.get()
+    return "unknown" if record is None else record.request_id
+
+
 def note_stop(stop: object) -> None:
     """The loop's stop reason (a closed word of the tool or research loop)."""
     record = _TURN.get()

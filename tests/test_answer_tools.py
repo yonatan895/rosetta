@@ -13,8 +13,9 @@ import re
 import threading
 import time
 import unicodedata
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from urllib.parse import quote
@@ -40,6 +41,7 @@ from rosetta.agent import (
     splunk_lines,
     splunk_tool,
     tool_guidance,
+    tool_lines,
     turn_record,
 )
 from rosetta.agent.answer import build_chat_messages
@@ -1176,13 +1178,14 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module or "")
     assert imported == {
-        "__future__", "asyncio", "contextvars", "json", "logging", "re", "time", "collections.abc",
+        "__future__", "asyncio", "contextvars", "functools", "json", "logging", "re", "time", "collections.abc",
         "dataclasses", "types", "typing", "opentelemetry", "opentelemetry.trace",
         "rosetta.agent.answer", "rosetta.agent.answer_research",
         "rosetta.agent.answer_core", "rosetta.agent.core_ports",
         "rosetta.agent.live_state", "rosetta.agent.prompt_frames",
         "rosetta.agent.splunk_tool", "rosetta.agent.gitlab_tool", "rosetta.agent.source_result",
         "rosetta.agent.splunk_lines",   # which site templates a prompt shows whole
+        "rosetta.agent.tool_lines",   # which form of a tool's lines fits a step's prompt
         "rosetta.agent.tool_guidance",   # the planner's fixed texts and the site's names
         "rosetta.agent.turn_record",   # the turn's record of each call (no call of its own)
         "rosetta.config", "rosetta.logs", "rosetta.ports",
@@ -1210,7 +1213,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "_make",        # a step of one read
         "_plan", "_plan", "_retry_cap",
         "_together",    # a step of several
-        "asyncio.to_thread", "asyncio.to_thread",
+        "asyncio.to_thread",
         "asyncio.to_thread",   # a read in a worker thread that holds no slot
         "asyncio.wait", "asyncio.wait",
         "asyncio.wait",        # the wait for a read's worker thread, which the step may stop
@@ -1218,7 +1221,8 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "lanes[source.lane]",   # the read or the search, by the source's lane
         "lease.to_its_end",     # a read in a worker thread that holds a slot
         "read", "search",
-        "slot.acquire"]  # a read's turn at its source's limit of reads in flight
+        "slot.acquire",  # a read's turn at its source's limit of reads in flight
+        "tool_lines.choose"]  # the step's prompt, counted
     assert "deps.retrieve" not in path.read_text(encoding="utf-8")
 
 
@@ -3022,14 +3026,14 @@ def test_the_whole_lines_follow_the_question_then_the_last_read_then_the_operato
     offers = _many_sites(30)
     chosen = splunk_lines.SiteLines(offers)
     operators = [f"feed_{i:03d}" for i in range(12)]
-    assert sorted(chosen.full(["What is LFAREA?"], ())) == operators
+    assert sorted(chosen.forms(["What is LFAREA?"], ())[0].full) == operators
     used = splunk_tool.SplunkObservation(target="feed_025 earliest=-4h latest=now", days=0, outcome="complete",
                                          body='{"cics": "A", "count": "3"}')
-    after = chosen.full(["What is LFAREA?"], [used])
+    after = chosen.forms(["What is LFAREA?"], [used])[0].full
     assert sorted(after) == sorted([*operators[:9], "feed_025", "cics_abend_by_region", "cics_abend_by_regions"])
-    assert splunk_lines.SiteLines(offers).full(["What is LFAREA?"], [used]) == after
+    assert splunk_lines.SiteLines(offers).forms(["What is LFAREA?"], [used])[0].full == after
     later = splunk_tool.SplunkObservation(target="job-steps job=PAYJOB1 days=3", days=3, outcome="complete", body="{}")
-    assert "feed_025" in chosen.full(["What is LFAREA?"], [used, later])
+    assert "feed_025" in chosen.forms(["What is LFAREA?"], [used, later])[0].full
     # A line brought back asks for a search: not in a step that no longer offers one.
     assert chosen.brings_back({"template": "feed_020", "parameters": {}})
     assert "  - feed_020: " in chosen.section([used, later], ("dataset_read", "splunk_search"))
@@ -3037,62 +3041,145 @@ def test_the_whole_lines_follow_the_question_then_the_last_read_then_the_operato
 
 
 class _Counter:
-    """A model's server that counts a token for every `chars` characters, or does not answer."""
+    """A model's server that counts a token for every `chars` characters, or does not answer; with
+    `takes_s` it answers that late."""
 
-    def __init__(self, chars: int, answers: bool = True) -> None:
-        self.chars, self.remote_confirmed, self.asked = chars, answers, 0
+    def __init__(self, chars: int, answers: bool = True, takes_s: float = 0.0) -> None:
+        self.chars, self.remote_confirmed, self.takes_s, self.asked = chars, answers, takes_s, 0
 
     def count_messages(self, messages, reasoning_effort=None, temperature=None) -> int:
         self.asked += 1
+        time.sleep(self.takes_s)
         return sum(len(m.content) for m in messages) // self.chars
 
 
-@pytest.mark.parametrize(("count", "window", "counter", "form"), [
-    (100, 1_000_000, _Counter(1), "usual"),     # the safe price already fits: the server is not asked
-    (100, 14336, _Counter(4), "usual"),         # it fits by the server's count alone
-    (100, 16384, _Counter(2), "fewer whole"),
-    (12, 11264, _Counter(2), "fewer whole"),    # 12 or fewer keep every line whole only while they fit
-    (100, 12288, _Counter(3), "names"),
-    (100, 9216, _Counter(3), "left out"),
-    (100, 13312, _Counter(3, answers=False), "left out"),
-])
-async def test_a_small_window_shows_less_of_each_template_before_it_leaves_one_out(
-        count: int, window: int, counter: _Counter, form: str):
-    """Kills: a site with more templates than a small model holds losing every planning call of it, or a
-    template hidden from it while a shorter form of the others would have held them all."""
-    listing = {f"own_{i:03d}": _entry(description=f"Records of feed {i} by region and hour" + ", one row each" * 6 + ". "
-                                      + "One row each " * 12) for i in range(count)}
+_DENSE = [_hit(f"h{i}", "The LFAREA parameter in IEASYSxx; message IEF450I JOB1 ABEND S0C4 U0000. " * 20) for i in range(8)]
+_FULL_READ = "\n".join(f'{{"_time": "2026-12-20T10:{i:02d}:00", "region": "CICSPA{i:02d}", "count": "{i * 37}"}}' for i in range(200))
+
+
+class _AnyRead(Reads):
+    """Every data set read brings a full-size text."""
+
+    async def __call__(self, tool: str, target: str, step: int, timeout_s: float) -> ZosObservation:
+        await super().__call__(tool, target, step, timeout_s)
+        return _obs(target, _FULL_READ)
+
+
+def _listed_offers(count: int, lists: int, values: list[str], description: str) -> tuple[splunk_tool.SplunkOffer, ...]:
+    props = {f"list_{i}": {"type": "string", "enum": values} for i in range(lists)}
+    listing = {f"own_{i:03d}": _entry(props=props, description=f"Feed {i}{description}") for i in range(count)}
     offers = splunk_tool.read_listing(listing, 200).offers
-    settings = _splunk_settings(llm_max_model_len=window, tool_research_plan_max_tokens=4096)
-    chosen = splunk_lines.fitting(offers, settings, counter)
-    whole, short = chosen.counts()
-    assert [*chosen.offers] == [*offers[:whole + short]] and whole + short + chosen.left_out == count
-    assert chosen.counted is counter.remote_confirmed and (counter.asked == 0) is (window == 1_000_000)
-    names = chosen.shown.names_only
-    assert form == ("left out" if chosen.left_out else "names" if names else "usual" if whole == 12 else "fewer whole")
-    assert whole == 12 if form == "usual" else 4 <= whole < 12 if form == "fewer whole" else whole == 4
-    before = counter.asked
-    if not chosen.counted:
-        # A server that still does not count changes nothing; one that does is believed.
-        assert splunk_lines.fitting(offers, settings, counter, chosen) is chosen and counter.asked == before + 1
-        assert splunk_lines.fitting(offers, settings, _Counter(100), chosen).shown == splunk_lines.USUAL
-    # The turn's prompts: every offered name is there, and the last one's line comes back in a whole one's place.
-    last = chosen.offers[-1]
-    model = ScriptedModel(_splunk_ask(last.name), '{"done": true}')
+    assert len(offers) == count
+    return offers
+
+
+async def _turn_of(offers: tuple[splunk_tool.SplunkOffer, ...], window: int, reply: int, counter: _Counter | None,
+                   ask_at: int = -1) -> tuple[answer_tools.ToolLedger, list[str]]:
+    """A turn that reads one new data set after another, and at step `ask_at` names the last template its
+    prompt shows short, with no parameter. The ledger and the user prompt of each planning call."""
+    settings = _splunk_settings(llm_max_model_len=window, tool_research_plan_max_tokens=reply, tool_research_max_steps=12,
+                                tool_research_max_zos_calls=6)
+
+    def reply_at(step: int) -> str:
+        short = re.findall(r"\n  - (own_[0-9]{3})(?=\n|: (?:(?! Parameters: ).)*\n)", str(prompts()[-1]))
+        return _splunk_ask(short[-1]) if step == ask_at and short else _ask(f"SYS1.A{step:02d}")
+
+    model = ScriptedModel(*[partial(reply_at, step) for step in range(12)])
+
+    def prompts() -> list[str]:
+        return [call["messages"][1].content for call in model.calls]  # type: ignore[index]
+
     ledger = await answer_tools.run_tool_research(
-        searched=("What is LFAREA?",), hits=[_hit()], step0=None, catalogue=("splunk_search",), read=Reads(),
-        search=Searches(), splunk_offers=chosen.offers, splunk_shown=chosen.shown,
+        searched=("What is LFAREA?",), hits=_DENSE, step0=None, read=_AnyRead(), search=Searches(), splunk_offers=offers,
+        catalogue=("dataset_read", "splunk_search") if offers else ("dataset_read",),
         deps=AnswerCoreDeps(settings=settings, llm=model, retrieve=None, tokenizer=counter))  # type: ignore[arg-type]
-    assert ledger.stop_reason == "model_done"
-    first, second = (call["messages"][1].content for call in model.calls)  # type: ignore[index]
-    heading, other = splunk_tool.SITE_SHORT_HEADING, splunk_tool.SITE_NAMES_HEADING
-    listed = first.split(other if names else heading)[1]
-    assert (heading in first, other in first) == (not names, names)
-    assert all(f"  - {offer.name}" in first for offer in chosen.offers)
-    assert (f"  - {last.name}\n" in listed) is names and (f"  - {last.name}: Records" in listed) is not names
-    assert first.count("Parameters: {") == whole
-    assert last.line() in second.split(splunk_lines.RETURNED_HEADING)[1]
-    assert second.count("Parameters: {") == (13 if form == "usual" else whole)
+    return ledger, prompts()
+
+
+async def test_a_step_shows_less_of_each_template_before_it_leaves_one_out(monkeypatch: pytest.MonkeyPatch):
+    """Kills: a template hidden from a step while a shorter form of the others would have held them all; the
+    form of the first step kept for a later one; a turn with fewer templates and no word of it."""
+    def shown(prompt: str) -> tuple[int, int, int]:
+        """The templates a prompt holds whole, by their first sentence, by name alone."""
+        lines = re.findall(r"^  - own_[0-9]{3}.*$", prompt, re.MULTILINE)
+        whole = sum(" Parameters: {" in line for line in lines)
+        named = sum(re.fullmatch("  - own_[0-9]{3}", line) is not None for line in lines)
+        return whole, len(lines) - whole - named, named
+
+    said: list[str] = []
+    monkeypatch.setattr(answer_tools.log, "warning", said.append)
+    text = " by hour" + ", one row each" * 6 + ". " + "One row each " * 12
+    offers = _listed_offers(100, 1, _CODES[:8], text)
+    _, prompts = await _turn_of(offers, 16384, 4096, _Counter(2))
+    assert [shown(prompt) for prompt in prompts] == [(5, 95, 0), (4, 0, 96), (4, 0, 96), (0, 0, 73)]
+    short, named = splunk_tool.SITE_SHORT_HEADING, splunk_tool.SITE_NAMES_HEADING
+    assert [(short in p, named in p) for p in prompts] == [(True, False), *[(False, True)] * 3]
+    assert "  - own_072\n" in prompts[-1] and "own_073" not in prompts[-1]   # the last of the operator's order
+    # Three long templates: at last the step does not offer the tool, and the turn goes on.
+    _, prompts = await _turn_of(_listed_offers(3, 4, _CODES, text), 18432, 4096, None)
+    assert [shown(prompt) for prompt in prompts] == [(2, 0, 1), (1, 0, 2), (0, 0, 0)]
+    assert "- splunk_search:" not in prompts[-1] and "- dataset_read:" in prompts[-1]
+    assert [{k: v for k, v in json.loads(line).items() if k != "request_id"} for line in said] == [
+        {"action": "tool_research_splunk_templates_do_not_fit", "window": window, "steps": steps, "whole": 0,
+         "short": names, "names_only": bool(names), "left_out": left_out}
+        for window, steps, names, left_out in ((16384, 4, 73, 27), (18432, 3, 0, 3))]
+    # A line a call brings back stands in a whole one's place when the step does not hold both.
+    said.clear()
+    offers = _listed_offers(40, 2, _CODES, " by hour.")
+    _, prompts = await _turn_of(offers, 32768, 8192, None, ask_at=0)
+    assert shown(prompts[0]) == (12, 28, 0)
+    whole, short_lines, names = shown(prompts[1])
+    assert whole < 13 and whole + short_lines + names == 41
+    assert offers[-1].line() in prompts[1].split(splunk_lines.RETURNED_HEADING)[1]
+
+
+@pytest.mark.parametrize(("room", "sent"), [
+    (7, "AAAA BBB"), (6, "AA BBB"), (4, "A BBB"), (3, "A BB"), (2, "A B"), (1, "B"), (0, ""), (-1, None)])
+async def test_of_two_tools_with_shorter_lines_each_gives_way_before_one_is_left_out(room: int, sent: str | None):
+    """Kills: a second such tool that ends a turn's planning by its line, or is left out while the first
+    still has a shorter one."""
+    def write(lines: Mapping[str, str]) -> list[ChatMessage]:
+        return [ChatMessage(role="user", content="Tools: " + " ".join(lines.values()))]
+
+    def fits(messages: list[ChatMessage], counter: object) -> bool:
+        return sum(messages[0].content.count(letter) for letter in "AB") <= room
+
+    forms = {"a": [lambda: "AAAA", lambda: "AA", lambda: "A"], "b": [lambda: "BBB", lambda: "BB", lambda: "B"]}
+    chosen = await tool_lines.ToolLines(fits, None).choose(forms, write)
+    assert (None if chosen is None else chosen.messages[0].content.removeprefix("Tools: ")) == sent
+
+
+_CODES = [f"CICSP{chr(65 + i // 10)}{i % 10:02d}" for i in range(64)]
+
+
+@hypothesis.settings(max_examples=25, deadline=None)
+@hypothesis.given(
+    count=st.integers(1, 200), lists=st.integers(0, 5), length=st.sampled_from([2, 16, 64]),
+    long=st.integers(0, 260), window=st.sampled_from([16384, 24576, 32768, 65536, 131072, 262144]),
+    reply=st.sampled_from([4096, 8192]), chars=st.sampled_from([None, 1, 2, 3, 4]),
+    late=st.booleans(), ask_at=st.integers(-1, 5))
+# After the first read; a line brought back; one long template in a small window; a server that answers late.
+@hypothesis.example(count=12, lists=4, length=64, long=60, window=32768, reply=8192, chars=2, late=False, ask_at=-1)
+@hypothesis.example(count=40, lists=2, length=64, long=60, window=32768, reply=8192, chars=None, late=False, ask_at=0)
+@hypothesis.example(count=1, lists=5, length=64, long=60, window=16384, reply=8192, chars=2, late=False, ask_at=-1)
+@hypothesis.example(count=200, lists=4, length=64, long=60, window=32768, reply=8192, chars=2, late=True, ask_at=-1)
+def test_templates_never_cost_a_turn_a_planning_call(
+        count: int, lists: int, length: int, long: int, window: int, reply: int, chars: int | None, late: bool, ask_at: int):
+    """Kills: a list of templates that outgrows a step's prompt and ends the planning of a turn that goes on
+    without any template, whatever the file, the window, the counting server or the step."""
+    def counter() -> _Counter | None:
+        return None if chars is None else _Counter(chars, takes_s=0.02 if late else 0.0)
+
+    async def turns() -> tuple[int, int]:
+        offers = _listed_offers(count, lists, _CODES[:length], " by hour. " + "word " * (long // 5) + "end.")
+        plain, _ = await _turn_of((), window, reply, counter())
+        ledger, _ = await _turn_of(offers, window, reply, counter(), ask_at)
+        return plain.steps, ledger.steps
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(tool_lines, "SHORTER_COUNTS_S", 0.01 if late else 60.0)
+        without, templates = asyncio.run(turns())
+    assert templates >= without
 
 
 @pytest.mark.parametrize(("latest", "lagged"), [("now", True), ("-1h", False)])
