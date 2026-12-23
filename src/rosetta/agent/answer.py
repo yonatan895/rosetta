@@ -1948,6 +1948,7 @@ def _build_prompt(
     images: TurnImages | None = None,
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
     site_note: str = "",
+    earlier_readings: str = "",
     compacted: CompactedChat | None = None,
 ) -> PreparedPrompt:
     is_chat = history is not None
@@ -2022,7 +2023,9 @@ def _build_prompt(
     zos_blocks = tuple(read for read in reads if read.has_content)
     # The reads that brought nothing: one entry after the blocks, priced with the fixed content.
     # The site's names after such a read (`tool_guidance.SiteNote`) go beside it.
-    unread = [neutralize_frames(entry) for entry in (nothing_read(reads), site_note) if entry]
+    # So do the ages of the readings that the chat already holds (`reading_age`): here, in the last
+    # message, the text that changes with every turn leaves the prompt's reusable start as it was.
+    unread = [neutralize_frames(entry) for entry in (earlier_readings, nothing_read(reads), site_note) if entry]
     # Live evidence: the key on and an observation in the prompt (docs/agent.md#live-evidence).
     evidence = bool(zos_blocks) and settings is not None and settings.answer_observation_evidence_enabled
     if zos_blocks:
@@ -3225,6 +3228,7 @@ def build_chat_messages(
     images: TurnImages | None = None,
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
     site_note: str = "",
+    earlier_readings: str = "",
     earlier_chat: str | None = None,
     plain: bool = False,
 ) -> PreparedPrompt:
@@ -3284,6 +3288,7 @@ def build_chat_messages(
             images=images,
             zos=zos,
             site_note=site_note,
+            earlier_readings=earlier_readings,
             compacted=compacted,
         )
 

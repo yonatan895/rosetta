@@ -3468,3 +3468,18 @@ Nothing is removed from the extension surface.
 - To see it: ask a question and, before its first word, delete the agent pod that answers it (`oc delete pod`).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 A chat says how old its live readings are
+
+- In a chat that holds an earlier z/OS, Splunk or GitLab reading, the model is now told the time (UTC) and the age of each
+  such reading, and to state it. Before, it could give last week's member as today's.
+- The user sees one line after the answer's status, such as "This chat holds a z/OS reading made 3 days ago. It may have
+  changed." It appears from an age of one hour, and always when the age is not known
+  ([rules](agent.md#reading-age)).
+- A chat without such a reading is answered as before, byte for byte. No key.
+- With `TOOL_RESEARCH_EARLIER_READS_ENABLED` on, the planner's list of earlier reads carries the ages too: run its
+  [qualification](eval.md#tool-research-qualification) again.
+- For API clients: the final response has `earlier_readings` (counts and ages in seconds) for such a chat.
+- To see it: open a chat of yesterday that read a member and ask a follow-up question.
+
+Nothing is removed from the extension surface.

@@ -4172,7 +4172,7 @@ excerpt then gate the run. Going back: remove the line and re-run `airgap:deploy
 `TOOL_RESEARCH_EARLIER_READS_MAX` (1 to 24, default 12). Unset renders no variable:
 manifests, release values, the output of validate and deploy, and every prompt are unchanged.
 With the first on, each planning call of a follow-up tool-research turn also lists the reads
-that earlier answers of the chat state in their ledgers (source, tool, target, outcome, time),
+that earlier answers of the chat state in their ledgers (source, tool, target, outcome, time and [age](agent.md#reading-age)),
 at most the second key's count of the newest, so the planner can read again a member an earlier
 answer read without the user typing its name. Names and outcomes only: no earlier read's text,
 which a follow-up still has to read again. The list authorises nothing: the tool list, the

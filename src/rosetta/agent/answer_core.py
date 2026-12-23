@@ -154,6 +154,8 @@ class AnswerCoreInput:
     read_whole: answer_whole.WholeOutcome | None = None
     # The summary of the chat's earlier part (agent/chat_compact.py).
     earlier_chat: str | None = None
+    # The age of each live reading the chat already holds (agent/reading_age.py); empty: it holds none.
+    earlier_readings: str = ""
     # Build the chat prompt as with auto-compact off: the endpoint refused a longer one.
     plain_chat: bool = False
 
@@ -763,6 +765,8 @@ async def _prepare_prompt(
             )
             if input_data.earlier_chat is not None:
                 extra["earlier_chat"] = input_data.earlier_chat
+            if input_data.earlier_readings:
+                extra["earlier_readings"] = input_data.earlier_readings
             if input_data.plain_chat:
                 extra["plain"] = True
             return await asyncio.to_thread(

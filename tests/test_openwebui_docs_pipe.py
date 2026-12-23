@@ -2796,6 +2796,31 @@ def test_an_observation_answer_is_never_shown_as_only_source_matched(meta, expec
     assert _final_status(events) == expected
 
 
+HOUR = 3600
+
+
+@pytest.mark.parametrize(("held", "notice"), [
+    ((["zos"], 1, 0, 80 * HOUR, 80 * HOUR), "This chat holds a z/OS reading made 3 days ago. It may have changed."),
+    ((["splunk"], 1, 0, 47 * HOUR, 47 * HOUR), "This chat holds a Splunk reading made 47 hours ago. It may have changed."),
+    ((["gitlab"], 1, 0, HOUR, HOUR), "This chat holds a GitLab reading made 1 hour ago. It may have changed."),
+    ((["zos"], 1, 0, HOUR - 1, HOUR - 1), ""),
+    ((["zos"], 1, 1, None, None), "This chat holds a z/OS reading of unknown age. It may have changed."),
+    ((["zos"], 3, 0, 80 * HOUR, 5 * HOUR),
+     "This chat holds 3 z/OS readings, the oldest made 3 days ago and the newest 5 hours ago. They may have changed."),
+    ((["zos", "splunk"], 2, 0, 80 * HOUR, 79 * HOUR),
+     "This chat holds 2 z/OS and Splunk readings made 3 days ago. They may have changed."),
+    ((["zos", "splunk", "gitlab"], 4, 2, 80 * HOUR, 5 * HOUR),
+     ("This chat holds 4 z/OS, Splunk and GitLab readings, the oldest made 3 days ago and 2 of unknown age. "
+      "They may have changed.")),
+])
+def test_the_reader_is_told_how_old_the_chats_live_readings_are(held, notice):
+    names = ("sources", "count", "unknown", "oldest_s", "newest_s")
+    meta = _final_meta(earlier_readings={k: v for k, v in zip(names, held, strict=True) if v is not None})
+    content, events = run_pipe(FakeAgent(_frames("Answer.", meta=meta)))
+    assert _final_status(events) == "Source-matched · 1 citation" + (f" · {notice}" if notice else "")
+    assert "This chat holds" not in content  # it would be sent back as history, and be wrong the next day
+
+
 def test_every_observation_source_the_agent_has_shows_its_own_status_part():
     """ADR-0017 G7 for every observation kind the agent has, read from the agent and never
     listed here: an observation that reached the prompt changes the final status, and a source

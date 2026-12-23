@@ -375,6 +375,10 @@ EARLIER_READS_HEADING: Final = (
 )
 EARLIER_READ_LINE: Final = "- {source} {tool} {target}, outcome: {outcome}{when}"
 EARLIER_READ_WHEN: Final = ", acquired_at {acquired_at}"
+# What a planner cannot know by itself: how old each of those reads is.
+EARLIER_READ_AGE: Final = ", {age} old"
+EARLIER_READ_NO_AGE: Final = ", of unknown age"
+EARLIER_READS_NOW: Final = "It is now {now} (UTC). What a read above brought may have changed since."
 
 
 @dataclass(frozen=True)

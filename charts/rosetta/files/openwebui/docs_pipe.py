@@ -312,6 +312,13 @@ TOO_MANY_IMAGES = "Attach at most {limit} images to one message and retry."
 IMAGE_TOO_LARGE = "Each image must be at most {limit} MB. Paste a smaller screenshot and retry."
 IMAGE_READ_FAILED = "An image could not be read, so the search did not use it"
 EARLIER_IMAGE = "An earlier image was not re-sent"
+# The chat holds live readings of earlier answers (`earlier_readings` of the final frame, counts
+# only; docs/agent.md#reading-age). PROPOSED texts. Not said while the oldest is under an hour old:
+# its reader has just seen it, and a notice under every follow-up would stop being read.
+READING_NOTICE_FROM_S = 3600
+READING_SOURCES = {"zos": "z/OS", "splunk": "Splunk", "gitlab": "GitLab"}
+READING_ONE = "This chat holds a {source} reading {age}. It may have changed."
+READING_SEVERAL = "This chat holds {count} {source} readings{ages}. They may have changed."
 IMAGE_READS_SUMMARY = "What Rosetta read from your image"
 IMAGE_CARRIED = "[Image {index}, as read by the model]: {text}"
 # Open WebUI v0.13.4's details tokenizer counts raw `<details` anywhere and html-decodes the
@@ -896,6 +903,42 @@ def _progress_text(progress: object) -> str | None:
         return None
     text = PROGRESS_TEXTS.get((kind, state))
     return None if text is None else PROGRESS.format(step=step, text=text)
+
+
+def _ago(seconds: int) -> str:
+    """Hours below two days, else days; whole ones gone by."""
+    hours = seconds // 3600
+    if hours < 1:
+        return "less than one hour ago"
+    count, unit = (hours, "hour") if hours < 48 else (hours // 24, "day")
+    return f"{count} {unit}{'' if count == 1 else 's'} ago"
+
+
+def _readings_note(final: dict[str, Any]) -> str:
+    """The notice on the live readings the chat holds; empty when there is none to give."""
+    held = final.get("earlier_readings")
+    if not isinstance(held, dict):
+        return ""
+    count, unknown, oldest, newest = (held.get(k) for k in ("count", "unknown", "oldest_s", "newest_s"))
+    names = [READING_SOURCES[s] for s in held.get("sources") or () if s in READING_SOURCES]
+    if type(count) is not int or type(unknown) is not int or not names or not 0 <= unknown <= count > 0:
+        return ""
+    source = " and ".join([", ".join(names[:-1]), names[-1]] if names[1:] else names)
+    if unknown == count:
+        ages = "of unknown age"
+    elif type(oldest) is not int or type(newest) is not int:
+        return ""
+    elif unknown:
+        ages = f"the oldest made {_ago(oldest)} and {unknown} of unknown age"
+    elif oldest < READING_NOTICE_FROM_S:
+        return ""
+    elif _ago(oldest) == _ago(newest):
+        ages = f"made {_ago(oldest)}"
+    else:
+        ages = f"the oldest made {_ago(oldest)} and the newest {_ago(newest)}"
+    if count == 1:
+        return READING_ONE.format(source=source, age=ages)
+    return READING_SEVERAL.format(count=count, source=source, ages=(", " if ages.startswith("the") else " ") + ages)
 
 
 def _research_note(final: dict[str, Any]) -> str:
@@ -1503,12 +1546,14 @@ class Pipe:
         # The agent had no room for older messages (docs/agent.md#chat-auto-compact).
         left_out = final.get("turns_omitted")
         trimmed = trimmed or (type(left_out) is int and left_out > 0)
+        readings = _readings_note(final)
         return (_status_text(final)
                 + (f" · {_research_note(final)}" if research else "")
                 + (f" · {SHORTENED}" if shortened else "")
                 + (f" · {IMAGE_READ_FAILED}" if read_failed else "")
                 + (f" · {EARLIER_IMAGE}" if earlier_dropped else "")
-                + (f" · {TRIMMED}" if trimmed else ""))
+                + (f" · {TRIMMED}" if trimmed else "")
+                + (f" · {readings}" if readings else ""))
 
     async def _answer(self, request: dict[str, Any], emit: Emitter | None,
                       trimmed: bool = False, *, earlier_dropped: bool = False,

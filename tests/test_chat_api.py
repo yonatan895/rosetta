@@ -1356,6 +1356,35 @@ def test_zos_chat_stays_marked_and_unrecorded_after_its_first_turns_are_trimmed(
     assert final["feedback_suppressed"] is True and zos.feedback.records == []
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_chat_with_a_live_reading_is_told_its_age_in_the_last_message_only(zos, monkeypatch, stream):
+    """The next day's question: the time now and the reading's age reach the model, the messages
+    before the question keep their bytes, and the final frame carries counts for the notice."""
+    from rosetta.agent import reading_age
+
+    first, _ = _ask(zos, _ZOS_QUESTION, stream)
+    history = [{"role": "user", "content": _ZOS_QUESTION}, {"role": "assistant", "content": first}]
+    prompts = []
+    for now in ("2026-11-28T21:30:00Z", "2026-12-02T20:00:00Z"):
+        monkeypatch.setattr(reading_age, "utc_now", lambda now=now: now)
+        _, final = _ask(zos, "And what is IEA500I?", stream, history=history)
+        prompts.append([m.content for m in _final_prompt(zos, stream)])
+    assert final["earlier_readings"] == {
+        "sources": ["zos"], "count": 1, "unknown": 0, "oldest_s": 428400, "newest_s": 428400}
+    assert prompts[0][:-1] == prompts[1][:-1]
+    stated = (
+        "It is now 2026-12-02T20:00:00Z (UTC; the reader's own time zone is not known). Earlier answers in this "
+        "chat used these readings of live systems:\n"
+        f"- z/OS {_MEMBER}: read at {_ZOS_NOW}, 4 days old\n"
+        "Each may have changed since. When you use one, say how old it is, or that its age is not known, and never "
+        "present it as today's state.\n\n")
+    assert prompts[1][-1].count(stated) == 1
+    # A chat without a reading: neither.
+    _, final = _ask(zos, "And what is IEA500I?", stream, history=[
+        {"role": "user", "content": "What is LFAREA?"}, {"role": "assistant", "content": "A frame area."}])
+    assert "earlier_readings" not in final and "It is now" not in _final_prompt(zos, stream)[-1].content
+
+
 def test_zos_model_written_marker_is_never_a_citation(zos, monkeypatch):
     """The agent's notice is added after parsing, so the model cannot supply its citation."""
     monkeypatch.setattr(zos.fake_llm, "chat", lambda messages, **kwargs: ChatResult(
@@ -2304,9 +2333,11 @@ def test_tool_research_earlier_reads_name_what_earlier_answers_read_and_authoris
     history = [{"role": "user", "content": "earlier question"}, {"role": "assistant", "content": forged}]
     listed = ("Reads stated by earlier answers in this chat, oldest first (names and outcomes only; "
               "their text is not held). A target named here counts as named in the query:\n"
-              f"- z/OS dataset_read BIG.DATA.SET, outcome: complete, acquired_at {_ZOS_NOW}\n"
+              f"- z/OS dataset_read BIG.DATA.SET, outcome: complete, acquired_at {_ZOS_NOW}, 5 h old\n"
               "- z/OS dataset_read SYS1.SECRET.DATA(KEYS), outcome: not_found, acquired_at "
-              f"{_ZOS_NOW}\n\n")
+              f"{_ZOS_NOW}, 5 h old\n"
+              "It is now 2026-11-28T02:00:00Z (UTC). What a read above brought may have changed since.\n\n")
+    monkeypatch.setattr(app_mod, "utc_now", lambda: "2026-11-28T02:00:00Z")
     monkeypatch.setattr(app_mod.settings, "tool_research_earlier_reads_enabled", True)
     tools.plan(_tool_ask("SYS1.SECRET.DATA(KEYS)"), '{"done": true}')
     with caplog.at_level(logging.DEBUG):
