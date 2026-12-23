@@ -2266,7 +2266,8 @@ SETUP_FAULTS = {
     'Task archive of another release': ('archive', 'is not the archive scripts/tools/task-pin.txt pins', 'copy task_linux_amd64'),
     'BM25 cache unset': ({'CI_BM25_CACHE_DIR': ''}, 'CI_BM25_CACHE_DIR is not set', 'read-only volume'),
     'BM25 cache missing': ({'CI_BM25_CACHE_DIR': '/no such/dir'}, 'CI_BM25_CACHE_DIR names no directory', 'read-only volume'),
-    'BM25 cache wrong': ({'BM25_STATUS': '1'}, 'is not the BM25 cache that bm25-weights.sha256 pins', 'copy /opt/bm25'),
+    'BM25 cache wrong': ({'BM25_STATUS': '1'}, 'is not the BM25 cache that bm25-weights.sha256 pins',
+                         'remove the old folder bm25'),
     'no code owners': ('owners', '.gitlab/CODEOWNERS is missing', 'gap_codeowners.py write --group @GROUP --approver @USER'),
     'stale code owners': ({'OWNERS_STATUS': '1'}, 'stale owners', 'gap_codeowners.py check'),
     'default branch unreachable': ({'FETCH_STATUS': '1'}, 'the default branch cannot be fetched', 'Settings > Repository'),
@@ -2289,6 +2290,21 @@ def break_setup(tmp_path, env, change):
 
 def run_setup(tmp_path, shell, env, command=None):
     return shell_run(tmp_path, shell, command or '\n'.join(lines(GITLAB['setup'])), env, tmp_path)
+
+
+def test_the_guides_bm25_step_replaces_an_old_snapshot_and_can_be_repeated(tmp_path):
+    guide = (ROOT / 'docs/runbooks/gitlab-pipeline.md').read_text()
+    (step,) = re.findall(r"""(?m)^oc -n "\$CI" exec -i mfr-runner-inputs -- sh -c '(.*)' < bm25\.tar$""", guide)
+    volume = tmp_path / 'volume'
+    for name, text in {'volume/bm25/snapshots/old': 'old', 'volume/task.tar.gz': 'kept', 'image/snapshots/new': 'new'}.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    subprocess.run(['tar', '-cf', 'bm25.tar', '--transform', 's/^image/bm25/', 'image'], cwd=tmp_path, check=True)
+    for _ in range(2):
+        with (tmp_path / 'bm25.tar').open('rb') as stream:
+            subprocess.run(['sh', '-c', step.replace('/opt/mfr-inputs', str(volume))], stdin=stream, check=True)
+        assert {str(p.relative_to(volume)): p.read_text() for p in volume.rglob('*') if p.is_file()} == {
+            'bm25/snapshots/new': 'new', 'task.tar.gz': 'kept'}
 
 
 @pytest.mark.parametrize('name', [None, *SETUP_FAULTS])

@@ -115,12 +115,12 @@ check_files() {
     elif ! python3 -I scripts/fetch_bm25_weights.py --out "$CI_BM25_CACHE_DIR" \
             --verify-manifest bm25-weights.sha256 --verify-only >/dev/null 2>&1; then
         fault "the CI_BM25_CACHE_DIR directory is not the BM25 cache that bm25-weights.sha256 pins." \
-            "copy /opt/bm25 of this release's agent image to the volume again ($GUIDE, section 3)."
+            "remove the old folder bm25 from the runner's volume, then copy /opt/bm25 of this release's agent image there; step 2 of $GUIDE, section 3 does both."
     fi
 }
 
 check_repository() {
-    if ! _out=$(python3 -I scripts/gap_codeowners.py check 2>&1); then
+    if ! _out=$( python3 -I scripts/gap_codeowners.py check 2>&1 ); then
         if [ ! -e .gitlab/CODEOWNERS ]; then
             fault ".gitlab/CODEOWNERS is missing: a release never brings it, the fork writes its own." \
                 "run python3 -I scripts/gap_codeowners.py write --group @GROUP --approver @USER with your GitLab group and approver, then commit the file."

@@ -48,7 +48,7 @@ objects:
       name: mfr-runner-inputs
       namespace: ${CI_NAMESPACE}
     spec:
-      serviceAccountName: mfr-runner-job
+      # No serviceAccountName: the default account, which every namespace has. The pod gets no token.
       automountServiceAccountToken: false
       enableServiceLinks: false
       imagePullSecrets:

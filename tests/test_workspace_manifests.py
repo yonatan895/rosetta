@@ -813,6 +813,8 @@ def test_the_runner_volume_is_the_contracts_read_only_claim_and_its_pod_can_only
     assert container["volumeMounts"] == [{"name": "inputs", "mountPath": claim["mount_path"]}]
     assert secret_references(spec) == {("imagePullSecrets", RUNNER_PARAMS["PULL_SECRET"])}
     assert spec["automountServiceAccountToken"] is False and spec["activeDeadlineSeconds"] > 0
+    # A namespace made by hand has no account but its default one.
+    assert "serviceAccountName" not in spec and "serviceAccount" not in spec
     assert _DIGEST_REF.match(container["image"])
     assert container["securityContext"]["capabilities"] == {"drop": ["ALL"]}
 

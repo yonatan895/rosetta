@@ -23,6 +23,7 @@ The first group stops a job before its first line, so no check of ours can repor
 |---|---|---|
 | The job stays "pending" or "stuck" | No runner has the tag `gate` or `wip` | Give the two runners these tags in GitLab. With one runner, set the project variable `CI_RUNNER_TAG` to its tag |
 | Events: `ErrImagePull` or `ImagePullBackOff` with `unauthorized` or `authentication required` | The pull Secret is missing in the runner's **own** namespace, or is for another registry path. A Secret of another namespace does not count | Create the pull-only robot's Secret in the CI namespace (`oc get secret <PULL_SECRET> -n <CI_NAMESPACE>` must find it) and name it in `image_pull_secrets` |
+| `error looking up service account ... not found` | The CI namespace was made by hand, without the account that the runner examples name in `service_account` | `oc create serviceaccount mfr-runner-job -n <CI_NAMESPACE>`. It needs no rights |
 | Events: `manifest unknown` or `not found` for `qdrant-pdf-rag-devkit` | The kit image is not under `CI_APPROVED_REGISTRY` at the digest in `scripts/tools/devkit-pin.txt` | Install that kit (`scripts/devkit/install.sh`). Leave `CI_PYTHON_IMAGE` unset |
 | The same for the `gitlab-runner-helper` image | **Our bundles do not bring this image.** It is GitLab's, and must have the version of the runner itself | Copy `registry.gitlab.com/gitlab-org/gitlab-runner/gitlab-runner-helper:x86_64-v<runner version>`, or the helper that came with the site's GitLab Runner Operator, into the site registry the way the site brings in GitLab. Name it in `helper_image` by digest |
 | Only `setup-services` and the Qdrant jobs fail with `image pull failed` and `manifest unknown` | The service image is not under the CI path, or the registry shows another digest | On the bastion: `sh scripts/airgap/ci_service_images.sh <CI_APPROVED_REGISTRY>`. Set what it prints |
@@ -60,13 +61,26 @@ A project variable does **not** reach a service container: setting Qdrant's path
 ## 3. Fill the runner's volume once
 
 Five jobs read the pinned Task archive (16 MB) and `sim` reads the BM25 cache (under 1 MB). Both hold no secret. The
-job pods see the volume read-only. Repeat this only when `setup` says that a file is of another release.
+job pods see the volume read-only. Repeat this only when `setup` says that a file is of another release. Every step can
+be run again: the result is the same.
 
 `ci.env` is the parameter file of the CI namespace. Add `RUNNER_INPUTS_STORAGE_CLASS` to it. The volume is
 `ReadWriteMany` (NFS is fine). Set `RUNNER_INPUTS_ACCESS_MODE=ReadWriteOnce` only when all job pods run on one node.
 
+**The namespace was made by hand and there is no `ci.env`?** Write one with these five lines. The filling pod needs nothing
+else: it runs under the namespace's default account and gets no token.
+
+```sh
+CI_NAMESPACE=<CI_NAMESPACE>
+DEVKIT_REPOSITORY=<CI_APPROVED_REGISTRY>/qdrant-pdf-rag-devkit
+DEVKIT_DIGEST=<the sha256:... digest in scripts/tools/devkit-pin.txt>
+PULL_SECRET=<PULL_SECRET>
+RUNNER_INPUTS_STORAGE_CLASS=<storage class>
+```
+
 ```sh
 CI=<CI_NAMESPACE>
+oc -n "$CI" delete pod mfr-runner-inputs --ignore-not-found
 oc process --local -f deploy/workspace/runner-inputs.template.yaml --param-file=ci.env --ignore-unknown-parameters | oc apply -f -
 oc -n "$CI" wait --for=condition=Ready pod/mfr-runner-inputs --timeout=900s
 
@@ -74,10 +88,11 @@ oc -n "$CI" wait --for=condition=Ready pod/mfr-runner-inputs --timeout=900s
 oc -n "$CI" exec -i mfr-runner-inputs -- sh -c 'cat > /opt/mfr-inputs/task_linux_amd64.tar.gz' < task_linux_amd64.tar.gz
 
 # 2. The BM25 cache, out of the running agent of this release. "oc cp" loses the links inside it, so a tar stream.
+#    The old folder bm25 goes first: two snapshots side by side are refused.
 oc -n "$NAMESPACE" exec deploy/rag-agent -c agent -- python -c 'import sys, tarfile
 with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as out:
     out.add("/opt/bm25", arcname="bm25")' > bm25.tar
-oc -n "$CI" exec -i mfr-runner-inputs -- tar -xf - --no-same-owner --no-same-permissions -C /opt/mfr-inputs < bm25.tar
+oc -n "$CI" exec -i mfr-runner-inputs -- sh -c 'rm -rf /opt/mfr-inputs/bm25 && tar -xf - --no-same-owner --no-same-permissions -C /opt/mfr-inputs' < bm25.tar
 rm bm25.tar
 
 # 3. The pod is no longer needed; the volume stays. The isolation proof expects it gone.
