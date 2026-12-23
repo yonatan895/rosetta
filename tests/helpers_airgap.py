@@ -84,6 +84,7 @@ case "$*" in
     echo take >> "$0.lock"
     [ -z "${LOCK_HELD:-}" ] || exit 1
     printf lock-uid; exit 0 ;;
+  *'get configmap rosetta-change-lock '*'-o name') [ -z "${LOCK_HELD:-}" ] || echo configmap/rosetta-change-lock; exit 0 ;;
   *'get configmap rosetta-change-lock '*data.command*) printf '%s' "${LOCK_HELD:-}"; exit 0 ;;
   *'get configmap rosetta-change-lock '*) printf '%s' "${LOCK_UID:-lock-uid}"; exit 0 ;;
   *'delete --raw '*'/configmaps/rosetta-change-lock '*) echo release >> "$0.lock"; exit 0 ;;

@@ -56,7 +56,7 @@ def redacted(doc: dict) -> dict:
     if doc.get("kind") != "Secret":
         return doc
     names = {**(doc.get("data") or {}), **(doc.get("stringData") or {})}
-    return {**{key: value for key, value in doc.items() if key != "stringData"}, "data": dict.fromkeys(names, "")}
+    return {**{key: value for key, value in doc.items() if key != "stringData"}, "data": dict.fromkeys(names, HIDDEN)}
 
 
 def leaves(value: object, path: Path = ()) -> dict:

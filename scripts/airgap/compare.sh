@@ -98,6 +98,57 @@ compare_accepted() {
     unset _ca_part
 }
 
+# $1 = the data as JSON members. 1 when it cannot be written.
+write_change_record() {
+    { [ -n "$($KC -n "$NAMESPACE" get configmap "$CHANGE_RECORD" --ignore-not-found -o name 2>/dev/null)" ] ||
+        $KC -n "$NAMESPACE" create configmap "$CHANGE_RECORD" >/dev/null 2>&1; } &&
+        $KC -n "$NAMESPACE" patch configmap "$CHANGE_RECORD" --type merge -p "{\"data\":{$1}}" >/dev/null 2>&1
+}
+
+_settings_git() {
+    LC_ALL=C env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -c core.fsmonitor= -C "$_si_dir" "$@"
+}
+
+# Sets SETTINGS_ID, which names the exact settings: the commit that last changed the settings folder, or for a
+# file outside git "file-" and its hash. SETTINGS_PROBLEM says why the settings cannot be named, else empty.
+settings_identity() {
+    SETTINGS_ID=""
+    SETTINGS_PROBLEM=""
+    [ -n "$_AIRGAP_ENV_FILE" ] || {
+        SETTINGS_PROBLEM="there is no settings file: the settings come from the shell only"
+        return 0
+    }
+    case $_AIRGAP_ENV_FILE in */*) _si_dir=${_AIRGAP_ENV_FILE%/*} ;; *) _si_dir=. ;; esac
+    _si_dir=${_si_dir:-/}
+    _si_base=${_AIRGAP_ENV_FILE##*/}
+    _si_own=0
+    if _si_top=$(_settings_git rev-parse --show-toplevel 2>&1); then
+        [ "$(cd "$_si_top" && pwd -P)" != "$(cd "$REPO_ROOT" && pwd -P)" ] ||
+            _settings_git ls-files --error-unmatch -- "$_si_base" >/dev/null 2>&1 || _si_own=1
+    else
+        case "$_si_top" in
+            *"not a git repository"*) _si_own=1 ;;
+            *) SETTINGS_PROBLEM="git cannot read the project that $_AIRGAP_ENV_FILE is in (run git -C $_si_dir status)"; return 0 ;;
+        esac
+    fi
+    if [ "$_si_own" = 1 ]; then
+        SETTINGS_ID=file-$(cat "$_AIRGAP_ENV_FILE" "$_si_dir"/models*.yaml "$_si_dir"/site-map*.yaml 2>/dev/null | sha256sum | cut -c1-40)
+        return 0
+    fi
+    if ! _settings_git ls-files --error-unmatch -- "$_si_base" >/dev/null 2>&1; then
+        SETTINGS_PROBLEM="$_AIRGAP_ENV_FILE is not committed. git ignores *.env by default: put the line !*.env into .gitignore of the folder above it, then add and commit the file"
+    elif ! _si_open=$(_settings_git status --porcelain -- . 2>/dev/null) || [ -n "$_si_open" ] ||
+        ! _settings_git show "HEAD:./$_si_base" 2>/dev/null | cmp -s - "$_AIRGAP_ENV_FILE"; then
+        SETTINGS_PROBLEM="the folder $_si_dir has changes that are not committed (git -C $_si_dir status)"
+    elif [ ! -f "$_si_dir/release" ]; then
+        SETTINGS_PROBLEM="$_si_dir/release is missing: one line, the release commit these settings are for (docs/deploy.md#settings-folder)"
+    else
+        SETTINGS_ID=$(_settings_git log -1 --format=%H -- . 2>/dev/null) || SETTINGS_ID=""
+        [ -n "$SETTINGS_ID" ] || SETTINGS_PROBLEM="git names no commit for $_si_dir"
+    fi
+    unset _si_top _si_open _si_own _si_base
+}
+
 # $1 = last-try or last-proof: that line of the record, empty when there is none.
 read_change_record() {
     $KC -n "$NAMESPACE" get configmap "$CHANGE_RECORD" --ignore-not-found -o "jsonpath={.data.$1}" 2>/dev/null

@@ -109,7 +109,7 @@ exists here. "Site record" items cannot be verified from this tree.
 | F8 | Owner-document updates. **Partly:** `docs/deploy.md`, `docs/task-runner.md`, `docs/live-stack.md`, `docs/licensing.md` and `docs/install_and_ops.md` carry gap content; the remaining Consequences entries are not confirmed updated here. | Those files contain the gap sections. |
 | F9 | Namespace isolation: the manifests in `deploy/workspace/` and `scripts/devkit/isolation_proof.py` exist. **Partly:** the live proof at a site is not recorded here. | The directory and script exist. |
 | F11 | GitLab CI iteration: `.gitlab-ci.yml` shards the unit job (`parallel: 4`), marks every job `interruptible` with automatic cancellation of redundant pipelines, sets the `gate` and `wip` runner tags, and selects lanes on branch pipelines through `scripts/gitlab_lanes.py`; `tests/test_ci_gitlab_parity.py` pins the pipeline shape. **Enforced by test.** Running it on a real site runner is not recorded here. | `grep -n 'F11\|interruptible\|parallel:' .gitlab-ci.yml` finds the markers; the pipeline-shape cases in `tests/test_ci_gitlab_parity.py` and `scripts/gitlab_lanes.py` cover them. |
-| F6 | Gap release pipeline (§5). **Partly, in code:** increment 1, `scripts/gap/release.sh` (classify, pack, assemble, verify), `scripts/gap/sign_vault.py`, the `gap_*` MANIFEST checks in `bootstrap.sh` and the shared chain check, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md). Also the `sign` workspace role, the rehearsal egress policy, `release.sh rehearse-check` (on the rehearsal workspace's resolved deploy target) and `render-role`, and the bastion-to-Vault isolation probe. Increment 2, `scripts/gap/image_layers.py`: uncompressed replacement of the `src/` and `scripts/` image layers; its registry round trip ran in review with `load.sh`'s skopeo commands; the factory differential and the Kind lane with a visible `src/` change exist as the `kind-gap-rehearsal` lane (`scripts/ci/gap_rehearsal.sh`), non-gating until its first green run on `main`; a green run of it on the commit the release is cut from is required before a gap release that replaces a layer is promoted (maintainer decision, 2026-12-03). Not started: the generated gate table and the §5 D8 guard; no site has run it. Amendment 2026-12-08 (maintainer's decision): the Kind lane with a visible `src/` change is merged as the end-to-end proof of this path; a release driver is not part of F6. | The scripts and `tests/test_gap_release.py`, `tests/test_gap_allowlist.py`, `tests/test_gap_image_layers.py`, `tests/test_gap_sign_vault.py` exist. |
+| F6 | Gap release pipeline (§5). **Partly, in code:** increment 1, `scripts/gap/release.sh` (classify, pack, assemble, verify), `scripts/gap/sign_vault.py`, the `gap_*` MANIFEST checks in `bootstrap.sh` and the shared chain check, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md). Also the `sign` workspace role, the rehearsal egress policy, `release.sh rehearse-check` (on the rehearsal workspace's resolved deploy target) and `render-role`, and the bastion-to-Vault isolation probe. Increment 2, `scripts/gap/image_layers.py`: uncompressed replacement of the `src/` and `scripts/` image layers; its registry round trip ran in review with `load.sh`'s skopeo commands; the factory differential and the Kind lane with a visible `src/` change exist as the `kind-gap-rehearsal` lane (`scripts/ci/gap_rehearsal.sh`), which has run green on `main` and which the workflow still lets fail; a green run of it on the base commit, the upstream release commit the gap release is built on, is required before a gap release that replaces a layer is promoted (maintainer decision, 2026-12-03). Not started: the generated gate table and the §5 D8 guard; no site has run it. Amendment 2026-12-08 (maintainer's decision): the Kind lane with a visible `src/` change is merged as the end-to-end proof of this path; a release driver is not part of F6. | The scripts and `tests/test_gap_release.py`, `tests/test_gap_allowlist.py`, `tests/test_gap_image_layers.py`, `tests/test_gap_sign_vault.py` exist. |
 
 A gap release can carry a `src/` or image-bound `scripts/` change through
 layer replacement (increment 2). The maintainer raised F6 in priority on
@@ -324,6 +324,24 @@ exception: they apply from the acceptance of this section.
   no person in the loop, so the isolation proof below must hold before agent pushes
   are relied on. If push options do not create the draft at the site, agents push
   only and a person opens the merge request.
+
+  **Settings in git and an automatic deploy (proposed 2026-12-24; not in
+  effect until the maintainer accepts it).** A namespace's settings may live in
+  `gap/config/<namespace>/`, and one command by a person, `apply.sh`, brings the
+  namespace to them. For one named development namespace, and only when that
+  namespace is not the one that holds the live service, a scheduler on the
+  bastion's host may call the same command without a person. It needs two marks,
+  one on that host and one in the settings folder; the second says how merging
+  into `main` is restricted. It uses a login of its own, bound to that namespace
+  alone. That login can read every Secret of the namespace, because Helm keeps
+  its records in Secrets, and can start any pod there; so no Secret of the live
+  service may be stored in that namespace. It is kept in a file on the host that
+  only the bastion user reads, never in a pod, in GitLab or in the settings
+  folder, so the rule above that no F9-defined pod in the production namespace
+  mounts a Secret stands. A release, Qdrant or index change, and every deploy to
+  the live namespace, stay with a person. A nightly read-only comparison
+  (`drift.sh`) reports and never repairs
+  ([deploy](../deploy.md#automatic-deploy)).
 
   The runner manager holds the operator's runner token Secret. Job pods
   pull with a pull-only registry robot in the CI namespace, never the

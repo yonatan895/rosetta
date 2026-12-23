@@ -162,6 +162,100 @@ workload listings and a recorded manifest written by hand. In a running pod and 
 real API server, the checks are evidence only where a cluster lane or a site has run
 `prove.sh`.
 
+<a id="one-command"></a>
+**One command for a change: `sh scripts/airgap/apply.sh`.** It brings a namespace that is already installed to its settings: check
+the settings, validate, show what will change, ask, deploy, prove, record. It has no deploy of its own: `validate.sh`,
+`deploy.sh` and `prove.sh` do the work, and each still works alone. It loads no image (for a new release run `airgap:load` once
+before it) and starts no ingest. The first installation, and a release that needs the index built again, stay with
+`airgap:pipeline`; with `ARGOCD_PROJECT` set, use `airgap:deploy`.
+
+| Call | What it does |
+|---|---|
+| `apply.sh --show` | validates and shows; changes nothing, takes no lock |
+| `apply.sh` | the same, then asks: type the name of the namespace |
+| `apply.sh --confirm <revision>` | no question, for exactly the settings revision that `--show` named |
+
+- **Settings revision.** For settings in git it is the commit that last changed the folder; a change that is not committed, a file that
+  git ignores or a missing `release` stops the command. A workspace's own `airgap.env` works too: its revision is `file-` and a hash.
+- **What it shows.** (1) Helm's record of the last deploy against this render: `+` added, `-` removed, `~` changed. (2) What the cluster
+  answers to the new objects in a dry run; this is a hint, because Helm merges in another way. (3) What was changed by hand since:
+  each field that the last deploy declared, against the live object. Values of Secrets and values that may be credentials are never shown;
+  of a longer text only the number of changed lines.
+- **What it records.** ConfigMap `rosetta-change-record`: `last-try` and `last-proof`, each one line with time, state, release and settings
+  revision. The states are `deploying`, `deploy-failed`, `proving`, `not-proved` and `proved`. When a run was cut off or failed, the next one
+  says so; running again is safe. `oc get configmap rosetta-change-record -o yaml` shows it.
+- **To go back,** take the last good settings (`git revert` in the settings project) and run it again. For an earlier release, run it from
+  that release's workspace with that release's settings.
+
+<a id="change-lock"></a>
+**One change at a time.** deploy, ingest, `retire_legacy.sh --rollback`, the pipeline and `apply.sh` take one lock, ConfigMap
+`rosetta-change-lock`, and give it back when they end. A second command stops with `E_CHANGE_RUNNING`, who holds it, since when, and whether
+that process still exists on this host. The scripts never remove another's lock: when a command was killed outright, the message has the one line that
+does. An ingest gives the lock back as soon as its Job exists; until that Job has ended, the others stop with `E_INGEST_RUNNING`. The login
+needs get, create, patch and delete on ConfigMaps (`patch` for `apply.sh` only). Not covered: `generations.sh`, `qdrant_keys.sh` and changes made with `oc`.
+
+A deploy that was killed can leave Helm's record "pending", and Helm then refuses every later one. validate and deploy now name that record and
+the command that removes it (`E_HELM_PENDING`). They also compare `EMBED_MODEL`, `EMBED_MODEL_REVISION` and `DENSE_DIM` with the live
+index; deploy stops before any change when one differs (`E_EMBEDDING_CHANGED`).
+
+<a id="drift-check"></a>
+**Has something changed since: `sh scripts/airgap/drift.sh`.** Read-only, and it repairs nothing. It prints the age of the last proof, then
+compares the live objects with the last deploy, the last deploy with the settings, and the live index with this release.
+
+| Exit | Last line | Meaning |
+|---|---|---|
+| 0 | `NO DRIFT ...` | everything was read, nothing differs |
+| 1 | `DRIFT ...` | each difference has its own line above |
+| 2 | `NOT COMPARED: stopped at ...` | something could not be read, or a change is running; never "no drift" |
+
+- Only fields that the deploy declared are compared, so what the platform fills in is not reported; amounts are compared as amounts
+  (`1024Mi` is `1Gi`). It therefore does not see what was only added, such as a variable: `prove.sh` finds that for the agent.
+- It asks no model and logs on to no live source. It does not look at running image digests or at the served code: that is `prove.sh`.
+- It reads Helm's records, which are Secrets, so its login can read every Secret of the namespace.
+- **Every night:** let cron on the bastion run it, with a login that lasts, and keep the output:
+  `15 5 * * * cd <workspace> && AIRGAP_ENV=<settings>/airgap.env KUBECONFIG=<file> sh scripts/airgap/drift.sh > <log> 2>&1`. Nothing sends a
+  message, so a person looks at the last line and at the date of the file.
+
+<a id="automatic-deploy"></a>
+**Automatic deploy to a development namespace: `auto_deploy.sh`, off.** Nothing starts it unless the site sets it up. A scheduler on the
+bastion runs it every few minutes; each run looks once and ends. It fetches branch `main` of the settings project and calls
+`apply.sh --confirm <revision> --unattended` when the settings of the folder are new. It needs **both** marks:
+
+1. on the bastion: `AUTO_DEPLOY_NAMESPACE=<namespace>`;
+2. in git, beside `airgap.env`: a file `auto-deploy` with `namespace=<the same>` and `merging=<how merging into main is restricted, who checked it, when>`.
+   Whoever can merge there changes the namespace: check it as described in [settings in git](#settings-folder).
+
+- **It never** deploys for another release than the workspace it runs in, touches Qdrant, or goes on when the index would have to be built
+  again: those need a person. While an ingest or another change runs it waits.
+- **After one failure or refusal of `apply.sh` it stops** (`E_AUTO_STOPPED`), whatever is merged next, until a person's `apply.sh` ends with a proof. The first
+  run must be a person's too.
+- **Is it alive?** `last-auto` in ConfigMap `rosetta-change-record` has the time and result of its last look; `drift.sh` prints it. A run that
+  stops before it reaches the namespace (no fetch, a missing mark, a wrong `release`) leaves that time old: its reason is in the scheduler's log.
+- **To switch it off,** stop the timer, or remove either mark.
+
+A systemd example; `KUBECONFIG` is a login limited to that namespace, and a cron line does the same.
+
+```ini
+# /etc/systemd/system/rosetta-auto-deploy.service
+[Service]
+Type=oneshot
+User=<bastion user>
+WorkingDirectory=<release workspace>
+Environment=AUTO_DEPLOY_NAMESPACE=<namespace> AIRGAP_ENV=<settings checkout>/gap/config/<namespace>/airgap.env
+Environment=KUBECONFIG=<file> SNEAKERNET_TRUSTED_PUB=<file>
+ExecStart=/bin/sh scripts/airgap/auto_deploy.sh
+
+# /etc/systemd/system/rosetta-auto-deploy.timer
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=5min
+[Install]
+WantedBy=timers.target
+```
+
+Evidence: `tests/test_airgap_apply_sh.py` runs the three scripts, the real render and a real settings repository over a stand-in cluster. No run
+on a real cluster is recorded here.
+
 Production transfer additionally requires [the manual release gate](release-verification.md)
 and its [completed evidence record](release-record.md). The existing scripts
 do not enforce that record; their success banner is pipeline acceptance only.
@@ -780,9 +874,8 @@ Compatibility and lifecycle decisions:
   `refused (application resource belongs to another Helm release: v1 ConfigMap/rag-openwebui-proxy)`.
   Every object the chart renders must be in that inventory, or the deploy after
   the one that created it is refused; a test feeds the full render back as the
-  live inventory. Operators must serialize
-  deployment operations in that namespace; this read-before-write check is
-  not a distributed lock. Adoption changes management metadata, not authorization.
+  live inventory. This read-before-write check is not a lock: [one change at a
+  time](#change-lock) is what keeps two deployments apart. Adoption changes management metadata, not authorization.
   Application installs/upgrades explicitly use `--server-side=false` to preserve
   client-side apply during migration. Helm 4's default server-side apply can
   adopt unchanged legacy objects but then conflict with `kubectl-client-side-apply`
@@ -2604,7 +2697,7 @@ include actual runner CPU, RAM and disk capacity; cleanup runs even after failur
 | `kind-lifecycle` | Independent three-worker Kind; synthetic snapshot recovery, PVC identity, Qdrant/agent/OpenObserve replacement, old trace persistence and repeat pipeline |
 | `kind-shared-gateway` | Same live pipeline/probe/contracts/smoke but through the shared `GATEWAY_BASE_URL` fallback and the single `api-key` Secret data-key; explicit per-operation URLs stay unset so fallback is exercised |
 | `kind-rerank` | Same live pipeline behind the egress boundary with `RERANK_ENABLED=true` through the test gateway: the minted per-leg `rerank-api-key` reaches the pod through its Secret reference, the gateway refuses a wrong, absent or other-leg key on both rerank routes, one scoped search is one stand-in call, the score route being unavailable is served by the rerank route, a scoped search with rerank on differs from rerank off only by the stand-in's scores (gateway call count the causal check), and with every rerank route down non-identifier search fails closed with the fixed `retrieval failed` message while `/healthz` is 503 with the rerank leg unready, then recovers |
-| `kind-gap-rehearsal` | Not gating until its first green run on `main`; a green run on the commit a release is cut from is required before a gap release that replaces a layer is promoted. Same live pipeline, then a gap release of the same bundle with one visible `src/` change: packed, signed with a key generated in the job, verified, bootstrapped into a second workspace and rehearsed (`airgap:load`, `airgap:deploy`) in a second namespace while the first keeps serving; the change is read from the running agent; three refusals; then the same release is promoted into the first namespace from a third workspace, rolled back to the base release from the base's own workspace (base image ids, base version, `airgap:smoke`) and deployed again; and each layer-replaced image is compared with a factory build of the same commit. Steps, the meaning of "equal" and the limits: [gap release runbook](runbooks/gap-release.md#kind-rehearsal-lane-and-factory-differential) |
+| `kind-gap-rehearsal` | Has run green on `main`; the workflow still lets it fail. A green run on the upstream commit that a gap release is based on is required before a gap release that replaces a layer is promoted (a gap commit never runs on GitHub). Same live pipeline, then a gap release of the same bundle with one visible `src/` change: packed, signed with a key generated in the job, verified, bootstrapped into a second workspace and rehearsed (`airgap:load`, `airgap:deploy`) in a second namespace while the first keeps serving; the change is read from the running agent; three refusals; then the same release is promoted into the first namespace from a third workspace, rolled back to the base release from the base's own workspace (base image ids, base version, `airgap:smoke`) and deployed again; and each layer-replaced image is compared with a factory build of the same commit. Steps, the meaning of "equal" and the limits: [gap release runbook](runbooks/gap-release.md#kind-rehearsal-lane-and-factory-differential) |
 | Manual release Kind lane | Both real models through the authenticated TLS gateway on the same signed bundle ([release gate](release-verification.md)); SCC, Service CA, Routes, node pulls and egress are verified on the site |
 
 <a id="kind-rerank-lane"></a>

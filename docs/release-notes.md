@@ -3675,3 +3675,23 @@ Until now the scripts ran `airgap.env` as shell text. They now read it, and run 
 - No key is added. To go back, use the older release's workspace; it reads the same file.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 One command for a change, one change at a time, and a check for drift
+
+- **`sh scripts/airgap/apply.sh`** checks the settings, shows what a deploy would change, asks, deploys, proves and records the result.
+  `--show` only looks. The commands you use now, and their order, stay as they are ([one command](deploy.md#one-command)).
+- **deploy, ingest, the pipeline and `retire_legacy.sh --rollback` exclude each other now.** The second one stops with
+  `E_CHANGE_RUNNING` or `E_INGEST_RUNNING` before any change. **The login needs get, create and delete on ConfigMaps** of the
+  namespace. A command that was killed outright leaves its lock; the message has the line that removes it
+  ([one change at a time](deploy.md#change-lock)).
+- **Two more stops before a deploy:** another `EMBED_MODEL`, `EMBED_MODEL_REVISION` or `DENSE_DIM` than the live index was built with
+  (`E_EMBEDDING_CHANGED`; the pipeline builds the new index first), and a Helm record that a killed deploy left "pending"
+  (`E_HELM_PENDING`, with the remedy).
+- **`sh scripts/airgap/drift.sh`** compares the cluster with the last deploy and with the settings, and changes nothing. Exit 0 is the same, 1 is
+  different, 2 is not compared. It may run every night ([drift](deploy.md#drift-check)).
+- **`auto_deploy.sh` is off** and nothing starts it. A site can let it deploy merged settings to one development namespace
+  ([automatic deploy](deploy.md#automatic-deploy)); the amendment of ADR-0009 for it is a proposal.
+- To try it: run `apply.sh --show` after an ordinary deploy. It must say "no change" for both parts.
+- No key is added. To go back, use the older release's workspace. It does not know the lock, so let no newer command run beside it.
+
+Nothing is removed from the extension surface.
