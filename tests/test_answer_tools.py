@@ -1182,6 +1182,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.agent.live_state", "rosetta.agent.prompt_frames",
         "rosetta.agent.splunk_tool", "rosetta.agent.gitlab_tool", "rosetta.agent.source_result",
         "rosetta.agent.tool_guidance",   # the planner's fixed texts and the site's names
+        "rosetta.agent.plan_memory",   # what the planner sees and notes (no call of its own)
         "rosetta.agent.turn_record",   # the turn's record of each call (no call of its own)
         "rosetta.config", "rosetta.logs", "rosetta.ports",
         "rosetta.retrieve.query", "rosetta.retrieve.screen", "rosetta.tracing",
@@ -1210,6 +1211,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "_together",    # a step of several
         "asyncio.to_thread", "asyncio.to_thread",
         "asyncio.to_thread",   # a read in a worker thread that holds no slot
+        "asyncio.to_thread",   # the notes key: the lines of long reads chosen (memory.view)
         "asyncio.wait", "asyncio.wait",
         "asyncio.wait",        # the wait for a read's worker thread, which the step may stop
         "deps.llm.chat",
@@ -4198,6 +4200,7 @@ _ADDED_TEXT = {
     ("rosetta.agent.live_state", "TRUNCATION_SUFFIX"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "OBS_BEGIN_PREFIX"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "OBS_END_MARKER"): "the bridge's, pinned equal",
+    ("rosetta.agent.live_state", "SPOOL_GAP_START"): "jes_spool_read: ZosObservation.own_line",
     ("rosetta.agent.live_state", "LIVE_CAP_MARKER"): "dataset_read: after the text (_source_end)",
     ("rosetta.agent.live_state", "LISTING_NOT_SHOWN_LINE"): "member_list: not a member row",
     ("rosetta.agent.live_state", "ZOS_PROMPT_CUT_MARKER"): "prompt time: after the cut omitted_chars counts",

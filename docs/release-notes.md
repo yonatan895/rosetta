@@ -3454,3 +3454,20 @@ and the agent's pod went out of service.
 - To go back, take the key out and deploy.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 Tool research sees the lines that matter and keeps notes
+
+In tool research the model that plans the next read saw the first 4,000 characters of each read and nothing of its own
+earlier conclusions. The first long read of a turn could take the answer's room from the others.
+
+- **Off by default.** `TOOL_RESEARCH_NOTES_ENABLED` (measured, default false). While it is off, nothing changes.
+- With `true`, it sees the start of a long read and the lines that match the question, with their numbers and
+  how many are missing. It may keep short notes on lines it was shown and sees them in later steps. After a further
+  search it sees the new excerpts first.
+- The answer gives every read a fair share of the room when not all fit whole, and keeps the lines that match.
+- No read is added and no limit moves. The notes are not shown to the reader or the answer model, and are not logged or stored.
+- To try it: run the [qualification](eval.md#tool-research-qualification) with the key off and on, then ask about a member
+  whose deciding line stands near its end ([deploy](deploy.md#tool-research-notes)).
+- To go back, take the key out and deploy.
+
+Nothing is removed from the extension surface.

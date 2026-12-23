@@ -44,6 +44,7 @@ from rosetta.agent.prompt_frames import (
     neutralize_before,
     neutralize_frames,
 )
+from rosetta.agent.read_parts import TurnReads
 from rosetta.agent.source_result import nothing_read
 from rosetta.agent.splunk_tool import SYSTEM_PROMPT_SPLUNK_EXTENSION, SplunkObservation
 from rosetta.agent.tokenizer import PromptWindowExceededError, estimate_tokens, proven_count
@@ -2065,6 +2066,13 @@ def _build_prompt(
             share = max(0, share - conservative_tokens(zos_block))
             context_entries.append(zos_block)
             zos_omitted_each.append(omitted)
+        if isinstance(zos, TurnReads) and any(zos_omitted_each):
+            # The notes key (agent/read_parts.py): the same room, never more, shared by every read.
+            at = len(context_entries) - len(zos_blocks)
+            today = list(zip(context_entries[at:], zos_omitted_each, strict=True))
+            shared = zos.blocks(today, (query, search_text))
+            context_entries[at:] = [block for block, _ in shared]
+            zos_omitted_each = [omitted for _, omitted in shared]
         zos_omitted = zos_omitted_each[0]
         if splunk_entry is not None:
             # Once more joined to the observation block after it, whose header is code-written:

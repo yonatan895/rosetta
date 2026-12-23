@@ -46,6 +46,11 @@ span and the dashes after it rewritten as `[neutralized-delimiter]`. A header wr
 dash reads as prose and is not found. Code-written lines stand between every two messages, so
 no delimiter can be joined across them.
 
+The lines around the planner's notes are found only by `neutralize_notes`, in the tool-research
+planning prompt with its notes key on (no other prompt carries that frame): PLANNER NOTES, an
+optional END before it, with a bracket run beside the words, each run rewritten as
+`[neutralized-delimiter]`.
+
 Covered: retrieved excerpts, site-source reads, image transcriptions and the caller's Splunk
 context (text the user did not type), every text the planning prompts and the selection prompt
 show (searched texts included, as an image turn's holds the image reads), and every message the state of play frames. Not covered: the
@@ -85,6 +90,11 @@ OBSERVATION_FRAMES: Final = tuple(OBSERVATION_MARKERS)
 CHAT_START: Final = "<<<CHAT START>>>"
 CHAT_END: Final = "<<<CHAT END>>>"
 CHAT_ROLES: Final = ("person", "assistant")
+
+# The planner's own notes in the tool-research planning prompt (agent/plan_memory.py). Its rule runs
+# only in that prompt, and only with TOOL_RESEARCH_NOTES_ENABLED (`neutralize_notes`).
+NOTES_OPEN: Final = "<<<PLANNER_NOTES>>>"
+NOTES_CLOSE: Final = "<<<END_PLANNER_NOTES>>>"
 
 OBSERVATION_MARKER_TEXT: Final = "[neutralized-observation-marker]"
 DELIMITER_TEXT: Final = "[neutralized-delimiter]"
@@ -189,6 +199,8 @@ _DATA_WORDS: Final = re.compile(
 )
 _TAG_WORDS: Final = re.compile("<-*+/?-*+" + _spelled(re.sub("[^a-z]", "", EXCERPT_OPEN)))
 _CHAT_WORDS: Final = re.compile(_words(_spelled("CHAT"), f"(?:{_spelled('START')}|{_spelled('END')})"))
+_NOTES_WORDS: Final = re.compile(
+    f"(?:{_spelled('END')}-*+)?" + _words(_spelled("PLANNER"), _spelled("NOTES")))
 _HEADER_WORDS: Final = re.compile(_words(
     _spelled("MESSAGE"), "[0-9]++", ",?+", "(?:" + "|".join(map(_spelled, CHAT_ROLES)) + ")"))
 _LINE_END: Final = re.compile("[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")
@@ -197,6 +209,7 @@ _NOT_LETTER: Final = re.compile("[^a-z/]+")
 _OBSERVATION_KEYS: Final = ("untrusted", "observation")
 _DATA_KEYS: Final = tuple(re.sub("[^a-z]", "", name.casefold()) for name in DATA_FRAMES)
 _TAG_KEY: Final = re.sub("[^a-z]", "", EXCERPT_OPEN)
+_NOTES_KEY: Final = "plannernotes"
 _HEADER_KEYS: Final = ("message", *CHAT_ROLES)
 
 
@@ -323,6 +336,14 @@ def neutralize_chat(text: str) -> str:
     listed role, rewritten with its dashes as `[neutralized-delimiter]`). For the state of
     play's message blocks only."""
     return _rewritten(text, _edits(text, observations_only=False, chat=True))
+
+
+def neutralize_notes(text: str) -> str:
+    """`text` with every bracket run beside the words of the planner's-notes marker lines rewritten
+    as `[neutralized-delimiter]`: for text that `neutralize_frames` has passed already."""
+    if _NOTES_KEY not in _NOT_LETTER.sub("", _folded(text)):
+        return text
+    return _rewritten(text, sorted(_bracket_runs(_NOTES_WORDS, *_fold(text))))
 
 
 def neutralize_before(text: str, following: str) -> str:

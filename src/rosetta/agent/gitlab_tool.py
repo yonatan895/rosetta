@@ -293,6 +293,19 @@ class GitLabObservation(SourceResult):
         )
         return neutralize_frames(shown)
 
+    @property
+    def lead(self) -> str:
+        return self.framed_target
+
+    @property
+    def keeps_end(self) -> bool:
+        return self.tool == READ_JOB_LOG
+
+    def own_line(self, number: int, line: str, start: int) -> bool:
+        first, end = self.text_span or (0, len(self.body))
+        return first <= start and start + len(line) <= end and not (
+            self.keeps_end and GATEWAY_LINE_RE.match(line))
+
     def _frame_facts(self) -> str:
         return f"tool={self.tool}"
 

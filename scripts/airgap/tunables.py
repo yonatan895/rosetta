@@ -770,6 +770,17 @@ TUNABLES: tuple[Tunable, ...] = (
             exit_evidence="a tool-qualification run with it on and the maintainer's approval of its texts and of "
                           "the ADR-0017 amendment",
             review_by="2027-02-01"),
+    Tunable("TOOL_RESEARCH_NOTES_ENABLED", "bool", False, _AGENT, "measured",
+            "In tool research the planner sees the lines of a long read that match the question, the "
+            "newest excerpts first, and up to six short notes a step on lines it has seen, which the "
+            "agent copies; an answer that cannot hold every read whole gives each a fair share. It makes "
+            "no further read. No existing key does this: a larger share of a read would still be its "
+            "first characters (docs/deploy.md#tool-research-notes).",
+            lifecycle="rollout",
+            exit_evidence="a tool-qualification run with it on, ten questions whose deciding line stands after "
+                          "character 4,000 asked with it off and on, and the maintainer's approval of its texts "
+                          "and of the ADR-0017 amendment",
+            review_by="2027-02-01"),
     Tunable("TOOL_RESEARCH_READS_PER_STEP", "int", 1, _AGENT, "measured",
             "Reads one tool-research planning reply may name. Above 1 the planning prompt offers a "
             "second reply form and the reads of a step run at the same time; 1 is one read per "

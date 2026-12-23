@@ -50,6 +50,7 @@ from rosetta.agent.live_state import (
     listing_target,
 )
 from rosetta.agent.live_state import cut_short as zos_cut_short
+from rosetta.agent.plan_memory import NOTES_FORM, PlanMemory, PlanView
 from rosetta.agent.prompt_frames import (
     DELIMITER_TEXT,
     EXCERPTS_DATA,
@@ -57,6 +58,7 @@ from rosetta.agent.prompt_frames import (
     data_close,
     data_open,
     neutralize_frames,
+    neutralize_notes,
     neutralized_cut,
     observation_marker,
     observation_markers,
@@ -345,17 +347,25 @@ PLAN_BATCH_FORM: Final = (
 )
 
 
-def plan_system_prompt(reads_per_step: int = 1) -> str:
+_PLAN_KEYS_RULE: Final = "Include no other keys and "
+
+
+def plan_system_prompt(reads_per_step: int = 1, notes: bool = False) -> str:
     """The planning system prompt: PLAN_SYSTEM_PROMPT at one read per step, and above it the
-    same bytes with the batch form for that many reads."""
+    same bytes with the batch form for that many reads. With `notes` the form of a note
+    (`plan_memory.NOTES_FORM`) stands before the sentence on other keys."""
+    prompt = PLAN_SYSTEM_PROMPT
+    if notes:
+        prompt = prompt.replace(_PLAN_KEYS_RULE, NOTES_FORM + _PLAN_KEYS_RULE, 1)
     if reads_per_step <= 1:
-        return PLAN_SYSTEM_PROMPT
-    return PLAN_SYSTEM_PROMPT.replace(
+        return prompt
+    return prompt.replace(
         _PLAN_SINGLE_FORM, _PLAN_SINGLE_FORM + PLAN_BATCH_FORM.format(most=reads_per_step), 1
     )
 
 
-_PLAN_PROMPTS: Final = frozenset(plan_system_prompt(most) for most in range(1, MAX_READS_PER_STEP + 1))
+_PLAN_PROMPTS: Final = frozenset(
+    plan_system_prompt(most, notes) for most in range(1, MAX_READS_PER_STEP + 1) for notes in (False, True))
 
 
 def is_planning_prompt(system: object) -> bool:
@@ -466,6 +476,8 @@ class ToolLedger:
     site: SiteNote | None = None
     # With a site map: whether the first z/OS read the model chose brought content.
     first_read: str | None = None
+    # With the notes key on: how many notes of the planner were kept and dropped (never a note).
+    notes: tuple[int, int] | None = None
 
     def in_answer(self, supplied: Collection[str]) -> list[int]:
         """For each search in order, how many of the hits it added are among `supplied`."""
@@ -531,6 +543,8 @@ class ToolLedger:
             "rag.tool_research_stop_reason": self.stop_reason,
             **({"rag.tool_research_refused": len(self.refused)} if self.refused else {}),
             **({"rag.tool_research_first_read": self.first_read} if self.first_read else {}),
+            **({"rag.tool_research_notes": self.notes[0],
+                "rag.tool_research_notes_dropped": self.notes[1]} if self.notes is not None else {}),
         }
 
 
@@ -775,6 +789,10 @@ def build_plan_messages(
     site_names: str = "",
     corrections: str = "",
     site_map: str = "",
+    view: PlanView | None = None,
+    observation_chars: int = PLAN_OBSERVATION_CHARS,
+    max_excerpts: int = PLAN_MAX_EXCERPTS,
+    excerpt_chars: int = PLAN_EXCERPT_CHARS,
 ) -> list[ChatMessage]:
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
     fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads included). Excerpt and
@@ -789,7 +807,8 @@ def build_plan_messages(
     each with its stop reason, stated after the calls made (none: the prompt as before).
     `site_names` and `corrections` are the sections of the turn's guidance (`Guidance`), after the
     tools and after the calls made, and `site_map` its section of the site map, right after the
-    query; empty: the prompt as before."""
+    query; empty: the prompt as before. `view` (`plan_memory`, the notes key) gives the excerpts to
+    show, the part of each long read in place of its head, and the planner's notes, which stand last."""
     sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
     if site_map:
         sections.append(site_map)
@@ -821,22 +840,32 @@ def build_plan_messages(
             lambda size: _PLAN_DELIMITER_RE.sub(DELIMITER_TEXT, collapsed[:size]), limit
         )
 
+    excerpts = [(hit, None) for hit in _usable_hits(hits)[:max_excerpts]] if view is None else list(
+        zip(view.hits, view.texts, strict=True))
     excerpt_blocks = "\n\n".join(
         f"[{index}] {clip(hit.cite, PLAN_LABEL_CHARS)} | {clip(hit.heading, PLAN_LABEL_CHARS)}\n"
-        f"{clip(hit.text, PLAN_EXCERPT_CHARS)}"
-        for index, hit in enumerate(_usable_hits(hits)[:PLAN_MAX_EXCERPTS], start=1)
+        f"{part or clip(hit.text, excerpt_chars)}"
+        for index, (hit, part) in enumerate(excerpts, start=1)
     )
     # Once more over the joined body: a delimiter split between a heading and its text.
     excerpt_blocks = neutralize_frames(excerpt_blocks)
     sections.append(f"{data_open(EXCERPTS_DATA)}\n{excerpt_blocks}\n{data_close(EXCERPTS_DATA)}")
+    if view is not None and view.not_shown:
+        sections.append(view.not_shown)
     sections.extend(
-        obs.head_block(PLAN_OBSERVATION_CHARS, _neutralize)
-        for obs in observations
+        block or obs.head_block(observation_chars, _neutralize)
+        for obs, block in zip(observations, view.blocks if view is not None else [None] * len(observations),
+                              strict=True)
         if obs.has_content or isinstance(obs, GitLabObservation)
     )
+    if view is not None:
+        # No text above can open or close the notes' frame, which only this prompt carries.
+        sections = [neutralize_notes(section) for section in sections]
+        if view.notes:
+            sections.append(view.notes)
     sections.append("Reply with JSON only:")
     return [
-        ChatMessage(role="system", content=plan_system_prompt(reads_per_step)),
+        ChatMessage(role="system", content=plan_system_prompt(reads_per_step, view is not None)),
         ChatMessage(role="user", content="\n\n".join(sections)),
     ]
 
@@ -1032,6 +1061,9 @@ async def run_tool_research(
     earlier: Sequence[str] = (),
     in_flight: InFlight | None = None,
     said: Sequence[str] = (),
+    observation_chars: int = PLAN_OBSERVATION_CHARS,
+    max_excerpts: int = PLAN_MAX_EXCERPTS,
+    excerpt_chars: int = PLAN_EXCERPT_CHARS,
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
     target, step, timeout_s)` makes the one audited call of a validated action; this function
@@ -1078,7 +1110,13 @@ async def run_tool_research(
     With a site map (`rosetta.site_map`) its entries that fit stand right after the query, and a
     request for a kind of library, or for a name only a manual gives, is placed on the site's
     own library before it is checked (`Guidance.placed`). `said` are the user's own messages of the
-    chat, oldest first, the question last: the only texts that decide which system is meant."""
+    chat, oldest first, the question last: the only texts that decide which system is meant.
+    With `tool_research_notes_enabled` (ADR-0017, proposed amendment of 2026-12-23;
+    `plan_memory`) each planning prompt shows the part of a long read that matches what is looked
+    for, the newest search's excerpts first, and the notes the planner made on lines it was shown;
+    a prompt that does not fit with them is asked as with the key off. No bound moves.
+    `observation_chars` is what a planning prompt shows of one read and `max_excerpts` and
+    `excerpt_chars` how many excerpts it shows and how much of each."""
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
@@ -1096,16 +1134,22 @@ async def run_tool_research(
         guide = Guidance(settings, catalogue, searched, splunk_offers,
                          min(MAX_READS_PER_STEP, settings.tool_research_reads_per_step), said)
 
+    memory = PlanMemory(searched, _neutralize, read_chars=observation_chars, excerpts=max_excerpts,
+                        excerpt_chars=excerpt_chars) if settings.tool_research_notes_enabled else None
+
     def _finish(stop_reason: ToolStopReason) -> ToolLedger:
         notes.ended()
         note_stop(stop_reason)
         first_read = guide.first_read(observations[0 if step0 is None else 1:]) if guide is not None else None
         note_first_read(first_read)
         ledger = ToolLedger(
-            tuple(observations), stop_reason, steps, tuple(searches), tuple(added),
+            tuple(observations) if memory is None else cast(
+                tuple[Observation, ...], memory.turn_reads(observations, _in_call_order(observations, searches))),
+            stop_reason, steps, tuple(searches), tuple(added),
             search_timings, tuple(refused),
             guide.note(observations) if guide is not None and stop_reason != "trap_query" else None,
             first_read,
+            (len(memory.notes), memory.dropped) if memory is not None else None,
         )
         if parent_span is not None:
             parent_span.set_attributes(ledger.span_attributes())
@@ -1329,6 +1373,12 @@ async def run_tool_research(
             log.warning("tool research planning call failed (%s)", error_type(exc))
             return "plan_error"
 
+    def _action(reply: Any, view: PlanView | None, step: int) -> Action:
+        text = _reply_text(reply)
+        if memory is not None:
+            text = memory.take(text, view, _in_call_order(observations, searches), step)
+        return parse_action(text, per_step)
+
     def _planned_again(step: int, reasons: Sequence[ToolStopReason]) -> bool:
         """With the guidance or the replan key on: whether the loop plans once more after `step`, which made no
         call for `reasons` (the first names the step), and if so the step is noted for it. The
@@ -1392,6 +1442,20 @@ async def run_tool_research(
         corrections = "\n\n".join(filter(None, (
             guide.read_section(observations), guide.corrections_section(observations, offered),
         ))) if guide is not None else ""
+        view: PlanView | None = None
+        if memory is not None:
+            # A long read is weighed in a worker thread, inside the stage's time.
+            new = iter(added)
+            found = [_usable_hits([next(new) for _ in range(one.new_hits)]) for one in searches]
+            try:
+                async with asyncio.timeout(remaining):
+                    view = await asyncio.to_thread(memory.view, tuple(observations), _usable_hits(held), found)
+            except TimeoutError:
+                return _bound("stage_budget")
+            remaining = _left()
+            if remaining <= 0:
+                return _bound("stage_budget")
+        forms = [(shown, view) for shown in ((earlier, ()) if earlier else ((),))]
         candidates = [
             build_plan_messages(
                 searched=searched, catalogue=offered, observations=observations, hits=held,
@@ -1399,13 +1463,17 @@ async def run_tool_research(
                 splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
                 earlier=shown, reads_per_step=per_step, no_call=no_call,
                 site_names=site_section, corrections=corrections, site_map=map_section,
+                view=seen, observation_chars=observation_chars, max_excerpts=max_excerpts,
+                excerpt_chars=excerpt_chars,
             )
-            for shown in ((earlier, ()) if earlier else ((),))
+            for shown, seen in (forms if view is None else [*forms, ((), None)])
         ]
         fits = False
         try:
             async with asyncio.timeout(remaining):
-                for messages in candidates:
+                for place, messages in enumerate(candidates):
+                    if place == len(forms):
+                        view = None  # asked as with the key off
                     fits = await asyncio.to_thread(
                         _planning_prompt_fits_sync, messages, settings, deps.tokenizer, plan_effort,
                         settings.tool_research_plan_max_tokens,
@@ -1434,7 +1502,7 @@ async def run_tool_research(
             reply = await _plan(messages, settings.tool_research_plan_max_tokens, remaining)
             if isinstance(reply, str):
                 return _finish(cast(ToolStopReason, reply))
-            action = parse_action(_reply_text(reply), per_step)
+            action = _action(reply, view, step)
             retried = False
             if plan_cut(reply):
                 log.warning("tool research planning call ended on the length limit")
@@ -1446,7 +1514,7 @@ async def run_tool_research(
                     reply = await _plan(messages, cap, _left())
                     if isinstance(reply, str):
                         return _finish(cast(ToolStopReason, reply))
-                    action = parse_action(_reply_text(reply), per_step)
+                    action = _action(reply, view, step)
                     if plan_cut(reply):
                         log.warning("tool research planning call ended on the length limit")
             notes.ended()
@@ -1472,6 +1540,9 @@ async def run_tool_research(
                         and settings.zos_names_unlisted("datasets"))
             holding = (held_text(searched, held, observations)
                        if unlisted or guide is not None or any(name in JOB_TOOLS for name in catalogue) else [])
+            if holding and view is not None and view.not_shown:
+                # The newer excerpts this prompt showed name a target as the ones they replaced do.
+                holding += held_text((), view.hits, ())
             # The site's own names are named; a name in one of the agent's texts is not.
             naming = [*holding, guide.given(observations) if guide is not None else ""]
             written = [*searched, *earlier, *(obs.body for obs in observations)]
