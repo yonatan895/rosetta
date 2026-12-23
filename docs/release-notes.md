@@ -2817,8 +2817,8 @@ What to do: one rebuild with `INGEST_REINGEST=true`
 ([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)). The whole day, in this order:
 
 1. Before the build: check the free disk for two generations and the added memory (the entry on headings without
-   text). Leave every file where it is: a manual that moves to another folder or gets another label before or
-   during the rebuild stops it after all the embedding (the entry on document numbers says how to move one later).
+   text). Leave every file where it is: a manual that moves to another folder or gets another vendor, product or
+   version before or during the rebuild stops it after all the embedding (the entry on document numbers says how to move one later).
 2. In `airgap.env`: `OPENOBSERVE_RETENTION_DAYS`, if you want to keep more than 14 days of traces and metrics.
    The deploy deletes older ones for good.
 3. Check `admin-api-key` in the Open WebUI Secret (the entry on temporary chats), any other client of Qdrant
@@ -2827,7 +2827,8 @@ What to do: one rebuild with `INGEST_REINGEST=true`
 4. `airgap:validate`, then the build. `revision collision` at its start means two files with one document number.
 5. The switch and the deploy. Then take `INGEST_REINGEST` out.
 6. With `splunk_search`, a GitLab read or a z/OS tool listed: when the gateways and the bridge are Ready, run
-   `oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once. The agent reads their tool lists only at its start.
+   `oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once, and wait for
+   `oc -n "$NAMESPACE" rollout status deploy/rag-agent`. The agent reads their tool lists only at its start.
 7. `sh scripts/airgap/prove.sh`, then the tool qualification once for each model.
 
 About the build itself:
@@ -3195,14 +3196,16 @@ Nothing is removed from the extension surface.
 - This needs the rebuild with `--reingest` that this release asks for. With `INGEST_DENSE_REUSE=reuse` only the manuals whose
   number changed are embedded again for it: the release is stored beside the embedded text, which keeps the old value.
 - **The rebuild can stop at its start with `revision collision`:** two files have the same number on their covers. The message
-  names both, nothing was embedded or written, and the served documents stay as they are. If they are copies, keep one. If they
+  names both, nothing was embedded or written, and the served documents stay as they are. If they are copies of one manual, remove
+  the file whose old number goes away and set `INGEST_RETIRE_DOCS=<that old number>` for this rebuild; without it the build
+  refuses at its end when both were served until now. If they
   are two editions or volumes, rename each file so that its name starts with its own form number. Then run it again.
 - A question that gives an old number with its edition (`-00`) no longer finds that manual by number; the number without the
   edition finds every edition. Your own evaluation rows that expect an old number need the new one.
 - A search limited to a `version` no longer returns a manual without a confirmed release. The `vendor/product/version`
   folders set it, **but do not move a file before or during this rebuild**: the build would embed everything and then
   refuse to finish (`representation migration incomplete`). After the switch, for each such manual: take the file out
-  and run an ingest with `INGEST_RETIRE_DOCS=<its number>`; clear that key, put the file into its folder and run an
+  and run an ingest with `INGEST_RETIRE_DOCS=<its document id>`; clear that key, put the file into its folder and run an
   ordinary ingest. Only that manual is embedded, and it is not found between the two runs. Moving it in one step is
   refused (`unmarked residue detected`). Release 2.5 written as `2.5`,
   `V2R5` or `Version 2 Release 5` is one release.
