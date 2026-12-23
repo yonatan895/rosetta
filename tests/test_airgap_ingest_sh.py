@@ -252,38 +252,142 @@ def test_ingest_refuses_unknown_dryrun_values_before_any_call(ingest_tree, value
     assert not ingest_tree[1].exists()
 
 
-@pytest.mark.parametrize("delete_fails", [False, True])
-def test_ingest_replacement_waits_for_prior_writer(ingest_tree, delete_fails):
-    """A deleted Job can still have a terminating pod holding the writer lock."""
-    tree, _ = ingest_tree
-    (tree / "old-writer").touch()
-    write_stub(tree / "bin/kubectl", """#!/bin/sh
+# One job/ingest with a state (the file `job`: uid|deletionTimestamp|conditions), kept between
+# runs of the launcher. OUTCOME is what the new Job does while the launcher waits.
+JOB_KC = """#!/bin/sh
+printf '%s\\n' "$*" >> operations
+uid() { [ ! -e job ] || cut -d'|' -f1 job; }
 case "$*" in
   *"get pvc ingest-work"*) echo persistentvolumeclaim/ingest-work ;;
-  *"delete job ingest"*)
-    [ "$DELETE_FAILS" != true ] || exit 23
-    case "$*" in
-      *--cascade=foreground*--wait=true*) rm old-writer ;;
-    esac
-    ;;
-  *"apply -f dist/ingest-rendered.yaml"*)
-    if [ -e old-writer ]; then echo 'prior writer still holds lock' >&2; exit 24; fi
-    touch replacement-applied
-    ;;
-  *"get pods"*) echo Succeeded ;;
-  *"wait --for=condition=complete"*) test -e replacement-applied ;;
+  *"get job ingest"*deletionTimestamp*) [ "$READ" != fails ] || exit 1; [ ! -e job ] || cat job ;;
+  *"get job ingest"*creationTimestamp*) echo 2026-01-02T03:04:05Z ;;
+  *"get job ingest"*) uid ;;
+  *"logs job/ingest --tail=1"*) printf 'earlier\\n{"path": "x.pdf", "action": "upsert"}\\033[2J\\n' ;;
+  "delete --raw "*)
+    [ "$DELETE" != refused ] || exit 1
+    [ "$DELETE" != raced ] || echo '0e000000-0000-4000-8000-00000000000e||' > job
+    grep -q "\\"Foreground\\".*\\"uid\\":\\"$(uid)\\"" dist/ingest-delete-options.json || exit 1
+    # The Job stays until its pod, which may hold the publisher lock, has stopped.
+    echo "$(uid)|2026-01-02T03:04:06Z|" > job ;;
+  *"wait --for=delete"*) rm -f job ;;
+  "apply -f dist/ingest-rendered.yaml") [ ! -e job ] || exit 24; echo "$NEW_UID||" > job ;;
+  *"wait --for=condition=complete"*)
+    case "$OUTCOME" in
+      complete) echo "$NEW_UID||Complete=True," > job ;;
+      completes-as-the-wait-ends) echo "$NEW_UID||Complete=True," > job; exit 1 ;;
+      gone) rm job; exit 1 ;;
+      *) exit 1 ;;
+    esac ;;
   *"wait --for=condition=failed"*) exec sleep 60 ;;
 esac
-""")
-    result = _run_ingest(ingest_tree, ('AIRGAP_DRYRUN', '0'), ('DELETE_FAILS', str(delete_fails).lower()))
-    if delete_fails:
-        assert result.returncode == 23, result.stderr
-        assert (tree / "old-writer").exists()
-        assert not (tree / "replacement-applied").exists()
-    else:
-        assert result.returncode == 0, result.stderr
-        assert not (tree / "old-writer").exists()
-        assert (tree / "replacement-applied").exists()
+"""
+OLD_UID = "0a000000-0000-4000-8000-00000000000a"
+NEW_UID = "0b000000-0000-4000-8000-00000000000b"
+
+
+def _launch(ingest_tree, *args, **env):
+    """One run against the Job left by the run before it, and the changes it asked for."""
+    tree, _ = ingest_tree
+    write_stub(tree / "bin/kubectl", JOB_KC)
+    (tree / "operations").unlink(missing_ok=True)
+    settings = {"AIRGAP_DRYRUN": "0", "OUTCOME": "complete", "NEW_UID": NEW_UID, **env}
+
+    def run(script, env, cwd):
+        return subprocess.run(["sh", str(script), *args], env=env, cwd=cwd, capture_output=True, text=True,
+                              timeout=60, check=False)
+
+    result = _run_ingest(ingest_tree, *settings.items(), runner=run)
+    log = tree / "operations"
+    changes = [line for line in (log.read_text().splitlines() if log.exists() else [])
+               if line.startswith(("delete", "apply", "create", "patch")) or " delete " in line]
+    return result, changes
+
+
+@pytest.mark.parametrize("job", [
+    None, f"{OLD_UID}||Complete=True,", f"{OLD_UID}||Failed=True,", f"{OLD_UID}|2026-01-02T03:04:05Z|",
+], ids=["missing", "complete", "failed", "being-deleted"])
+def test_a_job_that_has_ended_is_replaced_and_so_is_its_successor(ingest_tree, job):
+    tree, _ = ingest_tree
+    if job:
+        (tree / "job").write_text(job + "\n")
+    result, changes = _launch(ingest_tree)
+    assert result.returncode == 0, result.stderr
+    assert [line.split()[0] for line in changes] == (["delete", "apply"] if job else ["apply"])
+    again, changes = _launch(ingest_tree, NEW_UID=OLD_UID)
+    assert again.returncode == 0, again.stderr
+    assert [line.split()[0] for line in changes] == ["delete", "apply"]
+    assert (tree / "job").read_text() == f"{OLD_UID}||Complete=True,\n"
+
+
+def test_a_running_ingest_is_kept_until_its_own_uid_is_confirmed(ingest_tree):
+    """The refusal changes nothing, however often it is met; the command it prints is the one way on."""
+    tree, _ = ingest_tree
+    running = f"{OLD_UID}||SuccessCriteriaMet=False,\n"
+    (tree / "job").write_text(running)
+    for args, needle in (((), "has not finished, so no new ingest was started"),
+                         ((), "has not finished, so no new ingest was started"),
+                         (("--replace-running", "--confirm", NEW_UID), "names another Job than the running job/ingest"),
+                         (("--replace-running",), "go together")):
+        result, changes = _launch(ingest_tree, *args)
+        assert (result.returncode, changes, (tree / "job").read_text()) == (1, [], running), result.stderr
+        assert needle in result.stderr
+    refusal, _ = _launch(ingest_tree)
+    assert re.search(r"Started: 2026-01-02T03:04:05Z \(\d+ h \d+ min ago\)", refusal.stderr)
+    assert 'Its last log line: {"path": "x.pdf", "action": "upsert"}[2J\n' in refusal.stderr
+    assert "Watch it: kubectl -n test-ns logs -f job/ingest" in refusal.stderr
+    command = re.search(r"instead: CORPUS_PVC=\S+ sh scripts/airgap/ingest\.sh (.+)", refusal.stderr).group(1)
+    result, changes = _launch(ingest_tree, *command.split())
+    assert result.returncode == 0, result.stderr
+    assert [line.split()[0] for line in changes] == ["delete", "apply"]
+    # The same command again, from the shell history: its Job is gone.
+    result, changes = _launch(ingest_tree, *command.split())
+    assert (result.returncode, changes) == (1, [])
+    assert "nothing to replace" in result.stderr
+
+
+@pytest.mark.parametrize(("env", "job", "left", "needle"), [
+    pytest.param({"READ": "fails"}, f"{OLD_UID}||", OLD_UID, "whether an ingest is running is not known", id="unreadable"),
+    pytest.param({"DELETE": "refused"}, f"{OLD_UID}||Failed=True,", OLD_UID, "is not gone yet", id="delete-refused"),
+    pytest.param({"DELETE": "raced"}, f"{OLD_UID}||Failed=True,", "0e000000", "another job/ingest was created",
+                 id="another-launcher-was-first"),
+])
+def test_no_new_ingest_starts_beside_a_job_it_could_not_judge_or_remove(ingest_tree, env, job, left, needle):
+    tree, _ = ingest_tree
+    (tree / "job").write_text(job + "\n")
+    result, changes = _launch(ingest_tree, **env)
+    assert result.returncode == 1
+    assert needle in result.stderr
+    assert not any(line.startswith("apply") for line in changes)
+    assert (tree / "job").read_text().startswith(left)
+    (tree / "job").write_text(f"{OLD_UID}||Failed=True,\n")
+    assert _launch(ingest_tree)[0].returncode == 0
+
+
+@pytest.mark.parametrize(("value", "waits"), [("", None), ("7200", 7200), ("1h", 0)],
+                         ids=["unset-follows-the-job", "set-is-obeyed", "malformed"])
+def test_the_launcher_waits_as_long_as_the_job_may_run_unless_told_otherwise(ingest_tree, value, waits):
+    common = (REPO / "scripts" / "airgap" / "common.sh").read_text()
+    deadline = int(re.search(r"^INGEST_JOB_DEADLINE_S=(\d+)$", common, re.MULTILINE).group(1))
+    result = _run_ingest(ingest_tree, ("INGEST_TIMEOUT", value))
+    if waits == 0:
+        assert result.returncode == 1 and "INGEST_TIMEOUT must be a whole number of seconds" in result.stderr
+        return
+    assert result.returncode == 0, result.stderr
+    assert f"job/ingest --timeout={waits or deadline}s" in result.stdout
+    assert ("the Job may run on after this launcher stops waiting" in result.stdout) is (waits is not None)
+
+
+@pytest.mark.parametrize(("outcome", "code"), [
+    ("open", 124), ("completes-as-the-wait-ends", 0), ("gone", 1),
+])
+def test_the_end_of_the_wait_is_not_the_end_of_the_job(ingest_tree, outcome, code):
+    result, _ = _launch(ingest_tree, OUTCOME=outcome, INGEST_TIMEOUT="7")
+    assert result.returncode == code, result.stderr
+    assert ("ingest Job did not complete successfully" in result.stderr) is (code == 1)
+    assert ("(INGEST_TIMEOUT: 7 s) and did not stop the Job: it may still run" in result.stderr) is (code == 124)
+    # The next run: refused while the Job may run, an ordinary replacement otherwise.
+    again, changes = _launch(ingest_tree)
+    assert (again.returncode, bool(changes)) == ((1, False) if code == 124 else (0, True)), again.stderr
 
 
 @pytest.mark.parametrize("job_succeeds", [
@@ -549,13 +653,13 @@ elif 'wait' in a and '--for=delete' in a:
 elif 'wait' in a and '--for=condition=failed' in a:
  time.sleep(60)
 elif 'delete' in a:
- # The pre-apply replacement runs before the wait; only a later delete is the refusal cleanup.
- if Path('wait-pid').exists():
-  if os.environ.get('REFUSAL_DELETE_FAILS') == 'true': sys.exit(1)
-  if os.environ.get('REFUSAL_DELETE_SECONDS'):
-   Path('delete-pid.tmp').write_text(str(os.getpid()))
-   os.replace('delete-pid.tmp', 'delete-pid')
-   time.sleep(float(os.environ['REFUSAL_DELETE_SECONDS']))
+ if os.environ.get('REFUSAL_DELETE_FAILS') == 'true': sys.exit(1)
+ if os.environ.get('REFUSAL_DELETE_SECONDS'):
+  Path('delete-pid.tmp').write_text(str(os.getpid()))
+  os.replace('delete-pid.tmp', 'delete-pid')
+  time.sleep(float(os.environ['REFUSAL_DELETE_SECONDS']))
+elif 'job' in a and any('deletionTimestamp' in x for x in a):
+ pass  # no earlier Job, and none left at the end of the wait
 elif 'events' in a and '--field-selector' in a:
  Path('events-checked').touch()
  if os.environ.get('EVENTS_FAIL') == 'true': sys.exit(1)
@@ -637,8 +741,6 @@ def test_ingest_quota_refusal_fails_fast_with_fixed_message(ingest_tree, request
     assert "did not complete successfully" not in result.stderr
     operations = (tree / "operations").read_text()
     assert "--sort-by=.lastTimestamp" not in operations  # no unscoped events dump
-    deletes = [line for line in operations.splitlines() if "delete job ingest" in line]
-    assert len(deletes) == 1  # the pre-apply replacement
     # The refused Job is deleted only under its own uid (another Job named
     # ingest is never removed), foreground, with the API request bounded.
     refused = [line for line in operations.splitlines() if line.startswith("delete --raw ")]
@@ -673,8 +775,7 @@ def test_ingest_quota_check_never_stops_a_progressing_job(ingest_tree, case):
     assert "ResourceQuota" not in result.stderr
     assert (tree / case['WAIT_FOR']).exists()
     operations = (tree / "operations").read_text().splitlines()
-    assert sum("delete job ingest" in line for line in operations) == 1  # pre-apply replacement only
-    assert not any(line.startswith("delete --raw ") for line in operations)
+    assert not any("delete" in line.split() for line in operations)
 
 
 def test_ingest_quota_refusal_delete_failure_still_fails_with_instruction(ingest_tree):
@@ -739,8 +840,7 @@ def test_ingest_quota_check_is_off_without_the_job_uid(ingest_tree):
     operations = (tree / "operations").read_text()
     assert " events --field-selector" not in operations
     # A timeout may leave a running ingest: the generic failure path never deletes.
-    assert sum("delete job ingest" in line for line in operations.splitlines()) == 1
-    assert "delete --raw" not in operations
+    assert "delete --raw" not in operations and "delete job" not in operations
 
 
 @pytest.mark.parametrize("extra_env,exit_code,messages", [

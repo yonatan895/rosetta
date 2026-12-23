@@ -48,8 +48,8 @@ def site_eval_arms(values: Mapping[str, str], text: str) -> str:
     key at most, never the supplied text. Refused: the grammar; a key that is not an operator
     key or not on the allow-list; a value outside the key's registered range; a key set to the
     serving value (an arm must change what it names); a rerank arm without the reranker's
-    endpoint, a research-mode key while research mode stays off, an effort the served template
-    does not list. The night refuses the same list's grammar and allow-list itself."""
+    endpoint, a research-mode key while research mode stays off, the near passages beside the
+    reading window, an effort the served template does not list. The night refuses the same list's grammar and allow-list itself."""
     arms_module: Any = _site_arms()
     if text in (arms_module.NO_ARMS, arms_module.RELEASE_LIST):
         # The release list's arms a site cannot run are skipped by the night, not refused.
@@ -93,6 +93,11 @@ def site_eval_arms(values: Mapping[str, str], text: str) -> str:
         if arms_module.research_arm(arm) and research != "true" and "RESEARCH_MODE_ENABLED" not in keys:
             raise ValueError(f"SITE_EVAL_ARMS arm {number} sets a research-mode key while "
                              "RESEARCH_MODE_ENABLED stays off")
+        around = ("ANSWER_NEAR_TOKENS", "ANSWER_WINDOW_ENABLED")
+        near, window = (keys.get(key, serving(key)) for key in around)
+        if set(around) & set(keys) and near != "0" and window == "true":
+            raise ValueError(f"SITE_EVAL_ARMS arm {number} leaves ANSWER_NEAR_TOKENS and ANSWER_WINDOW_ENABLED "
+                             "both on, which the agent refuses: set the other one off in the same arm")
         deadline = values.get("REQUEST_DEADLINE_S", "")
         if keys.get("RESEARCH_MODE_ENABLED") == "true" and not (
                 re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", deadline) and float(deadline) > 0):

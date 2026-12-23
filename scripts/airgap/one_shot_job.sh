@@ -6,7 +6,8 @@
 #   the log once. Both end on the Job's Failed condition (retries spent or deadline
 #   passed), not at TIMEOUT. UID is the Job the caller
 #   created (from its create call); without it the uid is read by name. Returns 0 on
-#   completion, exits non-zero otherwise. Cleanup never touches the cluster Job, except a
+#   completion, exits non-zero otherwise: when the wait ends and the Job has not, mode
+#   follow exits OSJ_STILL_OPEN_RC, any other end is 1. Cleanup never touches the cluster Job, except a
 #   refused one, and that only by a delete conditional on its uid.
 #
 # Stops are recorded before they are signalled (one_shot_stop_requested below). Known
@@ -14,6 +15,10 @@
 # client at the same moment as the observer; that client can drop it before any record
 # exists, and the observer's stop of it can be dropped too, so the launcher then waits
 # for that client to end by itself.
+
+# The exit code of a launcher that stopped waiting for a Job that may still run (the code
+# of `timeout`): never a failed Job's.
+OSJ_STILL_OPEN_RC=124
 
 # The API path of job/$1 in NAMESPACE, for a delete with DeleteOptions.
 job_api_path() {
@@ -31,6 +36,69 @@ job_delete_options() {
     printf '{"kind":"DeleteOptions","apiVersion":"v1","propagationPolicy":"Foreground","preconditions":{"uid":"%s"}}\n' \
         "$2" > "dist/$1-delete-options.json"
     echo "dist/$1-delete-options.json"
+}
+
+# One read of job/$1: JR_UID (empty when there is no Job of that name),
+# JR_DELETING (its deletionTimestamp) and JR_CONDITIONS. 1 when unreadable.
+read_job() {
+    JR_UID=""
+    JR_DELETING=""
+    JR_CONDITIONS=""
+    _rj=$($KC -n "$NAMESPACE" get job "$1" --ignore-not-found --request-timeout=30s \
+        -o jsonpath='{.metadata.uid}{"|"}{.metadata.deletionTimestamp}{"|"}{range .status.conditions[*]}{.type}{"="}{.status}{","}{end}' 2>/dev/null) ||
+        return 1
+    [ -n "$_rj" ] || return 0
+    IFS='|' read -r JR_UID JR_DELETING JR_CONDITIONS <<EOF
+$_rj
+EOF
+    unset _rj
+    [ -n "$JR_UID" ]
+}
+
+# Sets JS_STATE to finished (absent, or Complete/Failed with no live or
+# terminating pod, which could still hold the work volume or publish lock),
+# unfinished or unreadable, and JS_UID to the uid of the Job that read judged
+# (empty when absent). Never exits: the exit trap uses it.
+job_state() {
+    JS_UID=""
+    JS_STATE=unreadable
+    read_job "$1" || return 0
+    _js_pods=$($KC -n "$NAMESPACE" get pods -l "job-name=$1" --request-timeout=30s \
+        -o jsonpath='{range .items[*]}{.status.phase}{"|"}{.metadata.deletionTimestamp}{"\n"}{end}' 2>/dev/null) ||
+        return 0
+    JS_UID=$JR_UID
+    JS_STATE=finished
+    if [ -n "$JR_UID" ]; then
+        case "$JR_CONDITIONS" in
+            *Complete=True*|*Failed=True*) ;;
+            *) JS_STATE=unfinished ;;
+        esac
+    fi
+    if printf '%s\n' "$_js_pods" | grep -v -e '^$' -e '^Succeeded|$' -e '^Failed|$' | grep -q .; then
+        JS_STATE=unfinished
+    fi
+    unset _js_pods
+}
+
+# Sends one delete of job/$1 conditional on uid $2 (foreground): the server refuses it
+# when the Job of that name has another uid. 0 when the request was accepted.
+delete_job_by_uid() {
+    _dj_opts=$(job_delete_options "$1" "$2") || return 1
+    $KC delete --raw "$(job_api_path "$1")" -f "$_dj_opts" --request-timeout=30s >/dev/null 2>&1 || {
+        unset _dj_opts
+        return 1
+    }
+    unset _dj_opts
+}
+
+# After read_job: 0 when that Job no longer works on anything (none of that name, Complete,
+# Failed, or already being deleted).
+job_ended() {
+    [ -n "$JR_UID" ] && [ -z "$JR_DELETING" ] || return 0
+    case "$JR_CONDITIONS" in
+        *Complete=True*|*Failed=True*) return 0 ;;
+    esac
+    return 1
 }
 
 # Reads FailedCreate quota messages (never echoed: they carry cluster figures). Prints the
@@ -83,6 +151,44 @@ report_one_shot_quota_refusal() {
     unset _keys _what _key _label
 }
 
+# After a wait that ended without the Job's completion, sets OSJ_OUTCOME by one read of
+# job/$1: complete (it ended as the wait gave up), open, unreadable, or failed (also when
+# the Job is gone or another run's Job has its name). $2: the watched Job's uid, or empty.
+one_shot_outcome() {
+    OSJ_OUTCOME=unreadable
+    read_job "$1" || return 0
+    OSJ_OUTCOME=failed
+    [ -n "$JR_UID" ] && [ -z "$JR_DELETING" ] || return 0
+    [ -z "$2" ] || [ "$2" = "$JR_UID" ] || return 0
+    case "$JR_CONDITIONS" in
+        *Complete=True*) OSJ_OUTCOME=complete ;;
+        *Failed=True*) ;;
+        *) OSJ_OUTCOME=open ;;
+    esac
+}
+
+# The operator's text when the wait ended and the Job did not: job/$1, waited $2 s of $3 s,
+# mode $4. The Job is left as it is.
+report_one_shot_still_open() {
+    _what="has not finished"
+    [ "$OSJ_OUTCOME" = open ] || _what="cannot be read, so whether it finished is not known"
+    if [ "$4" = follow ]; then
+        cat >&2 <<EOF
+::error::stopped waiting: job/$1 in namespace $NAMESPACE $_what. This launcher waited $2 s (INGEST_TIMEOUT: $3 s) and did not stop the Job: it may still run, until its own deadline ($INGEST_JOB_DEADLINE_S s after it started), and may still complete.
+    Do not start another ingest now. Watch this one: $KC -n $NAMESPACE logs -f job/$1
+    Its state: $KC -n $NAMESPACE get job $1
+    When it is Complete, go on with the step after the ingest. When it is Failed, read its log, then run the ingest again.
+EOF
+    else
+        cat >&2 <<EOF
+::error::stopped waiting: job/$1 in namespace $NAMESPACE $_what. This launcher waited $2 s (limit: $3 s). Unless a line below says that it was deleted, the Job may still run, until its own deadline ($INGEST_JOB_DEADLINE_S s after it started).
+    Its state: $KC -n $NAMESPACE get job $1
+    A new run is refused until it has ended.
+EOF
+    fi
+    unset _what
+}
+
 # reap_owned_child PID: end a child this shell started and return only when
 # it is gone. The caller ignores TERM and INT first. One `wait` is not
 # enough: under bash a stop that arrived while an earlier stop was being
@@ -128,6 +234,7 @@ watch_one_shot_job() {
     _osj_task=$3
     _osj_mode=$4
     echo "==> Waiting for $_osj_job Job (timeout: ${_osj_timeout}s)..."
+    _osj_started=$(date +%s)
     LOGS_PID=""
     WAIT_PID=""
     QUOTA_PID=""
@@ -398,6 +505,12 @@ watch_one_shot_job() {
         fi
         exit 1
     fi
+    OSJ_OUTCOME=failed
+    if [ "$wait_result" -ne 0 ] && [ ! -e "$FAILED_MARKER" ]; then
+        one_shot_outcome "$_osj_job" "$OSJ_JOB_UID"
+        [ "$OSJ_OUTCOME" != complete ] || wait_result=0
+    fi
+    _osj_waited=$(($(date +%s) - _osj_started))
     rm -f "$FAILED_MARKER"
     if [ "$_osj_mode" = collect ]; then
         echo "==> Output of job/$_osj_job"
@@ -405,11 +518,16 @@ watch_one_shot_job() {
             echo "::warning::job/$_osj_job has no readable log (no pod ran, or it was removed)" >&2
     fi
     if [ "$wait_result" -ne 0 ]; then
-        echo "::error::$_osj_job Job did not complete successfully" >&2
+        [ "$OSJ_OUTCOME" != failed ] || echo "::error::$_osj_job Job did not complete successfully" >&2
         if [ "$_osj_mode" = follow ]; then
             $KC -n "$NAMESPACE" logs "job/$_osj_job" --tail=200 || true
         fi
         $KC -n "$NAMESPACE" get events --sort-by=.lastTimestamp | tail -30 || true
+        # Last, below the log and the events: it says what to do.
+        if [ "$OSJ_OUTCOME" != failed ]; then
+            report_one_shot_still_open "$_osj_job" "$_osj_waited" "$_osj_timeout" "$_osj_mode"
+            [ "$_osj_mode" != follow ] || exit "$OSJ_STILL_OPEN_RC"
+        fi
         exit 1
     fi
     return 0

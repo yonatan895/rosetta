@@ -228,7 +228,7 @@ def test_request_body_bounds_are_enforced():
     ("answer_hit_limit", 1, 100), ("retrieve_max_chunks_per_doc", 1, 100),
     ("answer_expand_budget", 0, 128), ("answer_expand_per_hit", 1, 16),
     ("answer_window_per_side", 1, 32), ("answer_window_budget", 0, 1024),
-    ("answer_window_hits", 1, 100), ("answer_document_front_chunks", 0, 128),
+    ("answer_window_hits", 1, 100), ("answer_near_tokens", 0, 32000), ("answer_document_front_chunks", 0, 128),
 ])
 def test_answer_depth_bounds_are_enforced(field, low, high):
     """The air-gap mapper and chart schema mirror these ranges; neighbour-expansion
@@ -390,6 +390,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_window_per_side": 8,
     "answer_window_budget": 256,
     "answer_window_hits": 8,
+    "answer_near_tokens": 0,
     "answer_document_front_chunks": 0,
     "answer_currency_line_enabled": False,
     "answer_script_check_enabled": False,
@@ -437,6 +438,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_splunk_url": None,
     "tool_research_splunk_secret": None,
     "tool_research_max_splunk_calls": 2,
+    "tool_research_max_splunk_templates": 12,
     "tool_research_splunk_timeout_s": 60.0,
     "tool_research_splunk_paced_check": False,
     "tool_research_gitlab_url": None,
@@ -457,6 +459,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_listed_libraries": "",
     "tool_research_listed_datasets": "",
     "tool_research_site_map": "",
+    "tool_research_follow_enabled": False,
     "tool_research_zos_in_flight": 2,
     "tool_research_splunk_in_flight": 1,
     "tool_research_gitlab_in_flight": 1,
@@ -481,7 +484,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "chat_followup_topic_enabled": False,
     "chat_max_body_chars": 131072,
     "chat_max_turns": 10,
-    "chat_max_prior_turn_chars": 4000,
+    "chat_max_prior_turn_chars": 60_000,
     "chat_images_enabled": False,  # off until the site's --probe-image passes
     "chat_image_max_bytes": 5242880,
     "chat_image_max_count": 3,

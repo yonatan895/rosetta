@@ -369,6 +369,34 @@ def test_the_document_front_reaches_the_terminal_response_with_its_count(
     assert [item["text"] for item in body["supplied_evidence"]] == ["A#6", "A#0", "A#1"]
 
 
+@pytest.mark.parametrize("path,payload,final", [_EXPAND_ROUTES[0], _EXPAND_ROUTES[2]])
+def test_near_passages_reach_the_terminal_response_with_their_count(
+    monkeypatch, servable_representation_gate, path, payload, final
+):
+    """The operator's key, both handlers, selection on: the search's own vectors score the
+    passages, each returned as evidence of its own; the turn record holds counts only."""
+    from rosetta.agent import turn_record
+    from tests.test_answer_expand import Corpus, _ScoredStore
+    from tests.test_turn_record import _Lines
+
+    corpus = Corpus().add([("A", [(n, n) for n in range(9)])], positioned=True)
+
+    def search(*_args, question_vectors, **_kwargs):
+        question_vectors.append([1.0, 0.0])
+        return [corpus.hit("A#4")], "nl", {"embed_ms": 1, "qdrant_ms": 2}
+
+    recorded = _Lines()
+    with agent_client(monkeypatch, llm=FakeLLM(), search=search, env={
+        "ANSWER_NEAR_TOKENS": "130", "ANSWER_EXPAND_ENABLED": "false", "ANSWER_SELECT_ENABLED": "true",
+    }) as c, turn_record.captured(recorded):
+        monkeypatch.setattr(app_mod, "qdrant", _ScoredStore(corpus, {"A#1": (.9, 0), "A#7": (.8, 0)}))
+        body = final(c.post(path, json=payload))
+    assert body["near_added"] == 2
+    assert [item["text"] for item in body["supplied_evidence"]] == ["A#4", "A#1", "A#7"]
+    [call] = [call for line in recorded.lines for call in line["calls"] if call.get("tool") == "near_passages"]
+    assert (call["outcome"], call["items"]) == ("ok", 2) and 0 < call["tokens"] <= 130
+
+
 def test_answer_surfaces_inferred_citation_provenance(client, monkeypatch):
     monkeypatch.setattr(app_mod, "llm", ChatStub("Reissue the command after initialization completes [1]."))
     resp = client.post("/v1/answer", json={"query": "IEA500I"})
@@ -665,6 +693,25 @@ def test_healthz_qdrant_unready_structured(client, monkeypatch):
     body = resp.json()
     assert body == {"code": "qdrant_unready", "message": "qdrant is not ready"}
     assert "refused" not in resp.text
+
+
+def test_healthz_ends_within_the_readiness_probe(client, monkeypatch):
+    """The probe waits 12 s (decision of 2026-12-23); a check that cannot end is answered before that,
+    and the next one is served."""
+    assert app_mod.HEALTHZ_TIMEOUT_S <= 11
+    monkeypatch.setattr(app_mod, "HEALTHZ_TIMEOUT_S", 0.1)
+    pool = _ready_pool()
+
+    async def hang(*_a, **_k):
+        await app_mod.asyncio.sleep(30)
+
+    monkeypatch.setattr(app_mod, "http", pool)
+    with monkeypatch.context() as slow:
+        slow.setattr(app_mod.serving_gate, "generation", hang)
+        resp = client.get("/healthz")
+        assert resp.status_code == 503
+        assert resp.json() == {"code": "health_timeout", "message": "the readiness check took too long"}
+    assert client.get("/healthz").status_code == 200
 
 
 def _ready_pool():
@@ -2095,12 +2142,15 @@ def test_coding_classifier_is_linear_on_a_maximal_message(message):
     """The classifier and the prose rule read the whole message (up to the 131072-char body cap),
     which can be one line."""
     from rosetta.agent.answer import is_coding_request
+    from rosetta.agent.code_follow_up import asks_to_change_code, code_is_recent
     from rosetta.agent.user_message import is_prose_line
     from rosetta.retrieve.hebrew import DEFAULT_PREFIXES
 
     started = time.process_time()  # CPU time: linear-time is the property, not the runner's load
     is_coding_request(message, DEFAULT_PREFIXES)
     is_prose_line(message)
+    asks_to_change_code(message, hebrew=True)
+    code_is_recent([ChatMessage(role="user", content=message)])
     assert time.process_time() - started < 1.0
 
 
@@ -2137,6 +2187,139 @@ def test_a_hebrew_lookup_beside_a_coding_word_stays_a_lookup(query):
     from rosetta.agent.answer import coding_mode_applies
 
     assert coding_mode_applies(query, Settings(_env_file=None, query_hebrew_markers_enabled=True)) is False
+
+
+# Follow-ups about the chat's code (docs/agent.md#code-follow-ups): one case per way of asking for a
+# change or of reporting a failure, and one per reason why a message is neither.
+@pytest.mark.parametrize("message", [
+    "please fix it",
+    "It assembles but the output is blank, so please correct it",
+    "Can you add error handling?",
+    "What should I change?",
+    "The program abends after the open",
+    "doesn't work",
+    "line 120 gives ASMA044E",
+    "I get S0C7",
+    "still the same error",
+    "you returned the same code",
+    "ASMA044E undefined symbol",
+    "why does it still fail?",
+    "אפשר להוסיף טיפול בשגיאות?",
+    "תקן את זה",
+    "הקוד לא עובד",
+    "קיבלת אותה שגיאה",
+    "אני מקבל ASMA044E",
+    "למה זה לא עובד?",
+], ids=["imperative", "joined", "asks-you", "asks-what-to-change", "thing-fails", "opens-failing", "line-gives", "i-get",
+        "same", "you-did", "opens-with-id", "question-points", "he-can", "he-imperative", "he-thing-fails", "he-same",
+        "he-gives", "he-question-points"])
+def test_a_message_that_goes_on_with_the_code_is_read_as_one(message):
+    from rosetta.agent.code_follow_up import asks_to_change_code
+
+    assert asks_to_change_code(message, hebrew=True) is True
+
+
+@pytest.mark.parametrize("message", [
+    "what does IEF212I mean?",
+    "I get S0C7. What does it mean?",
+    "Send me the whole thing, the same code",
+    "Can you explain how SMS picks a volume?",
+    "Thanks, that is clear",
+    "מה זה IEF212I?",
+    "קיבלתי S0C7, תסביר לי",
+    "תראה לי שוב את אותו קוד",
+], ids=["question", "report-beside-a-meaning", "asks-to-see", "asks-you-no-code", "says-nothing", "he-question",
+        "he-report-beside-a-meaning", "he-asks-to-see"])
+def test_a_change_of_subject_or_a_request_to_see_the_code_is_no_code_follow_up(message):
+    from rosetta.agent.code_follow_up import asks_to_change_code
+
+    assert asks_to_change_code(message, hebrew=True) is False
+
+
+_REXX_BLOCK = "```rexx\n/* REXX */\nsay 'one'\n```"
+_COMMAND = "Use this operator command:\n```\nD GRS,C\n```\nThen read the reply."
+
+
+@pytest.mark.parametrize(("history", "overrides", "applies"), [
+    ([_REXX_BLOCK], {}, True),
+    (["Mine:\nMAIN     CSECT\n         LA    R1,0\n         BR    R14"], {}, True),
+    (["```\n//S1 EXEC PGM=IDCAMS\n//SYSIN DD *\n  REPRO INFILE(A) OUTFILE(B)\n```"], {}, True),
+    (["```\n  DEFINE CLUSTER( -\n    NAME(A.B) -\n    INDEXED )\n```"], {}, True),
+    (["```\nparse arg dsn\nif dsn = '' then exit 8\nsay 'done'\n```"], {}, True),
+    (["```\nPROC 1 DSN\nSET RC = 0\nWRITE &DSN\n```"], {}, True),
+    (["```\nint main(void)\n{\n  return 0;\n}\n```"], {}, True),
+    (["```\nSELECT NAME\n  FROM SYSIBM.SYSTABLES\n  WHERE CREATOR = 'A'\n```"], {}, True),
+    (["```\n       PROCEDURE DIVISION.\n           MOVE A TO B.\n           STOP RUN.\n```"], {}, True),
+    ([_REXX_BLOCK, "a", "b", "c", "d"], {}, False),
+    ([_REXX_BLOCK, "```spl\nindex=main | stats count\n```"], {}, False),
+    ([_REXX_BLOCK], {"answer_coding_mode_enabled": False}, False),
+    (["```text\nIEF212I NOT FOUND\nIEF272I NOT RUN\n//S1 EXEC PGM=X\n```"], {}, False),
+    (["```jcl\n//SYSPRINT DD SYSOUT=*\n```"], {}, False),
+    (["Add this statement:\n//SYSPRINT DD SYSOUT=*\nto the job, and\nrun it again."], {}, False),
+    (["```sh\nD GRS,C\nV 0A80,OFFLINE\nF CATALOG,REPORT\n```"], {}, False),
+    (["```\nD GRS,C\nV 0A80,OFFLINE\n$DJOBQ\n```"], {}, False),
+    (["```\nCMDSYS=00,\nCLOCK=00,\nSMF=00\n```"], {}, False),
+    (["```\nIEC070I 203-204,A,B\nIEC161I 056-084,A\nIEF450I ABEND=S0C4\n```"], {}, False),
+    (["```\nהעבודה נכשלה\nמפעילים אותה שוב\nובודקים את הפלט\n```"], {}, False),
+], ids=["tagged", "assembler-without-a-fence", "jcl-by-content", "control-statements", "rexx-by-content", "clist", "c", "sql",
+        "cobol", "too-far-back", "newest-is-spl", "coding-mode-off", "tagged-as-text", "one-line-with-a-tag",
+        "one-statement-in-prose", "commands-with-a-tag", "commands", "parameters", "messages", "hebrew-prose"])
+def test_a_code_follow_up_needs_a_recent_program_and_coding_mode(history, overrides, applies):
+    from rosetta.agent.code_follow_up import is_code_follow_up
+
+    chat = [ChatMessage(role="assistant", content=content) for content in history]
+    settings = Settings(_env_file=None, **overrides)
+    assert is_code_follow_up("please fix it", chat, settings) is applies
+    assert is_code_follow_up("תקן את זה", chat, settings) is False  # the key for Hebrew words is off
+
+
+@pytest.mark.parametrize("message", [
+    "I get IEC070I", "The master catalog is broken", "JES2 still hangs", "remove the alias from the master catalog",
+    "it still fails", "אני מקבל IEC070I", "הקטלוג עדיין לא עובד", "תסיר את ה-alias מהקטלוג", "זה עדיין נכשל",
+])
+def test_after_an_operator_command_a_message_keeps_the_ordinary_path(message):
+    """The manuals answer gave a command in a fence without a language: no program is in the chat."""
+    from rosetta.agent.answer import coding_mode_applies
+    from rosetta.agent.code_follow_up import is_code_follow_up
+
+    settings = Settings(_env_file=None, query_hebrew_markers_enabled=True)
+    chat = [ChatMessage(role="user", content="How do I see the contention?"), ChatMessage(role="assistant", content=_COMMAND)]
+    assert is_code_follow_up(message, chat, settings) is False and coding_mode_applies(message, settings) is False
+    assert is_code_follow_up(message, [ChatMessage(role="assistant", content=_REXX_BLOCK)], settings) is True
+
+
+_PREVIOUS = ("```rexx\nsay 'one'\n  call sub A1,FIELD01\n```\nThen:\n```text\nASMA044E Undefined symbol\n```\n"
+             "```\nD GRS,C\n```\n```text\nheld by the previous answer, cut")
+_SAME = "```rexx\nsay 'one'\n  call sub A1,FIELD01\n```"
+
+
+@pytest.mark.parametrize(("answer", "repeats"), [
+    ("Corrected; it now handles `call sub A1,FIELD01`.\n```rexx\n\nsay 'one'  \n  call sub A1,FIELD01\n\n```", True),
+    (f"It is as before.\n```text\nASMA044E Undefined symbol\n```\n{_SAME}\n\nCitations:\n- SA22-0000-00 X, p. 1-6(A,B)", True),
+    (_SAME.replace("say", "SAY"), False),
+    (_SAME.replace("say 'one'", "say  'one'"), False),
+    (f"{_SAME}\n```jcl\n//S1 EXEC PGM=IEFBR14\n//S2 EXEC PGM=IEFBR14\n```", False),
+    ("```text\nheld by the previous answer, cut\n```", False),
+    ("Nothing to change.", False),
+    ("```text\nASMA044E Undefined symbol\n```\nChange the statement to LA    R1,FIELD", False),
+    ("```text\nASMA044E Undefined symbol\n```\nThat is all.", False),
+    ("```\nD GRS,C\n```\nIssue it again.", False),
+    (f"{_SAME}\nThe call is `call sub A1,FIELD`.", False),
+    (f"{_SAME}\nIn the call A1,FIELD0 is right.", False),
+    (f"{_SAME}\nThe name is FIELD02.", False),
+    (f"{_SAME}\nReplace the second line with the call of the other routine.", False),
+    (f"{_SAME}\n//S1 EXEC PGM=IEFBR14", False),
+    (f"{_SAME}\nהחלף את השורה השנייה.", False),
+    (f"{_SAME}\n```rexx\nsay 'two'", False),
+], ids=["edge-blanks", "beside-the-same-messages", "case", "inner-blank", "one-new-block", "unclosed-before", "no-code",
+        "message-block-and-a-fix", "message-block-only", "command-block-only", "other-code-span", "other-operands",
+        "other-name", "says-to-replace", "statement-outside", "says-to-replace-he", "cut-inside-a-block"])
+def test_an_answer_repeats_the_previous_code_only_when_nothing_in_it_is_new(answer, repeats):
+    """Only program code establishes it, and nothing beside the code may offer a change."""
+    from rosetta.agent.code_follow_up import repeats_previous_code
+
+    history = [ChatMessage(role="assistant", content=_PREVIOUS), ChatMessage(role="user", content="fix it")]
+    assert repeats_previous_code(answer, history) is repeats
 
 
 # Hebrew complexity words (QUERY_HEBREW_MARKERS_ENABLED, docs/agent.md#query-complexity): one case

@@ -11,7 +11,7 @@ from collections import Counter
 
 import pytest
 
-from rosetta.agent import answer_tools, plan_memory, prompt_frames, read_parts
+from rosetta.agent import answer_tools, follow, plan_memory, prompt_frames, read_parts
 from rosetta.agent.answer import PromptBudgetExceeded, build_chat_messages
 from rosetta.agent.chat_turn import RequestTooLarge
 from rosetta.agent.gitlab_tool import GitLabObservation
@@ -228,6 +228,41 @@ def test_every_read_gets_a_fair_share_of_the_answers_room_and_never_more_room(wi
     # Without the key a read is cut at a line end: up to one line of the room is left.
     assert conservative_tokens(new) <= conservative_tokens(old) + 40
     assert len(fair.evidence.entries) == len(today.evidence.entries)
+
+
+def _followed(count: int, size: int, last: str = "") -> follow.Followed:
+    """A job and the `count` members it uses, each `size` cards and, at its end, `last`."""
+    job = "TEST.JCL(QJOB01)"
+    members = [f"TEST.CNTL(M{n:02d})" for n in range(count)]
+    entries = [follow.Entry(name, "read") for name in (job, *members)]
+    reads = tuple(_obs(name, _member(size, last)) for name in (job, *members))
+    return follow.Followed(job, reads, tuple(entries))
+
+
+def test_the_map_of_a_followed_job_counts_the_lines_the_notes_view_shows():
+    found = _followed(1, 260, _DECIDING)
+    memory = plan_memory.PlanMemory(["where is QPARM07?"], answer_tools._neutralize, read_chars=4000, excerpts=8,
+                                    excerpt_chars=1000)
+    view = memory.view(found.observations, [], [])
+    here = follow.in_heads(found, found.observations, 4000, answer_tools._neutralize, view.whole_lines)
+    for block, name in zip(view.blocks, ("TEST.JCL(QJOB01)", "TEST.CNTL(M00)"), strict=True):
+        numbered = len(re.findall(r"(?m)^\d+: ", block or ""))
+        total = _member(260, _DECIDING).rstrip("\n").count("\n") + 1
+        assert 20 < numbered < total and f"- {name}: read in part ({numbered} of {total} lines)" in here.statement()
+
+
+@pytest.mark.parametrize(("window", "count", "shares"), [(131072, 5, True), (32768, 35, False)])
+def test_a_fair_share_never_leaves_out_members_of_a_followed_job_that_are_there_without_it(window, count, shares):
+    found = _followed(count, 300)
+    prompts = [build_chat_messages(
+        [ChatMessage(role="user", content="Which QPARM07 is used?")], [_hit("h1", "frame area")],
+        settings=_on(llm_max_model_len=window), tokenizer=FallbackTokenizer(), zos=zos, followed=found)
+        for zos in (found.observations, read_parts.TurnReads(found.observations, {}))]
+    without, with_key = ([len(read.body) - cut >= follow.ROOM_MIN_CHARS for read, cut in zip(
+        found.observations, prompt.zos_omitted_each, strict=True)] for prompt in prompts)
+    assert any(without) and sum(with_key) >= sum(without)
+    # Shares too small for any member would leave all of them out: there it stays as without the key.
+    assert all(with_key) if shares else prompts[0] == prompts[1]
 
 
 class _Counted(FallbackTokenizer):

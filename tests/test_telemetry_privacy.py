@@ -1260,6 +1260,8 @@ def test_a_callers_model_key_is_sent_alone_and_recorded_nowhere(
         resp = _ask(c, key=_USER_KEY, stream=stream)
     assert resp.status_code == (200 if stream else status)
     assert _error_code(resp, stream) == code
+    if stream:  # the excerpts of an answer that failed, never of one that was refused
+        assert ('"supplied_evidence"' in resp.text) is (code in (None, "upstream_error", "model_timeout"))
     assert readable and not any(readable)  # taken off before a route reads the headers
     # A count and the answer; a refused answer is not asked again without streaming.
     assert gateway.keys == [f"Bearer {_USER_KEY}"] * 2

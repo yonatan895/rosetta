@@ -13,7 +13,8 @@ import json
 import uuid
 from typing import Any
 
-from rosetta.gateways.common import GatewayError, ToolContext, clean_text, sub_hash
+from rosetta.gateways.common import ToolContext, clean_text, sub_hash
+from rosetta.gateways.config_file import GatewayError
 from rosetta.gateways.splunk import (
     BackendCheckError,
     Gateway,

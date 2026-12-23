@@ -452,7 +452,8 @@ async def run_research(
         )
         if parent_span is not None:
             parent_span.set_attributes(outcome.span_attributes())
-        return RetrievalResult(hits, first.kind, timings, followup_queries=origin or None), outcome
+        return RetrievalResult(hits, first.kind, timings, followup_queries=origin or None,
+                               question_vectors=first.question_vectors), outcome
 
     if any(
         screen_query(text, settings=settings) == "trap"

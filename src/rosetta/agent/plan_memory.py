@@ -257,6 +257,7 @@ class PlanView:
 
     blocks: tuple[str | None, ...]
     shown: tuple[Mapping[int, tuple[int, int]] | None, ...]
+    whole_lines: tuple[frozenset[int] | None, ...]
     hits: tuple[SearchHit, ...]
     texts: tuple[str | None, ...]
     not_shown: str
@@ -283,10 +284,12 @@ class PlanMemory:
         remembered = [text for note in self.notes for text in (note.remark, *note.lines)]
         blocks: list[str | None] = []
         shown: list[Mapping[int, tuple[int, int]] | None] = []
+        whole: list[frozenset[int] | None] = []
         for at, read in enumerate(reads):
             if not read.has_content or not read.cuttable or not read.brought_text():
                 blocks.append(None)
                 shown.append(None)
+                whole.append(None)
                 continue
             text, part = "", None
             if len(read.lead) + len(read.body) <= self._limit:
@@ -300,6 +303,7 @@ class PlanMemory:
                     price=(lambda line: len(self._escape(line))) if read.records else len), self._limit, read.lead)
             blocks.append(read.framed(text))
             shown.append(part.spans())
+            whole.append(frozenset(piece.number for piece in part.pieces if piece.whole))
         newest = [hit for found in reversed(searched) for hit in found]
         if newest and len(hits) > self._most_hits:
             new = {hit.chunk_id for hit in newest}
@@ -314,7 +318,7 @@ class PlanMemory:
                 rank_lines(hit.text.strip(), worth, whole=lambda number, line: len(line) <= piece,
                            piece_chars=max(1, piece)), self._excerpt_chars)[0]
             for hit in kept)
-        return PlanView(tuple(blocks), tuple(shown), kept, texts, not_shown,
+        return PlanView(tuple(blocks), tuple(shown), tuple(whole), kept, texts, not_shown,
                         notes_section(self.notes, NOTES_CHARS, self._escape))
 
     def _cut(self, ranked: Ranked, most: int, lead: str = "") -> tuple[str, Part]:
