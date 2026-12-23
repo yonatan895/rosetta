@@ -532,12 +532,11 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
     if effective.get("GATEWAY_API_KEY_SECRET_KEY", "") and not effective.get("GATEWAY_API_KEY_SECRET", ""):
         _add_unique(errors, "GATEWAY_API_KEY_SECRET_KEY requires GATEWAY_API_KEY_SECRET")
 
-    if effective.get("OPENOBSERVE_RUN_AS_ID", ""):
-        otel = effective.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
-        if otel != "":
+    for name in ("OPENOBSERVE_RUN_AS_ID", "OPENOBSERVE_RETENTION_DAYS"):
+        if effective.get(name, "") and effective.get("OTEL_EXPORTER_OTLP_ENDPOINT", ""):
             _add_unique(
                 errors,
-                "OPENOBSERVE_RUN_AS_ID requires the bundled OpenObserve (tracing on, empty OTEL_EXPORTER_OTLP_ENDPOINT)",
+                f"{name} requires the bundled OpenObserve (tracing on, empty OTEL_EXPORTER_OTLP_ENDPOINT)",
             )
 
     pol_keys = ("QDRANT_SHARD_NUMBER", "QDRANT_REPLICATION_FACTOR", "QDRANT_WRITE_CONSISTENCY_FACTOR")

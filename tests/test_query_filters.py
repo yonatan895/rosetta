@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import zlib
+from collections import Counter
 from types import SimpleNamespace
 
 import httpx
@@ -565,6 +566,65 @@ def test_code_fallback_retains_matching_and_multi_code_context(query, field, wan
     assert not check_filter(fallback, payload, "p", {})
 
 
+_NAMED_THINGS = {
+    # Each entry mentions an identifier of the other kind that the question does not name.
+    "message": {"message_ids": ["ABC450I"], "system_codes": ["0C7"]},
+    "dollar message": {"message_ids": ["HASP395"]},
+    "code": {"message_ids": ["ABC030I"], "system_codes": ["B37"]},
+    "step sample": {"members": ["STEP01"]},
+    "other message": {"message_ids": ["ABC451I"]},
+    "other code": {"system_codes": ["0C7"]},
+    "chapter": {},
+}
+
+
+@pytest.mark.parametrize("query,both,found", [
+    ("ABC450I PAYROLL STEP1 - ABEND=SB37", False, {"message", "code"}),
+    ("$HASP395 PAYROLL ENDED - ABEND=SB37", False, {"dollar message", "code"}),
+    # A step name shaped like a member plays no part beside them.
+    ("ABC450I PAYROLL STEP01 - ABEND=SB37", False, {"message", "code"}),
+    # Beside one kind alone it makes no second one: as before.
+    ("ABC450I PAYROLL STEP01", False, {"message", "chapter", "step sample", "other code"}),
+    ("abend SB37 in STEP01", False, {"code", "chapter", "step sample", "dollar message", "other message"}),
+    # A chunk that carries both kinds answers alone, as before.
+    ("ABC450I PAYROLL STEP1 - ABEND=SB37", True, {"both"}),
+    # No chunk carries any of them: unannotated context, as before.
+    ("ABC999I and SB38", False, {"chapter", "step sample"}),
+    # One kind, and a manual's number beside a message: as before.
+    ("ABC450I or ABC451I", False, {"message", "other message"}),
+    ("abend SB37", False, {"code"}),
+    ("ABC450I in SA00-9999-99", False, {"message", "chapter", "step sample", "other code"}),
+])
+def test_identifiers_of_different_kinds_each_reach_their_own_entry(embedder, query, both, found):
+    points = []
+    for name, carried in {**_NAMED_THINGS, **({"both": {"message_ids": ["ABC450I"], "system_codes": ["B37"]}} if both else {})}.items():
+        point = _point(name)
+        point.payload.update({"doc_id": f"sample-{name}", "page_label": name, "message_ids": [], "system_codes": [], "members": [], **carried})
+        points.append(point)
+    hits, kind, _ = search(ScopedFilterAwareFakeQdrant(points), embedder, "scratch", query, limit=8)
+    assert kind == "identifier"
+    assert {h.chunk_id for h in hits} == found
+
+
+@pytest.mark.parametrize("query,counts,places", [
+    # However many chunks name the message, the completion code beside it keeps its place.
+    ("ABC450I PAYROLL STEP1 - ABEND=SB37", {"message": 60, "code": 1}, {"message": 7, "code": 1}),
+    # Samples full of a step's name take no turn from the message or the code.
+    ("ABC450I PAYROLL STEP01", {"message": 7, "step": 10}, {"message": 7, "step": 1}),
+    ("ABC450I PAYROLL STEP01 - ABEND=SB37", {"message": 7, "step": 10, "code": 4}, {"message": 4, "code": 4}),
+])
+def test_only_a_message_and_a_completion_code_take_turns(embedder, query, counts, places):
+    lists = {"message": {"message_ids": ["ABC450I"]}, "code": {"system_codes": ["B37"]}, "step": {"members": ["STEP01"]}}
+    points = []
+    for name in (name for name, count in counts.items() for _ in range(count)):
+        point = _point(f"{name}-{len(points)}")
+        point.payload.update({"doc_id": point.id, "page_label": "1", "message_ids": [], "system_codes": [], "members": [], **lists[name]})
+        points.append(point)
+    hits, _, _ = search(ScopedFilterAwareFakeQdrant(points), embedder, "scratch", query, limit=8)
+    assert Counter(h.chunk_id.split("-")[0] for h in hits) == places
+    assert "code" not in places or hits[1].chunk_id.startswith("code")
+
+
 @pytest.mark.parametrize("messages,codes,eligible", [
     (["IEC072I"], ["0C4"], True),
     (["IEC070I"], ["0C4"], False),
@@ -729,9 +789,9 @@ def test_search_pure_scope_filter_zero_matches_no_redundant_fallback(embedder):
 
 
 def _page_point(pid: str, doc_id: str, page_label: str, page_start: int | None,
-                page_end: object = "absent") -> models.ScoredPoint:
+                page_end: object = "absent", **fields: object) -> models.ScoredPoint:
     return _spoint(pid, doc_id, page_label=page_label, page_start=page_start, page_end=page_end,
-                   text=f"widget text {pid}")
+                   text=f"widget text {pid}", **fields)
 
 
 @pytest.mark.parametrize(
@@ -755,6 +815,29 @@ def test_format_citation_physical_page_fallback(page_label, page_start, page_end
         m = CITATION_LINE_RE.match(cite)
         assert m is not None and m.group("page") == tail.removeprefix(", p. ")
         assert valid_citations(f"Set it.\n\nCitations:\n- {cite}\n", {cite}) == [cite]
+
+
+@pytest.mark.parametrize(("page_label", "pages", "printed", "tail"), [
+    ("", (46, 46), "25", "p. 25 (PDF page 47)"),
+    ("47", (46, 46), "25", "p. 25 (PDF page 47)"),  # the PDF's own label is only its page number
+    ("47–48", (46, 47), "25–26", "p. 25–26 (PDF page 47–48)"),
+    ("47", (46, 46), "47", "p. 47"),  # the same number: today's text, in both of its forms
+    ("", (46, 46), "47", "p. PDF 47"),
+    ("1-17", (46, 46), "25", "p. 1-17"),  # the PDF names a printed page itself
+    ("", (46, 47), "25", "p. PDF 47–48"),  # one end only
+    ("", (46, 46), "25–26", "p. PDF 47"),
+    ("47", (46, 46), "25, p. 9", "p. 47"),  # stored text that is no page number
+], ids=["no-label", "pdf-label", "range", "same-label", "same", "printed-label", "one-end", "one-page", "no-number"])
+def test_a_citation_names_the_printed_page_and_the_pdf_page_where_they_differ(page_label, pages, printed, tail):
+    from rosetta.agent.cites import CITATION_LINE_RE, valid_citations
+    from rosetta.retrieve.query import _to_hit
+
+    hit = _to_hit(_page_point("a", "WX10-0001-00", page_label, *pages, printed_page=printed), 1.0)
+    assert hit.cite == f"WX10-0001-00 Widget Guide, Chapter 1. Widgets, {tail}"
+    assert (hit.page_label, hit.page_start, hit.page_end) == (page_label, *pages)
+    m = CITATION_LINE_RE.match(hit.cite)
+    assert m is not None and m.group("page") == tail.removeprefix("p. ")
+    assert valid_citations(f"Set it.\n\nCitations:\n- {hit.cite}\n", {hit.cite}) == [hit.cite]
 
 
 def test_to_hit_projects_physical_page_span():
@@ -798,6 +881,7 @@ def _stored_point(title: str, heading: str, label: str, page_start: int = 5):
         (_CRAFTED_TITLE, "Chapter 2 > IEA500I", _CRAFTED_LABEL),  # crafted title and label
         (_CRAFTED_TITLE, _CRAFTED_TITLE, ""),  # outline-less doc: heading = title
         ("Manual", "Chapter 2 > IEA500I, P. 9-9", "1-6 p. 9-9"),  # case/comma-less variants
+        ("Manual", "Chapter 2 > IEA500I", "1-6 (PDF page 9-9)"),  # a label in the form of both pages
         ("Manual\uff0c p. 9-9 SC23-9999-99", "Chapter 2 > IEA500I", "SC23-9999-99"),
     ],
 )
@@ -873,7 +957,7 @@ def test_diversify_buckets_by_physical_page_not_printed_label():
 def test_search_cites_physical_pages_for_unlabeled_manual():
     from rosetta.retrieve.query import RETRIEVE_PAYLOAD_FIELDS
 
-    assert {"page_start", "page_end"} <= set(RETRIEVE_PAYLOAD_FIELDS)
+    assert {"page_start", "page_end", "printed_page"} <= set(RETRIEVE_PAYLOAD_FIELDS)
     points = [
         _page_point("u0", "WX10-0001-00", "", 0, 1),
         _page_point("u2", "WX10-0001-00", "", 2, 2),
@@ -1761,3 +1845,46 @@ def test_with_the_keys_unset_the_sparse_text_and_the_requests_are_the_ordinary_o
     asyncio.run(async_search(Reader(fake), Recording(), "c", question, limit=5, settings=_settings()))
     assert sparse_sent == [[question]]
     assert len(batches) == 1 and [r.filter for r in batches[0]] == [None, None]
+
+
+@pytest.mark.parametrize(("error", "falls_back"), [
+    (b'{"status":{"error":"Wrong input: Not existing vector name error: bm25_headings"}}', True),
+    (b'{"status":{"error":"Wrong input: Vector dimension error: expected dim: 4, got 2"}}', False),
+], ids=["index without the heading words", "any other refusal"])
+def test_the_heading_key_changes_nothing_on_an_index_without_heading_words(error, falls_back, caplog):
+    """The pinned server refuses a whole batch that names an unknown vector. The search is then the
+    one with the key off, and the log says so once for the collection, however many searches run. Each
+    of a search's batches (ordinary, name phrase, identifier fill) asks for the heading words first."""
+    client, embedder = _coded_collection(_CODED | {12: "IEC030I for //SYSUT1 DD DSN=PROD.PAY.MASTER"})
+    collection = f"c-{falls_back}"  # the line is written once per collection and process
+    asked_for: list[str] = []
+
+    class Server(AsyncReaderAdapter):
+        async def query_batch_points(self, _name, *, requests):
+            asked_for.append(requests[1].using)
+            if any(r.using == "bm25_headings" for r in requests):
+                raise UnexpectedResponse(400, "Bad Request", error, httpx.Headers())
+            return client.query_batch_points("c", requests=requests)
+
+    from rosetta.retrieve.query import async_search
+
+    def asked(enabled):
+        hits, _, timings = asyncio.run(async_search(
+            Server(client), embedder, collection, "IEC030I B37-04 reading PROD.PAY.MASTER", limit=8, settings=_settings(
+                retrieve_heading_entries_enabled=enabled, retrieve_name_phrase_enabled=True,
+                retrieve_identifier_fill_enabled=True)))
+        assert timings["identifier_filled"] > 0
+        return [hit.model_dump() for hit in hits]
+
+    with caplog.at_level(logging.WARNING, logger="retrieve"):
+        if not falls_back:
+            with pytest.raises(UnexpectedResponse):
+                asked(True)
+            return
+        off, off_batches = asked(False), len(asked_for)
+        assert off_batches >= 3 and set(asked_for) == {"bm25"}
+        asked_for.clear()
+        assert asked(True) == asked(True) == off
+        assert sorted(asked_for) == ["bm25"] * 2 * off_batches + ["bm25_headings"] * 2 * off_batches
+    [record] = [r for r in caplog.records if "heading_entries_absent" in r.getMessage()]
+    assert json.loads(record.getMessage())["collection"] == collection

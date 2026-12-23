@@ -87,7 +87,8 @@ def agent_client(
     set_agent_env(monkeypatch, **(env or {}))
     if search is not None:
         monkeypatch.setattr(app_mod, "retrieve_search", search)
-    with TestClient(app_mod.app) as client:
+    # An ordinary chat's turn, as the docs Pipe states it: without it no chat turn is recorded.
+    with TestClient(app_mod.app, headers={"X-Rosetta-Chat": "ordinary"}) as client:
         if llm is not None:
             monkeypatch.setattr(app_mod, "llm", llm)
         if tokenizer is not None:

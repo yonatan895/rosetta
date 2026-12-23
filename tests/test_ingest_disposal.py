@@ -25,6 +25,7 @@ from rosetta.ingest.completion import (
 from rosetta.ingest.publish import publication_metadata_point_id, write_publish_state
 from rosetta.ingest.retirement import InvalidTombstone, decode_tombstone, tombstone_point_id
 from rosetta.ingest.seal import capture_content_seal
+from tests.helpers_ingest_local import build_attempt
 from tests.test_ingest_generations import (
     ALIAS,
     G1,
@@ -457,8 +458,7 @@ def test_a_collection_the_publish_sidecar_names_is_refused(tmp_path, capsys, rol
     store = world()
     names = {"staging": f"{ALIAS}__genzzz", "previous": P3}
     names[role] = P1
-    write_publish_state(progress(tmp_path), ALIAS, staging=names["staging"], gen_fp="g", corpus_fp="c",
-                        previous=names["previous"])
+    write_publish_state(progress(tmp_path), build_attempt(ALIAS, names["staging"], "g", "c", previous=names["previous"]))
     _refused(store, tmp_path, capsys, f"SIDECAR_{role.upper()}")
 
 
@@ -660,8 +660,7 @@ def test_a_sidecar_that_names_the_collection_after_the_plan_stops_the_deletes(tm
 
     def a_build_records_it(*call):
         if call == ("upsert", C1, "retiring"):
-            write_publish_state(progress(tmp_path), ALIAS, staging=f"{ALIAS}__genzzz", gen_fp="g", corpus_fp="c",
-                                previous=P1)
+            write_publish_state(progress(tmp_path), build_attempt(ALIAS, f"{ALIAS}__genzzz", "g", "c", previous=P1))
 
     store.on_call = a_build_records_it
     rc, _ = execute(store, tmp_path, G1, digest)
@@ -755,8 +754,7 @@ def _hazard(store, tmp_path, name):
     elif name == "control-alias-repointed":
         store.aliases[control_alias] = C2
     elif name == "sidecar":
-        write_publish_state(progress(tmp_path), ALIAS, staging=f"{ALIAS}__genzzz", gen_fp="g", corpus_fp="c",
-                            previous=P1)
+        write_publish_state(progress(tmp_path), build_attempt(ALIAS, f"{ALIAS}__genzzz", "g", "c", previous=P1))
     elif name == "tombstone-already-retired":
         store.collections[C1][tombstone_point_id(C1)] = {
             **record, "state": "retired", "retired_at": "2026-11-28T10:30:00Z",
@@ -835,7 +833,7 @@ def test_an_inventory_that_is_not_the_one_the_alias_was_published_from_is_refuse
     real = progress(tmp_path)
     real.write_text('{"path": "a.pdf", "sha256": "0"}\n')
     digest = digest_of(dry(store, tmp_path, G1)[1])
-    write_publish_state(real, ALIAS, staging=f"{ALIAS}__genzzz", gen_fp="g", corpus_fp="c", previous=P1)
+    write_publish_state(real, build_attempt(ALIAS, f"{ALIAS}__genzzz", "g", "c", previous=P1))
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     given = (tmp_path if other == "symlink-beside" else elsewhere) / "other.jsonl"
@@ -981,8 +979,7 @@ def test_a_resume_is_still_gated_by_delete_safety(tmp_path, monkeypatch, capsys,
     elif hazard == "foreign-alias":
         store.aliases["someone-else"] = P1
     elif hazard == "sidecar":
-        write_publish_state(progress(tmp_path), ALIAS, staging=f"{ALIAS}__genzzz", gen_fp="g", corpus_fp="c",
-                            previous=P1)
+        write_publish_state(progress(tmp_path), build_attempt(ALIAS, f"{ALIAS}__genzzz", "g", "c", previous=P1))
     elif hazard == "peer-down":
         store.unreachable = {1}
     else:

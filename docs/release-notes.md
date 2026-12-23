@@ -2648,7 +2648,8 @@ you deploy ([who may use a live tool](deploy.md#tool-groups)):
   its meaning. Without a data set list the bridge stops sending new names after repeated refusals.
 - **A refused z/OS logon stops all logons.** The bridge used to try again every 15 minutes, which could
   get the shared user suspended. Now it sends none until an operator corrects the Secret and replaces the pod; the pod
-  shows not Ready meanwhile ([what to do](deploy.md#zos-logon-stop)). `MCP_FTP_LOGON_COOLDOWN_S` is gone; the chart never set it.
+  shows not Ready meanwhile ([what to do](deploy.md#zos-logon-stop)). Each logon is counted before it is sent, so
+  a container stopped during one keeps the count; two such logons in a row also stop, and the log line says which it was. `MCP_FTP_LOGON_COOLDOWN_S` is gone; the chart never set it.
 - **`/v1/answer` no longer reads z/OS.** It has no signed-in user. The chat routes keep the read.
 
 Going back to a release before this one: first take the three `*_TOOL_GROUPS` keys and the word
@@ -2767,4 +2768,494 @@ Nothing is removed from the extension surface.
 - Going back to a release before this one: take both keys out and deploy first. Keys that users saved
   stay in Open WebUI's database, encrypted; revoke them in LiteLLM.
 
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Passages stay with their own section and identifier; one rebuild of the index
+
+This release changes the extraction rules, so the index is built once more. There is no key for
+the corrections; what changes in answers after the rebuild:
+
+- **Continued entries.** A manual prints a message id or completion code once, at the start of its entry.
+  The later parts of a long entry (system action, operator and programmer response, reason codes) now
+  carry the id too. A question that names `ABC123I` or `S0C4` used to leave them out; now it
+  reaches them. This holds for PDF manuals with an outline. Where a passage may belong to another entry
+  or subject, and in text documents, it carries no id, as before
+  ([ingest](ingest.md#4-chunking-chunkpy)).
+- **JES3, JES2 and XL C/C++ messages.** `IAT6140`, `$HASP395` (also written `HASP395`) and `CCN3012` are
+  read as message ids, in the manuals and in questions, with or without a severity letter
+  ([patterns](retrieval.md#appendix-a--identifier-patterns)). A question that names one is now answered from
+  the passages that carry it. Give the id as the manual prints it: a severity letter that the manual does not
+  print makes another id.
+- **A message and a completion code in one question.** For a pasted line such as `ABC450I PAYROLL STEP1 -
+  ABEND=SB37`, the passages of the message and those of the code are now both found when no passage carries
+  both. A job, step or data set name in the line (`STEP01`) changes nothing in that. This one is in the
+  search, not in the index; it still starts with the rebuilt index, because the new release answers from no
+  other. Every other question, also one that names a parmlib member beside a message or a code, is searched
+  as before
+  ([filters](retrieval.md#2-prefetch-and-filters)).
+- **Text above a heading.** When a section ends on the page where the next one starts, its last lines were stored
+  and cited under the next heading: the operator response of one message under the message after it. They now
+  stay with their own section. Citations change with it: such a passage names its own section, and its page
+  range includes the shared page. Where the page does not print the next title clearly, the page stays as it was
+  ([ingest](ingest.md#4-chunking-chunkpy)).
+- **Index pages.** The printed index of a book (words with page numbers) is no longer stored, so a search no
+  longer finds it and it takes no place among the results. This needs an `Index` bookmark with at least three
+  letter headings below it, and pages that read as an index. Notices, comment forms and an appendix behind the
+  index are stored, under the index's heading when they have no bookmark, and so is every page in doubt. Still
+  not stored, as before: contents pages and other skipped front matter, running heads and feet, page numbers.
+  Text documents have no index rule ([the exact rule](ingest.md#4-chunking-chunkpy)). The ingest log has a line
+  `"action":"index_pages_left_out"` per manual with the number of pages and the first and last of them; the
+  `done` line has the total.
+- **Page numbers.** Only the page's own number is removed. The numbers of a table at the foot of a page, such
+  as return codes, stay in the text.
+- **Headings.** A topic whose title ends in "index" or "notice", and a topic whose long title wraps on a page
+  shared with others, is stored and cited under its own title, no longer under the one before. When the page
+  does not show clearly where the title stands, the page stays whole, as before.
+- **Page breaks inside a line.** The words on both sides of a form feed no longer run together.
+
+What to do: one rebuild with `INGEST_REINGEST=true`
+([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)). The whole day, in this order:
+
+1. Before the build: check the free disk for two generations and the added memory (the entry on headings without
+   text). Leave every file where it is: a manual that moves to another folder or gets another vendor, product or
+   version before or during the rebuild stops it after all the embedding (the entry on document numbers says how to move one later).
+2. In `airgap.env`: `OPENOBSERVE_RETENTION_DAYS`, if you want to keep more than 14 days of traces and metrics.
+   The deploy deletes older ones for good.
+3. Check `admin-api-key` in the Open WebUI Secret (the entry on temporary chats), any other client of Qdrant
+   (the entry on its ports), and `limits.max_concurrent_total` and `default_earliest` in the Splunk gateway's
+   configuration.
+4. `airgap:validate`, then the build. `revision collision` at its start means two files with one document number.
+5. The switch and the deploy. Then take `INGEST_REINGEST` out.
+6. With `splunk_search`, a GitLab read or a z/OS tool listed: when the gateways and the bridge are Ready, run
+   `oc -n "$NAMESPACE" rollout restart deploy/rag-agent` once, and wait for
+   `oc -n "$NAMESPACE" rollout status deploy/rag-agent`. The agent reads their tool lists only at its start.
+7. `sh scripts/airgap/prove.sh`, then the tool qualification once for each model.
+
+About the build itself:
+
+1. To keep the embedding work that can be kept, set `INGEST_DENSE_REUSE=reuse` for this build. Expect that about
+   half of the passages are embedded again: those whose text or heading changed, or that got a new chunk id.
+   Without the key all of them are; the `action: dense_reuse_done` line gives the counts.
+   It needs a serving index that stores the dense-input digest; from an older one the run embeds everything
+   and its first `action: dense_reuse` line says why.
+2. To see the share for your own manuals first, run the rebuild in a test namespace with
+   `INGEST_DENSE_REUSE=report`. That run costs a full embed, as without the key, and logs what `reuse` would have saved
+   ([dense reuse](deploy.md#dense-reuse)).
+3. Take `INGEST_REINGEST` out again after the switch. A second forced rebuild under the same rules reuses nothing:
+   it embeds every passage again, also with `INGEST_DENSE_REUSE=reuse`.
+4. Do not use chunk ids that were saved from an earlier index, in notes or as `gold_chunk_ids` of evaluation
+   questions. An id is made from the source, the heading, the page and the position, so most saved ids still exist,
+   but many now name another text: a list of expected ids then scores against the wrong passages, without an
+   error. Generate or mark those questions again on the rebuilt index before comparing a night's rows with an
+   earlier one.
+
+Until the switch the running release answers from its own index as before. An agent never answers from an
+index built by other rules: it does not start on it, or answers with the fixed 503
+`representation_unavailable`. So the new identifiers never filter an old index, and going back means the
+alias first and then the earlier release, as the upgrade guide says.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Every document stores an access label, which protects nothing yet
+
+- Every stored chunk has `access_label`. It is `everyone` unless `access-labels.conf` in the corpus root
+  gives the document's folder another label ([ingest](ingest.md#access-labels),
+  [operator steps](install_and_ops.md#adding-documents)).
+- **No search, answer, page read or listing looks at the label.** Every user still reads every document in
+  the index. Restricted documents stay out of the corpus until a later release limits them.
+- The field changes the extraction rules, so the first ingest of this release is a `--reingest`
+  (`INGEST_REINGEST=true`). With `INGEST_DENSE_REUSE=reuse` the label itself causes no new embedding.
+- Later, a changed label needs an ordinary ingest: a copy of the serving generation, no embedding.
+- A listed folder that is missing or holds no document any more stops the ingest before any write: correct
+  the file when you move documents.
+- There is no operator key. Without the file ingest is as before but for the default label.
+- Going back to the release before: its agent refuses a generation of these rules, so put its own
+  generation back first, as after any rules change.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Qdrant's ports are closed to every pod that is not a client or a peer
+
+- `airgap:deploy` now also creates `NetworkPolicy/rag-qdrant-ingress`, on by default with the agent's
+  policy (`AGENT_NETWORK_POLICY`). Qdrant's 6333 and 6334 answer only the agent, ingest, generations and
+  site evaluation pods of the release's namespace, and the peer port 6335, which asks for no key, only
+  the other Qdrant peers ([rules](deploy.md#qdrant-networkpolicy)).
+- Before you deploy, look for anything else that connects to Qdrant directly: a platform scrape of its
+  `/metrics`, a tool in another namespace, a maintenance pod of your own. Give a maintenance pod the
+  label `app: ingest`, and the others a policy of the site's own; the section above has the text of one.
+- Port-forwards, `oc exec` into an agent pod, ingest, the generations commands and a rolling restart of
+  Qdrant work as before. No pod restarts because of the policy.
+- To back it out: set `AGENT_NETWORK_POLICY=false`, which also removes
+  the agent's policy and is refused with the feedback service, z/OS reads or live tool research on. To leave this
+  release, follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 The scheduled site evaluation can be deployed
+
+- With `SITE_EVAL_ENABLED=true` the API server refused the `rag-site-eval` CronJob, because one condition of its
+  pod failure policy had no `status`. `airgap:deploy` then stopped halfway: the agent already had its new settings,
+  and the steps after the Helm release did not run. The chart now states the value.
+- With the key off, its default, nothing changes. After a deploy that stopped this way, deploy this release, or
+  take the key out and deploy again.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 A site template's default_earliest is shown to the agent's planner
+
+- When a template marked `offer_to_agent` has `default_earliest` in the gateway configuration, the planning
+  prompt now says after that template's window `Use "earliest": "-4h" unless the question needs a longer
+  window.`, with the value you wrote. Before, the key had no effect on the agent's searches.
+- **If you already set the key on such a template, its planning prompt changes with this release.** Check
+  that the value is the start most questions need, or remove the key. A template without it
+  keeps every byte; the built-in `-1h` is not shown.
+- The model still states `earliest` and `latest` in every search, and a question can ask for a longer
+  window up to `max_window_s`.
+- Restart the agent once the gateway is Ready: it reads the templates only at its start. This key
+  needs no new tool qualification run, since the run does not play a site's own templates
+  ([deploy](deploy.md#splunk-agent-site-template)).
+
+To go back, remove the key and restart the gateway and the agent.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Temporary chats are no longer kept in the feedback store
+
+- With `FEEDBACK_ENABLED=true`, the question and answer of a turn in an Open WebUI temporary chat were stored
+  like any other. From this release they are not. The answer shows no "Answer reference" line, and the rating
+  buttons say that it cannot be rated. Ordinary chats are recorded and rated as before.
+- **Turns of temporary chats recorded by earlier releases stay in the store** until they are older than
+  `FEEDBACK_RETENTION_DAYS` (default 180). Nothing in a record says which chat it came from, so they cannot be
+  found and removed on their own. Exports, backups and volume snapshots taken before hold them too.
+- **Before the upgrade, check that the Open WebUI Secret still holds `admin-api-key`.** Without it the deploy
+  succeeds, prints `docs Pipe NOT installed` and leaves the old Pipe in place. Until the new Pipe is in, the
+  new agent records no chat turn at all, ordinary ones included, because the old Pipe does not say which chats
+  are temporary. The answers themselves are not affected, but what was not recorded cannot be added later.
+- The agent shows that state: a warning in its log that starts `chat turns are answered but not saved in the
+  feedback store` (at the first such turn, then at most once an hour with their number), and the outcome
+  `unstated` on `rag.feedback.records`. To end it, add the key and run `airgap:deploy` again.
+- A script that calls `/v1/chat` directly gets the same answers but no record, unless it sends the header
+  `X-Rosetta-Chat: ordinary`. `/v1/answer` is recorded as before.
+- A site that enforces temporary chats (`openwebui.chats.temporaryEnforced`) collects almost no records or ratings.
+- Going back to an earlier release: until its own Pipe is installed again, a temporary chat is refused as invalid.
+  After that, that release records temporary chats again.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 The planner is told to search one day of SMF records first
+
+- With `splunk_search` listed, the planning prompt now says of the built-in searches' `days`:
+  `Use 1 unless the question needs a longer window; if nothing is found, search again with more
+  days.` Before, the only number it showed was the longest window, which invites a search of all of it.
+- **The planning prompt changes for every model that has `splunk_search`: run the
+  [tool qualification](eval.md#tool-research-qualification) again for each one.** The run's row
+  `splunk_empty` now asks for 30 days, the longest its fixture allows, because a model that searches
+  again as told would have failed the old 3-day question. Receipts from before carry another
+  `scenarios` digest.
+- The second, longer search counts against `TOOL_RESEARCH_MAX_SPLUNK_CALLS` (default 2). If you set it
+  to 1, an empty one-day search is not followed by a longer one: set 2 again, or expect more answers
+  that say "not seen in the window". Every answer still states the window it searched.
+- No limit and no key changes, and the sentence is not shown when no built-in search is offered or none
+  may search more than one day. No gain has been measured. A site's own templates have their
+  `default_earliest` for this.
+
+There is no key for the sentence. To go back, follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 The built-in SMF 30 searches fit more sites and say when the feed looks empty
+
+- `TOOL_RESEARCH_SPLUNK_SMF30` takes two more names, both optional. `subtype_value` is what the subtype
+  field holds on a step-end record, for a site where it is not `4`. `good_code` is the completion code of
+  a good step as the records write it, zeros only (`0000` or `0`): the failed-steps search then drops
+  good steps before its pipeline and returns the same rows. Without them each search keeps every byte.
+- When one of these searches finds nothing, the gateway now also looks for one step end of any job in
+  the last day. If there is none, the answer's list of searches says that the empty result does not show
+  that nothing ran or failed, and that the site's SMF names or feed may need a check
+  ([contract](team-tools.md#splunk-step-ends)). An empty search can cost one more search.
+- The site probe has a new check, `splunk.smf_step_ends`, when the SMF 30 names are set.
+- To try it: set `good_code`, deploy, ask which steps failed today, and compare the rows and the
+  time with the same search without the key. To see the warning, set a wrong `subtype_value` in a development
+  deployment and ask again.
+
+To go back, remove the two names and deploy. There is no key for the check of an empty search.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Splunk templates can be written and checked at the site
+
+- New command: `python -m rosetta.gateways.splunk --check-templates FILE` checks templates with no running
+  gateway and no deploy. It names every fault with its place and prints the composed search to paste into Splunk; `--run` runs each
+  example, and `--compare` shows the rows a faster form loses against a slow one
+  ([contract](team-tools.md#splunk-check-templates), [worked example](deploy.md#splunk-agent-site-template)).
+- Any template may now carry an `example`, so that `--run` can try a template of the Team model too. The gateway checks it at its start.
+- A template offered to the agent may take `mvs_name` and `mvs_dataset` parameters: names with `#`, `$` and
+  `@`, and full data set names. Templates of the Team model may use them too.
+- Tool research can run on the site's own templates alone: `splunk_search` no longer needs a
+  `TOOL_RESEARCH_SPLUNK_SMF…` key when a template has `"offer_to_agent": true`.
+- Field names in those keys may hold dots (`smf.JOB`).
+- The refusals of `splunk_search` with nothing to search with, of a field name, and of a parameter type
+  have new texts. Nothing changes for a configuration that uses none of this.
+
+To go back, remove the new types, dotted names, any `example` on a template without `offer_to_agent` and the own-templates-only setting before deploying the release before this one: it refuses them.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Splunk counting templates
+
+- A site template may carry a `tstats` object: filters and the fields to count by. The gateway writes the whole
+  command, the index, the time range and the row limit ([contract](team-tools.md#splunk-counting-templates)).
+  `tstats` stays refused in every search text and macro.
+- It counts indexed fields only. A filter over a field that is not indexed finds nothing, without an error, so each answer says
+  that no row is no proof. Run `--check-templates FILE --run` first: it names each field that is not indexed.
+- An excluding filter (`"not": true`) counts only events that hold the field. A step without a completion code is
+  left out of a count of failed steps; the check says how many such events the example's window has.
+- `no_indexed_value` in a row: the index holds no value of that field for those events.
+- To try it: write one beside an ordinary template that counts the same, and run the check with `--compare`.
+- No gain has been measured. Nothing changes without such a template.
+
+To go back, remove the templates with a `tstats` object: the release before this one refuses to start with them.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 The built-in SMF 30 searches show the job number
+
+- To turn it on, add one name to `TOOL_RESEARCH_SPLUNK_SMF30` and deploy: `job_number=<field>`, the Splunk field that
+  holds SMF30JNM, the JES job identifier.
+- The steps of a job and the failed steps then show a `job_number` column, so a failed run and its rerun can be told
+  apart. The search for jobs that ran a program keeps one row per job and adds `different_job_numbers` and `last_job_number`.
+- A record without a number shows `unknown`. Numbers are reused: a run is the job name, the number and the time
+  together, and the model reads that before the rows ([contract](team-tools.md#splunk-job-numbers)).
+- Without the name nothing changes and nothing is refused. The check command, run in the gateway pod, says that it is missing.
+- To try it: ask for the failed steps of a job that was rerun, and look for two numbers. If every row shows `unknown`,
+  the field name is wrong.
+
+To go back, remove the name before deploying the release before this one: it refuses a name it does not know.
+
+## 2026-12-22 Tool research keeps its answer when a search fails, and waits its turn at a full source
+
+- **A follow-up search of the manuals that fails no longer ends the answer.** The reads beside it are kept,
+  the ledger says "the search failed", and the answer is written from what was found. It is not tried again
+  in that answer; when nothing else is left to do, the last line says "a follow-up search of the manuals failed". When the first search of a question fails, the question still fails as before.
+- **A Splunk or GitLab call over the gateway's limit of calls at once waits for a free slot** instead of
+  being refused at once, for at most half of its own time. Users of Open WebUI and the agent take turns, and a
+  user whose many reads fill the queue gives up the newest of them to a user who has none. The
+  limits themselves and the calls per minute are unchanged. An answer can take longer where a read was
+  refused before ([limits](team-tools.md)).
+- A call whose user has left no longer holds its place in the GitLab gateway. A Splunk search that is
+  already running holds it until it has ended.
+- **A Splunk, GitLab or gateway address that does not answer fails in about five seconds** (ten when it accepts the
+  connection and stalls later), not after the whole time of the call. It now reads "Splunk is unavailable", "GitLab is
+  unavailable" or "the Splunk gateway call failed" ("the GitLab gateway call failed") where it read "timed out"; in
+  Open WebUI's own tools "the backend is unavailable" where it read "the backend did not answer in time". The turn's log line marks reads made while
+  a source looked dead (`would_skip`, [turn record](agent.md#turn-record)); no read is skipped.
+- **A z/OS host that does not answer is reported as "the z/OS bridge timed out"**, in ordinary answers too. At the
+  shipped limits it mostly read "the z/OS bridge call failed", which now means that the bridge itself could
+  not be reached or answered with an error. Nothing is asked of z/OS that was not asked before.
+- `TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 4 (before: 1 to 2; default 2). To use 3 or 4, look at the
+  search quota of the shared Splunk user first ([deploy](deploy.md#splunk-searches-per-turn)), set the key and run
+  `airgap:deploy`. To have the searches of one step run together, set `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` too.
+- `TOOL_RESEARCH_SPLUNK_IN_FLIGHT` and `TOOL_RESEARCH_GITLAB_IN_FLIGHT` work as before. They no longer have to
+  keep the pods together under the gateway's limit, because the gateway lets a call wait.
+- The agent and the two gateways come from one image and are deployed together. With an older one beside a newer
+  one, calls work as before without the stated time, but a short call that waits ends as timed out, not as busy.
+- To go back, set the key to 1 or 2 first, because the release before refuses 3 and 4. Then
+  follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Splunk searches are asked again when Splunk is full, and the log says where the time went
+
+- **A Splunk search that Splunk did not take is asked again** by the Splunk gateway: when the connection was
+  refused, Splunk said at once that it was overloaded, or its limit of searches at once was reached. Up to three more
+  tries with growing random pauses, inside the time the search has anyway. A search that timed out or may have run is
+  never repeated, and an address that does not answer still costs about five seconds. z/OS and GitLab reads are not repeated ([Splunk gateway](team-tools.md#splunk-gateway)).
+- The gateway's log line of a failed call names the reason in one word (`cause`), for example
+  `search_quota` or `disk_quota`. The texts users read are unchanged.
+- **The turn's log line splits the time of each live read** into waiting, connection and logon, the source's work and
+  transfer, with Splunk's own run time when its server returns it ([turn record](agent.md#turn-record)). One command
+  sums it up per source ([deploy](deploy.md#source-call-times)).
+- To try it: ask a question that needs a Splunk search, then run that command.
+- **More searches at once, when Splunk allows them.** A site that has written `limits.max_concurrent_total` in
+  the Splunk gateway's configuration now sets the agent's own limit with it, up or down; before, the agent stayed at 3. **If
+  the key is there already, check it before the upgrade.** Without it, 3 and 3 stay. To raise it, look up
+  `srchJobsQuota` of the token user's role first and raise `rate_per_minute_total` too
+  ([Splunk side](deploy.md#splunk-gateway-deploy)).
+- There is no new key. The agent, the gateways and the bridge can be of different releases: the times are then
+  missing, nothing else. To go back, follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 Ingest refuses to delete from the collection that serves
+
+- A publish run with `--retire-doc` (`INGEST_RETIRE_DOCS`) reads the Qdrant aliases once more before it
+  removes the approved documents from the new collection. If that collection is an alias, or an alias
+  points at it, the run stops with a message that ends in `nothing was removed`. A build whose
+  settings do not name its own new collection, or name the served one, stops with `nothing was deleted`.
+- No known run did this; the checks are there so that a later mistake cannot. Nothing to do or set.
+  If you ever see either message, keep the log and do not delete anything by hand.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 OpenObserve keeps 14 days, and has a dashboard of the models' performance
+
+- **After this upgrade OpenObserve deletes traces and metrics older than 14 days, for good.** Until now nothing
+  set a limit and it kept them for 3650 days. The first deletion runs within about an hour of the deploy.
+- **To keep more, set `OPENOBSERVE_RETENTION_DAYS` in `airgap.env` before you deploy** (3 to 3650;
+  `OPENOBSERVE_RETENTION_DAYS=3650` keeps what you have). Then watch the volume `openobserve-data`: when it is full,
+  records are lost without an error ([retention](observability.md#openobserve-retention)).
+- With the bundled OpenObserve on, `airgap:deploy` now loads the dashboard "Model performance": speed, failures,
+  tokens, window use and citation check per model, tool times, and the request ids of the failed and slowest turns
+  ([dashboard](observability.md#model-performance-dashboard)). Each deploy replaces it, so make your changes in
+  a copy with another title. If the load fails, the deploy still succeeds and prints the command that repeats it,
+  `sh scripts/airgap/dashboard.sh`; a load that hangs is stopped.
+- The deploy prints one line with the days in force: `OpenObserve keeps traces and metrics for 14 days
+  (OPENOBSERVE_RETENTION_DAYS); older data is deleted`.
+- The `turn_calls` log line has three more fields, `model_id`, `settings_digest` and `context_window`; the turn's
+  root span has the model id, the settings digest and the result of the citation check, and each model call's
+  span the model's configured name and window ([turn record](agent.md#turn-record)). No question, answer or user is recorded.
+- With an external collector there is no dashboard and no limit from us, but the log line and the spans it receives
+  have the new values too: model id and name, settings digest, window and result of the citation check. With tracing off
+  only the log line changes. In both cases `OPENOBSERVE_RETENTION_DAYS` is refused: leave it out.
+
+To go back, follow [going back](install_and_ops.md#going-back): the alias first, then the release before. If you set `OPENOBSERVE_RETENTION_DAYS` in `airgap.env`, take it out: the
+release before does not know the key, warns about it and sets no limit. What was deleted stays deleted, and the
+dashboard stays until you delete it.
+
+## 2026-12-23 A cut or failed read is never proof that something does not exist
+
+- **The answer model is now told of each live read that brought nothing** (not found, refused, busy, timed out,
+  failed), in the words of the list the user sees, and that it proves nothing. Before, only the user saw it. This
+  holds for the one z/OS read of an ordinary question too.
+- The models are told not to say "none", "all" or a number from a cut z/OS read, Splunk search or GitLab read, and the
+  planner to ask for a narrower read when it needs the rest ([outcomes](agent.md#source-result)).
+- **A z/OS or GitLab job log that was shortened now says so**: `outcome: truncated. Only part of the text was used.`
+  It read `complete` before, so expect the word more often; the text read is the same. The response's `observations` state it too.
+- **A cut Splunk result now says that more rows may have matched, or that part of a row is missing.** It said that more
+  rows matched, also when only a field was shortened or the rows just reached the cap.
+- A member list whose directory held unreadable lines says that members may be missing. One shown with every member no
+  longer reads `truncated` because a full prompt cut its closing line.
+- **The planning prompt and tool lines change: run the [tool qualification](eval.md#tool-research-qualification)
+  again for each model**, once for this release. Earlier changes in it ask for the same run.
+- The added words take some 30 to 160 tokens of an answer prompt for a cut or a failed read, so a long read in a small
+  window can lose a few lines more. The effect on answers has not been measured.
+- To try it: ask an ordinary question that names a data set that does not exist. The answer should not say that something
+  is missing at the site because of that read.
+- There is no key. A question that reads no source, with tool research off, sends the same prompt as before. To go back,
+  follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
+
+## 2026-12-23 Word search keeps NOT and IF, and finds "data set" and "dataset" alike
+
+This changes the words stored for the word search (BM25), so it takes effect with the rebuild of the index that
+this release needs anyway. It embeds nothing again, moves no chunk id and has no key.
+
+- **Words of JCL, REXX and commands.** `IF`, `THEN`, `WHILE`, `UNTIL`, `AND`, `OR`, `NOT`, `NO`, `ON`, `OFF`,
+  `ALL`, `ANY` and `HAVING` written in capitals are now search words. Before, the word search dropped them, so a
+  pasted line such as `IF (S1.RC = 0 AND NOT ABEND) THEN` lost its operators. In small letters they are still
+  dropped as filler. `DO`, `WHEN` and `WHERE` are still dropped in every spelling.
+- **"data set" and "dataset"** (also "data-set" and the plurals) find each other.
+- **A Hebrew letter written against a name** (`בPARMLIB`) no longer hides the name from the word search.
+- To try it on the rebuilt index: search once for "dataset" and once for "data set" with the same other words,
+  and paste one line of JCL that holds `IF` and `NOT`.
+- An agent of this release does not answer from an index built before it, and an earlier agent does not
+  answer from the new index ([the words](ingest.md#bm25-words)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 The selection call can pick excerpts for each thing a question needs, by key
+
+With the key unset, requests, prompts, answers and response keys do not change. One recorded value
+does: the settings digest on answers' log lines and feedback records is a new one, as with any
+release that adds a counted setting ([agent](agent.md#settings-digest)).
+- `ANSWER_SELECT_BY_NEED_ENABLED` (new, measured, default false): the candidate-selection call lists what
+  the question needs and the excerpts for each need. Every need gets its best excerpt before any gets its
+  second. When two needs or more each have an excerpt of their own, the question is answered from what was
+  picked, filled only to 8 excerpts, never more than `ANSWER_HIT_LIMIT`; every other question is packed as
+  before, also one whose second need found nothing. It is still one call at the
+  lowest effort, and no ingest run is needed ([agent](agent.md#selection-by-need)).
+- With the key set, a turn whose selection reply could be read carries `select_needs` and
+  `select_needs_empty` in its terminal response. A client that rejects unknown response keys must
+  accept them first.
+- The maintainer approved the new instructions to the model on 2026-12-23.
+- To try it: set it in a development deployment, re-run `airgap:validate` and `airgap:deploy`, and ask the
+  questions of the [test page](deploy.md#selection-by-need), which says what each count should be and when
+  to keep the key on. With a models file set it there, per model (`evidence.select_by_need`):
+  in `airgap.env` it is then refused. `SITE_EVAL_ARMS` may set it.
+- To go back: remove the line, or the model's field, and re-run `airgap:deploy`. Before going back to an
+  earlier release, take it out of the models file and out of `SITE_EVAL_ARMS`: that release refuses it there.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 A manual is cited under the number and release on its cover
+
+- **The document number is the one the cover states.** Before, it was the number the first pages repeat most, so some
+  manuals were cited under the number of the edition they replace. A manual whose cover states no single number, a file
+  named by its form number and a document without any number keep the id they had.
+- **The release a manual is shown with is its own, or none.** Before, it was the first release the first pages name, often
+  that of a required product. Now two places in the manual must state it. The folder layout and `--version` still win.
+- This needs the rebuild with `--reingest` that this release asks for. With `INGEST_DENSE_REUSE=reuse` only the manuals whose
+  number changed are embedded again for it: the release is stored beside the embedded text, which keeps the old value.
+- **The rebuild can stop at its start with `revision collision`:** two files have the same number on their covers. The message
+  names both, nothing was embedded or written, and the served documents stay as they are. If they are copies of one manual, remove
+  the file whose old number goes away and set `INGEST_RETIRE_DOCS=<that old number>` for this rebuild; without it the build
+  refuses at its end when both were served until now. If they
+  are two editions or volumes, rename each file so that its name starts with its own form number. Then run it again.
+- A question that gives an old number with its edition (`-00`) no longer finds that manual by number; the number without the
+  edition finds every edition. Your own evaluation rows that expect an old number need the new one.
+- A search limited to a `version` no longer returns a manual without a confirmed release. The `vendor/product/version`
+  folders set it, **but do not move a file before or during this rebuild**: the build would embed everything and then
+  refuse to finish (`representation migration incomplete`). After the switch, for each such manual: take the file out
+  and run an ingest with `INGEST_RETIRE_DOCS=<its document id>`; clear that key, put the file into its folder and run an
+  ordinary ingest. Only that manual is embedded, and it is not found between the two runs. Moving it in one step is
+  refused (`unmarked residue detected`). Release 2.5 written as `2.5`,
+  `V2R5` or `Version 2 Release 5` is one release.
+- To drop the old number, only run the rebuild: it replaces the manual. `--retire-doc` with the old number is refused
+  at the start (`still present in the walked corpus`) while the manual's file is in the folder.
+- The edition line is stored too; nothing shows it yet. The page number printed on the page is stored for the citations
+  (the entry on printed pages below).
+
+There is no key. To go back, serve the generation before the rebuild with the release before. Nothing is removed from the extension surface.
+
+## 2026-12-23 A heading that holds no text of its own can be found, by key
+
+Many chapters have a title and no text, only topics below it. No passage is such a chapter, so a question in the
+words of its title often missed it. The rebuild that this release needs anyway now also stores the words of these
+headings, on the first passage below each ([ingest](ingest.md#heading-entries)).
+
+- **Off by default.** `RETRIEVE_HEADING_ENTRIES_ENABLED` (measured, default false). While it is off, nothing reads
+  the new words, and a search gives the results it would give without them.
+- With `true`, a question that matches such a heading finds the first passage below it, cited as itself. The
+  heading is never shown, cited or sent to the model. A search makes the same number of requests and no
+  model call ([retrieval](retrieval.md#heading-entries)).
+- **What it costs, also while off:** a second word index on every Qdrant replica. These are estimates, not measured.
+  On disk: about 2 KB for a passage of 100 different words, 2 GB for a million of them; during the rebuild both
+  generations exist, so check the free space first ([storage](deploy.md#sizing-note)). In memory: during the rebuild, until
+  the new generation's index is built, 1.2 to 2.4 GB more for a million such passages ([memory](deploy.md#publish-memory)).
+  No passage is embedded for it and no point is added. The rebuild takes a little longer; how much has not been measured.
+- To try it: after the rebuild, set the key to `true` and deploy, then ask for a chapter by its title. To compare
+  it on your own questions first, list `RETRIEVE_HEADING_ENTRIES_ENABLED:true` in `SITE_EVAL_ARMS`. Write some
+  of the questions by hand in the words of chapter titles: generated questions are made from a passage's text, so
+  they hardly show what this key does.
+- To go back, take the key out and deploy. No rebuild is needed for that. Before going back to an earlier release,
+  take it out of `SITE_EVAL_ARMS` too: that release refuses it there.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 A citation names the printed page and the PDF page
+
+A manual's printed page numbers often start after the cover and the contents, so the page a citation named was not the
+number on the page.
+
+- **What a reader sees:** `p. 25 (PDF page 47)` in place of `p. PDF 47`, or of `p. 47` where 47 was only the PDF page. Look
+  for 25 on the page, or go to page 47 in the PDF viewer. A passage over two pages reads `p. 25–26 (PDF page 47–48)`. The
+  source list, the search results and the excerpts the model reads use the same text.
+- **Nothing changes** where the two numbers are the same, where the printed number could not be read with certainty
+  ([when it is stored](ingest.md#printed-page)), and where the PDF itself names its pages as printed (`p. 1-17`).
+- It needs the rebuild that this release asks for. Until then citations read as before.
+- Saved answers, feedback and exports keep the text they were stored with. When the model writes a citation with
+  only one of the two pages, it still counts as that passage's citation, and the full text is shown. It does not count
+  when another passage it was given, under the same heading, could be meant too.
+- A client that reads the page out of the citation text must accept the new form. The page fields of a result are unchanged.
+
+There is no key. To go back, follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
 Nothing is removed from the extension surface.

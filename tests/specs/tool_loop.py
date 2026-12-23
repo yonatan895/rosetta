@@ -71,9 +71,10 @@ STOPS: dict[str, tuple[str, bool]] = {
     "screen_too_long": ("reply", True),
     "duplicate_query": ("reply", True),
     "no_new_hits": ("made", True),
+    "search_failed": ("top", True),
 }
 # With the site key, one step that made no call for one of these reasons is followed by another
-# planning call; a trap among a step's refusals, a withdrawn fruitless search and a failed
+# planning call; a trap among a step's refusals, a withdrawn search and a failed
 # planning call end the loop as before.
 REPLANNED = frozenset({"malformed_reply", "unknown_tool", "invalid_arguments", "path_with_space",
                        "repeated_action", "duplicate_query", "screen_unsearchable", "screen_too_long",
@@ -107,6 +108,7 @@ class Config:
     fits: bool = True  # the planning prompt fits the model window
     clock: bool = False  # replies and reads that outlast the stage's time are in the alphabet
     replan: bool = False  # the site key: plan again once after a step that made no call
+    failing: bool = False  # searches that fail are in the alphabet
     sensitivity: str = ""  # a guard left out on purpose (tests only)
 
     @property
@@ -123,7 +125,7 @@ class State:
     asked_g: int = 0
     searches: int = 0  # follow-up queries 1..n were searched (0 is the user's own)
     added: int = 0
-    fruitless: bool = False  # a search added nothing and was withdrawn (unseeded turns)
+    withdrawn: str | None = None  # why the search is over: it failed, or added nothing (unseeded turns)
     last: tuple[str, ...] = ()  # the tools the last step called
     late: bool = False  # the stage's time is spent
     strike: bool = False  # the step before made no call and the loop planned again
@@ -146,8 +148,8 @@ def ceiling(cfg: Config, s: State, tool: str, ahead: dict[str, int] | None = Non
     """The ceiling that leaves `tool` no further call, None while it may be called."""
     ahead = ahead or {}
     if SOURCE[tool] == "manuals":
-        if s.fruitless:
-            return "no_new_hits"
+        if s.withdrawn is not None:
+            return s.withdrawn
         if s.searches + ahead.get("manuals", 0) >= cfg.max_searches:
             return "search_limit"
         return "packed_cap" if cfg.room - s.added <= 0 else None
@@ -256,9 +258,12 @@ def step(cfg: Config, s: State, reply: tuple) -> tuple[State, Effect]:
         if item[0] == "search":
             room = cfg.room - s.added
             new = min(1 if item[2] == "fresh" else 0, max(0, room))
+            # A failed search ends no turn and is not asked again: the search is withdrawn.
+            failed = item[2] == "failed"
             # No room left by a search named before it is the cap, not a search without news.
-            no_new = no_new or (room > 0 and new == 0)
-            s = replace(s, searches=s.searches + 1, added=s.added + new)
+            no_new = no_new or (room > 0 and new == 0 and not failed)
+            s = replace(s, searches=s.searches + 1, added=s.added + new,
+                        withdrawn="search_failed" if failed else s.withdrawn)
             searches.append((item[1], new))
         else:
             _, tool, target, slow = item
@@ -274,7 +279,7 @@ def step(cfg: Config, s: State, reply: tuple) -> tuple[State, Effect]:
         sources_left = any(ceiling(cfg, s, tool) is None for tool in cfg.tools if SOURCE[tool] != "manuals")
         if not cfg.unseeded or not sources_left:
             return replace(s, stop="no_new_hits"), effect
-        s = replace(s, fruitless=True)
+        s = replace(s, withdrawn=s.withdrawn or "no_new_hits")
     return settle(cfg, s), effect
 
 
@@ -307,6 +312,8 @@ def _items(cfg: Config, s: State, before: tuple = (), *, small: bool = False) ->
             yield ("search", fresh - 1, "fresh")  # a follow-up query again
         yield ("search", fresh, "fresh")
         yield ("search", fresh, "stale")
+        if cfg.failing:
+            yield ("search", fresh, "failed")
         if not small or cfg.replan:
             yield ("search-trap",)
 
@@ -446,6 +453,9 @@ CONFIGS: dict[str, Config] = {cfg.name: cfg for cfg in (
     Config("two-calls-reach-two-ceilings", tools=(Z, S), per_step=2, max_steps=2, most_zos=1,
            max_searches=1, room=3),
     Config("three-reads-in-one-reply", tools=(Z,), per_step=3, max_steps=1),
+    Config("a-search-fails", tools=(S, Z), first="no_hits", unseeded_key=True, per_step=2, max_steps=2,
+           max_searches=3, room=2, failing=True),
+    Config("a-failed-search-is-asked-again", tools=(Z, S), replan=True, most_zos=1, room=1, failing=True),
 )}
 
 WITNESSES: dict[str, tuple[str, ...]] = {
@@ -476,4 +486,6 @@ WITNESSES: dict[str, tuple[str, ...]] = {
     "nothing-to-offer-search-first": ("packed_cap",),
     "two-calls-reach-two-ceilings": ("search_limit", "source_call_limit", "step_limit"),
     "three-reads-in-one-reply": ("step_limit", "unknown_tool"),
+    "a-search-fails": ("search_failed", "no_new_hits", "step_limit", "model_done"),
+    "a-failed-search-is-asked-again": ("search_failed", "source_call_limit", "step_limit"),
 }

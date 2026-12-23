@@ -131,8 +131,8 @@ class _Timeline:
                 continue
             out.append(
                 {
-                    "attributes": {k: span.attributes[k] for k in sorted(span.attributes)
-                                   if k not in _CLOCK_ATTRIBUTES},
+                    "attributes": {k: "D" if k == "rag.settings_digest" else span.attributes[k]
+                                   for k in sorted(span.attributes) if k not in _CLOCK_ATTRIBUTES},
                     "status": span.status.status_code.name,
                     "status_description": span.status.description,
                     "events": [[e.name, dict(e.attributes or {})] for e in span.events],

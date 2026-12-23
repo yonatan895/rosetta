@@ -69,6 +69,11 @@ class Report:
                 f"{self.seconds:.2f} s; violations: {bad}; witnesses missed: {sorted(self.missed) or 'none'}")
 
 
+class Disagreement(BaseException):
+    """The real code did something the model does not allow. A BaseException so a
+    product `except Exception` cannot turn it into an ordinary refusal."""
+
+
 class StateBoundExceeded(RuntimeError):
     """The spec reached more states than its bound: tighten the configuration."""
 

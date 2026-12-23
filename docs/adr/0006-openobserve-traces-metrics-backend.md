@@ -64,6 +64,11 @@
     volume and a required site-side alert on the
     platform's kubelet volume metrics for `openobserve-data`
     ([deploy](../deploy.md#trace-backend)).
+- **Amendment, 2026-12-22 (maintainer):** the 14-day target is now set: the chart gives
+  `ZO_COMPACT_DATA_RETENTION_DAYS=14` (`OPENOBSERVE_RETENTION_DAYS`). Until then nothing set it and the
+  product's default of 3650 days applied. The deploy also loads one dashboard of numbers, ids and
+  closed words ([observability](../observability.md#model-performance-dashboard)), through an agent pod:
+  no Route, no wider policy, and no question or answer text.
 - **Required configuration (the supported deployment must set all of these):**
   - `ZO_TELEMETRY=false`, `ZO_MODEL_PRICING_ENABLED=false` and
     `ZO_MMDB_DISABLE_DOWNLOAD=true`. With `ZO_TELEMETRY=false` alone, the default

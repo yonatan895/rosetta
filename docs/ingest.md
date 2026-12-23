@@ -126,14 +126,26 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
 
 `doc_id` precedence:
 1. `FILENAME_DOCNO_RE` on `stem.upper()` — the filename wins.
-2. Most-frequent `DOCNO_RE` match in the first 4 pages (or fewer for short
+2. The number the cover states: the only `DOCNO_RE` number on the first page,
+   on a line of its own. One without an edition (`SC99-0002`) takes the full form
+   of the same number when the first 4 pages give it.
+3. Without one (no number there, several, or one inside a sentence), the
+   most frequent `DOCNO_RE` match in the first 4 pages (or fewer for short
    docs).
-3. Fallback: `path.stem`.
+4. Fallback: `path.stem`.
+
+Rule 2 is there because an edition notice names the edition it replaces: by
+frequency alone the older number, equal in count and lower in sort order,
+won, and the manual was cited under it. Two files whose covers state one
+number are refused while the run is planned, before any document is parsed
+or embedded, with both file names
+([collisions](#identity-contract-and-proof-boundaries)); `--dry-run`
+plans the same way and writes nothing.
 
 - `FILENAME_DOCNO_RE` is anchored with a trailing guard and is deliberately
   **not** `regexes.DOCNO_RE`: sharing the pattern would churn UUID5 point
   ids.
-- `_doc_id_from_text` breaks equal-count ties with `max` over the
+- `_doc_id_from_pages` breaks equal-count ties with `max` over the
   **sorted** set of matches. The sort is load-bearing: `PYTHONHASHSEED`
   differs per spawn worker, so an unsorted tie-break flips `doc_id` between
   runs (found on a real z/OS corpus — DCF books carry several form numbers
@@ -143,11 +155,29 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   a generic version returns `(None, "X.Y")`; title prefers the PDF metadata
   title, then the first non-identifier line of the first 10 lines, then
   `doc_id`, then `"Untitled"`.
+- <a id="document-release"></a>**Release and edition.** The version read from
+  the text is the first the first 4 pages name, often that of a required
+  product. It stays the label that the embedded header and `source_rev`
+  hold, so correcting a release moves no vector and no point id; what
+  is stored as `version` for readers and filters is `extract_release`.
+  `V2R5`, `Version 2 Release 5` and `2.5` are one release. The pointed form is easily a
+  section, a date or another product's level, so it counts only after `Version` or `Release`, beside the
+  product (`z/OS 3.1`, `3.1 of z/OS`, not `requires z/OS 2.4` or `2.4 or later`), or as the cover's one line that is only such a
+  number.
+  It takes a release only when two of three places state it (the edition
+  notice, "This edition applies to ...", the cover and the metadata title),
+  none states another as often, the cover does not state a different one, and,
+  when the product was read from the text too, the pages state it as a release
+  of that product. Otherwise the document has none: a wrong release is worse than
+  none. A version from the command line or the folder layout is stored as it is
+  and the text is not asked. `edition` is the one line of the first 4 pages
+  that is an edition and nothing else ("Ninth edition (July 2013)"), as printed.
+  A document that states none of this is ingested as before.
 - Final precedence for product/version/title:
   CLI > path layout (when not `unknown`/`""`) > text detection >
   `unknown`/`None`. Vendor: CLI > `detect_vendor` below the corpus root >
-  `"unknown"`; the layout's vendor segment is not used. `parse_pdf` is the
-  one place that resolves it, for the build workers and for publication's
+  `"unknown"`; the layout's vendor segment is not used. `parse_open_pdf`
+  (which `parse_pdf` calls) is the one place that resolves it, for the build workers and for publication's
   retirement check alike (the build path used to match markers
   against the absolute path while publication took the layout's vendor, so
   the two could compute different source revisions). Both paths reach it
@@ -190,7 +220,8 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   written: ingest does not judge a `, p.` or doc number inside a title or
   label; the citation builder owns that refusal ([retrieval](retrieval.md)).
 - `sanitize_page_text` drops CSI sequences, C0 controls, bidi marks, and
-  zero-width chars **in that order**, preserving `\t` and `\n`, then spells
+  zero-width chars **in that order**, preserving `\t` and `\n` (a form feed or
+  vertical tab between two words becomes a space, so they stay two words), then spells
   the typographic ligatures U+FB00–FB06 out as letters (`ﬁ` → `fi`) so
   typed queries match, then drops the tag block U+E0000-E007F (invisible, and
   able to spell text no reader sees); all other printable bytes (including JCL padding,
@@ -228,7 +259,8 @@ What is stored is the file's text in the order it was written (logical order,
 in any script). The reader changes five things and nothing else:
 
 1. **Extract-time sanitising, the PDF path's own** (`sanitize_page_text`):
-   terminal escape sequences, C0 controls except tab and line ends, DEL, the
+   terminal escape sequences, C0 controls except tab and line ends (a form feed
+   or vertical tab between two words becomes a space), DEL, the
    bidirectional embedding, override and isolate controls (U+202A-202E,
    U+2066-2069), zero-width characters (U+200B-200D) and every U+FEFF
    (a leading byte-order mark and the same character anywhere else in the
@@ -685,14 +717,16 @@ documents).
 - An entry range (the page's first and last entry around a bullet) is stripped
   at either edge, even above a footer folio: codes (`805 • 806`, `AC8 • AFB`),
   families with a lowercase placeholder (`0BB • 0Cx`) and message IDs
-  (`ICH408I • ICH409I`, `U901 • U902`). Tokens are case-sensitive hex, or
-  letters then a digit, so `Yes • No` stays. In the footer it counts as the
+  (`ICH408I • ICH409I`, `U901 • U902`, `$HASP458 • $HASP460`). Tokens are
+  case-sensitive hex, or letters then a digit (a `$` may lead), so `Yes • No` stays. In the footer it counts as the
   page's folio. Message manuals print it as a header, which the one-folio
   rule below used to keep on most pages.
-- A page has one folio: a number in the top edge is stripped only when the
-  bottom edge carries no folio, so an entry code line that starts a page
-  survives under a footer folio. Known limit: a manual with header folios
-  only, and a code line at the bottom edge, still loses that line.
+- A page has one folio: the number nearest the page's bottom end within the
+  bottom edge, else, when that edge carries no folio, the number nearest the
+  top. Every other bare number in the edge lines is content, so a table's last
+  values and an entry code line that starts a page survive. Known limits: a
+  manual with header folios only still loses a number in its bottom edge, and a page
+  that prints two folios keeps the inner one.
 - `strip_page` keeps blank lines, drops edge chrome or page-number lines, and
   strips newlines only (not spaces) from the joined result.
 
@@ -730,10 +764,42 @@ for citations and filters.
   the input (same pages → same sections and ordinals).
 - Front matter: the limit is `max(2, int(0.15 * page_count))`. Always-skipped
   sections (notices, trademarks, reader comments, bibliography, copyright,
-  index) skip at any position; contents/figures/tables/summary-of-changes
+  index: the whole title, alone or after an appendix or chapter number) skip at any position; contents/figures/tables/summary-of-changes
   skip only at or before the limit — a mid-book same-named section is kept
   by design. A skipped heading drops pages only before the first kept
-  entry, where no kept section can absorb them, and only inside the limit.
+  entry, where no kept section can absorb them, and only inside the limit;
+  after it the section before absorbs them.
+- Not stored of a PDF's text: running heads, feet and page numbers (section 3),
+  the skipped front-matter pages above, and a book's printed index. For the
+  index every condition must hold, and in doubt the text is stored:
+  - the outline has a heading `Index` (or one that rule skips and that ends in
+    `index`) with at least three letter headings (one letter, `Numerics`,
+    `Numbers`, `Symbols`, `Special characters`) right below it;
+  - the page prints the title directly above the first letter heading, once. A
+    column head `Index` in a table is not that line. When no such line is found,
+    that page stays whole with the section before it and the index starts on the
+    next page;
+  - at least a fifth of a page's lines name pages (`7`, `9, 12`, `xi`, `3-14`,
+    `alloc, 7`) or point to another entry (`See ...`). A page after the one of
+    the last letter heading must also begin with that letter and follow a page
+    of the index.
+
+  What is left out runs from the title line to the end of the last line that
+  names pages. All other text up to the next kept heading is stored under the
+  index's own heading path: notices, comment forms, an appendix without a
+  bookmark, on the index's last page (from the first sentence, or after more
+  than ten lines without a page) as well as on the pages after it. When a later
+  heading's title is printed above the index's, the page stays whole under that
+  heading. A document without an outline, an outline without the letter headings
+  and every text document keep their index text. Still lost is short text that
+  reads as index lines itself: a list of numbers without a sentence on the
+  index's last page, or a page of them that begins with the last letter.
+  Ingest logs one line per document with such pages,
+  `{"doc_id", "action": "index_pages_left_out", "pages", "first_page", "last_page"}`:
+  the number of PDF pages with text left out, all or part of it, and the first
+  and last of them, never the text. The run's `done` line has the total over
+  the documents it parsed, `index_pages_left_out`; carried and skipped documents
+  are not parsed and not counted.
 - Pages before the first kept entry: every page there that is
   not under a named skip heading inside the front-matter limit is chunked
   under the document title. That covers un-bookmarked covers, a partial or
@@ -757,18 +823,31 @@ for citations and filters.
   title line — the first line, after the previous cut, that equals the
   bookmark title or starts with it followed by a space (whitespace-collapsed,
   case-insensitive) — so each entry gets its own sub-page section, heading
-  path and citation. Only a bookmark whose title occurs once in the outline
+  path and citation. On a page without such a line, the place where
+  consecutive whole lines are together exactly the title counts (a long title
+  wraps), when it is the only such place and its first line has 20 characters
+  or more: the cells of a table heading are shorter. Only a bookmark whose title occurs once in the outline
   cuts: message, command and macro names are entries, while recurring
   subsection titles ("Restrictions", "Syntax", "Examples") stay with the
-  entry before them (cutting on them made tiny, byte-identical chunks). The
-  first piece starts at the page top. A piece folds
+  entry before them (cutting on them made tiny, byte-identical chunks). A piece folds
   into the next entry when that entry is deeper (the parent-intro
   rule above), when it holds only its own title line, or never splits at
   all when any later title line is missing or out of order, or when two
   pieces would share a heading path (one chunk key). Without page text
   (`outline_sections(parsed)`), sections stay page-granular. Every byte of
-  the shared page lands in exactly one piece. Measured on all 452 corpus
-  PDFs: message chunks titled by the single message they define
+  the shared page lands in exactly one piece. The text above the first title
+  is the end of the section before it and stays in that section, which then
+  ends on this page, so a message's last lines are not stored and cited
+  under the next message. When a title skipped by name is printed above that
+  first title, the section before ends at the skipped one, and the text under
+  it stays with this page's first piece, unless that is a book's index. The
+  title must stand alone on its line or lines (an identifier's line may go on
+  after it). The page keeps its text whole from the top when the title is not
+  found, when the title is only the page's last line (the running foot repeats
+  it), when lines above it read as the title too, when the pages before it are
+  skipped, or when the section before it has the heading path of a piece of
+  this page (one chunk key). The cut between entries, measured on all 452 corpus
+  PDFs when it was introduced: message chunks titled by the single message they define
   10/976 → 3,919/5,027, duplicate-text excess 276 → 274, chunks +19%, no
   content lines lost, no chunk-key collisions.
 - Code regions (`detect_code_region`): JCL-dominant at 0.6 on left-stripped
@@ -945,7 +1024,15 @@ for citations and filters.
   first rule starts after page 0 makes PyMuPDF's `get_label()` raise
   `IndexError` on the earlier pages; extraction treats those labels as absent
   (`ibm_pdf._page_label`) instead of failing the document; labels are one
-  bounded, sanitized line (§2). A rule prefix
+  bounded, sanitized line (§2). <a id="printed-page"></a>`printed_page` is the number
+  the pages themselves print, in the same single or range form, stored beside the label
+  and the PDF pages and never in their place: many PDFs label every page with its PDF number.
+  `chrome.printed_page_numbers` reads it before chrome stripping: a number of up to 4 digits
+  that starts or ends an edge line and lies as far from the page's place in the file as on at
+  least half of the document's pages (and at least 5). A page that does not show its own
+  number has none, a chunk has one only when all its pages do, and a document with two such
+  countings, roman folios or folios like `2-14` has none. A citation names it beside the PDF page
+  where the two differ ([both pages](retrieval.md#both-pages)). A rule prefix
   written as a PDF hex string comes back verbatim (`<FEFF0033002D>1`) and is
   decoded to the printed label (`3-1`): UTF-16BE after the `FEFF`
   byte-order mark, or an even-length string that decodes to printable ASCII.
@@ -975,18 +1062,49 @@ for citations and filters.
   not ingested at all: ingest's file-name rule refuses a one-part name, which
   cannot be a document id. When both exist, the chunk's
   own outline leaf applies, else the file-name title. A file name is never cut
-  (a longer one is refused). Nothing else counts, as its owner stored it: a
+  (a longer one is refused). No other name counts, as its owner stored it: a
   parent heading, a PDF's title, a Markdown title taken from its first
   heading, and a page's lead line that stands in for a heading in a PDF
   without an outline add nothing, and neither does a title cut at the
   200-character title bound (`ParsedDoc.toc_cut`, set where the title is
-  bounded), so a cut never stores half a range or a truncated identifier. Every
-  identifier a chunk stores is therefore in its text or is the one identifier
-  its own outline leaf, or else its text document's file name, names. The patterns are the shared ones
+  bounded), so a cut never stores half a range or a truncated identifier. A
+  chunk whose text continues an entry also carries that entry's identifier
+  (next bullet). Every identifier a chunk stores is therefore in its text, or
+  is the one identifier its own outline leaf, or else its text document's file
+  name, names, or is that of the entry its text continues. The patterns are the shared ones
   ([retrieval Appendix A](retrieval.md#appendix-a--identifier-patterns)), with
   a Hebrew letter also ending a word, so an identifier written straight after a Hebrew
-  letter (`בIEASYS00`) is read. Text, chunk ids, ordinals and `chunk_type` do
-  not depend on the lists; `system_codes` are read from the text alone.
+  letter (`בIEASYS00`) is read. Text, chunk ids, ordinals, embedding inputs
+  and `chunk_type` do not depend on the lists.
+- Running entries (`entries.py`): a manual prints an entry's identifier once,
+  on its first line, and the parts that say what to do may start in a later
+  chunk, on another page or under the next page's heading. Such a chunk stores
+  the message id (`message_ids`) or completion code (`system_codes`) of the
+  entry running where its own new text starts; an overlap with the chunk before
+  continues nothing. A message entry starts at a line that begins with a message
+  id and is followed within 20 lines by the entry's opening label (`Explanation:`,
+  or `Reason:` in a document that uses that one more), in a section that lists at least
+  two of them and says what to do for one (a command's examples do not), or at
+  an outline title that names exactly one message id. A
+  completion-code entry starts at a code line directly followed by
+  `Explanation:` in a code section whose heading names abends, wait states or
+  completion, system or user codes; the members of a family (`0C4` in `0Cx`)
+  start at their own line and end at the family's next label. A reason code with an
+  explanation of its own (two or eight digits, or in a table headed `Code` and
+  `Explanation:`) stays part of the entry. An entry runs only in a PDF with an outline;
+  in a text document or without an outline nothing says where a list of entries ends.
+  An entry ends where the next begins, at any outline title, and wherever the
+  text may no longer be its own: a second opening label under a first line the
+  patterns do not read, a label that opens entries in other books (`Meaning:`, `Cause:`) or any
+  Hebrew label, the same advice label a second time, a line shaped like an identifier of any
+  family that no wording shows to be a cross-reference, any code line in a section of
+  completion codes, a line standing alone that reads as a heading, a page whose outline title is not
+  found on it, and a skipped page. Where the next entry's own first line or title does not close it, it
+  counts only up to its last label; where one does, only up to a line after that label that may be a heading
+  or another entry's first line. Beyond, no identifier is stored: a missing one costs a filter match, a wrong
+  one answers about another message. Entries whose labels carry no colon run
+  only under an outline title that names them, and of two identifiers that head
+  one entry on separate lines the last one runs.
 
 Contract tests: `tests/test_chunk_ibm_shape.py` (outline, detectors,
 splitters, section max), `tests/test_embed_budget.py`.
@@ -1001,7 +1119,8 @@ forbidden. Precedence is message > syntax > table > narrative.
   `MESSAGE_SCAN_LINES = 6` non-blank lines (1-2 explanation
   lines may sit above the id card). The pattern covers the `MSG_RE`
   families — classic `XXXnnnY`, CICS `DFH` cards, IMS `DFS` codes with
-  optional severity, 4-letter prefixes — but stays line-anchored, so a bare
+  optional severity, 4-letter prefixes; not the `IAT`, `CCN` and `HASP` ids
+  without one — but stays line-anchored, so a bare
   mid-line mention never flips a chunk. Widening it further changes
   `chunk_type` distribution — needs an eval, not a cleanup.
 - `syntax`: `"::="` anywhere, or ≥2 box-drawing lines, or ≥2 syntax-marker
@@ -1154,7 +1273,25 @@ encode documents; retrieval encodes queries only with `dense_query` and
   default cache). `sparse` is FastEmbed's BM25 document encoder
   (term-frequency saturation, length normalization); `sparse_query` is its
   query encoder (each distinct term at weight 1; Qdrant applies IDF), so a
-  repeated query term is not weighted like a document's.
+  repeated query term is not weighted like a document's. Weights and lengths
+  are the library's defaults (k 1.2, b 0.75, average length 256).
+- <a id="bm25-words"></a>**The words BM25 reads.** Both encoders get their text through
+  `embed_text.bm25_text`, for stored chunks and for questions alike. The encoder
+  lower-cases, splits at everything but letters, digits and the underscore, drops
+  English filler words and cuts word endings. Three things are changed before it:
+  - `IF`, `THEN`, `WHILE`, `UNTIL`, `AND`, `OR`, `NOT`, `NO`, `ON`, `OFF`, `ALL`,
+    `ANY` and `HAVING` written in capitals are kept as terms of their own (they are
+    operators and conditions in JCL, REXX and commands); in small letters they are
+    dropped as filler. `DO`, `WHEN` and `WHERE` are dropped in both, because a
+    question typed in capitals holds them as filler;
+  - "data set" (also with a hyphen or a line end, and in the plural) and "dataset" each
+    gain the other spelling;
+  - a Hebrew letter that touches a Latin letter or a digit is parted from it, so
+    `בPARMLIB` holds the term `PARMLIB`.
+  The dense leg, the stored `text` and hash mode are not touched, so a change here embeds
+  nothing again and moves no chunk id. The function is under the rules version: the
+  contract's `extraction_rules` field refuses an index made with other words
+  (`sparse_model` and `sparse_weights_revision` do not name them).
 - Timeouts: embed calls 60s (`embed_timeout_s`); ingest-side Qdrant calls
   use a 120s timeout vs 30s on the query side — split because the call
   shapes differ.
@@ -1170,7 +1307,7 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
 
 - Dense: cosine, on-disk, HNSW `m=16 ef_construct=128`, INT8 scalar
   quantization (`quantile=0.99`, `always_ram`) by default; sparse BM25 leg with IDF and
-  an on-disk index; on-disk payloads. `dense_quantization` (site tunable
+  an on-disk index, and a [second word vector](#heading-entries) configured alike; on-disk payloads. `dense_quantization` (site tunable
   `DENSE_QUANTIZATION`) selects `turboquant_bits4` instead for a data collection this
   release creates (`ensure_collection`, the staging clone); control collections keep
   INT8. `dense_quantization_form` reads a collection's form back from the server
@@ -1178,7 +1315,7 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   [dense quantization](deploy.md#dense-quantization).
 - Payload indexes are created **before** load — including on pre-existing
   collections: keywords `vendor, product, version, doc_id, chunk_type,
-  message_ids, members, system_codes, sha256, source_rev` plus integer `page_start`. An unindexed
+  message_ids, members, system_codes, sha256, source_rev, access_label` plus integer `page_start`. An unindexed
   filter becomes a scan.
 - <a id="dotted-name-phrase-index"></a>With `INGEST_TEXT_PHRASE_INDEX_ENABLED=true` (`ingest_text_phrase_index_enabled`, default
   off) the same step adds a full-text index on `text` (`qdrant_io.TEXT_PHRASE_INDEX`: word
@@ -1205,12 +1342,17 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   ([interrupted copy](#interrupted-copy)).
 - `ensure_collection` verifies the stored dim against settings on both the
   named-vector and single-vector schemas, raising `DimMismatchError`.
-- Point payload (19 fields + optional `context`): `vendor, product, version,
+- Point payload (20 fields + optional `context`, `embedded_version`, `edition` and `printed_page`): `vendor, product, version,
   doc_id, source_rev, title, heading_path, page_label, page_start, page_end,
-  chunk_type, message_ids, members, system_codes, sha256, rules_v, text,
+  chunk_type, message_ids, members, system_codes, sha256, rules_v, access_label, text,
   dense_input_sha256, reading_position` (points written
   without `page_end` read as single-page); `context` only when present — never
-  indexed, observability only. Structured chunks (code/table/SYSIN) add an
+  indexed, observability only. `embedded_version` is there when the stored `version`
+  differs from the version in the embedded header ([release](#document-release)), empty when that
+  header has none; whoever rebuilds the embedded string from a payload reads it through
+  `embed_text.embedded_version` ([dense reuse](#dense-reuse)'s guard does). `edition` (§2) and
+  `printed_page` (§4) are there when they were read. None of the three is indexed
+  or embedded, and only `printed_page` is shown, in citations. Structured chunks (code/table/SYSIN) add an
   optional `units` list of `[start, end, kind]` atomic/prose spans over the
   stripped text for prompt packing — additive and unindexed;
   prose chunks omit the key, so their payloads are byte-identical to before.
@@ -1229,9 +1371,38 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   its line is in the block (§2). Every chunk of a text document carries `text_kind`
   (`markdown` or `plain_text`); no PDF's does. Point id = `chunk_id` (UUID5 over the
   revision-keyed chunk key); vectors
-  `{dense, bm25}`; upserts loop `batch_size` (default 128, bounds 16–256)
+  `{dense, bm25, bm25_headings}`; upserts loop `batch_size` (default 128, bounds 16–256)
   with `wait=True`; idempotent by UUID5, no app-level retry — client
   timeouts bound the calls.
+- <a id="heading-entries"></a>**Heading entries: the second word vector `bm25_headings`.** A
+  heading that holds no text of its own (a chapter title with only topics below it) is on no
+  passage by itself: only the heading paths below it repeat its words, among the words of their
+  own text. Such a heading gets an entry of words alone: the manual's header line, its title and
+  the heading path, weighted by BM25 as a passage without a body would be
+  (`embed_text.heading_entry_input`), with no embedding and no model call.
+  - **Stored on a passage, never as a point.** Every passage stores its words a second time as
+    `bm25_headings`, with the weights of `bm25`. Only the first passage below such a heading, in
+    reading order, differs: there each word takes the larger of its two weights
+    (`embed_text.stronger_words`; when several such headings open on one passage, the deepest,
+    whose path holds the others). The entry's words are all words of that passage, so none is added.
+  - **What follows.** An entry has no id, no payload and no `chunk_type`, so no count, scroll,
+    read by id, facet, label, catalogue or export can return one, whatever the key says, and
+    point ids, expected counts and completion digests are those of the passages. Replacing,
+    deleting, resuming, copying and restoring a document handle its entries because they are
+    part of its points. The content seal covers every named vector, this one included; dense reuse
+    takes the `dense` vector alone and the word vectors are computed again.
+  - **Other searches keep their scores.** The pinned server takes the document count and the
+    document frequencies of a word from the index of the vector a request names, so a second vector
+    cannot move a `bm25` score. Entries as points in `bm25` would: each adds a document and
+    raises the frequency of its words. A collection of their own would leave the scores alone too,
+    but needs its own seal, alias switch, snapshot and disposal.
+  - **Read** by the search only with `RETRIEVE_HEADING_ENTRIES_ENABLED`
+    ([retrieval](retrieval.md#heading-entries)); without the key nothing reads the vector.
+  - **Cost:** a second copy of the word vector and its on-disk index, about 16 to 20 bytes for each
+    different word of a passage, so some 2 KB for one of 100 words, on every replica; the parse worker
+    computes the entries' weights. A segment still being written holds its word indexes in memory.
+  - **Collections.** Control collections are configured with the vector and leave it empty. A rules
+    change (§9), so an index without it is of an earlier rules version.
 - <a id="dense-input-digest"></a>`dense_input_sha256`: the SHA-256 (64 lower-case
   hex) of the UTF-8 bytes of the string the dense leg embedded for that point
   (`embed_text.dense_embed_input`: header, title, heading path, the contextual prefix
@@ -1264,6 +1435,43 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   follow its own new chunk count. The field and `dense_input_sha256` are one rules-version
   change, approved by the maintainer as one: an ordinary ingest of a generation built before
   it is refused until `--reingest` rebuilds it, and a site re-embeds once for both.
+- <a id="access-labels"></a>`access_label`: one label per document, on every chunk
+  (`ingest/access_labels.py`). **It protects nothing: no search, answer, page read or listing looks
+  at it, and every user reads every document. Restricted documents stay out of the corpus.** It is
+  stored now so that a later release can limit documents per group without another rebuild.
+  - **Source.** `access-labels.conf` in the corpus root, UTF-8: a `[label]` line (1 to 32 of
+    `a-z`, `0-9` and `-`), then one folder per line, relative to the root; `#` starts a comment
+    line. The deepest listed folder above a document decides. A document under no listed folder has
+    `everyone`, which may also be written as a label to open a folder inside a listed one. The file
+    is never ingested, and no operator key names it.
+  - **Refused before any write** (`access_labels_refused`, with the line): a folder that is not in
+    the corpus in exactly that spelling, or is a link, absolute or has `..`; a folder with no
+    document below it at any depth (a document that a deeper line takes counts, a file this run does
+    not ingest does not), since its documents moved away and would become `everyone`; a label of another
+    form; a label or a folder written twice; a folder before the first label; a file that is a link
+    or not UTF-8; identical files under two labels (they are one document).
+  - **Not caught.** A misspelt label is a label, and a folder nobody listed is `everyone`. Every
+    run, a dry run too, logs `action: access_labels` with the documents of every label of the file,
+    0 included: read it. The line holds label names and counts, never a document's name or text. A
+    dry run with `--limit` counts its prefix and does not check for folders without documents.
+  - **Missing file.** Without the file every document is `everyone`. When the serving generation
+    holds any other label the run refuses instead, `--reingest` too; an empty file says that no
+    document has a label.
+  - **A changed label is not a changed document.** The label is no input of a chunk id, the embedded
+    text, a completion digest, the manifest or the generation fingerprint. A steady run asks live
+    one question per label; when a walked document differs it builds a carried generation ("What a
+    publish run builds", step 4): live is copied, nothing is parsed or embedded, and live is never
+    relabelled in place, since its seal covers the payload. It needs room for one more generation.
+  - **One writer.** `payload.point_payload` stores `everyone`; the stage `access_labels`, after the
+    last document write and before the seal, sets every other label, one document per request, and
+    ends only when no walked document differs. Carried, resumed and new documents take the same
+    step. A candidate sealed before the file changed switches with the labels it has, logs
+    `"result": "outdated"` before the switch, and the next run builds the new ones. A run that only
+    finishes a switch an earlier run made (it ends `already_live`) logs the same with `live` when the
+    file changed in between, and the next ordinary run builds the new labels.
+  - **A missing field** means a point written before it, never "open": a later filter must refuse it.
+  - Tests: `tests/test_ingest_access_labels.py`, and the access label tests of
+    `tests/test_ingest_publish.py`.
 - Pair-length contract: `chunks` and `vectors` must align
   exactly — a mismatch raises instead of zip-truncating.
 - Bulk point copies (`clone_collection`: the staging data clone and the
@@ -1556,9 +1764,9 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   Written only after every batch is acknowledged and the stored points
   verify (count + per-point sha/rules/revision + recomputed digests);
   refreshes invalidate the revision's markers before deleting points, so a
-  failed refresh leaves no valid completion and retries safely. Every other
-  revision a refresh deletes (its lineage revisions, swept residue) loses its
-  markers with its points, under whichever `doc_id` recorded them
+  failed refresh leaves no valid completion and retries safely. This revision and every
+  other one a refresh deletes (its lineage revisions, swept residue) lose their
+  markers with their points, under whichever `doc_id` recorded them
   (`delete_revision_completions`): no zero-point marker is left. Zero-chunk
   docs are an explicit `empty` outcome — never published, never skippable.
 - Downstream consumers: `doc_id/product/version/vendor/chunk_type/
@@ -1637,14 +1845,14 @@ thread pool.
    outcome, **carry** (see the alias-publication item below):
    the document is neither parsed nor embedded, and its marker is copied
    to the staging only after the cloned points verify.
-  Extraction rules version (`rules_v`) is a 16-hex SHA-256 over the 10 modules that
+  Extraction rules version (`rules_v`) is a 16-hex SHA-256 over the 11 modules that
   produce the payload and the embedded string (`regexes.py`, `ingest/ibm_pdf.py`,
-  `ingest/chrome.py`, `ingest/chunk.py`, `ingest/classify.py`, `ingest/walk.py`
-  (source labels), `ingest/identity.py` (revision keys), `ingest/payload.py` (the
+  `ingest/chrome.py`, `ingest/chunk.py`, `ingest/entries.py` (the entry a chunk
+  continues), `ingest/classify.py`, `ingest/walk.py` (source labels), `ingest/identity.py` (revision keys), `ingest/payload.py` (the
   stored field mapping), `ingest/text_doc.py` (the text-document reader) and
   `ingest/embed_text.py` (the string each chunk embeds: header, title, heading path,
   optional context, body; which leg takes the context; the stored digest of the
-  dense string)). The set is
+  dense string; the words the BM25 encoder reads)). The set is
   closed under package imports: `tests/test_rules_version.py` fails if a rule module
   imports one outside it, or if any field is stored other than through
   `payload.point_payload`. Any edit to these files, comments included, changes
@@ -1804,7 +2012,10 @@ thread pool.
   markers under the old `doc_id` before the upsert, so the
   ordinary rerun cuts over. Committed coexisting revisions are left alone —
   replacing one needs its lineage, otherwise the write
-  would be the overwrite bug. A revision is committed when one of its
+  would be the overwrite bug. The walked revision itself is replaced under every
+  `doc_id` it is stored under: other extraction rules can read another number from the
+  same bytes, and what was left under the earlier one would refuse the migration
+  commit after every document was embedded. A revision is committed when one of its
   markers bound to this collection, or to the live generation the staging
   was cloned from, verifies against the stored points. A marker
   bound to any other collection never certifies. The staging clone
@@ -1976,7 +2187,9 @@ thread pool.
    cutover until the operator either restores the file or names an explicit
    approved removal (`--retire-doc DOCID[@SOURCEREV]`, repeatable, planned
    under the target lock against the freshest approved inventory and applied
-   to staging with revision-scoped deletes before verification; the explicit
+   to staging with revision-scoped deletes before verification (the aliases are
+   read once first, and a target that is an alias or that an alias points at is
+   refused with nothing removed); the explicit
    `--authorize-from-catalog` flag additionally accepts revisions the live
    build published and committed, see the lost-inventory recovery above). Approved
    history without a source revision is unsupported legacy data and refuses
@@ -1984,8 +2197,8 @@ thread pool.
    document, or build into a new collection). Retiring revision A (`--retire-doc DOCID@SOURCEREV`)
    preserves sibling revision B across planning, walked-document conflict
    checks, migration commit exclusions, deletion, and residue audits.
-   Retired document revisions that reappear in the walk (or whole documents
-   reappearing when retired wholesale) in the run that retires them, and unknown
+   Retired document revisions that reappear in the walk, also under another document id read
+   from the same bytes (or whole documents reappearing when retired wholesale) in the run that retires them, and unknown
    retirement names or unapproved revisions, fail closed before any mutation. In a
    later ordinary run without the retirement, a returning file is an ordinary
    addition and is served again. The removal deletes points from a clone of live:
@@ -2385,7 +2598,8 @@ thread pool.
      ([dense reuse](#dense-reuse-take)). `dense_quantization` decides only the form that staging
      is created in, so an upgrade with the key set builds once, in the key's form.
   4. A live generation of these inputs: a real `--reingest` or retirements build a repair
-     generation; otherwise a known live form that differs from `dense_quantization` builds a
+     generation; otherwise a known live form that differs from `dense_quantization`, or a walked
+     document whose [access label](#access-labels) differs, builds a
      generation by clone and carry; otherwise live is re-certified read-only.
 
   A key build started while `--reingest` is spent is unforced (clone and carry, nothing
@@ -3044,6 +3258,7 @@ monotonic wall seconds rounded to the millisecond.
 | `documents` | Parses, embeds and writes every queued document | See `worker_seconds` and `stream_seconds` | `INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`, `EMBED_REQUEST_MAX_INPUTS`, `EMBED_REQUEST_MAX_CHARS`, `CONTEXTUAL_EMBED_ENABLED`, `INGEST_DENSE_REUSE`, `INGEST_DIRECT_WRITES` |
 | `migration` | A new representation contract: proves every point belongs to a verified document, then commits | Points (payload, no vectors) | — |
 | `retire` | Applies approved removals | Points removed | `INGEST_RETIRE_DOCS` |
+| `access_labels` | Sets the [access label](#access-labels) of the documents whose stored one differs; `relabelled` counts them | Chunks of those documents | — |
 | `index_build` | Turns the new data collection's optimizers back on and waits until every peer reports it green ([deferred optimizers](#deferred-optimizers)); absent when no run turned them off | Points per shard: the server builds every index at once | `INGEST_DEFER_OPTIMIZERS` |
 | `gates` | Distribution and placement checks (cluster state, no point data) | Peers asked | — |
 | `verify` | Payload pass (or the migration's, reused) and every walked document verified | Points (payload, no vectors) | — |

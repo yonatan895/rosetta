@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 import httpx2
 from opentelemetry import propagate
 
+from rosetta.agent.turn_record import note_parts
 from rosetta.config import new_http_client
 from rosetta.logs import error_type
 
@@ -112,6 +113,9 @@ class HttpZoweMCP:
             data = resp.json()
         except ZoweMCPError:
             raise
+        except httpx2.ReadTimeout as exc:
+            # The request was sent and no answer came in time: the bridge's own word for it.
+            raise ZoweMCPError(*_BRIDGE_ERROR_MAP["timeout"]) from exc
         except (httpx2.HTTPStatusError, httpx2.RequestError, ValueError) as exc:
             raise ZoweMCPError("upstream_error", "live state request failed") from exc
         if not isinstance(data, dict) or "result" not in data:
@@ -145,6 +149,7 @@ class HttpZoweMCP:
             {"jsonrpc": "2.0", "id": next(self._ids), "method": "tools/call", "params": params},
             timeout_s,
         )
+        note_parts(result)
         if not isinstance(result, dict) or not isinstance(result.get("content"), list):
             raise ZoweMCPError("upstream_error", "live state request failed")
         if result.get("isError"):

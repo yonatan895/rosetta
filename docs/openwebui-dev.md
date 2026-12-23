@@ -259,14 +259,14 @@ proxy images come from the bundle through `airgap:load`. It follows the
   saved message shows the Pipe's status for each of those steps in order (either of the two
   sequences above, never a mix), all on show long before the first model token, then one
   closing status, and the whole cited answer after the paced time. Then the negative, both ways: the
-  same question with the lane's second marker makes the planner write a query the stand-in
-  embedder refuses (503), so the model-written search fails after the response started.
-  `paced-agent-tool-failed`: the steps up to that search, one error frame with the fixed
+  same question with the lane's second marker is refused by the stand-in embedder (503), so the
+  first retrieval fails after the response started.
+  `paced-agent-tool-failed`: that search's step, one error frame with the fixed
   `upstream_error` / `retrieval failed`, then `[DONE]`. `paced-owui-tool-failed`: the Pipe's
   fixed text as the whole message and `Request failed` as the closing status. `paced-tool-audit`:
-  the agent's audit lines show each tool turn's search once, so nothing was sent twice. A read
-  that fails at the bridge is not this negative: the agent states it in the ledger and still
-  answers ([contract](agent.md#tool-directed-research)).
+  the agent's audit lines show each answered turn's search once and none for a failed turn, so
+  no answered turn was sent twice. A model-written search or a read that fails is not this
+  negative: the agent states it in the ledger and still answers ([contract](agent.md#tool-directed-research)).
 
   **Planning pacing.** A marked turn's planning call is answered after `MOCK_PACED_PLAN_MS`
   (2 s) with a strict planning reply, not paced like the answer: at the answer's 240 s it would

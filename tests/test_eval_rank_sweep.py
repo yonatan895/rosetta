@@ -161,7 +161,9 @@ def test_a_dotted_name_search_that_timed_out_once_is_ordered_as_one_that_did_not
 
     sweep = _sweep(Slow(store), Reranker(), [], settings=settings)
     first = next(iter(settings))
-    real = search(Store(store), HashEmbedder(), COLLECTION, text, limit=16, settings=settings[first])[0]
+    # A busy runner can miss 100 ms in the comparison too: it gets the longest limit.
+    patient = settings[first].model_copy(update={"retrieve_name_phrase_timeout_ms": 10000})
+    real = search(Store(store), HashEmbedder(), COLLECTION, text, limit=16, settings=patient)[0]
     assert sweep.order(text, first, 16)[0] == [h.chunk_id for h in real]
 
 

@@ -154,7 +154,8 @@ def create_instruments(meter: Meter | None = None) -> Instruments:
         ),
         feedback_records=meter.create_counter(
             "rag.feedback.records",
-            description="Answer records sent to the feedback store, by outcome",
+            description=("Answer records for the feedback store, by outcome (unstated: a chat turn not sent, "
+                         "because nothing said whether its chat is temporary)"),
             unit="1",
         ),
         # No unit: the exporter would name a gauge of unit "1" a ratio. The digest is a label
@@ -237,7 +238,7 @@ def record_admission_rejected(endpoint: str, reason: str) -> None:
 
 
 # Feedback labels come from the store's bounded vocabularies, never text or ids.
-FEEDBACK_RECORD_OUTCOMES = ("recorded", "duplicate", "dropped", "failed")
+FEEDBACK_RECORD_OUTCOMES = ("recorded", "duplicate", "dropped", "failed", "unstated")
 
 
 def record_feedback_rating(

@@ -77,15 +77,61 @@ def test_vllm_embedder_encodes_queries_and_documents_with_their_own_bm25_encoder
     monkeypatch.setattr(embed_mod, "_bm25_model", lambda name, cache_dir: FakeBm25())
     embedder = embed_mod.VllmEmbedder(Settings(embed_mode="vllm", _env_file=None))
 
-    assert embedder.sparse(["IEFBR14 abend IEFBR14 abend code"]) == [([7, 9], [1.899, 1.67])]
-    queries = embedder.sparse_query(["IEFBR14 abend IEFBR14 abend code"])
+    assert embedder.sparse(["IEFBR14 abend IEFBR14 abend IF NOT"]) == [([7, 9], [1.899, 1.67])]
+    queries = embedder.sparse_query(["IEFBR14 abend IEFBR14 abend IF NOT"])
     assert queries == [([7, 9], [1.0, 1.0])]
     assert all(type(v) is float for _, values in queries for v in values)
     assert calls == [
-        ("embed", ["IEFBR14 abend IEFBR14 abend code"]),
-        ("query_embed", ["IEFBR14 abend IEFBR14 abend code"]),
+        ("embed", ["IEFBR14 abend IEFBR14 abend IF_ NOT_"]),  # one word rule on both sides
+        ("query_embed", ["IEFBR14 abend IEFBR14 abend IF_ NOT_"]),
     ]
     assert embedder.sparse_query([]) == [] and len(calls) == 2
+
+
+def test_a_headings_words_are_prepared_like_the_words_of_the_passage_that_carries_them(monkeypatch):
+    """The entry of a heading without text goes to the BM25 encoder through the same word rule as the
+    passage, so the passage's two word vectors hold the same words, prepared ones included."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from rosetta.ingest import embed as embed_mod
+    from rosetta.ingest.chunk import Chunk
+
+    read: list[str] = []
+
+    class FakeBm25:
+        def embed(self, texts):
+            for text in texts:
+                read.append(text)
+                words = sorted({sum(ord(c) << i for i, c in enumerate(word)) for word in text.split()})
+                yield SimpleNamespace(indices=np.array(words), values=np.array([1 / len(words)] * len(words)))
+
+    monkeypatch.setattr(embed_mod, "_bm25_model", lambda name, cache_dir: FakeBm25())
+    embedder = embed_mod.VllmEmbedder(Settings(embed_mode="vllm", _env_file=None))
+    monkeypatch.setattr(embedder, "dense", lambda texts: [[1.0] for _ in texts])
+    chunk = Chunk(chunk_id="c1", doc_id="SITE-1", heading_path="IF a data set is NOT found > Weekly", page_start=1,
+                  page_label="", chunk_type="narrative", text="body", message_ids=[], members=[], ordinal=0)
+    vectors = embed_mod.embed_batch([chunk], "z/OS", None, "Guide", embedder)
+    [lifted] = embed_mod.with_heading_words([chunk], vectors, "z/OS", None, "Guide", embedder)
+    heading = "z/OS SITE-1\nGuide\nIF_ a data set dataset  is NOT_ found"
+    assert read == [f"{heading} > Weekly\nbody", heading]
+    own, stored = vectors[0][1], lifted.heading_words
+    assert stored is not None and set(stored[0]) == set(own[0]) and max(stored[1]) > max(own[1])
+
+
+def test_bm25_text_makes_the_words_the_encoder_would_drop_or_never_match():
+    from rosetta.ingest.embed_text import bm25_text
+
+    read = {
+        "//S2 IF (S1.RC = 0 AND NOT ABEND) THEN": "//S2 IF_ (S1.RC = 0 AND_ NOT_ ABEND) THEN_",
+        "If the step ends, do not go on. NOT_FOUND ANDROID": "If the step ends, do not go on. NOT_FOUND ANDROID",
+        "a data set, Data-Sets": "a data set dataset , Data-Sets dataset ",
+        "one dataset; DATASETS": "one dataset data set ; DATASETS data set ",
+        "metadata set, data setting, data_set, data, set": "metadata set, data setting, data_set, data, set",
+        "בPARMLIB של IEASYS00ו": "ב PARMLIB של IEASYS00 ו",
+    }
+    assert {text: bm25_text(text) for text in read} == read
 
 
 def test_hash_sparse_query_matches_sparse_so_hash_baselines_hold():

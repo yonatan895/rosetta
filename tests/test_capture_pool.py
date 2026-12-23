@@ -182,12 +182,17 @@ def test_capture_query_depth_records_deeper_never_shallower():
 
 
 def test_capture_query_floor_is_the_shells_retrieve_prefetch_limit(monkeypatch):
-    # The capture reads the key from its own shell: a pool captured for a deeper prefetch holds it.
+    # The capture reads the keys from its own shell: a pool captured for a deeper prefetch, or from the
+    # word vector with the headings' words, says so.
     monkeypatch.setenv("RETRIEVE_PREFETCH_LIMIT", "64")
     point = _cpoint("p1", "D1", "1", "narrative")
-    fake = FakeQdrant(dense=[point], sparse=[point])
-    record = capture_query(fake, FakeEmbedder(), "mainframe_manuals", "sizing lookaside", _settings(), depth=1)
-    assert ({req.limit for req in fake.batch_requests}, record["_meta"]["depth"]) == ({64}, 64)
+    for enabled, vector in (("false", "bm25"), ("true", "bm25_headings")):
+        monkeypatch.setenv("RETRIEVE_HEADING_ENTRIES_ENABLED", enabled)
+        fake = FakeQdrant(dense=[point], sparse=[point])
+        record = capture_query(fake, FakeEmbedder(), "mainframe_manuals", "sizing lookaside", _settings(), depth=1)
+        assert ({req.limit for req in fake.batch_requests}, record["_meta"]["depth"]) == ({64}, 64)
+        assert [req.using for req in fake.batch_requests] == ["dense", vector]
+        assert record["_meta"]["heading_entries"] is (enabled == "true")
 
 
 def test_capture_query_ce_scores_stop_at_ce_depth_per_leg():

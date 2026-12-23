@@ -189,8 +189,9 @@ source read for this record.
    - **NetworkPolicies** need no annotation if A9 holds: inside one sync Argo
      CD then applies NetworkPolicy before workloads, as Helm does today. The
      Kind lane asserts it (D11). If A9 fails, the chart gains a sync-wave
-     annotation on its NetworkPolicies. Qdrant has no NetworkPolicy today; that is
-     unchanged.
+     annotation on its NetworkPolicies. Qdrant had no NetworkPolicy at
+     this record's date; since 2026-12-22 the application release renders one that
+     selects the Qdrant pods, so `mfr-app` carries it.
    - *App-of-apps rejected for the pilot:* Argo CD would read the children,
      and so the pin (D6), from a fork branch, so a merge in the fork, not
      the bastion's checks against the verified bundle, would move the

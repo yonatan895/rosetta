@@ -101,7 +101,7 @@ complete its answer-context integration; see the workload status table below.
 | `bm25-weights` | Baked in images | — | FastEmbed `Qdrant/bm25`; no runtime download |
 
 - **Storage Constraint:** Qdrant persistent data volume **must** be RWO Block storage (NFS and object storage are refused). Ingest work volume is also RWO Block. The corpus volume may be mounted as read-only NFS or PVC.
-- **Networking:** ClusterIP services only. No public Route to Qdrant. No Route reaches the agent (ADR-0018): its ClusterIP 8080 API port serves in-cluster tools, and users reach the product through the Open WebUI Route. A default-on ingress NetworkPolicy (`AGENT_NETWORK_POLICY`, agent pods only) limits 8080 to the release namespace, monitoring and operator-listed namespaces ([deploy.md](deploy.md#agent-networkpolicy)). Inter-node Qdrant gossip is plaintext on the CNI (`config.cluster.p2p.enable_tls: false` in `values.yaml`) because cluster certificates are not mounted.
+- **Networking:** ClusterIP services only. No public Route to Qdrant. No Route reaches the agent (ADR-0018): its ClusterIP 8080 API port serves in-cluster tools, and users reach the product through the Open WebUI Route. A default-on ingress NetworkPolicy (`AGENT_NETWORK_POLICY`, agent pods only) limits 8080 to the release namespace, monitoring and operator-listed namespaces ([deploy.md](deploy.md#agent-networkpolicy)). The same switch limits the Qdrant ports to their clients and the peer port to the peers ([deploy.md](deploy.md#qdrant-networkpolicy)). Inter-node Qdrant gossip is plaintext on the CNI (`config.cluster.p2p.enable_tls: false` in `values.yaml`) because cluster certificates are not mounted.
 
 ### 3.2 Canonical Deployment Standard Across Environments
 
@@ -262,6 +262,7 @@ src/rosetta/
     chrome.py         # Running header/footer stripping
     chunk.py          # Outline-based chunking, code-atomic regions & UUID5 generation
     classify.py       # Message, syntax, table, narrative classification
+    entries.py        # The message or code entry each chunk's text continues (an extraction-rules module)
     context.py        # Contextual retrieval prefixes (versioned cache)
     identity.py       # Source-revision identity and collision/dedup planning
     representation.py # Stored contract, migration state, reader compatibility
@@ -297,6 +298,8 @@ src/rosetta/
     cites.py          # Citation shape validation & extraction
     metrics.py        # Prometheus counters/gauges (opt-in /metrics)
     live_state.py     # Zowe live-state routing/fetch and the Docs-path observation (ADR-0003, ADR-0012, default-off)
+    source_result.py  # Closed outcomes, completeness and common part of the z/OS, Splunk and GitLab observations
+    gateway_client.py # The one HTTP client of the Splunk and GitLab gateways
     zowe_mcp.py       # Zowe MCP client (read-only tools; mock backend for sim)
     chat_turn.py      # One active-user boundary for chat routes, retrieval and prompts
     chat_topic.py     # Which earlier message a follow-up is about (off by default)

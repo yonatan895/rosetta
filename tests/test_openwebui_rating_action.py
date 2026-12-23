@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RID = "0123456789ab"
 ANSWER = "Reissue the command.\n\n**Citations:**\n- SA22-0000-00 Synthetic Reference, Chapter 2, p. 1-6"
 REFERENCED = ANSWER + f"\n\nAnswer reference: `{RID}`"
+UUID = "3f2f6f0e-6a86-4a55-9c55-0d6f3b1f3a11"
 UPSTREAM_TEXT = "Traceback: secret-token-123 at feedback.internal"
 
 RECORDED = "Thanks, your rating was recorded."
@@ -265,7 +266,8 @@ def test_no_reason_or_answer_text_is_logged(caplog):
 
 def test_pipe_reference_rates_the_recorded_answer_through_the_real_agent(
         monkeypatch, synthetic_pdf, servable_representation_gate):
-    """The rating names exactly the request id of the answer record the agent stored."""
+    """The rating names exactly the request id of the answer record the agent stored; a temporary
+    chat's answer has no record and no reference (ADR-0005)."""
     from rosetta.agent import app as app_mod
     from tests.test_feedback_agent import RecordingFeedback, _client
 
@@ -275,10 +277,13 @@ def test_pipe_reference_rates_the_recorded_answer_through_the_real_agent(
     monkeypatch.setenv("RAG_ANSWER_REFERENCE", "true")
     RecordingFeedback.instances = []
     monkeypatch.setattr(app_mod, "FeedbackClient", RecordingFeedback)
+    sent: list[httpx.Request] = []
     for client in _client(monkeypatch):
         def forward(request: httpx.Request, client: Any = client) -> httpx.Response:
-            resp = client.post(request.url.path, content=request.content,
-                               headers={"content-type": "application/json"})
+            del client.headers["x-rosetta-chat"]  # the Pipe alone says which chat this is
+            sent.append(request)
+            resp = client.post(request.url.path, content=request.content, headers=dict(request.headers))
+            client.headers["x-rosetta-chat"] = "ordinary"
             return httpx.Response(resp.status_code, content=resp.content,
                                   headers={"content-type": resp.headers["content-type"]})
 
@@ -286,14 +291,25 @@ def test_pipe_reference_rates_the_recorded_answer_through_the_real_agent(
         pipe = docs_pipe.Pipe()
         pipe._transport = transport
 
-        async def answer(pipe: Any = pipe) -> str:
+        async def answer(chat_id: str, pipe: Any = pipe) -> str:
             result = await pipe.pipe({"model": "docs", "stream": False, "messages": [
-                {"role": "user", "content": "IEA500I"}]}, __event_emitter__=None)
+                {"role": "user", "content": "IEA500I"}]}, __event_emitter__=None,
+                __metadata__={"chat_id": chat_id})
             assert isinstance(result, str)
             return result
 
-        content = asyncio.run(answer())
         [feedback] = RecordingFeedback.instances
+        # Open WebUI v0.13.4's temporary chat ids, the current form and the older one: the answer
+        # is given, nothing is recorded, the rating makes no call, and the id stays in Open WebUI.
+        for chat_id in (f"temporary:s1:{UUID}", "local:s1"):
+            content = asyncio.run(answer(chat_id))
+            assert "Reissue the command" in content and "Answer reference" not in content
+            _, emitted, _ = run_action(None, "down", _body(content), reply="SYNTHETIC", transport=transport)
+            assert _notices(emitted) == [("error", NOT_RATEABLE)]
+        assert feedback.records == [] and feedback.ratings == [] and len(sent) == 2
+        assert all(b"s1" not in r.content and "s1" not in str(r.headers) for r in sent)
+
+        content = asyncio.run(answer(UUID))
         [record] = feedback.records
         assert content.endswith(f"\n\nAnswer reference: `{record.request_id}`")
         _, emitted, _ = run_action(None, "down", _body(content), reply="SYNTHETIC",

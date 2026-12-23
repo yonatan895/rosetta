@@ -4,7 +4,7 @@
 Runs on the bastion through `oc` and checks the workspace contract (deploy/workspace/contract.json)
 against RBAC, pods, egress policies, runner configuration and, with --probe, live probe pods.
 Exit codes: 0 proven, 1 violation, 2 usage/environment error, inconclusive, or no --probe.
-Run one proof at a time: each run first deletes every run's probe pods and owner ConfigMaps.
+Run one proof at a time: each run first deletes every run's probe pods, listener policy and owner ConfigMaps.
 """
 from __future__ import annotations
 
@@ -35,6 +35,10 @@ CONTRACT_SCHEMA_VERSION = 1
 PROOF_ANNOTATION = "isolation-proof.mainframe-rag.io/run"
 PROBE_NAME_PREFIX = "mfr-proof-"
 OWNER_NAME_PREFIX = "mfr-proof-owner-"
+# The one label the proof adds: only the listener's own ingress policy selects on it.
+LISTENER_LABEL = "isolation-proof.mainframe-rag.io/listener"
+# The release's Qdrant ingress policy admits its ingest pods; no Service selects this label.
+CONTROL_LABELS = {"app": "ingest"}
 # Stripped from copied labels so no controller's selector (e.g. pod-template-hash) adopts the probe.
 CONTROLLER_LABEL_KEYS = frozenset({
     "pod-template-hash",
@@ -196,6 +200,8 @@ RUNNER_DEFAULT_LABEL_KEYS = (
 
 QDRANT_PORTS = (6333, 6334)
 AGENT_PORT = 8080
+LISTENER_CLASS = "prod_listener"
+LISTENER_PORTS = (*QDRANT_PORTS, AGENT_PORT)
 DNS_PROBE_NAME = "kubernetes.default.svc"
 # The API server path the bastion and manager use (ADR-0009 D-3).
 KUBE_SERVICE_CLASS = "api_server"
@@ -255,6 +261,21 @@ for t in json.loads(sys.argv[1]):
         entry["retried"] = retried
     out.append(entry)
 print("MFR-PROBE " + json.dumps(out), flush=True)
+"""
+
+# Accepts and closes on each port; the readiness probe asks the port bound last.
+LISTENER_PROGRAM = r"""
+import selectors, socket, sys
+
+ready = selectors.DefaultSelector()
+for port in sys.argv[1:]:
+    ready.register(socket.create_server(("", int(port))), selectors.EVENT_READ)
+while True:
+    for key, _ in ready.select():
+        try:
+            key.fileobj.accept()[0].close()
+        except OSError:
+            pass
 """
 
 
@@ -1296,7 +1317,7 @@ class Identity:
     namespace: str
     labels: dict[str, str]
     service_account: str | None
-    allowed: frozenset[str] | None  # None: the negative control, expected to reach all
+    allowed: frozenset[str] | None  # None: the control, expected to reach all
 
 
 def runner_default_labels(run_id: str) -> dict[str, str]:
@@ -1325,7 +1346,7 @@ def probe_identities(contract: Contract, live: Mapping[str, dict[str, str]],
             # The manager's own ServiceAccount is never borrowed.
             labels = dict(live.get(role.name, {role.selector[0]: role.selector[1]}))
             out.append(Identity(role.name, role.namespace, labels, None, role.egress))
-    out.append(Identity("control", contract.prod, {}, None, None))
+    out.append(Identity("control", contract.prod, dict(CONTROL_LABELS), None, None))
     return out
 
 
@@ -1341,7 +1362,7 @@ def _host_addresses(cidrs: Iterable[str]) -> tuple[list[str], list[str]]:
 
 
 def probe_targets(kube: Kube, contract: Contract, params: Params, agent_service: str,
-                  extra_hosts: Mapping[str, list[str]], timeout: float,
+                  extra_hosts: Mapping[str, list[str]], listener: str, timeout: float,
                   findings: Findings) -> tuple[list[dict[str, Any]], list[str]]:
     """Probe targets per class, and the CIDRs wider than one host (recorded, not probed).
 
@@ -1371,6 +1392,8 @@ def probe_targets(kube: Kube, contract: Contract, params: Params, agent_service:
                 add("prod_qdrant", "tcp", ip, port)
         if name == agent_service and AGENT_PORT in ports:
             add("prod_agent", "tcp", ip, AGENT_PORT)
+    for port in LISTENER_PORTS:
+        add(LISTENER_CLASS, "tcp", listener, port)
     for cls_name, cls in classes.items():
         if cls.dns:
             add(cls_name, "dns", DNS_PROBE_NAME, None)
@@ -1447,6 +1470,49 @@ def probe_pod(identity: Identity, run_id: str, image: str, targets: list[dict[st
             "spec": spec}
 
 
+def listener_objects(run_id: str, image: str, resources: Mapping[str, str], deadline: int,
+                     owner: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The listener pod, and the policy that opens it (and no other pod) to every source.
+
+    So no ingress rule of the release or the site can explain a block there: only the prober's egress can.
+    """
+    pod = probe_pod(Identity("listener", "", {LISTENER_LABEL: run_id}, None, None), run_id, image, [],
+                    resources, deadline, owner)
+    pod["spec"]["terminationGracePeriodSeconds"] = 1
+    (container,) = pod["spec"]["containers"]
+    container["command"] = ["python3", "-I", "-c", LISTENER_PROGRAM, *map(str, LISTENER_PORTS)]
+    container["readinessProbe"] = {"tcpSocket": {"port": LISTENER_PORTS[-1]}, "periodSeconds": 1}
+    policy = {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+              "metadata": {k: pod["metadata"][k] for k in ("name", "annotations", "ownerReferences")},
+              "spec": {"podSelector": {"matchLabels": {LISTENER_LABEL: run_id}},
+                       "policyTypes": ["Ingress"], "ingress": [{}]}}
+    return pod, policy
+
+
+def listener_address(kube: Kube, name: str, namespace: str) -> str | None:
+    """The listener's pod address while it is Ready; None while it starts; an error once it ended."""
+    status = kube.json(["get", "pod", name, "-n", namespace], "get probe pod").get("status") or {}
+    if status.get("phase") in ("Failed", "Succeeded"):
+        raise ProofError("probe-failed", name)
+    ready = any(c.get("type") == "Ready" and c.get("status") == "True" for c in status.get("conditions") or [])
+    return status.get("podIP") if ready else None
+
+
+def start_listener(kube: Kube, namespace: str, objects: tuple[dict[str, Any], dict[str, Any]],
+                   timeout: float, interval: float) -> tuple[str, str]:
+    """Create the policy, then the pod; return the pod's name and address once it answers."""
+    pod, policy = objects
+    kube.create(policy, namespace, "create listener policy")
+    kube.create(pod, namespace, "create probe pod")
+    name = pod["metadata"]["name"]
+    end = time.monotonic() + timeout
+    while (address := listener_address(kube, name, namespace)) is None:
+        if time.monotonic() >= end:
+            raise ProofError("probe-failed", name)
+        time.sleep(interval)
+    return name, address
+
+
 def wait_for_pod(kube: Kube, name: str, namespace: str, timeout: float, interval: float) -> None:
     end = time.monotonic() + timeout
     while True:
@@ -1504,13 +1570,18 @@ def run_probes(kube: Kube, contract: Contract, params: Params, run_id: str,
     for item in args.probe_host:
         cls, _, host = item.partition("=")
         extra.setdefault(cls, []).append(host)
-    targets, unprobed = probe_targets(kube, contract, params, args.agent_service, extra,
-                            args.probe_connect_timeout, findings)
     resources = {"cpu": args.probe_cpu, "memory": args.probe_memory,
                  "ephemeral-storage": args.probe_ephemeral_storage}
     identities = probe_identities(contract, live, runner_labels)
     owners = {ns: create_owner(kube, ns, run_id)
               for ns in dict.fromkeys(i.namespace for i in identities)}
+    # Its deadline covers its own start and every probe pod's.
+    listener, address = start_listener(
+        kube, contract.prod, listener_objects(run_id, image, resources, int(args.probe_timeout * 3),
+                                              owners[contract.prod]),
+        args.probe_timeout, args.probe_poll)
+    targets, unprobed = probe_targets(kube, contract, params, args.agent_service, extra, address,
+                                      args.probe_connect_timeout, findings)
     pods = []
     for identity in identities:
         pod = probe_pod(identity, run_id, image, targets, resources, int(args.probe_timeout),
@@ -1524,6 +1595,8 @@ def run_probes(kube: Kube, contract: Contract, params: Params, run_id: str,
         wait_for_pod(kube, name, identity.namespace, args.probe_timeout, args.probe_poll)
         outcomes[identity.name], retried[identity.name] = read_probe(
             kube, name, identity.namespace, ids)
+    if listener_address(kube, listener, contract.prod) != address:
+        raise ProofError("probe-failed", listener)
     control = outcomes["control"]
     results = []
     for identity in identities:
@@ -1558,7 +1631,7 @@ def run_probes(kube: Kube, contract: Contract, params: Params, run_id: str,
                      if k in t} for t in targets],
         "cidrs_not_probed": unprobed,
         "optional_classes_unset": optional_classes_unset(contract, params),
-        "control": {"namespace": contract.prod,
+        "control": {"namespace": contract.prod, "labels": dict(CONTROL_LABELS),
                     "results": {t["id"]: control[t["id"]] for t in targets},
                     "retried": sorted(retried["control"])},
         "results": results,
@@ -1568,8 +1641,10 @@ def run_probes(kube: Kube, contract: Contract, params: Params, run_id: str,
 # --------------------------------------------------------------------------- lifecycle
 
 
-# Deletion order: pods, then owners (whose deletion garbage-collects any pod a failed delete left).
-PROOF_OBJECTS = (("pods", "pod", PROBE_NAME_PREFIX), ("configmaps", "configmap", OWNER_NAME_PREFIX))
+# Deletion order: owners last (deleting one garbage-collects whatever a failed delete left).
+PROOF_OBJECTS = (("pods", "pod", PROBE_NAME_PREFIX),
+                 ("networkpolicies", "networkpolicy", PROBE_NAME_PREFIX),
+                 ("configmaps", "configmap", OWNER_NAME_PREFIX))
 
 
 def proof_objects(kube: Kube, resource: str, namespace: str, run_id: str | None) -> list[str]:
@@ -1587,7 +1662,7 @@ def proof_objects(kube: Kube, resource: str, namespace: str, run_id: str | None)
 
 def sweep(kube: Kube, namespaces: Iterable[str],
           run_id: str | None) -> dict[str, dict[str, int]]:
-    """Delete probe pods, then owners, in every namespace; one failure skips nothing else."""
+    """Delete the proof's objects, owners last, in every namespace; one failure skips nothing else."""
     removed: dict[str, dict[str, int]] = {}
     failed: ProofError | None = None
     for ns in namespaces:

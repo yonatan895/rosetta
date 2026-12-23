@@ -88,6 +88,8 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
+     "rag.model_id": "test-reasoning-model",
+     "rag.settings_digest": "D",
      "rag.stream": false,
      "rag.turn_completion_tokens": 0,
      "rag.turn_model_calls": 0,
@@ -129,14 +131,17 @@
      "rag.evidence": 1,
      "rag.has_script": true,
      "rag.hits": 1,
+     "rag.model_id": "test-reasoning-model",
      "rag.query_kind": "identifier",
+     "rag.settings_digest": "D",
      "rag.stream": false,
      "rag.turn_completion_tokens": 25,
      "rag.turn_model_calls": 1,
      "rag.turn_outcome": "ok",
      "rag.turn_prompt_tokens": 10,
      "rag.turn_reasoning_tokens": 5,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "generation_incomplete"
     },
     "ended": true,
     "events": [],
@@ -160,6 +165,8 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
+     "rag.model_id": "test-reasoning-model",
+     "rag.settings_digest": "D",
      "rag.stream": false,
      "rag.turn_completion_tokens": 0,
      "rag.turn_model_calls": 1,
@@ -198,14 +205,17 @@
     "attributes": {
      "http.request_id": "feedfacecafe",
      "rag.hits": 0,
+     "rag.model_id": "test-reasoning-model",
      "rag.query_kind": "identifier",
+     "rag.settings_digest": "D",
      "rag.stream": false,
      "rag.turn_completion_tokens": 0,
      "rag.turn_model_calls": 0,
      "rag.turn_outcome": "ok",
      "rag.turn_prompt_tokens": 0,
      "rag.turn_reasoning_tokens": 0,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "insufficient_evidence"
     },
     "ended": true,
     "events": [],
@@ -233,14 +243,17 @@
      "rag.evidence": 1,
      "rag.has_script": true,
      "rag.hits": 1,
+     "rag.model_id": "test-reasoning-model",
      "rag.query_kind": "identifier",
+     "rag.settings_digest": "D",
      "rag.stream": false,
      "rag.turn_completion_tokens": 25,
      "rag.turn_model_calls": 1,
      "rag.turn_outcome": "ok",
      "rag.turn_prompt_tokens": 10,
      "rag.turn_reasoning_tokens": 5,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "accepted"
     },
     "ended": true,
     "events": [],
@@ -266,13 +279,16 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
+     "rag.model_id": "test-reasoning-model",
+     "rag.settings_digest": "D",
      "rag.stream": true,
      "rag.turn_completion_tokens": 0,
      "rag.turn_model_calls": 0,
      "rag.turn_outcome": "prompt_budget_exceeded",
      "rag.turn_prompt_tokens": 0,
      "rag.turn_reasoning_tokens": 0,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "generation_incomplete"
     },
     "ended": true,
     "events": [
@@ -309,14 +325,17 @@
      "rag.evidence": 1,
      "rag.has_script": true,
      "rag.hits": 1,
+     "rag.model_id": "test-reasoning-model",
      "rag.query_kind": "identifier",
+     "rag.settings_digest": "D",
      "rag.stream": true,
      "rag.turn_completion_tokens": 25,
      "rag.turn_model_calls": 1,
      "rag.turn_outcome": "ok",
      "rag.turn_prompt_tokens": 10,
      "rag.turn_reasoning_tokens": 5,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "generation_incomplete"
     },
     "ended": true,
     "events": [],
@@ -344,14 +363,17 @@
     "attributes": {
      "http.request_id": "feedfacecafe",
      "rag.hits": 0,
+     "rag.model_id": "test-reasoning-model",
      "rag.query_kind": "identifier",
+     "rag.settings_digest": "D",
      "rag.stream": true,
      "rag.turn_completion_tokens": 0,
      "rag.turn_model_calls": 0,
      "rag.turn_outcome": "ok",
      "rag.turn_prompt_tokens": 0,
      "rag.turn_reasoning_tokens": 0,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "insufficient_evidence"
     },
     "ended": true,
     "events": [],
@@ -381,14 +403,17 @@
      "rag.evidence": 1,
      "rag.has_script": true,
      "rag.hits": 1,
+     "rag.model_id": "test-reasoning-model",
      "rag.query_kind": "identifier",
+     "rag.settings_digest": "D",
      "rag.stream": true,
      "rag.turn_completion_tokens": 25,
      "rag.turn_model_calls": 1,
      "rag.turn_outcome": "ok",
      "rag.turn_prompt_tokens": 10,
      "rag.turn_reasoning_tokens": 5,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "accepted"
     },
     "ended": true,
     "events": [],
@@ -414,13 +439,16 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
+     "rag.model_id": "test-reasoning-model",
+     "rag.settings_digest": "D",
      "rag.stream": true,
      "rag.turn_completion_tokens": 0,
      "rag.turn_model_calls": 1,
      "rag.turn_outcome": "upstream_error",
      "rag.turn_prompt_tokens": 0,
      "rag.turn_reasoning_tokens": 0,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "generation_incomplete"
     },
     "ended": true,
     "events": [
@@ -453,13 +481,16 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
+     "rag.model_id": "test-reasoning-model",
+     "rag.settings_digest": "D",
      "rag.stream": true,
      "rag.turn_completion_tokens": 0,
      "rag.turn_model_calls": 1,
      "rag.turn_outcome": "upstream_error",
      "rag.turn_prompt_tokens": 0,
      "rag.turn_reasoning_tokens": 0,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "generation_incomplete"
     },
     "ended": true,
     "events": [
@@ -620,6 +651,8 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
+     "rag.model_id": "test-reasoning-model",
+     "rag.settings_digest": "D",
      "rag.stream": false,
      "rag.turn_completion_tokens": 0,
      "rag.turn_model_calls": 1,
@@ -657,14 +690,17 @@
     "attributes": {
      "http.request_id": "feedfacecafe",
      "rag.hits": 0,
+     "rag.model_id": "test-reasoning-model",
      "rag.query_kind": "identifier",
+     "rag.settings_digest": "D",
      "rag.stream": false,
      "rag.turn_completion_tokens": 0,
      "rag.turn_model_calls": 0,
      "rag.turn_outcome": "ok",
      "rag.turn_prompt_tokens": 0,
      "rag.turn_reasoning_tokens": 0,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "insufficient_evidence"
     },
     "ended": true,
     "events": [],
@@ -687,13 +723,16 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
+     "rag.model_id": "test-reasoning-model",
+     "rag.settings_digest": "D",
      "rag.stream": false,
      "rag.turn_completion_tokens": 25,
      "rag.turn_model_calls": 1,
      "rag.turn_outcome": "ok",
      "rag.turn_prompt_tokens": 10,
      "rag.turn_reasoning_tokens": 5,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "accepted"
     },
     "ended": true,
     "events": [],
@@ -716,13 +755,16 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
+     "rag.model_id": "test-reasoning-model",
+     "rag.settings_digest": "D",
      "rag.stream": true,
      "rag.turn_completion_tokens": 0,
      "rag.turn_model_calls": 0,
      "rag.turn_outcome": "prompt_budget_exceeded",
      "rag.turn_prompt_tokens": 0,
      "rag.turn_reasoning_tokens": 0,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "generation_incomplete"
     },
     "ended": true,
     "events": [
@@ -752,13 +794,16 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
+     "rag.model_id": "test-reasoning-model",
+     "rag.settings_digest": "D",
      "rag.stream": true,
      "rag.turn_completion_tokens": 25,
      "rag.turn_model_calls": 1,
      "rag.turn_outcome": "ok",
      "rag.turn_prompt_tokens": 10,
      "rag.turn_reasoning_tokens": 5,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "generation_incomplete"
     },
     "ended": true,
     "events": [],
@@ -783,14 +828,17 @@
     "attributes": {
      "http.request_id": "feedfacecafe",
      "rag.hits": 0,
+     "rag.model_id": "test-reasoning-model",
      "rag.query_kind": "identifier",
+     "rag.settings_digest": "D",
      "rag.stream": true,
      "rag.turn_completion_tokens": 0,
      "rag.turn_model_calls": 0,
      "rag.turn_outcome": "ok",
      "rag.turn_prompt_tokens": 0,
      "rag.turn_reasoning_tokens": 0,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "insufficient_evidence"
     },
     "ended": true,
     "events": [],
@@ -813,13 +861,16 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
+     "rag.model_id": "test-reasoning-model",
+     "rag.settings_digest": "D",
      "rag.stream": true,
      "rag.turn_completion_tokens": 25,
      "rag.turn_model_calls": 1,
      "rag.turn_outcome": "ok",
      "rag.turn_prompt_tokens": 10,
      "rag.turn_reasoning_tokens": 5,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "accepted"
     },
     "ended": true,
     "events": [],
@@ -872,13 +923,16 @@
    {
     "attributes": {
      "http.request_id": "feedfacecafe",
+     "rag.model_id": "test-reasoning-model",
+     "rag.settings_digest": "D",
      "rag.stream": true,
      "rag.turn_completion_tokens": 0,
      "rag.turn_model_calls": 1,
      "rag.turn_outcome": "upstream_error",
      "rag.turn_prompt_tokens": 0,
      "rag.turn_reasoning_tokens": 0,
-     "rag.turn_tool_calls": 1
+     "rag.turn_tool_calls": 1,
+     "rag.verification_state": "generation_incomplete"
     },
     "ended": true,
     "events": [

@@ -233,12 +233,12 @@ def test_wide_records_keep_their_columns(tmp_path):
 
 
 def test_skipped_names_are_bookmarked_with_a_suffix(tmp_path):
-    members = {"ZZINDEX": macro("ZZINDEX"), "TABLES": macro("TABLES"), "ZZA": macro("ZZA")}
+    members = {"INDEX": macro("INDEX"), "ZZINDEX": macro("ZZINDEX"), "TABLES": macro("TABLES"), "ZZA": macro("ZZA")}
     result = convert_library(tmp_path, members)
     _, chunks = ingest(result.path)
-    assert {c.heading_path for c in chunks} == {"ZZA", "ZZINDEX (member)", "TABLES (member)"}
+    assert {c.heading_path for c in chunks} == {"ZZA", "ZZINDEX", "INDEX (member)", "TABLES (member)"}
     assert all("MARKER-ZZA" not in c.text for c in chunks if c.heading_path != "ZZA")
-    assert any("ZZINDEX" in n for n in result.notices)
+    assert any("INDEX" in n for n in result.notices) and not any("ZZINDEX" in n for n in result.notices)
 
 
 @pytest.mark.parametrize("name, expected", [
@@ -564,7 +564,7 @@ def test_word_style_pdf_headings_and_citations(tmp_path):
         "PURPOSE": ("Site operations handbook", 1),
         "BATCH": ("1 Batch window > 1.1 Restart rules", 2),
         "RESTART": ("1 Batch window > 1.1 Restart rules", 2),
-        "RESTART2": ("1 Batch window > Examples", 3),
+        "RESTART2": ("1 Batch window > 1.1 Restart rules", 2),  # above the page's first heading
         "EX1": ("1 Batch window > Examples", 3),
         "ONLINE": ("2 Online window > Examples", 4),
         "EX2": ("2 Online window > Examples", 4),
@@ -573,7 +573,7 @@ def test_word_style_pdf_headings_and_citations(tmp_path):
     cite = format_citation(restart.doc_id, parsed.title, restart.heading_path, restart.page_label,
                            restart.page_start, restart.page_end)
     assert cite == ("OPS-HANDBOOK-2026 Site operations handbook, 1 Batch window > 1.1 Restart rules, "
-                    "p. PDF 2")
+                    "p. PDF 2–3")
 
 
 def test_long_member_page_split_keeps_columns(tmp_path, monkeypatch):

@@ -505,9 +505,10 @@ Compatibility and lifecycle decisions:
 - Agent ingress NetworkPolicy (**default on**, a maintainer-approved
   default change). The chart renders `NetworkPolicy/rag-agent-ingress` unless
   `AGENT_NETWORK_POLICY=false` (strict boolean; `networkPolicy.enabled`). It
-  selects only `app: rag-agent` pods and only `Ingress` (Qdrant, OpenObserve, the
+  selects only `app: rag-agent` pods and only `Ingress` (OpenObserve, the
   ingest Job and all egress are untouched; the OpenObserve egress-deny policy
-  is a separate object that this toggle does not disable). Rules: pods of the release
+  is a separate object that this toggle does not disable, and Qdrant has
+  [its own policy](#qdrant-networkpolicy) under the same toggle). Rules: pods of the release
   namespace reach 8080; no router rule exists (no Route reaches the agent);
   with `METRICS_ENABLED=true` the monitoring namespaces
   (`policy-group: monitoring` or namespace
@@ -532,7 +533,52 @@ Compatibility and lifecycle decisions:
   (service and pod IP), and coexistence with site policies. NetworkPolicies
   are additive, so a site allow-all or broad allow policy that also selects the
   agent pods voids the restriction; a site default-deny is not satisfied by
-  this policy for Qdrant or OpenObserve.
+  this policy for OpenObserve.
+
+<a id="qdrant-networkpolicy"></a>
+- Qdrant ingress NetworkPolicy (**default on**, with the agent's:
+  `AGENT_NETWORK_POLICY`, no key of its own). The application release renders
+  `NetworkPolicy/rag-qdrant-ingress`, which selects the pods of the Qdrant release
+  `QDRANT_RELEASE` in this namespace by the vendored chart's own labels. Ingress only; Qdrant's
+  egress, DNS included, is untouched.
+
+  | Port | Open to | Why |
+  |---|---|---|
+  | 6333 REST, 6334 gRPC | pods of this namespace labelled `app: rag-agent`, `ingest` or `generations`, and `rag-site-eval` while `SITE_EVAL_ENABLED` is on | the workloads that carry a Qdrant key |
+  | 6333 REST | the Qdrant peers | a shard transfer by snapshot downloads from the sending peer over REST; without it the transfer does not complete |
+  | 6335 peer | the Qdrant peers | consensus and shard traffic; the pinned server asks for no API key on this port |
+
+  Every other pod is refused, in this namespace too: Open WebUI, the gateways, the collector, a
+  debug pod, the bastion pod and any other namespace. Not affected: `oc port-forward` (it
+  enters the pod from its node, so the snapshot and alias recipes work as before), `oc exec` into
+  an agent pod, and the kubelet's probes.
+  - **A maintenance pod you create by hand** (snapshot administration, `verify_placement.py`)
+    needs `app: ingest` on its pod template. Without it the connection times out; Qdrant logs
+    nothing, because the packet never arrives.
+  - **Another client**, such as a platform scrape of Qdrant's `/metrics` or a tool in another
+    namespace, needs a policy of the site's own. Policies are additive, so this one opens one port
+    to one namespace and leaves the rest closed:
+
+    ```yaml
+    apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata: {name: site-qdrant-client}
+    spec:
+      podSelector: {matchLabels: {app.kubernetes.io/name: qdrant}}
+      policyTypes: [Ingress]
+      ingress:
+        - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: <namespace>}}}]
+          ports: [{protocol: TCP, port: 6333}]
+    ```
+  - **Rollout.** Deploy applies the Qdrant release first and this policy with the application
+    release after it. The peers are admitted by the labels their pods already carry, so the policy
+    may arrive before, while or after they form a cluster, and it restarts no pod. Deploying the
+    previous bundle removes it, like any object that release does not render. Uninstalling the
+    application release while Qdrant keeps running removes it too and opens every port, 6335 included.
+  - **Limits.** A label is not a credential: whoever may create pods in this namespace can take one
+    of these labels, so the API keys stay the control on 6333 and 6334. On 6335 the label is the
+    only control, and the traffic stays plain text. Site-gated, as for the agent policy: enforcement by the site's CNI, and that no site
+    policy allows more. A site that turns the toggle off restricts the Qdrant ports itself.
 
 - Open WebUI docs front end (ADR-0007, ADR-0008, **default on**): `OPENWEBUI_*`
   keys, validated by `model_config.openwebui_config` before any mutation, render the
@@ -1258,7 +1304,8 @@ cannot schedule on one node — proven).
     - payload indexes, roughly twice the bytes of the indexed fields.
   - On disk, read through the page cache:
     - the float32 originals, `n × DENSE_DIM × 4 B`, which rescoring reads;
-    - sparse vectors plus their inverted index, about 1.5× the stored non-zeros;
+    - sparse vectors plus their inverted index, about 1.5× the stored non-zeros, for each of the
+      two word vectors a passage stores ([ingest](ingest.md#heading-entries));
     - payload, about 1.5× its raw size.
   - Add about 50% for point metadata and the optimizer's temporary segments, and leave page cache
     for the rescore reads. These are estimates; the real figures come from
@@ -1276,6 +1323,10 @@ cannot schedule on one node — proven).
     both generations by the formulas above. That margin is a lab figure and was not measured
     at a production size, so it is not a sizing rule; the lab figures and what was not
     measured are in [ingest](ingest.md#deferred-optimizers-measured).
+    They were taken with one word index. The second one ([ingest](ingest.md#heading-entries)) is held in
+    memory too while segments are written, with deferred optimizers for the whole new generation until its
+    index build. By estimate, not measured: 12 bytes for each different word of a passage, up to twice
+    that as the lists grow, so 1.2 to 2.4 GB for a million passages of 100 words on each replica.
 
 <a id="dense-quantization"></a>
 - Dense quantization (site tunable `DENSE_QUANTIZATION`, ingest Job, class measured).
@@ -1892,8 +1943,8 @@ QDRANT_URL=http://127.0.0.1:6333 \
 python3 scripts/verify_placement.py --expect-single-node
 ```
 
-Run it from the cluster network (an agent/ingest pod or the bastion with
-access to each peer). In the ingest image the script ships at
+Run it from the cluster network, in a pod labelled `app: ingest` (the
+[Qdrant policy](#qdrant-networkpolicy) refuses the bastion pod). In the ingest image the script ships at
 `/app/scripts/verify_placement.py` while the image entrypoint runs
 ingestion, so a read-only diagnostic Job must override the command
 explicitly (run that image's `python3 /app/scripts/verify_placement.py
@@ -2328,7 +2379,7 @@ include actual runner CPU, RAM and disk capacity; cleanup runs even after failur
 | `kind-gateway-chat-{upstream,malformed,truncated}` | Three isolated clusters, one reasoning fault each through real LiteLLM, application failure contracts and healthy recovery |
 | `kind-gateway-embed-{upstream,malformed,dimension}` | Three isolated clusters, one embedding fault each through real LiteLLM and healthy recovery |
 | `kind-gateway-auth` | Wrong/missing credentials, untrusted CA, hostname mismatch and reasoning deadline, followed by healthy gateway/application recovery |
-| `kind-lifecycle-chart` | Three-worker Kind; first-party chart fresh/repeat/update/failure/rollback/redeploy sequence with PVC guards, then the next ordinary pipeline, all behind the egress boundary |
+| `kind-lifecycle-chart` | Three-worker Kind; [every chart option against the API server](testing.md#chart-options), then the first-party chart fresh/repeat/update/failure/rollback/redeploy sequence with PVC guards, then the next ordinary pipeline, all behind the egress boundary |
 | `kind-lifecycle` | Independent three-worker Kind; synthetic snapshot recovery, PVC identity, Qdrant/agent/OpenObserve replacement, old trace persistence and repeat pipeline |
 | `kind-shared-gateway` | Same live pipeline/probe/contracts/smoke but through the shared `GATEWAY_BASE_URL` fallback and the single `api-key` Secret data-key; explicit per-operation URLs stay unset so fallback is exercised |
 | `kind-rerank` | Same live pipeline behind the egress boundary with `RERANK_ENABLED=true` through the test gateway: the minted per-leg `rerank-api-key` reaches the pod through its Secret reference, the gateway refuses a wrong, absent or other-leg key on both rerank routes, one scoped search is one stand-in call, the score route being unavailable is served by the rerank route, a scoped search with rerank on differs from rerank off only by the stand-in's scores (gateway call count the causal check), and with every rerank route down non-identifier search fails closed with the fixed `retrieval failed` message while `/healthz` is 503 with the rerank leg unready, then recovers |
@@ -2584,8 +2635,8 @@ its own restriction.
 Keep placeholders in git, render fails closed on leftover tokens, quote scalar
 environment values, and wire PULL_SECRET to Qdrant **and** agent/ingest. Deploy
 and ingest arguments reject unknown flags before operations. Snapshot administration
-runs in a temporary maintenance Job using the ingest image and write-key Secret;
-serving remains read-only. The Argo CD pilot restore
+runs in a temporary maintenance Job using the ingest image, the write-key Secret and the
+pod label `app: ingest` ([Qdrant policy](#qdrant-networkpolicy)); serving remains read-only. The Argo CD pilot restore
 ([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) D10,
 proposed) uploads from the bastion through a port-forward instead, with
 this Job as the fallback. Jobs are deleted before re-apply because they are
@@ -2641,11 +2692,17 @@ Settings (tracing off needs none of them):
 - `images.openobserve` (`v1.1.2`) and `images.otelcol` (`0.160.0`): repository plus tag, like the
   other images; the digest pin lives in `images.txt` and is enforced at pack/load.
 - `openobserve.runAsId` (operator key `OPENOBSERVE_RUN_AS_ID`, default unset): on plain Kubernetes such as the Kind lanes the image runs as root, so set one non-root id used as runAsUser/runAsGroup/fsGroup; leave unset on OpenShift, where restricted-v2 assigns the identity.
+- `openobserve.retentionDays` (operator key `OPENOBSERVE_RETENTION_DAYS`, 3 to 3650, default 14): days traces and
+  metrics are kept; older days are deleted for good ([retention](observability.md#openobserve-retention)). Set in the
+  operator file or the environment; the task command line refuses it.
 - `openobserve.credentialsSecretName` (default `openobserve-credentials`; an emptied name fails the
   render): the Secret must exist at deploy time (`deploy.sh` checks it) with keys
   `root-user-email`, `root-user-password`, `otlp-headers` (`Authorization=Basic <b64>`, read by the
   agent and ingest Job as `OTEL_EXPORTER_OTLP_HEADERS`) and `metrics-auth` (`Basic <b64>`, read by
   the collector). No credential value is in values or the ConfigMap. `deploy.sh` refuses a weak password before any mutation (`E_OPENOBSERVE_WEAK_PASSWORD`, value never printed). OpenObserve v1.1.2 refuses to start with a weak root password: `root-user-password` must be 8-128 characters with a lowercase letter, an uppercase letter, a digit and a special character.
+
+After the rollout the deploy loads the dashboard "Model performance"; a failure there is one warning, never a
+failed deploy ([dashboard](observability.md#model-performance-dashboard)).
 
 `tracing.endpoint` set is the generic OTLP/HTTP escape hatch: the agent exports there, and no
 OpenObserve or collector renders. Export stays fail-open.
@@ -2968,8 +3025,9 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
    admin key on the admin-only Function listing (a refused key, including a non-admin one,
    fails there and nothing is written), creates the Function when the listing lacks it (v0.13.4
    answers an absent Function with 401, so a 401 on the Function itself never decides) or
-   updates it, reads it back by hash and activates it. Until the key exists, deploy prints
-   `docs Pipe NOT installed` and the front end offers no model.
+   updates it, reads it back by hash and activates it. Without the key, deploy prints
+   `docs Pipe NOT installed`: a first install offers no model, and an upgrade goes on answering with the Pipe
+   it had, whose chats may then be [missing from the feedback store](agent.md#temporary-chats).
    With ratings on (`openwebui.ratings.enabled`, which follows `feedback.enabled`
    when unset since the [default changes](#default-changes-1274); `airgap.env` `OPENWEBUI_RATINGS_ENABLED`) the same
    run also installs the hash-checked rating Action, active and global, and prints
@@ -3056,7 +3114,9 @@ all off by default; there is no `airgap.env` key for them yet.
   needs the browser's live socket registration, which the pod holds in memory (the chart has no
   Redis). A pod restart (deploy, rollout, eviction) therefore loses every open temporary chat: the
   conversation cannot continue and its text is gone; the user starts a new one (source
-  reading at v0.13.4). `temporaryEnforced`
+  reading at v0.13.4). The feedback store does not record them either
+  ([contract](agent.md#temporary-chats)), so with `temporaryEnforced` on it stays almost empty.
+  `temporaryEnforced`
   (`USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED`) stops non-admins from starting a saved chat: the
   server refuses to create or import one. Admins are exempt, and a chat saved earlier can still be
   continued and stays until the purge. To enforce for one group only, leave this off and set the group's permission in the
@@ -3366,6 +3426,39 @@ checked as before. Nothing checks that the numbered excerpt supports the stateme
 - **Going back.** Remove the line and re-run `airgap:deploy`. Earlier chat answers keep the numbers
   they were shown with.
 
+<a id="selection-by-need"></a>
+**Selection by need.** Off by default. One optional key, a [site tunable](#site-tunables) of the agent:
+`ANSWER_SELECT_BY_NEED_ENABLED` (`true`/`false`); with a models file it is set there, per model
+(`evidence.select_by_need`), and refused in `airgap.env`. That suits it: whether a model keeps to the reply form depends on the model. It needs
+`ANSWER_SELECT_ENABLED`, no re-ingest and no further model call. The selection call then lists what the
+question needs and picks excerpts for each need, and a question for which two needs or more each have an
+excerpt of their own is answered from what was picked instead of a list always filled to `ANSWER_HIT_LIMIT`
+([agent contract](agent.md#selection-by-need)). The maintainer approved the new instructions
+to the model on 2026-12-23.
+- **Which questions to ask.** About 20 real ones, each with and without the key, in a development
+  deployment: 8 with several parts ("how do I define it, who may start it, and what does it log"), 4
+  comparisons, 4 simple ones, 2 in Hebrew, 2 with a part that the manuals do not cover. None should
+  name a message or member: such a question is not selected from without `ANSWER_SELECT_IDENTIFIERS_ENABLED`.
+- **Which counts to read**, in the terminal response of each:
+
+  | Count | What it should be |
+  |---|---|
+  | `select_needs` | 2 or more for a question with several parts, 1 for a simple one. 0: the model ignored the form |
+  | `select_needs_empty` | above 0 for a part that the manuals do not cover, else mostly 0 |
+  | `select_fallback` | absent. `invalid_output` more often than without the key: the model does not keep to the form |
+  | `prompt_tokens` | lower on questions with several parts that were found, about the same on simple ones and where only one part was found |
+
+- **Then read the answers** to the questions with several parts side by side: is each part answered, from the
+  right page? Fewer excerpts are only worth having when no part is lost.
+- **When to keep it on.** Fallbacks are no more frequent than without the key, `select_needs` is 2 or more on most
+  questions with several parts, no answer lost a part it had, and some gained one. Otherwise turn it off,
+  or set it only for the model that passes. `ANSWER_SELECT_CANDIDATES=100` is worth trying with
+  it: first change one key, then the other.
+- **As an evaluation arm.** `SITE_EVAL_ARMS=ANSWER_SELECT_BY_NEED_ENABLED:true` shows whether the model keeps to
+  the form and whether anything is lost. It cannot show the gain: a
+  [generated question](eval.md#scheduled-evaluation-at-a-site) is written from one passage and mostly has one need.
+- **Going back.** Remove the line and re-run `airgap:deploy`.
+
 <a id="read-whole"></a>
 **Read whole.** Off by default. Eight optional `airgap.env` keys, all [site
 tunables](#site-tunables) of the agent. Unset (the default) renders no variable: manifests,
@@ -3592,12 +3685,16 @@ release value or script output changes, whatever the keys below hold.
   each SMF source, comma-separated `name=value`: `index` (one of the gateway's
   `backend.allowed_indexes`), `sourcetype`, `retention_days` (1 to 366), `job`, and for SMF 30
   `step`, `procstep`, `program`, `completion`, `abend`, `subtype`, for the others `dataset`
-  and `record_type`. There is no default: a source left unset offers none of its templates, and
-  at least one is required. While `splunk_search` is listed (and only then) the chart renders
+  and `record_type`. SMF 30 takes three more, all optional ([what they do](team-tools.md#splunk-agent-caller)):
+  `job_number`, the field that holds the JES job identifier (SMF30JNM), so that two runs of one job can be told apart;
+  `subtype_value` when a step-end record's subtype is not written `4`, and `good_code`, for example
+  `good_code=0000`, which makes the failed-steps search faster (copy it from one good step's record
+  in Splunk). For the names themselves there is no default: a source left unset offers none of its templates, and
+  one source or one template of the site's own with `offer_to_agent` is required. While `splunk_search` is listed (and only then) the chart renders
   the agent's `TOOL_RESEARCH_SPLUNK_URL` and secret, the gateway's `SPLUNK_GATEWAY_AGENT_SECRET`,
   its `smf.json` names file, and an ingress rule for agent pods on the gateway's
   NetworkPolicy. Validate, deploy and the chart refuse `splunk_search` without the Splunk gateway
-  (`SPLUNK_GATEWAY_ENABLED=true`), without the Secret or an SMF block, with a block whose keys
+  (`SPLUNK_GATEWAY_ENABLED=true`), without the Secret, with neither an SMF block nor such a template, with a block whose keys
   or values fall outside those rules or an index the gateway may not search, or with `AGENT_NETWORK_POLICY=false` or
   `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` set: the caller paths of ADR-0012 D3 guard (c)
   are closed for this tool as for z/OS reads, so with it listed no agent ServiceMonitor is
@@ -3606,8 +3703,19 @@ release value or script output changes, whatever the keys below hold.
   also refuse a missing Secret or key, an `agent-secret` outside the shape (`E_TOOL_RESEARCH_SPLUNK_SECRET`) and, in bearer
   mode, one equal to Open WebUI's bearer (`E_TOOL_RESEARCH_SPLUNK_SECRET_REUSED`); no value or
   site name is shown. The call ceiling and timeout are site tunables
-  (`TOOL_RESEARCH_MAX_SPLUNK_CALLS`, `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`). The gateway-wide caps now
-  count both callers: size them for both. ADR-0017 D6 offers no Splunk tool before the paced
+  (`TOOL_RESEARCH_MAX_SPLUNK_CALLS`, `TOOL_RESEARCH_SPLUNK_TIMEOUT_S`). For the SMF templates the
+  planning prompt says to search one day unless the question needs a longer window, and to search
+  again with more days when nothing is found. The second search counts against
+  `TOOL_RESEARCH_MAX_SPLUNK_CALLS`: at 1 there is none, and an empty first search stays
+  the answer. A release that changes this prompt needs a new
+  [qualification](eval.md#tool-research-qualification) run for each model. The gateway-wide caps now
+  count both callers: size them for both.
+  <a id="splunk-searches-per-turn"></a>`TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 4 (default 2).
+  Before setting 3 or 4, look at the shared Splunk user's own search quota: its role's
+  `srchJobsQuota` and disk quota hold every caller's searches together, and dashboards or
+  alerts running as that user count too. The gateway starts at most 3 searches at once for the
+  agent, or the site's `limits.max_concurrent_total` ([Splunk side](#splunk-gateway-deploy)), whatever this key says; a
+  further one waits for a slot. ADR-0017 D6 offers no Splunk tool before the paced
   check and an approved operation deadline, and validate, deploy, the chart and the agent's
   start-up refuse `splunk_search` until both hold: `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` (chart
   `toolResearch.splunk.pacedCheck`, the operator's record that the paced check passed at the site)
@@ -3652,8 +3760,9 @@ release value or script output changes, whatever the keys below hold.
   ([rounds that fit](agent.md#rounds-that-fit), arithmetic only). The gateway, not the key, protects GitLab: the
   agent is one caller there, held to 4 calls in flight and 120 a minute for all its users
   together, and a turn reads one file or log at a time (with [several reads per step](#reads-per-step)
-  on, a pod reads at most `TOOL_RESEARCH_GITLAB_IN_FLIGHT` at a time). A read over either limit is the
-  `unavailable` observation `busy` or `rate_limited`, counted and not retried, so at six
+  on, `TOOL_RESEARCH_GITLAB_IN_FLIGHT` more). A read over the calls in flight waits for a slot; one that
+  got none in half its time (`busy`), or is over the rate (`rate_limited`), is an `unavailable`
+  observation, counted and not retried, so at six
   reads a turn about 20 turns a minute read before reads come back unavailable. The
   gateway-wide caps count both callers: size them for both. More observations need more of the
   model window: each block's header and frame sit outside the share its text is cut to, so a
@@ -3959,9 +4068,12 @@ until its request ends: they wait, are not made when their stage's time runs out
 under the site FTP server's sessions for one user, with headroom: on a stalled server a session
   outlives its request, and the further reads' sessions were measured at about twice the key,
   briefly three times in one run; the Splunk gateway holds the agent to 3 searches in
-  flight and the GitLab gateway to 4 calls, and a call over a gateway's limit comes back as a
-  `busy` observation that counts and is not retried, so keep each key at or under its gateway's
-  limit divided by the agent pods (1 at the chart's default of 3 pods).
+  flight (or the site's `max_concurrent_total`) and the GitLab gateway to 4 calls, for all pods and every read, first or further. A call
+  over that waits at the gateway for at most half its time and then comes back as a
+  `busy` observation that counts and is not retried. So these two keys no longer keep the
+  gateways under their limits; they say how much of a queue one pod may build. Keep each at
+  or under its gateway's limit: with one user at a time 2 or 3 lets the searches of a step run
+  together, with many the default keeps the waits short.
 
 Turn it on: set `TOOL_RESEARCH_READS_PER_STEP=3` (or another value) and re-run `airgap:deploy`.
 Before that, run the [qualification](eval.md#tool-research-qualification) with the key set in the
@@ -3971,6 +4083,18 @@ answer's ledger lists the reads in the order the planner named them, the turn's 
 line shows several tool entries with the same `step`, and its planning entries are fewer than its
 reads ([turn record](agent.md#turn-record)). Turn it off: remove the line and re-run
 `airgap:deploy`; the in-flight keys then do nothing.
+
+<a id="source-call-times"></a>
+**Where the time of the live reads goes.** One line per source, over whatever log you give it: the calls, the median
+and the slowest time, and the part that took most of it. Numbers and fixed words only:
+
+```sh
+oc logs deploy/rag-agent --since=24h | oc exec -i deploy/rag-agent -- python3 -m rosetta.agent.turn_record
+```
+
+`oc logs deploy/...` reads one pod; with several, read them with the pods' label. "Not stated" is time no part
+covers. A search that was refused and asked again shows as pauses; its `cause` is in the gateway's log
+([logs](team-tools.md)).
 
 <a id="tool-research-replan"></a>
 **A tool-research step that made no call is planned again.** Off by default. One optional
@@ -4205,8 +4329,9 @@ signal to decide, not to widen the list by default.
 chart sets `ENABLE_API_KEYS=true`, `USER_PERMISSIONS_FEATURES_API_KEYS=false` (users cannot
 create keys; admins bypass the permission) and `ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS=true` with
 `API_KEYS_ALLOWED_ENDPOINTS=/api/v1/functions,/api/v1/prompts`, so a key works only on the
-Functions and Prompts APIs. Rotate or delete the key after an install if you prefer: `deploy.sh`
-prints the explicit not-done notices without it. The settings are pending run-2 of the Kind
+Functions and Prompts APIs. Rotate or delete the key after an install if you prefer, but
+put one back before each upgrade: without it `deploy.sh` prints the explicit not-done notices and
+leaves the old Pipe and prompts in place. The settings are pending run-2 of the Kind
 qualification.
 
 **Shared prompts.** The chat `/` commands are repository-owned templates in
@@ -4458,8 +4583,13 @@ is the site procedure for the service-account role.
      The token is read only at start, and a Secret change does not roll the pod.
    - Search quota: the role's `srchJobsQuota` (Splunk's default 3) covers every
      caller together, because every search runs as this one user. The gateway-wide
-     cap `limits.max_concurrent_total` defaults to the same 3. To raise one, raise
-     both together. The cap is per pod, and the chart runs one.
+     cap `limits.max_concurrent_total` defaults to the same 3, and the agent's own cap follows it.
+     To let more searches run at once, first look up the role's `srchJobsQuota`. Then set the key
+     below it, leaving room for every dashboard and alert that runs as this user; a total above the
+     quota only brings refusals. Raise `limits.rate_per_minute_total` with it, for example to 90: the agent alone may use
+     60 a minute, the default for all callers, and faster turns reach it sooner. What is above 60 is
+     left to Open WebUI's searches. The caps are per pod, and the chart runs one. validate does not
+     check these two keys; the gateway refuses to start unless each is a positive whole number.
    - E1 premise: the Splunk owner confirms that every team-group member can search the
      same indexes with their own account. Record it at the site and re-check it when
      the team or the indexes change. If it fails, stop: per-user tokens need a new
@@ -4493,8 +4623,8 @@ is the site procedure for the service-account role.
    - `limits`: a key set here wins over the gateway's defaults. The example's
      `rate_per_minute` 30 and `max_concurrent_per_user` 1 would apply to the whole
      instance in bearer mode; leave them out to keep the bearer defaults (3 in
-     flight, 60 a minute), or set them deliberately. `max_concurrent_total` and
-     `rate_per_minute_total` follow step 1.
+     flight, 60 a minute), or set them deliberately; they do not apply to the agent. `max_concurrent_total`,
+     which is also the agent's cap, and `rate_per_minute_total` follow step 1.
    - `backend`: `base_url` (the management port); `ca_file` exactly
      `/etc/mainframe-rag/splunk-gateway/ca-bundle.crt`, where the chart mounts the CA
      (any other path is refused); `timeout_s` below `limits.tool_timeout_s`;
@@ -4506,31 +4636,63 @@ is the site procedure for the service-account role.
 
    <a id="splunk-agent-site-template"></a>
    **A site template for tool research (optional).** With `splunk_search` listed for tool
-   research, a template marked `"offer_to_agent": true` is offered to the agent beside the SMF
-   templates, after a gateway and an agent restart; unmarked templates stay the Team model's
+   research, a template marked `"offer_to_agent": true` is offered to the agent, beside the SMF
+   templates or alone, after a gateway and an agent restart; unmarked templates stay the Team model's
    only ([bounds](team-tools.md#splunk-agent-templates)). Mark only a template whose every result
-   all tool-research users may read. A worked example, with invented index and field names
-   (add `app_batch` and `app_online` to `allowed_indexes`):
+   all tool-research users may read. From a search that works in Splunk to a template, with invented
+   index and field names:
+
+   1. Take the search as you run it:
+      `(index=app_batch OR index=app_online) earliest=-4h ((sourcetype="batch:end" smf.JOB="PAY#01") OR
+      (sourcetype="online:abend" TRANID="TX01")) | eval feed=... | stats count AS abends BY feed`.
+   2. Take out `index=` and `earliest=`: the gateway writes them from `indexes` and the call.
+   3. Put each value that changes in braces, inside double quotes, and give it a type. `mvs_name` is a job,
+      step or program name (it may hold `#`, `$` and `@`), `mvs_dataset` a full data set name.
+   4. Save it as `abends_by_feed.json`:
 
    ```json
    {
      "name": "abends_by_feed",
      "description": "Abend counts of one job and one transaction, one row per feed.",
      "indexes": ["app_batch", "app_online"],
-     "search": "(sourcetype=\"batch:end\" JOBNAME=\"{job}\") OR (sourcetype=\"online:abend\" TRANID=\"{tran}\") | eval feed=if(sourcetype=\"online:abend\", \"online\", \"batch\") | stats count AS abends BY feed",
+     "search": "(sourcetype=\"batch:end\" smf.JOB=\"{job}\") OR (sourcetype=\"online:abend\" TRANID=\"{tran}\") | eval feed=if(sourcetype=\"online:abend\", \"online\", \"batch\") | stats count AS abends BY feed",
      "params": {
-       "job": {"type": "identifier", "description": "The batch job name."},
+       "job": {"type": "mvs_name", "description": "The batch job name."},
        "tran": {"type": "identifier", "description": "The transaction id."}
      },
      "max_window_s": 86400,
      "offer_to_agent": true,
      "lag_s": 600,
-     "example": {"job": "PAYJOB1", "tran": "TX01", "earliest": "-4h", "latest": "now"}
+     "example": {"job": "PAY#01", "tran": "TX01", "earliest": "-4h", "latest": "now"}
    }
    ```
 
+   5. [Check it](team-tools.md#splunk-check-templates), before any deploy or restart. The first command needs no
+      cluster; the second runs the example in the gateway pod, once the gateway runs:
+
+   ```sh
+   PYTHONPATH=src python3 -m rosetta.gateways.splunk --check-templates abends_by_feed.json
+   oc exec -i deploy/rag-splunk-gateway -- \
+     python3 -m rosetta.gateways.splunk --check-templates - --run < abends_by_feed.json
+   ```
+
+      The commands name every fault and its place, and print the composed search to paste into Splunk. Repeat until it is right and fast.
+   6. Add it to `backend.templates` (and its indexes to `allowed_indexes`), check the whole file the same way and deploy.
+
+   For counts over long windows, a [counting template](team-tools.md#splunk-counting-templates) is faster when the fields are
+   indexed; `--run` says whether they are.
+
    The model then chooses `abends_by_feed` and gives `job`, `tran`, `earliest` and `latest`;
-   the gateway composes the search. A marked template outside the bounds stops the gateway at
+   the gateway composes the search. **`default_earliest`** (optional, for example
+   `"default_earliest": "-4h"`) has no effect on the agent's searches by itself, because the model
+   always gives `earliest`. When you write it on a marked template, the planning prompt also
+   says `Use "earliest": "-4h" unless the question needs a longer window.`, with your value; when
+   you leave it out, nothing is said and the built-in `-1h` is not shown. Set it to the start
+   most questions need: a shorter window is the surest way to a faster search. The agent
+   reads it at its start, so restart the agent once the gateway is Ready. It needs no new
+   [qualification](eval.md#tool-research-qualification) run, which plays the repository's own
+   templates and not yours: ask one question that leaves the time open and read the window in the
+   answer's list of searches. A marked template outside the bounds stops the gateway at
    start (exit 2, `config_error`); the agent's start-up line
    `tool_research_splunk_site_templates` counts the templates it offered and any it could not
    (a warning). The site probe's `splunk.agent_templates` check runs each example once.
@@ -5035,13 +5197,11 @@ the bridge keeps no limit and no request, answer or log line changes.
   connection within one FTP timeout of arriving or not at all. A call out of
   time opens nothing and is answered `timeout`, the code of a slow FTP step.
   At the shipped timeouts (`ZOWE_MCP_TIMEOUT_S` and the FTP timeout both
-  15 s) the agent's own client gives up at the same instant, before it reads
-  that answer, and records `upstream_error`: the turn states that the z/OS
-  bridge call failed, not that it timed out, the same `unavailable` outcome
-  as a call the agent abandons at its timeout without the cap; so does a call
-  the bridge's [call deadline](#zos-call-deadline) ends. With
-  `ZOWE_MCP_TIMEOUT_S` above the FTP timeout the agent reads the bridge's
-  `timeout` ("the z/OS bridge timed out"). Once a call has its session, each
+  15 s) the agent's own client mostly gives up at the same instant, before it
+  reads that answer, and records `timeout` too: whichever ends first, the turn
+  states that the z/OS bridge timed out. So does a call the bridge's
+  [call deadline](#zos-call-deadline) ends. A bridge the agent cannot connect to is
+  `upstream_error` ("the z/OS bridge call failed"). Once a call has its session, each
   step (connect, each reply, each data read, `QUIT`) waits up to the FTP
   timeout, and the whole call ends at its call deadline; the spool stream has
   shorter totals of its own (`MCP_FTP_SPOOL_STREAM_MAX_S`,
@@ -5112,9 +5272,8 @@ the data connection of its transfer (a read blocked on either ends at once),
 closes the session, gives its slot back under the cap and answers `timeout`
 ("FTP operation timed out"), whatever the cut reads returned. The agent has
 stopped waiting by then (its wait started before the request reached the
-bridge), so it misses no answer it could still have read; at equal timeouts it
-mostly records `upstream_error`, as above, and sometimes the bridge's `timeout`
-(the two end at the same instant; the same `unavailable` outcome). The cut does
+bridge), so it misses no answer it could still have read; either way it records
+`timeout`, as above. The cut does
 end work whose result only the bridge keeps, and two such results are kept. A
 read's [name form](#zos-name-forms) under `auto` is learned when the server
 accepts its `RETR`, before any cut. The reply to a `PASS` already sent is still
@@ -5161,34 +5320,41 @@ with the permitted set, fix the set or the pin, and only then let logons start a
 **A refused logon stops all logons (D9).** Security products suspend a user after a few refused passwords in a
 row, and everybody reads with this one user. So the bridge sends no logon after a refused one, however long it
 waits, until an operator acts. Every reply to the user name or password other than success counts as a refusal,
-an address that is not permitted included; only `421` (service not available) does not. A password that got no
-reply at all may have been counted, so the second in a row stops the logons too.
+an address that is not permitted included; only `421` (service not available) does not. The security product may
+also have counted a logon whose answer the bridge did not record: the server did not reply, or the container or the site
+probe was stopped during it. So the bridge counts each logon before it sends it, and the second in a row without
+an answer stops the logons too. Only a good logon or an operator clears the count.
 
-*What you see.* The pod `rag-mcp-ftp` is running and not Ready (`0/1`), its log has one line that starts
-`mcp bridge: the z/OS FTP logon was refused`, and `GET /healthz` answers `"logon_breaker_open": true`. Users read
-"the z/OS logon is blocked" and get the documentation answer. `airgap:deploy` reports the bridge as not
-Ready if it did not replace the pod.
+*What you see.* The pod `rag-mcp-ftp` is running and not Ready (`0/1`), and `GET /healthz` answers
+`"logon_breaker_open": true`. Users read "the z/OS logon is blocked" and get the documentation answer.
+`airgap:deploy` reports the bridge as not Ready if it did not replace the pod. At the latest at the next
+read, the pod's log says which of three it is:
+
+| The line starts | Check |
+|---|---|
+| `mcp bridge: the z/OS FTP logon was refused` | The password and the user, as below |
+| `mcp bridge: two z/OS FTP logons in a row ended without a recorded answer` | Why the container restarted (`oc describe pod`), whether a site probe was cut off, whether the FTP server answers; then as below, since either logon may have been refused |
+| `mcp bridge: the count of z/OS FTP logons cannot be read or written` | The pod's `/tmp` volume: full or read-only. Nothing was refused; once it can be written, the next read logs on again |
 
 *What to do.* Do not restart the pod to try again: each new pod sends the password once more. Ask the
-security team why the logon was refused and whether the user is suspended. Then:
+security team whether a logon was refused, why, and whether the user is suspended. Then:
 1. correct the Secret in `ZOS_READ_SECRET` if the password was wrong or had expired;
 2. `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`, which also reads the new Secret;
 3. run the site probe once, at once (step 4 below). Its one logon is the test of the password. The probe and the bridge in
-   that pod keep one count: a refusal stops both.
+   that pod keep one count and log on one at a time: a refusal stops both.
 
 Do the same after every password change, and before you turn `ZOS_READ_DRY_RUN` off for the first time.
 Change the password in the Secret at the same time as on z/OS, and before it expires.
 
 *How many refused passwords there can be.* Ask the security team for the limit of this user and what resets its count.
-What this release sends must stay fewer than that limit:
+What this release sends without a good logon in between must stay fewer than that limit. One pod sends two at most:
 
 | Event | Passwords sent |
 |---|---|
-| Bridge pod with a refused password, whatever users ask and however often the container restarts | 1 |
-| The same after one logon that got no reply | 2 |
-| Each new pod with the same password: a restart, a deploy that changes the pod, a drained node | 1 more, at the first read |
-| `POST /admin/reset-logon-breaker` | 1 more, at the next read |
-| The site probe run in the same moment as a user's first read | 1 more |
+| Bridge pod with a refused password, whatever users ask, however often the container restarts, a site probe in the same moment included | 1 |
+| The same after one logon without a recorded answer: no reply, or the container or the probe was stopped during it | 2 |
+| Each new pod with the same password: a restart, a deploy that changes the pod, a drained node, at worst a node that lost power | Starts at zero: 1 more at the first read, 2 at most |
+| `POST /admin/reset-logon-breaker` (503 `not_reset`: a logon is under way or the count cannot be written; nothing changed) | As a new pod |
 | `--probe`, start-up, validate, deploy, the tool qualification, the other name forms of one read | 0 |
 
 A second release that uses the same z/OS user counts for itself. If the pod can move to another node by itself
@@ -5788,15 +5954,14 @@ cannot certify RF>1 placement, so validation and the ingest refuse it up
 front (above). Peer clients use the existing ingest credential;
 the serving Deployment does not receive this writer-side setting.
 
-**Agent ingress policy:** `AGENT_NETWORK_POLICY` (default true) and
+**Agent and Qdrant ingress policies:** `AGENT_NETWORK_POLICY` (default true) and
 `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` (default empty) follow the same path:
 `airgap.env.example`, `OPERATOR_ENV_KEYS` snapshot/restore and the Task
 `TASK_*` bridge, validation by the one owner (`model_config.network_policy`,
 used by `validate.sh` and `map_values.py`), generated `networkPolicy.enabled` /
 `networkPolicy.allowedNamespaces`, schema validation, and the chart template.
 It renders only into the application release (the ingest Job render does not
-depend on it). The default-on change is documented under the agent ingress
-NetworkPolicy bullet in the compatibility decisions above, which owns the rules.
+depend on it). The compatibility decisions above own the rules of both policies.
 
 **Feedback service:** `FEEDBACK_ENABLED` (default false),
 `FEEDBACK_SECRET`, `FEEDBACK_STORAGE_SIZE` (default 10Gi) and
@@ -5946,6 +6111,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `evidence.per_manual` | `RETRIEVE_MAX_CHUNKS_PER_DOC` | 1 to 100 | 5 |
 | `evidence.select_candidates` | `ANSWER_SELECT_CANDIDATES` | 2 to 100 | 40 |
 | `evidence.select_excerpt_chars` | `ANSWER_SELECT_EXCERPT_CHARS` | 100 to 8192 | 600 |
+| `evidence.select_by_need` | `ANSWER_SELECT_BY_NEED_ENABLED` | true, false | false |
 | `evidence.expand_budget` | `ANSWER_EXPAND_BUDGET` | 1 to 128 | 16 |
 | `evidence.window_budget` | `ANSWER_WINDOW_BUDGET` | 0 to 1024 | 256 |
 | `evidence.document_front` | `ANSWER_DOCUMENT_FRONT_CHUNKS` | 0 to 128 | 0 |
@@ -6028,7 +6194,7 @@ a value outside its range with a fixed message that does not show the value. Cha
 | `SITE_EVAL_ROWS` | int 48..400 | 200 | rows per comparison; a change closes the open comparison |
 | `SITE_EVAL_CONCURRENCY` | int 1..4 | 1 | answers in flight at once, never more than the stop allows; question generation stays one call at a time; above `REQUEST_MAX_CONCURRENT` (when that is set) validate refuses it |
 | `SITE_EVAL_STOP_AFTER_FAILURES` | int 1..10 | 3 | failed calls in a row (generator calls and answers, every step) that end the night as `endpoint_pressure`; no more are started |
-| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); an arm may set depth, chunks per manual and per page, selection, `ANSWER_SELECT_CANDIDATES`, `ANSWER_SELECT_IDENTIFIERS_ENABLED` and `ANSWER_SELECT_TIMEOUT_S` (whole seconds), neighbour expansion, the reading window (`ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET`), `READ_WHOLE_ENABLED`, the efforts and thinking reserves, rerank, `RERANK_CANDIDATES`, `RERANK_IDENTIFIERS_ENABLED`, `RETRIEVE_IDENTIFIER_FILL_ENABLED`, research mode, its limits and `RESEARCH_SELECT_ENABLED` (the list is `ARM_KEYS`; what shows each in the rows, and when an arm closes as not applicable: [eval](eval.md#scheduled-evaluation-at-a-site)); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/rosetta/eval/site_arms.py`), so it cannot act as shell text when `airgap.env` is sourced, bare or quoted: it sets this key and nothing else. `airgap.env` is still a shell file the operator owns: a space followed by another `KEY=value` on the arms line itself (a second assignment typed after the value) is an assignment of its own, as on any line of a shell file, and a broken line elsewhere in it (an unclosed quote, `eval`) is outside what any one key can guard. Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/rosetta/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL` (the reranker's URL, model and key may be set while serving keeps `RERANK_ENABLED` off: [rerank depth arms](eval.md#rerank-depth-arms)), a research-mode key (a limit, or `RESEARCH_SELECT_ENABLED`, which acts on research turns only) while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
+| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); an arm may set depth, chunks per manual and per page, selection, `ANSWER_SELECT_CANDIDATES`, `ANSWER_SELECT_IDENTIFIERS_ENABLED`, `ANSWER_SELECT_BY_NEED_ENABLED` and `ANSWER_SELECT_TIMEOUT_S` (whole seconds), neighbour expansion, the reading window (`ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET`), `READ_WHOLE_ENABLED`, the efforts and thinking reserves, rerank, `RERANK_CANDIDATES`, `RERANK_IDENTIFIERS_ENABLED`, `RETRIEVE_IDENTIFIER_FILL_ENABLED`, `RETRIEVE_HEADING_ENTRIES_ENABLED`, research mode, its limits and `RESEARCH_SELECT_ENABLED` (the list is `ARM_KEYS`; what shows each in the rows, and when an arm closes as not applicable: [eval](eval.md#scheduled-evaluation-at-a-site)); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/rosetta/eval/site_arms.py`), so it cannot act as shell text when `airgap.env` is sourced, bare or quoted: it sets this key and nothing else. `airgap.env` is still a shell file the operator owns: a space followed by another `KEY=value` on the arms line itself (a second assignment typed after the value) is an assignment of its own, as on any line of a shell file, and a broken line elsewhere in it (an unclosed quote, `eval`) is outside what any one key can guard. Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/rosetta/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL` (the reranker's URL, model and key may be set while serving keeps `RERANK_ENABLED` off: [rerank depth arms](eval.md#rerank-depth-arms)), a research-mode key (a limit, or `RESEARCH_SELECT_ENABLED`, which acts on research turns only) while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
 
 **The pod.** One CronJob (`concurrencyPolicy: Forbid`) whose Job runs
 `python -m rosetta.eval.site_night --root /lab` in the agent image, container
@@ -6581,9 +6747,24 @@ It records:
   (`blockOwnerDeletion: false`) is the run's `mfr-proof-owner-<run>` ConfigMap in its
   namespace, so no ReplicaSet, StatefulSet or Job adopts it and then deletes it or the
   real pod; the operator therefore needs configmap create and delete in both namespaces.
-  The run is marked by an annotation, never a label. A probe
-  pod in the production namespace that no policy selects is the negative control: a
-  blocked result counts only for a target the control reached. A DNS probe that comes back
+  The run is marked by an annotation, never a label on these pods.
+
+  A blocked result counts only for a target the **control** reached: a pod in the production
+  namespace, labelled `app: ingest` as the release's own ingest pods, so the release's default
+  [Qdrant policy](#qdrant-networkpolicy) admits it. A block says different things by target:
+  - **Qdrant and the agent** (`prod_qdrant`, `prod_agent`): the target answers in production and the
+    role cannot reach it. It does not say which side refused, because the release's ingress
+    policies refuse a CI pod too, and Qdrant's also the bastion.
+  - **The listener** (`prod_listener`): the role's own egress policies hold without that help. It is
+    a pod the run starts in the production namespace, which accepts and closes connections on the Qdrant and
+    agent ports, with a NetworkPolicy of its own that opens it, and no other pod, to every
+    source. So no ingress policy, the site's included, can explain a block there. An
+    egress rule that names only the Qdrant or agent pods does not show at the listener; the static
+    egress check refuses it.
+  - **The other classes**: the address answers from production, so the block is the role's egress.
+
+  The operator needs NetworkPolicy create and delete in the production namespace, and its quota
+  room for three probe pods. A DNS probe that comes back
   `unresolved` is looked up once more after `DNS_RETRY_DELAY_S` (2 s) and the result is
   marked `retried`; no other outcome is retried. A CIDR wider than one
   address is not probed; give such a class a `--probe-host CLASS=HOST`.
@@ -6594,32 +6775,32 @@ or env value.
 Exit 0 means proven, 1 a violation, 2 a usage or environment error, an inconclusive
 result, or a run without `--probe` (verdict `static-only`, never the full proof). Run one
 proof at a time: each run first deletes probe objects (`mfr-proof-*` pods and
-`mfr-proof-owner-*` ConfigMaps with the annotation `isolation-proof.mainframe-rag.io/run`)
+NetworkPolicies and `mfr-proof-owner-*` ConfigMaps with the annotation `isolation-proof.mainframe-rag.io/run`)
 that an earlier run left, and removes its own on every exit, SIGTERM and SIGHUP included;
 only a SIGKILL leaves them for the next run, and deleting a leftover owner ConfigMap also
-garbage-collects its probe pods.
+garbage-collects its probe pods and the listener's policy.
 Tests: `tests/test_isolation_proof.py` (a stub `oc`, canary leak assertions).
 
 **Kind lane** (`kind-workspace-isolation`, [workflow](../.github/workflows/workspace-isolation.yml),
 `scripts/ci/workspace_isolation_kind.sh`, task `local:workspace:isolation-kind`). It runs
 the proof with `--probe` against real NetworkPolicies: Kind's default CNI (kindnetd, pinned
 kind v0.32.0) enforces them. The lane renders both templates with the pinned `oc process
---local` and applies them, with stand-ins for what the site provides: a real Qdrant and an
-agent HTTP stand-in behind the chart's default agent ingress policy, registry, GitLab and
+--local` and applies them, with stand-ins for what the site provides: a real Qdrant with the
+vendored chart's labels and an agent HTTP stand-in, behind copies of the chart's default agent and
+Qdrant ingress policies (`tests/test_helm_chart_contracts.py` holds them to the chart), registry, GitLab and
 LiteLLM listeners at their own /32 addresses outside the cluster, CoreDNS moved to an
 `openshift-dns` namespace behind the kube-dns Service, a runner-manager pod and a runner
 job pod named and labelled as GitLab Runner makes them. The
 UBI Python base from `images.txt` stands in for the dev kit image. The proof must report
-`proven`; with `mfr-dev-egress` deleted, and with an extra CI allow policy to production
-Qdrant, it must fail on both the static policy check and the live probe; restored, it must
+`proven`; with `mfr-dev-egress` deleted, and with an extra CI allow policy to the production
+namespace on 6333, it must fail on both the static policy check and the live probe (at the listener); restored, it must
 report `proven` again. It runs on pull requests that change the proof, the templates, the
 contract or the lane, nightly on main, and on dispatch.
 A green lane does not prove what only the site can:
 - OVN-Kubernetes semantics (post-DNAT matching, cross-node paths, a shared VIP for GitLab
   and the registry);
 - OpenShift DNS (the 5353 path) and `restricted-v2` admission;
-- the real GitLab Runner Operator, its manager labels, and TLS to the real endpoints;
-- drift between the hand-copied agent ingress policy and the chart.
+- the real GitLab Runner Operator, its manager labels, and TLS to the real endpoints.
 
 A stand-in that is down answers "refused", which counts as a reach. Those are proven only
 by the recorded site run of `isolation_proof.py --probe` (ADR-0009 §2).

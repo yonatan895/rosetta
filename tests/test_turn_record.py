@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import json
 import logging
 import re
 import sys
 import threading
+from pathlib import Path
 
 import httpx2
 import pytest
@@ -20,6 +22,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import ProxyTracer, Tracer
 
+from rosetta import call_parts
 from rosetta import tracing as tracing_mod
 from rosetta.agent import turn_record
 from rosetta.agent.answer import HttpxLLMClient
@@ -153,6 +156,7 @@ def test_a_tool_turn_records_every_call_once_in_order_with_no_text(recorded):
         model.plays = {row.question: (_EVERY_TOOL, (f"The queue is held ({MARK}A).\n\nCitations:\n"
                                                     f"- {row.passages[1].cite}\n"))}
         turn = tq.ask(agent, row)
+        settings = agent.app.settings
     assert turn.status == 200 and turn.summary["stop_reason"] == "model_done"
     assert MARK in model.prompt  # the markers reached the model: the search below is not vacuous
     line = turn.record
@@ -189,15 +193,33 @@ def test_a_tool_turn_records_every_call_once_in_order_with_no_text(recorded):
     calls = [s for s in spans if s.name in ("model.call", "tool.call")]
     assert len(calls) == len(line["calls"]) and all(under_root(s) for s in calls)
     assert root.attributes["rag.turn_model_calls"] == 8 and root.attributes["rag.turn_stop"] == "model_done"
+    # Whose turn it was: the configured name (no models file here), settings and window, on the line,
+    # the root and every model call, planning included; the citation check's state on the root
+    # (this model's finish reason is no known one, so its answer counts as unfinished).
+    name, window = settings.llm_model_reasoning, settings.llm_max_model_len
+    assert (line["model_id"], line["context_window"]) == (name, window)
+    assert re.fullmatch(r"[0-9a-f]{12}", line["settings_digest"])
+    assert (root.attributes["rag.model_id"], root.attributes["rag.settings_digest"],
+            root.attributes["rag.verification_state"]) == (name, line["settings_digest"], "generation_incomplete")
+    assert [(s.attributes["gen_ai.request.model"], s.attributes["rag.context_window"])
+            for s in calls if s.name == "model.call"] == [(name, window)] * 8
+    # Every column the shipped dashboard asks for is an attribute such a turn writes: OpenObserve
+    # refuses a query on a column no span ever had.
+    dashboard = Path(__file__).parents[1] / "scripts" / "dashboards" / "model_performance.json"
+    queries = [query["query"] for tab in json.loads(dashboard.read_text())["tabs"]
+               for panel in tab["panels"] for query in panel["queries"] if query["query"]]
+    written = {key.replace(".", "_") for s in spans for key in s.attributes or {}}
+    assert len(queries) == 9
+    assert set(re.findall(r"\b(?:rag|llm|gen_ai|http)_\w+", " ".join(queries))) <= written
     # The wall time is the request's own: the root span runs inside it, from just after the
     # request id is bound to just after the line is written.
     root_ms = (root.end_time - root.start_time) / 1e6
     assert root_ms - 2 <= totals["wall_ms"] <= root_ms + 50
     assert all("prompt_tokens" not in c for c in line["calls"] if c.get("kind") == "tool_planning")
-    # The record's own surfaces: every line, every attribute of the call spans and the turn
-    # span's rag.turn_* totals (an upstream finish string the answer span already carries as it
+    # The record's own surfaces: every line, every attribute of the call spans and what it sets on
+    # the turn's span (an upstream finish string the answer span already carries as it
     # came is outside the record).
-    totals_attributes = {k: v for k, v in root.attributes.items() if k.startswith("rag.turn_")}
+    totals_attributes = {k: v for k, v in root.attributes.items() if k.startswith(("rag.turn_", "rag.model_id", "rag.settings_digest", "rag.verification_state"))}
     blob = json.dumps(handler.raw) + json.dumps(
         [dict(s.attributes or {}) for s in calls] + [totals_attributes], default=str)
     assert MARK.lower() not in blob.lower()
@@ -341,6 +363,7 @@ def test_a_turn_ending_early_records_each_call_with_the_class_it_ended_in(record
     assert refused.status_code == 422
     first, second = handler.lines
     assert (first["calls"], first["totals"]["outcome"], first["stop"]) == ([], "invalid_request", None)
+    assert "model_id" not in first and second["model_id"]  # refused before a model was chosen
     plan = ("model", "tool_planning", None, "ok")
     assert turn.summary["stop_reason"] == "stage_budget" and second == turn.record
     assert _shape(second) == [
@@ -376,6 +399,42 @@ def test_a_fault_inside_the_record_leaves_the_turn_as_it_was(recorded, monkeypat
     assert recorded_turn.summary["steps"] == 7
     faults = [json.loads(raw) for raw in handler.raw if "turn_record_fault" in raw]
     assert [(f["request_id"], f["error"]) for f in faults] == [(faulted.request_id, "RuntimeError")]
+
+
+@pytest.mark.parametrize(("meta", "fields"), [
+    (None, {}),
+    ({"other": 1}, {}),
+    ({call_parts.META_KEY: ["queue_ms"]}, {}),
+    ({call_parts.META_KEY: {"queue_ms": 7, "tries": 2, "source_ms": "12", "transfer_ms": -1, "session_ms": True,
+                            "events": 10**18, MARK: 5}}, {"legs": {"queue_ms": 7}, "tries": 2}),
+], ids=["older service", "another key", "no object", "only whole numbers under known names"])
+def test_the_parts_a_service_states_are_recorded_only_as_known_numbers(meta: object, fields: dict):
+    with turn_record.bound("r", 0.0), turn_record.tool_call("dataset_read") as call:
+        turn_record.note_parts({"content": [], **({} if meta is None else {"_meta": meta})})
+        assert call.fields == fields
+
+
+def test_the_summary_names_the_largest_part_of_each_source(monkeypatch, capsys):
+    """The operator's command: one line per source over the whole log, whatever else is in it. A
+    call that waited in the agent counts with that wait; one whose service sent no parts is not
+    guessed at."""
+    def call(tool: str, ms: int, **fields: object) -> dict:
+        return {"type": "tool", "tool": tool, "ms": ms, "outcome": "ok", **fields}
+
+    turns = [[call("splunk_search", 9000, legs={"queue_ms": 6000, "source_ms": 2900}),
+              call("splunk_search", 3000, legs={"queue_ms": 0, "source_ms": 2900}, slot_ms=2000),
+              call("manuals_search", 400, legs={"embed_ms": 300})],
+             [call("dataset_read", 100, legs={"session_ms": 80, "source_ms": 20}),
+              call("splunk_search", 1000, legs={"source_ms": 1000}), call("read_file", 50)]]
+    log = ["not json", json.dumps({"action": "answer"}),
+           *(json.dumps({"request_id": "r", "action": "turn_calls", "calls": calls}) for calls in turns)]
+    monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join(log)))
+    assert turn_record.main() == 0
+    assert [re.split(r"\s{2,}", line) for line in capsys.readouterr().out.splitlines()[1:]] == [
+        ["gitlab", "1", "50", "50", "not stated 100%"],
+        ["splunk", "3", "5000", "9000", "the source's own work 45%"],
+        ["zos", "1", "100", "100", "connection and logon 80%"],
+    ]
 
 
 def test_a_capture_gets_every_line_and_prints_it_when_the_run_level_does():

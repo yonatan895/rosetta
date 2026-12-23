@@ -75,6 +75,7 @@ if [ -n "${GATEWAY_API_KEY_SECRET:-}" ]; then
     echo "    GATEWAY_API_KEY_SECRET: $GATEWAY_API_KEY_SECRET"
 fi
 echo "    NetworkPolicy:     $(describe_network_policy)"
+echo "    Qdrant policy:     $(describe_qdrant_policy)"
 echo "    Feedback service:  $(describe_feedback)"
 echo "    Splunk gateway:    $(describe_splunk_gateway)"
 echo "    GitLab gateway:    $(describe_gitlab_gateway)"

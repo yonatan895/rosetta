@@ -869,6 +869,7 @@ def test_verified_digest_renders_images_by_digest_keeping_tag_env():
 # ------------------------------------------------- agent NetworkPolicy
 
 POLICY_KEY = ("NetworkPolicy", "rag-agent-ingress")
+QDRANT_POLICY_KEY = ("NetworkPolicy", "rag-qdrant-ingress")
 ROUTER_LABEL = {"network.openshift.io/policy-group": "ingress"}
 MONITORING_LABEL = {"network.openshift.io/policy-group": "monitoring"}
 UWM_NAME = {"kubernetes.io/metadata.name": "openshift-user-workload-monitoring"}
@@ -915,7 +916,8 @@ def test_networkpolicy_default_on_is_agent_only_ingress_only():
     assert policy["spec"]["ingress"] == [
         {"from": [{"podSelector": {}}], "ports": [{"protocol": "TCP", "port": 8080}]}
     ]
-    assert [k for k in docs if k[0] == "NetworkPolicy"] == [POLICY_KEY, ("NetworkPolicy", "openobserve-egress-deny")]
+    assert {k for k in docs if k[0] == "NetworkPolicy"} == {
+        POLICY_KEY, QDRANT_POLICY_KEY, ("NetworkPolicy", "openobserve-egress-deny")}
     # The selector is the Deployment's pod label, so Qdrant/OpenObserve/ingest are not selected.
     labels = docs["Deployment", "rag-agent"]["spec"]["template"]["metadata"]["labels"]
     assert labels == policy["spec"]["podSelector"]["matchLabels"]
@@ -981,8 +983,68 @@ def test_networkpolicy_semantics_for_the_documented_counterexamples():
 def test_networkpolicy_disabled_renders_nothing_and_leaves_the_rest_unchanged():
     on = run_new_template(_policy_values(metrics={"enabled": True}))
     off = run_new_template(_policy_values(metrics={'enabled': True}, networkPolicy={'enabled': False}))
-    assert POLICY_KEY in on and POLICY_KEY not in off
-    assert {k: v for k, v in on.items() if k != POLICY_KEY} == off
+    policies = {POLICY_KEY, QDRANT_POLICY_KEY}
+    assert policies <= set(on) and not policies & set(off)
+    assert {k: v for k, v in on.items() if k not in policies} == off
+
+
+def _pod_labels(docs):
+    """(labels, whether a container is given a Qdrant address) of every pod template in a render."""
+    for (kind, name), doc in docs.items():
+        spec = doc.get("spec") or {}
+        template = (spec.get("jobTemplate") or {}).get("spec", spec).get("template")
+        if template:
+            env = {e["name"] for c in template["spec"]["containers"] for e in c.get("env") or []}
+            yield f"{kind}/{name}", template["metadata"]["labels"], "QDRANT_URL" in env
+
+
+def test_qdrant_policy_admits_exactly_the_qdrant_clients_and_the_peers():
+    """Every pod the chart gives a Qdrant address reaches the client ports, no other pod does, and the
+    peer port, which asks for no key, is open to the peers alone. The Qdrant pods come from the vendored
+    chart under a release name of the site's own."""
+    release = {"qdrantRelease": "corpus-qdrant"}
+    docs = run_new_template({**release, "metrics": {"enabled": True}, "siteEval": {"enabled": True}, **FEEDBACK_ON})
+    policy = docs[QDRANT_POLICY_KEY]
+    pods = [*_pod_labels(docs), *_pod_labels(run_new_job_only({**release, "ingest": {"corpusPVC": "corpus"}})),
+            *_pod_labels(run_new_template({**release, "ingest": {"generations": {"args": ["list"]}}}))]
+    assert {name for name, _, client in pods if client} == {
+        "Deployment/rag-agent", "Job/ingest", "Job/generations", "CronJob/rag-site-eval"}
+    assert {name for name, _, client in pods if not client} == {
+        "Deployment/openobserve", "Deployment/otelcol", "StatefulSet/rag-feedback"}
+    here, stranger = _ns("ns"), _ns("someone-else")
+    for name, labels, client in pods:
+        reached = [port for port in (6333, 6334, 6335) if policy_allows(policy, *here, port, labels)]
+        assert reached == ([6333, 6334] if client else []), name
+        assert not any(policy_allows(policy, *stranger, port, labels) for port in (6333, 6334, 6335)), name
+
+    r = run(["helm", "template", release["qdrantRelease"], str(next(REPO.glob("charts/qdrant-*.tgz"))),
+             "-f", str(REPO / "charts/qdrant-openshift.values.yaml")], cwd=REPO)
+    assert r.returncode == 0, r.stderr
+    (qdrant,) = [d for d in yaml.safe_load_all(r.stdout) if d and d["kind"] == "StatefulSet"]
+    peer = qdrant["spec"]["template"]["metadata"]["labels"]
+    assert policy["spec"]["policyTypes"] == ["Ingress"]
+    assert policy["spec"]["podSelector"]["matchLabels"].items() <= peer.items()
+    # 6333 too: a shard transfer by snapshot downloads from the sending peer over REST.
+    assert [port for port in (6333, 6334, 6335) if policy_allows(policy, *here, port, peer)] == [6333, 6335]
+    assert not policy_allows(policy, *stranger, 6335, peer)
+    another = {**peer, "app.kubernetes.io/instance": "another-qdrant"}
+    assert not policy["spec"]["podSelector"]["matchLabels"].items() <= another.items()
+    assert not policy_allows(policy, *here, 6335, another)
+
+
+def test_the_isolation_lane_carries_the_charts_policies_and_the_vendored_labels():
+    """The Kind lane of the workspace isolation proof has no helm, so it holds copies."""
+    from tests.test_isolation_proof import lane_release
+
+    docs, lane = run_new_template({}), lane_release()
+    for key in (POLICY_KEY, QDRANT_POLICY_KEY):
+        assert lane[key]["spec"] == docs[key]["spec"], key
+    r = run(["helm", "template", "qdrant", str(next(REPO.glob("charts/qdrant-*.tgz"))),
+             "-f", str(REPO / "charts/qdrant-openshift.values.yaml")], cwd=REPO)
+    assert r.returncode == 0, r.stderr
+    (qdrant,) = [d for d in yaml.safe_load_all(r.stdout) if d and d["kind"] == "StatefulSet"]
+    assert (lane["Deployment", "qdrant"]["spec"]["template"]["metadata"]["labels"]
+            == qdrant["spec"]["template"]["metadata"]["labels"])
 
 
 @pytest.mark.parametrize("mutate", [
@@ -2753,6 +2815,7 @@ def test_openobserve_backend_contract():
         "ZO_TELEMETRY": "false",
         "ZO_MODEL_PRICING_ENABLED": "false",
         "ZO_MMDB_DISABLE_DOWNLOAD": "true",
+        "ZO_COMPACT_DATA_RETENTION_DAYS": "14",
     }
     for name, key in (("ZO_ROOT_USER_EMAIL", "root-user-email"), ("ZO_ROOT_USER_PASSWORD", "root-user-password")):
         assert "value" not in env[name]
@@ -2768,6 +2831,13 @@ def test_openobserve_backend_contract():
     sized = run_new_template({"openobserve": {"storage": {"size": "20Gi"}}})
     assert sized["PersistentVolumeClaim", "openobserve-data"]["spec"]["resources"]["requests"][
         "storage"] == "20Gi"
+    # OpenObserve does not start below 3 days, and 0 would switch its retention off.
+    kept = run_new_template({"openobserve": {"retentionDays": 3650}})["Deployment", "openobserve"]
+    assert {"name": "ZO_COMPACT_DATA_RETENTION_DAYS", "value": "3650"} in (
+        kept["spec"]["template"]["spec"]["containers"][0]["env"])
+    for days in (0, 2, 3651, "14"):
+        r = _helm_template_with_values({**base_values(), "openobserve": {"retentionDays": days}})
+        assert r.returncode != 0 and "retentionDays" in r.stderr, days
 
 
 def test_openobserve_egress_policy_denies_all():
@@ -4975,13 +5045,13 @@ SPLUNK_TOOL_SECRET_REUSED = (
     "toolResearch.auditKey.secretName and every zosRead Secret: the agent's gateway secret has its own Secret, "
     "rotation and readers")
 SPLUNK_TOOL_NO_SMF = (
-    "toolResearch.tools names splunk_search without a block in toolResearch.splunk.smf (smf30, smf14_15 or "
-    "smf62_64): the gateway's SMF templates have no default site names (ADR-0017 D3). Set at least one "
-    "(TOOL_RESEARCH_SPLUNK_SMF30, TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64 in airgap.env), or "
-    "remove splunk_search from TOOL_RESEARCH_TOOLS")
+    "toolResearch.tools names splunk_search with nothing to search with: set a block in toolResearch.splunk.smf "
+    "(TOOL_RESEARCH_SPLUNK_SMF30, TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64 in airgap.env; the "
+    "gateway's SMF templates have no default site names, ADR-0017 D3), or mark a template of your own with "
+    "offer_to_agent in teamTools.splunk.config, or remove splunk_search from TOOL_RESEARCH_TOOLS")
 SPLUNK_TOOL_SMF30_KEYS = (
     "toolResearch.splunk.smf.smf30 must have exactly the keys index, sourcetype, retention_days, job, step, procstep, "
-    "program, completion, abend, subtype (ADR-0017 D3); names and values are not shown (TOOL_RESEARCH_SPLUNK_SMF30 "
+    "program, completion, abend, subtype, and optionally subtype_value, good_code, job_number (ADR-0017 D3); names and values are not shown (TOOL_RESEARCH_SPLUNK_SMF30 "
     "in airgap.env)")
 
 
@@ -5012,7 +5082,9 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
     from rosetta.config import Settings
     from rosetta.gateways import smf
 
-    on = run_new_template(_splunk_tool_values(), chart=owui_chart)
+    values = _splunk_tool_values()
+    values["toolResearch"]["splunk"]["smf"]["smf30"] |= {"good_code": "0000", "job_number": "s.F8"}
+    on = run_new_template(values, chart=owui_chart)
     off = run_new_template(_splunk_tool_values(tools=("manuals_search",)), chart=owui_chart)
     assert set(on) == set(off)
     assert {key for key in off if on[key] != off[key]} == {
@@ -5035,13 +5107,19 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
     assert {"name": "config", "mountPath": SPLUNK_MOUNT, "readOnly": True} in mounts
     data, data_off = on["ConfigMap", "rag-splunk-gateway"]["data"], off["ConfigMap", "rag-splunk-gateway"]["data"]
     names = json.loads(data.pop("smf.json"))
-    assert names == {"smf30": SPLUNK_SMF30} and data == data_off
+    assert names == {"smf30": {**SPLUNK_SMF30, "good_code": "0000", "job_number": "s.F8"}} and data == data_off
     assert env["SPLUNK_SMF_NAMES_FILE"]["value"].endswith("/smf.json") and smf.NAMES_FILE_ENV == "SPLUNK_SMF_NAMES_FILE"
     allowed = json.loads(data["config.json"])["backend"]["allowed_indexes"]
     assert smf.site_names_from_doc(names, smf.load_templates()[0], allowed) == names
     checksum = "checksum/config"
     assert (gw["spec"]["template"]["metadata"]["annotations"][checksum]
             != gw_off["spec"]["template"]["metadata"]["annotations"][checksum])
+    # A site with its own marked templates only: the gateway gets a names file that names no source.
+    marked = json.loads(_splunk_config())
+    marked["backend"]["templates"][0]["offer_to_agent"] = True
+    alone = run_new_template(_splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk"},
+                                                 gateway={"config": json.dumps(marked)}), chart=owui_chart)
+    assert json.loads(alone["ConfigMap", "rag-splunk-gateway"]["data"]["smf.json"]) == {}
     policy = on["NetworkPolicy", "rag-splunk-gateway"]
     for labels in ({"app": "rag-agent"}, {"app": "rag-openwebui"}):
         assert policy_allows(policy, "ns", {}, 8080, labels)
@@ -5101,9 +5179,13 @@ def test_splunk_search_not_listed_renders_its_values_nowhere(owui_chart):
         "smf30": {**SPLUNK_SMF30, "dataset": "F8"}}}), SPLUNK_TOOL_SMF30_KEYS, id="a block with another name"),
     pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
         "smf30": {**SPLUNK_SMF30, "job": "1st"}}}),
-                 "toolResearch.splunk.smf.smf30.job must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9 "
-                 "or '_'; the value is not shown (TOOL_RESEARCH_SPLUNK_SMF30 in airgap.env)",
+                 "toolResearch.splunk.smf.smf30.job must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9, "
+                 "'_' or single dots between them; the value is not shown (TOOL_RESEARCH_SPLUNK_SMF30 in airgap.env)",
                  id="a field name of another shape"),
+    pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
+        "smf30": {**SPLUNK_SMF30, "good_code": "0004"}}}),
+                 "toolResearch.splunk.smf.smf30.good_code must be text matching 0{1,8}; the value is not shown "
+                 "(TOOL_RESEARCH_SPLUNK_SMF30 in airgap.env)", id="a good code above zero"),
     pytest.param(lambda: _splunk_tool_values(splunk_tool={"secretName": "rag-tools-splunk", "smf": {
         "smf30": {**SPLUNK_SMF30, "index": "idx_other"}}}),
                  "toolResearch.splunk.smf.smf30.index must be listed in backend.allowed_indexes of "
@@ -5404,15 +5486,14 @@ def test_site_eval_off_by_default_renders_nothing_and_changes_nothing(zos_chart)
 
 
 def test_site_eval_on_adds_one_cronjob_and_one_claim_and_changes_nothing_else(zos_chart):
-    """On adds exactly the CronJob and the claim; every other object, the agent Deployment and
-    every NetworkPolicy included, is unchanged. No policy selects the evaluation pod, so none
-    admits traffic to it; none is needed for Qdrant or the model gateway (no policy there
-    admits callers by pod label)."""
+    """On adds exactly the CronJob and the claim, and the evaluation pod's label to the policy of the
+    Qdrant pods, which admits callers by label; every other object, the agent Deployment included,
+    is unchanged. No policy selects the evaluation pod, so none admits traffic to it."""
     for extra, chart in (({}, CHART), (_every_agent_env_values(), zos_chart)):
         off = run_new_template(extra, chart=chart)
         on = run_new_template({**extra, "siteEval": {"enabled": True}}, chart=chart)
         assert set(on) - set(off) == SITE_EVAL_OBJECTS and set(off) <= set(on)
-        assert {key for key in off if on[key] != off[key]} == set()
+        assert {key for key in off if on[key] != off[key]} == {QDRANT_POLICY_KEY}
         pod_labels = on["CronJob", "rag-site-eval"]["spec"]["jobTemplate"]["spec"]["template"]["metadata"]["labels"]
         for key, policy in on.items():
             if key[0] == "NetworkPolicy":
@@ -5648,7 +5729,7 @@ def test_site_eval_cronjob_contract(site, schedule, deadline, numbers):
     assert job["backoffLimit"] == 2 and job["activeDeadlineSeconds"] == deadline
     assert job["podFailurePolicy"] == {"rules": [
         {"action": "FailJob", "onExitCodes": {"containerName": "site-eval", "operator": "In", "values": [3]}},
-        {"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget"}]},
+        {"action": "Ignore", "onPodConditions": [{"type": "DisruptionTarget", "status": "True"}]},
     ]}
     assert job["template"]["metadata"]["labels"] == {"app": "rag-site-eval"}
     pod = _pod_spec(cron)

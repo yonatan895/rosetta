@@ -196,19 +196,20 @@ for name in mfr-dev-gitlab mfr-dev-litellm "$RUNNER_TOKEN"; do
 done
 rm -f "$STATE/render/value"
 
-# The chart's default agent ingress policy (templates/networkpolicy.yaml): same-namespace pods only.
+# The chart's default ingress policies (templates/networkpolicy.yaml, qdrant-networkpolicy.yaml), held to
+# the chart by tests/test_helm_chart_contracts.py; the Qdrant stand-in has the vendored chart's labels.
 cat > "$STATE/render/prod-release.yaml" <<EOF
 apiVersion: v1
 kind: List
 items:
   - apiVersion: apps/v1
     kind: Deployment
-    metadata: {name: rag-qdrant, namespace: $PROD, labels: {app: rag-qdrant}}
+    metadata: {name: qdrant, namespace: $PROD}
     spec:
       replicas: 1
-      selector: {matchLabels: {app: rag-qdrant}}
+      selector: {matchLabels: &qdrant {app: qdrant, app.kubernetes.io/name: qdrant, app.kubernetes.io/instance: qdrant}}
       template:
-        metadata: {labels: {app: rag-qdrant}}
+        metadata: {labels: *qdrant}
         spec:
           automountServiceAccountToken: false
           securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
@@ -233,9 +234,9 @@ items:
             - {name: init, emptyDir: {}}
   - apiVersion: v1
     kind: Service
-    metadata: {name: rag-qdrant, namespace: $PROD}
+    metadata: {name: qdrant, namespace: $PROD}
     spec:
-      selector: {app: rag-qdrant}
+      selector: *qdrant
       ports:
         - {name: http, port: 6333, targetPort: 6333}
         - {name: grpc, port: 6334, targetPort: 6334}
@@ -274,6 +275,20 @@ items:
       ingress:
         - from: [{podSelector: {}}]
           ports: [{protocol: TCP, port: 8080}]
+  - apiVersion: networking.k8s.io/v1
+    kind: NetworkPolicy
+    metadata: {name: rag-qdrant-ingress, namespace: $PROD, labels: {app: rag-qdrant}}
+    spec:
+      podSelector: {matchLabels: {app.kubernetes.io/name: qdrant, app.kubernetes.io/instance: qdrant}}
+      policyTypes: [Ingress]
+      ingress:
+        - from:
+            - podSelector: {matchLabels: {app: rag-agent}}
+            - podSelector: {matchLabels: {app: ingest}}
+            - podSelector: {matchLabels: {app: generations}}
+          ports: [{protocol: TCP, port: 6333}, {protocol: TCP, port: 6334}]
+        - from: [{podSelector: {matchLabels: {app.kubernetes.io/name: qdrant, app.kubernetes.io/instance: qdrant}}}]
+          ports: [{protocol: TCP, port: 6333}, {protocol: TCP, port: 6335}]
 EOF
 k apply -f "$STATE/render/prod-release.yaml"
 
@@ -384,7 +399,7 @@ EOF
 k apply -f "$STATE/render/manager.yaml"
 
 say "waiting for the production, workspace and manager pods"
-k -n "$PROD" rollout status deployment/rag-qdrant --timeout=300s
+k -n "$PROD" rollout status deployment/qdrant --timeout=300s
 k -n "$PROD" rollout status deployment/rag-agent --timeout=300s
 k -n "$PROD" wait --for=condition=Ready pod/mfr-bastion --timeout=300s
 k -n "$CI" wait --for=condition=Ready pod/mfr-dev pod/mfr-iso-runner-manager "pod/$RUNNER_JOB" --timeout=300s
@@ -478,7 +493,9 @@ expect "$STATE/records/deleted-dev-egress.json" "$rc" 1 violation \
     "probes|dev -> gitlab $GITLAB_IP:443|unexpected-block"
 k apply -f "$STATE/render/ci.json"
 
-say "negative control 2: an extra CI allow policy to production Qdrant (must fail)"
+# Qdrant's own ingress policy refuses the dev pod whatever its egress allows, so the live half shows at
+# the proof's listener, a production pod that refuses nobody.
+say "negative control 2: an extra CI allow policy to production on 6333 (must fail)"
 cat > "$STATE/render/extra-allow.yaml" <<EOF
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -494,7 +511,7 @@ k apply -f "$STATE/render/extra-allow.yaml"
 rc=$(proof extra-allow)
 expect "$STATE/records/extra-allow.json" "$rc" 1 violation \
     "egress-policies|$CI/mfr-iso-extra-allow|policy-outside-contract" \
-    "probes|dev -> prod_qdrant|unexpected-reach"
+    "probes|dev -> prod_listener|unexpected-reach"
 k -n "$CI" delete networkpolicy mfr-iso-extra-allow
 
 say "proof on the restored workspace (must be proven again)"

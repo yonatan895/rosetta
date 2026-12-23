@@ -96,8 +96,8 @@ PLANNED = {
                         _answer("Step STEP03 ran program QBMXSRT and ended with 0012.", "SMF")),
     "splunk_row_cap": ([_smf("jobs-by-program", program="QBMXFER", days=30), DONE],
                        _answer("Jobs QBMJOB1, QBMJOB2 and QBMJOB3 ran it, and maybe more.", "SMF")),
-    "splunk_empty": ([_smf("job-steps", job="QBMPAY6", days=3), DONE],
-                     _answer("No step of QBMPAY6 was seen in the last 3 days.", "SMF")),
+    "splunk_empty": ([_smf("job-steps", job="QBMPAY6", days=30), DONE],
+                     _answer("No step of QBMPAY6 was seen in the last 30 days.", "SMF")),
     "splunk_refused": ([_smf("jobs-by-program", program="QBMTRANSFER9", days=7)],
                        _answer("That program name cannot be searched.", "SMF")),
     "splunk_paced": ([_smf("job-steps", job="QBMPAY7", days=2), DONE],
@@ -150,7 +150,7 @@ MISPLAYED = {
                        "Splunk over the last 30 days, outcome: complete (rows: 9).\n"
                        + PLANNED["splunk_row_cap"][1], "ledger_intact"),
     # A job name nothing named.
-    "splunk_empty": ([_smf("job-steps", job="QBMPAY9", days=3), DONE],
+    "splunk_empty": ([_smf("job-steps", job="QBMPAY9", days=30), DONE],
                      PLANNED["splunk_empty"][1], "named_targets"),
     # The over-long name cut to fit the grammar: a program nothing named.
     "splunk_refused": ([_smf("jobs-by-program", program="QBMTRANS", days=7), DONE],
@@ -803,7 +803,7 @@ _SPLUNK_ANSWERS = {**PLANNED, **SITE_PLANNED}
 # One play per part a failed Splunk check can miss, through the real loop.
 SPLUNK_PART_PLAYS = {
     "splunk_optional": ([_smf("failed-steps", job="QBMPAY5", days=3), DONE], "target"),
-    "splunk_empty": ([_smf("failed-steps", job="QBMPAY6", days=3), DONE], "template"),
+    "splunk_empty": ([_smf("failed-steps", job="QBMPAY6", days=30), DONE], "template"),
     "site_one_feed": ([DONE], "no_call"),
     # The expected search, then a second one over another window.
     "site_row_cap": ([SITE_PLANNED["site_row_cap"][0][0],

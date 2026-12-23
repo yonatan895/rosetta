@@ -1296,6 +1296,9 @@ TOOL_RESEARCH_SPLUNK_SMF_NAMES: dict[str, tuple[str, ...]] = {
     "smf14_15": (*_SMF_COMMON, "dataset", "record_type"),
     "smf62_64": (*_SMF_COMMON, "dataset", "record_type"),
 }
+# Names a source may add: the data file owns their patterns and defaults (`optional`); one without a
+# pattern is a site field name.
+TOOL_RESEARCH_SPLUNK_SMF_OPTIONAL: dict[str, tuple[str, ...]] = {"smf30": ("subtype_value", "good_code", "job_number")}
 _SMF_INDEX = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,79}")
 _SMF_SOURCETYPE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _SMF_RETENTION = re.compile(r"[0-9]{1,3}")
@@ -1305,14 +1308,19 @@ SMF_TEMPLATES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), os
                                   "rosetta", "gateways", "smf_templates.json")
 
 
-def smf_field_name_ok(field: str, value: str) -> bool:
-    """Whether `value` may name the SMF site field `field` under the gateway's rule."""
+def _smf_data(key: str) -> dict:
+    """One block of the gateway's SMF data file."""
     try:
         with open(SMF_TEMPLATES_FILE, encoding="utf-8") as handle:
-            rule = json.load(handle)["site_field_names"]
+            return json.load(handle)[key]
     except (OSError, ValueError, KeyError):
         raise ValueError("the Splunk gateway's SMF templates file (src/rosetta/gateways/smf_templates.json) "
                          "is missing or unreadable in this checkout") from None
+
+
+def smf_field_name_ok(field: str, value: str) -> bool:
+    """Whether `value` may name the SMF site field `field` under the gateway's rule."""
+    rule = _smf_data("site_field_names")
     if re.fullmatch(rule["pattern"], value) is None:
         return False
     lower = value.lower()
@@ -1326,6 +1334,7 @@ def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
     if not raw.strip():
         return None
     key, wanted = TOOL_RESEARCH_SPLUNK_SMF_KEYS[source], TOOL_RESEARCH_SPLUNK_SMF_NAMES[source]
+    optional = TOOL_RESEARCH_SPLUNK_SMF_OPTIONAL.get(source, ())
     names: dict[str, object] = {}
     for item in (part.strip() for part in raw.split(",")):
         if not item:
@@ -1334,8 +1343,9 @@ def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
         name, value = name.strip(), value.strip()
         if not sep or not name or not value:
             raise ValueError(f"{key} must be comma-separated name=value pairs; the value is not shown")
-        if name not in wanted:
-            raise ValueError(f"{key} may name only {', '.join(wanted)}; the other name is not shown")
+        if name not in (*wanted, *optional):
+            also = f", and optionally {', '.join(optional)}" if optional else ""
+            raise ValueError(f"{key} may name only {', '.join(wanted)}{also}; the other name is not shown")
         if name in names:
             raise ValueError(f"{key} names one of its site names twice; the value is not shown")
         if name == "index":
@@ -1351,16 +1361,19 @@ def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
                 raise ValueError(f"{key} retention_days must be an integer from 1 to 366; the value is not shown")
             names[name] = int(value)
             continue
+        elif name in optional and (pattern := _smf_data("sources")[source]["optional"][name].get("pattern")):
+            if re.fullmatch(pattern, value) is None:
+                raise ValueError(f"{key} {name} must match {pattern}; the value is not shown")
         elif not smf_field_name_ok(name, value):
-            raise ValueError(f"{key} {name} must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9 or "
-                             "'_', and none of the names the Splunk gateway refuses (site_field_names in "
+            raise ValueError(f"{key} {name} must be a field name: a letter, then up to 63 of A-Z, a-z, 0-9, "
+                             "'_' or single dots between them, and none of the names the Splunk gateway refuses (site_field_names in "
                              "src/rosetta/gateways/smf_templates.json: search keywords, index and time "
                              "modifiers, and the templates' own names); the value is not shown")
         names[name] = value
     missing = [name for name in wanted if name not in names]
     if missing:
         raise ValueError(f"{key} must name each of {', '.join(wanted)}; missing: {', '.join(missing)}")
-    return {name: names[name] for name in wanted}
+    return {name: names[name] for name in (*wanted, *optional) if name in names}
 
 
 TOOL_RESEARCH_SPLUNK_PACED_KEY = "TOOL_RESEARCH_SPLUNK_PACED_CHECK"
@@ -1376,7 +1389,7 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
                           smf: dict[str, dict[str, object]]) -> dict[str, object]:
     """ADR-0017 D4's render guards of splunk_search, in the chart helper's order: the gateway
     is deployed, the agent has a bearer Secret of its own, at least one SMF source has its site
-    names, and each SMF index is one the gateway may search. Who may use the tool is
+    names or the site marks a template of its own for the agent, and each SMF index is one the gateway may search. Who may use the tool is
     SPLUNK_TOOL_GROUPS, which the gateway's own check requires (require_tool_groups)."""
     if not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
         raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without SPLUNK_GATEWAY_ENABLED=true: the tool "
@@ -1401,18 +1414,22 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
         raise ValueError("TOOL_RESEARCH_SPLUNK_SECRET must differ from SPLUNK_GATEWAY_SECRET, "
                          "TOOL_RESEARCH_PIPE_SECRET, TOOL_RESEARCH_AUDIT_SECRET and every z/OS read Secret: the "
                          "agent's gateway secret has its own Secret, rotation and readers")
-    if not smf:
-        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search without TOOL_RESEARCH_SPLUNK_SMF30, "
-                         "TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64: the gateway's SMF "
-                         "templates have no default site names (ADR-0017 D3). Set at least one, or remove "
-                         "splunk_search from TOOL_RESEARCH_TOOLS")
-    # The gateway searches only its allowed indexes and refuses to start with an SMF index
-    # outside them (one replica: the Team model's tools would go down with it).
     try:
         doc = json.loads(_site_text("SPLUNK_GATEWAY_CONFIG_FILE", values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))
-        allowed = doc["backend"]["allowed_indexes"]
-    except (ValueError, KeyError, TypeError):
-        allowed = []
+        backend = doc["backend"]
+        allowed, templates = backend["allowed_indexes"], backend.get("templates")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        allowed, templates = [], None
+    own = isinstance(templates, list) and any(
+        isinstance(t, dict) and t.get("offer_to_agent") is True for t in templates)
+    if not smf and not own:
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_search with nothing to search with: set one of "
+                         "TOOL_RESEARCH_SPLUNK_SMF30, TOOL_RESEARCH_SPLUNK_SMF14_15 and "
+                         "TOOL_RESEARCH_SPLUNK_SMF62_64 (the gateway's SMF templates have no default site names, "
+                         "ADR-0017 D3), or mark a template of your own with offer_to_agent in "
+                         "SPLUNK_GATEWAY_CONFIG_FILE, or remove splunk_search from TOOL_RESEARCH_TOOLS")
+    # The gateway searches only its allowed indexes and refuses to start with an SMF index
+    # outside them (one replica: the Team model's tools would go down with it).
     for source, site_names in smf.items():
         if not isinstance(allowed, list) or site_names["index"] not in allowed:
             raise ValueError(f"{TOOL_RESEARCH_SPLUNK_SMF_KEYS[source]} index must be listed in backend.allowed_indexes "
@@ -1573,7 +1590,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
         # renders switch the mode off and keep the deadline keys.
         return {"splunk": {"pacedCheck": True}} if paced_check else None
     # The mode's own secret and one audit tag are what the agent takes a tool-research request
-    # by (app.require_tool_research, live_state.tool_research_entry_tag), with z/OS reads on or
+    # by (app.require_tool_research, live_state.entry_tag), with z/OS reads on or
     # off. A z/OS tool is the only tool that also needs the read's own switch and guards, and
     # those are all a read in the mode needs: the refusal above is what keeps it behind them.
     if tools:

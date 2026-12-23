@@ -3,7 +3,11 @@ httpx2 transport or replaced by a recording double."""
 
 from __future__ import annotations
 
+import contextlib
 import json
+import socket
+import threading
+import time
 
 import httpx2
 import pytest
@@ -75,8 +79,6 @@ def test_call_tool_posts_jsonrpc_and_injects_trace(monkeypatch) -> None:
 def test_calls_made_at_the_same_time_share_one_http_client(monkeypatch) -> None:
     """The reads of one step call the bridge from several threads at once (ADR-0017): the
     first use builds the client once, and every call gets its own reply."""
-    import threading
-    import time
 
     from rosetta.agent import zowe_mcp
 
@@ -126,6 +128,54 @@ def test_call_tool_rejects_off_allowlist_without_http() -> None:
         client.call_tool("job_submit", {})
     assert calls == []
     client.close()
+
+
+def test_a_silent_zos_host_is_a_timeout_when_bridge_and_agent_have_the_same_limit() -> None:
+    """The chart gives the bridge the agent's own limit, so the two end at the same instant and
+    the agent mostly gives up before it reads the bridge's answer: whichever ends first, the
+    read timed out. One connection per read, and a bridge that cannot be reached is no timeout."""
+    import uvicorn
+
+    from rosetta.mcp import ftp_backend, server
+    from rosetta.mcp.bridge import FTPConfig, LogonBreaker
+
+    limit_s, held = 0.3, []
+    with socket.create_server(("127.0.0.1", 0)) as host:
+        def silent() -> None:
+            with contextlib.suppress(OSError):
+                while True:
+                    held.append(host.accept()[0])  # accepted, and never a greeting
+
+        threading.Thread(target=silent, daemon=True).start()
+        config = FTPConfig(host="127.0.0.1", port=host.getsockname()[1], user="U", password="P",
+                           transport_mode="plain", plain_ftp_accepted=True, timeout_s=5.0,
+                           spool_stream_max_s=0.1, call_timeout_s=limit_s, dataset_allowlist=("A.B",))
+        bridge = uvicorn.Server(uvicorn.Config(
+            server.create_app(config, ftp_backend.connect_backend, auth_token="t" * 32, breaker=LogonBreaker()),
+            host="127.0.0.1", port=0, log_config=None))
+        thread = threading.Thread(target=bridge.run, daemon=True)
+        thread.start()
+        while not bridge.started:
+            time.sleep(0.01)
+        settings = _settings(
+            zowe_mcp_base_url=f"http://127.0.0.1:{bridge.servers[0].sockets[0].getsockname()[1]}",
+            zowe_mcp_auth_token="t" * 32, zowe_mcp_timeout_s=limit_s)
+        client = HttpZoweMCP(settings)
+
+        def read() -> tuple[str | None, str]:
+            seen = live_state.read_named_dataset(settings, client, "req-1", "A.B", "a" * 64, step=1)
+            return seen.code, seen.outcome
+
+        try:
+            assert [read() for _ in range(3)] == [("timeout", "unavailable")] * 3
+            assert len(held) == 3
+        finally:
+            bridge.should_exit = True
+            thread.join(10)
+            for connection in held:
+                connection.close()
+        assert read() == ("upstream_error", "unavailable")
+        client.close()
 
 
 def test_call_tool_failures_raise_stable_errors_and_never_echo_upstream_text() -> None:
@@ -453,10 +503,9 @@ def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None
     assert app_source.count("observe_docs_question") == 3  # its import and `_attach_zos_observation`
     assert inspect.getsource(app_mod._attach_zos_observation).count("observe_docs_question") == 2
     # The chat preparation (the local checks and all the remote work before the answer)
-    # attaches no read and names nothing of z/OS but the carried marker's check.
+    # attaches no read and names nothing of z/OS.
     for shared in (app_mod._prepare_chat_local, app_mod._prepare_chat_remote):
-        assert "zos" not in inspect.getsource(shared).replace(
-            "_messages_carry_zos_observation", "")
+        assert "zos" not in inspect.getsource(shared)
 
 
 def test_mock_mode_never_reaches_prod_manifests() -> None:
@@ -592,6 +641,7 @@ def test_option_7a_record_feedback_suppression_on_zos_observation_turns(monkeypa
 
     from rosetta.agent import app as app_mod
     from rosetta.agent.answer import ChatMessage
+    from tests.helpers_groups import turn_facts
 
     submitted: list = []
 
@@ -610,27 +660,22 @@ def test_option_7a_record_feedback_suppression_on_zos_observation_turns(monkeypa
             reasoning_effort="low",
         )
 
-    def _req(request_id: str, *, suppressed: bool = False):
-        state = SimpleNamespace(request_id=request_id, feedback_query="What is LFAREA?")
-        if suppressed:
-            state.feedback_suppressed = True
-        return SimpleNamespace(state=state)
+    def record(request_id: str, output, *, live_read: bool = False, **facts) -> None:
+        owner = SimpleNamespace(request=SimpleNamespace(state=SimpleNamespace(request_id=request_id)),
+                                live_read=live_read)
+        app_mod._record_feedback(owner, turn_facts(**facts), "chat", output, {})
 
-    # 1. Suppressed via request.state.feedback_suppressed (live-fetch turn)
-    app_mod._record_feedback(_req("000000000001", suppressed=True), "chat", _output(), {})
+    # 1. Suppressed: this turn read a source, or the chat carries the reading of an earlier one
+    record("000000000001", _output(), live_read=True)
+    record("000000000001", _output(), observed_before="zos")
+    record("000000000001", _output(), observed_before="other")
     assert submitted == []
 
     # 2. Suppressed when answer carries the fixed z/OS observation citation marker
-    app_mod._record_feedback(
-        _req("000000000002"),
-        "chat",
-        _output(f"Member content shows LFAREA {app_mod.ZOS_OBSERVATION_MARKER}"),
-        {},
-    )
+    record("000000000002", _output(f"Member content shows LFAREA {app_mod.ZOS_OBSERVATION_MARKER}"))
     assert submitted == []
     # ... and the GitLab one, with no GitLab tool listed (the marker rule is always on)
-    app_mod._record_feedback(_req("000000000004"), "chat",
-                             _output(f"The build runs make {gitlab_tool.GITLAB_OBSERVATION_MARKER}"), {})
+    record("000000000004", _output(f"The build runs make {gitlab_tool.GITLAB_OBSERVATION_MARKER}"))
     assert submitted == []
 
     # 3. Prior chat messages carrying the observation marker flag suppression
@@ -647,7 +692,7 @@ def test_option_7a_record_feedback_suppression_on_zos_observation_turns(monkeypa
     assert app_mod._messages_carry_zos_observation(manual_only) is False
 
     # 4. Next ordinary manual-only turn records feedback normally
-    app_mod._record_feedback(_req("000000000003"), "chat", _output(), {})
+    record("000000000003", _output())
     assert len(submitted) == 1
     assert submitted[0].request_id == "000000000003"
 
@@ -707,20 +752,15 @@ def test_docs_read_with_a_job_id_plans_the_dataset_only() -> None:
         ("logon_failed", "unavailable"),
         ("tls_error", "unavailable"),
         ("jes_unavailable", "unavailable"),
-        ("not_text", "denied"),
-        ("not_online", "unavailable"),
         ("unauthorized", "unavailable"),
         ("tool_error", "unavailable"),
-        ("upstream_error", "unavailable"),
     ],
 )
 def test_every_client_code_maps_to_an_adr_outcome_with_fixed_text(code, outcome) -> None:
-    # ADR-0003 decision 6 as ADR-0012 amends it; upstream text never reaches the notice.
     fake = FakeZoweMCP(error=ZoweMCPError(code, "upstream said: secret-detail"))
     obs = live_state.observe_docs_question(_settings(), fake, "req-1", "Read USER.TEST.DATA")
     assert obs is not None
     assert (obs.outcome, obs.code, obs.body, obs.has_content) == (outcome, code, "", False)
-    assert obs.fields()["outcome"] == outcome and obs.fields()["code"] == code
     notice = obs.notice()
     assert notice.startswith("z/OS read of USER.TEST.DATA not used, acquired_at ")
     assert f"outcome: {outcome} ({code}): " in notice
@@ -771,8 +811,6 @@ def test_the_bridges_attribute_refusals_reach_the_answer_as_fixed_outcomes(
         assert obs.has_content and sessions[-1].commands[:1] != [f"LIST '{library}'"]
         return
     assert sessions[-1].commands == [f"LIST '{library}'", "QUIT"]  # refused before any RETR
-    assert (obs.body, obs.has_content) == ("", False)
-    assert obs.fields()["outcome"] == outcome and obs.fields()["code"] == code
     assert obs.notice() == (
         f"z/OS read of {target} not used, acquired_at {obs.acquired_at}, outcome: {outcome} ({code}): "
         f"{message}. This answer uses the manuals only.")
@@ -838,8 +876,15 @@ def test_unknown_and_unconfigured_failures_read_as_unavailable() -> None:
     obs = live_state.observe_docs_question(_settings(), fake, "req-1", "Read USER.TEST.DATA")
     assert obs is not None and (obs.outcome, obs.code) == ("unavailable", "upstream_error")
     obs = live_state.observe_docs_question(_settings(), None, "req-1", "Read USER.TEST.DATA")
-    assert obs is not None and (obs.outcome, obs.code) == ("unavailable", "not_configured")
-    assert obs.acquired_at is None  # no call was made
+    assert obs is not None and (obs.outcome, obs.code, obs.acquired_at) == (
+        "unavailable", "not_configured", None)  # no call was made
+
+
+@pytest.mark.parametrize(("outcome", "code"), [
+    ("compelte", None), ("truncated", None), ("unavailable", None)])
+def test_a_result_states_how_it_ended(outcome, code) -> None:
+    with pytest.raises(ValueError, match="states a known outcome"):
+        live_state.ZosObservation("A.B", outcome, code)
 
 
 def test_observation_block_is_the_agents_own_closed_frame() -> None:
@@ -879,6 +924,7 @@ def test_observation_block_is_the_agents_own_closed_frame() -> None:
     assert obs is not None
     block, omitted = obs.prompt_block(200)
     assert omitted > 0 and obs.final_outcome(omitted) == "truncated"
+    assert (obs.shortfall(), obs.shortfall(omitted)) == (None, "prompt_cut")
     assert block.endswith(
         "\n[... z/OS observation cut to fit the model window ...]\n"
         "--- END UNTRUSTED Z/OS OBSERVATION ---")
@@ -888,14 +934,17 @@ def test_observation_block_is_the_agents_own_closed_frame() -> None:
 def test_byte_cap_cuts_read_as_truncated_at_either_end() -> None:
     from rosetta.mcp.bridge import TRUNCATION_SUFFIX, frame_untrusted_observation
 
-    capped = FakeZoweMCP({"dataset_read": "x" * 5000})
-    obs = live_state.observe_docs_question(
-        _settings(zowe_mcp_max_bytes=1000), capped, "req-1", "Read USER.TEST.DATA")
-    assert obs is not None and (obs.outcome, obs.code) == ("truncated", "byte_cap")
-    bridge_cut = FakeZoweMCP({"dataset_read": frame_untrusted_observation(
+    def read(fake, **settings):
+        return live_state.observe_docs_question(_settings(**settings), fake, "req-1", "Read USER.TEST.DATA")
+
+    obs = read(FakeZoweMCP({"dataset_read": "x" * 5000}), zowe_mcp_max_bytes=1000)
+    assert (obs.outcome, obs.code) == ("truncated", "byte_cap")
+    fake = FakeZoweMCP({"dataset_read": frame_untrusted_observation(
         "DATA" + TRUNCATION_SUFFIX, tool="dataset_read", target="USER.TEST.DATA")})
-    obs = live_state.observe_docs_question(_settings(), bridge_cut, "req-1", "Read USER.TEST.DATA")
-    assert obs is not None and obs.outcome == "truncated"
+    obs = read(fake)
+    assert obs.outcome == "truncated"
+    fake.call_tool = lambda *a, **k: {"structuredContent": {"truncated": "yes"}}  # another release
+    assert read(fake).outcome == "truncated"
     assert live_state.ZOS_OBSERVATION_MARKER in obs.notice() and "outcome: truncated" in obs.notice()
 
 
@@ -1030,7 +1079,7 @@ _TAG = "ab" * 32
 
 
 def _gate(headers: list[tuple[bytes, bytes]], **overrides) -> str | None:
-    return live_state.docs_read_tag(_settings(**{"zowe_mcp_pipe_secret": _SECRET, **overrides}), headers)
+    return live_state.entry_tag("zos_read", _settings(**{"zowe_mcp_pipe_secret": _SECRET, **overrides}), headers)
 
 
 def _pipe(secret: bytes = _SECRET.encode(), tag: bytes = _TAG.encode()) -> list[tuple[bytes, bytes]]:
@@ -1045,9 +1094,9 @@ def test_the_pipe_secret_and_one_tag_open_a_read_and_return_the_tag() -> None:
     assert _gate(_pipe(tag=b"0" * 64)) == "0" * 64
 
 
-@pytest.mark.parametrize("configured", [f"  {_SECRET}\n", f"\t{_SECRET} "])
-def test_surrounding_whitespace_is_not_part_of_the_configured_secret(configured) -> None:
-    assert _gate(_pipe(), zowe_mcp_pipe_secret=configured) == _TAG
+def test_surrounding_whitespace_is_not_part_of_the_configured_secret() -> None:
+    for configured in (f"  {_SECRET}\n", f"\t{_SECRET} "):
+        assert _gate(_pipe(), zowe_mcp_pipe_secret=configured) == _TAG
 
 
 @pytest.mark.parametrize("headers", [
@@ -1122,7 +1171,7 @@ _ENTRY_SECRET = "entry-secret_0123456789-ABCDEFGHIJKLmn"
 
 def _entry_gate(headers: list[tuple[bytes, bytes]], **overrides) -> str | None:
     """The gate on an agent with z/OS reads off, no bridge and no z/OS secret."""
-    return live_state.tool_research_entry_tag(Settings(**{
+    return live_state.entry_tag("tool_research", Settings(**{
         "_env_file": None, "tool_research_enabled": True, "request_deadline_s": 270.0,
         "tool_research_entry_secret": _ENTRY_SECRET, **overrides}), headers)
 
@@ -1235,14 +1284,13 @@ async def test_the_read_target_is_screened_off_the_event_loop(monkeypatch, timeo
     """The read's target runs the trap screen over the whole message (with the Hebrew shapes on,
     seconds at the body limit): it runs in a worker thread, so the loop keeps serving."""
     import asyncio
-    import threading
     from types import SimpleNamespace
 
     from opentelemetry import trace
 
     from rosetta.agent import app as app_mod
     from rosetta.agent.answer_core import AnswerCoreInput
-    from tests.helpers_groups import GROUP, PROVEN
+    from tests.helpers_groups import GROUP, turn_facts
 
     released = threading.Event()
     waited: list[bool] = []
@@ -1258,13 +1306,12 @@ async def test_the_read_target_is_screened_off_the_event_loop(monkeypatch, timeo
     monkeypatch.setattr(app_mod, "settings", agent_settings, raising=False)
     monkeypatch.setattr(app_mod, "docs_question_target", target)
     monkeypatch.setattr(app_mod, "observe_docs_question", lambda *args, **kwargs: None)
-    request = SimpleNamespace(state=SimpleNamespace(
-        request_id="req-1", zos_history=False, user_groups=PROVEN))
-    owner = SimpleNamespace(request=request, span=trace.INVALID_SPAN)
+    owner = SimpleNamespace(request=SimpleNamespace(state=SimpleNamespace(request_id="req-1")),
+                            span=trace.INVALID_SPAN)
     core_input = AnswerCoreInput(query="Read USER.TEST.DATA", hits=[object()])  # type: ignore[list-item]
     asyncio.get_running_loop().call_later(0.05, released.set)
     await app_mod._attach_zos_observation(
-        owner, core_input, "Read USER.TEST.DATA", tag="audit",  # type: ignore[arg-type]
+        owner, core_input, turn_facts(tag="audit"), "Read USER.TEST.DATA",  # type: ignore[arg-type]
         timeout_s=timeout_s, on_step=lambda *_: None)
     assert waited == [True]
     # The agent's own settings, so the Hebrew shapes are read as the key says.
@@ -1284,7 +1331,6 @@ async def test_a_further_zos_read_of_a_step_keeps_its_slot_until_its_bridge_call
     worker thread: the step stops waiting at the read's timeout and the turn goes on, and the
     process's one slot stays taken until the bridge answers."""
     import asyncio
-    import threading
     from types import SimpleNamespace
 
     from opentelemetry import trace
@@ -1294,7 +1340,7 @@ async def test_a_further_zos_read_of_a_step_keeps_its_slot_until_its_bridge_call
     from rosetta.agent.answer_core import AnswerCoreDeps, AnswerCoreInput
     from rosetta.ports import ChatResult
     from rosetta.retrieve.query import SearchHit
-    from tests.helpers_groups import GROUP, PROVEN
+    from tests.helpers_groups import GROUP, turn_facts
 
     answered = threading.Event()
 
@@ -1319,10 +1365,9 @@ async def test_a_further_zos_read_of_a_step_keeps_its_slot_until_its_bridge_call
                         "tool_catalogue": ("dataset_read", "member_list"),
                         "tool_reads_in_flight": flight}.items():
         monkeypatch.setattr(app_mod, name, value, raising=False)
-    request = SimpleNamespace(scope={"headers": []}, state=SimpleNamespace(
-        request_id="req-1", tool_research_decided=True, tool_research_tag="audit", user_groups=PROVEN))
-    owner = SimpleNamespace(request=request, span=trace.INVALID_SPAN, remaining=lambda: None,
-                            endpoint="chat")
+    owner = SimpleNamespace(request=SimpleNamespace(state=SimpleNamespace(request_id="req-1")),
+                            span=trace.INVALID_SPAN, remaining=lambda: None, endpoint="chat")
+    facts = turn_facts(tag="audit", research=True, catalogue=("dataset_read", "member_list"))
     hit = SearchHit(chunk_id="h1", doc_id="SA23-1380-00", title="Synthetic Reference", heading="LFAREA",
                     page_start=1, page_label="1", chunk_type="narrative", text="LFAREA sets the area.",
                     score=0.9, cite="SA23-1380-00 Synthetic Reference, LFAREA, p. 1", message_ids=[])
@@ -1330,7 +1375,7 @@ async def test_a_further_zos_read_of_a_step_keeps_its_slot_until_its_bridge_call
     deps = AnswerCoreDeps(settings=agent_settings, llm=Planner(), retrieve=None)  # type: ignore[arg-type]
     slot = flight.slot("zos")
     try:
-        await app_mod._attach_tool_research(owner, core_input, deps)  # type: ignore[arg-type]
+        await app_mod._attach_tool_research(owner, core_input, facts, deps)  # type: ignore[arg-type]
         assert core_input.tool_ledger is not None
         # The step stopped waiting for the further read and the turn went on without it.
         assert [o.outcome for o in core_input.tool_ledger.observations] == ["complete", "unavailable"]

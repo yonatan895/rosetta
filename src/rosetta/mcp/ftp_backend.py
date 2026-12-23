@@ -24,6 +24,7 @@ from typing import Any, Literal, Self
 
 from opentelemetry import trace
 
+from rosetta import call_parts
 from rosetta.mcp.backend import (
     EMPTY_LISTING,
     LOGON_MAY_COUNT,
@@ -606,11 +607,13 @@ def _receive_ascii(
                 raise
             if not chunk:
                 break
+            call_parts.enter("transfer")
             if not accept(chunk):
                 outcome = "stopped"
                 break
         if outcome == "complete" and isinstance(conn, ssl.SSLSocket):
             conn.unwrap()
+    call_parts.enter("source")
     return outcome
 
 
