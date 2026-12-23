@@ -1270,6 +1270,20 @@ def test_in_stream_error_frame_is_a_fixed_message_and_incomplete(code: str, expe
     assert _sources(events) == []
 
 
+def test_a_failed_answer_lists_the_passages_the_model_was_given():
+    first, second = _final_meta()["supplied_evidence"]
+    failed = json.loads(format_openai_error("model_timeout", UPSTREAM_TEXT).removeprefix("data: "))
+    failed["supplied_evidence"] = [first, second, {**first, "index": 3}, "damaged"]
+    content, events = run_pipe(FakeAgent([f"data: {json.dumps(failed)}\n\n", format_openai_done()]))
+    assert content == (ERROR_CASES[3][2] + "\n\nNo answer was completed. These passages were found for your "
+                       f"question:\n\n- {CITE_A}\n- {CITE_B}")
+    assert _final_status(events) == "Request failed"
+    sources = _sources(events)
+    assert [(s["source"]["name"], s["document"]) for s in sources] == [
+        (CITE_A, [EXCERPT_A, EXCERPT_A]), (CITE_B, [EXCERPT_B])]
+    assert {m["label"] for s in sources for m in s["metadata"]} == {"found by the search, no answer completed"}
+
+
 @pytest.mark.parametrize("fake", [
     pytest.param(FakeAgent(status=502, body=b"<html>" + UPSTREAM_TEXT.encode()), id="non-json"),
     pytest.param(FakeAgent(status=503, body=json.dumps(

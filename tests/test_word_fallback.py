@@ -3,6 +3,7 @@ search itself is in test_query_filters.py, the history rule in test_chat_api.py.
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import ssl
 import time
@@ -12,6 +13,7 @@ import httpx2
 import pytest
 
 from rosetta.agent import app as app_mod
+from rosetta.agent import word_fallback
 from rosetta.agent.word_fallback import RETRY_AFTER_S, WordSearchFallback
 from rosetta.config import Settings
 from rosetta.ingest.bounds import EmbedInputTooLarge
@@ -152,3 +154,27 @@ def test_the_pod_stays_ready_only_while_the_endpoint_is_away(away, monkeypatch, 
     health = away.client.get("/healthz")
     assert (health.status_code, health.json()["embed"], len(asked)) == (ready, False, 1)
     assert fallback.may_ask() and fallback.may_ask()  # a reply to the probe ends the wait for questions too
+
+
+@pytest.mark.parametrize(("healthz_limit", "first"), [(1.0, 200), (0.05, 503)], ids=["ping-ends", "healthz-ends-it"])
+def test_an_endpoint_that_hangs_keeps_the_pod_ready_within_the_readiness_probe(away, monkeypatch, healthz_limit, first):
+    """Connecting can take longer than the 12 s of the probe (17.5 s at HTTP_CONNECT_RETRIES=5). Whichever limit ends
+    the ping, the failure is remembered, so the next probe answers at once."""
+    asked = []
+
+    class Pool:
+        async def get(self, *_, **__):
+            return SimpleNamespace(status_code=200, text="all shards are ready")
+
+        async def post(self, *_, **__):
+            asked.append(1)
+            await asyncio.sleep(3)
+            return SimpleNamespace(status_code=503)
+
+    # The fixture's ping limit is 0.1 s, so a slow failure is one of 0.04 s here.
+    monkeypatch.setattr(word_fallback, "SLOW_FAILURE_S", 0.04)
+    monkeypatch.setattr(app_mod, "word_fallback", WordSearchFallback(_Endpoint(), Settings(_env_file=None)))
+    monkeypatch.setattr(app_mod, "http", Pool())
+    monkeypatch.setattr(app_mod, "HEALTHZ_TIMEOUT_S", healthz_limit)
+    assert [away.client.get("/healthz").status_code for _ in range(2)] == [first, 200]
+    assert len(asked) == 1

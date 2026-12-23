@@ -35,6 +35,12 @@ Shared helpers; no general-purpose PodSpec framework. Protected defaults
 {{- int64 (ceil (maxf $turn (float64 (dig "agent" "TOOL_RESEARCH_DEADLINE_S" 0 (.Values.tunables | default dict))))) -}}
 {{- end -}}
 
+{{- /* Seconds a stopped agent pod may take to end (docs/deploy.md#agent-shutdown): its longest turn,
+     and 30 for the pause before SIGTERM and for closing. */ -}}
+{{- define "rosetta.agentGraceSeconds" -}}
+{{- add 30 (int64 (include "rosetta.longestTurnSeconds" .)) -}}
+{{- end -}}
+
 {{- define "rosetta.qdrantUrl" -}}
 http://{{ required "qdrantRelease is required" .Values.qdrantRelease }}:6333
 {{- end -}}

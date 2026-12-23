@@ -172,12 +172,16 @@ def format_openai_done() -> str:
     return "data: [DONE]\n\n"
 
 
-def format_openai_error(code: str = SSE_ERROR_CODE, message: str = SSE_ERROR_MESSAGE) -> str:
+def format_openai_error(
+    code: str = SSE_ERROR_CODE, message: str = SSE_ERROR_MESSAGE, supplied: Sequence[SuppliedExcerpt] = ()
+) -> str:
     """OpenAI-compatible SSE error frame: strict OpenAI `error` object plus an additive
-    top-level `verification_state` hardcoded `generation_incomplete`."""
-    payload = {
+    top-level `verification_state` hardcoded `generation_incomplete` and, when the model held
+    manual excerpts, those as `supplied_evidence`."""
+    payload: dict[str, Any] = {
         "error": {"code": code, "message": message},
         "verification_state": "generation_incomplete",
+        **({"supplied_evidence": [e.model_dump() for e in supplied]} if supplied else {}),
     }
     return f"data: {json.dumps(payload, allow_nan=False)}\n\n"
 

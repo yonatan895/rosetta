@@ -1175,6 +1175,17 @@ def test_zos_read_joins_the_prompt_as_a_delimited_block_with_its_own_citation(zo
     assert zos.feedback.records == []  # ADR-0012 Option 7A
 
 
+def test_a_failed_answer_carries_its_manual_excerpts_and_never_the_live_reading(zos, monkeypatch):
+    monkeypatch.setattr(app_mod, "llm", ExplodingChatLLM())
+    res = zos.post("/v1/chat", headers=_PIPE_HEADERS, json={
+        "messages": [{"role": "user", "content": _ZOS_QUESTION}], "stream": True})
+    assert _retrs(zos)  # the reading was in the prompt
+    [error] = [f for f in chat_frames(res.text) if "error" in f]
+    assert error["error"] == {"code": "upstream_error", "message": "stream failed"}
+    assert [e["citation"] for e in error["supplied_evidence"]] == [_MANUAL_CITE]
+    assert "MAXUSER" not in res.text
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_off_keeps_prompt_response_and_logs_of_a_dataset_question(zos, monkeypatch, caplog, stream):
     """The on-turn's prompt is the off-turn's plus exactly the protocol and the block."""

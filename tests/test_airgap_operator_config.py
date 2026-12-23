@@ -456,11 +456,54 @@ def _validate_tree(tmp_path):
     install_rendering_helm(tmp_path)
 
 
-def test_validate_runs_config_check_as_non_fatal_warning(tmp_path):
-    """An unknown-key typo emits a WARNING with its suggestion without failing validate.sh."""
+# REQUEST_DEADLINE is one letter group away from REQUEST_DEADLINE_S, so only its use decides.
+_TYPO = "REQUEST_DEADLINE=canary"
+
+
+@pytest.mark.parametrize(("text", "outcome"), [
+    (_TYPO, "stops"),
+    (f"readonly {_TYPO}  # REQUEST_DEADLINE in seconds", "stops"),
+    (f'{_TYPO}\nLLM_EXTRA_BODY="{{\n INSIDE_A_VALUE=1\n}}"', "stops"),
+    ("SITE_ROOM=1", "notice"),  # like SITE_EVAL_ROWS, but not a slip of it
+    ("REQUEST_DEADLINE=", "notice"),
+    ("request_deadline_s=1", "notice"),
+    ("INGEST_JOB_DEADLINE_S=5", "notice"),  # the scripts' own variable
+    (f"{_TYPO}\nREQUEST_DEADLINE_S=$REQUEST_DEADLINE", "notice"),
+    (f"{_TYPO}\nSKOPEO_ARGS=\"--a \\\n --b $REQUEST_DEADLINE\"", "notice"),
+    (f"{_TYPO}\nLLM_EXTRA_BODY='{{\n # $REQUEST_DEADLINE\n}}'", "notice"),
+    (f"{_TYPO}\nREQUEST_DEADLINE_S=$((REQUEST_DEADLINE*2))", "notice"),
+    (f"{_TYPO}\nREQUEST_DEADLINE_S=${{REQUEST_DEADLINE:-300}}", "notice"),
+    (f"{_TYPO}\nexport REQUEST_DEADLINE", "notice"),
+    (f"export {_TYPO}", "notice"),
+    (f"{_TYPO} ./site-helper", "notice"),
+    (f"set -a\n{_TYPO}", "notice"),
+    (f"set -e -a\n{_TYPO}", "notice"),
+    (f"set -o errexit \\\n -ua\n{_TYPO}", "notice"),
+    (f"set -o allexport\n{_TYPO}", "notice"),
+    (f"set -eu\n{_TYPO}", "stops"),
+    ("NAMESPACE_OLD=1", "notice"),  # a value put aside
+    ("OLD_NAMESPACE=1", "notice"),
+    ("EMBED_MODEL2=1", "notice"),
+    ("NAMESPACES=1", "stops"),
+    ("SPLUNK_TOKEN_SECRET=1", "notice"),  # in the first operator files only
+    (f"{_TYPO}\n. ./site.env", "notice"),
+    (f"cat > x <<E\n{_TYPO}\nE", "notice"),
+    ("export CONTAINERS_REGISTRIES_CONF=/x\nKUBECONFIG=/x\nhttps_proxy=x\nSSL_CERT_FILE=/x\nPYTHONPATH=/x", None),
+])
+def test_only_a_name_close_to_a_key_that_nothing_can_use_stops(text, outcome, tmp_path):
+    from scripts.airgap.config_tool import unknown_keys
+
+    env_file = tmp_path / "airgap.env"
+    env_file.write_text(f"NAMESPACE=ns\n{text}\n", encoding="utf-8")
+    unknown, noticed = unknown_keys(env_file)
+    assert (len(unknown), len(noticed)) == {"stops": (1, 0), "notice": (0, 1), None: (0, 0)}[outcome]
+
+
+@pytest.mark.parametrize(("line", "stops"), [("EMBED_MODLE=typo-value", True), ("SITE_ROOM=typo-value", False)])
+def test_validate_refuses_an_unknown_key_and_only_reports_one_that_may_stand(tmp_path, line, stops):
     _validate_tree(tmp_path)
     env_file = tmp_path / "typo.env"
-    env_file.write_text("EMBED_MODLE=typo-value\n", encoding="utf-8")
+    env_file.write_text(f"{line}\n", encoding="utf-8")
     env = {
         "PATH": system_path(tmp_path / "bin"),
         "AIRGAP_DRYRUN": "1",
@@ -480,11 +523,11 @@ def test_validate_runs_config_check_as_non_fatal_warning(tmp_path):
     }
     connected_checkout(env, set())
     r = run_sh(tmp_path / "scripts" / "airgap" / "validate.sh", env, tmp_path)
-    assert r.returncode == 0, r.stderr
     combined = r.stdout + r.stderr
-    assert "WARNING:" in combined
-    assert "EMBED_MODLE" in combined
-    assert "EMBED_MODEL" in combined
+    assert (r.returncode != 0) is stops, combined
+    assert ("E_UNKNOWN_KEY" in r.stderr) is stops and line.partition("=")[0] in combined
+    assert not stops or "EMBED_MODEL" in r.stderr
+    assert combined.count(line.partition("=")[0]) == 1, "said once"
     assert "typo-value" not in combined
 
 

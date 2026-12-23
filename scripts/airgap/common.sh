@@ -1438,6 +1438,14 @@ PY
     unset _uz_out
 }
 
+# A misspelt key would silently keep its default. A name in the operator file that is close to a key
+# and that nothing in the file can use refuses; any other unknown name is a notice
+# (docs/deploy.md#unknown-keys). Names only.
+refuse_unknown_keys() {
+    [ -f "${_AIRGAP_ENV_FILE:-}" ] || return 0
+    python3 -I -B scripts/airgap/config_tool.py unknown-keys --env-file "$_AIRGAP_ENV_FILE" || exit 1
+}
+
 describe_zos_read() {
     if [ "$ZOS_READ_ENABLED" = "true" ]; then
         _zr_dry=""

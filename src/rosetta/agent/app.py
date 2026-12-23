@@ -174,6 +174,7 @@ from rosetta.agent.served_models import (
     ModelDiscovery,
     ServedModel,
     other_model_settings,
+    require_answer_window,
 )
 from rosetta.agent.serving import ServingGate, ServingGeneration
 from rosetta.agent.source_result import utc_now
@@ -432,6 +433,9 @@ class _RequestSpan:
         self.facts: TurnFacts | None = None
         self.record_endpoint: FeedbackEndpoint = "answer"
         self.answered = False
+        # The manual excerpts the model holds while its answer is not finished: a failed chat
+        # stream's error frame carries them (docs/agent.md#passages-of-a-failed-answer).
+        self.supplied: tuple[SuppliedExcerpt, ...] = ()
         self.reads = ReadList()
         self.sources_refused: tuple[str, ...] = ()
         self.research_searches: int | None = None
@@ -485,6 +489,9 @@ class _RequestSpan:
             ticket.release()
             if held:
                 record_admission(self.endpoint, delta=-1)
+
+    def supplies(self, supplied: tuple[SuppliedExcerpt, ...]) -> None:
+        self.supplied = supplied
 
     def answer_begins(self) -> None:
         """The answer core is about to call the model (or to send the fixed text of a turn
@@ -1800,6 +1807,7 @@ async def lifespan(_app: FastAPI):
     # Refuses to start on a model whose settings do not fit together.
     extra = other_model_settings(settings)
     served = [settings, *(model_settings for _, model_settings in extra.values())]
+    require_answer_window(served)
     for model_settings in served:
         model_settings.take_chats_of(max(item.chat_compact_at_tokens for item in served))
     for name, (_, model_settings) in extra.items():
@@ -2702,23 +2710,30 @@ async def _ping_embed() -> tuple[bool, bool]:
     """(the embedding endpoint answered the ping, the agent can serve without it). The second is
     true only with WORD_SEARCH_FALLBACK_ENABLED and an endpoint that is away: a question is then
     searched by its words, and taking the pod out of service would leave nobody to do it. While a
-    slow failure is remembered the endpoint is not asked, so the probe answers at once."""
+    slow failure is remembered the endpoint is not asked, so the probe answers at once. The ping then
+    has one limit for all its connect attempts and the reply, inside the one of /healthz; a ping
+    that /healthz itself cuts is remembered too, so the next probe finds the pod ready."""
     if word_fallback is not None and not word_fallback.may_ask():
         return False, True
     started = time.monotonic()
     unavailable = False
     try:
-        resp = await http.post(
-            f"{(settings.embed_base_url or '').rstrip('/')}/embeddings",
-            json={"model": settings.embed_model, "input": ["ping"]},
-            timeout=(settings.health_embed_timeout_s if word_fallback is None
-                     else question_timeout(settings)),
-            headers=bearer_auth_headers(settings.embed_api_key),
-        )
+        async with asyncio.timeout(None if word_fallback is None else settings.health_embed_timeout_s):
+            resp = await http.post(
+                f"{(settings.embed_base_url or '').rstrip('/')}/embeddings",
+                json={"model": settings.embed_model, "input": ["ping"]},
+                timeout=(settings.health_embed_timeout_s if word_fallback is None
+                         else question_timeout(settings)),
+                headers=bearer_auth_headers(settings.embed_api_key),
+            )
         answered = resp.status_code == 200
         unavailable = resp.status_code in UNAVAILABLE_STATUS
+    except asyncio.CancelledError:
+        if word_fallback is not None:
+            word_fallback.ended(started, unavailable=True)
+        raise
     except Exception as exc:  # noqa: BLE001
-        answered, unavailable = False, is_unavailable(exc)
+        answered, unavailable = False, isinstance(exc, TimeoutError) or is_unavailable(exc)
         log.warning(json_log("healthz", "health", embed_error=error_type(exc)))
     if word_fallback is None:
         return answered, False
@@ -2793,9 +2808,18 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     )
 
 
+# All legs of one /healthz together; below the readiness probe's timeoutSeconds (12, the chart's).
+HEALTHZ_TIMEOUT_S = 11.0
+
+
 @app.get("/healthz", response_model=HealthzResponse)
 async def healthz(response: Response) -> HealthzResponse:
-    body, code = await evaluate_healthz()
+    try:
+        async with asyncio.timeout(HEALTHZ_TIMEOUT_S):
+            body, code = await evaluate_healthz()
+    except TimeoutError as exc:
+        log.warning(json_log("healthz", "health", error=error_type(exc)))
+        raise AppError(503, "health_timeout", "the readiness check took too long") from exc
     response.status_code = code
     return body
 
@@ -3394,7 +3418,7 @@ async def _stream_answer_core(
     Closed before a final or error frame, the turn is recorded as generation_incomplete."""
     core_events = execute_answer_core_stream(
         core_input, deps, parent_span=owner.span, on_answer=owner.answer_begins,
-        deadline_left=owner.remaining, deadline_s=owner.deadline_s,
+        on_supplied=owner.supplies, deadline_left=owner.remaining, deadline_s=owner.deadline_s,
     )
     bounded = _deadline_iter(owner, core_events)
     try:
@@ -3408,10 +3432,13 @@ async def _stream_answer_core(
                     yield token_frame(delta)
             elif item["type"] == "final":
                 owner.stream_terminal = True
+                owner.supplied = ()  # the final frame lists the answer's own
                 for frame in final_frames(item["output"]):
                     yield frame
     except Exception as exc:  # noqa: BLE001 — streaming SSE generator traps upstream error
         owner.stream_terminal = True
+        if isinstance(exc, caller_key.ModelKeyRefused):
+            owner.supplied = ()  # a refusal, not a failed answer
         _record_stream_failure(owner, endpoint, action, kind, hit_count, exc)
         for frame in error_frames(*stream_error_fields(exc)):
             yield frame
@@ -4206,7 +4233,7 @@ async def _chat_stream(
         token_frame=lambda delta: format_openai_chunk(chat_id, llm_model, delta_content=delta),
         final_frames=final_frames,
         error_frames=lambda code, message: (
-            format_openai_error(code, message), format_openai_done()
+            format_openai_error(code, message, owner.supplied), format_openai_done()
         ),
     )
     try:

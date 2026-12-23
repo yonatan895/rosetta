@@ -305,6 +305,24 @@ restores the snapshot over whatever the file assigned; empty stays unset
   idle timeout of its own (the platform team), and the annotations the Route carries
   after the deploy (`oc -n <ns> get route rag-openwebui -o jsonpath='{.metadata.annotations}'`).
   The paced slow-model check over the whole path is what shows a long wait survives them.
+- <a id="agent-shutdown"></a>**Stopping an agent pod.** A pod that is stopped, by a deploy, a
+  rollback or a node drain, finishes the answers it is writing. Its `terminationGracePeriodSeconds`
+  is the longest turn plus 30 s, so 300 s as shipped. The longest turn is the larger of
+  `REQUEST_DEADLINE_S` and `TOOL_RESEARCH_DEADLINE_S`, or `ROUTE_TIMEOUT_S` with the request
+  deadline off. An idle pod ends after about 5 s. That is the `preStop` pause: the server refuses
+  new connections from its SIGTERM on, while the Service can send some for a moment longer. A
+  chat summary that follows a finished answer is not waited for; a later turn writes it.
+  - `airgap:deploy` ends when the old agent pods are gone, and says that it waits. Without that the
+    smoke test and `airgap:prove`, which let the client pick a pod or refuse a pod being deleted,
+    could meet the old release. The rollout itself does not wait for old pods, unless a namespace
+    quota holds no further pod: then each new pod starts after an old one, and deploy asks for the
+    rollout again (300 s each time, at most once per replica) while that goes on.
+    `progressDeadlineSeconds` is the grace period plus 300 s for the same reason. A new pod that
+    does not become ready is still reported after 300 s. With Argo CD the sync ends before
+    these waits, which are the same.
+  - A pod keeps the grace period it was created with. The first deploy of this rule therefore still
+    stops the old pods after 30 s. A rollback to a release from before the rule runs that release's scripts, which do
+    not wait: when its rollout, smoke test or prove meets a pod that still finishes answers, run it again.
 - Model request arguments: `LLM_EXTRA_BODY` (one JSON object; single-quote
   it in the operator file) and `LLM_EFFORT_TRANSPORT` (`top_level`,
   `chat_template`, `none`) follow the same precedence/export path into
@@ -330,6 +348,13 @@ restores the snapshot over whatever the file assigned; empty stays unset
   1024..20971520, `CHAT_IMAGE_MAX_COUNT` 1..8, `CHAT_IMAGE_MAX_PIXELS`
   4096..33554432) follow that same precedence/export path into
   `models.reasoning` and the rendered agent pod.
+  <a id="window-reserves"></a>**A window its reserves fill.** A question's prompt gets `LLM_MAX_MODEL_LEN` less
+  `LLM_RESERVED_OUTPUT_TOKENS`, its own thinking reserve and 128 tokens. When that leaves nothing for a
+  simple question and nothing for a complex one, the model refuses every question. Validate, the
+  values step of a deploy, `airgap:config check` and the agent's start then stop with the numbers, for every
+  model of the [models file](#models-file). A window that still answers is never refused; validate
+  gives a notice when one of the two kinds has no room, or fewer than 7,000 tokens are left. A
+  disabled model without room is a warning of validate and deploy, and stops nothing.
   <a id="answer-cut-off-by-length"></a>**Answers cut off by length.** The answer
   call's `max_tokens` is `LLM_RESERVED_OUTPUT_TOKENS` plus the path's thinking
   reserve, and reasoning spends it before the visible answer: an answer that
@@ -413,6 +438,19 @@ restores the snapshot over whatever the file assigned; empty stays unset
     `airgap:validate` runs `config check` as a non-fatal warning first; run
     `airgap:config -- check` explicitly before `airgap:validate` when editing
     `airgap.env`.
+  - <a id="unknown-keys"></a>**A misspelt key stops validate and deploy** (`E_UNKNOWN_KEY`), before any
+    change: the line would leave its key at the default without a word. The message has the name and the
+    nearest known keys, never the value. It stops only where both hold: the name is close to a known key,
+    and nothing can use it. So every other
+    unknown name is a notice, and the deploy goes on: a name like no key, one without a value or not in capitals,
+    one that has a key's whole name in it (`NAMESPACE_OLD`, a value put aside), one that the file uses anywhere in any form, exports or puts in front of a command, one that these scripts use
+    (`ROUTE_DESTINATION_CA_FILE`), and every name in a file that reads another file, or uses `eval`, `set -a` in any form or a
+    here-document. Variables that skopeo, helm, kubectl, Python, proxies and TLS libraries read
+    (`CONTAINERS_REGISTRIES_CONF`, `KUBECONFIG`, `HTTPS_PROXY`) get no notice either.
+  - **Another release's file.** A retired key left empty passes. With a value it is refused with its
+    migration by every stage, as before. Every key that a former release had is known, retired or a
+    notice, so an older `airgap.env` is never stopped as unknown. A key of a newer release is unknown here, and
+    stops only when it is close to a key of this one: [go back](install_and_ops.md#going-back) with the older release's own workspace and file, or take the line out.
 - The plaintext gateway-key guard (`LLM_API_KEY`, `EMBED_API_KEY`,
   `RERANK_API_KEY`, `CONTEXT_LLM_API_KEY`) scans the operator file text before it
   is sourced (any `export`/`readonly`/`declare`/chained form) and rejects any
@@ -431,7 +469,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
   `ROUTE_DESTINATION_CA_FILE=charts/rosetta/ci/openwebui-route-ca.pem sh scripts/tools/run-task.sh airgap:pipeline AIRGAP_DRYRUN=1`
   (with Open WebUI on the CA path is needed, and only as a shell variable for that command:
   it is not an operator key, so as a task argument it does not reach the scripts and in
-  `airgap.env` `airgap:config -- check` refuses it as unknown) or the scripts with
+  `airgap.env` it is [reported](#unknown-keys) as no key of the release) or the scripts with
   explicit environment.
 
 ## 3. Render pipeline
@@ -1809,7 +1847,8 @@ cannot schedule on one node — proven).
     count and the proven image as the annotations
     `mainframe-rag/disposal-prior-replicas` and
     `mainframe-rag/disposal-agent-image` on `deployment/rag-agent` and
-    scales it to 0, waits up to 600 s until no `app=rag-agent` pod is left
+    scales it to 0, waits up to 600 s (longer where the pods' [own time to end](#agent-shutdown)
+    needs it) until no `app=rag-agent` pod is left
     (terminating ones included), renders the Job again with
     `--readers-stopped <UTC time of that observation>`, checks the agent is
     still held at 0 on the proven image, and creates the Job suspended
@@ -6456,7 +6495,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 `reasoning.standard: medium` is short for the same effort on a simple and on a complex question.
 
 **A model that is not served.** `enabled: false` keeps a model in the file: its settings are checked like
-the others', and it has no Open WebUI entry, no client in the agent and no probe. The first enabled model
+the others' (a [window without room](#window-reserves) is only a warning), and it has no Open WebUI entry, no client in the agent and no probe. The first enabled model
 is the default; the deployment names the disabled ones and says when that changes the default. A chat
 that used the model's own entry is told to choose another one, as after its removal. The former default
 is different: its chats are on the standard entries, and the new default answers them without a word. A
