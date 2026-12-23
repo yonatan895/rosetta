@@ -1165,10 +1165,11 @@ def _turn_seconds() -> float:
 
 def _may_run_twice(lost: Exception, steps: set[str], request: dict[str, Any], tools: bool) -> bool:
     """Whether a turn whose connection was lost with `steps` begun may be asked again. A turn that
-    began a z/OS read, or may have, is not: each read is a logon with the one user everybody reads
-    with, and a logon without an answer counts towards the stop of all logons (ADR-0012). The
-    tool-research entry states each read; on the others the agent reads only a data set that the
-    question names."""
+    is known to have begun a z/OS read, or may have, is not: each read is a logon with the one user
+    everybody reads with, and a logon without an answer counts towards the stop of all logons
+    (ADR-0012). The tool-research entry states each read before it starts (a statement lost with the
+    connection is not known here); on the others the agent reads only a data set that the question
+    names."""
     if isinstance(lost, NOT_SENT):
         return True  # the agent never had the question
     if not steps <= REPEATABLE_STEPS:

@@ -202,6 +202,14 @@ else
         _ow_grace=$($KC -n "$NAMESPACE" get deployment/rag-openwebui --request-timeout=30s \
             -o 'jsonpath={.spec.template.spec.terminationGracePeriodSeconds}' 2>/dev/null) || _ow_grace=""
         case "$_ow_grace" in ""|*[!0123456789]*) _ow_grace=30 ;; esac
+        # A pod that is ending names the time it was given; none when the old pod has already ended.
+        _ow_ending=$($KC -n "$NAMESPACE" get pods -l app=rag-openwebui --request-timeout=30s \
+            -o 'jsonpath={range .items[*]}{.metadata.deletionGracePeriodSeconds}{"\n"}{end}' 2>/dev/null \
+            | sort -n | tail -n 1) || _ow_ending=""
+        case "$_ow_ending" in
+            ""|*[!0123456789]*) ;;
+            *) echo "==> Open WebUI: waiting for the old pod to end, at most $_ow_ending s: it may be finishing answers. Nobody can log in until the new pod is ready." ;;
+        esac
         wait_rollout "deploy/rag-openwebui" $((660 + _ow_grace))
     fi
     # Tags can move after the registry read-back: the running pods must report

@@ -182,6 +182,8 @@ case "$*" in
     printf '%s' "${{FAKE_ENTRY_SECRET_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['pipe-secret']}}"*)
     printf '%s' "${{FAKE_PIPE_SECRET_B64:-}}" ;;
+  *'get pods -l app=rag-openwebui '*'deletionGracePeriodSeconds'*)
+    printf '%s\\n' "${{OWUI_OLD_POD_S:-}}" ;;
   *'exec deploy/rag-openwebui '*)
     # The mount check: runs the deploy's own hash code against a stand-in
     # mount. The first $OWUI_MOUNT_STALE reads see $OWUI_MOUNT_STALE_DIR (the old
@@ -1932,8 +1934,11 @@ def _owui_deploy(tree, *extra, live=None, admin_key=True, pipe_text=OWUI_PIPE, r
 def test_openwebui_enabled_deploy_renders_verifies_and_installs_the_pipe(tree):
     import hashlib
 
-    r = _owui_deploy(tree)
+    r = _owui_deploy(tree, ("OWUI_OLD_POD_S", "300"))
     assert r.returncode == 0, r.stderr
+    # The old pod is still ending: the operator reads why nobody can log in, and for how long at most.
+    assert r.stdout.count("==> Open WebUI: waiting for the old pod to end, at most 300 s: it may be finishing "
+                          "answers. Nobody can log in until the new pod is ready.\n") == 1
     rendered = (tree[0] / "dist/agent-rendered.yaml").read_text()
     for name in ("Deployment", "Route", "NetworkPolicy", "ConfigMap"):
         assert re.search(rf"kind: {name}\n(?:.*\n){{0,3}}  name: rag-openwebui", rendered), name
@@ -2116,6 +2121,7 @@ def test_openwebui_prompt_only_change_waits_for_the_mount_before_the_prompt_inst
     assert _mount_reads(tree) == 3
     assert "waiting for the Open WebUI pod to see the new docs Pipe" in r.stdout
     assert "shared prompts converged" in r.stdout
+    assert "waiting for the old pod" not in r.stdout  # it has ended already
     log = _helm_log(tree)
     assert log.count("/opt/rosetta/openwebui/provision_prompts.py") == 1
     assert log.index("/opt/rosetta/openwebui/provision_prompts.py") > log.rindex("exec\ndeploy/rag-openwebui")

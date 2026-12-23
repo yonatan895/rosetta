@@ -3907,11 +3907,15 @@ the user a wait, not the question. The Pipe sends the same request again when al
 - Every step that the lost call reported is in `REPEATABLE_STEPS`, the steps that change nothing outside. An agent step
   that does change something needs a progress kind of its own, sent before the step starts and on every entry, and must
   not be added to that set. An unknown kind is not repeated.
-- With z/OS reads on, no read was begun, or may have been: a read step was reported or, on an entry that reports no
-  steps, the question names something like a data set. Each read is a logon with the one user that everybody reads with;
-  a logon that got no answer counts towards the stop of all logons, and a refused one stops them at once
-  ([ADR-0012](adr/0012-zos-dataset-read-pilot.md)). So a lost turn never adds a logon. A connection that was never made carried
-  no question and is always tried again.
+- With z/OS reads on, nothing says that a read had begun. On tool research a read step was reported; on every other entry,
+  the question names something like a data set: then it is not asked again. Each read is a logon with the one user that
+  everybody reads with; a logon that got no answer counts towards the stop of all logons, and a refused one stops them at
+  once ([ADR-0012](adr/0012-zos-dataset-read-pilot.md)). A connection that was never made carried no question and is always
+  tried again.
+
+What this means for logons: outside tool research the second call never repeats a read. In tool research there is one gap.
+The agent reports a read just before it starts it; when the connection breaks at that moment and the agent's pod lives on,
+the report is lost, the read is made, and the second call can make the turn's reads again, each with its logon.
 
 The second call follows a pause of 3 s, in which a dead pod leaves the Service (`rag-agent` has no session affinity and
 nothing stands between it and the Pipe), on a new connection and with a new group statement, because the agent takes one
