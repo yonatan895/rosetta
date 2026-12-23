@@ -2573,7 +2573,7 @@ def make_arm(*pairs: tuple[str, str], kinds: tuple[tuple[str, int], ...] = (),
 # The row counts every run of the fakes reports; an arm's effect replaces some of them.
 BASE_COUNTS = {"packed": 16, "docs": 4, "neighbours": 0, "reranked": 0, "research": 0, "offered": 0,
                "window": 0, "whole": 0, "select_timeouts": 0, "rerank_depth": 0, "reranked_identifiers": 0,
-               "page_repeats": 0, "filled": 0, "selected_identifiers": 0, "needs": 0}
+               "page_repeats": 0, "filled": 0, "selected_identifiers": 0, "needs": 0, "near": 0}
 
 
 class ArmAgent(FakeAgent):
@@ -3122,13 +3122,14 @@ _RERANK_ON = {"RERANK_ENABLED": "true"}
     ("RETRIEVE_IDENTIFIER_FILL_ENABLED:true", {}, (("filled", 1),), "answer", False),
     ("ANSWER_SELECT_IDENTIFIERS_ENABLED:true", {}, (("selected_identifiers", 1),), "answer", False),
     ("ANSWER_SELECT_BY_NEED_ENABLED:true", {}, (("needs", 1),), "answer", False),
+    ("ANSWER_NEAR_TOKENS:6000", {}, (("near", 1),), "answer", True),
 ], ids=["more candidates", "fewer candidates", "window on", "window wider", "window opposite ways",
         "window on with its sizes", "whole reading", "research keeps selection",
         "research on keeping selection", "candidates on research turns that keep selection",
         "a selection bound where none was", "a looser selection bound", "longer candidate excerpts",
         "excerpt numbers", "deeper rerank",
         "rerank on, shallower", "identifier questions reranked", "more chunks per page",
-        "identifier places filled", "identifier questions selected", "selection by need"])
+        "identifier places filled", "identifier questions selected", "selection by need", "near passages"])
 def test_each_new_arm_key_is_shown_by_its_own_kind(
         arms: str, site: dict[str, str], kinds: tuple[tuple[str, int], ...], route: str, positions: bool) -> None:
     """The kind that shows each key, in the arm's direction; a window size beside the window
@@ -3198,9 +3199,10 @@ def _shown(arms: str, site: dict[str, str], base: dict[str, int], cand: dict[str
     ("RETRIEVE_IDENTIFIER_FILL_ENABLED:true", {}, {"filled": 0}, {"filled": 9}),
     ("ANSWER_SELECT_IDENTIFIERS_ENABLED:true", {}, {"selected_identifiers": 0}, {"selected_identifiers": 1}),
     ("ANSWER_SELECT_BY_NEED_ENABLED:true", {}, {"needs": 0}, {"needs": 3}),
+    ("ANSWER_NEAR_TOKENS:6000", {}, {"near": 0}, {"near": 9}),
 ], ids=["candidates", "window", "window hits", "whole", "research selection", "research on with selection",
         "selection bound", "rerank depth", "rerank depth with rerank turned on", "identifiers reranked",
-        "chunks per page", "identifier places filled", "identifier questions selected", "selection by need"])
+        "chunks per page", "identifier places filled", "identifier questions selected", "selection by need", "near passages"])
 def test_a_new_arm_is_shown_when_its_count_moves_and_void_when_it_does_not(
         arms: str, site: dict[str, str], base: dict[str, int], moved: dict[str, int]) -> None:
     assert _shown(arms, site, base, moved) is True

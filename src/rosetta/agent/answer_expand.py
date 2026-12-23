@@ -280,7 +280,7 @@ class _Window:
         )
 
     def run(
-        self, hit: _Stored, step: Literal[1, -1], cap: int, in_scope: _ScopeCheck,
+        self, hit: _Stored, step: Literal[1, -1], cap: int, in_scope: ScopeCheck,
     ) -> tuple[list[_Stored], bool]:
         """Up to 'cap' chunks after (step 1) or before (step -1) the hit, nearest
         first, and whether a rule stopped the walk."""
@@ -353,7 +353,7 @@ def reading_order(source_rev: str, records: Sequence[models.Record]) -> list[mod
     return [by_id[chunk.chunk_id] for chunk in ordered]
 
 
-class _ScopeCheck:
+class ScopeCheck:
     """A neighbour must be in the request's scope and carry its hit's product and version."""
 
     def __init__(self, product: str | None, version: str | None, hit_payload: dict[str, Any]):
@@ -438,6 +438,30 @@ def _window_sides(settings: Settings) -> tuple[int, int]:
     return settings.answer_window_per_side, settings.answer_window_per_side
 
 
+async def positioned_revisions(
+    reader: StoredChunkReader, collection: str, revisions: Sequence[str],
+) -> set[str]:
+    """The source revisions every point of which stores the reading position: one read each,
+    concurrently, for a point without it."""
+    from qdrant_client import models
+
+    async def lacks_position(source_rev: str) -> bool:
+        found, _ = await reader.scroll(
+            collection,
+            scroll_filter=models.Filter(must=[
+                models.FieldCondition(key="source_rev", match=models.MatchValue(value=source_rev)),
+                models.IsEmptyCondition(is_empty=models.PayloadField(key=POSITION_FIELD)),
+            ]),
+            limit=1, with_payload=False,
+        )
+        return bool(found)
+
+    async with asyncio.TaskGroup() as group:
+        probes = [group.create_task(lacks_position(source_rev)) for source_rev in revisions]
+    return {source_rev for source_rev, probe in zip(revisions, probes, strict=True)
+            if not probe.result()}
+
+
 async def _window_lookup(
     reader: StoredChunkReader, collection: str, hits: Sequence[SearchHit], sides: tuple[int, int],
     windowed: int,
@@ -459,25 +483,11 @@ async def _window_lookup(
         if str(record.id) in identities and str(record.id) in first and position is not None:
             stored[str(record.id)] = (identities[str(record.id)][0], position)
 
-    def revision(source_rev: str) -> models.FieldCondition:
-        return models.FieldCondition(key="source_rev", match=models.MatchValue(value=source_rev))
-
-    async def lacks_position(source_rev: str) -> bool:
-        found, _ = await reader.scroll(
-            collection,
-            scroll_filter=models.Filter(must=[
-                revision(source_rev),
-                models.IsEmptyCondition(is_empty=models.PayloadField(key=POSITION_FIELD)),
-            ]),
-            limit=1, with_payload=False,
-        )
-        return bool(found)
-
     async def reading(source_rev: str, position: int) -> tuple[list[models.Record], bool]:
         found, more = await reader.scroll(
             collection,
             scroll_filter=models.Filter(must=[
-                revision(source_rev),
+                models.FieldCondition(key="source_rev", match=models.MatchValue(value=source_rev)),
                 models.FieldCondition(key=POSITION_FIELD, range=models.Range(
                     gte=max(position - before, 0), lte=position + after)),
             ]),
@@ -485,11 +495,8 @@ async def _window_lookup(
         )
         return list(found), more is not None
 
-    revisions = list(dict.fromkeys(source_rev for source_rev, _ in stored.values()))
-    async with asyncio.TaskGroup() as group:
-        probes = [group.create_task(lacks_position(source_rev)) for source_rev in revisions]
-    whole = {source_rev for source_rev, probe in zip(revisions, probes, strict=True)
-             if not probe.result()}
+    whole = await positioned_revisions(
+        reader, collection, list(dict.fromkeys(source_rev for source_rev, _ in stored.values())))
     positions = {chunk_id: key for chunk_id, key in stored.items() if key[0] in whole}
     reading_keys = list(dict.fromkeys(
         positions[hit.chunk_id] for hit in hits if hit.chunk_id in positions))
@@ -528,7 +535,7 @@ def _reading_run(
     hit = by_position.get(position)
     if hit is None or hit.chunk_id != chunk_id:
         return [], 2
-    in_scope = _ScopeCheck(product, version, hit.payload)
+    in_scope = ScopeCheck(product, version, hit.payload)
     before, after = sides
     found: dict[int, list[tuple[int, _Stored]]] = {1: [], -1: []}
     stopped = 0
@@ -615,7 +622,7 @@ def _place(
 
 def _walk_run(
     window: _Window | None, chunk_id: str, cap: int,
-    in_scope: Callable[[dict[str, Any]], _ScopeCheck],
+    in_scope: Callable[[dict[str, Any]], ScopeCheck],
 ) -> tuple[list[tuple[int, _Stored]], int]:
     """One hit's walk (the expansion without the window), as expand_hits runs it."""
     stored = None if window is None or not window.whole else window.by_id.get(chunk_id)
@@ -654,7 +661,7 @@ async def _expand_with_window(
             run, stops = _walk_run(
                 None if identity is None else found.windows.get(identity), hit.chunk_id,
                 settings.answer_expand_per_hit,
-                lambda payload: _ScopeCheck(product, version, payload))
+                lambda payload: ScopeCheck(product, version, payload))
             walk.append(run)
             reading.append([])
             ruled = ruled or wanted is not None
@@ -705,7 +712,7 @@ async def expand_hits(
                 found.append([])
                 stopped += 2
                 continue
-            in_scope = _ScopeCheck(product, version, stored.payload)
+            in_scope = ScopeCheck(product, version, stored.payload)
             forward, forward_stopped = window.run(stored, 1, cap, in_scope)
             backward, backward_stopped = window.run(stored, -1, cap, in_scope)
             found.append(_nearest_first(forward, backward, cap))

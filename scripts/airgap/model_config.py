@@ -1805,6 +1805,16 @@ def require_research_mode_starts(values: Mapping[str, str]) -> None:
             f"lower ANSWER_HIT_LIMIT, or set {RESEARCH_MODE_KEY}=false")
 
 
+def require_one_text_around_hits(values: Mapping[str, str]) -> None:
+    """The agent's start-up rule (config.Settings): the near passages and the reading window are two
+    ways to add the text around the hits, and one answer takes one of them."""
+    held = tunables.effective(values)
+    if held["answer_near_tokens"] and held["answer_window_enabled"]:
+        raise ValueError(
+            "ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED=true cannot both be on: the agent refuses to "
+            "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false")
+
+
 def validate_operator_booleans(values: Mapping[str, str]) -> None:
     require_no_retired_keys(values)
     for name in OPERATOR_BOOL_KEYS:
@@ -2279,6 +2289,7 @@ def require_every_model_starts(values: Mapping[str, str]) -> None:
             tunables.overrides(own)
             validate_model_config(own)
             require_research_mode_starts(own)
+            require_one_text_around_hits(own)
             require_plan_effort_sent(own)
             require_chat_compact_fits(own)
         except ValueError as exc:
@@ -2316,6 +2327,7 @@ def main(argv: list[str] | None = None) -> int:
         validate_model_config(os.environ)
         # After the owners of the keys it reads, so each keeps its own refusal.
         require_research_mode_starts(os.environ)
+        require_one_text_around_hits(os.environ)
         require_plan_effort_sent(os.environ)
         require_callers_keys_encrypted(os.environ)
         require_chat_compact_fits(os.environ)

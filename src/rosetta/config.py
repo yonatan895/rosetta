@@ -450,6 +450,10 @@ class Settings(BaseSettings):
     # Only the first answer_window_hits hits, in the order packing labels them, get a window; the
     # rest keep the walk. At or above the number of hits, every hit; 100 is answer_hit_limit's ceiling.
     answer_window_hits: int = Field(default=8, ge=1, le=100)
+    # Near passages (docs/agent.md#near-passages): of the passages within 8 reading positions of a
+    # hit, those whose stored vector is nearest the question's join the prompt, best first, until
+    # this many tokens are used. 0: off, no read. Needs stored reading_position.
+    answer_near_tokens: int = Field(default=0, ge=0, le=32000)
     # Document front (docs/agent.md#document-front): a question naming exactly one stored document
     # and nothing inside it gets that document's first this-many chunks in reading order beside
     # its hits, in the prompt room those leave. 0: off, no read. Needs stored reading_position.
@@ -974,6 +978,13 @@ class Settings(BaseSettings):
             raise ValueError(
                 "RESEARCH_MODE_ENABLED requires ANSWER_HIT_LIMIT below RESEARCH_MAX_PACKED_EXCERPTS"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _one_way_to_add_text_around_hits(self) -> Settings:
+        # Restated by scripts/airgap/model_config.py (require_one_text_around_hits).
+        if self.answer_near_tokens and self.answer_window_enabled:
+            raise ValueError("ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED cannot both be on")
         return self
 
     def department_key_entries(self) -> list[tuple[str, str]]:

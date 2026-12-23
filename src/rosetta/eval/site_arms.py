@@ -29,6 +29,7 @@ RESEARCH_PACKED = "research_packed"  # research mode's packed cap: excerpts pack
 OFFERED = "offered"         # candidates offered to the selection call move in the arm's direction
 WINDOW = "window"           # reading-window chunks appear (window on) or disappear (off)
 WINDOW_SIZE = "window_size"  # reading-window chunks per answer move in the arm's direction
+NEAR = "near"               # passages chosen near the hits move in the arm's direction
 WHOLE = "whole"             # documents read whole appear (whole reading on) or disappear (off)
 RESEARCH_SELECT = "research_select"  # research turns with a selection call appear or disappear
 SELECT_TIMEOUT = "select_timeout"   # turns whose selection call the bound cut appear or disappear
@@ -40,11 +41,11 @@ SELECTED_IDENTIFIERS = "selected_identifiers"   # identifier questions given to 
 NEEDS = "needs"             # turns whose selection reply listed needs appear or disappear
 UNSEEN = "unseen"           # no row field shows it: the process read-back alone
 KINDS = (PACKED, SPREAD, NEIGHBOURS, RERANKED, EFFORT, RESEARCH, RESEARCH_LIMIT, RESEARCH_PACKED,
-         OFFERED, WINDOW, WINDOW_SIZE, WHOLE, RESEARCH_SELECT, SELECT_TIMEOUT, RERANK_DEPTH,
+         OFFERED, WINDOW, WINDOW_SIZE, NEAR, WHOLE, RESEARCH_SELECT, SELECT_TIMEOUT, RERANK_DEPTH,
          RERANK_IDENTIFIERS, PAGE_REPEATS, FILLED, SELECTED_IDENTIFIERS, NEEDS, UNSEEN)
 # Kinds an arm that names them must show whatever its other keys show: beside a switch or a hit
 # limit that acted, these would otherwise be recommended without having acted.
-REQUIRED_KINDS = (RERANK_DEPTH, RERANK_IDENTIFIERS, PAGE_REPEATS, FILLED, SELECTED_IDENTIFIERS, NEEDS)
+REQUIRED_KINDS = (RERANK_DEPTH, RERANK_IDENTIFIERS, PAGE_REPEATS, FILLED, SELECTED_IDENTIFIERS, NEEDS, NEAR)
 
 # The release's allow-list of keys an arm may set, and the kind that shows each.
 ARM_KEYS: dict[str, str] = {
@@ -76,6 +77,7 @@ ARM_KEYS: dict[str, str] = {
     "ANSWER_WINDOW_PER_SIDE": WINDOW_SIZE,
     "ANSWER_WINDOW_HITS": WINDOW_SIZE,
     "ANSWER_WINDOW_BUDGET": WINDOW_SIZE,
+    "ANSWER_NEAR_TOKENS": NEAR,
     "READ_WHOLE_ENABLED": WHOLE,
     # Meaningful on research turns only: its arm is a research arm (asked on the chat route
     # with research mode, refused while research mode stays off), and beside the research

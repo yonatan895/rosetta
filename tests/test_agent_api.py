@@ -369,6 +369,34 @@ def test_the_document_front_reaches_the_terminal_response_with_its_count(
     assert [item["text"] for item in body["supplied_evidence"]] == ["A#6", "A#0", "A#1"]
 
 
+@pytest.mark.parametrize("path,payload,final", [_EXPAND_ROUTES[0], _EXPAND_ROUTES[2]])
+def test_near_passages_reach_the_terminal_response_with_their_count(
+    monkeypatch, servable_representation_gate, path, payload, final
+):
+    """The operator's key, both handlers, selection on: the search's own vectors score the
+    passages, each returned as evidence of its own; the turn record holds counts only."""
+    from rosetta.agent import turn_record
+    from tests.test_answer_expand import Corpus, _ScoredStore
+    from tests.test_turn_record import _Lines
+
+    corpus = Corpus().add([("A", [(n, n) for n in range(9)])], positioned=True)
+
+    def search(*_args, question_vectors, **_kwargs):
+        question_vectors.append([1.0, 0.0])
+        return [corpus.hit("A#4")], "nl", {"embed_ms": 1, "qdrant_ms": 2}
+
+    recorded = _Lines()
+    with agent_client(monkeypatch, llm=FakeLLM(), search=search, env={
+        "ANSWER_NEAR_TOKENS": "130", "ANSWER_EXPAND_ENABLED": "false", "ANSWER_SELECT_ENABLED": "true",
+    }) as c, turn_record.captured(recorded):
+        monkeypatch.setattr(app_mod, "qdrant", _ScoredStore(corpus, {"A#1": (.9, 0), "A#7": (.8, 0)}))
+        body = final(c.post(path, json=payload))
+    assert body["near_added"] == 2
+    assert [item["text"] for item in body["supplied_evidence"]] == ["A#4", "A#1", "A#7"]
+    [call] = [call for line in recorded.lines for call in line["calls"] if call.get("tool") == "near_passages"]
+    assert (call["outcome"], call["items"]) == ("ok", 2) and 0 < call["tokens"] <= 130
+
+
 def test_answer_surfaces_inferred_citation_provenance(client, monkeypatch):
     monkeypatch.setattr(app_mod, "llm", ChatStub("Reissue the command after initialization completes [1]."))
     resp = client.post("/v1/answer", json={"query": "IEA500I"})

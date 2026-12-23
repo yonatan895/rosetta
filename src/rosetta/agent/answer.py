@@ -1191,10 +1191,11 @@ def supplied_evidence_max_chars(hit_limit: int) -> int:
 def _projection_hit_count(settings: Settings, offered: int) -> int:
     """`answer_hit_limit`, or the larger count offered to packing while a stage that appends
     hits is on (neighbour expansion, research mode, tool research, read whole, the document
-    front: one rule for the five), so appended hits the prompt carried are not clipped from the response."""
+    front, the near passages: one rule for the six), so appended hits the prompt carried are not
+    clipped from the response."""
     if (settings.answer_expand_enabled or settings.research_mode_enabled
             or settings.tool_research_enabled or settings.read_whole_enabled
-            or settings.answer_document_front_chunks):
+            or settings.answer_document_front_chunks or settings.answer_near_tokens):
         return max(settings.answer_hit_limit, offered)
     return settings.answer_hit_limit
 

@@ -932,6 +932,9 @@ def test_config_check_refuses_an_arm_the_night_could_not_run_without_echoing_it(
         ("RESEARCH_SELECT_ENABLED:true", {},
          "SITE_EVAL_ARMS arm 1 sets a research-mode key while RESEARCH_MODE_ENABLED stays off"),
         ("ANSWER_WINDOW_PER_SIDE:33", {}, "SITE_EVAL_ARMS arm 1: ANSWER_WINDOW_PER_SIDE must be an integer from 1 to 32"),
+        ("ANSWER_NEAR_TOKENS:6000", {"ANSWER_WINDOW_ENABLED": "true"},
+         ("SITE_EVAL_ARMS arm 1 leaves ANSWER_NEAR_TOKENS and ANSWER_WINDOW_ENABLED both on, which the agent "
+          "refuses: set the other one off in the same arm")),
     ):
         errors = site_errors({"SITE_EVAL_ARMS": arms, **extra})
         assert errors == [rule], (arms, errors)
@@ -941,6 +944,9 @@ def test_config_check_refuses_an_arm_the_night_could_not_run_without_echoing_it(
                                           "READ_WHOLE_ENABLED:true,"
                                           "ANSWER_WINDOW_ENABLED:true+ANSWER_WINDOW_BUDGET:512+"
                                           "ANSWER_WINDOW_HITS:16+ANSWER_WINDOW_PER_SIDE:4"}) == []
+    assert site_errors({"SITE_EVAL_ARMS": "ANSWER_NEAR_TOKENS:6000,ANSWER_HIT_LIMIT:32"}) == []
+    assert site_errors({"SITE_EVAL_ARMS": "ANSWER_NEAR_TOKENS:0+ANSWER_WINDOW_ENABLED:true",
+                        "ANSWER_NEAR_TOKENS": "6000"}) == []
     assert site_errors({"SITE_EVAL_ARMS": "RESEARCH_MODE_ENABLED:true+RESEARCH_SELECT_ENABLED:true",
                         "REQUEST_DEADLINE_S": "270"}) == []
     assert model_config.site_eval_config({"SITE_EVAL_ARMS": "ANSWER_HIT_LIMIT:032+ANSWER_EXPAND_ENABLED:false"}) == {

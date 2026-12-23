@@ -482,7 +482,8 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
     except ValueError as exc:
         _add_unique(errors, str(exc))
 
-    for rule in (model_config.require_plan_effort_sent, model_config.require_model_tools_allowed,
+    for rule in (model_config.require_one_text_around_hits, model_config.require_plan_effort_sent,
+                 model_config.require_model_tools_allowed,
                  model_config.require_model_modes_on, model_config.require_every_model_starts):
         try:
             rule(effective)

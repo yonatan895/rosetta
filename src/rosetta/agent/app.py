@@ -1530,6 +1530,7 @@ def _keep_stage_counts(owner: _RequestSpan, found: RetrievalResult) -> None:
         "select_needs_empty": found.select_needs_empty,
         "window_added": found.window_added,
         "front_added": found.front_added,
+        "near_added": found.near_added,
         "read_whole_documents": None if found.read_whole is None else len(found.read_whole.units),
         **{key: found.timings.get(key)
            for key in ("rerank_passes", "rerank_scored", "rerank_identifier_passes", "identifier_filled",
@@ -1548,7 +1549,7 @@ def _omitted_fields(output: AnswerCoreOutput, model_settings: Settings) -> dict:
 def _stage_fields(owner: _RequestSpan) -> dict:
     """Counts of what the answer path's optional stages did on this turn (docs/agent.md
     "Stage counts"; the scheduled site evaluation reads them): the candidates offered to the
-    selection call, the chunks the reading window and the document front added, the documents
+    selection call, the chunks the reading window, the near passages and the document front added, the documents
     read whole, the rerank passes with the candidates they scored and the passes on an
     identifier question, the hits placed after those that carry an identifier the question
     names, the selection call its key let an identifier question make; and the fixed reason
