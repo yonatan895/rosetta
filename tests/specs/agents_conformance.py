@@ -1,5 +1,5 @@
 """Trace conformance for the agents VM's specs (tests/specs/agent_*.py): the
-recorder pattern of tests/specs/conformance.py, shared by models whose real
+publication recorder's pattern, shared by models whose real
 code is a few files and processes rather than one storage client.
 
 A test runs the real code and calls `event(actor, what)` after each write the
@@ -22,8 +22,7 @@ from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from tests.specs.checker import CRASH, ENV, STEP, Step
-from tests.specs.conformance import Disagreement
+from tests.specs.checker import CRASH, ENV, STEP, Disagreement, Step
 
 __all__ = ["Conformance", "Disagreement"]
 

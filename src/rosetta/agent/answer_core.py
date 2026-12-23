@@ -73,7 +73,7 @@ from rosetta.agent.tokenizer import prompt_token_upper_bound as _prompt_token_up
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.config import REASONING_EFFORTS, ReasoningEffort, Settings
 from rosetta.logs import error_type
-from rosetta.ports import ChatMessage, ChatResult, Tokenizer, TokenUsage
+from rosetta.ports import ChatMessage, Tokenizer, TokenUsage
 from rosetta.retrieve.filters import parse_query
 from rosetta.retrieve.hebrew import marker_prefixes
 from rosetta.retrieve.query import SearchHit, window_slot
@@ -1195,60 +1195,19 @@ def _cut_off(output: AnswerCoreOutput) -> bool:
     return output.finish_reason == "length" and bool(output.answer.strip())
 
 
-async def _answer_call(
-    deps: AnswerCoreDeps,
-    prepared: PreparedPrompt,
-    effort: ReasoningEffort,
-    temperature: float,
-    cap: int | None,
-    llm_model: str,
-    root_ctx: Context | None,
-    *,
-    retry: bool = False,
-) -> ChatResult:
-    """One buffered answer call inside its `llm.chat` span; a failure is LLMChatError."""
-    attributes: dict[str, Any] = {"llm.model": llm_model, "llm.reasoning_effort": effort}
-    if retry:
-        attributes["llm.length_retry"] = True
-    with start_as_current_span(
-        tracer,
-        "llm.chat",
-        kind=SpanKind.CLIENT,
-        context=root_ctx,
-        attributes=attributes,
-    ) as llm_span:
-        try:
-            chat_res = await turn_record.named("answer", deps.llm.chat)(
-                prepared.messages,
-                reasoning_effort=effort,
-                temperature=temperature,
-                max_tokens=cap,
-            )
-            llm_span.set_attributes(
-                {
-                    "llm.ttft_ms": chat_res.ttft_ms if chat_res.ttft_ms is not None else 0,
-                    "llm.finish_reason": chat_res.finish_reason,
-                    "llm.prompt_tokens": chat_res.usage.prompt_tokens,
-                    "llm.completion_tokens": chat_res.usage.completion_tokens,
-                    "llm.reasoning_tokens": chat_res.usage.reasoning_tokens,
-                    "llm.total_tokens": chat_res.usage.total_tokens,
-                }
-            )
-        except Exception as exc:
-            llm_span.add_event("exception", {"exception.type": error_type(exc)})
-            llm_span.set_status(Status(StatusCode.ERROR, error_type(exc)))
-            raise LLMChatError(exc) from exc
-    return chat_res
+def _model_error(exc: BaseException) -> BaseException:
+    """What the model call raised, without the wrapper a buffered call puts around it."""
+    return exc.original if isinstance(exc, LLMChatError) else exc
 
 
-def _kept(first: ChatResult, again: ChatResult, prepared: PreparedPrompt) -> bool:
-    """Whether the retry's result is kept: only with answer text, then on any finish but length,
-    else when it is not shorter (a tie keeps the retry), so the retry never leaves less than the
-    first call did."""
-    text = parse_answer(again.content, prepared.evidence).answer.strip()
+def _brings_more(first: _ModelCall, again: _ModelCall, prepared: PreparedPrompt) -> bool:
+    """Whether a buffered retry's result is kept: only with answer text, then on any finish but
+    length, else when it is not shorter (a tie keeps the retry), so the retry never leaves less
+    than the first call did."""
+    text = parse_answer(again.text, prepared.evidence).answer.strip()
     if not text:
         return False
-    first_text = parse_answer(first.content, prepared.evidence).answer.strip()
+    first_text = parse_answer(first.text, prepared.evidence).answer.strip()
     return again.finish_reason != "length" or len(text) >= len(first_text)
 
 
@@ -1282,105 +1241,14 @@ async def execute_answer_core(
     deadline_left: Callable[[], float | None] | None = None,
     deadline_s: float | None = None,
 ) -> AnswerCoreOutput:
-    """Execute the non-streaming core pipeline: retrieval, prompt build, LLM inference, and citation parsing."""
-    settings = deps.settings
-    input_data = _prepare_chat_input(input_data, settings)
-    _base_url, llm_model = assert_reasoning_model(settings)
-    root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
-
-    input_data, retrieved = await _retrieve_inputs(input_data, deps, parent_span)
-    hits, kind, timings = retrieved.hits, retrieved.kind, retrieved.timings
-
-    search_text = _search_text(input_data, settings)
-    mode_text = _coding_text(input_data)
-    spl = spl_mode_applies(mode_text, settings)
-    coding = not spl and coding_mode_applies(mode_text, settings)
-    complexity = "complex" if (spl or coding) else _query_complexity(deps, search_text)
-
-    observed = _from_observations(input_data, settings, hits)
-    if observed:
-        # No hit holds text: none is packed or citable, so the answer rests on what was read.
-        hits = []
-    if not hits and not observed:
-        # A marked chat stays marked through a no-evidence answer.
-        return _with_notice(
-            _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
-            _join_notice(input_data.answer_notice, _lookup_line(input_data, hits, None)), None,
-        )
-
-    # Resolved before the prompt build: a completion-usage count sends the generation's body.
-    effort = _resolve_reasoning_effort(input_data, settings, complexity)
-    temperature = (
-        input_data.temperature if input_data.temperature is not None else settings.llm_temperature
-    )
-    rebuilt = partial(
-        _build_prepared_prompt, deps=deps, hits=hits, complexity=complexity, effort=effort,
-        root_ctx=root_ctx, temperature=temperature, coding=coding, spl=spl)
-    prepared = await rebuilt(input_data)
-    if not observed:
-        _require_supplied_evidence(prepared, len(hits))
-    elif not _prompted_text(input_data, prepared):
-        # The window left the model none of the text the reads brought: no answer is asked for.
-        return _with_notice(
-            _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
-            _join_notice(input_data.answer_notice, _lookup_line(input_data, [], None)), None,
-        )
-
-    t0 = time.monotonic()
-    cap = _output_cap(settings, complexity, prepared)
-    try:
-        chat_res = await _answer_call(deps, prepared, effort, temperature, cap, llm_model, root_ctx)
-    except LLMChatError as exc:
-        shorter = await _shorter_prompt(input_data, deps, prepared, exc.__cause__ or exc, rebuilt)
-        if shorter is None:
-            raise
-        prepared = shorter
-        cap = _output_cap(settings, complexity, prepared)
-        chat_res = await _answer_call(deps, prepared, effort, temperature, cap, llm_model, root_ctx)
-    # Nothing of a buffered answer has reached the client: a length finish may be asked again.
-    lower = _length_retry_effort(
-        settings, input_data, effort, chat_res.finish_reason, deadline_left, deadline_s
-    )
-    retry = lower is not None
-    used: ReasoningEffort = effort
-    if lower is not None:
-        try:
-            # Its own time, ended before the turn's deadline: the cut answer can still be sent.
-            async with asyncio.timeout(_retry_seconds(deadline_left)) as bound:
-                again = await _answer_call(
-                    deps, prepared, lower, temperature, cap, llm_model, root_ctx, retry=True
-                )
-        except LLMChatError as exc:
-            # The cut answer stands, as with the key off.
-            log.warning("answer length retry failed (%s)", error_type(exc.__cause__ or exc))
-        except TimeoutError as exc:
-            if not bound.expired():
-                raise
-            log.warning("answer length retry failed (%s)", error_type(exc))
-        else:
-            if _kept(chat_res, again, prepared):
-                chat_res, used = again, lower
-
-    llm_ms = int((time.monotonic() - t0) * 1000)
-    output = _finalize_answer(
-        chat_res.content,
-        prepared,
-        hits=hits,
-        kind=kind,
-        timings=timings,
-        complexity=complexity,
-        reasoning_effort=used,
-        finish_reason=chat_res.finish_reason,
-        usage=chat_res.usage,
-        llm_ms=llm_ms,
-        ttft_ms=chat_res.ttft_ms,
-        observations_only=observed,
-        numbers=_excerpt_numbers(settings, prepared, input_data.is_chat),
-    )
-    if retry or _cut_off(output):
-        output = replace(output, length_retry=retry, cut_off=_cut_off(output))
-    return _with_tools(_with_notice(output, *_answer_notice(input_data, prepared, hits)),
-                       input_data, prepared)
+    """The buffered answer: the final event of the one producer, its model call made whole. A
+    failed model call is LLMChatError."""
+    async with aclosing(execute_answer_core_stream(
+        input_data, deps, parent_span, deadline_left=deadline_left, deadline_s=deadline_s,
+        buffered=True,
+    )) as events:
+        [output] = [event["output"] async for event in events if event["type"] == "final"]
+    return output
 
 
 async def execute_answer_core_stream(
@@ -1391,8 +1259,11 @@ async def execute_answer_core_stream(
     on_answer: Callable[[], None] | None = None,
     deadline_left: Callable[[], float | None] | None = None,
     deadline_s: float | None = None,
+    buffered: bool = False,
 ) -> AsyncGenerator[CoreEvent]:
-    """Execute the streaming core pipeline: yields token deltas, then terminal citation/metadata record.
+    """The one producer of an answer: yields token deltas, then the terminal citation/metadata
+    record. `buffered` (`execute_answer_core`) differs only in what follows from its caller seeing
+    nothing before the end: the model call is the buffered one, and no text of it counts as shown.
 
     `on_answer` is called once, where the answer begins: just before the model's stream call,
     after the prompt is built and a read's notice is yielded, or before the fixed text of a
@@ -1446,53 +1317,54 @@ async def execute_answer_core_stream(
         )}
         return
 
-    # First text of the stream, so a read's outcome is stated even if generation fails.
-    notice, zos_facts = _answer_notice(input_data, prepared, hits)
-    if notice is not None:
-        yield {"type": "token", "delta": f"{notice}\n\n", "ttft_ms": None}
+    if not buffered:
+        # First text of the stream, so a read's outcome is stated even if generation fails.
+        notice, zos_facts = _answer_notice(input_data, prepared, hits)
+        if notice is not None:
+            yield {"type": "token", "delta": f"{notice}\n\n", "ttft_ms": None}
 
     t0 = time.monotonic()
     cap = _output_cap(settings, complexity, prepared)
-    call = _StreamCall()
+    call = _ModelCall()
     streamed = _excerpt_numbers(settings, prepared, input_data.is_chat)
 
     if on_answer is not None:
         on_answer()
     # Closed with the turn: a client that leaves closes the model's stream at once.
     try:
-        async with aclosing(_stream_call(deps, prepared, effort, temperature, cap, llm_model,
-                                         root_ctx, t0, call)) as first_events:
+        async with aclosing(_model_call(deps, prepared, effort, temperature, cap, llm_model,
+                                        root_ctx, t0, call, buffered=buffered)) as first_events:
             async for event in first_events:
                 yield _shown_event(event, streamed)
-    except httpx2.HTTPStatusError as exc:
+    except (httpx2.HTTPStatusError, LLMChatError) as exc:
         shorter = None if call.content_parts else await _shorter_prompt(
-            input_data, deps, prepared, exc, rebuilt)
+            input_data, deps, prepared, _model_error(exc), rebuilt)
         if shorter is None:
             raise
         prepared = shorter
         cap = _output_cap(settings, complexity, prepared)
-        call = _StreamCall()
+        call = _ModelCall()
         streamed = _excerpt_numbers(settings, prepared, input_data.is_chat)  # the numbers of this prompt
-        async with aclosing(_stream_call(deps, prepared, effort, temperature, cap, llm_model,
-                                         root_ctx, t0, call)) as shorter_events:
+        async with aclosing(_model_call(deps, prepared, effort, temperature, cap, llm_model,
+                                        root_ctx, t0, call, buffered=buffered)) as shorter_events:
             async for event in shorter_events:
                 yield _shown_event(event, streamed)
     finish_reason = call.finish_reason
-    # Only a call that ended on length before any of its text reached the client is asked again;
-    # blank deltas are no text, as for the buffered answer.
-    lower = None if "".join(call.content_parts).strip() else _length_retry_effort(
+    # Only a call that ended on length before any of its text reached the client is asked again:
+    # nothing of a buffered answer has, and blank deltas are no text.
+    lower = None if not buffered and call.text.strip() else _length_retry_effort(
         settings, input_data, effort, finish_reason, deadline_left, deadline_s
     )
     retry = lower is not None
     used: ReasoningEffort = effort
     if lower is not None:
-        again = _StreamCall()
+        again = _ModelCall()
         seconds = _retry_seconds(deadline_left)
         loop = asyncio.get_running_loop()
         end = None if seconds is None else loop.time() + seconds
         try:
-            async with aclosing(_stream_call(deps, prepared, lower, temperature, cap, llm_model,
-                                             root_ctx, t0, again, retry=True)) as retry_events:
+            async with aclosing(_model_call(deps, prepared, lower, temperature, cap, llm_model, root_ctx,
+                                            t0, again, buffered=buffered, retry=True)) as retry_events:
                 # Its own time, ended before the turn's deadline; the wait is bounded, never
                 # the client's handling of an event.
                 events = retry_events.__aiter__()
@@ -1506,22 +1378,22 @@ async def execute_answer_core_stream(
         except Exception as exc:  # noqa: BLE001 — any retry failure leaves the first answer
             # A failed or cut-short retry never leaves less than the first call: what it showed
             # ends as a cut answer; with nothing shown the first call's answer stands.
-            log.warning("answer length retry failed (%s)", error_type(exc))
+            log.warning("answer length retry failed (%s)", error_type(_model_error(exc)))
             if again.content_parts:
                 again.finish_reason = finish_reason
                 call, used = again, lower
         else:
-            if "".join(again.content_parts).strip():
+            # Text a client was shown is the answer; a buffered retry has to bring more than the first.
+            if _brings_more(call, again, prepared) if buffered else again.text.strip():
                 call, used = again, lower
     if call.finish_reason is None:
         raise TruncatedStreamError(len(call.content_parts), REASON_MISSING_FINISH)
 
     if streamed is not None and (rest := streamed.close()):
         yield {"type": "token", "delta": rest, "ttft_ms": None}
-    full_content = "".join(call.content_parts)
     llm_ms = int((time.monotonic() - t0) * 1000)
     output = _finalize_answer(
-        full_content,
+        call.text,
         prepared,
         hits=hits,
         kind=kind,
@@ -1537,14 +1409,17 @@ async def execute_answer_core_stream(
     )
     if retry or _cut_off(output):
         output = replace(output, length_retry=retry, cut_off=_cut_off(output))
+    if buffered:
+        # Of the prompt that was answered; a stream has already shown its own.
+        notice, zos_facts = _answer_notice(input_data, prepared, hits)
     yield {"type": "final", "output": _with_tools(
         _with_notice(output, notice, zos_facts), input_data, prepared
     )}
 
 
 @dataclass
-class _StreamCall:
-    """What one streamed answer call delivered."""
+class _ModelCall:
+    """What one answer call delivered."""
 
     content_parts: list[str] = field(default_factory=list)
     # Complete only with an explicit non-empty done finish; None means incomplete.
@@ -1552,8 +1427,12 @@ class _StreamCall:
     usage: TokenUsage = field(default_factory=TokenUsage)
     ttft_ms: int | None = None
 
+    @property
+    def text(self) -> str:
+        return "".join(self.content_parts)
 
-async def _stream_call(
+
+async def _model_call(
     deps: AnswerCoreDeps,
     prepared: PreparedPrompt,
     effort: ReasoningEffort,
@@ -1562,14 +1441,16 @@ async def _stream_call(
     llm_model: str,
     root_ctx: Context | None,
     t0: float,
-    call: _StreamCall,
+    call: _ModelCall,
     *,
+    buffered: bool,
     retry: bool = False,
 ) -> AsyncGenerator[CoreEvent]:
-    """One streamed answer call inside its `llm.chat` span: yields its token events and records
-    its text, finish and usage in `call`. A retry's first-token time counts from `t0`, the
-    first call's start."""
-    stream_gen = turn_record.named_stream("answer", deps.llm.stream)(
+    """One answer call inside its `llm.chat` span: records its text, finish and usage in `call`.
+    A streamed one yields its token events, and its retry's first-token time counts from `t0`, the
+    first call's start. A buffered one yields nothing, keeps the first-token time its client
+    reported, if any, and fails as LLMChatError."""
+    stream_gen = None if buffered else turn_record.named_stream("answer", deps.llm.stream)(
         prepared.messages, effort, temperature, cap
     )
     attributes: dict[str, Any] = {"llm.model": llm_model, "llm.reasoning_effort": effort}
@@ -1584,28 +1465,34 @@ async def _stream_call(
         attributes=attributes,
     ) as llm_span:
         try:
-            async for item in stream_gen:
-                # Runtime boundary: a second terminal must not erase a finish or add late text.
-                if (call.finish_reason is not None or not isinstance(item, (ModelToken, ModelDone))
-                        or (item.ttft_ms is not None and type(item.ttft_ms) is not int)):
-                    raise TruncatedStreamError(len(content_parts), REASON_MALFORMED_FRAME)
-                if isinstance(item, ModelToken):
-                    if not isinstance(item.delta, str):
+            if stream_gen is None:
+                result = await turn_record.named("answer", deps.llm.chat)(
+                    prepared.messages, reasoning_effort=effort, temperature=temperature, max_tokens=cap)
+                content_parts.append(result.content)
+                call.finish_reason, call.usage, call.ttft_ms = result.finish_reason, result.usage, result.ttft_ms
+            else:
+                async for item in stream_gen:
+                    # Runtime boundary: a second terminal must not erase a finish or add late text.
+                    if (call.finish_reason is not None or not isinstance(item, (ModelToken, ModelDone))
+                            or (item.ttft_ms is not None and type(item.ttft_ms) is not int)):
                         raise TruncatedStreamError(len(content_parts), REASON_MALFORMED_FRAME)
-                    if item.delta:
-                        if call.ttft_ms is None:
-                            call.ttft_ms = ((None if retry else item.ttft_ms)
-                                            or int((time.monotonic() - t0) * 1000))
-                        content_parts.append(item.delta)
-                        yield {"type": "token", "delta": item.delta, "ttft_ms": call.ttft_ms}
-                else:
-                    if (not isinstance(item.finish_reason, str) or not item.finish_reason
-                            or not isinstance(item.usage, TokenUsage)):
-                        raise TruncatedStreamError(len(content_parts), REASON_MALFORMED_FRAME)
-                    call.finish_reason = item.finish_reason
-                    call.usage = item.usage
-                    if call.ttft_ms is None and item.ttft_ms is not None and not retry:
-                        call.ttft_ms = item.ttft_ms
+                    if isinstance(item, ModelToken):
+                        if not isinstance(item.delta, str):
+                            raise TruncatedStreamError(len(content_parts), REASON_MALFORMED_FRAME)
+                        if item.delta:
+                            if call.ttft_ms is None:
+                                call.ttft_ms = ((None if retry else item.ttft_ms)
+                                                or int((time.monotonic() - t0) * 1000))
+                            content_parts.append(item.delta)
+                            yield {"type": "token", "delta": item.delta, "ttft_ms": call.ttft_ms}
+                    else:
+                        if (not isinstance(item.finish_reason, str) or not item.finish_reason
+                                or not isinstance(item.usage, TokenUsage)):
+                            raise TruncatedStreamError(len(content_parts), REASON_MALFORMED_FRAME)
+                        call.finish_reason = item.finish_reason
+                        call.usage = item.usage
+                        if call.ttft_ms is None and item.ttft_ms is not None and not retry:
+                            call.ttft_ms = item.ttft_ms
 
             if call.finish_reason is None:
                 # No valid done item arrived: never finalize tokens as "stop".
@@ -1624,6 +1511,9 @@ async def _stream_call(
         except Exception as exc:
             llm_span.add_event("exception", {"exception.type": error_type(exc)})
             llm_span.set_status(Status(StatusCode.ERROR, error_type(exc)))
+            if buffered:
+                raise LLMChatError(exc) from exc
             raise
         finally:
-            await stream_gen.aclose()
+            if stream_gen is not None:
+                await stream_gen.aclose()

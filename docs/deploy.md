@@ -2374,7 +2374,7 @@ include actual runner CPU, RAM and disk capacity; cleanup runs even after failur
 | `kind-gateway-chat-{upstream,malformed,truncated}` | Three isolated clusters, one reasoning fault each through real LiteLLM, application failure contracts and healthy recovery |
 | `kind-gateway-embed-{upstream,malformed,dimension}` | Three isolated clusters, one embedding fault each through real LiteLLM and healthy recovery |
 | `kind-gateway-auth` | Wrong/missing credentials, untrusted CA, hostname mismatch and reasoning deadline, followed by healthy gateway/application recovery |
-| `kind-lifecycle-chart` | Three-worker Kind; first-party chart fresh/repeat/update/failure/rollback/redeploy sequence with PVC guards, then the next ordinary pipeline, all behind the egress boundary |
+| `kind-lifecycle-chart` | Three-worker Kind; [every chart option against the API server](testing.md#chart-options), then the first-party chart fresh/repeat/update/failure/rollback/redeploy sequence with PVC guards, then the next ordinary pipeline, all behind the egress boundary |
 | `kind-lifecycle` | Independent three-worker Kind; synthetic snapshot recovery, PVC identity, Qdrant/agent/OpenObserve replacement, old trace persistence and repeat pipeline |
 | `kind-shared-gateway` | Same live pipeline/probe/contracts/smoke but through the shared `GATEWAY_BASE_URL` fallback and the single `api-key` Secret data-key; explicit per-operation URLs stay unset so fallback is exercised |
 | `kind-rerank` | Same live pipeline behind the egress boundary with `RERANK_ENABLED=true` through the test gateway: the minted per-leg `rerank-api-key` reaches the pod through its Secret reference, the gateway refuses a wrong, absent or other-leg key on both rerank routes, one scoped search is one stand-in call, the score route being unavailable is served by the rerank route, a scoped search with rerank on differs from rerank off only by the stand-in's scores (gateway call count the causal check), and with every rerank route down non-identifier search fails closed with the fixed `retrieval failed` message while `/healthz` is 503 with the rerank leg unready, then recovers |
@@ -3014,8 +3014,9 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
    admin key on the admin-only Function listing (a refused key, including a non-admin one,
    fails there and nothing is written), creates the Function when the listing lacks it (v0.13.4
    answers an absent Function with 401, so a 401 on the Function itself never decides) or
-   updates it, reads it back by hash and activates it. Until the key exists, deploy prints
-   `docs Pipe NOT installed` and the front end offers no model.
+   updates it, reads it back by hash and activates it. Without the key, deploy prints
+   `docs Pipe NOT installed`: a first install offers no model, and an upgrade goes on answering with the Pipe
+   it had, whose chats may then be [missing from the feedback store](agent.md#temporary-chats).
    With ratings on (`openwebui.ratings.enabled`, which follows `feedback.enabled`
    when unset since the [default changes](#default-changes-1274); `airgap.env` `OPENWEBUI_RATINGS_ENABLED`) the same
    run also installs the hash-checked rating Action, active and global, and prints
@@ -3102,7 +3103,9 @@ all off by default; there is no `airgap.env` key for them yet.
   needs the browser's live socket registration, which the pod holds in memory (the chart has no
   Redis). A pod restart (deploy, rollout, eviction) therefore loses every open temporary chat: the
   conversation cannot continue and its text is gone; the user starts a new one (source
-  reading at v0.13.4). `temporaryEnforced`
+  reading at v0.13.4). The feedback store does not record them either
+  ([contract](agent.md#temporary-chats)), so with `temporaryEnforced` on it stays almost empty.
+  `temporaryEnforced`
   (`USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED`) stops non-admins from starting a saved chat: the
   server refuses to create or import one. Admins are exempt, and a chat saved earlier can still be
   continued and stays until the purge. To enforce for one group only, leave this off and set the group's permission in the
@@ -4282,8 +4285,9 @@ signal to decide, not to widen the list by default.
 chart sets `ENABLE_API_KEYS=true`, `USER_PERMISSIONS_FEATURES_API_KEYS=false` (users cannot
 create keys; admins bypass the permission) and `ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS=true` with
 `API_KEYS_ALLOWED_ENDPOINTS=/api/v1/functions,/api/v1/prompts`, so a key works only on the
-Functions and Prompts APIs. Rotate or delete the key after an install if you prefer: `deploy.sh`
-prints the explicit not-done notices without it. The settings are pending run-2 of the Kind
+Functions and Prompts APIs. Rotate or delete the key after an install if you prefer, but
+put one back before each upgrade: without it `deploy.sh` prints the explicit not-done notices and
+leaves the old Pipe and prompts in place. The settings are pending run-2 of the Kind
 qualification.
 
 **Shared prompts.** The chat `/` commands are repository-owned templates in

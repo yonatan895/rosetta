@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.helpers_airgap import REPO
+REPO = Path(__file__).resolve().parent.parent
 
 
 def _git(tree: Path, *args: str) -> str:

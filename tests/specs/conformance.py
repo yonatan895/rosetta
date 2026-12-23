@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from tests.specs import publication as model
-from tests.specs.checker import CRASH, ENV, STEP, Step
+from tests.specs.checker import CRASH, ENV, STEP, Disagreement, Step
 from tests.specs.publication import MAIN, Build, Config, Op, Pub, Rd, Sidecar, State
 
 CONFIG = Config("conformance", retained=0, max_builds=64, dispose=True, hand_alias_moves=True,
@@ -25,11 +25,6 @@ CONFIG = Config("conformance", retained=0, max_builds=64, dispose=True, hand_ali
 MUTATING = ("create_collection", "delete_collection", "upsert", "delete", "set_payload", "overwrite_payload",
             "update_collection_aliases", "create_snapshot", "recover_snapshot", "recover_shard_snapshot",
             "delete_snapshot")
-
-
-class Disagreement(BaseException):
-    """The real code did something the model does not allow. A BaseException so a
-    product `except Exception` cannot turn it into an ordinary refusal."""
 
 
 Proj = tuple[Any, ...]

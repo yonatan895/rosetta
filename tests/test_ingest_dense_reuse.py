@@ -276,22 +276,3 @@ def test_the_receipt_object_counts_the_chain_and_is_absent_when_nothing_was_take
     assert second is not None and second["chain"] == 2
     assert dense_reuse.receipt_object(live="g2", live_receipt={"dense_reuse": first}, totals=(2, 0, 13),
                                       guard=guard) is None
-
-
-def test_the_publish_state_keeps_the_reuse_state_and_refuses_an_unknown_one(tmp_path):
-    from rosetta.ingest.publish import (
-        publish_state_path,
-        read_publish_state,
-        write_publish_state,
-    )
-
-    progress = tmp_path / "inv.jsonl"
-    write_publish_state(progress, "manuals", STAGING, "g" * 16, "c" * 16, build_id=None, previous=LIVE,
-                        dense_reuse="revoking")
-    assert read_publish_state(progress, "manuals")["dense_reuse"] == "revoking"
-    write_publish_state(progress, "manuals", STAGING, "g" * 16, "c" * 16, build_id=None, previous=LIVE)
-    assert "dense_reuse" not in read_publish_state(progress, "manuals")
-    path = publish_state_path(progress, "manuals")
-    path.write_text(json.dumps({**json.loads(path.read_text()), "dense_reuse": "maybe"}))
-    with pytest.raises(RuntimeError, match="invalid dense reuse state"):
-        read_publish_state(progress, "manuals")

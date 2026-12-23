@@ -6,7 +6,9 @@ changes one real step, in its test only, and must fail on a named event."""
 from __future__ import annotations
 
 import fitz
+import httpx
 import pytest
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from tests.helpers_publication_lifecycle import TEXTS, _write_source
 from tests.specs.completion_conformance import Conformance, Disagreement, recording
@@ -166,7 +168,8 @@ def _fail_at(patched, world, pc: str, owner, name, when):
     def failing(*args, **kwargs):
         if when is None or when(*args, **kwargs):
             world.c.inject(pc)
-            raise RuntimeError(f"injected failure at {pc}")
+            # The store's own error: the code decides by its type and status.
+            raise UnexpectedResponse(500, f"injected failure at {pc}", b"", httpx.Headers())
         return real(*args, **kwargs)
     patched.setattr(owner, name, failing)
 
@@ -421,16 +424,29 @@ def test_a_refresh_that_keeps_the_lineage_points_does_not_conform(world, monkeyp
         world.run()
 
 
-def test_an_upsert_that_loses_its_last_batch_unverified_does_not_conform(world, monkeypatch):
+def test_a_lost_batch_is_refused_by_the_read_back_and_does_not_conform_without_it(world, monkeypatch):
     from rosetta.ingest import run_ingest
 
-    real = run_ingest.upsert_chunks
+    real, real_verify, lost = run_ingest.upsert_chunks, run_ingest.verify_doc_points, []
 
     def first_batch_only(client, settings, parsed, chunks, vectors, *args, **kwargs):
         real(client, settings, parsed, chunks[:16], vectors[:16], *args, **kwargs)
+        lost.append(parsed.doc_id)
         return len(chunks)
 
+    def read_back(*args, **kwargs):
+        if lost:
+            world.c.inject("u4")
+        return real_verify(*args, **kwargs)
+
     world.edit(1)
+    with monkeypatch.context() as patched:
+        patched.setattr(run_ingest, "upsert_chunks", first_batch_only)
+        patched.setattr(run_ingest, "verify_doc_points", read_back)
+        assert world.run() == 1
+    assert world.run() == 0
+    assert world.c.converged() and world.serving() == {1}
+    world.edit(2)
     monkeypatch.setattr(run_ingest, "upsert_chunks", first_batch_only)
     monkeypatch.setattr(run_ingest, "verify_doc_points", lambda *a, **k: True)
     with pytest.raises(Disagreement, match=MUTANT["u3"]):

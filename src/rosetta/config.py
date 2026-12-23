@@ -1261,7 +1261,7 @@ def load_settings() -> Settings:
     return Settings()
 
 
-# The Settings of one staging build: `qdrant_collection` names its staging collection, never the
-# serving alias or a served collection. Every ingest function that takes Settings and deletes
-# points or a collection takes this type, so mypy refuses the base Settings there.
+#: The Settings of one staging build: ``qdrant_collection`` names its staging collection, never the
+#: serving alias or a served collection. Every ingest function that takes Settings and deletes
+#: points or a collection takes this type, so mypy refuses the base Settings there.
 StagingSettings = NewType("StagingSettings", Settings)

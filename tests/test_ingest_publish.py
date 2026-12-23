@@ -30,7 +30,7 @@ from rosetta.ingest.publish import (
     verify_staging_distribution,
     verify_staging_placement,
 )
-from tests.helpers_ingest_local import PointStore, parsed_doc
+from tests.helpers_ingest_local import PointStore, build_attempt, parsed_doc
 from tests.helpers_ingest_local import settings as _settings
 
 ALIAS = "mainframe_manuals"
@@ -212,9 +212,9 @@ def test_aliases_that_sanitize_to_one_lock_name_do_not_share_publish_state(tmp_p
     assert publish_state_path(progress, ALIAS) == tmp_path / f"publish-{ALIAS}.json"
     assert publish_lock_path(progress, "a b") != publish_lock_path(progress, "a_b")
     assert publish_state_path(progress, "a b") != publish_state_path(progress, "a_b")
-    write_publish_state(progress, "a b", "staging-1", "g" * 16, "c" * 12)
+    write_publish_state(progress, build_attempt("a b", "staging-1", "g" * 16, "c" * 12))
     assert read_publish_state(progress, "a_b") is None
-    assert read_publish_state(progress, "a b")["staging"] == "staging-1"
+    assert read_publish_state(progress, "a b").staging == "staging-1"
 
 
 # ---------------------------------------------------------------- naming
@@ -1892,7 +1892,7 @@ def test_publication_resolution_refusal_writes_nothing(tmp_path, monkeypatch, ca
     sidecar = publish_state_path(progress, ALIAS)
     extra: tuple[str, ...] = ()
     if case == "foreign_sidecar":
-        write_publish_state(progress, ALIAS, "foreign-candidate", "f" * 16, "c" * 12, previous=live)
+        write_publish_state(progress, build_attempt(ALIAS, "foreign-candidate", "f" * 16, "c" * 12, previous=live))
         match = "different inputs"
     elif case == "old_format_sidecar":
         sidecar.write_text(json.dumps({
@@ -1902,12 +1902,13 @@ def test_publication_resolution_refusal_writes_nothing(tmp_path, monkeypatch, ca
         match = "old-format"
     elif case == "retirement_mismatch":
         write_publish_state(
-            progress, ALIAS, "recorded-candidate", gen_fp, corp_fp, retire_docs=(DOC_B,), previous=live
+            progress,
+            build_attempt(ALIAS, "recorded-candidate", gen_fp, corp_fp, retire_docs=(DOC_B,), previous=live),
         )
         match = "different retirements"
     else:
         # A sidecar naming the live generation under another build identity.
-        write_publish_state(progress, ALIAS, live, gen_fp, corp_fp, previous=None)
+        write_publish_state(progress, build_attempt(ALIAS, live, gen_fp, corp_fp, previous=None))
         match = "does not match its recorded identity"
     before = _resolution_snapshot(fake, progress, sidecar)
     with pytest.raises(RuntimeError, match=match):
@@ -3224,7 +3225,7 @@ def test_failed_post_cutover_revalidation_preserves_finalization(
 
 
 @pytest.mark.parametrize("damage", ["version_bool", "plan_list", "revs_string", "old_legacy_field", "missing_whole", "extra_entry_field", "empty_selection", "request_number", "plan_extra_doc", "duplicate_key",
-    "request_empty", "entry_scalar", "whole_widened", "partial_widened"])
+    "request_empty", "entry_scalar", "whole_widened", "partial_widened", "missing_previous"])
 def test_corrupt_publish_record_refuses_without_rewriting(tmp_path, damage):
     import json
 
@@ -3236,9 +3237,12 @@ def test_corrupt_publish_record_refuses_without_rewriting(tmp_path, damage):
 
     progress = tmp_path / "progress.jsonl"
     write_publish_state(
-        progress, ALIAS, ALIAS + "__genbuild", "build", "corpus",
-        retire_plan={"Manual Alpha": {"revs": {"rev-1"}, "whole": False}},
-        retire_docs=("Manual Alpha@rev-1",),
+        progress,
+        build_attempt(
+            ALIAS, ALIAS + "__genbuild", "build", "corpus",
+            retire_plan={"Manual Alpha": {"revs": {"rev-1"}, "whole": False}},
+            retire_docs=("Manual Alpha@rev-1",),
+        ),
     )
     path = publish_state_path(progress, ALIAS)
     record = json.loads(path.read_text())
@@ -3281,6 +3285,8 @@ def test_corrupt_publish_record_refuses_without_rewriting(tmp_path, damage):
         entry["revs"] = ["rev-1", "rev-2"]
     elif damage == "whole_widened":
         entry["whole"] = True
+    elif damage == "missing_previous":
+        del record["previous"]
     raw = json.dumps(record)
     if damage == "duplicate_key":
         raw = raw.replace('"whole": false', '"whole": false, "whole": true')
@@ -3291,46 +3297,74 @@ def test_corrupt_publish_record_refuses_without_rewriting(tmp_path, damage):
 
 
 
-@pytest.mark.parametrize(
-    ("version", "fields"), [(1, "both"), (2, "both"), (2, "neither")]
-)
-def test_valid_publish_record_preserves_supported_optional_fields(tmp_path, version, fields):
+@pytest.mark.parametrize("record", ["every_field", "required_fields", "old_format"])
+def test_a_publish_record_reads_back_as_the_build_attempt_it_was_written_from(tmp_path, record):
+    """Every field of the type has its place in the file under its own name; a field that is
+    not set is absent from it. A record of the old format is read, with no build identity, so
+    that the generations it names stay protected."""
+    from dataclasses import fields, replace
+
+    from rosetta.ingest.publish import (
+        BuildAttempt,
+        publish_state_path,
+        read_publish_state,
+        write_publish_state,
+    )
+
+    progress = tmp_path / "progress.jsonl"
+    path = publish_state_path(progress, ALIAS)
+    attempt = build_attempt(ALIAS, ALIAS + "__genbuild", "build", "corpus")
+    if record != "required_fields":
+        attempt = replace(
+            attempt, previous=ALIAS + "__genlive", forced=False, dense_reuse="revoking", server_copy=True,
+            retire_docs=(" Manual Alpha ", "Manual Beta@rev-3"), retire_plan={
+                "Manual Alpha": {"revs": {"rev-1", "rev-2"}, "whole": True},
+                "Manual Beta": {"revs": {"rev-3"}, "whole": False},
+            })
+    if record == "every_field":
+        attempt = replace(attempt, uncopied=True, deferred_optimizers=3)
+    write_publish_state(progress, attempt)
+    stored = json.loads(path.read_text())
+    if record == "every_field":
+        assert set(stored) == {field.name for field in fields(BuildAttempt)} | {"version"}
+        assert stored["server_copy"] == "started" and stored["uncopied"] is True
+    elif record == "required_fields":
+        assert set(stored) == {"version", "alias", "staging", "gen_fp", "corpus_fp", "build_id", "previous", "forced"}
+    else:
+        del stored["build_id"], stored["previous"]
+        path.write_text(json.dumps({**stored, "version": 1}))
+        attempt = replace(attempt, build_id="", previous=None)
+    assert read_publish_state(progress, ALIAS) == attempt
+
+
+def test_a_record_write_that_is_cut_off_leaves_the_record_before_it(tmp_path, monkeypatch):
+    """Cut off halfway through its bytes, or before the new file takes the name: the recorded
+    build is the one of the last finished write, and the next write goes through."""
+    from dataclasses import replace
+
     from rosetta.ingest.publish import read_publish_state, write_publish_state
 
-    plan = {
-        "Manual Alpha": {"revs": {"rev-1", "rev-2"}, "whole": True},
-        "Manual Beta": {"revs": {"rev-3"}, "whole": False},
-    }
-    flags = (" Manual Alpha ", "Manual Beta@rev-3")
-    kwargs = {}
-    if fields in ("plan", "both"):
-        kwargs["retire_plan"] = plan
-    if fields in ("requests", "both"):
-        kwargs["retire_docs"] = flags
     progress = tmp_path / "progress.jsonl"
-    write_publish_state(progress, ALIAS, ALIAS + "__genbuild", "build", "corpus", **kwargs)
-    if version == 1:
-        import json
+    before = build_attempt(ALIAS, ALIAS + "__genbuild", "build", "corpus")
+    after = replace(before, uncopied=True, dense_reuse="on")
+    write_publish_state(progress, before)
+    real_write = Path.write_text
 
-        from rosetta.ingest.publish import publish_state_path
+    def half(self, data, **kwargs):
+        real_write(self, data[:len(data) // 2], **kwargs)
+        raise KeyboardInterrupt
 
-        path = publish_state_path(progress, ALIAS)
-        record = json.loads(path.read_text())
-        record["version"] = 1
-        del record["build_id"], record["previous"]
-        path.write_text(json.dumps(record))
-    result = read_publish_state(progress, ALIAS)
-    assert result["version"] == version
-    assert result["staging"] == ALIAS + "__genbuild"
-    if "retire_plan" in kwargs:
-        assert result["retire_plan"] == plan
-    else:
-        assert "retire_plan" not in result
-    if "retire_docs" in kwargs:
-        assert result["retire_docs"] == list(flags)
-    else:
-        assert "retire_docs" not in result
+    def unnamed(self, target):
+        raise KeyboardInterrupt
 
+    for step, cut_off in (("write_text", half), ("replace", unnamed)):
+        with monkeypatch.context() as patched:
+            patched.setattr(Path, step, cut_off)
+            with pytest.raises(KeyboardInterrupt):
+                write_publish_state(progress, after)
+        assert read_publish_state(progress, ALIAS) == before, step
+    write_publish_state(progress, after)
+    assert read_publish_state(progress, ALIAS) == after
 
 
 def _exercise_corrupt_retirement_retry(tmp_path, monkeypatch, client, alias):
@@ -4418,6 +4452,7 @@ import qdrant_client
 from rosetta.config import Settings
 from rosetta.ingest.access_labels import AccessLabels
 from rosetta.ingest.publish import (
+    BuildAttempt,
     apply_approved_removals,
     audit_unmarked_residue,
     ensure_staging,
@@ -4466,6 +4501,12 @@ def writes(r: QdrantReader, real: qdrant_client.QdrantClient, s: Settings) -> No
         if placement is not None:
             for peer in placement.values():
                 peer.delete_collection("staging")
+
+
+def records(attempt: BuildAttempt) -> None:
+    attempt.uncopied = False
+    BuildAttempt(alias="a", staging="s", gen_fp="g", corpus_fp="c", build_id="b", previous=None, forced=True,
+                 retire_docs=None, retire_plan=None, dense_reuse=None, server_copy=False, uncopied=False)
 """)
     process = subprocess.Popen([*command, str(good), str(bad)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
@@ -4495,10 +4536,13 @@ def test_publication_checks_are_read_only_by_type(_publication_typecheck):
     # The placement map: the explicit 1/1/1 profile yields
     # the publisher's own client, so its handles must be readers too.
     assert '"QdrantReader" has no attribute "delete_collection"' in rejected.stdout
+    # A build's record changes only by a whole new one, and a new one names every field.
+    assert 'Property "uncopied" defined in "BuildAttempt" is read-only' in rejected.stdout
+    assert 'Missing named argument "deferred_optimizers" for "BuildAttempt"' in rejected.stdout
     for argument, name in ((3, "ensure_staging"), (2, "delete_by_revision"), (2, "apply_approved_removals")):
         assert (f'Argument {argument} to "{name}" has incompatible type "Settings"; '
                 'expected "StagingSettings"') in rejected.stdout
-    assert "Found 8 errors" in rejected.stdout
+    assert "Found 10 errors" in rejected.stdout
 
 
 def test_sealed_build_cannot_serve_until_published():
@@ -6616,27 +6660,33 @@ def test_a_server_side_copy_that_cannot_be_proven_fails_the_run_keeps_the_mark_a
     assert _published_content(fake) == reference["content"] and deleted == []
 
 
-def test_publish_state_refuses_an_unknown_server_copy_mark(tmp_path):
-    """The mark is one fixed word or absent; any other value is refused, never read as a mark."""
+@pytest.mark.parametrize("field, value, named", [
+    ("forced", 1, "forced flag"),
+    ("forced", "yes", "forced flag"),
+    ("forced", None, "forced flag"),
+    ("dense_reuse", "maybe", "dense reuse state"),
+    ("server_copy", False, "server copy mark"),
+])
+def test_publish_state_refuses_a_field_whose_value_it_does_not_know(tmp_path, field, value, named):
+    """A field that is present with another value than the ones it can hold, null included, is
+    refused: never read as absent and never as set."""
     from rosetta.ingest.publish import publish_state_path, read_publish_state, write_publish_state
 
     progress = tmp_path / "inv.jsonl"
-    write_publish_state(progress, ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12)
+    write_publish_state(progress, build_attempt(ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12))
     path = publish_state_path(progress, ALIAS)
-    state = json.loads(path.read_text())
-    assert "server_copy" not in state
-    write_publish_state(progress, ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12, server_copy=True)
-    assert read_publish_state(progress, ALIAS)["server_copy"] == "started"
-    path.write_text(json.dumps({**state, "server_copy": False}))
-    with pytest.raises(RuntimeError, match="invalid server copy mark"):
+    path.write_text(json.dumps({**json.loads(path.read_text()), field: value}))
+    with pytest.raises(RuntimeError, match=f"invalid {named} in publish state"):
         read_publish_state(progress, ALIAS)
 
 
 def test_the_publish_record_is_one_an_earlier_release_refuses_exactly_while_it_holds_a_guard_field(tmp_path):
     """The record is written as the guarded version exactly while it holds a field an earlier
-    release must not ignore, and as the current version otherwise. It is read back as the
-    current version with the field; a record whose version and fields disagree, or whose field
+    release must not ignore, and as the current version otherwise. It is read back with
+    the field; a record whose version and fields disagree, or whose field
     is not `true`, is refused and left as it is."""
+    from dataclasses import replace
+
     from rosetta.ingest.publish import (
         PUBLISH_STATE_GUARD_FIELDS,
         PUBLISH_STATE_GUARDED_VERSION,
@@ -6648,14 +6698,15 @@ def test_the_publish_record_is_one_an_earlier_release_refuses_exactly_while_it_h
     assert PUBLISH_STATE_GUARDED_VERSION == 3 and "uncopied" in PUBLISH_STATE_GUARD_FIELDS
     progress = tmp_path / "inv.jsonl"
     path = publish_state_path(progress, ALIAS)
-    write_publish_state(progress, ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12)
+    attempt = build_attempt(ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12)
+    write_publish_state(progress, attempt)
     plain = json.loads(path.read_text())
     assert plain["version"] == 2 and not set(PUBLISH_STATE_GUARD_FIELDS) & set(plain)
-    assert read_publish_state(progress, ALIAS) == plain
-    write_publish_state(progress, ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12, uncopied=True)
+    attempt = replace(attempt, uncopied=True)
+    write_publish_state(progress, attempt)
     guarded = json.loads(path.read_text())
-    assert guarded == {**plain, "version": 3, "uncopied": True, "build_id": guarded["build_id"]}
-    assert read_publish_state(progress, ALIAS) == {**guarded, "version": 2}
+    assert guarded == {**plain, "version": 3, "uncopied": True}
+    assert read_publish_state(progress, ALIAS) == attempt
     for damaged in ({**guarded, "version": 2}, {**guarded, "version": 1}, {**plain, "version": 3},
                     {**guarded, "uncopied": False}, {**guarded, "uncopied": 1},
                     {**guarded, "uncopied": "true"}, {**guarded, "version": 4}):
@@ -6798,7 +6849,7 @@ def test_a_generation_whose_indexes_are_not_built_in_time_is_not_sealed_or_serve
     assert fake.aliases[ALIAS] == served and staging not in fake.aliases.values()
     assert read_build_binding(fake, staging + "__completions") is None
     assert staging not in fake.optimization_threads
-    assert read_publish_state(progress, ALIAS)["deferred_optimizers"] == "auto"
+    assert read_publish_state(progress, ALIAS).deferred_optimizers == "auto"
 
     building[0] = False
     fake.unbuilt.clear()
@@ -6830,7 +6881,7 @@ def test_a_rerun_restores_the_optimizers_a_killed_run_left_off(tmp_path, monkeyp
             _run_main(monkeypatch, corpus, progress)
     [staging] = [name for name in _gen_collections(fake) if name != served]
     assert fake.optimization_threads == {staging: 0} and fake.aliases[ALIAS] == served
-    assert read_publish_state(progress, ALIAS)["deferred_optimizers"] == "auto"
+    assert read_publish_state(progress, ALIAS).deferred_optimizers == "auto"
     fake.events.clear()
     path = publish_state_path(progress, ALIAS)
     if rerun == "state_file_lost":
@@ -6999,23 +7050,22 @@ def test_publish_state_refuses_a_restore_value_that_would_leave_the_optimizers_o
     a record that holds it is written as the version an earlier release refuses."""
     from rosetta.ingest.publish import (
         PUBLISH_STATE_GUARD_FIELDS,
-        PUBLISH_STATE_VERSION,
         publish_state_path,
         read_publish_state,
         write_publish_state,
     )
 
     progress = tmp_path / "inv.jsonl"
-    write_publish_state(progress, ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12)
+    write_publish_state(progress, build_attempt(ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12))
     path = publish_state_path(progress, ALIAS)
     state = json.loads(path.read_text())
     assert "deferred_optimizers" not in state and state["version"] == 2
     assert "deferred_optimizers" in PUBLISH_STATE_GUARD_FIELDS
     for kept in ("auto", 3):
-        write_publish_state(progress, ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12, deferred_optimizers=kept)
+        write_publish_state(progress, build_attempt(ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12,
+                                                    deferred_optimizers=kept))
         assert json.loads(path.read_text())["version"] == 3
-        read = read_publish_state(progress, ALIAS)
-        assert read["deferred_optimizers"] == kept and read["version"] == PUBLISH_STATE_VERSION
+        assert read_publish_state(progress, ALIAS).deferred_optimizers == kept
     marked = json.loads(path.read_text())
     for refused in (0, -1, True, "on", 1.5, None):
         path.write_text(json.dumps({**marked, "deferred_optimizers": refused}))
@@ -7066,6 +7116,73 @@ def test_a_rebuild_without_a_copy_keeps_each_guard_field_for_its_own_time(tmp_pa
                     "write_publication_metadata": (3, True, None),
                     "verify_publication_receipt": (3, True, None)}
     assert fake.aliases[ALIAS] == gen_a and fields() == (2, None, None)
+
+
+# What a rebuild's record holds beside its fixed fields after each write of it, in order.
+_REBUILD_RECORD: dict[str, dict[str, object]] = {
+    "started": {"version": 2},
+    "copy_skipped": {"version": 3, "uncopied": True},
+    "optimizers_off": {"version": 3, "uncopied": True, "deferred_optimizers": "auto"},
+    "optimizers_on": {"version": 3, "uncopied": True},
+    "sealed": {"version": 2},
+}
+
+
+@pytest.mark.parametrize("killed_after", list(_REBUILD_RECORD))
+def test_a_rebuild_killed_after_any_write_of_its_record_is_finished_by_the_same_command(
+        tmp_path, monkeypatch, killed_after):
+    """Each write of a rebuild's record holds every field of the one before, but for the field
+    whose time begins or ends. A run killed right after any of them leaves the served generation
+    alone; the same command finishes that build in that staging, and the ordinary run after it
+    publishes a new document."""
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
+    path, real = publish_state_path(progress, ALIAS), run_ingest.write_publish_state
+    expected = list(_REBUILD_RECORD.values())[:list(_REBUILD_RECORD).index(killed_after) + 1]
+    written: list[dict] = []
+
+    def killed(*args, **kwargs):
+        real(*args, **kwargs)
+        written.append(json.loads(path.read_text()))
+        if len(written) == len(expected):
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(run_ingest, "write_publish_state", killed)
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(monkeypatch, corpus, progress, "--reingest")
+    named = {key: written[0][key] for key in ("build_id", "staging", "gen_fp", "corpus_fp")}
+    assert written == [{"alias": ALIAS, "previous": gen_a, "forced": True, "retire_docs": [], "retire_plan": {},
+                        **named, **fields} for fields in expected]
+    assert fake.aliases[ALIAS] == gen_a
+
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    assert fake.aliases[ALIAS] == named["staging"] and _live_doc_ids(fake) == {DOC_A, DOC_B}
+    assert not path.exists() and fake.optimization_threads == {}
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, DOC_B, DOC_C}
+
+
+def test_a_record_with_a_field_this_release_does_not_know_still_resumes_its_build(tmp_path, monkeypatch):
+    """A field that must not be ignored comes with the guarded version; any other unknown field
+    of a recorded build is ignored, and the next run finishes that build."""
+    from rosetta.ingest import run_ingest
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    _build_doc_with_id(corpus, "doc_b", DOC_B)
+    with monkeypatch.context() as patched:
+        _crash_before(patched, run_ingest, "ensure_staging")
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(monkeypatch, corpus, progress)
+    path = publish_state_path(progress, ALIAS)
+    record = json.loads(path.read_text())
+    path.write_text(json.dumps({**record, "a_later_field": {"any": 1}}))
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == record["staging"] and _live_doc_ids(fake) == {DOC_A, DOC_B}
 
 
 def test_the_server_side_copy_runs_with_the_staging_optimizers_as_created(tmp_path, monkeypatch):
@@ -7377,27 +7494,6 @@ def test_sidecar_without_forced_flag_never_carries(tmp_path, monkeypatch):
     parsed = _capture_parses(monkeypatch)
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert sorted(parsed) == ["doc_a", "doc_b", "doc_c"]
-
-
-@pytest.mark.parametrize("value", ["yes", 1, None])
-def test_publish_state_refuses_a_non_boolean_forced_flag(tmp_path, value):
-    import json
-
-    from rosetta.ingest.publish import (
-        publish_state_path,
-        read_publish_state,
-        write_publish_state,
-    )
-
-    progress = tmp_path / "inv.jsonl"
-    write_publish_state(progress, ALIAS, ALIAS + "__genbuild", "g" * 16, "c" * 12)
-    path = publish_state_path(progress, ALIAS)
-    state = json.loads(path.read_text())
-    assert state["forced"] is True  # the writer's default fails closed
-    state["forced"] = value
-    path.write_text(json.dumps(state))
-    with pytest.raises(RuntimeError, match="forced flag"):
-        read_publish_state(progress, ALIAS)
 
 
 
@@ -9789,7 +9885,7 @@ def test_a_resumed_reuse_build_keeps_taking_vectors_and_counts_each_document_onc
     _use_embedder(monkeypatch)
     assert _run_main(monkeypatch, corpus, progress, "--reingest") != 0
     assert fake.aliases[ALIAS] == gen_a
-    done_first = _marked_docs(fake, read_publish_state(progress, ALIAS)["staging"])
+    done_first = _marked_docs(fake, read_publish_state(progress, ALIAS).staging)
     assert len(done_first) == 1
     monkeypatch.setattr(run_ingest, "_upsert_one", real_upsert)
     second = _use_embedder(monkeypatch)
@@ -9843,8 +9939,8 @@ def test_a_revoked_reuse_build_drops_its_markers_and_embeds_every_document(tmp_p
         assert _run_main(monkeypatch, corpus, progress, "--reingest") != 0
         monkeypatch.setattr(run_ingest, "_upsert_one", real_upsert)
     state = read_publish_state(progress, ALIAS)
-    assert state["dense_reuse"] == ("revoking" if trigger == "written" else "on")
-    staging = state["staging"]
+    assert state.dense_reuse == ("revoking" if trigger == "written" else "on")
+    staging = state.staging
     assert len(_marked_docs(fake, staging)) == (0 if trigger == "written" else 1)
     if trigger == "key":
         monkeypatch.setenv("INGEST_DENSE_REUSE", "fresh")
