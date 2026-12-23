@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 from scripts import site_build as sb
 
+from tests.helpers_airgap import MODEL_CONFIG_FILES
+
 ROOT = Path(__file__).resolve().parents[1]
 COMMIT_A = "0123456789abcdef0123456789abcdef01234567"
 COMMIT_B = "fedcba9876543210fedcba9876543210fedcba98"
@@ -23,8 +25,7 @@ SOURCES = (
     "docs/adr",
     "docs/release-notes.md",
     "scripts/airgap/operator_keys.py",
-    "scripts/airgap/tunables.py",
-    "scripts/airgap/model_config.py",
+    *MODEL_CONFIG_FILES[:-1],  # the last is in src/rosetta
     "src/rosetta",
     "docs/agent.md",
     "tests/fixtures/openapi-chat-body.json",
