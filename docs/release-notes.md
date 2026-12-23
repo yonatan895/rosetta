@@ -3465,7 +3465,14 @@ Nothing is removed from the extension surface.
   turn longer (300 s as shipped), and Open WebUI cannot be opened in that time
   ([deploy](deploy.md#openwebui-shutdown)). The deploy that brings this in still cuts running answers.
 - No key: both follow `requestDeadlineSeconds` and `TOOL_RESEARCH_DEADLINE_S`.
-- To see it: ask a question and, before its first word, delete the agent pod that answers it (`oc delete pod`).
+- The deploy says when it waits: "Open WebUI: waiting for the old pod to end, at most 300 s: it may be finishing answers. Nobody
+  can log in until the new pod is ready."
+- To see it, at a quiet time, because it cuts everybody's running answers: ask "Rosetta – thorough" a question that names
+  no data set and, before the first word of the answer, run
+  `oc -n "$NAMESPACE" delete pod -l app=rag-agent --grace-period=1`. The status "The connection was lost. Asking once more."
+  appears. All agent pods are gone then, so the second call usually ends with "The documentation service could not be
+  reached". With one pod deleted instead of all, the answer follows when that pod was the one answering, one time in three.
+  Without `--grace-period=1` a pod has time to finish and nothing is seen.
 
 Nothing is removed from the extension surface.
 
@@ -3490,6 +3497,10 @@ Nothing is removed from the extension surface.
   proxy already refused both; now the features themselves are off
   ([why](deploy.md#openwebui-automations-off)). Users see no change, except that a Team model with Builtin Tools on
   loses Open WebUI's calendar tools, and an admin its automation tools.
+- **Upgrade:** scheduled prompts that exist stop without a notice to their owner; nothing is deleted. Only an admin could
+  have made one, in a chat with a Team model whose Builtin Tools are on, and any user a calendar event there. A read-only
+  command shows how many there are and whose; a second one keeps the feature at a site that wants it, after each deploy
+  ([both](deploy.md#openwebui-automations-off)).
 - Fixed values, no key.
 
 Nothing is removed from the extension surface.

@@ -2918,20 +2918,42 @@ chart; v0.13.4 turns both on by default. With automations on, its scheduler send
 nobody there, as the prompt's owner and with the groups of their last sign-in, and the 30-day purge knows none of the
 tables that automations and calendars fill ([ADR-0007](adr/0007-open-webui-docs-front-end.md) V2 and S2,
 [ADR-0010](adr/0010-team-tools-on-open-webui.md) TD8). Before, only the proxy's allow-list kept both
-from being used. Off, the scheduler claims no automation and sends no calendar alert, both APIs answer 403, the UI does not show
-them and no model is given their tools.
+from being used through the UI. Off, the scheduler claims no automation and sends no calendar alert, both APIs answer 403,
+the UI does not show them and no model is given their tools.
+
+**Upgrade: scheduled prompts that exist stop.** They stop without a notice to their owner, and nothing is deleted: the rows
+stay on the claim. With this chart they could only be made in a chat with a Team model whose Builtin Tools are on: scheduled
+prompts by an admin, calendar events by any user. This reads whether there are any, before or after the upgrade. It changes
+nothing and prints how many each owner has, by e-mail address:
+
+```sh
+oc -n "$NAMESPACE" exec deploy/rag-openwebui -c chat-purge -- python3 -I -c '
+import sqlite3
+db = sqlite3.connect("file:/app/backend/data/webui.db?mode=ro", uri=True)
+for what, rows in (("scheduled prompts", "automation WHERE is_active"), ("calendar events", "calendar_event WHERE NOT is_cancelled")):
+    print(what + ":", db.execute("SELECT (SELECT email FROM user WHERE id = user_id), count(*) FROM " + rows + " GROUP BY user_id").fetchall() or "none")'
+```
+
+There is no key for it. To keep them at a site, run
+`oc -n "$NAMESPACE" set env deploy/rag-openwebui -c openwebui ENABLE_AUTOMATIONS=true ENABLE_CALENDAR=true` after each
+`airgap:deploy`, which sets both to `false` again; the pod restarts, and a prompt that came due meanwhile runs once at once.
+Such a site departs from ADR-0007 V2 and S2 as described above.
 
 <a id="openwebui-shutdown"></a>
 **How the Open WebUI pod stops.** Open WebUI writes an answer in a task that its own stop does not wait for: with SIGTERM
 alone the answer is cut. So the `openwebui` container has a preStop hook (`wait_answers.py`), which waits while the pod
 has a connection open that it made itself (to the agent, or to a gateway for a Team model) and for 5 s after the last one.
-Its limit is the longest turn, the larger of `requestDeadlineSeconds` (with 0, `route.timeoutSeconds`) and
-`TOOL_RESEARCH_DEADLINE_S`, plus 5 s; the pod's grace period is that turn plus 30 s. No key is needed: it follows the
+Its limit is the longest turn (the larger of `requestDeadlineSeconds` (with 0, `route.timeoutSeconds`) and
+`TOOL_RESEARCH_DEADLINE_S`) plus 5 s; the pod's grace period is that turn plus 30 s. No key is needed: it follows the
 deadlines.
 
 - With no answer being written a stop takes about 7 s. With one it takes as long as the answer, at most 300 s as shipped.
 - There is one pod, and the new one starts after the old one has ended, so during that wait nobody can open Open WebUI.
-  `airgap:deploy` waits that much longer for the rollout.
+  `airgap:deploy` waits that much longer for the rollout and says so in one line with the longest wait, "Open WebUI: waiting
+  for the old pod to end, at most 300 s: it may be finishing answers. Nobody can log in until the new pod is ready."
+- The longest turn does not include a [chat summary](agent.md#chat-auto-compact), which an ordinary answer may be followed
+  by for as long again. A stop that reaches its limit then loses the summary alone: the answer is complete and stored, and
+  the summary is due again after the next one.
 - The deploy that brings this in still stops the old pod in the old way (30 s, no hook).
 - To stop at once and lose the answers being written: `oc -n "$NAMESPACE" delete pod -l app=rag-openwebui --grace-period=1`.
 
