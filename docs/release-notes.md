@@ -3259,3 +3259,23 @@ number on the page.
 
 There is no key. To go back, follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
 Nothing is removed from the extension surface.
+
+## 2026-12-23 A check of the scripts in an answer, off by default
+
+A script the model writes can have a fault of form that a reader only finds when the job fails: a missing comma, text past
+column 71, a DO without its END. A new key lets the agent look for such faults before you do.
+
+- **New key:** `ANSWER_SCRIPT_CHECK_ENABLED` (`false`). With it on, the JCL, REXX, HLASM and C blocks of a coding answer are checked
+  by fixed rules. When a rule finds something, the model is asked once for a corrected version. The answer ends with a
+  **Script check** section: what was checked, what was found, the corrected script or the reason why there is none.
+- **What it does not say:** that a script is right. Nothing is compiled, run or submitted, so review every script as before. A rule
+  that cannot be sure, for example because a macro is not in the answer, is left out and named.
+- **In a stream** the first version stays on the screen, and the corrected one follows it with the words to use it instead.
+- An answer without a finding costs no model call. An answer with one costs a second call inside the turn's time limit.
+- The texts of the section and of the correction prompt are proposed until the maintainer approves them.
+- To try it: set the key to `true` in a development deployment, deploy, and ask for scripts of the kind your team writes
+  ([deploy](deploy.md#script-check)). To go back, take the key out and deploy.
+- With the key off nothing changes in prompts and answers. The `settings_digest` of the log lines has a new value, because it
+  counts every setting that shapes an answer.
+
+Nothing is removed from the extension surface.

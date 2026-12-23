@@ -17,6 +17,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from rosetta.agent import script_repair
 from rosetta.agent.answer import (
     REASON_MALFORMED_FRAME,
     REASON_MISSING_FINISH,
@@ -36,6 +37,7 @@ from rosetta.agent.answer_core import (
     SearchPlan,
     _output_cap,
     _prompt_token_upper_bound,
+    client_history,
     execute_answer_core,
     execute_answer_core_stream,
     plan_search,
@@ -4543,3 +4545,142 @@ async def test_the_cut_off_line_is_owed_only_after_answer_text_of_a_length_finis
     assert output.cut_off is False
     # Never parsed as the answer's text, never among the shown tokens the core yields.
     assert CUT_OFF_LINE not in output.answer and not any(CUT_OFF_LINE in d for d in shown)
+
+
+# ---------------------------------------------------------------- script check and correction
+_ASK_JCL = "Write a JCL job for IEA500I that copies a data set."
+_BAD_JCL = "//COPY JOB (A),'N',CLASS=A\n//S1 EXEC PGM=IEBGENER\n//SYSUT1 DD DSN=A.B\n//     DISP=SHR\n//* VERIFY: A.B"
+_GOOD_JCL = _BAD_JCL.replace("DSN=A.B\n", "DSN=A.B,\n")
+_PROSE = "The job copies A.B [1]."
+
+
+def _fenced(code: str, tag: str = "jcl") -> str:
+    return f"~~~{tag}\n{code}\n~~~".replace("~", "`")
+
+
+def _script_answer(*codes: str) -> tuple[str, str]:
+    fences = "\n\n".join(_fenced(code) for code in codes)
+    return f"{_PROSE}\n\n{fences}\n\nCitations:\n- {agent_hit().cite}", "stop"
+
+
+async def _script_turn(model, mode, **kwargs):
+    source = AnswerCoreInput(query=_ASK_JCL)
+    return await _length_turn(model, mode, source=source, **{"answer_script_check_enabled": True, **kwargs})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["json", "stream"])
+async def test_a_script_with_a_finding_is_corrected_once_and_the_answer_says_so(mode):
+    model = _LengthModel(_script_answer(_BAD_JCL), (_fenced(_GOOD_JCL), "stop"))
+    output, shown = await _script_turn(model, mode)
+    correction = model.calls[1]
+    assert len(model.calls) == 2 and correction["effort"] == _settings().lowest_effort()
+    prompt = correction["messages"][-1].content
+    # The script and the finding, none of the answer's prose, question or excerpts.
+    assert _BAD_JCL in prompt and "- Line 4: " in prompt
+    assert _PROSE not in prompt and _ASK_JCL not in prompt and agent_hit().text not in prompt
+    assert (output.script, output.script_lang, output.script_review_required) == (_GOOD_JCL, "jcl", True)
+    assert (output.citations, output.verification_state) == ([agent_hit().cite], "accepted")
+    assert output.answer.startswith(f"{_PROSE}\n\n{script_repair.SECTION}\n")
+    assert output.answer.endswith(script_repair.SECTION_END) and "This answer holds that version" in output.answer
+    assert output.script_check == {
+        "script_checks": 1, "script_findings": 1, "script_findings_left": 0, "script_repair": "corrected"}
+    if mode == "stream":
+        # The first answer stands as streamed; the findings come before the wait, the script after it.
+        assert shown[0] == model.script[0][0] and len(shown) == 3
+        assert "Found in script 1:\n- Line 4: " in shown[1] and shown[1].endswith(script_repair.ASKED)
+        assert "Use it instead of script 1 above." in shown[2] and _fenced(_GOOD_JCL) in shown[2]
+        # The next prompt of the chat holds the corrected script only, and no section to imitate.
+        assert client_history([ChatMessage(role="assistant", content="".join(shown))])[0].content == (
+            model.script[0][0].replace(_BAD_JCL, _GOOD_JCL))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["json", "stream"])
+async def test_a_script_without_a_finding_costs_no_call(mode):
+    model = _LengthModel(_script_answer(_GOOD_JCL))
+    output, shown = await _script_turn(model, mode)
+    assert len(model.calls) == 1 and output.script == _GOOD_JCL
+    section = shown[1] if mode == "stream" else output.answer
+    assert "Nothing was found." in section and section.endswith(script_repair.SECTION_END)
+    assert output.script_check == {"script_checks": 1, "script_findings": 0}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("first", "query", "overrides"), [
+    (_script_answer(_BAD_JCL), _ASK_JCL, {"answer_script_check_enabled": False}),
+    (_script_answer(_BAD_JCL), "What does IEA500I mean?", {}),
+    ((_script_answer(_BAD_JCL)[0], "length"), _ASK_JCL, {}),
+    ((_DONE, "stop"), _ASK_JCL, {}),
+], ids=["key-off", "no-coding-turn", "cut-off", "no-script"])
+async def test_an_answer_that_is_not_checked_is_as_without_the_key(first, query, overrides):
+    model = _LengthModel(first)
+    output, shown = await _length_turn(
+        model, "stream", source=AnswerCoreInput(query=query), **{"answer_script_check_enabled": True, **overrides})
+    assert len(model.calls) == 1 and shown == [first[0]]
+    assert output.script_check is None and script_repair.SECTION not in output.answer
+
+
+_LONG_JCL = _BAD_JCL + "\n//SYSIN DD *\n" + "\n".join(f"  LINE{n} OF THE INPUT" for n in range(40))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("script", "reply", "reason", "overrides", "deadline"), [
+    (_BAD_JCL, None, "time", {}, (5.9, 300.0)),
+    (_LONG_JCL * 9, None, "size", {"llm_max_model_len": 13500}, None),
+    (_BAD_JCL, RuntimeError("model failed"), "call", {}, None),
+    (_BAD_JCL, (_fenced(_GOOD_JCL), "length"), "call", {}, None),
+    (_BAD_JCL, ("I added the comma.", "stop"), "reply", {}, None),
+    (_BAD_JCL, (_fenced(_BAD_JCL), "stop"), "no_better", {}, None),
+    # Leaving a part out silences rules; it corrects nothing.
+    (_BAD_JCL, (_fenced(_GOOD_JCL + "\n//* ..."), "stop"), "no_better", {}, None),
+    (_LONG_JCL, (_fenced(_GOOD_JCL), "stop"), "changed", {}, None),
+    (_BAD_JCL, (_fenced(_GOOD_JCL.replace("VERIFY: ", "")), "stop"), "changed", {}, None),
+], ids=["time", "size", "error", "cut-off", "prose", "same", "elided", "shortened", "verify-lost"])
+async def test_without_a_better_version_the_first_one_stands_and_the_reason_is_said(
+        script, reply, reason, overrides, deadline):
+    model = _LengthModel(_script_answer(script), reply)
+    output, shown = await _script_turn(model, "stream", deadline=deadline, **overrides)
+    assert len(model.calls) == (1 if reply is None else 2)
+    assert output.script == script and output.finish_reason == "stop"
+    assert output.script_check["script_repair"] == reason
+    assert f"No corrected version of script 1: {script_repair.NO_REPAIR[reason]}." in shown[-1]
+    assert "".join(shown).count(script_repair.ASKED) == (reply is not None)
+
+
+@pytest.mark.anyio
+async def test_of_two_faulty_scripts_each_is_judged_by_itself():
+    other = _BAD_JCL.replace("A.B", "C.D")
+    model = _LengthModel(_script_answer(_BAD_JCL, _GOOD_JCL, other),
+                         (f"{_fenced(_BAD_JCL)}\n{_fenced(other.replace('C.D' + chr(10), 'C.D,' + chr(10), 1))}", "stop"))
+    output, shown = await _script_turn(model, "stream")
+    fixed = other.replace("C.D\n", "C.D,\n", 1)
+    assert output.script == f"{_BAD_JCL}\n\n{_GOOD_JCL}\n\n{fixed}"
+    assert "No corrected version of script 1:" in shown[-1] and "corrected version of script 3." in shown[-1]
+    history = client_history([ChatMessage(role="assistant", content="".join(shown))])[0].content
+    assert history == _script_answer(_BAD_JCL, _GOOD_JCL, fixed)[0]
+
+
+@pytest.mark.anyio
+async def test_a_correction_that_takes_long_keeps_the_stream_in_use_and_ends_with_its_client(monkeypatch):
+    monkeypatch.setattr("rosetta.agent.answer_core.WAITING_EVERY_S", 0.01)
+    model = _LengthModel(_script_answer(_BAD_JCL), (_fenced(_GOOD_JCL), "stop"), hold=2)
+    deps = replace(_stream_deps(model), llm=model, settings=_settings(answer_script_check_enabled=True))
+    events = execute_answer_core_stream(AnswerCoreInput(query=_ASK_JCL), deps)
+    seen = [(await anext(events))["type"] for _ in range(5)]
+    assert seen == ["token", "token", "waiting", "waiting", "waiting"]
+    await events.aclose()
+    assert model.closed == 2
+
+
+@pytest.mark.anyio
+async def test_a_fault_of_the_check_leaves_the_answer_and_logs_its_type_only(monkeypatch, caplog):
+    def fault(tag, code):
+        raise ValueError(code)
+
+    monkeypatch.setattr("rosetta.agent.script_repair.check_script", fault)
+    model = _LengthModel(_script_answer(_BAD_JCL))
+    with caplog.at_level("WARNING", logger="rosetta.agent.answer_core"):
+        output, shown = await _script_turn(model, "stream")
+    assert shown == [model.script[0][0]] and output.script == _BAD_JCL
+    assert [r.getMessage() for r in caplog.records] == ["script check failed (ValueError)"]

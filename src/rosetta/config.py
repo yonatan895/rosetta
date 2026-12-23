@@ -446,6 +446,9 @@ class Settings(BaseSettings):
     # line per such document: its version, owner and status (docs/agent.md#the-currency-line).
     # Off: no header field is read and nothing changes.
     answer_currency_line_enabled: bool = False
+    # A coding answer's JCL, REXX, HLASM and C blocks are checked for their form by fixed rules, the
+    # model is asked once to correct what was found, and the answer says so (docs/agent.md#script-check).
+    answer_script_check_enabled: bool = False
     # An answer prompt holding a live observation states the excerpts and the observations
     # together as its evidence (docs/agent.md#live-evidence). Off: every prompt is unchanged.
     answer_observation_evidence_enabled: bool = False

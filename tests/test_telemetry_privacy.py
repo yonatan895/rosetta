@@ -295,6 +295,48 @@ def test_candidate_selection_records_only_labels_and_counts(
         assert canary not in logs_blob, f"{canary} leaked into stdout JSON"
 
 
+class _ScriptLLM(FakeLLM):
+    """A coding answer with a missing comma in its JCL, then, slowly, the corrected job."""
+
+    def __init__(self):
+        self.calls = 0
+
+    async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+        self.calls += 1
+        comma = ""
+        if self.calls == 2:
+            await asyncio.sleep(0.1)
+            comma = ","
+        job = (f"```jcl\n//COPY JOB (A),'N',CLASS=A\n//S1 EXEC PGM=IEBGENER\n//* {CANARY_EXC}\n"
+               f"//SYSUT1 DD DSN=A.B{comma}\n//     DISP=SHR\n```")
+        text = super().chat(messages).content
+        return ChatResult(content=job if comma else f"{job}\n\n{text}", finish_reason="stop", usage=TokenUsage())
+
+
+def test_a_script_check_is_logged_as_counts_and_keeps_the_chat_stream_in_use(client, caplog, monkeypatch):
+    """The correction runs between two pieces of the stream: comments fill the wait, the agent's
+    citation list still comes last, and no log or span holds a line of a script."""
+    c, exporter = client
+    llm = _ScriptLLM()
+    monkeypatch.setattr(app_mod, "llm", llm)
+    monkeypatch.setattr(app_mod.settings, "answer_script_check_enabled", True)
+    monkeypatch.setattr(answer_core_mod, "WAITING_EVERY_S", 0.01)
+    with caplog.at_level(logging.INFO):
+        resp = c.post("/v1/chat", json={"stream": True, "messages": [
+            {"role": "user", "content": f"Write a JCL job that copies a data set. {CANARY_QUERY}"}]})
+    assert resp.status_code == 200 and llm.calls == 2
+    before, after = resp.text.split("The model is asked once")
+    assert "**Script check**" in before and ": keepalive\n\n" in after
+    assert after.index("DSN=A.B,") < after.index("**Citations:**")
+    logs = [json.loads(line) for line in _formatted_logs(caplog)]
+    assert [{k: v for k, v in line.items() if k.startswith("script_")} for line in logs if "script_checks" in line] == [
+        {"script_checks": 1, "script_findings": 1, "script_findings_left": 0, "script_repair": "corrected"}]
+    calls = [s.attributes.get("llm.call_kind") for s in exporter.get_finished_spans() if s.name == "llm.chat"]
+    assert calls == [None, "script_repair"]
+    blob = _span_text(exporter.get_finished_spans()) + json.dumps(logs)
+    assert [canary for canary in (*CANARIES, "SYSUT1") if canary in blob] == []
+
+
 class _RecordingLLM(FakeLLM):
     def __init__(self):
         self.prompts: list[str] = []

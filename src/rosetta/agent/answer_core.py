@@ -29,6 +29,7 @@ from rosetta.agent import (
     answer_whole,
     chat_topic,
     identifier_lookups,
+    script_repair,
     turn_record,
 )
 from rosetta.agent.answer import (
@@ -595,6 +596,8 @@ class AnswerCoreOutput:
     # citation, and how many numbers named no supplied excerpt (docs/agent.md#excerpt-numbers).
     excerpt_numbers: tuple[str, ...] = ()
     excerpt_numbers_unsupplied: int = 0
+    # With ANSWER_SCRIPT_CHECK_ENABLED: the counts and closed words of the scripts' check.
+    script_check: dict[str, str | int] | None = None
 
 
 class CoreToken(TypedDict):
@@ -608,7 +611,13 @@ class CoreFinal(TypedDict):
     output: AnswerCoreOutput
 
 
-type CoreEvent = CoreToken | CoreFinal
+class CoreWaiting(TypedDict):
+    """Nothing to show yet, after text was shown: a transport keeps its connection in use."""
+
+    type: Literal["waiting"]
+
+
+type CoreEvent = CoreToken | CoreFinal | CoreWaiting
 
 
 def _resolve_reasoning_effort(
@@ -1130,12 +1139,15 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
     one, so neither text of length recovery reaches a prompt: a prompt holds what it held before
     them. Its excerpt numbers go back to the form the model wrote, without the words and the list
     that code added (`as_written`): the next model may have the option off. An assistant
-    message left blank, one that held nothing but the cut-off line, is left out. Any other
-    message is returned as it is."""
+    message left blank, one that held nothing but the cut-off line, is left out. The section of a
+    script check is taken out and each corrected script put in the first one's place
+    (`script_repair.without_section`). Any other message is returned as it is."""
     kept: list[ChatMessage] = []
     for message in messages:
         content = message.content
         if message.role == "assistant":
+            if script_repair.SECTION in content:
+                content = script_repair.without_section(content)
             if CUT_OFF_LINE in content or SUMMARY_CUT_LINE in content:
                 content = _CUT_OFF_IN_HISTORY.sub("", content)
                 if not content.strip():
@@ -1410,12 +1422,121 @@ async def execute_answer_core_stream(
     )
     if retry or _cut_off(output):
         output = replace(output, length_retry=retry, cut_off=_cut_off(output))
+    if (settings.answer_script_check_enabled and coding and output.script
+            and output.finish_reason == "stop" and not output.parsed.abstained):
+        checked = _ScriptStep()
+        async with aclosing(_check_scripts(
+                deps, call.text, llm_ms, llm_model, root_ctx, checked, deadline_left,
+                buffered=buffered)) as script_events:
+            async for event in script_events:
+                yield event
+        if checked.review is not None:
+            output = replace(
+                output, answer=f"{output.answer}\n\n{checked.review.section()}".lstrip("\n"),
+                script=checked.review.script(), script_check=checked.review.facts())
     if buffered:
         # Of the prompt that was answered; a stream has already shown its own.
         notice, zos_facts = _answer_notice(input_data, prepared, hits)
     yield {"type": "final", "output": _with_tools(
         _with_notice(output, notice, zos_facts), input_data, prepared
     )}
+
+
+# The least time a script correction is given; it is also never given less than the answer took for
+# the same share of its text, and ends LENGTH_RETRY_MARGIN_S before the turn's deadline.
+SCRIPT_REPAIR_MIN_S: Final = 5.0
+# How often a stream that waits for the correction says so: more often than the transports'
+# keepalive interval, which bounds the silence a hop on the way may see.
+WAITING_EVERY_S: Final = 10.0
+
+
+@dataclass
+class _ScriptStep:
+    """What the check of an answer's scripts left: None when there was nothing to check."""
+
+    review: script_repair.Review | None = None
+
+
+def _script_repair_cap(settings: Settings, messages: list[ChatMessage], script_bytes: int) -> int | None:
+    """The correction's output cap: the ordinary one, or the room its prompt's byte bound leaves;
+    None when that is less than a token for every two bytes of the scripts it has to repeat."""
+    room = settings.llm_max_model_len - _prompt_token_upper_bound(messages) - settings.llm_token_safety_margin
+    cap = min(settings.llm_reserved_output_tokens + settings.llm_thinking_reserve_tokens_simple, room)
+    return cap if 2 * cap >= script_bytes else None
+
+
+async def _check_scripts(
+    deps: AnswerCoreDeps,
+    content: str,
+    llm_ms: int,
+    llm_model: str,
+    root_ctx: Context | None,
+    step: _ScriptStep,
+    deadline_left: Callable[[], float | None] | None,
+    *,
+    buffered: bool,
+) -> AsyncGenerator[CoreEvent]:
+    """Check the scripts of a finished coding answer and ask the model once for the correction of
+    those with a finding (docs/agent.md#script-check). A stream is told in turn: what was found,
+    then the outcome; between them it yields `waiting`. No failure of it fails the turn."""
+    try:
+        review = await asyncio.to_thread(script_repair.review, content)
+        opening = "" if review is None else review.opening()
+    except Exception as exc:  # noqa: BLE001 — a fault of the check leaves the answer as it is
+        log.warning("script check failed (%s)", error_type(exc))
+        return
+    if review is None:
+        return
+    step.review = review
+    faulty = review.faulty
+    if faulty:
+        size = sum(len(script.code) for script in faulty)
+        messages = script_repair.repair_messages(faulty)
+        cap = _script_repair_cap(
+            deps.settings, messages, sum(len(script.code.encode("utf-8", "surrogatepass")) for script in faulty))
+        seconds = _retry_seconds(deadline_left)
+        if cap is None:
+            review.refuse("size")
+        elif seconds is not None and seconds < max(SCRIPT_REPAIR_MIN_S, llm_ms / 1000 * size / len(content)):
+            review.refuse("time")
+        else:
+            yield {"type": "token", "delta": f"\n\n{opening}\n\n{script_repair.ASKED}", "ttft_ms": None}
+            opening = ""
+            work = asyncio.create_task(
+                _script_correction(deps, messages, cap, llm_model, root_ctx, seconds, buffered=buffered))
+            try:
+                while not (await asyncio.wait({work}, timeout=WAITING_EVERY_S))[0]:
+                    yield {"type": "waiting"}
+                script_repair.take(review, work.result())
+            except Exception as exc:  # noqa: BLE001 — a failed correction leaves the findings
+                log.warning("script correction failed (%s)", error_type(_model_error(exc)))
+                review.corrected.clear()
+                review.refuse("call")
+            finally:
+                # A client that left, or the deadline: the call ends with the turn.
+                if not work.done():
+                    work.cancel()
+                    await asyncio.gather(work, return_exceptions=True)
+    lead = f"\n\n{opening}" if opening else ""
+    yield {"type": "token", "delta": f"{lead}\n\n{review.results(shown=True)}", "ttft_ms": None}
+
+
+async def _script_correction(
+    deps: AnswerCoreDeps, messages: list[ChatMessage], cap: int, llm_model: str,
+    root_ctx: Context | None, seconds: float | None, *, buffered: bool,
+) -> str:
+    """The model's reply to the one correction call, at the lowest offered effort; a reply that did
+    not end by itself is a failure."""
+    call = _ModelCall()
+    prompt = PreparedPrompt(messages=messages, evidence=PromptEvidence())
+    async with asyncio.timeout(seconds), aclosing(_model_call(
+            deps, prompt, deps.settings.lowest_effort(), 0.0, cap, llm_model, root_ctx, time.monotonic(),
+            call, buffered=buffered, kind="script_repair")) as events:
+        async for _ in events:
+            pass
+    if call.finish_reason != "stop":
+        raise TruncatedStreamError(len(call.content_parts), REASON_MISSING_FINISH)
+    return call.text
 
 
 @dataclass
@@ -1446,17 +1567,20 @@ async def _model_call(
     *,
     buffered: bool,
     retry: bool = False,
+    kind: Literal["answer", "script_repair"] = "answer",
 ) -> AsyncGenerator[CoreEvent]:
     """One answer call inside its `llm.chat` span: records its text, finish and usage in `call`.
     A streamed one yields its token events, and its retry's first-token time counts from `t0`, the
     first call's start. A buffered one yields nothing, keeps the first-token time its client
     reported, if any, and fails as LLMChatError."""
-    stream_gen = None if buffered else turn_record.named_stream("answer", deps.llm.stream)(
+    stream_gen = None if buffered else turn_record.named_stream(kind, deps.llm.stream)(
         prepared.messages, effort, temperature, cap
     )
     attributes: dict[str, Any] = {"llm.model": llm_model, "llm.reasoning_effort": effort}
     if retry:
         attributes["llm.length_retry"] = True
+    if kind != "answer":
+        attributes["llm.call_kind"] = kind
     content_parts = call.content_parts
     with start_as_current_span(
         tracer,
@@ -1467,7 +1591,7 @@ async def _model_call(
     ) as llm_span:
         try:
             if stream_gen is None:
-                result = await turn_record.named("answer", deps.llm.chat)(
+                result = await turn_record.named(kind, deps.llm.chat)(
                     prepared.messages, reasoning_effort=effort, temperature=temperature, max_tokens=cap)
                 content_parts.append(result.content)
                 call.finish_reason, call.usage, call.ttft_ms = result.finish_reason, result.usage, result.ttft_ms
