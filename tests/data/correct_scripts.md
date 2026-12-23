@@ -213,7 +213,7 @@ ZZ
 //SHORT    JOB (OPS),'SHORT',CLASS=A
 //         IF (PREP.RC = 0) THEN
 //WORK    EXEC PGM=WORKER
-...
+//* ... the same DD statements as before ...
 ```
 
 ## jcl output statements and a USS step
@@ -496,7 +496,7 @@ end
 /* REXX */
 do i = 1 to line.0
   parse var line.i name value
-  ...
+  /* ... the checks from above ... */
 ```
 
 ## rexx SDSF
@@ -800,7 +800,7 @@ TEXT     DC    C'THIS TEXT IS LONG ENOUGH TO REACH THE LAST COLUMN OF TX
 PARTS    CSECT
          STM   14,12,12(13)
          BAL   14,INIT
-         ...
+*        ... processing as before ...
          BR    14
          END   PARTS
 ```
@@ -954,7 +954,7 @@ if (rc != 0) {
 int main(void)
 {
     if (init() != 0) {
-        ...
+        /* ... report and leave ... */
     for (;;) {
 ```
 

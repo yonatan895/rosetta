@@ -69,10 +69,20 @@ class Check:
 
 
 # Dots for a part left out: counted only where the language gives them no meaning, never in a
-# string, a comment, in-stream data or a parameter list.
+# string, in-stream data or a parameter list, and in a comment only when it stands alone on its line
+# and begins with them ("/* ... the rest ... */", not "/* loading... */").
 _ELLIPSIS_RE = re.compile(r"\.\.\.|…")
+_OMISSION_RE = re.compile(r"(?://\*|/\*+|//|\.?\*+)\s*(?:\.\.\.|…)")
 _ELIDED = "part of the script is left out"
 _JCL_LINE_RE = re.compile(r"//(?:[^\s*]\S*)?\s+(?:JOB|EXEC|DD|PROC)(?:\s|$)")
+
+
+def _omits(code: str, start: int, end: int) -> bool:
+    """Whether the comment from start to end stands alone and says that a part is left out."""
+    line_end = code.find("\n", end)
+    return (_OMISSION_RE.match(code, start) is not None
+            and not code[code.rfind("\n", 0, start) + 1:start].strip()
+            and not code[end:line_end if line_end >= 0 else len(code)].strip())
 
 
 def check_script(tag: str, code: str) -> Check | None:
@@ -392,6 +402,7 @@ def _check_jcl(lines: list[str], check: Check) -> bool:
             job.statement = None
             continue
         if text.startswith(("//*", "/*")) or not text:
+            job.elided = job.elided or text.startswith("//*") and _OMISSION_RE.match(text) is not None
             continue
         if not text.startswith("//"):
             if job.known and re.match(r" +//(?:[^\s*]\S*)? +\S", text):
@@ -429,7 +440,7 @@ def _rexx_tokens(code: str, check: Check) -> Iterator[tuple[int, str, str]]:
         kind, text = token.lastgroup or "other", token[0]
         at = token.end()
         if kind == "open":
-            depth, started = 1, line
+            depth, started, opening = 1, line, token.start()
             while depth:
                 mark = _REXX_COMMENT_RE.search(code, at)
                 if mark is None:
@@ -439,6 +450,8 @@ def _rexx_tokens(code: str, check: Check) -> Iterator[tuple[int, str, str]]:
                 depth += 1 if mark[0] == "/*" else -1
                 line += code.count("\n", at, mark.end())
                 at = mark.end()
+            if _omits(code, opening, at):
+                yield line, "omission", ""
             continue
         if kind == "close":
             check.add(line, "this */ closes no comment.")
@@ -474,6 +487,9 @@ def _check_rexx(code: str, check: Check) -> bool:
         if kind == "broken":
             broken = True
             break
+        if kind == "omission":
+            elided = True
+            continue
         # A symbol of dots alone; dots inside a longer symbol belong to a compound name.
         elided = elided or text == "…" or len(text) >= 3 and not text.strip(".")
         if kind == "newline":
@@ -668,6 +684,7 @@ class _HlasmReader:
             self.current, self.comma, self.runs = None, False, False
             marked, marked_at = mark, number
             comment = text.startswith(("*", ".*"))
+            self.elided = self.elided or comment and _OMISSION_RE.match(text) is not None
             if not text:
                 marked = False
             elif not comment:
@@ -955,10 +972,12 @@ def _check_c(code: str, check: Check) -> bool:
                 check.add(line, "the comment opened here is not closed.", "*/")
                 readable = False
                 break
+            elided = elided or _omits(code, token.start(), end + 2)
             line += code.count("\n", at, end)
             at = end + 2
         elif kind == "line":
             end = _c_line_end(code, at)
+            elided = elided or _omits(code, token.start(), end)
             line += code.count("\n", at, end)
             at = end
         elif kind == "quote":

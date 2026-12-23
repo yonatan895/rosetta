@@ -61,10 +61,10 @@ MODULE = "M        CSECT\n         USING M,15\n"
     ("rexx", "if a then\nsay 1\nend", [(3, "closes no DO")]),
     ("rexx", "do 2; nop; end; end", [(1, "closes no DO")]),
     # Dots that the language gives a meaning, or that stand in text, leave no part out.
-    ("jcl", STEP + "//D DD DUMMY\n//D DD DUMMY\n//SYSIN DD *\nWAIT...\n/*", [(4, "line 3")]),
-    ("rexx", "say 'Working...' /* ... */\ndo 3\nsay 1", [(2, "DO has no END")]),
-    ("hlasm", MODULE + "         B     GONE       ... AND SO ON\nT        DC    C'...'\n         END", [(3, "GONE")]),
-    ("c", "int f(const char *s, ...)\n{\n  if (1) {\n  g(\"...\");\n}", [(2, "not closed")]),
+    ("jcl", STEP + "//D DD DUMMY\n//D DD DUMMY\n//SYSIN DD *\nWAIT...\n/*\n//* LOADING...", [(4, "line 3")]),
+    ("rexx", "say 'Working...' /* ... */\ndo 3\n/* loading... */\nsay 1", [(2, "DO has no END")]),
+    ("hlasm", MODULE + "         B     GONE       ... AND SO ON\nT        DC    C'...'\n* SEE 1...5\n         END", [(3, "GONE")]),
+    ("c", "int f(const char *s, ...)\n{\n  if (1) {\n  g(\"...\");\n  /* loading... */\n  // 1...5\n}", [(2, "not closed")]),
     # HLASM
     ("hlasm", "         GET   IN,".ljust(71) + "X\n             REC", [(1, "column 16")]),
     ("hlasm", "         MVC   A,B " + "R" * 60 + "\n         BR    14", [(1, "column 72")]),
@@ -100,8 +100,10 @@ def test_a_certain_fault_is_found_in_its_line(tag, code, found):
     ("hlasm", MODULE + "         SITEMAC\n         B     THERE\n         END", "undefined labels", "macros"),
     ("hlasm", MODULE + "A        DC    QX'1'\n         B     THERE\n         END", "undefined labels", "cannot read"),
     ("hlasm", "A        DS    F\nA        DS    F", "duplicate labels", "a part of a module"),
+    ("hlasm", MODULE + "         ...\n         B     THERE\n         END", "undefined labels", "left out"),
     ("hlasm", MODULE + "         BR    14", "a missing END", "may be a part"),
     ("c", "int f(void) {\n  ...\n", "braces and parentheses", "left out"),
+    ("c", "int f(void) {\n  // ... unchanged\n", "braces and parentheses", "left out"),
     ("c", "#define OPEN {\nvoid f(void) OPEN }", "braces and parentheses", "a macro"),
 ])
 def test_a_rule_that_cannot_judge_is_named_with_its_reason(tag, code, rule, reason):

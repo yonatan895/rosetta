@@ -1499,8 +1499,8 @@ that wrote the answer.
   answer names it with the reason: a part left out with `...`, a macro or COPY member whose text is
   not there, a piece of a module, an HLASM operand that was not read to its end, C preprocessor lines
   that choose between texts. Dots count as a part left out only where the language gives them no
-  meaning: not in a string, a comment, in-stream data or a C parameter list. So a script shortened by
-  a comment alone (`/* ... */`) is read as it stands, and what it lacks is a finding. Register saving
+  meaning: not in a string, in-stream data or a C parameter list. In a comment they count only when it
+  stands alone on its line and begins with them (`/* ... the rest ... */`, not `/* loading... */`). Register saving
   is not checked: what is right depends on the linkage, which the text does not show.
 - *The correction* (`agent/script_repair.py` has every text). Only with a finding: one call to the
   turn's model, at the lowest offered effort and temperature 0, that holds the scripts with a finding
