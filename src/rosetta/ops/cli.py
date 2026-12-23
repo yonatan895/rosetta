@@ -55,6 +55,7 @@ KNOWN_SERVER_CODES = frozenset(
         "internal",
         "not_configured",
         "qdrant_unready",
+        "health_timeout",
         "representation_unavailable",
         "invalid_request",
         "prompt_budget_exceeded",

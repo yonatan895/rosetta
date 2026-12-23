@@ -145,11 +145,22 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   `empty` stays ready on purpose: the deploy -> ingest sequence waits for
   the agent before data exists (bootstrap must not deadlock); requests are
   still refused by the serving gate. Any Qdrant exception becomes
-  `503 qdrant_unready`. `serving_warning` is absent unless the validated
+  `503 qdrant_unready`. A check that has not ended after 11 s becomes `503 health_timeout`
+  ([readiness time](#readiness-time)). `serving_warning` is absent unless the validated
   servable build carries a retirement tombstone ([serving contract](#serving-contract)); then it is the fixed
   text `serving_build_tombstoned: the serving alias names a build that data
   disposal tombstoned; recovery: docs/ingest.md#tombstoned-serving-build` and
   never changes `status` or the HTTP code.
+- <a id="readiness-time"></a>**Readiness time.** The readiness probe waits 12 s (`timeoutSeconds`,
+  decision of 2026-12-23), so an embedding or rerank endpoint that answers slowly does not take the
+  pods out of service, as the Kubernetes default of 1 s did. The parts run one after the other, each
+  with a limit of its own (Qdrant 5 s, embeddings 10 s, rerank 5 s), and `/healthz` ends all of them
+  together after 11 s (`HEALTHZ_TIMEOUT_S`), so the probe always gets its answer. An endpoint that
+  refuses fails each probe at once and one that hangs fails it after 10 or 11 s; three failed probes
+  take the pod out of service, as before. The kubelet starts a container's next probe only when the last one has
+  ended, so a probe longer than its period of 10 s delays the next and never adds one beside it.
+  There is no `startupProbe`, and `/livez` keeps its 3 s: an outage of a dependency never restarts
+  the agent.
 - No Route reaches the agent (ADR-0018). `/healthz` stays uncached and
   unlimited on the pod port (kubelet and in-cluster callers admitted by
   NetworkPolicy), so its upstream work is reachable only by those callers.
@@ -605,6 +616,7 @@ request and of a chat stream refused before its response starts.
 | `internal` / `internal error` | 500 | Prompt-build failure and any unhandled exception |
 | `not_configured` / `reasoning model…` | 503 | `/v1/answer` or `/v1/chat` without `LLM_BASE_URL` + reasoning model (pre-retrieval) |
 | `qdrant_unready` / `qdrant…` | 503 | `/healthz` Qdrant exception |
+| `health_timeout` / `the readiness check took too long` | 503 | `/healthz` has not ended after 11 s ([readiness time](#readiness-time)) |
 | `representation_unavailable` / `the retrieval generation is not available` | 503 | Serving gate: resolved generation is `empty` or not validated compatible (drift/legacy/pending/unknown) |
 | `invalid_evidence_reference` / `the evidence reference is not valid` | 400 | `GET /v1/evidence/{reference}`: malformed, non-canonical or unsupported-version reference (no storage contact) |
 | `authentication_required` / `authentication is required` | 401 | Evidence read: the access authority reports no usable identity (unreachable with the default shared-corpus access) |

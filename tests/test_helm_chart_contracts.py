@@ -70,8 +70,9 @@ def test_base_contract_with_independent_controls():
     assert agent["livenessProbe"] == {
         "httpGet": {"path": "/livez", "port": "http"},
         "initialDelaySeconds": 5, "periodSeconds": 20, "timeoutSeconds": 3, "failureThreshold": 3}
+    # Decision of 2026-12-23: a slow dependency keeps the pod ready; no startupProbe (docs/agent.md#readiness-time).
     assert agent["readinessProbe"] == {
-        "httpGet": {"path": "/healthz", "port": "http"}, "initialDelaySeconds": 5, "periodSeconds": 10}
+        "httpGet": {"path": "/healthz", "port": "http"}, "initialDelaySeconds": 5, "periodSeconds": 10, "timeoutSeconds": 12}
     assert "startupProbe" not in agent
     # A turn may take 270 s: a pod that is stopped finishes it (docs/deploy.md#agent-shutdown).
     assert new_dep["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] == 300

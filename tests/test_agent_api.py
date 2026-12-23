@@ -667,6 +667,25 @@ def test_healthz_qdrant_unready_structured(client, monkeypatch):
     assert "refused" not in resp.text
 
 
+def test_healthz_ends_within_the_readiness_probe(client, monkeypatch):
+    """The probe waits 12 s (decision of 2026-12-23); a check that cannot end is answered before that,
+    and the next one is served."""
+    assert app_mod.HEALTHZ_TIMEOUT_S <= 11
+    monkeypatch.setattr(app_mod, "HEALTHZ_TIMEOUT_S", 0.1)
+    pool = _ready_pool()
+
+    async def hang(*_a, **_k):
+        await app_mod.asyncio.sleep(30)
+
+    monkeypatch.setattr(app_mod, "http", pool)
+    with monkeypatch.context() as slow:
+        slow.setattr(app_mod.serving_gate, "generation", hang)
+        resp = client.get("/healthz")
+        assert resp.status_code == 503
+        assert resp.json() == {"code": "health_timeout", "message": "the readiness check took too long"}
+    assert client.get("/healthz").status_code == 200
+
+
 def _ready_pool():
     class Ready:
         status_code = 200

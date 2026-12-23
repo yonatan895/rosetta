@@ -2719,9 +2719,18 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     )
 
 
+# All legs of one /healthz together; below the readiness probe's timeoutSeconds (12, the chart's).
+HEALTHZ_TIMEOUT_S = 11.0
+
+
 @app.get("/healthz", response_model=HealthzResponse)
 async def healthz(response: Response) -> HealthzResponse:
-    body, code = await evaluate_healthz()
+    try:
+        async with asyncio.timeout(HEALTHZ_TIMEOUT_S):
+            body, code = await evaluate_healthz()
+    except TimeoutError as exc:
+        log.warning(json_log("healthz", "health", error=error_type(exc)))
+        raise AppError(503, "health_timeout", "the readiness check took too long") from exc
     response.status_code = code
     return body
 

@@ -2273,7 +2273,9 @@ exists on `main` and points at it.
 
 The agent exposes `/healthz` for the OpenShift readiness probe and
 `/livez` for liveness (contract: `agent.md` §1 — `ok`/`degraded`/
-`503 qdrant_unready`, upstream bodies stay server-side). `/healthz` is a
+`503 qdrant_unready`/`503 health_timeout`, upstream bodies stay server-side). The probe waits
+12 s and `/healthz` answers within 11 s, so a slow dependency alone does not make a pod
+unready (`agent.md#readiness-time`). `/healthz` is a
 real readiness failure (HTTP 503) whenever the served generation is not
 validated compatible — including `reembed_required`, `legacy`, a `pending`
 migration, or unreadable metadata, or when `RERANK_ENABLED` is on and the

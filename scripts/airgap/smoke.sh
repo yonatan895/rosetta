@@ -35,7 +35,7 @@ from urllib.parse import urlsplit
 import httpx2
 
 try:
-    r = httpx2.get("http://localhost:8080/healthz", timeout=10)
+    r = httpx2.get("http://localhost:8080/healthz", timeout=15)
     data = r.json()
     if r.status_code != 200 or data.get("status") != "ok":
         print(f"healthz status={r.status_code} body={data}", file=sys.stderr)

@@ -66,6 +66,8 @@ spec:
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10
+            # Above the 11 s in which /healthz answers (docs/agent.md#readiness-time).
+            timeoutSeconds: 12
           livenessProbe:
             httpGet:
               path: /livez
