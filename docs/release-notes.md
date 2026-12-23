@@ -3708,3 +3708,35 @@ Only with `CHAT_COMPACT_AT_TOKENS` (or a model's `compact_at`) set. Unset, nothi
 - To go back, unmark templates until 12 are left, cut enums to 16 values and the file to 64 templates, then take the number out.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 The GitLab pipeline starts on OpenShift, and says what is missing
+
+Three faults of ours stopped the pipeline in the gap: Qdrant could not write its data as OpenShift's random user, the file
+named the service images by a digest that the bundle never brings, and the runner examples had no place for two files that
+the jobs need. Start with [the guide](runbooks/gitlab-pipeline.md): what you see, the cause, the fix.
+
+- **Two new first jobs.** `setup` checks variables, runner files, kit image, code owners and tag protection, and names every
+  fault at once with its fix. `setup-services` starts Qdrant and OpenObserve and asks them. If one fails, nothing else runs.
+- **Qdrant writes below `/tmp`** in every job. No setting is needed.
+- **Service images** are named by the digests that `airgap:load` pushes. After the load, run
+  `sh scripts/airgap/ci_service_images.sh <CI_APPROVED_REGISTRY>` on the bastion: it copies them to the CI path when that is
+  another one, and prints whether `CI_QDRANT_IMAGE` and `CI_OPENOBSERVE_IMAGE` must be set.
+- **Runner examples** mount one read-only volume, `mfr-runner-inputs`, and wait 900 seconds for a pod. The isolation proof
+  accepts exactly this volume.
+- `CI_TASK_ARCHIVE` and `CI_BM25_CACHE_DIR` are now needed by every pipeline, because `setup` checks both.
+- The refusals of an unprotected tag and of `CI_HELM_ARCHIVE` moved from `hygiene` to `setup`.
+
+**If you repaired the pipeline by hand, undo this after the import:**
+
+- Your edits in `.gitlab-ci.yml`: take the release's file whole. If an edit is listed in `gap/patches.md`, retire it there.
+- Your own Qdrant or OpenObserve digests: set the two variables above instead, only if the command prints them.
+- A copy of the images under the `images.txt` digest: no longer used.
+- `QDRANT__STORAGE__...` project variables: delete them, they never reached Qdrant. The same names in the runner's
+  `environment`: take the line out.
+- Your own volume or ConfigMap for the Task archive and the BM25 files: it may stay when it is read-only and the two variables
+  point into it, but the isolation proof accepts only `mfr-runner-inputs`.
+- Keep the pull Secret in the runner's namespace, the runner tags and your resource limits.
+
+Then run `python3 -I scripts/gap_codeowners.py refresh` and commit: `scripts/gitlab_setup.sh` is now a protected file.
+
+Nothing is removed from the extension surface.

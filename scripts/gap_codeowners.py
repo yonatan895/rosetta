@@ -41,6 +41,8 @@ GAP_GATES = (
     '.gitlab-ci.yml',
     TARGET,
     'scripts/check_junit_clean.py',
+    # The tag, kit and pytest-option refusals of every GitLab pipeline.
+    'scripts/gitlab_setup.sh',
     # Holds the named witnesses the agent-probes gate requires (check_junit_clean.py imports them).
     'scripts/acceptance_evidence.py',
     'scripts/gate_l1.py',
@@ -231,6 +233,13 @@ def committed_text(root: Path, refusal: str) -> tuple[bytes, str]:
         raise Refused(refusal) from None
 
 
+# The check reads the file only: whether GitLab asks a code owner depends on its paid tier and one switch.
+NOT_ENFORCED = (
+    'NOTE: this does not prove that GitLab enforces it, which needs a paid tier. Look at Settings > Repository > Protected '
+    'branches: "Code owner approval" must be on. Without that switch, set there: allowed to merge = Maintainers, '
+    'allowed to push = No one.')
+
+
 def check(root: Path) -> None:
     for path in SHADOWING:
         if (root / path).exists() or (root / path).is_symlink():
@@ -277,6 +286,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             check(root)
             print('OK: .gitlab/CODEOWNERS equals the generator output.')
+            print(NOT_ENFORCED)
     except Refused as refusal:
         sys.stderr.write(str(refusal))
         return 1
