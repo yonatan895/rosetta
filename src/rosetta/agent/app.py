@@ -4202,6 +4202,7 @@ async def _chat_response(
         summary=req.history.summary,
     )
     hits, kind, timings = core_input.hits, core_input.query_kind, core_input.timings
+    assert hits is not None and kind is not None and timings is not None, "retrieval sets all three"
     images = core_input.images
     await _attach_zos_observation(owner, core_input, facts, core_input.query)
 
@@ -4328,7 +4329,7 @@ def _state_of_play_response(
     owner.before_answer = True
     return owner.stream(
         _state_of_play_stream(
-            owner, core_deps(resources(model, credential)), draft,
+            owner, resources(model, credential), draft,
             effort or settings.llm_reasoning_effort_simple, temperature, cap, llm_model,
         ),
         keepalive=True,
@@ -4337,7 +4338,7 @@ def _state_of_play_response(
 
 
 async def _state_of_play_stream(
-    owner: _RequestSpan, deps: AnswerCoreDeps, draft: state_of_play.Draft, effort: str,
+    owner: _RequestSpan, own: AgentResources, draft: state_of_play.Draft, effort: str,
     temperature: float, cap: int, llm_model: str,
 ) -> AsyncIterator[str]:
     """The label first; the model's text whole once it has ended (a citations section of its own
@@ -4352,7 +4353,7 @@ async def _state_of_play_stream(
     finish: str | None = None
     ttft_ms: int | None = None
     events = turn_record.named_stream(
-        "state_of_play", deps.llm.stream)(
+        "state_of_play", core_deps(own).llm.stream)(
         draft.messages, effort, temperature, cap)
     bounded = _deadline_iter(owner, events)
     try:
