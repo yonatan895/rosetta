@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple, Protocol
@@ -142,7 +142,17 @@ class Read:
     observation: SourceResult
     name: str  # as the log and the report show it (`name_before`, `name_after`); "" for none
     step: int
+    number: int  # among the reads and the searches of this round
     named_in: tuple[int, int] | None = None  # (read, line) of this round
+
+
+@dataclass(frozen=True, slots=True)
+class Search:
+    """A search of the manuals. It takes a number among the reads and is none: what it brings says how
+    z/OS works, never what happened, so no note can stand on it."""
+
+    number: int
+    passages: int | None  # None: it gave no answer
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +213,8 @@ class Taken:
 class Claim:
     text: str
     notes: tuple[int, ...]  # numbers of this round's notes
+    # Excerpts of the manuals that explain it. They decide nothing.
+    passages: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,6 +252,7 @@ class Investigation:
     causes: dict[str, Cause] = field(default_factory=lambda: {OTHER: Cause(OTHER_CAUSE)})
     reads: list[Read] = field(default_factory=list)
     notes: list[Note] = field(default_factory=list)
+    searches: list[Search] = field(default_factory=list)
     unread: dict[str, Unread] = field(default_factory=dict)
     step: int = 0
     # Reads the model was shown only a part of: like a cut read, never a test.
@@ -261,15 +274,26 @@ class Investigation:
         self, planned: Planned, observation: SourceResult, *, named_in: tuple[int, int] | None = None,
     ) -> int:
         """Take a made read in; its number in this round. Its name is no longer one not read."""
-        name = name_before(planned.tool, planned.target) or name_after(observation)
-        self.reads.append(Read(planned, observation, name, self.step, named_in))
+        name, number = name_before(planned.tool, planned.target) or name_after(observation), self.next_number
+        self.reads.append(Read(planned, observation, name, self.step, number, named_in))
         self.unread.pop(planned.target, None)
-        return len(self.reads)
+        return number
+
+    def add_search(self, passages: int | None) -> int:
+        self.searches.append(Search(self.next_number, passages))
+        return self.searches[-1].number
+
+    @property
+    def next_number(self) -> int:
+        return len(self.reads) + len(self.searches) + 1
+
+    def read_of(self, number: object) -> Read | None:
+        """The read with this number; None for a search, another number or no number."""
+        return next((read for read in self.reads if type(number) is int and read.number == number), None)
 
     def place(self, found_in: str, line: int) -> tuple[int, int] | None:
         """A line of a target as (read, line) of this round, None when it was not read in it."""
-        return next(((number, line) for number, read in enumerate(self.reads, 1)
-                     if read.planned.target == found_in), None)
+        return next(((read.number, line) for read in self.reads if read.planned.target == found_in), None)
 
     def not_reached(self, entries: Iterable[MapEntry]) -> tuple[Unread, ...]:
         """Remember the names of a map that stand in a text of this round and were not read, not even
@@ -278,16 +302,19 @@ class Investigation:
         made = {read.planned.target for read in self.reads}
         for entry in entries:
             place = self.place(entry.found_in, entry.line)
-            if (entry.state == "not_reached" and place is not None and exact_dataset_name(entry.name)
+            read = None if place is None else self.read_of(place[0])
+            if (entry.state == "not_reached" and read is not None and exact_dataset_name(entry.name)
                     and entry.name not in self.unread and entry.name not in made and len(self.unread) < MAX_UNREAD):
-                new.append(Unread(entry.name, self.reads[place[0] - 1].name, entry.line, place[0]))
+                new.append(Unread(entry.name, read.name, entry.line, read.number))
                 self.unread[entry.name] = new[-1]
         return tuple(new)
 
     # --- one reply of a step ---
 
-    def take(self, content: str, line_of: LineOf, validate: Validate) -> Taken:
-        """Take one reply in. A bad cause, note or read costs itself alone."""
+    def take(self, content: str, line_of: LineOf, validate: Validate, *,
+             again: Callable[[tuple[str, str]], bool] = lambda read: False) -> Taken:
+        """Take one reply in. A bad cause, note or read costs itself alone. `again` says which read
+        may be asked for although it was made (one with the members it uses)."""
         self.step += 1
         reply = _json_object(content)
         if reply is None or not set(reply) <= {"causes", "notes", "next"} or "next" not in reply:
@@ -302,7 +329,7 @@ class Investigation:
                       if (note := self._note(raw, line_of, faults)) is not None)
         if reply["next"] == "report":
             return Taken(True, True, (), notes, causes, _unique(faults))
-        reads = self._reads(_items(reply["next"]), validate, faults)
+        reads = self._reads(_items(reply["next"]), validate, again, faults)
         if not reads:
             faults.append(FAULT_NO_READ)
         return Taken(bool(reads), False, reads, notes, causes, _unique(faults))
@@ -323,23 +350,24 @@ class Investigation:
 
     def _note(self, raw: object, line_of: LineOf, faults: list[str]) -> Note | None:
         given = raw if isinstance(raw, dict) else {}
-        read, line, letter = given.get("read"), given.get("line"), given.get("cause")
+        read, line, letter = self.read_of(given.get("read")), given.get("line"), given.get("cause")
         side = next((side for side in SIDES if given.get("says") == side), None)
         text = None
-        if type(read) is int and type(line) is int and 1 <= read <= len(self.reads) and line >= 1:
-            text = line_of(self.reads[read - 1].observation, line)
-        if (text is None or not text.strip() or side is None or not isinstance(letter, str)
+        if read is not None and type(line) is int and line >= 1:
+            text = line_of(read.observation, line)
+        if (read is None or text is None or not text.strip() or side is None or not isinstance(letter, str)
                 or letter not in self.causes):
             faults.append(FAULT_NOTE)
             return None
-        assert type(read) is int and type(line) is int
-        if any((n.read, n.line, n.letter, n.side) == (read, line, letter, side) for n in self.notes):
+        assert type(line) is int
+        if any((n.read, n.line, n.letter, n.side) == (read.number, line, letter, side) for n in self.notes):
             return None  # said before: one line counts once
-        note = Note(read, line, text, letter, side, _text(given.get("why")), self.step)
+        note = Note(read.number, line, text, letter, side, _text(given.get("why")), self.step)
         self.notes.append(note)
         return note
 
-    def _reads(self, given: list[Any], validate: Validate, faults: list[str]) -> tuple[Planned, ...]:
+    def _reads(self, given: list[Any], validate: Validate, again: Callable[[tuple[str, str]], bool],
+               faults: list[str]) -> tuple[Planned, ...]:
         if len(given) > MAX_READS_PER_STEP:
             faults.append(FAULT_READS_MANY.format(most=MAX_READS_PER_STEP))
         made = {(read.planned.tool, read.planned.target) for read in self.reads}
@@ -352,7 +380,7 @@ class Investigation:
             checked = validate(Action("tool", tool=raw["tool"], args=raw["args"]))
             if isinstance(checked, str):
                 faults.append(FAULT_READ_REFUSED.format(why=checked.replace("_", " ")))
-            elif checked in made:
+            elif checked in made and not (again(checked) and checked not in [(p.tool, p.target) for p in planned]):
                 faults.append(FAULT_READ_AGAIN)
             else:
                 made.add(checked)
@@ -365,14 +393,15 @@ class Investigation:
 
     # --- the verdict ---
 
-    def finding(self, content: str) -> Finding | None:
+    def finding(self, content: str, passages: Collection[int] = ()) -> Finding | None:
         """The verdict's word, decided here from this round's reads and notes; None for a reply that
-        cannot be used. The model names the cause, its statements and two notes, and no word."""
+        cannot be used. The model names the cause, its statements and two notes, and no word.
+        `passages` are the numbers of the manual excerpts it was shown; they never change the word."""
         reply = _json_object(content)
         letter = None if reply is None else reply.get("cause")
         if reply is None or not isinstance(letter, str):
             return None
-        claims, without_line = self._claims(_items(reply.get("claims")))
+        claims, without_line = self._claims(_items(reply.get("claims")), passages)
         cause = self.causes.get(letter)
         if letter == OTHER or cause is None or (cause.dropped and not cause.carried):
             return Finding("not_found", None)
@@ -397,7 +426,7 @@ class Investigation:
             gaps.append(order)
         return Finding("likely" if gaps else "supported", letter, tuple(gaps), claims)
 
-    def _claims(self, given: list[Any]) -> tuple[tuple[Claim, ...], bool]:
+    def _claims(self, given: list[Any], passages: Collection[int]) -> tuple[tuple[Claim, ...], bool]:
         """The statements, and whether one points at no line or at a note that does not exist."""
         claims: list[Claim] = []
         without_line = False
@@ -408,7 +437,8 @@ class Investigation:
             named = _items(raw.get("notes"))
             known = tuple(dict.fromkeys(n for n in named if type(n) is int and 1 <= n <= len(self.notes)))
             without_line |= not named or any(n not in known or type(n) is not int for n in named)
-            claims.append(Claim(text, known))
+            claims.append(Claim(text, known, tuple(dict.fromkeys(
+                n for n in _items(raw.get("passages")) if type(n) is int and n in passages))))
         return tuple(claims), without_line
 
     def _tested(self, letter: str, wording: str) -> bool:
@@ -416,9 +446,9 @@ class Investigation:
         line of it was then noted for the cause."""
         return any(
             (test := read.planned.tests.get(letter)) is not None and test.cause == wording
-            and read.observation.shortfall() is None and number not in self.shown_in_part
-            and any((n.read, n.letter, n.side) == (number, letter, "for") for n in self.notes)
-            for number, read in enumerate(self.reads, 1))
+            and read.observation.shortfall() is None and read.number not in self.shown_in_part
+            and any((n.read, n.letter, n.side) == (read.number, letter, "for") for n in self.notes)
+            for read in self.reads)
 
     def _order(
         self, letter: str, cause_note: object, failure_note: object
@@ -431,7 +461,7 @@ class Investigation:
         began, failed = dated(cause.text), dated(failure.text)
         if (cause.letter, cause.side) != (letter, "for") or began is None or failed is None:
             return "order_unchecked"
-        sources = {self.reads[note.read - 1].observation.source for note in (cause, failure)}
+        sources = {read.observation.source for note in (cause, failure) if (read := self.read_of(note.read))}
         same_clock = len(sources) == 1 and began.zones == failed.zones and len(began.zones) == 1
         apart = timedelta(0) if same_clock else CLOCKS_APART
         if began.first - failed.last > apart:

@@ -123,6 +123,12 @@ def read_end(observation: SourceResult) -> str:
         when="" if at is None else texts.LOG_READ_WHEN.format(time=at)) + "\n"
 
 
+def search_end(passages: int | None, at: str) -> str:
+    """The rest of a manuals search's line, whose start is `read_start`'s without a name."""
+    end = texts.LOG_SEARCH_FAILED_END if passages is None else texts.LOG_SEARCH_END
+    return end.format(passages=passages, when=texts.LOG_READ_WHEN.format(time=at)) + "\n"
+
+
 def note_line(note: Note) -> str:
     """Where the line stands and the model's remark, never the line itself."""
     return texts.LOG_NOTE.format(
@@ -197,8 +203,21 @@ def _block(message: str) -> tuple[int, list[str]] | None:
         return None
     body = lines[3:]
     end = body.index("") if "" in body else len(body)
-    closed = body[end + 1 : end + 2] == [_CLOSE_LINE]
+    # A finished round lists its reads once more between the log's lines and the block's end.
+    closed = _CLOSE_LINE in body[end + 1 :]
     return int(title["round"]), body[: end if closed else max(0, end - 1)]
+
+
+def in_history(message: str) -> str:
+    """An answer as a prompt of a later turn holds it: without the lines of the log that opens it, which
+    are causes and remarks nothing has checked, and with the list of reads and the report. "" for a
+    round that was stopped. Any other message as it is."""
+    if _block(message) is None:
+        return message
+    body = message.replace("\r\n", "\n").lstrip("\n ").split("\n")[3:]
+    rest = body[body.index("") + 1 :] if "" in body else []
+    at = rest.index(_CLOSE_LINE) if _CLOSE_LINE in rest else len(rest)
+    return "\n\n".join(filter(None, ("\n".join(part).strip("\n") for part in (rest[:at], rest[at + 1 :]))))
 
 
 def read_log(message: str) -> Investigation | None:
