@@ -4334,6 +4334,28 @@ never issues a command. The z/OS user needs READ to that library.
 **Measure it.** [Score the first read](eval.md#site-map-first-read) with your own questions, per model, before and
 after. Turn it off: remove `SITE_MAP_FILE` and re-run `airgap:deploy`.
 
+<a id="tool-research-follow"></a>
+**A job is read together with the members it uses.** Off by default. One optional `airgap.env` key, a
+measured [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_FOLLOW_ENABLED` (`true`/`false`). It needs
+tool research with `dataset_read` listed. With it on, one read of a question may bring a member and the members it
+uses: procedures, INCLUDE and control members, the members a LOADxx or IEASYSxx names, the REXX members a REXX calls
+([what is followed](agent.md#members-together)). The answer shows one line, and under it each name with
+the place where it stands and whether it was read.
+
+- **What z/OS sees.** At most 12 reads for such a call, one after another, each with its own logon and each decided by
+  the bridge and the security product as before. The call counts as one under `TOOL_RESEARCH_MAX_ZOS_CALLS`, so a question
+  can read 13 members at most with the default of 2, and 17 with 6. It ends at the first refused logon and at the second refused name.
+- **Set `ZOS_FTP_MAX_SESSIONS` with it**, for example to 2 ([session cap](#zos-session-cap)). Without it there is no limit
+  over all questions together, and no queue in which another person's read goes first.
+- **Time.** The members share `TOOL_RESEARCH_STAGE_BUDGET_S` (20 s by default) with the planning calls. Names left when it
+  ends are listed as not reached. Raise it if you see that often.
+- **With a [site map](#site-map)** procedures are also looked for in your PROCLIB libraries, REXX members are found, and
+  system symbols have values. Without one only `JCLLIB ORDER` and full names lead on.
+
+Before switching it on, run the [qualification](eval.md#tool-research-qualification) with it off and on. To test it, ask
+"which control members does the job in YOUR.JCL(JOBNAME) use?" and compare the list under the answer with the job. Turn it off:
+remove the line and re-run `airgap:deploy`.
+
 <a id="tool-research-plan-effort"></a>
 **The reasoning effort of tool-research planning.** One optional `airgap.env` key, a measured
 [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_PLAN_EFFORT` (`lowest`, `low`,

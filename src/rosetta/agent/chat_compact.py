@@ -29,7 +29,12 @@ from typing import Final
 
 from rosetta.agent import state_of_play
 from rosetta.agent.answer_core import client_history
-from rosetta.agent.answer_tools import LEDGER_HEADER, carries_source_observation
+from rosetta.agent.answer_tools import (
+    LEDGER_HEADER,
+    MAX_MANUALS_SEARCHES,
+    MAX_SOURCE_CALLS,
+    carries_source_observation,
+)
 from rosetta.agent.earlier_reads import (
     MAX_EARLIER_READS,
     MAX_LEDGER_LINES,
@@ -425,7 +430,7 @@ def ledger_messages(summary: str | None) -> list[ChatMessage]:
     if summary is None:
         return []
     reads = split_text(summary)[1].reads
-    size = MAX_LEDGER_LINES - 1
+    size = MAX_SOURCE_CALLS + MAX_MANUALS_SEARCHES
     return [
         ChatMessage(role="assistant", content="\n".join(
             [LEDGER_HEADER, *(f"{n}. {line}" for n, line in enumerate(reads[at:at + size], start=1))]))

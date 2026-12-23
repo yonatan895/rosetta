@@ -46,6 +46,9 @@
   "The model is never shown the allowlist" would no longer hold with its key on.
   **Amendment accepted 2026-12-23:** "Amendment: the
   site map" at the end of this record (S25 to S30).
+  **Proposed amendment (pending the maintainer, 2026-12-23):** "Proposed amendment: a member
+  is read with the members it uses" at the end of this record (S31 to S36), behind a key that
+  is off by default. D1, D2 and ADR-0003 decision 7 stand as written until he accepts it.
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -178,6 +181,7 @@
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
+  - **A member read with the members it uses** (`TOOL_RESEARCH_FOLLOW_ENABLED`, 2026-12-23, S31 to S36): one z/OS call of a question may read up to 12 members ([amendment](#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
   - **D8 qualification thresholds** (proposed from rung 1, pending site calibration and maintainer approval) and **ADR-0020** batch-pod scope pointer.
 
 ## Terms
@@ -2417,3 +2421,66 @@ A model that is to run with the key on needs its own qualification run (D8).
 
 Symbols and search order taken from the facts members, a search by pattern, and
 the map in turns without tool research. Nothing here issues a command.
+
+## Proposed amendment: a member is read with the members it uses
+
+PROPOSED 2026-12-23, pending the maintainer. Built behind `TOOL_RESEARCH_FOLLOW_ENABLED`, off by
+default; with it off every prompt, request and answer is as before.
+
+A job is a chain of members: its JCL names procedures, they name INCLUDE and control members, and a
+LOADxx names the parameter members of a system. With one member per planning call and at most 6 z/OS
+reads, a question spends its steps on names that code can read off the text.
+
+### Sentences this amendment changes
+
+- D2 (as amended): "z/OS at most 6". New, with the key on: "z/OS at most 6 calls, of which one may be
+  a follow call that reads up to 12 members".
+- D1: "One action per step, one call in flight". A follow call is one action; its reads are made one
+  after another, never two at a time.
+- ADR-0003 decision 7 and ADR-0012 keep their limits for every other path.
+
+### Decisions
+
+- **S31. One argument, no new tool.** `dataset_read` takes `"with_members": true`, once a question and
+  only as the one read of a reply. The catalogue, the groups, the bridge's tools and the audit are
+  those of `dataset_read`.
+- **S32. Code follows, the model does not.** Only a name that stands in a text that was read is
+  followed, by fixed rules (`agent/member_references.py`). A name that is not understood is listed as
+  "not followed" with its reason. No name is guessed: a symbol without a value, a library that is not
+  known and a search order with a gap each end that name.
+- **S33. The bounds of one call.** 12 members with the first, 4 levels, one read at a time, no member
+  twice, inside the time D2 gives the stage. It ends at the first refused logon, at the second refused
+  name and at the second read without an answer, and says so.
+- **S34. How it is counted.** A follow call is one call under `TOOL_RESEARCH_MAX_ZOS_CALLS` and under
+  the total of 12. Its members count under their own bound only. The most z/OS reads of one question
+  are then 1 + 12 = 13 at the default of 2 calls, and 5 + 12 = 17 at the ceiling of 6. A follow call whose first
+  member brought nothing followed nothing: it was one ordinary read, and the question may ask again.
+- **S35. Each read is an ordinary read.** Each member passes the caller's group, the bridge's list or
+  the security product, the name rules, the size cap, the credential screening, the logon stop and
+  the limits on refused names, and leaves its own audit line, ledger line and observation.
+- **S36. What the reader and the models get.** The map: each name as read, not found, refused, not
+  followed or not reached, with the member and line it stands in, and the values an EXEC gave in
+  place of a procedure's own. The reader sees one line and the map folded under it.
+
+### What protects z/OS
+
+- One session at a time for each question, and each member a new place in the bridge's queue: with
+  `ZOS_FTP_MAX_SESSIONS` set, a read that waits goes before the next member. Unset, there is no queue
+  and no limit over all questions, so a site that turns this key on should set it; 2 is a start.
+- The user cannot be suspended by it: after one refused logon the bridge sends none (ADR-0012), and
+  the call ends.
+- Refused names: at most two for each call, below the bridge's four for a person.
+
+### Decided for the first build
+
+- Generation data sets are not followed: they hold data. In a concatenation each data set is taken by
+  itself. Program source is not followed; programs are named in one line.
+- Names inside control members and in data after `DD *` are not looked for, which the map states.
+
+### Alternatives
+
+- *A higher z/OS ceiling:* the model then spends a planning call on each member and chooses names it
+  could get wrong.
+- *A new tool:* every list of tools, group rule and qualification would need it, for the same reads.
+- *One FTP session for all members:* fewer logons, but it holds the session while others wait, and the
+  bridge would have to follow names itself.

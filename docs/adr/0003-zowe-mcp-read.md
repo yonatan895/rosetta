@@ -20,6 +20,9 @@
   allows six reads per request in tool-directed research only; the ordinary
   read path keeps two.
   Everywhere else the model still never chooses a read.
+  **Proposed amendment (pending the maintainer, 2026-12-23):** in ADR-0017's stage, behind a key that is
+  off by default, one of the z/OS calls decision 7 bounds may read up to 12 members, one at a time
+  ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-a-member-is-read-with-the-members-it-uses), S31 to S36).
   **Proposed amendment (pending the maintainer):** "Proposed amendment: the
   member listing as a fifth operation" at the end of this record; decisions 2
   and 6 stand as written until he accepts it.

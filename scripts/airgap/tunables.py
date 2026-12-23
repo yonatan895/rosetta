@@ -770,6 +770,18 @@ TUNABLES: tuple[Tunable, ...] = (
             exit_evidence="a tool-qualification run with it on and the maintainer's approval of its texts and of "
                           "the ADR-0017 amendment",
             review_by="2027-02-01"),
+    Tunable("TOOL_RESEARCH_FOLLOW_ENABLED", "bool", False, _AGENT, "measured",
+            "One dataset_read of a tool-research question may ask for a member together with the members it "
+            "uses: the agent's code follows the names in the text (procedures, INCLUDE and control members, "
+            "system parameter members, REXX calls), at most 12 members and 4 levels, one read at a time, "
+            "each checked like any other read. It counts as one call under TOOL_RESEARCH_MAX_ZOS_CALLS and "
+            "has no effect unless TOOL_RESEARCH_TOOLS lists dataset_read. Set ZOS_FTP_MAX_SESSIONS with it. "
+            "No existing key does this: a higher TOOL_RESEARCH_MAX_ZOS_CALLS lets the model make more single "
+            "reads, each a planning call (docs/deploy.md#tool-research-follow).",
+            lifecycle="rollout",
+            exit_evidence="a tool-qualification run with it on, a measured check at the site, and the maintainer's "
+                          "approval of its texts and of the ADR-0017 amendment",
+            review_by="2027-02-01"),
     Tunable("TOOL_RESEARCH_READS_PER_STEP", "int", 1, _AGENT, "measured",
             "Reads one tool-research planning reply may name. Above 1 the planning prompt offers a "
             "second reply form and the reads of a step run at the same time; 1 is one read per "

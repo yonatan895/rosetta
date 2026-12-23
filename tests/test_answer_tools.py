@@ -1182,6 +1182,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.agent.live_state", "rosetta.agent.prompt_frames",
         "rosetta.agent.splunk_tool", "rosetta.agent.gitlab_tool", "rosetta.agent.source_result",
         "rosetta.agent.tool_guidance",   # the planner's fixed texts and the site's names
+        "rosetta.agent.follow",   # a member with the members it uses: decides names, reads nothing
         "rosetta.agent.turn_record",   # the turn's record of each call (no call of its own)
         "rosetta.config", "rosetta.logs", "rosetta.ports",
         "rosetta.retrieve.query", "rosetta.retrieve.screen", "rosetta.tracing",
@@ -1205,14 +1206,18 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
     awaited = [ast.unparse(n.value.func) for n in ast.walk(tree)
                if isinstance(n, ast.Await) and isinstance(n.value, ast.Call)]
     assert sorted(awaited) == [
+        "_follow",      # a step of one read with the members it uses...
         "_make",        # a step of one read
-        "_plan", "_plan", "_retry_cap",
+        "_plan", "_plan",
+        "_read_one",    # ...each member one ordinary read
+        "_retry_cap",
         "_together",    # a step of several
         "asyncio.to_thread", "asyncio.to_thread",
         "asyncio.to_thread",   # a read in a worker thread that holds no slot
         "asyncio.wait", "asyncio.wait",
         "asyncio.wait",        # the wait for a read's worker thread, which the step may stop
         "deps.llm.chat",
+        "follow",       # decides the names; its reads come back through the one read above
         "lanes[source.lane]",   # the read or the search, by the source's lane
         "lease.to_its_end",     # a read in a worker thread that holds a slot
         "read", "search",

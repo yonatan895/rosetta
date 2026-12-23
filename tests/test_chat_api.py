@@ -4581,6 +4581,136 @@ def listing(tools, monkeypatch):
     return tools
 
 
+_JOB = "USER.JCL(PAYD010)"
+_JOB_TEXT = ("//PAYD010 JOB 1\n//  JCLLIB ORDER=USER.PROCLIB\n//S1 EXEC PAYPROC\n"
+             "//A DD DISP=SHR,DSN=SYS1.SECRET(KEYS)\n//B DD DISP=SHR,DSN=USER.JCL(PAYGONE)\n")
+_PROC_TEXT = "//PAYPROC PROC\n//P1 EXEC PGM=PAY1\n//SYSIN DD DISP=SHR,DSN=USER.JCL(PAYCTL)\n"
+_WITH_MEMBERS = json.dumps({"tool": "dataset_read", "args": {"dataset": _JOB, "with_members": True}})
+
+
+@pytest.fixture
+def following(tools, monkeypatch):
+    """The `tools` client with the follow key on, over a bridge that `bridge(**config)` makes: two
+    invented libraries on its list, one session at a time. The logon is refused from the
+    `logons_good`-th session on, when that is set."""
+    import ftplib
+
+    from fastapi.testclient import TestClient
+
+    from rosetta.agent.zowe_mcp import HttpZoweMCP
+    from rosetta.config import Settings
+    from rosetta.mcp import server
+    from tests.test_mcp_ftp_bridge import FakeFTP
+    from tests.test_mcp_ftp_bridge import _config as bridge_config
+
+    tools.ftp.files = {"'USER.JCL(PAYD010)'": _JOB_TEXT.encode(), "'USER.PROCLIB(PAYPROC)'": _PROC_TEXT.encode(),
+                       "'USER.JCL(PAYCTL)'": b"PASSWORD(hunter2)\n", "'SYS1.SECRET(KEYS)'": b"SECRET-TEXT\n"}
+    tools.ftp.lists = {}
+    tools.logons_good = 99
+
+    def connect(_cfg):
+        assert all(session.closed or "QUIT" in session.commands for session in tools.ftp.sessions)
+        tools.ftp.logons += 1
+        if tools.ftp.logons > tools.logons_good:
+            raise ftplib.error_perm("530 Login incorrect")
+        session = FakeFTP()
+        session.files.update(tools.ftp.files)
+        session.mvs_lists = dict(tools.ftp.lists)
+        tools.ftp.sessions.append(session)
+        return session
+
+    def bridge(**config):
+        app = server.create_app(bridge_config(**{
+            "dataset_allowlist": (), "library_allowlist": ("USER.JCL", "USER.PROCLIB"), **config}),
+            connect, auth_token="bridge-tok")
+        settings = Settings(zowe_mcp_enabled=True, zowe_mcp_base_url="http://bridge",
+                            zowe_mcp_auth_token="bridge-tok", _env_file=None)
+        monkeypatch.setattr(app_mod, "zowe_mcp", HttpZoweMCP(
+            settings, client=TestClient(app, base_url="http://bridge")))
+
+    tools.bridge = bridge
+    bridge()
+    monkeypatch.setattr(app_mod.settings, "tool_research_follow_enabled", True)
+    return tools
+
+
+def test_a_member_with_the_members_it_uses_is_as_many_ordinary_reads(following, caplog):
+    """One planned call. Every member passes the bridge's list, the screening of credentials, the
+    audit, the ledger and the response's record as a read of its own; the library that is not on the
+    list is refused with no RETR; the planner and the answer get the map, the reader its one line."""
+    import logging
+
+    following.plan(_WITH_MEMBERS, '{"done": true}')
+    with caplog.at_level(logging.INFO):
+        text, final = _ask(following, "What is IEA500I?", True, tool_research=True)
+    read = [_JOB, "USER.PROCLIB(PAYPROC)", "SYS1.SECRET(KEYS)", "USER.JCL(PAYGONE)", "USER.JCL(PAYCTL)"]
+    outcomes = ["complete", "complete", "denied", "not_found", "complete"]
+    assert _retrs(following) == [f"RETR '{name}'" for name in read if name != "SYS1.SECRET(KEYS)"]
+    assert [(a["step"], a["targets"], a["audit_tag"], a["degraded"]) for a in _tool_audits(caplog)] == [
+        (1, [name], _PIPE_TAG, None if outcome == "complete" else outcome)
+        for name, outcome in zip(read, outcomes, strict=True)]
+    assert [(o["target"], o["outcome"]) for o in final["observations"]] == list(zip(read, outcomes, strict=True))
+    assert final["tool_research"] == {"stop_reason": "model_done", "steps": 2, "source_calls": 5, "searches": 0}
+    ledger, line, details = text.split("\n\n")[:3]
+    assert ledger.startswith(f"{_TOOL_HEADER}\n{_read_line(1, _JOB)}\n{_read_line(2, read[1])}\n3. z/OS read of SYS1.SECRET")
+    assert line == ("Read PAYD010 and 2 members it uses. 1 not found: USER.JCL(PAYGONE). 1 refused: SYS1.SECRET(KEYS).")
+    assert details.startswith("<details>\n<summary>What PAYD010 uses")
+    shown = f"- SYS1.SECRET(KEYS): refused (the target is not on the approved list); DD S1.A in {_JOB} line 4"
+    answer = _final_prompt(following, True)[-1].content
+    first, second = (plan[1].content for plan in following.plans)
+    assert '"with_members": true' in first and '"with_members": true' not in second
+    assert shown in second and shown in answer and shown in text
+    assert "PASSWORD([REDACTED])" in answer and "hunter2" not in answer + second + text
+
+
+@pytest.mark.parametrize(("logons_good", "logons", "says"), [
+    (0, 1, "the z/OS logon is blocked"),
+    (2, 3, "Not everything was followed: the z/OS logon is blocked."),
+])
+def test_a_refused_logon_is_tried_once_in_a_question(following, logons_good, logons, says):
+    following.logons_good = logons_good
+    following.plan(_WITH_MEMBERS, '{"done": true}')
+    text, _ = _ask(following, "What is IEA500I?", True, tool_research=True)
+    assert following.ftp.logons == logons and says in text
+
+
+def test_where_the_security_product_decides_a_follow_stops_at_two_refused_names(following, monkeypatch):
+    """The member the question names was read before the first plan: its text is followed, not read
+    again. The member that comes after the second refusal is stated and never asked for."""
+    import ftplib
+
+    following.ftp.lists = {f"'{name}'": [_LIST_ENTRY[0], _LIST_ENTRY[1].replace("USER.JCL", name)]
+                           for name in ("USER.JCL", "USER.PROCLIB")}
+    following.ftp.lists["'SYS1.SECRET'"] = ftplib.error_perm("550 refused")
+    following.bridge(library_allowlist=(), security_product_decides=("datasets",))
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_security_product_decides", "datasets")
+    following.plan(_WITH_MEMBERS)
+    text, final = _ask(following, f"What does {_JOB} set for IEA500I?", True, tool_research=True)
+    assert [(o["target"], o["code"]) for o in final["observations"]] == [
+        (_JOB, None), ("USER.PROCLIB(PAYPROC)", None), ("SYS1.SECRET(KEYS)", "not_readable"),
+        ("USER.JCL(PAYGONE)", "not_readable")]
+    assert _retrs(following).count(f"RETR '{_JOB}'") == 1
+    assert ("1 not reached: USER.JCL(PAYCTL). Not everything was followed: two names were refused.") in text
+
+
+def test_access_withdrawn_during_a_follow_ends_it(following, monkeypatch):
+    """The caller's group is asked before each member, not once for the call."""
+    following.plan(_WITH_MEMBERS, '{"done": true}')
+    permitted = app_mod._permitted
+    monkeypatch.setattr(app_mod, "_permitted", lambda *a: not following.ftp.logons and permitted(*a))
+    following.post("/v1/chat", json={"messages": [{"role": "user", "content": "What is IEA500I?"}], "stream": True,
+                                     "tool_research": True}, headers=_TOOL_HEADERS)
+    assert _retrs(following) == [f"RETR '{_JOB}'"]
+
+
+def test_with_the_follow_key_off_the_argument_is_refused_and_never_offered(following, monkeypatch):
+    monkeypatch.setattr(app_mod.settings, "tool_research_follow_enabled", False)
+    following.plan(_WITH_MEMBERS)
+    text, final = _ask(following, "What is IEA500I?", True, tool_research=True)
+    assert "with_members" not in following.plans[0][1].content and "<details>" not in text
+    assert (_retrs(following), final["tool_research"]["stop_reason"]) == ([], "invalid_arguments")
+
+
 def _ftp_commands(client) -> list[str]:
     return [c for s in client.ftp.sessions for c in s.commands if c.startswith(("LIST", "RETR"))]
 
