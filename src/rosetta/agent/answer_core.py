@@ -73,7 +73,7 @@ from rosetta.agent.tokenizer import prompt_token_upper_bound as _prompt_token_up
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.config import REASONING_EFFORTS, ReasoningEffort, Settings
 from rosetta.logs import error_type
-from rosetta.ports import ChatMessage, Tokenizer, TokenUsage
+from rosetta.ports import WORD_SEARCH_ONLY, ChatMessage, Tokenizer, TokenUsage
 from rosetta.retrieve.filters import parse_query
 from rosetta.retrieve.hebrew import marker_prefixes
 from rosetta.retrieve.query import SearchHit, window_slot
@@ -89,18 +89,32 @@ log = logging.getLogger(__name__)
 _EMPTY_ANSWER_MAX_TERMS = 5
 
 
-def empty_hits_answer(query: str) -> str:
+# PROPOSED wording. Opens the answer of a turn with a search that had no question vector
+# (docs/retrieval.md section 7g), after the lines on what the turn read.
+WORD_SEARCH_ONLY_LINE: Final = (
+    "Only the word search was available for this answer, so relevant passages may be missing.")
+
+
+def empty_hits_answer(query: str, *, word_search_only: bool = False) -> str:
     """Message for the no-hits path; identifier queries name the missing codes (capped).
+    A turn searched by words alone is no proof of absence, and its message says so.
 
     Not an unfiltered-serve fallback: that would serve the must_not sibling.
     """
     ids = parse_query(query)
     terms = ids.message_ids + ids.doc_ids + ids.members
+    if not terms and word_search_only:
+        return ("The word search found no manual excerpts for this question. The manuals may still cover it: "
+                "ask again in a few minutes, or use words the manuals use, such as an English term, "
+                "a message ID or a command name.")
     if not terms:
         return "No supporting manual excerpts were found for this question."
     shown = ", ".join(terms[:_EMPTY_ANSWER_MAX_TERMS])
     if len(terms) > _EMPTY_ANSWER_MAX_TERMS:
         shown += f", +{len(terms) - _EMPTY_ANSWER_MAX_TERMS} more"
+    if word_search_only:
+        return (f"The word search found no manual excerpts that carry {shown}. "
+                "The manuals may still cover it: ask again in a few minutes.")
     return f"No manual excerpts carry {shown}."
 
 
@@ -923,9 +937,13 @@ def _lookup_line(
 def _answer_notice(
     input_data: AnswerCoreInput, prepared: PreparedPrompt, hits: list[SearchHit]
 ) -> tuple[str | None, dict[str, Any] | None]:
-    """The agent-written lines opening this turn's answer: the read's notice, the
-    identifier-lookup line, then the read-whole line; and the observation facts (ADR-0012)."""
+    """The agent-written lines opening this turn's answer: the read's notice, the line on a
+    search by words alone, the identifier-lookup line, then the read-whole line; and the
+    observation facts (ADR-0012)."""
     notice, facts = _read_notice(input_data, prepared)
+    if (input_data.timings or {}).get(WORD_SEARCH_ONLY):
+        # After the ledger, which readers of earlier turns take from an answer's first paragraph.
+        notice = _join_notice(notice, WORD_SEARCH_ONLY_LINE)
     notice = _join_notice(notice, _lookup_line(input_data, hits, prepared))
     whole = input_data.read_whole
     return _join_notice(
@@ -1012,7 +1030,7 @@ async def _retrieve_inputs(
         raise RetrievalError(exc) from exc
     return replace(
         source, search_query=plan.search_text, identifier_lookups=found.identifier_lookups,
-        read_whole=found.read_whole,
+        read_whole=found.read_whole, timings=found.timings,
     ), found
 
 
@@ -1073,9 +1091,10 @@ def _with_ledger(output: AnswerCoreOutput, input_data: AnswerCoreInput, settings
 
 
 def _empty_output(query: str, kind: str, timings: dict[str, int], complexity: str) -> AnswerCoreOutput:
-    empty_text = empty_hits_answer(query)
+    limited = bool(timings.get(WORD_SEARCH_ONLY))
+    empty_text = empty_hits_answer(query, word_search_only=limited)
     return AnswerCoreOutput(
-        answer=empty_text,
+        answer=f"{WORD_SEARCH_ONLY_LINE}\n\n{empty_text}" if limited else empty_text,
         citations=[],
         citations_inferred=False,
         inferred_indices=[],
@@ -1113,6 +1132,9 @@ SUMMARY_CUT_LINE: Final = (
 _CUT_OFF_IN_HISTORY: Final = re.compile(
     rf"(?:\r?\n){{0,2}}^[ \t]*(?:{re.escape(CUT_OFF_LINE)}|{re.escape(SUMMARY_CUT_LINE)})[ \t]*(?=\r?$)",
     re.MULTILINE)
+# The line on a search by words alone, with the line ends after it: it stands before the answer.
+_WORD_SEARCH_ONLY_IN_HISTORY: Final = re.compile(
+    rf"^[ \t]*{re.escape(WORD_SEARCH_ONLY_LINE)}[ \t]*(?:(?:\r?\n){{1,2}}|\Z)", re.MULTILINE)
 
 
 # The ledger's stop line of a loop a cut planning call ended (LLM_LENGTH_RETRY_ENABLED), and the
@@ -1126,7 +1148,8 @@ _PLAN_LENGTH_IN_HISTORY: Final = re.compile(
 def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
     """The messages a chat request sends, as every prompt is built from them. An assistant
     message loses each line that is exactly the agent's cut-off line (CUT_OFF_LINE) or its line on
-    a shortened summary (SUMMARY_CUT_LINE), with the line ends before it, and states the ledger's plan_length stop line as the malformed_reply
+    a shortened summary (SUMMARY_CUT_LINE), with the line ends before it, and its line on a search by
+    words alone (WORD_SEARCH_ONLY_LINE), which says nothing of a later turn's search, and states the ledger's plan_length stop line as the malformed_reply
     one, so neither text of length recovery reaches a prompt: a prompt holds what it held before
     them. Its excerpt numbers go back to the form the model wrote, without the words and the list
     that code added (`as_written`): the next model may have the option off. An assistant
@@ -1138,6 +1161,10 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
         if message.role == "assistant":
             if CUT_OFF_LINE in content or SUMMARY_CUT_LINE in content:
                 content = _CUT_OFF_IN_HISTORY.sub("", content)
+                if not content.strip():
+                    continue
+            if WORD_SEARCH_ONLY_LINE in content:
+                content = _WORD_SEARCH_ONLY_IN_HISTORY.sub("", content)
                 if not content.strip():
                     continue
             if _PLAN_LENGTH_STOP in content:

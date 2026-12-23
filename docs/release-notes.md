@@ -3259,3 +3259,25 @@ number on the page.
 
 There is no key. To go back, follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
 Nothing is removed from the extension surface.
+
+## 2026-12-23 Answers while the embedding endpoint is away
+
+A question needs the embedding endpoint for the search by meaning. While that endpoint was unavailable, every question failed
+and the agent's pod went out of service.
+
+- **Off by default.** `WORD_SEARCH_FALLBACK_ENABLED` (measured, default false). While it is off, nothing changes.
+- With `true`, such a question is answered from the word search alone. The answer opens with "Only the word search was
+  available for this answer, so relevant passages may be missing.", every response carries `word_search_only: true`, and an
+  answer without excerpts does not say that the manuals lack the subject. The pod stays ready, with `embed: false` in
+  `/healthz`. The full search returns by itself, at most about 30 s after the endpoint does.
+- A wrong address or key, a refused certificate, a wrong vector dimension, too long a question and a Qdrant failure are
+  reported as before ([which failures count](retrieval.md#word-search-fallback)).
+- **What it costs:** with the key on, a question waits at most about 10 s for its vector, not 60 s for each attempt. An endpoint that
+  answers later than that gives a word search.
+- To see it: such requests have the outcome `word_search_only` on the panel "Turns that did not end well, by reason".
+- To try it: set the key to `true` and deploy. In a development namespace, make the embedding endpoint unreachable, ask a
+  question and look for the opening line; restore the endpoint, ask again after 30 s, and the line is gone.
+- `airgap:smoke` now also fails when `/healthz` shows `embed: false`, so a deployment is not accepted in that state.
+- To go back, take the key out and deploy.
+
+Nothing is removed from the extension surface.

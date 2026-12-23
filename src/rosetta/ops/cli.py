@@ -436,6 +436,15 @@ def validate_health(raw: Any) -> dict[str, Any]:
     return out
 
 
+def _limited(raw: dict[str, Any]) -> dict[str, Any]:
+    """`word_search_only`, present only on a search or answer made without the question's vector."""
+    if "word_search_only" not in raw:
+        return {}
+    if raw["word_search_only"] is not True:
+        raise CliError("malformed_response")
+    return {"word_search_only": True}
+
+
 def validate_search(raw: Any) -> dict[str, Any]:
     if (
         not isinstance(raw, dict)
@@ -448,6 +457,7 @@ def validate_search(raw: Any) -> dict[str, Any]:
         "request_id": raw["request_id"],
         "query_kind": raw["query_kind"],
         "hits": [validate_hit(h) for h in raw["hits"]],
+        **_limited(raw),
     }
 
 
@@ -486,7 +496,7 @@ def validate_answer(raw: Any, *, final: bool) -> dict[str, Any]:
             "verification_state",
             "script_review_required",
         )
-    }
+    } | _limited(raw)
     if final:
         finish = raw.get("finish_reason")
         if not isinstance(finish, str) or not isinstance(raw.get("query_kind"), str):
@@ -612,6 +622,8 @@ def render_text(command: str, data: dict[str, Any]) -> str:
         lines.append(f"request_id: {_safe(data['request_id'])}")
         lines.append(f"query_kind: {_safe(data['query_kind'])}")
         lines.append(f"hits: {len(data['hits'])}")
+        if "word_search_only" in data:
+            lines.append("word_search_only: true")
         for i, hit in enumerate(data["hits"], 1):
             lines.extend(_render_hit(i, hit))
     else:

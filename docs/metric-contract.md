@@ -30,7 +30,9 @@ Label vocabularies (bounded by construction; anything else never becomes a label
   series carries `console` since the operator console was removed (ADR-0018):
   a dashboard that filters on it shows an empty series.
 - `query_class`: classifier output (`nl` observed); `unknown` when unclassified.
-- `outcome`: `ok` plus the fixed client/server outcome vocabulary (`invalid_request` observed).
+- `outcome`: `ok` plus the fixed client/server outcome vocabulary (`invalid_request` observed). `word_search_only` is a
+  request that was answered while the embedding endpoint was away ([word search only](agent.md#word-search-only)): HTTP 200, no
+  error on the span, and listed on the dashboard panel "Turns that did not end well, by reason".
 - `verification_state`: member of `VERIFICATION_STATES` when known, else the
   key is dropped to the unlabeled series (never emitted empty) — match
   on `= "accepted"`, never on label presence.

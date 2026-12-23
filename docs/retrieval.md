@@ -1084,6 +1084,36 @@ Off, the requests are those of the sections above, byte for byte, and an entry c
 Pool capture follows the key and records it (`_meta.heading_entries`), so a replay compares the two from two captures. At a deployment it is an arm
 of the [scheduled evaluation](eval.md#scheduled-evaluation-at-a-site).
 
+<a id="word-search-fallback"></a>
+## 7g. The word search while the embedding endpoint is away (default off)
+
+Without the question's vector there is no dense request, and a search fails with `upstream_error`. With
+`WORD_SEARCH_FALLBACK_ENABLED=true` (`word_search_fallback_enabled`) the agent then sends the `bm25` requests
+alone and says so in every response ([answer line and field](agent.md#word-search-only)).
+
+- **Unavailable** is a connection refused, reset or dropped, any timeout, and HTTP 429, 502, 503 or 504, after the
+  connection retries (`HTTP_CONNECT_RETRIES`). Everything else fails as with the key off: a host name
+  that does not resolve and a TLS error (how a wrong setting looks), any other status, a malformed reply, a vector of
+  the wrong dimension, a question over `EMBED_MAX_INPUT_CHARS`, and any Qdrant failure.
+- **The wait.** A question waits at most `health_embed_timeout_s` (10 s) for its vector instead of
+  `embed_timeout_s`, plus the pauses between connection attempts. A failure that took a second or longer is
+  remembered for 30 s: searches in that time use the words at once, then one call asks the endpoint again. A
+  fast failure is not remembered. The first reply, to a question or to the `/healthz` probe, brings the full search back;
+  no restart is needed. Owner: `src/rosetta/agent/word_fallback.py`.
+- **One search is never mixed:** all paths of a split question share one embedding call. A turn of several searches
+  counts as limited when any of them was.
+- **Identifiers.** The word leg reads text, the filter reads stored fields. A limited search therefore adds a completion
+  code in its stored form to its words (`S0C4` is stored as `0C4`), and an identifier filter whose word search is
+  empty is read once without a query before it is relaxed (section 3).
+- **After the search** nothing changes. Fusion of one list keeps its order, and rerank, selection and the caps of section 8
+  use ranks, not a dense score.
+- **Limits.** A question in other words than the manual's finds less, and a Hebrew question finds little in English
+  manuals.
+- **Only the agent does this.** Ingest and the evaluation tools that search a collection directly build their own
+  embedder and fail as before.
+
+Off, requests, responses and `/healthz` are those of the other sections, byte for byte.
+
 <a id="tuning-keys"></a>
 ## 9. Site tuning keys (defaults unchanged)
 

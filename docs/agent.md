@@ -121,7 +121,9 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   ready` (case/space normalized); the upstream body stays out of both logs
   and client bodies, never the client. `embed` is tri-state: `None` when no embedder is configured,
   `false` on any exception or non-200 from a `["ping"]` embeddings probe,
-  else the boolean result. `representation` is the live, uncached
+  else the boolean result. With `WORD_SEARCH_FALLBACK_ENABLED` on, an endpoint that is unavailable
+  ([which failures](retrieval.md#word-search-fallback)) still shows `embed: false` but leaves `status` as the other
+  checks have it, because the word search serves; any other failure of the probe makes the pod unready as before. `representation` is the live, uncached
   `resolve_serving_generation` outcome: the configured
   alias resolved to its physical generation and that generation's OWN
   `<physical>__completions` contract compared against the wanted one.
@@ -138,7 +140,7 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   lookups (which bypass rerank) would still serve: degraded means
   unready by design. The reasoning leg is not probed: search never calls
   an LLM, so it must not gate readiness.
-  `status` is `ok` only when Qdrant is ok, embed is not `False`,
+  `status` is `ok` only when Qdrant is ok, embed is not `False` (but for the case above),
   `representation` is `compatible`, `record_only_drift`, or `empty`, and
   `rerank` is not `False`; anything else is `degraded` **and HTTP 503** (Kubernetes probes judge
   only the status code, so the JSON label alone never made a pod unready).
@@ -1867,7 +1869,7 @@ readers:
 | `request_max_concurrent` / `request_queue_max` / `request_queue_wait_s` / `request_deadline_s` | 0 (unlimited) / 0 / 5.0 (used only with a queue) / 0.0 (no deadline); the chart ships 4 / 4 / 30 / 270 | request admission and total deadline (§6a); the library default is off, the supported deployment ships admission on and the site overrides by the sizing rule |
 | `embed_max_input_chars` | 0 (unbounded; 0..1000000; operator key 1000..1000000) | refuse an over-bound dense embed input before the call, query path and ingest (§6a, `docs/ingest.md` §7); operator key `EMBED_MAX_INPUT_CHARS` renders one value into the agent and the ingest Job |
 | `http_connect_retries` / `http_max_connections` / `http_max_keepalive_connections` | 2 (connect-only) / 200 / 100 | retries: both pools, embed/context clients; counts: both pools, the reasoning client's pools and the Qdrant pool. `http_connect_retries` has the operator key `HTTP_CONNECT_RETRIES`, a [site tunable](deploy.md#site-tunables) of the agent and the ingest Job |
-| `health_qdrant_timeout_s` / `health_embed_timeout_s` | 5.0 / 10.0 | healthz only |
+| `health_qdrant_timeout_s` / `health_embed_timeout_s` | 5.0 / 10.0 | healthz; with `word_search_fallback_enabled` the second also bounds a question's embedding call |
 | `health_rerank_timeout_s` / `health_rerank_ttl_s` | 5.0 / 15.0 (ttl 0 = probe every scrape) | healthz rerank probe bound and outcome cache; only when `rerank_enabled` |
 | `evidence_max_bytes` / `evidence_timeout_s` | 65536 (1024–1048576) / 10.0 | exact-evidence read: server cap on one whole chunk; total storage deadline of one read or one source-listing page |
 | `representation_cache_ttl_s` | 5.0 (0 = validate every request) | serving generation gate: alias resolution + contract validation cache |
@@ -1887,6 +1889,7 @@ readers:
 | `retrieve_name_phrase_enabled` / `retrieve_name_phrase_timeout_ms` / `ingest_text_phrase_index_enabled` | `false` / 2000 (100-10000) / `false` | dotted data set names as a phrase on stored text, the phrase request's own time limit, and the full-text index ingest builds for it (`retrieval.md` §7c, `ingest.md` §8). Site tunables `RETRIEVE_NAME_PHRASE_ENABLED`, `RETRIEVE_NAME_PHRASE_TIMEOUT_MS` (agent, measured) and `INGEST_TEXT_PHRASE_INDEX_ENABLED` (ingest Job, operational) |
 | `retrieve_identifier_fill_enabled` / `retrieve_split_merge` | `false` / `by_document` (or `by_evidence`) | the free places of an identifier question and a numbered member's `xx` form (`retrieval.md` §7e); how a comparison's two sides are merged (`retrieval.md` §3b). Agent only; measured site tunables `RETRIEVE_IDENTIFIER_FILL_ENABLED`, `RETRIEVE_SPLIT_MERGE` |
 | `retrieve_heading_entries_enabled` | `false` | a match on a heading without text of its own lifts the first passage below it (`retrieval.md` §7f). Agent only; measured site tunable `RETRIEVE_HEADING_ENTRIES_ENABLED` |
+| `word_search_fallback_enabled` | `false` | while the embedding endpoint is unavailable, search by the words alone and say so ([word search only](#word-search-only)). Agent only; measured site tunable `WORD_SEARCH_FALLBACK_ENABLED` |
 | `ingest_max_pdf_bytes` / `ingest_max_doc_pages` / `ingest_max_doc_chunks` | 0 / 0 / 0 (unbounded) | per-document ingest refusal (`docs/ingest.md` §9) |
 | `ingest_hold_before_switch` | `false` | publication stops before the alias switch once the new generation is built, sealed and verified; the same run without it resumes that build, embeds nothing, verifies again and switches ([two-step re-embed](install_and_ops.md#upgrade-across-a-rules-change)). Ingest Job only; site tunable `INGEST_HOLD_BEFORE_SWITCH` |
 | `ingest_text_md_enabled` / `ingest_text_txt_enabled` / `ingest_max_text_bytes` / `ingest_max_text_line_chars` | `true` / `false` / 8388608 (1024-67108864) / 16384 (256-1000000) | text documents beside PDFs: which suffixes ingest walks, and the per-document refusals that have no unbounded value (`docs/ingest.md` §§1, 2, 9). Ingest Job only; site tunables `INGEST_TEXT_MD_ENABLED`, `INGEST_TEXT_TXT_ENABLED`, `INGEST_MAX_TEXT_BYTES`, `INGEST_MAX_TEXT_LINE_CHARS` |
@@ -2195,6 +2198,8 @@ bound, so concurrent turns never share one.
   anything of it found it unavailable, the last under 30 seconds before. No read is skipped; an
   `ok` beside the mark is an answer such a rule would have lost. A busy or rate answer and a
   timeout count neither way.
+- `word_search_only`, present and true only on a `retrieval` call that had no vector for the question
+  ([word search only](#word-search-only)).
 - `outcome`: `ok`, `empty` (completed with nothing of the source's own), `refused` (a rule
   denied it), `unavailable`, `timeout` (its own timeout or the answer reserve), `cancelled`
   (the stage budget or the turn stopped it), `error`, `fallback`, and `unfinished` for a call
@@ -2929,6 +2934,29 @@ the reads are an `answer.read_whole` child span carrying `rag.read_whole_parents
 sections, chat history and a document-read tool are later slices.
 
 <a id="research-mode"></a>
+<a id="word-search-only"></a>
+## Word search only
+
+Off by default (`WORD_SEARCH_FALLBACK_ENABLED`). While the embedding endpoint is unavailable, the search runs on the
+words alone ([when, how long, and what it can miss](retrieval.md#word-search-fallback)). A limited search proves no
+absence, so every response says what it was:
+
+- **Field:** `word_search_only: true` on `/v1/search`, `/v1/answer`, both chat routes and every `final` frame. It is
+  absent otherwise.
+- **Line:** the agent, not the model, opens the answer with "Only the word search was available for this answer, so
+  relevant passages may be missing." It stands after a live-read notice or ledger, which readers of earlier turns look
+  for first, and before the line on identifier lookups. It is said once for a turn, also when only one of its searches was
+  limited. `client_history` drops it from assistant messages, so no prompt carries it into a later answer. The model is not told.
+- **No hits:** instead of "No supporting manual excerpts were found for this question." or "No manual excerpts carry …"
+  the line is followed by "The word search found no manual excerpts for this question. The manuals may still cover it: ask
+  again in a few minutes, or use words the manuals use, such as an English term, a message ID or a command name.",
+  or by "The word search found no manual excerpts that carry … The manuals may still cover it: ask again in a few minutes."
+- **Records:** the RED outcome is `word_search_only` in place of `ok` ([metrics](metric-contract.md)); the
+  search and answer log lines, the feedback record's telemetry, the span attribute `rag.word_search_only` and
+  the turn record's `retrieval` call carry the field. The agent logs `action: word_search_only` with the error type for
+  each search it limits. A turn that fails later keeps its failure's outcome.
+- **Measurements:** the answer evaluation counts such an answer as an error row ([eval](eval.md)), never as a judged one.
+
 ## Research mode (ADR-0013)
 
 **Status: implemented, default off** (`research_mode_enabled`; operator key
@@ -3401,7 +3429,7 @@ tokenizer share; a later named profile can carry its own instance.
 | Chat auto-compact | Off by default (`CHAT_COMPACT_AT_TOKENS`). On: a chat answer call refused with HTTP 400 before any text is asked once more with only the last exchange, when that is shorter. The summary calls after an answer are one attempt each, within the time stated in [chat auto-compact](#chat-auto-compact); a failure costs the answer nothing, and the next attempt waits for three answers |
 | Length recovery | Off by default (`LLM_LENGTH_RETRY_ENABLED`). On: a final answer call that ends on `length` before any model text was shown is asked once more, same messages and cap, at the lowest offered effort (none when that is the effort used or the effort is not sent), only above half the bound's time left, in its own time ending `LENGTH_RETRY_MARGIN_S` before the turn's deadline; a retry that fails or brings no answer text leaves the first call's cut answer; a planning reply that ends on `length` and does not parse is asked once more at twice its cap (at most 32768 and the window's room), inside the stage's time. Never more than one retry per call, never after text was shown ([length recovery](#length-recovery)) |
 | Tokenizer | Plan locally (bounding dense excerpts against `llm_max_model_len` via `conservative_tokens`), verify whole messages per trim round with the generation's template arguments, from the source `LLM_TOKEN_COUNT_SOURCE` selects ([token count sources](#token-count-sources)); proportional multi-excerpt overshoot trimming converges in O(1) rounds. No per-chunk RPCs; gateway may lack `/tokenize` (the generation then gets the full cap only when the prompt's byte upper bound plus that cap fits, otherwise no cap). Three downgrade outcomes, plus over-window 400 trimming on `CompletionUsageTokenizer`. An endpoint that is not served or gives no usable count (404/405/501, a 200 without a usable count) warns once and pins the estimator until restart. A transient failure (transport error, timeout, 408/429/5xx other than 501) warns and uses the estimator for `TOKENIZE_RETRY_AFTER_S` (60 s). On `CompletionUsageTokenizer`, an HTTP 400 whose error code/message classifies as over-window raises `PromptWindowExceededError` (fixed message, never upstream body text) without opening any cooldown so `_build_prompt` trims/drops trailing excerpts (or raises `422 prompt_budget_exceeded` if untrimmable) and subsequent ordinary requests stay verified. A large prompt's timeout opens that window for large prompts only ([large prompts](#large-prompt-budget)). Any other refusal (401/403, non-window 400, any other 4xx, an unexpected 3xx) warns once naming the status and uses the estimator for the long `TOKENIZE_REFUSED_RETRY_AFTER_S` (600 s) window, never pinning: one unusual payload or a rotated key must not disable remote counting for the life of the process. In either window the first count after it expires is the one probe, and a probe success (or over-window 400) clears the window. `budget_verified` reads the counting thread's own last count, so a probe on another thread never confirms an estimated prompt |
-| Embed/context/health pools | Bounded Settings connect-only retries, no generic POST replay policy |
+| Embed/context/health pools | Bounded Settings connect-only retries, no generic POST replay policy. With `WORD_SEARCH_FALLBACK_ENABLED` on (off by default), a question's embedding call that finds the endpoint unavailable is answered by the word search alone, marked in every response; any other failure stays `upstream_error` ([word search only](#word-search-only)) |
 | Rerank | Configured score/rerank endpoint order plus alternate endpoint fallback; exhaustion fails closed; a batch rejected on both legs with HTTP 4xx (not 5xx/transport/shape) is re-scored once with passages cut to `RERANK_RETRY_PASSAGE_MAX_CHARS` (2000), and a failing retry fails closed; [retrieval](retrieval.md) owns dispatch |
 | Candidate selection | Optional reasoning call, one attempt; failure, timeout, an empty reply or one naming no supplied candidate packs the pinned hits and then the retrieval order, cut to `answer_hit_limit`, never a fabricated selection ([candidate selection](#candidate-selection)) |
 | Research planning | Optional reasoning call per round (`research_max_rounds <= 6`, `research_max_searches <= 7`), lowest offered effort, one attempt (one more for a reply cut by the length limit with `LLM_LENGTH_RETRY_ENABLED` on, [length recovery](#length-recovery)), bounded by `research_stage_budget_s` and `request_deadline_s`; transport error, timeout, stage-budget expiry, malformed reply or screened-out query ends the loop and answers with held evidence, never a fabricated query; failed follow-up search remains `upstream_error` (HTTP 502 buffered, the error frame of a stream; [research mode](#research-mode)) |

@@ -32,9 +32,11 @@ if TYPE_CHECKING:
 from rosetta.logs import error_type, json_log
 from rosetta.ports import (
     BM25_HEADINGS,
+    WORD_SEARCH_ONLY,
     AsyncQdrantReader,
     AsyncReaderAdapter,
     BatchReader,
+    DenseUnavailable,
     Embedder,
     QdrantReader,
     Reranker,
@@ -1224,10 +1226,41 @@ def _in_turns[T](lists: Sequence[Sequence[T]], key: Callable[[T], str]) -> list[
     return list(turns.values())
 
 
+# One leg's (dense, sparse) points.
+type _Points = tuple[list[models.ScoredPoint], list[models.ScoredPoint]]
+# One leg's vectors; without a dense one the leg is searched by its words alone (section 7g).
+type _LegVectors = tuple[list[float] | None, list[int], list[float]]
+
+
+async def _query_leg(
+    client: BatchReader,
+    collection: str,
+    dense_vec: list[float] | None,
+    sparse_idx: list[int],
+    sparse_val: list[float],
+    flts: Sequence[models.Filter | None],
+    prefetch_limit: int,
+    dense_params: models.SearchParams | None,
+    payload_fields: Sequence[str],
+) -> list[_Points]:
+    """One batch: what each filter found for the leg. Without a dense vector no dense request is sent."""
+    pairs = [
+        _build_prefetch_requests(
+            dense_vec, sparse_idx, sparse_val, one, prefetch_limit, dense_params, payload_fields
+        )
+        for one in flts
+    ]
+    requests = [request for pair in pairs for request in (pair if dense_vec is not None else pair[1:])]
+    found = [r.points for r in await client.query_batch_points(collection, requests=requests)]
+    if dense_vec is None:
+        return [([], points) for points in found]
+    return list(zip(found[0::2], found[1::2], strict=True))
+
+
 async def _prefetch_one_leg(
     client: BatchReader,
     collection: str,
-    dense_vec: list[float],
+    dense_vec: list[float] | None,
     sparse_idx: list[int],
     sparse_val: list[float],
     flt: models.Filter | None,
@@ -1237,18 +1270,23 @@ async def _prefetch_one_leg(
     payload_fields: Sequence[str] = RETRIEVE_PAYLOAD_FIELDS,
 ) -> _LegPool:
     async def _pool(flts: Sequence[models.Filter | None], retries: int) -> _LegPool:
-        requests = [
-            request
-            for one in flts
-            for request in _build_prefetch_requests(
-                dense_vec, sparse_idx, sparse_val, one, prefetch_limit, dense_params, payload_fields
-            )
-        ]
-        found = [r.points for r in await client.query_batch_points(collection, requests=requests)]
+        found = await _query_leg(
+            client, collection, dense_vec, sparse_idx, sparse_val, flts, prefetch_limit, dense_params, payload_fields
+        )
+        # Words alone miss a chunk that stores the identifier and does not spell it as the question
+        # does (a manual's own number): the filter itself is read before it is relaxed.
+        if (dense_vec is None and retries < len(retry_flts) and not any(points for _, points in found)
+                and flts[0] is not None and flts[0] != retry_flts[-1][0]):
+            found = [([], r.points) for r in await client.query_batch_points(collection, requests=[
+                models.QueryRequest(filter=one, limit=prefetch_limit, with_payload=list(payload_fields))
+                for one in flts
+            ])]
         if len(flts) == 1:
-            return _LegPool(found[0], found[1], retries)
-        dense, sparse = (_in_turns(legs, lambda p: str(p.id))[:prefetch_limit] for legs in (found[0::2], found[1::2]))
-        return _LegPool(dense, sparse, retries, tuple(zip(found[0::2], found[1::2], strict=True)))
+            return _LegPool(*found[0], retries)
+        dense, sparse = (
+            _in_turns(legs, lambda p: str(p.id))[:prefetch_limit] for legs in zip(*found, strict=True)
+        )
+        return _LegPool(dense, sparse, retries, tuple(found))
 
     pool = await _pool((flt,), 0)
     for retries, retry in enumerate(retry_flts, 1):
@@ -1261,7 +1299,7 @@ async def _prefetch_one_leg(
 async def _prefetch_leg_points(
     client: BatchReader,
     collection: str,
-    leg_vecs: list[tuple[list[float], list[int], list[float]]],
+    leg_vecs: Sequence[_LegVectors],
     flt: models.Filter | None,
     retry_flts: Sequence[Sequence[models.Filter | None]],
     prefetch_limit: int,
@@ -1316,14 +1354,14 @@ async def _prefetch_leg_points(
 async def _phrase_prefetch(
     client: BatchReader,
     collection: str,
-    leg_vecs: list[tuple[list[float], list[int], list[float]]],
+    leg_vecs: Sequence[_LegVectors],
     flt: models.Filter | None,
     phrase_flt: models.Filter,
     prefetch_limit: int,
     dense_params: models.SearchParams | None = None,
     timeout_s: float | None = None,
     payload_fields: Sequence[str] = RETRIEVE_PAYLOAD_FIELDS,
-) -> list[tuple[list[models.ScoredPoint], list[models.ScoredPoint]]] | None:
+) -> list[_Points] | None:
     """The dotted-name key's own prefetch: per leg, one batched dense + BM25 query under the
     query's filter AND the name phrase (docs/retrieval.md section 7c). None when the server
     errors, refuses it (a generation without the phrase index, say) or takes longer than
@@ -1334,13 +1372,12 @@ async def _phrase_prefetch(
     named = phrase_flt if flt is None else models.Filter(must=[flt, phrase_flt])
 
     async def one_leg(
-        dense_vec: list[float], sparse_idx: list[int], sparse_val: list[float]
-    ) -> tuple[list[models.ScoredPoint], list[models.ScoredPoint]]:
-        dense_req, sparse_req = _build_prefetch_requests(
-            dense_vec, sparse_idx, sparse_val, named, prefetch_limit, dense_params, payload_fields
+        dense_vec: list[float] | None, sparse_idx: list[int], sparse_val: list[float]
+    ) -> _Points:
+        [found] = await _query_leg(
+            client, collection, dense_vec, sparse_idx, sparse_val, (named,), prefetch_limit, dense_params, payload_fields
         )
-        responses = await client.query_batch_points(collection, requests=[dense_req, sparse_req])
-        return responses[0].points, responses[1].points
+        return found
 
     try:
         return await asyncio.wait_for(
@@ -1410,9 +1447,13 @@ async def async_search(
             # Run dense (HTTP POST) and sparse (CPU BM25) concurrently across
             # all retrieval legs in one batch per encoder, preserving exact
             # eff_legs order and upfront embed_max_input_chars refusal.
-            dense_task = asyncio.create_task(
-                asyncio.to_thread(embedder.dense_query, list(eff_legs))
-            )
+            async def _dense() -> list[list[float]] | None:
+                try:
+                    return await asyncio.to_thread(embedder.dense_query, list(eff_legs))
+                except DenseUnavailable:
+                    return None
+
+            dense_task = asyncio.create_task(_dense())
             sparse_task = asyncio.create_task(
                 asyncio.to_thread(
                     embedder.sparse_query, [sparse_query_text(settings, leg) for leg in eff_legs]
@@ -1431,10 +1472,21 @@ async def async_search(
                         task.cancel()
                 await asyncio.gather(dense_task, sparse_task, return_exceptions=True)
                 raise
-            leg_vecs: list[tuple[list[float], list[int], list[float]]] = [
+            if dense_vecs is None:
+                # Section 7g: every leg by its words alone. A completion code is stored and written
+                # in another form than it is typed (S0C4, 0C4), which the dense leg bridged.
+                timings[WORD_SEARCH_ONLY] = 1
+                if codes := " ".join(identifiers.system_codes):
+                    sparse_vecs = await asyncio.to_thread(
+                        embedder.sparse_query, [f"{sparse_query_text(settings, leg)} {codes}" for leg in eff_legs]
+                    )
+            leg_dense: Sequence[list[float] | None] = (
+                [None] * len(eff_legs) if dense_vecs is None else dense_vecs
+            )
+            leg_vecs: list[_LegVectors] = [
                 (dense_vec, sparse_idx, sparse_val)
                 for _, dense_vec, (sparse_idx, sparse_val) in zip(
-                    eff_legs, dense_vecs, sparse_vecs, strict=True
+                    eff_legs, leg_dense, sparse_vecs, strict=True
                 )
             ]
             timings["embed_ms"] = int((time.monotonic() - t0) * 1000)
@@ -1655,6 +1707,8 @@ async def async_search(
             span.set_attribute("rag.identifier_filled", count)
         if mark_carried:
             hits = [hit.carrying(carried.get(hit.chunk_id, frozenset())) for hit in hits]
+        if WORD_SEARCH_ONLY in timings:
+            span.set_attribute(f"rag.{WORD_SEARCH_ONLY}", True)
         if phrase_flt is not None:
             span.set_attribute(
                 "rag.name_phrase",
