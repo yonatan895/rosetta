@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar, Final
 
+from rosetta import limits
 from rosetta.agent.prompt_frames import (
     GITLAB,
     neutralize_frames,
@@ -43,7 +44,7 @@ TOOLS: Final = (READ_FILE, READ_JOB_LOG)
 # What one read may bring into the agent: the gateway caps a result at 128 KiB (ADR-0014); the
 # agent keeps at most this many bytes of the text, at a line end (the start of a file, the end
 # of a job log), so one read cannot crowd the planning and answer prompts.
-MAX_BYTES: Final = 64 * 1024
+MAX_BYTES: Final = limits.held("gitlab.max_read_bytes", 64 * 1024)
 
 GITLAB_OBSERVATION_MARKER: Final = observation_marker(GITLAB)
 OBS_BEGIN_PREFIX: Final = observation_begin(GITLAB)

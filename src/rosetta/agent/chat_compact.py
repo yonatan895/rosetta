@@ -27,6 +27,7 @@ from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
+from rosetta import limits
 from rosetta.agent import state_of_play
 from rosetta.agent.answer_core import client_history
 from rosetta.agent.answer_tools import LEDGER_HEADER, carries_source_observation
@@ -117,16 +118,17 @@ KEEP_SHARE: Final = 8
 MAX_SUMMARY_CHARS: Final = 16_000
 MIN_SUMMARY_CHARS: Final = 40
 SUMMARY_MAX_TOKENS: Final = 4096
-MAX_NAMES_CHARS: Final = 2_000
+MAX_NAMES_CHARS: Final = limits.held("chat.kept_names_chars", 2_000)
 # A message of at most this many lines, none longer than this, is its writer's own words whatever
 # the lines look like.
 OWN_MESSAGE_LINES: Final = 3
 OWN_LINE_CHARS: Final = 1_000
-MAX_CITED: Final = 40
-MAX_CITED_CHARS: Final = 8_000
+MAX_CITED: Final = limits.held("chat.kept_citations", 40)
+MAX_CITED_CHARS: Final = 200 * MAX_CITED
 MAX_READS_CHARS: Final = 8_000
-# A whole block text: longer is not this module's and is cut before it is used.
-MAX_BLOCK_CHARS: Final = 40_000
+# A whole block text: longer is not this module's and is cut before it is used. The two lists a site
+# may lengthen are in it.
+MAX_BLOCK_CHARS: Final = 30_000 + max(MAX_NAMES_CHARS, 2_000) + max(MAX_CITED_CHARS, 8_000)
 # The most of the threshold a summary takes in a prompt, whichever model wrote it.
 SUMMARY_SHARE: Final = 4
 # Blocks tried, newest first: each costs a digest of the chat.

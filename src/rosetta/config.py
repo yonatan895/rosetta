@@ -543,12 +543,10 @@ class Settings(BaseSettings):
     previous_group_statement_key: str | None = None
     tool_research_max_steps: int = Field(default=6, ge=1, le=30)
     tool_research_max_zos_calls: int = Field(default=2, ge=1, le=20)
-    # Characters of each live read in the planning prompt (reads.planner_chars, limits.py).
-    tool_research_plan_observation_chars: int = Field(default=4000, ge=2000, le=60000)
     # Reads of every source of one answer together, step 0 included, beside each source's own ceiling.
     tool_research_max_source_calls: int = Field(default=12, ge=1, le=30)
     # Member rows one member_list observation keeps, newest first; the planning prompt's head of
-    # an observation (tool_research_plan_observation_chars) bounds it too, whichever is smaller.
+    # an observation (answer_tools.PLAN_OBSERVATION_CHARS) bounds it too, whichever is smaller.
     tool_research_listing_rows: int = Field(default=50, ge=1, le=100)
     # Model-written manuals searches per answer, apart from the first retrieval.
     tool_research_max_searches: int = Field(default=2, ge=1, le=4)
@@ -848,7 +846,7 @@ class Settings(BaseSettings):
     ingest_carry_batch: int = Field(default=1, ge=1, le=256)
     # Seconds the alias switch may wait for the staging data collection to report green
     # (docs/ingest.md#swap-index-wait); 0 switches without reading its status.
-    ingest_swap_index_wait_s: int = Field(default=0, ge=0, le=7200)
+    ingest_swap_index_wait_s: int = Field(default=0, ge=0, le=172800)
     # The staging data copy is made by the Qdrant peers themselves: each recovers each staging
     # shard from its own stream of the live shard (docs/ingest.md#server-side-copy); false, or
     # a layout that copy was not proven on, copies through the points API.
@@ -885,7 +883,10 @@ class Settings(BaseSettings):
         """The rules of limits.yaml (limits.RULES) this process can judge, as the deploy did."""
         def value(name: str) -> limits.Number:
             entry = limits.BY_NAME.get(name)
-            held: limits.Number = getattr(self, (entry.env["agent"] if entry else name).lower())
+            setting = (entry.env["agent"] if entry else name).lower()
+            if entry and setting not in type(self).model_fields:  # a constant of the code
+                return limits.amount(limits.read(name, "agent", os.environ))
+            held: limits.Number = getattr(self, setting)
             return held
 
         for name, said in limits.broken(value, pod="agent"):

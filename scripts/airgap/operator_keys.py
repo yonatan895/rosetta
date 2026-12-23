@@ -2134,6 +2134,8 @@ def _limit_groups() -> dict[str, list[Any]]:
 
 
 def _limit_leaf(entry: Any) -> dict[str, object]:
+    if isinstance(entry.default, str):  # a size; its range is limits_file.py's to judge
+        return {"type": "string", "pattern": f"^{_LIMITS.SIZE.pattern}$"}
     return {"type": "integer" if isinstance(entry.default, int) else "number",
             "minimum": entry.minimum, "maximum": entry.maximum}
 
@@ -2160,7 +2162,7 @@ def limits_example() -> str:
     for group, entries in _limit_groups().items():
         lines += ["", f"# {group}:"]
         for entry in entries:
-            for text in (entry.what, f"Range: {entry.range()}. When reached: {entry.reached}",
+            for text in (entry.what, f"Range: {entry.range()}. {entry.highest}", f"When reached: {entry.reached}",
                          f"Moves with: {entry.moves_with}"):
                 lines += textwrap.wrap(text, 100, initial_indent="#   # ", subsequent_indent="#   #   ")
             lines.append(f"#   {entry.name.partition('.')[2]}: {_LIMITS.shown(entry.default)}")
@@ -2168,12 +2170,12 @@ def limits_example() -> str:
 
 
 def limits_doc() -> str:
-    lines = [LIMITS_DOC_BEGIN, "", "| Limit | Default | Range | What it limits | When it is reached | Moves with | Restarts |",
-             "|---|---|---|---|---|---|---|"]
+    lines = [LIMITS_DOC_BEGIN, "", "| Limit | Default | Range | What it limits | When it is reached | Why not more | Moves with | Restarts |",
+             "|---|---|---|---|---|---|---|---|"]
     for entry in _LIMITS.LIMITS:
-        pods = ", ".join(f"`{_LIMITS.PODS[pod]}`" for pod in entry.env)
+        pods = _limits_file.restarts(entry)
         lines.append(f"| `{entry.name}` | {_LIMITS.shown(entry.default)} | {entry.range()} | {entry.what} | "
-                     f"{entry.reached} | {entry.moves_with} | {pods} |")
+                     f"{entry.reached} | {entry.highest} | {entry.moves_with} | {pods} |")
     return "\n".join([*lines, "", LIMITS_DOC_END])
 
 
@@ -2182,7 +2184,7 @@ def limits_chart_schema() -> dict[str, object]:
     return {"type": "object", "additionalProperties": False, "properties": {
         pod: {"type": "object", "additionalProperties": False, "properties": {
             entry.env[pod]: _limit_leaf(entry) for entry in _LIMITS.LIMITS if pod in entry.env}}
-        for pod in _LIMITS.PODS}}
+        for pod in _LIMITS.PODS if pod != _LIMITS.SCRIPTS}}
 
 
 def _limit_env_line() -> str:

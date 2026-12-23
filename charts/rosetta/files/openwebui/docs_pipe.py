@@ -124,9 +124,8 @@ DEFAULT_MAX_BODY_CHARS = 131072  # the agent's Settings.chat_max_body_chars defa
 MAX_BODY_CHARS_ENV = "RAG_CHAT_MAX_BODY_CHARS"
 
 
-def _deployed_limit(name: str, env: str, least: int, most: int) -> int | None:
+def _deployed_limit(name: str, text: str, least: int, most: int) -> int | None:
     """A limit the deployment changed, None without one; anything else stops the load."""
-    text = os.environ.get(env, "")
     if not text:
         return None
     if not re.fullmatch(r"[1-9][0-9]{0,8}", text, re.ASCII) or not least <= int(text) <= most:
@@ -135,7 +134,8 @@ def _deployed_limit(name: str, env: str, least: int, most: int) -> int | None:
 
 
 # The range is the deploy's (rosetta.limits, which this file cannot import; a test pins the two).
-DEPLOYED_MAX_BODY_CHARS = _deployed_limit("chat.message_max_chars", MAX_BODY_CHARS_ENV, 1000, 500000)
+DEPLOYED_MAX_BODY_CHARS = _deployed_limit(
+    "chat.message_max_chars", os.environ.get(MAX_BODY_CHARS_ENV, ""), 1000, 500000)
 if DEPLOYED_MAX_BODY_CHARS not in (None, DEFAULT_MAX_BODY_CHARS):
     print(json.dumps({"action": "limits_changed", "limits": ["chat.message_max_chars"]}), flush=True)
 # The last message alone exceeds the request-size guard; states the limit, never text.

@@ -980,7 +980,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "collection to report green (index building done) on every Qdrant peer it reads; "
             "then it switches whether or not it is green, and logs which. 0 switches without "
             "waiting, as before (docs/ingest.md#swap-index-wait).",
-            minimum=0, maximum=7200,
+            minimum=0, maximum=172800,
             lifecycle="capacity"),
     # A staging's optimizers off while a run writes into it (docs/ingest.md#deferred-optimizers).
     Tunable("INGEST_DEFER_OPTIMIZERS", "bool", True, ("ingest",), "operational",

@@ -288,10 +288,11 @@ def main(argv: list[str] | None = None) -> int:
     mock_dir = args.mock or os.environ.get("MCP_MOCK_DIR", "").strip()
     try:
         config = _config_from_env()
+        changed = limits.startup_line("zosBridge", os.environ)
     except ValueError as exc:
         print(f"mcp bridge: invalid configuration ({exc})", file=sys.stderr)
         return 2
-    if changed := limits.startup_line("zosBridge", os.environ):
+    if changed:
         print(changed, file=sys.stderr)
 
     raw_auth_token = os.environ.get("MCP_BRIDGE_AUTH_TOKEN", "").strip()

@@ -9,12 +9,171 @@
       "additionalProperties": false,
       "minProperties": 1,
       "properties": {
+        "kept_citations": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 400,
+          "default": 40,
+          "description": "Manual pages that the summary of a long chat keeps by name."
+        },
+        "kept_names_chars": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 20000,
+          "default": 2000,
+          "description": "Characters of the names (data sets, jobs, members) that the summary of a long chat keeps."
+        },
         "message_max_chars": {
           "type": "integer",
           "minimum": 1000,
           "maximum": 500000,
           "default": 131072,
           "description": "Characters of one chat message, a pasted log for example; without CHAT_COMPACT_AT_TOKENS also of the whole chat."
+        }
+      }
+    },
+    "deploy": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "rollout_wait_s": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7200,
+          "default": 0,
+          "description": "The least time in seconds that the deploy waits for each workload to become ready; 0 keeps the waits of the release (120 to 660)."
+        }
+      }
+    },
+    "generations": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "wait_s": {
+          "type": "integer",
+          "minimum": 600,
+          "maximum": 82800,
+          "default": 3600,
+          "description": "Seconds that the generations command waits for its Job."
+        }
+      }
+    },
+    "gitlab": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "max_read_bytes": {
+          "type": "integer",
+          "minimum": 65536,
+          "maximum": 1048576,
+          "default": 65536,
+          "description": "Bytes of one GitLab file or job log that the agent keeps."
+        }
+      }
+    },
+    "guidance": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "max_kinds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 40,
+          "default": 6,
+          "description": "Kinds of library of the site map that the model is shown for one question."
+        },
+        "max_systems": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "default": 3,
+          "description": "Systems of the site map that the model is shown when a question names several."
+        }
+      }
+    },
+    "ingest": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "index_build_wait_s": {
+          "type": "number",
+          "minimum": 600.0,
+          "maximum": 172800.0,
+          "default": 7200.0,
+          "description": "Seconds that an ingest waits, after everything is stored, for Qdrant to finish its search indexes."
+        },
+        "job_deadline_s": {
+          "type": "integer",
+          "minimum": 3600,
+          "maximum": 604800,
+          "default": 86400,
+          "description": "Seconds after which the cluster stops an ingest Job."
+        },
+        "job_retries": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10,
+          "default": 1,
+          "description": "Times the cluster starts the ingest again after it failed. Finished documents are not embedded again."
+        },
+        "scan_page_size": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 10000,
+          "default": 1000,
+          "description": "Stored passages that an ingest reads from Qdrant in one request, while it checks and copies."
+        },
+        "upsert_streams": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 4,
+          "description": "Writes to Qdrant that an ingest has under way at the same time."
+        }
+      }
+    },
+    "openobserve": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "memory_limit": {
+          "type": "string",
+          "pattern": "^([1-9][0-9]{0,5})([MGT])i$",
+          "default": "1Gi",
+          "description": "Memory limit of the OpenObserve pod, which holds logs, metrics and traces."
+        },
+        "storage_size": {
+          "type": "string",
+          "pattern": "^([1-9][0-9]{0,5})([MGT])i$",
+          "default": "10Gi",
+          "description": "Size of the volume for logs, metrics and traces."
+        }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "excerpt_chars": {
+          "type": "integer",
+          "minimum": 300,
+          "maximum": 8000,
+          "default": 1000,
+          "description": "Characters of each manual excerpt that the model sees while it chooses the next read."
+        },
+        "excerpts": {
+          "type": "integer",
+          "minimum": 8,
+          "maximum": 64,
+          "default": 8,
+          "description": "Manual excerpts that the model sees while it chooses the next read."
         }
       }
     },
@@ -29,6 +188,55 @@
           "maximum": 60000,
           "default": 4000,
           "description": "Characters of each live read that the model sees while it chooses the next read."
+        },
+        "window_share": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 0.6,
+          "default": 0.25,
+          "description": "Part of the model's free window that all live reads of one answer share."
+        }
+      }
+    },
+    "rerank": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "passage_chars": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 10000,
+          "default": 3000,
+          "description": "Characters of each passage that the reranker is given; a passage it refuses is sent once more at two thirds."
+        }
+      }
+    },
+    "search": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "embed_wait_s": {
+          "type": "number",
+          "minimum": 1.0,
+          "maximum": 60.0,
+          "default": 10.0,
+          "description": "Seconds after which an embedding endpoint that has not answered counts as away, in the health check and in WORD_SEARCH_FALLBACK_ENABLED."
+        },
+        "message_identifiers": {
+          "type": "integer",
+          "minimum": 12,
+          "maximum": 100,
+          "default": 12,
+          "description": "Message ids, abend codes and member names of a pasted log that are searched in the manuals."
+        },
+        "qdrant_timeout_s": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 120,
+          "default": 30,
+          "description": "Seconds that the agent waits for one search in Qdrant."
         }
       }
     },
@@ -37,12 +245,40 @@
       "additionalProperties": false,
       "minProperties": 1,
       "properties": {
+        "max_result_bytes": {
+          "type": "integer",
+          "minimum": 65536,
+          "maximum": 1048576,
+          "default": 65536,
+          "description": "Bytes of one Splunk result that the agent keeps."
+        },
+        "max_rows": {
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 1000,
+          "default": 200,
+          "description": "Rows of one Splunk result that the agent keeps."
+        },
         "max_templates": {
           "type": "integer",
           "minimum": 1,
           "maximum": 200,
           "default": 12,
           "description": "Search templates of the Splunk gateway file that may be offered to the agent."
+        }
+      }
+    },
+    "tracing": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "sample_ratio": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0,
+          "default": 1.0,
+          "description": "Part of the requests of which a trace is stored; 1 is all, 0 none."
         }
       }
     },
@@ -57,6 +293,34 @@
           "maximum": 50000,
           "default": 10000,
           "description": "Lines the z/OS bridge reads of one library's directory, one for each member."
+        },
+        "max_log_scan_bytes": {
+          "type": "integer",
+          "minimum": 1048576,
+          "maximum": 67108864,
+          "default": 16777216,
+          "description": "Bytes of one job log that the z/OS bridge reads through to find its end."
+        },
+        "max_read_bytes": {
+          "type": "integer",
+          "minimum": 65536,
+          "maximum": 950000,
+          "default": 262144,
+          "description": "Bytes of one z/OS member, data set or job log that is read."
+        },
+        "max_refused_names": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 12,
+          "default": 12,
+          "description": "Names that z/OS may refuse for all users together in 15 minutes, where the security product decides what may be read."
+        },
+        "max_refused_names_per_person": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "default": 4,
+          "description": "The same for one user."
         }
       }
     }

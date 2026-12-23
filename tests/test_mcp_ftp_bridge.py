@@ -34,7 +34,7 @@ from hypothesis import strategies as st
 
 from rosetta.agent import live_state
 from rosetta.mcp import __main__ as mcp_main
-from rosetta.mcp import bridge, ftp_backend, name_forms, server, site_probe
+from rosetta.mcp import bridge, ftp_backend, name_forms, refused_names, server, site_probe
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.probe_receipt import Receipt, ReceiptError
 from tests import helpers_redaction_props as props
@@ -652,6 +652,15 @@ def test_one_persons_guesses_stop_only_their_new_names_until_the_bridges_own_lim
     assert host.read("NEW.LIB(M)", people[3]) == "read"
     host.now = 901.0
     assert host.read("OTHER.LIB(M)", people[0]) == REFUSED
+
+
+def test_a_site_that_lowers_the_refused_names_is_held_sooner(monkeypatch) -> None:
+    """zos.max_refused_names and zos.max_refused_names_per_person of limits.yaml."""
+    monkeypatch.setattr(refused_names, "CALLER_MAX", 1)
+    monkeypatch.setattr(refused_names, "BRIDGE_MAX", 2)
+    host = _Host()
+    asked = [host.read(f"GUESS.N{n}", person * 64) for n, person in enumerate("aabc")]
+    assert asked == [REFUSED, HELD, REFUSED, HELD]
 
 
 def test_without_a_list_a_call_that_does_not_say_who_asks_is_refused_and_logged(capsys) -> None:

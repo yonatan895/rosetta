@@ -11,6 +11,7 @@ is src/rosetta/limits.py, which the pods read too. The YAML is taken as strictly
 
 from __future__ import annotations
 
+import contextlib
 import difflib
 import hashlib
 import json
@@ -79,14 +80,23 @@ def load(text: str, operator_keys: Sequence[str]) -> dict[str, dict[str, Any]]:
             entry = table.BY_NAME.get(f"{group.text}.{key.text}")
             if entry is None:
                 raise models_file.Refused(key.line, _unknown(group.text, key.text, operator_keys))
-            spec = {"type": "integer" if isinstance(entry.default, int) else "number",
-                    "minimum": entry.minimum, "maximum": entry.maximum}
-            try:
-                raw = models_file.leaf(node, spec, entry.name)
-            except models_file.Refused as exc:
-                raise models_file.Refused(exc.line, f"{exc}{'; it can only be lowered' if entry.only_lowered else ''}") from None
-            found[entry.name] = {"value": entry.parse(raw), "line": key.line}
+            found[entry.name] = {"value": _value(entry, node), "line": key.line}
     return found
+
+
+def _value(entry: Any, node: models_file.Node) -> Any:
+    if node.kind != "scalar":
+        raise models_file.Refused(node.line, f"{entry.name} must be one value")
+    if node.plain and node.text == "":
+        raise models_file.Refused(node.line, f"{entry.name} has no value: remove the line to keep the default")
+    size = isinstance(entry.default, str)
+    try:
+        if not node.plain and not size:
+            raise ValueError
+        return entry.parse(node.text)
+    except ValueError:
+        raise models_file.Refused(node.line, f"{entry.name} must be {entry.form()}"
+                                  + ("" if size else ", in digits without quotes")) from None
 
 
 def assignments(env_file: str, name: str, values: Mapping[str, str], operator_keys: Sequence[str]) -> str:
@@ -119,28 +129,67 @@ def _resolved(values: Mapping[str, str]) -> dict[str, Any]:
     return held
 
 
-def chart_values(values: Mapping[str, str]) -> dict[str, dict[str, Any]]:
-    """The chart's `limits` values: per pod, the changed limits it reads by variable name."""
+def from_file(values: Mapping[str, str]) -> set[str]:
+    """The variables of the limits the file changes: for the owner of a variable that takes it from
+    nowhere else."""
+    return {variable for name in _resolved(values)["limits"] for variable in table.BY_NAME[name].env.values()}
+
+
+def value(name: str, values: Mapping[str, str]) -> Any:
+    held = _resolved(values)["limits"].get(name)
+    return held["value"] if held else table.BY_NAME[name].default
+
+
+def chart_values(values: Mapping[str, str], *, ingest: bool = False) -> dict[str, dict[str, Any]]:
+    """The chart's `limits` values: per pod, the changed limits it reads by variable name. The ingest
+    Job is rendered by itself, so its limits are in that render and in no other."""
     changed = _resolved(values)["limits"]
     by_pod = {pod: {table.BY_NAME[name].env[pod]: changed[name]["value"] for name in sorted(changed)
-                    if pod in table.BY_NAME[name].env} for pod in table.PODS}
+                    if pod in table.BY_NAME[name].env} for pod in table.PODS
+              if pod != table.SCRIPTS and (pod in table.INGEST_PODS) is ingest}
     return {pod: held for pod, held in by_pod.items() if held}
+
+
+def _gateway_fields(values: Mapping[str, str]) -> dict[str, Any]:
+    """The fields of the site's gateway files that a rule compares; a file that cannot be read, or a
+    field of another type, is its owner's to refuse."""
+    found: dict[str, Any] = {}
+    for place in table.GATEWAY_FIELDS:
+        key, _, path = place.partition(" ")
+        if not values.get(key):
+            continue
+        with contextlib.suppress(OSError, ValueError, RecursionError, KeyError, TypeError):
+            section, _, name = path.partition(".")
+            held = json.loads(Path(values[key]).read_text(encoding="utf-8"))[section][name]
+            if isinstance(held, int) and not isinstance(held, bool):
+                found[place] = held
+    return found
+
+
+def _number(raw: str) -> float | None:
+    """An operator key's text as a rule compares it: a switch as 0 or 1, a size in bytes, the name of a
+    file as 1. None for what the key's own check refuses."""
+    if raw in ("true", "false"):
+        return float(raw == "true")
+    with contextlib.suppress(ValueError):
+        return float(table.amount(raw)) if table.SIZE.fullmatch(raw) else float(raw)
+    return 1.0 if raw.endswith((".yaml", ".yml")) else None
 
 
 def _broken(values: Mapping[str, str], *, warns: bool) -> list[str]:
     resolved = _resolved(values)
     changed = resolved["limits"]
+    fields = _gateway_fields(values) if changed and warns else {}
 
-    def value(name: str) -> Any:
+    def held(name: str) -> Any:
         if name in table.BY_NAME:
-            return changed[name]["value"] if name in changed else None
-        try:
-            return float(values[name]) if values.get(name) else None
-        except ValueError:  # the key's own check refuses it, with its own text
-            return None
+            return table.amount(changed[name]["value"]) if name in changed else None
+        if name in table.GATEWAY_FIELDS:
+            return fields.get(name)
+        return _number(values[name]) if values.get(name) else None
 
-    return [f"{resolved['file']} line {changed[name]['line']}: {name}: {said}"
-            for name, said in table.broken(value, warns=warns)] if changed else []
+    return [(f"{resolved['file']} line {changed[name]['line']}: {name}: " if name in changed else "") + said
+            for name, said in table.broken(held, warns=warns)]
 
 
 def require_limits_fit(values: Mapping[str, str]) -> None:
@@ -154,6 +203,10 @@ def notices(values: Mapping[str, str]) -> list[str]:
     return _broken(values, warns=True)
 
 
+def restarts(entry: Any) -> str:
+    return " and ".join(dict.fromkeys(table.PODS[pod] for pod in entry.env if pod != table.SCRIPTS or len(entry.env) == 1))
+
+
 def describe(values: Mapping[str, str]) -> list[str]:
     resolved = _resolved(values)
     changed = resolved["limits"]
@@ -164,7 +217,7 @@ def describe(values: Mapping[str, str]) -> list[str]:
     for name in sorted(changed):
         entry = table.BY_NAME[name]
         lines.append(f"  {name}: {table.shown(changed[name]['value'])} (default {table.shown(entry.default)}), "
-                     f"read by {' and '.join(table.PODS[pod] for pod in entry.env)}")
+                     f"restarts {restarts(entry)}")
     return lines
 
 

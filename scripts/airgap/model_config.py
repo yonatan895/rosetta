@@ -1253,7 +1253,8 @@ def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
     if not parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
         return
     for unwired in _ZOS_UNWIRED_BOUND_KEYS:
-        if values.get(unwired, "") != "":
+        # limits.yaml sets the two byte caps together (zos.max_read_bytes).
+        if values.get(unwired, "") != "" and unwired not in limits_file.from_file(values):
             raise ValueError(
                 f"ZOS_READ_ENABLED=true refused: {unwired} is not wired to the rendered pods "
                 f"(rag-mcp-ftp and rag-agent keep fixed {ZOS_BRIDGE_MAX_BYTES_DEFAULT}-byte / "
@@ -1776,8 +1777,10 @@ def require_research_mode_starts(values: Mapping[str, str]) -> None:
     stage = float(held["research_stage_budget_s"])
     rerank_numbers = (float(held["rerank_timeout_s"]), int(held["rerank_candidates"]), int(held["rerank_batch_size"]))
     rerank = lenient_bool(values.get("RERANK_ENABLED", ""))
-    if not research_mode_starts(deadline, stage, rerank, *rerank_numbers):
-        overrun = research_search_overrun_s(rerank, *rerank_numbers)
+    # What search.qdrant_timeout_s of limits.yaml adds to the release's.
+    longer = float(limits_file.value("search.qdrant_timeout_s", values)) - RESEARCH_SEARCH_TIMEOUTS_S["qdrant_timeout_s"]
+    if not research_mode_starts(deadline, stage + longer, rerank, *rerank_numbers):
+        overrun = research_search_overrun_s(rerank, *rerank_numbers) + longer
         # With ROUTE_TIMEOUT_S set, a sum that no whole-second deadline below the route can
         # clear names the route instead; unset keeps the text below byte for byte.
         lowest = math.floor(stage + overrun) + 1
@@ -2329,9 +2332,9 @@ def main(argv: list[str] | None = None) -> int:
         agent_resources(os.environ)
         if (said := smf_not_offered(os.environ)) is not None:
             print(f"    Notice: {said}")
-        for own in (os.environ, *(values for _, values in other_model_values(os.environ))):
-            for said in limits_file.notices(own):
-                print(f"    Notice: {said}")
+        for said in dict.fromkeys(said for own in (os.environ, *(values for _, values in other_model_values(os.environ)))
+                                  for said in limits_file.notices(own)):
+            print(f"    Notice: {said}")
     except ValueError as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

@@ -152,7 +152,7 @@ def test_dense_reuse_takes_fresh_report_or_reuse_and_defaults_to_fresh(monkeypat
     ("INGEST_SEAL_READERS", 1, 1, 16),
     ("INGEST_COPY_STREAMS", 1, 1, 16),
     ("INGEST_CARRY_BATCH", 1, 1, 256),
-    ("INGEST_SWAP_INDEX_WAIT_S", 0, 0, 7200),
+    ("INGEST_SWAP_INDEX_WAIT_S", 0, 0, 172800),
 ])
 def test_publish_pass_keys_default_to_todays_run_and_refuse_out_of_range(monkeypatch, key, default, low, high):
     monkeypatch.delenv(key, raising=False)
@@ -432,7 +432,6 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_max_steps": 6,
     "tool_research_max_zos_calls": 2,
     "tool_research_max_source_calls": 12,
-    "tool_research_plan_observation_chars": 4000,
     "tool_research_listing_rows": 50,
     "tool_research_max_searches": 2,
     "tool_research_without_excerpts_enabled": False,

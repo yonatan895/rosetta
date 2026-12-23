@@ -227,7 +227,7 @@ unset _models
 # AIRGAP_LIMITS carries them for the values mapper. Those names are refused from any other place, so
 # that a value which no pod would get never passes for one.
 unset AIRGAP_LIMITS
-LIMIT_ENV_NAMES="CHAT_MAX_BODY_CHARS MCP_FTP_LISTING_MAX_LINES RAG_CHAT_MAX_BODY_CHARS TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES TOOL_RESEARCH_PLAN_OBSERVATION_CHARS"
+LIMIT_ENV_NAMES="CHAT_MAX_BODY_CHARS GENERATIONS_TIMEOUT HEALTH_EMBED_TIMEOUT_S INGEST_JOB_DEADLINE_S INGEST_JOB_RETRIES INGEST_SCAN_PAGE_SIZE INGEST_UPSERT_STREAMS LIMIT_CHAT_KEPT_CITATIONS LIMIT_CHAT_KEPT_NAMES_CHARS LIMIT_GITLAB_MAX_READ_BYTES LIMIT_GUIDANCE_MAX_KINDS LIMIT_GUIDANCE_MAX_SYSTEMS LIMIT_INGEST_INDEX_BUILD_WAIT_S LIMIT_PLAN_EXCERPTS LIMIT_PLAN_EXCERPT_CHARS LIMIT_READS_PLANNER_CHARS LIMIT_READS_WINDOW_SHARE LIMIT_RERANK_PASSAGE_CHARS LIMIT_SEARCH_MESSAGE_IDENTIFIERS LIMIT_SPLUNK_MAX_RESULT_BYTES LIMIT_SPLUNK_MAX_ROWS LIMIT_ZOS_MAX_REFUSED_NAMES LIMIT_ZOS_MAX_REFUSED_NAMES_PER_PERSON MCP_FTP_LISTING_MAX_LINES MCP_FTP_MAX_BYTES MCP_FTP_SPOOL_STREAM_MAX_BYTES OPENOBSERVE_MEMORY_LIMIT OPENOBSERVE_STORAGE_SIZE OTEL_SAMPLE_RATIO QDRANT_TIMEOUT_S RAG_CHAT_MAX_BODY_CHARS ROLLOUT_WAIT_S TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES ZOWE_MCP_MAX_BYTES"
 for _k in $LIMIT_ENV_NAMES; do
     eval "_v=\${$_k:-}"
     [ -n "$_v" ] || continue
@@ -948,8 +948,14 @@ REEMBED_RUNBOOK="docs/install_and_ops.md#upgrade-across-a-rules-change"
 FLAT_MIGRATION="This release cannot migrate it: the last release with the flat-collection migration (airgap:retire-legacy --stage copy, then --stage retire) is 5bdf0ece; run it from that release's workspace by its runbook, then upgrade from there ($LAYOUT_RUNBOOK)."
 # The ingest Job's own deadline (charts/rosetta/templates/ingest-job.yaml
 # activeDeadlineSeconds): a launcher that gives up sooner leaves a Job that can
-# switch the alias with no deploy behind it.
-INGEST_JOB_DEADLINE_S=86400
+# switch the alias with no deploy behind it. ingest.job_deadline_s of limits.yaml sets both.
+INGEST_JOB_DEADLINE_S=${INGEST_JOB_DEADLINE_S:-86400}
+# deploy.rollout_wait_s of limits.yaml: the least time the deploy waits for each workload.
+ROLLOUT_WAIT_S=${ROLLOUT_WAIT_S:-0}
+# at_least_rollout_wait SECONDS: this wait of the release, or the site's when that is longer.
+at_least_rollout_wait() {
+    if [ "$1" -ge "$ROLLOUT_WAIT_S" ]; then printf '%s' "$1"; else printf '%s' "$ROLLOUT_WAIT_S"; fi
+}
 LAYOUT_BOOT='import sys;k=sys.stdin.readline().rstrip("\n");s=sys.stdin.read();sys.argv[0]="legacy_layout.py";exec(compile(s,"legacy_layout.py","exec"),{"__name__":"__main__","QDRANT_KEY_FROM_STDIN":k})'
 # Vendored Qdrant chart `qdrant.fullname`: the release name when it contains
 # "qdrant", else <release>-qdrant; StatefulSet, Service, pods and Secret use it.

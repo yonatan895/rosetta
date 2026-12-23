@@ -151,8 +151,13 @@ COMPANIONS["CHAT_COMPACT_AT_TOKENS"] = {"LLM_MAX_MODEL_LEN": "1048576"}
 COMPANIONS["FEEDBACK_LIVE_AND_FAILED_ENABLED"] = {
     "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback", "FEEDBACK_URL": "http://rag-feedback:8080",
     "FEEDBACK_API_KEY": "synthetic"}
-# What the operator sets beside all the site keys at once: the window the highest threshold needs and the store.
-BESIDE = {**COMPANIONS["CHAT_COMPACT_AT_TOKENS"], "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback"}
+# The Job of limits.yaml, which must outlive the longest wait (common.sh gives the file as this text).
+COMPANIONS["INGEST_SWAP_INDEX_WAIT_S"] = {"AIRGAP_LIMITS": json.dumps(
+    {"file": "limits.yaml", "limits": {"ingest.job_deadline_s": {"value": 604800, "line": 2}}})}
+# What the operator sets beside all the site keys at once: the window the highest threshold needs, the store
+# and the Job's deadline.
+BESIDE = {**COMPANIONS["CHAT_COMPACT_AT_TOKENS"], **COMPANIONS["INGEST_SWAP_INDEX_WAIT_S"],
+          "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback"}
 
 
 def companion(entry: tunables.Tunable) -> dict[str, str]:
@@ -794,16 +799,16 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
         "allow_hash_mode",
     ),
     ("pending", "operational; gets an entry in a later slice"): (
-        "qdrant_timeout_s", "answer_timeout_s", "query_max_chars", "llm_token_safety_margin",
+        "answer_timeout_s", "query_max_chars", "llm_token_safety_margin",
         "llm_tokenize_timeout_s", "chat_image_types", "chat_image_read_max_tokens",
         "chat_image_read_max_chars", "chat_image_read_timeout_s", "feedback_queue_size",
         "feedback_timeout_s", "feedback_drain_timeout_s", "feedback_purge_first_delay_s",
         "feedback_purge_interval_s", "ingest_max_pdf_bytes", "ingest_max_doc_pages",
         "ingest_max_doc_chunks", "http_max_connections", "http_max_keepalive_connections",
-        "health_qdrant_timeout_s", "health_embed_timeout_s", "health_rerank_timeout_s",
-        "health_rerank_ttl_s", "representation_cache_ttl_s", "log_level", "otel_sample_ratio",
-        "otel_export_queue_size", "otel_export_timeout_ms", "batch_size", "ingest_upsert_streams",
-        "ingest_scan_page_size", "ingest_copy_request_bytes", "zowe_mcp_max_bytes", "evidence_max_bytes",
+        "health_qdrant_timeout_s", "health_rerank_timeout_s",
+        "health_rerank_ttl_s", "representation_cache_ttl_s", "log_level",
+        "otel_export_queue_size", "otel_export_timeout_ms", "batch_size",
+        "ingest_copy_request_bytes", "evidence_max_bytes",
         "evidence_timeout_s",
         "context_llm_timeout_s",
     ),

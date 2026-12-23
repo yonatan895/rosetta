@@ -27,6 +27,7 @@ from functools import cache
 from importlib import resources
 from typing import Any, ClassVar, Final
 
+from rosetta import limits
 from rosetta.agent.prompt_frames import (
     SPLUNK,
     neutralize_frames,
@@ -49,8 +50,8 @@ TOOL: Final = "splunk_search"
 # Ceilings (ADR-0017 D2 sizes the calls; these bound one call's window and result). The window
 # is also bounded by what the gateway lists for the template (the site's retention).
 WINDOW_CEILING_DAYS: Final = 366
-MAX_ROWS: Final = 200
-MAX_BYTES: Final = 64 * 1024
+MAX_ROWS: Final = limits.held("splunk.max_rows", 200)
+MAX_BYTES: Final = limits.held("splunk.max_result_bytes", 64 * 1024)
 
 SPLUNK_OBSERVATION_MARKER: Final = observation_marker(SPLUNK)
 

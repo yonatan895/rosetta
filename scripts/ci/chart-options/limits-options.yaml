@@ -1,7 +1,15 @@
 # One limit of each pod that reads any, so that every branch of the chart renders.
 chat:
   message_max_chars: 200000
+ingest:
+  job_deadline_s: 172800
+  scan_page_size: 500
+openobserve:
+  memory_limit: 2Gi
+  storage_size: 20Gi
 splunk:
   max_templates: 40
+tracing:
+  sample_ratio: 0.5
 zos:
   max_listing_lines: 20000

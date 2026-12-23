@@ -11,6 +11,8 @@ import json
 import re
 import shlex
 import subprocess
+import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -20,43 +22,91 @@ from scripts import extension_surface as surface
 from scripts.airgap import limits_file, operator_keys
 
 from rosetta import limits
+from rosetta.agent import (
+    answer,
+    answer_tools,
+    chat_compact,
+    gitlab_tool,
+    splunk_tool,
+    user_message,
+)
+from rosetta.agent.tokenizer import FallbackTokenizer
 from rosetta.config import Settings
-from rosetta.mcp import __main__ as mcp_main
+from rosetta.gateways import common as gateways_common
+from rosetta.gateways import gitlab, splunk
+from rosetta.ports import ChatMessage
+from rosetta.retrieve import rerank
+from rosetta.retrieve.query import SearchHit
 from tests.helpers_airgap import REPO, make_bin_tree, system_path
-from tests.helpers_openwebui import docs_pipe, fresh_docs_pipe
 from tests.test_cross_process_contracts import _base_zos_env, _helm_render, _run_mapper
 
 SUPPLIED = "supplied-text-never-shown"
 
 
 def _constant(owner: str) -> object:
-    """The value the source gives `file:CONSTANT` or `file:Class.field`, read and not imported."""
+    """The value the source gives `file:CONSTANT` or `file:Class.field`, read and not imported: of a
+    limit the process reads itself, the default in `limits.held(name, default)`."""
     path, name = owner.split(":")
+    text = (REPO / path).read_text(encoding="utf-8")
     if name.startswith("Settings."):
         return Settings.model_fields[name.partition(".")[2]].default
-    for node in ast.parse((REPO / path).read_text(encoding="utf-8")).body:
+    if path.endswith("values.yaml"):
+        held = yaml.safe_load(text)
+        for part in name.split("."):
+            held = held[part]
+        return held
+    if not path.endswith(".py"):  # the shell's ${NAME:-default}, a template's dig "NAME" default
+        found = re.search(rf'^{name}=\${{{name}:-(\d+)}}|"{name}" "?(\w+)"? ', text, re.MULTILINE)
+        assert found, owner
+        value = found[1] or found[2]
+        return int(value) if value.isdigit() else value
+    body: list[ast.stmt] = ast.parse(text).body
+    owning, _, name = name.rpartition(".")
+    if owning:
+        body = next(node.body for node in body if isinstance(node, ast.ClassDef) and node.name == owning)
+    for node in body:
         target = node.targets[0] if isinstance(node, ast.Assign) else getattr(node, "target", None)
         if isinstance(target, ast.Name) and target.id == name:
-            return ast.literal_eval(node.value)  # type: ignore[attr-defined]
+            value = node.value  # type: ignore[attr-defined]
+            if isinstance(value, ast.Call):
+                assert ast.unparse(value.func) == "limits.held", owner
+                value = value.args[1]
+            return eval(ast.unparse(value), {"__builtins__": {}})
     raise AssertionError(f"{owner} does not exist")
 
 
 def test_every_default_is_what_the_release_holds() -> None:
     for entry in limits.LIMITS:
         held = [_constant(owner) for owner in entry.owners]
-        assert held and all(value == entry.default for value in held), entry.name
+        assert held and all(value == entry.default and type(value) is type(entry.default) or (
+            isinstance(entry.default, float) and value == entry.default) for value in held), (entry.name, held)
+        assert limits.amount(entry.minimum) <= limits.amount(entry.default) <= limits.amount(entry.maximum), entry.name
         for owner in (owner for owner in entry.owners if "Settings." in owner):
             bounds = {type(item).__name__: item for item in Settings.model_fields[owner.partition("Settings.")[2]].metadata}
-            assert bounds["Ge"].ge <= entry.minimum and entry.maximum <= bounds["Le"].le, entry.name
-    message = limits.BY_NAME["chat.message_max_chars"]
-    for raw, held in ((str(message.minimum), message.minimum), (str(message.maximum), message.maximum)):
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setenv("X", raw)
-            assert docs_pipe._deployed_limit(message.name, "X", 1000, 500000) == held
-    # A rule judges an unset key at the value a deploy gives it.
+            assert "Ge" not in bounds or bounds["Ge"].ge <= entry.minimum, entry.name
+            assert "Le" not in bounds or entry.maximum <= bounds["Le"].le, entry.name
+    # What protects the shared z/OS user only goes down.
+    assert {entry.name for entry in limits.LIMITS if entry.only_lowered} == {
+        "zos.max_refused_names", "zos.max_refused_names_per_person", "tracing.sample_ratio"}
+    # A rule and a notice judge an unset key at the value a deploy gives it (0: a key without a default).
+    registry = operator_keys.OPERATOR_KEYS_BY_NAME
     for rule in limits.RULES:
         for key, default in rule.keys.items():
-            assert operator_keys.OPERATOR_KEYS_BY_NAME[key].default == default, key
+            if key not in limits.GATEWAY_FIELDS:
+                shipped = registry[key].default
+                assert limits.amount(shipped or 0) == default or key == "INGEST_TIMEOUT", key
+    assert all(bool(registry[key].default) is on for entry in limits.LIMITS for key, on in entry.needs.items())
+    for field, default in limits.GATEWAY_FIELDS.items():
+        section, _, name = field.partition(" ")[2].partition(".")
+        own = {("limits", True): gateways_common.Limits, ("backend", True): splunk.SplunkBackend,
+               ("backend", False): gitlab.GitLabBackend}.get((section, field.startswith(limits.SPLUNK_FILE)))
+        assert (getattr(own, name) if own else gitlab.LONG_TEXT_LIMIT_DEFAULTS[name]) == default, field
+    # The longest message, in Hebrew (2 bytes a letter), passes the chat proxy and the smallest body cap a site can set.
+    message = next(entry for entry in limits.LIMITS if entry.name == "chat.message_max_chars")
+    proxy = (REPO / "charts/rosetta/files/openwebui/proxy.nginx.conf").read_text(encoding="utf-8")
+    cap = registry["REQUEST_MAX_BODY_BYTES"].min_value
+    assert "        client_max_body_size 1m;" in proxy and cap == 1024 * 1024
+    assert 2 * int(message.maximum) < 1024 * 1024
 
 
 def _show(tmp_path: Path, text: str | bytes | None, operator: str = "LIMITS_FILE=limits.yaml\n", *,
@@ -85,10 +135,14 @@ def _show(tmp_path: Path, text: str | bytes | None, operator: str = "LIMITS_FILE
                                  "there, not in this file")),
     ("reads:\n  listing_rows: 60\n", ("line 2: TOOL_RESEARCH_LISTING_ROWS is a key of the operator file (airgap.env): "
                                      "set it there, not in this file")),
-    ("splunk:\n  max_templates: 201\n", ("line 2: splunk.max_templates must be a whole number from 1 to 200, written "
+    ("splunk:\n  max_templates: 201\n", ("line 2: splunk.max_templates must be a whole number from 1 to 200, "
                                         "in digits without quotes")),
     (f"splunk:\n  max_templates: {SUPPLIED}\n", ("line 2: splunk.max_templates must be a whole number from 1 to 200, "
-                                                "written in digits without quotes")),
+                                                "in digits without quotes")),
+    ("openobserve:\n  storage_size: 10GB\n", ("line 2: openobserve.storage_size must be a size from 5Gi to 10Ti, "
+                                               "written as a whole number and Mi, Gi or Ti")),
+    ("zos:\n  max_refused_names: 13\n",
+     "line 2: zos.max_refused_names must be a whole number from 1 to 12, can only be lowered, in digits without quotes"),
     ("splunk:\n  max_templates: 40\n  max_templates: 41\n", "line 3: a field of splunk is written twice"),
     ("splunk:\n# max_templates: 40\n", "line 1: splunk must hold its limits, indented below it"),
     ("splunk: &a {max_templates: 40}\n", "line 1: an anchor or alias, which this file does not take: write the value out"),
@@ -139,8 +193,8 @@ def _resolved(tmp_path: Path) -> dict[str, str]:
     return dict(word.split("=", 1) for word in shlex.split(lines) if "=" in word)
 
 
-def _changed(entry: limits.Limit) -> limits.Number:
-    """A value of the range that is not the default, the most where the default is not that."""
+def _changed(entry: limits.Limit) -> limits.Value:
+    """The end of the range that is not the default: the most, or the least of what only goes down."""
     return entry.minimum if entry.only_lowered else entry.maximum
 
 
@@ -154,86 +208,224 @@ def _site_with_every_reader() -> dict[str, str]:
             "LLM_MAX_MODEL_LEN": "1048576"}
 
 
-def _templates(values: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Each rendered workload's pod template by the name of the workload."""
-    shown = _helm_render(values)
-    assert shown.returncode == 0, shown.stderr
-    return {doc["metadata"]["name"]: doc["spec"]["template"] for doc in yaml.safe_load_all(shown.stdout)
-            if doc and doc["kind"] in ("Deployment", "StatefulSet", "Job")}
-
-
-def test_a_changed_limit_reaches_its_pods_and_restarts_no_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Through common.sh's resolver, the mapper and helm, every limit changed at once: each pod template
-    gains exactly the variables of the limits that pod reads, so one limit alone restarts exactly those."""
+def _every_limit(tmp_path: Path) -> dict[str, str]:
+    """The environment of a run whose limits.yaml changes every limit."""
     document: dict[str, dict[str, Any]] = {}
     for entry in limits.LIMITS:
         group, _, name = entry.name.partition(".")
         document.setdefault(group, {})[name] = _changed(entry)
     (tmp_path / "limits.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")
-    env, out = _site_with_every_reader(), tmp_path / "values.yaml"
+    return _resolved(tmp_path)
+
+
+def _wanted(pod: str) -> dict[str, str]:
+    return {entry.env[pod]: limits.shown(_changed(entry)) for entry in limits.LIMITS if pod in entry.env}
+
+
+def _held_env(container: dict[str, Any], pod: str) -> dict[str, str]:
+    """Take the variables of the pod's limits out of a container and give them."""
+    found = {item["name"]: item["value"] for item in container["env"] if item["name"] in _wanted(pod)}
+    container["env"] = [item for item in container["env"] if item["name"] not in found]
+    return found
+
+
+@pytest.mark.parametrize("render", ["release", "ingest"])
+def test_a_changed_limit_reaches_its_pods_and_restarts_no_other(tmp_path: Path, render: str) -> None:
+    """Through common.sh's resolver, the mapper and helm, every limit changed at once: each pod template
+    gains exactly the variables of the limits that pod reads, so one limit alone restarts exactly those."""
+    ingest = render == "ingest"
+    env = {**_site_with_every_reader(), **({"CORPUS_PVC": "corpus"} if ingest else {})}
     seen = []
-    for more in ({}, _resolved(tmp_path)):
-        mapped = _run_mapper({**env, **more}, out, "--without-ingest-job")
+    for case, more in (("without", {}), ("with", _every_limit(tmp_path))):
+        out = tmp_path / f"{case}-values.yaml"
+        mapped = _run_mapper({**env, **more}, out, *([] if ingest else ["--without-ingest-job"]))
         assert mapped.returncode == 0, mapped.stderr
-        seen.append(_templates(yaml.safe_load(out.read_text(encoding="utf-8"))))
+        shown = _helm_render(yaml.safe_load(out.read_text(encoding="utf-8")))
+        assert shown.returncode == 0, shown.stderr
+        seen.append({(doc["kind"], doc["metadata"]["name"]): doc for doc in yaml.safe_load_all(shown.stdout) if doc})
     before, after = seen
     assert before.keys() == after.keys()
-    for pod, workload in limits.PODS.items():
-        first, second = before.pop(workload)["spec"]["containers"][0], after.pop(workload)["spec"]["containers"][0]
-        want = {entry.env[pod]: limits.shown(_changed(entry)) for entry in limits.LIMITS if pod in entry.env}
-        assert want, pod
-        assert {item["name"]: item["value"] for item in second["env"] if item not in first["env"]} == want
-        assert [item for item in second.pop("env") if item["name"] not in want] == first.pop("env")
-        assert first == second
-        if pod == "agent":
-            held = Settings(_env_file=None, llm_max_model_len=1048576, **{key.lower(): text for key, text in want.items()})  # type: ignore[arg-type]
-            known = {key.lower() for key in want} & Settings.model_fields.keys()
-            assert {key: limits.shown(getattr(held, key)) for key in known} == {
-                key.lower(): text for key, text in want.items() if key.lower() in known}
-        for key, text in want.items():
-            monkeypatch.setenv(key, text)
-    assert before == after  # and no other workload
-    # What the processes with their own reading of the environment then hold.
-    monkeypatch.setenv("MCP_FTP_TRANSPORT_MODE", "ftps")
-    assert mcp_main._config_from_env().listing_max_lines == 50000
-    assert fresh_docs_pipe().DEPLOYED_MAX_BODY_CHARS == 500000
+    for pod in limits.INGEST_PODS[:1] if ingest else ("agent", "openwebui", "splunkGateway", "gitlabGateway", "zosBridge"):
+        kind = ("Job", "ingest") if ingest else ("Deployment", limits.PODS[pod])
+        first, second = (side[kind]["spec"]["template"]["spec"]["containers"][0] for side in (before, after))
+        assert _held_env(first, pod) == {} and _held_env(second, pod) == _wanted(pod) != {}
+    if ingest:
+        job = before["Job", "ingest"]["spec"], after["Job", "ingest"]["spec"]
+        assert [(spec.pop("activeDeadlineSeconds"), spec.pop("backoffLimit")) for spec in job] == [(86400, 1), (604800, 10)]
+    else:
+        store = ("PersistentVolumeClaim", "openobserve-data"), ("Deployment", "openobserve")
+        asked = [(side[store[0]]["spec"]["resources"]["requests"].pop("storage"),
+                  side[store[1]]["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"].pop("memory"))
+                 for side in (before, after)]
+        assert asked == [("10Gi", "1Gi"), ("10Ti", "32Gi")]
+        # The night's evaluation runs the agent of the release, limits included; nothing of it restarts.
+        assert before.pop(("CronJob", "rag-site-eval")) != after.pop(("CronJob", "rag-site-eval"))
+    assert before == after  # and nothing else
+
+
+def test_every_process_holds_the_value_of_its_variable(tmp_path: Path) -> None:
+    """The constants of the code, in a process started as a pod is: the environment decides once."""
+    constants = {owner: entry for entry in limits.LIMITS for owner in entry.owners
+                 if owner.startswith("src/") and "." not in owner.partition(":")[2] and "LIMIT_" in str(entry.env)}
+    code = "import importlib, json, sys\nprint(json.dumps({o: getattr(importlib.import_module(" \
+           "o.partition(':')[0][4:-3].replace('/', '.')), o.partition(':')[2]) for o in sys.argv[1:]}))"
+    env = {key: value for key, value in _every_limit(tmp_path).items() if key in limits_file.env_names()}
+    done = subprocess.run([sys.executable, "-c", code, *constants], cwd=tmp_path, capture_output=True, text=True, check=False,
+                          env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(REPO / "src"), "ORT_DISABLE_TELEMETRY": "1", **env})
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {owner: _changed(entry) for owner, entry in constants.items()}
+    bad = subprocess.run([sys.executable, "-c", code, "src/rosetta/mcp/refused_names.py:BRIDGE_MAX"], cwd=tmp_path,
+                         env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(REPO / "src"), "LIMIT_ZOS_MAX_REFUSED_NAMES": "13"},
+                         capture_output=True, text=True, check=False)
+    assert bad.returncode == 1 and bad.stderr.endswith(
+        "ValueError: zos.max_refused_names (limits.yaml) must be a whole number from 1 to 12, can only be lowered\n")
+
+
+def _framed(source: str, body: dict[str, Any]) -> dict[str, Any]:
+    shown = f'<tool-output tool="{source}">\n{json.dumps(body, ensure_ascii=False)}\n</tool-output>'
+    return {"content": [{"type": "text", "text": shown}]}
+
+
+def test_each_limit_of_the_agent_moves_what_it_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """At the default and at another value, through the function that cuts: what still gets through."""
+    alef = chr(0x5D0)  # two bytes
+    hits = [SearchHit(chunk_id=f"h{n}", doc_id="M", title="Manual", heading="H", page_start=1, page_label="1",
+                      chunk_type="narrative", text="x" * 12_000, score=1.0, cite=f"Manual p. {n}", message_ids=())
+            for n in range(70)]
+    settings = Settings(_env_file=None)
+    pasted = "\n".join(f"12.00.{n % 60:02d} STC00001  IEF{n:03d}I STEP ENDED" for n in range(100, 230))
+    rows = {"rows": [{"JOB": f"J{n:07d}", "TEXT": alef * 480} for n in range(1200)], "truncated": False}
+    long = {"text": f"{alef * 3} line\n" * 150_000, "truncated": False}
+    names = [f"USER.LIB{n:05d}.DATA" for n in range(3000)]
+    cited = [ChatMessage(role="assistant", content="An answer.\n\n**Citations:**\n" + "\n".join(
+        f"- SA22-{n:04d}-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6" for n in range(at, at + 15))) for at in range(10, 70, 15)]
+    seen = tuple(gitlab_tool.GitLabObservation("read_file", f"project=t/a file=f{n}", "complete", None,
+                                               "2026-12-23T10:00:00Z", "y" * 400_000, 400_000, n) for n in range(1, 5))
+
+    def planned() -> str:
+        return answer_tools.build_plan_messages(searched=("q",), catalogue=("dataset_read",), observations=[], hits=hits)[1].content
+
+    def of_the_window() -> int:
+        held = answer.build_chat_messages([ChatMessage(role="user", content="Why?")], hits[:1], settings=settings,
+                                          tokenizer=FallbackTokenizer(), zos=seen)  # type: ignore[arg-type]
+        return held.messages[-1].content.count("y") // 10_000
+
+    cases: tuple[tuple[Any, str, Callable[[], int], dict[Any, int]], ...] = (
+        (answer_tools, "PLAN_MAX_EXCERPTS", lambda: planned().count("Manual p. "), {8: 8, 64: 64}),
+        (answer_tools, "PLAN_EXCERPT_CHARS", lambda: max(map(len, re.findall("x+", planned()))), {1000: 1000, 8000: 8000}),
+        (answer, "ZOS_WINDOW_SHARE", of_the_window, {0.25: 6, 0.6: 14}),
+        (user_message, "MAX_DERIVED_IDENTIFIERS",
+         lambda: len(set(re.findall(r"IEF\d{3}I", user_message.derive_retrieval_query(pasted, settings)))), {12: 12, 100: 100}),
+        (splunk_tool, "MAX_BYTES", lambda: splunk_tool.observation_from_result("t", 1, _framed("t", rows)).rows,
+         {65536: 66, 262144: 200}),
+        (gitlab_tool, "MAX_BYTES", lambda: gitlab_tool.observation_from_result("read_file", "f", _framed("t", long)).byte_count
+         // 1024, {65536: 63, 1048576: 1023}),
+        (chat_compact, "MAX_NAMES_CHARS", lambda: sum(len(one) + 2 for one in chat_compact._carried_names(
+            (), [f"I use the library {one} now" for one in names])) // 100, {2000: 20, 20000: 200}),
+        (chat_compact, "MAX_CITED", lambda: len(chat_compact.carry(chat_compact.Carried((), (), ()), cited, ()).cited),
+         {40: 40, 55: 55}),
+        (rerank, "RERANK_PASSAGE_MAX_CHARS", lambda: len(rerank.format_rerank_text(hits[0])), {3000: 3000, 10000: 10000}),
+    )
+    for module, constant, measure, wanted in cases:
+        for number, through in wanted.items():
+            with monkeypatch.context() as patched:
+                patched.setattr(module, constant, number)
+                assert measure() == through, (constant, number)
 
 
 @pytest.mark.parametrize(("text", "keys", "says"), [
-    ("reads: {planner_chars: 9558}\n", {"LLM_MAX_MODEL_LEN": "32768"},
-     ("the 6 live reads one answer may make would fill more than half of the model's window; with this "
-     "LLM_MAX_MODEL_LEN and these call limits it can be at most 9557")),
-    ("reads: {planner_chars: 9557}\n", {"LLM_MAX_MODEL_LEN": "32768"}, ""),
+    ("reads: {planner_chars: 8225}\n", {"LLM_MAX_MODEL_LEN": "32768"},
+     ("reads.planner_chars: plan.excerpts times plan.excerpt_chars, and reads.planner_chars for each of the 6 live reads "
+     "one answer may make, are together more than 57344 characters, half of the model's window (LLM_MAX_MODEL_LEN); "
+     "lower one of them")),
+    ("reads: {planner_chars: 8224}\n", {"LLM_MAX_MODEL_LEN": "32768"}, ""),
     # The default is never judged: a site without a changed limit is refused nothing.
     ("reads: {planner_chars: 4000}\n", {"LLM_MAX_MODEL_LEN": "8192"}, ""),
+    ("search: {qdrant_timeout_s: 60}\n", {"REQUEST_DEADLINE_S": "60", "TOOL_RESEARCH_ENABLED": "false"},
+     "search.qdrant_timeout_s: it must be below REQUEST_DEADLINE_S, the time of one whole answer"),
+    ("zos: {max_refused_names: 3}\n", {},
+     "zos.max_refused_names: zos.max_refused_names_per_person must not be higher than zos.max_refused_names"),
+    ("ingest: {index_build_wait_s: 86400}\n", {}, ("ingest.index_build_wait_s: ingest.index_build_wait_s must be below "
+     "ingest.job_deadline_s: the cluster would stop the Job while it waits")),
+    # An operator key raised above what the limit leaves is refused also without a file.
+    ("", {"INGEST_SWAP_INDEX_WAIT_S": "86400"},
+     "INGEST_SWAP_INDEX_WAIT_S must be below ingest.job_deadline_s: the cluster would stop the Job while it waits"),
 ])
 def test_a_limit_that_contradicts_another_setting_is_refused_by_the_deploy_and_by_the_pod(
-    tmp_path: Path, text: str, keys: dict[str, str], says: str
+    tmp_path: Path, text: str, keys: dict[str, str], says: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     (tmp_path / "limits.yaml").write_text(text, encoding="utf-8")
-    env = {**keys, **_resolved(tmp_path)}
-    held = {name.lower(): value for name, value in env.items() if name.lower() in Settings.model_fields}
+    env = {**keys, **(_resolved(tmp_path) if text else {})}
     mapped = _run_mapper({**_base_zos_env(tmp_path), **env}, tmp_path / "values.yaml", "--without-ingest-job")
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
     if not says:
         assert mapped.returncode == 0, mapped.stderr
-        Settings(_env_file=None, **held)  # type: ignore[arg-type]
+        Settings(_env_file=None)  # type: ignore[call-arg]
         return
-    assert (mapped.returncode, mapped.stderr) == (1, f"FAIL: limits.yaml line 1: reads.planner_chars: {says}\n")
-    with pytest.raises(ValueError, match=re.escape(f"reads.planner_chars (limits.yaml): {says}")):
-        Settings(_env_file=None, **held)  # type: ignore[arg-type]
+    where = "limits.yaml line 1: " if text else ""
+    assert (mapped.returncode, mapped.stderr) == (1, f"FAIL: {where}{says}\n")
+    name = says.partition(": ")[0]
+    judge = next((rule.pods for rule in limits.RULES if name in rule.limits and rule.pods), ())
+    if judge == ("agent",):
+        with pytest.raises(ValueError, match=re.escape(says.replace(": ", " (limits.yaml): ", 1))):
+            Settings(_env_file=None)  # type: ignore[call-arg]
+    elif judge:
+        with pytest.raises(ValueError, match=re.escape("zos.max_refused_names_per_person must not be higher")):
+            limits.startup_line(judge[0], env)
 
 
-def test_a_limit_another_setting_makes_useless_is_a_notice(tmp_path: Path) -> None:
-    (tmp_path / "limits.yaml").write_text("reads:\n  planner_chars: 5000\n", encoding="utf-8")
-    assert limits_file.notices({**_resolved(tmp_path), "TOOL_RESEARCH_LISTING_ROWS": "84"}) == [
-        ("limits.yaml line 2: reads.planner_chars: a member list of TOOL_RESEARCH_LISTING_ROWS rows, at about 60 "
-        "characters each, is cut to this limit")]
-    assert limits_file.notices({**_resolved(tmp_path), "TOOL_RESEARCH_LISTING_ROWS": "83"}) == []
+def test_what_makes_a_limit_useless_or_costly_is_a_notice(tmp_path: Path) -> None:
+    """One file, judged against a site where every one of its limits has no or only part of its effect."""
+    files = {}
+    for name, fields in (("splunk", {"backend": {"max_rows": 100}, "limits": {"max_rows": 1000, "max_result_bytes": 65536}}),
+                         ("gitlab", {"limits": {}})):
+        files[name] = tmp_path / f"{name}.json"
+        files[name].write_text(json.dumps(fields), encoding="utf-8")
+    (tmp_path / "limits.yaml").write_text(
+        "chat:\n  kept_citations: 80\ngitlab:\n  max_read_bytes: 1048576\ningest:\n  job_deadline_s: 172800\n"
+        "  scan_page_size: 10000\nopenobserve:\n  storage_size: 20Gi\nreads:\n  planner_chars: 5000\n"
+        "search:\n  embed_wait_s: 30\nsplunk:\n  max_rows: 500\n", encoding="utf-8")
+    keys = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_LISTING_ROWS": "100", "EMBED_TIMEOUT_S": "20",
+            "SPLUNK_GATEWAY_CONFIG_FILE": str(files["splunk"]), "GITLAB_GATEWAY_CONFIG_FILE": str(files["gitlab"]),
+            "TOOL_RESEARCH_MAX_ZOS_CALLS": "20", "TOOL_RESEARCH_MAX_GITLAB_CALLS": "8",
+            "INGEST_TIMEOUT": "3600", "INGEST_SEAL_READERS": "16", "INGEST_MEMORY_LIMIT": "8Gi",
+            "OPENOBSERVE_RETENTION_DAYS": "90"}
+    said = limits_file.notices({**keys, **_resolved(tmp_path)})
+    assert said.pop(0) == (
+        "TOOL_RESEARCH_MAX_ZOS_CALLS is above TOOL_RESEARCH_MAX_SOURCE_CALLS, the reads of all sources together, which ends "
+        "the reads first: raise that too; TOOL_RESEARCH_MAX_GITLAB_CALLS is above what TOOL_RESEARCH_MAX_STEPS times "
+        "TOOL_RESEARCH_READS_PER_STEP lets one answer read: raise one of them too")
+    assert said == [f"limits.yaml line {line}: {text}" for line, text in (
+        (11, ("reads.planner_chars: a member list of TOOL_RESEARCH_LISTING_ROWS rows, at about 60 characters each, is cut "
+             "to this limit")),
+        (4, ("gitlab.max_read_bytes: one such read is larger than the part of the model's window that all live reads of an "
+            "answer share, so its end is cut all the same; raise reads.window_share or LLM_MAX_MODEL_LEN for it to have "
+            "its effect")),
+        (15, ("splunk.max_rows: the gateway gives less, so this has no effect above it: raise "
+             "SPLUNK_GATEWAY_CONFIG_FILE backend.max_rows too")),
+        (4, ("gitlab.max_read_bytes: the gateway gives less, so this has no effect above it: raise "
+            "GITLAB_GATEWAY_CONFIG_FILE limits.max_result_bytes too")),
+        (13, "search.embed_wait_s: EMBED_TIMEOUT_S is lower and ends the wait first"),
+        (6, ("ingest.job_deadline_s: the ingest command stops waiting after INGEST_TIMEOUT, while the Job may run on until "
+            "this limit; raise INGEST_TIMEOUT to it")),
+        (7, ("ingest.scan_page_size: pages of this size, for INGEST_SEAL_READERS or INGEST_COPY_STREAMS readers at once, "
+            "take more than half of INGEST_MEMORY_LIMIT; the ingest may run out of memory")),
+        (9, ("openobserve.storage_size: OPENOBSERVE_RETENTION_DAYS keeps more days for this volume than the release's 14 "
+            "days in 10Gi; a full volume drops new records without a message, so watch how full it is")),
+        (2, "chat.kept_citations: it has no effect while CHAT_COMPACT_AT_TOKENS is off or not set"))]
+    enough = {**keys, "TOOL_RESEARCH_LISTING_ROWS": "50", "LLM_MAX_MODEL_LEN": "1048576", "EMBED_TIMEOUT_S": "60",
+              "INGEST_TIMEOUT": "172800", "INGEST_MEMORY_LIMIT": "32Gi", "OPENOBSERVE_RETENTION_DAYS": "28",
+              "TOOL_RESEARCH_MAX_STEPS": "20", "TOOL_RESEARCH_MAX_SOURCE_CALLS": "28", "CHAT_COMPACT_AT_TOKENS": "100000"}
+    files["splunk"].write_text('{"backend": {"max_rows": 500}, "limits": {"max_rows": 500}}', encoding="utf-8")
+    files["gitlab"].write_text('{"limits": {"max_result_bytes": 1048576}}', encoding="utf-8")
+    assert [one.partition(": ")[2].partition(":")[0] for one in limits_file.notices({**enough, **_resolved(tmp_path)})] == [
+        "gitlab.max_read_bytes"]  # 1 MiB is a little more than a quarter of the 1M window
 
 
 def test_a_pod_names_its_changed_limits_and_no_value_at_start() -> None:
-    env = {"CHAT_MAX_BODY_CHARS": "200000", "MCP_FTP_LISTING_MAX_LINES": "20000", "TOOL_RESEARCH_PLAN_OBSERVATION_CHARS": "4000"}
-    assert json.loads(limits.startup_line("agent", env)) == {"action": "limits_changed", "limits": ["chat.message_max_chars"]}
+    env = {"CHAT_MAX_BODY_CHARS": "200000", "MCP_FTP_LISTING_MAX_LINES": "20000", "LIMIT_READS_PLANNER_CHARS": "4000",
+           "QDRANT_TIMEOUT_S": "3"}  # older than the table: its Setting owns the range
+    assert json.loads(limits.startup_line("agent", env)) == {
+        "action": "limits_changed", "limits": ["chat.message_max_chars", "search.qdrant_timeout_s"]}
     assert limits.startup_line("splunkGateway", env) == ""
-    with pytest.raises(ValueError, match=r"^zos\.max_listing_lines \(limits\.yaml\) must be a whole number from 1000 to 50000$"):
-        limits.startup_line("zosBridge", {"MCP_FTP_LISTING_MAX_LINES": "999"})

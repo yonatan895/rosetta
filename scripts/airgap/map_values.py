@@ -388,9 +388,9 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         tool_research = {**tool_research, "siteMap": site_map}
     if generations_args:
         tunable_values = {}
-    # The changed limits of limits.yaml, which common.sh has checked: per pod, the ones it reads.
-    # Only the deploy render holds a pod that reads one.
-    limit_values = limits_file.chart_values(os.environ) if deploy_only else {}
+    # The changed limits of limits.yaml, which common.sh has checked: per pod, the ones it reads. The
+    # generations render takes none: its Job keeps the release's deadline and no retry.
+    limit_values = {} if generations_args else limits_file.chart_values(os.environ, ingest=not deploy_only)
 
     # ADR-0012 D6 cross-process bridge/agent byte-cap and timeout pairing, after tunables
     # so ZOWE_MCP_TIMEOUT_S keeps its own range refusal first.
@@ -423,8 +423,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     try:
         reasoning_overrides(os.environ)
         require_chat_compact_fits(os.environ)
-        if deploy_only:
-            limits_file.require_limits_fit(os.environ)
+        limits_file.require_limits_fit(os.environ)
     except ValueError as exc:
         die(str(exc))
 

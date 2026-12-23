@@ -23,6 +23,7 @@ from urllib.parse import quote
 
 import httpx2
 
+from rosetta import limits
 from rosetta.gateways.common import (
     KEY_CARRY_CHARS,
     REDACTED,
@@ -1284,6 +1285,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("gitlab gateway: the only option is --site-probe", file=sys.stderr)
         return 2
     configure_gateway_logging()
+    try:
+        if changed := limits.startup_line("gitlabGateway", os.environ):
+            log.info(changed)
+    except ValueError as exc:
+        log.error(json.dumps({"action": "gitlab_gateway_start", "decision": "config_error", "detail": str(exc)}))
+        return 2
     try:
         scopes = asyncio.run(_checked_scopes(build_gateway()))
         gateway = build_gateway()
