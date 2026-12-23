@@ -95,13 +95,14 @@ log = logging.getLogger(__name__)
 
 # Ceilings (ADR-0017 D2 as amended 2026-12-09, 2026-12-16 and 2026-12-22); the Settings default below each.
 # A refused or failed call counts; step 0 is a z/OS call and not a planning call. The ordinary
-# read path keeps its own 2 (live_state.MAX_TOOL_CALLS). Per source: z/OS reads at most 6,
-# Splunk searches at most 4 and GitLab reads at most 6, together at most 12 source calls per
-# request, step 0 included. Each call after step 0 takes a planning call, so the 12 planning
-# calls bound a turn first unless step 0 read.
-MAX_PLANNING_CALLS: Final = 12
-MAX_SOURCE_CALLS: Final = 12
-SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 6, "splunk": 4, "gitlab": 6})
+# read path keeps its own 2 (live_state.MAX_TOOL_CALLS). Per source: z/OS reads at most 20,
+# Splunk searches at most 8 and GitLab reads at most 12, together at most 30 source calls per
+# request, step 0 included. Each is what a site may set; a Setting holds the value of a turn
+# (`tool_research_max_source_calls` that of the total). At one read per step each call after
+# step 0 takes a planning call, so the planning calls bound a turn first unless step 0 read.
+MAX_PLANNING_CALLS: Final = 30
+MAX_SOURCE_CALLS: Final = 30
+SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 20, "splunk": 8, "gitlab": 12})
 # Model-written manuals searches, counted apart from source calls. The hits they add are
 # bounded by research mode's own packed cap, the Setting `research_max_packed_excerpts`
 # (ADR-0013 D4).
@@ -1076,7 +1077,7 @@ async def run_tool_research(
     was wrong (`tool_guidance.Guidance`). A step that made no call for a reason in `REPLANNED`
     and a request its source refused before anything was sent each take one of the turn's
     `CORRECTIONS_MAX` corrections: the loop goes on, and the request takes no place under its
-    source's own ceiling, only under `MAX_SOURCE_CALLS`. This takes the replan key's place.
+    source's own ceiling, only under the total. This takes the replan key's place.
     With a site map (`rosetta.site_map`) its entries that fit stand right after the query, and a
     request for a kind of library, or for a name only a manual gives, is placed on the site's
     own library before it is checked (`Guidance.placed`). `said` are the user's own messages of the
@@ -1125,6 +1126,7 @@ async def run_tool_research(
 
     max_steps = min(MAX_PLANNING_CALLS, settings.tool_research_max_steps)
     ceilings = {source: lane.most(settings) for source, lane in SOURCES.items() if lane.lane == "read"}
+    most_calls = min(MAX_SOURCE_CALLS, settings.tool_research_max_source_calls)
     max_searches = SOURCES["manuals"].most(settings)
     # Reads one planning reply may name. At 1 the reply forms, the prompt and every call are
     # as before; above it the reads of a step run at the same time, each one after the first
@@ -1178,7 +1180,7 @@ async def run_tool_research(
             return "packed_cap" if _room() <= 0 else None
         reads_ahead = sum(count for name, count in ahead.items() if SOURCES[name].lane == "read")
         if (calls[source] + ahead.get(source, 0) >= ceilings[source]
-                or sum(calls.values()) + unsent + reads_ahead >= MAX_SOURCE_CALLS):
+                or sum(calls.values()) + unsent + reads_ahead >= most_calls):
             return "source_call_limit"
         return None
 

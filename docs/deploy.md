@@ -3861,8 +3861,8 @@ release value or script output changes, whatever the keys below hold.
   the answer. A release that changes this prompt needs a new
   [qualification](eval.md#tool-research-qualification) run for each model. The gateway-wide caps now
   count both callers: size them for both.
-  <a id="splunk-searches-per-turn"></a>`TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 4 (default 2).
-  Before setting 3 or 4, look at the shared Splunk user's own search quota: its role's
+  <a id="splunk-searches-per-turn"></a>`TOOL_RESEARCH_MAX_SPLUNK_CALLS` takes 1 to 8 (default 2).
+  Before setting 3 or more, look at the shared Splunk user's own search quota: its role's
   `srchJobsQuota` and disk quota hold every caller's searches together, and dashboards or
   alerts running as that user count too. The gateway starts at most 3 searches at once for the
   agent, or the site's `limits.max_concurrent_total` ([Splunk side](#splunk-gateway-deploy)), whatever this key says; a
@@ -3903,9 +3903,9 @@ release value or script output changes, whatever the keys below hold.
   the Secret, with the Secret named as another of those Secrets,
   or without `OPENWEBUI_OIDC_ALLOWED_ROLES`. No name or value is shown. The call ceiling and timeout are site tunables
   (`TOOL_RESEARCH_MAX_GITLAB_CALLS`, `TOOL_RESEARCH_GITLAB_TIMEOUT_S`). The call ceiling
-  takes 1 to 6 (default 2). The wider ceilings (6 GitLab reads, 12 source calls a turn) are
-  reachable only together with `TOOL_RESEARCH_MAX_STEPS` (default 6; each read takes a
-  planning call, and 12 planning calls bind first) and `TOOL_RESEARCH_STAGE_BUDGET_S`
+  takes 1 to 12 (default 2). More reads are
+  reachable only together with `TOOL_RESEARCH_MAX_STEPS` (default 6, at most 30; each read takes a
+  planning call), `TOOL_RESEARCH_MAX_SOURCE_CALLS` (all sources together, default 12, at most 30) and `TOOL_RESEARCH_STAGE_BUDGET_S`
   (default 20 s, one budget for the whole stage, checked before each call): at 20 s six steps
   fit only if each takes under 3.3 s, and one read may wait its 30 s timeout
   ([rounds that fit](agent.md#rounds-that-fit), arithmetic only). The gateway, not the key, protects GitLab: the
@@ -3974,7 +3974,7 @@ release value or script output changes, whatever the keys below hold.
   id may look at), run the site probe with `--job-id <JOBnnnnn>` of one such job (below), then
   add them to `TOOL_RESEARCH_TOOLS`, run `sh scripts/airgap/qualify_tools.sh --tools
   job_status,jes_spool_read`, and `airgap:deploy`. A status and a log of one job are two z/OS
-  calls, which is the default `TOOL_RESEARCH_MAX_ZOS_CALLS` (2, at most 6), and step 0 counts
+  calls, which is the default `TOOL_RESEARCH_MAX_ZOS_CALLS` (2, at most 20), and step 0 counts
   as one when `dataset_read` is listed: a job question usually needs the key raised, to 4 for
   example. What they read: one exact job's status line (by id, or by exact name and owner), and
   one exact job's `JESMSGLG` or `JESYSMSG`, the DD found in the bridge's own listing of the
@@ -4028,8 +4028,14 @@ release value or script output changes, whatever the keys below hold.
   names that key.
   The rule is ADR-0017 D2's, decided 2026-12-08.
 - **Manuals and z/OS ceilings.** Measured [site tunables](#site-tunables) of the agent:
-  - `TOOL_RESEARCH_MAX_ZOS_CALLS` (1 to 6, default 2): z/OS calls of a turn, dataset reads
+  - `TOOL_RESEARCH_MAX_ZOS_CALLS` (1 to 20, default 2): z/OS calls of a turn, dataset reads
     and member listings alike, step 0's included.
+  - `TOOL_RESEARCH_MAX_SOURCE_CALLS` (1 to 30, default 12): the reads of z/OS, Splunk and GitLab
+    together, step 0's included. For a turn of many reads raise this key, the source's own,
+    `TOOL_RESEARCH_MAX_STEPS` and `TOOL_RESEARCH_STAGE_BUDGET_S` together: the budget ends a turn
+    whatever the other three allow, and the time kept for the answer is never spent on reads.
+    More reads do not bring more refused names: the bridge's count of them stands
+    (`zos.max_refused_names` of [limits.yaml](#limits-file)).
   - `TOOL_RESEARCH_MAX_SEARCHES` (1 to 4, default 2): model-written manuals searches of a
     turn, apart from the first retrieval.
   - `TOOL_RESEARCH_LISTING_ROWS` (1 to 100, default 50): member rows kept of one

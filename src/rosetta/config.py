@@ -541,10 +541,12 @@ class Settings(BaseSettings):
     # it replaces during a rotation. Unset: no request has groups. Never logged.
     group_statement_key: str | None = None
     previous_group_statement_key: str | None = None
-    tool_research_max_steps: int = Field(default=6, ge=1, le=12)
-    tool_research_max_zos_calls: int = Field(default=2, ge=1, le=6)
+    tool_research_max_steps: int = Field(default=6, ge=1, le=30)
+    tool_research_max_zos_calls: int = Field(default=2, ge=1, le=20)
     # Characters of each live read in the planning prompt (reads.planner_chars, limits.py).
     tool_research_plan_observation_chars: int = Field(default=4000, ge=2000, le=60000)
+    # Reads of every source of one answer together, step 0 included, beside each source's own ceiling.
+    tool_research_max_source_calls: int = Field(default=12, ge=1, le=30)
     # Member rows one member_list observation keeps, newest first; the planning prompt's head of
     # an observation (tool_research_plan_observation_chars) bounds it too, whichever is smaller.
     tool_research_listing_rows: int = Field(default=50, ge=1, le=100)
@@ -611,7 +613,7 @@ class Settings(BaseSettings):
     # search at most this long. Both are required while splunk_search is listed; never logged.
     tool_research_splunk_url: str | None = None
     tool_research_splunk_secret: str | None = None
-    tool_research_max_splunk_calls: int = Field(default=2, ge=1, le=4)
+    tool_research_max_splunk_calls: int = Field(default=2, ge=1, le=8)
     tool_research_splunk_timeout_s: float = Field(default=60.0, ge=5.0, le=120.0, allow_inf_nan=False)
     # ADR-0017 D6: "no Splunk tool is offered before that check" (the paced slow-model check: a
     # paced stream with keepalives outlives the site router's idle limit, recorded with the
@@ -625,7 +627,7 @@ class Settings(BaseSettings):
     # WebUI's), and waits for one read at most this long. Required while either is listed.
     tool_research_gitlab_url: str | None = None
     tool_research_gitlab_secret: str | None = None
-    tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=6)
+    tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=12)
     tool_research_gitlab_timeout_s: float = Field(default=30.0, ge=5.0, le=120.0, allow_inf_nan=False)
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.

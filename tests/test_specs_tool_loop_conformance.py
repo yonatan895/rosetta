@@ -21,7 +21,6 @@ async def test_the_loop_does_on_every_turn_what_the_model_says(
     some seconds): the model, not the code, says what each must do, and the number played is
     pinned."""
     cfg = model.CONFIGS[name]
-    monkeypatch.setattr(answer_tools, "MAX_SOURCE_CALLS", cfg.total)
     monkeypatch.setattr(tool_guidance, "CORRECTIONS_MAX", cfg.corrections)
     played, found = await disagreements(cfg)
     assert not found, f"{len(found)} shown of the turns that disagree ({played} played):\n" + "\n".join(found)

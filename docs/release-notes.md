@@ -3472,3 +3472,11 @@ Some limits were constants of the release, so a site that reached one had to wai
   protected list (`python3 -I scripts/gap_codeowners.py refresh` after the import). A `limits.yaml` is ignored by git.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 More live reads in one answer
+
+- The highest values of four keys go up and no default changes: `TOOL_RESEARCH_MAX_STEPS` to 30, `TOOL_RESEARCH_MAX_ZOS_CALLS`
+  to 20, `TOOL_RESEARCH_MAX_SPLUNK_CALLS` to 8, `TOOL_RESEARCH_MAX_GITLAB_CALLS` to 12.
+- New key `TOOL_RESEARCH_MAX_SOURCE_CALLS` (1 to 30, default 12): the reads of z/OS, Splunk and GitLab together, a fixed 12 so
+  far. For long investigations raise it together with the source's own key, the steps and
+  `TOOL_RESEARCH_STAGE_BUDGET_S`; `airgap:validate` says which of them still holds an answer back.

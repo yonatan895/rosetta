@@ -431,6 +431,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "department_keys_path": "",
     "tool_research_max_steps": 6,
     "tool_research_max_zos_calls": 2,
+    "tool_research_max_source_calls": 12,
     "tool_research_plan_observation_chars": 4000,
     "tool_research_listing_rows": 50,
     "tool_research_max_searches": 2,
