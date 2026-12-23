@@ -618,6 +618,9 @@ class Settings(BaseSettings):
     tool_research_splunk_url: str | None = None
     tool_research_splunk_secret: str | None = None
     tool_research_max_splunk_calls: int = Field(default=2, ge=1, le=4)
+    # The operator's own templates offered to the planner (ADR-0017 S13). The Splunk gateway reads the
+    # same variable and refuses to start with more marked; the agent offers the first this many.
+    tool_research_max_splunk_templates: int = Field(default=12, ge=1, le=200)
     tool_research_splunk_timeout_s: float = Field(default=60.0, ge=5.0, le=120.0, allow_inf_nan=False)
     # ADR-0017 D6: "no Splunk tool is offered before that check" (the paced slow-model check: a
     # paced stream with keepalives outlives the site router's idle limit, recorded with the

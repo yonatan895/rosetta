@@ -30,7 +30,7 @@ from collections.abc import (
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
-from typing import Literal
+from typing import Final, Literal
 
 import anyio
 import httpx2
@@ -181,11 +181,13 @@ from rosetta.agent.source_result import utc_now
 from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
 from rosetta.agent.splunk_gateway import search as splunk_search
 from rosetta.agent.splunk_tool import (
+    MAX_ROWS,
+    SITE_FULL_LINES,
     SiteOffer,
     SplunkObservation,
     SplunkOffer,
     audit_name,
-    offers_from_listing,
+    read_listing,
     shown_target,
 )
 from rosetta.agent.sse import (
@@ -1238,21 +1240,31 @@ async def _start_gitlab_schemas(gateway: GitLabGateway) -> dict | None:
         return None
 
 
+# Site templates not offered that the start-up line names, with the check each failed.
+NOT_OFFERED_NAMED: Final = 20
+
+
 async def _start_splunk_offers(gateway: SplunkGateway) -> tuple[SplunkOffer, ...] | None:
     """The templates the gateway lists for the agent, the SMF ones and the site templates its
     operator marked (ADR-0017 S13), None when they could not be read (the catalogue then fails
     closed until restart; the agent still starts). When the gateway lists a site template, one
-    line counts those offered and those this agent cannot represent, which are not offered."""
+    line counts those offered and those not, and names each of the latter with the failed check (the
+    first NOT_OFFERED_NAMED). Above SITE_FULL_LINES site templates it also says when the agent asks
+    for fewer rows than the gateway allows; below, validate alone does."""
     try:
         listing = await gateway.listing()
     except SplunkToolError as exc:
         log.warning(json_log("lifespan", "tool_research_splunk", error=exc.code))
         return None
-    offers, refused = offers_from_listing(listing)
+    listed = read_listing(listing, settings.tool_research_max_splunk_templates)
+    offers, refused, lowered = listed.offers, listed.not_offered, listed.rows_lowered
     sites = sum(isinstance(offer, SiteOffer) for offer in offers)
+    lowered = lowered if sites > SITE_FULL_LINES else ()
     if sites or refused:
-        (log.warning if refused else log.info)(json_log(
-            "lifespan", "tool_research_splunk_site_templates", offered=sites, not_offered=refused))
+        (log.warning if refused or lowered else log.info)(json_log(
+            "lifespan", "tool_research_splunk_site_templates", offered=sites, not_offered=len(refused),
+            **({"failed_checks": dict(refused[:NOT_OFFERED_NAMED])} if refused else {}),
+            **({"rows_lowered_to": MAX_ROWS, "rows_lowered_for": len(lowered)} if lowered else {})))
     return offers
 
 

@@ -2888,6 +2888,45 @@ def site_splunking(tools, monkeypatch, tmp_path, caplog):
     return tools
 
 
+def test_the_start_up_line_names_each_template_the_agent_leaves_out_and_the_check_it_failed(caplog):
+    """Kills: a template that disappears for the agent with only a count to find it by; a value of it in the
+    line; a row limit the agent lowers without a word, or a new warning for a site with the number it had."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from tests.test_answer_tools import _entry
+
+    listing = {"good": _entry(), "wide": _entry(props={"sev": {"type": "string", "enum": [f"PLANTED{i}" for i in range(65)]}}),
+               "more": _entry()}
+    listing["good"]["inputSchema"]["properties"]["rows"]["maximum"] = 500
+
+    class Gateway:
+        def __init__(self, listed):
+            self.listed = listed
+
+        async def listing(self):
+            return self.listed
+
+    twelve = {f"t{i:02d}": _entry() for i in range(11)} | {"good": listing["good"]}
+    lines = []
+    app_mod.log.addHandler(caplog.handler)  # the agent's logger does not propagate
+    try:
+        with pytest.MonkeyPatch.context() as patch, caplog.at_level("INFO", logger=app_mod.log.name):
+            for most, listed in ((1, listing), (12, twelve), (13, {**twelve, "t12": _entry()})):
+                patch.setattr(app_mod, "settings", SimpleNamespace(tool_research_max_splunk_templates=most), raising=False)
+                asyncio.run(app_mod._start_splunk_offers(Gateway(listed)))  # type: ignore[arg-type]
+                line = json.loads(caplog.records[-1].getMessage())
+                assert line.pop("action") == "tool_research_splunk_site_templates"
+                lines.append((caplog.records[-1].levelname, {k: v for k, v in line.items() if k != "request_id"}))
+    finally:
+        app_mod.log.removeHandler(caplog.handler)
+    assert lines == [
+        ("WARNING", {"offered": 1, "not_offered": 2, "failed_checks": {
+            "wide": "parameter sev: more than 64 values", "more": "past the agent's number of 1"}}),
+        ("INFO", {"offered": 12, "not_offered": 0}),
+        ("WARNING", {"offered": 13, "not_offered": 0, "rows_lowered_to": 200, "rows_lowered_for": 1})]
+
+
 def test_a_site_template_search_reaches_splunk_as_rendered_and_lines_name_only_its_template_and_window(
         site_splunking, caplog):
     """ADR-0017 S13: the planner names a marked template, its typed parameters and a window through
