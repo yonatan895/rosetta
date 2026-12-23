@@ -3661,8 +3661,9 @@ def test_the_bastion_rules_version_is_the_packages(tree):
 def test_the_launcher_wait_bound_is_the_ingest_jobs_deadline():
     text = (REPO / "scripts" / "airgap" / "common.sh").read_text()
     job = (REPO / "charts" / "rosetta" / "templates" / "ingest-job.yaml").read_text()
-    deadline = re.search(r"^INGEST_JOB_DEADLINE_S=(\d+)$", text, re.MULTILINE).group(1)
-    assert re.search(rf"^\s*activeDeadlineSeconds: {deadline}$", job, re.MULTILINE)
+    # ingest.job_deadline_s of limits.yaml sets both; without it each has its own default.
+    deadline = re.search(r"^INGEST_JOB_DEADLINE_S=\$\{INGEST_JOB_DEADLINE_S:-(\d+)\}$", text, re.MULTILINE).group(1)
+    assert f'(dig "INGEST_JOB_DEADLINE_S" {deadline} $limits)' in job
 
 
 def test_unbound_alias_refuses_before_any_mutation(tree, qdrant):
@@ -4202,16 +4203,23 @@ def test_splunk_gateway_bearer_deploy_checks_secrets_renders_and_waits(tree):
     _assert_bearer_never_shown(tree, r)
 
 
-def test_a_gateway_that_is_not_ready_fails_after_the_docs_platform_is_complete(tree):
+@pytest.mark.parametrize(("limits_file", "wait"), [("", 330), ("deploy:\n  rollout_wait_s: 900\n", 900)])
+def test_a_gateway_that_is_not_ready_fails_after_the_docs_platform_is_complete(tree, limits_file, wait):
     """A first enable may crash-loop until the site config is right: the docs
     Pipe and prompts are installed first, then the gateway wait fails the
-    deploy with a fixed message that names the off switch."""
-    r = _splunk_deploy(tree, ("ROLLOUT_FAIL_TARGET", "deploy/rag-splunk-gateway"))
+    deploy with a fixed message that names the off switch. deploy.rollout_wait_s of
+    limits.yaml is the least time of this and of every other wait."""
+    own = ()
+    if limits_file:
+        (tree[0] / "limits.yaml").write_text(limits_file, encoding="utf-8")
+        own = (("LIMITS_FILE", "limits.yaml"),)
+    r = _splunk_deploy(tree, ("ROLLOUT_FAIL_TARGET", "deploy/rag-splunk-gateway"), *own)
     assert r.returncode != 0
-    assert "Splunk gateway rag-splunk-gateway is not Ready within 330s" in r.stderr
+    assert f"Splunk gateway rag-splunk-gateway is not Ready within {wait}s" in r.stderr
+    assert ("deploy/rag-agent\n--timeout=" + ("900s" if own else "300s")) in _helm_log(tree)
     assert "SPLUNK_GATEWAY_ENABLED=false" in r.stderr
     log = _helm_log(tree)
-    gateway_wait = log.index("deploy/rag-splunk-gateway\n--timeout=330s")
+    gateway_wait = log.index(f"deploy/rag-splunk-gateway\n--timeout={wait}s")
     assert log.index("/opt/rosetta/openwebui/provision_pipe.py") < gateway_wait
     assert log.index("/opt/rosetta/openwebui/provision_prompts.py") < gateway_wait
     _assert_bearer_never_shown(tree, r)

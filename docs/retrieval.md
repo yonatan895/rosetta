@@ -656,7 +656,8 @@ Anything else raises fail-closed. Rerank input passages are `product/version/doc
 a type-distinct body template (`Table:`/`Syntax:` label line for table/syntax
 bodies; message/narrative keep the bare prose shape), then text
 (not raw chunk text), and the query is the operator's question. Passages
-cap at `RERANK_PASSAGE_MAX_CHARS` (3000 chars, header-first: header, title,
+cap at `RERANK_PASSAGE_MAX_CHARS` (3000 chars, `rerank.passage_chars` of
+[limits.yaml](deploy.md#limits-file); header-first: header, title,
 heading, and template label stay whole, the body tail is cut). Measured with
 the bge-reranker-v2-m3 tokenizer over 226,917 real-corpus passages:
 worst case 1.18 chars/token, and 31 passages overflow a 2048-token

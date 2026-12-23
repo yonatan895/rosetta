@@ -14,6 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
+from rosetta import limits
 from rosetta.agent.tokenizer import estimate_tokens
 from rosetta.config import Settings
 from rosetta.regexes import DOCNO_RE, MEMBER_RE, MSG_RE
@@ -30,7 +31,7 @@ if TYPE_CHECKING:
 # Message share of the prompt tokens left after fixed content; the rest is for excerpts.
 MESSAGE_WINDOW_SHARE = 0.5
 # Identifiers appended to the derived retrieval query, across all families.
-MAX_DERIVED_IDENTIFIERS = 12
+MAX_DERIVED_IDENTIFIERS = limits.held("search.message_identifiers", 12)
 # A prose line: at least this many tokens, this fraction plain words, not mostly capitals.
 PROSE_MIN_TOKENS = 3
 PROSE_WORD_FRACTION = 0.7

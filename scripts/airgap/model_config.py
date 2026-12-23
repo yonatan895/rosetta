@@ -18,10 +18,11 @@ from fractions import Fraction
 from urllib.parse import urlsplit
 
 try:
-    from scripts.airgap import tunables
+    from scripts.airgap import limits_file, tunables
 except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+    import limits_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
 
 REASONING_INTEGER_FIELDS = {
@@ -1304,7 +1305,8 @@ def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
     if not parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
         return
     for unwired in _ZOS_UNWIRED_BOUND_KEYS:
-        if values.get(unwired, "") != "":
+        # limits.yaml sets the two byte caps together (zos.max_read_bytes).
+        if values.get(unwired, "") != "" and unwired not in limits_file.from_file(values):
             raise ValueError(
                 f"ZOS_READ_ENABLED=true refused: {unwired} is not wired to the rendered pods "
                 f"(rag-mcp-ftp and rag-agent keep fixed {ZOS_BRIDGE_MAX_BYTES_DEFAULT}-byte / "
@@ -1455,11 +1457,10 @@ def smf_not_offered(values: Mapping[str, str]) -> str | None:
 # The operator's own Splunk templates offered to the agent (docs/team-tools.md#splunk-agent-templates).
 # What each may hold and how many there may be is the gateway's own rule, run here (_splunk_backend). A
 # planning prompt shows SPLUNK_TEMPLATES_WHOLE of them whole; one that does not hold that shows fewer, below
-# SPLUNK_TEMPLATES_LEAST_WHOLE the others by name only, down to names alone before one is left out; the agent asks for SPLUNK_AGENT_MAX_ROWS
-# rows at most. The lines are built here as the agent writes them (agent/splunk_tool.py, held equal by a test).
+# SPLUNK_TEMPLATES_LEAST_WHOLE the others by name only, down to names alone before one is left out; the agent asks for
+# splunk.max_rows of limits.yaml at most. The lines are built here as the agent writes them (agent/splunk_tool.py, held equal by a test).
 SPLUNK_TEMPLATES_WHOLE = 12
 SPLUNK_TEMPLATES_LEAST_WHOLE = 4
-SPLUNK_AGENT_MAX_ROWS = 200
 # This host has no tokenizer, so a size is two numbers. Characters a token, (fewest, most), counted with the
 # tokenizers of Qwen3 and Gemma: value lists from 1.0 (numbers) and 1.2 (codes such as S0C4 or DB2P01) to 7.5
 # (long words); other text from 2.7 (short lines) to 5.4 (sentences). And the tokens the rest of a planning
@@ -1516,7 +1517,7 @@ def _marked_templates(values: Mapping[str, str]) -> tuple[int, int, tuple[int, i
     backend = _splunk_backend(values, _site_text("SPLUNK_GATEWAY_CONFIG_FILE",
                                                  values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))
     marked = [template for template in backend.templates if template.offer_to_agent]
-    lines = [(_template_lines(template, min(backend.max_rows, SPLUNK_AGENT_MAX_ROWS)),
+    lines = [(_template_lines(template, min(backend.max_rows, int(limits_file.value("splunk.max_rows", values)))),
               sum(len(", ".join(param.values)) for param in template.params)) for template in marked]
 
     def taken(whole: int, short: int) -> tuple[int, int, int]:
@@ -1578,6 +1579,7 @@ def splunk_templates_size(values: Mapping[str, str]) -> str | None:
     window = min(map(_model_window, planning))
     room = min(map(_splunk_room, planning)) - SPLUNK_PLANNING_REST_TOKENS[1]
     share = " to ".join(f"{100 * tokens / window:.1f}%" for tokens in (least, most))
+    asked = limits_file.value("splunk.max_rows", values)
     return (f"{marked} Splunk templates are offered to the agent (at most "
             f"{_splunk_file().agent_templates_max(values)}). They take up to {chars} characters of each planning "
             f"prompt, {least} to {most} tokens by the kind of text: {share} of the smallest window that reads them "
@@ -1589,8 +1591,8 @@ def splunk_templates_size(values: Mapping[str, str]) -> str | None:
             + (" " if most <= room else ". ")
             + "After adding templates, run the tool "
             "qualification again for each model and ask one question for each new template"
-            + (f". The agent asks for at most {SPLUNK_AGENT_MAX_ROWS} rows of each, fewer than the gateway's max_rows "
-               f"({rows}) allows" if rows > SPLUNK_AGENT_MAX_ROWS else ""))
+            + (f". The agent asks for at most {asked} rows of each, fewer than the gateway's max_rows "
+               f"({rows}) allows" if rows > asked else ""))
 
 
 TOOL_RESEARCH_SPLUNK_PACED_KEY = "TOOL_RESEARCH_SPLUNK_PACED_CHECK"
@@ -1971,8 +1973,10 @@ def require_research_mode_starts(values: Mapping[str, str]) -> None:
     stage = float(held["research_stage_budget_s"])
     rerank_numbers = (float(held["rerank_timeout_s"]), int(held["rerank_candidates"]), int(held["rerank_batch_size"]))
     rerank = lenient_bool(values.get("RERANK_ENABLED", ""))
-    if not research_mode_starts(deadline, stage, rerank, *rerank_numbers):
-        overrun = research_search_overrun_s(rerank, *rerank_numbers)
+    # What search.qdrant_timeout_s of limits.yaml adds to the release's.
+    longer = float(limits_file.value("search.qdrant_timeout_s", values)) - RESEARCH_SEARCH_TIMEOUTS_S["qdrant_timeout_s"]
+    if not research_mode_starts(deadline, stage + longer, rerank, *rerank_numbers):
+        overrun = research_search_overrun_s(rerank, *rerank_numbers) + longer
         # With ROUTE_TIMEOUT_S set, a sum that no whole-second deadline below the route can
         # clear names the route instead; unset keeps the text below byte for byte.
         lowest = math.floor(stage + overrun) + 1
@@ -2557,6 +2561,7 @@ def require_every_model_starts(values: Mapping[str, str]) -> None:
             if name not in disabled:
                 require_answer_window(own)
             require_splunk_templates_fit(own)
+            limits_file.require_limits_fit(own)
         except ValueError as exc:
             raise ValueError(f"models.{name}: {exc}") from None
 
@@ -2598,6 +2603,8 @@ def main(argv: list[str] | None = None) -> int:
         require_chat_compact_fits(os.environ)
         require_answer_window(os.environ)
         require_splunk_templates_fit(os.environ)
+        # The rules of limits.yaml between its limits and the keys above.
+        limits_file.require_limits_fit(os.environ)
         require_every_model_starts(os.environ)
         qdrant_sizing(os.environ)
         ingest_resources(os.environ)
@@ -2609,6 +2616,9 @@ def main(argv: list[str] | None = None) -> int:
         for said in disabled_window_warnings(os.environ):
             print(f"    WARNING: {said}")
         if (said := splunk_templates_size(os.environ)) is not None:
+            print(f"    Notice: {said}")
+        for said in dict.fromkeys(said for own in (os.environ, *(values for _, values in other_model_values(os.environ)))
+                                  for said in limits_file.notices(own)):
             print(f"    Notice: {said}")
     except ValueError as exc:
         print(f"FAIL: {exc}", file=sys.stderr)

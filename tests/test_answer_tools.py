@@ -336,10 +336,10 @@ def test_an_empty_start_catalogue_names_its_one_reason(tools, kwargs, catalogue,
 
 
 def test_ceilings_are_constants_and_settings_can_only_lower_them():
-    assert answer_tools.MAX_PLANNING_CALLS == 12
-    assert answer_tools.MAX_SOURCE_CALLS == 12
-    # z/OS up to 6, Splunk up to 4 and GitLab up to 6, together at most 12.
-    assert dict(answer_tools.SOURCE_CALL_CEILINGS) == {"zos": 6, "splunk": 4, "gitlab": 6}
+    assert answer_tools.MAX_PLANNING_CALLS == 30
+    assert answer_tools.MAX_SOURCE_CALLS == 30
+    # z/OS up to 20, Splunk up to 8 and GitLab up to 12, together at most 30.
+    assert dict(answer_tools.SOURCE_CALL_CEILINGS) == {"zos": 20, "splunk": 8, "gitlab": 12}
     # The ordinary read path keeps its own two reads per request (ADR-0003 decision 7).
     assert live_state.MAX_TOOL_CALLS == 2
     assert answer_tools.MAX_MANUALS_SEARCHES == 4
@@ -356,12 +356,13 @@ def test_ceilings_are_constants_and_settings_can_only_lower_them():
     assert defaults.tool_research_enabled is False and defaults.tool_research_tools == ""
     assert (defaults.tool_research_max_steps, defaults.tool_research_max_zos_calls) == (6, 2)
     assert (defaults.tool_research_max_searches, defaults.tool_research_max_splunk_calls) == (2, 2)
-    assert defaults.tool_research_max_gitlab_calls == 2
-    for field, over in (("tool_research_max_steps", 13), ("tool_research_max_zos_calls", 7),
+    assert (defaults.tool_research_max_gitlab_calls, defaults.tool_research_max_source_calls) == (2, 12)
+    for field, over in (("tool_research_max_steps", 31), ("tool_research_max_zos_calls", 21),
+                        ("tool_research_max_source_calls", 31), ("tool_research_max_source_calls", 0),
                         ("tool_research_max_steps", 0), ("tool_research_max_zos_calls", 0),
                         ("tool_research_max_searches", 5), ("tool_research_max_searches", 0),
-                        ("tool_research_max_splunk_calls", 5), ("tool_research_max_splunk_calls", 0),
-                        ("tool_research_max_gitlab_calls", 7), ("tool_research_max_gitlab_calls", 0)):
+                        ("tool_research_max_splunk_calls", 9), ("tool_research_max_splunk_calls", 0),
+                        ("tool_research_max_gitlab_calls", 13), ("tool_research_max_gitlab_calls", 0)):
         with pytest.raises(ValidationError):
             Settings(_env_file=None, **{field: over})
 
@@ -411,13 +412,14 @@ async def test_a_refused_or_failed_call_counts_and_the_loop_may_continue():
 
 async def test_the_planning_call_ceiling_holds_even_if_every_source_ceiling_were_higher(monkeypatch):
     monkeypatch.setattr(answer_tools, "SOURCE_CALL_CEILINGS", {"zos": 99})
+    monkeypatch.setattr(answer_tools, "ZOS_READS_MAX", 99)
     names = _names()
     model, reads = ScriptedModel(lambda: next(names)), Reads()
     ledger = await _run(model, reads, settings=_settings().model_copy(
         update={"tool_research_max_zos_calls": 99, "tool_research_max_steps": 12}))
-    # Each read takes a planning call, so twelve reads also spend the twelve steps, and the step
-    # limit is checked first.
-    assert len(reads.calls) == answer_tools.MAX_SOURCE_CALLS == 12
+    # Each read takes a planning call, so twelve reads, the default total, also spend the twelve
+    # steps, and the step limit is checked first.
+    assert len(reads.calls) == 12
     assert ledger.stop_reason == "step_limit" and len(model.calls) == 12
     # With step 0's read the total is reached one planning call earlier and leaves nothing to
     # offer: the stop is the total's, and no twelfth planning call is made.
@@ -426,12 +428,45 @@ async def test_the_planning_call_ceiling_holds_even_if_every_source_ceiling_were
     ledger = await _run(model, reads, step0=_obs("SYS1.PARMLIB(IEASYS00)"), settings=_settings().model_copy(
         update={"tool_research_max_zos_calls": 99, "tool_research_max_steps": 12}))
     assert (len(reads.calls), ledger.stop_reason, len(model.calls)) == (11, "source_call_limit", 11)
-    monkeypatch.setattr(answer_tools, "MAX_SOURCE_CALLS", 99)
+    # Whatever a Setting says, thirty planning calls and thirty reads are the most.
     names = _names()
     model, reads = ScriptedModel(lambda: next(names)), Reads()
-    ledger = await _run(model, reads, settings=_settings().model_copy(
-        update={"tool_research_max_zos_calls": 99, "tool_research_max_steps": 99}))
-    assert (ledger.stop_reason, len(model.calls), len(reads.calls)) == ("step_limit", 12, 12)
+    ledger = await _run(model, reads, settings=_settings().model_copy(update={
+        "tool_research_max_zos_calls": 99, "tool_research_max_steps": 99, "tool_research_max_source_calls": 99}))
+    assert (ledger.stop_reason, len(model.calls), len(reads.calls)) == ("step_limit", 30, 30)
+
+
+async def test_thirty_reads_end_inside_the_stage_budget_and_the_answer_reserve(monkeypatch):
+    """At the highest ceilings the time still decides: a turn whose steps are quick makes them all, one
+    whose steps are slow ends with the budget, and one short of time leaves the answer its reserve."""
+    monkeypatch.setattr(answer_tools, "SOURCE_CALL_CEILINGS", {"zos": 99})
+    monkeypatch.setattr(answer_tools, "ZOS_READS_MAX", 99)
+    settings = _settings(tool_research_stage_budget_s=300.0, tool_research_deadline_s=0.0, request_deadline_s=600.0)
+    settings = settings.model_copy(update={
+        "tool_research_max_zos_calls": 30, "tool_research_max_steps": 30, "tool_research_max_source_calls": 30})
+    reserve = settings.tool_research_answer_reserve_s
+
+    async def turn(plan_s: float, read_s: float, deadline: float) -> tuple[str, int, float]:
+        now, names = [0.0], _names()
+
+        def plan() -> str:
+            now[0] += plan_s
+            return next(names)
+
+        async def read() -> None:
+            now[0] += read_s
+
+        reads = Reads(wait=read)
+        ledger = await _run(ScriptedModel(plan), reads, settings=settings, clock=lambda: now[0],
+                            deadline_left=lambda: deadline - now[0])
+        return ledger.stop_reason, len(reads.calls), now[0]
+
+    assert await turn(6.0, 3.0, 600.0) == ("step_limit", 30, 270.0)
+    assert await turn(10.0, 5.0, 600.0) == ("stage_budget", 20, 300.0)
+    # The twelfth planning call began before the reserve, and its read is not made. This model's clock
+    # runs over; a real call is cut there (test_no_step_is_awaited_into_the_answer_reserve).
+    stop, made, ended = await turn(10.0, 5.0, 400.0)
+    assert (stop, made) == ("stage_budget", 11) and 400.0 - (ended - 10.0) >= reserve
 
 
 async def test_at_the_defaults_the_stage_keeps_the_limits_it_had_before_the_ceilings_were_raised():
@@ -706,6 +741,19 @@ def test_the_planning_prompt_reads_searched_texts_catalogue_ledger_and_fixed_hea
     assert len(head) < answer_tools.PLAN_OBSERVATION_CHARS + 200
     assert live_state.ZOS_PROMPT_CUT_MARKER in head
     assert user.count(live_state.OBS_BEGIN_PREFIX) == 1  # only a read that brought text
+
+
+def test_the_planner_sees_as_much_of_a_read_as_the_site_sets(monkeypatch):
+    """reads.planner_chars of limits.yaml, through the stage: the last line that fits, and no more."""
+    member = "".join(f"LINE{i:04d}=VALUE\n" for i in range(2000))  # 15 characters a line
+    shown = {}
+    for most in (answer_tools.PLAN_OBSERVATION_CHARS, 12_000):
+        monkeypatch.setattr(answer_tools, "PLAN_OBSERVATION_CHARS", most)
+        model = ScriptedModel(_ask("SYS1.PARMLIB(IEASYS00)"), '{"done": true}')
+        asyncio.run(_run(model, Reads({"SYS1.PARMLIB(IEASYS00)": _obs("SYS1.PARMLIB(IEASYS00)", member)}),
+                         settings=_settings(llm_max_model_len=262_144)))
+        shown[most] = model.calls[-1]["messages"][1].content.count("=VALUE\n")
+    assert 255 <= shown[4000] <= 266 and 790 <= shown[12_000] <= 800
 
 
 def test_untrusted_text_cannot_close_or_forge_a_planning_prompt_frame():
@@ -1180,6 +1228,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
     assert imported == {
         "__future__", "asyncio", "contextvars", "functools", "json", "logging", "re", "time", "collections.abc",
         "dataclasses", "types", "typing", "opentelemetry", "opentelemetry.trace",
+        "rosetta",   # limits, the table of limits.yaml
         "rosetta.agent.answer", "rosetta.agent.answer_research",
         "rosetta.agent.answer_core", "rosetta.agent.core_ports",
         "rosetta.agent.live_state", "rosetta.agent.prompt_frames",
@@ -1655,11 +1704,11 @@ async def test_searches_and_source_calls_are_counted_apart(monkeypatch):
     monkeypatch.setattr(answer_tools, "SOURCE_CALL_CEILINGS", {"zos": 99})
     monkeypatch.setattr(answer_tools, "MAX_PLANNING_CALLS", 99)
     replies = [_search_ask("first follow-up"), _ask("SYS1.DATA.N1"), _search_ask("second follow-up"),
-               *(_ask(f"SYS1.DATA.N{index}") for index in range(2, 14))]
+               *(_ask(f"SYS1.DATA.N{index}") for index in range(2, 32))]
     model, searches, reads = ScriptedModel(*replies), Searches(), Reads()
     ledger = await _run_search(model, searches, reads, settings=_search_settings().model_copy(
         update={"tool_research_max_zos_calls": 99, "tool_research_max_steps": 99}))
-    assert (len(searches.calls), len(reads.calls)) == (2, answer_tools.MAX_SOURCE_CALLS)
+    assert (len(searches.calls), len(reads.calls)) == (2, 12)
     assert (ledger.stop_reason, ledger.steps) == ("source_call_limit", 14)
 
 

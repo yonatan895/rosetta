@@ -55,6 +55,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 from starlette.routing import BaseRoute
 
+from rosetta import limits
 from rosetta.agent import caller_key, chat_compact, state_of_play, turn_record, where_used
 from rosetta.agent.admission import (
     AdmissionController,
@@ -1816,6 +1817,8 @@ async def lifespan(_app: FastAPI):
     log.info(json_log("lifespan", "settings_away_from_default", settings=settings.away_from_default(),
                       settings_digest=settings_digest,
                       digest_settings=answer_settings_away_from_default(settings)))
+    if changed := limits.startup_line("agent", os.environ):
+        log.info(changed)
     # Refuses to start on a model whose settings do not fit together.
     extra = other_model_settings(settings)
     served = [settings, *(model_settings for _, model_settings in extra.values())]

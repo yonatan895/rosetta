@@ -3740,3 +3740,40 @@ the jobs need. Start with [the guide](runbooks/gitlab-pipeline.md): what you see
 Then run `python3 -I scripts/gap_codeowners.py refresh` and commit: `scripts/gitlab_setup.sh` is now a protected file.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 limits.yaml for limits without a key
+
+Some limits were constants of the release, so a site that reached one had to wait for the next release.
+
+- **Off until you write it.** One optional file, `limits.yaml` beside `airgap.env`, named by the new key `LIMITS_FILE`.
+  Without it, and for every limit it leaves out, nothing changes.
+- Copy `limits.yaml.example`, take the comment sign away from what you change, set `LIMITS_FILE=limits.yaml`, run
+  `airgap:validate` and `airgap:deploy`. [The table](deploy.md#limits-file) says for each limit what it is, its default
+  and range, what a user notices when it is reached, and which pods restart.
+- A wrong name, type or value, and a contradiction with another setting, are refused before anything is deployed, with
+  the line.
+- With the key set, the host's Python needs PyYAML.
+- To go back, take the limit out of the file, or remove the key and move the file away, and deploy. The one exception is
+  `openobserve.storage_size`: a volume that has grown never shrinks, so keep that line.
+- Longer lists of names and pages in the summary of a long chat (`chat.kept_names_chars`, `chat.kept_citations`) take only
+  room that is free in the prompt; `airgap:validate` says when CHAT_COMPACT_AT_TOKENS leaves too little.
+- `chat.message_max_chars` also sets the largest request that the proxy in front of Open WebUI takes, and
+  `deploy.rollout_wait_s` also how long Kubernetes lets a workload stand still before it calls it failed.
+- What it holds: how much of a live read, a manual excerpt, a chat message or a long chat the model sees; rows, bytes and
+  templates of Splunk; bytes of GitLab files, z/OS members and job logs; how long an ingest, its Job and the deploy
+  commands wait; the size and memory of OpenObserve; the part of requests that is traced. The two counts of refused z/OS
+  names can only be lowered.
+- For the GitLab fork: `scripts/airgap/limits_file.py` and `src/rosetta/limits.py` run on the bastion, so they are on the
+  protected list (`python3 -I scripts/gap_codeowners.py refresh` after the import). A `limits.yaml` is ignored by git.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 More live reads in one answer
+
+- The highest values of four keys go up and no default changes: `TOOL_RESEARCH_MAX_STEPS` to 30, `TOOL_RESEARCH_MAX_ZOS_CALLS`
+  to 20, `TOOL_RESEARCH_MAX_SPLUNK_CALLS` to 8, `TOOL_RESEARCH_MAX_GITLAB_CALLS` to 12.
+- New key `TOOL_RESEARCH_MAX_SOURCE_CALLS` (1 to 30, default 12): the reads of z/OS, Splunk and GitLab together, a fixed 12 so
+  far. For long investigations raise it together with the source's own key, the steps and
+  `TOOL_RESEARCH_STAGE_BUDGET_S`; `airgap:validate` says which of them still holds an answer back.
+- `INGEST_SWAP_INDEX_WAIT_S` now takes up to 172800 seconds. It must stay below the deadline of the ingest Job, 86400 seconds
+  unless `ingest.job_deadline_s` of `limits.yaml` says more.

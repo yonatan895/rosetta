@@ -45,6 +45,8 @@ REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
         (None, 'eval of the shell assignments scripts/airgap/map_values.py prints (reached)'),
     ('scripts/airgap/common.sh', '$_models'):
         (None, 'eval of the quoted assignments scripts/airgap/models_file.py prints (reached)'),
+    ('scripts/airgap/common.sh', '$_limits'):
+        (None, 'eval of the quoted assignments scripts/airgap/limits_file.py prints (reached)'),
     ('scripts/airgap/common.sh', '$KC'): (None, 'oc or kubectl, as kc() selects'),
     ('scripts/airgap/image_identity.sh', '$KC'): (None, 'oc or kubectl, as kc() selects'),
     ('scripts/devkit/install.sh', '$KC'): (None, 'oc or kubectl, as kc() selects'),
@@ -54,6 +56,8 @@ REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
         (None, 'the task binary it just unpacked and checked against scripts/tools/task-pin.txt'),
     ('scripts/airgap/models_file.py', 'import yaml'):
         (None, "the host's installed PyYAML, under python3 -I; only its event parser reads the operator's file"),
+    ('scripts/airgap/limits_file.py', 'import yaml'):
+        (None, "the host's installed PyYAML, under python3 -I; models_file.py's event parser reads the operator's file"),
     ('src/rosetta/site_map.py', 'import yaml'):
         (None, "the host's installed PyYAML, under python3 -I; only its event and node parser reads the site's file"),
     ('charts/rosetta/files/openwebui/docs_pipe.py', 'import httpx'):
@@ -623,7 +627,8 @@ class _Derivation:
         self.labels.pop()
 
     def python_tree(self, tree: ast.AST, label: str, here: str) -> None:
-        for node in ast.walk(tree):
+        # Paths before imports: a directory the program appends to sys.path is one of its paths.
+        for node in sorted(ast.walk(tree), key=lambda item: isinstance(item, (ast.Import, ast.ImportFrom))):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     self.module(alias.name, (), label, here)

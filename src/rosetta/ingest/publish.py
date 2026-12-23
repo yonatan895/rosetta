@@ -18,6 +18,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from rosetta import limits
 from rosetta.config import Settings, StagingSettings
 from rosetta.ingest.build import (
     BUILD_SCHEMA,
@@ -112,7 +113,7 @@ OPTIMIZERS_UNSET = "auto"
 # Seconds a run waits, after it restored a staging's optimizers, for every peer it reads to
 # report the collection green; the run then fails with INDEX_BUILD_UNFINISHED and the rerun,
 # which finds the build going on in the server, waits again.
-INDEX_BUILD_WAIT_S = 7200.0
+INDEX_BUILD_WAIT_S = limits.held("ingest.index_build_wait_s", 7200.0)
 INDEX_BUILD_LOG_S = 60.0  # one "waiting" line per this many seconds of the wait
 # Fixed text, no upstream detail.
 INDEX_BUILD_UNFINISHED = (

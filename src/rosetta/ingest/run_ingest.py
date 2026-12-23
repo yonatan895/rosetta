@@ -44,6 +44,7 @@ from opentelemetry.trace import Status, StatusCode
 from qdrant_client import models
 from qdrant_client.http.exceptions import UnexpectedResponse
 
+from rosetta import limits
 from rosetta.config import (
     Settings,
     StagingSettings,
@@ -3899,6 +3900,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     configure_logging(args.log_level)
+    if changed := limits.startup_line("ingest", os.environ):
+        log.info(changed)
     return run(
         args.src,
         args.progress,

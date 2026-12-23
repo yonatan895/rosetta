@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from opentelemetry import trace
 
+from rosetta import limits
 from rosetta.agent.prompt_frames import (
     ZOS,
     observation_begin,
@@ -99,7 +100,7 @@ LIVE_CAP_MARKER = "\n[... truncated: live byte cap ...]"
 _BRIDGE_TAILS = (TRUNCATION_SUFFIX + "\n" + OBS_END_MARKER, "\n" + OBS_END_MARKER, OBS_END_MARKER)
 
 # Observation's share of the remaining window; a large member is cut (`truncated`), never fatal.
-ZOS_WINDOW_SHARE = 0.25
+ZOS_WINDOW_SHARE = limits.held("reads.window_share", 0.25)
 ZOS_PROMPT_CUT_MARKER = "[... z/OS observation cut to fit the model window ...]"
 
 SYSTEM_PROMPT_ZOS_EXTENSION = (

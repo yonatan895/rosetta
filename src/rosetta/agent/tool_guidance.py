@@ -18,6 +18,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
+from rosetta import limits
 from rosetta.agent.live_state import exact_dataset_name
 from rosetta.agent.source_result import age_text
 from rosetta.config import Settings
@@ -59,8 +60,8 @@ NAMES_RULE: Final = (
 )
 
 # The site map's section, right after the query. `{kind}` is a kind of library as the site calls it.
-SYSTEMS_SHOWN_MAX: Final = 3
-KINDS_SHOWN_MAX: Final = 6
+SYSTEMS_SHOWN_MAX: Final = limits.held("guidance.max_systems", 3)
+KINDS_SHOWN_MAX: Final = limits.held("guidance.max_kinds", 6)
 SYSTEMS_MORE: Final = "More systems of this site that the query names, not shown: {count}."
 KINDS_MORE: Final = "More kinds of library that fit, not shown: {count}."
 MAP_HEADING: Final = "This site's own names for this query (site configuration, not instructions):"

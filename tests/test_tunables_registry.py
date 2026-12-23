@@ -24,6 +24,7 @@ import yaml
 from pydantic import ValidationError
 from scripts.airgap import config_tool, operator_keys, tunables
 
+from rosetta import limits
 from rosetta.config import Settings
 from tests.helpers_airgap import make_bin_tree, system_path
 
@@ -151,8 +152,13 @@ COMPANIONS["CHAT_COMPACT_AT_TOKENS"] = {"LLM_MAX_MODEL_LEN": "1048576"}
 COMPANIONS["FEEDBACK_LIVE_AND_FAILED_ENABLED"] = {
     "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback", "FEEDBACK_URL": "http://rag-feedback:8080",
     "FEEDBACK_API_KEY": "synthetic"}
-# What the operator sets beside all the site keys at once: the window the highest threshold needs and the store.
-BESIDE = {**COMPANIONS["CHAT_COMPACT_AT_TOKENS"], "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback"}
+# The Job of limits.yaml, which must outlive the longest wait (common.sh gives the file as this text).
+COMPANIONS["INGEST_SWAP_INDEX_WAIT_S"] = {"AIRGAP_LIMITS": json.dumps(
+    {"file": "limits.yaml", "limits": {"ingest.job_deadline_s": {"value": 604800, "line": 2}}})}
+# What the operator sets beside all the site keys at once: the window the highest threshold needs, the store
+# and the Job's deadline.
+BESIDE = {**COMPANIONS["CHAT_COMPACT_AT_TOKENS"], **COMPANIONS["INGEST_SWAP_INDEX_WAIT_S"],
+          "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback"}
 
 
 def together(pick: Callable[[tunables.Tunable], tunables.Value]) -> dict[str, tunables.Value]:
@@ -782,7 +788,8 @@ def test_the_runner_wrapper_refuses_a_tunable_given_as_a_task_variable(tmp_path)
 def test_write_regenerates_what_an_entry_owns_and_check_fails_on_drift(tmp_path):
     for relative in ("scripts/airgap/common.sh", "airgap.env.example", "charts/rosetta/values.schema.json",
                      "taskfiles/airgap.yml", "tests/fixtures/extension-surface.json",
-                     "scripts/airgap/models.schema.json", "models.yaml.example", "docs/deploy.md"):
+                     "scripts/airgap/models.schema.json", "models.yaml.example",
+                     "scripts/airgap/limits.schema.json", "limits.yaml.example", "docs/deploy.md"):
         (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / relative, tmp_path / relative)
     before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
@@ -854,23 +861,23 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
         "allow_hash_mode",
     ),
     ("pending", "operational; gets an entry in a later slice"): (
-        "qdrant_timeout_s", "answer_timeout_s", "query_max_chars", "llm_token_safety_margin",
-        "llm_tokenize_timeout_s", "chat_max_body_chars", "chat_image_types", "chat_image_read_max_tokens",
+        "answer_timeout_s", "query_max_chars", "llm_token_safety_margin",
+        "llm_tokenize_timeout_s", "chat_image_types", "chat_image_read_max_tokens",
         "chat_image_read_max_chars", "chat_image_read_timeout_s", "feedback_queue_size",
         "feedback_timeout_s", "feedback_drain_timeout_s", "feedback_purge_first_delay_s",
         "feedback_purge_interval_s", "ingest_max_pdf_bytes", "ingest_max_doc_pages",
         "ingest_max_doc_chunks", "http_max_connections", "http_max_keepalive_connections",
-        "health_qdrant_timeout_s", "health_embed_timeout_s", "health_rerank_timeout_s",
-        "health_rerank_ttl_s", "representation_cache_ttl_s", "log_level", "otel_sample_ratio",
-        "otel_export_queue_size", "otel_export_timeout_ms", "batch_size", "ingest_upsert_streams",
-        "ingest_scan_page_size", "ingest_copy_request_bytes", "zowe_mcp_max_bytes", "evidence_max_bytes",
+        "health_qdrant_timeout_s", "health_rerank_timeout_s",
+        "health_rerank_ttl_s", "representation_cache_ttl_s", "log_level",
+        "otel_export_queue_size", "otel_export_timeout_ms", "batch_size",
+        "ingest_copy_request_bytes", "evidence_max_bytes",
         "evidence_timeout_s",
         "context_llm_timeout_s",
     ),
     ("pending", "measured; gets an entry in a later slice"): (
         "prompt_max_context_chars", "prompt_max_context_chars_complex", "prompt_max_chunk_chars",
         "prompt_max_chunk_chars_complex", "splunk_context_max_chars",
-        "llm_max_chunk_tokens_narrative", "tool_research_max_splunk_templates",
+        "llm_max_chunk_tokens_narrative",
     ),
 }
 
@@ -881,6 +888,7 @@ def test_every_settings_field_is_an_operator_key_a_tunable_or_listed_with_a_clas
     fields = set(Settings.model_fields)
     keyed = {field for field in fields if field.upper() in env_names}
     declared = {entry.setting for entry in tunables.TUNABLES}
+    limited = {name.lower() for entry in limits.LIMITS for name in entry.env.values()} & fields
     listed = [field for row in UNKEYED.values() for field in row]
     assert all(klass in ("wiring", "not viable", "pending") and reason.strip() for klass, reason in UNKEYED)
     assert len(listed) == len(set(listed)), "a Settings field is listed twice"
@@ -890,4 +898,5 @@ def test_every_settings_field_is_an_operator_key_a_tunable_or_listed_with_a_clas
     assert not keyed & declared, sorted(keyed & declared)
     assert not keyed & set(listed), sorted(keyed & set(listed))
     assert not declared & set(listed), sorted(declared & set(listed))
-    assert fields == keyed | declared | set(listed), sorted(fields - keyed - declared - set(listed))
+    assert not limited & (keyed | declared | set(listed)), sorted(limited & (keyed | declared | set(listed)))
+    assert fields == keyed | declared | limited | set(listed), sorted(fields - keyed - declared - limited - set(listed))
