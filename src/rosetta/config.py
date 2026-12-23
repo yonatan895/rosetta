@@ -620,6 +620,10 @@ class Settings(BaseSettings):
     # shares its room for reads fairly (ADR-0017, proposed amendment of 2026-12-23;
     # agent/plan_memory.py, agent/read_parts.py). Off: every prompt, request and answer as before.
     tool_research_notes_enabled: bool = False
+    # Reads of one round of an investigation, which a message that starts with "investigate" asks for;
+    # 0: there is none, and every prompt, request and answer is as before (ADR-0017, proposed
+    # amendment of 2026-12-24; agent/investigate.py).
+    investigation_reads: int = Field(default=0, ge=0, le=30)
     # The Splunk tool (ADR-0017 D3, D4): the agent is a second caller of the Splunk gateway, at
     # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one
     # search at most this long. Both are required while splunk_search is listed; never logged.
@@ -1072,6 +1076,10 @@ class Settings(BaseSettings):
             # alone needs the evidence key's wording (ADR-0017 D1 as proposed 2026-12-16).
             raise ValueError(
                 "TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true"
+            )
+        if self.investigation_reads and not any(TOOL_RESEARCH_TOOL_SOURCES[name] != "manuals" for name in names):
+            raise ValueError(
+                "INVESTIGATION_READS above 0 requires TOOL_RESEARCH_TOOLS to name a tool of z/OS, Splunk or GitLab"
             )
         if not self.tool_research_enabled:
             return self

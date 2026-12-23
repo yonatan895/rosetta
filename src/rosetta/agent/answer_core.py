@@ -71,6 +71,8 @@ from rosetta.agent.core_ports import (
 )
 from rosetta.agent.excerpt_numbers import ExcerptNumbers, PlainNumbers, as_written
 from rosetta.agent.images import TurnImages, image_count
+from rosetta.agent.investigate import Report
+from rosetta.agent.investigation_log import in_history as without_log
 from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.tokenizer import prompt_token_upper_bound as _prompt_token_upper_bound
 from rosetta.agent.user_message import derive_retrieval_query
@@ -160,6 +162,8 @@ class AnswerCoreInput:
     earlier_readings: str = ""
     # Build the chat prompt as with auto-compact off: the endpoint refused a longer one.
     plain_chat: bool = False
+    # What answers a round of an investigation in place of a model's answer (agent/investigate.py).
+    report: Report | None = None
 
 
 class ComplexityClassifier(Protocol):
@@ -1156,6 +1160,20 @@ def _empty_output(query: str, kind: str, timings: dict[str, int], complexity: st
     )
 
 
+def _reported_output(
+    input_data: AnswerCoreInput, report: Report, query: str, kind: str, timings: dict[str, int], complexity: str
+) -> AnswerCoreOutput:
+    """The terminal of a round that ended with a report: a live answer, unverified as every one is,
+    with the manual excerpts its statements name as its only citations."""
+    ledger, cites = input_data.tool_ledger, list(dict.fromkeys(hit.cite for hit in report.cited))
+    return replace(
+        _empty_output(query, kind, timings, complexity), answer=report.text, citations=cites,
+        verification_state="unverified_draft", hits=list(report.cited), usage=report.usage,
+        parsed=ParsedAnswer(answer=report.text, citations=cites, verification_state="unverified_draft"),
+        observations=ledger.facts() if ledger else None, tool_research=ledger.summary() if ledger else None,
+        observations_only=True)
+
+
 # The fixed line a transport appends after shown answer text when the answer ended on the length
 # limit; a blank line before it. A client's copy of it in history is dropped before any prompt.
 CUT_OFF_LINE: Final = "[The answer was cut off at the length limit before it finished.]"
@@ -1198,12 +1216,17 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
     them. Its excerpt numbers go back to the form the model wrote, without the words and the list
     that code added (`as_written`): the next model may have the option off. An assistant
     message left blank, one that held nothing but the cut-off line, is left out. The section of a
-    script check becomes a short note of its findings (`script_findings.in_history`). Any other
+    script check becomes a short note of its findings (`script_findings.in_history`), and an
+    investigation's answer keeps its reads and its report without the log. Any other
     message is returned as it is."""
     kept: list[ChatMessage] = []
     for message in messages:
         content = message.content
         if message.role == "assistant":
+            if (outside := without_log(content)) != content:
+                content = outside
+                if not content.strip():
+                    continue
             if script_findings.SECTION in content:
                 content = script_findings.in_history(content)
             if CUT_OFF_LINE in content or SUMMARY_CUT_LINE in content:
@@ -1359,6 +1382,14 @@ async def execute_answer_core_stream(
     changes_code = not spl and is_code_follow_up(input_data.query, earlier, settings)
     coding = not spl and (changes_code or coding_mode_applies(mode_text, settings))
     complexity = "complex" if (spl or coding) else _query_complexity(deps, search_text)
+
+    if input_data.report is not None:
+        if on_answer is not None:
+            on_answer()
+        yield {"type": "token", "delta": input_data.report.text, "ttft_ms": None}
+        yield {"type": "final", "output": _reported_output(
+            input_data, input_data.report, search_text, kind, timings, complexity)}
+        return
 
     observed = _from_observations(input_data, settings, hits)
     if observed:

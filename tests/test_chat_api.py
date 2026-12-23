@@ -26,6 +26,7 @@ from rosetta.agent.answer_core import (
     WORD_SEARCH_ONLY_LINE,
 )
 from rosetta.agent.code_follow_up import SAME_CODE_LINE
+from rosetta.agent.investigation_texts import STEP_PROMPT, VERDICT_LINES, VERDICT_PROMPT
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit
@@ -2007,7 +2008,7 @@ def tools(zos, monkeypatch):
     answer = zos.fake_llm.chat
 
     def chat(messages, **kwargs):
-        if answer_tools.is_planning_prompt(messages[0].content):
+        if answer_tools.is_planning_prompt(messages[0].content) or messages[0].content in (STEP_PROMPT, VERDICT_PROMPT):
             zos.plans.append(messages)
             return ChatResult(content=script.pop(0), finish_reason="stop")
         return answer(messages, **kwargs)
@@ -4748,6 +4749,90 @@ def following(tools, monkeypatch):
     bridge()
     monkeypatch.setattr(app_mod.settings, "tool_research_follow_enabled", True)
     return tools
+
+
+_ROUND = (
+    json.dumps({"notes": [{"read": 1, "line": 2, "cause": "A", "says": "for", "why": "500 users"}],
+                "causes": [{"id": "A", "text": "the limit is too low"}],
+                "next": [{"tool": "dataset_read", "args": {"dataset": "BIG.DATA.SET"}}]}),
+    json.dumps({"notes": [{"read": 2, "line": 1, "cause": "A", "says": "for"}], "causes": [], "next": "report"}),
+    json.dumps({"cause": "A", "claims": [{"text": "At most 500 users.", "notes": [1], "passages": [1]}]}),
+)
+
+
+def test_an_investigation_shows_its_log_and_answers_with_its_report(searching, monkeypatch, caplog):
+    """A turn that starts with the word makes ordinary reads: the bridge's list, the audit tag, the
+    response's facts, no feedback record. The next question of the chat is asked without the log."""
+    import logging
+
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
+    searching.plan(*_ROUND)
+    with caplog.at_level(logging.INFO):
+        text, final = _ask(searching, f"investigate {_ZOS_QUESTION}", True, tool_research=True)
+    assert _retrs(searching) == ["RETR 'SYS1.PARMLIB(IEASYS00)'", "RETR 'BIG.DATA.SET'"]
+    assert [(a["step"], a["targets"], a["audit_tag"]) for a in _tool_audits(caplog)] == [
+        (0, [_MEMBER], _PIPE_TAG), (1, ["BIG.DATA.SET"], _PIPE_TAG)]
+    log, _, report = text.partition("\n</details>\n\n")
+    assert log.startswith("<details>") and log.index("1. dataset_read") < log.index("2. dataset_read") < log.index(_TOOL_HEADER)
+    assert report.startswith(VERDICT_LINES["likely"].format(cause="the limit is too low"))
+    assert "`MAXUSER=500`" in report and report.endswith(f"**Citations:**\n- {_MANUAL_CITE}")
+    assert final["finish_reason"] == "stop" and final["citations"] == [_MANUAL_CITE]
+    assert [o["target"] for o in final["observations"]] == [_MEMBER, "BIG.DATA.SET"]
+    assert final["tool_research"] == {"stop_reason": "model_done", "steps": 3, "source_calls": 2, "searches": 0,
+                                      "investigation_round": 1, "investigation": "likely"}
+    assert final["verification_state"] == "unverified_draft" and searching.fake_llm.stream_calls == []
+    assert searching.feedback.records == [] and "the limit is too low" not in caplog.text
+    history = [{"role": "user", "content": f"investigate {_ZOS_QUESTION}"}, {"role": "assistant", "content": text}]
+    searching.plan('{"done": true}')
+    _ask(searching, "What is IEA500I?", True, history=history, tool_research=True)
+    earlier = _final_prompt(searching, True)[-2].content
+    assert "Investigation log" not in earlier and "At most 500 users." in earlier and _TOOL_HEADER in earlier
+
+
+def test_an_investigation_without_a_verdict_leaves_the_ordinary_answer(searching, monkeypatch):
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
+    searching.plan(*_ROUND[:2], "I cannot say")
+    text, final = _ask(searching, f"investigate {_ZOS_QUESTION}", True, tool_research=True)
+    log, _, answer = text.partition("\n</details>\n\n")
+    assert log.startswith("<details>") and _TOOL_HEADER not in log
+    assert answer.startswith(f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n{_read_line(2, 'BIG.DATA.SET')}\n\nFollow the")
+    prompt = _final_prompt(searching, True)[-1].content
+    assert "MAXUSER=500" in prompt and "GDGBASE=1" in prompt
+    assert final["tool_research"]["investigation"] == "no_verdict"
+
+
+def test_the_splunk_searches_of_an_investigation_are_marked_at_its_gateway(splunking, monkeypatch):
+    marks: list[bool] = []
+    call = app_mod.splunk_gateway.call
+
+    async def noted(*args, investigation):
+        marks.append(investigation)
+        return await call(*args, investigation=investigation)
+
+    monkeypatch.setattr(app_mod.splunk_gateway, "call", noted)
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
+    ask = {"tool": "splunk_search", "args": {"template": "job-steps", "parameters": {"job": "PAYJOB1", "days": 3}}}
+    splunking.plan(json.dumps(ask), '{"done": true}')
+    _ask(splunking, "What is IEA500I?", True, tool_research=True)
+    splunking.plan(json.dumps({"notes": [], "causes": [], "next": [ask]}), '{"notes": [], "causes": [], "next": "report"}')
+    text, final = _ask(splunking, "investigate What is IEA500I?", True, tool_research=True)
+    assert marks == [False, True] and "1. splunk_search" in text and final["feedback_suppressed"] is True
+
+
+@pytest.mark.parametrize(("reads", "question"), [(0, f"investigate {_ZOS_QUESTION}"), (5, _ZOS_QUESTION)])
+def test_without_the_key_or_the_word_a_turn_is_an_ordinary_one(searching, monkeypatch, reads, question):
+    def seen(value):
+        monkeypatch.setattr(app_mod.settings, "investigation_reads", value)
+        searching.plan(_tool_ask("BIG.DATA.SET"), '{"done": true}')
+        shown = _ask(searching, question, True, tool_research=True)
+        return shown, searching.plans[-2:], _final_prompt(searching, True)
+
+    turn = seen(reads)
+    assert "<details>" not in turn[0][0] and turn[0][1]["tool_research"].keys().isdisjoint({"investigation"})
+    if reads:
+        assert turn == seen(0)
+    else:
+        assert question in turn[2][-1].content
 
 
 def test_a_member_with_the_members_it_uses_is_as_many_ordinary_reads(following, caplog):
