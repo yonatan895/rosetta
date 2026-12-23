@@ -622,11 +622,11 @@ TUNABLES: tuple[Tunable, ...] = (
             review_by="2027-02-01"),
     # Chat auto-compact (docs/agent.md#chat-auto-compact); the docs Pipe reads the same value.
     Tunable("CHAT_COMPACT_AT_TOKENS", "int", 0, _AGENT, "measured",
-            "A chat is sent whole until an answer's prompt (system text, chat, question, excerpts and live "
-            "reads) reaches this many tokens; the model then writes a summary of the older part after that "
-            "answer, and the newest messages stay word for word. While set, CHAT_MAX_TURNS and "
-            "CHAT_MAX_PRIOR_TURN_CHARS have no effect. The summary holds its request slot for up to one more "
-            "REQUEST_DEADLINE_S. With LLM_RESERVED_OUTPUT_TOKENS, the larger thinking "
+            "A chat is sent whole until an answer's prompt (system text, chat, question and excerpts, without "
+            "the text of its live reads, which is not sent again) reaches this many tokens; the model then "
+            "writes a summary of the older part after that answer, and the newest messages stay word for word. "
+            "While set, CHAT_MAX_TURNS and CHAT_MAX_PRIOR_TURN_CHARS have no effect. The summary holds its "
+            "request slot for up to one more REQUEST_DEADLINE_S. With LLM_RESERVED_OUTPUT_TOKENS, the larger thinking "
             "reserve and the 128-token margin it must fit LLM_MAX_MODEL_LEN (docs/agent.md#chat-auto-compact).",
             minimum=32000, maximum=1000000,
             unset_means="keeps the last CHAT_MAX_TURNS messages, each cut to CHAT_MAX_PRIOR_TURN_CHARS",
@@ -692,7 +692,9 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=1, maximum=12,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_ZOS_CALLS", "int", 2, _AGENT, "measured",
-            "z/OS reads of a tool-research turn, step 0 included (ADR-0017 D2).",
+            "z/OS reads of a tool-research turn, step 0 included (ADR-0017 D2). A read with "
+            "TOOL_RESEARCH_FOLLOW_ENABLED counts as one here; with its members counted, one question never makes "
+            "more than 20 z/OS reads and 30 live reads in all.",
             minimum=1, maximum=6,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_SPLUNK_CALLS", "int", 2, _AGENT, "measured",
@@ -781,6 +783,20 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout",
             exit_evidence="a tool-qualification run with it on and the maintainer's approval of its texts and of "
                           "the ADR-0017 amendment",
+            review_by="2027-02-01"),
+    Tunable("TOOL_RESEARCH_FOLLOW_ENABLED", "bool", False, _AGENT, "measured",
+            "One dataset_read of a tool-research question may ask for a member together with the members it "
+            "uses: the agent's code follows the names in the text (procedures, INCLUDE and control members, "
+            "system parameter members, REXX calls), at most 12 members and 4 levels, one read at a time, "
+            "each checked like any other read. It counts as one call under TOOL_RESEARCH_MAX_ZOS_CALLS; with "
+            "its members counted, one question never makes more than 20 z/OS reads and 30 live reads in all, and "
+            "the call takes fewer members when less is left. It has no effect unless TOOL_RESEARCH_TOOLS lists dataset_read. Set ZOS_FTP_MAX_SESSIONS with it; "
+            "where the security product decides what may be read, list member_list too. "
+            "No existing key does this: a higher TOOL_RESEARCH_MAX_ZOS_CALLS lets the model make more single "
+            "reads, each a planning call (docs/deploy.md#tool-research-follow).",
+            lifecycle="rollout",
+            exit_evidence="a tool-qualification run with it on, a measured check at the site, and the maintainer's "
+                          "approval of its texts and of the ADR-0017 amendment",
             review_by="2027-02-01"),
     Tunable("TOOL_RESEARCH_READS_PER_STEP", "int", 1, _AGENT, "measured",
             "Reads one tool-research planning reply may name. Above 1 the planning prompt offers a "

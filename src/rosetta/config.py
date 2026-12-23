@@ -607,6 +607,11 @@ class Settings(BaseSettings):
     # (SITE_MAP_FILE): systems and their symbols, library kinds in search order, facts. Used only
     # while guidance is on, for turns that may use z/OS. Empty: nothing of it applies. Never logged.
     tool_research_site_map: str = ""
+    # One dataset_read of a question may ask for the member together with the members it uses:
+    # code follows the names in the text, at most 12 members and 4 levels, one read at a time, each
+    # with every check of an ordinary read (agent/follow.py; ADR-0017, amendment proposed
+    # 2026-12-23). Off: every prompt, request and answer as before.
+    tool_research_follow_enabled: bool = False
     # The Splunk tool (ADR-0017 D3, D4): the agent is a second caller of the Splunk gateway, at
     # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one
     # search at most this long. Both are required while splunk_search is listed; never logged.
@@ -697,9 +702,9 @@ class Settings(BaseSettings):
     # Abuse-only body cap; the Pipe valve MAX_BODY_CHARS must carry the same value.
     chat_max_body_chars: int = Field(default=131072, ge=1000, le=1048576)
     chat_max_turns: int = Field(default=10, ge=1, le=200)
-    # Characters kept of each prior chat message; chat_max_body_chars refuses a longer request
-    # first.
-    chat_max_prior_turn_chars: int = Field(default=4000, ge=200, le=200_000)
+    # Characters kept of each prior chat message while the prompt fits the window
+    # (docs/agent.md#earlier-messages); chat_max_body_chars refuses a longer request first.
+    chat_max_prior_turn_chars: int = Field(default=60_000, ge=200, le=200_000)
     # Chat auto-compact (docs/agent.md#chat-auto-compact): the chat is sent whole until an answer's
     # prompt reaches this many tokens, then its older part becomes a summary. 0 = off. It replaces
     # the two caps above and raises the chat's body limit (chat_body_limit).

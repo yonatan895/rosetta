@@ -124,7 +124,7 @@ Stage tags used by the queries: `retrieve.search` (`rag.query_kind`,
 only, never follow-up query text), `answer.tool_step` (`rag.tool_step`,
 `rag.tool_step_action`, and after a call `rag.tool_step_source`,
 `rag.tool_step_outcome`, plus the counts `rag.tool_step_hits` and
-`rag.tool_step_new_hits` (the hits appended, after the packed cap) after a manuals search — closed labels and counts
+`rag.tool_step_new_hits` (the hits appended, after the packed cap) after a manuals search, or `rag.tool_step_members` and `rag.tool_step_follow_stop` after a [read with members](agent.md#members-together) — closed labels and counts
 only, never a target, argument, search query or planning text), `llm.chat`
 (`llm.model`, `llm.ttft_ms`, `llm.{prompt,completion,total}_tokens`,
 `llm.finish_reason`), `model.call` (one per model call, planning included, prompt counts apart:

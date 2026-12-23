@@ -78,6 +78,30 @@ def other_model_settings(base: Settings) -> dict[str, tuple[str, Settings]]:
     }
 
 
+def require_answer_window(models: Sequence[Settings]) -> None:
+    """Refuses to start on a reasoning model whose window its reserves fill, where every question
+    would be refused; a window that fails one kind of question only is logged. Restated by
+    scripts/airgap/model_config.py (require_answer_window)."""
+    for item in models:
+        if not item.llm_model_reasoning:
+            continue
+        left = item.llm_max_model_len - item.llm_reserved_output_tokens - item.llm_token_safety_margin
+        simple = left - item.llm_thinking_reserve_tokens_simple
+        complex_ = left - item.llm_thinking_reserve_tokens_complex
+        if max(simple, complex_) <= 0:
+            raise RuntimeError(
+                f"{f'model {item.llm_model_id}: ' if item.llm_model_id else ''}LLM_MAX_MODEL_LEN is "
+                f"{item.llm_max_model_len}, and the reserves leave no room in it for a question: "
+                f"LLM_RESERVED_OUTPUT_TOKENS {item.llm_reserved_output_tokens}, "
+                f"LLM_THINKING_RESERVE_TOKENS_SIMPLE {item.llm_thinking_reserve_tokens_simple}, "
+                f"LLM_THINKING_RESERVE_TOKENS_COMPLEX {item.llm_thinking_reserve_tokens_complex} and a margin of "
+                f"{item.llm_token_safety_margin}. Set LLM_MAX_MODEL_LEN to the window the model is served "
+                "with, or lower the reserves")
+        if min(simple, complex_) <= 0:
+            log.warning(json_log("lifespan", "answer_window", model_id=item.llm_model_id,
+                                 room_simple=simple, room_complex=complex_))
+
+
 def listed_state(document: object, model: str, window: int) -> str:
     """What a /models document says of one model, by the rule of scripts/airgap/served_window.py:
     only max_model_len, which a vLLM server reports about itself, says that a window is smaller."""

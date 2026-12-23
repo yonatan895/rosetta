@@ -32,7 +32,7 @@ models:
     #   large_prompt_budget: false  # LLM_LARGE_PROMPT_BUDGET_ENABLED: true, false
     # history:
     #   turns: 10  # CHAT_MAX_TURNS: 1 to 200
-    #   turn_chars: 4000  # CHAT_MAX_PRIOR_TURN_CHARS: 200 to 200000
+    #   turn_chars: 60000  # CHAT_MAX_PRIOR_TURN_CHARS: 200 to 200000
     # evidence:
     #   hits: 16  # ANSWER_HIT_LIMIT: 1 to 100
     #   per_manual: 5  # RETRIEVE_MAX_CHUNKS_PER_DOC: 1 to 100
@@ -88,7 +88,7 @@ models:
     #   large_prompt_budget: false  # LLM_LARGE_PROMPT_BUDGET_ENABLED: true, false
     # history:
     #   turns: 10  # CHAT_MAX_TURNS: 1 to 200
-    #   turn_chars: 4000  # CHAT_MAX_PRIOR_TURN_CHARS: 200 to 200000
+    #   turn_chars: 60000  # CHAT_MAX_PRIOR_TURN_CHARS: 200 to 200000
     # evidence:
     #   hits: 16  # ANSWER_HIT_LIMIT: 1 to 100
     #   per_manual: 5  # RETRIEVE_MAX_CHUNKS_PER_DOC: 1 to 100

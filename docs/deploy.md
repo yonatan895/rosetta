@@ -12,7 +12,7 @@ reference: this file §7. Design overview: `docs/architecture.md` §3.
 → ingest → smoke — with `set -eu`, so a stage failure stops the run with
 no rollback. When the live generation was built under other extraction rules,
 deploy's `E_RULES_CHANGED` refusal is not a stop: with `INGEST_REINGEST=true`,
-`CORPUS_PVC` and `INGEST_TIMEOUT` of at least 86400 the order is validate → load →
+`CORPUS_PVC` and `INGEST_TIMEOUT` unset or at least 86400 the order is validate → load →
 ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)):
 
 - `--skip-load` / `--skip-ingest` skip their stage; `--dry-run` exports
@@ -305,6 +305,24 @@ restores the snapshot over whatever the file assigned; empty stays unset
   idle timeout of its own (the platform team), and the annotations the Route carries
   after the deploy (`oc -n <ns> get route rag-openwebui -o jsonpath='{.metadata.annotations}'`).
   The paced slow-model check over the whole path is what shows a long wait survives them.
+- <a id="agent-shutdown"></a>**Stopping an agent pod.** A pod that is stopped, by a deploy, a
+  rollback or a node drain, finishes the answers it is writing. Its `terminationGracePeriodSeconds`
+  is the longest turn plus 30 s, so 300 s as shipped. The longest turn is the larger of
+  `REQUEST_DEADLINE_S` and `TOOL_RESEARCH_DEADLINE_S`, or `ROUTE_TIMEOUT_S` with the request
+  deadline off. An idle pod ends after about 5 s. That is the `preStop` pause: the server refuses
+  new connections from its SIGTERM on, while the Service can send some for a moment longer. A
+  chat summary that follows a finished answer is not waited for; a later turn writes it.
+  - `airgap:deploy` ends when the old agent pods are gone, and says that it waits. Without that the
+    smoke test and `airgap:prove`, which let the client pick a pod or refuse a pod being deleted,
+    could meet the old release. The rollout itself does not wait for old pods, unless a namespace
+    quota holds no further pod: then each new pod starts after an old one, and deploy asks for the
+    rollout again (300 s each time, at most once per replica) while that goes on.
+    `progressDeadlineSeconds` is the grace period plus 300 s for the same reason. A new pod that
+    does not become ready is still reported after 300 s. With Argo CD the sync ends before
+    these waits, which are the same.
+  - A pod keeps the grace period it was created with. The first deploy of this rule therefore still
+    stops the old pods after 30 s. A rollback to a release from before the rule runs that release's scripts, which do
+    not wait: when its rollout, smoke test or prove meets a pod that still finishes answers, run it again.
 - Model request arguments: `LLM_EXTRA_BODY` (one JSON object; single-quote
   it in the operator file) and `LLM_EFFORT_TRANSPORT` (`top_level`,
   `chat_template`, `none`) follow the same precedence/export path into
@@ -330,6 +348,13 @@ restores the snapshot over whatever the file assigned; empty stays unset
   1024..20971520, `CHAT_IMAGE_MAX_COUNT` 1..8, `CHAT_IMAGE_MAX_PIXELS`
   4096..33554432) follow that same precedence/export path into
   `models.reasoning` and the rendered agent pod.
+  <a id="window-reserves"></a>**A window its reserves fill.** A question's prompt gets `LLM_MAX_MODEL_LEN` less
+  `LLM_RESERVED_OUTPUT_TOKENS`, its own thinking reserve and 128 tokens. When that leaves nothing for a
+  simple question and nothing for a complex one, the model refuses every question. Validate, the
+  values step of a deploy, `airgap:config check` and the agent's start then stop with the numbers, for every
+  model of the [models file](#models-file). A window that still answers is never refused; validate
+  gives a notice when one of the two kinds has no room, or fewer than 7,000 tokens are left. A
+  disabled model without room is a warning of validate and deploy, and stops nothing.
   <a id="answer-cut-off-by-length"></a>**Answers cut off by length.** The answer
   call's `max_tokens` is `LLM_RESERVED_OUTPUT_TOKENS` plus the path's thinking
   reserve, and reasoning spends it before the visible answer: an answer that
@@ -413,6 +438,19 @@ restores the snapshot over whatever the file assigned; empty stays unset
     `airgap:validate` runs `config check` as a non-fatal warning first; run
     `airgap:config -- check` explicitly before `airgap:validate` when editing
     `airgap.env`.
+  - <a id="unknown-keys"></a>**A misspelt key stops validate and deploy** (`E_UNKNOWN_KEY`), before any
+    change: the line would leave its key at the default without a word. The message has the name and the
+    nearest known keys, never the value. It stops only where both hold: the name is close to a known key,
+    and nothing can use it. So every other
+    unknown name is a notice, and the deploy goes on: a name like no key, one without a value or not in capitals,
+    one that has a key's whole name in it (`NAMESPACE_OLD`, a value put aside), one that the file uses anywhere in any form, exports or puts in front of a command, one that these scripts use
+    (`ROUTE_DESTINATION_CA_FILE`), and every name in a file that reads another file, or uses `eval`, `set -a` in any form or a
+    here-document. Variables that skopeo, helm, kubectl, Python, proxies and TLS libraries read
+    (`CONTAINERS_REGISTRIES_CONF`, `KUBECONFIG`, `HTTPS_PROXY`) get no notice either.
+  - **Another release's file.** A retired key left empty passes. With a value it is refused with its
+    migration by every stage, as before. Every key that a former release had is known, retired or a
+    notice, so an older `airgap.env` is never stopped as unknown. A key of a newer release is unknown here, and
+    stops only when it is close to a key of this one: [go back](install_and_ops.md#going-back) with the older release's own workspace and file, or take the line out.
 - The plaintext gateway-key guard (`LLM_API_KEY`, `EMBED_API_KEY`,
   `RERANK_API_KEY`, `CONTEXT_LLM_API_KEY`) scans the operator file text before it
   is sourced (any `export`/`readonly`/`declare`/chained form) and rejects any
@@ -431,7 +469,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
   `ROUTE_DESTINATION_CA_FILE=charts/rosetta/ci/openwebui-route-ca.pem sh scripts/tools/run-task.sh airgap:pipeline AIRGAP_DRYRUN=1`
   (with Open WebUI on the CA path is needed, and only as a shell variable for that command:
   it is not an operator key, so as a task argument it does not reach the scripts and in
-  `airgap.env` `airgap:config -- check` refuses it as unknown) or the scripts with
+  `airgap.env` it is [reported](#unknown-keys) as no key of the release) or the scripts with
   explicit environment.
 
 ## 3. Render pipeline
@@ -940,6 +978,11 @@ moment, also in a switch that stalled half way, asks for a key.
   `helm uninstall` in the chart's form deletes the Secret, also after `adopt`.
 
 <a id="argo-cd"></a>
+**Before you set `ARGOCD_PROJECT`,** have the platform team confirm that its Argo CD tracks objects by label
+(`resourceTrackingMethod: label`; OpenShift GitOps 1.19 uses `annotation` unless they changed it). With `annotation`
+the deploy works, but `prove.sh` fails, and the way back below deletes Qdrant's StatefulSet without giving the
+objects back to Helm.
+
 **Apply through the platform's Argo CD (`ARGOCD_PROJECT`, unset by default).** A first version, for a new development
 namespace only ([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md), amendment of 2026-12-22). With the
 project's name set, `airgap:deploy` stays the one command. It makes every check and both renders as before; in
@@ -1695,10 +1738,21 @@ cannot schedule on one node — proven).
   size `INGEST_WORK_SIZE` for the existing scratch plus about
   `ingest.workers` x the largest PDF at peak (`ingest_max_pdf_bytes` defaults
   to 0, unbounded). A full volume fails only the affected document with
-  `ParseScratchError`; previous runs are deleted before re-apply
-  (Jobs are immutable); completion waits up to `INGEST_TIMEOUT` (default
-  1h) while a background tailer streams pod logs, dumping logs and events
-  on timeout. A Job that has failed for good (its retry spent or its
+  `ParseScratchError`. <a id="ingest-job-replacement"></a>Jobs are immutable, so a
+  finished earlier `job/ingest` (`Complete` or `Failed`) is deleted first, by a delete
+  conditional on the uid of the Job that was judged finished. A Job that has not
+  finished, or cannot be read, refuses the run before any change, naming its start, its
+  last log line and the one way to replace it:
+  `sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`. The other launchers
+  never delete a running Job: `generations.sh` refuses (below), `site_eval.sh` and
+  `rank_sweep.sh` create Jobs under new names. Completion waits up to
+  `INGEST_TIMEOUT` while a background tailer streams pod logs; unset, it is the Job's own
+  deadline (`INGEST_JOB_DEADLINE_S` in `common.sh`, the one value the launchers read), and
+  a lower value is obeyed with one line that says the Job may run on. When the wait ends first, the launcher
+  prints logs and events, says that it stopped waiting and that the Job may still run
+  until its own deadline, and exits 124 (a failed Job: 1); `pipeline.sh` ends with the
+  same code. The task runner reports every failure as 201; `run-task.sh --exit-code` passes
+  the script's own code on. A Job that has failed for good (its retry spent or its
   deadline passed: the `Failed` condition) ends the wait at once with exit 1,
   so `airgap:ingest && airgap:deploy` skips the deploy.
   <a id="ingest-quota-refusal"></a>While it waits, `airgap:ingest` also
@@ -1798,7 +1852,8 @@ cannot schedule on one node — proven).
     count and the proven image as the annotations
     `mainframe-rag/disposal-prior-replicas` and
     `mainframe-rag/disposal-agent-image` on `deployment/rag-agent` and
-    scales it to 0, waits up to 600 s until no `app=rag-agent` pod is left
+    scales it to 0, waits up to 600 s (longer where the pods' [own time to end](#agent-shutdown)
+    needs it) until no `app=rag-agent` pod is left
     (terminating ones included), renders the Job again with
     `--readers-stopped <UTC time of that observation>`, checks the agent is
     still held at 0 on the proven image, and creates the Job suspended
@@ -2912,6 +2967,51 @@ refuses until the site supplies every required input. Both layers refuse before 
   (`example.invalid`, TEST-NET CIDR) for lint and render tests, `artifacts:app-helm-*` and the
   `airgap:dryrun` stand-ins (with `openwebui-route-ca.pem` as the route CA). Never use them at a site.
 
+<a id="openwebui-automations-off"></a>
+**Scheduled prompts and the calendar are off.** `ENABLE_AUTOMATIONS=false` and `ENABLE_CALENDAR=false` are fixed in the
+chart; v0.13.4 turns both on by default. With automations on, its scheduler sends a stored prompt to a model with
+nobody there, as the prompt's owner and with the groups of their last sign-in, and the 30-day purge knows none of the
+tables that automations and calendars fill ([ADR-0007](adr/0007-open-webui-docs-front-end.md) V2 and S2,
+[ADR-0010](adr/0010-team-tools-on-open-webui.md) TD8). Before, only the proxy's allow-list kept both
+from being used through the UI. Off, the scheduler claims no automation and sends no calendar alert, both APIs answer 403,
+the UI does not show them and no model is given their tools.
+
+**Upgrade: scheduled prompts that exist stop.** They stop without a notice to their owner, and nothing is deleted: the rows
+stay on the claim. With this chart they could only be made in a chat with a Team model whose Builtin Tools are on: scheduled
+prompts by an admin, calendar events by any user. This reads whether there are any, before or after the upgrade. It changes
+nothing and prints how many each owner has, by e-mail address:
+
+```sh
+oc -n "$NAMESPACE" exec deploy/rag-openwebui -c chat-purge -- python3 -I -c '
+import sqlite3
+db = sqlite3.connect("file:/app/backend/data/webui.db?mode=ro", uri=True)
+for what, rows in (("scheduled prompts", "automation WHERE is_active"), ("calendar events", "calendar_event WHERE NOT is_cancelled")):
+    print(what + ":", db.execute("SELECT (SELECT email FROM user WHERE id = user_id), count(*) FROM " + rows + " GROUP BY user_id").fetchall() or "none")'
+```
+
+There is no key for it. To keep them at a site, run
+`oc -n "$NAMESPACE" set env deploy/rag-openwebui -c openwebui ENABLE_AUTOMATIONS=true ENABLE_CALENDAR=true` after each
+`airgap:deploy`, which sets both to `false` again; the pod restarts, and a prompt that came due meanwhile runs once at once.
+Such a site departs from ADR-0007 V2 and S2 as described above.
+
+<a id="openwebui-shutdown"></a>
+**How the Open WebUI pod stops.** Open WebUI writes an answer in a task that its own stop does not wait for: with SIGTERM
+alone the answer is cut. So the `openwebui` container has a preStop hook (`wait_answers.py`), which waits while the pod
+has a connection open that it made itself (to the agent, or to a gateway for a Team model) and for 5 s after the last one.
+Its limit is the longest turn (the larger of `requestDeadlineSeconds` (with 0, `route.timeoutSeconds`) and
+`TOOL_RESEARCH_DEADLINE_S`) plus 5 s; the pod's grace period is that turn plus 30 s. No key is needed: it follows the
+deadlines.
+
+- With no answer being written a stop takes about 7 s. With one it takes as long as the answer, at most 300 s as shipped.
+- There is one pod, and the new one starts after the old one has ended, so during that wait nobody can open Open WebUI.
+  `airgap:deploy` waits that much longer for the rollout and says so in one line with the longest wait, "Open WebUI: waiting
+  for the old pod to end, at most 300 s: it may be finishing answers. Nobody can log in until the new pod is ready."
+- The longest turn does not include a [chat summary](agent.md#chat-auto-compact), which an ordinary answer may be followed
+  by for as long again. A stop that reaches its limit then loses the summary alone: the answer is complete and stored, and
+  the summary is due again after the next one.
+- The deploy that brings this in still stops the old pod in the old way (30 s, no hook).
+- To stop at once and lose the answers being written: `oc -n "$NAMESPACE" delete pod -l app=rag-openwebui --grace-period=1`.
+
 **Upgrade consequence for existing sites.** A site upgrading from a release that predates this
 default and whose `airgap.env` has no `OPENWEBUI_*` keys fails validation at the next
 `airgap:validate`/`airgap:deploy`, before any cluster change, and keeps running the previous
@@ -3754,6 +3854,7 @@ output of validate and deploy, and every answer are unchanged.
   the hits, one small read per manual among them, one scoring request and reads of at most 32 texts, usually one or two and
   at worst 8 at 16 hits and 50 at 100, all within the Setting `evidence_timeout_s` (10 s, no operator key). A failure leaves the answer with its hits.
 - **A small window.** The hits keep their room at any value; what does not fit is left out, lowest score first.
+  In a chat a high value takes room from the older turns, as the reading window does.
 - **Trying it at a site.** Set `ANSWER_NEAR_TOKENS=6000`, run `airgap:validate` and `airgap:deploy`, and ask a
   question whose answer goes on past the passage found. `near_added` in the response says how many passages
   joined; at 0 the trace's `rag.near_reason` says why. Or compare it on generated questions with the hit limit and the
@@ -4020,7 +4121,10 @@ release value or script output changes, whatever the keys below hold.
   `unavailable`, stated in the answer's read list as "the z/OS JES interface is unavailable":
   take the tools off `TOOL_RESEARCH_TOOLS` until the z/OS team enables the JES interface for the
   id. `zos.jes_spool_mapping` reports whether the id the listing gives `JESMSGLG` holds the job
-  log on this server; when it does not, keep `jes_spool_read` off.
+  log on this server; when it does not, keep `jes_spool_read` off. Its `job_id_form` (`JOB+5`,
+  `J+7`) and `completion_form` (`code`, `text`, `none`, `not_understood`) say how this server writes that
+  job's row. [What a job list leaves out](agent.md#zos-job-list) is said in it. The server's own limit on
+  one list (`JESENTRYLIMIT`, 200 entries unless the z/OS team changed it) is theirs to raise.
 - **Before turning it on.** Each tool is switched on only after its qualification receipt
   (ADR-0017 D8), and a change of `TOOL_RESEARCH_PLAN_EFFORT` needs a new one
   ([planning effort](#tool-research-plan-effort)): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>` (Task entry:
@@ -4187,7 +4291,7 @@ excerpt then gate the run. Going back: remove the line and re-run `airgap:deploy
 `TOOL_RESEARCH_EARLIER_READS_MAX` (1 to 24, default 12). Unset renders no variable:
 manifests, release values, the output of validate and deploy, and every prompt are unchanged.
 With the first on, each planning call of a follow-up tool-research turn also lists the reads
-that earlier answers of the chat state in their ledgers (source, tool, target, outcome, time),
+that earlier answers of the chat state in their ledgers (source, tool, target, outcome, time and [age](agent.md#reading-age)),
 at most the second key's count of the newest, so the planner can read again a member an earlier
 answer read without the user typing its name. Names and outcomes only: no earlier read's text,
 which a follow-up still has to read again. The list authorises nothing: the tool list, the
@@ -4348,7 +4452,8 @@ bridge and the security product decide each read. It is the main source of names
 takes its place. When a model asks for the library a manual names (`SYS1.<KIND>`, or a name you list under the kind's
 `manual_names`), the site's own is read instead, and the answer says so. A library that one of your own procedures
 names is read as asked. If a question names no system, the last one the user named in that chat is meant, else your
-`default_system`; without one the answer asks. Under the reads the answer says of which system the names
+`default_system`; without one the answer asks. At most three systems and six kinds are
+shown for one question, and the text says how many more fit. Under the reads the answer says of which system the names
 from the file are, and when that is the default. A system the file does not have is seen there: check that line. A library that was read or listed
 since the bridge started does not count against the limit on refused names, until three members in a row were
 not given from it, so a search through your usual libraries is safe. To let a turn try three libraries, set `TOOL_RESEARCH_MAX_ZOS_CALLS=3` or more (2 by default).
@@ -4362,6 +4467,36 @@ never issues a command. The z/OS user needs READ to that library.
 
 **Measure it.** [Score the first read](eval.md#site-map-first-read) with your own questions, per model, before and
 after. Turn it off: remove `SITE_MAP_FILE` and re-run `airgap:deploy`.
+
+<a id="tool-research-follow"></a>
+**A job is read together with the members it uses.** Off by default. One optional `airgap.env` key, a
+measured [site tunable](#site-tunables) of the agent: `TOOL_RESEARCH_FOLLOW_ENABLED` (`true`/`false`). It needs
+tool research with `dataset_read` listed. With it on, one read of a question may bring a member and the members it
+uses: procedures, INCLUDE and control members, the members a LOADxx or IEASYSxx names, the REXX members a REXX calls
+([what is followed](agent.md#members-together)). The answer shows one line, and under it each name with
+the place where it stands and whether it was read.
+
+- **What z/OS sees.** At most 12 reads for such a call, one after another, each with its own logon and each decided by
+  the bridge and the security product as before. The call counts as one under `TOOL_RESEARCH_MAX_ZOS_CALLS`, so a question
+  makes 13 z/OS reads at most with the default of 2, and 17 with 6. Members counted, one question never makes more than 20
+  z/OS reads and 30 live reads in all; the call takes fewer members when less is left. It ends at the first refused logon and at the second refused name.
+  If the following of names itself fails, the answer says so and uses the one member; the agent's log then has `tool research follow call failed`.
+- **Set `ZOS_FTP_MAX_SESSIONS` with it**, for example to 2 ([session cap](#zos-session-cap)). Without it there is no limit
+  over all questions together, and no queue in which another person's read goes first.
+- **Where the security product decides** ([no lists](#zos-no-lists)), also list `member_list` in `TOOL_RESEARCH_TOOLS` and `ZOS_READ_ENABLED_TOOLS`. z/OS gives
+  one reply for a member that is missing and one that may not be read. With member lists, a procedure that
+  stands in the third library of a `JCLLIB` is found with 5 logons, and each further one takes 1; nine names missing in one library
+  take one try and one list. Without them, the call stops after two such replies.
+- **How much was used.** The answer says of each member whether the model got it in full, in part, or not at all because there was
+  no room. If members are often left out, the job is too large for the model's window: ask about one procedure of it.
+- **Time.** The members share `TOOL_RESEARCH_STAGE_BUDGET_S` (20 s by default) with the planning calls. Names left when it
+  ends are listed as not reached. Raise it if you see that often.
+- **With a [site map](#site-map)** procedures are also looked for in your PROCLIB libraries, REXX members are found, and
+  system symbols have values. Without one only `JCLLIB ORDER` and full names lead on.
+
+Before switching it on, run the [qualification](eval.md#tool-research-qualification) with it off and on. To test it, ask
+"which control members does the job in YOUR.JCL(JOBNAME) use?" and compare the list under the answer with the job. Turn it off:
+remove the line and re-run `airgap:deploy`.
 
 <a id="tool-research-plan-effort"></a>
 **The reasoning effort of tool-research planning.** One optional `airgap.env` key, a measured
@@ -4434,7 +4569,7 @@ echo "image=$OW_IMG pull=$OW_PULL"          # the image must be non-empty; pull 
 OW_PULL_ITEM=
 [ -z "$OW_PULL" ] || OW_PULL_ITEM="{name: \"$OW_PULL\"}"
 oc -n "$NAMESPACE" scale deploy/rag-openwebui --replicas=0
-oc -n "$NAMESPACE" wait --for=delete pod -l app=rag-openwebui --timeout=180s
+oc -n "$NAMESPACE" wait --for=delete pod -l app=rag-openwebui --timeout=900s   # a running answer ends first
 cat > owui-copy-pod.yaml <<EOF
 apiVersion: v1
 kind: Pod
@@ -4480,7 +4615,7 @@ oc -n "$NAMESPACE" delete pod rag-openwebui-copy --wait=true
 umask 077
 cd "$A_WORKSPACE"
 oc -n "$NAMESPACE" scale deploy/rag-openwebui --replicas=0
-oc -n "$NAMESPACE" wait --for=delete pod -l app=rag-openwebui --timeout=180s
+oc -n "$NAMESPACE" wait --for=delete pod -l app=rag-openwebui --timeout=900s   # a running answer ends first
 # Reuse owui-copy-pod.yaml from the copy-out (A's image; it has tar).
 oc -n "$NAMESPACE" apply -f owui-copy-pod.yaml
 oc -n "$NAMESPACE" wait --for=condition=Ready pod/rag-openwebui-copy --timeout=180s
@@ -5038,9 +5173,8 @@ is the site procedure for the service-account role.
    of the user's other chats, the other Team model's included (not the raw tool
    output); `search_users` (names and e-mail addresses of this instance's users); the
    knowledge-base readers; the clock tools; `ask_user`; the task tools, which write the
-   chat's own row; the calendar tools, which create, change and delete the user's Open
-   WebUI calendar events (the chart does not turn the calendar off); and, for an admin,
-   skill and automation tools. Turned off, the gateway's tools are unaffected (they come
+   chat's own row; and, for an admin, skill tools. The calendar and automation tools are
+   absent: the chart turns both features off ([below](#openwebui-automations-off)). Turned off, the gateway's tools are unaffected (they come
    from the chat's tool ids, not from this switch), and a Team model no longer knows the
    current time unless the user gives it; Splunk time ranges are relative to now, so the
    templates do not need it. A file attached to a Team chat no longer reaches the model
@@ -5446,22 +5580,23 @@ the bridge keeps no limit and no request, answer or log line changes.
   stream and the extra commands of a name form `auto` included (they run on
   the call's own session).
 - **The wait.** A call that finds no slot waits in the bridge, in the order
-  calls reach the cap, until `MCP_FTP_TIMEOUT_S` (15 s) after its request
+  calls reach the cap, until `MCP_FTP_TIMEOUT_S` (15 s, or a longer `ZOWE_MCP_TIMEOUT_S`) after its request
   arrived. Time queued for a worker thread counts, and the wait for the logon
   slot (D9) takes what is left of the same deadline, so a call opens its
   connection within one FTP timeout of arriving or not at all. A call out of
   time opens nothing and is answered `timeout`, the code of a slow FTP step.
-  At the shipped timeouts (`ZOWE_MCP_TIMEOUT_S` and the FTP timeout both
-  15 s) the agent's own client mostly gives up at the same instant, before it
+  Unless the FTP timeout is set by hand, both equal `ZOWE_MCP_TIMEOUT_S`, so
+  the agent's own client mostly gives up at the same instant, before it
   reads that answer, and records `timeout` too: whichever ends first, the turn
   states that the z/OS bridge timed out. So does a call the bridge's
   [call deadline](#zos-call-deadline) ends. A bridge the agent cannot connect to is
   `upstream_error` ("the z/OS bridge call failed"). Once a call has its session, each
-  step (connect, each reply, each data read, `QUIT`) waits up to the FTP
-  timeout, and the whole call ends at its call deadline; the spool stream has
+  step (connect, each reply, each data read) waits up to the FTP
+  timeout, and the whole call ends at its call deadline; `QUIT`, and the `ABOR` of a read
+  stopped at a cap, have 1 s in all each (`ftp_backend.QUIT_WAIT_S`), and the spool stream has
   shorter totals of its own (`MCP_FTP_SPOOL_STREAM_MAX_S`,
   `MCP_FTP_SPOOL_STREAM_MAX_BYTES`). A server that stops answering in a
-  transfer keeps a slot for up to two FTP timeouts after its last byte (the
+  transfer keeps a slot for up to one FTP timeout and a second after its last byte (the
   data wait, then the `QUIT` wait) or until the call deadline, whichever
   comes first; one that keeps sending a byte now and then keeps it until the
   call deadline (in its logon's `PASS` reply, until one FTP timeout after the
@@ -5520,12 +5655,16 @@ with reads on: the agent's default 15 s when the tunable is unset), so the agent
 wait and the bridge's deadline cannot differ. A bridge started without the value
 (by hand, the probes) applies no total deadline: it cannot know how long its
 caller waits, and a deadline shorter than that wait would cut calls the caller
-still waits for. Each FTP step still waits up to `MCP_FTP_TIMEOUT_S`; a
+still waits for. The waits inside a call follow the value (`bridge.ftp_waits`): one FTP step
+may take all of it, and the reading of one job log 8/15 of it, so 15 s and 8 s at the default and
+60 s and 32 s at 60; `MCP_FTP_TIMEOUT_S` and `MCP_FTP_SPOOL_STREAM_MAX_S` in the bridge's environment
+go first. Raise the key when long job logs come back without their end. A
 server that keeps sending a byte now and then restarts those waits, never the
 deadline. When it passes, the bridge shuts down the call's control connection and
 the data connection of its transfer (a read blocked on either ends at once),
 closes the session, gives its slot back under the cap and answers `timeout`
-("FTP operation timed out"), whatever the cut reads returned. The agent has
+("FTP operation timed out"), whatever the cut reads returned. A result that was complete
+before it is kept: the close that follows can neither replace it nor hold it back for more than a second. The agent has
 stopped waiting by then (its wait started before the request reached the
 bridge), so it misses no answer it could still have read; either way it records
 `timeout`, as above. The cut does
@@ -5540,9 +5679,11 @@ learns only from a listing it read (see name forms). A connection attempt under 
 not cut: it ends within its own wait and logs on to nothing. A stdio bridge
 started with the value runs each call under it from when it reads the call;
 `--probe` and `--site-probe` have none. After every call, whatever ended it, the bridge closes
-the FTP control connection itself once `QUIT` was tried, answered or not. A bridge
+the FTP control connection itself once `QUIT` was tried, answered or not (the log then says `mcp bridge: FTP
+session closed without an answer to QUIT`). A read stopped at a cap sends `ABOR` first; when that gets no answer
+the connection is closed without a `QUIT` (the line then ends in `ABOR`) and the cut result is still returned. A bridge
 given a value at or below its spool stream total (`MCP_FTP_SPOOL_STREAM_MAX_S`,
-8 s) refuses to start with `call_timeout_s must be above spool_stream_max_s`
+at least 8 s unless set) refuses to start with `call_timeout_s must be above spool_stream_max_s`
 (only a value set by hand can be that low: the chart renders 15 s or more).
 
 <a id="zos-source-address"></a>
@@ -6167,16 +6308,16 @@ alias publication is the only ingest mode (the Job carries no mode switch, the
 chart schema refuses `ingest.aliasPublish`, and the values mapper refuses any
 non-empty `INGEST_ALIAS_PUBLISH`, a retired key), and the shared ingest-work progress path is fixed so one authorized
 publisher at a time is enforceable (host-local target lock, no distributed
-lock claim). Replacing the immutable Job waits for foreground deletion of its
+lock claim). Replacing the immutable Job waits (up to 300 s) for foreground deletion of its
 prior pods before applying the replacement; a deletion failure aborts the
-launcher. The scratch PVC and its durable progress remain intact. The log
+launcher, and a Job that has not finished is never replaced without its uid
+([replacement](#ingest-job-replacement)). The scratch PVC and its durable progress remain intact. The log
 overlay follows successive retry pods and stops its owned stream when the Job
 wait returns; Job completion, not log activity, determines success. SIGTERM or
 SIGINT to the launcher terminates and reaps its local wait, poll and log children
 and exits with status 143 or 130. Cancellation does not delete the cluster Job:
-`job/ingest` in the selected namespace may still be running. Inspect/reconcile
-that Job explicitly; the supported replacement launcher still waits for its
-foreground deletion before starting another writer. CI uses
+`job/ingest` in the selected namespace may still be running, and the next launch is
+refused until it has ended. CI uses
 explicit synthetic values, never an attestation bypass. No
 real registry, URL, token or private environment file enters git or the transfer
 artifact.
@@ -6364,7 +6505,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `request.token_count` | `LLM_TOKEN_COUNT_SOURCE` | tokenize, completion_usage, auto, estimate | auto |
 | `request.large_prompt_budget` | `LLM_LARGE_PROMPT_BUDGET_ENABLED` | true, false | false |
 | `history.turns` | `CHAT_MAX_TURNS` | 1 to 200 | 10 |
-| `history.turn_chars` | `CHAT_MAX_PRIOR_TURN_CHARS` | 200 to 200000 | 4000 |
+| `history.turn_chars` | `CHAT_MAX_PRIOR_TURN_CHARS` | 200 to 200000 | 60000 |
 | `evidence.hits` | `ANSWER_HIT_LIMIT` | 1 to 100 | 16 |
 | `evidence.per_manual` | `RETRIEVE_MAX_CHUNKS_PER_DOC` | 1 to 100 | 5 |
 | `evidence.select_candidates` | `ANSWER_SELECT_CANDIDATES` | 2 to 100 | 40 |
@@ -6396,7 +6537,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 `reasoning.standard: medium` is short for the same effort on a simple and on a complex question.
 
 **A model that is not served.** `enabled: false` keeps a model in the file: its settings are checked like
-the others', and it has no Open WebUI entry, no client in the agent and no probe. The first enabled model
+the others' (a [window without room](#window-reserves) is only a warning), and it has no Open WebUI entry, no client in the agent and no probe. The first enabled model
 is the default; the deployment names the disabled ones and says when that changes the default. A chat
 that used the model's own entry is told to choose another one, as after its removal. The former default
 is different: its chats are on the standard entries, and the new default answers them without a word. A
@@ -6663,7 +6804,7 @@ behaviour before this change.
 | Setting | Before | Now | Old behaviour |
 |---|---|---|---|
 | `CHAT_FOLLOWUP_ANCHOR_ENABLED` | false | true | `CHAT_FOLLOWUP_ANCHOR_ENABLED=false` |
-| `CHAT_MAX_PRIOR_TURN_CHARS` | 1000 | 4000 | `CHAT_MAX_PRIOR_TURN_CHARS=1000` |
+| `CHAT_MAX_PRIOR_TURN_CHARS` (60000 since the [later change](#default-change-earlier-messages)) | 1000 | 4000 | `CHAT_MAX_PRIOR_TURN_CHARS=1000` |
 | `LLM_TOKEN_COUNT_SOURCE` | `tokenize` | `auto` | `LLM_TOKEN_COUNT_SOURCE=tokenize` |
 | `OPENWEBUI_RATINGS_ENABLED` (chart `openwebui.ratings.enabled`) | off (no `airgap.env` key) | follows `FEEDBACK_ENABLED` | `OPENWEBUI_RATINGS_ENABLED=false` |
 | `LLM_MAX_MODEL_LEN` (ceiling 131072 -> 262144) | 32768 | 262144 | the served window, e.g. `LLM_MAX_MODEL_LEN=32768` |
@@ -6690,6 +6831,20 @@ behaviour before this change.
   `OPENWEBUI_RATINGS_ENABLED=true` without `FEEDBACK_ENABLED=true` is refused
   (mapper and chart). Ratings have not yet run on a live Open WebUI
   ([status](agent.md#openwebui-ratings)).
+
+<a id="default-change-earlier-messages"></a>
+### Default change: earlier chat messages up to 60,000 characters
+
+| Setting (chart `models.reasoning.*`) | Before | Now | Old behaviour |
+|---|---|---|---|
+| `CHAT_MAX_PRIOR_TURN_CHARS` (`chatMaxPriorTurnChars`; `history.turn_chars` in `models.yaml`) | 4000 | 60000 | `CHAT_MAX_PRIOR_TURN_CHARS=4000` |
+
+A script of an earlier turn reaches the next question whole when the window has room for it, so the
+model can correct the code it wrote; otherwise it is shortened, with a mark, never below the 4,000
+characters sent before. A site that sets the key keeps its value. An answer that fitted before still
+fits ([earlier messages](agent.md#earlier-messages)). What it costs: longer prompts in long chats,
+so a later first word where the model server does not reuse the chat's beginning, and on a window of
+32k or 64k some extra prompt counts.
 
 <a id="default-changes-1368"></a>
 ### Default changes: candidate selection and neighbour expansion on
@@ -6746,7 +6901,7 @@ the new default; the last column restores the behaviour before this change.
 condensation). The chat history caps `CHAT_MAX_TURNS` and
 `CHAT_MAX_PRIOR_TURN_CHARS` map to `models.reasoning.chatMaxTurns` and
 `chatMaxPriorTurnChars`; unset renders neither variable, so the pod keeps the
-application defaults (10 and 4000; 1000 before the [default changes](#default-changes-1274)). `CHAT_FOLLOWUP_ANCHOR_ENABLED` maps to
+application defaults (10 and 60000; 4000 before the [default change](#default-change-earlier-messages)). `CHAT_FOLLOWUP_ANCHOR_ENABLED` maps to
 `models.reasoning.followupAnchorEnabled` and renders only when set; unset keeps
 the application default, on since the [default changes](#default-changes-1274). The
 [site tunable](#site-tunables) `CHAT_FOLLOWUP_TOPIC_ENABLED` (`true`/`false`, unset: off)
@@ -6755,7 +6910,7 @@ topic past two short follow-ups in a row ([rules](agent.md#follow-up-topic)); go
 remove the line and re-run `airgap:deploy`. Its effect on answers is not measured, and the
 site night asks single questions, so no arm of it can show the key. The site tunable
 `CHAT_COMPACT_AT_TOKENS` (32000 to 1000000, unset: off) replaces both history caps: a chat is
-kept whole until an answer's prompt reaches that size, then its older part becomes a summary
+kept whole until an answer's prompt, without the text of its live reads, reaches that size, then its older part becomes a summary
 the model writes ([chat auto-compact](agent.md#chat-auto-compact)). For a 262,144-token window
 and the default reserves, 235000 fits; `airgap:validate` names the highest value that does. With a
 [models file](#models-file) each model has its own value there, `compact_at`. Raise

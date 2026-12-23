@@ -1919,7 +1919,7 @@ def test_an_empty_window_and_a_row_cap_are_told_apart(tmp_path: Path):
         return text
 
     # No step end in the last day (not the call's window) is said, each time; one found is not, and is
-    # remembered; a search that gave no answer decides nothing.
+    # remembered; a search that gave no answer decides nothing, and that is said.
     assert failed().endswith("\n" + smf.STEP_ENDS_LINE) and failed().endswith(smf.STEP_ENDS_LINE)
     assert fake.queries[-1].startswith(
         'search index="smf_a" earliest=-1d latest=now (sourcetype="st:a" F_SUB="4") | head 1 ```')
@@ -1929,26 +1929,28 @@ def test_an_empty_window_and_a_row_cap_are_told_apart(tmp_path: Path):
     assert len(fake.queries) == asked + 3
     gateway = splunk.build_gateway(_agent_env(tmp_path), transport=fake.transport())
     fake.result = lambda query: {"content": [], "isError": "| head 1 " in query, "structuredContent": {"results": []}}
-    assert failed().endswith("</tool-output>")
+    assert failed().endswith("\n" + smf.STEP_ENDS_UNCHECKED_LINE)
 
 
 def test_a_search_known_to_be_empty_is_answered_in_the_callers_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Kills: the second search running past the caller's own time, so an empty result already known is
-    reported as a timeout; a second search begun with no time for its answer."""
+    reported as a timeout; a second search begun with no time for its answer, or given up while the caller
+    still waits; and an empty result that does not say that the feed was not checked."""
     monkeypatch.setattr(asyncio, "run", run_virtual)
     headers = {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG}
-    for left_ms, searches in ((4000, 2), (1900, 1)):
+    for left_ms, second_s, searches, checked in ((4000, 30.0, 2, False), (1900, 30.0, 1, False), (20000, 14.0, 2, True)):
         fake = FakeSplunkMcp()
 
-        def result(query: str, fake: FakeSplunkMcp = fake) -> dict[str, object]:
-            fake.call_delay = 30.0   # every later search is slow
+        def result(query: str, fake: FakeSplunkMcp = fake, second_s: float = second_s) -> dict[str, object]:
+            fake.call_delay = second_s   # every later search is slow
             return {"content": [], "isError": False, "structuredContent": {"results": []}}
 
         fake.result = result
-        gateway = splunk.build_gateway(_agent_env(tmp_path), transport=fake.transport())
+        gateway = splunk.build_gateway(_agent_env(tmp_path, timeout_s=50), transport=fake.transport())
         reply = _post(gateway.app, [_call("smf_failed_steps", days=1)], {**headers, "X-Rag-Time-Left-Ms": str(left_ms)})[0]
         got = reply.json()["result"]
-        assert got["isError"] is False and got["content"][0]["text"].endswith("</tool-output>"), got
+        said = smf.STEP_ENDS_LINE if checked else smf.STEP_ENDS_UNCHECKED_LINE
+        assert got["isError"] is False and got["content"][0]["text"].endswith("</tool-output>\n" + said), got
         assert sum(m["method"] == "tools/call" for m in fake.messages) == searches
 
 

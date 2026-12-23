@@ -101,6 +101,7 @@
 - **Still proposed (off by default; not yet accepted by the maintainer):**
   - **Tool groups and no name lists (proposed 2026-12-22, built):** `ZOS_TOOL_GROUPS` replaces `ZOS_READ_APPROVED_ROLES`, and the word `security-product` may stand in place of a list ([amendment](#amendment-proposed-2026-12-22-tool-groups-and-no-name-lists)).
   - **The lists shown to the tool-research planner (accepted 2026-12-23, off by default):** the entries that fit, to permitted callers only; the lists' authority is unchanged ([ADR-0017](0017-tool-directed-research.md#amendment-accepted-2026-12-23-the-sites-names-and-corrections-for-the-planner)).
+  - **A member read with the members it uses (proposed 2026-12-23, built, off by default):** one tool-research call may read up to 12 members, each by this record's checks as a read of its own; D1, D2 and G1 stand ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
   - **Logon stop (proposed 2026-12-22, built):** after a refused logon none is sent until an operator acts; the former cool-down let one more through every 15 minutes ([amendment](#amendment-proposed-2026-12-22-a-refused-logon-stops-all-logons)).
   - **Worker-node egress topology (proposed 2026-12-11):** worker-node addresses as a second topology beside `EgressIP` (`ZOS_BRIDGE_NODES` node affinity, empty by default).
   - **Spool read by DD name (proposed 2026-12-20):** `jes_spool_read` takes `ddname` (`JESMSGLG` or `JESYSMSG`) in place of `spool_id`; same scope (ADR-0017's job tools).
@@ -172,6 +173,14 @@
      `JESMSGLG` and `JESYSMSG` only — `JESJCL`, `SYSPRINT` and `SYSOUT` are
      excluded to preserve E3 sensitivity and avoid hitting the 256 KiB cap.
      Any off-allowlist job, prefix or DD is `denied` with no `RETR`.
+     *Amended 2026-12-23, accepted by the maintainer the same day:* a job id is `JOB` and five
+     digits or `J` and seven, as the z/OS 2.2 and 3.2 manuals give it (JES2 and
+     JES3 choose by the number, JES2 for all jobs of a complex at once), compared
+     by number; six or seven digits after `JOB` are sent in the second form.
+     Known completions are `RC=` and `ABEND=` with a code, `JCL ERROR`,
+     `SYS FAIL`, `-DUP-` and `-HELD-`; other text is shown as listed, in safe
+     characters. What a list leaves out (rows of other kinds, unread lines, the
+     server's own `JESENTRYLIMIT`) is counted, said, and makes the result a part.
      *Proposed 2026-12-20, pending the maintainer:* `jes_spool_read` may
      name `ddname` (`JESMSGLG` or `JESYSMSG`) instead of `spool_id`,
      exactly one of the two. The bridge then reads the lowest spool id its
@@ -381,8 +390,8 @@
      screening pairs them and no value whose key fell in the gap survives.
      Whole lines are trimmed last.
      `MCP_FTP_SPOOL_STREAM_MAX_BYTES`
-     (16 MiB) and `MCP_FTP_SPOOL_STREAM_MAX_S` (8 s, below the agent's default
-     15 s call timeout) stop a longer stream, which returns the head with a
+     (16 MiB) and `MCP_FTP_SPOOL_STREAM_MAX_S` (8 s at the agent's default
+     15 s call timeout, the same share of a longer one) stop a longer stream, which returns the head with a
      stop marker; a `LIST` BYTE-COUNT above the byte ceiling reads the head
      only. `dataset_read` and `job_status` stay head-only.
    - *(2026-11-22 amendment.)* Open private key at a job-log gap:
@@ -513,7 +522,8 @@
        printable ASCII);
      - `zos.jes_interface_level2`: the `LIST` header; `zos.jes_spool_mapping`:
        the listed `JESMSGLG` id returns a job log banner, not another DD's
-       records (APAR PI98636).
+       records (APAR PI98636); it names the form of the listed job id and of the
+       completion, in closed words.
 
      Still a site check, judged from the receipt or by hand: the unit of the
      JES `LIST` BYTE-COUNT column (`zos.jes_spool_mapping` records

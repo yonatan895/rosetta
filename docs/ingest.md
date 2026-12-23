@@ -42,6 +42,15 @@ suffix, path for path.
   readability probe alike. Turning a switch off does not retire the documents
   it stops walking: they are then missing from the walk, and publication
   refuses until they are retired (§9).
+- <a id="files-left-out"></a>**Files left out.** Files the walk passes over because of
+  their suffix are counted in one info line per walk, in the plan (a dry run's too) and in the
+  readability probe: `{"action": "files_left_out", "files": 4, "suffixes": {".docx": 3,
+  ".html": 1}, "names": [...]}`. It shows the ten most frequent suffixes (`(none)`: no
+  suffix, `(other)`: not a plain one, `(more)`: the rest) and up to five paths, one of each suffix
+  first, a path over 100 characters by its end. No line means that nothing was left
+  out. Hidden files, the skipped folders below and `access-labels.conf` are not
+  counted. The line changes neither the exit code nor what is stored
+  (`corpus_scan.py`, not a rule module).
 - Member libraries and Word documents are converted outside ingest
   ([adding documents](install_and_ops.md#adding-documents)).
 - Any path component starting with `.`, plus `__MACOSX` and `lost+found` at

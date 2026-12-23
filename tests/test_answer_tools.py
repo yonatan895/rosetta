@@ -1188,6 +1188,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.agent.splunk_lines",   # which site templates a prompt shows whole
         "rosetta.agent.tool_lines",   # which form of a tool's lines fits a step's prompt
         "rosetta.agent.tool_guidance",   # the planner's fixed texts and the site's names
+        "rosetta.agent.follow",   # a member with the members it uses: decides names, reads nothing
         "rosetta.agent.turn_record",   # the turn's record of each call (no call of its own)
         "rosetta.config", "rosetta.logs", "rosetta.ports",
         "rosetta.retrieve.query", "rosetta.retrieve.screen", "rosetta.tracing",
@@ -1211,14 +1212,18 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
     awaited = [ast.unparse(n.value.func) for n in ast.walk(tree)
                if isinstance(n, ast.Await) and isinstance(n.value, ast.Call)]
     assert sorted(awaited) == [
+        "_follow",      # a step of one read with the members it uses...
         "_make",        # a step of one read
-        "_plan", "_plan", "_retry_cap",
+        "_plan", "_plan",
+        "_read_one",    # ...each member one ordinary read
+        "_retry_cap",
         "_together",    # a step of several
         "asyncio.to_thread",
         "asyncio.to_thread",   # a read in a worker thread that holds no slot
         "asyncio.wait", "asyncio.wait",
         "asyncio.wait",        # the wait for a read's worker thread, which the step may stop
         "deps.llm.chat",
+        "follow",       # decides the names; its reads come back through the one read above
         "lanes[source.lane]",   # the read or the search, by the source's lane
         "lease.to_its_end",     # a read in a worker thread that holds a slot
         "read", "search",
@@ -2549,11 +2554,16 @@ async def test_an_empty_window_is_stated_as_not_seen_in_it(tmp_path: Path):
     obs = await smf.search("job-steps", job="PAY01", days=5)
     assert (obs.outcome, obs.rows) == ("complete", 0)
     assert obs.prompt_block(0)[1] == 0   # a full prompt never makes it `truncated`
-    # The fake holds no step end at all: the gateway's line says so, in the prompt and in the ledger.
-    assert obs.body == f"No rows: not seen in the window (the last 5 days). {splunk_tool.GATEWAY_STEP_ENDS_LINE}"
-    assert obs.ledger_line().endswith("searched Splunk over the last 5 days, "
-                                      f"acquired_at {obs.acquired_at}, outcome: complete: not seen in the window. "
-                                      + splunk_tool.GATEWAY_STEP_ENDS_LINE)
+    # The fake holds no step end at all: the gateway's line says so, in the prompt and in the ledger; and
+    # one whose second search fails says that this was not checked. Neither shows that nothing ran.
+    for refused, said in ((False, splunk_tool.GATEWAY_STEP_ENDS_LINE), (True, splunk_tool.GATEWAY_STEP_ENDS_UNCHECKED_LINE)):
+        smf.fake.result = lambda query, refused=refused: {
+            "content": [], "isError": refused and "| head 1 " in query, "structuredContent": {"results": []}}
+        obs = await smf.search("job-steps", job="PAY01", days=5)
+        assert obs.body == f"No rows: not seen in the window (the last 5 days). {said}"
+        assert obs.ledger_line().endswith("searched Splunk over the last 5 days, "
+                                          f"acquired_at {obs.acquired_at}, outcome: complete: not seen in the window. {said}")
+        assert obs.shortfall() == "no_proof"
 
 
 async def test_a_search_at_its_row_cap_is_truncated_and_says_more_may_match(tmp_path: Path):
@@ -3949,6 +3959,8 @@ def _job_ask(tool: str, **args: object) -> str:
      ["LIST JOB00123", "RETR JOB00123.2"]),
     ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESYSMSG"}, "JOB00123(JESYSMSG)",
      ["LIST JOB00123", "RETR JOB00123.3"]),
+    ("jes_spool_read", {"job_id": "J0000123", "ddname": "JESYSMSG"}, "J0000123(JESYSMSG)",
+     ["LIST J0000123", "RETR JOB00123.3"]),
 ])
 def test_a_permitted_job_call_is_its_canonical_target_and_reaches_the_bridge_exactly(
     tool: str, args: dict, target: str, commands: list[str],
@@ -3964,8 +3976,8 @@ def test_a_permitted_job_call_is_its_canonical_target_and_reaches_the_bridge_exa
 
     def connect(_cfg: object) -> FakeFTP:
         fake = FakeFTP()
-        fake.jes_lines = list(JES_FIXTURE)
-        fake.jes_list_by_job["JOB00123"] = list(JES_LIST_JOB00123)
+        fake.jes_lines = JES_FIXTURE[:-1]   # less the line that is no job
+        fake.jes_list_by_job.update({asked: list(JES_LIST_JOB00123) for asked in ("JOB00123", "J0000123")})
         fake.files.update({"JOB00123.2": b"IEF142I ENDED\n" * 900, "JOB00123.3": b"IEF236I ALLOC.\n" * 900})
         fakes.append(fake)
         return fake
@@ -3991,6 +4003,7 @@ def test_a_permitted_job_call_is_its_canonical_target_and_reaches_the_bridge_exa
     ("jes_spool_read", {"job_id": "JOB00123", "ddname": "jesmsglg"}),
     ("jes_spool_read", {"job_id": "JOB00123", "spool_id": "2"}),
     ("job_status", {"job_id": "TSU00123"}), ("job_status", {"job_id": "STC00123"}),
+    ("job_status", {"job_id": "J012345"}), ("job_status", {"job_id": "S0123456"}),
     ("jes_spool_read", {"job_id": "TSU00123", "ddname": "JESMSGLG"}),
 ])
 def test_any_other_job_action_is_refused_before_any_call(tool: str, args: dict):
@@ -4010,6 +4023,8 @@ def _status_obs(target: str, body: str) -> live_state.ZosJobStatus:
 @pytest.mark.parametrize(("searched", "replies", "per_step", "calls", "stop"), [
     ("Did job job04711 post?", [_job_ask("job_status", job_id="JOB04711"), '{"done": true}'], 1,
      [("job_status", "JOB04711", 1)], "model_done"),
+    ("Read the log of J0123456.", [_job_ask("jes_spool_read", job_id="J0123456", ddname="JESMSGLG"), '{"done": true}'],
+     1, [("jes_spool_read", "J0123456(JESMSGLG)", 1)], "model_done"),
     ("Did the payroll job post?", [_job_ask("job_status", job_id="JOB04799")], 1, [], "invalid_arguments"),
     ("Did JOB047110 post?", [_job_ask("job_status", job_id="JOB04711")], 1, [], "invalid_arguments"),
     ("Did XJOB04711 post?", [_job_ask("job_status", job_id="JOB04711")], 1, [], "invalid_arguments"),
@@ -4022,7 +4037,7 @@ def _status_obs(target: str, body: str) -> live_state.ZosJobStatus:
                                      _job_ask("jes_spool_read", job_id="JOB04711", ddname="JESMSGLG"),
                                      '{"done": true}'], 1,
      [("job_status", "QBMPAY5/QBMOPER", 1), ("jes_spool_read", "JOB04711(JESMSGLG)", 2)], "source_call_limit"),
-], ids=["named-in-query-any-case", "forged", "inside-a-longer-word", "at-the-end-of-a-longer-word",
+], ids=["named-in-query-any-case", "a-log-of-a-number-above-99999", "forged", "inside-a-longer-word", "at-the-end-of-a-longer-word",
         "a-log-of-a-job-named-nowhere", "name-named-owner-not", "named-only-by-a-reads-target",
         "named-by-a-status-to-the-zos-ceiling"])
 async def test_a_job_is_read_only_when_named_before_the_step_and_within_the_zos_ceiling(
@@ -4471,6 +4486,9 @@ _ADDED_TEXT = {
     ("rosetta.mcp.bridge", "LISTING_LEFT_OUT_LINE"): "member_list: not a member row",
     ("rosetta.mcp.bridge", "LISTING_NOT_SHOWN_LINE"): "member_list: not a member row",
     ("rosetta.mcp.bridge", "LISTING_LINE_CAP_LINE"): "member_list: not a member row",
+    ("rosetta.mcp.bridge", "JOBS_OTHER_KINDS_LINE"): "job_status only: a finding of the list, as no match is",
+    ("rosetta.mcp.bridge", "JOBS_LEFT_OUT_LINE"): "job_status only: a finding of the list, as no match is",
+    ("rosetta.mcp.bridge", "JOBS_SERVER_LIMIT_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.agent.live_state", "TRUNCATION_SUFFIX"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "OBS_BEGIN_PREFIX"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "OBS_END_MARKER"): "the bridge's, pinned equal",

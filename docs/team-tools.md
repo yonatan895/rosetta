@@ -681,12 +681,13 @@ served, nothing else changes, and validate and `--check-templates` name the key 
 <a id="splunk-step-ends"></a>
 **No step end at all.** When a search over SMF 30 returns no row, the gateway asks once for one step
 end of any job over the last day, whatever the call's own window (a quiet hour is no fault), within
-the time the caller still waits, less a second, and at most 10 seconds;
+the time the caller still waits, less a second, and the backend's `timeout_s`;
 with under a second left it does not ask, so an answer known to be empty is never a timeout. One found stands for ten minutes, so later empty searches do
 not ask again. With none, the empty result ends with the fixed line `smf.STEP_ENDS_LINE`, which the agent
 repeats in the observation and in the answer's list of searches: the empty result then says nothing
 about the jobs, and the site names or the SMF feed need a check (`splunk.smf_step_ends` of the site
-probe). A second search that fails or runs out of time adds nothing. An empty search therefore costs the
+probe). When the second search was not made, failed or ran out of time, the result ends with
+`smf.STEP_ENDS_UNCHECKED_LINE` instead, repeated in the same places. Neither result shows that nothing ran. An empty search therefore costs the
 token user at most one more search; a search with rows costs none.
 
 <a id="splunk-agent-templates"></a>
@@ -739,7 +740,7 @@ model picks well among many: also ask one question for each new template and rea
   of other text, at least one for 7.5 and 5.4 (counted with two models' tokenizers: numbers and short codes are the dearest, words the cheapest).
   It refuses only what cannot fit at the lowest price with every template by name only, and warns when the higher number may not fit.
   200 ordinary templates take about 8,000 tokens; lists of many codes take far more.
-- The list never ends a turn's planning. Each planning step's own prompt, with its reads so far, is counted by the check that would
+- The length of the list never ends a turn's planning (where the usual list does not fit the window, the extra counts take time from the stage, so with a slow counter research can end a step or two earlier). Each planning step's own prompt, with its reads so far, is counted by the check that would
   refuse it, and when it does not fit, that step shows the longest form of the list that does: fewer whole lines (12 down to 4), the
   others short; then the others by name only, with fewer whole lines still, down to names alone; then without the last of the file; at
   last the step does not offer the search. This holds for 12 or fewer templates too. In these forms a line a call brings back takes the
@@ -955,7 +956,7 @@ between two searches), and says how many of those events lack a field. Compare
 the rows with `--compare` against an ordinary template that counts the same.
 
 <a id="splunk-explore"></a>
-**The general search for the agent (`splunk_explore`; ADR-0015 D2 and ADR-0017 S31, amendments proposed).** One tool for
+**The general search for the agent (`splunk_explore`; ADR-0015 D2 and ADR-0017 S46, amendments proposed).** One tool for
 questions no template answers. The model gives checked parts (a form, a source, filters, a time range) and never search text;
 the gateway composes the search (`splunk_compose.py`), prices it and may refuse it before it runs
 (`splunk_explore.py`). It is served to the agent's caller only, and only while the configuration holds

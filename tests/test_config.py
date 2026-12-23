@@ -458,6 +458,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_listed_libraries": "",
     "tool_research_listed_datasets": "",
     "tool_research_site_map": "",
+    "tool_research_follow_enabled": False,
     "tool_research_zos_in_flight": 2,
     "tool_research_splunk_in_flight": 1,
     "tool_research_gitlab_in_flight": 1,
@@ -482,7 +483,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "chat_followup_topic_enabled": False,
     "chat_max_body_chars": 131072,
     "chat_max_turns": 10,
-    "chat_max_prior_turn_chars": 4000,
+    "chat_max_prior_turn_chars": 60_000,
     "chat_images_enabled": False,  # off until the site's --probe-image passes
     "chat_image_max_bytes": 5242880,
     "chat_image_max_count": 3,

@@ -33,6 +33,7 @@ from rosetta.mcp.backend import (
     DatasetAttributes,
     JesUnavailable,
     JobDetail,
+    JobListing,
     JobRecord,
     LogonFailed,
     MemberListing,
@@ -60,6 +61,7 @@ from rosetta.mcp.directory import (
     parse_member_listing,
 )
 from rosetta.mcp.name_forms import FormRefused, NameForms, NameFormUse, transfer_opened
+from rosetta.zos_names import batch_job_number, other_job_id, same_batch_job
 
 # SITE pins before every text read (one operand per SITE): strip fixed-record trailing
 # blanks, pin CRLF record ends (the spool window cuts on them). Unverified on site: D8.
@@ -69,9 +71,25 @@ TEXT_FORMAT_SITES: tuple[str, ...] = ("NOTRAILINGBLANKS", "SBSENDEOL=CRLF")
 SESSION_STAGES: tuple[str, ...] = ("connected", "tls", "logon", "protected", "passive")
 
 _RECV_CHUNK = 8192
-_JOB_ID_RE = re.compile(r"^JOB\d{5,7}$")
+# How long the end of a session waits for the reply to QUIT, and a read cut at a cap for the reply to
+# ABOR, however long the FTP waits are. Neither reply says anything the call uses and a server answers
+# in one round trip; a second also covers a lost packet sent again. Then the connection is closed,
+# which ends the session for the server too.
+QUIT_WAIT_S = 1.0
 _JES_IDENT_RE = re.compile(r"^[A-Z#$@][A-Z0-9#$@]{0,7}$")
-_COMPLETION_CODE_RE = re.compile(r"^[A-Z0-9]{1,8}$")
+# What stands after a job row's class (ADR-0012 D2): a return code or an abend code, a fixed word,
+# the step an active job is in, and the count of its files. Anything else is shown as listed.
+_COMPLETION_CODE_RE = re.compile(r"RC=[0-9]{1,5}|ABEND=[SU]?[0-9A-F]{3,4}")
+_COMPLETION_TEXTS = frozenset({"JCL ERROR", "SYS FAIL", "-DUP-", "-HELD-"})
+_COMPLETION_WORDS = frozenset({"RC", "CC", "ABEND", "JCL", "SYS", "SEC", "CONV", "CANCELED", "CANCELLED"})
+_ACTIVE_STEP_RE = re.compile(r"STEP=\s*\S*\s+PROC=\s*\S*\s+CPUT=\s*\S*\s+ELAPT=\s*\S*")
+_SPOOL_COUNT_RE = re.compile(r"\b[0-9]+ +SPOOL +FILES?\b", re.IGNORECASE)
+_JOB_CLASS_RE = re.compile(r"[A-Z0-9#$@]{1,8}")
+_JOB_STATUSES = frozenset({"INPUT", "HELD", "ACTIVE", "OUTPUT"})
+_UNSAFE_COMPLETION_RE = re.compile(r"[^A-Z0-9 =.,:()/+*_#$@-]")
+COMPLETION_MAX = 40
+# The server's own limit on the entries of one list, said after the rows or in the final reply.
+_SERVER_LIMIT_RE = re.compile(r"\bJESENTRYLIMIT\s+of\s+[0-9]+\s+reached\b", re.IGNORECASE)
 _LEVEL2_HEADER = ("JOBNAME", "JOBID", "OWNER", "STATUS", "CLASS")
 
 # The server's reply when no member matches the pattern. Read only on the member listing,
@@ -292,8 +310,7 @@ class FtpDirectory:
         try:
             self._ftp.retrlines(command, collect)
         except _LineCeiling:
-            with contextlib.suppress(Exception):  # best-effort abort only
-                self._ftp.abort()
+            _abort(self._ftp)
             return lines, True
         except ftplib.error_perm as exc:
             reply = str(exc).strip()
@@ -397,6 +414,48 @@ def _shut(sock: object) -> None:
     if isinstance(sock, socket.socket):
         with contextlib.suppress(OSError):
             socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
+def _answered(ftp: Any, command: Literal["quit", "abort"]) -> bool:
+    """Send QUIT or ABOR and wait for its reply, at most ``QUIT_WAIT_S`` in all and never more than
+    half of what the call has left, so what was read still reaches the caller. Without a reply in
+    that time the connection is shut and logged, and the caller closes it."""
+    sock = getattr(ftp, "sock", None)  # None: a read cut short has closed it already
+    deadline = current_call_deadline()
+    wait_s = QUIT_WAIT_S if deadline is None else min(QUIT_WAIT_S, max(0.0, deadline.remaining() / 2))
+    cut = threading.Event()
+
+    def cut_off() -> None:
+        cut.set()
+        _shut(sock)
+
+    # Shut from outside: a socket timeout would start again with every byte the server sends.
+    timer = threading.Timer(wait_s, cut_off)
+    timer.daemon = True
+    replied = True
+    try:
+        timer.start()
+        getattr(ftp, command)()
+    except ftplib.Error:  # answered, with a refusal; or half a line, when it was cut
+        pass
+    except Exception:  # noqa: BLE001 — best effort: nothing read depends on it
+        replied = False
+    finally:
+        timer.cancel()
+    if replied and not cut.is_set():
+        return True
+    if sock is not None:
+        name = "QUIT" if command == "quit" else "ABOR"
+        print(f"mcp bridge: FTP session closed without an answer to {name}", file=sys.stderr, flush=True)
+    return False
+
+
+def _abort(ftp: Any) -> None:
+    """End a transfer that was cut at a cap. What was read stands whatever the server does: without
+    an answer to ABOR the connection is closed here, and no QUIT follows."""
+    if not _answered(ftp, "abort"):
+        with contextlib.suppress(Exception):
+            ftp.close()
 
 
 def _cut_at_deadline(ftp: Any, pass_reply_s: float) -> None:
@@ -628,8 +687,7 @@ def _capped_retr(ftp: Any, command: str, max_bytes: int) -> tuple[bytes, bool]:
 
     truncated = _receive_ascii(ftp, command, accept) == "stopped"
     if truncated:
-        with contextlib.suppress(Exception):  # best-effort abort only
-            ftp.abort()
+        _abort(ftp)
     else:
         ftp.voidresp()
     return bytes(buf), truncated
@@ -655,41 +713,64 @@ def _jes_mode(session: FTPSession, owner: str = "*", job_name: str = "*") -> Non
         raise JesUnavailable(str(exc)) from exc
 
 
+def _parse_completion(rest: str) -> tuple[str | None, bool]:
+    """(completion, as listed) from what follows a job row's status. Only a known form is a code;
+    anything else is what the row says, in safe characters and cut, never raw line text. The class
+    comes first and may be blank. ADR-0012 D2 names the forms and their source."""
+    tokens = _SPOOL_COUNT_RE.sub(" ", rest.upper()).split()
+    if tokens and _JOB_CLASS_RE.fullmatch(tokens[0]) and tokens[0] not in _COMPLETION_WORDS:
+        del tokens[0]
+    text = " ".join(tokens)
+    if not text or _ACTIVE_STEP_RE.fullmatch(text):
+        return None, False
+    bare = text.removeprefix("(").removesuffix(")")
+    if _COMPLETION_CODE_RE.fullmatch(text):
+        return text, False
+    if bare in _COMPLETION_TEXTS:
+        return bare, False
+    shown = _UNSAFE_COMPLETION_RE.sub("?", text)
+    return shown if len(shown) <= COMPLETION_MAX else shown[:COMPLETION_MAX] + "...", True
+
+
 def _parse_job_line(line: str) -> dict[str, Any] | None:
-    """Parse one JES LIST job summary line (skipping headers/separators)."""
-    parts = line.split()
+    """Parse one JES LIST row, of a batch job or another kind; None for any other line. A row whose
+    owner is blank, so that its status stands in the owner's place, is not read as another owner's."""
+    parts = line.split(None, 4)
     if len(parts) < 4:
         return None
-    if parts[0].upper() == "JOBNAME" and parts[1].upper() == "JOBID":
+    job_id, owner, status = (part.upper() for part in parts[1:4])
+    batch = batch_job_number(job_id) is not None
+    if not batch and not other_job_id(job_id):
         return None
-    if not _JOB_ID_RE.fullmatch(parts[1].upper()):
+    if owner in _JOB_STATUSES and status not in _JOB_STATUSES:
         return None
-    job: dict[str, Any] = {
+    completion, as_listed = _parse_completion(parts[4] if len(parts) > 4 else "")
+    return {
         "name": parts[0].upper(),
-        "job_id": parts[1].upper(),
-        "owner": parts[2].upper(),
-        "status": parts[3].upper(),
-        "completion": None,
+        "job_id": job_id,
+        "owner": owner,
+        "status": status,
+        "completion": completion,
+        "completion_as_listed": as_listed,
+        "batch": batch,
         "raw": line,
     }
-    # Completion is rendered from validated tokens only, never raw line text.
-    # Wire spellings beyond RC= are unverified on the site (ADR-0012 D8).
-    rest = " ".join(parts[4:]).upper()
-    for token in parts[4:]:
-        upper = token.upper()
-        if upper.startswith(("RC=", "CC")):
-            value = upper.split("=", 1)[-1]
-            if _COMPLETION_CODE_RE.fullmatch(value):
-                job["completion"] = f"RC={value}"
-        elif upper.startswith("ABEND="):
-            value = upper.split("=", 1)[1]
-            if _COMPLETION_CODE_RE.fullmatch(value):
-                job["completion"] = f"ABEND={value}"
-    if "JCL ERROR" in rest:
-        job["completion"] = "JCL ERROR"
-    elif "SYS FAIL" in rest:
-        job["completion"] = "SYS FAIL"
-    return job
+
+
+def _job_record(parsed: dict[str, Any]) -> JobRecord:
+    return JobRecord(**{name: value for name, value in parsed.items() if name != "raw"})
+
+
+def _is_job_list_furniture(line: str) -> bool:
+    """A line every job list may hold beside its rows: blank, a rule, a heading, a file count."""
+    text = line.strip()
+    return set(text) <= {"-"} or _is_level2_header(line) or _SPOOL_COUNT_RE.fullmatch(text) is not None
+
+
+def _names_a_job(line: str) -> bool:
+    """A line of a job's row, whether or not the row can be read: a job id in the second column."""
+    parts = line.upper().split(None, 2)
+    return len(parts) > 1 and (batch_job_number(parts[1]) is not None or other_job_id(parts[1]))
 
 
 def _is_level2_header(line: str) -> bool:
@@ -713,9 +794,6 @@ def _parse_spool_table_line(line: str) -> tuple[int, str, int | None] | None:
     if parts[0].upper() in ("ID", "JOBNAME"):
         return None
     if not parts[0].isdigit():
-        return None
-    # Exclude job summary lines (where parts[1] is JOBnnnnn).
-    if _JOB_ID_RE.fullmatch(parts[1].upper()):
         return None
     spool_num = int(parts[0])
     # Standard z/OS JESINTERFACELEVEL=2 format:
@@ -814,37 +892,37 @@ class FTPSession:
         owner: str | None = None,
         job_id: str | None = None,
         on_job: Callable[[JobRecord], bool],
-    ) -> None:
-        """Stream JESINTERFACELEVEL=2 job records until EOF or ``on_job`` returns False."""
+    ) -> JobListing:
+        """Stream JESINTERFACELEVEL=2 job records until EOF or ``on_job`` returns False. A list by
+        id also holds the job's files, so there only a line with a job id can be an unread row."""
         try:
             _jes_mode(self, owner or "*", job_name or "*")
-            saw_header = False
+            saw_header = server_limit = False
+            unread = 0
+            reply = ""
 
             def _collect(line: str) -> None:
-                nonlocal saw_header
+                nonlocal saw_header, server_limit, unread
                 if not saw_header:
                     saw_header = _is_level2_header(line)
                     return
                 parsed = _parse_job_line(line)
                 if parsed is None:
+                    if _SERVER_LIMIT_RE.search(line):
+                        server_limit = True
+                    elif _names_a_job(line) if job_id else not _is_job_list_furniture(line):
+                        unread += 1
                     return
-                record = JobRecord(
-                    name=parsed["name"],
-                    job_id=parsed["job_id"],
-                    owner=parsed["owner"],
-                    status=parsed["status"],
-                    completion=parsed["completion"],
-                )
-                if not on_job(record):
+                if not on_job(_job_record(parsed)):
                     raise _StopListing
 
             try:
-                self.ftp.retrlines(f"LIST {job_id}" if job_id else "LIST", _collect)
+                reply = self.ftp.retrlines(f"LIST {job_id}" if job_id else "LIST", _collect)
             except _StopListing:
-                with contextlib.suppress(Exception):  # best-effort abort only
-                    self.ftp.abort()
+                _abort(self.ftp)
             if not saw_header:
                 raise JesUnavailable("LIST lacks the JESINTERFACELEVEL=2 header")
+            return JobListing(unread, server_limit or _SERVER_LIMIT_RE.search(reply or "") is not None)
         except ZosBackendError:
             raise
         except Exception as exc:
@@ -855,33 +933,30 @@ class FTPSession:
         try:
             _jes_mode(self)
             lines: list[str] = []
-            self.ftp.retrlines(f"LIST {job_id}", lines.append)
+            reply = self.ftp.retrlines(f"LIST {job_id}", lines.append)
             if not any(_is_level2_header(line) for line in lines):
                 raise JesUnavailable("LIST lacks the JESINTERFACELEVEL=2 header")
             job_info: JobRecord | None = None
             spool_dds: dict[int, tuple[str, int | None]] = {}
             for line in lines:
                 parsed_job = _parse_job_line(line)
-                if parsed_job is not None and parsed_job["job_id"] == job_id:
-                    job_info = JobRecord(
-                        name=parsed_job["name"],
-                        job_id=parsed_job["job_id"],
-                        owner=parsed_job["owner"],
-                        status=parsed_job["status"],
-                        completion=parsed_job["completion"],
-                    )
+                if parsed_job is not None and same_batch_job(parsed_job["job_id"], job_id):
+                    job_info = _job_record(parsed_job)
                     continue
                 parsed_spool = _parse_spool_table_line(line)
                 if parsed_spool is not None:
                     spool_num, ddname, byte_count = parsed_spool
                     spool_dds[spool_num] = (ddname, byte_count)
+            limited = any(_SERVER_LIMIT_RE.search(line) for line in (*lines, reply or ""))
             if job_info is None:
+                if limited or any(_names_a_job(line) and _parse_job_line(line) is None for line in lines):
+                    raise UpstreamError("the job's row could not be read")
                 raise SourceNotFound("no such job")
             spool_files = tuple(
                 SpoolFileInfo(spool_id=sid, ddname=dd, byte_count=bc)
                 for sid, (dd, bc) in spool_dds.items()
             )
-            return JobDetail(job=job_info, spool_files=spool_files)
+            return JobDetail(job=job_info, spool_files=spool_files, server_limit=limited)
         except ZosBackendError:
             raise
         except Exception as exc:
@@ -921,16 +996,15 @@ class FTPSession:
             raise translate_ftp_error(exc) from exc
 
     def close(self) -> None:
-        """End the session once: ``QUIT`` with its bounded wait, then the connection closed
-        whatever the server answered (ftplib closes it only after an answered QUIT), then the
-        ``auto`` name-form report. A second call sends nothing."""
+        """End the session once: ``QUIT`` with a short bound (`_answered`), then the connection
+        closed whatever the server answered (ftplib closes it only after an answered QUIT), then
+        the ``auto`` name-form report. A second call sends nothing."""
         if self._closed:
             return
         self._closed = True
         try:
             try:
-                with contextlib.suppress(Exception):  # best-effort QUIT only
-                    self.ftp.quit()
+                _answered(self.ftp, "quit")
             finally:
                 with contextlib.suppress(Exception):
                     self.ftp.close()

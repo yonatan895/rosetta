@@ -36,6 +36,7 @@ try:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
+        require_answer_window,
         require_callers_keys_encrypted,
         require_chat_compact_fits,
         require_every_model_starts,
@@ -76,6 +77,7 @@ except ModuleNotFoundError:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
+        require_answer_window,
         require_callers_keys_encrypted,
         require_chat_compact_fits,
         require_every_model_starts,
@@ -420,10 +422,12 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
             require_every_model_starts(os.environ)
     except ValueError as exc:
         die(str(exc))
-    # The auto-compact threshold a pod would refuse to start with, against the model window.
+    # The auto-compact threshold and the window a pod would refuse to start with.
     try:
         reasoning_overrides(os.environ)
         require_chat_compact_fits(os.environ)
+        if deploy_only:
+            require_answer_window(os.environ)
         require_splunk_templates_fit(os.environ)
     except ValueError as exc:
         die(str(exc))

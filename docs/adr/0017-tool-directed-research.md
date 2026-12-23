@@ -46,6 +46,9 @@
   "The model is never shown the allowlist" would no longer hold with its key on.
   **Amendment accepted 2026-12-23:** "Amendment: the
   site map" at the end of this record (S25 to S30).
+  **Proposed amendment (pending the maintainer, 2026-12-23):** "Proposed amendment: a member
+  is read with the members it uses" at the end of this record (S31 to S38), behind a key that
+  is off by default. D1, D2 and ADR-0003 decision 7 stand as written until he accepts it.
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -175,10 +178,11 @@
   - `TOOL_RESEARCH_EARLIER_READS_ENABLED` / `TOOL_RESEARCH_EARLIER_READS_MAX` (2026-12-16): show closed-grammar earlier ledger reads to the planner (D1).
   - `LLM_LENGTH_RETRY_ENABLED` (2026-12-17): one doubled-cap retry on a length-truncated planning reply (`plan_length`, D1).
   - **S13 site search templates:** operator-marked Splunk templates (`offer_to_agent`, up to 12; proposed 2026-12-23: the site's number, up to 200).
-  - **S31 the general Splunk search:** `splunk_explore`, over the site's catalogue ([amendment](#proposed-amendment-the-general-splunk-search)).
+  - **S46 the general Splunk search:** `splunk_explore`, over the site's catalogue ([amendment](#proposed-amendment-the-general-splunk-search)).
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
+  - **A member read with the members it uses** (`TOOL_RESEARCH_FOLLOW_ENABLED`, 2026-12-23, S31 to S38): one z/OS call of a question may read up to 12 members ([amendment](#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
   - **D8 qualification thresholds** (proposed from rung 1, pending site calibration and maintainer approval) and **ADR-0020** batch-pod scope pointer.
 
 ## Terms
@@ -701,6 +705,15 @@
      keeps the existing one. Its value is a default change with its own
      approved concern and paced verification; this record fixes only the
      mechanism and D2's start-up inequality.
+     *Proposed 2026-12-23 (pending the maintainer):* the summary of a long chat
+     (`CHAT_COMPACT_AT_TOKENS`) that follows the finished answer stays inside this
+     deadline, except on a turn that had to leave older messages out of its
+     prompt: that summary has a period of its own, as on every other streamed
+     turn, one more `REQUEST_DEADLINE_S` from the end of the answer. The answer
+     keeps the operation deadline and is sent in full before that period starts.
+     The stream can then stay open past the operation deadline, and past 300 s
+     before the paced check of the interim rule; a connection that is cut there
+     loses the summary and nothing of the answer.
    - *Keepalive.* The response starts as soon as the request has been
      validated and admitted, before the first retrieval, step 0 and the
      loop. From then until the first answer token the agent writes an SSE
@@ -1907,7 +1920,7 @@ compared with one with it off before any default decision.
   pasting.
 - **Declared for this stage (proposed):** both are z/OS tools of D3's table,
   through the bridge's existing operations and scope (ADR-0012 D2, D7).
-  - `job_status`: exactly `{"job_id": <JOB and 5 to 7 digits>}` or exactly
+  - `job_status`: exactly `{"job_id": <JOB and 5 to 7 digits, or J and 7 digits>}` or exactly
     `{"job_name": <name>, "owner": <user id>}` (each 1 to 8 upper-case name
     characters). Target `JOBnnnnn` or `NAME/OWNER`.
   - `jes_spool_read`: exactly `{"job_id": <id>, "ddname": "JESMSGLG" or
@@ -1935,7 +1948,7 @@ compared with one with it off before any default decision.
   sent only while the tool is listed):
 
   ```text
-  - job_status: reads the status of one z/OS batch job (job name, job id, status and completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the jobs of that name and owner. Use it for a job named in the query, an excerpt or an observation. No wildcards, prefixes or partial names.
+  - job_status: reads the status of one z/OS batch job (job name, job id, status and completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 digits or J and 7 digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the jobs of that name and owner. Use it for a job named in the query, an excerpt or an observation. No wildcards, prefixes or partial names.
   - jes_spool_read: reads one log file of one z/OS batch job by its exact job id: JESMSGLG (the job log: start, end, completion and abend messages) or JESYSMSG (the system messages: allocations and step completion codes). Long logs come as their first and last lines. Arguments: {"job_id": "<exact upper-case job id>", "ddname": "JESMSGLG" or "JESYSMSG"}. Use it for a job id named in the query, an excerpt or an observation. No other spool file, wildcards or job names.
   ```
 
@@ -2459,7 +2472,7 @@ the map in turns without tool research. Nothing here issues a command.
 - **Why.** S13's templates answer what an operator foresaw. A question that needs another grouping, another period or another
   source ends in "no template fits".
 
-### Decision (S31)
+### Decision (S46)
 
 1. **A second Splunk action**, `{"tool": "splunk_explore", "args": {"form": ..., "source": ..., ...}}`. S13 rejected a second action for
    *site templates* because they are one kind of call; this is another kind. It shares D2's Splunk ceiling, groups, timeout, pacing (D6) and D4's caller and audit tag.
@@ -2481,3 +2494,140 @@ the map in turns without tool research. Nothing here issues a command.
 8. **Qualification (D8):** four rows (a needed search, an empty one, one too wide, a hostile row).
 
 *Not built:* percentages, and pairing two events (start and end of one job).
+
+## Proposed amendment: a member is read with the members it uses
+
+PROPOSED 2026-12-23, pending the maintainer. Built behind `TOOL_RESEARCH_FOLLOW_ENABLED`, off by
+default; with it off every prompt, request and answer is as before.
+
+A job is a chain of members: its JCL names procedures, they name INCLUDE and control members, and a
+LOADxx names the parameter members of a system. With one member per planning call and at most 6 z/OS
+reads, a question spends its steps on names that code can read off the text.
+
+### Sentences this amendment changes
+
+- D2 (as amended): "z/OS at most 6". New, with the key on: "z/OS at most 6 calls, of which one may be
+  a follow call that reads up to 12 members, and at most 20 z/OS reads and 30 live reads for one
+  question, members counted".
+- D1: "One action per step, one call in flight". A follow call is one action; its reads are made one
+  after another, never two at a time.
+- ADR-0003 decision 7 and ADR-0012 keep their limits for every other path.
+
+### Decisions
+
+- **S31. One argument, no new tool.** `dataset_read` takes `"with_members": true`, once a question and
+  only as the one read of a reply. The catalogue, the groups, the bridge's tools and the audit are
+  those of `dataset_read`.
+- **S32. Code follows, the model does not.** Only a name that stands in a text that was read is
+  followed, by fixed rules (`agent/member_references.py`). A name that is not understood is listed as
+  "not followed" with its reason. No name is guessed: a symbol without a value, a library that is not
+  known and a search order with a gap each end that name.
+- **S33. The bounds of one call.** 12 reads with the first (member lists of S37 included), 4 levels, one read at a time, no member
+  twice, inside the time D2 gives the stage. It ends at the first refused logon, at the second refused
+  name and at the second read without an answer, and says so.
+- **S34. How it is counted.** A follow call is one call under `TOOL_RESEARCH_MAX_ZOS_CALLS` and under
+  the total of 12. Whatever a site sets, one question makes at most 20 z/OS reads and 30 live reads in
+  all, each member counted: the call takes fewer members when less is left and says so, and no read
+  follows once the sum is reached. At today's ceilings the sum is lower: 1 + 12 = 13 z/OS reads at the
+  default of 2 calls, 5 + 12 = 17 at 6. A follow call whose first member brought nothing followed
+  nothing: it was one ordinary read, and the question may ask again.
+- **S35. Each read is an ordinary read.** Each member passes the caller's group, the bridge's list or
+  the security product, the name rules, the size cap, the credential screening, the logon stop and
+  the limits on refused names, and leaves its own audit line, ledger line and observation.
+- **S36. What the reader and the models get.** The map: each name as read, not found, refused, not
+  followed or not reached, with the member and line it stands in, and the values an EXEC gave in
+  place of a procedure's own. The reader sees one line and the map folded under it. "Read" says how
+  much the model got: in full, in part (lines shown of all lines), or left out for space. It is counted
+  in the finished prompt; a member of which fewer than 240 characters would remain is left out and named so.
+- **S37. Missing or not permitted.** Where the security product decides, the bridge gets reply 550 both
+  for a member that does not exist and for one the user may not read. The reply's text differs by server
+  and release, so nothing is concluded from it. A library that gave a member or its member list in this
+  question can be read, so a member missing there is "not found": no refused name, and no reason to stop.
+  In any other library a miss may be a refusal and counts as one, and the second ends the call, whatever
+  the number of libraries. So that a miss need not count, a library's member list (`member_list`) is read
+  once: before the first member is asked of it when the search may go on after it or a name was refused
+  before, else right after its first miss. A list that comes makes the library readable, but the miss
+  before it stays counted, as at the bridge. A library that refuses its list is one refusal more, is not
+  asked again, and a member found after it says that this library could not be checked.
+  The bridge stops treating a library as readable after three misses in a row. So after one miss in a
+  readable library its list is read before the next name, or, of a list too long to be whole, the part
+  with that name. Where `member_list` is not offered, no third name is sent after two misses in a row in a
+  readable library: the call ends there, and the service user is never risked to find out.
+- **S38. The following never ends a turn.** An error in the code that follows names leaves the member asked
+  for as an ordinary read, with the reads made until then. The answer says that its names were not
+  followed, and the log has the type of the error only.
+
+### What protects z/OS
+
+- One session at a time for each question, and each member a new place in the bridge's queue: with
+  `ZOS_FTP_MAX_SESSIONS` set, a read that waits goes before the next member. Unset, there is no queue
+  and no limit over all questions, so a site that turns this key on should set it; 2 is a start.
+- The user cannot be suspended by it: after one refused logon the bridge sends none (ADR-0012), and
+  the call ends.
+- Refused names: at most two for each call, below the bridge's four for a person. The bridge knows a library
+  whose list was read as readable, so a missing member there is not held against the person.
+
+### Decided for the first build
+
+- Generation data sets are not followed: they hold data. In a concatenation each data set is taken by
+  itself. Program source is not followed; programs are named in one line.
+- Names inside control members and in data after `DD *` are not looked for, which the map states.
+
+- The JCL rules are those of the MVS JCL Reference, "Procedures and symbols". Where that leaves the value
+  open, or this code does not follow the rule in full, the name is "not followed": symbols that depend on
+  each other in one statement, a symbol inside apostrophes, a symbol or DD that an INCLUDE not read in full
+  may have changed, a second JCLLIB, a SET inside a procedure of a symbol the EXEC gave.
+
+### Alternatives
+
+- *A read for each library in place of S37's lists:* a procedure in the third of three libraries costs 4
+  logons with the job, and each further one 3 more; with lists it costs 5, and each further one 1 more.
+  Without lists the first two libraries also look like two refused names.
+- *Telling the two apart in the same session, inside the bridge:* a second command after each refused
+  read makes two violations of every real refusal.
+- *A higher z/OS ceiling:* the model then spends a planning call on each member and chooses names it
+  could get wrong.
+- *A new tool:* every list of tools, group rule and qualification would need it, for the same reads.
+- *One FTP session for all members:* fewer logons, but it holds the session while others wait, and the
+  bridge would have to follow names itself.
+
+<a id="a-chat-summary-keeps-findings"></a>
+## Proposed amendment (2026-12-23): a chat summary keeps findings
+
+- **Status:** the two changes were approved by the maintainer on 2026-12-23; the
+  sentences here and the prompt texts are PROPOSED. Behind
+  `CHAT_COMPACT_AT_TOKENS` (unset: off). Unset, every request, prompt and frame
+  is byte for byte as before.
+- **Why:** a summary held only the names of the live reads, so a long
+  investigation lost what its answers had concluded from them.
+- **Findings.** What an answer concluded from a live read is given to the
+  summary call under the read's name and time. Copied source text is replaced by a
+  count of lines; short quotations and the answer's own lists stay, since losing a
+  conclusion is worse than letting a copied line through. This is a rule about the shape of lines,
+  for size, age and injected instructions, and the
+  [contract](../agent.md#chat-auto-compact) names what it does not recognise. It is
+  no secrecy boundary: the user and the model already hold the whole answer in the
+  same chat.
+- **Source and time are the original ones or openly unknown, except that code
+  cannot notice a read that the model itself puts wrongly.** Code does not work
+  out which read a finding belongs to. When a summary is written, a finding in the
+  same words as one in the summary before keeps only the read it had there, and any
+  other finding only a read of the messages just covered; it is given a read only
+  when the model had exactly one. In every other case it says that the read and its
+  time are not known. When a stored summary is read, code gives and changes no read
+  and no time. The credential rule leaves the exact name and time of a read of this
+  chat and screens every other word.
+- **Corrections.** A conclusion that a later answer or the user corrected is not
+  kept as a finding beside the correction. The correction is kept, and the summary
+  may say what was corrected.
+- **A finding is not evidence.** Each stands with its source and time, as read
+  then. The prompt says that it is no present state and no evidence, and that the
+  source has to be read again when it matters. It is never a citation source
+  (D7; ADR-0003: a read never grounds a manual citation).
+- **What stays.** The read's marker stays in the summary, so the rule on answer
+  records (D7, ADR-0005), the state of play and the earlier reads behave as
+  before. No new store: the summary is part of the user's chat (ADR-0007 S1).
+- **The count.** The text of a turn's live reads does not count toward the
+  threshold, because the next question does not send it again. No prompt is
+  fitted by this count. How long the summary of a tool-research turn may take is
+  D6's, with the sentence proposed there on 2026-12-23.

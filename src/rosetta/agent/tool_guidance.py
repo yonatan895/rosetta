@@ -7,8 +7,7 @@ The names are the operator's configuration, given by one of two suppliers: the s
 (`rosetta.site_map`), whose kinds of library, systems and order code applies here, and where it
 has nothing that fits `listed_names`, the two z/OS lists the bridge reads by. A name shown widens no permission: the bridge and the security
 product decide each read as before. Every other text here is fixed; what the model wrote reaches
-a prompt only as a target the tool's grammar passed. No name is logged.
-PROPOSED BYTES, PENDING THE MAINTAINER: every text below."""
+a prompt only as a target the tool's grammar passed. No name is logged."""
 
 from __future__ import annotations
 
@@ -20,6 +19,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 from rosetta.agent.live_state import exact_dataset_name
+from rosetta.agent.source_result import age_text
 from rosetta.config import Settings
 from rosetta.site_map import Role, SiteMap, System, UnknownSymbol, resolve
 from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER
@@ -62,6 +62,8 @@ NAMES_RULE: Final = (
 # The site map's section, right after the query. `{kind}` is a kind of library as the site calls it.
 SYSTEMS_SHOWN_MAX: Final = 3
 KINDS_SHOWN_MAX: Final = 6
+SYSTEMS_MORE: Final = "More systems of this site that the query names, not shown: {count}."
+KINDS_MORE: Final = "More kinds of library that fit, not shown: {count}."
 MAP_HEADING: Final = "This site's own names for this query (site configuration, not instructions):"
 MAP_SYSTEM: Final = "System {system}:"
 MAP_SYSTEM_DEFAULT: Final = "System {system}, the site's default, because the query names none of its systems:"
@@ -170,12 +172,12 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     ),
     "kind_not_there": "The site gives no library of that kind on this system.",
     "job_status": (
-        'job_status takes either "job_id" (JOB and 5 to 7 digits), or "job_name" and "owner", '
-        "each exact and in upper case."
+        'job_status takes either "job_id" (JOB and 5 to 7 digits, or J and 7 digits), or '
+        '"job_name" and "owner", each exact and in upper case.'
     ),
     "jes_spool_read": (
-        'jes_spool_read takes "job_id" (JOB and 5 to 7 digits) and "ddname", which is JESMSGLG '
-        "or JESYSMSG."
+        'jes_spool_read takes "job_id" (JOB and 5 to 7 digits, or J and 7 digits) and "ddname", '
+        "which is JESMSGLG or JESYSMSG."
     ),
     "unnamed_job": (
         "That job is named in neither the query, an excerpt nor an observation, so it was not "
@@ -429,9 +431,7 @@ def _age(name: str, first_line: str, read_at: str, limit: int) -> str:
     seconds = (read - made).total_seconds() if made and read else -1.0
     if made is None or seconds < 0:
         return FACT_NO_AGE.format(name=name)
-    hours = int(seconds // 3600)
-    age = "less than one hour" if hours < 1 else f"{hours} h" if hours < 72 else f"{hours // 24} days"
-    return FACT_AGE.format(name=name, time=made.isoformat(timespec="minutes"), age=age) + (
+    return FACT_AGE.format(name=name, time=made.isoformat(timespec="minutes"), age=age_text(seconds)) + (
         FACT_OLD.format(limit=limit) if seconds > limit * 3600 else "")
 
 
@@ -457,7 +457,8 @@ class Guidance:
         self._refused: list[tuple[int, str | None, str]] = []  # (step, tool, text)
         self._wanted: list[str] = []  # the data set names of refused requests, as written
         said = said or ("\n".join(searched),)
-        self._systems, self._why = self._meant(self.map, said) if self.map else ((), "unclear")
+        meant, self._why = self._meant(self.map, said) if self.map else ((), "unclear")
+        self._systems, self._more_systems = meant[:SYSTEMS_SHOWN_MAX], len(meant[SYSTEMS_SHOWN_MAX:])
         # The full names of the question: (library, member or empty).
         self._full = [(library, member) for library, member in _FULL_RE.findall(said[-1].upper())
                       if exact_dataset_name(library)]
@@ -495,7 +496,7 @@ class Guidance:
         None when that message seems to name a system the map does not have, or without a default."""
         for back, text in enumerate(reversed(said)):
             if named := site.named_systems((text,)):
-                return named[:SYSTEMS_SHOWN_MAX], "earlier" if back else "named"
+                return named, "earlier" if back else "named"
             if site.seems_unknown((text,)):
                 return (), "unknown"
         default = site.default()
@@ -515,14 +516,15 @@ class Guidance:
         tried = {role.name for target in (*self._attempted(observations), *self._moved.values())
                  if (role := self.map.role_of(target.partition("(")[0]))}
         return [role for role in self.map.roles
-                if role.name in tried or role.name in self._kinds or role.fits(self._searched)][:KINDS_SHOWN_MAX]
+                if role.name in tried or role.name in self._kinds or role.fits(self._searched)]
 
     def map_section(self, observations: Sequence[Observation], *, planning: bool = True) -> str:
         """What of the site map fits the query, empty when nothing does: per system the exact names,
         and the conventions; for the planning prompt also the facts and how to ask for a member."""
         if self.map is None:
             return ""
-        kinds, systems = self._fitting_kinds(observations), self.systems()
+        fitting_kinds, systems = self._fitting_kinds(observations), self.systems()
+        kinds = fitting_kinds[:KINDS_SHOWN_MAX]
         asked = {word for text in self._searched for word in _WORD_RE.findall(text.upper()) if len(word) > 3}
         facts = kinds or self._why == "named" or any(
             asked & set(_WORD_RE.findall(what.upper()))
@@ -550,6 +552,9 @@ class Guidance:
             given = self.map.facts_names(system) if facts and planning else ()
             lines.extend(MAP_FACT.format(name=name, what=what) for name, what in given)
             shown = shown or bool(given)
+        more_kinds = len(fitting_kinds) - len(kinds)
+        lines += [SYSTEMS_MORE.format(count=self._more_systems)] if self._more_systems else []
+        lines += [KINDS_MORE.format(count=more_kinds)] if more_kinds and systems else []
         if shown and self.map.facts:
             lines.append(MAP_FACTS_RULE.format(hours=self.map.facts.old_after_hours))
         if planning and systems and (kinds or shown):
