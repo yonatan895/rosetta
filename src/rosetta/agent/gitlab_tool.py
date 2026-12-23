@@ -127,8 +127,9 @@ def path_allowed(path: str) -> bool:
         return False
     return all(
         segment not in ("", ".", "..")
-        and len(segment.encode("utf-8")) <= _SEGMENT_MAX_BYTES
+        # First: half a surrogate pair has no byte length.
         and all(ch in _PATH_MARKS or unicodedata.category(ch)[0] in "LNM" for ch in segment)
+        and len(segment.encode("utf-8")) <= _SEGMENT_MAX_BYTES
         for segment in path.split("/")
     )
 
@@ -292,6 +293,19 @@ class GitLabObservation(SourceResult):
             for key, short in _TARGET_KEYS.items() if key in args and key != "ref"
         )
         return neutralize_frames(shown)
+
+    @property
+    def lead(self) -> str:
+        return self.framed_target
+
+    @property
+    def keeps_end(self) -> bool:
+        return self.tool == READ_JOB_LOG
+
+    def own_line(self, number: int, line: str, start: int) -> bool:
+        first, end = self.text_span or (0, len(self.body))
+        return first <= start and start + len(line) <= end and not (
+            self.keeps_end and GATEWAY_LINE_RE.match(line))
 
     def _frame_facts(self) -> str:
         return f"tool={self.tool}"

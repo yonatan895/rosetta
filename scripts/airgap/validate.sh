@@ -23,7 +23,7 @@ case "$DENSE_DIM" in
 esac
 
 validate_model_config
-# Warn-only for now: unknown or deprecated keys do not fail pre-flight.
+# Warnings only: what stops is refused by its owner, unknown keys by refuse_unknown_keys below.
 export_operator_env
 python3 -I scripts/airgap/config_tool.py check --env-file "${_AIRGAP_ENV_FILE:-}" --warn-only || true
 
@@ -38,6 +38,7 @@ resolve_splunk_gateway
 resolve_gitlab_gateway
 resolve_zos_read
 refuse_unknown_zos_keys
+refuse_unknown_keys
 resolve_tool_research
 
 case "${RERANK_ENDPOINT_ORDER:-score_first}" in

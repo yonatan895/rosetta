@@ -664,6 +664,8 @@ elif a[:3] == ['-n', 'test-ns', 'get'] and 'deployment' in a and 'rag-agent' in 
     print('|'.join([str(dep['rv']), str(dep['replicas']), 'true' if dep['paused'] else '',
                     ann.get('mainframe-rag/disposal-prior-replicas', ''),
                     ann.get('mainframe-rag/disposal-agent-image', ''), dep['image']]), end='')
+elif 'deployment/rag-agent' in a and any('terminationGracePeriodSeconds' in x for x in a):
+    print(env('AGENT_GRACE') or '', end='')
 elif 'patch' in a and 'deployment' in a:
     body = json.loads(flag('-p'))
     restore = body['spec']['replicas'] != 0
@@ -1057,7 +1059,7 @@ def test_execute_stops_readers_runs_the_job_and_restores_the_recorded_count(site
     _cluster(tree, replicas=2, image=agent, running=digest,
              jobs={"ingest": "ingest|Complete=True,", "generations": "generations|Complete=True,"})
     before = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    result = _dispose(tree, JOB_LOG="DONE build aaaaaaaa is retired\n")
+    result = _dispose(tree, JOB_LOG="DONE build aaaaaaaa is retired\n", AGENT_GRACE="1230")
     after = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     assert result.returncode == 0, result.stderr
     assert "DONE build aaaaaaaa is retired" in result.stdout
@@ -1087,6 +1089,8 @@ def test_execute_stops_readers_runs_the_job_and_restores_the_recorded_count(site
         "--for=condition=complete")]
     order[4] = next(i for i in range(order[3], len(ops)) if "get deployment rag-agent" in ops[i])
     assert order == sorted(order)
+    # A pod that may finish its answers for longer than the usual 600 s is waited for.
+    assert "--timeout=1290s" in ops[order[2]]
     # The finished earlier Job is replaced before the reader stop, so nothing
     # but the held-at-0 recheck sits between the stop and the apply.
     assert _index(ops, "delete --raw") < _index(ops, "patch deployment")
@@ -1106,6 +1110,7 @@ def test_the_agent_is_restored_whatever_the_job_outcome(site, env):
     assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
     ops = _operations(tree).splitlines()
     if env["JOB_OUTCOME"] == "hang":
+        assert "stopped waiting: job/generations in namespace test-ns has not finished" in result.stderr
         # The unfinished Job is deleted before any reader comes back.
         assert _index(ops, "delete --raw", last=True) > _index(ops, "create -f")
         assert _index(ops, "delete --raw", last=True) < _index(ops, "patch deployment", last=True)

@@ -1043,7 +1043,7 @@ class _PoolRetriever:
         size = self.hit_limit if limit is None else limit
         return RetrievalResult(
             [_hit(f"{stem}{n}", f"Text {stem}{n}.", heading=f"Head {stem}{n}") for n in range(1, size + 1)],
-            "nl", {})
+            "nl", {}, question_vectors=([float(len(self.calls))],))
 
 
 def _select_calls(llm: FakeLLM) -> list[list[tuple[str, str]]]:
@@ -1085,6 +1085,8 @@ async def test_research_turn_keeps_candidate_selection_with_research_select_enab
     assert shown == sorted(shown) and "Text c4." not in planned
     # First round [c5, c2, c1, c3] untouched; the cap (5) leaves room for one follow-up hit.
     assert [h.chunk_id for h in found.hits] == ["c5", "c2", "c1", "c3", "f1"]
+    # A later stage scores against the user's question, not the planner's.
+    assert found.question_vectors == ([1.0],)
     root_span = next(s for s in exporter.get_finished_spans() if s.name == "v1.chat")
     assert root_span.attributes["rag.select_mode"] == "selected"
     assert "rag.select_reason" not in root_span.attributes

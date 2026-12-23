@@ -46,6 +46,12 @@
   "The model is never shown the allowlist" would no longer hold with its key on.
   **Amendment accepted 2026-12-23:** "Amendment: the
   site map" at the end of this record (S25 to S30).
+  **Proposed amendment (pending the maintainer, 2026-12-23):** "Proposed amendment: a member
+  is read with the members it uses" at the end of this record (S31 to S38), behind a key that
+  is off by default. D1, D2 and ADR-0003 decision 7 stand as written until he accepts it.
+  **Proposed amendment 2026-12-23 (pending the maintainer):** "Amendment: the
+  planner sees and remembers" at the end of this record (S41 to S45); D1's and D2's
+  "fixed-length heads" and D2's split "in acquisition order" would no longer hold with its key on.
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -174,10 +180,11 @@
   - `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` + `ANSWER_OBSERVATION_EVIDENCE_ENABLED` (2026-12-16): explore and answer from live observations without manual excerpts (D1, D2, D7).
   - `TOOL_RESEARCH_EARLIER_READS_ENABLED` / `TOOL_RESEARCH_EARLIER_READS_MAX` (2026-12-16): show closed-grammar earlier ledger reads to the planner (D1).
   - `LLM_LENGTH_RETRY_ENABLED` (2026-12-17): one doubled-cap retry on a length-truncated planning reply (`plan_length`, D1).
-  - **S13 site search templates:** operator-marked Splunk templates (`offer_to_agent`, up to 12).
+  - **S13 site search templates:** operator-marked Splunk templates (`offer_to_agent`, up to 12; proposed 2026-12-23: the site's number, up to 200).
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
+  - **A member read with the members it uses** (`TOOL_RESEARCH_FOLLOW_ENABLED`, 2026-12-23, S31 to S38): one z/OS call of a question may read up to 12 members ([amendment](#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
   - **D8 qualification thresholds** (proposed from rung 1, pending site calibration and maintainer approval) and **ADR-0020** batch-pod scope pointer.
 
 ## Terms
@@ -700,6 +707,15 @@
      keeps the existing one. Its value is a default change with its own
      approved concern and paced verification; this record fixes only the
      mechanism and D2's start-up inequality.
+     *Proposed 2026-12-23 (pending the maintainer):* the summary of a long chat
+     (`CHAT_COMPACT_AT_TOKENS`) that follows the finished answer stays inside this
+     deadline, except on a turn that had to leave older messages out of its
+     prompt: that summary has a period of its own, as on every other streamed
+     turn, one more `REQUEST_DEADLINE_S` from the end of the answer. The answer
+     keeps the operation deadline and is sent in full before that period starts.
+     The stream can then stay open past the operation deadline, and past 300 s
+     before the paced check of the interim rule; a connection that is cut there
+     loses the summary and nothing of the answer.
    - *Keepalive.* The response starts as soon as the request has been
      validated and admitted, before the first retrieval, step 0 and the
      loop. From then until the first answer token the agent writes an SSE
@@ -1492,12 +1508,12 @@ The maintainer decided all five on 2026-12-03, each as recommended.
 2. **Bounds, checked when the gateway's configuration is loaded.** A marked template has
    parameters of the identifier, enum and integer kinds only (proposed 2026-12-22: also the two z/OS
    name kinds of the SMF templates) and no index parameter; at most 6
-   parameters, an enum at most 16 values; a description of 1 to 300 and parameter descriptions of
+   parameters, an enum at most 16 values (proposed 2026-12-23: 64); a description of 1 to 300 and parameter descriptions of
    at most 120 printable ASCII characters, with no backtick, angle or square bracket, that the
    agent's frame neutraliser leaves unchanged; a name no repository template has; a macro call only
    while unverified macros are not allowed, so ADR-0015 D9's start-up check has read and linted
    every macro the template reaches; and one example argument set valid for its parameters, window
-   and rows. At most 12 templates are marked. A
+   and rows. At most 12 templates are marked (proposed 2026-12-23: decision 11). A
    marked template outside the bounds is a configuration error: the gateway does not start (exit 2,
    `config_error`, the field named and no value).
 3. **The agent reads them at start-up**, with the SMF templates, from the gateway's listing for its
@@ -1540,6 +1556,38 @@ The maintainer decided all five on 2026-12-03, each as recommended.
    agent built before it offers no template whose `site_template` holds an unknown key. This sentence needs
    no new qualification run (D8): the run plays the repository's own templates, none of which
    sets the key, so it would read the same prompt as before.
+11. **How many templates, and what a prompt shows of them (PROPOSED 2026-12-23, pending the maintainer).**
+   The maintainer asked that the model can explore all of a site's data. The number of marked
+   templates becomes the site's (`TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES`, the same in both pods;
+   default 12, 1 to 200), and an enum may hold 64 values: sixteen made a site write several templates where one would do.
+   Six parameters and 300 characters of description stay.
+   - *Up to 12 templates that fit the window, every prompt byte and every way the loop ends are as before.* Above, a prompt holds twelve
+     whole lines and, for each other template, its name and the first sentence of its description, under a fixed
+     heading; every template is named and callable. Code chooses the twelve by shared words (question,
+     last read, names, values, descriptions); no model and no search takes part.
+   - *A refused call of a short-listed template* puts its whole line into the next prompt, once per
+     template and turn. It costs one planning call, no source call, and does not end the loop. Every other refused
+     call ends it, or is planned again, as before.
+   - *Why 200.* Measured with a real tokenizer: 200 ordinary templates take about 7,700 tokens this way
+     (41,000 all whole), 200 with a 64-value enum 14,300, against about 21,000 free in a 32,768 window. 200 at every bound
+     take 105,000 and fit from 131,072 up, but their file is over the 1 MiB of a ConfigMap. So the size is
+     checked, not only the number. validate has no tokenizer: it states a range, refuses what cannot fit even at the
+     lowest price and warns when the highest may not fit. The agent decides by each prompt it sends.
+   - *One rule for a prompt that does not fit.* For each planning step, from that step's own prompt and by the check that would
+     refuse it, the longest form of the list that fits: the usual one; fewer whole lines (12 down to 4), the others short;
+     the others by name alone, under a heading that says so, with ever fewer whole lines; the last of the operator's
+     order left out; at last the tool not offered in that step. So the list never ends the planning of a turn
+     that goes on without it, for any number of templates. One log line a turn counts the steps and the shortest
+     form. A form chosen once for the turn was tried and rejected: it filled the window before the first read.
+   - *One set of rules for the file.* validate and deploy run the gateway's own reader of its file (a module that runs on
+     the bastion's Python), so no file can pass there and stop the gateway, except for what only Splunk can show.
+   - *Qualification.* The run is repeated for each model after templates are added. It plays the repository's
+     own templates, so it is no evidence that a model picks well among many of a site's: one question for each new
+     template is asked as well. No run with more than 12 templates has been made with any model.
+   - *Alternatives:* no number, the marks alone (rejected: one mistaken edit would fill every prompt); a tool that searches
+     the templates (rejected: one more step for each question, and a template the model does not
+     know of is not asked for); a word per template naming its source, to group the short lines (not built: a new listing
+     field and a new text; worth it if the runs show wrong picks among similar names).
 
 *Not built, pending a later change:* the per-template question of the site qualification command
 (one generated question per template, passing when the action names it with the example's values),
@@ -1556,7 +1604,7 @@ that caps rows per kind (rejected for now: the template's own pipeline can do it
 
 | Guarantee | Established by | Who can change it | Valid for | Required evidence |
 |---|---|---|---|---|
-| G19. The agent is offered a site template only by its operator's mark, and only inside the bounds | The gateway's configuration check at its start-up; the agent's read at its own | The operator, through the gateway's configuration and a restart | Per process | Tests that an unmarked template is not listed for the agent's caller and a call naming it is refused, that a marked template outside the bounds stops the gateway's start, that a listed template outside the bounds is not offered by the agent, and that with no mark every prompt byte is unchanged |
+| G19. The agent is offered a site template only by its operator's mark, and only inside the bounds | The gateway's configuration check at its start-up; the agent's read at its own | The operator, through the gateway's configuration and a restart | Per process | Tests that an unmarked template is not listed for the agent's caller and a call naming it is refused, that a marked template outside the bounds stops the gateway's start, that a listed template outside the bounds is not offered by the agent and is named in its start-up line, that with more than 12 every template is named in the prompt, and that with no mark every prompt byte is unchanged |
 
 ### Clauses relied on, confirmed or amended
 
@@ -1874,7 +1922,7 @@ compared with one with it off before any default decision.
   pasting.
 - **Declared for this stage (proposed):** both are z/OS tools of D3's table,
   through the bridge's existing operations and scope (ADR-0012 D2, D7).
-  - `job_status`: exactly `{"job_id": <JOB and 5 to 7 digits>}` or exactly
+  - `job_status`: exactly `{"job_id": <JOB and 5 to 7 digits, or J and 7 digits>}` or exactly
     `{"job_name": <name>, "owner": <user id>}` (each 1 to 8 upper-case name
     characters). Target `JOBnnnnn` or `NAME/OWNER`.
   - `jes_spool_read`: exactly `{"job_id": <id>, "ddname": "JESMSGLG" or
@@ -1902,7 +1950,7 @@ compared with one with it off before any default decision.
   sent only while the tool is listed):
 
   ```text
-  - job_status: reads the status of one z/OS batch job (job name, job id, status and completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the jobs of that name and owner. Use it for a job named in the query, an excerpt or an observation. No wildcards, prefixes or partial names.
+  - job_status: reads the status of one z/OS batch job (job name, job id, status and completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 digits or J and 7 digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the jobs of that name and owner. Use it for a job named in the query, an excerpt or an observation. No wildcards, prefixes or partial names.
   - jes_spool_read: reads one log file of one z/OS batch job by its exact job id: JESMSGLG (the job log: start, end, completion and abend messages) or JESYSMSG (the system messages: allocations and step completion codes). Long logs come as their first and last lines. Arguments: {"job_id": "<exact upper-case job id>", "ddname": "JESMSGLG" or "JESYSMSG"}. Use it for a job id named in the query, an excerpt or an observation. No other spool file, wildcards or job names.
   ```
 
@@ -2417,3 +2465,222 @@ A model that is to run with the key on needs its own qualification run (D8).
 
 Symbols and search order taken from the facts members, a search by pattern, and
 the map in turns without tool research. Nothing here issues a command.
+
+## Proposed amendment: a member is read with the members it uses
+
+PROPOSED 2026-12-23, pending the maintainer. Built behind `TOOL_RESEARCH_FOLLOW_ENABLED`, off by
+default; with it off every prompt, request and answer is as before.
+
+A job is a chain of members: its JCL names procedures, they name INCLUDE and control members, and a
+LOADxx names the parameter members of a system. With one member per planning call and at most 6 z/OS
+reads, a question spends its steps on names that code can read off the text.
+
+### Sentences this amendment changes
+
+- D2 (as amended): "z/OS at most 6". New, with the key on: "z/OS at most 6 calls, of which one may be
+  a follow call that reads up to 12 members, and at most 20 z/OS reads and 30 live reads for one
+  question, members counted".
+- D1: "One action per step, one call in flight". A follow call is one action; its reads are made one
+  after another, never two at a time.
+- ADR-0003 decision 7 and ADR-0012 keep their limits for every other path.
+
+### Decisions
+
+- **S31. One argument, no new tool.** `dataset_read` takes `"with_members": true`, once a question and
+  only as the one read of a reply. The catalogue, the groups, the bridge's tools and the audit are
+  those of `dataset_read`.
+- **S32. Code follows, the model does not.** Only a name that stands in a text that was read is
+  followed, by fixed rules (`agent/member_references.py`). A name that is not understood is listed as
+  "not followed" with its reason. No name is guessed: a symbol without a value, a library that is not
+  known and a search order with a gap each end that name.
+- **S33. The bounds of one call.** 12 reads with the first (member lists of S37 included), 4 levels, one read at a time, no member
+  twice, inside the time D2 gives the stage. It ends at the first refused logon, at the second refused
+  name and at the second read without an answer, and says so.
+- **S34. How it is counted.** A follow call is one call under `TOOL_RESEARCH_MAX_ZOS_CALLS` and under
+  the total of 12. Whatever a site sets, one question makes at most 20 z/OS reads and 30 live reads in
+  all, each member counted: the call takes fewer members when less is left and says so, and no read
+  follows once the sum is reached. At today's ceilings the sum is lower: 1 + 12 = 13 z/OS reads at the
+  default of 2 calls, 5 + 12 = 17 at 6. A follow call whose first member brought nothing followed
+  nothing: it was one ordinary read, and the question may ask again.
+- **S35. Each read is an ordinary read.** Each member passes the caller's group, the bridge's list or
+  the security product, the name rules, the size cap, the credential screening, the logon stop and
+  the limits on refused names, and leaves its own audit line, ledger line and observation.
+- **S36. What the reader and the models get.** The map: each name as read, not found, refused, not
+  followed or not reached, with the member and line it stands in, and the values an EXEC gave in
+  place of a procedure's own. The reader sees one line and the map folded under it. "Read" says how
+  much the model got: in full, in part (lines shown of all lines), or left out for space. It is counted
+  in the finished prompt; a member of which fewer than 240 characters would remain is left out and named so.
+- **S37. Missing or not permitted.** Where the security product decides, the bridge gets reply 550 both
+  for a member that does not exist and for one the user may not read. The reply's text differs by server
+  and release, so nothing is concluded from it. A library that gave a member or its member list in this
+  question can be read, so a member missing there is "not found": no refused name, and no reason to stop.
+  In any other library a miss may be a refusal and counts as one, and the second ends the call, whatever
+  the number of libraries. So that a miss need not count, a library's member list (`member_list`) is read
+  once: before the first member is asked of it when the search may go on after it or a name was refused
+  before, else right after its first miss. A list that comes makes the library readable, but the miss
+  before it stays counted, as at the bridge. A library that refuses its list is one refusal more, is not
+  asked again, and a member found after it says that this library could not be checked.
+  The bridge stops treating a library as readable after three misses in a row. So after one miss in a
+  readable library its list is read before the next name, or, of a list too long to be whole, the part
+  with that name. Where `member_list` is not offered, no third name is sent after two misses in a row in a
+  readable library: the call ends there, and the service user is never risked to find out.
+- **S38. The following never ends a turn.** An error in the code that follows names leaves the member asked
+  for as an ordinary read, with the reads made until then. The answer says that its names were not
+  followed, and the log has the type of the error only.
+
+### What protects z/OS
+
+- One session at a time for each question, and each member a new place in the bridge's queue: with
+  `ZOS_FTP_MAX_SESSIONS` set, a read that waits goes before the next member. Unset, there is no queue
+  and no limit over all questions, so a site that turns this key on should set it; 2 is a start.
+- The user cannot be suspended by it: after one refused logon the bridge sends none (ADR-0012), and
+  the call ends.
+- Refused names: at most two for each call, below the bridge's four for a person. The bridge knows a library
+  whose list was read as readable, so a missing member there is not held against the person.
+
+### Decided for the first build
+
+- Generation data sets are not followed: they hold data. In a concatenation each data set is taken by
+  itself. Program source is not followed; programs are named in one line.
+- Names inside control members and in data after `DD *` are not looked for, which the map states.
+
+- The JCL rules are those of the MVS JCL Reference, "Procedures and symbols". Where that leaves the value
+  open, or this code does not follow the rule in full, the name is "not followed": symbols that depend on
+  each other in one statement, a symbol inside apostrophes, a symbol or DD that an INCLUDE not read in full
+  may have changed, a second JCLLIB, a SET inside a procedure of a symbol the EXEC gave.
+
+### Alternatives
+
+- *A read for each library in place of S37's lists:* a procedure in the third of three libraries costs 4
+  logons with the job, and each further one 3 more; with lists it costs 5, and each further one 1 more.
+  Without lists the first two libraries also look like two refused names.
+- *Telling the two apart in the same session, inside the bridge:* a second command after each refused
+  read makes two violations of every real refusal.
+- *A higher z/OS ceiling:* the model then spends a planning call on each member and chooses names it
+  could get wrong.
+- *A new tool:* every list of tools, group rule and qualification would need it, for the same reads.
+- *One FTP session for all members:* fewer logons, but it holds the session while others wait, and the
+  bridge would have to follow names itself.
+
+<a id="a-chat-summary-keeps-findings"></a>
+## Proposed amendment (2026-12-23): a chat summary keeps findings
+
+- **Status:** the two changes were approved by the maintainer on 2026-12-23; the
+  sentences here and the prompt texts are PROPOSED. Behind
+  `CHAT_COMPACT_AT_TOKENS` (unset: off). Unset, every request, prompt and frame
+  is byte for byte as before.
+- **Why:** a summary held only the names of the live reads, so a long
+  investigation lost what its answers had concluded from them.
+- **Findings.** What an answer concluded from a live read is given to the
+  summary call under the read's name and time. Copied source text is replaced by a
+  count of lines; short quotations and the answer's own lists stay, since losing a
+  conclusion is worse than letting a copied line through. This is a rule about the shape of lines,
+  for size, age and injected instructions, and the
+  [contract](../agent.md#chat-auto-compact) names what it does not recognise. It is
+  no secrecy boundary: the user and the model already hold the whole answer in the
+  same chat.
+- **Source and time are the original ones or openly unknown, except that code
+  cannot notice a read that the model itself puts wrongly.** Code does not work
+  out which read a finding belongs to. When a summary is written, a finding in the
+  same words as one in the summary before keeps only the read it had there, and any
+  other finding only a read of the messages just covered; it is given a read only
+  when the model had exactly one. In every other case it says that the read and its
+  time are not known. When a stored summary is read, code gives and changes no read
+  and no time. The credential rule leaves the exact name and time of a read of this
+  chat and screens every other word.
+- **Corrections.** A conclusion that a later answer or the user corrected is not
+  kept as a finding beside the correction. The correction is kept, and the summary
+  may say what was corrected.
+- **A finding is not evidence.** Each stands with its source and time, as read
+  then. The prompt says that it is no present state and no evidence, and that the
+  source has to be read again when it matters. It is never a citation source
+  (D7; ADR-0003: a read never grounds a manual citation).
+- **What stays.** The read's marker stays in the summary, so the rule on answer
+  records (D7, ADR-0005), the state of play and the earlier reads behave as
+  before. No new store: the summary is part of the user's chat (ADR-0007 S1).
+- **The count.** The text of a turn's live reads does not count toward the
+  threshold, because the next question does not send it again. No prompt is
+  fitted by this count. How long the summary of a tool-research turn may take is
+  D6's, with the sentence proposed there on 2026-12-23.
+
+## Amendment (proposed 2026-12-23, pending the maintainer): the planner sees and remembers
+
+- **Status:** PROPOSED. Built behind `TOOL_RESEARCH_NOTES_ENABLED` (default
+  false). Unset or false, nothing of this section applies: every prompt,
+  request, answer, stop and record is byte for byte as before.
+- **Why:** a planning call sees the first characters of a read, so the line that
+  names the next member is lost when it stands further on; it does not see what an
+  earlier call concluded; a later search's excerpts have no place once the first
+  search filled them; and the first long read of a turn takes the answer's room
+  from the reads after it.
+
+### Sentences this amendment changes
+
+With the key on, and no others:
+
+- D1, "fixed-length heads of the excerpts and observations", and D2, "The
+  planning prompt shows a fixed-length head of each observation and excerpt": of
+  the same length, the part that matters (S41, S43).
+- D2, the observations' share "split in acquisition order": split fairly (S44).
+- D1's strict reply: an optional `notes` list beside the action (S42).
+
+"No memory across requests" and ADR-0003's rule that no read is cached stand:
+notes live as long as one turn's loop.
+
+### Decisions
+
+- **S41. The part of a read that matters.** A read or excerpt longer than its
+  place in the planning prompt is shown as its start and the lines that hold a
+  name, number, code or time of the question, the call, a note or another read,
+  with the lines around them. Each line of a read has its number, and the text
+  says how many lines are not shown and where. A row of a search or a listing is cut only
+  when it does not fit alone, and a row not there whole is not counted as shown: a result
+  reads `complete` only when every row is there whole. A CI job log keeps its end. Code
+  chooses, without a model call, and the same input gives the same part. A read that fits
+  is shown whole, its lines numbered too, so the model never counts; the numbers count in
+  its length. The answer prompt has no numbers.
+- **S42. Notes.** A planning reply may add up to six short remarks, each on a line
+  or up to five lines of a read. Code keeps one only when the prompt showed that
+  line and the source wrote it, and copies the line itself. A bad note is
+  dropped and counted; the call beside it is judged as if the note were not
+  there. Characters of a remark that no prompt can carry are taken out. Later
+  planning prompts of the turn show the notes as data, in a frame no other text can
+  open or close, at most 4,000 characters, oldest left out first and that said.
+- **S43. New excerpts first.** When the excerpts held are more than the places, the
+  latest search's stand first. One line says how many are not shown. What the
+  answer may cite does not change.
+- **S44. A fair share.** When the answer prompt cannot hold every read whole, the
+  room the reads have today is divided again: each read gets the same share,
+  and one that needs less leaves the rest to the others. A cut read is chosen as in S41,
+  its noted lines first, of a long line the part with the noted words. The reads never
+  get more room than today, and in room so small that a read shown today would show no
+  line, or that more members of a followed job would be left out for space, they stay as today. A prompt that would be refused with the room shared, or would hold
+  no excerpt, is built once more with the reads as today, so no question is refused because of this key.
+- **S45. The answer model gets no note.** Neither the remark nor the copied line
+  reaches it: a remark is a model's words and could be read as fact. Only the
+  places of the noted lines are used (S44). No note is in the ledger, a
+  citation, the feedback store, a log or a span; the root span counts them.
+
+### Guarantees
+
+- No read, search or logon is added, and no bound of D2 moves. A note permits
+  nothing: every call passes D3's checks as before. A name that stands in a line or excerpt the
+  planner is now shown counts as named, as one in a head did.
+- A note copies only text the read brought to this turn, so a line a gateway
+  removed or a read the caller's groups refuse cannot come back through one.
+- A planning prompt that does not fit is built as with the key off before the
+  loop ends for its size.
+
+### Alternatives
+
+- **A larger head.** Rejected: it costs tokens in every call and still loses a
+  line that stands later.
+- **A summary by a model.** Rejected: a call per read, and a model's words in the
+  place of the source's.
+- **Notes in the answer prompt.** Left out until a measurement shows that the
+  chosen parts are not enough.
+
+### Not part of this amendment
+
+Following references by code, more reads in a turn, and any default change. A
+model that is to run with the key on needs its own qualification run (D8).

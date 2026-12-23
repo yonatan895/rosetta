@@ -450,6 +450,10 @@ class Settings(BaseSettings):
     # Only the first answer_window_hits hits, in the order packing labels them, get a window; the
     # rest keep the walk. At or above the number of hits, every hit; 100 is answer_hit_limit's ceiling.
     answer_window_hits: int = Field(default=8, ge=1, le=100)
+    # Near passages (docs/agent.md#near-passages): of the passages within 8 reading positions of a
+    # hit, those whose stored vector is nearest the question's join the prompt, best first, until
+    # this many tokens are used. 0: off, no read. Needs stored reading_position.
+    answer_near_tokens: int = Field(default=0, ge=0, le=32000)
     # Document front (docs/agent.md#document-front): a question naming exactly one stored document
     # and nothing inside it gets that document's first this-many chunks in reading order beside
     # its hits, in the prompt room those leave. 0: off, no read. Needs stored reading_position.
@@ -603,12 +607,25 @@ class Settings(BaseSettings):
     # (SITE_MAP_FILE): systems and their symbols, library kinds in search order, facts. Used only
     # while guidance is on, for turns that may use z/OS. Empty: nothing of it applies. Never logged.
     tool_research_site_map: str = ""
+    # One dataset_read of a question may ask for the member together with the members it uses:
+    # code follows the names in the text, at most 12 members and 4 levels, one read at a time, each
+    # with every check of an ordinary read (agent/follow.py; ADR-0017, amendment proposed
+    # 2026-12-23). Off: every prompt, request and answer as before.
+    tool_research_follow_enabled: bool = False
+    # The planner sees the relevant part of a long read instead of its first characters and the newest
+    # excerpts first, and keeps short notes, each on a line it was shown, that code copies; the answer
+    # shares its room for reads fairly (ADR-0017, proposed amendment of 2026-12-23;
+    # agent/plan_memory.py, agent/read_parts.py). Off: every prompt, request and answer as before.
+    tool_research_notes_enabled: bool = False
     # The Splunk tool (ADR-0017 D3, D4): the agent is a second caller of the Splunk gateway, at
     # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one
     # search at most this long. Both are required while splunk_search is listed; never logged.
     tool_research_splunk_url: str | None = None
     tool_research_splunk_secret: str | None = None
     tool_research_max_splunk_calls: int = Field(default=2, ge=1, le=4)
+    # The operator's own templates offered to the planner (ADR-0017 S13). The Splunk gateway reads the
+    # same variable and refuses to start with more marked; the agent offers the first this many.
+    tool_research_max_splunk_templates: int = Field(default=12, ge=1, le=200)
     tool_research_splunk_timeout_s: float = Field(default=60.0, ge=5.0, le=120.0, allow_inf_nan=False)
     # ADR-0017 D6: "no Splunk tool is offered before that check" (the paced slow-model check: a
     # paced stream with keepalives outlives the site router's idle limit, recorded with the
@@ -690,9 +707,9 @@ class Settings(BaseSettings):
     # Abuse-only body cap; the Pipe valve MAX_BODY_CHARS must carry the same value.
     chat_max_body_chars: int = Field(default=131072, ge=1000, le=1048576)
     chat_max_turns: int = Field(default=10, ge=1, le=200)
-    # Characters kept of each prior chat message; chat_max_body_chars refuses a longer request
-    # first.
-    chat_max_prior_turn_chars: int = Field(default=4000, ge=200, le=200_000)
+    # Characters kept of each prior chat message while the prompt fits the window
+    # (docs/agent.md#earlier-messages); chat_max_body_chars refuses a longer request first.
+    chat_max_prior_turn_chars: int = Field(default=60_000, ge=200, le=200_000)
     # Chat auto-compact (docs/agent.md#chat-auto-compact): the chat is sent whole until an answer's
     # prompt reaches this many tokens, then its older part becomes a summary. 0 = off. It replaces
     # the two caps above and raises the chat's body limit (chat_body_limit).
@@ -974,6 +991,13 @@ class Settings(BaseSettings):
             raise ValueError(
                 "RESEARCH_MODE_ENABLED requires ANSWER_HIT_LIMIT below RESEARCH_MAX_PACKED_EXCERPTS"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _one_way_to_add_text_around_hits(self) -> Settings:
+        # Restated by scripts/airgap/model_config.py (require_one_text_around_hits).
+        if self.answer_near_tokens and self.answer_window_enabled:
+            raise ValueError("ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED cannot both be on")
         return self
 
     def department_key_entries(self) -> list[tuple[str, str]]:

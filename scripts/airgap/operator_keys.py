@@ -685,7 +685,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         model_field="history.turns", lifecycle="capacity",
     ),
     OperatorKey(
-        "CHAT_MAX_PRIOR_TURN_CHARS", _SEC_CHAT, "int", 4000,
+        "CHAT_MAX_PRIOR_TURN_CHARS", _SEC_CHAT, "int", 60000,
         "Maximum characters kept per prior chat message (200..200000).",
         _EX_CHART, helm_path="models.reasoning.chatMaxPriorTurnChars",
         chart_env=("CHAT_MAX_PRIOR_TURN_CHARS",), min_value=200, max_value=200000,
@@ -1533,10 +1533,10 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         lifecycle="capacity",
     ),
     OperatorKey(
-        "INGEST_TIMEOUT", _SEC_INGEST, "int", 3600,
-        "Seconds ingest.sh waits for job/ingest completion.",
+        "INGEST_TIMEOUT", _SEC_INGEST, "int", None,
+        "Seconds ingest.sh waits for job/ingest completion (unset: the Job's own deadline).",
         _EX_PRE, min_value=1,
-        site_sets=True, lifecycle="capacity",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "INGEST_WORK_SIZE", _SEC_INGEST, "str", "100Gi",

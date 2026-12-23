@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import UUID
 
@@ -47,6 +47,12 @@ class RetrievalResult:
     window_added: int | None = None
     # Chunks the document front appended; None when the question did not name one document.
     front_added: int | None = None
+    # The question's vectors this turn's first retrieval searched with, one per searched text; kept
+    # only while ANSWER_NEAR_TOKENS is set, empty when any of its searches had none (words alone).
+    # For the near passages only: never logged, traced or returned.
+    question_vectors: tuple[list[float], ...] = field(default=(), repr=False)
+    # Passages the near-passage stage appended; None when it did not run.
+    near_added: int | None = None
 
 
 class Retriever(Protocol):

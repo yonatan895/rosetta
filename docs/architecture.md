@@ -304,6 +304,7 @@ src/rosetta/
     zowe_mcp.py       # Zowe MCP client (read-only tools; mock backend for sim)
     chat_turn.py      # One active-user boundary for chat routes, retrieval and prompts
     chat_topic.py     # Which earlier message a follow-up is about (off by default)
+    code_follow_up.py # A message that goes on with the chat's code, and an answer that repeats it
     user_message.py   # Long messages: derived retrieval query, token-budgeted prompt text
     core_ports.py     # Typed operations supplied to the answer use case
     model_adapter.py  # Normalizes legacy chat/stream seams; never owns the shared client

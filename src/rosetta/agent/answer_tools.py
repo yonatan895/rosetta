@@ -20,6 +20,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
@@ -37,6 +38,18 @@ from rosetta.agent.answer_research import (
     plan_retry_cap_sync,
     screen_followup_query,
 )
+from rosetta.agent.follow import (
+    LISTING_TOOL,
+    READS_MAX,
+    Followed,
+    Limits,
+    follow,
+    in_heads,
+    site_of,
+    taken,
+)
+from rosetta.agent.follow import OFFER as FOLLOW_OFFER
+from rosetta.agent.follow import TOOL as FOLLOW_TOOL
 from rosetta.agent.gitlab_tool import TOOL_LINES as GITLAB_TOOL_LINES
 from rosetta.agent.gitlab_tool import GitLabObservation
 from rosetta.agent.gitlab_tool import cut_short as gitlab_cut_short
@@ -50,6 +63,7 @@ from rosetta.agent.live_state import (
     listing_target,
 )
 from rosetta.agent.live_state import cut_short as zos_cut_short
+from rosetta.agent.plan_memory import NOTES_FORM, PlanMemory, PlanView
 from rosetta.agent.prompt_frames import (
     DELIMITER_TEXT,
     EXCERPTS_DATA,
@@ -57,11 +71,14 @@ from rosetta.agent.prompt_frames import (
     data_close,
     data_open,
     neutralize_frames,
+    neutralize_notes,
     neutralized_cut,
     observation_marker,
     observation_markers,
 )
 from rosetta.agent.source_result import Shortfall, shortfall
+from rosetta.agent.splunk_lines import SiteLines
+from rosetta.agent.splunk_tool import TOOL as SPLUNK_TEMPLATES
 from rosetta.agent.splunk_tool import (
     SplunkObservation,
     SplunkOffer,
@@ -70,6 +87,7 @@ from rosetta.agent.splunk_tool import (
 from rosetta.agent.splunk_tool import cut_short as splunk_cut_short
 from rosetta.agent.splunk_tool import validated_target as splunk_target
 from rosetta.agent.tool_guidance import DATASET_TOOLS, Guidance, SiteNote
+from rosetta.agent.tool_lines import ToolLines
 from rosetta.agent.turn_record import (
     ToolCall,
     model_kind,
@@ -77,9 +95,10 @@ from rosetta.agent.turn_record import (
     note_refused,
     note_stop,
     tool_call,
+    turn_id,
 )
 from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES, Settings
-from rosetta.logs import error_type
+from rosetta.logs import error_type, json_log
 from rosetta.ports import ChatMessage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
@@ -102,6 +121,10 @@ log = logging.getLogger(__name__)
 MAX_PLANNING_CALLS: Final = 12
 MAX_SOURCE_CALLS: Final = 12
 SOURCE_CALL_CEILINGS: Final[Mapping[str, int]] = MappingProxyType({"zos": 6, "splunk": 4, "gitlab": 6})
+# What one question may read when a member is read with the members it uses, each counted, whatever the
+# Settings allow (ADR-0017 S34): z/OS reads, and live reads of every source together.
+ZOS_READS_MAX: Final = 20
+LIVE_READS_MAX: Final = 30
 # Model-written manuals searches, counted apart from source calls. The hits they add are
 # bounded by research mode's own packed cap, the Setting `research_max_packed_excerpts`
 # (ADR-0013 D4).
@@ -294,7 +317,7 @@ _TOOL_LINES: Final[Mapping[str, str]] = MappingProxyType({
     "job_status": (
         "- job_status: reads the status of one z/OS batch job (job name, job id, status and "
         'completion code). Arguments: {"job_id": "<exact upper-case job id, JOB and 5 to 7 '
-        'digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the '
+        'digits or J and 7 digits>"}, or {"job_name": "<exact job name>", "owner": "<exact owner user id>"} for the '
         "jobs of that name and owner. Use it for a job named in the query, an excerpt or an "
         "observation. No wildcards, prefixes or partial names. The list may leave out jobs, so it "
         "never shows that no other job exists."
@@ -345,17 +368,25 @@ PLAN_BATCH_FORM: Final = (
 )
 
 
-def plan_system_prompt(reads_per_step: int = 1) -> str:
+_PLAN_KEYS_RULE: Final = "Include no other keys and "
+
+
+def plan_system_prompt(reads_per_step: int = 1, notes: bool = False) -> str:
     """The planning system prompt: PLAN_SYSTEM_PROMPT at one read per step, and above it the
-    same bytes with the batch form for that many reads."""
+    same bytes with the batch form for that many reads. With `notes` the form of a note
+    (`plan_memory.NOTES_FORM`) stands before the sentence on other keys."""
+    prompt = PLAN_SYSTEM_PROMPT
+    if notes:
+        prompt = prompt.replace(_PLAN_KEYS_RULE, NOTES_FORM + _PLAN_KEYS_RULE, 1)
     if reads_per_step <= 1:
-        return PLAN_SYSTEM_PROMPT
-    return PLAN_SYSTEM_PROMPT.replace(
+        return prompt
+    return prompt.replace(
         _PLAN_SINGLE_FORM, _PLAN_SINGLE_FORM + PLAN_BATCH_FORM.format(most=reads_per_step), 1
     )
 
 
-_PLAN_PROMPTS: Final = frozenset(plan_system_prompt(most) for most in range(1, MAX_READS_PER_STEP + 1))
+_PLAN_PROMPTS: Final = frozenset(
+    plan_system_prompt(most, notes) for most in range(1, MAX_READS_PER_STEP + 1) for notes in (False, True))
 
 
 def is_planning_prompt(system: object) -> bool:
@@ -375,6 +406,10 @@ EARLIER_READS_HEADING: Final = (
 )
 EARLIER_READ_LINE: Final = "- {source} {tool} {target}, outcome: {outcome}{when}"
 EARLIER_READ_WHEN: Final = ", acquired_at {acquired_at}"
+# What a planner cannot know by itself: how old each of those reads is.
+EARLIER_READ_AGE: Final = ", {age} old"
+EARLIER_READ_NO_AGE: Final = ", of unknown age"
+EARLIER_READS_NOW: Final = "It is now {now} (UTC). What a read above brought may have changed since."
 
 
 @dataclass(frozen=True)
@@ -466,6 +501,10 @@ class ToolLedger:
     site: SiteNote | None = None
     # With a site map: whether the first z/OS read the model chose brought content.
     first_read: str | None = None
+    # With the follow key on, after a member was read with the members it uses: their map.
+    followed: Followed | None = None
+    # With the notes key on: how many notes of the planner were kept and dropped (never a note).
+    notes: tuple[int, int] | None = None
 
     def in_answer(self, supplied: Collection[str]) -> list[int]:
         """For each search in order, how many of the hits it added are among `supplied`."""
@@ -490,7 +529,7 @@ class ToolLedger:
             + (
                 call.ledger_line(next(packed))
                 if isinstance(call, ManualsSearch)
-                else call.ledger_line(next(cuts, 0) if call.has_content else 0)
+                else self._read_line(call, next(cuts, 0) if call.has_content else 0)
             )
             for index, call in enumerate(
                 _in_call_order(self.observations, self.searches), start=1
@@ -500,10 +539,15 @@ class ToolLedger:
         stop = STOP_SENTENCES.get(self.stop_reason)
         if stop is not None:
             lines.append(f"The investigation ended early: {stop}.")
-        named = [text] if self.site is not None and (text := self.site.paragraph()) else []
+        named = [self.followed.paragraph()] if self.followed is not None else []
+        if self.site is not None and (text := self.site.paragraph()):
+            named.append(text)
         if not lines:
             return named[0] if named else None
         return "\n\n".join(["\n".join([LEDGER_HEADER, *lines]) if called else lines[0], *named])
+
+    def _read_line(self, made: Observation, omitted: int) -> str:
+        return made.ledger_line(omitted) if self.followed is None else self.followed.ledger_line(made, omitted)
 
     def facts(self, omitted: Sequence[int] = ()) -> list[dict[str, Any]]:
         """The response's `observations`: ids, times and counts only."""
@@ -531,6 +575,8 @@ class ToolLedger:
             "rag.tool_research_stop_reason": self.stop_reason,
             **({"rag.tool_research_refused": len(self.refused)} if self.refused else {}),
             **({"rag.tool_research_first_read": self.first_read} if self.first_read else {}),
+            **({"rag.tool_research_notes": self.notes[0],
+                "rag.tool_research_notes_dropped": self.notes[1]} if self.notes is not None else {}),
         }
 
 
@@ -769,12 +815,17 @@ def build_plan_messages(
     hits: Sequence[SearchHit],
     searches: Sequence[ManualsSearch] = (),
     splunk_offers: Sequence[SplunkOffer] = (),
+    tool_lines: Mapping[str, str] = MappingProxyType({}),
     earlier: Sequence[str] = (),
     reads_per_step: int = 1,
     no_call: Sequence[tuple[int, ToolStopReason]] = (),
     site_names: str = "",
     corrections: str = "",
     site_map: str = "",
+    view: PlanView | None = None,
+    observation_chars: int = PLAN_OBSERVATION_CHARS,
+    max_excerpts: int = PLAN_MAX_EXCERPTS,
+    excerpt_chars: int = PLAN_EXCERPT_CHARS,
 ) -> list[ChatMessage]:
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
     fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads included). Excerpt and
@@ -783,18 +834,20 @@ def build_plan_messages(
     step offers: the loop passes the request's catalogue less every tool that can no longer
     be called, whose earlier calls stay among the calls made. `splunk_offers` are the
     templates of a request whose catalogue holds the Splunk tool (none otherwise): the tool's
-    line lists them. Every untrusted text is kept from opening or closing any frame, a Splunk
+    line lists them all whole, unless `tool_lines` states a tool's line for this step. Every untrusted text is kept from opening or closing any frame, a Splunk
     frame included whether or not the tool is offered. `reads_per_step` above 1 changes the
     system prompt only (`plan_system_prompt`). `no_call` are the turn's steps that made no call,
     each with its stop reason, stated after the calls made (none: the prompt as before).
     `site_names` and `corrections` are the sections of the turn's guidance (`Guidance`), after the
     tools and after the calls made, and `site_map` its section of the site map, right after the
-    query; empty: the prompt as before."""
+    query; empty: the prompt as before. `view` (`plan_memory`, the notes key) gives the excerpts to
+    show, the part of each long read in place of its head, and the planner's notes, which stand last."""
     sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
     if site_map:
         sections.append(site_map)
     sections.append("Tools:\n" + "\n".join(
-        tool_line(splunk_offers) if name == "splunk_search"
+        tool_lines[name] if name in tool_lines
+        else tool_line(splunk_offers) if name == "splunk_search"
         else GITLAB_TOOL_LINES.get(name) or _TOOL_LINES[name]
         for name in catalogue
     ))
@@ -821,22 +874,32 @@ def build_plan_messages(
             lambda size: _PLAN_DELIMITER_RE.sub(DELIMITER_TEXT, collapsed[:size]), limit
         )
 
+    excerpts = [(hit, None) for hit in _usable_hits(hits)[:max_excerpts]] if view is None else list(
+        zip(view.hits, view.texts, strict=True))
     excerpt_blocks = "\n\n".join(
         f"[{index}] {clip(hit.cite, PLAN_LABEL_CHARS)} | {clip(hit.heading, PLAN_LABEL_CHARS)}\n"
-        f"{clip(hit.text, PLAN_EXCERPT_CHARS)}"
-        for index, hit in enumerate(_usable_hits(hits)[:PLAN_MAX_EXCERPTS], start=1)
+        f"{part or clip(hit.text, excerpt_chars)}"
+        for index, (hit, part) in enumerate(excerpts, start=1)
     )
     # Once more over the joined body: a delimiter split between a heading and its text.
     excerpt_blocks = neutralize_frames(excerpt_blocks)
     sections.append(f"{data_open(EXCERPTS_DATA)}\n{excerpt_blocks}\n{data_close(EXCERPTS_DATA)}")
+    if view is not None and view.not_shown:
+        sections.append(view.not_shown)
     sections.extend(
-        obs.head_block(PLAN_OBSERVATION_CHARS, _neutralize)
-        for obs in observations
+        block or obs.head_block(observation_chars, _neutralize)
+        for obs, block in zip(observations, view.blocks if view is not None else [None] * len(observations),
+                              strict=True)
         if obs.has_content or isinstance(obs, GitLabObservation)
     )
+    if view is not None:
+        # No text above can open or close the notes' frame, which only this prompt carries.
+        sections = [neutralize_notes(section) for section in sections]
+        if view.notes:
+            sections.append(view.notes)
     sections.append("Reply with JSON only:")
     return [
-        ChatMessage(role="system", content=plan_system_prompt(reads_per_step)),
+        ChatMessage(role="system", content=plan_system_prompt(reads_per_step, view is not None)),
         ChatMessage(role="user", content="\n\n".join(sections)),
     ]
 
@@ -1032,6 +1095,9 @@ async def run_tool_research(
     earlier: Sequence[str] = (),
     in_flight: InFlight | None = None,
     said: Sequence[str] = (),
+    observation_chars: int = PLAN_OBSERVATION_CHARS,
+    max_excerpts: int = PLAN_MAX_EXCERPTS,
+    excerpt_chars: int = PLAN_EXCERPT_CHARS,
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
     target, step, timeout_s)` makes the one audited call of a validated action; this function
@@ -1078,7 +1144,13 @@ async def run_tool_research(
     With a site map (`rosetta.site_map`) its entries that fit stand right after the query, and a
     request for a kind of library, or for a name only a manual gives, is placed on the site's
     own library before it is checked (`Guidance.placed`). `said` are the user's own messages of the
-    chat, oldest first, the question last: the only texts that decide which system is meant."""
+    chat, oldest first, the question last: the only texts that decide which system is meant.
+    With `tool_research_notes_enabled` (ADR-0017, proposed amendment of 2026-12-23;
+    `plan_memory`) each planning prompt shows the part of a long read that matches what is looked
+    for, the newest search's excerpts first, and the notes the planner made on lines it was shown;
+    a prompt that does not fit with them is asked as with the key off. No bound moves.
+    `observation_chars` is what a planning prompt shows of one read and `max_excerpts` and
+    `excerpt_chars` how many excerpts it shows and how much of each."""
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
@@ -1090,22 +1162,35 @@ async def run_tool_research(
     refused: list[tuple[int, ToolStopReason]] = []
     steps = 0
     notes = StepNotes(on_step)
+    # A member read together with the members it uses (agent/follow.py): once a turn, key on only.
+    may_follow = settings.tool_research_follow_enabled and FOLLOW_TOOL in catalogue
+    followed: Followed | None = None
 
     guide: Guidance | None = None
     if settings.tool_research_guidance_enabled:
         guide = Guidance(settings, catalogue, searched, splunk_offers,
                          min(MAX_READS_PER_STEP, settings.tool_research_reads_per_step), said)
 
+    site_lines = SiteLines(splunk_offers)
+    memory = PlanMemory(searched, _neutralize, read_chars=observation_chars, excerpts=max_excerpts,
+                        excerpt_chars=excerpt_chars) if settings.tool_research_notes_enabled else None
+
     def _finish(stop_reason: ToolStopReason) -> ToolLedger:
         notes.ended()
         note_stop(stop_reason)
+        if (shorter := site_lines.shortened()) is not None:
+            log.warning(json_log(turn_id(), "tool_research_splunk_templates_do_not_fit",
+                                 window=settings.llm_max_model_len, **shorter))
         first_read = guide.first_read(observations[0 if step0 is None else 1:]) if guide is not None else None
         note_first_read(first_read)
         ledger = ToolLedger(
-            tuple(observations), stop_reason, steps, tuple(searches), tuple(added),
+            tuple(observations) if memory is None else cast(
+                tuple[Observation, ...], memory.turn_reads(observations, _in_call_order(observations, searches))),
+            stop_reason, steps, tuple(searches), tuple(added),
             search_timings, tuple(refused),
             guide.note(observations) if guide is not None and stop_reason != "trap_query" else None,
-            first_read,
+            first_read, followed,
+            notes=(len(memory.notes), memory.dropped) if memory is not None else None,
         )
         if parent_span is not None:
             parent_span.set_attributes(ledger.span_attributes())
@@ -1150,12 +1235,18 @@ async def run_tool_research(
     # Requests refused before anything was sent, which only the total counts (the guidance key).
     unsent = sum(1 for obs in observations if guide is not None and guide.unsent(obs))
     calls["zos"] = len(observations) - unsent
+    # Members (and member lists) read beyond the one call they were counted as.
+    members_read = 0
     asked: set[tuple[str, str]] = {("dataset_read", obs.target) for obs in observations}
     searched_keys: set[str] = {normalize_query(text) for text in searched}
     seen_ids: set[str] = {hit.chunk_id for hit in held}
     stage_deadline = clock() + settings.tool_research_stage_budget_s
     # One effort for every planning call of the turn, its prompt-fit count and its retry cap.
     plan_effort = settings.tool_research_plan_effort_resolved()
+    tool_lines = ToolLines(
+        lambda messages, counter: _planning_prompt_fits_sync(
+            messages, settings, counter, plan_effort, settings.tool_research_plan_max_tokens),
+        deps.tokenizer)
     last_called: tuple[str, ...] = ()
     # Set by a follow-up search that failed, or that added nothing while the loop went on
     # (`unseeded` only), to the stop that states which: the search is not offered again, and a
@@ -1176,7 +1267,9 @@ async def run_tool_research(
             return "packed_cap" if _room() <= 0 else None
         reads_ahead = sum(count for name, count in ahead.items() if SOURCES[name].lane == "read")
         if (calls[source] + ahead.get(source, 0) >= ceilings[source]
-                or sum(calls.values()) + unsent + reads_ahead >= MAX_SOURCE_CALLS):
+                or sum(calls.values()) + unsent + reads_ahead >= MAX_SOURCE_CALLS
+                or source == "zos" and calls["zos"] + members_read + ahead.get("zos", 0) >= ZOS_READS_MAX
+                or sum(calls.values()) + unsent + members_read + reads_ahead >= LIVE_READS_MAX):
             return "source_call_limit"
         return None
 
@@ -1267,6 +1360,20 @@ async def run_tool_research(
                 in_flight.ended(one.source, observation.code)
         return observation
 
+    async def _follow(root: _Read, step: int) -> Followed:
+        """The one read of a step that asks for the members too. Each member is one ordinary read
+        (`_read_one`), made alone and never past the stage's time."""
+        async def one_read(tool: str, target: str) -> ZosObservation:
+            return cast(ZosObservation, await _read_one(_Read(tool, target, "zos", 0), step, False, None))
+
+        return await follow(
+            root.target, one_read, held=[obs for obs in observations if isinstance(obs, ZosObservation)],
+            more_time=lambda: _left() > 0,
+            site=lambda: site_of(*((guide.map, guide.systems()) if guide is not None else (None, ())), root.target),
+            limits=Limits(min(READS_MAX, ZOS_READS_MAX - calls["zos"] - members_read,
+                              LIVE_READS_MAX - sum(calls.values()) - unsent - members_read)),
+            list_first=LISTING_TOOL in catalogue and settings.zos_names_unlisted("datasets"))
+
     lanes: Mapping[str, Callable[[_Read, int, bool, int | None], Awaitable[Observation | _Searched]]] = {
         "read": _read_one, "search": _search_one,
     }
@@ -1329,6 +1436,12 @@ async def run_tool_research(
             log.warning("tool research planning call failed (%s)", error_type(exc))
             return "plan_error"
 
+    def _action(reply: Any, view: PlanView | None, step: int) -> Action:
+        text = _reply_text(reply)
+        if memory is not None:
+            text = memory.take(text, view, _in_call_order(observations, searches), step)
+        return parse_action(text, per_step)
+
     def _planned_again(step: int, reasons: Sequence[ToolStopReason]) -> bool:
         """With the guidance or the replan key on: whether the loop plans once more after `step`, which made no
         call for `reasons` (the first names the step), and if so the step is noted for it. The
@@ -1367,6 +1480,33 @@ async def run_tool_research(
         except TimeoutError:
             return None
 
+    def _written(offered: Sequence[str], forms: Collection[str], shown: Sequence[str], view: PlanView | None,
+                 lines: Mapping[str, str]) -> list[ChatMessage] | None:
+        """The step's planning prompt with `lines`, those of the tools in `forms` it still offers, the
+        earlier reads `shown` and the `view` of the notes key; None when that leaves no tool to offer."""
+        listed = [tool for tool in offered if tool not in forms or tool in lines]
+        if offered and not listed:
+            return None
+        map_section = guide.map_section(observations) if guide is not None else ""
+        # The two lists' names are the fallback: only where nothing of a site map fits.
+        site_section = guide.names_section(observations) if guide is not None and not map_section else ""
+        corrections = "\n\n".join(filter(None, (
+            *((guide.read_section(observations), guide.corrections_section(observations, listed))
+              if guide is not None else ()),
+            site_lines.section(observations, listed),
+        )))
+        if may_follow and followed is None and FOLLOW_TOOL in listed:
+            site_section = "\n\n".join(filter(None, (FOLLOW_OFFER, site_section)))
+        if followed is not None:
+            here = in_heads(followed, observations, observation_chars, _neutralize, view.whole_lines if view else ())
+            corrections = "\n\n".join(filter(None, (_neutralize(here.statement()), corrections)))
+        return build_plan_messages(
+            searched=searched, catalogue=listed, observations=observations, hits=held, searches=searches,
+            tool_lines=lines, earlier=shown, reads_per_step=per_step, no_call=no_call,
+            site_names=site_section, corrections=corrections, site_map=map_section,
+            view=view, observation_chars=observation_chars, max_excerpts=max_excerpts, excerpt_chars=excerpt_chars,
+        )
+
     while True:
         if steps >= max_steps:
             return _bound("step_limit")
@@ -1385,37 +1525,39 @@ async def run_tool_research(
             return _bound(reached)
         # The earlier reads never cost a step its prompt: the prompt with them, and only when it
         # does not fit, the prompt without them (at most one more count, never started once the
-        # stage's time is spent). With none, the one prompt as before.
-        map_section = guide.map_section(observations) if guide is not None else ""
-        # The two lists' names are the fallback: only where nothing of a site map fits.
-        site_section = guide.names_section(observations) if guide is not None and not map_section else ""
-        corrections = "\n\n".join(filter(None, (
-            guide.read_section(observations), guide.corrections_section(observations, offered),
-        ))) if guide is not None else ""
-        candidates = [
-            build_plan_messages(
-                searched=searched, catalogue=offered, observations=observations, hits=held,
-                searches=searches,
-                splunk_offers=splunk_offers if any(SOURCE_TOOLS.get(name) == "splunk" for name in catalogue) else (),
-                earlier=shown, reads_per_step=per_step, no_call=no_call,
-                site_names=site_section, corrections=corrections, site_map=map_section,
-            )
-            for shown in ((earlier, ()) if earlier else ((),))
-        ]
-        fits = False
+        # stage's time is spent). With none, the one prompt as before. Then the lines that can be
+        # shorter are (`tool_lines`), so that no list of templates costs a step its prompt either.
+        forms = {SPLUNK_TEMPLATES: [form.line for form in site_lines.forms(searched, observations)]
+                 } if SPLUNK_TEMPLATES in offered else {}
+        view: PlanView | None = None
+        if memory is not None:
+            # A long read is weighed in a worker thread, inside the stage's time.
+            new = iter(added)
+            found = [_usable_hits([next(new) for _ in range(one.new_hits)]) for one in searches]
+            try:
+                async with asyncio.timeout(remaining):
+                    view = await asyncio.to_thread(memory.view, tuple(observations), _usable_hits(held), found)
+            except TimeoutError:
+                return _bound("stage_budget")
+            remaining = _left()
+            if remaining <= 0:
+                return _bound("stage_budget")
+        writes = [partial(_written, offered, forms, shown, view) for shown in ((earlier, ()) if earlier else ((),))]
+        if view is not None:
+            # At last, and then with shorter lines, as with the key off.
+            writes.append(partial(_written, offered, forms, (), None))
         try:
             async with asyncio.timeout(remaining):
-                for messages in candidates:
-                    fits = await asyncio.to_thread(
-                        _planning_prompt_fits_sync, messages, settings, deps.tokenizer, plan_effort,
-                        settings.tool_research_plan_max_tokens,
-                    )
-                    if fits:
-                        break
+                chosen = await tool_lines.choose(forms, *writes)
         except TimeoutError:
             return _bound("stage_budget")
-        if not fits:
+        if chosen is None:
             return _bound("prompt_budget")
+        messages = chosen.messages
+        if messages[0].content != plan_system_prompt(per_step, True):
+            view = None  # asked as with the key off: a note would be on what this prompt did not show
+        if forms:
+            site_lines.sent(chosen.forms[SPLUNK_TEMPLATES])
         remaining = _left()
         if remaining <= 0:
             return _bound("stage_budget")
@@ -1434,7 +1576,7 @@ async def run_tool_research(
             reply = await _plan(messages, settings.tool_research_plan_max_tokens, remaining)
             if isinstance(reply, str):
                 return _finish(cast(ToolStopReason, reply))
-            action = parse_action(_reply_text(reply), per_step)
+            action = _action(reply, view, step)
             retried = False
             if plan_cut(reply):
                 log.warning("tool research planning call ended on the length limit")
@@ -1446,7 +1588,7 @@ async def run_tool_research(
                     reply = await _plan(messages, cap, _left())
                     if isinstance(reply, str):
                         return _finish(cast(ToolStopReason, reply))
-                    action = parse_action(_reply_text(reply), per_step)
+                    action = _action(reply, view, step)
                     if plan_cut(reply):
                         log.warning("tool research planning call ended on the length limit")
             notes.ended()
@@ -1472,14 +1614,23 @@ async def run_tool_research(
                         and settings.zos_names_unlisted("datasets"))
             holding = (held_text(searched, held, observations)
                        if unlisted or guide is not None or any(name in JOB_TOOLS for name in catalogue) else [])
+            if holding and view is not None and view.not_shown:
+                # The newer excerpts this prompt showed name a target as the ones they replaced do.
+                holding += held_text((), view.hits, ())
             # The site's own names are named; a name in one of the agent's texts is not.
-            naming = [*holding, guide.given(observations) if guide is not None else ""]
+            naming = [*holding, guide.given(observations) if guide is not None else "",
+                      followed.names() if followed is not None else ""]
             written = [*searched, *earlier, *(obs.body for obs in observations)]
             admitted: list[_Read] = []
             turned_down: list[ToolStopReason] = []
+            brought_back = False
             ahead: dict[str, int] = {}
+            with_members = False
             for asked_for in named:
                 no_library = ""
+                if may_follow and followed is None and len(named) == 1 and asked_for.tool == FOLLOW_TOOL:
+                    args, with_members = taken(asked_for.args)
+                    asked_for = replace(asked_for, args=args)
                 if guide is not None:
                     asked_for, no_library = guide.placed(
                         asked_for, {name for _, name in asked} | {one.target for one in admitted},
@@ -1506,7 +1657,8 @@ async def run_tool_research(
                                              if one.source == source} if admitted else searched_keys,
                             settings,
                         )
-                    elif (tool, target) in asked or any(
+                    elif (tool, target) in asked and not (with_members and any(
+                        obs.target == target and obs.has_content for obs in observations)) or any(
                         (tool, target) == (one.tool, one.target) for one in admitted
                     ):
                         refusal = "repeated_action"
@@ -1520,10 +1672,15 @@ async def run_tool_research(
                         admitted.append(_Read(tool, target, source, calls.get(source, 0) + ahead[source]))
                 if refusal is not None:
                     turned_down.append(refusal)
-                    if per_step > 1 or replan or guide is not None:
+                    # A site template named by its short line: its full line is the next prompt's.
+                    back = (refusal == "invalid_arguments" and asked_for.tool in offered
+                            and SOURCE_TOOLS.get(asked_for.tool or "") == "splunk"
+                            and site_lines.brings_back(asked_for.args))
+                    brought_back = brought_back or back
+                    if per_step > 1 or replan or guide is not None or back:
                         refused.append((step, refusal))
                         note_refused(step, refusal)
-                    if guide is not None and refusal in REPLANNED:
+                    if guide is not None and refusal in REPLANNED and not back:
                         guide.refused(step, asked_for.tool, asked_for.args, refusal, unnamed=unnamed,
                                       key=no_library)
             if per_step > 1:
@@ -1535,10 +1692,31 @@ async def run_tool_research(
                 # Every read of the step was refused: the loop ends under the first one's reason,
                 # unless the replan key gives it one more planning call.
                 step_span.set_attribute("rag.tool_step_action", "refused")
-                if _planned_again(step, turned_down):
+                if brought_back or _planned_again(step, turned_down):
                     continue
                 return _finish(turned_down[0])
             in_a_row = False
+
+            if with_members:
+                # Counted as one z/OS call; its own bound and the question's hold the reads of members.
+                notes.started("read")
+                result_map = await _follow(admitted[0], step)
+                notes.ended()
+                last_called = (FOLLOW_TOOL,)
+                asked.update((obs.tool, obs.target) for obs in result_map.observations if obs.tool == FOLLOW_TOOL)
+                members_read += max(0, len(result_map.observations) - 1)
+                observations.extend(result_map.observations)
+                if result_map.observations and guide is not None and guide.unsent(result_map.observations[0]):
+                    unsent += 1
+                else:
+                    calls["zos"] += 1
+                if result_map.root_read:
+                    followed = result_map
+                step_span.set_attributes({
+                    "rag.tool_step_source": "zos", "rag.tool_step_outcome": result_map.outcome,
+                    "rag.tool_step_members": len(result_map.observations),
+                    "rag.tool_step_follow_stop": result_map.stop})
+                continue
 
             # Once started, a call is not abandoned by the stage budget: it finishes under its
             # own timeout, its result is kept, and the next check ends the loop. The answer

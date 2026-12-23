@@ -26,10 +26,6 @@ import httpx2
 from rosetta.gateways.common import (
     KEY_CARRY_CHARS,
     REDACTED,
-    GatewayConfig,
-    GatewayConfigError,
-    GatewayError,
-    Limits,
     PrivateKeySpans,
     Tool,
     ToolContext,
@@ -43,6 +39,7 @@ from rosetta.gateways.common import (
     key_runs_on,
     load_config,
 )
+from rosetta.gateways.config_file import GatewayConfig, GatewayConfigError, GatewayError, Limits
 from rosetta.mcp.logon_screen import redact_logons, redact_operands
 from rosetta.mcp.tool_auth import ASGIApp, JwksCache, Principal
 

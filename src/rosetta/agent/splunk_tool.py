@@ -21,10 +21,11 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from importlib import resources
+from types import MappingProxyType
 from typing import Any, ClassVar, Final
 
 from rosetta.agent.prompt_frames import (
@@ -68,6 +69,15 @@ GATEWAY_STEP_ENDS_LINE: Final = (
     "failed: the site's SMF names or the SMF feed may need a check."
 )
 NO_STEP_ENDS: Final = "no_step_ends"
+# Its line when that could not be checked (gateways/smf.py STEP_ENDS_UNCHECKED_LINE).
+GATEWAY_STEP_ENDS_UNCHECKED_LINE: Final = (
+    "It could not be checked whether the last day holds any step end, so this does not show that nothing ran or "
+    "failed."
+)
+STEP_ENDS_UNCHECKED: Final = "step_ends_unchecked"
+# The gateway's closing lines of an empty search for step ends, by the code each one has here.
+STEP_ENDS_LINES: Final[Mapping[str, str]] = MappingProxyType({
+    NO_STEP_ENDS: GATEWAY_STEP_ENDS_LINE, STEP_ENDS_UNCHECKED: GATEWAY_STEP_ENDS_UNCHECKED_LINE})
 
 SYSTEM_PROMPT_SPLUNK_EXTENSION: Final = (
     "\nSplunk Observation Protocol (this request includes rows read from the site's Splunk SMF "
@@ -95,10 +105,16 @@ KIND_TEXT: Final[Mapping[str, str]] = {
 
 # A site template (ADR-0017 S13, proposed): the bounds the gateway checks when the operator marks
 # one, checked again here on what the gateway lists; the relative-time grammar of its window (the
-# gateway's, gateways/splunk.py); the model-visible texts that state it.
-SITE_MAX_TEMPLATES: Final = 12
+# gateway's, gateways/splunk_file.py); the model-visible texts that state it.
+# How many are offered is the site's number (Settings.tool_research_max_splunk_templates, default
+# SITE_FULL_LINES), at most SITE_MAX_TEMPLATES. Up to SITE_FULL_LINES of them each planning prompt
+# shows whole lines; of more, that many whole and the others short (splunk_lines.py).
+SITE_MAX_TEMPLATES: Final = 200
+SITE_FULL_LINES: Final = 12
+# A step whose prompt does not hold that shows fewer whole, and below these the others by name only.
+SITE_LEAST_FULL_LINES: Final = 4
 SITE_MAX_PARAMS: Final = 6
-SITE_MAX_ENUM_VALUES: Final = 16
+SITE_MAX_ENUM_VALUES: Final = 64
 SITE_DESCRIPTION_MAX: Final = 300
 SITE_PARAM_DESCRIPTION_MAX: Final = 120
 SITE_MAX_LAG_S: Final = 7 * 86400
@@ -130,7 +146,24 @@ SITE_PREFERENCE: Final = (
     "Prefer the one template that answers the question in the fewest searches over several separate "
     "searches:"
 )
-# Stated of every answer of a counting template (the gateway's gateways/splunk.py COUNT_LINE).
+# Heads the short lines, only when more than SITE_FULL_LINES site templates are offered.
+# PROPOSED BYTES, PENDING THE MAINTAINER.
+SITE_SHORT_HEADING: Final = (
+    "More site templates, each by its name and the first sentence of its description only. Any of them "
+    'can be used too. To see what one takes, name it with "parameters": {}: nothing is searched, and '
+    "its full line comes back for the next step:"
+)
+# The same for a model whose window holds only the names. PROPOSED BYTES, PENDING THE MAINTAINER.
+SITE_NAMES_HEADING: Final = (
+    "More site templates, each by its name only. Any of them can be used too. To see what one is for and "
+    'what it takes, name it with "parameters": {}: nothing is searched, and its full line comes back for '
+    "the next step:"
+)
+# Where a sentence may end, and the words whose point ends none ("e.g.", "No. 5").
+_SENTENCE_END_RE: Final = re.compile(r"[.!?](?= +[A-Z0-9(]|$)")
+_ABBREVIATED_RE: Final = re.compile(
+    r"(?:^|[ (])(?:(?:[a-z]\.){2,}|(?:approx|cf|excl|incl|max|min|nos?|resp|vols?|vs)\.)$", re.IGNORECASE)
+# Stated of every answer of a counting template (the gateway's gateways/splunk_file.py COUNT_LINE).
 SITE_COUNT_LINE: Final = (
     "This search counts indexed fields only: no row, or a zero, is not proof that nothing matched."
 )
@@ -271,9 +304,22 @@ class SiteOffer:
             text += " Parameter notes: " + " ".join(notes)
         return text
 
+    def short_line(self, name_only: bool = False) -> str:
+        """The name and the description's first sentence (all of it when no sentence ends in it), or
+        the name alone."""
+        if name_only:
+            return f"  - {self.name}"
+        return f"  - {self.name}: {neutralize_frames(first_sentence(self.description))}"
+
     def lags_into(self, latest: str) -> bool:
         """Whether a window ending at `latest` can end inside the declared lag."""
         return self.lag_s is not None and time_bounds(latest)[0] < self.lag_s
+
+
+def first_sentence(text: str) -> str:
+    """`text` up to its first sentence's end, all of it when it has one sentence."""
+    ends = (text[: at.end()] for at in _SENTENCE_END_RE.finditer(text))
+    return next((one for one in ends if not _ABBREVIATED_RE.search(one)), text)
 
 
 type SplunkOffer = SmfOffer | SiteOffer
@@ -281,7 +327,7 @@ type SplunkOffer = SmfOffer | SiteOffer
 
 def time_bounds(spec: str) -> tuple[int, int]:
     """(least, most) seconds before now a relative time can lie, as the gateway reads it
-    (gateways/splunk.py); ValueError outside the grammar."""
+    (gateways/splunk_file.py); ValueError outside the grammar."""
     match = _TIME_RE.fullmatch(spec)
     if match is None:
         raise ValueError("not a relative time")
@@ -347,73 +393,105 @@ def _site_param(name: str, prop: object, required: bool) -> SiteParam | None:
     return None
 
 
-def site_offer(name: str, entry: object) -> SiteOffer | None:
-    """The site template one listing entry describes, or None when this agent cannot represent
+class NotOffered(ValueError):
+    """Why this agent does not offer a listed template: the failed check in fixed words, with a
+    parameter's name where one failed. Never a value."""
+
+
+def site_offer(name: str, entry: object) -> SiteOffer:
+    """The site template one listing entry describes; NotOffered when this agent cannot represent
     it: a name, description, schema, window, lag or usual start outside the bounds (ADR-0017 S13)."""
     if not _SITE_NAME_RE.fullmatch(name) or not isinstance(entry, Mapping):
-        return None
+        raise NotOffered("name")
     meta = entry.get("_meta")
     site = meta.get("site_template") if isinstance(meta, Mapping) else None
     schema = entry.get("inputSchema")
     description = entry.get("description")
-    if not isinstance(site, Mapping) or not isinstance(schema, Mapping) or (
+    if not isinstance(meta, Mapping) or not isinstance(site, Mapping) or not isinstance(schema, Mapping) or (
             set(site) - {"max_window_s", "lag_s", "counts_indexed"} or site.get("counts_indexed", True) is not True):
-        return None
+        raise NotOffered("a listing of another release")
     window, lag = site.get("max_window_s"), site.get("lag_s")
-    if not _int_ok(window, 1, SITE_MAX_WINDOW_S) or (lag is not None and not _int_ok(lag, 1, SITE_MAX_LAG_S)):
-        return None
-    earliest = meta.get("site_default_earliest") if isinstance(meta, Mapping) else None
-    if earliest is not None and not (isinstance(window, int) and window_fits(earliest, "now", window)):
-        return None
+    if not _int_ok(window, 1, SITE_MAX_WINDOW_S) or not isinstance(window, int):
+        raise NotOffered(f"max_window_s outside 1 to {SITE_MAX_WINDOW_S}")
+    if lag is not None and not _int_ok(lag, 1, SITE_MAX_LAG_S):
+        raise NotOffered(f"lag_s outside 1 to {SITE_MAX_LAG_S}")
+    earliest = meta.get("site_default_earliest")
+    if earliest is not None and not window_fits(earliest, "now", window):
+        raise NotOffered("default_earliest outside its window")
     if not _site_text_ok(description, SITE_DESCRIPTION_MAX, empty=False):
-        return None
+        raise NotOffered(f"description not 1 to {SITE_DESCRIPTION_MAX} permitted characters")
     props, required = schema.get("properties"), schema.get("required", [])
     if (schema.get("type") != "object" or schema.get("additionalProperties") is not False
             or set(schema) - {"type", "properties", "required", "additionalProperties"}
             or not isinstance(props, Mapping) or not isinstance(required, list)):
-        return None
+        raise NotOffered("input schema")
     time_shape = {"type": "string", "pattern": f"^(?:{_TIME_PATTERN})$", "maxLength": 16}
     for key in ("earliest", "latest"):
         prop = props.get(key)
         if not isinstance(prop, Mapping) or {k: v for k, v in prop.items() if k != "description"} != time_shape:
-            return None
+            raise NotOffered("time parameters")
     rows = props.get("rows")
     most = rows.get("maximum") if isinstance(rows, Mapping) else None
     if (not isinstance(rows, Mapping) or rows.get("type") != "integer" or rows.get("minimum") != 1
-            or not _int_ok(most, 1, 10**6) or set(SITE_WINDOW_KEYS) & set(required)):
-        return None
+            or not _int_ok(most, 1, 10**6) or not isinstance(most, int) or set(SITE_WINDOW_KEYS) & set(required)):
+        raise NotOffered("rows parameter")
     names = [key for key in props if key not in SITE_WINDOW_KEYS]
-    if len(names) > SITE_MAX_PARAMS or not set(required) <= set(names):
-        return None
-    params = [_site_param(key, props[key], key in required) for key in names]
-    checked = tuple(param for param in params if param is not None)
-    if len(checked) != len(params) or not isinstance(window, int) or not isinstance(most, int):
-        return None
-    return SiteOffer(name=name, description=str(description), params=checked, max_window_s=window,
+    if len(names) > SITE_MAX_PARAMS:
+        raise NotOffered(f"more than {SITE_MAX_PARAMS} parameters")
+    if not set(required) <= set(names):
+        raise NotOffered("input schema")
+    params: list[SiteParam] = []
+    for key in names:
+        param = _site_param(key, props[key], key in required)
+        if param is None:
+            values = props[key].get("enum") if isinstance(props[key], Mapping) else None
+            over = f": more than {SITE_MAX_ENUM_VALUES} values" if (
+                isinstance(values, list) and len(values) > SITE_MAX_ENUM_VALUES) else ""
+            raise NotOffered(f"parameter {key if _SITE_PARAM_RE.fullmatch(key) else 'name'}{over}")
+        params.append(param)
+    return SiteOffer(name=name, description=str(description), params=tuple(params), max_window_s=window,
                      max_rows=min(most, MAX_ROWS), lag_s=lag if isinstance(lag, int) else None,
                      counts_indexed="counts_indexed" in site,
                      default_earliest=earliest if isinstance(earliest, str) else None)
 
 
-def offers_from_listing(listing: Mapping[str, Mapping[str, Any]]) -> tuple[tuple[SplunkOffer, ...], int]:
+@dataclass(frozen=True)
+class Listed:
+    """What the agent makes of the gateway's listing: the templates it offers, each site template it
+    does not with the failed check, and those of the offered whose row limit is above MAX_ROWS."""
+
+    offers: tuple[SplunkOffer, ...]
+    not_offered: tuple[tuple[str, str], ...]
+    rows_lowered: tuple[str, ...]
+
+
+def read_listing(listing: Mapping[str, Mapping[str, Any]], most: int = SITE_FULL_LINES) -> Listed:
     """The templates the gateway lists for the agent: the SMF templates as
     `offers_from_registered` reads them, then the site templates in the gateway's order, at most
-    SITE_MAX_TEMPLATES; and how many listed site templates are not offered (not representable,
-    or past that count). Fixed until restart by the caller."""
+    `most` (the site's number). Fixed until restart by the caller."""
     smf_tools = {template["tool"] for template in _data_file()["templates"]}
     smf = offers_from_registered({name: entry.get("inputSchema") or {} for name, entry in listing.items()
                                   if name in smf_tools and isinstance(entry, Mapping)})
+    most = min(most, SITE_MAX_TEMPLATES)
     sites: list[SiteOffer] = []
-    refused = 0
-    for name, entry in listing.items():
+    refused: list[tuple[str, str]] = []
+    lowered: list[str] = []
+    for position, (name, entry) in enumerate(listing.items()):
         if name in smf_tools:
             continue
-        offer = site_offer(name, entry)
-        if offer is None or len(sites) >= SITE_MAX_TEMPLATES:
-            refused += 1
-        else:
-            sites.append(offer)
-    return (*smf, *sites), refused
+        shown = name if _SITE_NAME_RE.fullmatch(name) else f"entry {position}"
+        try:
+            offer = site_offer(name, entry)
+        except NotOffered as exc:
+            refused.append((shown, str(exc)))
+            continue
+        if len(sites) >= most:
+            refused.append((shown, f"past the agent's number of {most}"))
+            continue
+        sites.append(offer)
+        if entry["inputSchema"]["properties"]["rows"]["maximum"] > offer.max_rows:
+            lowered.append(name)
+    return Listed((*smf, *sites), tuple(refused), tuple(lowered))
 
 
 def _data_file() -> dict[str, Any]:
@@ -462,13 +540,17 @@ def offers_from_registered(registered: Mapping[str, Mapping[str, Any]]) -> tuple
     return tuple(offers)
 
 
-def tool_line(offers: Sequence[SplunkOffer]) -> str:
+def tool_line(
+    offers: Sequence[SplunkOffer], full: Collection[str] | None = None, names_only: bool = False
+) -> str:
     """What a planning prompt shows of the tool: repository text and the window the site allows.
     Today's text with the SMF templates, then, when a site template is offered, the heading that
     says the site wrote it, the preference for the fewest searches, and the site templates
     (ADR-0017 S13). The usual window is the SMF templates' own: it is said only while one of them
     is offered that can search more than one day. With no SMF template offered the line names none
-    and does not explain their "days"."""
+    and does not explain their "days". `full` names the site templates shown whole (None: all);
+    every other has its short line, with `names_only` its name alone, under a heading of their own
+    (splunk_lines.py)."""
     smf = [offer for offer in offers if isinstance(offer, SmfOffer)]
     sites = [offer for offer in offers if isinstance(offer, SiteOffer)]
     usual = SMF_USUAL_DAYS if any(offer.max_days > 1 for offer in smf) else ""
@@ -483,7 +565,10 @@ def tool_line(offers: Sequence[SplunkOffer]) -> str:
         head = SITE_ONLY_HEAD
     lines = [head, *(offer.line() for offer in smf)]
     if sites:
-        lines += [f"{SITE_HEADING} {SITE_PREFERENCE}", *(offer.line() for offer in sites)]
+        short = [] if full is None else [offer for offer in sites if offer.name not in full]
+        lines += [f"{SITE_HEADING} {SITE_PREFERENCE}", *(offer.line() for offer in sites if offer not in short)]
+        heading = SITE_NAMES_HEADING if names_only else SITE_SHORT_HEADING
+        lines += [heading, *(offer.short_line(names_only) for offer in short)] if short else []
     return "\n".join(lines)
 
 
@@ -632,10 +717,10 @@ class SplunkObservation(SourceResult):
         return " ".join(line for line in (lag, SITE_COUNT_LINE if self.counted else "") if line)
 
     def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
-        """Also not whole: a search of a site with no step end at all, one that counts indexed
+        """Also not whole: a search of a site with no step end at all or none checked for, one that counts indexed
         fields only, one over data set use (its `limits`), and one whose window can end inside its
         data's lag."""
-        if self.has_content and (self.code == NO_STEP_ENDS or self.counted or self.limits is not None):
+        if self.has_content and (self.code in STEP_ENDS_LINES or self.counted or self.limits is not None):
             return SourceResult.shortfall(self, omitted_chars) or "no_proof"
         return SourceResult.shortfall(self, omitted_chars) or (
             "late_data" if self.has_content and self.lag_s is not None else None)
@@ -644,6 +729,17 @@ class SplunkObservation(SourceResult):
         """A search that answered counts as text it brought, with no row on purpose: that no
         event matched is the search's finding, written by the gateway from Splunk's reply."""
         return self.has_content
+
+    @property
+    def records(self) -> range:
+        return range(1, self.rows + 1 if self.received else 1)
+
+    @property
+    def cuttable(self) -> bool:
+        return self.received > 0
+
+    def own_line(self, number: int, line: str, start: int) -> bool:
+        return number in self.records
 
     def _frame_facts(self) -> str:
         return f"tool={TOOL} template={self.target.partition(' ')[0]}"
@@ -682,10 +778,11 @@ class SplunkObservation(SourceResult):
         lag = f" {self.lag_line}" if self.lag_line else ""
         if self.has_content:
             if self.received == 0:
+                step_ends = STEP_ENDS_LINES.get(self.code or "")
                 return (
                     f"{SPLUNK_OBSERVATION_MARKER} {self.target}: searched Splunk over {window}{when}, "
                     f"outcome: {outcome}: not seen in the window."
-                    f"{f' {GATEWAY_STEP_ENDS_LINE}' if self.code == NO_STEP_ENDS else ''}{lag}"
+                    f"{f' {step_ends}' if step_ends else ''}{lag}"
                 )
             shown = self.shown_rows(omitted_chars)
             count = str(shown) if shown == self.received else f"{shown} of {self.received} received"
@@ -752,7 +849,7 @@ def observation_from_result(
     if not isinstance(rows, list):
         return failed(target, days, "upstream_error", acquired)
     capped = bool(body.get("truncated")) or after.endswith(GATEWAY_ROW_CAP_LINE)
-    no_step_ends = not rows and after.endswith(GATEWAY_STEP_ENDS_LINE)
+    step_ends = None if rows else next((code for code, line in STEP_ENDS_LINES.items() if after.endswith(line)), None)
     lines: list[str] = []
     used = 0
     for row in rows[:MAX_ROWS]:
@@ -765,12 +862,12 @@ def observation_from_result(
     cut = capped or len(lines) < len(rows)
     if not rows:
         shown = f"No rows: not seen in the window ({site_window(target) if site else window_text(days)})."
-        shown += f" {GATEWAY_STEP_ENDS_LINE}" if no_step_ends else ""
+        shown += f" {STEP_ENDS_LINES[step_ends]}" if step_ends else ""
     else:
         shown = "\n".join([*lines, *([ROWS_CUT_MARKER] if cut else [])])
     return SplunkObservation(
         target=shown_target(target), days=days, outcome="truncated" if cut else "complete",
-        code="row_cap" if cut else NO_STEP_ENDS if no_step_ends else None, acquired_at=acquired, body=shown,
+        code="row_cap" if cut else step_ends, acquired_at=acquired, body=shown,
         byte_count=len(shown.encode("utf-8")), rows=len(lines), received=len(rows),
         window=site_window(target) if site else None, lag_s=lag_s if site else None,
         counted=counted and site,

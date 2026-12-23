@@ -29,6 +29,7 @@ from rosetta.mcp.name_forms import (
     render,
 )
 from rosetta.probe_receipt import PROBE_ERROR, Receipt, ReceiptError
+from rosetta.zos_names import same_batch_job
 
 PROBE = "zos"
 
@@ -608,7 +609,7 @@ class _ZosRun:
         spool: dict[int, tuple[str, int | None]] = {}
         for line in lines:
             parsed_job = ftp_backend._parse_job_line(line)
-            if parsed_job is not None and parsed_job["job_id"] == jid:
+            if parsed_job is not None and same_batch_job(parsed_job["job_id"], jid):
                 job = parsed_job
                 continue
             parsed = ftp_backend._parse_spool_table_line(line)
@@ -628,7 +629,7 @@ class _ZosRun:
         listed_bytes = spool[sid][1]
         started = self.clock()
         try:
-            capture = session.read_spool(f"RETR {jid}.{sid}", size_hint=listed_bytes)
+            capture = session.read_spool(f"RETR {job['job_id']}.{sid}", size_hint=listed_bytes)
         except (OSError, EOFError):
             self.put(check, "inconclusive", reason="session_lost")
             raise _SessionLost("session_lost") from None
@@ -638,6 +639,7 @@ class _ZosRun:
         shape = spool_head_shape(bytes(capture.head), self.config.encoding)
         facts: dict[str, Any] = {
             "listed_spool_files": len(spool),
+            **job_row_forms(job),
             "jesmsglg_spool_id": sid,
             "listed_byte_count": listed_bytes,
             "received_bytes": capture.total,
@@ -656,6 +658,18 @@ class _ZosRun:
             self.put(check, "fail", reason="other_dd_shape", **facts)
         else:
             self.put(check, "inconclusive", reason="unrecognized_shape", **facts)
+
+
+def job_row_forms(job: dict[str, Any]) -> dict[str, str]:
+    """How this server writes a job's row, in closed words: its id (letters and digit count) and what
+    stands in the completion column."""
+    digits = job["job_id"].lstrip("JOB")
+    completion = job["completion"]
+    return {
+        "job_id_form": f"{job['job_id'].removesuffix(digits)}+{len(digits)}",
+        "completion_form": "not_understood" if job["completion_as_listed"]
+        else "none" if completion is None else "code" if "=" in completion else "text",
+    }
 
 
 def _tls_version(ftp: Any) -> str | None:

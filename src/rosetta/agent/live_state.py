@@ -13,8 +13,8 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from opentelemetry import trace
@@ -38,7 +38,7 @@ from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.ports import ZoweMCP
 from rosetta.retrieve.screen import screen_query
 from rosetta.tracing import bind_module_tracer
-from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE, MVS_QUALIFIER
+from rosetta.zos_names import BATCH_JOB_ID, MVS_DSN_MAX, MVS_NAME_RE, MVS_QUALIFIER
 
 if TYPE_CHECKING:
     from rosetta.config import Settings
@@ -48,7 +48,7 @@ log = logging.getLogger("agent")
 tracer = trace.get_tracer("rosetta.agent")
 bind_module_tracer(__name__, "tracer", "rosetta.agent")
 
-_JOB_ID_RE = re.compile(r"\bJOB\d{5}\b", re.IGNORECASE)
+_JOB_ID_RE = re.compile(rf"\b{BATCH_JOB_ID}\b", re.IGNORECASE)
 _JES_WORD_RE = re.compile(r"\bJES\b", re.IGNORECASE)
 _DATASET_RE = re.compile(r"'([A-Z0-9.@$#()]{2,60})'", re.IGNORECASE)
 # Bare uppercase names need two dots ("V2R5", "1.2" are version noise), or one
@@ -95,6 +95,8 @@ OBS_END_MARKER = observation_end(ZOS)
 TRUNCATION_SUFFIX = "\n[... truncated: output exceeded the byte cap ...]"
 # The line the agent appends to a read it capped (`_truncate`).
 LIVE_CAP_MARKER = "\n[... truncated: live byte cap ...]"
+# The line the bridge puts between the two ends of a long job log starts so.
+SPOOL_GAP_START = "[... z/OS bridge omitted about "
 # What the bridge writes after a read's own text: its byte-cap line, then the frame's end.
 _BRIDGE_TAILS = (TRUNCATION_SUFFIX + "\n" + OBS_END_MARKER, "\n" + OBS_END_MARKER, OBS_END_MARKER)
 
@@ -535,6 +537,10 @@ class ZosObservation(SourceResult):
         end = len(self.body) if self.source_end is None else self.source_end
         return bool(self.body[: min(end, len(self.body) - max(0, omitted_chars))].strip())
 
+    def own_line(self, number: int, line: str, start: int) -> bool:
+        end = len(self.body) if self.source_end is None else self.source_end
+        return start + len(line) <= end and not line.startswith(SPOOL_GAP_START)
+
     def _header(self, omitted_chars: int) -> str:
         return (
             f"z/OS observation (untrusted text read from the site's z/OS; target: {self.target}; "
@@ -593,6 +599,20 @@ class ZosListing(ZosObservation):
     dated: int = 0
     # The bridge could not read some rows of the directory.
     held_back: bool = False
+    # Every member the bridge named, also those the agent cut, and whether these are all that the
+    # listing matched: what agent/follow.py asks a listing for. Shown nowhere.
+    named: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
+    named_all: bool = field(default=False, repr=False, compare=False)
+
+    def only(self, names: Collection[str]) -> ZosListing:
+        """This listing with the rows of `names` alone, the others counted as not shown."""
+        rows = [line for line in self.body.split("\n")
+                if _LISTING_ROW_RE.fullmatch(line) and line.split(" ", 1)[0] in names]
+        if len(rows) >= self.members:
+            return self
+        body = "\n".join([*rows, LISTING_NOT_SHOWN_LINE.format(n=self.members - len(rows))])
+        return replace(self, outcome="truncated", code="row_cap", body=body,
+                       byte_count=len(body.encode("utf-8", errors="replace")))
 
     def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
         return ZosObservation.shortfall(self, omitted_chars) or ("held_back" if self.held_back else None)
@@ -608,6 +628,16 @@ class ZosListing(ZosObservation):
         cut of `omitted_chars`."""
         kept = self.body[: len(self.body) - omitted_chars] if omitted_chars > 0 else self.body
         return sum(1 for line in kept.split("\n") if _LISTING_ROW_RE.fullmatch(line))
+
+    @property
+    def records(self) -> range:
+        # The rows stand together after the bridge's head line (`listing_from_result`).
+        lines = self.body.split("\n")
+        first = next((n for n, line in enumerate(lines, 1) if _LISTING_ROW_RE.fullmatch(line)), 1)
+        return range(first, first + self.shown_rows())
+
+    def own_line(self, number: int, line: str, start: int) -> bool:
+        return _LISTING_ROW_RE.fullmatch(line) is not None
 
     def brought_text(self, omitted_chars: int = 0) -> bool:
         """A listing's own text is its member rows: every other line is the bridge's or the
@@ -793,6 +823,8 @@ def listing_from_result(
         target=target, outcome="truncated" if cut else "complete", code=code,
         acquired_at=acquired_at, body=kept, byte_count=len(kept.encode("utf-8", errors="replace")),
         members=members, dated=dated, held_back=bool(whole("left_out")),
+        named=frozenset(row.split(" ", 1)[0] for row in rows),
+        named_all=not (bridge_cut or capped_cut or whole("left_out") or members > len(rows)),
     )
 
 
@@ -917,9 +949,9 @@ def observe_docs_question(
 # again, and the DD of a job log against its own two.
 JOB_TOOLS: tuple[str, ...] = ("job_status", "jes_spool_read")
 JOB_LOG_DDS: tuple[str, ...] = ("JESMSGLG", "JESYSMSG")
-_EXACT_JOB_ID_RE = re.compile(r"JOB[0-9]{5,7}")
+_EXACT_JOB_ID_RE = re.compile(BATCH_JOB_ID)
 _JES_NAME_RE = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
-_JOB_LOG_TARGET_RE = re.compile(r"(JOB[0-9]{5,7})\((JESMSGLG|JESYSMSG)\)")
+_JOB_LOG_TARGET_RE = re.compile(rf"({BATCH_JOB_ID})\((JESMSGLG|JESYSMSG)\)")
 
 
 def _exact(pattern: re.Pattern[str], value: object) -> str | None:
@@ -928,8 +960,8 @@ def _exact(pattern: re.Pattern[str], value: object) -> str | None:
 
 def job_target(tool: str, args: object) -> str | None:
     """The canonical target of a permitted job tool call, else None: `job_status` with exactly a
-    job id (`JOBnnnnn`) or exactly a job name and owner (`NAME/OWNER`); `jes_spool_read` with
-    exactly a job id and a DD name of the two (`JOBnnnnn(JESMSGLG)`). Nothing is trimmed,
+    job id (`JOBnnnnn` or `Jnnnnnnn`) or exactly a job name and owner (`NAME/OWNER`);
+    `jes_spool_read` with exactly a job id and a DD name of the two (`JOBnnnnn(JESMSGLG)`). Nothing is trimmed,
     unquoted or case-folded."""
     if not isinstance(args, dict):
         return None

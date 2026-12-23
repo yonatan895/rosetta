@@ -147,7 +147,7 @@ def _run_tool(
     With `call_timeout_s` set, a call that passed the policy check runs under its total deadline
     (`deadline`, the monotonic time the endpoint stamped at the call's arrival; else
     `call_timeout_s` from now): once it passes, every wait of the session is cut, the session is
-    closed, and the call answers `timeout` (`bridge.CallDeadline`). Unset: no total deadline. With `session_call` (the session cap,
+    closed, and a call without its result answers `timeout` (`bridge.CallDeadline`). Unset: no total deadline. With `session_call` (the session cap,
     `MCP_FTP_MAX_SESSIONS`) the call takes a session slot before its connection is opened, then
     the logon slot within what is left of the same deadline, and gives the session slot back
     after the backend's close(), when its connection is closed. No slot by the deadline is the
@@ -188,7 +188,7 @@ def _send_call(
     call = bridge.CallDeadline(deadline)
     with call.running():
         result = _call_in_session(name, parsed_args, config, connect, breaker, session_call, call)
-    if call.passed:
+    if call.missed:
         return bridge._tool_error(*bridge._classify_error(TimeoutError("the call's deadline passed")))
     return result
 
@@ -261,34 +261,41 @@ def _read_in_session(
 
     call_parts.enter("source")
     try:
-        if name == "dataset_read":
-            return bridge.dataset_read(
-                backend, parsed_args["dataset"], parsed_args["member"], config=config
-            )
-        if name == "uss_read":
-            return bridge.uss_read(backend, parsed_args["path"], config=config)
-        if name == "job_status":
-            return bridge.job_status(
-                backend,
-                job_name=parsed_args["job_name"],
-                owner=parsed_args["owner"],
-                job_id=parsed_args["job_id"],
-                config=config,
-            )
-        if name == "jes_spool_read":
-            return bridge.jes_spool_read(
-                backend, parsed_args["job_id"], parsed_args["spool_id"],
-                ddname=parsed_args["ddname"], config=config,
-            )
-        if name == "member_list":
-            return bridge.member_list(
-                backend, config, parsed_args["library"], parsed_args["prefix"]
-            )
+        result = _read(name, parsed_args, config, backend)
+        call = bridge.current_call_deadline()
+        if call is not None:
+            call.complete()
+        return result
     finally:
         # Best-effort close only.
         with contextlib.suppress(Exception), call_parts.during("session"):
             backend.close()
         call_parts.enter(None)
+
+
+def _read(name: str, parsed_args: dict[str, Any], config: bridge.FTPConfig, backend: Any) -> dict:
+    """The tool's result from an open session."""
+    if name == "dataset_read":
+        return bridge.dataset_read(
+            backend, parsed_args["dataset"], parsed_args["member"], config=config
+        )
+    if name == "uss_read":
+        return bridge.uss_read(backend, parsed_args["path"], config=config)
+    if name == "job_status":
+        return bridge.job_status(
+            backend,
+            job_name=parsed_args["job_name"],
+            owner=parsed_args["owner"],
+            job_id=parsed_args["job_id"],
+            config=config,
+        )
+    if name == "jes_spool_read":
+        return bridge.jes_spool_read(
+            backend, parsed_args["job_id"], parsed_args["spool_id"],
+            ddname=parsed_args["ddname"], config=config,
+        )
+    if name == "member_list":
+        return bridge.member_list(backend, config, parsed_args["library"], parsed_args["prefix"])
     raise KeyError(name)
 
 

@@ -59,7 +59,7 @@ MODEL_KINDS: Final = frozenset({
 TOOL_NAMES: Final = frozenset({
     "retrieval", "manuals_search", "dataset_read", "member_list", "splunk_search", "read_file",
     "read_job_log", "job_status", "jes_spool_read", "identifier_lookups", "neighbour_expansion",
-    "document_front", "read_whole",
+    "near_passages", "document_front", "read_whole",
 })
 OUTCOMES: Final = frozenset({
     "ok", "empty", "refused", "unavailable", "timeout", "cancelled", "error", "fallback",
@@ -423,12 +423,12 @@ class ToolCall:
     def set(self, *, outcome: str | None = None, items: object = None, chars: object = None,
             byte_count: object = None, new_items: object = None,
             legs: Mapping[str, object] | None = None, would_skip: bool = False,
-            slot_ms: object = None) -> None:
+            slot_ms: object = None, tokens: object = None) -> None:
         try:
             if outcome is not None:
                 self.fields["outcome"] = _word(outcome, OUTCOMES, "error")
             for key, value in (("items", items), ("chars", chars), ("bytes", byte_count),
-                               ("new_items", new_items), ("slot_ms", slot_ms)):
+                               ("new_items", new_items), ("slot_ms", slot_ms), ("tokens", tokens)):
                 if _count(value) is not None:
                     self.fields[key] = value
             if would_skip:
@@ -608,6 +608,12 @@ def note_model(*, model_id: str, name: str | None, settings_digest: str | None,
                        "context_window": context_window}
     record.model_attributes = {**({"gen_ai.request.model": name} if name else {}),
                                "rag.context_window": context_window}
+
+
+def turn_id() -> str:
+    """The request id of the current turn, for a log line another module writes about it."""
+    record = _TURN.get()
+    return "unknown" if record is None else record.request_id
 
 
 def note_stop(stop: object) -> None:

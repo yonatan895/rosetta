@@ -24,6 +24,7 @@ from opentelemetry.trace import SpanKind, Status, StatusCode
 from rosetta.agent import (
     answer_expand,
     answer_front,
+    answer_near,
     answer_research,
     answer_select,
     answer_whole,
@@ -57,6 +58,7 @@ from rosetta.agent.chat_turn import (
     chat_body_chars as chat_body_chars,  # noqa: PLC0414 — preserve the existing helper import
 )
 from rosetta.agent.chat_turn import is_unsearchable_query, prepare_chat_turn
+from rosetta.agent.code_follow_up import SAME_CODE_LINE, is_code_follow_up, repeats_previous_code
 from rosetta.agent.core_ports import (
     AnswerModel,
     IdentifierLookup,
@@ -154,6 +156,8 @@ class AnswerCoreInput:
     read_whole: answer_whole.WholeOutcome | None = None
     # The summary of the chat's earlier part (agent/chat_compact.py).
     earlier_chat: str | None = None
+    # The age of each live reading the chat already holds (agent/reading_age.py); empty: it holds none.
+    earlier_readings: str = ""
     # Build the chat prompt as with auto-compact off: the endpoint refused a longer one.
     plain_chat: bool = False
 
@@ -335,7 +339,10 @@ def _fuse_by_rank(
     timings = dict(literal.timings)
     for key, value in anchored.timings.items():
         timings[key] = timings.get(key, 0) + value
-    return RetrievalResult(hits[:limit], literal.kind, timings)
+    # One search on words alone leaves half a question to score by: none is kept.
+    vectors = ((*literal.question_vectors, *anchored.question_vectors)
+               if literal.question_vectors and anchored.question_vectors else ())
+    return RetrievalResult(hits[:limit], literal.kind, timings, question_vectors=vectors)
 
 
 async def _retrieve_legs(
@@ -400,8 +407,8 @@ async def retrieve_for_answer(
     deadline_left: Callable[[], float | None] | None = None,
 ) -> RetrievalResult:
     """The hits one answer turn is packed from: retrieval, candidate selection or research,
-    identifier lookups, neighbour expansion, the document front, then read whole, each behind its
-    flag. No failure of selection or of a stage after it fails the turn (a research follow-up search
+    identifier lookups, neighbour expansion, the near passages, the document front, then read
+    whole, each behind its flag. No failure of selection or of a stage after it fails the turn (a research follow-up search
     failure does); `parent_span` gets fixed labels and counts, never text. `on_step` (a chat
     stream) is handed to research mode's stage; `deadline_left` (the request's remaining
     seconds) bounds read whole."""
@@ -435,6 +442,19 @@ async def retrieve_for_answer(
         if parent_span is not None:
             parent_span.set_attributes(expanded.span_attributes())
         found = replace(found, hits=hits, window_added=expanded.window_added)
+    if deps.settings.answer_near_tokens:
+        with start_as_current_span(
+            tracer, "answer.near", kind=SpanKind.CLIENT, context=ctx,
+        ), turn_record.tool_call("near_passages") as call:
+            hits, near = await answer_near.add_near(
+                deps.neighbours, deps.settings, found.hits, found.question_vectors,
+                product=source.product, version=source.version,
+            )
+            call.set(outcome="fallback" if near.mode == "fallback" else "ok" if near.added else "empty",
+                     items=near.added, tokens=near.tokens)
+        if parent_span is not None:
+            parent_span.set_attributes(near.span_attributes())
+        found = replace(found, hits=hits, near_added=near.added)
     named = (answer_front.named_document((source.query, plan.query, plan.anchor))
              if deps.settings.answer_document_front_chunks else None)
     if named is not None:
@@ -477,7 +497,7 @@ async def _widen(
     }
     if "identifier_filled" in timings:
         timings["identifier_filled"] = found.timings.get("identifier_filled", 0)
-    return RetrievalResult(hits, found.kind, timings)
+    return replace(found, hits=hits, timings=timings)
 
 
 async def _retrieve_selected(
@@ -551,7 +571,8 @@ async def _retrieve_selected(
             {**found.timings, "select_identifier_calls": 1} if places and called else found.timings,
             select_offered=outcome.candidates - outcome.pinned if called else None,
             select_fallback=outcome.reason if outcome.mode == "fallback" else None,
-            select_needs=outcome.needs, select_needs_empty=outcome.needs_empty)
+            select_needs=outcome.needs, select_needs_empty=outcome.needs_empty,
+            question_vectors=found.question_vectors)
     if parent_span is not None:
         parent_span.set_attributes(outcome.span_attributes())
     return found, stage_deadline
@@ -605,6 +626,8 @@ class AnswerCoreOutput:
     # what chat auto-compact decides on.
     prompt_tokens: int | None = None
     turns_omitted: int = 0
+    # The part of that prompt that is this turn's live reads, which no later question sends again.
+    live_share: float = 0.0
     # Some of the chat's summary did not reach the prompt: the transports say so (SUMMARY_CUT_LINE).
     summary_cut: bool = False
     # With ANSWER_EXCERPT_NUMBERS_ENABLED: what each number shown in `answer` names, one line per
@@ -613,6 +636,9 @@ class AnswerCoreOutput:
     excerpt_numbers_unsupplied: int = 0
     # With ANSWER_SCRIPT_CHECK_ENABLED: the check of the scripts, whose section ends `answer`.
     script_check: script_findings.ScriptFindings | None = None
+    # A change request answered with the previous answer's code (docs/agent.md#same-code): the
+    # transports say so above the answer (SAME_CODE_LINE). Never parsed or stored as text.
+    same_code: bool = False
 
 
 class CoreToken(TypedDict):
@@ -696,14 +722,16 @@ async def _build_prepared_prompt(
     """One prompt-build owner for the JSON and streaming executors."""
     prepared = await _prepare_prompt(
         input_data, deps, hits, complexity, effort, root_ctx, temperature, coding, spl)
-    # Reading-window and document-front chunks the prompt budget left out (docs/agent.md
-    # #reading-window, #document-front: the front's slots are the negative ones); each attribute
+    # Reading-window, near-passage and document-front chunks the prompt budget left out
+    # (docs/agent.md#reading-window, #near-passages, #document-front: the front's slots are the
+    # negative ones, and the window and the near passages are never both on); each attribute
     # exists only on a turn that offered such chunks to packing.
     slots = {i: slot for i, hit in enumerate(hits, 1) if (slot := window_slot(hit)) is not None}
     if slots and root_ctx is not None:
         supplied = {entry.prompt_index for entry in prepared.evidence.entries}
         for name, offered in (
-            ("rag.expand_window_token_cut", [i for i, slot in slots.items() if slot >= 0]),
+            ("rag.near_token_cut" if deps.settings.answer_near_tokens else "rag.expand_window_token_cut",
+             [i for i, slot in slots.items() if slot >= 0]),
             ("rag.document_front_token_cut", [i for i, slot in slots.items() if slot < 0]),
         ):
             if offered:
@@ -730,6 +758,8 @@ async def _prepare_prompt(
     if input_data.tool_ledger is not None:
         if input_data.tool_ledger.observations:
             mode_kw = {**mode_kw, "zos": input_data.tool_ledger.observations}
+        if input_data.tool_ledger.followed is not None:
+            mode_kw = {**mode_kw, "followed": input_data.tool_ledger.followed}
         if input_data.tool_ledger.site is not None:
             mode_kw = {**mode_kw, "site_note": input_data.tool_ledger.site.statement()}
     elif input_data.zos is not None:
@@ -763,6 +793,8 @@ async def _prepare_prompt(
             )
             if input_data.earlier_chat is not None:
                 extra["earlier_chat"] = input_data.earlier_chat
+            if input_data.earlier_readings:
+                extra["earlier_readings"] = input_data.earlier_readings
             if input_data.plain_chat:
                 extra["plain"] = True
             return await asyncio.to_thread(
@@ -890,6 +922,7 @@ def _finalize_answer(
         observations_only=observations_only,
         prompt_tokens=prepared.prompt_tokens,
         turns_omitted=prepared.turns_omitted,
+        live_share=prepared.live_share,
         summary_cut=prepared.summary_cut,
         # A decline cites nothing, so it lists nothing either.
         excerpt_numbers=() if numbers is None or parsed.abstained else numbers.lines(),
@@ -967,6 +1000,8 @@ def _read_notice(
         # whose text reached the prompt, so a reader of that field never sees none.
         # A search's line counts its excerpts in the final packed prompt, not the hits appended.
         supplied = {e.chunk_id for e in prepared.evidence.entries if e.included_chars > 0}
+        if prepared.followed is not None:
+            ledger = replace(ledger, followed=prepared.followed)
         text = ledger.text(prepared.zos_omitted_each, supplied)
         facts = ledger.facts(prepared.zos_omitted_each)
         if input_data.answer_notice is not None and not any(
@@ -1138,9 +1173,11 @@ SUMMARY_CUT_LINE: Final = (
 _CUT_OFF_IN_HISTORY: Final = re.compile(
     rf"(?:\r?\n){{0,2}}^[ \t]*(?:{re.escape(CUT_OFF_LINE)}|{re.escape(SUMMARY_CUT_LINE)})[ \t]*(?=\r?$)",
     re.MULTILINE)
-# The line on a search by words alone, with the line ends after it: it stands before the answer.
-_WORD_SEARCH_ONLY_IN_HISTORY: Final = re.compile(
-    rf"^[ \t]*{re.escape(WORD_SEARCH_ONLY_LINE)}[ \t]*(?:(?:\r?\n){{1,2}}|\Z)", re.MULTILINE)
+# The lines on a search by words alone and on code that did not change, with the line ends after
+# them: they stand before the answer.
+_BEFORE_ANSWER_IN_HISTORY: Final = re.compile(
+    rf"^[ \t]*(?:{re.escape(WORD_SEARCH_ONLY_LINE)}|{re.escape(SAME_CODE_LINE)})[ \t]*(?:(?:\r?\n){{1,2}}|\Z)",
+    re.MULTILINE)
 
 
 # The ledger's stop line of a loop a cut planning call ended (LLM_LENGTH_RETRY_ENABLED), and the
@@ -1155,7 +1192,8 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
     """The messages a chat request sends, as every prompt is built from them. An assistant
     message loses each line that is exactly the agent's cut-off line (CUT_OFF_LINE) or its line on
     a shortened summary (SUMMARY_CUT_LINE), with the line ends before it, and its line on a search by
-    words alone (WORD_SEARCH_ONLY_LINE), which says nothing of a later turn's search, and states the ledger's plan_length stop line as the malformed_reply
+    words alone (WORD_SEARCH_ONLY_LINE) or on code that did not change (SAME_CODE_LINE), which say
+    nothing of a later turn, and states the ledger's plan_length stop line as the malformed_reply
     one, so neither text of length recovery reaches a prompt: a prompt holds what it held before
     them. Its excerpt numbers go back to the form the model wrote, without the words and the list
     that code added (`as_written`): the next model may have the option off. An assistant
@@ -1172,8 +1210,8 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
                 content = _CUT_OFF_IN_HISTORY.sub("", content)
                 if not content.strip():
                     continue
-            if WORD_SEARCH_ONLY_LINE in content:
-                content = _WORD_SEARCH_ONLY_IN_HISTORY.sub("", content)
+            if WORD_SEARCH_ONLY_LINE in content or SAME_CODE_LINE in content:
+                content = _BEFORE_ANSWER_IN_HISTORY.sub("", content)
                 if not content.strip():
                     continue
             if _PLAN_LENGTH_STOP in content:
@@ -1294,6 +1332,7 @@ async def execute_answer_core_stream(
     parent_span: trace.Span | None = None,
     *,
     on_answer: Callable[[], None] | None = None,
+    on_supplied: Callable[[tuple[SuppliedExcerpt, ...]], None] | None = None,
     deadline_left: Callable[[], float | None] | None = None,
     deadline_s: float | None = None,
     buffered: bool = False,
@@ -1304,7 +1343,7 @@ async def execute_answer_core_stream(
 
     `on_answer` is called once, where the answer begins: just before the model's stream call,
     after the prompt is built and a read's notice is yielded, or before the fixed text of a
-    turn with no excerpts."""
+    turn with no excerpts. `on_supplied` gets the manual excerpts of each prompt the model is sent."""
     settings = deps.settings
     input_data = _prepare_chat_input(input_data, settings)
     _base_url, llm_model = assert_reasoning_model(settings)
@@ -1316,7 +1355,9 @@ async def execute_answer_core_stream(
     search_text = _search_text(input_data, settings)
     mode_text = _coding_text(input_data)
     spl = spl_mode_applies(mode_text, settings)
-    coding = not spl and coding_mode_applies(mode_text, settings)
+    earlier = (input_data.messages or [])[:-1] if input_data.is_chat else []
+    changes_code = not spl and is_code_follow_up(input_data.query, earlier, settings)
+    coding = not spl and (changes_code or coding_mode_applies(mode_text, settings))
     complexity = "complex" if (spl or coding) else _query_complexity(deps, search_text)
 
     observed = _from_observations(input_data, settings, hits)
@@ -1365,6 +1406,8 @@ async def execute_answer_core_stream(
     call = _ModelCall()
     streamed = _excerpt_numbers(settings, prepared, input_data.is_chat)
 
+    if on_supplied is not None:
+        on_supplied(prepared.supplied)
     if on_answer is not None:
         on_answer()
     # Closed with the turn: a client that leaves closes the model's stream at once.
@@ -1379,6 +1422,8 @@ async def execute_answer_core_stream(
         if shorter is None:
             raise
         prepared = shorter
+        if on_supplied is not None:
+            on_supplied(prepared.supplied)
         cap = _output_cap(settings, complexity, prepared)
         call = _ModelCall()
         streamed = _excerpt_numbers(settings, prepared, input_data.is_chat)  # the numbers of this prompt
@@ -1446,6 +1491,8 @@ async def execute_answer_core_stream(
     )
     if retry or _cut_off(output):
         output = replace(output, length_retry=retry, cut_off=_cut_off(output))
+    if changes_code and output.finish_reason == "stop" and repeats_previous_code(call.text, earlier):
+        output = replace(output, same_code=True)
     if (settings.answer_script_check_enabled and coding and output.script
             and output.finish_reason == "stop" and not output.parsed.abstained
             and (found := await _check_scripts(call.text)) is not None):
