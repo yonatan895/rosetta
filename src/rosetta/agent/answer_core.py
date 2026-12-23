@@ -391,13 +391,14 @@ async def retrieve_for_answer(
     seconds) bounds read whole."""
     found, stage_deadline = await _retrieve_selected(plan, source, deps, parent_span)
     if deps.settings.research_mode_enabled and source.research_mode:
-        offered, fallback = found.select_offered, found.select_fallback
+        selected = found
         found, research = await answer_research.run_research(
             plan, found, source, deps, parent_span, span_tracer=tracer, on_step=on_step,
             stage_deadline=stage_deadline,
         )
-        found = replace(found, research_searches=research.searches, select_offered=offered,
-                        select_fallback=fallback)
+        found = replace(found, research_searches=research.searches, select_offered=selected.select_offered,
+                        select_fallback=selected.select_fallback, select_needs=selected.select_needs,
+                        select_needs_empty=selected.select_needs_empty)
     if deps.settings.identifier_lookups_enabled and deps.lookup is not None:
         with turn_record.tool_call("identifier_lookups"):
             found = await identifier_lookups.run_identifier_lookups(
@@ -533,7 +534,8 @@ async def _retrieve_selected(
             hits, found.kind,
             {**found.timings, "select_identifier_calls": 1} if places and called else found.timings,
             select_offered=outcome.candidates - outcome.pinned if called else None,
-            select_fallback=outcome.reason if outcome.mode == "fallback" else None)
+            select_fallback=outcome.reason if outcome.mode == "fallback" else None,
+            select_needs=outcome.needs, select_needs_empty=outcome.needs_empty)
     if parent_span is not None:
         parent_span.set_attributes(outcome.span_attributes())
     return found, stage_deadline

@@ -3141,3 +3141,27 @@ this release needs anyway. It embeds nothing again, moves no chunk id and has no
   answer from the new index ([the words](ingest.md#bm25-words)).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-23 The selection call can pick excerpts for each thing a question needs, by key
+
+With the key unset, requests, prompts, answers and response keys do not change. One recorded value
+does: the settings digest on answers' log lines and feedback records is a new one, as with any
+release that adds a counted setting ([agent](agent.md#settings-digest)).
+- `ANSWER_SELECT_BY_NEED_ENABLED` (new, measured, default false): the candidate-selection call lists what
+  the question needs and the excerpts for each need. Every need gets its best excerpt before any gets its
+  second. When two needs or more each have an excerpt of their own, the question is answered from what was
+  picked, filled only to 8 excerpts, never more than `ANSWER_HIT_LIMIT`; every other question is packed as
+  before, also one whose second need found nothing. It is still one call at the
+  lowest effort, and no ingest run is needed ([agent](agent.md#selection-by-need)).
+- With the key set, a turn whose selection reply could be read carries `select_needs` and
+  `select_needs_empty` in its terminal response. A client that rejects unknown response keys must
+  accept them first.
+- The maintainer approved the new instructions to the model on 2026-12-23.
+- To try it: set it in a development deployment, re-run `airgap:validate` and `airgap:deploy`, and ask the
+  questions of the [test page](deploy.md#selection-by-need), which says what each count should be and when
+  to keep the key on. With a models file it can be set for one model (`evidence.select_by_need`).
+  `SITE_EVAL_ARMS` may set it.
+- To go back: remove the line, or the model's field, and re-run `airgap:deploy`. A release before this one
+  does not know the key: take it out before going back.
+
+Nothing is removed from the extension surface.
