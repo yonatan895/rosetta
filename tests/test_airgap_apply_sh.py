@@ -326,10 +326,13 @@ def test_the_revision_of_settings_outside_git_covers_the_files_beside_them(site:
     site.deployed()
     shown = site.run("apply.sh", "--show", AIRGAP_ENV=str(own / "airgap.env"))
     assert shown.returncode == 0, shown.stderr
-    revision = next(word for word in shown.stdout.split() if word.startswith("file-"))
+    revision = next(word for word in shown.stdout.split() if word.startswith("file-")).rstrip(",")
     limits.write_text("deploy:\n  rollout_wait_s: 1200\n")
     late = site.run("apply.sh", "--confirm", revision, AIRGAP_ENV=str(own / "airgap.env"))
-    assert late.returncode != 0 and "deploy" not in site.stages(), late.stdout
+    assert late.returncode != 0 and "E_CONFIRM" in late.stderr and "deploy" not in site.stages(), late.stderr
+    limits.write_text("deploy:\n  rollout_wait_s: 900\n")
+    same = site.run("apply.sh", "--confirm", revision, AIRGAP_ENV=str(own / "airgap.env"))
+    assert same.returncode == 0 and "deploy" in site.stages(), same.stderr
 
 
 def _automatic(site: Site, **mark: str) -> None:
