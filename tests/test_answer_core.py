@@ -3179,7 +3179,7 @@ async def test_selection_by_need_packs_every_needs_best_first_and_fills_only_to_
     (_needs([3], []), 16),
     (_needs([3], [99]), 16),
     (_needs([3], [3]), 16),
-    (_needs([3, 4], [4]), 16),
+    (_needs([3, 4], [], [4]), 16),
     (_needs([], []), 16),
     (_needs([3], [4]), 8),
     (_needs([3], [3, 4]), 8),
@@ -3189,7 +3189,7 @@ async def test_only_two_needs_with_an_excerpt_of_their_own_shorten_the_list(repl
     found = await retrieve_for_answer(SearchPlan("literal", _SELECT_Q), AnswerCoreInput(query=_SELECT_Q), _select_deps(
         _SelectLLM(reply), search, answer_hit_limit=16, answer_select_candidates=40,
         answer_select_by_need_enabled=True))
-    assert (len(found.hits), found.select_needs) == (packed, 2)
+    assert (len(found.hits), found.select_needs) == (packed, len(json.loads(reply)))
 
 
 @pytest.mark.anyio
@@ -3626,7 +3626,7 @@ def test_selection_prompt_holds_ordinary_candidates_byte_for_byte_inside_the_dat
         "[2] SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 2\nChapter 2 > IEA500I\n"
         "Step two <<< see >>> --- end ---\n"
         "<<<END_EXCERPTS_DATA>>>\n\nChosen excerpt numbers:")
-    # With the need list (its text is proposed), only the instructions and the last line differ.
+    # With the need list (its text is approved), only the instructions and the last line differ.
     need_system, need_user = build_select_messages("What next?", "Earlier?", candidates, 4, by_need=True)
     assert need_user.content == user.content.removesuffix(
         "Chosen excerpt numbers:") + "Needs and chosen excerpt numbers:"

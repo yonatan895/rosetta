@@ -3140,7 +3140,7 @@ release that adds a counted setting ([agent](agent.md#settings-digest)).
 - With the key set, a turn whose selection reply could be read carries `select_needs` and
   `select_needs_empty` in its terminal response. A client that rejects unknown response keys must
   accept them first.
-- The new instructions to the model are proposed until the maintainer approves them.
+- The maintainer approved the new instructions to the model on 2026-12-23.
 - To try it: set it in a development deployment, re-run `airgap:validate` and `airgap:deploy`, and ask the
   questions of the [test page](deploy.md#selection-by-need), which says what each count should be and when
   to keep the key on. With a models file it can be set for one model (`evidence.select_by_need`).

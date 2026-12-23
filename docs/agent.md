@@ -2699,8 +2699,8 @@ elapsed time, not `llm_ms`. Stage order is fixed: retrieve, select, then
 <a id="selection-by-need"></a>
 ### Selection by need
 
-**Status: implemented, default off; the instructions to the model are proposed, pending the
-maintainer** (`answer_select_by_need_enabled`; operator key `ANSWER_SELECT_BY_NEED_ENABLED`, a
+**Status: implemented, default off; the maintainer approved the instructions to the model on
+2026-12-23** (`answer_select_by_need_enabled`; operator key `ANSWER_SELECT_BY_NEED_ENABLED`, a
 [site tunable](deploy.md#selection-by-need), also `evidence.select_by_need` of one model). **Decision
 owner:** `agent/answer_select.py` (`SELECT_NEEDS_SYSTEM_PROMPT`, `parse_needs`, `NEED_FLOOR`).
 

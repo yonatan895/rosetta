@@ -3428,8 +3428,8 @@ checked as before. Nothing checks that the numbered excerpt supports the stateme
 `ANSWER_SELECT_ENABLED`, no re-ingest and no further model call. The selection call then lists what the
 question needs and picks excerpts for each need, and a question for which two needs or more each have an
 excerpt of their own is answered from what was picked instead of a list always filled to `ANSWER_HIT_LIMIT`
-([agent contract](agent.md#selection-by-need)). The new instructions to the model are proposed until
-the maintainer approves them.
+([agent contract](agent.md#selection-by-need)). The maintainer approved the new instructions
+to the model on 2026-12-23.
 - **Which questions to ask.** About 20 real ones, each with and without the key, in a development
   deployment: 8 with several parts ("how do I define it, who may start it, and what does it log"), 4
   comparisons, 4 simple ones, 2 in Hebrew, 2 with a part that the manuals do not cover. None should

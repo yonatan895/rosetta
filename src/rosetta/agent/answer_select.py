@@ -65,7 +65,7 @@ NEED_LIMIT = 8
 # only up to this many hits.
 NEED_FLOOR = 8
 
-# PROPOSED, PENDING THE MAINTAINER (prompt bytes): used only with ANSWER_SELECT_BY_NEED_ENABLED.
+# Approved by the maintainer on 2026-12-23 (prompt bytes): used only with ANSWER_SELECT_BY_NEED_ENABLED.
 SELECT_NEEDS_SYSTEM_PROMPT = (
     "You choose which manual excerpts will be used to answer a question. "
     "You are given the question and a numbered list of candidate excerpts. "
