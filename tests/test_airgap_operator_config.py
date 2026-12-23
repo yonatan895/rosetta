@@ -456,37 +456,41 @@ def _validate_tree(tmp_path):
     install_rendering_helm(tmp_path)
 
 
-def test_an_unknown_key_stops_and_a_name_that_may_stand_does_not(tmp_path):
+# REQUEST_DEADLINE is one letter group away from REQUEST_DEADLINE_S, so only its use decides.
+_TYPO = "REQUEST_DEADLINE=canary"
+
+
+@pytest.mark.parametrize(("text", "outcome"), [
+    (_TYPO, "stops"),
+    (f"readonly {_TYPO}  # REQUEST_DEADLINE in seconds", "stops"),
+    (f'{_TYPO}\nLLM_EXTRA_BODY="{{\n INSIDE_A_VALUE=1\n}}"', "stops"),
+    ("SITE_ROOM=1", "notice"),  # like SITE_EVAL_ROWS, but not a slip of it
+    ("REQUEST_DEADLINE=", "notice"),
+    ("request_deadline_s=1", "notice"),
+    ("INGEST_JOB_DEADLINE_S=5", "notice"),  # the scripts' own variable
+    (f"{_TYPO}\nREQUEST_DEADLINE_S=$REQUEST_DEADLINE", "notice"),
+    (f"{_TYPO}\nSKOPEO_ARGS=\"--a \\\n --b $REQUEST_DEADLINE\"", "notice"),
+    (f"{_TYPO}\nLLM_EXTRA_BODY='{{\n # $REQUEST_DEADLINE\n}}'", "notice"),
+    (f"{_TYPO}\nREQUEST_DEADLINE_S=$((REQUEST_DEADLINE*2))", "notice"),
+    (f"{_TYPO}\nREQUEST_DEADLINE_S=${{REQUEST_DEADLINE:-300}}", "notice"),
+    (f"{_TYPO}\nexport REQUEST_DEADLINE", "notice"),
+    (f"export {_TYPO}", "notice"),
+    (f"{_TYPO} ./site-helper", "notice"),
+    (f"set -a\n{_TYPO}", "notice"),
+    (f"{_TYPO}\n. ./site.env", "notice"),
+    (f"cat > x <<E\n{_TYPO}\nE", "notice"),
+    ("export CONTAINERS_REGISTRIES_CONF=/x\nKUBECONFIG=/x\nhttps_proxy=x\nSSL_CERT_FILE=/x\nPYTHONPATH=/x", None),
+])
+def test_only_a_name_close_to_a_key_that_nothing_can_use_stops(text, outcome, tmp_path):
     from scripts.airgap.config_tool import unknown_keys
 
     env_file = tmp_path / "airgap.env"
-    env_file.write_text("""\
-export REQUEST_DEADLIN_S=20  # NOT_A_KEY=1
-GITLAB_TOOL_GROPUS='docs'
-QQ_XX_ZZ=1
-SITE_HOST=reg.internal
-INTERNAL_REGISTRY=$SITE_HOST/rag
-LLM_EXTRA_BODY="{
-INSIDE_A_VALUE=1
-}"
-UI_ENABLED=
-LEFT_EMPTY=
-note=mine
-KUBECONFIG=/home/op/config
-HTTPS_PROXY=http://proxy
-INGEST_JOB_DEADLINE_S=5
-CI_REHEARSAL=
-""", encoding="utf-8")
-    unknown, standing = unknown_keys(env_file)
-    assert [message.partition(" or ")[0] for message in unknown.values()] == [
-        "unknown key GITLAB_TOOL_GROPUS (did you mean GITLAB_TOOL_GROUPS",
-        "unknown key QQ_XX_ZZ",
-        "unknown key REQUEST_DEADLIN_S (did you mean REQUEST_DEADLINE_S"]
-    # Read in the file itself, empty, lower case, another program's, a script's own variable.
-    assert set(standing) == {"SITE_HOST", "LEFT_EMPTY", "note", "KUBECONFIG", "HTTPS_PROXY", "INGEST_JOB_DEADLINE_S"}
+    env_file.write_text(f"NAMESPACE=ns\n{text}\n", encoding="utf-8")
+    unknown, noticed = unknown_keys(env_file)
+    assert (len(unknown), len(noticed)) == {"stops": (1, 0), "notice": (0, 1), None: (0, 0)}[outcome]
 
 
-@pytest.mark.parametrize(("line", "stops"), [("EMBED_MODLE=typo-value", True), ("KUBECONFIG=typo-value", False)])
+@pytest.mark.parametrize(("line", "stops"), [("EMBED_MODLE=typo-value", True), ("SITE_ROOM=typo-value", False)])
 def test_validate_refuses_an_unknown_key_and_only_reports_one_that_may_stand(tmp_path, line, stops):
     _validate_tree(tmp_path)
     env_file = tmp_path / "typo.env"
@@ -514,6 +518,7 @@ def test_validate_refuses_an_unknown_key_and_only_reports_one_that_may_stand(tmp
     assert (r.returncode != 0) is stops, combined
     assert ("E_UNKNOWN_KEY" in r.stderr) is stops and line.partition("=")[0] in combined
     assert not stops or "EMBED_MODEL" in r.stderr
+    assert combined.count(line.partition("=")[0]) == 1, "said once"
     assert "typo-value" not in combined
 
 

@@ -1438,13 +1438,12 @@ PY
     unset _uz_out
 }
 
-# A misspelt key would silently keep its default. Names in the operator file that this release has no
-# key for refuse; another program's variable, or one the file or a script uses, is a notice
+# A misspelt key would silently keep its default. A name in the operator file that is close to a key
+# and that nothing in the file can use refuses; any other unknown name is a notice
 # (docs/deploy.md#unknown-keys). Names only.
 refuse_unknown_keys() {
     [ -f "${_AIRGAP_ENV_FILE:-}" ] || return 0
-    python3 -I -B scripts/airgap/config_tool.py unknown-keys --env-file "$_AIRGAP_ENV_FILE" ||
-        die "E_UNKNOWN_KEY: $_AIRGAP_ENV_FILE sets a key this release does not know (named above), so the line would do nothing. Correct it or take it out. A key of a newer release belongs in that release's own workspace"
+    python3 -I -B scripts/airgap/config_tool.py unknown-keys --env-file "$_AIRGAP_ENV_FILE" || exit 1
 }
 
 describe_zos_read() {

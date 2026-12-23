@@ -3445,12 +3445,13 @@ Nothing is removed from the extension surface.
   These passages were found for your question:", the citations and the passages as sources. Live readings are not in it.
   An API client finds them as `supplied_evidence` in the same error frame
   ([passages of a failed answer](agent.md#passages-of-a-failed-answer)).
-- **A window that its reserves fill is refused** by `airgap:validate`, the deploy and the agent's start, for every model,
-  with the numbers. No setting that answers questions today is refused; a tight one gets a notice
-  ([window](deploy.md#window-reserves)).
-- **An unknown key in `airgap.env` stops `airgap:validate` and `airgap:deploy`** with `E_UNKNOWN_KEY`, its name and the
+- **A window that its reserves fill is refused** by `airgap:validate`, the deploy and the agent's start, for every model
+  that is served, with the numbers. No setting that answers questions today is refused; a tight one gets a notice, and a
+  disabled model without room a warning ([window](deploy.md#window-reserves)).
+- **A misspelt key in `airgap.env` stops `airgap:validate` and `airgap:deploy`** with `E_UNKNOWN_KEY`, its name and the
   nearest known keys. Run `airgap:validate` before the upgrade: a line that has been misspelt for long shows up now.
-  Variables of other programs and helpers of the file itself pass with a notice ([rules](deploy.md#unknown-keys)).
+  It stops only for a name that is close to a key and that nothing can use. Any other unknown name is a notice, and
+  variables that skopeo, helm and similar tools read are not mentioned ([rules](deploy.md#unknown-keys)).
 - No key is added, and nothing is ingested again. To go back, deploy the release before from its own workspace: everything
   above goes with it, and nothing stored has to be undone. That release does not wait for these pods, which may finish
   answers for 5 minutes more: if its rollout, smoke test or `airgap:prove` fails in that time, run it again.

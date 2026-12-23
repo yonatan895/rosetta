@@ -183,9 +183,10 @@ agent_rollout_goes_on() {
     case "$_ag_now" in ""|*[!0123456789\ ]*|" "*|*" ") return 1 ;; esac
     AGENT_ROLLOUT_WAITS=$((AGENT_ROLLOUT_WAITS + 1))
     [ "$AGENT_ROLLOUT_WAITS" -le "${_ag_now% *}" ] || return 1
-    [ "${_ag_now#* }" -gt "$AGENT_UPDATED_SEEN" ] || [ -n "$(leaving_agent_pods)" ] || return 1
+    _ag_old=$(leaving_agent_pods)
+    [ "${_ag_now#* }" -gt "$AGENT_UPDATED_SEEN" ] || [ -n "$_ag_old" ] || return 1
     AGENT_UPDATED_SEEN=${_ag_now#* }
-    echo "==> The agent rollout goes on: old pods finish the answers they are writing before new ones start (docs/deploy.md#agent-shutdown)"
+    [ -z "$_ag_old" ] || echo "==> The agent rollout goes on: old pods finish the answers they are writing before new ones start (docs/deploy.md#agent-shutdown)"
 }
 
 # The old agent pods finish the answers they are writing. The deploy ends after them: the smoke test,

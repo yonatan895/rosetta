@@ -2017,6 +2017,24 @@ def _answer_room(values: Mapping[str, str]) -> tuple[dict[str, int], int, int]:
             left - held["LLM_THINKING_RESERVE_TOKENS_COMPLEX"])
 
 
+def _disabled_models(values: Mapping[str, str]) -> set[str]:
+    return {model["id"] for model in json.loads(values.get(tunables.MODELS_ENV) or "{}").get("disabled", ())}
+
+
+def disabled_window_warnings(values: Mapping[str, str]) -> list[str]:
+    """One line for each disabled model that require_answer_window would refuse: nobody can choose it, so
+    it does not stop the release of the others."""
+    disabled = _disabled_models(values)
+    lines = []
+    for name, own in other_model_values(values) if disabled else ():
+        if name in disabled:
+            try:
+                require_answer_window(own)
+            except ValueError as exc:
+                lines.append(f"models.{name} is disabled and would be refused if it were enabled: {exc}")
+    return lines
+
+
 def require_answer_window(values: Mapping[str, str]) -> None:
     """The agent's start-up rule for a model's window (served_models.require_answer_window): with no
     token left for any prompt every question is refused. Call it after the owners of the keys."""
@@ -2318,8 +2336,10 @@ def other_model_values(values: Mapping[str, str]) -> list[tuple[str, dict[str, s
 
 def require_every_model_starts(values: Mapping[str, str]) -> None:
     """The rules between keys, for every model after the first served one, whose checks are the
-    ordinary ones; a disabled model's too, so that it can be enabled as it stands. The agent would refuse to start on any of them.
+    ordinary ones; a disabled model's too, so that it can be enabled as it stands, but for a window without
+    room (disabled_window_warnings). The agent would refuse to start on any of them.
     `values` must hold the site's own switches: call it at validate and for the deploy render only."""
+    disabled = _disabled_models(values)
     for name, own in other_model_values(values):
         try:
             tunables.overrides(own)
@@ -2327,7 +2347,8 @@ def require_every_model_starts(values: Mapping[str, str]) -> None:
             require_research_mode_starts(own)
             require_plan_effort_sent(own)
             require_chat_compact_fits(own)
-            require_answer_window(own)
+            if name not in disabled:
+                require_answer_window(own)
         except ValueError as exc:
             raise ValueError(f"models.{name}: {exc}") from None
 
@@ -2375,6 +2396,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"    Notice: {said}")
         for said in answer_window_notices(os.environ):
             print(f"    Notice: {said}")
+        for said in disabled_window_warnings(os.environ):
+            print(f"    WARNING: {said}")
     except ValueError as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

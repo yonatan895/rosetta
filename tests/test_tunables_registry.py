@@ -470,6 +470,10 @@ def test_a_window_its_reserves_fill_stops_validate_the_mapper_config_check_and_t
         several = run_tool("model_config.py", env={**_MODEL, tunables.MODELS_ENV: json.dumps(
             {"keys": sorted(env), "models": [{**other, "id": "a", "settings": _MODEL}, other]})})
         assert several.stderr == f"FAIL: models.b: {numbers}\n"
+        disabled = run_tool("model_config.py", env={**_MODEL, tunables.MODELS_ENV: json.dumps(
+            {"keys": sorted(env), "models": [{**other, "id": "a", "settings": _MODEL}], "disabled": [other]})})
+        assert (disabled.returncode, disabled.stdout) == (
+            0, f"    WARNING: models.b is disabled and would be refused if it were enabled: {numbers}\n")
     else:
         assert checked.returncode == mapped.returncode == 0, checked.stderr + mapped.stderr
         require_answer_window([model])

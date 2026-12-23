@@ -73,14 +73,14 @@ def scan_env_file(path: Path) -> dict[str, bool]:
     return found
 
 
-def _code_lines(path: Path) -> list[str]:
-    """The file's lines without comments and without the lines that only go on with a quoted value."""
+def _code_lines(path: Path, *, continued: bool = False) -> list[str]:
+    """The file's lines without comments; those that only go on with a quoted value when `continued`."""
     lines: list[str] = []
     quote = ""
     for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         inside = quote
         code, quote = _strip_comment(raw_line, quote)
-        if not inside and code.strip():
+        if code.strip() and (continued or not inside):
             lines.append(code)
     return lines
 
@@ -103,40 +103,49 @@ def _strip_comment(line: str, quote: str = "") -> tuple[str, str]:
     return line, quote
 
 
-# Variables of other programs, which an operator file may set for them.
-_OTHER_PROGRAMS = re.compile(
-    r"KUBE\w+|PYTHON\w+|(?:HELM|OC|DOCKER|XDG|GIT|PIP|TASK|LC|SSL)_\w+|REGISTRY_AUTH_FILE|"
-    r"(?:HTTPS?|NO|ALL|FTP)_PROXY|(?:REQUESTS|CURL)_CA_BUNDLE|PATH|HOME|SHELL|TMPDIR|LANG|TERM|TZ|EDITOR")
-_LINE_START = re.compile(r"\s*(?:(?:export|readonly)\s+)?([A-Z][A-Z0-9_]*)\+?=")
+# Variables that the tools of these scripts read themselves (skopeo, helm, kubectl, oc, Python, curl).
+_TOOL_VARIABLES = re.compile(
+    r"(?:KUBE|PYTHON|OPENSSL)\w*|(?:HELM|OC|DOCKER|CONTAINERS?|BUILDAH|XDG|GIT|PIP|LC|SSL|CURL)_\w+|"
+    r"STORAGE_(?:DRIVER|OPTS)|REGISTRY_AUTH_FILE|REGISTRIES_CONFIG_PATH|REQUESTS_CA_BUNDLE|NODE_EXTRA_CA_CERTS|"
+    r"SSLKEYLOGFILE|GNUPGHOME|LD_LIBRARY_PATH|PATH|HOME|USER|SHELL|TMPDIR|LANG|TERM|TZ|EDITOR|"
+    r"(?:HTTPS?|NO|ALL|FTP)_PROXY|(?:https?|no|all|ftp)_proxy")
+# A line that is one assignment and nothing else: not exported, and not in front of a command.
+_PLAIN_LINE = re.compile(
+    r"\s*(?:readonly\s+)?([A-Z][A-Z0-9_]*)\+?=(?:'[^']*(?:'|$)|\"(?:\\.|[^\"\\])*(?:\"|$)|[^\s;&|'\"])*\s*;?\s*")
+# A file that reads another one, evaluates text, exports all it sets or holds a here-document can use a
+# name in a way that is not to be seen in it.
+_MORE_THAN_VALUES = re.compile(r"(?:^|[\s;&|({])(?:\.|source|eval)\s+\S|\bset\s+-\w*a|\ballexport\b|<<", re.MULTILINE)
 
 
 def unknown_keys(path: Path) -> tuple[dict[str, str], dict[str, str]]:
     """Names this release has no key for, each with its message: (those that stop a deploy, those that
-    may stand).
-    A name may stand when it is empty, not in capitals, not at the start of a line, another program's
-    or a script's variable, or read again in the file itself. Never a value."""
-    root = Path(__file__).resolve().parents[2]
+    get a notice). It stops only for a name that is close to a known key and that nothing can use:
+    a file that works is never refused for a variable of its own. Never a value."""
+    here = Path(__file__).resolve().parent
     known = sorted(operator_keys.OPERATOR_KEYS_BY_NAME)
     named = {*known, *operator_keys.retired_key_names(), *operator_keys.FORBIDDEN_ENV_FILE_KEYS,
-             *operator_keys.PROCESS_ENV_ONLY_KEYS, *operator_keys.ci_only_example_keys(root)}
-    code = _code_lines(path)
-    text = "\n".join(code)
-    starts = {match[1] for line in code if (match := _LINE_START.match(line))}
+             *operator_keys.PROCESS_ENV_ONLY_KEYS, *operator_keys.ci_only_example_keys(here.parents[1])}
+    raw = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    text = "\n".join(_code_lines(path, continued=True)) if raw else ""
+    plain = {match[1] for line in (_code_lines(path) if raw else ()) if (match := _PLAIN_LINE.fullmatch(line))}
     scripts = "\n".join(script.read_text(encoding="utf-8", errors="replace")
-                        for script in sorted(Path(__file__).resolve().parent.glob("*.sh")))
+                        for script in sorted((*here.glob("*.sh"), *here.glob("*.py"))))
+    more = _MORE_THAN_VALUES.search(text)
     unknown: dict[str, str] = {}
-    standing: dict[str, str] = {}
+    noticed: dict[str, str] = {}
     for name, non_empty in sorted(scan_env_file(path).items()):
-        if name in named:
+        if name in named or _TOOL_VARIABLES.fullmatch(name):
             continue
-        used = re.compile(rf"\$\{{?{name}\b")
-        if (non_empty and name in starts and not _OTHER_PROGRAMS.fullmatch(name)
-                and not used.search(text) and not used.search(scripts)):
-            near = difflib.get_close_matches(name, known, n=2, cutoff=0.6)
-            unknown[name] = f"unknown key {name}" + (f" (did you mean {' or '.join(near)}?)" if near else "")
+        # The name as a word that is not being assigned, in the code; behind a dollar sign, anywhere.
+        used = (re.search(rf"(?<!\w){name}(?!\w|\+?=)", text) or re.search(rf"\$\{{?[#!]?{name}(?!\w)", raw)
+                or re.search(rf"(?<!\w){name}(?!\w)", scripts))
+        near = difflib.get_close_matches(name, known, n=2, cutoff=0.8)
+        if near and non_empty and name in plain and not used and not more:
+            unknown[name] = (f"unknown key {name} (did you mean {' or '.join(near)}?). It is used nowhere in this file, "
+                             "so the setting would have no effect. Correct it or take it out.")
         else:
-            standing[name] = f"{name} is not a key of this release"
-    return unknown, standing
+            noticed[name] = f"{name} is no key of this release; ignored unless something else reads it."
+    return unknown, noticed
 
 
 def _single_line(value: str) -> str:
@@ -262,17 +271,15 @@ def check_config(
     errors: list[str] = []
     warnings: list[str] = []
 
-    known_operator = operator_keys.OPERATOR_KEYS_BY_NAME
     retired_names = set(operator_keys.retired_key_names())
     forbidden_names = set(operator_keys.FORBIDDEN_ENV_FILE_KEYS)
     process_only_names = set(operator_keys.PROCESS_ENV_ONLY_KEYS)
     ci_only_names = set(operator_keys.ci_only_example_keys(Path(__file__).resolve().parents[2]))
-    suggestion_pool = sorted(set(known_operator) | retired_names)
 
     # 1. Inspect raw env file for unknown keys, forbidden keys, process-env-only keys
     if env_file is not None and env_file.is_file():
         file_assignments = scan_env_file(env_file)
-        _, standing = unknown_keys(env_file)
+        unknown, noticed = unknown_keys(env_file)
         for key, non_empty in sorted(file_assignments.items()):
             if key in forbidden_names:
                 if non_empty:
@@ -298,14 +305,10 @@ def check_config(
             if key in retired_names:
                 # Reported with migration details in step 2 below if non-empty.
                 continue
-            if key in standing:
-                _add_unique(warnings, standing[key])
-            elif key not in known_operator:
-                matches = difflib.get_close_matches(key, suggestion_pool, n=3, cutoff=0.6)
-                if matches:
-                    _add_unique(errors, f"unknown key {key} (did you mean {', '.join(matches)}?)")
-                else:
-                    _add_unique(errors, f"unknown key {key}")
+            if key in unknown:
+                _add_unique(errors, unknown[key])
+            elif key in noticed:
+                _add_unique(warnings, noticed[key])
 
     effective = _effective_with_aliases(values)
 
@@ -638,14 +641,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "unknown-keys":
-        unknown, standing = unknown_keys(Path(args.env_file))
-        for msg in standing.values():
+        unknown, noticed = unknown_keys(Path(args.env_file))
+        for msg in noticed.values():
             print(f"    Notice: {msg}")
-        print("; ".join(unknown.values()), file=sys.stderr, end="\n" if unknown else "")
+        for msg in unknown.values():
+            print(f"FAIL: E_UNKNOWN_KEY: {msg}", file=sys.stderr)
         return 1 if unknown else 0
 
     errors, warnings = check_config(os.environ, env_file=env_file)
     if args.warn_only:
+        # validate.sh reports these once, by `unknown-keys`.
+        own = {msg for found in (unknown_keys(env_file) if env_file else ()) for msg in found.values()}
+        errors, warnings = ([msg for msg in found if msg not in own] for found in (errors, warnings))
         for msg in errors:
             print(f"WARNING: config check: {msg}", file=sys.stderr)
         for msg in warnings:

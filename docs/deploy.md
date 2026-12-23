@@ -352,7 +352,8 @@ restores the snapshot over whatever the file assigned; empty stays unset
   simple question and nothing for a complex one, the model refuses every question. Validate, the
   values step of a deploy, `airgap:config check` and the agent's start then stop with the numbers, for every
   model of the [models file](#models-file). A window that still answers is never refused; validate
-  gives a notice when one of the two kinds has no room, or fewer than 7,000 tokens are left.
+  gives a notice when one of the two kinds has no room, or fewer than 7,000 tokens are left. A
+  disabled model without room is a warning of validate and deploy, and stops nothing.
   <a id="answer-cut-off-by-length"></a>**Answers cut off by length.** The answer
   call's `max_tokens` is `LLM_RESERVED_OUTPUT_TOKENS` plus the path's thinking
   reserve, and reasoning spends it before the visible answer: an answer that
@@ -436,17 +437,19 @@ restores the snapshot over whatever the file assigned; empty stays unset
     `airgap:validate` runs `config check` as a non-fatal warning first; run
     `airgap:config -- check` explicitly before `airgap:validate` when editing
     `airgap.env`.
-  - <a id="unknown-keys"></a>**A key this release does not know stops validate and deploy**
-    (`E_UNKNOWN_KEY`), before any change: a misspelt line would leave its key at the default without a word.
-    The message has the name and the nearest known keys, never the value. Correct the line or take
-    it out. Only a notice, because such a line may stand there on purpose: a name without a value, one not in
-    capitals, one the file itself uses again (`SITE_HOST=...`, then `$SITE_HOST`), a variable of another program
-    (`KUBECONFIG`, `HTTPS_PROXY`, `HELM_*` and the like), a variable the scripts use themselves
-    (`ROUTE_DESTINATION_CA_FILE`) and a GitLab CI variable.
+  - <a id="unknown-keys"></a>**A misspelt key stops validate and deploy** (`E_UNKNOWN_KEY`), before any
+    change: the line would leave its key at the default without a word. The message has the name and the
+    nearest known keys, never the value. It stops only where both hold: the name is close to a known key,
+    and nothing can use it. A file with variables of its own is never refused for them. So every other
+    unknown name is a notice, and the deploy goes on: a name like no key, one without a value or not in capitals,
+    one that the file uses anywhere in any form, exports or puts in front of a command, one that these scripts use
+    (`ROUTE_DESTINATION_CA_FILE`), and every name in a file that reads another file, or uses `eval`, `set -a` or a
+    here-document. Variables that skopeo, helm, kubectl, Python, proxies and TLS libraries read
+    (`CONTAINERS_REGISTRIES_CONF`, `KUBECONFIG`, `HTTPS_PROXY`) get no notice either.
   - **Another release's file.** A retired key left empty passes. With a value it is refused with its
     migration by every stage, as before. Every key that a former release had is known or retired, so
-    an older `airgap.env` is never stopped as unknown. A key of a newer release is unknown here:
-    [go back](install_and_ops.md#going-back) with the older release's own workspace and file, or take the line out.
+    an older `airgap.env` is never stopped as unknown. A key of a newer release is unknown here, and
+    stops only when it is close to a key of this one: [go back](install_and_ops.md#going-back) with the older release's own workspace and file, or take the line out.
 - The plaintext gateway-key guard (`LLM_API_KEY`, `EMBED_API_KEY`,
   `RERANK_API_KEY`, `CONTEXT_LLM_API_KEY`) scans the operator file text before it
   is sourced (any `export`/`readonly`/`declare`/chained form) and rejects any
@@ -6396,7 +6399,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 `reasoning.standard: medium` is short for the same effort on a simple and on a complex question.
 
 **A model that is not served.** `enabled: false` keeps a model in the file: its settings are checked like
-the others', and it has no Open WebUI entry, no client in the agent and no probe. The first enabled model
+the others' (a [window without room](#window-reserves) is only a warning), and it has no Open WebUI entry, no client in the agent and no probe. The first enabled model
 is the default; the deployment names the disabled ones and says when that changes the default. A chat
 that used the model's own entry is told to choose another one, as after its removal. The former default
 is different: its chats are on the standard entries, and the new default answers them without a word. A
