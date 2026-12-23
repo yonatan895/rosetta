@@ -4292,7 +4292,8 @@ the line and re-run `airgap:deploy`.
 (`true`/`false`). Unset renders no variable and every prompt is unchanged. With it on:
 
 - Of a long read the planner sees the start and the lines that match the question, its own notes or another
-  read, with their numbers and how many lines are missing. Without it, it sees the first 4,000 characters.
+  read, with how many lines are missing. Without it, it sees the first 4,000 characters. Every line of a read
+  has its number there, which costs a few tokens a line.
 - It may keep short notes on lines it was shown and sees them in its later steps. Nobody else sees them: not
   the reader, the answer model, the feedback store or a log.
 - After a further search, the new excerpts are shown to it first.

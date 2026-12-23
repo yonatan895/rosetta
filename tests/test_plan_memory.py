@@ -12,12 +12,13 @@ import pytest
 from rosetta.agent import answer_tools, plan_memory, prompt_frames, read_parts
 from rosetta.agent.answer import build_chat_messages
 from rosetta.agent.gitlab_tool import GitLabObservation
-from rosetta.agent.live_state import LIVE_CAP_MARKER, ZosJobLog
+from rosetta.agent.live_state import LIVE_CAP_MARKER, ZosJobLog, ZosListing
+from rosetta.agent.source_result import SourceResult
 from rosetta.agent.splunk_tool import ROWS_CUT_MARKER, SplunkObservation
 from rosetta.agent.tokenizer import FallbackTokenizer
 from rosetta.agent.user_message import conservative_tokens
 from rosetta.config import Settings
-from rosetta.mcp.bridge import SPOOL_GAP_MARKER
+from rosetta.mcp.bridge import LISTING_EMPTY_LINE, LISTING_ORDER_LINE, SPOOL_GAP_MARKER
 from rosetta.ports import ChatMessage
 from tests.test_answer_tools import (
     _BOTH,
@@ -67,10 +68,10 @@ async def test_the_planner_sees_the_line_that_decides_and_keeps_its_note_to_itse
     ledger = await _run(model, reads, settings=_on(), searched=("why does qjob01 stop?",))
     third, fourth = _prompts(model)[2:]
     assert len(body) > 6500 and f"\n261: {_DECIDING}\n" in third
-    shown = re.findall(r"(?m)^(\d+): ", third)
+    shown = re.findall(r"(?m)^(\d+): ", third.split("[lines in all")[1])
     assert f"[lines in all: 261, not shown: {261 - len(shown)}]\n1: //* card 1 " in third
-    # A read under the limit stands as it always did, and a part is no longer than a head.
-    assert reads.results["TEST.LOG"].head_block(4000, answer_tools._neutralize) in third
+    # A read under the limit is whole and numbered too, and a part is no longer than a head.
+    assert " target=TEST.LOG) ---\n1: QPARM07 NOT FOUND\n--- END" in third
     assert len(third.split("[lines in all")[1].split("\n--- END")[0]) < answer_tools.PLAN_OBSERVATION_CHARS
     assert f"{prompt_frames.NOTES_OPEN}\n- step 3, read 2 (dataset_read TEST.JCL(QJOB01)), line 261: REMARK-ONE names the member\n  261: {_DECIDING}\n{prompt_frames.NOTES_CLOSE}" in fourth
     answer = build_chat_messages([ChatMessage(role="user", content="why?")], [_hit()], settings=_on(),
@@ -99,6 +100,33 @@ async def test_a_note_that_names_no_line_the_planner_saw_is_dropped_and_costs_no
     assert _prompts(model)[3].count("\n- step 3, read ") == 1
     shown = {1: read_parts.relevant_part(reads.results["TEST.JCL(QJOB01)"], {"qparm07": 1.0}, 4000).spans()}
     assert plan_memory.take_notes([note], [reads.results["TEST.JCL(QJOB01)"], gone], step=1, shown=shown) == ([], [fault])
+
+
+def _view(read: SourceResult, read_chars: int = 4000) -> plan_memory.PlanView:
+    memory = plan_memory.PlanMemory(["why?"], answer_tools._neutralize, read_chars=read_chars, excerpts=8, excerpt_chars=1000)
+    return memory.view([read], [], [])
+
+
+def test_a_read_that_fits_is_numbered_and_its_numbers_count_in_its_length():
+    read = _obs("TEST.A", "".join(f"card {n}\n" for n in range(1, 121)))
+    whole = "\n".join(f"{n}: card {n}" for n in range(1, 121))
+    block = _view(read, len(whole)).blocks[0]
+    assert block is not None and f"---\n{whole}\n---" in block and "not shown" not in block
+    assert len(read.body) < len(whole) - 1
+    cut = _view(read, len(whole) - 1)
+    assert cut.blocks[0] is not None and "[lines in all: 120, not shown: " in cut.blocks[0]
+    assert cut.shown[0] is not None and len(cut.shown[0]) < 120
+
+
+def test_rows_and_member_rows_are_numbered_as_lines_and_an_empty_result_is_not():
+    rows = SplunkObservation("t days=1", 1, "complete", None, _NOW, '{"JOB": "A"}\n{"JOB": "B"}', 1, 2, 2)
+    listing = ZosListing("TEST.JCL()", "complete", None, _NOW, f"{LISTING_ORDER_LINE}\nQJOB01 no statistics", 1)
+    for read, line, number in ((rows, '{"JOB": "B"}', 2), (listing, "QJOB01 no statistics", 2)):
+        assert f"\n{number}: {line}\n" in str(_view(read).blocks[0])
+        assert read_parts.source_line(read, number) == line
+    nothing = SplunkObservation("t days=1", 1, "complete", None, _NOW, "No event matched.", 1, 0, 0)
+    empty = ZosListing("TEST.JCL()", "complete", None, _NOW, LISTING_EMPTY_LINE, 1)
+    assert [_view(read).blocks for read in (nothing, empty)] == [(None,), (None,)]
 
 
 def test_a_note_copies_only_what_the_source_wrote():

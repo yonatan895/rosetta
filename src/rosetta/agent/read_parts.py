@@ -7,8 +7,9 @@ Plain functions with every size as an argument, no state and no model call. `ran
 lines of a text once, in time linear in its length but for one sort of the lines that match;
 `Ranked.part` then chooses, for any size, the start of the text (the end of a CI job log) and the
 lines that hold a name, a number, a code or a time looked for, with the lines around them, and
-states what it left out. `fair_shares` divides a budget; `fair_blocks` does both for the answer
-prompt. A read that fits is never touched here: its caller sends the block it always sent.
+states what it left out. `whole_part` is a read with every line numbered, for a planning prompt.
+`fair_shares` divides a budget; `fair_blocks` does both for the answer prompt, where a read that
+fits is the block it always was.
 PROPOSED BYTES, PENDING THE MAINTAINER: the four texts below, which stand inside a read's frame."""
 
 from __future__ import annotations
@@ -152,11 +153,12 @@ class Part:
 
     @property
     def text(self) -> str:
+        """The pieces with what is missing stated: nothing is stated when nothing is missing."""
         partly = len({piece.number for piece in self.pieces if not piece.whole})
         lines = [(LINES_PARTLY_LINE if partly else LINES_LINE).format(
-            total=self.total, left=self.not_shown, partly=partly)]
+            total=self.total, left=self.not_shown, partly=partly)] if partly or self.not_shown else []
         if not self.pieces:
-            return lines[0]
+            return "\n".join(lines)
         gaps = {first: last for first, last in self.left_out()}
         before = 0
         for piece in _joined(self.pieces):
@@ -324,6 +326,13 @@ def rank_read(
     return rank_lines(read.body, worth, price=price, numbered=numbered, from_end=read.keeps_end,
                       whole_up_to=max(PIECE_CHARS, limit // 2) if records else PIECE_CHARS,
                       first={*first, *fixed})
+
+
+def whole_part(read: SourceResult) -> Part:
+    """Every line of `read`, whole and after its number."""
+    lines = split_lines(read.body)
+    return Part(tuple(Piece(number, 0, len(line), len(line), line) for number, line in enumerate(lines, 1)),
+                len(lines), numbered=True)
 
 
 def relevant_part(

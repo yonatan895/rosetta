@@ -31,6 +31,7 @@ from rosetta.agent.read_parts import (
     rank_read,
     source_line,
     split_lines,
+    whole_part,
 )
 from rosetta.agent.source_result import SourceResult, screened
 from rosetta.retrieve.query import SearchHit
@@ -51,8 +52,8 @@ NOTES_FORM: Final = (
     'in the list of reads already made>, "line": <a line number, or "first-last">, "text": "<a few '
     'words copied from that line>", "note": "<what the line shows, in one short sentence>"}. The '
     "next steps are shown your notes and not your reasoning, so note each line that matters to the "
-    "question: names, values, times and codes. A long observation is shown in part, each line after "
-    "its number; in any other count its lines from 1. "
+    "question: names, values, times and codes. Each line of an observation stands after its number; "
+    "a long one is shown in part. "
 )
 NOTES_HEADING: Final = (
     "Your notes from earlier steps. The agent copied the line under each note from the read it names; "
@@ -68,7 +69,7 @@ NEWEST_FIRST: Final = " Those of the latest search stand first."
 type NoteFault = Literal[
     "not_a_note", "too_many", "unknown_read", "no_such_line", "not_shown", "text_not_found"]
 # Per call of the turn (from 1), the lines a prompt showed of it with the first span of each;
-# None for a read shown whole.
+# None for one shown without numbers.
 type Shown = Mapping[int, Mapping[int, tuple[int, int]] | None]
 
 _PLACE: Final = re.compile(r"([0-9]{1,7})(?: ?- ?([0-9]{1,7}))?")
@@ -232,8 +233,8 @@ def notes_section(notes: Sequence[Note], limit: int, escape: Callable[[str], str
 @dataclass(frozen=True)
 class PlanView:
     """What one planning prompt shows beyond the key-off prompt: per read the block that stands in
-    place of its head (None: the head, whole), the excerpts, for each the part of a long text
-    (None: its whole text), the line on those not shown, the notes."""
+    place of its head (None: the head, for a result that has no line of its source), the excerpts,
+    for each the part of a long text (None: its whole text), the line on those not shown, the notes."""
 
     blocks: tuple[str | None, ...]
     shown: tuple[Mapping[int, tuple[int, int]] | None, ...]
@@ -264,14 +265,19 @@ class PlanMemory:
         blocks: list[str | None] = []
         shown: list[Mapping[int, tuple[int, int]] | None] = []
         for at, read in enumerate(reads):
-            if len(read.lead) + len(read.body) <= self._limit:
+            if not read.has_content or not read.cuttable or not read.brought_text():
                 blocks.append(None)
                 shown.append(None)
                 continue
-            ranked = rank_read(read, looked_for(
-                self._searched, (read.target,), remembered, others(everywhere, self._names[at])),
-                limit=self._limit, numbered=True)
-            text, part = self._cut(ranked, self._limit, read.lead)
+            text, part = "", None
+            if len(read.lead) + len(read.body) <= self._limit:
+                part = whole_part(read)
+                text = self._escape(read.lead + part.text)
+            if part is None or len(text) > self._limit:
+                # Too long, or only with its numbers.
+                text, part = self._cut(rank_read(read, looked_for(
+                    self._searched, (read.target,), remembered, others(everywhere, self._names[at])),
+                    limit=self._limit, numbered=True), self._limit, read.lead)
             blocks.append(read.framed(text))
             shown.append(part.spans())
         newest = [hit for found in reversed(searched) for hit in found]

@@ -2453,7 +2453,9 @@ notes live as long as one turn's loop.
   with the lines around them. Each line of a read has its number, and the text
   says how many lines are not shown and where. A row of a search or a listing is not cut
   while it fits; a CI job log keeps its end. Code chooses, without a model call, and the
-  same input gives the same part. A read that fits is unchanged.
+  same input gives the same part. A read that fits is shown whole, its lines numbered
+  too, so the model never counts; the numbers count in its length. The answer prompt
+  has no numbers.
 - **S42. Notes.** A planning reply may add up to six short remarks, each on a line
   or up to five lines of a read. Code keeps one only when the prompt showed that
   line and the source wrote it, and copies the line itself. A bad note is
