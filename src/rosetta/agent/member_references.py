@@ -21,7 +21,7 @@ from rosetta.agent.script_check import _JCL_OPERATIONS, _operand_end, _words
 from rosetta.zos_names import MVS_MEMBER
 
 What = Literal["jcl", "procedure", "load", "ieasys", "rexx", "other"]
-# The closed reasons a name is not followed for. {detail} is a name in z/OS form. PROPOSED TEXTS.
+# The closed reasons a name is not followed for. {detail} is a name in z/OS form. Approved 2026-12-24.
 NOT_FOLLOWED: Final[Mapping[str, str]] = MappingProxyType({
     "symbol": "the symbol {detail} has no value in what was read",
     "include": "a symbol in it may be set in {detail}, which was not read in full",

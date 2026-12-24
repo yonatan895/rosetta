@@ -722,7 +722,7 @@ def test_load_signed_missing_task_member_refuses_before_push(load_tree):
 REGISTRY = "reg.internal:5000"
 REF = {
     "qdrant": f"{REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged",
-    "openobserve": f"{REGISTRY}/openobserve/openobserve:v1.1.2",
+    "openobserve": f"{REGISTRY}/openobserve/openobserve:v1.2.0",
     "otelcol": f"{REGISTRY}/otel/opentelemetry-collector-contrib:0.160.0",
     "ingest": f"{REGISTRY}/rosetta-ingest:{IMAGE_SHA}",
     "agent": f"{REGISTRY}/rosetta-agent:{IMAGE_SHA}",
@@ -1116,7 +1116,7 @@ def test_the_ci_service_images_reach_the_ci_path_and_the_settings_name_their_dig
     assert copies == [
         f"copy --src-authfile /run/auth.json --dest-authfile /run/auth.json docker://reg.internal:5000/{image} "
         f"docker://quay.internal/ci-tools/{image}"
-        for image in ("qdrant/qdrant:v1.19.2-unprivileged", "openobserve/openobserve:v1.1.2")]
+        for image in ("qdrant/qdrant:v1.19.2-unprivileged", "openobserve/openobserve:v1.2.0")]
     assert result.stdout.splitlines()[-2:] == [
         f"  CI_QDRANT_IMAGE=quay.internal/ci-tools/qdrant/qdrant@{digests['qdrant']}",
         f"  CI_OPENOBSERVE_IMAGE=quay.internal/ci-tools/openobserve/openobserve@{digests['openobserve']}"]

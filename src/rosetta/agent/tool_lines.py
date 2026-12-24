@@ -1,6 +1,6 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""Which form of the tools' lines one planning prompt holds (ADR-0017 S13, proposed amendment of
-2026-12-23).
+"""Which form of the tools' lines one planning prompt holds (ADR-0017 S13, amendment accepted
+2026-12-24).
 
 Some tools' lines can be written shorter: the Splunk templates, whole or by name. There is one rule
 for all of them, applied to each planning step's own prompt, with its reads, notes and returned

@@ -244,6 +244,14 @@ def rendered_sets(namespace: str) -> list[Object]:
     values = [branch.where for branch in unmarked if set(branch.output.split()) != {"true"}]
     print(f"chart-options: not counted, in helper files: {len(unmarked) - len(values)} branches that only answer a condition, "
           f"{len(values)} that give part of a value or another helper's text: {', '.join(values)}")
+    # admit puts every set over the first one, and a volume claim there is not bound: the server refuses another size.
+    sizes: dict[str, set[str]] = {}
+    for item in submitted:
+        if item.release and item.kind == "PersistentVolumeClaim":
+            sizes.setdefault(item.name, set()).update(re.findall(r"(?m)^ +[\"']?storage[\"']?: *[\"']?([^\s\"',}]+)", item.text))
+    grown = [f"{name}: {', '.join(sorted(found))}" for name, found in sorted(sizes.items()) if len(found) != 1]
+    if grown:
+        fail("a volume claim needs one size in all option sets:\n  " + "\n  ".join(grown))
     return submitted
 
 

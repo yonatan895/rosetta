@@ -1118,7 +1118,7 @@ jobs:
           # Values come from files in a private directory, never argv; random per run.
           D="$(mktemp -d)"; chmod 700 "$D"
           printf 'ci@openobserve.invalid' > "$D/root-user-email"
-          # OpenObserve v1.1.2 refuses a weak root password: keep upper+lower+digit+special.
+          # OpenObserve v1.2.0 refuses a weak root password: keep upper+lower+digit+special.
           { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; printf 'Aa1!'; } > "$D/root-user-password"
           B64="$(printf '%s:%s' "$(cat "$D/root-user-email")" "$(cat "$D/root-user-password")" | base64 | tr -d '\n')"
           printf 'Authorization=Basic %s' "$B64" > "$D/otlp-headers"
@@ -1944,8 +1944,8 @@ jobs:
           export PATH="/usr/local/bin:$PATH"
           sh scripts/tools/run-task.sh airgap:deploy
           test -f dist/openobserve-rendered.yaml
-          # Chart images carry repository:tag; the v1.1.2 digest is enforced from images.txt.
-          grep -q "ghcr.io/dryrun-standin/openobserve/openobserve:v1.1.2" dist/openobserve-rendered.yaml
+          # Chart images carry repository:tag; the v1.2.0 digest is enforced from images.txt.
+          grep -q "ghcr.io/dryrun-standin/openobserve/openobserve:v1.2.0" dist/openobserve-rendered.yaml
           grep -q "storageClassName: standard" dist/openobserve-rendered.yaml
           grep -Eq 'value: "?http://openobserve:5080/api/default"?$' dist/agent-rendered.yaml
           ! grep -Eq "__[A-Z][A-Z0-9_]*__" dist/openobserve-rendered.yaml

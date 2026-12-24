@@ -1,4 +1,4 @@
-"""The general Splunk search as the agent's tool (ADR-0015 D2 as amended, proposed): offered to the
+"""The general Splunk search as the agent's tool (ADR-0015 D2 as amended): offered to the
 agent's caller while the gateway's configuration holds a `catalogue`.
 
 One call: compose the request (splunk_compose.py), judge its price before anything is sent, count
@@ -60,7 +60,7 @@ LEAST_S: Final = 1.0
 # reads no line above 2,048 characters back from a chat (a test holds the two together).
 NOTE_MAX: Final = 1440
 
-# PROPOSED TEXTS, PENDING THE MAINTAINER: what the model reads after the rows.
+# Approved 2026-12-24: what the model reads after the rows.
 TOO_WIDE: Final = "it would read about {events} events and one search may read {most}. It may pass with {advice}."
 TOO_WIDE_COUNTED: Final = (
     "it would read {events} events and one search may read {most}. It may pass with {advice}."

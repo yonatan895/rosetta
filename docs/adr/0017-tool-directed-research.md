@@ -44,17 +44,17 @@
   **Amended 2026-12-23 (maintainer):** D2's ceilings become 30 planning calls, z/OS 20,
   Splunk 8, GitLab 12, and the site-source total a Setting with a default of 12 and a
   ceiling of 30; no default changes. Marked "Amended 2026-12-23" in D2, C6 and "Consequences".
-  **Proposed amendment (pending the maintainer, 2026-12-24):** "Proposed amendment: the limits file" at the end of
+  **Amendment (accepted 2026-12-24):** "Proposed amendment: the limits file" at the end of
   this record.
   **Amendment accepted 2026-12-23:** "Amendment: the
   site's names and corrections for the planner" at the end of this record (S20 to S24); D3's
   "The model is never shown the allowlist" would no longer hold with its key on.
   **Amendment accepted 2026-12-23:** "Amendment: the
   site map" at the end of this record (S25 to S30).
-  **Proposed amendment (pending the maintainer, 2026-12-23):** "Proposed amendment: a member
+  **Amendment (accepted 2026-12-24):** "Proposed amendment: a member
   is read with the members it uses" at the end of this record (S31 to S38), behind a key that
-  is off by default. D1, D2 and ADR-0003 decision 7 stand as written until he accepts it.
-  **Proposed amendment 2026-12-23 (pending the maintainer):** "Amendment: the
+  is off by default. With the key off, D1, D2 and ADR-0003 decision 7 stand as written.
+  **Amendment (accepted 2026-12-24):** "Amendment: the
   planner sees and remembers" at the end of this record (S41 to S45); D1's and D2's
   "fixed-length heads" and D2's split "in acquisition order" would no longer hold with its key on.
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
@@ -186,7 +186,7 @@
   - `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` + `ANSWER_OBSERVATION_EVIDENCE_ENABLED` (2026-12-16): explore and answer from live observations without manual excerpts (D1, D2, D7).
   - `TOOL_RESEARCH_EARLIER_READS_ENABLED` / `TOOL_RESEARCH_EARLIER_READS_MAX` (2026-12-16): show closed-grammar earlier ledger reads to the planner (D1).
   - `LLM_LENGTH_RETRY_ENABLED` (2026-12-17): one doubled-cap retry on a length-truncated planning reply (`plan_length`, D1).
-  - **S13 site search templates:** operator-marked Splunk templates (`offer_to_agent`, up to 12; proposed 2026-12-23: the site's number, up to 200).
+  - **S13 site search templates:** operator-marked Splunk templates (`offer_to_agent`, up to 12; accepted 2026-12-24: the site's number, up to 200).
   - **S46 the general Splunk search:** `splunk_explore`, over the site's catalogue ([amendment](#proposed-amendment-the-general-splunk-search)).
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
@@ -726,7 +726,7 @@
      keeps the existing one. Its value is a default change with its own
      approved concern and paced verification; this record fixes only the
      mechanism and D2's start-up inequality.
-     *Proposed 2026-12-23 (pending the maintainer):* the summary of a long chat
+     *Accepted 2026-12-24:* the summary of a long chat
      (`CHAT_COMPACT_AT_TOKENS`) that follows the finished answer stays inside this
      deadline, except on a turn that had to leave older messages out of its
      prompt: that summary has a period of its own, as on every other streamed
@@ -1526,12 +1526,12 @@ The maintainer decided all five on 2026-12-03, each as recommended.
 2. **Bounds, checked when the gateway's configuration is loaded.** A marked template has
    parameters of the identifier, enum and integer kinds only (proposed 2026-12-22: also the two z/OS
    name kinds of the SMF templates) and no index parameter; at most 6
-   parameters, an enum at most 16 values (proposed 2026-12-23: 64); a description of 1 to 300 and parameter descriptions of
+   parameters, an enum at most 16 values (accepted 2026-12-24: 64); a description of 1 to 300 and parameter descriptions of
    at most 120 printable ASCII characters, with no backtick, angle or square bracket, that the
    agent's frame neutraliser leaves unchanged; a name no repository template has; a macro call only
    while unverified macros are not allowed, so ADR-0015 D9's start-up check has read and linted
    every macro the template reaches; and one example argument set valid for its parameters, window
-   and rows. At most 12 templates are marked (proposed 2026-12-23: decision 11). A
+   and rows. At most 12 templates are marked (accepted 2026-12-24: decision 11). A
    marked template outside the bounds is a configuration error: the gateway does not start (exit 2,
    `config_error`, the field named and no value).
 3. **The agent reads them at start-up**, with the SMF templates, from the gateway's listing for its
@@ -1574,7 +1574,7 @@ The maintainer decided all five on 2026-12-03, each as recommended.
    agent built before it offers no template whose `site_template` holds an unknown key. This sentence needs
    no new qualification run (D8): the run plays the repository's own templates, none of which
    sets the key, so it would read the same prompt as before.
-11. **How many templates, and what a prompt shows of them (PROPOSED 2026-12-23, pending the maintainer).**
+11. **How many templates, and what a prompt shows of them (accepted 2026-12-24).**
    The maintainer asked that the model can explore all of a site's data. The number of marked
    templates becomes the site's (`splunk.max_templates` in the limits file, for both pods;
    default 12, 1 to 200; the check command outside a pod takes it as `TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES`), and an enum may hold 64 values: sixteen made a site write several templates where one would do.
@@ -2486,7 +2486,7 @@ the map in turns without tool research. Nothing here issues a command.
 
 ## Proposed amendment: the general Splunk search
 
-- **Status:** proposed 2026-12-23, pending the maintainer, word for word; the direction is approved. Built and off: it is offered only
+- **Status:** accepted by the maintainer 2026-12-24, word for word; the direction is approved. Built and off: it is offered only
   where `TOOL_RESEARCH_TOOLS` names `splunk_explore` beside `splunk_search` and the gateway's configuration holds a catalogue.
   With the name off the list every prompt, response and log line is as before. No new key.
 - **Why.** S13's templates answer what an operator foresaw. A question that needs another grouping, another period or another
@@ -2524,7 +2524,7 @@ the map in turns without tool research. Nothing here issues a command.
 
 ## Proposed amendment: a member is read with the members it uses
 
-PROPOSED 2026-12-23, pending the maintainer. Built behind `TOOL_RESEARCH_FOLLOW_ENABLED`, off by
+Accepted by the maintainer 2026-12-24. Built behind `TOOL_RESEARCH_FOLLOW_ENABLED`, off by
 default; with it off every prompt, request and answer is as before.
 
 A job is a chain of members: its JCL names procedures, they name INCLUDE and control members, and a
@@ -2621,7 +2621,7 @@ reads, a question spends its steps on names that code can read off the text.
 ## Proposed amendment (2026-12-23): a chat summary keeps findings
 
 - **Status:** the two changes were approved by the maintainer on 2026-12-23; the
-  sentences here and the prompt texts are PROPOSED. Behind
+  sentences here and the prompt texts on 2026-12-24. Behind
   `CHAT_COMPACT_AT_TOKENS` (unset: off). Unset, every request, prompt and frame
   is byte for byte as before.
 - **Why:** a summary held only the names of the live reads, so a long
@@ -2656,11 +2656,11 @@ reads, a question spends its steps on names that code can read off the text.
 - **The count.** The text of a turn's live reads does not count toward the
   threshold, because the next question does not send it again. No prompt is
   fitted by this count. How long the summary of a tool-research turn may take is
-  D6's, with the sentence proposed there on 2026-12-23.
+  D6's, with the sentence added there on 2026-12-24.
 
 ## Amendment (proposed 2026-12-23, pending the maintainer): the planner sees and remembers
 
-- **Status:** PROPOSED. Built behind `TOOL_RESEARCH_NOTES_ENABLED` (default
+- **Status:** accepted by the maintainer 2026-12-24. Built behind `TOOL_RESEARCH_NOTES_ENABLED` (default
   false). Unset or false, nothing of this section applies: every prompt,
   request, answer, stop and record is byte for byte as before.
 - **Why:** a planning call sees the first characters of a read, so the line that
@@ -2742,7 +2742,7 @@ model that is to run with the key on needs its own qualification run (D8).
 
 ## Proposed amendment (2026-12-24): an investigation
 
-- **Status:** PROPOSED, pending the maintainer, its texts with it (`agent/investigation_texts.py`). Built
+- **Status:** accepted by the maintainer 2026-12-24, its texts with it (`agent/investigation_texts.py`). Built
   behind `INVESTIGATION_READS` (default 0). At 0 every prompt, request, answer and record is as before.
 - **Why:** tool research reads for one answer and forgets what it thought. A problem with several possible
   causes needs them held side by side, reads chosen to tell them apart, and an end that says what the
@@ -2793,16 +2793,16 @@ on needs its own qualification run (D8).
 
 ## Proposed amendment (2026-12-24): live tools at every answer level, without an entry
 
-- **Status:** PROPOSED. The maintainer directed on 2026-12-24 that the model picker holds low, medium and high only, the same
-  model behind them and the same tools for each user by the permissions of their groups; the sentences and the texts are the
-  build's and wait for the maintainer's approval. The contract is [answer levels](../agent.md#answer-levels).
+- **Status:** accepted by the maintainer 2026-12-24. The maintainer directed on 2026-12-24 that the model picker holds low, medium and high only, the same
+  model behind them and the same tools for each user by the permissions of their groups; the sentences and the texts were
+  accepted with it. The contract is [answer levels](../agent.md#answer-levels).
 - **Why now.** The entry was the user's consent to a slower turn and the place where the mode's secret was checked. Since the
   [group rule](#proposed-amendment-live-tools-are-permitted-by-group) the agent decides for each source by the user's signed
   groups, so the entry no longer decides who may read. It was one more name in a list that users did not understand.
 
 ### Sentences this amendment changes
 
-| Where | Until now | Proposed |
+| Where | Until now | Now |
 |---|---|---|
 | D10, "The docs Pipe lists one extra entry only when the mode is on [...] and the entry answers at the standard effort" | one entry | The docs Pipe lists low, medium and high whatever is on. With the mode on, a turn at each of them may use the listed tools, at the level's effort |
 | D1, the entry | a request names the mode with `tool_research`; any fault is a 4xx | the same for a request with the field. A turn at a level is never refused: without the proofs it is an ordinary turn |
@@ -2823,7 +2823,7 @@ on needs its own qualification run (D8).
   start one at high is told so beside the answer, never in it.
 - **S55.** A level may lower the planning steps of a question and never raise them. The ceilings on reads are the site's, the
   same at every level.
-- **S56.** One stage a turn: the tool stage, or research mode's at high ([ADR-0013](0013-research-mode.md) D5 as proposed
+- **S56.** One stage a turn: the tool stage, or research mode's at high ([ADR-0013](0013-research-mode.md) D5 as amended
   2026-12-24), never both.
 
 ### What the entry protected, and what does now
@@ -2858,7 +2858,7 @@ plans. When the users' own tokens reach the sources, S52's secret goes with G12'
 
 ## Proposed amendment (2026-12-24): the limits file
 
-- **Status:** PROPOSED, pending the maintainer. The file, its limits and their highest values were approved on 2026-12-23.
+- **Status:** accepted by the maintainer 2026-12-24. The file, its limits and their highest values were approved on 2026-12-23.
 - **One optional file.** `limits.yaml`, named by `LIMITS_FILE`, changes limits that were constants of the code, for
   the whole release and not only for this stage. Without it every limit keeps its default.
 - **What may stand in it.** Only the limits of one table in code (`src/rosetta/limits.py`), each within its range.

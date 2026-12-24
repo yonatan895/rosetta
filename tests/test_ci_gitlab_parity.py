@@ -987,7 +987,7 @@ def set_unit_line(doc, line):
 # The tags scripts/airgap/load.sh pushes for the two service images: true names of the runtime
 # images, never of a job service.
 QDRANT_TAG = '${CI_APPROVED_REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged'
-OPENOBSERVE_TAG = '${CI_APPROVED_REGISTRY}/openobserve/openobserve:v1.1.2'
+OPENOBSERVE_TAG = '${CI_APPROVED_REGISTRY}/openobserve/openobserve:v1.2.0'
 NEGATIVE_CONTROLS = {
     'allow_failure on unit lane': lambda d: d['test'].update(allow_failure=True),
     'allow_failure on the child trigger': lambda d: d['lanes'].update(allow_failure=True),

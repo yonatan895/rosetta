@@ -984,6 +984,8 @@ Compatibility and lifecycle decisions:
   (requests 50m/128Mi, limits 500m/512Mi) are not measured yet.
   `ZOS_READ_ENABLED=true` adds one such pod (`rag-mcp-ftp`, 1 replica) to
   the namespace quota, with no surge pod: its Deployment uses `Recreate`.
+  The bundled OpenObserve is one pod with fixed sizes (requests 100m/256Mi, limits 1 CPU/2Gi, no
+  operator key; [ADR-0006](adr/0006-openobserve-traces-metrics-backend.md), G6), also with no surge pod (`Recreate`).
   The ingest Job adds one pod (`INGEST_*` keys above; defaults requests
   4 CPU/8Gi, limits 16 CPU/32Gi) while `airgap:ingest` runs: corpus
   additions and maintenance runs (re-ingest, retirement), never during the
@@ -1314,7 +1316,7 @@ checksums **after**.
 - Load re-verifies the signature, then checksums, then the `IMAGE_SHA`
   against the manifest, then every packed image digest (five, seven with the Open WebUI pair) — and pushes under fixed
   names: `qdrant/qdrant:v1.19.2-unprivileged`,
-  `openobserve/openobserve:v1.1.2`,
+  `openobserve/openobserve:v1.2.0`,
   `otel/opentelemetry-collector-contrib:0.160.0`,
   `rosetta-ingest:<SHA>`, `rosetta-agent:<SHA>`, and, when the bundle carries them,
   `rosetta-openwebui:v0.13.4-slim` and `nginxinc/nginx-unprivileged:1.30.6-alpine`; an older bundle's
@@ -2509,7 +2511,7 @@ and CI tooling have different owners and pull credentials.
 | Agent | `rosetta-agent:<IMAGE_SHA>` | packed config digest, then deployed by registry manifest digest | `load.sh` | cluster pods |
 | Ingest | `rosetta-ingest:<IMAGE_SHA>` | as the agent | `load.sh` | ingest Job |
 | Qdrant | `qdrant/qdrant:v1.19.2-unprivileged` | tag (the vendored chart cannot render a digest); running `imageID` compared | `load.sh` | cluster pods |
-| OpenObserve OSS (ADR-0006) | `openobserve/openobserve:v1.1.2` | packed config digest at its registry tag; the chart references it by tag and the running pod's `imageID` is compared with the verified registry digest | `load.sh` | cluster pods when tracing is on with an empty `tracing.endpoint` |
+| OpenObserve OSS (ADR-0006) | `openobserve/openobserve:v1.2.0` | packed config digest at its registry tag; the chart references it by tag and the running pod's `imageID` is compared with the verified registry digest | `load.sh` | cluster pods when tracing is on with an empty `tracing.endpoint` |
 | otelcol-contrib (ADR-0006) | `otel/opentelemetry-collector-contrib:0.160.0` | as OpenObserve | `load.sh` | cluster pod (`Deployment/otelcol`, container `otelcol`) beside OpenObserve when `METRICS_ENABLED=true` |
 | Open WebUI front end (default on, ADR-0007/ADR-0008) | `rosetta-openwebui:v0.13.4-slim` | as the agent; absent while `images.txt` says `sha256:PENDING` (the factory records the pushed manifest digest of the image built from `images/openwebui/Containerfile`, the recipe the `scripts/openwebui/` dev environment and acceptance lane also build); the upstream `open-webui/open-webui:v0.13.4-slim` line is factory build provenance, never pushed | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `openwebui`) when `openwebui.enabled` |
 | Open WebUI allow-list proxy (ADR-0007 E1, **Verifier-owned** where the workflow builds or mirrors images) | `nginxinc/nginx-unprivileged:1.30.6-alpine` | pinned by digest in `images.txt`; bundled as `openwebui-proxy-image.tar` exactly when the Open WebUI member is | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `proxy`) when `openwebui.enabled` |
@@ -3034,7 +3036,7 @@ enforcing CNI. The console is reached by port-forward only.
 
 Settings (tracing off needs none of them):
 
-- `images.openobserve` (`v1.1.2`) and `images.otelcol` (`0.160.0`): repository plus tag, like the
+- `images.openobserve` (`v1.2.0`) and `images.otelcol` (`0.160.0`): repository plus tag, like the
   other images; the digest pin lives in `images.txt` and is enforced at pack/load.
 - `openobserve.runAsId` (operator key `OPENOBSERVE_RUN_AS_ID`, default unset): on plain Kubernetes such as the Kind lanes the image runs as root, so set one non-root id used as runAsUser/runAsGroup/fsGroup; leave unset on OpenShift, where restricted-v2 assigns the identity.
 - `openobserve.retentionDays` (operator key `OPENOBSERVE_RETENTION_DAYS`, 3 to 3650, default 14): days traces and
@@ -3044,7 +3046,7 @@ Settings (tracing off needs none of them):
   render): the Secret must exist at deploy time (`deploy.sh` checks it) with keys
   `root-user-email`, `root-user-password`, `otlp-headers` (`Authorization=Basic <b64>`, read by the
   agent and ingest Job as `OTEL_EXPORTER_OTLP_HEADERS`) and `metrics-auth` (`Basic <b64>`, read by
-  the collector). No credential value is in values or the ConfigMap. `deploy.sh` refuses a weak password before any mutation (`E_OPENOBSERVE_WEAK_PASSWORD`, value never printed). OpenObserve v1.1.2 refuses to start with a weak root password: `root-user-password` must be 8-128 characters with a lowercase letter, an uppercase letter, a digit and a special character.
+  the collector). No credential value is in values or the ConfigMap. `deploy.sh` refuses a weak password before any mutation (`E_OPENOBSERVE_WEAK_PASSWORD`, value never printed). OpenObserve refuses to start with a weak root password (measured on v1.1.2 and v1.2.0): `root-user-password` must be 8-128 characters with a lowercase letter, an uppercase letter, a digit and a special character.
 
 After the rollout the deploy loads the dashboard "Model performance"; a failure there is one warning, never a
 failed deploy ([dashboard](observability.md#model-performance-dashboard)).
@@ -3074,6 +3076,155 @@ PrometheusRule (it would depend on user-workload monitoring, which ADR-0006 repl
   `kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes` above 0.70 (the margin
   between the 30% budget and a full volume), routed to the site's on-call destination. This is a
   required item on the site-check list below the ADR-0006 open checks.
+
+<a id="openobserve-going-back"></a>
+**Going back from v1.2.0.** The first start of v1.2.0 upgrades `openobserve-data` for good, and v1.1.2 then exits at every
+start on it. The release before would deploy the agent and then fail at the wait for `deploy/openobserve`, before Open WebUI
+and the image check. Before you deploy that release, stop OpenObserve and give it a volume it can read:
+- **Without the history** (traces and metrics only; nothing else is on this volume): `oc scale deploy/openobserve
+  --replicas=0`, wait until its pod is gone, `oc delete pvc openobserve-data`, then `airgap:deploy` from the earlier
+  release, which creates an empty volume.
+- **With the history up to the upgrade:** possible only from a [copy](#openobserve-copy) (or a snapshot) of `openobserve-data`
+  taken before the upgrade with OpenObserve scaled to 0. Put it back with the restore block there, then deploy.
+
+<a id="openobserve-copy"></a>
+**Copy the volume before the upgrade** (optional; only to keep traces and metrics for a way back). Run it on the bastion in the
+running release's workspace, right before the new release's `airgap:deploy`. The pod uses the agent image, which has Python but no
+`tar`. While OpenObserve is down the agent answers as usual, and the traces and metrics of that time are lost.
+**There is a copy only if the last line is `COPY OK`.** Any failed step, and a copy that is empty, cut short or different from
+the volume, ends with `STOP`, and no `openobserve-data.tar` is written.
+
+```sh
+( set -eu; umask 077
+trap '[ $? -eq 0 ] || echo "STOP: this run made NO usable copy of openobserve-data. Do not deploy the new release yet." >&2' EXIT
+[ ! -e openobserve-data.tar ] || { echo "openobserve-data.tar exists already: move it and openobserve-data.list away together first" >&2; exit 1; }
+OO_IMG=$(oc -n "$NAMESPACE" get deploy rag-agent -o jsonpath='{.spec.template.spec.containers[0].image}')
+OO_PULL=$(oc -n "$NAMESPACE" get deploy rag-agent -o jsonpath='{.spec.template.spec.imagePullSecrets[0].name}')
+[ -n "$OO_IMG" ] || { echo "the agent image name is empty" >&2; exit 1; }
+OO_PULL_ITEM=
+[ -z "$OO_PULL" ] || OO_PULL_ITEM="{name: \"$OO_PULL\"}"
+cat > oo-copy.py <<'EOF'
+import os, sys, tarfile
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tar:
+    for name in sorted(os.listdir("/data")):
+        if name != "lost+found":  # root-only on block volumes
+            tar.add("/data/" + name, name)
+EOF
+cat > oo-list.py <<'EOF'
+# One line per folder and file (with its SHA-256), then the number of files: of the volume, or of the tar named on the command line.
+import hashlib, os, sys, tarfile
+def digest(stream):
+    h = hashlib.sha256()
+    while block := stream.read(1 << 20):
+        h.update(block)
+    return h.hexdigest()
+def refuse(error):
+    raise error
+def volume():
+    for top, dirs, files in os.walk("/data", onerror=refuse):
+        dirs[:] = [d for d in dirs if os.path.join(top, d) != "/data/lost+found"]
+        for name in dirs:
+            yield "dir " + os.path.relpath(os.path.join(top, name), "/data")
+        for name in files:
+            with open(os.path.join(top, name), "rb") as f:
+                yield digest(f) + " " + os.path.relpath(f.name, "/data")
+def archive(path):
+    with tarfile.open(path) as tar:
+        for entry in tar:
+            yield ("dir " if entry.isdir() else digest(tar.extractfile(entry)) + " ") + entry.name
+lines = sorted(archive(sys.argv[1]) if len(sys.argv) > 1 else volume())
+count = sum(not line.startswith("dir ") for line in lines)
+if not count:
+    sys.exit("no files found")
+print(*lines, "files " + str(count), sep="\n")
+EOF
+cat > oo-restore.py <<'EOF'
+import os, shutil, sys, tarfile
+for entry in list(os.scandir("/data")):
+    if entry.name != "lost+found":
+        shutil.rmtree(entry.path) if entry.is_dir(follow_symlinks=False) else os.unlink(entry.path)
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as tar:
+    tar.extractall("/data", filter="fully_trusted")
+EOF
+cat > oo-copy-pod.yaml <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: openobserve-copy
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  imagePullSecrets: [$OO_PULL_ITEM]
+  securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: copy
+      image: "$OO_IMG"
+      command: ["sleep", "3600"]
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+      volumeMounts: [{name: data, mountPath: /data}]
+  volumes:
+    - name: data
+      persistentVolumeClaim: {claimName: openobserve-data}
+EOF
+oc -n "$NAMESPACE" scale deploy/openobserve --replicas=0
+oc -n "$NAMESPACE" wait --for=delete pod -l app=openobserve --timeout=180s
+oc -n "$NAMESPACE" apply -f oo-copy-pod.yaml
+oc -n "$NAMESPACE" wait --for=condition=Ready pod/openobserve-copy --timeout=180s
+oc -n "$NAMESPACE" exec openobserve-copy -- python3 -I -c "$(cat oo-list.py)" > openobserve-data.list
+oc -n "$NAMESPACE" exec openobserve-copy -- python3 -I -c "$(cat oo-copy.py)" > openobserve-data.part
+python3 -I oo-list.py openobserve-data.part > openobserve-data.check
+cmp openobserve-data.list openobserve-data.check
+oc -n "$NAMESPACE" delete pod openobserve-copy --wait=true
+mv openobserve-data.part openobserve-data.tar
+echo "COPY OK: $(tail -n 1 openobserve-data.list), $(wc -c < openobserve-data.tar) bytes in openobserve-data.tar" )
+```
+
+- **After `STOP`:** `oc -n "$NAMESPACE" delete pod openobserve-copy --ignore-not-found`, then either run the block again or start
+  OpenObserve with `oc -n "$NAMESPACE" scale deploy/openobserve --replicas=1`. After `COPY OK` the new release's deploy starts it; if it
+  stays at 0/0, run the same scale command.
+- The file is as large as the used part of the volume (check the bastion's disk first). It also holds OpenObserve's own accounts: keep
+  it and `openobserve-data.list` at mode 0600, and delete them when no way back is planned.
+
+**Restore**, in the same folder, before the earlier release's `airgap:deploy`. It checks the copy before it empties the volume, and the
+volume afterwards. Deploy only after `RESTORE OK`; after `STOP`, delete the pod as above and repeat the block:
+
+```sh
+( set -eu; umask 077
+trap '[ $? -eq 0 ] || echo "STOP: openobserve-data is NOT restored. Do not deploy the earlier release yet." >&2' EXIT
+python3 -I oo-list.py openobserve-data.tar > openobserve-data.check
+cmp openobserve-data.list openobserve-data.check
+oc -n "$NAMESPACE" scale deploy/openobserve --replicas=0
+oc -n "$NAMESPACE" wait --for=delete pod -l app=openobserve --timeout=180s
+oc -n "$NAMESPACE" apply -f oo-copy-pod.yaml
+oc -n "$NAMESPACE" wait --for=condition=Ready pod/openobserve-copy --timeout=180s
+oc -n "$NAMESPACE" exec -i openobserve-copy -- python3 -I -c "$(cat oo-restore.py)" < openobserve-data.tar
+oc -n "$NAMESPACE" exec openobserve-copy -- python3 -I -c "$(cat oo-list.py)" > openobserve-data.check
+cmp openobserve-data.list openobserve-data.check
+oc -n "$NAMESPACE" delete pod openobserve-copy --wait=true
+echo "RESTORE OK: $(tail -n 1 openobserve-data.check)" )
+```
+
+<a id="openobserve-does-not-start"></a>
+**When v1.2.0 does not start during the upgrade.** The deploy stops after 120 s with `rollout of deploy/openobserve did not succeed` and
+prints the pods, the warnings and the last log lines. The release is applied by then and the agent is ready and answers; only traces
+and metrics are lost while OpenObserve is down. The steps after that wait did not run (the other rollout waits, the running-image check,
+the clean-up, the dashboard, the Open WebUI function and prompts), so **the deploy must be run again** once this is settled:
+1. Look at the state: `oc -n "$NAMESPACE" get pods -l app=openobserve` and `oc -n "$NAMESPACE" describe pod -l app=openobserve`. If the
+   pod has become ready in the meantime, run `airgap:deploy` again and you are done.
+2. Correct what the log or the events name, then run `airgap:deploy` again: a full volume, a refused root password, an image that cannot
+   be pulled, no pod at all with `exceeded quota` in `oc -n "$NAMESPACE" get events` (the namespace needs 2Gi of `limits.memory` for
+   this pod), or `OOMKilled` (report that one with the log: the memory limit is not an operator key).
+3. If it still does not start, choose one:
+   - **Give up the history:** scale to 0, wait until the pod is gone, `oc -n "$NAMESPACE" delete pvc openobserve-data`, and run
+     `airgap:deploy` again. It creates an empty volume.
+   - **Finish the release without tracing:** set `OTEL_EXPORTER_OTLP_ENDPOINT=off` in `airgap.env` and run `airgap:deploy` again. This removes
+     OpenObserve and its collector and keeps the claim, so you can remove the line later.
+   - **Go back to the earlier release:** as above. The volume may already be upgraded, so restore the copy or start empty.
+
+Both blocks ran as written in containers, with a stand-in for `oc`: v1.1.2 started on an empty volume and on the restored copy, and
+failed, empty and cut-short reads ended with `STOP`. The cluster steps are not rehearsed.
 
 <a id="docs-front-end"></a>
 ## Docs front end: Open WebUI (ADR-0007)
@@ -3432,7 +3583,7 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
 models are served: Rosetta – Low, Rosetta – Medium and Rosetta – High ([ids and descriptions](#owui-model-rows)).
 What a level means is the site's setting ([the `levels` block](#answer-levels)); what the agent does with it, live tools
 included, is in the [agent contract](agent.md#answer-levels). The ids are those of the earlier depth entries, so grants and chats stay.
-`DEFAULT_MODELS` (chart, fixed) selects Medium for new chats. Names and descriptions are pending maintainer approval.
+`DEFAULT_MODELS` (chart, fixed) selects Medium for new chats.
 
 - **Grants.** Open WebUI shows a model only with its own read grant: grant all three to the docs group. Whoever had the
   three depth entries needs nothing. A user who was granted only an entry that is gone (research, tool research, State of
@@ -3639,8 +3790,7 @@ renders no variable; an explicit `false` renders it as `"false"`. The Open WebUI
   - `RESEARCH_PLAN_MAX_EXCERPTS` (1 to 64, default 16): excerpts shown to the planning call.
   - `RESEARCH_PLAN_EXCERPT_CHARS` (100 to 4000, default 2000): characters of each of them.
 - **What users see.** Nothing to choose. An answer at High that needed follow-up searches says "Searched the documentation N
-  times" in its final status (the agent's count, first search included); the queries are never shown. The wording is pending
-  maintainer approval.
+  times" in its final status (the agent's count, first search included); the queries are never shown.
 - **What it costs.** At High, for a question that does not use live tools: at least one planning call before the first word,
   and up to `RESEARCH_MAX_ROUNDS` of them, each with a search. Without `RESEARCH_SELECT_ENABLED` they take the place of the candidate selection
   call. Low and Medium are unchanged. A turn that runs the tool stage does its own manuals searches and never research
@@ -4125,7 +4275,7 @@ release value or script output changes, whatever the keys below hold.
   `TOOL_RESEARCH_AUDIT_SECRET_KEY`, default `audit-key`) is required: printable ASCII from at
   least 32 random bytes, as for the read's key. The Open WebUI pod reads it as
   `RAG_TOOL_RESEARCH_AUDIT_KEY`.
-- **The general Splunk search (`splunk_explore`, proposed).** Listed only beside `splunk_search`, whose rules below it shares, and
+- **The general Splunk search (`splunk_explore`).** Listed only beside `splunk_search`, whose rules below it shares, and
   with `backend.catalogue` in `SPLUNK_GATEWAY_CONFIG_FILE`; validate, deploy and the chart refuse it otherwise. Writing the catalogue,
   trying it and switching it off: [team tools](team-tools.md#splunk-explore).
 - **The Splunk search (`splunk_search`, ADR-0017 D4).** The agent becomes the Splunk gateway's
@@ -6669,7 +6819,7 @@ the example, `scripts/airgap/limits.schema.json` for an editor, the chart's sche
 | `ingest.job_retries` | 1 | 0 to 10 | Times the cluster starts the ingest again after it failed. Finished documents are not embedded again. | The Job is Failed after the last try, and nothing is published. | After ten tries the fault is not a passing one. Every try reads the whole corpus list again. The highest value is not measured. | ingest.job_deadline_s: all tries together must end within it. | the next ingest Job |
 | `ingest.scan_page_size` | 1000 | 100 to 10000 | Stored passages that an ingest reads from Qdrant in one request, while it checks and copies. | Too high, Qdrant or the ingest runs out of memory, or a read times out. Lower it then. | One passage is about 56 KB on the wire at 4096 dimensions, so 10000 are about 560 MB for each reader. Raise it only with memory to spare. The highest value is not measured. | INGEST_SEAL_READERS and INGEST_COPY_STREAMS multiply it, in Qdrant too; INGEST_MEMORY_LIMIT; QDRANT_INGEST_TIMEOUT_S. | the next ingest Job |
 | `ingest.upsert_streams` | 4 | 1 to 8 | Writes to Qdrant that an ingest has under way at the same time. | Nothing is shown. Lower it when a Qdrant pod runs short of memory during an ingest. | Each stream holds one batch in the ingest and one write in Qdrant. Where the embedding endpoint is the slow part, more of them gain nothing. The highest value is not measured. | Nothing. | the next ingest Job |
-| `openobserve.memory_limit` | 1Gi | 512Mi to 32Gi | Memory limit of the OpenObserve pod, which holds logs, metrics and traces. | The pod restarts with OOMKilled and the dashboard is away for a minute. | It counts against the quota of the namespace. 32Gi is more than a pod that keeps 10Gi of data can use. The highest value is not measured. | Nothing. | openobserve |
+| `openobserve.memory_limit` | 2Gi | 512Mi to 32Gi | Memory limit of the OpenObserve pod, which holds logs, metrics and traces. | The pod restarts with OOMKilled and the dashboard is away for a minute. | It counts against the quota of the namespace. 32Gi is more than a pod that keeps 10Gi of data can use. The highest value is not measured. | Nothing. | openobserve |
 | `openobserve.storage_size` | 10Gi | 5Gi to 10Ti | Size of the volume for logs, metrics and traces. It can only grow. | OpenObserve drops new records without a message, and the dashboard stops at that time. | It counts against the storage quota. An existing volume grows only if its storage class allows it. It never shrinks: once the volume has grown, a smaller size, or taking this line out, makes the deploy fail. The highest value is not measured. | OPENOBSERVE_RETENTION_DAYS and tracing.sample_ratio. | nothing: the volume grows |
 | `plan.excerpt_chars` | 1000 | 300 to 8000 | Characters of each manual excerpt that the model sees while it chooses the next read. | Nothing is shown. The model sees only a part of a longer excerpt, so it can miss a name in the rest. | An excerpt is seldom longer than 8000 characters. Every planning call reads all of it again, so each step becomes slower. The highest value is not measured. | plan.excerpts multiplies it; LLM_MAX_MODEL_LEN. | rag-agent |
 | `plan.excerpts` | 8 | 8 to 64 | Manual excerpts that the model sees while it chooses the next read. | Nothing is shown. The model chooses without the further excerpts; the answer can still use them. | 64 excerpts of 1000 characters are about 18000 tokens, and every planning call reads all of them again, so each step becomes slower. The highest value is not measured. | ANSWER_HIT_LIMIT: there are no more excerpts than it gives. plan.excerpt_chars multiplies it. | rag-agent |

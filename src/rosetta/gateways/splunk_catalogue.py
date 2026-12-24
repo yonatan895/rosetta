@@ -1,4 +1,4 @@
-"""The catalogue of the general Splunk search (ADR-0015 D2 as amended, proposed): what the model may
+"""The catalogue of the general Splunk search (ADR-0015 D2 as amended): what the model may
 ask of which source. It is the `catalogue` section of the gateway's own configuration file, written by
 the site and read once at start; a wrong one stops the start with the place and the reason.
 

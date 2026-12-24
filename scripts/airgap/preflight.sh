@@ -185,7 +185,7 @@ require_openobserve_credentials() {
         [ "$_oo_present" = present ] ||
             die "E_OPENOBSERVE_CREDENTIALS: Secret openobserve-credentials must exist with non-empty keys root-user-email, root-user-password, otlp-headers and metrics-auth"
     done
-    # OpenObserve v1.1.2 panics at startup on a weak root password (crash-loop). The
+    # OpenObserve v1.2.0 panics at startup on a weak root password (crash-loop). The
     # value stays in a shell variable and reaches the checks on stdin, never argv or output.
     _oo_pw=$(_read_oo_secret_key root-user-password) || _oo_pw=""
     # Characters, not bytes (dash's ${#var} counts bytes): drop UTF-8 continuation bytes.

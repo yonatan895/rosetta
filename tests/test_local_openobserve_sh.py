@@ -15,7 +15,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "run_local_openobserve.sh"
-O2_DIGEST = "sha256:4a154849432f75c4fb024de32fe34163c02406c905dab22bf8d213d2e3386392"
+O2_DIGEST = "sha256:896361d533cac56ef346d940b1ddd6664e04d5f9606bd80b4a2e28069a33020e"
 OC_DIGEST = "sha256:799dc6cf12c96192af37b5bdba804da8c10b3bc563b43cb90c3f3c58d9572ad6"
 PASSWORD = "s3cret-PASSWORD-canary"
 

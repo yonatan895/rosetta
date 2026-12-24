@@ -40,7 +40,7 @@ images:
   # Bundled trace/metrics backend (ADR-0006).
   openobserve:
     repository: openobserve/openobserve
-    tag: v1.1.2
+    tag: v1.2.0
     pullPolicy: IfNotPresent
   # Scrapes the agent /metrics and forwards to OpenObserve.
   otelcol:

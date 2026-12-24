@@ -3872,7 +3872,7 @@ Nothing is removed from the extension surface.
 - **`sh scripts/airgap/drift.sh`** compares the cluster with the last deploy and with the settings, and changes nothing. Exit 0 is the same, 1 is
   different, 2 is not compared. It may run every night ([drift](deploy.md#drift-check)).
 - **`auto_deploy.sh` is off** and nothing starts it. A site can let it deploy merged settings to one development namespace
-  ([automatic deploy](deploy.md#automatic-deploy)); the amendment of ADR-0009 for it is a proposal.
+  ([automatic deploy](deploy.md#automatic-deploy)); ADR-0009 is amended for it.
 - To try it: run `apply.sh --show` after an ordinary deploy. It must say "no change" for both parts.
 - No key is added. To go back, use the older release's workspace. It does not know the lock, so let no newer command run beside it.
 
@@ -3897,7 +3897,7 @@ Nothing is removed from the extension surface.
   `GITLAB_TOOL_GROUPS` decide who may use a tool, and the model keys of the department or the user decide about a model that the site put on a level. Check these before the deploy if a grant was
   your limit.
 - Live tools need no entry: at every level the agent offers the sources that the user's groups permit (`ZOS_TOOL_GROUPS`,
-  `SPLUNK_TOOL_GROUPS`, `GITLAB_TOOL_GROUPS`) and answers everybody else from the manuals. The proposed texts and rules are in
+  `SPLUNK_TOOL_GROUPS`, `GITLAB_TOOL_GROUPS`) and answers everybody else from the manuals. The rules are in
   [ADR-0017](adr/0017-tool-directed-research.md).
 - A data set that a question names is read as before at every level, also when `dataset_read` is not in `TOOL_RESEARCH_TOOLS`. While tool
   research is on, that read is admitted by the mode's secret: revoking `ZOS_READ_PIPE_SECRET` alone does not stop it
@@ -3913,6 +3913,21 @@ Nothing is removed from the extension surface.
   changed back by hand.
 - For the GitLab fork: `src/rosetta/levels.py` runs on the bastion, so it is on the protected list
   (`python3 -I scripts/gap_codeowners.py refresh` after the import).
+
+## 2026-12-23 OpenObserve 1.2.0, and what going back needs
+
+- The bundled OpenObserve moves from v1.1.2 to v1.2.0, for upstream security fixes. Traces, metrics and the dashboard stay:
+  the first start upgrades the volume `openobserve-data` by itself. You do nothing, and there is no key.
+- **That upgrade of the volume cannot be undone:** v1.1.2 does not start on it. To keep the traces and metrics when
+  you go back, [copy the volume](deploy.md#openobserve-copy) before this upgrade. If v1.2.0 does not start, see
+  [what to do](deploy.md#openobserve-does-not-start).
+- **Check the namespace quota before the deploy: OpenObserve's memory limit rises from 1Gi to 2Gi**, because v1.2.0 needs up to about
+  twice the memory. The namespace needs 1Gi more free in `limits.memory`; requests and CPU stay. The rollout needs no more than that: the
+  old pod stops before the new one starts (`Recreate`). If the quota is short, the old pod is gone, the new one is refused, and the deploy
+  stops at OpenObserve; the agent keeps answering.
+- To go back, follow [going back](install_and_ops.md#going-back), and before you deploy the release before, give OpenObserve
+  a volume that release can read ([steps](deploy.md#openobserve-going-back)). Otherwise that deploy fails at
+  OpenObserve, after the agent.
 
 Nothing is removed from the extension surface.
 

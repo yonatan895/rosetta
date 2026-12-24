@@ -77,8 +77,8 @@ variables:
   # bundle carries the linux/amd64 image of that list, so the digest here is that image's.
   # qdrant/qdrant list sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
   CI_QDRANT_IMAGE: "$CI_APPROVED_REGISTRY/qdrant/qdrant@sha256:390ca16351185f9913c23d0c95ded0cdf2ce17e525dd7fbe58d3339c9c80e633"
-  # openobserve/openobserve list sha256:4a154849432f75c4fb024de32fe34163c02406c905dab22bf8d213d2e3386392
-  CI_OPENOBSERVE_IMAGE: "$CI_APPROVED_REGISTRY/openobserve/openobserve@sha256:26618f379c86b253c0d91624c487dd14b71293699845ecbc8457c94dca14819f"
+  # openobserve/openobserve list sha256:896361d533cac56ef346d940b1ddd6664e04d5f9606bd80b4a2e28069a33020e
+  CI_OPENOBSERVE_IMAGE: "$CI_APPROVED_REGISTRY/openobserve/openobserve@sha256:25b27e8df90843fd77a7cd7495bba8271cab21668bb07ae404dcd8cf932c074b"
 
 default:
   image: $CI_PYTHON_IMAGE

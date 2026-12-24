@@ -1627,7 +1627,7 @@ _ERROR_CODES = frozenset({
     "tool_research_stream_only", "unsupported_image", "unsupported_reasoning_effort",
     "upstream_error",
 })
-# PROPOSED wording: an answer searched by words alone is an error row, never a judged one.
+# Approved wording (2026-12-24): an answer searched by words alone is an error row, never a judged one.
 WORD_SEARCH_ONLY_LABEL = "word search only"
 _FIXED_FAILURE_LABELS = frozenset({
     WORD_SEARCH_ONLY_LABEL,

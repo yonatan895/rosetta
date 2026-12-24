@@ -7,8 +7,7 @@ ingest:
   job_deadline_s: 172800
   scan_page_size: 500
 openobserve:
-  memory_limit: 2Gi
-  storage_size: 20Gi
+  memory_limit: 3Gi
 splunk:
   max_templates: 40
 tracing:

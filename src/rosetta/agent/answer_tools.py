@@ -1204,7 +1204,7 @@ async def run_tool_research(
     request for a kind of library, or for a name only a manual gives, is placed on the site's
     own library before it is checked (`Guidance.placed`). `said` are the user's own messages of the
     chat, oldest first, the question last: the only texts that decide which system is meant.
-    With `tool_research_notes_enabled` (ADR-0017, proposed amendment of 2026-12-23;
+    With `tool_research_notes_enabled` (ADR-0017, amendment accepted 2026-12-24;
     `plan_memory`) each planning prompt shows the part of a long read that matches what is looked
     for, the newest search's excerpts first, and the notes the planner made on lines it was shown;
     a prompt that does not fit with them is asked as with the key off. No bound moves.

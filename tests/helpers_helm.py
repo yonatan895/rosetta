@@ -63,7 +63,7 @@ def base_values() -> dict:
             },
             "openobserve": {
                 "repository": f"{BASE_ENV['INTERNAL_REGISTRY']}/openobserve/openobserve",
-                "tag": "v1.1.2",
+                "tag": "v1.2.0",
                 "pullPolicy": "IfNotPresent",
             },
             "otelcol": {

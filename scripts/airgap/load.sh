@@ -77,7 +77,7 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     [ "$SUMS_REFUSED" = 0 ] || refuse_sums
     echo "==> [dryrun] Member checksum verification skipped"
     echo "[dryrun] skopeo copy oci-archive:$ARTDIR/qdrant-image.tar docker://$INTERNAL_REGISTRY/qdrant/qdrant:v1.19.2-unprivileged"
-    echo "[dryrun] skopeo copy oci-archive:$ARTDIR/openobserve-image.tar docker://$INTERNAL_REGISTRY/openobserve/openobserve:v1.1.2"
+    echo "[dryrun] skopeo copy oci-archive:$ARTDIR/openobserve-image.tar docker://$INTERNAL_REGISTRY/openobserve/openobserve:v1.2.0"
     echo "[dryrun] skopeo copy oci-archive:$ARTDIR/otelcol-image.tar docker://$INTERNAL_REGISTRY/otel/opentelemetry-collector-contrib:0.160.0"
     echo "[dryrun] skopeo copy oci-archive:$ARTDIR/app-ingest-$IMAGE_SHA.tar docker://$INTERNAL_REGISTRY/rosetta-ingest:$IMAGE_SHA"
     echo "[dryrun] skopeo copy oci-archive:$ARTDIR/app-agent-$IMAGE_SHA.tar docker://$INTERNAL_REGISTRY/rosetta-agent:$IMAGE_SHA"
@@ -269,7 +269,7 @@ load() {
 
 load qdrant-image.tar "$INTERNAL_REGISTRY/qdrant/qdrant:v1.19.2-unprivileged" qdrant_digest
 # On the release path deploy renders OpenObserve by its verified digest (ADR-0006); the tag is a readable retag.
-load openobserve-image.tar "$INTERNAL_REGISTRY/openobserve/openobserve:v1.1.2" openobserve_digest
+load openobserve-image.tar "$INTERNAL_REGISTRY/openobserve/openobserve:v1.2.0" openobserve_digest
 load otelcol-image.tar "$INTERNAL_REGISTRY/otel/opentelemetry-collector-contrib:0.160.0" otelcol_digest
 load "app-ingest-$IMAGE_SHA.tar" "$INTERNAL_REGISTRY/rosetta-ingest:$IMAGE_SHA" ingest_digest
 load "app-agent-$IMAGE_SHA.tar" "$INTERNAL_REGISTRY/rosetta-agent:$IMAGE_SHA" agent_digest
