@@ -1063,20 +1063,23 @@ message identifier stays a lookup unless it asks to produce code or pastes
 code-shaped lines ("How do I fix IEFC452I ... JCL ERROR?" keeps the message-id rule;
 "Write a REXX exec that replies to IEA500I" is coding).
 
-<a id="script-wanted"></a>**A script named as the thing wanted** (proposed 2026-12-24) needs no such verb. Two forms count, and
-both name the language, or a job, exec, proc or script, together with what it is for:
+<a id="script-wanted"></a>**A script named as the thing wanted** (proposed 2026-12-24) needs no such verb. It counts at the start of a
+sentence, with what it is for ("that copies ...", "to copy ...", "for copying ..."):
 
-- wanted: "I need", "we want", "I'd like", "give me", "show me", "can you make", "looking for", "help me with" or
-  "do you have", then "JCL that copies ...", "a REXX to ...", "an HLASM program for ...", "a job that ...";
-- as the opening words of the message: "JCL to sort a file", "REXX exec that lists ...", "C program: copy ...",
-  "HLASM please: ...", "Program X in HLASM: ...", or a C function with its signature.
+- asked for: "give me", "send me", "make me" or "build", also after "can you", then "a REXX that ..." or "a job that ...";
+- stated as the user's own want: "I need", "we want", "I'd like" or "looking for", then the same;
+- as the opening words of the message, only "JCL to sort a file", "REXX for renaming ...", "HLASM please: ..." and
+  "C program: copy ...".
 
-What stays a lookup: "the JCL ..." (one that exists), a language followed by another noun ("JCL DISP values", "REXX
-manual"), two languages ("JCL to COBOL symbol passing"), "that was", "that we run" or "that failed", "C function that
-returns ..." as opening words (a library function is looked up so), and an opening form in a message with a question
-mark, a question word after a colon, or a word such as "explain", "syntax", "difference", "failed". In doubt it is a
-lookup: a missed request keeps the ordinary prompt, and "Write a REXX that ..." is always recognised. Missed on purpose:
-a language named only at the end ("split a file, JCL") and "REXX: read a file ...".
+Beside a message identifier or a completion code none of these counts: the message is a lookup unless an intent of the
+paragraph above makes it a request ("Write a REXX that replies to IEA500I"). A stated want and opening words are a lookup
+also beside a question mark, a question word after a comma or colon, or a word of explaining or failing ("JCL to sort a
+file hangs", "I need JCL to ..., is this true").
+"Do I need JCL to ..." and "the manual says I need JCL to ..." do not start with the want, "the JCL ..." and "JCL that was ..." exist
+already, and "REXX that ..." or "C program to ..." as opening words may as well begin a report, so none of them counts. The rule
+reads words, not meaning: a report without a word of failing ("JCL to copy the tapes skips the last one") is still taken for a
+request. In other doubt it is a lookup, which keeps the ordinary prompt and its decline rule; "Write a REXX that ..." is always
+recognised.
 
 Hebrew requests (default off, `QUERY_HEBREW_MARKERS_ENABLED`): for a message holding a
 Hebrew letter the same rules also read Hebrew intents, beside the English ones. Producing:
@@ -1088,11 +1091,11 @@ a `דוגמה`, `תבנית` or `שלד`. Repairing and reading: `לתקן`, `ל
 `תסביר ... הזה`, `מה עושה ... הזה`, `מה לא בסדר ב...`, `למה ... שלי`. The markers are the
 Latin ones above, also when a Hebrew prefix is written straight onto them (`בJCL`), and
 `מאקרו`, `ב-C`, `שפת C`, `הקוד הזה`, `קטע קוד`, and `סקריפט` as the object of a verb;
-`תוכנית` alone is not one, since it also means a plan. Proposed 2026-12-24: `אסמבלר` and `תוכנית C` are markers
-too, and [a script named as the thing wanted](#script-wanted) is read in Hebrew: `תן לי`, `אני צריך`, `מחפש`, `אשמח לקבל`,
-`אפשר`, `יש לך` before the script, or the script as the opening words, with `ש...` ("that sorts"), `עם` or an action
-(`להעתקת`, `למיון`). `צריך` without `אני` counts only at the start of a message without a question mark, since it also asks
-whether something is necessary. The prompt text is the existing one,
+`תוכנית` alone is not one, since it also means a plan. Proposed 2026-12-24:
+[a script named as the thing wanted](#script-wanted) is read in Hebrew by the same rules: `תן לי`,
+`תוכל להכין לי`, `אפשר לקבל`; `אני צריך`, `רוצה`, `מחפש`, `אשמח לקבל`; or a language and an action as
+the opening words (`JCL להעתקת ...`). What it is for is `ש...` ("that sorts") or an action (`למיון`).
+The prompt text is the existing one,
 and `metrics.coding` of the evaluator keeps counting the English rule. A coding turn:
 
 - is `complex` (effort, context, thinking reserve, output cap), overriding the

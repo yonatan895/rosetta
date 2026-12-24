@@ -2098,18 +2098,14 @@ CODING_REQUESTS = [
     "Translate this program",
     # A script named as the thing wanted, with what it is for.
     "I need JCL that copies a VSAM file",
-    "Can you make me a REXX exec to rename members",
-    "I need a reentrant HLASM subroutine QQSUB that reverses a string",
-    "I want a Metal C function that swaps two fields",
+    "The old one is gone. We want a REXX that lists jobs",
+    "Can you make me a REXX exec to rename members?",
     "Give me a job that deletes old generations",
     # ... or as the opening words.
     "JCL to sort a file by column 10",
-    "REXX exec for renaming members",
+    "REXX for renaming members",
     "HLASM please: multiply two numbers",
-    "REXX: a small exec that counts lines",
     "C program: copy a sequential data set",
-    "Program QQCNT in HLASM: number the lines of a file",
-    "C function int qqrev(char *text, int size)",
     "Fix this code:\n```\n         L     1,=A(PARM)\n```",
 ]
 NON_CODING_REQUESTS = [
@@ -2152,17 +2148,23 @@ NON_CODING_REQUESTS = [
     "I need an exec permission on USS",
     # "how do I code" a parameter is a syntax lookup; "code a" macro is not.
     "How do I code DSNTYPE=LIBRARY in JCL?",
-    # A script that exists, a pair of languages, a function to look up, a headline that asks.
+    # A script that exists, a pair of languages, a headline to look something up.
     "I need the JCL parameter for the region size",
-    "Do you have a REXX that we used before the upgrade",
     "I need JCL that was submitted last night",
     "We need a REXX to finish before the batch window",
     "JCL to COBOL symbol passing",
     "JCL for beginners",
-    "C function that returns the size of a file",
     "C program: maximum size of a record",
-    "JCL that runs two steps: which limit applies",
-    "REXX exec that reads SYSIN abended",
+    # A report about a script: a message, a completion code, a failure, and what it does instead.
+    "JCL to sort a file shows ICE046A",
+    "Give me a job that avoids S0C7",
+    "JCL to sort a file hangs",
+    "REXX that reads SYSIN leaves out the last line",
+    "REXX script to submit jobs submits only the first one",
+    # A question whether a script is needed.
+    "Do I need JCL to define a GDG base",
+    "I need JCL to define a GDG base?",
+    "I need JCL to define a GDG base, is this true",
     # A fenced console message is not code: the message-id rule holds.
     "Why do I get this?\n```\nIEF453I MYJOB - JOB FAILED - JCL ERROR\n```",
 ]
@@ -2195,7 +2197,7 @@ def test_coding_request_classifier_leaves_lookups_and_diagnostics_alone(query):
     pytest.param("$" * 16000 + " מה זה ?", id="one-line-of-signs"),
     "i need" + " " * 120000 + "jcl",
     pytest.param("jcl to sort " + ": " * 60000, id="headline-of-colons"),
-    pytest.param(" " * 120000 + "צריך", id="blanks-before-hebrew"),
+    pytest.param("\n" * 120000 + "צריך", id="empty-lines-before-hebrew"),
 ], ids=lambda message: message[:12].strip())
 def test_coding_classifier_is_linear_on_a_maximal_message(message):
     """The classifier and the prose rule read the whole message (up to the 131072-char body cap),
@@ -2229,11 +2231,9 @@ def test_coding_classifier_is_linear_on_a_maximal_message(message):
     "תן לי REXX שקורא קובץ",
     "צריך JCL למחיקת קובץ",
     "אשמח לקבל ג'וב שמעתיק קובץ",
-    "REXX שבודק אם קובץ קיים",
     "JCL להעתקת ספרייה",
-    "תכתוב לי שגרה באסמבלר",
 ], ids=["imperative", "infinitive", "need", "example", "fix", "why-mine", "attached-prefix", "in-c",
-        "script", "pasted", "give", "bare-need", "job", "opens-with-that", "opens-with-action", "assembler"])
+        "script", "pasted", "give", "bare-need", "job", "opens-with-action"])
 def test_a_hebrew_coding_request_is_coding_only_with_the_key(query):
     from rosetta.agent.answer import coding_mode_applies
 
@@ -2248,11 +2248,13 @@ def test_a_hebrew_coding_request_is_coding_only_with_the_key(query):
     "איך לתקן IEFC452I ב-JCL?",
     "אני צריך רשימה של פרמטרי JCL",
     "צריך JCL להפעלת RACF?",
-    "REXX שרץ אתמול",
+    "אני צריך ג'וב שרץ אתמול",
     "JCL למתחילים",
     "JCL להרצת שני צעדים, מה המגבלה",
+    "לפי הספר אני צריך ג'וב שמעתיק קובץ",
+    "REXX שקורא קובץ מחזיר רק שורה אחת",
 ], ids=["written-in", "opens-with-written", "a-standard", "message-id", "a-list", "is-it-necessary", "that-ran",
-        "for-whom", "headline-that-asks"])
+        "for-whom", "headline-that-asks", "says-one-is-needed", "opens-with-that"])
 def test_a_hebrew_lookup_beside_a_coding_word_stays_a_lookup(query):
     from rosetta.agent.answer import coding_mode_applies
 
