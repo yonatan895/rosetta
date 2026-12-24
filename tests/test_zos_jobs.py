@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import fnmatch
+import io
 import itertools
 import json
 import re
@@ -25,7 +26,7 @@ from fastapi.testclient import TestClient
 from rosetta.mcp.bridge import DEFAULT_ENABLED_TOOLS, FTPConfig, LogonBreaker
 from rosetta.mcp.ftp_backend import FTPSession, connect_backend
 from rosetta.mcp.server import create_app
-from rosetta.zos_jobs import results
+from rosetta.zos_jobs import operate, results
 from rosetta.zos_jobs import service as jobs
 from rosetta.zos_jobs.jobstatement import JobStatement, JobStatementError
 from rosetta.zos_jobs.messages import scan
@@ -790,6 +791,21 @@ def test_a_connector_runs_jobs_on_a_route_of_its_own_and_only_with_a_jobs_block(
     # A refused logon of a job stops the reads of the same user, and the other way round.
     assert client.get("/readyz").status_code == 503
     assert "sends no logon" in ask("assemble", source=SOURCE).json()["text"] and zos.logons == 5
+
+
+def test_the_operator_prints_the_jcl_and_runs_the_self_test_through_the_running_service(zos, tmp_path, monkeypatch, capsys):
+    client, _ = connector(zos, tmp_path)
+    monkeypatch.setattr(operate.urllib.request, "urlopen", lambda asked, timeout: io.BytesIO(
+        client.post("/jobs", content=asked.data, headers=dict(asked.header_items())).content))
+    monkeypatch.setenv("MCP_BRIDGE_AUTH_TOKEN", "t" * 32)
+    assert operate.main(["jcl"]) == 2 and "no jobs block" in capsys.readouterr().out
+    monkeypatch.setenv("MCP_JOBS", json.dumps(BLOCK))
+    assert operate.main(["jcl", "disassemble"]) == 0 and zos.logons == 0
+    first, card, *_ = capsys.readouterr().out.splitlines()
+    assert first == "The job as SYSA would get it now, with an example id. Nothing was sent." and card.startswith("//DEMO0000 JOB ")
+    assert operate.main(["self-test"]) == 0 and capsys.readouterr().out.splitlines()[-1] == "Output deleted: ok"
+    zos.replies = {"PASS": "530 PASS command failed"}  # [UG 100]
+    assert operate.main(["self-test"]) == 1 and "Logon: failed: the logon was refused" in capsys.readouterr().out
 
 
 def test_a_long_source_says_how_to_go_on(zos, tmp_path):
