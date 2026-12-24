@@ -4450,11 +4450,13 @@ trap queries stay on the manuals path.
   and `ABEND=` with a code, `JCL ERROR`, `SYS FAIL`, `-DUP-` and `-HELD-` are the
   known completions; any other text there is shown after "completion as listed:"
   in a safe character set, at most 40 characters, and is never made a code. The
-  job class before it may be blank: a word is the class when it starts in the
+  job class before it may be blank (this rule and its label are proposed
+  2026-12-24, pending the maintainer): a word is the class when it starts in the
   class column (seven or eight characters after the start of the status) and the
-  rest of the row is understood with it. A longer word there that leaves the row
-  unexplained, such as a lone one after `OUTPUT`, is shown after "class or
-  completion as listed:". A list by name and owner opens with a counted line for
+  rest of the row is understood with it. A word that starts further on, also one
+  of a single character, is shown as completion. A longer word in the column that
+  leaves the row unexplained, such as a lone one after `OUTPUT`, is shown after
+  "class or completion as listed:". A list by name and owner opens with a counted line for
   each thing it left out: the server said that its own limit cut the list (before
   the heading, among the rows or in the closing reply), lines that could not be read
   as jobs, and rows of started tasks, TSO sessions and job groups. It then

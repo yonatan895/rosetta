@@ -1057,6 +1057,7 @@ def _status_of(rows: list[str], fake: FakeFTP | None = None, **asked: str) -> tu
     ("ACTIVE    STEP=         PROC=         CPUT= 7.48 ELAPT= 7.48", "ACTIVE"),
     ("OUTPUT A 3 spool files", "OUTPUT"),
     ("OUTPUT FLUSHED 3 spool files", "OUTPUT class or completion as listed: FLUSHED"),
+    ("OUTPUT                F RC=0000", "OUTPUT completion as listed: F RC=0000"),
 ])
 def test_a_completion_is_a_code_only_in_a_known_form_and_is_else_shown_as_listed(rest: str, shown: str) -> None:
     body, facts, _ = _status_of([f"PAYROLL  JOB00123 READER   {rest}"])

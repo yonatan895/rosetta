@@ -741,12 +741,11 @@ def _parse_completion(row: str) -> tuple[str | None, bool, bool]:
     unclear = False
     if tokens and _JOB_CLASS_RE.fullmatch(tokens[0]) and tokens[0] not in _COMPLETION_WORDS:
         in_column = row.index(tokens[0], len(status)) <= _CLASS_COLUMN_LAST
-        one_character = len(tokens[0]) == 1
         rest = " ".join(tokens[1:])
         known, completion = _known_completion(rest)
-        if rest and known and (in_column or one_character):
+        if in_column and rest and known:
             return completion, False, False
-        if in_column and (one_character or (not rest and status in _UNFINISHED_STATUSES)):
+        if in_column and (len(tokens[0]) == 1 or (not rest and status in _UNFINISHED_STATUSES)):
             text = rest
         else:
             unclear = in_column
