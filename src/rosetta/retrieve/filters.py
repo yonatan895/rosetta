@@ -246,11 +246,10 @@ def documented_form_filter(
     identifiers: QueryIdentifiers, product: str | None = None, version: str | None = None,
 ) -> models.Filter | None:
     """The question's filter with every numbered member's documented xx form in place of its
-    members, without the chunks that carry a member it names; None when it names no numbered one, or
-    a completion code beside it, whose filter holds no member."""
+    members, without the chunks that carry a member it names; None when it names no numbered one."""
     forms = {_NUMBERED_MEMBER_RE.sub(r"\1xx", member) for member in identifiers.members}
     forms -= set(identifiers.members)
-    if not forms or identifiers.system_codes:
+    if not forms:
         return None
     flt = build_filter(identifiers.model_copy(update={"members": sorted(forms)}), product, version)
     named = models.FieldCondition(key="members", match=models.MatchAny(any=identifiers.members))
@@ -297,9 +296,7 @@ def build_filter(
                 key="message_ids", match=models.MatchAny(any=identifiers.message_ids)
             )
         )
-    # Beside a completion code a name of a member's shape is as often a job, step or data set (STEP01):
-    # it ranks, and never keeps the search from the code's entry.
-    if identifiers.members and not identifiers.system_codes:
+    if identifiers.members:
         must.append(
             models.FieldCondition(key="members", match=models.MatchAny(any=identifiers.members))
         )

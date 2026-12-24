@@ -4094,3 +4094,17 @@ Nothing is removed from the extension surface.
 - The rule: [retrieval](retrieval.md#printed-forms).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 A completion code is found beside a step, job or member name
+
+- A question such as `abend S0C4 in STEP01` now gets the passages that explain the code first. Until now the search
+  looked for passages that fit the code and the name together, and the explanation of the code was often missing.
+- This replaces the sentence of 2026-12-22 that a question with a member beside a code is searched as before.
+- The other places are filled as before. `abend S0C4 after a change of IEASYSxx` gets the explanation of the code and the
+  passages on the member; the code takes at most half the places.
+- You do nothing: there is no key, and the index is not rebuilt.
+- Only a question that names a completion code beside such a name, and no message, costs one more read of Qdrant. If that
+  read fails, the answer is the one of before, and the agent's log has one warning, `code_entry_fallback`.
+- The rule: [retrieval](retrieval.md#2-prefetch-and-filters).
+
+Nothing is removed from the extension surface.
