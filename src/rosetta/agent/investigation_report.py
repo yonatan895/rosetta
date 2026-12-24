@@ -20,13 +20,13 @@ from rosetta.agent.investigation import (
     verdict_lines,
 )
 from rosetta.agent.investigation_log import shown
+from rosetta.agent.splunk_tool import SplunkObservation
 
 LINE_CHARS: Final = 400
 NOT_CHECKED_MAX: Final = 12
-# The code of a read that brought no text, as the reader is told; any other: no answer.
-_FAILED: Final[Mapping[str, texts.NotChecked]] = {
-    "not_readable": "refused", "not_found": "not_found", "denied": "not_on_list",
-}
+# What keeps a result that came whole from proving "none" or a count. It says nothing against the rows it
+# has, and the ledger states it with the read.
+_WHOLE: Final = frozenset({None, "no_proof", "late_data"})
 
 
 def _code(text: str) -> str:
@@ -59,18 +59,23 @@ def _other(state: Investigation, letter: str) -> str:
     return texts.CAUSE_LEFT.format(letter=letter, text=text)
 
 
-def _why(state: Investigation, read: Read) -> texts.NotChecked | None:
+def _why(state: Investigation, read: Read) -> str:
+    """Why a read counts as not checked, "" when it does not: in the ledger's words when it brought nothing."""
     seen = read.observation
-    if seen.has_content:
-        return "in_part" if seen.shortfall() is not None or read.number in state.shown_in_part else None
-    return _FAILED.get(seen.code or "", "no_answer")
+    if not seen.has_content:
+        return seen.failure
+    if seen.shortfall() not in _WHOLE:
+        return texts.NOT_CHECKED_BECAUSE["in_part"]
+    if isinstance(seen, SplunkObservation) and not seen.received:
+        return texts.NOT_CHECKED_BECAUSE["nothing_found"]
+    return texts.NOT_CHECKED_BECAUSE["in_part"] if read.number in state.shown_in_part else ""
 
 
 def _not_checked(state: Investigation, end: texts.End | None) -> list[str]:
     left: texts.NotChecked = "no_reads" if end == "reads_used" else "no_time" if end == "time" else "not_asked"
     named = [(read.name or read.planned.tool, why) for read in state.reads if (why := _why(state, read))]
-    named += [(name, left) for name in state.unread]
-    lines = [texts.NOT_CHECKED_NAME.format(name=shown(name), reason=texts.NOT_CHECKED_BECAUSE[why])
+    named += [(name, texts.NOT_CHECKED_BECAUSE[left]) for name in state.unread]
+    lines = [texts.NOT_CHECKED_NAME.format(name=shown(name), reason=why)
              for name, why in named[:NOT_CHECKED_MAX]]
     if len(named) > NOT_CHECKED_MAX:
         lines.append(texts.NOT_CHECKED_MORE.format(count=len(named) - NOT_CHECKED_MAX))

@@ -311,7 +311,7 @@ class ExploreObservation(SplunkObservation):
         if not self.has_content:
             why = f" {self.note}" if self.note else ""
             return (f"Splunk search {self.target}: the search gave no answer{self._when}, outcome: {self.outcome} ({self.code}): "
-                    f"{self._failure}.{why}")
+                    f"{self.failure}.{why}")
         outcome, shown_rows = self.final_outcome(omitted_chars), self.shown_rows(omitted_chars)
         count = str(shown_rows) if shown_rows == self.received else f"{shown_rows} of {self.received} received"
         cut = " Only part of the result was used." if outcome == "truncated" else ""

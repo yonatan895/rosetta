@@ -33,9 +33,11 @@ from rosetta.agent.investigation import (
     one_line,
     verdict_lines,
 )
+from rosetta.agent.investigation_report import report_text
 from rosetta.agent.investigation_texts import REASONS, VERDICT_LINES
-from rosetta.agent.live_state import ZosObservation
+from rosetta.agent.live_state import ZosJobLog, ZosJobStatus, ZosListing, ZosObservation
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, NOTES_CLOSE, data_close
+from rosetta.agent.source_result import SourceResult
 from rosetta.agent.splunk_tool import SplunkObservation, shown_target
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult
@@ -601,6 +603,47 @@ async def test_a_source_with_a_lower_limit_ends_the_round_as_used_with_the_first
                              investigation_reads=30, step0=_TEXTS[_NIGHT])
     assert len(ran.reads) == 2 and "at most 3 reads" in ran.log
     assert "Stopped after 3 of 3 reads: the reads are used." in ran.log
+
+
+_KINDS = {  # every kind of result a source module builds, so that a new one is noticed
+    ZosObservation: {"target": _NIGHT}, ZosListing: {"target": "LAB1.JCL(*)"},
+    ZosJobStatus: {"target": "JOB00042"}, ZosJobLog: {"target": "JOB00042.JESMSGLG"},
+    SplunkObservation: {"target": "failed-steps days=1", "days": 1},
+    splunk_explore.ExploreObservation: {"target": "explore form=list source=batch", "days": 0},
+    GitLabObservation: {"tool": "read_file", "target": "project=t/a file=f"},
+}
+
+
+def _kinds(base=SourceResult):
+    return [one for kind in base.__subclasses__() for one in (kind, *_kinds(kind))]
+
+
+def _not_checked(*observations):
+    """The report's lines under "Not checked", for reads of a round that found no cause."""
+    state = Investigation("q")
+    for seen in observations:
+        state.add_read(Planned(seen.tool, seen.target), seen)
+    text = report_text(state, state.finding('{"cause": "Z"}'), None, "", {})
+    return text.partition("Not checked:\n")[2].partition("\n\n")[0].splitlines()
+
+
+@pytest.mark.parametrize("kind", _kinds())
+def test_a_read_that_brought_nothing_is_not_checked_for_the_reason_the_ledger_gives(kind):
+    for code, (outcome, sentence) in kind._TEXTS.items():
+        seen = kind(**_KINDS[kind], outcome=outcome, code=code)
+        (line,) = _not_checked(seen)
+        assert line.endswith(f": {sentence}") and f"({code}): {sentence}." in seen.ledger_line()
+
+
+def test_a_search_that_ran_whole_is_never_called_a_part():
+    general = partial(splunk_explore.ExploreObservation, target="explore form=count source=batch", days=0, outcome="complete")
+    fixed = partial(SplunkObservation, target="failed-steps days=1", days=1, outcome="complete")
+    for seen in (general(note="No event matched."), fixed(), fixed(lag_s=60), fixed(counted=True)):
+        assert _not_checked(seen) == [f"- {shown_target(seen.target)}: nothing was found"]
+    for seen in (fixed(body="a", rows=1, received=1, lag_s=60), fixed(body="a", rows=1, received=1, counted=True)):
+        assert seen.shortfall() is not None and _not_checked(seen) == []
+    assert _not_checked(fixed(body="a", rows=1, received=9, outcome="truncated", code="row_cap")) == [
+        "- failed-steps days=1: only a part was read"]
 
 
 @pytest.mark.anyio

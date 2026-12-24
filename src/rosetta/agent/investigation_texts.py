@@ -15,7 +15,7 @@ from typing import Final, Literal
 type End = Literal[
     "reads_used", "time", "logon", "refused_names", "busy", "nothing_new", "unusable", "steps", "window", "source_off"
 ]
-type NotChecked = Literal["no_reads", "no_time", "not_asked", "not_on_list", "refused", "not_found", "in_part", "no_answer"]
+type NotChecked = Literal["no_reads", "no_time", "not_asked", "nothing_found", "in_part"]
 type Verdict = Literal["supported", "likely", "not_found"]
 type Reason = Literal[
     "statement_without_line", "line_against", "no_test", "other_fits", "order_unchecked", "began_after"
@@ -99,15 +99,13 @@ CAUSE_LEFT: Final = "- {letter}: {text}. Not ruled out."
 NOT_CHECKED: Final = "Not checked:"
 NOT_CHECKED_NAME: Final = "- {name}: {reason}"
 NOT_CHECKED_MORE: Final = "- and {count} more"
+# Of a read that brought no text the reason is the sentence of the ledger (`SourceResult.failure`).
 NOT_CHECKED_BECAUSE: Final[Mapping[NotChecked, str]] = MappingProxyType({
     "no_reads": "no reads left",
     "no_time": "no time left",
     "not_asked": "named in a text and not read",
-    "not_on_list": "not on the list of names Rosetta may read",
-    "refused": "not found, or it may not be read",
-    "not_found": "not found",
+    "nothing_found": "nothing was found",
     "in_part": "only a part was read",
-    "no_answer": "the source did not answer",
 })
 GO_ON: Final = 'Reply **more** to go on, with your own words if you like, for example "more, look at the volume". Any other message is an ordinary question.'
 

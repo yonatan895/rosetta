@@ -164,8 +164,8 @@ class SourceResult:
         return f", acquired_at {self.acquired_at}" if self.acquired_at else ""
 
     @property
-    def _failure(self) -> str:
-        """The fixed text of a call that brought nothing."""
+    def failure(self) -> str:
+        """The fixed text of a call that brought nothing, the ledger's words wherever it is stated."""
         return self._TEXTS.get(self.code or "", self._TEXTS["upstream_error"])[1]
 
     # What a caller that shows only the relevant part of a read needs of its source
