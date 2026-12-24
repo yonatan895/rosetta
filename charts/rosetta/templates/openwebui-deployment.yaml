@@ -341,7 +341,7 @@ spec:
             {{- end }}
             {{- if and (include "rosetta.zosReadEnabled" .) .Values.zosRead.connectors }}
             # Several z/OS systems (docs/agent.md#several-zos-systems): for a chat it shortens, the docs Pipe
-            # tells the agent which words of the messages left out can name a system.
+            # also sends the user's messages that it leaves out, for the choice of the system alone.
             - name: RAG_ZOS_SYSTEMS
               value: "true"
             {{- if include "rosetta.zosJobs" . }}

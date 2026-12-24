@@ -295,7 +295,7 @@
   },
   "LeftOut": {
    "additionalProperties": false,
-   "description": "What the docs Pipe says of the user's messages it left out of a chat that is too long, at a site with\nseveral z/OS systems (docs/agent.md#several-zos-systems): of each, oldest first, the words that can name a\nsystem, and whether that is all of them.",
+   "description": "The user's messages that the docs Pipe left out of a chat that is too long, at a site with several z/OS\nsystems (docs/agent.md#several-zos-systems): as they are, oldest first, and whether that is all of them.\nRead for the choice of the system alone: never in a prompt, a search, a record or a log.",
    "properties": {
     "complete": {
      "title": "Complete",

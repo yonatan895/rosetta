@@ -231,7 +231,7 @@ def choose(config: ZosSystems, site: SiteMap | None, groups: Collection[str], sa
     names; the one system whose site list holds a library it names; those of the user's last message that
     names any; the default; the only one open to the user. When one of the systems so named is not open to
     the user, or the site has no connector for it, there is none, and no other is read in its place. There is
-    none either when messages of which nothing is known come before any that names one."""
+    none either when `_last_named` does not know."""
     whole = _whole(config, site)
     permitted = config.permitted(groups)
     own = replace(whole, systems=tuple(one for one in whole.systems if one.name in permitted),
@@ -242,14 +242,16 @@ def choose(config: ZosSystems, site: SiteMap | None, groups: Collection[str], sa
         known = bool(names) and set(names) <= set(permitted)
         return TurnSystems(config, own, names if known else (), why if known else "unclear")
 
-    for back, text in enumerate(reversed(said)):
-        named = _named(whole, text)
-        if named:
-            return turn(named, "earlier" if back else "named")
-        if not back and text and not _typed_unknown(whole, text) and len(holding := _holding(whole, text)) == 1:
-            return turn(holding, "library")
-        if named is None:
-            return turn((), "unclear")
+    named, back = _last_named(whole, said)
+    if named and not back:
+        return turn(named, "named")
+    question = said[-1] if said else None
+    if question and not _typed_unknown(whole, question) and len(holding := _holding(whole, question)) == 1:
+        return turn(holding, "library")
+    if named is None:
+        return turn((), "unclear")
+    if named:
+        return turn(named, "earlier")
     default = whole.default()
     if default is not None and default.name in permitted:
         return turn((default,), "default")
@@ -263,13 +265,11 @@ def named_last(config: ZosSystems, site: SiteMap | None, groups: Collection[str]
     whole, permitted = _whole(config, site), config.permitted(groups)
     if not permitted:
         return ""
-    for text in reversed(said):
-        if named := _named(whole, text):
-            names = [one.name for one in named]
-            return ", ".join(names) if set(names) <= set(permitted) else NOT_CLEAR
-        if named is None:
-            return NOT_CLEAR
-    return NOTHING_NAMED
+    named, _ = _last_named(whole, said)
+    if named is None:
+        return NOT_CLEAR
+    names = [one.name for one in named]
+    return (", ".join(names) or NOTHING_NAMED) if set(names) <= set(permitted) else NOT_CLEAR
 
 
 def from_summary(stated: str | None) -> str | None:
@@ -282,10 +282,24 @@ def _whole(config: ZosSystems, site: SiteMap | None) -> SiteMap:
     return site or SiteMap(tuple(System(name) for one in config.connectors for name in one.systems), (), config.default)
 
 
+def _last_named(site: SiteMap, said: Sequence[str | None]) -> tuple[Sequence[System] | None, int]:
+    """The systems of the last message that names any, and how many messages stand after it. () when none does.
+    None when it is not known: that message is not, or it names one that the site does not have, or no message
+    names any and one has an unknown word in the place of the system (else that word is a label)."""
+    unknown = False
+    for back, text in enumerate(reversed(said)):
+        if text is None or (named := _named(site, text)) is None:
+            return None, back
+        if named:
+            return named, back
+        unknown = unknown or _typed_unknown(site, text)
+    return None if unknown else (), len(said)
+
+
 def _named(site: SiteMap, text: str | None) -> Sequence[System] | None:
-    """The systems a message names, () for none; None when it names one that the site does not have, or
+    """The systems a message names, () for none; None when it seems to name one that the site does not have, or
     when the message is not known."""
-    if text is None or _typed_unknown(site, text):
+    if text is None:
         return None
     # "SYSA.Then" is a sentence's end and the next one's begin, no name.
     spoken = _IN_NAME.sub(lambda match: " " if match[0].isupper() or match[0].islower() else match[0], text)
