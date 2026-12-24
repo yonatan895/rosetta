@@ -1412,16 +1412,20 @@ def test_a_deploy_loads_the_dashboard_and_a_failed_load_only_warns(tree):
     env = (("OO_LOADER", str(REPO / "scripts/load_dashboard.py")),
            ("OO_URL", f"http://127.0.0.1:{server.server_port}"))
     try:
-        first = _run(tree, *env, ("OPENOBSERVE_RETENTION_DAYS", "30"))
+        first = _run(tree, *env, ("OPENOBSERVE_RETENTION_DAYS", "30"), ("METRICS_ENABLED", "true"))
         assert first.returncode == 0 and '"Model performance": created' in first.stdout, first.stderr
         assert "OpenObserve keeps traces and metrics for 30 days (OPENOBSERVE_RETENTION_DAYS); older data is deleted" in first.stdout
         # A person moves it to a folder of the team, edits it and keeps a copy under another title.
         (board,) = server.boards
-        shipped = board["body"]
+        shipped = json.loads((REPO / "scripts/dashboards/model_performance.json").read_text())
+        # The panel on the feedback store's clean-up comes only where the collector reads that service.
+        purge = [panel["id"] for panel in shipped["tabs"][0]["panels"] if "rag_feedback_purge" in str(panel["queries"])]
+        assert len(purge) == 1 and purge[0] not in str(board["body"])
+        assert len(board["body"]["tabs"][0]["panels"]) == len(shipped["tabs"][0]["panels"]) - 1
         board.update(folder_id="team", hash="7", body={"edited": True})
         copy = {**board, "title": "Model performance (ours)", "dashboard_id": "copy"}
         server.boards.append(dict(copy))
-        by_hand = _run(tree, *env, script="dashboard.sh")
+        by_hand = _run(tree, *env, ("FEEDBACK_ENABLED", "true"), ("METRICS_ENABLED", "true"), script="dashboard.sh")
         assert by_hand.returncode == 0 and "updated in place" in by_hand.stdout, by_hand.stderr
         assert server.boards == [{**board, "folder_id": "team",
                                   "body": {**shipped, "dashboardId": board["dashboard_id"]}}, copy]

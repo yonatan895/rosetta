@@ -92,7 +92,7 @@ class FakeFTP:
         scripted = self.site_replies.get(cmd[5:]) if cmd.startswith("SITE ") else None
         if isinstance(scripted, Exception):
             raise scripted
-        return scripted or "200 ok"
+        return scripted or ("200 SITE command was accepted" if cmd.startswith("SITE ") else "200 ok")
 
     # No retrbinary: it would send TYPE I. Text reads go through transfercmd
     # after an explicit TYPE A (see WireFTP for the real ftplib path).
@@ -1191,6 +1191,132 @@ def test_a_log_whose_files_the_server_did_not_all_list_is_not_reported_as_absent
     fake.jes_list_by_job["JOB00123"] = [*JES_LIST_JOB00123[:5], _LIMIT]
     out = bridge.jes_spool_read(bridge.FTPSession(fake, _jes_config()), "JOB00123", ddname="JESYSMSG")
     assert out["content"][0]["text"].startswith("upstream_error:")
+
+
+# The replies of the z/OS 2.2 manual (IP User's Guide, "JES security" and the DIR examples).
+def _refused_filter(name: str, remains: str) -> tuple[str, bytes]:
+    asked = {"JESOWNER": "READER", "JESJOBNAME": "PAYROLL", "JESSTATUS": "ALL"}[name]
+    return (f"SITE {name}={asked}", f"200 User BRIDGE is not authorized to filter on {name}, "
+            f"{name} remains {remains}\r\n".encode())
+
+
+_BY_NAME = {"job_name": "PAYROLL", "owner": "READER"}
+_NO_TASKS = "250 No tasks found for JESJOBName={name}, JESSTATUS=ALL and JESOwner={owner}"
+_LIST_STARTED = "125 List started OK for JESJOBNAME={name}, JESSTATUS=ALL and JESOWNER={owner}"
+_ONE_JOB = "PAYROLL  JOB00123 {owner}   OUTPUT A        RC=0000"
+
+
+def _jobs_on_wire(args: dict, *, replies: dict[str, bytes], rows: list[str], first: str = "125 List started OK",
+                  final: str = "250 List completed successfully.") -> tuple[str, bool, list[str]]:
+    """(text, isError, commands) of one job call over a real control and data connection."""
+    tool = "jes_spool_read" if "ddname" in args else "job_status"
+    lines = "".join(f"{row}\r\n" for row in rows).encode()
+    with _MiniFTPSServer(replies=replies, text=lines, transfer_replies=(first, final)) as srv:
+        cfg = _jes_config(host="127.0.0.1", port=srv.port, timeout_s=1.0, call_timeout_s=1.0, spool_stream_max_s=0.1)
+        call = {**_READ_CALL, "params": {"name": tool, "arguments": args}}
+        result = server.handle_request(call, cfg, ftp_backend.connect_backend)["result"]
+        assert srv.connections == 1 and sum(c.startswith("PASS ") for c in srv.received_commands) == 1
+        return result["content"][0]["text"], result["isError"], list(srv.received_commands)
+
+
+@pytest.mark.parametrize(("args", "replies", "rows", "first"), [
+    (_BY_NAME, [_refused_filter("JESOWNER", "BRIDGE")], [_JES_HEAD, _ONE_JOB.format(owner="BRIDGE")],
+     _LIST_STARTED.format(name="PAYROLL", owner="BRIDGE")),
+    (_BY_NAME, [_refused_filter("JESJOBNAME", "BRIDGE*")], [_JES_HEAD], _LIST_STARTED.format(name="BRIDGE*", owner="READER")),
+    (_BY_NAME, [_refused_filter("JESSTATUS", "OUTPUT")], [_JES_HEAD],
+     _LIST_STARTED.format(name="PAYROLL", owner="READER").replace("=ALL", "=OUTPUT")),
+    # Every SITE was accepted, and the list was still made with another filter.
+    (_BY_NAME, [], [_JES_HEAD], _LIST_STARTED.format(name="PAYROLL", owner="BRIDGE")),
+    # A text nobody knows, and a list that does not name its filters.
+    (_BY_NAME, [("SITE JESOWNER=READER", b"200 JESOWNER bleibt BRIDGE\r\n")], [_JES_HEAD], "125 List started OK"),
+    (_BY_NAME, [("SITE JESOWNER=READER", b"200-Unrecognized parameter\r\n200 SITE command was accepted\r\n")], [_JES_HEAD],
+     "125 List started OK"),
+    (_BY_NAME, [_refused_filter("JESOWNER", "BRIDGE"), ("LIST", (_NO_TASKS.format(name="PAYROLL", owner="BRIDGE") + "\r\n").encode())],
+     [], ""),
+    # By its number a job outside the filters is not listed, or refused: that is not its absence.
+    ({"job_id": "JOB00123"}, [("SITE JESOWNER=*", b"200 User BRIDGE is not authorized to filter on JESOWNER\r\n")],
+     [_JES_HEAD], "125 List started OK"),
+    ({"job_id": "JOB00123"}, [("SITE JESOWNER=*", b"200 User BRIDGE is not authorized to filter on JESOWNER\r\n"),
+                              ("LIST JOB00123", b"550 JOB00123 not found\r\n")], [], ""),
+    ({"job_id": "JOB00123", "ddname": "JESMSGLG"}, [
+        ("SITE JESOWNER=*", b"200 User BRIDGE is not authorized to filter on JESOWNER\r\n"),
+        ("LIST JOB00123", b"550 JOB00123 not found\r\n")], [], ""),
+    ({"job_id": "JOB00123", "ddname": "JESMSGLG"}, [
+        ("SITE JESOWNER=*", b"200 User BRIDGE is not authorized to filter on JESOWNER\r\n")], [_JES_HEAD], "125 List started OK"),
+], ids=["owner", "name", "status", "accepted-but-other", "unknown-text", "unrecognized", "no-tasks", "id-empty", "id-550", "log-550", "log-empty"])
+def test_a_job_filter_that_was_not_set_ends_in_a_refusal_and_in_no_list(
+    args: dict, replies: list, rows: list[str], first: str, capsys,
+) -> None:
+    text, failed, _ = _jobs_on_wire(args, replies=dict(replies), rows=rows, first=first)
+    assert (text, failed) == (f"jes_unavailable: {bridge.JOB_FILTERS_MESSAGE}", True)
+    logged = capsys.readouterr().err
+    assert "mcp bridge: job filters not confirmed: JES" in logged
+    assert "BRIDGE" not in logged and "PAYROLL" not in logged
+
+
+def test_a_listed_job_that_fits_is_shown_as_part_of_a_list_whose_filter_was_not_set() -> None:
+    """The bridge's own check of name and owner proves the row; the other user's job is no part of it."""
+    name, reply = _refused_filter("JESSTATUS", "OUTPUT")
+    with _MiniFTPSServer(replies={name: reply}, text="".join(f"{row}\r\n" for row in (
+            _JES_HEAD, _ONE_JOB.format(owner="READER"), _ONE_JOB.format(owner="BRIDGE"))).encode()) as srv:
+        cfg = _jes_config(host="127.0.0.1", port=srv.port, timeout_s=1.0, call_timeout_s=1.0, spool_stream_max_s=0.1)
+        call = {**_READ_CALL, "params": {"name": "job_status", "arguments": _BY_NAME}}
+        result = server.handle_request(call, cfg, ftp_backend.connect_backend)["result"]
+    assert result["isError"] is False
+    assert result["content"][0]["text"].split("\n")[1:-1] == [
+        bridge.JOBS_FILTERS_LINE.format(names="JESSTATUS"), "PAYROLL JOB00123 OUTPUT RC=0000"]
+    assert result["structuredContent"] == {"truncated": True, "filters_not_set": 1}
+
+
+@pytest.mark.parametrize("answer", [b"550 RETR fails: NODE.OTHER.PAY.JOB. User not authorized.\r\n",
+                                    b"250 No tasks found\r\n"], ids=["550", "no-tasks"])
+@pytest.mark.parametrize("refused", [None, "JESOWNER", "JESJOBNAME", "JESSTATUS"])
+def test_refused_job_logs_count_as_refused_names_whatever_the_filters_said(refused: str | None, answer: bytes) -> None:
+    """The security product may suspend the shared user, so the fifth new job of one person is not sent."""
+    jobs = [f"JOB0012{n}" for n in range(8)]
+    replies = {f"LIST {job}": answer for job in jobs}
+    if refused:
+        replies[f"SITE {refused}={'ALL' if refused == 'JESSTATUS' else '*'}"] = _refused_filter(refused, "BRIDGE")[1]
+    with _MiniFTPSServer(replies=replies) as srv:
+        cfg = _jes_config(host="127.0.0.1", port=srv.port, timeout_s=1.0, call_timeout_s=1.0, spool_stream_max_s=0.1,
+                          jes_jobname_prefixes=(), jes_owner_prefixes=(), security_product_decides=("jobs",))
+
+        def ask(job: str) -> str:
+            call = {**_READ_CALL, "params": {"name": "jes_spool_read", "_meta": {server.CALLER_META: "a" * 64},
+                                             "arguments": {"job_id": job, "ddname": "JESMSGLG"}}}
+            return server.handle_request(call, cfg, ftp_backend.connect_backend)["result"]["content"][0]["text"]
+
+        texts = [ask(job) for job in jobs]
+        assert texts == [f"jes_unavailable: {bridge.JOB_FILTERS_MESSAGE}" if refused else REFUSED] * 4 + [HELD] * 4
+        assert [c for c in srv.received_commands if c.startswith("LIST")] == [f"LIST {job}" for job in jobs[:4]]
+
+
+@pytest.mark.parametrize(("args", "replies", "first"), [
+    # The job itself is the proof when it is asked for by its number.
+    ({"job_id": "JOB00123"}, [("SITE JESOWNER=*", b"200 User BRIDGE is not authorized to filter on JESOWNER\r\n")],
+     "125 List started OK"),
+    # The list names the filters it was made with: the ones asked for, whatever the SITE replies said.
+    (_BY_NAME, [_refused_filter("JESOWNER", "READER")], _LIST_STARTED.format(name="PAYROLL", owner="READER")),
+    (_BY_NAME, [("SITE JESOWNER=READER", b"200 Angenommen\r\n")], "125 Liste JESOWNER=READER, JESJOBNAME=PAYROLL, JESSTATUS=ALL."),
+    (_BY_NAME, [], _LIST_STARTED.format(name="PAYROLL", owner="READ")),  # a reply cut short contradicts nothing
+], ids=["id", "own-jobs", "unknown-text", "cut-short"])
+def test_a_job_is_shown_when_its_number_or_the_list_itself_proves_the_filters(args: dict, replies: list, first: str) -> None:
+    text, failed, sent = _jobs_on_wire(args, replies=dict(replies), rows=[_JES_HEAD, _ONE_JOB.format(owner="READER")], first=first)
+    assert text.split("\n")[1:-1] == ["PAYROLL JOB00123 OUTPUT RC=0000"] and failed is False
+    assert sent.count("LIST" if args is _BY_NAME else "LIST JOB00123") == 1
+
+
+@pytest.mark.parametrize("alone", [True, False], ids=["without-data-connection", "after-125"])
+@pytest.mark.parametrize(("args", "reply", "said"), [
+    (_BY_NAME, _NO_TASKS.format(name="PAYROLL", owner="READER"), "No matching jobs."),
+    (_BY_NAME, "250 Nichts zu JESJOBName=PAYROLL, JESSTATUS=ALL, JESOwner=READER", "No matching jobs."),
+    ({"job_id": "JOB00123"}, _NO_TASKS.format(name="*", owner="*"), "No matching jobs."),
+    ({"job_id": "JOB00123", "ddname": "JESMSGLG"}, _NO_TASKS.format(name="*", owner="*"), "not_found: "),
+], ids=["name", "other-words", "id", "log"])
+def test_the_reply_that_no_job_matches_is_an_empty_list(args: dict, reply: str, said: str, alone: bool) -> None:
+    command = "LIST" if args is _BY_NAME else "LIST JOB00123"
+    text, failed, _ = _jobs_on_wire(args, replies={command: f"{reply}\r\n".encode()} if alone else {}, rows=[], final=reply)
+    assert said in text and failed is said.startswith("not_found")
 
 
 def test_jes_tools_fail_closed_without_the_interface_level_2_header() -> None:
@@ -2407,8 +2533,9 @@ class _MiniFTPSServer:
                  replies: dict[str, bytes] | None = None, pass_replies: list[bytes] | None = None,
                  banner: bytes = b"220 mini-ftps ready\r\n", trickle: str | None = None,
                  pass_delay_s: float = 0.0, text: bytes | dict[str, bytes] = b"", quit_hangs: int = 0,
-                 no_final: str = "") -> None:
+                 no_final: str = "", transfer_replies: tuple[str, str] = ("125 go", "250 done")) -> None:
         self._banner = banner
+        self._first, self._final = (f"{reply}\r\n".encode() for reply in transfer_replies)  # around the data
         self._text = text  # what every RETR and LIST sends (or each by its command), over a passive data connection
         self._no_final = no_final  # the transfer command whose final reply never comes
         self._quit_hangs = quit_hangs  # so many QUITs get no answer; the connection stays open
@@ -2510,7 +2637,7 @@ class _MiniFTPSServer:
                     port = data.getsockname()[1]
                     conn.sendall(f"227 ok (127,0,0,1,{port >> 8},{port & 255})\r\n".encode())
                 elif upper.startswith(("RETR ", "LIST")):
-                    conn.sendall(b"125 go\r\n")
+                    conn.sendall(self._first)
                     peer, _ = data.accept()
                     data.close()
                     if isinstance(conn, ssl.SSLSocket):
@@ -2521,7 +2648,9 @@ class _MiniFTPSServer:
                             peer.unwrap()
                     peer.close()
                     if upper != self._no_final:
-                        conn.sendall(b"250 done\r\n")
+                        conn.sendall(self._final)
+                elif upper.startswith("SITE "):
+                    conn.sendall(b"200 SITE command was accepted\r\n")
                 else:
                     conn.sendall(b"200 Ok\r\n")
         except (OSError, ssl.SSLError):
@@ -3876,6 +4005,8 @@ def test_site_probe_passes_every_check_with_one_logon_and_read_only_verbs() -> N
         ({}, {}, "zos.jes_interface_level2", "no_level2_header"),
         ({}, {}, "zos.jes_spool_mapping", "other_dd_shape"),
         ({}, {}, "zos.jes_interface_level2", "jes_refused"),
+        ({"jes_site": {"JESOWNER=*": "200 User MRKUSRQ is not authorized to filter on JESOWNER, JESOWNER remains MRKUSRQ"}},
+         {}, "zos.jes_filters", "not_confirmed"),
         ({"data_error": ftplib.error_temp("425 MRKSITEQ cannot open data connection")}, {},
          "zos.passive_data", "data_connection_refused"),
         ({"data_error": TimeoutError("MRKHOSTQ")}, {}, "zos.passive_data",
@@ -4593,7 +4724,8 @@ def test_member_list_never_lists_a_library_not_proven_on_disk(entry, code: str) 
      "load", [NO_DATES, "ALIASX    no statistics", "IEFBR14   no statistics", _left_out(1)]),
     (["IEASYS02", "IEASYS01", "not a member name"],
      "names", [NO_DATES, "IEASYS01  no statistics", "IEASYS02  no statistics", _left_out(1)]),
-    (["something else entirely"], "unrecognized", ["No member matches.", _left_out(1)]),
+    (["something else entirely"], "unrecognized", ["No matching member is shown.", _left_out(1)]),
+    ([STATS_HEADER, STATS_ROWS[1].replace("  01.0", "   1.0")], "statistics", ["No matching member is shown.", _left_out(1)]),
     ([STATS_HEADER], "statistics", ["No member matches."]),
 ])
 def test_member_list_other_directory_forms_give_names_only_and_say_so(rows: list, form: str, body: list) -> None:
@@ -4675,7 +4807,7 @@ def test_member_list_cuts_at_the_byte_cap_at_a_row_end() -> None:
 _ROW_LINE_RE = re.compile(
     r"^[A-Z#$@][A-Z0-9#$@]{0,7} +(changed \d{4}/\d{2}/\d{2} \d{2}:\d{2}  lines \d+|no statistics)$")
 _FIXED_LINE_RE = re.compile(
-    r"^(Newest changed first; .*|No member in this list .*|No member matches\.|"
+    r"^(Newest changed first; .*|No member in this list .*|No member matches\.|No matching member is shown\.|"
     r"Directory lines left out because they could not be read as members: \d+\.|"
     r"Members not shown: \d+\. .*|The bridge stopped reading .*)$")
 

@@ -28,6 +28,15 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+    {{- if include "rosetta.feedbackCollected" . }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app: rag-feedback
+      ports:
+        - protocol: TCP
+          port: 8080
+    {{- end }}
     - to:
         - namespaceSelector:
             matchExpressions:

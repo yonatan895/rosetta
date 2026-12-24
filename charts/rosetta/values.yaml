@@ -42,7 +42,7 @@ images:
     repository: openobserve/openobserve
     tag: v1.2.0
     pullPolicy: IfNotPresent
-  # Scrapes the agent /metrics and forwards to OpenObserve.
+  # Scrapes /metrics of the agent and the feedback service and forwards to OpenObserve.
   otelcol:
     repository: otel/opentelemetry-collector-contrib
     tag: 0.160.0

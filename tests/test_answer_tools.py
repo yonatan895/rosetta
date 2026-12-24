@@ -4538,7 +4538,10 @@ def test_a_listing_brings_text_only_with_a_member_row():
     assert unread.brought_text() is False and (unread.outcome, unread.shortfall()) == ("complete", "held_back")
     assert unread.ledger_line().endswith(
         "with a changed date: 0). Some directory lines could not be read, so members may be missing.")
-    assert _listing_from_bridge((), stopped=True, lines_read=9).brought_text() is False
+    cut = _listing_from_bridge((), stopped=True, lines_read=9)
+    assert cut.brought_text() is False
+    assert all(bridge.LISTING_NONE_SHOWN_LINE in part.body and bridge.LISTING_EMPTY_LINE not in part.body
+               for part in (unread, cut))
     one = _listing_from_bridge((MemberRow("IEASYS03", "2026/12/01 10:15", 120),), left_out=2, lines_read=3)
     assert one.brought_text() is True and one.shown_rows() == 1
     assert one.prompt_block(80)[1] == 0 < one.prompt_block(60)[1]   # the closing line goes only with a row
@@ -4633,6 +4636,7 @@ _ADDED_TEXT = {
     ("rosetta.mcp.bridge", "LISTING_ORDER_LINE"): "member_list: not a member row",
     ("rosetta.mcp.bridge", "LISTING_NO_DATES_LINE"): "member_list: not a member row",
     ("rosetta.mcp.bridge", "LISTING_EMPTY_LINE"): "member_list: not a member row",
+    ("rosetta.mcp.bridge", "LISTING_NONE_SHOWN_LINE"): "member_list: not a member row",
     ("rosetta.mcp.bridge", "LISTING_LEFT_OUT_LINE"): "member_list: not a member row",
     ("rosetta.mcp.bridge", "LISTING_NOT_SHOWN_LINE"): "member_list: not a member row",
     ("rosetta.mcp.bridge", "LISTING_LINE_CAP_LINE"): "member_list: not a member row",
@@ -4641,6 +4645,7 @@ _ADDED_TEXT = {
     ("rosetta.agent.live_state", "DATASETS_NOT_SHOWN_LINE"): "dataset_list: not a row",
     ("rosetta.mcp.bridge", "JOBS_OTHER_KINDS_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_LEFT_OUT_LINE"): "job_status only: a finding of the list, as no match is",
+    ("rosetta.mcp.bridge", "JOBS_FILTERS_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_SERVER_LIMIT_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.agent.live_state", "TRUNCATION_SUFFIX"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "OBS_BEGIN_PREFIX"): "the bridge's, pinned equal",

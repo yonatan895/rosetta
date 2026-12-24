@@ -531,8 +531,7 @@ retention: [observability](observability.md#data-tiers).
   `rag_feedback_purge_last_success_timestamp_seconds` (set only on `truncated`;
   0 until the first success) and `rag_feedback_purged_rows_total{kind="answers|ratings"}`,
   from the service's own registry: no request- or content-derived labels.
-  The two suggested platform-owned alerts, which stay quiet after a restart:
-  [purge metrics](observability.md#purge-alerts).
+  Suggested platform-owned alerts: [purge alerts](observability.md#purge-alerts).
   Single replica, single uvicorn worker only (one SQLite writer, one
   scheduler, one per-process registry). The service entry point is
   `python -m uvicorn --factory rosetta.feedback.service:app_from_env`;
@@ -598,7 +597,7 @@ retention: [observability](observability.md#data-tiers).
   class, ratings, failed turns by error code, reads by source and outcome with their times, and the `request_id`s of the
   bad ratings; a read's target is never read.
   Deployment (the single-replica StatefulSet `rag-feedback`, the kept claim
-  `rag-feedback-data`, the operator Secret and the agent-only NetworkPolicy,
+  `rag-feedback-data`, the operator Secret and its own NetworkPolicy,
   default off) is in the chart: [deploy.md](deploy.md#feedback-service).
 
 ## 2. Error contract
@@ -4616,7 +4615,14 @@ trap queries stay on the manuals path.
   log whose DD is missing from a file list the server cut is `upstream_error`,
   not `not_found`. Both JES tools require the JESINTERFACELEVEL=2
   `LIST` header and otherwise fail closed with `jes_unavailable` before any
-  `RETR`.
+  `RETR`. <a id="zos-job-filters"></a>The filters (proposed 2026-12-24): z/OS answers a `SITE JESOWNER`,
+  `JESJOBNAME` or `JESSTATUS` that its security product refuses with code 200 and keeps the old
+  filter. A filter counts as set when the whole reply is `200 SITE command was accepted`, or when
+  the reply to `LIST` names all three as asked (`JESOWNER=`, `JESJOBNAME=`, `JESSTATUS=`); one that names
+  another value takes it back. A listed job that fits the request is shown in any case; a list by name and owner then has a
+  line that names the filters, and `truncated` with `filters_not_set`. With no such job the call is `jes_unavailable`, with a
+  message of its own, and never "not found". A job log refused then still counts as one refused name. `250 No tasks found`, or
+  a 250 that names the three filters, with no line listed is "No matching jobs.", also when it is the only reply.
 - **Member listing and data set attributes (proposed amendment of ADR-0012
   D2, ADR-0003 decision 2 and ADR-0017 D3, pending the maintainer; off):**
   `member_list` is registered only when `MCP_ENABLED_TOOLS` names it

@@ -4128,7 +4128,7 @@ Nothing is removed from the extension surface.
   removes them and writes `parse_leftovers_removed` with their number to the Job log; it never touches those of an ingest that
   is running. You do nothing, and no new ingest is needed for it.
 - **The alert for the feedback purge.** The one suggested in two documents fired after every restart of the feedback service. If you
-  copied it, replace it with the two in [purge metrics](observability.md#purge-alerts).
+  copied it, replace it with the three in [purge alerts](observability.md#purge-alerts).
 - **A disposal and a deploy no longer run at the same time.** `generations.sh dispose` and `dispose-snapshots` with `--execute` now
   take the [change lock](deploy.md#change-lock) that deploy and ingest use: the second one stops with `E_CHANGE_RUNNING` and changes
   nothing. The login needs get, create and delete on ConfigMaps, as for a deploy. After a disposal that was killed outright,
@@ -4151,6 +4151,39 @@ Nothing is removed from the extension surface.
   also for "Write a ...", and with it the script check.
 - To see it: ask "JCL to copy a data set". It is now handled as "Write JCL to copy a data set" is.
 - The rule: [agent](agent.md#script-wanted).
+
+## 2026-12-24 The dashboard shows whether saved questions and answers are still deleted
+
+- **Who this is for:** sites with `FEEDBACK_ENABLED=true`, `METRICS_ENABLED=true` and the bundled OpenObserve. For all others nothing changes, except that with
+  metrics on, the line about the feedback service in `airgap:validate` and `airgap:deploy` now also names platform monitoring, which could reach it before too.
+- The feedback service deletes saved questions and answers when their time is over. Until now a site that has only the bundled
+  OpenObserve was not told when that stopped working. The collector now reads the service's own counts, and the dashboard "Model performance" has one
+  more panel at the end, "Clean-up of saved questions and answers: hours since it last worked". Up to about 25 is normal. Above 48,
+  old ones may still be stored: see `oc -n "$NAMESPACE" logs statefulset/rag-feedback`.
+- You do nothing, and there is no key. The deploy replaces the collector pod once. That pod now mounts the token of `FEEDBACK_SECRET`, and the
+  policy `rag-feedback-ingress` admits it on port 8080 ([network](deploy.md#feedback-service)).
+- OpenObserve cannot send an alert. A site with platform monitoring can set up
+  [three rules](observability.md#display-and-analysis) there; the panel's own query does not work on it. The rules do not find a
+  clean-up that keeps failing while the pod restarts more often than every two hours: only the panel shows that.
+- To go back, deploy the earlier release.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 A z/OS job is not called absent when the search for it was refused (proposed 2026-12-24)
+
+For sites with `job_status` or `jes_spool_read` in `ZOS_READ_ENABLED_TOOLS`, and for `member_list`. No key is added.
+
+- **Refused filters.** When the read-only z/OS user may not search by owner, job name or status, z/OS keeps its old filter and
+  still answers with the code for success. Rosetta then searched only that user's own jobs and could answer "No matching jobs."
+  about a job that exists. Jobs that z/OS lists and that fit the question are now shown, under the line "This list may be
+  incomplete, because z/OS did not confirm the filter: JESOWNER.". With no such job the question ends as `jes_unavailable`; in the
+  chat, "the z/OS JES interface is unavailable". A job asked for by its number is still found where the user may see it. The
+  bridge's log has the line `mcp bridge: job filters not confirmed: JESOWNER`, with the names of the filters.
+- **No job matches.** When z/OS says so, the answer is "No matching jobs.". It was a failure or a timeout before.
+- **Member lists.** When lines of a library's directory could not be read and no member can be shown, the list says "No matching
+  member is shown." and how many lines were left out. It said "No member matches." before.
+- To see it: run the site probe with `--job-id`. Its new line `zos.jes_filters` reads `fail` when the user may not search; the
+  z/OS team decides whether it should ([deploy](deploy.md#tool-research-job-tools)).
 
 Nothing is removed from the extension surface.
 

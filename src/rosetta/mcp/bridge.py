@@ -44,6 +44,7 @@ from rosetta.mcp.backend import (
     DatasetRow,
     DirectoryBackend,
     JesUnavailable,
+    JobFiltersNotSet,
     JobRecord,
     LogonFailed,
     MemberListing,
@@ -151,6 +152,9 @@ NOT_IN_CODE_PAGE_MESSAGE = (
     "a text to look for has characters that the bridge's code page does not hold; nothing was looked through")
 NOT_TEXT_MESSAGE = "z/OS data set is not text (undefined record format); it was not read"
 NOT_ONLINE_MESSAGE = "z/OS data set is not confirmed on disk; it was not read or recalled"
+JOB_FILTERS_MESSAGE = (  # with `jes_unavailable` (proposed 2026-12-24)
+    "the z/OS server did not confirm the job filters (owner, name, status) of this request, "
+    "so it is not known whether the job exists")
 
 # Closed forms of a data set's attributes (the record formats SITE RECFM documents, and the
 # organisations the DIR listing documents); any other value is reported as "unknown".
@@ -171,6 +175,8 @@ LISTING_NO_DATES_LINE = (
     "Members are listed by name."
 )
 LISTING_EMPTY_LINE = "No member matches."
+# Instead of it when lines could not be read or the reading stopped (proposed 2026-12-24).
+LISTING_NONE_SHOWN_LINE = "No matching member is shown."
 LISTING_LEFT_OUT_LINE = "Directory lines left out because they could not be read as members: {n}."
 LISTING_NOT_SHOWN_LINE = "Members not shown: {n}. A longer prefix narrows the list."
 LISTING_LINE_CAP_LINE = (
@@ -203,6 +209,8 @@ JOBS_LEFT_OUT_LINE = "Lines left out because they could not be read as jobs: {n}
 JOBS_SERVER_LIMIT_LINE = (
     "The z/OS server stopped this list at its own limit, so jobs may be missing."
 )
+# (proposed 2026-12-24)
+JOBS_FILTERS_LINE = "This list may be incomplete, because z/OS did not confirm the filter: {names}."
 COMPLETION_AS_LISTED = "completion as listed: "
 CLASS_OR_COMPLETION_AS_LISTED = "class or completion as listed: "
 
@@ -1270,11 +1278,23 @@ def _tool_result(
     return {"content": [{"type": "text", "text": screened}], "isError": False}
 
 
+class ToolError(dict[str, Any]):
+    """An error result. Its attributes stay in the bridge: the code, and whether the source refused the
+    name (`ZosBackendError.name_refused`), which `send_unlisted` counts."""
+
+    def __init__(self, code: ErrorCode, message: str, *, name_refused: bool = False) -> None:
+        super().__init__(content=[{"type": "text", "text": f"{code}: {message}"}], isError=True)
+        self.code = code
+        self.name_refused = name_refused
+
+
 def _tool_error(code: ErrorCode, message: str) -> dict[str, Any]:
-    return {
-        "content": [{"type": "text", "text": f"{code}: {message}"}],
-        "isError": True,
-    }
+    return ToolError(code, message)
+
+
+def _failure(exc: Exception) -> dict[str, Any]:
+    """The error result of a call that failed at the source."""
+    return ToolError(*_classify_error(exc), name_refused=isinstance(exc, ZosBackendError) and exc.name_refused)
 
 
 def _classify_error(exc: Exception) -> tuple[ErrorCode, str]:
@@ -1291,6 +1311,8 @@ def _classify_error(exc: Exception) -> tuple[ErrorCode, str]:
         return TLS_ERROR, "FTPS server verification failed"
     if isinstance(exc, (Timeout, TimeoutError)):
         return TIMEOUT, "FTP operation timed out"
+    if isinstance(exc, JobFiltersNotSet):
+        return JES_UNAVAILABLE, JOB_FILTERS_MESSAGE
     if isinstance(exc, JesUnavailable):
         return JES_UNAVAILABLE, "JES FTP interface refused the command"
     if isinstance(exc, SourceNotFound):
@@ -1521,10 +1543,12 @@ def send_unlisted(
     try:
         result = call()
         read = not result["isError"]
-        refused = not read and result["content"][0]["text"].startswith(f"{NOT_FOUND}:")
+        refused = isinstance(result, ToolError) and result.name_refused
     finally:
         config.refused_names.settle(name, charge, refused=refused, read=read)
-    return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE) if refused else result
+    if isinstance(result, ToolError) and result.code == NOT_FOUND:
+        return _tool_error(NOT_READABLE, NOT_READABLE_MESSAGE)
+    return result
 
 
 def dataset_read(
@@ -1570,8 +1594,7 @@ def dataset_read(
             result["structuredContent"] = {"attributes": attributes}
         return result
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
-        code, message = _classify_error(exc)
-        return _tool_error(code, message)
+        return _failure(exc)
 
 
 def entry_for_read(
@@ -1713,7 +1736,7 @@ def _render_member_list(
     undated = sorted((row for row in kept if row.changed is None), key=lambda row: row.name)
     ordered = [*dated, *undated]
     if not ordered:
-        head = [LISTING_EMPTY_LINE]
+        head = [LISTING_NONE_SHOWN_LINE if left_out or listing.stopped else LISTING_EMPTY_LINE]
     elif dated:
         head = [LISTING_ORDER_LINE]
     else:
@@ -1769,8 +1792,7 @@ def member_list(
         listing = directory.list_members(clean_library, clean_prefix)
         return _render_member_list(listing, clean_library, clean_prefix, config.max_bytes)
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
-        code, message = _classify_error(exc)
-        return _tool_error(code, message)
+        return _failure(exc)
 
 
 def _permitted_dataset(config: FTPConfig, name: str) -> bool:
@@ -1848,8 +1870,7 @@ def dataset_list(directory: DirectoryBackend, config: FTPConfig, pattern: str) -
         clean = _check_dataset_list_policy(config, pattern)
         return _render_dataset_list(directory.list_datasets(clean), config, clean)
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
-        code, message = _classify_error(exc)
-        return _tool_error(code, message)
+        return _failure(exc)
 
 
 def uss_read(
@@ -1873,8 +1894,7 @@ def uss_read(
         text = raw.decode(cfg.encoding, errors="replace")
         return _tool_result(text, truncated, frame_tool="uss_read", frame_target=clean)
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
-        code, message = _classify_error(exc)
-        return _tool_error(code, message)
+        return _failure(exc)
 
 
 def job_status(
@@ -1948,6 +1968,10 @@ def job_status(
         )
         if matched_any_target and not allowed_any:
             return _tool_error(DENIED, "requested z/OS target is not permitted")
+        # A row that fits was listed, so the job is there. Only that there is none, or no other, is open.
+        if listing.filters_not_set and not matched_any_target:
+            raise JobFiltersNotSet("the job filters were not confirmed")
+        filters_not_set = () if clean_id else listing.filters_not_set
         target_label = clean_id or f"{clean_name}/{clean_owner}"
         # Counts only. `truncated` tells the agent that this list proves no absence.
         left_out = {
@@ -1956,10 +1980,12 @@ def job_status(
                 ("other_kinds", other_kinds),
                 ("unread_lines", listing.unread_lines),
                 ("server_limit", listing.server_limit),
+                ("filters_not_set", len(filters_not_set)),
             )
             if value
         }
         notes = [
+            *([JOBS_FILTERS_LINE.format(names=", ".join(filters_not_set))] if filters_not_set else []),
             *([JOBS_SERVER_LIMIT_LINE] if listing.server_limit else []),
             *([JOBS_LEFT_OUT_LINE.format(n=listing.unread_lines)] if listing.unread_lines else []),
             *([JOBS_OTHER_KINDS_LINE.format(n=other_kinds)] if other_kinds else []),
@@ -1976,8 +2002,7 @@ def job_status(
         }
         return {**result, "structuredContent": facts} if facts else result
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
-        code, message = _classify_error(exc)
-        return _tool_error(code, message)
+        return _failure(exc)
 
 
 def jes_spool_read(
@@ -2006,7 +2031,7 @@ def jes_spool_read(
         detail = backend.describe_job(jid)
         listed_id = detail.job.job_id.upper()
         if not same_batch_job(listed_id, jid):
-            return _tool_error(NOT_FOUND, "no such dataset, member, path, job, or spool file")
+            raise SourceNotFound("another job was listed")
         if not _matches_jes_prefixes(cfg, detail.job.name, detail.job.owner):
             return _tool_error(DENIED, "requested z/OS target is not permitted")
         if not detail.spool_files:
@@ -2022,14 +2047,14 @@ def jes_spool_read(
             if not of_dd:
                 if detail.server_limit:  # the file may be one the server did not list
                     raise UpstreamError("the job's files were not all listed")
-                return _tool_error(NOT_FOUND, "no such dataset, member, path, job, or spool file")
+                raise SourceNotFound("the job has no such file")
             sid_num = min(of_dd)
             sid = str(sid_num)
         else:
             assert sid is not None  # exactly one of the two, checked above
             sid_num = int(sid)
         if sid_num not in spool_dds:
-            return _tool_error(NOT_FOUND, "no such dataset, member, path, job, or spool file")
+            raise SourceNotFound("the job has no such file")
         ddname, byte_count = spool_dds[sid_num]
         if ddname not in ALLOWED_JES_DDS:
             return _tool_error(DENIED, "requested z/OS target is not permitted")
@@ -2064,8 +2089,7 @@ def jes_spool_read(
             "isError": False,
         }
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
-        code, message = _classify_error(exc)
-        return _tool_error(code, message)
+        return _failure(exc)
 
 
 # Lazy compatibility exports for callers accessing FTP-specific helpers on `bridge`.
@@ -2115,6 +2139,7 @@ __all__ = [
     "LISTING_EMPTY_LINE",
     "LISTING_LEFT_OUT_LINE",
     "LISTING_LINE_CAP_LINE",
+    "LISTING_NONE_SHOWN_LINE",
     "LISTING_NOT_SHOWN_LINE",
     "LISTING_NO_DATES_LINE",
     "LISTING_ORDER_LINE",
