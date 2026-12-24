@@ -257,7 +257,7 @@
 #   #   its default), so on most lines a higher value alone changes nothing. Every byte is read from
 #   #   z/OS each time.
 #   # When reached: Of a longer log only the start is shown, and the answer says so.
-#   # Moves with: Nothing.
+#   # Moves with: `ZOWE_MCP_TIMEOUT_S`: the bridge reads for a part of that time.
 #   max_log_scan_bytes: 16777216
 #   # Bytes of one z/OS member, data set or job log that is read.
 #   # Range: 65536 to 950000. The agent takes at most 1000000 bytes with the frame around the text.

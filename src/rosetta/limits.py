@@ -444,6 +444,7 @@ LIMITS: tuple[Limit, ...] = (
         ("The bridge reads for a part of ZOWE_MCP_TIMEOUT_S (8 seconds at its default), so on most lines a higher "
          "value alone changes nothing. Every byte is read from z/OS each time."),
         needs=_ZOS,
+        moves_with="`ZOWE_MCP_TIMEOUT_S`: the bridge reads for a part of that time.",
         measured=True,
     ),
     Limit(

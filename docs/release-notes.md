@@ -3520,7 +3520,7 @@ and often returned it unchanged.
 Two more changes need no key:
 
 - After an answer or a message with a script or program, "fix it", "line 120 gives ASMA044E", "still the same error" or "add error
-  handling" now gets the coding instructions and the higher reasoning effort, as "fix the script" did
+  handling" now gets the coding instructions and the reasoning effort for code, as "fix the script" did
   ([code follow-ups](agent.md#code-follow-ups)). A question about something else does not, and an operator command or a single
   statement in an answer is no program. Hebrew messages are read this way only
   with `QUERY_HEBREW_MARKERS_ENABLED=true`. `ANSWER_CODING_MODE_ENABLED=false` turns it off with the rest of coding mode.
