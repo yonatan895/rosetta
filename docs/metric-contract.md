@@ -40,7 +40,8 @@ Label vocabularies (bounded by construction; anything else never becomes a label
 - `settings_digest`: the running configuration's digest
   ([settings digest](agent.md#settings-digest)). One series for each served model of an agent process, fixed for its
   life, and never a label of another series, so request cardinality is unchanged. Join it to a
-  request series by `instance` (query M7). It is not in the capture above: the series and its
+  request series by `instance` (query M7); the bundled OpenObserve stores that label as
+  `service_instance_id`, one value for each agent pod. It is not in the capture above: the series and its
   exposition are pinned by `tests/test_metrics.py`, and M7 has not run on an engine. Do not
   join ratings this way: a rating is counted by the pod that receives it, which may run a later
   configuration than the one that answered. The feedback report splits ratings correctly.

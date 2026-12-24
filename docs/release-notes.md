@@ -3930,3 +3930,19 @@ Nothing is removed from the extension surface.
   OpenObserve, after the agent.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 Metrics of every agent pod
+
+- With `METRICS_ENABLED=true` and the bundled OpenObserve, the collector now scrapes every agent pod. Until now it reached one
+  of them at random every 15 s and stored all of them as one series, so rates were wrong and metrics came and went.
+- You do nothing, and there is no key. The deploy adds one Service, `rag-agent-pods` (no address of its own, for the collector
+  only), and replaces the collector pod once. If the namespace has a quota for Services, it needs room for one more.
+- The collector still has no right on the Kubernetes API.
+- **Your own queries and dashboards on `rag_*` metrics:** each pod is a series of its own, `service_instance_id="<pod address>:8080"`.
+  Sum over it: `sum by (outcome) (rate(rag_requests_total[5m]))`. Older data is stored as `rag-agent:8080`; do not compare across the upgrade.
+  The dashboard "Model performance" reads traces and does not change.
+- Metrics take more space: with three agent pods 0.2 to 0.8 GB for 14 days, where one series set took 0.04 to 0.2 GB
+  ([headroom](deploy.md#trace-backend)).
+- To go back, deploy the earlier release; it removes the Service and replaces the collector pod.
+
+Nothing is removed from the extension surface.

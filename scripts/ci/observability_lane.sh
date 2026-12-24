@@ -19,16 +19,17 @@ _cphase="$(kubectl -n "$NS" get pods -l app=otelcol -o 'jsonpath={.items[*].stat
 [ "$_cphase" = "Running" ] || { echo "otelcol pod phase: '$_cphase'" >&2; exit 1; }
 echo "admission: openobserve and collector running under PSA restricted"
 
-# The collector scrapes one agent pod at a time, through the Service, and OpenObserve drops a series that the
-# next scrape does not hold. A pod has the request metric only after its first request.
+# The collector must scrape every agent pod. A pod has the request metric only after its first request.
 for _pod in $(kubectl -n "$NS" get pods -l app=rag-agent --field-selector=status.phase=Running -o name); do
     kubectl -n "$NS" exec "$_pod" -- python3 /app/scripts/smoke_search.py \
         --url http://localhost:8080 --query "IEA500I operator message" --expect "IEA500I"
 done
 
+_pod_ips="$(kubectl -n "$NS" get pods -l app=rag-agent --field-selector=status.phase=Running -o 'jsonpath={.items[*].status.podIP}')"
+
 _canary_a="canary-query-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
 _canary_b="canary-header-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
-kubectl -n "$NS" exec -i deploy/rag-agent -- python3 - "$_canary_a" "$_canary_b" < "$SCRIPT_DIR/observability_checks.py"
+kubectl -n "$NS" exec -i deploy/rag-agent -- python3 - "$_pod_ips" "$_canary_a" "$_canary_b" < "$SCRIPT_DIR/observability_checks.py"
 
 # The backend and collector logs must carry no canary either.
 _log_hits=0

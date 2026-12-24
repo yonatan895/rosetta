@@ -46,6 +46,7 @@ ALLOWED = {
     ('apps/v1', 'Deployment', 'otelcol'),
     ('v1', 'ConfigMap', 'otelcol-config'),
     ('networking.k8s.io/v1', 'NetworkPolicy', 'otelcol-egress'),
+    ('v1', 'Service', 'rag-agent-pods'),
     # Answer-feedback service (ADR-0005). None is a disabled-cleanup entry; the claim
     # (helm.sh/resource-policy: keep) is never deleted by any deploy path.
     ('apps/v1', 'StatefulSet', 'rag-feedback'),

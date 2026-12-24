@@ -101,6 +101,37 @@ http://openobserve:5080/api/default
 {{- if $enabled -}}true{{- end -}}
 {{- end -}}
 
+{{/* The collector's configuration; its pod carries the checksum, since the collector reads it only at start.
+Every agent pod is a target of its own: one DNS answer of Service rag-agent-pods holds them all, so the
+collector needs no right on the Kubernetes API. */}}
+{{- define "rosetta.otelcolConfig" -}}
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: rag-agent
+          scrape_interval: 15s
+          metrics_path: /metrics
+          dns_sd_configs:
+            - names: [rag-agent-pods]
+              type: A
+              port: 8080
+              refresh_interval: 15s
+exporters:
+  otlp_http:
+    endpoint: http://openobserve:5080/api/default
+    headers:
+      Authorization: "${env:O2_AUTH}"
+service:
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    metrics:
+      receivers: [prometheus]
+      exporters: [otlp_http]
+{{- end -}}
+
 {{- define "rosetta.serviceMonitorEnabled" -}}
 {{- $enabled := .Values.metrics.enabled -}}
 {{- if kindIs "bool" .Values.metrics.serviceMonitor.enabled -}}

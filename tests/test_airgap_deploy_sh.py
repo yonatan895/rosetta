@@ -1927,12 +1927,13 @@ def _route_list(tree, *routes):
 
 @pytest.mark.parametrize(("backend", "port", "route_on"), [
     ("rag-agent", "http", False),
+    ("rag-agent-pods", "8080", False),
     ("qdrant", "6333", False), ("qdrant-headless", "6333", False),
     # The content store is a protected Service whether or not it is enabled.
     ("rag-feedback", "8080", False), ("rag-feedback", "8080", True),
     # The console front end is a protected Service too.
     ("rag-openwebui", "https", True), ("rag-openwebui", "https", False),
-], ids=["agent", "qdrant", "qdrant-headless",
+], ids=["agent", "agent-pods", "qdrant", "qdrant-headless",
         "feedback-off", "feedback-on", "openwebui-route-on", "openwebui-route-off"])
 def test_other_routes_to_a_protected_service_refuse_before_any_mutation(tree, backend, port, route_on):
     routes = _route_list(tree, _route("shortcut", to=backend, port=port))

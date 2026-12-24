@@ -1662,7 +1662,7 @@ check_route_exposure() {
     else
         _route_owui="--openwebui=disabled"
     fi
-    _route_out=$(printf '%s' "$_route_json" | python3 -I scripts/airgap/check_route_exposure.py "$_route_owui" inventory "$NAMESPACE" "$QDRANT_RELEASE" "${QDRANT_RELEASE}-headless" rag-feedback) || exit 1
+    _route_out=$(printf '%s' "$_route_json" | python3 -I scripts/airgap/check_route_exposure.py "$_route_owui" inventory "$NAMESPACE" "$QDRANT_RELEASE" "${QDRANT_RELEASE}-headless" rag-feedback rag-agent-pods) || exit 1
     case "$_route_out" in
         *owned-route-present*) OWNED_ROUTE_PRESENT=1 ;;
     esac
