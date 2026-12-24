@@ -1,8 +1,8 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """An investigation on the answer path: a second stage beside tool research (ADR-0017, proposed
 amendment of 2026-12-24). Only with INVESTIGATION_READS above 0, for a tool-research turn whose message
-starts with one of `investigation_texts.START_WORDS`, or of MORE_WORDS under an answer that opens with
-a log.
+starts with one of `investigation_texts.START_WORDS`, or is one of MORE_WORDS, alone or with a colon and
+the user's own words, under an answer that opens with a log.
 
 One loop of fixed shape: a planning call, its notes and causes, up to three reads one after another,
 until the model has nothing left to ask or an end in `investigation_texts.ENDS`; then one call for the
@@ -127,7 +127,7 @@ _STOPS: Final[Mapping[texts.End, ToolStopReason]] = MappingProxyType({
     "reads_used": "source_call_limit", "time": "stage_budget", "steps": "step_limit",
     "unusable": "malformed_reply", "window": "prompt_budget"})
 
-_WORDS: Final = re.compile(r"\s*([^\W\d_]+)(?![\w-])[\s:,.!-]*(.*)", re.DOTALL)
+_WORDS: Final = re.compile(r"\s*([^\W\d_]+)(?![\w-])([\s:,.!-]*)(.*)", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -147,10 +147,10 @@ def start_of(messages: Sequence[ChatMessage], before: Sequence[ChatMessage]) -> 
     found = _WORDS.fullmatch(messages[-1].content) if messages else None
     if found is None:
         return None
-    word, rest = found[1].casefold(), found[2].strip()
+    word, mark, rest = found[1].casefold(), found[2].strip(), found[3].strip()
     if word in texts.START_WORDS and rest:
         state, asked, wishes = Investigation(rest), rest, ""
-    elif word in texts.MORE_WORDS and len(before) > 1 and before[-2].role == "assistant":
+    elif word in texts.MORE_WORDS and (not rest or mark.startswith(":")) and len(before) > 1 and before[-2].role == "assistant":
         earlier = log_text.read_log(before[-2].content)
         if earlier is None:
             return None

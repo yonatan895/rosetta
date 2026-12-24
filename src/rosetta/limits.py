@@ -292,7 +292,7 @@ LIMITS: tuple[Limit, ...] = (
         _own("plan.excerpt_chars", "agent"),
         ("src/rosetta/agent/answer_tools.py:PLAN_EXCERPT_CHARS",),
         "Characters of each manual excerpt that the model sees while it chooses the next read.",
-        "Nothing is shown. A name that stands later in an excerpt is not followed.",
+        "Nothing is shown. The model sees only a part of a longer excerpt, so it can miss a name in the rest.",
         ("An excerpt is seldom longer than 8000 characters. Every planning call reads all of it again, so each "
          "step becomes slower."),
         "plan.excerpts multiplies it; LLM_MAX_MODEL_LEN.",
@@ -303,7 +303,7 @@ LIMITS: tuple[Limit, ...] = (
         _own("plan.excerpts", "agent"),
         ("src/rosetta/agent/answer_tools.py:PLAN_MAX_EXCERPTS",),
         "Manual excerpts that the model sees while it chooses the next read.",
-        "Nothing is shown. The further excerpts are used for the answer only.",
+        "Nothing is shown. The model chooses without the further excerpts; the answer can still use them.",
         ("64 excerpts of 1000 characters are about 18000 tokens, and every planning call reads all of them again, "
          "so each step becomes slower."),
         "ANSWER_HIT_LIMIT: there are no more excerpts than it gives. plan.excerpt_chars multiplies it.",
@@ -314,8 +314,8 @@ LIMITS: tuple[Limit, ...] = (
         _own("reads.planner_chars", "agent"),
         ("src/rosetta/agent/answer_tools.py:PLAN_OBSERVATION_CHARS",),
         "Characters of each live read that the model sees while it chooses the next read.",
-        ("Nothing is shown. The model chooses from the start of a long result, so it does not follow a name "
-         "further down. The answer has its own, larger share of the result."),
+        ("Nothing is shown. The model sees only a part of a longer result, so it can miss a name in the rest. How much "
+         "of the result the answer uses is a limit of its own, reads.window_share."),
         ("With 12 reads 60000 characters each are about 200000 tokens. Every planning call reads all of it again, "
          "so each step becomes slower."),
         ("TOOL_RESEARCH_LISTING_ROWS: a member list is cut to the smaller of the two, at about 60 characters a "
@@ -327,7 +327,7 @@ LIMITS: tuple[Limit, ...] = (
         _own("reads.window_share", "agent"),
         ("src/rosetta/agent/live_state.py:ZOS_WINDOW_SHARE",),
         "Part of the model's free window that all live reads of one answer share.",
-        "\"Only part of the text was used\". The first read is served first.",
+        "The answer says of a read that only part of it was used, or that it was left out for space.",
         ("A long question may take half of the window, so above 0.6 nothing is left for the manuals. Raise it for "
          "deep reads of members, not for ordinary questions."),
         "LLM_MAX_MODEL_LEN. It bounds zos.max_read_bytes, gitlab.max_read_bytes and splunk.max_result_bytes.",
@@ -364,7 +364,8 @@ LIMITS: tuple[Limit, ...] = (
         _own("search.message_identifiers", "agent"),
         ("src/rosetta/agent/user_message.py:MAX_DERIVED_IDENTIFIERS",),
         "Message ids, abend codes and member names of a pasted log that are searched in the manuals.",
-        "Nothing is shown. The names after the first twelve, by kind, are not searched.",
+        ("Nothing is shown. Names beyond this number are not searched. Message ids are taken first, then abend codes, "
+         "then member names."),
         ("The searched text is cut to EMBED_MAX_INPUT_CHARS and 100 names fit it. Many names in one search make "
          "each of them weaker: ask in two questions instead."),
         "ANSWER_HIT_LIMIT: more names need more excerpts.",
@@ -408,7 +409,7 @@ LIMITS: tuple[Limit, ...] = (
          "src/rosetta/gateways/splunk_file.py:AGENT_TEMPLATES_DEFAULT",),
         "Search templates of the Splunk gateway file that may be offered to the agent.",
         "The Splunk gateway refuses its file and does not start.",
-        ("Every planning call names every offered template: the twelve that fit the question best in whole, the others "
+        ("Every planning call names every offered template: those that fit the question best in whole, the others "
          "shortened. With many similar templates the model chooses the wrong one more often."),
         "LLM_MAX_MODEL_LEN.",
         needs=_TOOLS,
@@ -428,7 +429,8 @@ LIMITS: tuple[Limit, ...] = (
         {"zosBridge": "MCP_FTP_LISTING_MAX_LINES"},
         ("src/rosetta/mcp/directory.py:LISTING_MAX_LINES",),
         "Lines the z/OS bridge reads of one library's directory, one for each member.",
-        "\"The bridge stopped reading the directory after 10000 lines, so the newest members may be missing.\"",
+        ("The model is told that the bridge stopped reading after this many lines, so the newest members may be missing. "
+         "The answer says that only part of the list was used."),
         "50000 lines are about 4 MB in the bridge. The list must still arrive within the time of one z/OS call.",
         "ZOWE_MCP_TIMEOUT_S.",
         needs=_ZOS,

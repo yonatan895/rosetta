@@ -3488,6 +3488,8 @@ count over time, first and last seen, two periods compared, what happened round 
   the number first.
 - An answer says which time range was searched, how many events a filter could not test, and for no rows whether the systems
   asked for had any event at all. A comparison leaves out a system that sent nothing in one of its periods, and names it.
+- When such a search is used, the answer model reads one rule for all Splunk results: no rows means only that the search found nothing, and it
+  says so when nothing can be concluded. With template searches only, its prompt is as before.
 - Numbers are compared as numbers: 12 finds `0012`. State a field's width with `digits` so that the index can answer.
 - **To try it:** in the gateway pod run `python -m rosetta.gateways.splunk --draft-catalogue` for the one source you ask about most, read and
   correct the proposal, run `--check-catalogue FILE --run`, and deploy. Qualify with
@@ -3829,7 +3831,7 @@ Tool research answers one question from a few reads. It does not keep several po
 - Above 0, a message at the answer level High that starts with the word investigate starts a round. The answer shows a log while it works: the
   possible causes, each read, and the lines noted for or against a cause. Then comes a report: the cause with "Best supported by the checks",
   "Likely" or "Not found", each statement with the line it stands on, the other causes, and what was not checked.
-- `more`, with your own words if you like, goes on from there. Any other message is an ordinary question.
+- `more` or `continue` goes on from there, alone or with a colon and your own words (`more: look at the volume`). Any other message is an ordinary question.
 - Code copies every line and decides the word, from lines read in that round. It cannot tell a wrong cause whose lines fit, so read them before a change.
 - If a round comes to no report, the ordinary answer follows from the same reads.
 - No permission widens: every read is checked, limited and logged as before.

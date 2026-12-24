@@ -48,7 +48,8 @@ from rosetta.agent.prompt_frames import (
 )
 from rosetta.agent.read_parts import TurnReads
 from rosetta.agent.source_result import SourceResult, nothing_read
-from rosetta.agent.splunk_tool import SYSTEM_PROMPT_SPLUNK_EXTENSION, SplunkObservation
+from rosetta.agent.splunk_explore import splunk_protocol
+from rosetta.agent.splunk_tool import SplunkObservation
 from rosetta.agent.tokenizer import PromptWindowExceededError, estimate_tokens, proven_count
 from rosetta.agent.user_message import (
     MESSAGE_WINDOW_SHARE,
@@ -2166,7 +2167,7 @@ def _build_prompt(
         if any(observation.source == "zos" for observation in zos_blocks):
             system_content += SYSTEM_PROMPT_ZOS_EXTENSION
         if any(observation.source == "splunk" for observation in zos_blocks):
-            system_content += SYSTEM_PROMPT_SPLUNK_EXTENSION
+            system_content += splunk_protocol(zos_blocks)
         if any(observation.source == "gitlab" for observation in zos_blocks):
             system_content += SYSTEM_PROMPT_GITLAB_EXTENSION
         # After the source protocols; priced below wherever the system prompt is.
