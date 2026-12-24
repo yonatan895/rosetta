@@ -3428,41 +3428,66 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
 **Answer levels.** The model picker of Open WebUI holds three Rosetta entries, whatever is switched on and however many
 models are served:
 
-| Entry | Model id in Open WebUI | Description | Earlier name |
-|---|---|---|---|
-| Rosetta – Low | `mainframe_rag_docs.quick` | Short answers to simple questions. | Rosetta – quick |
-| Rosetta – Medium | `mainframe_rag_docs.standard` | For most questions. | Rosetta |
-| Rosetta – High | `mainframe_rag_docs.thorough` | For hard questions. Takes longer. | Rosetta – thorough |
+Rosetta – Low, Rosetta – Medium and Rosetta – High, with the ids and descriptions [below](#owui-model-rows).
 
 What a level means is the site's setting ([the `levels` block](#answer-levels)); what the agent does with it, live tools
-included, is in the [agent contract](agent.md#answer-levels). The ids are the earlier ones, so grants and chats stay.
+included, is in the [agent contract](agent.md#answer-levels). The ids are those of the earlier depth entries, so grants and chats stay.
 `DEFAULT_MODELS` (chart, fixed) selects Medium for new chats. Names and descriptions are pending maintainer approval.
 
 - **Grants.** Open WebUI shows a model only with its own read grant: grant all three to the docs group. Whoever had the
   three depth entries needs nothing. A user who was granted only an entry that is gone (research, tool research, State of
   play, a further model) sees **no** Rosetta model until the three are granted.
-- **What the deploy does by itself.** After it has installed the docs Pipe, the installer brings the Pipe's own rows in Open
-  WebUI's model table up to date and prints a line for each change: an earlier default name becomes the new one, an empty
-  description is filled, and the row of an entry that is gone is deleted with its grants. A name or a description that an
-  admin wrote, the grants, the visibility and the settings of the three stay. It touches no other model, no Team model and
-  no chat. A row, and so the description, exists only once an admin has granted the entry; the next deploy then fills it. A
-  failure here is a line that says so, never a stopped deploy.
+- **Names.** A new site sees these names at once. A site that comes from an earlier release changes them
+  [once by hand](#owui-model-rows); until then the three levels work under their earlier names.
 - **Chats of an entry that is gone.** Opened in the browser, such a chat selects the user's own default model or
-  `DEFAULT_MODELS`, and the next message is answered there (v0.13.4 `Chat.svelte` `loadChat`; source reading, not yet
-  observed live). "Continue response" on an old answer looks up that answer's own model, finds none and does nothing: send a
+  `DEFAULT_MODELS`, and the next message is answered there (seen in v0.13.4, with the row of the entry kept and deleted alike). "Continue response" on an old answer looks up that answer's own model, finds none and does nothing: send a
   new message. A browser tab that was open during the upgrade says "Model not selected" or "Model not found" until it is
   loaded again. API callers must use one of the three ids.
 - **Hiding or removing further entries.** Team models ([ADR-0010](adr/0010-openwebui-team-tools-mcp.md)) are made by hand,
-  and the deploy never removes one. In Admin Panel → Settings → Models, each model has *Hide*: it leaves the picker, its settings and grants stay, and *Show* brings it
+  and the deploy never removes one. In the list of models (step 1 [below](#owui-model-rows)), *More Options* (the three dots) has *Hide Model*: it leaves the picker, its settings and grants stay, and *Show Model* brings it
   back. The switch beside it turns the model off for everybody. *Delete* in Workspace → Models removes the row and its grants, never a
   chat. In all three cases a chat that used the model selects the default model when it is opened, and its earlier answers stay
   (source reading of v0.13.4, not observed live). A Team model whose
   tools are now used at the three levels is no longer needed for them: hide it first, delete it after some weeks. Do not turn
   off or delete one of the three: a deleted row comes back without its grants when an admin grants it again.
-- **Going back.** An earlier release lists its own entries again under their earlier names, once the names in the model rows are
-  changed back by hand; the entries whose rows were deleted need their grants again.
+- **Going back.** An earlier release lists its own entries again; the three keep the names they were given by hand until an admin
+  changes them back, and an entry whose row was deleted needs its grants again.
 - Every level shares the Pipe's `TIMEOUT_S` and the agent's request deadline (270 s, sized at medium effort). An answer at
   High may end as the fixed deadline text; the site eval measures how often.
+
+<a id="owui-model-rows"></a>
+**Once after the upgrade: rename the three models by hand.** Open WebUI keeps a row for each model that an admin gave to a
+group, and shows the row's name in place of the Pipe's. The deploy cannot change a row: its API key may call only the
+Functions and Prompts APIs ([ADR-0007](adr/0007-open-webui-docs-front-end.md)). When it has updated the docs Pipe it prints a
+line that points here. A new site needs none of this: there an admin gives the three to the group, and the rows get
+the new names.
+
+| Model id | Name | Description | Name until now |
+|---|---|---|---|
+| `mainframe_rag_docs.quick` | Rosetta – Low | Short answers to simple questions. | Rosetta – quick |
+| `mainframe_rag_docs.standard` | Rosetta – Medium | For most questions. | Rosetta |
+| `mainframe_rag_docs.thorough` | Rosetta – High | For hard questions. Takes longer. | Rosetta – thorough |
+
+The steps are those of the pinned Open WebUI v0.13.4 in English.
+
+1. Sign in to Open WebUI as an admin. Click your picture at the bottom left, then **Settings**. In the list on the left,
+   under **Admin** and **AI**, click **Models**. The address `/admin/settings/models` opens the same list.
+2. In the row of the first model click the pencil (**Edit**). The model id stands in grey under the name: find it in the table.
+3. Click the name, delete it and type or paste the table's name.
+4. Click the line **Description**. When it says *Custom* at the right, a field is open below it: type the description there.
+5. Click **Access** at the top right. The access list must hold the group of your docs users with **READ**. If it does not: click
+   **Add Access**, tick the group, click **Add**. Close the window with the cross.
+6. Click **Save & Update** at the bottom right. "Model updated successfully" appears and the list comes back.
+7. Do steps 2 to 6 for the other two models.
+8. Optional: delete the rows of the entries that are gone. In the list, click **Available** (right of the search field)
+   and choose **Unavailable**. In the row of each of these click the three dots (**More Options**), **Delete**, and **Delete** again: "Rosetta – research",
+   "Rosetta – tool research", "State of play", and "Rosetta – " with the name of a further model. Delete nothing else there: a Team
+   model whose connection is down is in this list too.
+9. Sign in as an ordinary user of the group, or load the page again. The picker shows exactly Rosetta – Low, Rosetta – Medium and Rosetta – High.
+
+**If step 8 is not done,** nothing is wrong: a row whose entry the Pipe no longer lists is in nobody's picker, and is seen only by an admin under
+*Unavailable*. It keeps its grants for the case that you go back to the earlier release, so wait with it until you are sure.
+Deleting a row deletes its grants and never a chat.
 
 **Retention (ADR-0007 S2).** The window is `OPENWEBUI_RETENTION_DAYS` (`openwebui.retentionDays`),
 default **30 days**. An explicit null fails the render.
@@ -4086,13 +4111,13 @@ release value or script output changes, whatever the keys below hold.
   on with every guard, and those guards and the tool list are all a read in the mode needs:
   the mode's secret admits the request, and a z/OS read inside the turn asks for no second
   secret.
-- **What stops a tool-research read.** Revoking the z/OS Pipe secret no longer stops a
-  tool-research read. Switching z/OS reads off, or removing `dataset_read` from the tool
-  list, does. In keys: changing or deleting the value of `ZOS_READ_PIPE_SECRET` stops the
-  ordinary Docs read only; `ZOS_READ_ENABLED=false` (validate accepts it only once
-  `dataset_read`, `member_list`, `job_status` and `jes_spool_read` are off `TOOL_RESEARCH_TOOLS`) or `dataset_read` removed from
-  `TOOL_RESEARCH_TOOLS`, each followed by `airgap:deploy`, stops every z/OS read of the
-  mode. Revoking the mode's own secret stops every live read of the docs Pipe's users, and no answer.
+- **What stops a z/OS read while tool research is on.** At the answer levels the docs Pipe sends the mode's secret, and that secret also admits the
+  ordinary read of a data set that a question names, whether `dataset_read` is on the tool list or not. So changing or
+  deleting the value of `ZOS_READ_PIPE_SECRET` stops no read of the docs Pipe's users. Three things do, each followed by
+  `airgap:deploy`: taking a group out of `ZOS_TOOL_GROUPS`, for its users;
+  `ZOS_READ_ENABLED=false`, for everybody (validate accepts it only once `dataset_read`, `member_list`, `job_status` and
+  `jes_spool_read` are off `TOOL_RESEARCH_TOOLS`); and revoking the mode's own secret, which stops every live read of the docs Pipe's users, and no answer. Taking
+  `dataset_read` off the tool list only stops the reads that the model names.
 - **The audit-tag key.** Every tool call's audit line carries one tag. With z/OS reads on the
   key is the read's (`ZOS_READ_AUDIT_SECRET`), so a user has the same tag on both paths:
   leave `TOOL_RESEARCH_AUDIT_SECRET` empty (naming the read's Secret and data key again is
@@ -4373,8 +4398,8 @@ release value or script output changes, whatever the keys below hold.
   4. A signed-in user in a permitted group asks, at any level, about an allowlisted dataset. The answer starts
      with the agent's list of calls, and the final status carries the z/OS observation part. A user outside the groups gets an
      answer from the manuals to the same question. When the permitted user does too, repeat checks 1 to 3 and look at
-     [the groups](#tool-groups): the answer itself does not say why nothing was read, the agent's log does
-     (`"action":"tool_permission"` or `"action":"user_groups"`).
+     [the groups](#tool-groups): the answer itself does not say why nothing was read. For a user outside a source's groups the agent's log does, in codes
+     (`"action":"tool_permission"` with `source` and `reason`, or `"action":"user_groups"`).
 - **Rotating the mode's secret.** Both pods read it from their environment at start. Replace
   the value (same shape, no newline; never the z/OS read's value):
   `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic tools-pipe --from-file=pipe-secret=/dev/stdin --dry-run=client -o yaml | oc -n <ns> apply -f -`,
@@ -6228,8 +6253,8 @@ the [tool-research secret](#owui-tool-research)'s value here
 in both.
 
 Between the two restarts the values differ, so no ordinary read is planned: Docs
-answers continue as with reads off, and nothing is refused or logged. With [tool research](#owui-tool-research) on and
-`dataset_read` listed the docs Pipe does not use this secret, and users read through the window. In that
+answers continue as with reads off, and nothing is refused or logged. With [tool research](#owui-tool-research) on
+the docs Pipe does not use this secret, and users read through the window. In that
 window a follow-up in a chat that already carries a z/OS observation also
 gets the reads-off answer, without the observation marker line; such a turn
 is still kept out of the feedback store while its history holds the marker,

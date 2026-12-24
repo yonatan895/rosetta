@@ -3267,9 +3267,10 @@ def level_tools(
     ask for live tools and is never refused for them. The proofs are those of the mode's entry: its
     secret with one audit tag, and a proven group for each source. Without them, without a stream
     or with no live tool left the turn is an ordinary one, and the answer does not say so. The
-    question's words then decide whether the stage is worth its planning call: always for one that
-    asks about the site or starts a round of an investigation, never for one that asks for documentation, and for any other above `low` or in
-    a chat that already read a live source."""
+    question's words decide first whether the stage is worth its planning call: always for one that
+    asks about the site or starts a round of an investigation, never for one that asks for
+    documentation, and for any other above `low` or in a chat that already read a live source. Of a
+    question that would have planned, the log names each source its user may not use."""
     headers = owner.request.scope.get("headers") or ()
     tag = entry_tag("tool_research", settings, headers)
     # The docs Pipe holds both secrets and a request carries one, so either opens the ordinary read.
@@ -3277,13 +3278,14 @@ def level_tools(
                        or (tag if settings.zowe_mcp_enabled else None))
     if tag is None or not req.stream:
         return ordinary
-    catalogue = tuple(name for name in _model_catalogue(model)
-                      if refusal(settings, SOURCE_TOOLS[name], groups) is None)
+    offered = _model_catalogue(model)
     asked = asks(req.messages[-1].content if req.messages else "")
-    if _investigation_start(req, catalogue, level, _settings_of(model)) is not None:
+    if _investigation_start(req, offered, level, _settings_of(model)) is not None:
         asked = "live"
-    if not _has_live_tool(catalogue) or asked == "manuals" or (
-            asked == "open" and level.name == "low" and observed_before is None):
+    if asked == "manuals" or asked == "open" and level.name == "low" and observed_before is None:
+        return ordinary
+    catalogue = _mode_catalogue(owner, offered, groups, tag)
+    if not _has_live_tool(catalogue):
         return ordinary
     return _ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=False,
                       keeps_selection=asked == "open")
@@ -4239,11 +4241,12 @@ async def _chat_stream(
             owner.query_class = core_input.query_kind or "unknown"
             owner.hits = len(core_input.hits or [])
             if tool_research:
-                # Step 0 is the ordinary read of the user's own question, made in the mode
-                # only while the mode may read z/OS at all (dataset_read offered) and logged
-                # with the turn's tag. It is skipped when no time is left before the answer
-                # reserve, and bounded by it otherwise.
-                if "dataset_read" in facts.tools.catalogue:
+                # Step 0 is the ordinary read of the user's own question, logged with the turn's
+                # tag. A request that names the mode gets it only while the mode may read data
+                # sets (dataset_read offered); a turn at a level always, since nobody chose the
+                # stage and an ordinary turn would have made it. It is skipped when no time is
+                # left before the answer reserve, and bounded by it otherwise.
+                if facts.level is not None or "dataset_read" in facts.tools.catalogue:
                     await _attach_zos_observation(
                         owner, core_input, facts, core_input.query,
                         step=0, timeout_s=read_bound(settings, owner.remaining), on_step=steps,

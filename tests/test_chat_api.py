@@ -2009,6 +2009,7 @@ def tools(zos, monkeypatch):
 
     monkeypatch.setattr(zos.fake_llm, "chat", chat)
     zos.plan = lambda *replies: script.extend(replies)
+    zos.unplanned = script
     return zos
 
 
@@ -5536,9 +5537,16 @@ def test_each_refused_source_is_logged_once_a_request_and_no_group_is_named(
         assert _permission_lines(caplog) == [line(source) for source in refused]
         assert _GROUP_CANARY not in caplog.text
         caplog.clear()
-        # An ordinary chat asks for the z/OS read alone.
+        # An ordinary chat asks for the z/OS read alone, and so does a level that would not plan.
         _post_as(splunking, user, _chat_payload(_ZOS_QUESTION))
-    assert _permission_lines(caplog) == ([line("zos")] if "zos" in refused else [])
+        _post_as(splunking, user, _chat_payload("How do I code the paging parameters?", level="high"))
+        assert _permission_lines(caplog) == ([line("zos")] if "zos" in refused else []) * 2
+        caplog.clear()
+        # A level that would plan says it of each source, and never names one it refuses to the planner.
+        splunking.plan('{"done": true}')
+        _, prompts = _post_as(splunking, user, _chat_payload(_ZOS_QUESTION, level="medium"))
+    assert _permission_lines(caplog) == [line(source) for source in refused]
+    assert ("splunk_search" in str(prompts)) is ("splunk" not in refused)
     assert _GROUP_CANARY not in caplog.text
 
 
@@ -5679,14 +5687,50 @@ def test_a_level_without_proof_of_a_permitted_user_is_the_turn_of_a_site_without
     assert [r.query for r in searching.feedback.records] == [_ABOUT_THE_SITE] * 2
 
 
-@pytest.mark.parametrize(("question", "research"), [(_DOCUMENTED, True), (_ABOUT_THE_SITE, False)],
-                         ids=["without-the-tool-stage", "with-it"])
-def test_high_searches_the_manuals_again_unless_it_plans_live_reads(searching, monkeypatch, question, research):
-    """What research mode does, when the site has it on: one stage a turn, never both."""
+@pytest.mark.parametrize("stream", [True, False], ids=["streamed", "buffered"])
+@pytest.mark.parametrize("listed", ["", "splunk_search", "dataset_read", "dataset_read,splunk_search"],
+                         ids=["none", "splunk", "zos", "both"])
+def test_a_level_reads_the_data_set_a_question_names_once_whatever_the_tool_stage_does(
+    splunking, monkeypatch, listed, stream,
+):
+    """The ordinary z/OS read of a question is not lost to a stage that may not or does not make it, and
+    is not made twice by one that may; it counts against the limits of the question."""
+    tools = tuple(filter(None, listed.split(",")))
+    monkeypatch.setattr(app_mod.settings, "tool_research_enabled", bool(tools))
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", listed)
+    monkeypatch.setattr(app_mod, "tool_catalogue", tools)
+    search = json.dumps({"tool": "splunk_search", "args": {
+        "template": "job-steps", "parameters": {"job": "PAYJOB1", "days": 3}}})
+    more = [_tool_ask("BIG.DATA.SET"), _tool_ask("OTHER.DATA.SET")]
+    table = {"ends": [], "reads it": [_tool_ask(_MEMBER)], "reads something else": more if "dataset_read" in tools else [search]}
+    named, big = "RETR 'SYS1.PARMLIB(IEASYS00)'", "RETR 'BIG.DATA.SET'"
+    for level in ("low", "medium", "high"):
+        for planner, replies in table.items():
+            splunking.unplanned.clear()
+            splunking.plan(*replies, *['{"done": true}'] * 3)
+            read, planned, searched = len(_retrs(splunking)), len(splunking.plans), len(splunking.splunk.queries)
+            # As the Pipe sends: the mode's secret while a tool is listed, else the read's own.
+            text, final = _ask(splunking, _ABOUT_THE_SITE, stream, level=level,
+                               headers=_TOOL_HEADERS if tools else _PIPE_HEADERS)
+            turn, else_read = (level, planner), planner == "reads something else" and stream and bool(tools)
+            # Two z/OS reads a question: the third is refused.
+            assert _retrs(splunking)[read:] == [named, *([big] if else_read and "dataset_read" in tools else [])], turn
+            assert len(splunking.splunk.queries) - searched == (else_read and "dataset_read" not in tools), turn
+            assert (len(splunking.plans) > planned) == (stream and bool(tools)), turn
+            assert "MAXUSER=500" in _final_prompt(splunking, stream)[-1].content, turn
+            assert final["feedback_suppressed"] is True and _MEMBER in text, turn
+
+
+@pytest.mark.parametrize(("question", "stream", "research"), [
+    (_DOCUMENTED, True, True), (_ABOUT_THE_SITE, True, False), (_ABOUT_THE_SITE, False, True),
+], ids=["without-the-tool-stage", "with-it", "buffered"])
+def test_high_searches_the_manuals_again_unless_it_plans_live_reads(searching, monkeypatch, question, stream, research):
+    """What research mode does, when the site has it on: one stage a turn, never both. A buffered
+    turn has no tool stage."""
     for name, value in {"research_mode_enabled": True, "request_deadline_s": 270.0}.items():
         monkeypatch.setattr(app_mod.settings, name, value)
     searching.plan('{"done": true}')
-    _, final = _ask(searching, question, True, level="high")
+    _, final = _ask(searching, question, stream, level="high")
     assert ("research_searches" in final, "tool_research" in final) == (research, not research)
 
 

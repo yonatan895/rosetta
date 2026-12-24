@@ -2797,13 +2797,15 @@ on needs its own qualification run (D8).
 | D10, "The docs Pipe lists one extra entry only when the mode is on [...] and the entry answers at the standard effort" | one entry | The docs Pipe lists low, medium and high whatever is on. With the mode on, a turn at each of them may use the listed tools, at the level's effort |
 | D1, the entry | a request names the mode with `tool_research`; any fault is a 4xx | the same for a request with the field. A turn at a level is never refused: without the proofs it is an ordinary turn |
 | D1, exclusive with candidate selection | always | a question whose words do not say whether it needs a live source keeps candidate selection, since most such turns read nothing |
+| D1 and D4, step 0 | only while `dataset_read` is listed | the same for a request with the field. A turn at a level makes the ordinary read of a data set its question names whatever is listed, when z/OS reads are on and the user's groups permit z/OS: nobody chose the stage, and the ordinary turn would have read it |
 | D7, answer records and the ledger | a turn of the mode is kept out of the records | what was read decides: a turn at a level that read nothing live is an ordinary turn |
 
 ### Decisions (proposed)
 
 - **S52.** The proofs are those of the entry, on every call: the mode's own secret with one audit tag, a stream, and a proven
   group for each source, asked again before each read.
-- **S53.** Missing proofs give no live source, an ordinary answer and no sentence about it. The agent's log says why.
+- **S53.** Missing proofs give no live source, an ordinary answer and no sentence about it. For a proven user outside a
+  source's groups the agent's log says so in codes, once a turn for each source that the question would have been offered.
 - **S54.** Code decides from the question's words whether the turn makes a planning call; no model is asked. The words never permit
   anything. A question that names a thing of the site or a time always plans; one that asks what documentation says never does;
   any other plans above low, or in a chat that has read a live source. A message that starts a round of an
@@ -2820,6 +2822,7 @@ on needs its own qualification run (D8).
 | The mode's secret, on its calls only | on every call of the docs Pipe while a tool is listed | a call without it, or with the z/OS read's, reads nothing in the stage (`app.level_tools`) |
 | One audit tag for each call | the same tag on every call | no tag, no stage; each read's audit line carries it |
 | Streaming only | a buffered turn at a level has no stage | `level_tools` returns before the catalogue is looked at |
+| The z/OS read's own secret, for the ordinary read | the Pipe sends one secret, so with the mode on the mode's secret admits that read too, whatever is listed | switching z/OS reads off, or revoking the mode's secret, stops it; revoking the read's own does not |
 | Never together with research mode | one place decides both (`TurnFacts`) | high takes research mode only when the stage does not run |
 | The user knew that live data could be read | the answer opens with the list of reads, and the final status counts them | a turn that read says so before its first model word; one that did not says nothing |
 

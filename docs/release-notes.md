@@ -3879,14 +3879,25 @@ Nothing is removed from the extension surface.
 - Open WebUI lists three Rosetta models and no other, whatever is switched on: "Rosetta – Low" (the former "Rosetta – quick"),
   "Rosetta – Medium" (the former "Rosetta") and "Rosetta – High" (the former "Rosetta – thorough"). The ids behind them are the
   same, so grants and chats stay. The entries for research, tool research and State of play, and those of further models, are gone.
-- **Before the deploy:** a user who was granted only an entry that goes away needs a grant on the three, or sees no Rosetta model
-  ([answer levels](deploy.md#owui-answer-levels)). Tell users to load an open browser tab again.
-- **The deploy** renames the three model rows that still have an earlier default name, fills an empty description, and
-  deletes the rows of the entries that are gone, with their grants. Names an admin wrote, Team models and chats are not touched.
-  A chat of an entry that is gone goes on at the user's default model.
+- **After the deploy, once: an admin renames the three models by hand.** Until then users see the three levels under their earlier names,
+  and they work. Signed in to Open WebUI: your picture at the bottom left, **Settings**, under **Admin** and **AI** click **Models**. For
+  each of the three click the pencil, change the name, click the line **Description** and type the description, check the
+  group under **Access**, click **Save & Update**. The names, the descriptions and every click are in [the steps](deploy.md#owui-model-rows). The deploy prints a line that
+  points there. A new site has nothing to rename.
+- The rows of the entries that are gone are in nobody's picker. An admin can delete them (in the same list: **Available**, **Unavailable**, the
+  three dots, **Delete**) or leave them.
+- A user who was granted only an entry that is gone needs a grant on the three, or sees no Rosetta model. Tell users to load an
+  open browser tab again. A chat of an entry that is gone goes on at the user's default model.
+- **A grant no longer limits tools or models.** Until now only users with a grant on the tool-research entry, or on the entry of a further model, could use the
+  tools or that model. Now everyone with a grant on a level can: the groups in `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` and
+  `GITLAB_TOOL_GROUPS` decide who may use a tool, and the model keys of the department or the user decide about a model that the site put on a level. Check these before the deploy if a grant was
+  your limit.
 - Live tools need no entry: at every level the agent offers the sources that the user's groups permit (`ZOS_TOOL_GROUPS`,
   `SPLUNK_TOOL_GROUPS`, `GITLAB_TOOL_GROUPS`) and answers everybody else from the manuals. The proposed texts and rules are in
   [ADR-0017](adr/0017-tool-directed-research.md).
+- A data set that a question names is read as before at every level, also when `dataset_read` is not in `TOOL_RESEARCH_TOOLS`. While tool
+  research is on, that read is admitted by the mode's secret: revoking `ZOS_READ_PIPE_SECRET` alone does not stop it
+  ([what does](deploy.md#owui-tool-research)).
 - With `RESEARCH_MODE_ENABLED=true`, High makes the follow-up searches of the former research entry.
 - State of play, where it is switched on, is asked for with a message that says only `State of play`.
 - The models file takes an optional `levels` block: model, effort and planning steps of each level
@@ -3894,8 +3905,8 @@ Nothing is removed from the extension surface.
   model that no level uses.
 - An answer that could have used a live tool and read nothing is now kept in the feedback store and can be rated.
 - The Open WebUI pod no longer has `RAG_RESEARCH_MODE` and `RAG_MODELS`; `RAG_LEVELS` is new and set by the chart.
-- To go back, deploy the earlier release; the entries it lists again need their grants, and the names of the three model
-  rows are changed back by hand.
+- To go back, deploy the earlier release. An entry whose row was deleted needs its grants again, and the names of the three are
+  changed back by hand.
 - For the GitLab fork: `src/rosetta/levels.py` runs on the bastion, so it is on the protected list
   (`python3 -I scripts/gap_codeowners.py refresh` after the import).
 

@@ -173,20 +173,18 @@ TASK_REPLY = "Docs question"
 
 # The answer levels as Open WebUI manifold entries (`<Function id>.<id>`), the whole picker
 # (docs/agent.md#answer-levels). An entry's id is stored in chats and model grants, so it never changes;
-# `level` is what the agent is told, and the deployment decides what a level means. Open WebUI
-# shows a manifold entry's name alone: the description is a field of its model row, which
-# provision_pipe.py fills.
+# `level` is what the agent is told, and the deployment decides what a level means. A model row in Open
+# WebUI, which an admin's grant makes, holds a name of its own and shows it in place of this one.
 class Entry(NamedTuple):
     id: str
     level: str
     name: str
-    description: str
 
 
 ENTRIES: tuple[Entry, ...] = (
-    Entry("quick", "low", "Rosetta \N{EN DASH} Low", "Short answers to simple questions."),
-    Entry("standard", "medium", "Rosetta \N{EN DASH} Medium", "For most questions."),
-    Entry("thorough", "high", "Rosetta \N{EN DASH} High", "For hard questions. Takes longer."),
+    Entry("quick", "low", "Rosetta \N{EN DASH} Low"),
+    Entry("standard", "medium", "Rosetta \N{EN DASH} Medium"),
+    Entry("thorough", "high", "Rosetta \N{EN DASH} High"),
 )
 # An entry of an earlier release: `research` was the thorough one, any other answers at medium.
 _LEVELS = {**{entry.id: entry.level for entry in ENTRIES}, "research": "high"}

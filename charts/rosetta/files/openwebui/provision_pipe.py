@@ -15,12 +15,11 @@ from pathlib import Path
 PIPE_ID = "mainframe_rag_docs"
 PIPE_NAME = "Rosetta"
 PIPE_DESCRIPTION = "Documentation corpus through the rosetta agent"
-# docs_pipe.py ENTRIES (a test pins them): id, the name an earlier release gave the entry, name, description.
-ENTRIES = (
-    ("quick", "Rosetta \N{EN DASH} quick", "Rosetta \N{EN DASH} Low", "Short answers to simple questions."),
-    ("standard", "Rosetta", "Rosetta \N{EN DASH} Medium", "For most questions."),
-    ("thorough", "Rosetta \N{EN DASH} thorough", "Rosetta \N{EN DASH} High", "For hard questions. Takes longer."),
-)
+# After an update of the Pipe: this key may not touch model rows (ADR-0007), so an admin does it once.
+PICKER_NOTICE = (
+    "Notice: Open WebUI keeps the model names that an earlier release gave. If the model picker does not show "
+    "Rosetta \N{EN DASH} Low, Rosetta \N{EN DASH} Medium and Rosetta \N{EN DASH} High, an admin renames them once by "
+    "hand (docs/deploy.md#owui-model-rows)")
 ACTION_ID = "mainframe_rag_rating"
 ACTION_NAME = "Rosetta rating"
 ACTION_DESCRIPTION = "Rate a Rosetta answer; stored by the agent's feedback store only"
@@ -187,39 +186,6 @@ def _converge(client: Client, fid: str, form: dict, expected: str, listed: dict[
     return action
 
 
-def converge_entries(client: Client) -> list[str]:
-    """Bring the model rows of the Pipe's entries to this release's: Open WebUI makes a row when an entry is
-    granted, the row's name replaces the Pipe's, and only a row has a description. An entry that is
-    gone loses its row and the grants with it; chats are not touched. A name or description an
-    admin wrote stays, and so do grants, the switched-off state and every other field. The answers do
-    not depend on it, so a refusal is one line and the next deploy tries again."""
-    status, rows = client.call("GET", "/api/v1/models/base")
-    if status != 200 or not isinstance(rows, list):
-        return [f"model entries not checked (HTTP {status}): the next airgap:deploy tries again"]
-    mine = {str(row["id"]): row for row in rows
-            if isinstance(row, dict) and str(row.get("id")).startswith(f"{PIPE_ID}.")}
-    lines = []
-    for entry, earlier, name, description in ENTRIES:
-        model = f"{PIPE_ID}.{entry}"
-        row = mine.pop(model, None)
-        if row is None:
-            continue
-        meta = row.get("meta") or {}
-        wanted = {"name": name if row.get("name") in (earlier, model) else row.get("name"),
-                  "meta": {**meta, "description": meta.get("description") or description}}
-        if wanted == {"name": row.get("name"), "meta": meta}:
-            continue
-        status, _ = client.call("POST", "/api/v1/models/model/update", {
-            "id": model, "base_model_id": None, "params": row.get("params") or {}, **wanted})
-        lines.append(f"model entry {model} updated" if status == 200 else
-                     f"model entry {model} not updated (HTTP {status}): the next airgap:deploy tries again")
-    for model in sorted(mine):
-        status, _ = client.call("POST", "/api/v1/models/model/delete", {"id": model})
-        lines.append(f"model entry {model} removed with its grants: no longer in the model picker" if status == 200 else
-                     f"model entry {model} not removed (HTTP {status}): the next airgap:deploy tries again")
-    return lines
-
-
 def provision(client: Client, source: str, expected: str, action: str | None = None) -> list[str]:
     """Converge the Functions to the repository set; return fixed status lines.
     `action` is the mounted rating Action, or None when ratings are off."""
@@ -232,8 +198,8 @@ def provision(client: Client, source: str, expected: str, action: str | None = N
     listed = _listing(client)
     form = {"id": PIPE_ID, "name": PIPE_NAME, "content": source,
             "meta": {"description": PIPE_DESCRIPTION, "manifest": {}}}
-    done = _converge(client, PIPE_ID, form, expected, listed)
-    lines = [f"docs Pipe {done}: Function {PIPE_ID} active, sha256 {expected}"]
+    pipe = _converge(client, PIPE_ID, form, expected, listed)
+    lines = [f"docs Pipe {pipe}: Function {PIPE_ID} active, sha256 {expected}"]
     if action is not None:
         form = {"id": ACTION_ID, "name": ACTION_NAME, "content": action,
                 "meta": {"description": ACTION_DESCRIPTION, "manifest": {}}}
@@ -247,7 +213,7 @@ def provision(client: Client, source: str, expected: str, action: str | None = N
         if status != 200 or ACTION_ID in _listing(client):
             raise ProvisionError(f"cannot remove Function {ACTION_ID} (HTTP {status})")
         lines.append(f"rating Action removed: Function {ACTION_ID} (ratings are off)")
-    return lines + converge_entries(client)
+    return [*lines, PICKER_NOTICE] if pipe == "updated" else lines
 
 
 def main(argv: list[str]) -> int:

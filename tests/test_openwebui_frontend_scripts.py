@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 import sqlite3
 import ssl
 import subprocess
@@ -50,6 +51,9 @@ def _cert(tmp_path, name):
 
 
 USER_KEY = "sk-synthetic-user-key"
+# What an API key may call (ADR-0007), as the chart sets it: Open WebUI answers 403 to any other path.
+KEY_ENDPOINTS = re.findall(r"name: API_KEYS_ALLOWED_ENDPOINTS\n\s+value: (\S+)", (
+    FILES.parents[1] / "templates" / "openwebui-deployment.yaml").read_text(encoding="utf-8"))[0].split(",")
 
 
 class FakeOpenWebUI:
@@ -64,8 +68,7 @@ class FakeOpenWebUI:
         self.status_override: int | None = None
         self.absent_status = 401
         self.functions_disabled = False  # ENABLE_FUNCTIONS=false: both listings are []
-        self.models: dict[str, dict] = {}  # the rows of the model table
-        self.models_status: int | None = None
+        self.beyond_the_key: list[str] = []  # calls that the chart's limit on API keys refuses
 
 
 def _server(state, key_file, cert_file):
@@ -86,6 +89,9 @@ def _server(state, key_file, cert_file):
             state.requests.append((method, self.path, auth))
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length)) if length else None
+            if not any(self.path == at or self.path.startswith(f"{at}/") for at in KEY_ENDPOINTS):
+                state.beyond_the_key.append(f"{method} {self.path}")
+                return self._reply(403, {"detail": "UPSTREAM-SECRET-TEXT"})
             if state.status_override:
                 return self._reply(state.status_override, {"detail": "UPSTREAM-SECRET-TEXT"})
             if auth not in (f"Bearer {KEY}", f"Bearer {USER_KEY}"):
@@ -103,17 +109,6 @@ def _server(state, key_file, cert_file):
                 fn = state.functions.get(self.path[len(prefix):])
                 return self._reply(200, fn) if fn else self._reply(state.absent_status,
                                                                     {"detail": "not found"})
-            if self.path.startswith("/api/v1/models/"):
-                if state.models_status:
-                    return self._reply(state.models_status, {"detail": "UPSTREAM-SECRET-TEXT"})
-                if (method, self.path) == ("GET", "/api/v1/models/base"):
-                    return self._reply(200, [row for row in state.models.values() if not row["base_model_id"]])
-                if (method, self.path) == ("POST", "/api/v1/models/model/update"):
-                    # Fields left out of the form (grants, is_active) stay as they are.
-                    state.models[body["id"]].update(body)
-                    return self._reply(200, state.models[body["id"]])
-                if (method, self.path) == ("POST", "/api/v1/models/model/delete"):
-                    return self._reply(200, state.models.pop(body["id"], None) is not None)
             if method == "POST" and self.path == "/api/v1/functions/create":
                 if body["id"] in state.functions:
                     return self._reply(400, {"detail": "id taken"})
@@ -168,6 +163,7 @@ def owui(tmp_path):
     yield state, client, tmp_path
     httpd.shutdown()
     httpd.server_close()
+    assert state.beyond_the_key == []  # whatever a test does, the installer stays inside its key's limit
 
 
 def _writes(state):
@@ -245,7 +241,8 @@ def test_installer_updates_drifted_stored_content(owui):
     state.functions["mainframe_rag_docs"]["content"] = "class Pipe: pass  # edited in the admin UI\n"
     state.requests.clear()
     lines = provision.provision(client, PIPE, PIPE_SHA)
-    assert lines[0].startswith("docs Pipe updated:")
+    # Only an update has names of an earlier release to change; a first install and a repeat say nothing.
+    assert lines[0].startswith("docs Pipe updated:") and lines[1:] == [provision.PICKER_NOTICE]
     assert _writes(state) == [("POST", "/api/v1/functions/id/mainframe_rag_docs/update")]
     assert state.functions["mainframe_rag_docs"]["content"] == PIPE
 
@@ -305,41 +302,6 @@ def test_installer_main_reads_the_key_from_stdin_only(owui, capsys, monkeypatch)
     out = capsys.readouterr().out
     assert out == f"docs Pipe installed: Function mainframe_rag_docs active, sha256 {PIPE_SHA}\n"
     assert KEY not in out and PIPE not in out
-
-
-def _row(entry, name, base=None, active=True, **meta):
-    return {"id": f"mainframe_rag_docs.{entry}", "base_model_id": base, "name": name, "meta": meta,
-            "params": {"temperature": 0}, "access_grants": [{"principal_id": "g1"}], "is_active": active}
-
-
-def test_installer_brings_the_model_rows_of_an_earlier_release_to_the_three_entries(owui):
-    """A row's name replaces the entry's, so the old names would stay in the picker for ever. What
-    an admin wrote, switched off or granted stays; the rows of entries that are gone go."""
-    state, client, _ = owui
-    team = {**_row("x", "Team", base="gateway-model"), "id": "team-assistant"}
-    other = {**_row("x", "Other"), "id": "team.gateway-model"}
-    for row in (_row("quick", "Rosetta – quick", hidden=True), _row("standard", "Our manuals", description="Ask here."),
-                _row("thorough", "mainframe_rag_docs.thorough", active=False), _row("tool_research", "Rosetta – tool research"),
-                _row("model_big_research", "Rosetta – Big – research"), team, other):
-        state.models[row["id"]] = row
-    lines = provision.provision(client, PIPE, PIPE_SHA)
-    assert lines[1:] == [
-        "model entry mainframe_rag_docs.quick updated", "model entry mainframe_rag_docs.thorough updated",
-        "model entry mainframe_rag_docs.model_big_research removed with its grants: no longer in the model picker",
-        "model entry mainframe_rag_docs.tool_research removed with its grants: no longer in the model picker"]
-    assert list(state.models.values()) == [
-        _row("quick", "Rosetta – Low", hidden=True, description="Short answers to simple questions."),
-        _row("standard", "Our manuals", description="Ask here."),
-        _row("thorough", "Rosetta – High", active=False, description="For hard questions. Takes longer."), team, other]
-    assert provision.provision(client, PIPE, PIPE_SHA)[1:] == []
-
-
-def test_installer_that_cannot_read_the_model_rows_still_installs_the_pipe(owui):
-    state, client, _ = owui
-    state.models_status = 500
-    assert provision.provision(client, PIPE, PIPE_SHA) == [
-        f"docs Pipe installed: Function mainframe_rag_docs active, sha256 {PIPE_SHA}",
-        "model entries not checked (HTTP 500): the next airgap:deploy tries again"]
 
 
 # ------------------------------------------------- rating Action

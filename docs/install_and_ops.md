@@ -2161,6 +2161,9 @@ each before the next `airgap:validate`: create the groups in Open WebUI and the 
 retired keys that validate names ([procedure](deploy.md#tool-groups)). Without them, validate and deploy
 refuse before any change.
 
+A site whose model picker shows "Rosetta – quick", "Rosetta" and "Rosetta – thorough" after the deploy: an Open WebUI admin
+renames the three once by hand ([steps](deploy.md#owui-model-rows)).
+
 `airgap:pipeline` also ingests when `CORPUS_PVC` is set. For an upgrade that keeps its index, run
 `airgap:validate`, `airgap:load` and `airgap:deploy` one by one instead.
 
@@ -2946,6 +2949,9 @@ sh scripts/airgap/prove.sh   # last line: "PROVED ..." under its receipt, or "NO
   - A rating: in the same browser session (no command).
   - The eval session: the commands of [the site eval](eval.md#at-a-site).
 
+- **Names in the model picker:** when the deploy ends with a line that starts `Notice: Open WebUI keeps the model
+  names`, look at the picker as an ordinary user. If it does not show Rosetta – Low, Rosetta – Medium and Rosetta – High, an admin
+  [renames the three once by hand](deploy.md#owui-model-rows); until then they work under their earlier names.
 - **Docs Pipe mount lag:** the Open WebUI pod does not roll when the Pipe
   changes, and the kubelet refreshes the mounted Pipe about once a minute. A
   deploy that ends with `FAIL: docs Pipe provisioning refused: mounted docs Pipe

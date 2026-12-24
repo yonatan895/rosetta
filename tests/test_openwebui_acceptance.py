@@ -107,9 +107,9 @@ def test_harness_model_ids_are_the_pipe_entries():
     assert list(client.DOCS_MODELS) == entries
     assert client.DOCS_MODEL == entries[1][0] == "mainframe_rag_docs.standard"
     assert sorted(i for i, _name in entries) == checks.DOCS_MODELS
-    # The installer renames and describes the rows of these entries, and removes any other.
-    assert [(entry, name, text) for entry, _old, name, text in provision.ENTRIES] == [
-        (entry.id, entry.name, entry.description) for entry in docs_pipe.ENTRIES]
+    # What an admin types by hand, and the line that sends them there, name the entries as the Pipe does.
+    steps = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8").partition('<a id="owui-model-rows"></a>')[2]
+    assert all(name in provision.PICKER_NOTICE and f"| `{model}` | {name} |" in steps for model, name in entries)
 
 
 def test_access_grants_every_entry_under_its_own_name(monkeypatch, capsys):
