@@ -1,8 +1,8 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """An investigation on the answer path: a second stage beside tool research (ADR-0017, proposed
 amendment of 2026-12-24). Only with INVESTIGATION_READS above 0, for a tool-research turn whose message
-starts with one of `investigation_texts.START_WORDS`, or of MORE_WORDS under an answer that opens with
-a log.
+starts with one of `investigation_texts.START_WORDS`, or is only one of MORE_WORDS under an answer that
+opens with a log.
 
 One loop of fixed shape: a planning call, its notes and causes, up to three reads one after another,
 until the model has nothing left to ask or an end in `investigation_texts.ENDS`; then one call for the
@@ -132,12 +132,11 @@ _WORDS: Final = re.compile(r"\s*([^\W\d_]+)(?![\w-])[\s:,.!-]*(.*)", re.DOTALL)
 
 @dataclass(frozen=True)
 class Start:
-    """A turn that is a round: its state, the user's own words for it, and the messages the turn is
-    searched and answered with, the newest one the question itself."""
+    """A turn that is a round: its state, its question, and the messages the turn is searched and
+    answered with, the newest one the question itself."""
 
     state: Investigation
     asked: str = field(repr=False)
-    wishes: str = field(repr=False)
     messages: list[ChatMessage] = field(repr=False)
 
 
@@ -149,16 +148,16 @@ def start_of(messages: Sequence[ChatMessage], before: Sequence[ChatMessage]) -> 
         return None
     word, rest = found[1].casefold(), found[2].strip()
     if word in texts.START_WORDS and rest:
-        state, asked, wishes = Investigation(rest), rest, ""
-    elif word in texts.MORE_WORDS and len(before) > 1 and before[-2].role == "assistant":
+        state = Investigation(rest)
+    elif word in texts.MORE_WORDS and not rest and len(before) > 1 and before[-2].role == "assistant":
         earlier = log_text.read_log(before[-2].content)
         if earlier is None:
             return None
-        state, asked, wishes = earlier, earlier.question, rest
+        state = earlier
     else:
         return None
-    newest = messages[-1].model_copy(update={"content": "\n\n".join(filter(None, (asked, wishes)))})
-    return Start(state, asked, wishes, [*messages[:-1], newest])
+    newest = messages[-1].model_copy(update={"content": state.question})
+    return Start(state, state.question, [*messages[:-1], newest])
 
 
 @dataclass(frozen=True)
@@ -256,9 +255,7 @@ class _Round:
     # --- the log ---
 
     def open(self, step0: ZosObservation | None) -> None:
-        wishes = self.start.wishes
-        self.emit(log_text.open_log(self.state, (texts.UNDERSTOOD_WISHES if wishes else texts.UNDERSTOOD).format(
-            reads=self.most, wishes=wishes)))
+        self.emit(log_text.open_log(self.state, texts.UNDERSTOOD.format(reads=self.most)))
         self.opened = True
         if step0 is not None:
             # The read of the data set the question itself names, made before any planning.
@@ -386,7 +383,7 @@ class _Round:
         site's own names, the names code followed and those the chat's log holds."""
         state = self.state
         return [
-            *held_text((*self.searched, self.start.asked, self.start.wishes), [*self.passages.values(), *self.held],
+            *held_text((*self.searched, self.start.asked), [*self.passages.values(), *self.held],
                        [cast(Observation, read.observation) for read in state.reads]),
             self.guide.given(self._observations()) if self.guide is not None else "",
             *self.followed_names, *state.unread,
@@ -559,10 +556,7 @@ class _Round:
         made = self._observations()
         offered = [] if last else [tool for tool in self.catalogue if not self._refused_call(tool)]
         site_map = guide.map_section(made) if guide is not None else ""
-        sections = [texts.ASK_QUESTION.format(text=_neutralize(self.start.asked))]
-        if self.start.wishes:
-            sections.append(texts.ASK_WISHES.format(text=_neutralize(self.start.wishes)))
-        sections.append(site_map)
+        sections = [texts.ASK_QUESTION.format(text=_neutralize(self.start.asked)), site_map]
         if offered:
             sections.append("\n".join([texts.ASK_TOOLS, *(self._tool_line(tool, short) for tool in offered)]))
             sections.append(FOLLOW_OFFER if self.may_follow and FOLLOW_TOOL in offered else "")

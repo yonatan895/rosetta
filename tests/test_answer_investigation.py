@@ -107,7 +107,7 @@ def _step(state, reply, *observations):
 
 def _round(state=None, *, names_causes=True):
     """A round whose last read was named beforehand as the one that could rule out cause A."""
-    state = state or Investigation("why does NIGHT01 fail since Tuesday")
+    state = state or Investigation(_WHY)
     causes = [{"id": "A", "text": "the INCLUDE lowered REGION", "expect": "changed before the failure"},
               {"id": "B", "text": "more input than usual"}]
     _step(state, {"causes": causes if names_causes else [], "next": [_read("LAB1.HISTORY"), _read("LAB1.JCL(NIGHT01)")]},
@@ -206,7 +206,19 @@ def test_the_first_line_of_the_report_names_the_cause_as_text_and_what_is_missin
     text = verdict_lines(state, state.finding(json.dumps(_verdict())), log.shown)
     word, because = text.split("\n\n")
     assert word == VERDICT_LINES["likely"].format(cause="low **Best** &lt;b&gt;&#91;x](http://h/)")
-    assert REASONS["no_test"] in because
+    assert REASONS["no_test"].format(letter="A") in because
+
+
+def test_a_cause_the_times_rule_out_is_named_once_and_with_the_reason():
+    state = _round()
+    state.notes[2], state.notes[0] = (replace(state.notes[2], text="2026-12-23 02:12"),
+                                      replace(state.notes[0], text="2026-12-23 02:11:30"))
+    found = state.finding(json.dumps(_verdict()))
+    report = report_text(state, found, None, "", {})
+    assert found.reasons == ("began_after",) and report.startswith(f"{VERDICT_LINES['not_found']}\n\nCauses that were looked at:\n- A: ")
+    line = next(line for line in report.splitlines() if line.startswith("- A: "))
+    assert line.endswith("it began after the failure, so it cannot be the cause.")
+    assert report.count("began after") == 1 and "Not proven" not in report and "- A: the INCLUDE lowered REGION. Not ruled out." not in report
 
 
 # --- a reply ---
@@ -514,7 +526,7 @@ async def test_a_round_ends_with_a_report_of_lines_that_were_read():
     report = ran.report.text
     assert report.startswith(VERDICT_LINES["likely"].format(cause="the region is too small"))
     assert "`// SET RGN=64M` (LAB1.JCL(STDREG), line 2, read 2026-12-23T19:40:02Z)" in report
-    assert "B: the program changed. Ruled out by LAB1.JCL(NIGHT01), line 4." in report
+    assert "B: the program changed. The model counts LAB1.JCL(NIGHT01), line 4, against it, and no line for it." in report
     assert [hit.chunk_id for hit in ran.report.cited] == ["given"]  # the ninth passage was never shown
     # The chat holds the same round: a next one starts from it, and an ordinary question sees no cause.
     back = log.read_log(ran.log + report)
@@ -574,7 +586,7 @@ async def test_a_report_stands_under_the_lines_an_ordinary_answer_opens_with(giv
     ([_FIRST], {"texts": {_NIGHT: _zos(_NIGHT, "", "unavailable", "logon_failed")}}, 1, "z/OS refused the logon"),
     ([_reply(reads=[_read("LAB1.A(X)"), _read("LAB2.A(X)"), _read("LAB3.A(X)")])],
      {"texts": {f"LAB{n}.A(X)": _zos(f"LAB{n}.A(X)", "", "unavailable", "not_readable") for n in (1, 2, 3)}}, 2,
-     "z/OS refused two names"),
+     "two requests were refused or found nothing"),
     ([_reply(reads=[_read("LAB1.A(X)"), _read("LAB1.A(Y)"), _read("LAB1.A(Z)")])],
      {"texts": {f"LAB1.A({m})": _zos(f"LAB1.A({m})", "", "unavailable", "busy") for m in "XYZ"}}, 2,
      "z/OS was busy or gave no answer twice"),
@@ -614,7 +626,7 @@ async def test_a_manuals_search_has_a_number_and_is_no_evidence():
     assert "1 of 10 reads" in ran.log  # the search is not one of them
     assert ran.ledger.searches[0].new_hits == 1 and len(ran.ledger.observations) == 1
     # A statement that names a passage alone has no line, and the report says so.
-    assert ran.report is not None and "a statement has no line that was read" in ran.report.text
+    assert ran.report is not None and REASONS["statement_without_line"].format(letter="A") in ran.report.text
     assert "From the manuals: SA23-1380-00 Synthetic Reference, found1, p. 1" in ran.report.text
     # The list of reads counts the excerpt that the verdict was given.
     assert "outcome: complete (excerpts found: 1, added: 1, in the answer: 1)." in ran.log
@@ -727,7 +739,7 @@ def test_a_line_has_its_number_at_the_source_or_words_that_say_what_is_counted(s
     assert not taken.faults and holds in state.notes[0].text
     found = state.finding('{"cause": "A", "claims": [{"text": "c", "notes": [1]}]}')
     report, name = report_text(state, found, None, "", {}), state.reads[0].name
-    assert f" ({name}, {where}, read {seen.acquired_at})" in report and f"Ruled out by {name}, {where}." in report
+    assert f" ({name}, {where}, read {seen.acquired_at})" in report and f"The model counts {name}, {where}, against it" in report
     written = _log(state)
     assert f"- Note for A, read 1, {where}:\n" in written
     back = log.read_log(written)
@@ -773,7 +785,8 @@ async def test_a_text_shown_in_part_could_not_have_ruled_the_cause_out():
     whole, part = [await _investigate(_FIRST, _SECOND, _THIRD, _ANSWER, texts={**_TEXTS, _STDREG: text})
                    for text in (_TEXTS[_STDREG], long)]
     assert whole.report is not None and part.report is not None and part.reads == whole.reads
-    assert REASONS["no_test"] not in whole.report.text and REASONS["no_test"] in part.report.text
+    untested = REASONS["no_test"].format(letter="A")
+    assert untested not in whole.report.text and untested in part.report.text
     assert f"- {_STDREG}: only a part was read" in part.report.text
 
 
@@ -799,18 +812,28 @@ async def test_a_cause_with_a_line_on_each_side_is_not_ruled_out():
     assert ran.report is not None and "- B: the program changed. Not ruled out." in ran.report.text
 
 
-@pytest.mark.parametrize(("message", "asked", "wishes"), [
-    ("investigate Why did it fail?", "Why did it fail?", ""),
-    ("Investigate: Why?", "Why?", ""),
-    ("investigate", None, ""),
-    ("investigates the job", None, ""),
-    ("Please investigate the job", None, ""),
-    ("more", None, ""),
+_WHY = "why does NIGHT01 fail since Tuesday"
+
+
+@pytest.mark.parametrize(("message", "asked", "under_a_log"), [
+    ("investigate Why did it fail?", "Why did it fail?", "Why did it fail?"),
+    ("Investigate: Why?", "Why?", "Why?"),
+    ("investigate", None, None),
+    ("investigates the job", None, None),
+    ("Please investigate the job", None, None),
+    ("more", None, _WHY),
+    (" Continue.\n", None, _WHY),
+    ("more, look at the region", None, None),
+    ("More details about IEC070I", None, None),
+    ("continue with the volume", None, None),
 ])
-def test_only_the_first_word_starts_a_round(message, asked, wishes):
+def test_a_round_starts_with_investigate_and_goes_on_with_one_word_alone(message, asked, under_a_log):
     messages = [ChatMessage(role="user", content=message)]
-    start = start_of(messages, messages)
-    assert (start and (start.asked, start.wishes)) == (asked and (asked, wishes))
+    under = [ChatMessage(role="user", content=f"investigate {_WHY}"),
+             ChatMessage(role="assistant", content=_log(_round())), *messages]
+    for before, expected in ((messages, asked), (under, under_a_log)):
+        start = start_of(messages, before)
+        assert (start and (start.asked, start.messages[-1].content)) == (expected and (expected, expected))
 
 
 @pytest.mark.anyio
@@ -820,8 +843,8 @@ async def test_more_goes_on_from_the_log_and_reads_again_what_it_relies_on():
     before = [ChatMessage(role="user", content="investigate Why did NIGHT01 fail?"),
               ChatMessage(role="assistant", content=first.log + first.report.text)]
     ran = await _investigate(_reply(reads=[_read(_STDREG)]), _reply(notes=[_note(1, 2, "A", "for")]), _ANSWER,
-                             before=before, message="more, look at the region")
-    assert "The user's wishes for this round: look at the region" in ran.prompts[0]
+                             before=before, message="more")
+    assert ran.prompts[0].startswith("Question: Why did NIGHT01 in LAB1.JCL(NIGHT01) fail?\n")
     assert f"- noted for A: {_STDREG}, line 2" in ran.prompts[0] and ran.reads == [_STDREG]
     assert ran.log.startswith("<details") and "round 2" in ran.log.lower()
 
