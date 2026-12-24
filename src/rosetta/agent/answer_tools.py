@@ -109,8 +109,8 @@ from rosetta.ports import ChatMessage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
 from rosetta.tracing import bind_module_tracer, start_as_current_span
+from rosetta.zos_lines import NOT_IN_CODE_PAGE, data_set_of
 from rosetta.zos_lines import TOOL as LINES_TOOL
-from rosetta.zos_lines import data_set_of
 
 if TYPE_CHECKING:
     from rosetta.agent.answer_core import AnswerCoreDeps
@@ -1713,8 +1713,7 @@ async def run_tool_research(
                     asked_for = replace(asked_for, args=args)
                 if guide is not None:
                     asked_for, no_library = guide.placed(
-                        asked_for, {data_set_of(name) for _, name in asked} | {data_set_of(one.target) for one in admitted},
-                        {obs.target for obs in observations if obs.has_content},
+                        asked_for, {*asked, *((one.tool, one.target) for one in admitted)}, observations,
                         written, [*written, *holding], dataset_named)
                 checked = validated_target(asked_for, catalogue, splunk_offers, gitlab_schemas)
                 refusal: ToolStopReason | None
@@ -1841,7 +1840,7 @@ async def run_tool_research(
                         })
                 else:
                     asked.add((one.tool, one.target))
-                    if guide is not None and guide.unsent(result):
+                    if result.code == NOT_IN_CODE_PAGE or (guide is not None and guide.unsent(result)):
                         unsent += 1
                     else:
                         calls[one.source] += 1

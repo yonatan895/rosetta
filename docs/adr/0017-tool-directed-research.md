@@ -2917,7 +2917,11 @@ The contract is [the limits file](../deploy.md#limits-file).
   inside the untrusted frame; the ledger, the logs, the progress lines and the response name the data set and give counts.
 - **The turn's budget, one rule:** one search is one z/OS call of D2's ceilings, as one read is: it is one logon, and its bytes and
   time are bounded as a job log read's. `TOOL_RESEARCH_MAX_ZOS_CALLS` stays 2 by default, which is one read and one search;
-  a site that lists the tool sets 4 or more ([deploy](../deploy.md#dataset-lines)). The default is not changed here.
+  a site that lists the tool sets 4 or more ([deploy](../deploy.md#dataset-lines)). The default is not changed here. A search that the
+  bridge refuses for its text (`not_in_code_page`) sent nothing to z/OS and is no z/OS call; it counts in the total of the turn only.
+- **One name, one place.** A member is asked for more than once with this tool, by a search and then a read. While the tool is
+  listed, a name that the [site map](../agent.md#tool-directed-research-adr-0017) placed keeps that place for the whole turn, whichever tool asks, until a call
+  showed that it is not there; a query to the manuals places nothing. Unlisted, names are placed as before.
 - **New bytes that a model reads,** only while the tool is listed: its tool line; with the guidance key on, the text for malformed arguments,
   and for a stored command reply of which the first line was not among the lines read, that its age is unknown. **D8 rows:**
   `lines_needed`, `lines_absent` and `lines_refused` (every repeat of the last two must pass).

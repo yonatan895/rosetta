@@ -20,7 +20,15 @@ from typing import Any, Final, Literal
 from rosetta.mcp import bridge
 from rosetta.mcp.backend import CutWord, DirectoryBackend, Timeout, ZosBackend
 from rosetta.mcp.logon_screen import REDACTED
-from rosetta.zos_lines import TOOL, LinesWanted, lines_wanted
+from rosetta.zos_lines import (
+    NOT_IN_CODE_PAGE,
+    TOOL,
+    LinesWanted,
+    can_occur,
+    lines_wanted,
+    may_differ,
+    pattern_of,
+)
 
 BLOCK_CHARS: Final = 512 * 1024
 MARGIN_CHARS: Final = 64 * 1024
@@ -45,10 +53,18 @@ STOPPED = {
 }
 NO_LINES_LINE = "The data set has no lines."
 PAST_END_LINE = "The data set ends at line {last}, before line {first}."
-NOT_REACHED_LINE = "Line {first} was not reached. Lines read: 1 to {last}{end}"
+NOT_REACHED_LINE = "Line {first} was not reached. Lines read: {read}{end}"
 NONE_IN_ALL_LINE = "No line of the data set holds what was looked for."
 NONE_IN_PART_LINE = "None of these lines holds what was looked for. That says nothing about the other lines."
 MATCHES_LINE = "Lines that hold it: {matched}, the last of them line {last}. Of these are shown: {shown}."
+# Said in place of the two above, or beside matches, where a line may hold a text that the search cannot see.
+UNSURE_NONE_LINE = "No line was found. That does not show that the text is missing: {why}."
+UNSURE_MORE_LINE = "More lines may hold what was looked for: {why}."
+UNSURE = {
+    "undecoded": "some characters of these lines are not in the bridge's code page and could not be read",
+    "reverse": "right-to-left text may be stored in reverse order",
+    "variant": "the characters [ ] ^ and \N{NOT SIGN} may arrive from z/OS as other ones",
+}
 HIDDEN_LINE = "Values shown as [REDACTED] are hidden and were not searched."
 ROWS_LINE = 'Each line starts with its number, then ":" when it holds the text or "-" when it only stands near.'
 GO_ON_LINE = 'To go on, ask again with "from_line": {line}.'
@@ -79,7 +95,10 @@ class LineScan:
     def __init__(self, wanted: LinesWanted, encoding: str, *, ceiling: int, room: int) -> None:
         self._wanted, self._ceiling, self._room = wanted, ceiling, room
         self._decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
-        self._texts = re.compile("|".join(map(re.escape, wanted.find)), re.IGNORECASE) if wanted.find else None
+        self._texts = re.compile("|".join(map(pattern_of, wanted.find)), re.IGNORECASE) if wanted.find else None
+        # Texts not found so far that may be stored in another form, each with why.
+        self._other_form = {re.compile(pattern_of(text), re.IGNORECASE): why for text in wanted.find if (why := may_differ(text))}
+        self._undecoded = False
         self._new: list[str] = []
         self._new_chars = 0
         self._text = ""  # normalised: the lookbehind, then what was not looked at
@@ -159,8 +178,10 @@ class LineScan:
         self.last += count
         if self.last < self._wanted.from_line:
             return
-        if self._texts is not None and self._texts.search(self._text, self._at, end) is None:
-            return
+        if self._texts is not None:
+            self._undecoded = self._undecoded or self._text.find("\N{REPLACEMENT CHARACTER}", self._at, end) >= 0
+            if self._texts.search(self._text, self._at, end) is None:
+                return
         lines = self._screened(min(len(self._text), end + MARGIN_CHARS), more=more)
         offset = self._text.count("\n", 0, self._at) - before - 1  # of line n in `lines`
         for number in range(max(before + 1, self._wanted.from_line), self.last + 1):
@@ -170,9 +191,11 @@ class LineScan:
                     return
                 self.rows[number] = (self.rows[number][0], True)
                 continue
-            at = self._match(line)
+            at = self._match(line, self._texts)
             if at is None:
                 continue
+            for text in [one for one in self._other_form if self._match(line, one) is not None]:
+                del self._other_form[text]
             self.matched, self.last_match = self.matched + 1, number
             if number not in self.rows and not self.full:
                 for around in (CONTEXT_LINES, 0):
@@ -183,11 +206,17 @@ class LineScan:
             if number in self.rows:
                 self.rows[number] = (self._shown(line, at), True)
 
-    def _match(self, line: str) -> int | None:
+    @property
+    def unsure(self) -> list[str]:
+        """Why a line may hold a text that was not found in it."""
+        return [UNSURE[why] for why in UNSURE if why in self._other_form.values() or (why == "undecoded" and self._undecoded)]
+
+    @staticmethod
+    def _match(line: str, texts: re.Pattern[str]) -> int | None:
         """Where a line holds a text, beside its hidden values."""
         start = 0
         for part in line.split(REDACTED):
-            if self._texts is not None and (found := self._texts.search(part)):
+            if found := texts.search(part):
                 return start + found.start()
             start += len(part) + len(REDACTED)
         return None
@@ -246,14 +275,17 @@ def _found_lines(scan: LineScan, wanted: LinesWanted, end: str) -> list[str]:
     head.append(LOOKED_THROUGH_LINE.format(first=wanted.from_line, last=scan.last, end=end))
     if scan.matched:
         head.append(MATCHES_LINE.format(matched=scan.matched, last=scan.last_match, shown=_matches_shown(scan)))
-    else:
+    if scan.unsure:
+        head.append((UNSURE_MORE_LINE if scan.matched else UNSURE_NONE_LINE).format(why="; ".join(scan.unsure)))
+    elif not scan.matched:
         head.append(NONE_IN_ALL_LINE if scan.stop is None and wanted.from_line == 1 else NONE_IN_PART_LINE)
     return [*head, HIDDEN_LINE]
 
 
 def _none_there(scan: LineScan, wanted: LinesWanted, end: str) -> str:
     if scan.stop is not None:
-        return NOT_REACHED_LINE.format(first=wanted.from_line, last=scan.last, end=end)
+        read = f"1 to {scan.last}" if scan.last else "none"
+        return NOT_REACHED_LINE.format(first=wanted.from_line, read=read, end=end)
     return PAST_END_LINE.format(last=scan.last, first=wanted.from_line) if scan.last else NO_LINES_LINE
 
 
@@ -293,7 +325,8 @@ def render(scan: LineScan, wanted: LinesWanted, target: str, limit: int) -> dict
         before = number
     truncation: CutWord | None = (
         "time_cap" if scan.stop == "time_cap" else "byte_cap" if scan.stop is not None
-        else "row_cap" if scan.full or scan.cut_lines or wanted.from_line > 1 else None)
+        else "row_cap" if scan.full or scan.cut_lines or wanted.from_line > 1
+        else "not_judged" if scan.unsure else None)
     body = "\n".join([*head, *rows])
     return {
         "content": [{"type": "text", "text": bridge.frame_untrusted_observation(body, tool=TOOL, target=target)}],
@@ -320,6 +353,8 @@ def dataset_lines(
         wanted = lines_wanted(find, from_line)
         if wanted is None:
             raise bridge._InvalidParamsError("no lines are asked for")
+        if not all(can_occur(text, config.encoding) for text in wanted.find):
+            return bridge._tool_error(NOT_IN_CODE_PAGE, bridge.NOT_IN_CODE_PAGE_MESSAGE)
         _, refused = bridge.entry_for_read(config, directory if directory is not None else backend, dsn)
         if refused is not None:
             return refused

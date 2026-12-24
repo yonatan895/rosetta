@@ -4482,6 +4482,9 @@ release value or script output changes, whatever the keys below hold.
   - *What may be searched:* exactly what `dataset_read` may read, by the same lists or the same security product, with the same user. No
     data set is recalled that a read would not recall. Passwords and keys are hidden as in a read, and a search does not find them.
   - *What is looked for:* 1 to 3 plain texts of 2 to 64 characters. Upper and lower case count as the same, and no character is a wildcard.
+    A text with characters outside the bridge's code page (`ZOS_FTP_ENCODING`) is refused before z/OS is asked. The answer never says that a text
+    is missing where that cannot be judged: when lines hold characters outside that code page, or when a text that was not found is
+    right-to-left or holds `[`, `]`, `^` or `¬`.
   - *What comes back:* each line that holds a text, with its number and the 3 lines before and after it, up to 200 lines or
     the room of `zos.max_read_bytes`; then how far was looked, how many lines were found and where to go on.
   - *How far it looks:* FTP sends a data set only from its start, so each search reads from line 1, up to `zos.max_log_scan_bytes` of
@@ -4530,7 +4533,7 @@ release value or script output changes, whatever the keys below hold.
   The rule is ADR-0017 D2's, decided 2026-12-08.
 - **Manuals and z/OS ceilings.** Measured [site tunables](#site-tunables) of the agent:
   - `TOOL_RESEARCH_MAX_ZOS_CALLS` (1 to 20, default 2): z/OS calls of a turn, dataset reads,
-    member lists line searches and data set lists alike, step 0's included.
+    member lists, line searches and data set lists alike, step 0's included.
   - `TOOL_RESEARCH_MAX_SOURCE_CALLS` (1 to 30, default 12): the reads of z/OS, Splunk and GitLab
     together, step 0's included. For a turn of many reads raise this key, the source's own,
     `TOOL_RESEARCH_MAX_STEPS` and `TOOL_RESEARCH_STAGE_BUDGET_S` together: the budget ends a turn

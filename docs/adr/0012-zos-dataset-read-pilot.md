@@ -1017,7 +1017,8 @@ above with no open point remaining. The maintainer accepted this record on
   1. **`dataset_lines`, one more bridge operation.** One exact data set or member, with 1 to 3 plain texts, a first line, or both.
      The result is each line that holds a text, with its number and 3 lines before and after, or the lines from the first line on.
      Upper and lower case count as the same. No character is a wildcard and there is no regular expression: the time to look
-     must not depend on what a model writes.
+     must not depend on what a model writes. A letter with a mark is found composed or not; a blank also finds a tab or a no-break
+     blank, and at the end of a line nothing, since z/OS sends no blanks there.
   2. **No more rights than a read.** The checks are `dataset_read`'s own, in the same order: the lists or the security product, the
      refused-name limits, the entry where a read looks at it. A data set that a read would not recall is not recalled.
   3. **From the start, streamed and discarded.** The FTP guide documents no way to begin a text transfer of a data set at a record: a
@@ -1026,6 +1027,10 @@ above with no open point remaining. The maintainer accepted this record on
      `zos.max_read_bytes` of result, 512 KiB for one line. These are the bounds of a job log read, which reads as much, and no new key.
   5. **What was not looked at is never "not found".** Every result gives the lines looked through and whether the end was reached. "No line
      of the data set holds what was looked for" is said only after a search from line 1 to the end; any other result is `truncated`.
+     Where the search cannot judge whether a line holds the text, no absence is claimed either, and the result is `truncated` with the cap
+     `not_judged` and the reason: lines with characters outside the bridge's code page; right-to-left text that was not found, which may be
+     stored in reverse order; and `[`, `]`, `^` or `¬` in a text that was not found, which code pages 037 and 1047 hold in each other's places.
+     A text with a character that the bridge's code page does not hold is refused before any session (`not_in_code_page`).
   6. **Stopping closes the session.** The guide does not describe what the server does with `ABOR` during a transfer, so the bridge closes both
      connections. That costs no further logon, because every call opens its own session, and the slot is free at once.
   7. **Screening holds for a line out of its context.** The lines before a match are screened with it, and a private key is followed

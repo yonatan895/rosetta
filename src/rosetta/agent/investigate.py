@@ -95,7 +95,7 @@ from rosetta.logs import error_type
 from rosetta.ports import ChatMessage, TokenUsage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
-from rosetta.zos_lines import data_set_of
+from rosetta.zos_lines import NOT_IN_CODE_PAGE, data_set_of
 
 if TYPE_CHECKING:
     from rosetta.agent.answer_core import AnswerCoreDeps
@@ -408,7 +408,7 @@ class _Round:
         if self.guide is not None:
             made = self._observations()
             action, unplaced = self.guide.placed(
-                action, {one.target for one in made}, {one.target for one in made if one.has_content},
+                action, {(one.tool, one.target) for one in made}, made,
                 [*self.searched, *(one.body for one in made)], naming, dataset_named)
             if unplaced:
                 return "invalid_arguments"
@@ -474,6 +474,7 @@ class _Round:
         if observation.has_content:
             self.libraries.add(library)
         self.refused += code == "not_readable" and library not in self.libraries
+        self.calls[source] -= code == NOT_IN_CODE_PAGE  # refused before z/OS was asked
         self.busy[source] = self.busy[source] + 1 if code in _BUSY else 0
         if code in _OFF:
             self.off.add(source)

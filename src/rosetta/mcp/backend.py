@@ -25,7 +25,7 @@ SUPPORTED_ZOS_BACKENDS: Final[tuple[str, ...]] = ("ftp",)
 # Why a list was not read to its end, and every word a cut list can state: its reader (the agent's
 # `source_result`) knows each, and one word more fails there first (tests/test_cross_process_contracts.py).
 type StopWord = Literal["line_cap", "time_cap"]
-type CutWord = Literal["line_cap", "time_cap", "byte_cap", "row_cap"]
+type CutWord = Literal["line_cap", "time_cap", "byte_cap", "row_cap", "not_judged"]
 ListingForm = Literal["statistics", "load", "names", "unrecognized", "empty"]
 Location = Literal["online", "not_online", "unknown"]
 

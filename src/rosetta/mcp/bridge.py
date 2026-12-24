@@ -129,6 +129,7 @@ SPOOL_STREAM_DEFAULT_S = 8.0
 type ErrorCode = Literal[
     "not_found", "denied", "logon_failed", "tls_error", "jes_unavailable", "timeout", "upstream_error",
     "invalid_params", "not_configured", "not_text", "not_online", "not_readable", "names_held",
+    "not_in_code_page",
 ]
 NOT_FOUND: Final = "not_found"
 DENIED: Final = "denied"
@@ -146,6 +147,8 @@ NOT_READABLE: Final = "not_readable"
 NOT_READABLE_MESSAGE = "the target was not found, or the z/OS user may not read it"
 NAMES_HELD: Final = "names_held"
 NAMES_HELD_MESSAGE = "too many names were refused; no new name is sent for up to 15 minutes"
+NOT_IN_CODE_PAGE_MESSAGE = (
+    "a text to look for has characters that the bridge's code page does not hold; nothing was looked through")
 NOT_TEXT_MESSAGE = "z/OS data set is not text (undefined record format); it was not read"
 NOT_ONLINE_MESSAGE = "z/OS data set is not confirmed on disk; it was not read or recalled"
 
@@ -1469,6 +1472,8 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
             if zos_lines.lines_wanted(args.get("find"), args.get("from_line")) is None:
                 raise _InvalidParamsError("no lines are asked for")
             _check_dataset_policy(config, args.get("dataset", ""))
+            if not all(zos_lines.can_occur(text, config.encoding) for text in args.get("find") or ()):
+                return _tool_error(zos_lines.NOT_IN_CODE_PAGE, NOT_IN_CODE_PAGE_MESSAGE)
         elif name == "uss_read":
             raise _DeniedError("uss_read is not approved")
     except Exception as exc:  # noqa: BLE001

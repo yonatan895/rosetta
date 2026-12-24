@@ -36,6 +36,7 @@ _UTC_FORM: Final = "%Y-%m-%dT%H:%M:%SZ"
 _CUTS: Final[Mapping[str | None, Shortfall]] = {
     "row_cap": "row_limit", "line_cap": "row_limit", "byte_cap": "byte_limit", "cut": "byte_limit",
     "time_cap": "time_limit",
+    "not_judged": "held_back",  # a line may hold what was looked for in a form that the search cannot see
 }
 # The codes that say more than their outcome does.
 _CODES: Final[Mapping[str, Shortfall]] = {

@@ -5,6 +5,8 @@ one grammar of the agent, which checks what the model wrote, and of the bridge, 
 from __future__ import annotations
 
 import json
+import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
@@ -14,6 +16,12 @@ FIND_MAX: Final = 3
 FIND_MIN_CHARS: Final = 2
 FIND_MAX_CHARS: Final = 64
 FROM_LINE_MAX: Final = 99_999_999
+# The bridge's code for a search it refuses before any FTP command: its code page lacks a character of a text.
+NOT_IN_CODE_PAGE: Final = "not_in_code_page"
+_BLANK: Final = "[ \\t\\xa0]"
+# Characters that two common EBCDIC code pages (037 and 1047) hold in each other's places, so that the
+# server's table may send one as another.
+_VARIANT: Final = frozenset("[]^\N{NOT SIGN}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +53,42 @@ def lines_wanted(find: object = None, from_line: object = None) -> LinesWanted |
     if isinstance(first, bool) or not isinstance(first, int) or not 1 <= first <= FROM_LINE_MAX:
         return None
     return LinesWanted(tuple(dict.fromkeys(texts)), first)
+
+
+def _forms(char: str) -> list[str]:
+    """The ways one character may be stored: composed, or as its letter and marks."""
+    return list(dict.fromkeys((char, unicodedata.normalize("NFD", char))))
+
+
+def pattern_of(text: str) -> str:
+    """A regular expression for a plain text as a line may hold it: each letter composed or not; a blank
+    also as a tab or a no-break blank, which a reader sees as one, and at a line's end as nothing,
+    since z/OS sends no blanks there. No character of the text is special."""
+    composed = unicodedata.normalize("NFC", text)
+    inner = composed.rstrip(" ")
+    return "".join(_BLANK if char == " " else re.escape(char) if len(forms := _forms(char)) == 1
+                   else f"(?:{'|'.join(map(re.escape, forms))})" for char in inner) + (
+        rf"(?:{_BLANK}|(?=\n)|\Z)" * (len(composed) - len(inner)))
+
+
+def can_occur(text: str, encoding: str) -> bool:
+    """Whether a code page holds every character of a text, in upper or lower case, composed or not."""
+    def held(form: str) -> bool:
+        try:
+            form.encode(encoding)
+        except UnicodeEncodeError:
+            return False
+        return True
+
+    return all(any(held(form) for one in {char, char.lower(), char.upper()} if len(one) == 1 for form in _forms(one))
+               for char in unicodedata.normalize("NFC", text))
+
+
+def may_differ(text: str) -> str | None:
+    """Why a text can stand in a data set in another form than the one looked for, None when it cannot."""
+    if any(unicodedata.bidirectional(char) in ("R", "AL") for char in text):
+        return "reverse"
+    return "variant" if _VARIANT & set(text) else None
 
 
 def lines_target(name: str, wanted: LinesWanted) -> str:

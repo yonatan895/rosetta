@@ -101,9 +101,9 @@ _ZOS_DATASETS: Final = re.compile(
 )
 _ZOS_LINES: Final = re.compile(
     rf"{_ZOS_MARK} (?P<target>[^ ]+): lines (?:"
-    rf"searched in z/OS{_WHEN}, outcome: (?:(?P<whole>complete) \(lines looked through: [0-9]+ to [0-9]+, lines found: [0-9]+\)\."
+    rf"searched in z/OS{_WHEN}, outcome: (?:(?P<whole>complete) \(lines looked through: (?:[0-9]+ to [0-9]+|none), lines found: [0-9]+\)\."
     r"|(?P<outcome>truncated) \(lines looked through: (?:[0-9]+ to [0-9]+|none), lines found: [0-9]+, shown: [0-9]+\)\. "
-    r"Only part was looked through or shown\.)"
+    r"(?:Only part was looked through or shown|Other lines may hold it and not be found)\.)"
     rf"|read from z/OS{_WHEN.replace('?P<at>', '?P<read_at>')}, outcome: (?:(?P<read_whole>complete) \(lines: (?:[0-9]+ to [0-9]+|none)\)\."
     r"|(?P<read_part>truncated) \(lines: (?:[0-9]+ to [0-9]+|none)\)\. Only part of the data set was read\.))",
     re.ASCII,

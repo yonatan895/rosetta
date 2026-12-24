@@ -613,6 +613,17 @@ async def test_every_end_stops_the_reads_and_is_stated(replies, options, reads, 
 
 
 @pytest.mark.anyio
+async def test_a_search_refused_for_its_text_takes_no_zos_read_of_the_round(monkeypatch):
+    monkeypatch.setattr(investigate, "ZOS_READS_MAX", 1)
+    search = {"tool": "dataset_lines", "args": {"dataset": _NIGHT, "find": ["REGION"]}}
+    refused = {f'{_NIGHT} {{"find":["REGION"]}}': ZosLines(
+        target=_NIGHT, outcome="denied", code="not_in_code_page", acquired_at="2026-12-24T10:00:00Z")}
+    ran = await _investigate(_reply(causes=_CAUSES, reads=[search]), _FIRST, _THIRD, texts=_TEXTS | refused,
+                             catalogue=("dataset_read", "dataset_lines", "splunk_search"), **_SPLUNK_ON)
+    assert ran.reads == [*refused, _NIGHT]
+
+
+@pytest.mark.anyio
 async def test_no_step_starts_in_the_time_kept_for_the_answer_and_model_calls_are_counted():
     left = iter([270.0] * 6 + [20.0] * 50)
     ran = await _investigate(_FIRST, _SECOND, clock=lambda: next(left))

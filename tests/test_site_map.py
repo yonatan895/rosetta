@@ -19,6 +19,8 @@ from rosetta.eval import site_map_first_read
 from rosetta.ports import ChatResult
 from rosetta.retrieve.query import SearchHit
 from rosetta.zos_lines import data_set_of
+from tests.test_answer_tools import ScriptedModel
+from tests.test_answer_tools import _run as _research
 
 REPO = Path(__file__).resolve().parents[1]
 EXAMPLE = site_map.read_yaml((REPO / "docs/site-map.example.yaml").read_text(encoding="utf-8"))
@@ -29,8 +31,8 @@ MANUAL = "The system reads PROGxx from the parmlib concatenation, for example SY
 
 def _settings(data=EXAMPLE, **over):
     return Settings(_env_file=None, llm_base_url="http://x/v1", llm_model_reasoning="r", zowe_mcp_enabled=True,
-                    tool_research_enabled=True, tool_research_tools="dataset_read,member_list",
-                    request_deadline_s=270.0, **{
+                    tool_research_enabled=True, request_deadline_s=270.0, **{
+                        "tool_research_tools": "dataset_read,member_list",
                         "tool_research_guidance_enabled": True, "tool_research_site_map": json.dumps(data),
                         "zowe_mcp_security_product_decides": "datasets", "tool_research_max_zos_calls": 4, **over})
 
@@ -251,6 +253,63 @@ def test_a_search_goes_to_the_sites_library_and_the_next_one_to_where_the_member
                       there={"OPS.PROD.PARMLIB(IEASYS00)": "7: LFAREA=1M"}, catalogue=("dataset_read", "dataset_lines"))
     assert sent == ['OPS.SYSB.PARMLIB(IEASYS00) {"find":["LFAREA"]}', 'OPS.PROD.PARMLIB(IEASYS00) {"find":["LFAREA"]}',
                     'OPS.PROD.PARMLIB(IEASYS00) {"find":["MAXUSER"]}']
+
+
+_SYSB, _PROD = "OPS.SYSB.PARMLIB(IEASYS00)", "OPS.PROD.PARMLIB(IEASYS00)"
+_KIND, _MANUAL, _LINES, _READ = "PARMLIB(IEASYS00)", "SYS1.PARMLIB(IEASYS00)", "dataset_lines", "dataset_read"
+
+
+def _places(steps, catalogue, codes=(), query="IEASYS00 from the parmlib on SYSB"):
+    """The names sent; `steps` are the planner's, each its requests as (tool, name, or a query), and
+    `codes` maps a name to the code of a call that brought nothing."""
+    sent, codes = [], dict(codes)
+
+    async def read(tool, target, step, timeout_s):
+        target = data_set_of(target)
+        sent.append(target)
+        code = codes.get(target)
+        kind = live_state.ZosLines if tool == _LINES else live_state.ZosObservation
+        return kind(target=target, outcome="unavailable" if code else "complete", code=code,
+                    acquired_at="2026-12-23T10:00:00Z", body="" if code else "7: LFAREA=1M")
+
+    def args(n, tool, text):
+        return {"query": text} if tool == "manuals_search" else {"dataset": text, **({"find": [f"TEXT{n}"]} if tool == _LINES else {})}
+
+    asks = [json.dumps({"reads": [{"tool": tool, "args": args(10 * at + n, tool, text)} for n, (tool, text) in enumerate(step)]})
+            for at, step in enumerate(steps)]
+    settings = _settings(tool_research_tools=",".join(catalogue), tool_research_reads_per_step=3)
+    asyncio.run(_research(ScriptedModel(*asks, '{"done": true}'), read, settings=settings, catalogue=catalogue, searched=(query,)))
+    return sent
+
+
+@pytest.mark.parametrize(("steps", "codes", "places"), [
+    ([[(_LINES, _KIND)], [(_READ, _KIND)]], {}, [_SYSB, _SYSB]),
+    ([[(_LINES, _KIND), (_LINES, _KIND)]], {}, [_SYSB, _SYSB]),
+    ([[(_READ, _KIND), (_LINES, _KIND)]], {}, [_SYSB, _SYSB]),
+    ([[(_LINES, _SYSB)], [(_READ, _KIND)]], {}, [_SYSB, _SYSB]),
+    ([[(_LINES, _MANUAL)], [(_READ, _MANUAL)]], {}, [_SYSB, _SYSB]),
+    ([[(_LINES, _KIND)], [(_READ, _KIND)], [(_LINES, _KIND)]], {_SYSB: "not_readable"}, [_SYSB, _PROD, _PROD]),
+    ([[(_LINES, _KIND)], [(_READ, _KIND)]], {_SYSB: "timeout"}, [_SYSB, _SYSB]),
+    ([[("manuals_search", _SYSB), (_READ, _KIND)]], {}, [_SYSB]),
+], ids=["search-read", "two-searches-a-step", "read-search-a-step", "full-name-first", "manuals-name", "a-miss-moves-on",
+        "a-failure-does-not", "a-manuals-query"])
+def test_one_name_keeps_one_place_for_the_turn_whichever_tool_asks(steps, codes, places):
+    assert _places(steps, (_READ, _LINES, "manuals_search"), codes) == places
+
+
+def test_a_name_of_the_question_keeps_its_place_and_a_manuals_query_does_not_use_it_up():
+    steps = [[(_LINES, _KIND)], [(_READ, _KIND)]]
+    assert _places(steps, (_READ, _LINES), query=f"Compare {_SYSB} and {_PROD}") == [_SYSB, _SYSB]
+    steps = [[("manuals_search", f"{_SYSB} LFAREA"), (_READ, _PROD)]]
+    assert _places(steps, (_READ, _LINES, "manuals_search"), query=f"Look at {_SYSB}") == [_SYSB]
+
+
+@pytest.mark.parametrize(("steps", "places"), [
+    ([[("manuals_search", f"{_SYSB} LFAREA"), (_READ, _KIND)]], [_SYSB]),
+    ([[(_READ, _KIND)], [(_READ, _KIND)]], [_SYSB, _PROD]),
+], ids=["a-manuals-query", "asked-again"])
+def test_without_the_search_a_kind_is_placed_as_before(steps, places):
+    assert _places(steps, (_READ, "manuals_search")) == places
 
 
 def test_a_stored_reply_of_which_only_some_lines_were_read_claims_no_age():

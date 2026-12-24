@@ -43,6 +43,7 @@ _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "jes_unavailable": ("jes_unavailable", "z/OS JES interface is unavailable"),
     "not_text": ("not_text", "z/OS data set is not text"),
     "not_online": ("not_online", "z/OS data set is not on disk"),
+    "not_in_code_page": ("not_in_code_page", "z/OS bridge cannot look for this text"),
     "invalid_params": ("invalid_request", "z/OS bridge request parameters were invalid"),
     "not_configured": ("not_configured", "z/OS bridge is not configured"),
     "upstream_error": ("upstream_error", "z/OS bridge request failed"),

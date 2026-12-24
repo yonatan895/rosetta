@@ -16,6 +16,7 @@ from rosetta import zos_lines
 from rosetta.agent import answer_tools, live_state, state_of_play, tool_guidance
 from rosetta.agent.earlier_reads import parse_line
 from rosetta.agent.read_parts import source_place
+from rosetta.agent.zowe_mcp import ZoweMCPError, _classify_tool_error
 from rosetta.mcp import bridge, dataset_lines, ftp_backend, server
 from rosetta.mcp.backend import DatasetAttributes
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
@@ -148,6 +149,58 @@ def test_a_search_that_did_not_reach_the_end_says_so_and_claims_nothing(over: di
     assert 0 < facts["last"] < 5000 and f"1 to {facts['last']}. The bridge stopped" in head[1]
 
 
+_HEBREW = "".join(map(chr, (0x5E9, 0x5DC, 0x5D5, 0x5DD)))
+_UMLAUT, _MARK, _NOT = "\N{LATIN CAPITAL LETTER O WITH DIAERESIS}", "\N{COMBINING DIAERESIS}", "\N{NOT SIGN}"
+
+
+@pytest.mark.parametrize(("encoding", "text"), [
+    ("latin-1", _HEBREW), ("latin-1", "PAID \N{EURO SIGN} 5"), ("ascii", "stra\N{LATIN SMALL LETTER SHARP S}e"),
+], ids=["hebrew", "euro", "no-single-upper-form"])
+def test_a_text_the_code_page_does_not_hold_is_refused_before_any_call_and_nothing_is_said_of_the_data(
+    encoding: str, text: str,
+) -> None:
+    opened: list[FTPConfig] = []
+    cfg = _config(encoding=encoding, enabled_tools=("dataset_lines",))
+    call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "dataset_lines", "arguments": {"dataset": LISTING, "find": ["LINE", text]}}}
+    reply = server.handle_request(call, cfg, opened.append)
+    assert reply is not None and opened == []
+    assert reply["result"] == _asked("X", cfg, find=["LINE", text]) == {"isError": True, "content": [{"type": "text", "text": (
+        "not_in_code_page: a text to look for has characters that the bridge's code page does not hold; nothing was looked through")}]}
+
+
+@pytest.mark.parametrize(("encoding", "stored", "text"), [
+    ("iso8859-8", f"X {_HEBREW} Y", _HEBREW), ("latin-1", f"GR{_UMLAUT}SSE", f"gro{_MARK}sse"), ("utf-8", f"GRO{_MARK}SSE", f"gr{_UMLAUT}sse"),
+    ("latin-1", "LOAD\tR15\xa0NOW", "load r15 now"), ("latin-1", "A LABEL", "LABEL "), ("latin-1", "QT\0SENT", "QTSENT"),
+    ("latin-1", f"IF A {_NOT}= B", f"{_NOT}="),
+], ids=["hebrew", "composed-find", "composed-store", "blanks", "no-blanks-at-the-end", "nul-as-a-read-shows-it", "variant"])
+def test_a_text_is_found_in_each_form_a_reader_takes_for_the_same(encoding: str, stored: str, text: str) -> None:
+    result = _asked(f"FIRST\r\n{stored}\r\nLAST\r\n".encode(encoding), _config(encoding=encoding), find=[text])
+    assert _parts(result)[1][2][0] == ":" and result["structuredContent"]["truncated"] is False
+
+
+@pytest.mark.parametrize(("encoding", "stored", "find", "why", "matched"), [
+    ("ascii", _HEBREW.encode("iso8859-8"), ["ABSENT"], "undecoded", 0),
+    ("ascii", _HEBREW.encode("iso8859-8") + b" HELD", ["HELD"], "undecoded", 1),
+    ("iso8859-8", _HEBREW[::-1].encode("iso8859-8"), [_HEBREW], "reverse", 0),
+    ("latin-1", b"IF A ^= B HELD", ["HELD", f"{_NOT}="], "variant", 1),
+], ids=["undecoded", "undecoded-beside-a-match", "reverse-order", "one-text-of-two"])
+def test_where_equality_cannot_be_judged_no_absence_is_claimed(
+    encoding: str, stored: bytes, find: list[str], why: str, matched: int,
+) -> None:
+    result = _asked(b"FIRST\r\n" + stored + b"\r\nLAST\r\n", _config(encoding=encoding), find=find)
+    head, facts = _parts(result)[0], result["structuredContent"]
+    said = dataset_lines.UNSURE_MORE_LINE if matched else dataset_lines.UNSURE_NONE_LINE
+    assert said.format(why=dataset_lines.UNSURE[why]) in head
+    assert not {dataset_lines.NONE_IN_ALL_LINE, dataset_lines.NONE_IN_PART_LINE} & set(head)
+    assert (facts["matched"], facts["end"], facts["truncated"], facts["truncation"]) == (matched, True, True, "not_judged")
+
+
+def test_a_first_line_that_is_too_long_was_not_read() -> None:
+    head, _ = _parts(_asked("X" * 900_000, find=["TARGET"]))
+    assert head[1].startswith("Line 1 was not reached. Lines read: none. The bridge stopped there because the next line")
+
+
 def test_reading_on_from_a_line_covers_the_data_set_without_a_gap() -> None:
     source = _disassembly()
     seen: dict[int, tuple[str, str]] = {}
@@ -243,6 +296,8 @@ class _Bridge:
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
         reply = server.handle_request(call, self.cfg, lambda _cfg: MockZosBackend(datasets={LISTING: self.text}, chunk_size=500))
         assert reply is not None
+        if reply["result"]["isError"]:  # as the agent's client does
+            raise ZoweMCPError(*_classify_tool_error(reply["result"]["content"]))
         return reply["result"]
 
     def close(self) -> None: ...
@@ -270,9 +325,12 @@ _IN_PART = "Only part was looked through or shown."
     (_THREE, {"find": ["QTFINDER"]}, {}, "searched in: complete (lines looked through: 1 to 3, lines found: 0)."),
     ("PLAIN LINE\n" * 900, {"find": ["QTFIND"]}, {"spool_stream_max_bytes": 4400, "max_bytes": 4400},
      "searched in: truncated (lines looked through: 1 to 363, lines found: 0, shown: 0). " + _IN_PART),
+    (_THREE, {"find": ["QTFIND", "A^B"]}, {},
+     "searched in: truncated (lines looked through: 1 to 3, lines found: 1, shown: 1). Other lines may hold it and not be found."),
+    ("", {"find": ["QTFIND"]}, {}, "searched in: complete (lines looked through: none, lines found: 0)."),
     (_THREE, {"from_line": 2}, {}, "read from: truncated (lines: 2 to 3). Only part of the data set was read."),
     (_THREE, {"from_line": 1}, {}, "read from: complete (lines: 1 to 3)."),
-], ids=["found", "none-from-a-line", "none", "stopped", "read-on", "read-whole"])
+], ids=["found", "none-from-a-line", "none", "stopped", "not-judged", "empty", "read-on", "read-whole"])
 def test_a_search_is_stated_with_its_counts_and_never_with_what_was_looked_for(
     text: str, args: dict, over: dict, said: str, monkeypatch: Any, caplog: Any,
 ) -> None:
@@ -328,6 +386,23 @@ async def test_a_cut_read_is_followed_by_a_search_and_each_counts_as_one_zos_rea
         assert reads.calls == [("dataset_read", LISTING, 1), ("dataset_lines", target, 2)][:ceiling]
         assert ledger.stop_reason == "source_call_limit"
     assert "3002: THE QTFIND LINE" in "\n".join(one.prompt_block(4000)[0] for one in (found,))
+
+
+@pytest.mark.parametrize("guided", [False, True], ids=["plain", "guided"])
+@pytest.mark.anyio
+async def test_a_text_the_code_page_does_not_hold_costs_no_zos_read(guided: bool) -> None:
+    settings = _settings(tool_research_tools="dataset_read,dataset_lines", tool_research_max_zos_calls=1,
+                         tool_research_guidance_enabled=guided)
+    target = zos_lines.lines_target(LISTING, zos_lines.LinesWanted((_HEBREW,), 1))
+    refused = live_state.read_named_lines(settings, _Bridge("X"), "r", "dataset_lines", target, "tag", step=1)
+    says = "a text to look for has characters that the bridge's code page does not hold, so nothing was looked through"
+    assert refused.ledger_line().endswith(f"outcome: denied (not_in_code_page): {says}.")
+    reads = Reads({target: refused})
+    model = ScriptedModel(json.dumps({"tool": "dataset_lines", "args": {"dataset": LISTING, "find": [_HEBREW]}}),
+                          json.dumps({"tool": "dataset_read", "args": {"dataset": LISTING}}), '{"done": true}')
+    await _run(model, reads, catalogue=("dataset_read", "dataset_lines"), searched=(f"Look in {LISTING}",), settings=settings)
+    assert reads.calls == [("dataset_lines", target, 1), ("dataset_read", LISTING, 2)]
+    assert (f"- {LISTING}: {tool_guidance.READ_TEXTS['not_in_code_page']}\n" in _prompts(model)[1] + "\n") == guided
 
 
 @pytest.mark.parametrize("over", [{}, {"tool_research_guidance_enabled": True}], ids=["plain", "guided"])

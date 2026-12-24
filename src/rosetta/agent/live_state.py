@@ -134,6 +134,9 @@ _OUTCOMES: dict[str, OutcomeText] = {
                                    "the same name is not tried again for 10 minutes")),
     "names_held": ("denied", ("too many names were refused, so no new name is tried; "
                               "try again in 15 minutes")),
+    # Only of a search inside a data set, before anything is sent (mcp/dataset_lines.py).
+    "not_in_code_page": ("denied", ("a text to look for has characters that the bridge's code page does not hold, "
+                                    "so nothing was looked through")),
     "not_text": ("denied", "the data set is not text, so it was not read"),
     "not_online": ("unavailable", "the data set is not on disk, so it was not read or recalled"),
     "dry_run": ("dry_run", "dry-run mode plans the read without making it"),
@@ -1181,8 +1184,10 @@ class ZosLines(ZosObservation):
                     f"{'' if whole else ' Only part of the data set was read.'}")
         if whole:
             return f"{head}, outcome: complete (lines looked through: {where}, lines found: {self.found})."
+        why = ("Other lines may hold it and not be found." if self.code == "not_judged" and not omitted_chars
+               else "Only part was looked through or shown.")
         return (f"{head}, outcome: truncated (lines looked through: {where}, lines found: {self.found}, shown: "
-                f"{self.shown_rows(omitted_chars)}). Only part was looked through or shown.")
+                f"{self.shown_rows(omitted_chars)}). {why}")
 
 
 def lines_request(args: Mapping[str, Any]) -> str | None:
