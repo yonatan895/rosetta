@@ -4015,4 +4015,17 @@ For sites with `RERANK_ENABLED=true`, or that think about a reranker. With it of
   incomplete`, add `refused_before_embedding`.
 - There is no key, and nothing stored changes: no new ingest is needed.
 
+## 2026-12-24 An ingest waits when the embedding endpoint is busy
+
+- When the embedding endpoint answers 429 (too many requests), an ingest now waits and sends the same request again. Until
+  now the document failed at once, and a short burst left the run unpublished after hours of work.
+- It waits as long as the endpoint asks (`Retry-After`), 60 seconds at most at a time; without that, from 1 second up to 30.
+  All requests of the worker pause together. A request that waited 5 minutes fails as before, and if the endpoint
+  answered nothing in that time, the worker's next requests fail without a wait until one is answered.
+- The Job log shows one `embed_wait` line per wait and one `embed_waits` sum at the end
+  ([what to do](install_and_ops.md#ingest-endpoint-busy)). For an endpoint that is often busy, lower
+  `EMBED_REQUEST_STREAMS` or `INGEST_WORKERS` as before.
+- Only 429, and only in the ingest: a question still fails at once. There is no key, and nothing stored changes: no new
+  ingest is needed.
+
 Nothing is removed from the extension surface.

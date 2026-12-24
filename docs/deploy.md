@@ -1023,7 +1023,10 @@ Compatibility and lifecycle decisions:
   endpoint then sees up to `INGEST_WORKERS` times that many. At 1 (the
   default, and unset) each worker sends one at a time, as before. It changes
   no vector, chunk identity or rules version, so it needs no re-embed; raise
-  it only as far as the embedding endpoint and the gateway take the load.
+  it only as far as the embedding endpoint and the gateway take the load. When the
+  endpoint answers 429 the Job waits and asks again
+  ([busy endpoint](ingest.md#embedding-endpoint-busy)); if its log shows many
+  `embed_wait` lines, lower `EMBED_REQUEST_STREAMS` or `INGEST_WORKERS`.
   `EMBED_TIMEOUT_S` (60, 10..600 s, up to three decimals) and
   `QDRANT_INGEST_TIMEOUT_S` (120, 30..600 s) set the Job's embed read timeout
   and Qdrant client timeout; the agent's embed timeout is not keyed.
