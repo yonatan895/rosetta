@@ -708,6 +708,13 @@ zosRead.connectors laid over it. `name` names the objects.
 {{- toJson $out -}}
 {{- end -}}
 
+{{/* "true" when a connector may run jobs on a test system (ADR-0027). */}}
+{{- define "rosetta.zosJobs" -}}
+{{- range (.Values.zosRead | default dict).connectors | default list -}}
+{{- if .jobs }}true{{ end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "rosetta.zosReadEnabled" -}}
 {{- if (.Values.zosRead | default dict).enabled -}}
 {{- $root := . -}}
@@ -726,6 +733,11 @@ zosRead.connectors laid over it. `name` names the objects.
 {{- fail "zosRead.connectors: a name, a system or a Secret stands twice: each z/OS user and each token has a Secret of its own, and one connector speaks for a system" -}}
 {{- end -}}
 {{- $seen = append $seen . -}}
+{{- end -}}
+{{- with $z.jobs -}}
+{{- if not (has .system $z.systems) -}}
+{{- fail "zosRead.connectors: jobs.system must be one of the systems of its entry" -}}
+{{- end -}}
 {{- end -}}
 {{- if ne (join "," ($z.securityProductDecides | default list | sortAlpha)) "datasets,jobs" -}}
 {{- fail "zosRead.connectors needs zosRead.securityProductDecides [datasets, jobs]: with several systems the security product's profile of each z/OS user alone decides what is read" -}}

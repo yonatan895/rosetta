@@ -32,6 +32,15 @@ except ModuleNotFoundError:
     sys.path.append(str(Path(__file__).resolve().parent))
     import models_file  # type: ignore[no-redef]
 
+# The job library's own rules for its settings, as plain modules: the bastion has the files and not the
+# package's dependencies. Searched after the standard library.
+_RULES = Path(__file__).resolve().parents[2] / "src" / "rosetta" / "zos_jobs" / "form.py"
+sys.path.append(str(_RULES.parent))
+import form as job_form
+import jobstatement
+
+sys.path.remove(str(_RULES.parent))
+
 SELECT_KEY = "ZOS_SYSTEMS_FILE"
 # What common.sh exports of the file for the stages of one run.
 RESOLVED_ENV = "AIRGAP_SYSTEMS"
@@ -66,6 +75,12 @@ REPLACED = (*(key for key, _ in FIELDS.values()), GROUPS_KEY, *_LISTS)
 _ID = re.compile(r"[a-z](?:[a-z0-9-]{0,14}[a-z0-9])?")
 _SYSTEM = re.compile(r"[A-Z0-9#$@]{1,8}")  # as src/rosetta/site_map.py; a test holds the two equal
 _LINE = re.compile(r"[^<>`\x00-\x1f\x7f]+")
+# The fields of a jobs block (ADR-0027) besides enabled, system, groups and volume_hints; those in `required` have no default.
+_JOBS_TEXT = {"prefix": "", "volume": "", "job_prefix": "", "job_card": "", "code_page": "IBM-1047", "results": "data_sets"}
+_JOBS_REQUIRED = ("groups", "prefix", "volume", "job_prefix", "job_card")
+_JOBS_LISTS = {"macro_libraries": ["SYS1.MACLIB", "SYS1.MODGEN"], "step_libraries": []}
+_JOBS_LIBRARIES_MAX, JOB_CARD_MAX = 20, 4096
+_VOLUME = re.compile(r"[A-Z0-9#$@]{1,6}")
 _NARROWS = re.compile(r"(?:allow|permit|dataset|data_set|librar|prefix|job_?name|member)")
 
 
@@ -89,29 +104,91 @@ def _system(node: models_file.Node, where: str) -> str:
 
 
 def _unknown(key: models_file.Node, where: str) -> models_file.Refused:
-    if key.text == "jobs":
-        return models_file.Refused(key.line, f"{where}.jobs is not known to this release: a connector only reads, "
-                                             "and running jobs is a program of its own")
     if _NARROWS.search(key.text):
         return models_file.Refused(key.line, f"{where} takes no list of names: the security product's profile of the "
                                              "z/OS user alone decides what is read. A hint can say what to prefer")
     return models_file.Refused(key.line, f"a field that {where} does not take (docs/deploy.md#systems-file lists them)")
 
 
+def _groups(node: models_file.Node, where: str) -> list[str]:
+    groups = [_line(one, f"each entry of {where}", 256) for one in _entries(node, where, GROUPS_MAX)]
+    if any("," in one for one in groups):
+        raise models_file.Refused(node.line, f"each entry of {where} must be one group name, without a comma")
+    return groups
+
+
+def _jobs(node: models_file.Node, where: str, systems: Sequence[str]) -> dict[str, Any]:
+    """A jobs block (docs/deploy.md#zos-jobs), judged by the rules of the service that runs the jobs. A block that is off
+    is judged too, so that switching it on shows nothing new."""
+    if node.kind != "mapping":
+        raise models_file.Refused(node.line, f"{where} must be a mapping of fields")
+    held: dict[str, Any] = {**_JOBS_TEXT, **_JOBS_LISTS, "enabled": False, "volume_hints": {}, "max_kept": 0, "system": ""}
+    lines = {"job_card": node.line}
+    for key, value in models_file.fields(node, where):
+        name, place = key.text, f"{where}.{key.text}"
+        lines[name] = value.line
+        if name == "enabled":
+            held[name] = models_file.leaf(value, {"type": "boolean"}, place) == "true"
+        elif name == "system":
+            held[name] = _system(value, place)
+        elif name == "groups":
+            held[name] = _groups(value, place)
+        elif name == "max_kept":
+            held[name] = int(models_file.leaf(value, {"type": "integer", "minimum": 1, "maximum": job_form.KEPT_MAX}, place))
+        elif name == "job_card":
+            if value.kind != "scalar" or not 0 < len(value.text) <= JOB_CARD_MAX:
+                raise models_file.Refused(value.line, f"{place} must be the text of a JOB statement: write `job_card: |` and "
+                                                      f"the lines under it, at most {JOB_CARD_MAX} characters")
+            held[name] = value.text
+        elif name in _JOBS_TEXT:
+            held[name] = models_file.leaf(value, _TEXT, place)
+        elif name in _JOBS_LISTS:
+            held[name] = [models_file.leaf(one, _TEXT, f"each entry of {place}")
+                          for one in _entries(value, place, _JOBS_LIBRARIES_MAX)]
+        elif name == "volume_hints":
+            pairs = models_file.fields(value, place) if value.kind == "mapping" else []
+            if not 0 < len(pairs) <= HINTS_MAX or any(_VOLUME.fullmatch(one.text) is None for one, _ in pairs):
+                raise models_file.Refused(value.line, f"{place} must map 1 to {HINTS_MAX} volume serials to what is said of them")
+            held[name] = {one.text: _line(says, f"{place}.{one.text}", HINT_MAX) for one, says in pairs}
+        else:
+            raise models_file.Refused(key.line, f"a field that {where} does not take (docs/deploy.md#zos-jobs lists them)")
+    for needed in ("enabled", *_JOBS_REQUIRED):
+        if needed not in lines or (needed == "job_card" and not held["job_card"]):
+            raise models_file.Refused(node.line, f"{where} must set {needed}")
+    if held["system"] and held["system"] not in systems:
+        raise models_file.Refused(lines["system"], f"{where}.system must be one of the systems of this entry")
+    if not held["system"] and len(systems) > 1:
+        raise models_file.Refused(node.line, f"{where} must set system: this entry speaks for several, and jobs run on one of "
+                                             "them, the one that ftp.host reaches")
+    held["system"] = held["system"] or systems[0]
+    held["max_kept"] = held["max_kept"] or job_form.KEPT_DEFAULT.get(held["results"], 1)
+    try:
+        job_form.check(**{name: held[name] for name in (
+            "prefix", "volume", "job_prefix", "code_page", "results", "macro_libraries", "step_libraries", "max_kept")})
+    except job_form.FormError as exc:
+        raise models_file.Refused(lines.get(exc.field, node.line), f"{where}.{exc}") from None
+    try:
+        jobstatement.JobStatement.parse(held["job_card"])
+    except jobstatement.JobStatementError as exc:
+        # The first line of a block text stands under its field.
+        raise models_file.Refused(lines["job_card"] + exc.line, f"{where}.job_card: {exc}") from None
+    return held
+
+
 def _connector(node: models_file.Node, where: str) -> dict[str, Any]:
     if node.kind != "mapping":
         raise models_file.Refused(node.line, f"{where} must be a mapping of fields")
     settings: dict[str, str] = {}
+    jobs: models_file.Node | None = None
     found: dict[str, Any] = {"enabled": True, "hints": [], "settings": settings}
     for key, value in models_file.fields(node, where):
         place = f"{where}.{key.text}"
         if key.text == "systems":
             found["systems"] = [_system(one, f"each entry of {place}") for one in _entries(value, place, SYSTEMS_MAX)]
         elif key.text == "groups":
-            groups = [_line(one, f"each entry of {place}", 256) for one in _entries(value, place, GROUPS_MAX)]
-            if any("," in one for one in groups):
-                raise models_file.Refused(value.line, f"each entry of {place} must be one group name, without a comma")
-            settings[GROUPS_KEY] = ",".join(groups)
+            settings[GROUPS_KEY] = ",".join(_groups(value, place))
+        elif key.text == "jobs":
+            jobs = value
         elif key.text == "enabled":
             found["enabled"] = models_file.leaf(value, {"type": "boolean"}, place) == "true"
         elif key.text == "hints":
@@ -140,6 +217,8 @@ def _connector(node: models_file.Node, where: str) -> dict[str, Any]:
         if not there:
             raise models_file.Refused(node.line, f"{where} must set {needed if needed != 'ftp' else 'ftp.host'}")
     settings.update(DECIDED)
+    if jobs is not None:
+        found["jobs"] = _jobs(jobs, f"{where}.jobs", found["systems"])
     return found
 
 
@@ -250,6 +329,11 @@ def describe(values: Mapping[str, str]) -> list[str]:
                      + f"systems {', '.join(entry['systems'])}; groups {own[GROUPS_KEY]}; {own['ZOS_FTP_HOST']} port "
                      f"{own.get('ZOS_FTP_PORT', '21')}, {own.get('ZOS_FTP_TRANSPORT_MODE', '?')}; Secrets "
                      f"{own['ZOS_READ_SECRET']}, {own['ZOS_BRIDGE_TOKEN_SECRET']}; {len(entry['hints'])} hints")
+        if jobs := entry.get("jobs"):
+            lines.append(f"    jobs on {jobs['system']}: " + (
+                f"ON for groups {', '.join(jobs['groups'])}, who see each other's jobs; written under {jobs['prefix']}, job names "
+                f"{jobs['job_prefix']}*, results from {'the spool' if jobs['results'] == 'spool' else 'data sets'}, "
+                f"at most {jobs['max_kept']} kept" if jobs["enabled"] else "off (enabled: false)"))
     return lines
 
 

@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import re
 
-from rosetta.zos_names import MVS_MEMBER
-
+# As rosetta/zos_names.py has it, written again because the deploy loads this file alone; a test pins it.
+MVS_MEMBER = r"[A-Z#$@][A-Z0-9#$@]{0,7}"
 JOB_PLACE, ID_PLACE = "@JOB@", "@ID@"
 JCL_LAST_COLUMN = 71
 _LONGEST = "X2345678"

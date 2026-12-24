@@ -1135,6 +1135,8 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
             continue
         connectors.append({"id": entry["id"], "systems": entry["systems"],
                            "groups": own[systems_file.GROUPS_KEY].split(","), "hints": entry["hints"],
+                           **({"jobs": {key: held for key, held in entry["jobs"].items() if key != "enabled"}}
+                              if entry.get("jobs", {}).get("enabled") else {}),
                            **{key: one.pop(key) for key in ("secretName", "bridgeToken", "ftp")}})
         shared = one
     if shared is None:

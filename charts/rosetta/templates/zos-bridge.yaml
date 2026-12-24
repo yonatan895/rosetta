@@ -157,6 +157,12 @@ spec:
             - name: MCP_SYSTEMS
               value: {{ join "," . | replace "$" "$$" | quote }}
             {{- end }}
+            {{- with $z.jobs }}
+            # Assemble and disassemble on one test system (ADR-0027), on POST /jobs beside the reads. The
+            # groups are the agent's to check.
+            - name: MCP_JOBS
+              value: {{ omit . "groups" | toJson | replace "$" "$$" | quote }}
+            {{- end }}
             - name: MCP_ENABLED_TOOLS
               value: {{ join "," $z.enabledTools | quote }}
             {{- if $z.datasetAttributes }}

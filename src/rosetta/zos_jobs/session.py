@@ -20,7 +20,7 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from rosetta.mcp.backend import DatasetRow, SourceNotFound, UpstreamError, ZosBackendError
-from rosetta.mcp.bridge import FTPConfig, current_call_deadline
+from rosetta.mcp.bridge import FTPConfig, SessionCall, current_call_deadline
 from rosetta.mcp.directory import parse_dataset_entry
 from rosetta.mcp.ftp_backend import (
     FTPSession,
@@ -136,6 +136,7 @@ class JobSession:
         self._reader = FTPSession(ftp, config)
         self._mode: Literal["SEQ", "JES"] | None = None  # as the server confirmed it last; None: not known
         self._filtered = False
+        self._slot: SessionCall | None = None
 
     @classmethod
     def open(cls, system: JobSystem) -> JobSession:
@@ -144,10 +145,19 @@ class JobSession:
             host=system.host, port=system.port, user=system.user.name, password=system.user.password,
             timeout_s=system.timeout_s, transport_mode=system.transport,
             plain_ftp_accepted=system.plain_ftp_accepted, ca_file=system.ca_file)
+        call = current_call_deadline()
+        slot = system.sessions.arrive(None if call is None else call.remaining()) if system.sessions else None
         try:
+            if slot:
+                slot.take()
             session = cls(system, connect(config, breaker=system.user.logons), config)
-        except _LINK_ERRORS as exc:
-            raise exc if isinstance(exc, ZosBackendError) else translate_ftp_error(exc) from exc
+        except BaseException as exc:
+            if slot:
+                slot.give_back()
+            if isinstance(exc, ZosBackendError) or not isinstance(exc, _LINK_ERRORS):
+                raise
+            raise translate_ftp_error(exc) from exc
+        session._slot = slot
         try:
             session._require("FILETYPE=SEQ", f"SBDATACONN=({system.code_page},{NETWORK_CODE_PAGE})")
             session._mode = "SEQ"
@@ -159,6 +169,8 @@ class JobSession:
     def close(self) -> None:
         with contextlib.suppress(Exception):  # nothing that was read or sent depends on it
             self._reader.close()
+        if self._slot:
+            self._slot.give_back()
 
     def _require(self, *operands: str) -> None:
         for operand in operands:

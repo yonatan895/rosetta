@@ -83,12 +83,21 @@ class Hint:
 
 
 @dataclass(frozen=True)
+class Jobs:
+    """The one system of a connector that may run jobs, and the groups whose users may order them and read what they left (ADR-0027)."""
+
+    system: str
+    groups: frozenset[str]
+
+
+@dataclass(frozen=True)
 class Connector:
     id: str
     url: str
     systems: tuple[str, ...]
     groups: frozenset[str]
     hints: tuple[Hint, ...] = ()
+    jobs: Jobs | None = None
 
     @property
     def token_variable(self) -> str:
@@ -108,6 +117,10 @@ class ZosSystems:
         """The systems a user in `groups` may ask about, in the file's order."""
         return tuple(system for one in self.connectors if one.groups.intersection(groups) for system in one.systems)
 
+    def job_systems(self, groups: Collection[str]) -> tuple[str, ...]:
+        """The systems on which a user in `groups` may run jobs. No other permission counts, and there is no default among them."""
+        return tuple(one.jobs.system for one in self.connectors if one.jobs and one.jobs.groups.intersection(groups))
+
 
 def load(text: str) -> ZosSystems:
     """The systems as the deployment renders them, or ValueError."""
@@ -115,7 +128,8 @@ def load(text: str) -> ZosSystems:
     try:
         found = ZosSystems(tuple(
             Connector(one["id"], one["url"], tuple(one["systems"]), frozenset(one["groups"]),
-                      tuple(Hint(hint["name"], hint["says"]) for hint in one["hints"]))
+                      tuple(Hint(hint["name"], hint["says"]) for hint in one["hints"]),
+                      Jobs(one["jobs"]["system"], frozenset(one["jobs"]["groups"])) if "jobs" in one else None)
             for one in given["connectors"]), given["default"])
         systems = [system for one in found.connectors for system in one.systems]
         fits = (0 < len(found.connectors) <= CONNECTORS_MAX
@@ -123,6 +137,7 @@ def load(text: str) -> ZosSystems:
                         for one in found.connectors)
                 and all(_SYSTEM.fullmatch(system) for system in systems) and len(set(systems)) == len(systems)
                 and len({one.id for one in found.connectors}) == len(found.connectors)
+                and all(one.jobs is None or (one.jobs.system in one.systems and one.jobs.groups) for one in found.connectors)
                 and found.default in ("", *systems))
     except (AttributeError, KeyError, TypeError):
         fits = False

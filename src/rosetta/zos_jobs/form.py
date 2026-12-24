@@ -1,6 +1,6 @@
 """What the settings of one system's jobs must look like (ADR-0027): the one set of rules for the service and for the deploy.
 
-Standard library only and Python 3.9: the deploy reads this file on the operator's host. Form only. Whether a library may be read
+Standard library only, nothing of the package and Python 3.9: the deploy loads this file on the operator's host. Form only. Whether a library may be read
 or a data set written is the security product's to say.
 """
 
@@ -9,8 +9,10 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from rosetta.zos_names import MVS_DSN_MAX, MVS_MEMBER, MVS_QUALIFIER
-
+# The names of rosetta/zos_names.py, written again for the deploy; a test pins them.
+MVS_QUALIFIER = r"[A-Z#$@][A-Z0-9#$@-]{0,7}"
+MVS_MEMBER = r"[A-Z#$@][A-Z0-9#$@]{0,7}"
+MVS_DSN_MAX = 44
 # What stands behind the prefix: a day, a job id and a kind, or the job's number, .D26357.J7K2QHMN.JOB04711.
 _NAME_TAIL = len(".D26357.J7K2QHMN.JOB04711")
 PREFIX_MAX = MVS_DSN_MAX - _NAME_TAIL
