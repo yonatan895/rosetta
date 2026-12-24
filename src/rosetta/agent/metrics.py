@@ -282,7 +282,9 @@ def setup_metrics(enabled: bool) -> MeterProvider | None:
         return None
     if _provider is not None:
         return _provider
-    provider = MeterProvider(metric_readers=[PrometheusMetricReader()], views=_views())
+    # Without target_info: the SDK puts a random service.instance.id there, and a collector would name the
+    # pod's series by it instead of by the address it scraped (docs/deploy.md#trace-backend).
+    provider = MeterProvider(metric_readers=[PrometheusMetricReader(disable_target_info=True)], views=_views())
     try:
         metrics.set_meter_provider(provider)
     except Exception as exc:  # noqa: BLE001

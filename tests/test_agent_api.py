@@ -4060,6 +4060,7 @@ def test_metrics_endpoint_exposition_and_scrape_failure(monkeypatch, failing):
         assert resp.status_code == 200
         assert resp.headers["content-type"].startswith("text/plain")
         assert "python_gc_objects_collected_total" in resp.text
+        assert "target_info" not in resp.text  # its random id would hide which pod a series is of
 
 
 def test_lifespan_reranker_unreachable_warns_but_still_listens(monkeypatch, capsys):
