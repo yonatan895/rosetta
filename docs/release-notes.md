@@ -3959,6 +3959,8 @@ Nothing is removed from the extension surface.
   ([headroom](deploy.md#trace-backend)).
 - To go back, deploy the earlier release; it removes the Service and replaces the collector pod.
 
+Nothing is removed from the extension surface.
+
 ## 2026-12-24 A check for long answers, and clearer messages
 
 - **Correction: undo your edits in `.gitlab-ci.yml` before the import, not after it.** This replaces the first point of "undo this after the
@@ -3976,6 +3978,8 @@ Nothing is removed from the extension surface.
 - A pipeline that builds the new index first, as planned, no longer prints a line with FAIL before it does so. It says
   "Not deployed yet, as planned". When a setting for that is missing, it stops with FAIL as before.
 - To go back to an earlier release, write the former name of the key again: that release does not know the new one.
+
+Nothing is removed from the extension surface.
 
 ## 2026-12-24 A reranker that fails no longer stops the answers, and can be checked
 
@@ -3998,6 +4002,8 @@ For sites with `RERANK_ENABLED=true`, or that think about a reranker. With it of
   ([steps](install_and_ops.md#rerank-probe)).
 - A site that sets neither key sends the same requests as before and gets the same order from a reranker that answers in time.
 
+Nothing is removed from the extension surface.
+
 ## 2026-12-24 An ingest that cannot be published stops before it embeds
 
 - An ingest now looks at its start for what would make its end refuse: a served document whose file is gone, was
@@ -4015,6 +4021,8 @@ For sites with `RERANK_ENABLED=true`, or that think about a reranker. With it of
   incomplete`, add `refused_before_embedding`.
 - There is no key, and nothing stored changes: no new ingest is needed.
 
+Nothing is removed from the extension surface.
+
 ## 2026-12-24 An ingest waits when the embedding endpoint is busy
 
 - When the embedding endpoint answers 429 (too many requests), an ingest now waits and sends the same request again. Until
@@ -4027,6 +4035,8 @@ For sites with `RERANK_ENABLED=true`, or that think about a reranker. With it of
   `EMBED_REQUEST_STREAMS` or `INGEST_WORKERS` as before.
 - Only 429, and only in the ingest: a question still fails at once. There is no key, and nothing stored changes: no new
   ingest is needed.
+
+Nothing is removed from the extension surface.
 
 ## 2026-12-24 Finding a z/OS library by a pattern (off by default)
 
