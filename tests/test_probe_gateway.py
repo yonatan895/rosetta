@@ -5,8 +5,11 @@ server answer, never a connect-error accident."""
 
 import base64
 import json
+import math
 import struct
+import threading
 import zlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx2
 import pytest
@@ -1142,3 +1145,81 @@ def test_image_probe_is_exclusive(monkeypatch, capsys, argv):
     with pytest.raises(SystemExit) as exc:
         main(argv)
     assert exc.value.code == 2 and fake.calls == []
+
+
+class _RerankServer(BaseHTTPRequestHandler):
+    """A model server that joins question and passage, with its own template around them when
+    `adds`. The card's scores come back only for the card's exact prompt."""
+
+    adds = other_model = refuses = False
+    window: int | None = None
+    cuts = False
+
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        status, scores, tokens = 200, [], 0
+        for passage in body.get("text_2") or body["documents"]:
+            prompt = (body.get("text_1") or body["query"]) + passage
+            if self.adds:
+                prompt = QWEN3_CARD.format(q=body["text_1"], d=passage)
+            if self.window and len(prompt) > self.window:
+                status, prompt = (200, prompt[:self.window]) if self.cuts else (400, prompt)
+            tokens += len(prompt)
+            fits = {QWEN3_CARD.format(q="What is the capital of China?", d=d): s for d, s in QWEN3_EXAMPLE.items()}
+            logit = 0.0 if self.other_model else fits.get(prompt, 1.0)
+            scores.append(1 / (1 + math.exp(-logit)))
+        if self.refuses:
+            status = 401
+        reply = json.dumps({"data": [{"index": i, "score": s} for i, s in enumerate(scores)],
+                            "usage": {"prompt_tokens": tokens}} if status == 200 else {"error": "SECRET-XYZ upstream"})
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply.encode())
+
+
+# The public card's prompt and scores (Qwen3-Reranker-0.6B), written out here a second time on purpose.
+QWEN3_CARD = (
+    '<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct '
+    'provided. Note that the answer can only be "yes" or "no".<|im_end|>\n<|im_start|>user\n<Instruct>: Given a web '
+    "search query, retrieve relevant passages that answer the query\n<Query>: {q}\n<Document>: {d}<|im_end|>\n"
+    "<|im_start|>assistant\n<think>\n\n</think>\n\n")
+QWEN3_EXAMPLE = {
+    "The capital of China is Beijing.": 7.625,
+    "Gravity is a force that attracts two bodies towards each other. It gives weight to physical objects and is "
+    "responsible for the movement of planets around the sun.": -11.375,
+}
+
+
+@pytest.mark.parametrize(("server", "configured", "verdict"), [
+    ({}, "qwen3_reranker", "PASS: RERANK_PROMPT=qwen3_reranker gives the scores of the model card"),
+    ({}, "none", "FAIL prompt: set RERANK_PROMPT=qwen3_reranker; the server does not add the prompt"),
+    ({"adds": True}, "none", "PASS: RERANK_PROMPT=none gives the scores of the model card"),
+    ({"adds": True}, "qwen3_reranker", "FAIL prompt: set RERANK_PROMPT=none; the server adds the prompt itself"),
+    ({"other_model": True}, "qwen3_reranker", "FAIL other-scores: "),
+    ({"refuses": True}, "none", "FAIL no-scores: "),
+    ({"window": 2800}, "qwen3_reranker", ("PASS: RERANK_PROMPT=qwen3_reranker gives the scores of the "
+      "model card; the server refuses passages of 3000 characters")),
+    ({"window": 1500}, "qwen3_reranker", "FAIL long-passage: a search with passages this long loses its reranker"),
+    ({"window": 2800, "cuts": True}, "qwen3_reranker", "FAIL long-passage: the server cuts long passages"),
+], ids=["fits", "missing", "server-adds", "twice", "other-model", "refused", "window-cut", "window-refused", "cut-silently"])
+def test_rerank_probe_says_what_to_change(monkeypatch, capsys, server, configured, verdict):
+    with ThreadingHTTPServer(("127.0.0.1", 0), type("Served", (_RerankServer,), server)) as served:
+        threading.Thread(target=served.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        _env(monkeypatch, RERANK_ENABLED="false", RERANK_BASE_URL=f"http://127.0.0.1:{served.server_port}/v1",
+             RERANK_MODEL="site/Qwen3-Reranker-0.6B-awq", RERANK_PROMPT=configured)
+        rc = main(["--probe-rerank"])
+        served.shutdown()
+    row, line = capsys.readouterr().out.strip().splitlines()
+    assert line.startswith(verdict) and rc == (0 if verdict.startswith("PASS") else 1)
+    assert json.loads(row)["configured"] == configured
+    assert not any(text in row + line for text in ("SECRET-XYZ", "sk-rerank", "capital", "127.0.0.1"))
+
+
+def test_rerank_probe_does_not_guess_the_model(monkeypatch, capsys):
+    _env(monkeypatch)
+    assert main(["--probe-rerank"]) == 1
+    assert capsys.readouterr().out.startswith("FAIL unknown-model: ")

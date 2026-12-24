@@ -3930,3 +3930,167 @@ Nothing is removed from the extension surface.
   OpenObserve, after the agent.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 A job list drops no word of a row, and reads a limit notice before the heading
+
+- **Rows without a job class.** An unknown completion such as `FLUSHED` was taken for the class and left out. It is now shown after
+  `completion as listed:`, as in rows with a class. When a row does not settle whether a word is the class or the completion, it is
+  shown after `class or completion as listed:`. A single character that stands outside the
+  class column is no longer left out either: `F RC=0000` there is shown after `completion as listed:`. All other rows that were
+  understood read as before.
+- **The z/OS server's limit on a list** (`JESENTRYLIMIT`) is now also read when its notice stands before the heading line, so the
+  list no longer counts as complete. In a list by name and owner, any other line of text before the heading is counted as one that could
+  not be read, and the list then counts as a part, also when no job matched.
+- Nothing has to be set. To see it: ask for the status of jobs by name and owner when more jobs match than the server lists.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 Metrics of every agent pod
+
+- With `METRICS_ENABLED=true` and the bundled OpenObserve, the collector now scrapes every agent pod. Until now it reached one
+  of them at random every 15 s and stored all of them as one series, so rates were wrong and metrics came and went.
+- You do nothing, and there is no key. The deploy adds one Service, `rag-agent-pods` (no address of its own, for the collector
+  only), and replaces the collector pod once. If the namespace has a quota for Services, it needs room for one more.
+- The collector still has no right on the Kubernetes API.
+- **Your own queries and dashboards on `rag_*` metrics:** each pod is a series of its own, `service_instance_id="<pod address>:8080"`.
+  Sum over it: `sum by (outcome) (rate(rag_requests_total[5m]))`. Older data is stored as `rag-agent:8080`; do not compare across the upgrade.
+  The dashboard "Model performance" reads traces and does not change.
+- Metrics take more space: with three agent pods 0.2 to 0.8 GB for 14 days, where one series set took 0.04 to 0.2 GB
+  ([headroom](deploy.md#trace-backend)).
+- To go back, deploy the earlier release; it removes the Service and replaces the collector pod.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 A check for long answers, and clearer messages
+
+- **Correction: undo your edits in `.gitlab-ci.yml` before the import, not after it.** This replaces the first point of "undo this after the
+  import" in the entry "The GitLab pipeline starts on OpenShift, and says what is missing". `scripts/gap/import_release.sh` stops on an edit that is
+  not listed in `gap/patches.md`. Revert the edits on `main` through a merge request, so that the file is the one of the release you imported
+  last; if an edit is listed in `gap/patches.md`, take its entry out in the same merge request. The other points stay: do them after the import.
+- **Correction: the deploying login also needs `patch` on ConfigMaps for `apply.sh`,** beside get, create and delete. The entry "One command for a
+  change" named only those three.
+- **New command: `sh scripts/airgap/long_answer_check.sh`.** It shows whether the Route and the proxies before Open WebUI carry an answer longer
+  than 300 seconds. It holds one browser connection for 30 seconds longer than `ROUTE_TIMEOUT_S` and prints one verdict. No sign-in, no
+  question, no change ([long answer check](deploy.md#long-answer-check)).
+- **New key `LONG_ANSWER_CHECK_PASSED`**, the new name of `TOOL_RESEARCH_SPLUNK_PACED_CHECK`, because every long answer of tool research needs it, not
+  only one with Splunk. The former name still counts, and `airgap:config check` says that it is the former one. You need not change anything.
+- `airgap:validate` prints a notice when `INVESTIGATION_READS` is above 0 and no z/OS, Splunk or GitLab tool is listed.
+- A pipeline that builds the new index first, as planned, no longer prints a line with FAIL before it does so. It says
+  "Not deployed yet, as planned". When a setting for that is missing, it stops with FAIL as before.
+- To go back to an earlier release, write the former name of the key again: that release does not know the new one.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 A reranker that fails no longer stops the answers, and can be checked
+
+For sites with `RERANK_ENABLED=true`, or that think about a reranker. With it off nothing changes.
+
+- **A question is answered when the reranker fails or is late.** Until now such a question ended with an error and the agent pods
+  became unready. Now the search keeps its order from before the reranker, and the pods stay ready. That
+  order is close to the one with the reranker off, not exactly it, because more passages were read for the reranker. Late means longer than a quarter of
+  `REQUEST_DEADLINE_S` for one search (67.5 s at 270).
+- **To see it:** such requests have the outcome `rerank_failed` on the panel "Turns that did not end well, by reason", every response carries
+  `rerank_failed: true`, and `/healthz` shows `rerank: false`. The reader of the answer is not told. An alert on unready pods no
+  longer covers the reranker: watch the outcome. `airgap:smoke` and `check_live.py` still refuse a deployment whose reranker is down, and an evaluation
+  counts such an answer as an error.
+- **`RERANK_CONCURRENCY`** (1 to 8, default 1): how many rerank requests of one search run at the same time. Raise it only as far as the platform
+  team agrees: each agent pod sends at most this many times the searches it is scoring. While requests of a failed search still run, new
+  searches are not scored and are marked `rerank_failed` too ([the exact bound](retrieval.md#rerank-in-flight)).
+- **`RERANK_PROMPT`** (`none`, `qwen3_reranker`, `zerank2`, default `none`): the words that the model expects around question and passage. Some
+  rerankers give wrong scores without them, and also when they are there twice.
+- **One command says which value is right:** `probe_gateway.py --probe-rerank` in an agent pod, before `RERANK_ENABLED=true`
+  ([steps](install_and_ops.md#rerank-probe)).
+- A site that sets neither key sends the same requests as before and gets the same order from a reranker that answers in time.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 An ingest that cannot be published stops before it embeds
+
+- An ingest now looks at its start for what would make its end refuse: a served document whose file is gone, was
+  moved to a folder that gives it other labels, or was relabelled; a file that cannot be opened, has a name that cannot be a document id or is
+  over a bound on bytes, pages or line length; and collection distribution values that do not fit. It stops with
+  `refused_before_embedding` before the first embedding request and before it writes anything. Until now a rebuild
+  said so only after it had embedded the whole corpus.
+- The Job log names every document, file and setting, each with what to do
+  ([steps](install_and_ops.md#refused-before-embedding)). There is no build to abandon after such a refusal, unless an
+  earlier run left one. When ten or more served documents, or more than half, are missing, it says first to check that
+  the document folder is mounted.
+- One file that cannot be opened used to be recorded as that file's error while the other documents were embedded, and
+  the run then ended unpublished. It now stops the run first.
+- The checks at the end stay. If your monitoring searches for `unmarked residue` or `representation migration
+  incomplete`, add `refused_before_embedding`.
+- There is no key, and nothing stored changes: no new ingest is needed.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 An ingest waits when the embedding endpoint is busy
+
+- When the embedding endpoint answers 429 (too many requests), an ingest now waits and sends the same request again. Until
+  now the document failed at once, and a short burst left the run unpublished after hours of work.
+- It waits as long as the endpoint asks (`Retry-After`), 60 seconds at most at a time; without that, from 1 second up to 30.
+  All requests of the worker pause together. A request that waited 5 minutes fails as before, and if the endpoint
+  answered nothing in that time, the worker's next requests fail without a wait until one is answered.
+- The Job log shows one `embed_wait` line per wait and one `embed_waits` sum at the end
+  ([what to do](install_and_ops.md#ingest-endpoint-busy)). For an endpoint that is often busy, lower
+  `EMBED_REQUEST_STREAMS` or `INGEST_WORKERS` as before.
+- Only 429, and only in the ingest: a question still fails at once. There is no key, and nothing stored changes: no new
+  ingest is needed.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 Finding a z/OS library by a pattern (off by default)
+
+- New z/OS tool `dataset_list`: when a question gives only the first qualifier and a part of a library's name, the agent can ask z/OS
+  for the names that fit, for example `PAY1.**.PARMLIB`, and then read the right one. The first qualifier must be written out. Nothing is
+  recalled from tape or mounted.
+- It is off until you add the name to `ZOS_READ_ENABLED_TOOLS` and `TOOL_RESEARCH_TOOLS`; there is no new key. Set
+  `TOOL_RESEARCH_MAX_ZOS_CALLS` to 4 or more with it. Steps, first test and going back:
+  [finding a library by a pattern](deploy.md#dataset-list).
+- **Before you switch it on where the security product decides what is read:** users of `ZOS_TOOL_GROUPS` then see every name that fits, also of
+  data sets that the z/OS user may not read. With name lists they see only names on the lists, and how many others fit.
+- A member prefix may now also be written as `PROG*`.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 Looking inside a long z/OS data set (off by default)
+
+- New z/OS tool `dataset_lines`: the agent can look through a long data set or member for a text and gets the lines that hold it, with their
+  numbers and the lines around them, or read it on from a line. Until now it saw only the start. Useful for listings, SYSLOG kept in
+  a data set and large members.
+- It reads only what `dataset_read` may read, and hides passwords and keys as a read does. Every answer says how far was looked;
+  "not found" is said only when all of it was.
+- It is off until you add the name to `ZOS_READ_ENABLED_TOOLS` and `TOOL_RESEARCH_TOOLS`; there is no new key. Set
+  `TOOL_RESEARCH_MAX_ZOS_CALLS` to 4 or more with it. Steps, first test and going back:
+  [looking inside a long data set](deploy.md#dataset-lines).
+- The limit `zos.max_log_scan_bytes` now also bounds how much of a data set one search looks through. Its default stays.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 An identifier that is not in the manuals is named
+
+- **Off by default.** `ANSWER_NOT_FILED_ENABLED` (new, measured, `true`/`false`): when a question names a message identifier,
+  completion code or manual number that no indexed page holds, the answer opens with "Not in the indexed manuals: …" and the
+  model is told not to explain it beyond what the question, a pasted text or a live read says. A question about nothing else gets
+  page titles instead of excerpts.
+- It says nothing when a lookup failed or was late, when the word may be something else, such as a job or a volume, or when a
+  manual prints a range that holds the identifier or a form that could stand for it (`IEA49xx`). Completion codes seldom get a line.
+- To try it: set the key, validate and deploy, and ask about a message with a number that does not exist
+  ([steps](deploy.md#not-filed)). No new ingest is needed.
+- To see it: `not_filed` in the response and the answer log line, and the outcomes `not_filed` and `not_filed_lookup_failed` in the
+  feedback report.
+- To go back, remove the key and deploy.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 A message number is found with or without its type letter
+
+- A question may name a message as the console shows it or as the manual prints it: `QQZAB1234` now finds the entry that the manual
+  prints as `QQZAB1234I`, and the other way round. Until now such a question often got an answer without the message's own entry.
+- A long question that names a message exactly as printed no longer misses the entry that its search had already found.
+- A question that names a manual gets the entry of that manual; when the search finds nothing in the named manual and goes on without it, an entry of another manual can appear.
+- You do nothing: there is no key, and the index is not rebuilt.
+- A question whose message number the search does not find as written costs one more read of Qdrant. If that read fails, the
+  answer is the one of before, and the agent's log has one warning, `printed_form_fallback`.
+- The rule: [retrieval](retrieval.md#printed-forms).
+
+Nothing is removed from the extension surface.

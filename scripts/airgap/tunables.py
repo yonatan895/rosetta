@@ -72,6 +72,18 @@ def parse_strict_bool(name: str, raw: str, default: bool) -> bool:
     raise ValueError(f"{name} must be true/false")
 
 
+# The operator's record that scripts/airgap/long_answer_check.sh passed, and the first name of that key,
+# which still counts while the key itself is unset.
+LONG_ANSWER_KEY = "LONG_ANSWER_CHECK_PASSED"
+LONG_ANSWER_FIRST_NAME = "TOOL_RESEARCH_SPLUNK_PACED_CHECK"
+
+
+def long_answers_allowed(values: Mapping[str, str]) -> bool:
+    """Whether a tool-research answer may take 300 seconds or more (ADR-0017 D6)."""
+    key = LONG_ANSWER_KEY if values.get(LONG_ANSWER_KEY, "") else LONG_ANSWER_FIRST_NAME
+    return parse_strict_bool(key, values.get(key, ""), False)
+
+
 # Pods whose template includes the chart's "rosetta.tunablesEnv" block.
 PODS: tuple[str, ...] = ("agent", "ingest")
 # operational: timing, sizing and switches that leave what was retrieved and answered alone.
@@ -114,9 +126,9 @@ class Tunable:
     id_chars: int = 0
     shape: str = ""
     example: str = ""
-    # A number whose range widens to `lifted_maximum` while the operator boolean key `lifted_by`
-    # is true, read as every reader of that key reads it (parse_strict_bool) (the one dependent range: ADR-0017 D6's paced check lifts the mode
-    # deadline's interim bound). `minimum`/`maximum` stay the range without it, and its message.
+    # A number whose range widens to `lifted_maximum` while `long_answers_allowed`, whose key is
+    # `lifted_by` (the one dependent range: ADR-0017 D6 lifts the mode deadline's interim bound).
+    # `minimum`/`maximum` stay the range without it, and its message.
     lifted_by: str = ""
     lifted_maximum: int | float | None = None
     # The birth rule (operator_keys.LIFECYCLES): why the key exists; a rollout or compat key
@@ -176,7 +188,7 @@ class Tunable:
         `values` (the operator's keys) decides a lifted range; without it the range is unlifted."""
         if self.lifted_by:
             try:
-                on = values is not None and parse_strict_bool(self.lifted_by, values.get(self.lifted_by, ""), False)
+                on = values is not None and long_answers_allowed(values)
             except ValueError:
                 on = False  # the key's own boolean check refuses that spelling, once
             held = Tunable(self.name, self.kind, self.default, self.pods, self.klass, self.description,
@@ -227,7 +239,7 @@ def shown(value: Value) -> str:
 # The tools of tool research with scenarios in the site qualification command (ADR-0017 D8, D10):
 # model_config.py's copy of config.TOOL_RESEARCH_QUALIFIED_TOOLS (a test pins the two equal).
 QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log",
-                   "member_list", "job_status", "jes_spool_read", "splunk_explore")
+                   "member_list", "job_status", "jes_spool_read", "splunk_explore", "dataset_list", "dataset_lines")
 _AGENT = ("agent",)
 _INGEST = ("ingest",)
 # The birth rule of the retrieval and rerank tuning keys: they exist to be measured.
@@ -266,6 +278,15 @@ TUNABLES: tuple[Tunable, ...] = (
             exit_evidence="the site night's ANSWER_SELECT_IDENTIFIERS_ENABLED arm result: graduate to the "
                           "default or retire the key",
             review_by="2027-02-01"),
+    Tunable("ANSWER_NOT_FILED_ENABLED", "bool", False, _AGENT, "measured",
+            "Each message identifier, completion code and manual number of a question is looked up in the "
+            "whole index. One that no page documents is named in a line above the answer, and the model is told "
+            "not to explain it; a question about nothing else gets page titles instead of excerpts. At most three "
+            "more index reads, within 2 s. False looks up nothing (docs/agent.md#not-filed).",
+            lifecycle="rollout",
+            exit_evidence="the share of answers with not_filed in the feedback report, each such line checked "
+                          "against the manuals: graduate to the default or retire the key",
+            review_by=_PAIRED_REVIEW_BY),
     Tunable("ANSWER_SELECT_BY_NEED_ENABLED", "bool", False, _AGENT, "measured",
             "With ANSWER_SELECT_ENABLED on, the candidate-selection call lists what the question needs and "
             "the excerpts for each need. Every need gets its best excerpt before any gets its second. When two "
@@ -685,7 +706,7 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("TOOL_RESEARCH_DEADLINE_S", "float", 0.0, _AGENT, "operational",
             "Operation deadline of a tool-research request, in seconds from handler entry.",
             minimum=1, maximum=299, unset_means="keeps the request deadline",
-            lifted_by="TOOL_RESEARCH_SPLUNK_PACED_CHECK", lifted_maximum=3599,
+            lifted_by=LONG_ANSWER_KEY, lifted_maximum=3599,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_STEPS", "int", 6, _AGENT, "measured",
             "Planning calls of a tool-research turn (ADR-0017 D2).",
@@ -735,7 +756,8 @@ TUNABLES: tuple[Tunable, ...] = (
             exit_evidence="a tool-qualification run with it on, after ANSWER_OBSERVATION_EVIDENCE_ENABLED graduates",
             review_by="2027-02-01"),
     Tunable("TOOL_RESEARCH_LISTING_ROWS", "int", 50, _AGENT, "measured",
-            "Member rows of one member_list result a tool-research planning call sees, newest changed first.",
+            "Rows of one member_list result (newest changed first) or dataset_list result (by name) a tool-research "
+            "planning call sees.",
             minimum=1, maximum=100,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",
@@ -1207,7 +1229,7 @@ TUNABLES: tuple[Tunable, ...] = (
             review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_CANDIDATES", "int", 50, _AGENT, "measured",
             "Fused candidates the cross-encoder scores when it runs, and the depth each leg then reads; one "
-            "search sends ceil(this / RERANK_BATCH_SIZE) requests, one after another. Below the hits asked for, "
+            "search sends ceil(this / RERANK_BATCH_SIZE) requests. Below the hits asked for, "
             "the unscored rest follows in fused order. At most 300, the deepest pool capture and replay can "
             "rerank (docs/eval.md).",
             minimum=10, maximum=300,
@@ -1223,16 +1245,31 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=0, maximum=1,
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_TIMEOUT_S", "float", 5.0, _AGENT, "operational",
-            "Seconds each rerank HTTP request may take; one search sends one request per batch, one after "
-            "another, and a failed one fails the search closed. Research mode's start-up rule counts it "
-            "for every request of one search but one, at least one.",
+            "Seconds each rerank HTTP request may take; one search sends one request per batch. When one fails, "
+            "or the scoring of one search takes a quarter of REQUEST_DEADLINE_S, the search is answered in its "
+            "fused order and marked rerank_failed. Research mode's start-up rule counts this time for every "
+            "request of one search but one, at least one.",
             minimum=1, maximum=30,
             lifecycle="capacity"),
     Tunable("RERANK_BATCH_SIZE", "int", 32, _AGENT, "operational",
-            "Passages per rerank HTTP request: one search sends ceil(RERANK_CANDIDATES / this) requests, one "
-            "after another; at least 8, so a search sends at most 38.",
+            "Passages per rerank HTTP request: one search sends ceil(RERANK_CANDIDATES / this) requests; at "
+            "least 8, so a search sends at most 38.",
             minimum=8, maximum=128,
             lifecycle="capacity"),
+    Tunable("RERANK_CONCURRENCY", "int", 1, _AGENT, "operational",
+            "Rerank requests of one search in flight at once; 1 sends them one after another. Each agent pod "
+            "sends at most this many times the searches it is scoring; one that failed or was cancelled counts until "
+            "its last request has ended, and after a failure no new search is scored before that. The order does not "
+            "depend on it.",
+            minimum=1, maximum=8,
+            lifecycle="capacity"),
+    Tunable("RERANK_PROMPT", "enum", "none", _AGENT, "measured",
+            "The words the reranker model expects around question and passage, from its public model card: "
+            "qwen3_reranker (Qwen3-Reranker) or zerank2 (zerank-2). none sends the bare texts: for a model "
+            "without a prompt, or a model server that adds it (vLLM with --chat-template). Both at once spoil "
+            "the scores; probe_gateway.py --probe-rerank says which value fits.",
+            choices=("none", "qwen3_reranker", "zerank2"),
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     # Where-used by exact name (docs/retrieval.md section 7d): a read-only agent route, no model.
     Tunable("NAME_SWEEP_ENABLED", "bool", False, _AGENT, "operational",
             "The agent serves POST /v1/where-used: every stored chunk whose text holds one exact name, "
@@ -1318,7 +1355,7 @@ MODELS_ENV = "AIRGAP_MODELS"
 # Operator keys other than tunables that the Task bridge does not carry.
 FILE_ONLY_KEYS: tuple[str, ...] = (
     "LLM_MODELS_FILE", "OPENOBSERVE_RETENTION_DAYS", "QDRANT_OPERATOR_SECRET_ENABLED", "ARGOCD_PROJECT",
-    "SITE_MAP_FILE", "LIMITS_FILE")
+    "SITE_MAP_FILE", "LIMITS_FILE", LONG_ANSWER_KEY)
 
 
 def refuse_task_variables(names: str) -> None:

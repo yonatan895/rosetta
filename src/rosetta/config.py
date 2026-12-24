@@ -91,14 +91,14 @@ SplitMerge = Literal["by_document", "by_evidence"]
 TOOL_RESEARCH_TOOL_SOURCES: Mapping[str, str] = MappingProxyType(
     {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
      "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-     "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk"}
+     "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk", "dataset_list": "zos", "dataset_lines": "zos"}
 )
 TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools the site qualification command has scenarios for (ADR-0017 D8, D10): only these may
 # be listed. Equal to the tools the command's rows name, and to the mapper's copy (test-pinned).
 TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
     "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log", "member_list",
-    "job_status", "jes_spool_read", "splunk_explore")
+    "job_status", "jes_spool_read", "splunk_explore", "dataset_list", "dataset_lines")
 # LLM_TOOLS: the names above, comma-separated, or none (the registry's pattern, test-pinned).
 MODEL_TOOLS_PATTERN = f"^(?:|none|(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)})(?:,(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)}))*)$"
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
@@ -466,6 +466,10 @@ class Settings(BaseSettings):
     # line per such document: its version, owner and status (docs/agent.md#the-currency-line).
     # Off: no header field is read and nothing changes.
     answer_currency_line_enabled: bool = False
+    # An exact identifier of the question that a lookup over the whole index proves absent is named
+    # to the model as not to be explained, and to the reader (docs/agent.md#not-filed). Off: no
+    # lookup is made and nothing changes.
+    answer_not_filed_enabled: bool = False
     # A coding answer's JCL, REXX, HLASM and C blocks are checked for their form by fixed rules, and
     # the answer ends with what was found (docs/agent.md#script-check).
     answer_script_check_enabled: bool = False
@@ -552,7 +556,7 @@ class Settings(BaseSettings):
     tool_research_max_zos_calls: int = Field(default=2, ge=1, le=20)
     # Reads of every source of one answer together, step 0 included, beside each source's own ceiling.
     tool_research_max_source_calls: int = Field(default=12, ge=1, le=30)
-    # Member rows one member_list observation keeps, newest first; the planning prompt's head of
+    # Rows one member_list (newest first) or dataset_list (by name) observation keeps; the planning prompt's head of
     # an observation (answer_tools.PLAN_OBSERVATION_CHARS) bounds it too, whichever is smaller.
     tool_research_listing_rows: int = Field(default=50, ge=1, le=100)
     # Model-written manuals searches per answer, apart from the first retrieval.
@@ -975,10 +979,17 @@ class Settings(BaseSettings):
             raise ValueError("FEEDBACK_LIVE_AND_FAILED_ENABLED=true needs FEEDBACK_ENABLED=true")
         return self
 
+    def rerank_limit_s(self) -> float | None:
+        """Seconds the scoring of one search may take in all while the agent answers from the fused
+        order past it (docs/retrieval.md section 6): a quarter of the request deadline, None
+        without a deadline."""
+        return self.request_deadline_s / 4 if self.request_deadline_s > 0 else None
+
     def research_search_overrun_s(self) -> float:
         """Timeouts of one in-flight search the research start-up rule counts: embed + Qdrant, and
-        with rerank on rerank_timeout_s for each of the search's sequential rerank requests
-        (ceil(rerank_candidates / rerank_batch_size)) but one, at least one. The one request not
+        with rerank on rerank_timeout_s for each of the search's rerank requests
+        (ceil(rerank_candidates / rerank_batch_size)) but one, at least one, also when
+        rerank_concurrency sends several at once. The one request not
         counted is the rule's shortfall as it stood at the defaults (2 requests, 1 timeout counted);
         every request the rerank keys add is counted."""
         overrun = float(self.embed_timeout_s) + float(self.qdrant_timeout_s)
@@ -1085,7 +1096,7 @@ class Settings(BaseSettings):
         # Each guard is its source's, so it holds for every tool of that source (ADR-0017 D3, D4).
         sources = {TOOL_RESEARCH_TOOL_SOURCES[name] for name in names}
         if "zos" in sources and not self.zowe_mcp_enabled:
-            raise ValueError("the dataset_read, member_list, job_status and jes_spool_read tools require ZOWE_MCP_ENABLED")
+            raise ValueError("the dataset_read, member_list, dataset_list, dataset_lines, job_status and jes_spool_read tools require ZOWE_MCP_ENABLED")
         if "splunk" in sources and not (
             (self.tool_research_splunk_url or "").startswith(("http://", "https://"))
             and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_splunk_secret or "").strip())
@@ -1265,6 +1276,11 @@ class Settings(BaseSettings):
     rerank_identifiers_enabled: bool = False
     rerank_batch_size: int = Field(default=32, ge=1, le=128)
     rerank_timeout_s: float = Field(default=5.0, ge=0.5, le=30.0)
+    # Requests of one search in flight at once; 1 sends them one after another.
+    rerank_concurrency: int = Field(default=1, ge=1, le=8)
+    # The model family's own words around question and passage (retrieve/rerank.py RERANK_PROMPTS);
+    # none sends the bare texts, for a model without a prompt or a server that adds it.
+    rerank_prompt: Literal["none", "qwen3_reranker", "zerank2"] = "none"
     # Blend of min-max-normalized CE and RRF scores: 1.0 = CE order, 0.0 = RRF order
     # (CE still scores, isolating its signal).
     rerank_fusion_alpha: float = Field(default=1.0, ge=0.0, le=1.0)

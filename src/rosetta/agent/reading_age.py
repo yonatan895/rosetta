@@ -19,6 +19,7 @@ from typing import Any, Final
 
 from rosetta.agent.chat_compact import READ_BEFORE, split_text
 from rosetta.agent.earlier_reads import MAX_EARLIER_READS, SOURCE_WORDS
+from rosetta.agent.live_state import ledger_target
 from rosetta.agent.prompt_frames import observation_marker
 from rosetta.agent.read_findings import UNSTATED, opening
 from rosetta.agent.source_result import age_text, seconds_since, utc_now
@@ -113,7 +114,7 @@ def chat_readings(messages: Sequence[ChatMessage], summary: str | None, now: str
                 add(source, "", None)
             elif stated and line.startswith(marker):
                 at = _LINE_AT.search(line)
-                add(source, target, at[1] if at else None)
+                add(source, ledger_target(target), at[1] if at else None)
     held = [*answers, summary or ""]
     for source, marker in _MARKERS.items():
         # The chat says that this source was read, and no more: the answer itself is no longer there.

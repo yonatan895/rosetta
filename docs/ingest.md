@@ -1259,13 +1259,43 @@ encode documents; retrieval encodes queries only with `dense_query` and
   and the error of the first failed request in input order is raised, with
   no partial result. Above 1 the failure is reported only after the
   requests already in flight finish, and an interrupt waits for them too:
-  both waits are bounded by the request timeout (`embed_timeout_s`). Each
+  both waits are bounded by the request timeout (`embed_timeout_s`); a wait
+  for a busy endpoint (below) ends at once on an interrupt. Each
   request keeps its own diagnostics, and the
   summary gains `streams` (absent at 1; `elapsed_ms` is wall time). The
   endpoint sees up to `INGEST_WORKERS` times this many requests, and fewer
   when a call has fewer requests: one upsert batch (`batch_size`, 128) at
   the default bounds is about eight. The request bounds, the vectors,
   chunk identity and `rules_version` are unchanged.
+<a id="embedding-endpoint-busy"></a>
+- **Busy endpoint (429), ingest only** (`ingest/embed_busy.py`): an ingest's embedder waits and
+  sends the same request again when the endpoint answers 429. The agent's embedder does not: a
+  question fails at once. No other status, and no timeout, is asked again.
+  - *How long:* what `Retry-After` asks for, as seconds or as a date (read against the pod's
+    clock), 60 s at most at a time. Without a usable statement (absent, unreadable, zero, past)
+    1 s, doubling to 30 s with each refusal of that request. A wait is up to a quarter longer
+    than that, within the same limits, so that processes do not ask in step.
+  - *Who waits:* every request stream of the process. After the pause one request asks; the
+    others go when it is answered, and wait on when it is refused, so a pause never ends in a
+    burst. Parse workers are processes and pause each on its own: at most `INGEST_WORKERS`
+    requests ask after a pause.
+  - *How long in all:* a request that has waited 5 minutes asks a last time and then fails as
+    before: its document is an `error` record, the run goes on and ends unpublished. If the
+    endpoint answered none of the process's requests in that time, its next requests fail at
+    their first 429, until one is answered: an endpoint that refuses for good costs each worker
+    5 minutes, not 5 minutes per document up to the Job's deadline.
+  - *Meanwhile:* the upsert streams go on writing, the publish lock stays held (a file lock
+    without an expiry), and no timeout runs: `embed_timeout_s` bounds one POST, not the wait
+    between two. SIGTERM (a deleted Job, its deadline) and an interrupt end the wait at once.
+  - *Logs* (logger `embed`, WARNING): one `{"action":"embed_wait","status":429,"seconds":...,
+    "stated":true|false,"count":...}` per pause, `count` numbering the pauses of that process.
+    A run that waited logs one sum before its `stages` line: `{"action":"embed_waits","waits":...,
+    "worker_seconds":...,"gave_up":...}`, the pauses and their seconds summed over the
+    processes, and the requests that failed on a 429. The seconds are also inside
+    `worker_seconds.dense`. The sum lacks a document whose worker died.
+  - Vectors, stored bytes, chunk identity and `rules_version` are unchanged: only the moment a
+    request is sent moves. Fewer requests at once (`INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`)
+    is the remedy for an endpoint that is often busy.
 - `dense_query` prepends `Settings.dense_query_prefix` when set — query
   vectors only, never document chunks.
 - **Input bound:** `embed_max_input_chars` (default 0 =
@@ -2044,7 +2074,7 @@ thread pool.
   published revision, because the inventory is the default retirement authority
   (removing a document's records revokes its approval). Restore the progress
   file if a copy exists. Otherwise remove the refused build's
-  `publish-<alias>.json` and rerun the relabel with
+  `publish-<alias>.json`, if one is recorded, and rerun the relabel with
   `--retire-doc DOCID@SOURCEREV --authorize-from-catalog`. The flag is valid only
   with `--retire-doc`. Under the target lock it also approves a requested
   revision that the inventory lacks, provided the live build's sealed source
@@ -2197,7 +2227,8 @@ thread pool.
    from the walk is not a removal instruction — unmarked residue (including
    a previously published document that simply was not walked) refuses
    cutover until the operator either restores the file or names an explicit
-   approved removal (`--retire-doc DOCID[@SOURCEREV]`, repeatable, planned
+   approved removal ([before it embeds](#refused-before-embedding) where that is known at the
+   start; `--retire-doc DOCID[@SOURCEREV]`, repeatable, planned
    under the target lock against the freshest approved inventory and applied
    to staging with revision-scoped deletes before verification (the aliases are
    read once first, and a target that is an alias or that an alias points at is
@@ -2635,7 +2666,9 @@ thread pool.
   `result: skipped` and the `points` it read; `publish_stage`, the `copy` stage line and
   the `publish` line's `staging_mode` say `uncopied`, and the stage line has
   `control_points` and no `points`.
-  - **A document live serves that the run neither walked nor retired still refuses.** Its
+  - **A document live serves that the run neither walked nor retired still refuses:** before
+    the staging exists where the start can know it ([refused before
+    embedding](#refused-before-embedding)), and at the end as the last proof. Its
     copied marker is stale at the migration commit, and live still holds a point of its
     revision under an id the build did not write: the commit refuses with the message a
     copied point gave (`representation migration incomplete: N completion marker(s) remain
@@ -3136,7 +3169,7 @@ thread pool.
 - `_parse_one` traps everything and returns a plain `InventoryRecord(status="error")`
   (message capped at 500 chars, exception class name in `error_type`, doc id or filename
   stem, zero pages/chunks) plus a dummy parsed doc; the future-exception path uses an
-  empty sha. One bad PDF never kills the run, including a file the planner cannot read (§1). Records must stay picklable across spawn
+  empty sha. One bad PDF never kills a run that has begun to parse, including a file the planner cannot read (§1); a file that is refused before its text is read [stops the run before it embeds](#refused-before-embedding). Records must stay picklable across spawn
   IPC (no exception objects — unpicklable exceptions like `httpx2.HTTPStatusError` from
   contextual LLM calls would crash `ProcessPoolExecutor` across process boundaries).
 - A worker that dies (e.g. OOM-killed) breaks the pool and fails every
@@ -3186,6 +3219,36 @@ thread pool.
   up to 4 KiB (PIPE_BUF) whole, and worker lines are short JSON objects of ids,
   counts and timings, far below that.
 
+<a id="refused-before-embedding"></a>
+### Refused before embedding
+
+A publication asks the checks of its end whose inputs exist at its start, and refuses with the code
+`refused_before_embedding` (`ingest/early_refusal.py`, called at the end of the `resolve` stage). It does so
+under the publish lock and before the first write, the first embedding or model request (the sample of
+dense reuse included) and the first parse worker. It is read-only and logs one
+`action: refused_before_embedding` line per reason: ids, paths, labels and what to do, never manual text.
+[Operator steps](install_and_ops.md#refused-before-embedding).
+
+- **When.** Every run that builds: ordinary, `--reingest`, with a hold, and a resumed one. Not a run that
+  only certifies live again, and not a sealed held candidate, which embeds nothing.
+- **Served documents nothing replaces** (`not_in_folder`, `other_labels`). One paged read of the completion
+  markers, one per document, never of the points; a marker that looks left over costs one more read of at
+  most one point, and counts only when its revision has points. A revision is accounted for by
+  `refresh_lineage`, by a walked file that reads as the same revision, or by the retirement plan. A resumed
+  build is judged by its staging's markers, since the first attempt already replaced some documents. Ten or more
+  of them, or more than half of the served documents, put the check of the folder's mount before any other advice. A
+  retirement is printed only as a value that the ingest command takes.
+- **Files the parse worker would refuse before it reads their text** (`file_refused`): the name of a text
+  document, a document id with hidden characters, the bounds on bytes and pages, a text line over its bound, a
+  skipped heading, a file that does not open. Any one of them leaves the run unpublished. Only files that these
+  extraction rules have not read to their end are opened, so a rules-change rebuild opens all.
+- **Collection distribution** (`settings`): an incomplete policy, or fewer peers than copies.
+- **It never replaces the end.** It refuses only what the end refuses, and the end stays the proof. Left to
+  the end: a document without text, the bounds on passages and on the embedding input (all need the whole
+  parse; `--dry-run` shows them), points without a marker (a read of every point), the state of shard copies, a
+  live build that moved meanwhile, and every read-back of what the build wrote. Files that exchanged their
+  names are left to it too: such a build can end `incomplete`, and the same command run again publishes it.
+
 <a id="stage-timing"></a>
 ### Stage timing
 
@@ -3222,7 +3285,8 @@ monotonic wall seconds rounded to the millisecond.
   embeddings), `workers`, `upsert_streams`.
   - `worker_seconds`: `parse` (private copy, parse, chunking and bounds), `context`
     (contextual prefixes, only with `CONTEXTUAL_EMBED_ENABLED`), `dense` (waiting for
-    dense vectors: the endpoint's answers, or hash compute), `sparse` (local BM25,
+    dense vectors: the endpoint's answers, the [waits for a busy
+    one](#embedding-endpoint-busy), or hash compute), `sparse` (local BM25,
     including its model load once per worker). A document that failed counts the steps
     it finished.
   - `stream_seconds`: `lock_wait` (revision lock), `check` (completion check),

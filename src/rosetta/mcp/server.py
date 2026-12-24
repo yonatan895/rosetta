@@ -23,11 +23,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from opentelemetry import trace
 
-from rosetta import call_parts
+from rosetta import call_parts, zos_lines
 from rosetta import tracing as tracing_mod
 from rosetta.mcp import bridge
 from rosetta.mcp.backend import ZosBackend, ZosBackendError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
+from rosetta.mcp.dataset_lines import dataset_lines
 
 ConnectFn = Callable[[FTPConfig], Any]
 
@@ -106,6 +107,16 @@ def _extract_tool_args(name: str, args: dict) -> dict[str, Any]:
         if library is None or prefix is None or set(args) - {"library", "prefix"}:
             raise ValueError("library (required) and prefix (optional) are strings; nothing else")
         return {"library": library, "prefix": prefix or None}
+    if name == "dataset_list":
+        pattern = _str_arg(args, "pattern", required=True)
+        if pattern is None or set(args) - {"pattern"}:
+            raise ValueError("pattern (required) is a string; nothing else")
+        return {"pattern": pattern}
+    if name == zos_lines.TOOL:
+        dataset = _str_arg(args, "dataset", required=True)
+        if dataset is None or set(args) - {"dataset", "find", "from_line"}:
+            raise ValueError("dataset (required) is a string, beside it find and from_line; nothing else")
+        return {"dataset": dataset, "find": args.get("find"), "from_line": args.get("from_line")}
     raise KeyError(name)
 
 
@@ -296,6 +307,11 @@ def _read(name: str, parsed_args: dict[str, Any], config: bridge.FTPConfig, back
         )
     if name == "member_list":
         return bridge.member_list(backend, config, parsed_args["library"], parsed_args["prefix"])
+    if name == "dataset_list":
+        return bridge.dataset_list(backend, config, parsed_args["pattern"])
+    if name == zos_lines.TOOL:
+        return dataset_lines(
+            backend, config, parsed_args["dataset"], parsed_args["find"], parsed_args["from_line"])
     raise KeyError(name)
 
 
@@ -366,6 +382,46 @@ TOOL_SCHEMAS: dict[str, dict] = {
                 },
             },
             "required": ["library"],
+            "additionalProperties": False,
+        },
+    },
+    "dataset_list": {
+        "description": "List the cataloged data set names that fit one pattern, by name, each with "
+        "whether it is on disk. The first qualifier is written out; no data set is opened or "
+        "recalled.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pattern": {
+                    "type": "string",
+                    "description": "FIRST.**.LAST: * for characters of one qualifier, % for one "
+                    "character, ** for any number of qualifiers; none in the first qualifier",
+                },
+            },
+            "required": ["pattern"],
+            "additionalProperties": False,
+        },
+    },
+    zos_lines.TOOL: {
+        "description": "Look through one permitted z/OS data set or member and return only the lines "
+        "that hold one of up to three plain texts (upper and lower case alike, no wildcard), each with "
+        "its number and the lines around it, or the lines from a given number on.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "dataset": {"type": "string", "description": "Exact data set name, or LIBRARY(MEMBER)"},
+                "find": {
+                    "type": "array",
+                    "items": {
+                        "type": "string", "minLength": zos_lines.FIND_MIN_CHARS,
+                        "maxLength": zos_lines.FIND_MAX_CHARS,
+                    },
+                    "minItems": 1,
+                    "maxItems": zos_lines.FIND_MAX,
+                },
+                "from_line": {"type": "integer", "minimum": 1, "maximum": zos_lines.FROM_LINE_MAX},
+            },
+            "required": ["dataset"],
             "additionalProperties": False,
         },
     },

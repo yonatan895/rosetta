@@ -5,8 +5,11 @@ the gates that keep trap and identifier queries away from the cross-encoder."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import threading
+import time
+from collections import defaultdict
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +24,7 @@ from rosetta.retrieve.query import SearchHit, async_search, diversify_hits, sear
 from rosetta.retrieve.rerank import (
     HashReranker,
     HttpReranker,
+    RerankBusy,
     build_reranker,
     format_rerank_text,
     probe_reranker,
@@ -734,6 +738,8 @@ def test_reranker_config_key_covers_every_build_field():
         "rerank_timeout_s": {"rerank_timeout_s": 9.0},
         "allow_hash_mode": {"allow_hash_mode": False},
         "http_connect_retries": {"http_connect_retries": 4},
+        "rerank_concurrency": {"rerank_concurrency": 2},
+        "rerank_prompt": {"rerank_prompt": "zerank2"},
     }
     for field, override in flips.items():
         changed = base.model_copy(update=override)  # type: ignore[arg-type]
@@ -865,9 +871,11 @@ def test_rerank_gate_bypasses_traps_and_identifiers_but_not_answers(case):
     # A bypassed leg fetches the non-rerank limit (40), never the 50 candidates.
     want = spec.depths or {"retrieve_prefetch_limit": 40, "rerank_candidates": 50}
     depth = want["rerank_candidates" if spec.rerank else "retrieve_prefetch_limit"]
-    assert all(q["limit"] == depth for q in client.queries_made)
+    # The first batch; the lookup of the number's other printed forms may follow it.
+    prefetch = client.queries_made[:2]
+    assert [q["limit"] for q in prefetch] == [depth, depth]
     # The identifier filter is the question's own, reranked or not.
-    assert all(("DSN9022I" in str(q["filter"])) == (spec.kind == "identifier") for q in client.queries_made)
+    assert all(("DSN9022I" in str(q["filter"])) == (spec.kind == "identifier") for q in prefetch)
 
 
 def test_a_depth_below_the_hits_asked_for_keeps_the_rest_in_fused_order():
@@ -957,3 +965,243 @@ def test_a_cancelled_search_sends_no_further_rerank_batch():
     asyncio.run(async_search(store, FakeEmbedder(), "mainframe_manuals", "sizing the lookaside facility",
                              limit=5, settings=settings, reranker=reranker))
     assert sent == ["/v1/score"] * 5
+
+
+class _FailsAt:
+    """Prefers the last passage; the `at`-th call fails."""
+
+    def __init__(self, at: int, fail) -> None:
+        self.at, self.fail, self.calls = at, fail, 0
+
+    def score(self, query: str, texts: list[str]) -> list[float]:
+        self.calls += 1
+        if self.calls == self.at:
+            self.fail()
+        return [float(i) for i in range(len(texts))]
+
+
+def _time_out():
+    raise httpx2.ReadTimeout("SECRET-XYZ upstream text")
+
+
+def test_a_failure_in_any_pass_leaves_the_whole_search_in_fused_order_only_when_asked(caplog):
+    """The question names a data set, so the search scores two pools: the second one's failure
+    must also undo the first one's order, scores and counts."""
+    settings = _trap_settings(retrieve_name_phrase_enabled=True, http_connect_retries=0)
+    points = [_spoint(f"c{i}", f"D{i}") for i in range(6)]
+    store = AsyncReaderAdapter(FakeQdrantPoints(points))
+
+    def run(reranker, **kwargs):
+        return asyncio.run(async_search(store, FakeEmbedder(), "c", "which job reads PROD.PAY.MASTER", limit=4,
+                                        settings=settings, reranker=reranker, **kwargs))
+
+    whole = _FailsAt(0, _time_out)
+    hits, _, timings = run(whole, fused_when_rerank_fails=True)
+    assert whole.calls == timings["rerank_passes"] == 2 and hits[0].chunk_id == "c5"
+    assert "rerank_failed" not in timings
+
+    hits, _, timings = run(_FailsAt(2, _time_out), fused_when_rerank_fails=True)
+    assert [(h.chunk_id, h.rerank_score) for h in hits] == [(f"c{i}", None) for i in range(4)]
+    assert {name: value for name, value in timings.items() if not name.endswith("_ms")} == {"rerank_failed": 1}
+    assert "ReadTimeout" in caplog.text and "SECRET-XYZ" not in caplog.text
+
+    # Every other caller, an evaluation among them, gets the error and no order.
+    with pytest.raises(httpx2.ReadTimeout):
+        run(_FailsAt(2, _time_out))
+
+
+def test_scoring_past_its_share_of_the_deadline_is_a_failure():
+    """A quarter of the request deadline for the scoring of one search, whatever each request may take."""
+    release = threading.Event()
+    settings = _trap_settings(request_deadline_s=0.4)
+    store = AsyncReaderAdapter(FakeQdrantPoints([_spoint("c0", "D0"), _spoint("c1", "D1")]))
+
+    async def run() -> dict[str, int]:
+        _, _, timings = await async_search(store, FakeEmbedder(), "c", "sizing the lookaside facility",
+                                           settings=settings, reranker=_FailsAt(1, lambda: release.wait(5)),
+                                           fused_when_rerank_fails=True)
+        release.set()  # only now may the scoring thread end
+        return timings
+
+    timings = asyncio.run(run())
+    assert timings["rerank_failed"] == 1 and 100 <= timings["rerank_ms"] < 2000
+
+
+class _Gauge:
+    """Counts the requests in flight; three meet before any is answered."""
+
+    def __init__(self) -> None:
+        self.lock, self.now, self.peak, self.sent = threading.Lock(), 0, 0, []
+        self.together = threading.Barrier(3, timeout=0.3)
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        texts = json.loads(request.content).get("text_2") or json.loads(request.content)["documents"]
+        with self.lock:
+            self.now += 1
+            self.peak = max(self.peak, self.now)
+            self.sent.append((request.url.path, texts))
+        try:
+            with contextlib.suppress(threading.BrokenBarrierError):
+                self.together.wait()
+        finally:
+            with self.lock:
+                self.now -= 1
+        return httpx2.Response(200, json={"data": [{"index": i, "score": float(t)} for i, t in enumerate(texts)]})
+
+
+@pytest.mark.parametrize(("concurrency", "peak"), [(1, 1), (3, 3)])
+def test_rerank_concurrency_bounds_the_requests_in_flight_and_keeps_the_batch_order(concurrency, peak):
+    gauge = _Gauge()
+    if concurrency == 1:
+        gauge.together.abort()
+    reranker = HttpReranker(_order_settings(rerank_concurrency=concurrency), client=_client(gauge))
+    assert reranker.score("q", [str(i) for i in range(18)]) == [float(i) for i in range(18)]
+    assert (gauge.peak, len(gauge.sent)) == (peak, 9)
+
+
+def test_a_failed_batch_is_raised_at_once_and_no_further_request_is_sent():
+    sent, both, answer = [], threading.Barrier(2, timeout=5), threading.Event()
+
+    def server(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        texts = body.get("text_2") or body["documents"]
+        sent.append(texts)
+        if "bad" not in texts:
+            both.wait()
+            answer.wait(5)
+            return httpx2.Response(200, json={"data": [{"index": i, "score": 1.0} for i in range(len(texts))]})
+        if "text_2" in body:
+            both.wait()
+        return httpx2.Response(500)
+
+    reranker = HttpReranker(_order_settings(rerank_concurrency=2), client=_client(server))
+    with pytest.raises(httpx2.HTTPStatusError):
+        reranker.score("q", ["bad", "1", *(str(i) for i in range(2, 40))])
+    with pytest.raises(RerankBusy):  # also for a caller that scores without a search
+        reranker.score("q", ["1"])
+    answer.set()  # the request in flight ends now, and its thread would take the next batch
+    time.sleep(0.05)
+    assert sorted(sent) == [["2", "3"], ["bad", "1"], ["bad", "1"]]
+
+
+# The exact prompts of the public model cards, written out here a second time on purpose.
+_CARD_PROMPTS = {
+    "qwen3_reranker": (
+        '<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct '
+        'provided. Note that the answer can only be "yes" or "no".<|im_end|>\n<|im_start|>user\n<Instruct>: Given a '
+        "web search query, retrieve relevant passages that answer the query\n<Query>: Q\n<Document>: D<|im_end|>\n"
+        "<|im_start|>assistant\n<think>\n\n</think>\n\n"),
+    "zerank2": "<|im_start|>system\nQ<|im_end|>\n<|im_start|>user\nD<|im_end|>\n<|im_start|>assistant\n",
+}
+
+
+@pytest.mark.parametrize("prompt", sorted(_CARD_PROMPTS))
+def test_rerank_prompt_is_the_cards_on_both_legs_and_survives_the_cut(prompt):
+    """A server without a template joins question and passage as they are. A refused passage is cut
+    before it is dressed, so the prompt's end is never what is cut."""
+    from rosetta.retrieve.rerank import RERANK_RETRY_PASSAGE_MAX_CHARS
+
+    joined = []
+
+    def refuse_the_first_two(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        question = body.get("text_1") or body["query"]
+        joined.append(question + (body.get("text_2") or body["documents"])[0])
+        return httpx2.Response(400) if len(joined) < 3 else httpx2.Response(
+            200, json={"data": [{"index": 0, "score": 0.5}]})
+
+    HttpReranker(_order_settings(rerank_prompt=prompt), client=_client(refuse_the_first_two)).score("Q", ["d" * 2500])
+    card = _CARD_PROMPTS[prompt]
+    assert joined == [card.replace("D<", "d" * 2500 + "<")] * 2 + [
+        card.replace("D<", "d" * RERANK_RETRY_PASSAGE_MAX_CHARS + "<")]
+
+
+class _Slow:
+    """A reranker that holds its requests. A question with "bad" has its first batch refused; the rest wait."""
+
+    def __init__(self, concurrency: int) -> None:
+        self.settings = _trap_settings(rerank_base_url="http://rerank.invalid/v1", rerank_batch_size=8,
+                                       rerank_concurrency=concurrency, retrieve_name_phrase_enabled=True)
+        self.reranker = HttpReranker(self.settings, client=_client(self))
+        self.lock, self.now, self.peak, self.sent = threading.Lock(), 0, 0, []
+        self.open: dict[str, threading.Event] = defaultdict(threading.Event)
+        self.store = AsyncReaderAdapter(FakeQdrantPoints([_spoint(f"c{i}", f"D{i}", text=f"passage {i};")
+                                                          for i in range(40)]))
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        question, texts = body.get("text_1") or body["query"], body.get("text_2") or body["documents"]
+        with self.lock:
+            self.now += 1
+            self.peak = max(self.peak, self.now)
+            self.sent.append(question)
+        try:
+            if "bad" in question and "passage 0;" in texts[0]:
+                self.until(lambda: self.sent.count(question) >= 3)
+                return httpx2.Response(500)
+            self.open[question].wait(5)
+        finally:
+            with self.lock:
+                self.now -= 1
+        return httpx2.Response(200, json={"data": [{"index": i, "score": 0.5} for i in range(len(texts))]})
+
+    @staticmethod
+    def until(true) -> None:
+        end = time.monotonic() + 5
+        while not true() and time.monotonic() < end:
+            time.sleep(0.002)
+        assert true()
+
+    async def search(self, question: str, **overrides) -> dict[str, int]:
+        settings = self.settings.model_copy(update=overrides)
+        return (await async_search(self.store, FakeEmbedder(), "c", question, limit=5, settings=settings,
+                                   reranker=self.reranker, fused_when_rerank_fails=True))[2]
+
+
+def test_no_search_is_scored_while_requests_of_a_failed_one_run(caplog):
+    """Else each search after a failure adds its own requests to those still running. A search that
+    was being scored when the other failed goes on, its second pass included."""
+    server, bad, beside = _Slow(3), "a bad question", "which job reads PROD.PAY.MASTER"
+
+    async def run() -> None:
+        going_on = asyncio.create_task(server.search(beside))
+        await asyncio.to_thread(server.until, lambda: server.now == 3)
+        assert (await server.search(bad))["rerank_failed"] == 1
+        await asyncio.to_thread(server.until, lambda: server.now == 5)  # two of the failed search still run
+        later = [await server.search("the next one"),
+                 *await asyncio.gather(*(server.search(f"at once {i}") for i in range(3)))]
+        assert all(timings["rerank_failed"] == 1 and "rerank_passes" not in timings for timings in later)
+        server.open[beside].set()
+        timings = await going_on
+        assert timings["rerank_passes"] == 2 and "rerank_failed" not in timings
+        server.open[bad].set()
+        await asyncio.to_thread(server.until, lambda: server.now == 0)
+        server.open["afterwards"].set()
+        assert "rerank_failed" not in await server.search("afterwards")
+
+    asyncio.run(run())
+    assert set(server.sent) == {bad, beside, "afterwards"} and server.peak == 6
+    assert caplog.text.count("RerankBusy") == 4
+
+
+@pytest.mark.parametrize("ended", ["past-its-limit", "cancelled"])
+def test_a_late_search_holds_the_next_one_back_and_a_cancelled_one_does_not(ended):
+    server, first = _Slow(1), "the first one"
+    server.open["the next one"].set()
+
+    async def run() -> dict[str, int]:
+        if ended == "cancelled":
+            task = asyncio.create_task(server.search(first))
+            await asyncio.to_thread(server.until, lambda: server.now == 1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert (await server.search(first, request_deadline_s=0.4))["rerank_failed"] == 1
+        timings = await server.search("the next one")
+        server.open[first].set()
+        return timings
+
+    late = ended == "past-its-limit"
+    assert ("rerank_failed" in asyncio.run(run())) is late
+    assert ("the next one" in server.sent) is not late and server.sent.count(first) == 1

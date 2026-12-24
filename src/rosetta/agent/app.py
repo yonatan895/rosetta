@@ -146,6 +146,7 @@ from rosetta.agent.investigate import Start, run_investigation, start_of
 from rosetta.agent.live_question import asks
 from rosetta.agent.live_state import (
     JOB_TOOLS,
+    LIST_TOOLS,
     ZOS_HISTORY_NOTICE,
     ZOS_OBSERVATION_MARKER,
     audit_gitlab_read,
@@ -154,10 +155,11 @@ from rosetta.agent.live_state import (
     cut_short_read,
     docs_question_target,
     entry_tag,
-    list_named_library,
+    list_named,
     observe_docs_question,
     read_named_dataset,
     read_named_job,
+    read_named_lines,
 )
 from rosetta.agent.metrics import (
     endpoint_for_path,
@@ -168,6 +170,7 @@ from rosetta.agent.metrics import (
     set_settings_digests,
     setup_metrics,
 )
+from rosetta.agent.not_filed import NOT_FILED_COUNTS
 from rosetta.agent.prompt_frames import observation_markers
 from rosetta.agent.read_list import ReadList
 from rosetta.agent.reading_age import Readings, chat_readings
@@ -244,6 +247,7 @@ from rosetta.ingest.rules_version import extraction_rules_version
 from rosetta.levels import Level
 from rosetta.logs import configure_logging, error_type, json_log
 from rosetta.ports import (
+    RERANK_FAILED,
     WORD_SEARCH_ONLY,
     AsyncQdrantReader,
     ChatMessage,
@@ -270,6 +274,8 @@ from rosetta.tracing import (
     start_span,
     use_span,
 )
+from rosetta.zos_lines import TOOL as LINES_TOOL
+from rosetta.zos_lines import data_set_of
 
 log = logging.getLogger("agent")
 
@@ -1098,13 +1104,15 @@ def _timing_parts(
 
 def _limited_fields(timings: Mapping[str, int]) -> dict[str, bool]:
     """`word_search_only: true` when any search of the turn ran without the question's vector
-    (docs/retrieval.md section 7g); nothing otherwise, so every other body and line is unchanged."""
-    return {WORD_SEARCH_ONLY: True} if timings.get(WORD_SEARCH_ONLY) else {}
+    (docs/retrieval.md section 7g), `rerank_failed: true` when any kept its fused order because the
+    reranker failed (section 6); nothing otherwise, so every other body and line is unchanged."""
+    return {name: True for name in (WORD_SEARCH_ONLY, RERANK_FAILED) if timings.get(name)}
 
 
 def _answered_outcome(timings: Mapping[str, int]) -> str:
-    """The recorded outcome of a finished request: `ok`, or what limited its search."""
-    return WORD_SEARCH_ONLY if timings.get(WORD_SEARCH_ONLY) else "ok"
+    """The recorded outcome of a finished request: `ok`, or what limited its search (the words
+    alone before the failed reranker, when both did)."""
+    return next(iter(_limited_fields(timings)), "ok")
 
 
 def _answer_span_attrs(
@@ -1164,6 +1172,7 @@ def _output_log_fields(
     if output.length_retry:
         fields["length_retry"] = True
     fields |= _limited_fields(timings)
+    fields |= {key: timings[key] for key in NOT_FILED_COUNTS if key in timings}
     if output.parsed.cites_repaired:
         fields["cites_repaired"] = output.parsed.cites_repaired
     if output.excerpt_numbers_unsupplied:
@@ -1412,7 +1421,7 @@ async def _attach_tool_research(
             raise RuntimeError("tool is not offered")
         # A read the loop stops waiting for is listed as the ledger states it.
         source = SOURCE_TOOLS[tool]
-        named = None if source == "gitlab" else shown_target(target) if source == "splunk" else target
+        named = None if source == "gitlab" else shown_target(target) if source == "splunk" else data_set_of(target)
         with owner.reads.one(tool, named) as listed:
             observation = await _call(tool, target, step, timeout_s)
             listed(observation)
@@ -1426,19 +1435,19 @@ async def _attach_tool_research(
         # A z/OS read runs in a worker thread that no cancellation reaches: a further read of a
         # step keeps its slot until that thread has ended (`to_its_end`; without a slot it is
         # `asyncio.to_thread`).
-        if tool in JOB_TOOLS:
+        if tool in JOB_TOOLS or tool == LINES_TOOL:
             with use_span(owner.span, end_on_exit=False):
                 return await to_its_end(
-                    partial(read_named_job, step=step, timeout_s=timeout_s),
+                    partial(read_named_lines if tool == LINES_TOOL else read_named_job, step=step, timeout_s=timeout_s),
                     settings, zowe_mcp, request.state.request_id, tool, target, tag,
                 )
-        if tool == "member_list":
+        if tool in LIST_TOOLS:
             with use_span(owner.span, end_on_exit=False):
                 return await to_its_end(
-                    partial(list_named_library, step=step, timeout_s=timeout_s,
+                    partial(list_named, step=step, timeout_s=timeout_s,
                             max_rows=settings.tool_research_listing_rows,
                             max_chars=PLAN_OBSERVATION_CHARS),
-                    settings, zowe_mcp, request.state.request_id, target, tag,
+                    settings, zowe_mcp, request.state.request_id, tool, target, tag,
                 )
         with use_span(owner.span, end_on_exit=False):
             return await to_its_end(
@@ -1603,7 +1612,7 @@ def _keep_stage_counts(owner: _RequestSpan, found: RetrievalResult) -> None:
         "read_whole_documents": None if found.read_whole is None else len(found.read_whole.units),
         **{key: found.timings.get(key)
            for key in ("rerank_passes", "rerank_scored", "rerank_identifier_passes", "identifier_filled",
-                       "select_identifier_calls")},
+                       "select_identifier_calls", *NOT_FILED_COUNTS)},
     }
 
 
@@ -2106,6 +2115,8 @@ class SearchResponse(BaseModel):
     hits: list[EvidenceSearchHit]
     # Present, and true, only when the question had no vector and its words alone were searched.
     word_search_only: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Present, and true, only when the reranker failed and the hits stand in their fused order.
+    rerank_failed: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @field_validator("hits", mode="before")
     @classmethod
@@ -2224,6 +2235,7 @@ class AnswerResponse(BaseModel):
     message_omitted_chars: int = 0
     # As on SearchResponse, for any search of the turn.
     word_search_only: bool = Field(default=False, exclude_if=lambda value: not value)
+    rerank_failed: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class ChatRequest(BoundedRequestText):
@@ -2346,6 +2358,7 @@ class ChatCompletionsResponse(BaseModel):
     evidence_omitted: int = 0
     message_omitted_chars: int = 0
     word_search_only: bool = Field(default=False, exclude_if=lambda value: not value)
+    rerank_failed: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class HealthzResponse(BaseModel):
@@ -2355,7 +2368,7 @@ class HealthzResponse(BaseModel):
     # compatible | record_only_drift | empty read ok (empty is bootstrap: ready, not servable);
     # any other state is degraded (smoke.sh fails closed). Live per-scrape signal.
     representation: str | None = None
-    # None when rerank is disabled, else whether the 1x1 score probe answered; false degrades.
+    # None when rerank is disabled, else whether the 1x1 score probe answered; false never degrades.
     rerank: bool | None = None
     # Several models only: each one's state in the endpoint's model list (served_models.py).
     # A report; it never degrades.
@@ -2853,8 +2866,8 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     except Exception as exc:  # noqa: BLE001 — exotic doubles report unknown
         log.warning(json_log("healthz", "health", representation_error=type(exc).__name__))
 
-    # Rerank fails search closed on exhaustion, so an enabled-but-down leg makes the pod unready;
-    # disabled leaves readiness untouched.
+    # A search whose reranker fails is answered from its fused order, so a down leg is shown here
+    # and never takes the pod out of service (docs/retrieval.md section 6).
     rerank_ok: bool | None = None
     if settings.rerank_enabled and reranker is not None:
         rerank_ok = await probe_rerank_health()
@@ -2863,7 +2876,6 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     status = (
         "ok"
         if qdrant_ok and (embed_ok is not False or words_serve) and representation_ok
-        and rerank_ok is not False
         else "degraded"
     )
     return (
@@ -3701,6 +3713,7 @@ async def _answer_response(
         query_kind=kind,
         timings=timings,
         identifier_lookups=found.identifier_lookups,
+        not_filed=found.not_filed,
         read_whole=found.read_whole,
     )
 
@@ -4105,6 +4118,7 @@ async def _prepare_chat_remote(
     core_input.timings = found.timings
     core_input.search_query = plan.search_text
     core_input.identifier_lookups = found.identifier_lookups
+    core_input.not_filed = found.not_filed
     core_input.read_whole = found.read_whole
     _keep_stage_counts(owner, found)
     owner.research_searches = found.research_searches

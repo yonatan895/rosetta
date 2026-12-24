@@ -45,7 +45,15 @@ from rosetta.agent.investigation import (
 )
 from rosetta.agent.investigation_report import report_text
 from rosetta.agent.investigation_texts import REASONS, VERDICT_LINES
-from rosetta.agent.live_state import ZosJobLog, ZosJobStatus, ZosListing, ZosObservation
+from rosetta.agent.live_state import (
+    ZosDatasetList,
+    ZosJobLog,
+    ZosJobStatus,
+    ZosLines,
+    ZosListing,
+    ZosObservation,
+    ZosRows,
+)
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, NOTES_CLOSE, data_close
 from rosetta.agent.read_findings import UNKNOWN
 from rosetta.agent.read_parts import REDACTED, source_line
@@ -433,7 +441,7 @@ def test_a_read_line_no_writer_makes_is_passed_over():
     ) if log.read_log(head + line + "\n" + log.LOG_CLOSE).read_before}
     zos, splunk, gitlab = markers
     assert taken == {
-        *((tool, zos, "before") for tool in ("dataset_read", "member_list", "job_status", "jes_spool_read")),
+        *((tool, zos, "before") for tool in ("dataset_read", "member_list", "dataset_list", "dataset_lines", "job_status", "jes_spool_read")),
         *((tool, splunk, "before") for tool in ("splunk_search", "splunk_explore")), ("read_file", gitlab, "after"), ("read_job_log", gitlab, "after")}
 
 
@@ -605,6 +613,17 @@ async def test_every_end_stops_the_reads_and_is_stated(replies, options, reads, 
 
 
 @pytest.mark.anyio
+async def test_a_search_refused_for_its_text_takes_no_zos_read_of_the_round(monkeypatch):
+    monkeypatch.setattr(investigate, "ZOS_READS_MAX", 1)
+    search = {"tool": "dataset_lines", "args": {"dataset": _NIGHT, "find": ["REGION"]}}
+    refused = {f'{_NIGHT} {{"find":["REGION"]}}': ZosLines(
+        target=_NIGHT, outcome="denied", code="not_in_code_page", acquired_at="2026-12-24T10:00:00Z")}
+    ran = await _investigate(_reply(causes=_CAUSES, reads=[search]), _FIRST, _THIRD, texts=_TEXTS | refused,
+                             catalogue=("dataset_read", "dataset_lines", "splunk_search"), **_SPLUNK_ON)
+    assert ran.reads == [*refused, _NIGHT]
+
+
+@pytest.mark.anyio
 async def test_no_step_starts_in_the_time_kept_for_the_answer_and_model_calls_are_counted():
     left = iter([270.0] * 6 + [20.0] * 50)
     ran = await _investigate(_FIRST, _SECOND, clock=lambda: next(left))
@@ -684,7 +703,9 @@ async def test_a_source_with_a_lower_limit_ends_the_round_as_used_with_the_first
 
 _KINDS = {  # every kind of result a source module builds, so that a new one is noticed
     ZosObservation: {"target": _NIGHT}, ZosListing: {"target": "LAB1.JCL(*)"},
+    ZosDatasetList: {"target": "LAB1.**.JCL"},
     ZosJobStatus: {"target": "JOB00042"}, ZosJobLog: {"target": "JOB00042.JESMSGLG"},
+    ZosLines: {"target": _NIGHT},
     SplunkObservation: {"target": "failed-steps days=1", "days": 1},
     splunk_explore.ExploreObservation: {"target": "explore form=list source=batch", "days": 0},
     GitLabObservation: {"tool": "read_file", "target": "project=t/a file=f"},
@@ -692,7 +713,7 @@ _KINDS = {  # every kind of result a source module builds, so that a new one is 
 
 
 def _kinds(base=SourceResult):
-    return [one for kind in base.__subclasses__() for one in (kind, *_kinds(kind))]
+    return [one for kind in base.__subclasses__() for one in (kind, *_kinds(kind)) if one is not ZosRows]  # a shared base
 
 
 def _source(first, last):
@@ -777,6 +798,17 @@ def test_a_search_that_ran_whole_is_never_called_a_part():
         assert seen.shortfall() is not None and _not_checked(seen) == []
     assert _not_checked(fixed(body="a", rows=1, received=9, outcome="truncated", code="row_cap")) == [
         "- failed-steps days=1: only a part was read"]
+
+
+def test_a_list_with_names_left_out_is_a_part_and_its_pattern_shows_as_typed():
+    names = partial(ZosDatasetList, target="LAB1.*.JC*", outcome="complete", body="LAB1.A.JCL  on disk", members=1)
+    for seen in (names(not_permitted=1), names(held_back=True)):
+        assert _not_checked(seen) == ["- LAB1.&#42;.JC&#42;: only a part was read"]
+        state = Investigation("q")
+        state.add_read(Planned(seen.tool, seen.target), seen)
+        assert "\n1. dataset_list LAB1.&#42;.JC&#42;: " in _log(state)
+        assert log.read_log(_log(state)).read_before == (ReadBefore("dataset_list", "LAB1.*.JC*", "complete"),)
+    assert _not_checked(names()) == []
 
 
 @pytest.mark.anyio

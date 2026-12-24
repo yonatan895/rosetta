@@ -22,6 +22,10 @@ ZOS_BACKEND_ENV: Final = "MCP_ZOS_BACKEND"
 DEFAULT_ZOS_BACKEND: Final = "ftp"
 SUPPORTED_ZOS_BACKENDS: Final[tuple[str, ...]] = ("ftp",)
 
+# Why a list was not read to its end, and every word a cut list can state: its reader (the agent's
+# `source_result`) knows each, and one word more fails there first (tests/test_cross_process_contracts.py).
+type StopWord = Literal["line_cap", "time_cap"]
+type CutWord = Literal["line_cap", "time_cap", "byte_cap", "row_cap", "not_judged"]
 ListingForm = Literal["statistics", "load", "names", "unrecognized", "empty"]
 Location = Literal["online", "not_online", "unknown"]
 
@@ -89,6 +93,22 @@ class DatasetAttributes:
     dsorg: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class DatasetRow:
+    """One name of a data set list, with what its row says of the data set."""
+
+    name: str
+    entry: DatasetAttributes
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetListing:
+    rows: tuple[DatasetRow, ...]
+    lines_read: int
+    left_out: int  # lines that could not be read as a data set
+    stopped: StopWord | None  # the rest was not read
+
+
 UNKNOWN_ENTRY = DatasetAttributes(location="unknown")
 EMPTY_LISTING = MemberListing(form="empty", rows=(), lines_read=0, left_out=0, stopped=False)
 
@@ -104,8 +124,9 @@ class ByteRead:
 @dataclass(frozen=True, slots=True)
 class JobRecord:
     """One row of the job list. `completion` is one of the known forms, or with
-    `completion_as_listed` what the row says there, in safe characters. `batch` is False for a
-    started task, a TSO session or a job group."""
+    `completion_as_listed` what the row says there, in safe characters; with `class_unclear` its
+    first word may be the job's class. `batch` is False for a started task, a TSO session or a job
+    group."""
 
     name: str
     job_id: str
@@ -113,6 +134,7 @@ class JobRecord:
     status: str
     completion: str | None = None
     completion_as_listed: bool = False
+    class_unclear: bool = False
     batch: bool = True
 
 
@@ -151,6 +173,10 @@ class SpoolReadResult:
     complete: bool
 
 
+# How a streamed data set ended: sent to its end, stopped by the receiver, or past its deadline.
+type StreamEnd = Literal["complete", "stopped", "deadline"]
+
+
 class DirectoryBackend(Protocol):
     """Read-only directory reads of the one z/OS system behind the bridge. Names arrive
     validated and canonical (upper case, no quotes); the prefix is None or 1 to 8 member
@@ -161,13 +187,18 @@ class DirectoryBackend(Protocol):
 
     def describe_dataset(self, name: str) -> DatasetAttributes: ...
 
+    def list_datasets(self, pattern: str) -> DatasetListing:
+        """The cataloged names of one `zos_names.dataset_pattern`. It opens, recalls and mounts
+        no data set."""
+        ...
+
 
 @runtime_checkable
 class ZosBackend(Protocol):
     """Typed, strictly read-only z/OS backend protocol behind the shared bridge policy layer.
 
     Covers every closed-allowlist read operation (``dataset_read``, ``job_status``,
-    ``jes_spool_read``, ``member_list``, ``describe_dataset``, plus the unapproved
+    ``jes_spool_read``, ``member_list``, ``dataset_list``, ``dataset_lines``, ``describe_dataset``, plus the unapproved
     ``uss_read`` seam). Names and identifiers arrive validated and canonicalized.
     Implementations raise only ``ZosBackendError`` subclasses.
     """
@@ -175,6 +206,8 @@ class ZosBackend(Protocol):
     def describe_dataset(self, name: str) -> DatasetAttributes: ...
 
     def list_members(self, library: str, prefix: str | None) -> MemberListing: ...
+
+    def list_datasets(self, pattern: str) -> DatasetListing: ...
 
     def read_dataset(
         self, dataset: str, member: str | None, *, max_bytes: int
@@ -203,6 +236,20 @@ class ZosBackend(Protocol):
         timeout_s: float = 15.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> SpoolReadResult: ...
+
+    def stream_dataset(
+        self,
+        dataset: str,
+        member: str | None,
+        on_chunk: Callable[[bytes], bool],
+        *,
+        deadline: float,
+        timeout_s: float = 15.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> StreamEnd:
+        """Send a data set's text from its start into ``on_chunk`` until it ends, ``on_chunk`` returns
+        False or ``deadline`` passes. After the last two the session is over."""
+        ...
 
     def close(self) -> None:
         """End the session. When it returns, the transport's connection is closed, whatever the

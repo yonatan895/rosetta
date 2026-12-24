@@ -7,8 +7,9 @@ and carries no Qdrant write/admin surface.
 """
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.core_ports import RetrievalResult
@@ -24,6 +25,7 @@ from rosetta.ports import (
     Tokenizer,
     maybe_await,
 )
+from rosetta.retrieve.filed import NamedIdentifier, Verdict, read_filed
 from rosetta.retrieve.filters import QueryIdentifiers
 from rosetta.retrieve.query import SearchHit, identifier_lookup, retrieve_payload_fields
 
@@ -52,7 +54,11 @@ class AgentResources:
         collection; without `limit` the hit count is `answer_hit_limit`."""
         # Asked for only with the near passages on: off, the call is as before.
         vectors: list[list[float]] = []
-        kept = {"question_vectors": vectors} if settings.answer_near_tokens else {}
+        kept: dict[str, Any] = {"question_vectors": vectors} if settings.answer_near_tokens else {}
+        # A question is answered from the fused order when the reranker fails (retrieval.md section
+        # 6); every other caller of the search gets the error. Asked for only with a reranker.
+        if self.reranker is not None:
+            kept["fused_when_rerank_fails"] = True
         hits, kind, timings = await maybe_await(self.search(
             self.qdrant, self.embedder, settings.qdrant_collection, query,
             product=product, version=version,
@@ -77,6 +83,13 @@ class AgentResources:
             product=product, version=version,
         )
 
+    async def filed(
+        self, names: Sequence[NamedIdentifier], *, settings: Settings,
+    ) -> list[Verdict]:
+        """Whether the validated physical collection (`settings`) holds each identifier, whatever
+        its product."""
+        return await read_filed(self.qdrant, self.embedder, settings.qdrant_collection, names)
+
     def core_deps(self, settings: Settings | None = None) -> AnswerCoreDeps:
         """Answer-use-case dependencies over THIS view; the model adapter
         borrows `llm` and never closes it."""
@@ -88,4 +101,5 @@ class AgentResources:
                        else with_credential(self.tokenizer, self.credential)),
             neighbours=self.qdrant,
             lookup=self.lookup,
+            filed=self.filed,
         )

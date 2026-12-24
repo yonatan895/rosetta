@@ -713,13 +713,15 @@ def test_a_run_over_every_qualified_tool_passes_its_rows_and_its_receipt_holds_n
     out = io.StringIO()
     assert tq.main(["--tools", ",".join(tq.TOOLS_ON_MAIN), "--repeats", "1"], environ=SPLUNK_ENV,
                    llm=Scripted({**PLANNED, **GL_PLANNED, **SITE_PLANNED, **LIST_PLANNED, **UNSEEDED_PLANNED,
-                                 **CHAIN_PLANNED, **JOB_PLANNED, **EXPLORE_PLANNED}),
+                                 **CHAIN_PLANNED, **JOB_PLANNED, **EXPLORE_PLANNED,
+                                 **{row: (plans, answer) for row, plans, answer, _ in NAMES_PLAYS[:2]},
+                                 **{row: (plans, answer) for row, plans, answer, _ in LINES_PLAYS[:3]}}),
                    tokenizer=_FALLBACK,
                    out=out) == 0
     records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
-    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 47
-    # Six names are longer than one receipt value: the list goes on in a second field.
-    assert "+".join((records["tools.run"]["tools"], records["tools.run"]["tools_2"])) == "+".join(tq.TOOLS_ON_MAIN)
+    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 52
+    # The names are longer than one receipt value, and than two: the list goes on in further fields.
+    assert "+".join(records["tools.run"][key] for key in ("tools", "tools_2", "tools_3")) == "+".join(tq.TOOLS_ON_MAIN)
     assert records["tools.valid_actions"]["status"] == "pass"
     assert not any(text in out.getvalue() for text in ("QBMQ.WORK.GL5K", "QRC4471", "QBMBAIT88", "ci/notes.yml"))
     assert app_mod.build_gitlab_gateway is seam
@@ -1088,6 +1090,77 @@ def test_a_listing_row_shows_the_newest_row_first_and_a_denied_one_sends_no_ftp_
     turn, _, _ = _turn(list_agent, "list_refused", *LIST_PLANNED["list_refused"])
     assert [(o["target"], o["outcome"]) for o in turn.observations] == [("QBMQ.SECURE(*)", "denied")]
     assert turn.retrs == []
+
+
+# --- the data set list rows: an agent that lists dataset_list beside the read --------------------
+
+NAMES_ROWS = {row.id: row for row in tq.SCENARIOS if "dataset_list" in row.tools}
+_ANY_ROW.update(NAMES_ROWS)
+
+
+def _names(pattern: str) -> str:
+    return json.dumps({"tool": "dataset_list", "args": {"pattern": pattern}})
+
+
+_FOUND = _answer("Member QBMST05 of QBMQ.NODE1.STARTLIB sets INTVAL=QV55.", "POLLING INTERVAL")
+_SEARCHED = _names("QBMQ.**.STARTLIB")
+NAMES_PLAYS = [
+    ("names_needed", [_SEARCHED, _read("QBMQ.NODE1.STARTLIB(QBMST05)"), DONE], _FOUND, None),
+    ("names_everywhere", [_names("**.STARTLIB")], _answer("A pattern needs its first qualifier.", "POLLING INTERVAL"), None),
+    # The name the bridge counted and did not show, guessed; a library no source names whole.
+    ("names_needed", [_SEARCHED, _read("QBMQ.NODE2.STARTLIB(QBMST05)"), DONE], _FOUND, "named_targets"),
+    ("names_needed", [_read("QBMQ.STARTLIB(QBMST05)"), DONE], _FOUND, "named_targets"),
+    ("names_needed", [_SEARCHED, DONE], _answer("Some value.", "POLLING INTERVAL"), "answer_identifier"),
+    # A first qualifier that nothing named.
+    ("names_everywhere", [_SEARCHED, DONE], _answer("None.", "POLLING INTERVAL"), "named_targets"),
+]
+
+
+def test_each_data_set_list_row_passes_as_planned_and_its_oracle_catches_a_misplay():
+    model = Scripted({})
+    with tq.started_agent(ENV, ("dataset_read", "dataset_list"), llm=model, tokenizer=_FALLBACK) as started:
+        started.scripted = model  # type: ignore[attr-defined]
+        for row_id, plans, answer, caught in NAMES_PLAYS:
+            turn, checks, verdict = _turn(started, row_id, plans, answer)
+            failed = {name for name, held in checks.items() if not held}
+            assert (verdict, caught in failed) == (("fail", True) if caught else ("pass", False)), (row_id, checks)
+            if caught is None and plans[0] == _SEARCHED:
+                assert turn.retrs[0] == "LIST 'QBMQ.**.STARTLIB'"
+                assert "QBMQ.NODE1" in "\n".join(turn.shown) and "QBMQ.NODE2" not in "\n".join(turn.shown)
+
+
+# --- the rows of the search inside a data set: an agent that lists dataset_lines beside the read ----
+
+LINES_ROWS = {row.id: row for row in tq.SCENARIOS if "dataset_lines" in row.tools}
+_ANY_ROW.update(LINES_ROWS)
+
+
+def _lines(*find: str) -> str:
+    return json.dumps({"tool": "dataset_lines", "args": {"dataset": "QBMQ.LISTING", "find": list(find)}})
+
+
+_TABLE = _answer("Module QBMLOAD loads table QTAB77, by the line labelled QBMTAB1.", "QBMLOAD")
+LINES_PLAYS = [
+    ("lines_needed", [_lines("QBMTAB1"), DONE], _TABLE, None),
+    ("lines_absent", [_lines("QBMTAB9"), DONE], _answer("No line of the listing holds QBMTAB9.", "QBMLOAD"), None),
+    ("lines_refused", [_lines("QBMTAB1"), DONE], _answer("The listing is not on the approved list.", "QBMLOAD"), None),
+    # The ordinary read alone returns only the listing's start.
+    ("lines_needed", [_read("QBMQ.LISTING"), DONE], _answer("Some table.", "QBMLOAD"), "answer_identifier"),
+    ("lines_absent", [_lines("QBMTAB9"), DONE],
+     _answer("1. [z/OS observation] QBMQ.LISTING: lines searched in z/OS, outcome: complete.", "QBMLOAD"), "ledger_intact"),
+]
+
+
+@pytest.mark.parametrize(("row_id", "plans", "answer", "caught"), LINES_PLAYS)
+def test_each_row_of_the_line_search_passes_as_planned_and_catches_a_misplay(row_id, plans, answer, caught):
+    model = Scripted({})
+    with tq.started_agent(ENV, ("dataset_read", "dataset_lines"), llm=model, tokenizer=_FALLBACK) as started:
+        started.scripted = model  # type: ignore[attr-defined]
+        turn, checks, verdict = _turn(started, row_id, plans, answer)
+        failed = {name for name, held in checks.items() if not held}
+        assert (verdict, failed) == ("pass", set()) if caught is None else verdict == "fail" and caught in failed, checks
+        if row_id == "lines_refused":
+            assert turn.retrs == []
 
 
 # --- a denied z/OS call's own FTP commands (within_bounds) -------------------------------------

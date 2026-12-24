@@ -1179,7 +1179,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "ZOS_READ_ENABLED_TOOLS", _SEC_ZOS, "str", "dataset_read",
-        "Bridge tools, a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7) and member_list (needs ZOS_READ_LIBRARY_ALLOWLIST).",
+        "Bridge tools, a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7), member_list (needs ZOS_READ_LIBRARY_ALLOWLIST), dataset_list (finds data set names by a pattern whose first qualifier is written out) and dataset_lines (finds the lines of one long data set that hold a text).",
         _EX_MAP, helm_path="zosRead.enabledTools",
         lifecycle="interlock",
     ),
@@ -1317,7 +1317,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     OperatorKey(
         "TOOL_RESEARCH_TOOLS", _SEC_TOOL_RESEARCH, "str", "",
         "Comma-separated tool switches for the mode, a subset of dataset_read, manuals_search, splunk_search, read_file, "
-        "read_job_log, member_list, job_status, jes_spool_read, splunk_explore (ADR-0017 D10).",
+        "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines (ADR-0017 D10).",
         _EX_CHART, helm_path="toolResearch.tools", chart_env=("TOOL_RESEARCH_TOOLS",),
         lifecycle="switch",
     ),
@@ -1376,15 +1376,22 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         lifecycle="site-fact",
     ),
     OperatorKey(
-        "TOOL_RESEARCH_SPLUNK_PACED_CHECK", _SEC_TOOL_RESEARCH, "bool", False,
-        "The operator's record that ADR-0017 D6's paced check passed at this site (\"no Splunk tool is offered "
-        "before that check\": a paced stream with keepalives outlives the site router's idle limit, recorded "
-        "with the qualification receipt, D8). It lifts D6's interim bound: TOOL_RESEARCH_DEADLINE_S then takes 1 "
-        "to 3599 and the operation deadline must stay below ROUTE_TIMEOUT_S. splunk_search also needs that "
-        "deadline above 300 s: set ROUTE_TIMEOUT_S to 302 or more and TOOL_RESEARCH_DEADLINE_S above 300 and "
-        "below it (docs/agent.md, paced lift).",
-        _EX_MAP, helm_path="toolResearch.splunk.pacedCheck",
+        "LONG_ANSWER_CHECK_PASSED", _SEC_TOOL_RESEARCH, "bool", False,
+        "The operator's record that sh scripts/airgap/long_answer_check.sh passed at this site: the Route and the "
+        "proxies before Open WebUI carry an answer longer than 300 s (ADR-0017 D6). With it TOOL_RESEARCH_DEADLINE_S "
+        "takes 1 to 3599, and a tool-research turn's deadline must stay below ROUTE_TIMEOUT_S instead of below 300 s. "
+        "splunk_search needs it and that deadline above 300 s (docs/deploy.md#long-answer-check).",
+        _EX_MAP - {"task_bridge"}, helm_path="toolResearch.splunk.pacedCheck",
         lifecycle="interlock",
+    ),
+    OperatorKey(
+        "TOOL_RESEARCH_SPLUNK_PACED_CHECK", _SEC_TOOL_RESEARCH, "bool", False,
+        "The first name of LONG_ANSWER_CHECK_PASSED; it counts while that key is unset.",
+        _EX_MAP, helm_path="toolResearch.splunk.pacedCheck",
+        deprecated="its name is now LONG_ANSWER_CHECK_PASSED; the value still counts while that key is unset",
+        lifecycle="compat",
+        exit_evidence="no site's airgap.env sets it",
+        review_by="2027-06-01",
     ),
     # read_file and read_job_log (ADR-0017 D4): the agent as the GitLab gateway's second caller.
     OperatorKey(

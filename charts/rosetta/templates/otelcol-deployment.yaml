@@ -1,4 +1,4 @@
-{{/* Stateless (ADR-0006): no PVC, no Service; its own telemetry is off. */}}
+{{/* Stateless (ADR-0006): no PVC, nothing listens; its own telemetry is off. */}}
 {{- if include "rosetta.otelcolEnabled" . }}
 apiVersion: apps/v1
 kind: Deployment
@@ -19,6 +19,8 @@ spec:
     metadata:
       labels:
         app: otelcol
+      annotations:
+        checksum/config: {{ include "rosetta.otelcolConfig" . | sha256sum | quote }}
     spec:
       automountServiceAccountToken: false
       securityContext:

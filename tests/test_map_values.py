@@ -3386,14 +3386,14 @@ def test_zos_tool_and_prefix_rules_are_the_bridges_own():
 TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
 TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore (ADR-0017 D3); "
+                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines (ADR-0017 D3); "
                    "tool names are not shown")
-TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read, member_list, job_status or jes_spool_read without "
+TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without "
                    "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
-                   "ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove dataset_read, member_list, job_status "
-                   "and jes_spool_read from TOOL_RESEARCH_TOOLS")
+                   "ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove dataset_read, member_list, "
+                   "dataset_list, dataset_lines, job_status and jes_spool_read from TOOL_RESEARCH_TOOLS")
 TOOLS_NOT_REGISTERED = (
-    "TOOL_RESEARCH_TOOLS names dataset_read, member_list, job_status or jes_spool_read that ZOS_READ_ENABLED_TOOLS "
+    "TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read that ZOS_READ_ENABLED_TOOLS "
     "does not name (dataset_read when unset): the agent offers the whole list only when the bridge registers every z/OS tool on it, else no "
     "tool, and refuses every tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to "
     "ZOS_READ_ENABLED_TOOLS, or remove it from TOOL_RESEARCH_TOOLS")
@@ -3726,9 +3726,9 @@ _SPLUNK_TOOL = {
     "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true",
 }
 SPLUNK_TOOL_D6 = (
-    "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered "
-    "before the paced check and an approved operation deadline (D10 step 5). It needs "
-    "TOOL_RESEARCH_SPLUNK_PACED_CHECK=true (the operator's record that the paced check passed) and an operation "
+    "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds: a Splunk search needs an "
+    "answer that may take longer than 300 s (D10 step 5). It needs LONG_ANSWER_CHECK_PASSED=true (set it once sh "
+    "scripts/airgap/long_answer_check.sh has passed) and an operation "
     "deadline above 300 s and below ROUTE_TIMEOUT_S: set ROUTE_TIMEOUT_S to 302 or more and "
     "TOOL_RESEARCH_DEADLINE_S above 300 and below it, or remove splunk_search from TOOL_RESEARCH_TOOLS")
 # The values no refusal may show.
@@ -4188,6 +4188,16 @@ def test_validate_says_which_key_lacks_the_name_the_data_set_use_searches_need()
     assert said is not None and said.endswith(f"It is missing in {second}. The other searches are as before.")
     assert smf_not_offered({first: SMF14_15_RAW + ",system=G4", second: SMF14_15_RAW + ",system=G4,opened=G5"}) is None
     assert smf_not_offered({"TOOL_RESEARCH_SPLUNK_SMF30": SMF30_RAW}) is None
+
+
+@pytest.mark.parametrize(("reads", "tools", "noticed"), [
+    ("10", "manuals_search", True), ("10", "", True), ("10", "manuals_search,job_status", False), ("", "manuals_search", False)])
+def test_validate_says_when_no_listed_tool_can_serve_an_investigation(reads, tools, noticed):
+    """Kills: INVESTIGATION_READS set where nobody can start an investigation, with nothing said."""
+    from scripts.airgap.model_config import investigation_without_tool
+
+    said = investigation_without_tool({"INVESTIGATION_READS": reads, "TOOL_RESEARCH_TOOLS": tools})
+    assert (said is not None and "lists no z/OS, Splunk or GitLab tool" in said) is noticed
 
 
 @pytest.mark.parametrize(("raw", "want"), [
@@ -4856,15 +4866,15 @@ def test_tool_research_keeps_its_operation_deadline_below_300_under_a_raised_rou
         model_config.tool_research_config(raised)
     assert str(exc.value) == (
         "TOOL_RESEARCH_ENABLED=true needs an operation deadline below 300: with TOOL_RESEARCH_DEADLINE_S unset a "
-        "tool-research turn runs under REQUEST_DEADLINE_S, and an operation deadline of 300 s or more waits for the "
-        "paced slow-model check and its own approval (ADR-0017 D6). Set TOOL_RESEARCH_DEADLINE_S, lower "
-        "REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
+        "tool-research turn runs under REQUEST_DEADLINE_S, and an answer may take 300 s or more only where sh "
+        "scripts/airgap/long_answer_check.sh has passed (ADR-0017 D6). Then set LONG_ANSWER_CHECK_PASSED=true; else "
+        "set TOOL_RESEARCH_DEADLINE_S, lower REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
     assert model_config.tool_research_config({**raised, "TOOL_RESEARCH_DEADLINE_S": "299"}) == {
         "enabled": True, "tools": []}
 
 
 _PACED = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true"}
-_PACED_RANGE = "TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 3599 with TOOL_RESEARCH_SPLUNK_PACED_CHECK=true"
+_PACED_RANGE = "TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 3599 with LONG_ANSWER_CHECK_PASSED=true"
 
 
 # ADR-0017 D6 as decided 2026-12-10: with the paced check recorded the interim 300 s bound is
@@ -4874,6 +4884,12 @@ _PACED_RANGE = "TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 3599 with TO
                  id="request deadline the second below the route"),
     pytest.param({**_PACED, "ROUTE_TIMEOUT_S": "600", "TOOL_RESEARCH_DEADLINE_S": "599.5"}, None,
                  id="mode deadline below the route"),
+    pytest.param({"TOOL_RESEARCH_ENABLED": "true", "LONG_ANSWER_CHECK_PASSED": "true", "ROUTE_TIMEOUT_S": "600",
+                  "TOOL_RESEARCH_DEADLINE_S": "599"}, None, id="recorded under the key's present name"),
+    pytest.param({**_PACED, "LONG_ANSWER_CHECK_PASSED": "false", "ROUTE_TIMEOUT_S": "600",
+                  "TOOL_RESEARCH_DEADLINE_S": "599"},
+                 "TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 299 without LONG_ANSWER_CHECK_PASSED=true "
+                 "(1 to 3599 with it)", id="the present name wins over the first one"),
     pytest.param({**_PACED, "ROUTE_TIMEOUT_S": "600", "TOOL_RESEARCH_DEADLINE_S": "600"}, _MODE_DEADLINE_AT_ROUTE,
                  id="mode deadline at the route"),
     pytest.param({**_PACED, "TOOL_RESEARCH_DEADLINE_S": "300"}, _MODE_DEADLINE_AT_ROUTE,
@@ -4882,7 +4898,7 @@ _PACED_RANGE = "TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 3599 with TO
                  id="mode deadline above its lifted range"),
     pytest.param({**_PACED, "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "false", "ROUTE_TIMEOUT_S": "600",
                   "TOOL_RESEARCH_DEADLINE_S": "300"},
-                 "TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 299 without TOOL_RESEARCH_SPLUNK_PACED_CHECK=true "
+                 "TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 299 without LONG_ANSWER_CHECK_PASSED=true "
                  "(1 to 3599 with it)",
                  id="without the paced check"),
 ])

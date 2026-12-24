@@ -116,8 +116,8 @@ ROUTE_TIMEOUT_KEY = "ROUTE_TIMEOUT_S"
 ROUTE_TIMEOUT_RANGE = (1, 3600)
 # ADR-0017 D6's interim rule: a tool-research turn's operation deadline (its own deadline when
 # set, else the request deadline) stays below 300 s until the paced slow-model check over the
-# whole path; a raised route timeout alone does not lift it. TOOL_RESEARCH_SPLUNK_PACED_CHECK=true
-# (the operator's record of the check) lifts it, and the route timeout's bound is then the
+# whole path; a raised route timeout alone does not lift it. LONG_ANSWER_CHECK_PASSED=true
+# (the operator's record of the check, tunables.long_answers_allowed) lifts it, and the route timeout's bound is then the
 # deadline's (decided 2026-12-10).
 OPERATION_DEADLINE_INTERIM_S = 300
 REQUEST_INTEGER_FIELDS = {
@@ -156,7 +156,7 @@ OPERATOR_BOOL_KEYS = (
     "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED", "RESEARCH_MODE_ENABLED",
     "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED",
     "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_FTP_PLAIN_ACCEPTED", "TOOL_RESEARCH_ENABLED",
-    "SITE_EVAL_ENABLED", "TOOL_RESEARCH_SPLUNK_PACED_CHECK", "ZOS_READ_DATASET_ATTRIBUTES",
+    "SITE_EVAL_ENABLED", tunables.LONG_ANSWER_KEY, tunables.LONG_ANSWER_FIRST_NAME, "ZOS_READ_DATASET_ATTRIBUTES",
 )
 
 # Agent ingress NetworkPolicy: default ON; the allow-list names
@@ -940,8 +940,10 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
 # name, prefix and tool rules are repeated here (pinned in tests/test_map_values.py).
 # Diagnostics name keys, never roles, dataset names, addresses or paths.
 ZOS_APPROVED_TOOLS = ("dataset_read", "job_status", "jes_spool_read")
-# The member listing (ADR-0012 D2 as amended): admitted beside the pilot subset, for a library list only.
-ZOS_LISTING_TOOLS = ("member_list",)
+# The two lists and the search inside a data set (ADR-0012 D2 as amended): admitted beside the pilot subset. The
+# member listing needs the library list; a data set list shows only names either list permits, and the bridge
+# starts with neither empty; the search reads what dataset_read may read.
+ZOS_LISTING_TOOLS = ("member_list", "dataset_list", "dataset_lines")
 ZOS_DEFAULT_TOOLS = ("dataset_read",)
 ZOS_JES_TOOLS = ("job_status", "jes_spool_read")
 ZOS_TRANSPORT_MODES = ("ftps", "plain")
@@ -1136,8 +1138,8 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         "ZOS_READ_DATASET_ALLOWLIST", values.get("ZOS_READ_DATASET_ALLOWLIST", ""))
     libraries = zos_library_allowlist("ZOS_READ_LIBRARY_ALLOWLIST", values.get("ZOS_READ_LIBRARY_ALLOWLIST", ""))
     tools_message = ("ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read "
-                     "(ADR-0012 D7) and member_list (ADR-0012 D2 as amended); uss_read and any other tool stay "
-                     "unapproved")
+                     "(ADR-0012 D7), member_list, dataset_list and dataset_lines (ADR-0012 D2 as amended); uss_read "
+                     "and any other tool stay unapproved")
     tools = zos_bridge_tools(values)
     if not tools or any(tool not in (*ZOS_APPROVED_TOOLS, *ZOS_LISTING_TOOLS) for tool in tools):
         raise ValueError(tools_message)
@@ -1248,7 +1250,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     if set(tools) & set(ZOS_JES_TOOLS) and not job_prefixes and not owner_prefixes and "jobs" not in open_kinds:
         raise ValueError("ZOS_READ_ENABLED_TOOLS names a JES tool but ZOS_READ_JES_JOBNAME_PREFIXES and "
                          "ZOS_READ_JES_OWNER_PREFIXES are both empty: the bridge would deny every job")
-    if set(tools) & set(ZOS_LISTING_TOOLS) and not libraries and "datasets" not in open_kinds:
+    if "member_list" in tools and not libraries and "datasets" not in open_kinds:
         raise ValueError("ZOS_READ_ENABLED_TOOLS names member_list but ZOS_READ_LIBRARY_ALLOWLIST is empty: "
                          "the bridge would deny every listing")
     return {
@@ -1329,7 +1331,8 @@ def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
 # source that has them is covered by them.
 TOOL_RESEARCH_TOOL_SOURCES = {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
                               "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-                              "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk"}
+                              "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk",
+                              "dataset_list": "zos", "dataset_lines": "zos"}
 TOOL_RESEARCH_TOOLS = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools with scenarios in the site qualification command (ADR-0017 D8, D10): a copy of
 # config.TOOL_RESEARCH_QUALIFIED_TOOLS, for the same reason (a test pins the two equal).
@@ -1453,6 +1456,16 @@ def smf_not_offered(values: Mapping[str, str]) -> str | None:
                for source in template["sources"] if not set(template["needs"]) <= set(given[source])]
     keys = " and ".join(TOOL_RESEARCH_SPLUNK_SMF_KEYS[source] for source in dict.fromkeys(lacking))
     return str(_smf_data("not_offered")).replace("{keys}", keys) if lacking else None
+
+
+def investigation_without_tool(values: Mapping[str, str]) -> str | None:
+    """What validate says when INVESTIGATION_READS has no effect; no refusal, because the agent starts with
+    it and answers as before. Call it after tool_research_config, which checks the list of tools."""
+    if not tunables.effective(values)["investigation_reads"] or any(
+            TOOL_RESEARCH_TOOL_SOURCES[tool] != "manuals" for tool in _zos_items(values.get("TOOL_RESEARCH_TOOLS", ""))):
+        return None
+    return ("INVESTIGATION_READS is above 0, but TOOL_RESEARCH_TOOLS lists no z/OS, Splunk or GitLab tool, so nobody can "
+            "start an investigation. List one, or take INVESTIGATION_READS out")
 
 
 # The operator's own Splunk templates offered to the agent (docs/team-tools.md#splunk-agent-templates).
@@ -1634,11 +1647,10 @@ def splunk_explore_size(values: Mapping[str, str]) -> str | None:
                "give that model fewer tools" if most + templates > room else ""))
 
 
-TOOL_RESEARCH_SPLUNK_PACED_KEY = "TOOL_RESEARCH_SPLUNK_PACED_CHECK"
 TOOL_RESEARCH_SPLUNK_D6_REFUSAL = (
-    "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered "
-    "before the paced check and an approved operation deadline (D10 step 5). It needs "
-    "TOOL_RESEARCH_SPLUNK_PACED_CHECK=true (the operator's record that the paced check passed) and an operation "
+    "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds: a Splunk search needs an "
+    "answer that may take longer than 300 s (D10 step 5). It needs LONG_ANSWER_CHECK_PASSED=true (set it once "
+    "sh scripts/airgap/long_answer_check.sh has passed) and an operation "
     "deadline above 300 s and below ROUTE_TIMEOUT_S: set ROUTE_TIMEOUT_S to 302 or more and "
     "TOOL_RESEARCH_DEADLINE_S above 300 and below it, or remove splunk_search from TOOL_RESEARCH_TOOLS")
 
@@ -1824,8 +1836,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     # splunk_search's inputs are checked and written whenever set; the chart renders them only
     # while the tool is listed (and refuses the listing until ADR-0017 D6's precondition holds).
     splunk_secret = values.get("TOOL_RESEARCH_SPLUNK_SECRET", "")
-    paced_check = parse_strict_bool(TOOL_RESEARCH_SPLUNK_PACED_KEY, values.get(TOOL_RESEARCH_SPLUNK_PACED_KEY, ""),
-                                    False)
+    paced_check = tunables.long_answers_allowed(values)
     if splunk_secret and (len(splunk_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(splunk_secret) is None):
         raise ValueError("TOOL_RESEARCH_SPLUNK_SECRET must be a DNS-subdomain Secret name")
     gitlab_secret = values.get("TOOL_RESEARCH_GITLAB_SECRET", "")
@@ -1847,10 +1858,10 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     sources = {TOOL_RESEARCH_TOOL_SOURCES[tool] for tool in tools}
     if "zos" in sources and not parse_strict_bool(
             "ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
-        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read, member_list, job_status or jes_spool_read without "
+        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without "
                          "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
-                         "ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove dataset_read, member_list, job_status "
-                         "and jes_spool_read from TOOL_RESEARCH_TOOLS")
+                         "ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove dataset_read, member_list, "
+                         "dataset_list, dataset_lines, job_status and jes_spool_read from TOOL_RESEARCH_TOOLS")
     # The agent offers the whole list only when the bridge registers every z/OS tool on it, else
     # nothing (ADR-0017 D3, answer_tools.start_catalogue): both lists are known here, so a list
     # the bridge's would leave empty is refused instead of deployed as a mode that refuses
@@ -1858,7 +1869,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     registered = zos_bridge_tools(values)
     unregistered = {tool for tool in tools if TOOL_RESEARCH_TOOL_SOURCES[tool] == "zos" and tool not in registered}
     if unregistered:
-        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read, member_list, job_status or jes_spool_read that "
+        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read that "
                          "ZOS_READ_ENABLED_TOOLS does not name (dataset_read when unset): the agent offers the whole list only when the bridge "
                          "registers every z/OS tool on it, else no tool, and refuses every tool-research turn "
                          "(ADR-0017 D3); tool names are not shown. Add the tool to ZOS_READ_ENABLED_TOOLS, or "
@@ -1917,10 +1928,10 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     if not paced_check and rule["tool_research_deadline_s"] <= 0 and deadline >= OPERATION_DEADLINE_INTERIM_S:
         raise ValueError(
             f"TOOL_RESEARCH_ENABLED=true needs an operation deadline below {OPERATION_DEADLINE_INTERIM_S}: with "
-            "TOOL_RESEARCH_DEADLINE_S unset a tool-research turn runs under REQUEST_DEADLINE_S, and an operation "
-            f"deadline of {OPERATION_DEADLINE_INTERIM_S} s or more waits for the paced slow-model check and its own "
-            "approval (ADR-0017 D6). Set TOOL_RESEARCH_DEADLINE_S, lower REQUEST_DEADLINE_S, or set "
-            "TOOL_RESEARCH_ENABLED=false")
+            "TOOL_RESEARCH_DEADLINE_S unset a tool-research turn runs under REQUEST_DEADLINE_S, and an answer may "
+            f"take {OPERATION_DEADLINE_INTERIM_S} s or more only where sh scripts/airgap/long_answer_check.sh has "
+            "passed (ADR-0017 D6). Then set LONG_ANSWER_CHECK_PASSED=true; else set TOOL_RESEARCH_DEADLINE_S, lower "
+            "REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
     if not tool_research_starts(deadline, **rule):
         stage, reserve = rule["tool_research_stage_budget_s"], rule["tool_research_answer_reserve_s"]
         needed = tool_research_needed_s(**rule)
@@ -2405,8 +2416,7 @@ def route_timeout(values: Mapping[str, str]) -> int:
     check then). Errors name the keys, never the supplied text."""
     raw = values.get(ROUTE_TIMEOUT_KEY, "")
     # With the paced check recorded (ADR-0017 D6) the key's range passes 299, so unset is checked too.
-    if raw == "" and not parse_strict_bool(TOOL_RESEARCH_SPLUNK_PACED_KEY, values.get(TOOL_RESEARCH_SPLUNK_PACED_KEY, ""),
-                                           False):
+    if raw == "" and not tunables.long_answers_allowed(values):
         return ROUTE_TIMEOUT_SECONDS
     minimum, maximum = ROUTE_TIMEOUT_RANGE
     if raw and (not re.fullmatch(r"[0-9]{1,10}", raw) or not minimum <= int(raw) <= maximum):
@@ -2680,6 +2690,8 @@ def main(argv: list[str] | None = None) -> int:
         ingest_resources(os.environ)
         agent_resources(os.environ)
         if (said := smf_not_offered(os.environ)) is not None:
+            print(f"    Notice: {said}")
+        if (said := investigation_without_tool(os.environ)) is not None:
             print(f"    Notice: {said}")
         if (said := unreached_models(os.environ)) is not None:
             print(f"    Notice: {said}")

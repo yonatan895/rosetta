@@ -10,26 +10,5 @@ metadata:
     app: otelcol
 data:
   config.yaml: |
-    receivers:
-      prometheus:
-        config:
-          scrape_configs:
-            - job_name: rag-agent
-              scrape_interval: 15s
-              metrics_path: /metrics
-              static_configs:
-                - targets: ["rag-agent:8080"]
-    exporters:
-      otlp_http:
-        endpoint: http://openobserve:5080/api/default
-        headers:
-          Authorization: "${env:O2_AUTH}"
-    service:
-      telemetry:
-        metrics:
-          level: none
-      pipelines:
-        metrics:
-          receivers: [prometheus]
-          exporters: [otlp_http]
+    {{- include "rosetta.otelcolConfig" . | nindent 4 }}
 {{- end }}

@@ -695,6 +695,8 @@ def test_every_script_refuses_a_misspelt_key_before_it_calls_anything(tmp_path):
     want = dict.fromkeys(got, (1, "", refusal))
     want["prove.sh"] = (1, "", refusal + "NOT PROVED: stopped at the inputs (before any check)\n")
     want["drift.sh"] = (2, "", refusal + "NOT COMPARED: stopped at the inputs\n")
+    want["long_answer_check.sh"] = (2, "", refusal + "LONG ANSWER CHECK NOT DONE: stopped at the inputs. This says "
+                                    "nothing about long answers.\n")
     assert got == want
     assert not calls.exists()
 

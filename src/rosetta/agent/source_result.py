@@ -22,11 +22,11 @@ from rosetta.agent.user_message import conservative_tokens
 type Outcome = Literal[
     "complete", "truncated", "not_found", "denied", "unavailable", "dry_run", "no_target"
 ]
-# Why a result cannot support "none", "all" or a count: it was cut (at a row or byte limit, or to
-# fit the prompt), the source said that it held part back or that finding nothing proves nothing,
+# Why a result cannot support "none", "all" or a count: it was cut (at a row, byte or time limit, or
+# to fit the prompt), the source said that it held part back or that finding nothing proves nothing,
 # its latest data may be missing, or the call gave no answer.
 type Shortfall = Literal[
-    "row_limit", "byte_limit", "prompt_cut", "held_back", "no_proof", "late_data",
+    "row_limit", "byte_limit", "time_limit", "prompt_cut", "held_back", "no_proof", "late_data",
     "timed_out", "busy", "refused", "not_found", "failed", "not_made",
 ]
 # A fixed table row of a source: a code's outcome and its fixed text.
@@ -35,6 +35,8 @@ type OutcomeText = tuple[Outcome, str]
 _UTC_FORM: Final = "%Y-%m-%dT%H:%M:%SZ"
 _CUTS: Final[Mapping[str | None, Shortfall]] = {
     "row_cap": "row_limit", "line_cap": "row_limit", "byte_cap": "byte_limit", "cut": "byte_limit",
+    "time_cap": "time_limit",
+    "not_judged": "held_back",  # a line may hold what was looked for in a form that the search cannot see
 }
 # The codes that say more than their outcome does.
 _CODES: Final[Mapping[str, Shortfall]] = {
@@ -66,6 +68,12 @@ def stated(texts: Mapping[str, OutcomeText], code: str) -> tuple[Outcome, str]:
     release's gateway or bridge) is a failed call."""
     known = code if code in texts else "upstream_error"
     return texts[known][0], known
+
+
+def stated_cut(word: object) -> str:
+    """The code of a cut that a source states as `word`; one that no table holds (another release's
+    gateway or bridge) is still a cut, taken for one at a byte limit."""
+    return word if isinstance(word, str) and word in _CUTS else "byte_cap"
 
 
 def utc_now() -> str:
@@ -191,6 +199,10 @@ class SourceResult:
         """Whether a cut keeps the end of the text and not its start."""
         return False
 
+    def number_at_source(self, line: str) -> int | None:
+        """The number the source gives a line of the text, where the text states it."""
+        return None
+
     def own_line(self, number: int, line: str, start: int) -> bool:
         """Whether line `number`, which begins at character `start` of the text, is the source's own
         and not one the agent, the bridge or a gateway wrote."""
@@ -247,16 +259,16 @@ class SourceResult:
         omitted = len(self.body) - len(kept)
         if omitted:
             kept = kept.rstrip("\n") + "\n" + self._CUT_LINE
-        return f"{self._header(omitted)}\n{self._framed(neutralize_frames(escape(kept)))}", omitted
+        return f"{self._header(omitted)}\n{self._framed(neutralize_frames(escape(self.lead + kept)))}", omitted
 
     def head_block(self, max_chars: int, escape: Callable[[str], str] = lambda text: text) -> str:
         """The same frame around at most `max_chars` of the text, cut at a line end with the
         visible marker: what a planning prompt shows of a read (ADR-0017 D2)."""
         def cut(limit: int) -> str:
-            head = self.body[: max(0, limit)]
+            head = self.body[: max(0, limit - len(self.lead))]
             if len(head) < len(self.body):
                 head = self._shorter(head, len(head)).rstrip("\n") + "\n" + self._CUT_LINE
-            return escape(head)
+            return escape(self.lead + head)
 
         return self._framed(neutralized_cut(cut, max_chars))
 

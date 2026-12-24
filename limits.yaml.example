@@ -245,25 +245,28 @@
 #   sample_ratio: 1
 
 # zos:
-#   # Lines the z/OS bridge reads of one library's directory, one for each member.
+#   # Lines the z/OS bridge reads of one library's directory, one for each member, or of one data
+#   #   set list, one for each name.
 #   # Range: 1000 to 50000. 50000 lines are about 4 MB in the bridge. The list must still arrive
 #   #   within the time of one z/OS call. The highest value is not measured.
-#   # When reached: The model is told that the bridge stopped reading after this many lines, so the
-#   #   newest members may be missing. The answer says that only part of the list was used.
+#   # When reached: The model is told that the bridge stopped reading after this many lines, so
+#   #   members or names may be missing. The answer says that only part of the list was used.
 #   # Moves with: ZOWE_MCP_TIMEOUT_S.
 #   max_listing_lines: 10000
-#   # Bytes of one job log that the z/OS bridge reads through to find its end.
+#   # Bytes of one job log that the z/OS bridge reads through to find its end, and of one data set
+#   #   that dataset_lines looks through.
 #   # Range: 1048576 to 67108864. The bridge reads for a part of ZOWE_MCP_TIMEOUT_S (8 seconds at
 #   #   its default), so on most lines a higher value alone changes nothing. Every byte is read from
 #   #   z/OS each time.
-#   # When reached: Of a longer log only the start is shown, and the answer says so.
+#   # When reached: Of a longer log only the start is shown; of a longer data set the lines after
+#   #   that are not looked at. The answer says so.
 #   # Moves with: `ZOWE_MCP_TIMEOUT_S`: the bridge reads for a part of that time.
 #   max_log_scan_bytes: 16777216
 #   # Bytes of one z/OS member, data set or job log that is read.
 #   # Range: 65536 to 950000. The agent takes at most 1000000 bytes with the frame around the text.
 #   #   Without a large model window a higher value changes nothing.
-#   # When reached: The answer says that only part of the text was read; the rest cannot be asked
-#   #   for.
+#   # When reached: The answer says that only part of the text was read; the rest can be asked for
+#   #   only with dataset_lines.
 #   # Moves with: reads.window_share.
 #   max_read_bytes: 262144
 #   # Names that z/OS may refuse for all users together in 15 minutes, where the security product

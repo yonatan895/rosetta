@@ -19,7 +19,7 @@ from rosetta.agent.investigation import (
     one_line,
     verdict_lines,
 )
-from rosetta.agent.investigation_log import shown
+from rosetta.agent.investigation_log import shown, shown_name
 from rosetta.agent.splunk_tool import SplunkObservation
 
 LINE_CHARS: Final = 400
@@ -43,7 +43,7 @@ def _claim(state: Investigation, claim: Claim, cites: Mapping[int, str]) -> list
         assert read is not None
         at = read.observation.acquired_at
         lines.append(texts.CLAIM_LINE.format(
-            line=_code(note.text), name=shown(read.name), at=state.at(note.read, note.line).words,
+            line=_code(note.text), name=shown_name(read.name), at=state.at(note.read, note.line).words,
             when=texts.CLAIM_WHEN.format(time=at) if at else ""))
     return lines + [texts.CLAIM_PASSAGE.format(cite=shown(cites[number])) for number in claim.passages]
 
@@ -57,7 +57,7 @@ def _other(state: Investigation, letter: str, *, too_late: bool) -> str:
         note = next(note for note in state.notes if (note.letter, note.side) == (letter, "against"))
         read = state.read_of(note.read)
         assert read is not None
-        return texts.CAUSE_AGAINST.format(letter=letter, text=text, name=shown(read.name), at=state.at(note.read, note.line).words)
+        return texts.CAUSE_AGAINST.format(letter=letter, text=text, name=shown_name(read.name), at=state.at(note.read, note.line).words)
     return texts.CAUSE_LEFT.format(letter=letter, text=text)
 
 
@@ -77,7 +77,7 @@ def _not_checked(state: Investigation, end: texts.End | None) -> list[str]:
     left: texts.NotChecked = "no_reads" if end == "reads_used" else "no_time" if end == "time" else "not_asked"
     named = [(read.name or read.planned.tool, why) for read in state.reads if (why := _why(state, read))]
     named += [(name, texts.NOT_CHECKED_BECAUSE[left]) for name in state.unread]
-    lines = [texts.NOT_CHECKED_NAME.format(name=shown(name), reason=why)
+    lines = [texts.NOT_CHECKED_NAME.format(name=shown_name(name), reason=why)
              for name, why in named[:NOT_CHECKED_MAX]]
     if len(named) > NOT_CHECKED_MAX:
         lines.append(texts.NOT_CHECKED_MORE.format(count=len(named) - NOT_CHECKED_MAX))

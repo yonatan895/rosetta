@@ -15,6 +15,7 @@ import re
 import time
 from collections.abc import Mapping
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 
 import httpx2
@@ -22,6 +23,7 @@ import httpx2
 from rosetta.config import HASH_EMBED_DIM, Settings, bearer_auth_headers, new_http_client
 from rosetta.ingest.bounds import require_embed_inputs_within
 from rosetta.ingest.chunk import Chunk
+from rosetta.ingest.embed_busy import EndpointBusy
 
 # The embedded strings' recipe is a rule module: an edit to it moves the rules version.
 from rosetta.ingest.embed_text import (
@@ -139,6 +141,8 @@ class VllmEmbedder:
         self._client = client
         # Dense POSTs answered so far, for the ingest's stage timing; counts only.
         self.requests = 0
+        # Set for an ingest only (waiting_when_busy); None: a 429 fails like any refusal.
+        self.busy: EndpointBusy | None = None
 
     def _resolve(self) -> tuple[str, str]:
         if self._base_url is None or self._model is None:
@@ -146,7 +150,7 @@ class VllmEmbedder:
         return self._base_url, self._model
 
     def _http(self) -> httpx2.Client:
-        # Bounded connect retries; no request-level retries on POST /embeddings.
+        # Bounded connect retries. A POST /embeddings is sent again only by `busy`, after a 429.
         if self._client is None:
             self._client = new_http_client(
                 self._settings.embed_timeout_s, self._settings.http_connect_retries
@@ -170,7 +174,8 @@ class VllmEmbedder:
         url = f"{base_url.rstrip('/')}/embeddings"
         started = time.monotonic()
         if streams == 1:
-            results = [self._post_group(url, model, group, slow_s) for group in groups]
+            with self._interrupt_ends_waits():
+                results = [self._post_group(url, model, group, slow_s) for group in groups]
         else:
             results = self._post_groups_in_parallel(url, model, groups, slow_s, streams)
         vectors = [vector for group_vectors, _elapsed in results for vector in group_vectors]
@@ -187,19 +192,29 @@ class VllmEmbedder:
             log.info(json.dumps(summary))
         return vectors
 
+    def _interrupt_ends_waits(self) -> AbstractContextManager[None]:
+        return nullcontext() if self.busy is None else self.busy.ended_by_interrupt()
+
     def _post_group(
         self, url: str, model: str, group: list[str], slow_s: float
     ) -> tuple[list[list[float]], float]:
-        """One POST: its vectors in input order and its own elapsed seconds. A failure logs
-        the request's shape and re-raises; nothing retries a POST."""
+        """One request: its vectors in input order and the elapsed seconds of the POST that
+        answered it. A failure logs the request's shape and re-raises; nothing sends a POST
+        again but `busy`, after a 429."""
         shape = {"inputs": len(group), "chars": sum(map(len, group))}
         sent = time.monotonic()
-        try:
-            resp = self._http().post(
+
+        def post() -> httpx2.Response:
+            nonlocal sent
+            sent = time.monotonic()
+            return self._http().post(
                 url,
                 json={"model": model, "input": group},
                 headers=bearer_auth_headers(self._settings.embed_api_key),
             )
+
+        try:
+            resp = post() if self.busy is None else self.busy.send(post)
             resp.raise_for_status()
         except Exception as exc:
             response = getattr(exc, "response", None)
@@ -231,7 +246,10 @@ class VllmEmbedder:
         results: dict[int, tuple[list[list[float]], float]] = {}
         failures: dict[int, BaseException] = {}
         next_group = 0
-        with ThreadPoolExecutor(max_workers=streams, thread_name_prefix="embed") as pool:
+        with (
+            ThreadPoolExecutor(max_workers=streams, thread_name_prefix="embed") as pool,
+            self._interrupt_ends_waits(),  # inside the pool, whose exit joins its threads
+        ):
             in_flight: dict[Future[tuple[list[list[float]], float]], int] = {}
             while True:
                 while not failures and next_group < len(groups) and len(in_flight) < streams:
@@ -336,3 +354,11 @@ def with_heading_words(
         replace(chunk, heading_words=stronger_words(own, entries[chunk.chunk_id])) if chunk.chunk_id in entries else chunk
         for chunk, (_dense, own) in zip(chunks, vectors, strict=True)
     ]
+
+
+def waiting_when_busy(embedder: Embedder) -> Embedder:
+    """The same embedder, which from now on waits and asks again when the endpoint answers 429
+    (docs/ingest.md#embedding-endpoint-busy). For an ingest; a question never waits."""
+    if isinstance(embedder, VllmEmbedder):
+        embedder.busy = EndpointBusy()
+    return embedder

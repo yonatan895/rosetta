@@ -24,8 +24,9 @@ from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, Literal
+from typing import IO, Any, Final, Literal
 
+from rosetta import zos_lines
 from rosetta.agent.prompt_frames import (
     ZOS,
     neutralize_observation_lines,
@@ -37,7 +38,10 @@ from rosetta.mcp.backend import (
     LOGON_MAY_COUNT,
     SUPPORTED_ZOS_BACKENDS,
     ZOS_BACKEND_ENV,
+    CutWord,
     DatasetAttributes,
+    DatasetListing,
+    DatasetRow,
     DirectoryBackend,
     JesUnavailable,
     JobRecord,
@@ -45,6 +49,7 @@ from rosetta.mcp.backend import (
     MemberListing,
     MemberRow,
     SourceNotFound,
+    StopWord,
     Timeout,
     TlsError,
     UpstreamError,
@@ -70,21 +75,27 @@ from rosetta.mcp.name_forms import (
     render,
 )
 from rosetta.mcp.refused_names import AskedName, RefusedNames
-from rosetta.zos_names import batch_job_number, listed_job_id, same_batch_job
+from rosetta.zos_names import (
+    batch_job_number,
+    dataset_pattern,
+    listed_job_id,
+    matches_dataset_pattern,
+    same_batch_job,
+)
 
-# Closed tool vocabulary (ADR-0003 decision 2): the four reads, and member_list as the
-# proposed amendment of ADR-0003 and ADR-0012 adds it. Any other tool is a new decision record.
+# Closed tool vocabulary (ADR-0003 decision 2): the four reads, and member_list, dataset_list
+# and dataset_lines as the amendments of ADR-0003 and ADR-0012 add them. Any other tool is a new decision record.
 CLOSED_TOOLS: tuple[str, ...] = (
-    "dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list"
+    "dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines"
 )
 
 # ADR-0012 D7: approved pilot subset; `uss_read` is not approved.
 PILOT_APPROVED_TOOLS: tuple[str, ...] = ("dataset_read", "job_status", "jes_spool_read")
 DEFAULT_ENABLED_TOOLS: tuple[str, ...] = ("dataset_read",)
-# The member listing (proposed amendment of ADR-0012 D2): registered only when
-# MCP_ENABLED_TOOLS names it. Kept apart from the pilot subset, which deployment
-# configuration repeats, until a release offers it there.
-LISTING_TOOLS: tuple[str, ...] = ("member_list",)
+# The member listing, the data set list and the search inside a data set (mcp/dataset_lines.py), proposed
+# amendments of ADR-0012 D2: each registered only when MCP_ENABLED_TOOLS names it. Kept apart from the
+# pilot subset, which deployment configuration repeats, until a release offers it there.
+LISTING_TOOLS: tuple[str, ...] = ("member_list", "dataset_list", zos_lines.TOOL)
 
 # ADR-0012 D2: only JESMSGLG and JESYSMSG may be read from spool.
 ALLOWED_JES_DDS: frozenset[str] = frozenset({"JESMSGLG", "JESYSMSG"})
@@ -113,23 +124,31 @@ AGENT_CALL_TIMEOUT_DEFAULT_S = 15.0
 FTP_TIMEOUT_DEFAULT_S = 15.0
 SPOOL_STREAM_DEFAULT_S = 8.0
 
-# Stable tool-error codes (client-visible; never exception or upstream text).
-NOT_FOUND = "not_found"
-DENIED = "denied"
-LOGON_FAILED = "logon_failed"
-TLS_ERROR = "tls_error"
-JES_UNAVAILABLE = "jes_unavailable"
-TIMEOUT = "timeout"
-UPSTREAM_ERROR = "upstream_error"
-INVALID_PARAMS = "invalid_params"
-NOT_CONFIGURED = "not_configured"
-NOT_TEXT = "not_text"
-NOT_ONLINE = "not_online"
+# Stable tool-error codes (client-visible; never exception or upstream text). `_tool_error` sends no
+# other word, so the agent's table of them is held against this type.
+type ErrorCode = Literal[
+    "not_found", "denied", "logon_failed", "tls_error", "jes_unavailable", "timeout", "upstream_error",
+    "invalid_params", "not_configured", "not_text", "not_online", "not_readable", "names_held",
+    "not_in_code_page",
+]
+NOT_FOUND: Final = "not_found"
+DENIED: Final = "denied"
+LOGON_FAILED: Final = "logon_failed"
+TLS_ERROR: Final = "tls_error"
+JES_UNAVAILABLE: Final = "jes_unavailable"
+TIMEOUT: Final = "timeout"
+UPSTREAM_ERROR: Final = "upstream_error"
+INVALID_PARAMS: Final = "invalid_params"
+NOT_CONFIGURED: Final = "not_configured"
+NOT_TEXT: Final = "not_text"
+NOT_ONLINE: Final = "not_online"
 # Without a list of its own the bridge says what the server's one reply can mean, and no more.
-NOT_READABLE = "not_readable"
+NOT_READABLE: Final = "not_readable"
 NOT_READABLE_MESSAGE = "the target was not found, or the z/OS user may not read it"
-NAMES_HELD = "names_held"
+NAMES_HELD: Final = "names_held"
 NAMES_HELD_MESSAGE = "too many names were refused; no new name is sent for up to 15 minutes"
+NOT_IN_CODE_PAGE_MESSAGE = (
+    "a text to look for has characters that the bridge's code page does not hold; nothing was looked through")
 NOT_TEXT_MESSAGE = "z/OS data set is not text (undefined record format); it was not read"
 NOT_ONLINE_MESSAGE = "z/OS data set is not confirmed on disk; it was not read or recalled"
 
@@ -159,6 +178,23 @@ LISTING_LINE_CAP_LINE = (
     "missing. A longer prefix narrows the list."
 )
 
+# Fixed lines inside a data set list (accepted 2026-12-24; counts are the only variable part).
+DATASETS_ORDER_LINE = "Data set names that match, by name."
+DATASETS_NONE_LINE = "No matching data set name is shown."
+DATASETS_NOT_PERMITTED_LINE = (
+    "Matching names left out because the lists of this bridge do not permit them: {n}."
+)
+DATASETS_LEFT_OUT_LINE = "Lines left out because they could not be read as a matching data set name: {n}."
+DATASETS_NOT_SHOWN_LINE = "Names not shown: {n}. A narrower pattern shortens the list."
+DATASETS_LINE_CAP_LINE = (
+    "The bridge stopped reading this list after {n} lines, so names may be missing. "
+    "A narrower pattern shortens the list."
+)
+DATASETS_TIME_CAP_LINE = (
+    "The bridge stopped reading this list when its time was over, after {n} lines, so names may be "
+    "missing. A narrower pattern shortens the list."
+)
+
 # Fixed lines at the start of a job list that left something out (model-visible).
 JOBS_OTHER_KINDS_LINE = (
     "Started tasks, TSO sessions and job groups left out: {n}. Only batch jobs are read."
@@ -168,6 +204,7 @@ JOBS_SERVER_LIMIT_LINE = (
     "The z/OS server stopped this list at its own limit, so jobs may be missing."
 )
 COMPLETION_AS_LISTED = "completion as listed: "
+CLASS_OR_COMPLETION_AS_LISTED = "class or completion as listed: "
 
 _QUALIFIER_RE = re.compile(r"^[A-Z#$@][A-Z0-9#$@-]{0,7}$")
 _MEMBER_RE = re.compile(r"^[A-Z#$@][A-Z0-9#$@]{0,7}$")
@@ -349,8 +386,8 @@ def parse_library_allowlist(raw: str | Sequence[str]) -> tuple[str, ...]:
 
 
 def parse_enabled_tools(raw: str | Sequence[str]) -> tuple[str, ...]:
-    """Validate `MCP_ENABLED_TOOLS` against the ADR-0012 pilot subset and the listing tool
-    (non-empty)."""
+    """Validate `MCP_ENABLED_TOOLS` against the ADR-0012 pilot subset, the listing tools and the
+    search inside a data set (non-empty)."""
     items = _split_list(raw)
     if not items:
         raise ValueError("MCP_ENABLED_TOOLS must name at least one approved tool")
@@ -359,7 +396,7 @@ def parse_enabled_tools(raw: str | Sequence[str]) -> tuple[str, ...]:
     for name in items:
         if name == "uss_read":
             raise ValueError("uss_read is not approved for the ADR-0012 pilot")
-        if name not in PILOT_APPROVED_TOOLS and name not in LISTING_TOOLS:
+        if name not in (*PILOT_APPROVED_TOOLS, *LISTING_TOOLS):
             raise ValueError(f"tool is not in the approved pilot subset: {name}")
         if name not in seen:
             seen.add(name)
@@ -422,7 +459,7 @@ class FTPConfig:
     # The kinds of name with no list here on purpose: what the z/OS user may read is then the
     # security product's to say. An empty list alone still denies, so a lost value never widens.
     security_product_decides: tuple[str, ...] = ()
-    # jes_spool_read stream ceilings: past either, the read stops head-only.
+    # Stream ceilings of jes_spool_read and dataset_lines: past either, the read stops where it is.
     spool_stream_max_bytes: int = 16 * 1024 * 1024
     spool_stream_max_s: float = SPOOL_STREAM_DEFAULT_S
     # FTP sessions this process may have open at once (MCP_FTP_MAX_SESSIONS); 0: no limit.
@@ -1231,14 +1268,14 @@ def _tool_result(
     return {"content": [{"type": "text", "text": screened}], "isError": False}
 
 
-def _tool_error(code: str, message: str) -> dict[str, Any]:
+def _tool_error(code: ErrorCode, message: str) -> dict[str, Any]:
     return {
         "content": [{"type": "text", "text": f"{code}: {message}"}],
         "isError": True,
     }
 
 
-def _classify_error(exc: Exception) -> tuple[str, str]:
+def _classify_error(exc: Exception) -> tuple[ErrorCode, str]:
     """Stable codes and fixed messages; never exception text, upstream replies or credentials."""
     if isinstance(exc, _InvalidParamsError):
         return INVALID_PARAMS, "invalid target or parameters"
@@ -1430,6 +1467,14 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
             )
         elif name == "member_list":
             _check_member_list_policy(config, args.get("library", ""), args.get("prefix"))
+        elif name == "dataset_list":
+            _check_dataset_list_policy(config, args.get("pattern"))
+        elif name == zos_lines.TOOL:
+            if zos_lines.lines_wanted(args.get("find"), args.get("from_line")) is None:
+                raise _InvalidParamsError("no lines are asked for")
+            _check_dataset_policy(config, args.get("dataset", ""))
+            if not all(zos_lines.can_occur(text, config.encoding) for text in args.get("find") or ()):
+                return _tool_error(zos_lines.NOT_IN_CODE_PAGE, NOT_IN_CODE_PAGE_MESSAGE)
         elif name == "uss_read":
             raise _DeniedError("uss_read is not approved")
     except Exception as exc:  # noqa: BLE001
@@ -1443,12 +1488,17 @@ def asked_name(name: str, args: dict[str, Any], config: FTPConfig) -> AskedName 
     decides about it; None when a list of the bridge admitted it, and for a job's status, which
     lists jobs and opens nothing."""
     if DATASETS in config.security_product_decides:
-        if name == "dataset_read":
-            dsn, member = parse_dataset_target(args["dataset"], args["member"])
+        if name in ("dataset_read", zos_lines.TOOL):
+            dsn, member = parse_dataset_target(args["dataset"], args.get("member"))
             return AskedName(canonical_dataset_name(dsn, member), dsn)
         if name == "member_list":
             library, _ = parse_dataset_target(args["library"])
             return AskedName(f"{library}(*)", library)
+        if name == "dataset_list":
+            # One reply says "none" and "not permitted", so a list without an answer counts as a refused
+            # name. The source is the first qualifier's lists, never a data set's own name.
+            pattern = _check_dataset_list_policy(config, args["pattern"])
+            return AskedName(pattern, f"{pattern.partition('.')[0]}.**")
     if JOBS in config.security_product_decides and name == "jes_spool_read":
         return AskedName(None, _validate_job_id(args["job_id"]))
     return None
@@ -1503,14 +1553,9 @@ def dataset_read(
 
     canonical = canonical_dataset_name(dsn, mem)
     try:
-        attributes: dict[str, str | int] | None = None
-        if cfg.dataset_attributes or DATASETS in cfg.security_product_decides:
-            dir_backend: DirectoryBackend = directory if directory is not None else backend
-            attributes = _attributes_for_read(dir_backend, dsn)
-            if attributes["location"] != "online":
-                return _tool_error(NOT_ONLINE, NOT_ONLINE_MESSAGE)
-            if attributes["recfm"] in UNDEFINED_RECFM:
-                return _tool_error(NOT_TEXT, NOT_TEXT_MESSAGE)
+        attributes, refused = entry_for_read(cfg, directory if directory is not None else backend, dsn)
+        if refused is not None:
+            return refused
         read = backend.read_dataset(dsn, mem, max_bytes=cfg.max_bytes)
         raw = read.data
         truncated = read.truncated
@@ -1525,6 +1570,21 @@ def dataset_read(
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
         code, message = _classify_error(exc)
         return _tool_error(code, message)
+
+
+def entry_for_read(
+    config: FTPConfig, directory: DirectoryBackend, dsn: str
+) -> tuple[dict[str, str | int] | None, dict[str, Any] | None]:
+    """(the entry when the bridge looks at it, the refusal when its content may not be read): the one
+    rule on recalls and undefined records, for every operation that reads a data set's content."""
+    if not (config.dataset_attributes or DATASETS in config.security_product_decides):
+        return None, None
+    attributes = _attributes_for_read(directory, dsn)
+    if attributes["location"] != "online":
+        return attributes, _tool_error(NOT_ONLINE, NOT_ONLINE_MESSAGE)
+    if attributes["recfm"] in UNDEFINED_RECFM:
+        return attributes, _tool_error(NOT_TEXT, NOT_TEXT_MESSAGE)
+    return attributes, None
 
 
 def closed_attributes(entry: DatasetAttributes) -> dict[str, str | int]:
@@ -1616,6 +1676,28 @@ def _member_line(row: MemberRow) -> str:
     return f"{row.name:<8}  changed {row.changed}{lines}"
 
 
+def _rows_within(
+    head: list[str], rows: list[str], tail: Callable[[int], list[str]], max_bytes: int
+) -> tuple[str, int]:
+    """(body, rows shown): `head`, as many whole rows as fit, and `tail` for that many, so that the
+    framed result fits `max_bytes`."""
+
+    def size(lines: list[str]) -> int:
+        return sum(_utf8_len(line) + 1 for line in lines)
+
+    budget = max_bytes - min(FRAME_RESERVE_BYTES, max_bytes // 2)
+    used = size(head)
+    shown = 0
+    for count in range(len(rows) + 1):
+        if count:
+            used += _utf8_len(rows[count - 1]) + 1
+        if used + size(tail(count)) <= budget:
+            shown = count
+        elif used > budget:
+            break
+    return _keep_first_lines("\n".join([*head, *rows[:shown], *tail(shown)]), budget), shown
+
+
 def _render_member_list(
     listing: MemberListing, library: str, prefix: str | None, max_bytes: int
 ) -> dict[str, Any]:
@@ -1646,22 +1728,9 @@ def _render_member_list(
             lines.append(LISTING_LEFT_OUT_LINE.format(n=left_out))
         return lines
 
-    def size(lines: list[str]) -> int:
-        return sum(_utf8_len(line) + 1 for line in lines)
-
-    budget = max_bytes - min(FRAME_RESERVE_BYTES, max_bytes // 2)
-    used = size(head)
-    shown = 0
-    for count in range(len(rows) + 1):
-        if count:
-            used += _utf8_len(rows[count - 1]) + 1
-        if used + size(tail(count)) <= budget:
-            shown = count
-        elif used > budget:
-            break
-    body = _keep_first_lines("\n".join([*head, *rows[:shown], *tail(shown)]), budget)
+    body, shown = _rows_within(head, rows, tail, max_bytes)
     target = f"{library}({prefix or ''}*)"
-    truncation = "line_cap" if listing.stopped else ("byte_cap" if shown < len(rows) else None)
+    truncation: CutWord | None = "line_cap" if listing.stopped else ("byte_cap" if shown < len(rows) else None)
     return {
         "content": [
             {
@@ -1697,6 +1766,85 @@ def member_list(
             return _tool_error(NOT_ONLINE, NOT_ONLINE_MESSAGE)
         listing = directory.list_members(clean_library, clean_prefix)
         return _render_member_list(listing, clean_library, clean_prefix, config.max_bytes)
+    except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
+        code, message = _classify_error(exc)
+        return _tool_error(code, message)
+
+
+def _permitted_dataset(config: FTPConfig, name: str) -> bool:
+    """Whether some read of data set `name` is one the bridge permits: every name where the security
+    product decides, else a library on its list or the data set of an exact entry."""
+    return DATASETS in config.security_product_decides or name in config.library_allowlist or any(
+        entry.partition("(")[0] == name for entry in config.dataset_allowlist
+    )
+
+
+def _check_dataset_list_policy(config: FTPConfig, pattern: object) -> str:
+    """The canonical pattern. With lists, one that fits no name on them is `denied` before any call."""
+    clean = dataset_pattern(pattern) if isinstance(pattern, str) else None
+    if clean is None:
+        raise _InvalidParamsError("pattern must start with one whole qualifier")
+    listed = (*config.library_allowlist, *(entry.partition("(")[0] for entry in config.dataset_allowlist))
+    if DATASETS not in config.security_product_decides and not any(
+        matches_dataset_pattern(clean, name) for name in listed
+    ):
+        raise _DeniedError("the pattern fits no name on the lists")
+    return clean
+
+
+def _dataset_line(row: DatasetRow) -> str:
+    """The name and whether a read can find it on disk: the closed words of `closed_attributes`."""
+    entry = closed_attributes(row.entry)
+    kind = {"PO": "library, ", "PO-E": "library, ", "PS": "sequential, "}.get(str(entry["dsorg"]), "")
+    place = {"online": "on disk", "not_online": "not on disk"}.get(str(entry["location"]), "not confirmed on disk")
+    return f"{row.name}  {kind}{place}"
+
+
+def _render_dataset_list(listing: DatasetListing, config: FTPConfig, pattern: str) -> dict[str, Any]:
+    """The names that fit the pattern and may be shown, by name; fixed lines count the rest. The
+    filter does not trust the server's own pattern handling."""
+    fitting = {row.name: row for row in reversed(listing.rows) if matches_dataset_pattern(pattern, row.name)}
+    # A name listed twice (a data set on two volumes) is one name and no line that could not be read.
+    left_out = listing.left_out + sum(row.name not in fitting for row in listing.rows)
+    permitted = [row for name, row in sorted(fitting.items()) if _permitted_dataset(config, name)]
+    hidden = len(fitting) - len(permitted)
+    rows = [_dataset_line(row) for row in permitted]
+    stop_line: dict[StopWord, str] = {"line_cap": DATASETS_LINE_CAP_LINE, "time_cap": DATASETS_TIME_CAP_LINE}
+
+    def tail(shown: int) -> list[str]:
+        return [
+            *([stop_line[listing.stopped].format(n=listing.lines_read)] if listing.stopped else []),
+            *([DATASETS_NOT_SHOWN_LINE.format(n=len(rows) - shown)] if shown < len(rows) else []),
+            *([DATASETS_NOT_PERMITTED_LINE.format(n=hidden)] if hidden else []),
+            *([DATASETS_LEFT_OUT_LINE.format(n=left_out)] if left_out else []),
+        ]
+
+    head = [DATASETS_ORDER_LINE if rows else DATASETS_NONE_LINE]
+    body, shown = _rows_within(head, rows, tail, config.max_bytes)
+    truncation: CutWord | None = listing.stopped or ("byte_cap" if shown < len(rows) else None)
+    return {
+        "content": [
+            {"type": "text", "text": frame_untrusted_observation(body, tool="dataset_list", target=pattern)}
+        ],
+        "structuredContent": {
+            "names": len(rows),
+            "shown": shown,
+            "not_permitted": hidden,
+            "left_out": left_out,
+            "truncated": truncation is not None,
+            "truncation": truncation,
+        },
+        "isError": False,
+    }
+
+
+def dataset_list(directory: DirectoryBackend, config: FTPConfig, pattern: str) -> dict[str, Any]:
+    """The cataloged data set names of one pattern whose first qualifier is written out (ADR-0012 D2
+    as amended 2026-12-24): policy first, with no backend call on a refusal, then one list. No data
+    set is described, opened or recalled for it."""
+    try:
+        clean = _check_dataset_list_policy(config, pattern)
+        return _render_dataset_list(directory.list_datasets(clean), config, clean)
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
         code, message = _classify_error(exc)
         return _tool_error(code, message)
@@ -1776,7 +1924,8 @@ def job_status(
             allowed_any = True
             piece = f"{name} {jid} {status}"
             if job.completion:
-                piece += f" {COMPLETION_AS_LISTED if job.completion_as_listed else ''}{job.completion}"
+                label = CLASS_OR_COMPLETION_AS_LISTED if job.class_unclear else COMPLETION_AS_LISTED
+                piece += f" {label if job.completion_as_listed else ''}{job.completion}"
                 as_listed += job.completion_as_listed
             if rendered:
                 piece = "\n" + piece
@@ -2007,6 +2156,7 @@ __all__ = [
     "ZosBackendError",
     "canonical_dataset_name",
     "closed_attributes",
+    "dataset_list",
     "dataset_read",
     "frame_untrusted_observation",
     "jes_spool_read",

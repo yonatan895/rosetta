@@ -32,7 +32,9 @@ Label vocabularies (bounded by construction; anything else never becomes a label
 - `query_class`: classifier output (`nl` observed); `unknown` when unclassified.
 - `outcome`: `ok` plus the fixed client/server outcome vocabulary (`invalid_request` observed). `word_search_only` is a
   request that was answered while the embedding endpoint was away ([word search only](agent.md#word-search-only)): HTTP 200, no
-  error on the span, and listed on the dashboard panel "Turns that did not end well, by reason".
+  error on the span, and listed on the dashboard panel "Turns that did not end well, by reason". `rerank_failed` is the same for a
+  request answered in the fused order because the reranker failed ([rerank failed](agent.md#rerank-failed)); a request that was both
+  counts as `word_search_only`, so the log field `rerank_failed` gives the full count.
 - `verification_state`: member of `VERIFICATION_STATES` when known, else the
   key is dropped to the unlabeled series (never emitted empty) — match
   on `= "accepted"`, never on label presence.
@@ -40,8 +42,10 @@ Label vocabularies (bounded by construction; anything else never becomes a label
 - `settings_digest`: the running configuration's digest
   ([settings digest](agent.md#settings-digest)). One series for each served model of an agent process, fixed for its
   life, and never a label of another series, so request cardinality is unchanged. Join it to a
-  request series by `instance` (query M7). It is not in the capture above: the series and its
-  exposition are pinned by `tests/test_metrics.py`, and M7 has not run on an engine. Do not
+  request series by `instance` (query M7); the bundled OpenObserve stores that label as
+  `service_instance_id`, one value for each agent pod. It is not in the capture above: the series and its
+  exposition are pinned by `tests/test_metrics.py`. In the bundled OpenObserve write
+  `service_instance_id` in M7's join: with `instance` and several pods it answers HTTP 400. Do not
   join ratings this way: a rating is counted by the pod that receives it, which may run a later
   configuration than the one that answered. The feedback report splits ratings correctly.
 - `hits`/`ttft` are recorded only when the leg measured them (missing means
@@ -113,6 +117,7 @@ rejections, which leave no trace — see below):
 - `v1.search`: `rag.query_kind`, `rag.hits`, `rag.limit`
 - `v1.answer`: plus `rag.stream`, `rag.evidence`, `rag.citations`, `rag.has_script`
 - `v1.answer` and `v1.chat`, on a turn whose identifier lookups ran (absent otherwise): `rag.identifier_lookup_identifiers`, `rag.identifier_lookup_searches` (lookups that finished), `rag.identifier_lookup_absent` (of those, found nothing as written), `rag.identifier_lookup_failed`, `rag.identifier_lookup_added` (counts only, never an identifier)
+- `v1.answer` and `v1.chat`, on a turn that looked up whether an identifier is filed (absent otherwise; docs/agent.md#not-filed): `rag.not_filed_checked`, `rag.not_filed` (proved absent), `rag.not_filed_alone`, `rag.not_filed_failed` (counts only, never an identifier)
 - `v1.answer` and `v1.chat`, on a turn with read whole on and at least one hit (absent otherwise; docs/agent.md#read-whole): `rag.read_whole_mode` (`read` | `fallback`), `rag.read_whole_reason` (`no_reader` | `no_time` | `timeout` | `lookup_error`; on a fallback only), `rag.read_whole_found`, `rag.read_whole_packed`, `rag.read_whole_chunks`, `rag.read_whole_too_long`, `rag.read_whole_unread`, `rag.read_whole_missing`, and their parts `rag.read_whole_not_tried`, `rag.read_whole_unordered`, `rag.read_whole_incomplete`, `rag.read_whole_unresolved` (counts only, never a name)
 - `v1.chat`: `rag.stream`, `rag.followup_mode` on follow-up turns (`literal` | `anchored`; a fixed label, never text; anchored retrieval timings are the two legs' sums) (empty-hit runs also set `rag.query_kind`/`rag.hits: 0` on the root); on opted-in `/v1/chat*` research-mode turns (ADR-0013, absent when off or unrequested), `rag.research_mode` (`searched` | `planned` | `bypass`), `rag.research_rounds` (`0..6`, the Setting's ceiling), `rag.research_searches` (`1..7`), and `rag.research_stop_reason` (closed vocabulary, never text); on opted-in tool-research turns (ADR-0017, absent when off or unrequested), `rag.tool_research_steps` (`0..30`, the Setting's ceiling; at most 20 on a round of an investigation), `rag.tool_research_calls` (`0..30`, the code's ceiling), `rag.tool_research_searches` (`0..4`, the model-written manuals searches), with `TOOL_RESEARCH_NOTES_ENABLED` on `rag.tool_research_notes` and `rag.tool_research_notes_dropped` (the planner's notes kept and dropped; counts, never a note), on a round of an [investigation](agent.md#investigation) `rag.investigation_round` and `rag.investigation` (the verdict's word or why there is none), and `rag.tool_research_stop_reason` (closed vocabulary, never text; `packed_cap` and `no_new_hits` are research mode's labels for the same stops; `packed_cap` here: no room is left under the cap and the manuals search is no longer offered, so the loop ended without a planning call because no other tool was left to offer, or the model asked for the search anyway; `search_limit` and `source_call_limit` name the other two ceilings in the same way)
 

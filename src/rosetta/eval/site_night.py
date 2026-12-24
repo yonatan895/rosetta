@@ -154,7 +154,7 @@ ERROR_CODES = (
     "malformed_response", "deadline_exceeded", "evidence_budget_exceeded", "internal",
     "invalid_request", "model_timeout", "not_configured", "overloaded",
     "prompt_budget_exceeded", "qdrant_unready", "representation_unavailable",
-    "upstream_error", "http_error", "model_error", "word_search_only", "other",
+    "upstream_error", "http_error", "model_error", "word_search_only", "rerank_failed", "other",
 )
 SIGNALS = ("gold_cited", "gold_packed", "verdict", "refused")
 UNIT_FIELDS = (
@@ -2076,6 +2076,7 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
     stream's terminal object as read (_FinalTap), for the counts that show an arm: neighbour
     hits, hits with a rerank score, research searches. Counts only are kept."""
     from rosetta.agent.answer import is_abstention
+    from rosetta.agent.not_filed import below_line
     from rosetta.eval.answers import export_failure_label, supplied_sets
 
     if row.get("verdict") == "error":
@@ -2147,7 +2148,7 @@ def answer_fields(row: dict[str, Any], entry: dict[str, Any],
         "near": stage("near_added"),
         "verdict": row.get("verdict"), "gold_packed": packed, "gold_cited": cited,
         "refused": bool(isinstance(answer, str) and is_abstention(
-            answer, supplied=supplied, doc_ids=doc_ids)),
+            below_line(answer), supplied=supplied, doc_ids=doc_ids)),
         "finish": row.get("finish_reason"), "state": row.get("verification_state"),
         "prompt_tokens": row.get("prompt_tokens"),
         "completion_tokens": row.get("completion_tokens"),
@@ -2165,7 +2166,7 @@ def error_code(label: str) -> str:
     if coded is not None:
         return _word(coded.group(1), ERROR_CODES) if coded.group(1) != "?" else "http_error"
     fixed = {"request error": "request_error", "malformed answer response": "malformed_response",
-             "word search only": "word_search_only"}
+             "word search only": "word_search_only", "rerank failed": "rerank_failed"}
     if label in fixed:
         return fixed[label]
     from rosetta.eval.measurement import STREAM_INCOMPLETE, STREAM_MALFORMED, STREAM_OVERSIZE

@@ -410,6 +410,8 @@ RERANK_MODEL=BAAI/bge-reranker-v2-m3 \
 sh scripts/tools/run-task.sh local:agent
 ```
 
+A site's reranker is checked with [the rerank probe](#rerank-probe) before it is switched on.
+
 ---
 
 ## 4. Standard Deployment Architecture (Air-Gap Production & Local Cluster Testing)
@@ -996,7 +998,7 @@ they need a release whose docs Pipe carries the audit tag. The procedure, the pr
 Operator keys add one Docs-chat entry whose answers may read from the listed
 tools, within fixed bounds, showing each call. `TOOL_RESEARCH_ENABLED=true` is
 the mode switch. `TOOL_RESEARCH_TOOLS` holds one name per tool switched on,
-comma-separated; the catalogue is `dataset_read` and `member_list`, which need
+comma-separated; the catalogue is `dataset_read`, `member_list`, `dataset_list` and `dataset_lines`, which need
 `ZOS_READ_ENABLED=true` (§4.4.4) and inherit its approvals and refusals,
 `splunk_search`, `read_file` and `read_job_log`, which need their gateway
 ([deploy: tool-directed research](deploy.md#owui-tool-research)), and
@@ -1006,10 +1008,10 @@ of its own: `TOOL_RESEARCH_PIPE_SECRET` names an operator-created Secret (data
 key `pipe-secret`), required with any tool listed; with z/OS reads off,
 `TOOL_RESEARCH_AUDIT_SECRET` names the Secret of the audit-tag key. That secret
 admits the turn and a z/OS read made in it: revoking the z/OS Pipe secret does
-not stop a tool-research read; `ZOS_READ_ENABLED=false`, or `dataset_read` and `member_list` off
+not stop a tool-research read; `ZOS_READ_ENABLED=false`, or all of them off
 `TOOL_RESEARCH_TOOLS`, does. Validate and
 deploy refuse a tool without the mode, a name outside the catalogue, a tool
-without the entry's Secret or without an audit-tag key, `dataset_read` or `member_list` without
+without the entry's Secret or without an audit-tag key, one of these three without
 z/OS reads or without its name in `ZOS_READ_ENABLED_TOOLS`, and a selection the agent would not start with. With the mode off,
 nothing changes. The Secrets' creation and rotation, the entry's listing rule,
 the checks after switching on, the model grant and the switch-off are in
@@ -1040,6 +1042,38 @@ answers — a gateway exposing both legs still gets `score_first`;
 recommendation in `airgap.env` and re-run `sh scripts/tools/run-task.sh airgap:deploy` before
 ingesting. A missing `/tokenize` is informational only — the agent pins
 its in-process estimator (expected behind LiteLLM).
+
+<a id="rerank-probe"></a>
+**Rerank probe.** It tells whether the reranker's scores are those of the model's own public card, and what to change if
+not. Set `RERANK_BASE_URL` and `RERANK_MODEL`, deploy, and run it before `RERANK_ENABLED=true`:
+
+```bash
+kubectl -n "$NAMESPACE" exec deploy/rag-agent -- \
+  python3 /app/scripts/probe_gateway.py --probe-rerank
+```
+
+It sends the example of the card (one question, two passages) with the configured `RERANK_PROMPT`, without a prompt and with
+the card's, then one or two passages of the longest length the product sends. It prints one JSON row of numbers and one
+verdict, and exits 0 only on `PASS`. Cards: Qwen3-Reranker 0.6B, 4B and 8B, zerank-2, bge-reranker-v2-m3; when `RERANK_MODEL` is
+another name, add `--rerank-card` (`qwen3-reranker-8b`, for example).
+
+| Verdict | What to do |
+|---|---|
+| `PASS` | nothing; the scores fit the card as the product is configured |
+| `FAIL prompt` | set `RERANK_PROMPT` to the value it names. `none` means that the server adds the prompt itself or that the model has none |
+| `FAIL other-scores` | no form of the prompt fits: ask the platform team which model is served and how it was started. Qwen3-Reranker's original weights need vLLM's `--hf_overrides`, which vLLM documents and the model cards do not |
+| `FAIL long-passage` | the server's window is too small for a passage, or it cuts passages without saying so: ask for a larger window and no truncation, or lower `rerank.passage_chars` ([limits file](deploy.md#limits-file)) |
+| `FAIL no-scores` | the endpoint gave no usable scores: the row holds the HTTP statuses or the error type |
+| `FAIL unknown-model`, `FAIL not-configured` | add `--rerank-card`; set the two keys |
+
+Scores may differ from the card by 2 before the 0 to 1 form (number formats differ by up to 0.3, a wrong prompt by about 10),
+so a strongly quantized model can fail although its prompt is right: the row's `off_by` shows by how much. A pass says that
+the model gets its input in the right form. It says nothing about the quality on the site's own questions.
+
+What the probe cannot see: a server that cuts silently and whose window is only a little too small (less than about a tenth) for
+the probe's long passage; and a long question, which takes room of its own: the probe's question is short, so a window that passes can
+still be too small for a long question with a long passage. Ask the platform team for the window and for how the server treats
+longer input.
 
 To fill the corpus claim from the bastion, go through a pod that mounts it. The agent
 and ingest images have no `tar`, so `oc cp` into a pod running either fails; stream
@@ -1082,6 +1116,24 @@ Monitor ingest progress:
 ```bash
 oc -n "$NAMESPACE" logs -f job/ingest
 ```
+
+<a id="ingest-endpoint-busy"></a>
+**The embedding endpoint is busy.** `"action":"embed_wait"` in the log means that the endpoint
+answered 429 (too many requests) and a worker is waiting `seconds` before it asks again. Leave
+the Job running: it goes on by itself. At the end `"action":"embed_waits"` sums the waits
+(`worker_seconds`, over all workers); compare it with `total_seconds` of the `stages` line, times
+`INGEST_WORKERS`, to see whether the endpoint was the brake. If it was, set a lower
+`EMBED_REQUEST_STREAMS` or `INGEST_WORKERS` for the next run, or ask the platform team for a
+higher limit on the embedding key. After 5 minutes without an answer a request gives up: its
+document fails, `gave_up` counts it, and the run ends unpublished. Run the same ingest again
+when the endpoint answers: it embeds only the documents that are missing
+(a first ingest, with nothing published yet, needs `INGEST_REINGEST=true` for that).
+An endpoint that takes far fewer requests at once than the ingest sends still fails documents, only
+slowly: when `"action":"embed_request"` lines with `"status":429` appear, do not wait for the end, but
+delete the Job, set a lower `EMBED_REQUEST_STREAMS` or `INGEST_WORKERS` and run the same ingest again.
+With `INGEST_DENSE_REUSE=reuse` the sample check at the start gives up after 5 minutes too, and the build
+then embeds every passage again: look at the first `"action":"dense_reuse"` line (`"result":"fresh"`)
+before you leave a long rebuild alone.
 
 <a id="adding-documents"></a>
 #### 4.5.1 Adding documents to the corpus
@@ -2297,9 +2349,9 @@ The agent exposes `/healthz` for the OpenShift readiness probe and
 unready (`agent.md#readiness-time`). `/healthz` is a
 real readiness failure (HTTP 503) whenever the served generation is not
 validated compatible — including `reembed_required`, `legacy`, a `pending`
-migration, or unreadable metadata, or when `RERANK_ENABLED` is on and the
-rerank endpoint(s) fail the cached probe (`rerank: false`); `empty` stays ready so the
-deploy -> ingest bootstrap can complete. `/livez` is process-only.
+migration, or unreadable metadata; `empty` stays ready so the
+deploy -> ingest bootstrap can complete. A reranker that fails its cached probe shows as `rerank: false` and does not
+make the pod unready (`agent.md#rerank-failed`). `/livez` is process-only.
 
 ```bash
 curl -s http://rag-agent.mainframe-rag.svc:8080/healthz
@@ -2628,7 +2680,8 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
 - **Chat shares the embedding endpoint with the build.** Every question is embedded by the endpoint the build
   keeps busy, also when the build runs in another namespace that uses the same endpoint. Run it in quiet hours.
   Fewer requests at once keep chat quicker and the build longer: `INGEST_WORKERS=1` and a lower
-  `EMBED_REQUEST_STREAMS`. A release from before 2026-12-23 takes an agent pod out of service when its
+  `EMBED_REQUEST_STREAMS`. When the endpoint refuses with 429 the build
+  [waits and goes on](#ingest-endpoint-busy). A release from before 2026-12-23 takes an agent pod out of service when its
   readiness check waits longer than a second for that endpoint, so with such an A look at
   `$KC -n "$NS" get pods -l app=rag-agent` in the first minutes. For a trial in another namespace, a folder of
   20 to 30 manuals shows as much as the whole corpus.
@@ -2644,9 +2697,8 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   points the build cannot account for without a copy (no rules version, no revision, or
   no completion marker): the build then copies A first, as earlier releases did, and
   refuses or proceeds as they did. A document A serves that is missing from the corpus
-  and not retired still stops the build before the switch
-  (`representation migration incomplete: N completion marker(s) remain under another
-  contract`). How long the build takes at site scale is unmeasured. There is no key: the
+  and not retired stops the run before it embeds or writes anything
+  ([refused before embedding](#refused-before-embedding)). How long the build takes at site scale is unmeasured. There is no key: the
   earlier release is the only way back to the copying build. A release from before this one
   never resumes this build: until B's generation is sealed, that release's ingest stops with
   `unrecognized publish state`, with or without `INGEST_REINGEST`, and changes nothing. Its
@@ -3374,7 +3426,10 @@ same time, move its file out and set `INGEST_RETIRE_DOCS` in the same run.
   Then do Path 1 steps 4 to 6.
 - **The new generation never holds the retired text.** Path 5 needs one more
   generation after it, not two.
-- **A file missing and not retired** refuses at the end of the rebuild with
+- **A file missing, moved or relabelled and not retired** refuses before the rebuild embeds or
+  writes anything ([refused before embedding](#refused-before-embedding)): correct it and run
+  again. The check at the end stays, and a build that an earlier release left refused by it is
+  still recorded: it refuses with
   `representation migration incomplete: 1 completion marker(s) remain under another
   contract (e.g. <doc id>@<revision>)`, not with `unmarked residue`. Search keeps
   serving the old generation. The refused staging holds only the documents the run
@@ -3409,6 +3464,7 @@ message. Search keeps serving the same build.
 
 | Last log line contains | Meaning | Do |
 |---|---|---|
+| `refused_before_embedding: this run could not be published, so nothing was embedded or written: ...` | The run could already tell at its start that its end would refuse | [Refused before embedding](#refused-before-embedding) |
 | `unmarked residue detected ... refusing cutover without an explicit approved removal ... alias untouched` | A published document is missing from the folder and no retirement names it | Recover (below), then either put the file back or retire it |
 | `publish state records staging '...' for different retirements` or `for different inputs` | An earlier refused run is recorded, and this run's inputs differ | Recover (below) |
 | `--retire-doc '<doc>' has no approved history` | Unknown id, already retired, or the key was left set | Check the id with Check S; clear the key |
@@ -3430,6 +3486,41 @@ the same ingest again with the state file in place: it logs
 goes on; the value leaves the state file at the end of `index_build`. Until then an
 earlier release refuses the state file with `unrecognized publish state`; a held
 candidate is past its index build and does not block it.
+
+<a id="refused-before-embedding"></a>
+**Refused before embedding.** Before its first embedding request and before its first write the
+ingest looks for what would make its end refuse. It then stops with `refused_before_embedding`.
+Search keeps serving the same build. The Job log holds one `"action":"refused_before_embedding"`
+line per reason, above the last line; read them with `$KC -n "$NS" logs job/ingest`. Each names the
+document or file, and `do` says what to change. Correct all of them, then run the same ingest again.
+
+| `reason` | Meaning | Do |
+|---|---|---|
+| `not_in_folder` | A served document (`doc_id`, `source_rev`, and `stored_from` where the inventory knows the file) has no file with its bytes in the folder | Put the file back, or retire the document in this run with the `INGEST_RETIRE_DOCS` line the text gives |
+| `other_labels` | The file is in the folder (`path`), but now reads as another revision (`source_rev_now`): it was moved to a folder that gives it another vendor, product or version, or these labels were changed | Move it back or give the old labels. To keep the new place, retire the stored revision in this run with the line the text gives: the run stores the document under its new labels |
+| `file_refused` | A file cannot be opened, has a name that cannot be a document id, or is over a bound (`error_type`, `error`) | A file that could not be read (no `error`): run the same ingest again first, a file share can fail for a moment. Otherwise correct or replace the file, change the bound, or take the file out of the folder |
+| `settings` | The collection distribution values do not fit together or name too few peers | [Collection policy](deploy.md#collection-policy) |
+
+**Check the folder first.** When ten or more served documents, or more than half of them, are not in the
+folder as stored, the last line and the `do` of each say `first check that the document folder is
+mounted and complete`. Do that before anything else, and retire nothing while files are missing by accident:
+a retired document is no longer found.
+
+The text gives `INGEST_RETIRE_DOCS='<document id>@<revision>'` as `airgap.env` takes it: keep the single
+quotes, the revision holds `|`. The value holds one entry per document, separated by commas: with several
+lines, join their entries inside one pair of quotes. For a revision with letters outside ASCII, copy the
+document id and the revision from Check S, since the log shows such letters as codes. A revision with a comma, a
+quote, a backslash (a label with `|` has one), `*` or `?` cannot be retired by itself: the text then gives the
+whole document, with every file of it out of the folder for that run. Where `do` also names
+`INGEST_AUTHORIZE_FROM_CATALOG=true`, the inventory does not know the revision and the run needs both keys.
+Clear both after the run.
+
+When `do` ends with `An unfinished build is recorded: abandon it first`, an earlier run had begun a
+build: remove it as described next. For a rules-change rebuild that is run again with a retirement,
+also delete the unfinished generation and its `__completions` companion by hand (Path 5 step 6).
+
+A run that passes can still be refused at its end, for what only the build shows: a document without
+text, a bound on passages, a copy of a shard that is not active.
 
 **Recover after a refused run.** Remove the recorded build: delete
 `job/ingest` (once it is Failed), start a pod that mounts the `ingest-work` claim, delete

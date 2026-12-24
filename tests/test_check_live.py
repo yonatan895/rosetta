@@ -34,7 +34,7 @@ def test_incomplete_stream_refused(body):
 
 @pytest.mark.parametrize('value', [
     {**ANSWER, 'verification_state': 'generation_incomplete'},
-    {**ANSWER, 'citations': []}, {**ANSWER, 'answer': ''},
+    {**ANSWER, 'citations': []}, {**ANSWER, 'answer': ''}, {**ANSWER, 'rerank_failed': True},
 ])
 def test_http_200_is_not_grounded_acceptance(value):
     assert not grounded(value)
@@ -139,7 +139,7 @@ def test_complete_run_and_terminal_error(bad_followup, trap_response, refused):
         if path == '/api/default/_search':
             assert f"trace_id = '{trace_id}'" in json.loads(request.content)['query']['sql']
             return httpx2.Response(200, json={'hits': [{'trace_id': trace_id}]})
-        return httpx2.Response(200)
+        return httpx2.Response(200, json={'rerank': None})  # /healthz of a pod without a reranker
 
     with httpx2.Client(base_url='http://synthetic', transport=httpx2.MockTransport(respond)) as client:
         report = check(client, client, 'synthetic question', 'synthetic followup', trace_wait=0, trace_auth=('u', 'p'))
@@ -150,6 +150,15 @@ def test_complete_run_and_terminal_error(bad_followup, trap_response, refused):
     assert set(report['checks']) == {'health', 'live', 'search', 'answer', 'chat_followup',
                                      'long_input', 'trap', 'fresh_search_trace'}
     assert 'Synthetic answer' not in json.dumps(report)
+
+
+def test_a_ready_pod_with_its_reranker_down_is_not_accepted():
+    replies = {'/healthz': {'status': 'ok', 'rerank': False}, '/v1/search': {'hits': [{'id': 's'}], 'rerank_failed': True}}
+    transport = httpx2.MockTransport(lambda request: httpx2.Response(200, json=replies.get(request.url.path, {})))
+    with httpx2.Client(base_url='http://synthetic', transport=transport) as client:
+        report = check(client, client, 'q', 'f', trace_wait=0, trace_auth=('u', 'p'))
+    assert report['checks']['health'] == {'status': 'FAIL', 'http': 200, 'rerank': False}
+    assert report['checks']['search'] == {'status': 'FAIL', 'http': 200, 'hits': 1, 'rerank_failed': True}
 
 
 import base64

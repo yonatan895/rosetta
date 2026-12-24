@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import threading
 import time
 import unicodedata
 from collections import defaultdict
@@ -32,6 +31,7 @@ if TYPE_CHECKING:
 from rosetta.logs import error_type, json_log
 from rosetta.ports import (
     BM25_HEADINGS,
+    RERANK_FAILED,
     WORD_SEARCH_ONLY,
     AsyncQdrantReader,
     AsyncReaderAdapter,
@@ -42,6 +42,7 @@ from rosetta.ports import (
     Reranker,
 )
 from rosetta.retrieve.filters import (
+    MessageNumber,
     QueryIdentifiers,
     build_alternative_filters,
     build_fallback_filter,
@@ -49,6 +50,7 @@ from rosetta.retrieve.filters import (
     build_scope_filter,
     carried_identifiers,
     documented_form_filter,
+    message_numbers,
     parse_query,
     query_kind,
 )
@@ -746,6 +748,8 @@ def _reranker_config_key(settings: Settings) -> tuple[object, ...]:
         settings.rerank_timeout_s,
         settings.allow_hash_mode,
         settings.http_connect_retries,
+        settings.rerank_concurrency,
+        settings.rerank_prompt,
     )
 
 
@@ -1388,6 +1392,92 @@ async def _phrase_prefetch(
         return None
 
 
+class _RerankFailed(Exception):
+    """A scoring pass of a search that goes on without its reranker brought no usable scores."""
+
+
+def _opens_entry(payload: dict[str, Any] | None, forms: Sequence[str]) -> bool:
+    """Whether a stored chunk's own outline title or a line of its text begins with one of the forms."""
+    stored = payload or {}
+    leaf = str(stored.get("heading_path") or "").rpartition(" > ")[2]
+    return entry_headed(f"{leaf}\n{stored.get('text') or ''}", forms)
+
+
+def _printed_form_filters(
+    identifiers: QueryIdentifiers, product: str | None, version: str | None, prefetched: Sequence[_LegPool],
+) -> tuple[models.Filter | None, ...]:
+    """Where section 7h may look for a number's other forms, in this order: in the caller's scope and
+    the manual the question names, then without the manual if the question's own search let go of it.
+    A completion code or member says what else is asked, not where to look."""
+    scope = build_scope_filter(product=product, version=version)
+    if not identifiers.doc_ids:
+        return (scope,)
+    manual = build_filter(QueryIdentifiers(doc_ids=identifiers.doc_ids), product, version)
+    return (manual, scope) if all(pool.retries for pool in prefetched) else (manual,)
+
+
+def _prefetched_entries(
+    numbers: Sequence[MessageNumber], identifiers: QueryIdentifiers, prefetched: Sequence[_LegPool],
+) -> dict[str, list[SearchHit]]:
+    """The prefetched chunks that open with a number exactly as asked, type letter included, by the
+    number (section 7h). A message id needs none of it: fusion puts its entry first. Of a question that
+    names a manual, that manual's chunks only."""
+    entries: dict[str, list[SearchHit]] = {}
+    for number in numbers:
+        if number.asked in identifiers.message_ids or not number.asked[-1].isalpha():
+            continue
+        dense, sparse = (
+            [p for p in _in_turns(legs, lambda p: str(p.id)) if _opens_entry(p.payload, (number.asked,))
+             and (not identifiers.doc_ids or (p.payload or {}).get("doc_id") in identifiers.doc_ids)]
+            for legs in ([pool.dense for pool in prefetched], [pool.sparse for pool in prefetched])
+        )
+        if dense or sparse:
+            entries[number.asked] = rrf_fuse(dense, sparse, RRF_WEIGHTS_IDENTIFIER, limit=IDENTIFIER_LOOKUP_WINDOW)
+    return entries
+
+
+async def _printed_form_entries(
+    client: BatchReader,
+    embedder: Embedder,
+    collection: str,
+    numbers: Sequence[MessageNumber],
+    filters: Sequence[models.Filter | None],
+    dense_vec: list[float] | None,
+    dense_params: models.SearchParams | None,
+    payload_fields: Sequence[str],
+) -> dict[str, list[SearchHit]]:
+    """The entries of message numbers under any form a manual may print, by the number as asked
+    (docs/retrieval.md section 7h). One batch, two requests a number and filter: its forms as words,
+    and the chunks that store one of them. A number is in the result only when a chunk opens with one
+    of its forms, under the first filter that finds one; those chunks come first, then the others that
+    hold one. Any failure is one text-free warning and no entry."""
+    try:
+        words = await asyncio.to_thread(embedder.sparse_query, [" ".join(n.forms) for n in numbers])
+        requests: list[models.QueryRequest] = []
+        lookups = [(number, one, words_of) for number, words_of in zip(numbers, words, strict=True) for one in filters]
+        for number, flt, (indices, values) in lookups:
+            stored = models.FieldCondition(key="message_ids", match=models.MatchAny(any=list(number.forms)))
+            by_vector, by_words = _build_prefetch_requests(
+                dense_vec, indices, values, flt, IDENTIFIER_LOOKUP_WINDOW, dense_params, payload_fields)
+            by_vector.filter = models.Filter(must=[*([flt] if flt else []), stored])
+            if dense_vec is None:
+                by_vector.using = by_vector.params = None
+            requests += (by_vector, by_words)
+        found = [r.points for r in await client.query_batch_points(collection, requests=requests)]
+    except Exception as exc:  # noqa: BLE001 - any failure leaves the ordinary search
+        log.warning(json_log("retrieve", "printed_form_fallback", error=error_type(exc)))
+        return {}
+    entries: dict[str, list[SearchHit]] = {}
+    for (number, _, _), by_id, by_word in zip(lookups, found[0::2], found[1::2], strict=True):
+        if number.asked in entries:
+            continue
+        opening = {str(p.id) for p in (*by_id, *by_word) if _opens_entry(p.payload, number.forms)}
+        if opening:
+            hits = rrf_fuse(by_id, by_word, RRF_WEIGHTS_IDENTIFIER, limit=IDENTIFIER_LOOKUP_WINDOW * 2)
+            entries[number.asked] = sorted(hits, key=lambda hit: hit.chunk_id not in opening)
+    return entries
+
+
 async def async_search(
     client: AsyncQdrantReader,
     embedder: Embedder,
@@ -1399,12 +1489,18 @@ async def async_search(
     settings: Settings | None = None,
     reranker: Reranker | None = None,
     question_vectors: list[list[float]] | None = None,
+    fused_when_rerank_fails: bool = False,
 ) -> tuple[list[SearchHit], str, dict[str, int]]:
     """Async: returns (hits, query_kind, timing_ms). Filters applied inside prefetch.
 
     A caller that scores further passages against the same question passes a list as
     `question_vectors` and finds in it each leg's dense vector, or nothing when the search ran
     on words alone (section 7g): the question is never embedded twice.
+
+    A reranker that fails is an error to every caller, so a measurement never holds an order it did
+    not ask for. Only the serving agent passes `fused_when_rerank_fails`: a failure, or scoring past
+    `Settings.rerank_limit_s`, then leaves the whole search in its fused order, no hit with a rerank
+    score, and marks it RERANK_FAILED in the timings (section 6).
 
     Dense and sparse prefetch queries execute concurrently in a single HTTP
     batch call via query_batch_points.
@@ -1421,6 +1517,9 @@ async def async_search(
         payload_fields = (*payload_fields, "members", "system_codes")  # read by carried_identifiers
     phrase_flt = name_phrase_filter(settings, query)
     reader = word_reader(client, settings)
+    numbers = message_numbers(query)
+    if numbers and screen_query(query, settings=settings) == "trap":
+        numbers = []
 
     active_reranker, rerank_active, bypass_reason = _resolve_active_reranker(
         settings, reranker, query, identifiers.has_identifiers
@@ -1542,6 +1641,16 @@ async def async_search(
             leg_dense_points = [pool.dense for pool in prefetched]
             leg_sparse_points = [pool.sparse for pool in prefetched]
             filter_fallback = any(pool.retries for pool in prefetched)
+            # Section 7h: the manual may print a message number in another form than the question.
+            payloads = [p.payload for pool in prefetched for p in (*pool.dense, *pool.sparse)] if numbers else []
+            sought = [left for n in numbers if (left := n.still_sought(
+                any(_opens_entry(payload, (n.asked,)) for payload in payloads), not filter_fallback)) is not None]
+            entries = await _printed_form_entries(
+                reader, embedder, collection, sought,
+                _printed_form_filters(identifiers, product, version, prefetched),
+                leg_vecs[0][0], _dense_search_params(settings), payload_fields,
+            ) if sought else {}
+            entries = _prefetched_entries(numbers, identifiers, prefetched) | entries
             timings["qdrant_ms"] = int((time.monotonic() - t0) * 1000)
 
         weights, k, max_per_page, max_per_doc = _ranking_params(settings, identifiers.has_identifiers)
@@ -1561,14 +1670,20 @@ async def async_search(
             else [parse_query(sub).message_ids for sub in sub_queries]
         )
 
+        scorer = active_reranker if rerank_active else None
+        limit_s = settings.rerank_limit_s() if settings and fused_when_rerank_fails else None
+        scoring_s = 0.0
+        from rosetta.retrieve.rerank import RERANK_SEARCH, SearchScoring
+
+        scoring = SearchScoring()  # one for all passes
+
         async def _ranked(
             leg_dense_points: list[list[models.ScoredPoint]],
             leg_sparse_points: list[list[models.ScoredPoint]],
         ) -> list[SearchHit]:
             """One prefetched pool fused and reranked when active (not yet diversified)."""
-            if rerank_active and active_reranker is not None:
-                from rosetta.retrieve.rerank import RERANK_STOP
-
+            nonlocal scoring_s
+            if scorer is not None:
                 scored = settings.rerank_candidates if settings else 50
                 rrf_limit = rerank_depths(scored, prefetch_limit, limit)[1]
                 fused_lists = [
@@ -1594,18 +1709,23 @@ async def async_search(
                     attributes={"rag.candidates": min(scored, len(fused))},
                 ) as rr_span:
                     fusion_alpha = settings.rerank_fusion_alpha if settings else 1.0
-                    stop = threading.Event()
-                    stop_token = RERANK_STOP.set(stop)
+                    scoring_token = RERANK_SEARCH.set(scoring)
                     try:
-                        reranked = await asyncio.to_thread(
+                        # One limit for all passes of the search; None waits as long as they take.
+                        reranked = await asyncio.wait_for(asyncio.to_thread(
                             rerank_pool, query, fused, None if split_mode == "single" else fused_lists,
-                            active_reranker, scored, fusion_alpha, k, split_head_docs(settings),
-                        )
-                    except asyncio.CancelledError:
-                        stop.set()  # the thread sends no further batch (RERANK_STOP)
-                        raise
+                            scorer, scored, fusion_alpha, k, split_head_docs(settings),
+                        ), None if limit_s is None else limit_s - scoring_s)
+                    except BaseException as exc:
+                        scoring.failed = scoring.failed or isinstance(exc, Exception)  # not when cancelled
+                        scoring.stopped.set()  # the thread sends no further batch
+                        if not fused_when_rerank_fails or not isinstance(exc, Exception):
+                            raise
+                        raise _RerankFailed from exc
                     finally:
-                        RERANK_STOP.reset(stop_token)
+                        RERANK_SEARCH.reset(scoring_token)
+                        scoring_s += time.monotonic() - t_rr
+                        timings["rerank_ms"] = int(scoring_s * 1000)
                     rr_span.set_attributes(
                         {
                             "rag.rerank_scores": ",".join(f"{h.score:.3f}" for h in reranked[:5]),
@@ -1619,7 +1739,6 @@ async def async_search(
                                 "rag.rerank_timeout_s": float(settings.rerank_timeout_s),
                             }
                         )
-                timings["rerank_ms"] = timings.get("rerank_ms", 0) + int((time.monotonic() - t_rr) * 1000)
                 # Counts beside the times: passes, candidates scored, passes on an identifier
                 # question (the agent's stage counts; the scheduled evaluation's rerank kinds).
                 counts = {"rerank_passes": 1, "rerank_scored": min(scored, len(reranked))}
@@ -1645,30 +1764,6 @@ async def async_search(
                     fused = interleave_split_hits(fused_lists, k, fuse_limit, split_head_docs(settings))
             return fused
 
-        # The dotted-name rule (section 7c): phrase hits first, at most half of the result,
-        # then the ordinary hits, all under the same diversification caps; the ordinary pool
-        # alone when the key is off, the question names no data set, no chunk holds the
-        # name, or the phrase request failed.
-        named_hits: list[SearchHit] = []
-        if phrase_prefetched and any(dense or sparse for dense, sparse in phrase_prefetched):
-            named_hits = await _ranked(
-                [dense for dense, _ in phrase_prefetched],
-                [sparse for _, sparse in phrase_prefetched],
-            )
-        if prefetched and all(pool.kinds for pool in prefetched):
-            # The message's chunks and the completion code's ranked by themselves, then in turn:
-            # however many name the message, the code beside it keeps its place.
-            by_kind = [
-                await _ranked([dense for dense, _ in legs], [sparse for _, sparse in legs])
-                for legs in zip(*(pool.kinds for pool in prefetched), strict=True)
-                if any(dense or sparse for dense, sparse in legs)
-            ]
-            fused = _in_turns(by_kind, lambda hit: hit.chunk_id)
-        else:
-            fused = await _ranked(leg_dense_points, leg_sparse_points)
-        if named_hits:
-            fused = _phrase_candidates(named_hits, fused, limit, max_per_page, max_per_doc)
-        hits = _diversify_with_span(fused, limit, max_per_page, max_per_doc)
         carried: dict[str, frozenset[str]] = {}
         if fill_identifiers or mark_carried:
             pools = [*zip(leg_dense_points, leg_sparse_points, strict=True), *(phrase_prefetched or ())]
@@ -1676,42 +1771,100 @@ async def async_search(
                 str(p.id): carried_identifiers(p.payload or {}, identifiers)
                 for dense, sparse in pools for p in (*dense, *sparse)
             }
+            # What the lookup of section 7h found carries the number the question asks for.
+            for asked, found in entries.items():
+                for hit in found:
+                    carried[hit.chunk_id] = carried.get(hit.chunk_id, frozenset()) | {asked}
 
-        if fill_identifiers:
-            async def _further(further_flt: models.Filter | None) -> list[SearchHit]:
-                """The question's own pool under another filter, ranked by itself."""
+        further_pools: dict[str, list[_LegPool]] = {}  # read once, also when the hits are ranked twice
+
+        async def _further(name: str, further_flt: models.Filter | None) -> list[SearchHit]:
+            """The question's own pool under another filter, ranked by itself."""
+            if name not in further_pools:
                 t0 = time.monotonic()
-                pools = await _prefetch_leg_points(
+                further_pools[name] = await _prefetch_leg_points(
                     reader, collection, leg_vecs, further_flt, (), prefetch_limit,
                     _dense_search_params(settings), payload_fields,
                 )
                 timings["qdrant_ms"] += int((time.monotonic() - t0) * 1000)
-                if not any(pool.dense or pool.sparse for pool in pools):
-                    return []
-                return await _ranked([pool.dense for pool in pools], [pool.sparse for pool in pools])
+            pools = further_pools[name]
+            if not any(pool.dense or pool.sparse for pool in pools):
+                return []
+            return await _ranked([pool.dense for pool in pools], [pool.sparse for pool in pools])
 
-            # Section 7e. One rule whichever filter answered: the hits so far that carry a named
-            # identifier stay, in their order; the documented form, then the relaxed filter's hits
-            # (its rest when it answered), take only the places they leave free.
-            exact = [hit for hit in hits if carried.get(hit.chunk_id)]
-
-            def _after(kept: list[SearchHit], more: list[SearchHit]) -> list[SearchHit]:
-                held = {hit.chunk_id for hit in kept}
-                return diversify_hits(
-                    [hit for hit in more if hit.chunk_id not in held], limit, max_per_page, max_per_doc, kept=kept
+        async def _assembled() -> tuple[list[SearchHit], bool]:
+            """The hits of every pool in their order, and whether the name phrase found any."""
+            # The dotted-name rule (section 7c): phrase hits first, at most half of the result,
+            # then the ordinary hits, all under the same diversification caps; the ordinary pool
+            # alone when the key is off, the question names no data set, no chunk holds the
+            # name, or the phrase request failed.
+            named_hits: list[SearchHit] = []
+            if phrase_prefetched and any(dense or sparse for dense, sparse in phrase_prefetched):
+                named_hits = await _ranked(
+                    [dense for dense, _ in phrase_prefetched],
+                    [sparse for _, sparse in phrase_prefetched],
                 )
+            if prefetched and all(pool.kinds for pool in prefetched):
+                # The message's chunks and the completion code's ranked by themselves, then in turn:
+                # however many name the message, the code beside it keeps its place.
+                by_kind = [
+                    await _ranked([dense for dense, _ in legs], [sparse for _, sparse in legs])
+                    for legs in zip(*(pool.kinds for pool in prefetched), strict=True)
+                    if any(dense or sparse for dense, sparse in legs)
+                ]
+                fused = _in_turns(by_kind, lambda hit: hit.chunk_id)
+            else:
+                fused = await _ranked(leg_dense_points, leg_sparse_points)
+            if entries:
+                # The dotted-name rule's order: what opens with a number as asked and these first, in
+                # turn, at most half the places.
+                as_asked = [n.asked for n in numbers]
+                opening = [hit for hit in fused if entry_headed(hit.text, as_asked)]
+                fused = _phrase_candidates(
+                    _in_turns([opening, *entries.values()], lambda hit: hit.chunk_id),
+                    fused, limit, max_per_page, max_per_doc,
+                )
+                span.set_attribute("rag.printed_forms", len(entries))
+            if named_hits:
+                fused = _phrase_candidates(named_hits, fused, limit, max_per_page, max_per_doc)
+            hits = _diversify_with_span(fused, limit, max_per_page, max_per_doc)
+            if fill_identifiers:
+                # Section 7e. One rule whichever filter answered: the hits so far that carry a named
+                # identifier stay, in their order; the documented form, then the relaxed filter's hits
+                # (its rest when it answered), take only the places they leave free.
+                exact = [hit for hit in hits if carried.get(hit.chunk_id)]
 
-            hits = exact
-            form_flt = documented_form_filter(identifiers, product, version)
-            if form_flt is not None and len(hits) < limit:
-                hits = _after(hits, await _further(form_flt))
-            if len(hits) < limit:
-                relaxed = any(pool.retries == len(retry_flts) for pool in prefetched)
-                hits = _after(hits, fused if relaxed else await _further(retry_flts[-1][0]))
-            hits = exact + [hit.as_fill() for hit in hits[len(exact):]]
-            if count := len(hits) - len(exact):
-                timings["identifier_filled"] = count
-            span.set_attribute("rag.identifier_filled", count)
+                def _after(kept: list[SearchHit], more: list[SearchHit]) -> list[SearchHit]:
+                    held = {hit.chunk_id for hit in kept}
+                    return diversify_hits(
+                        [hit for hit in more if hit.chunk_id not in held], limit, max_per_page, max_per_doc, kept=kept
+                    )
+
+                hits = exact
+                form_flt = documented_form_filter(identifiers, product, version)
+                if form_flt is not None and len(hits) < limit:
+                    hits = _after(hits, await _further("form", form_flt))
+                if len(hits) < limit:
+                    relaxed = any(pool.retries == len(retry_flts) for pool in prefetched)
+                    hits = _after(hits, fused if relaxed else await _further("relaxed", retry_flts[-1][0]))
+                hits = exact + [hit.as_fill() for hit in hits[len(exact):]]
+                if count := len(hits) - len(exact):
+                    timings["identifier_filled"] = count
+                span.set_attribute("rag.identifier_filled", count)
+            return hits, bool(named_hits)
+
+        try:
+            hits, name_phrase_hit = await _assembled()
+        except _RerankFailed as exc:
+            # Never a part: passes scored before the failure lose their order and their counts too.
+            scorer = None
+            for name in ("rerank_passes", "rerank_scored", "rerank_identifier_passes"):
+                timings.pop(name, None)
+            timings[RERANK_FAILED] = 1
+            span.set_attribute(f"rag.{RERANK_FAILED}", True)
+            log.warning(json_log("retrieve", RERANK_FAILED, error=error_type(exc.__cause__),
+                                 rerank_ms=timings["rerank_ms"]))
+            hits, name_phrase_hit = await _assembled()
         if mark_carried:
             hits = [hit.carrying(carried.get(hit.chunk_id, frozenset())) for hit in hits]
         if WORD_SEARCH_ONLY in timings:
@@ -1719,7 +1872,7 @@ async def async_search(
         if phrase_flt is not None:
             span.set_attribute(
                 "rag.name_phrase",
-                "error" if phrase_prefetched is None else ("hits" if named_hits else "none"),
+                "error" if phrase_prefetched is None else ("hits" if name_phrase_hit else "none"),
             )
         span.set_attributes(
             {

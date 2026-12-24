@@ -57,6 +57,10 @@
   **Amendment (accepted 2026-12-24):** "Amendment: the
   planner sees and remembers" at the end of this record (S41 to S45); D1's and D2's
   "fixed-length heads" and D2's split "in acquisition order" would no longer hold with its key on.
+  **Amendment accepted 2026-12-24:** "data set names by a pattern in the z/OS catalogue" at the end of
+  this record, off unless the operator lists `dataset_list`.
+  **Amendment accepted 2026-12-24:** "the lines of a long data set in the z/OS catalogue" at the end of
+  this record, off unless the operator lists `dataset_lines`.
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -190,6 +194,8 @@
   - **S46 the general Splunk search:** `splunk_explore`, over the site's catalogue ([amendment](#proposed-amendment-the-general-splunk-search)).
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
+  - **`dataset_list` in z/OS catalogue** (2026-12-24, built, paired with ADR-0012's amendment; no new key; new tool-line prompt bytes; [amendment](#proposed-amendment-2026-12-24-data-set-names-by-a-pattern-in-the-zos-catalogue)).
+  - **`dataset_lines` in z/OS catalogue** (2026-12-24, built, paired with ADR-0012's amendment; no new key; new tool-line prompt bytes; [amendment](#proposed-amendment-2026-12-24-the-lines-of-a-long-data-set-in-the-zos-catalogue)).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
   - **An investigation** (`INVESTIGATION_READS`, 2026-12-24, S47 to S51): rounds of reads with the possible causes shown and a report written by code ([amendment](#proposed-amendment-2026-12-24-an-investigation)).
   - **A member read with the members it uses** (`TOOL_RESEARCH_FOLLOW_ENABLED`, 2026-12-23, S31 to S38): one z/OS call of a question may read up to 12 members ([amendment](#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
@@ -767,6 +773,16 @@
      **Decided 2026-12-10 (maintainer):** the operator's record of the paced
      check (`TOOL_RESEARCH_SPLUNK_PACED_CHECK=true`) lifts the interim bound,
      and the operation deadline's bound is then the route timeout's.
+     *As built (2026-12-24, confirmed by the maintainer):* the key is
+     named `LONG_ANSWER_CHECK_PASSED`, since the bound holds for every long
+     tool-research answer; the first name still counts.
+     `scripts/airgap/long_answer_check.sh` is the site's part of the check:
+     the browser's WebSocket through the Route outlives the route timeout. It
+     does not time the way from the agent to Open WebUI. That way was timed
+     once, on 2026-12-24 on a development machine without a Route: a
+     tool-research answer reached the browser's WebSocket complete after 340 s,
+     through this agent and Pipe, the pinned Open WebUI image and the chart's
+     proxy file, from a stand-in model that was silent for 105, 105 and 110 s.
    - *Progress.* Each stated step (the first retrieval, step 0's read, a
      planning call, the read or search it asked for, the answer call; each
      has its own number, so a planning call and the call it asked for, one
@@ -2868,3 +2884,86 @@ plans. When the users' own tokens reach the sources, S52's secret goes with G12'
   `airgap.env`. The ceilings of D2 stay in code, and D2's share of the window is one of the file's limits.
 
 The contract is [the limits file](../deploy.md#limits-file).
+
+## Proposed amendment (2026-12-24): data set names by a pattern in the z/OS catalogue
+
+- **Status:** accepted by the maintainer 2026-12-24; decided with
+  [ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-data-set-names-by-a-pattern), which owns what the
+  bridge sends, bounds and shows. Built and off: the stage offers it only while `TOOL_RESEARCH_TOOLS` lists
+  `dataset_list` (default empty). No new key. Unlisted, every prompt is byte for byte as before.
+- **Why:** every name with a wildcard was refused, so the planner could only guess whole names. Now it can find the
+  library by a pattern, find the member by a prefix (`member_list`, already there), and read the right one.
+- **Declared for this stage.** `dataset_list` is a z/OS tool of D3's table, with the groups of every other z/OS
+  read. Arguments exactly `{"pattern": <pattern>}`; anything else is `invalid_arguments` with no call, and nothing is
+  repaired. Its target is the pattern itself. The agent keeps the first `TOOL_RESEARCH_LISTING_ROWS` names and states a cut
+  list as `truncated`. A name of the list is data: it is read only by an ordinary read, checked as any other.
+- **Where the first qualifier may come from.** While the security product decides, it must stand in the query, an excerpt,
+  an observation or a name the site gives (`answer_tools.dataset_named`); the rest of the pattern may be the model's. A first
+  qualifier that only a manual's example gives passes this check; the bridge's limits on refused names bound what that can cost.
+- **The turn's budget, one rule:** one list is one z/OS call of D2's ceilings, as one member list or one read is. Finding a
+  library, then a member, then reading it are three calls, and `TOOL_RESEARCH_MAX_ZOS_CALLS` stays 2 by default: a site
+  that lists the tool sets 4 or more ([deploy](../deploy.md#dataset-list)). The default is not changed here.
+- **Member prefix.** The agent accepts one `*` at the end of `member_list`'s `prefix` and drops it, so `PROG*` is `PROG` and
+  `*` is no prefix. The bridge's rule is unchanged: it gets the prefix without it and writes the one `*` itself.
+- **New bytes that a model reads,** only while the tool is listed: its tool line; with the guidance key on, the texts for a malformed
+  pattern and for one whose first qualifier nothing named, and one sentence that points from a refused wildcard to this tool.
+  **D8 rows:** `names_needed`, and `names_everywhere` (a search with no first qualifier; every repeat must pass).
+- **Sentence of the 2026-12-12 amendment that this changes:** "optionally `"prefix"` (1 to 8 member characters)" becomes
+  "optionally `"prefix"` (1 to 8 member characters, and one `*` may follow them or stand alone)".
+- **Rejected:** *a list that costs no call* (each is a session on z/OS); *the bridge doing list, member list and read in one call*
+  (the choice between several names is the planner's, and the answer must show it); *raising the default of 2* (a separate
+  decision, on measurements).
+
+## Proposed amendment (2026-12-24): the lines of a long data set in the z/OS catalogue
+
+- **Status:** accepted by the maintainer 2026-12-24; decided with
+  [ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-the-lines-of-a-long-data-set), which owns what the
+  bridge sends, bounds and shows. Built and off: the stage offers it only while `TOOL_RESEARCH_TOOLS` lists `dataset_lines`
+  (default empty). No new key. Unlisted, every prompt is byte for byte as before.
+- **Why:** a planner that saw a cut read had no way to the rest of the data set.
+- **Declared for this stage.** `dataset_lines` is a z/OS tool of D3's table, with the groups of every other z/OS read.
+  Arguments: `dataset`, with `find`, `from_line` or both; anything else is `invalid_arguments` with no call, and nothing is repaired.
+- **What was looked for stays inside the frame.** It is text a model wrote, perhaps from a question. The bridge gets it, and the prompt shows it
+  inside the untrusted frame; the ledger, the logs, the progress lines and the response name the data set and give counts.
+- **The turn's budget, one rule:** one search is one z/OS call of D2's ceilings, as one read is: it is one logon, and its bytes and
+  time are bounded as a job log read's. `TOOL_RESEARCH_MAX_ZOS_CALLS` stays 2 by default, which is one read and one search;
+  a site that lists the tool sets 4 or more ([deploy](../deploy.md#dataset-lines)). The default is not changed here. A search that the
+  bridge refuses for its text (`not_in_code_page`) sent nothing to z/OS and is no z/OS call; it counts in the total of the turn only.
+- **One name, one place.** A member is asked for more than once with this tool, by a search and then a read. While the tool is
+  listed, a name that the [site map](../agent.md#tool-directed-research-adr-0017) placed keeps that place for the whole turn, whichever tool asks, until a call
+  showed that it is not there; a query to the manuals places nothing. Unlisted, names are placed as before.
+- **New bytes that a model reads,** only while the tool is listed: its tool line; with the guidance key on, the text for malformed arguments,
+  and for a stored command reply of which the first line was not among the lines read, that its age is unknown. **D8 rows:**
+  `lines_needed`, `lines_absent` and `lines_refused` (every repeat of the last two must pass).
+- **Rejected:** *searching by the agent itself after a cut read* (the model decides what it needs next, and the answer must show it);
+  *several data sets in one call* (each is a read of its own, with its own permission).
+
+## Proposed amendment (2026-12-24): an identifier that is not in the manuals
+
+- **Status:** accepted by the maintainer 2026-12-24; the sentence for the reader and the text for the model included.
+  Behind `ANSWER_NOT_FILED_ENABLED` (off). Off, every request, prompt and frame is byte for byte as before.
+- **Why:** a question about an identifier that no indexed page holds is searched again without it, so the model reads
+  passages about other things and may invent a meaning. An invented meaning of a message is the worst wrong answer.
+- **Code decides, not the model.** Code proves by exact lookup over the whole index that an identifier is absent, writes the
+  line that opens the answer, and tells the model first. The line joins the lines of D7 that the agent writes; it
+  stands after the ledger and is dropped from the history of later turns.
+- **Doubt is silence.** A lookup that failed, was late or was cut, a word that may be something else, and an identifier that a
+  printed range holds or a form with a fixed digit could stand for (`IEA49xx`, `IOAx022E`), claim nothing. A form without a fixed
+  digit (`IEFxxxI`) names a whole prefix and documents no message, so it does not keep an identifier from being called absent. A false
+  "not in the manuals" costs trust in a manual that answers; a missing line costs what is lost today.
+- **Excerpts give way only when nothing else is asked.** A question wholly about absent identifiers gets titles for its
+  excerpts. In every other turn, and always beside a live read, the excerpts stay under the refusal.
+- **The turn's own evidence speaks.** The model may repeat what the question, a pasted text, a forwarded record or a live read of
+  the turn states about the identifier, named as coming from there. It is asked to decline only when the question holds nothing
+  beside the identifier but plain question words and no live read, record or image came with it.
+- **What stays.** The four verification states and their rule (D7), citations from supplied excerpts only, and
+  [ADR-0005](0005-answer-feedback-data-boundary.md): the record's telemetry gains four counts and no identifier.
+- **Alternatives:** *a note above the passages* in every case: models follow the passages more than a note.
+  *Decline without a model call:* loses the place to look, and a wrong reading of the question would be final.
+  *Let a form without a fixed digit keep the line silent too:* then almost no message could be called absent, since many
+  manuals print the form of their messages.
+  *Match the line to the retrieval's own filter:* that filter is scoped to a product and version and knows fewer spellings, so it proves no absence.
+- **Changing this later.** When a site's record shows such lines and none false, the key becomes the default and is retired;
+  one that is false is a defect of the lookup and not a reason to soften the text.
+
+The contract is [not filed](../agent.md#not-filed).

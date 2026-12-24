@@ -107,6 +107,7 @@ from rosetta.agent.answer import (
     is_spl_request,
 )
 from rosetta.agent.excerpt_numbers import as_written
+from rosetta.agent.not_filed import below_line
 from rosetta.config import Settings, load_settings
 from rosetta.eval.citation_classes import CitationCapture
 from rosetta.eval.datasets import (
@@ -240,7 +241,7 @@ def judge(
     agent's body and decline tests as the agent reads them."""
     failures: list[str] = []
     warns: list[str] = []
-    body = answer.strip()
+    body = below_line(answer).strip()
     refuses = is_refusal(body)
     abstained = is_abstention(body, supplied=supplied, doc_ids=doc_ids)
     grounded = bool(citations)
@@ -834,7 +835,7 @@ def judge_restate(row: dict[str, Any], entry: dict[str, Any], supplied_evidence:
     """Class-B verdict: the opener's gold substrings present and no decline. Uncited is fine
     (the agent answers from fresh excerpts only); a decline fails even when it names a gold
     string, and unlike `judge` the zero-hits path is judged too."""
-    answer = str(row.get("answer") or "")
+    answer = below_line(str(row.get("answer") or ""))
     missing = missing_gold(entry, gold_text(answer, row.get("script")))
     gold_n = len(entry.get("gold_must_contain") or [])
     supplied, doc_ids = supplied_sets(supplied_evidence)
@@ -1019,7 +1020,7 @@ def _fetch_pool(client: Any, query: str, limit: int = 8) -> list[dict[str, Any]]
         if resp.status_code != 200:
             return None
         body = resp.json()
-        hits = body.get("hits") if isinstance(body, dict) else None
+        hits = body.get("hits") if isinstance(body, dict) and not body.get("rerank_failed") else None
         if not isinstance(hits, list) or any(not isinstance(hit, dict) for hit in hits):
             return None
         return hits
@@ -1081,7 +1082,7 @@ def _chat_answer_data(
         key: terminal[key]
         for key in ("citations", "citations_inferred", "inferred_indices",
                     "verification_state", "script", "script_review_required",
-                    "word_search_only",
+                    "word_search_only", "rerank_failed",
                     # Read by `capture.evidence_capture` only.
                     "supplied_evidence", "evidence_omitted", "hits")
         if key in terminal
@@ -1266,6 +1267,10 @@ def _judge_response(
         # The embedding endpoint was away: not an answer of the configuration being measured.
         row.update(verdict="error", failures=[WORD_SEARCH_ONLY_LABEL], elapsed_ms=elapsed_ms)
         return row
+    if data.get("rerank_failed"):
+        # Its excerpts stand in the order without the reranker, which is not what is measured.
+        row.update(verdict="error", failures=[RERANK_FAILED_LABEL], elapsed_ms=elapsed_ms)
+        return row
     # The scorers read the model's own [n] form, as chat rows already do.
     answer = as_written(answer_value)
     citations = citation_values
@@ -1388,7 +1393,7 @@ def _judge_response(
         ),
         # Recomputed with the server's is_abstention: cited-then-zeroed differs from never-cited.
         abstention_zeroed=bool(
-            is_abstention(answer, supplied=supplied_cites, doc_ids=supplied_ids) and not citations),
+            is_abstention(below_line(answer), supplied=supplied_cites, doc_ids=supplied_ids) and not citations),
         # Parse-time citation attempt counters (answer log); None without the capture handler.
         inline_bracket_present=signals.get("inline_bracket_present"),
         cites_rejected_shape_bad=signals.get("cites_rejected_shape_bad"),
@@ -1629,8 +1634,10 @@ _ERROR_CODES = frozenset({
 })
 # Approved wording (2026-12-24): an answer searched by words alone is an error row, never a judged one.
 WORD_SEARCH_ONLY_LABEL = "word search only"
+# Wording accepted 2026-12-24: the same for an answer whose reranker failed.
+RERANK_FAILED_LABEL = "rerank failed"
 _FIXED_FAILURE_LABELS = frozenset({
-    WORD_SEARCH_ONLY_LABEL,
+    WORD_SEARCH_ONLY_LABEL, RERANK_FAILED_LABEL,
     "empty answer body", "explicit refusal on an answer-tier query",
     "zero validated citations", "only inferred citations …", "trap answered",
     "missing required substring", "forbidden substring present",

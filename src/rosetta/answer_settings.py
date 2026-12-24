@@ -39,7 +39,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "answer_hit_limit", "chat_followup_anchor_enabled", "chat_followup_topic_enabled",
     # Rerank.
     "rerank_enabled", "rerank_model", "rerank_endpoint_order", "rerank_candidates",
-    "rerank_fusion_alpha", "rerank_identifiers_enabled",
+    "rerank_fusion_alpha", "rerank_identifiers_enabled", "rerank_prompt",
     # Selection, expansion, window, lookups, whole reads.
     "answer_select_enabled", "answer_select_candidates", "answer_select_excerpt_chars",
     "answer_select_identifiers_enabled", "answer_select_by_need_enabled", "answer_expand_enabled",
@@ -72,7 +72,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "prompt_max_chunk_chars_complex", "prompt_order", "splunk_context_max_chars",
     "answer_coding_mode_enabled", "answer_spl_mode_enabled", "answer_currency_line_enabled",
     "answer_observation_evidence_enabled", "answer_excerpt_numbers_enabled",
-    "answer_script_check_enabled",
+    "answer_script_check_enabled", "answer_not_filed_enabled",
     "llm_reasoning_effort_simple", "llm_reasoning_effort_complex", "llm_reasoning_effort_quick",
     "llm_reasoning_effort_thorough", "llm_levels", "llm_reasoning_efforts", "llm_temperature", "llm_extra_body",
     "llm_effort_transport", "llm_max_model_len", "llm_reserved_output_tokens",
@@ -95,7 +95,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "chat_image_read_timeout_s", "llm_tokenize_timeout_s",
     # Transport, batches and queues: which endpoint or copy of a text is scored, whether an
     # optional call succeeds, and how much of the deadline is left once a turn is admitted.
-    "rerank_batch_size", "rerank_timeout_s", "http_connect_retries", "http_max_connections",
+    "rerank_batch_size", "rerank_timeout_s", "rerank_concurrency", "http_connect_retries", "http_max_connections",
     "http_max_keepalive_connections", "embed_timeout_s", "embed_request_max_chars",
     "embed_request_max_inputs", "embed_request_streams", "llm_stream",
     "chat_stream_progress_enabled", "representation_cache_ttl_s", "request_max_concurrent", "llm_max_concurrent",

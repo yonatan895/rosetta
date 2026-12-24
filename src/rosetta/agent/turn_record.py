@@ -40,7 +40,7 @@ from opentelemetry import trace
 from rosetta import call_parts
 from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES
 from rosetta.logs import error_type, json_log
-from rosetta.ports import WORD_SEARCH_ONLY
+from rosetta.ports import RERANK_FAILED, WORD_SEARCH_ONLY
 from rosetta.tracing import bind_module_tracer, start_span
 
 LOGGER_NAME: Final = "rosetta.turn_calls"
@@ -59,7 +59,7 @@ MODEL_KINDS: Final = frozenset({
 TOOL_NAMES: Final = frozenset({
     "retrieval", "manuals_search", "dataset_read", "member_list", "splunk_search", "read_file",
     "read_job_log", "job_status", "jes_spool_read", "identifier_lookups", "neighbour_expansion",
-    "near_passages", "document_front", "read_whole", "splunk_explore",
+    "near_passages", "document_front", "read_whole", "splunk_explore", "dataset_list", "dataset_lines", "not_filed",
 })
 OUTCOMES: Final = frozenset({
     "ok", "empty", "refused", "unavailable", "timeout", "cancelled", "error", "fallback",
@@ -487,8 +487,9 @@ class ToolCall:
                      new_items=new_items,
                      legs={name: value for name, value in timings.items() if name.endswith("_ms")}
                      if isinstance(timings, Mapping) else None)
-            if isinstance(timings, Mapping) and timings.get(WORD_SEARCH_ONLY):
-                self.fields[WORD_SEARCH_ONLY] = True
+            for limited in (WORD_SEARCH_ONLY, RERANK_FAILED):
+                if isinstance(timings, Mapping) and timings.get(limited):
+                    self.fields[limited] = True
         except Exception as exc:  # noqa: BLE001
             _fault(self.record, exc)
 

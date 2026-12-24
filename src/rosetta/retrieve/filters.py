@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
+from string import ascii_uppercase
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -161,6 +163,58 @@ def find_members_folded(query: str) -> list[str]:
     exact = set(find_members(query))
     folded = {_fold_member_case(m) for m in MEMBER_QUERY_RE.findall(query)}
     return sorted(exact | folded)
+
+
+# A message number as a question may write it, with or without its type letter. Wider than the
+# shared pattern and here for the reason of MEMBER_QUERY_RE. What it reads is looked up and never
+# filtered on or counted as an identifier: a word of this shape that numbers no message (SHA256,
+# RFC1234) finds no entry, and then the search is what it was. The number of a job, which most pasted
+# logs hold (JOB01234, STC, TSU), is not read. Two digits only behind five letters
+# or more and without a letter: such a word is as often a member (IEASYS00), so of its forms only
+# the ones with a usual type letter are looked for. Another letter is never a form: modules of one
+# family differ in nothing else.
+_MESSAGE_NUMBER_RE = re.compile(
+    WORD_START + r"(?!(?:JOB|STC|TSU)[0-9])(?:([A-Z]{3,8}[0-9]{3,5})([A-Z]?)|([A-Z]{5,8}[0-9]{2}))" + WORD_END)
+_USUAL_TYPE_LETTERS = "IEWADST"
+# A number the shared pattern does not read: a prefix of five letters or more, and the type letter.
+# It has nine characters or more, so no job, member, module or user name is taken for one.
+LETTERED_NUMBER_RE = re.compile(WORD_START + r"([A-Z]{5,8}[0-9]{3,5}[A-Z])" + WORD_END)
+# Numbers of one question whose forms are looked up: half the places of an answer's 16 hits.
+MAX_MESSAGE_NUMBERS = 8
+
+
+@dataclass(frozen=True)
+class MessageNumber:
+    """A message number of a question: as written there, and the forms a manual may print it in: that
+    one, and the one without its type letter or, when it has none, the one with each letter."""
+
+    asked: str
+    forms: tuple[str, ...]
+
+    def still_sought(self, opened: bool, filter_answered: bool) -> MessageNumber | None:
+        """What is left to look for after the question's own search: `opened`, whether a passage it
+        found opens with the number as asked; `filter_answered`, whether chunks carry what the
+        question names. A word of a member's shape that some chunk carries is that member. An entry
+        found with its type letter leaves nothing; without one, a line may begin with the number
+        where a text only names the message, so its other forms are left."""
+        if (opened and self.asked[-1].isalpha()) or (filter_answered and self.asked not in self.forms):
+            return None
+        return MessageNumber(self.asked, self.forms[1:]) if opened and self.asked in self.forms else self
+
+
+def message_numbers(question: str) -> list[MessageNumber]:
+    """The question's distinct message numbers in order, at most MAX_MESSAGE_NUMBERS."""
+    numbers: dict[str, MessageNumber] = {}
+    for match in _MESSAGE_NUMBER_RE.finditer(question.upper()):
+        asked = match[0]
+        if match[2]:
+            forms = [asked, match[1]]
+        elif match[1]:
+            forms = [asked, *(asked + letter for letter in ascii_uppercase)]
+        else:
+            forms = [asked + letter for letter in _USUAL_TYPE_LETTERS]
+        numbers[asked] = MessageNumber(asked, tuple(forms))
+    return list(numbers.values())[:MAX_MESSAGE_NUMBERS]
 
 
 def parse_query(query: str) -> QueryIdentifiers:

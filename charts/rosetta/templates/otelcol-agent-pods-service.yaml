@@ -1,0 +1,23 @@
+{{/* For the collector only: a headless Service answers a name lookup with the address of every agent
+pod. Callers use Service rag-agent. Not labelled app: rag-agent, which the agent's ServiceMonitor
+selects: the platform would then scrape every pod twice. */}}
+{{- if include "rosetta.otelcolEnabled" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: rag-agent-pods
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: otelcol
+spec:
+  type: ClusterIP
+  clusterIP: None
+  # A pod that is not ready, for example while Qdrant is away, still counts requests and failures.
+  publishNotReadyAddresses: true
+  selector:
+    app: rag-agent
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- end }}

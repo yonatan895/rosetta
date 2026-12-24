@@ -19,17 +19,26 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 from rosetta import limits
-from rosetta.agent.live_state import exact_dataset_name
+from rosetta.agent.live_state import exact_dataset_name, member_prefix
 from rosetta.agent.source_result import age_text
 from rosetta.config import Settings
 from rosetta.site_map import Role, SiteMap, System, UnknownSymbol, resolve
+from rosetta.zos_lines import NOT_IN_CODE_PAGE, data_set_of
+from rosetta.zos_lines import TOOL as LINES_TOOL
 from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER
 
 if TYPE_CHECKING:
     from rosetta.agent.answer_tools import Action, Observation
     from rosetta.agent.splunk_tool import SplunkOffer
 
-DATASET_TOOLS: Final = ("dataset_read", "member_list")
+DATASET_TOOLS: Final = ("dataset_read", "member_list", "dataset_list", LINES_TOOL)
+# The argument of each that names what is asked for.
+_NAME_ARGUMENT: Final[Mapping[str, str]] = MappingProxyType(
+    {"dataset_read": "dataset", "member_list": "library", "dataset_list": "pattern", LINES_TOOL: "dataset"})
+# Those that read the content of one data set or member.
+_CONTENT_TOOLS: Final = ("dataset_read", LINES_TOOL)
+# The codes that say that a name is not there for this reader, after which its kind is looked for further on.
+_MISSES: Final = frozenset({"denied", "not_found", "not_readable"})
 # Names one prompt shows, close names one line gives, corrections of one turn (a step that made no
 # call, or a request refused before anything was sent) and correction lines one prompt holds.
 NAMES_SHOWN_MAX: Final = 8
@@ -41,7 +50,8 @@ CORRECTION_LINES_MAX: Final = 8
 # job's name from z/OS, and GitLab the path of a project that was moved.
 _BEFORE_LOGON: Final = frozenset({"denied", "invalid_request", "names_held"})
 UNSENT: Final[Mapping[str, frozenset[str]]] = MappingProxyType({
-    "dataset_read": _BEFORE_LOGON, "member_list": _BEFORE_LOGON,
+    "dataset_read": _BEFORE_LOGON, "member_list": _BEFORE_LOGON, "dataset_list": _BEFORE_LOGON,
+    LINES_TOOL: _BEFORE_LOGON | {NOT_IN_CODE_PAGE},
     "job_status": frozenset({"invalid_request"}),
     "jes_spool_read": frozenset({"invalid_request", "names_held"}),
     **dict.fromkeys(("splunk_search", "read_file", "read_job_log"), frozenset({"invalid_arguments"})),
@@ -121,6 +131,11 @@ READ_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
         "not tried: too many names were refused a short time ago. Ask for no other new data set "
         "name in this turn."
     ),
+    # accepted 2026-12-24
+    NOT_IN_CODE_PAGE: (
+        "a text to look for has characters that the bridge's code page does not hold, so nothing was "
+        "looked through. Look for another part of the line, or read the data set."
+    ),
 })
 
 REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
@@ -148,6 +163,20 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "member_list": (
         'member_list takes "library", one exact library name without a member, and optionally '
         '"prefix", the first 1 to 8 upper-case characters of the member names, without a wildcard.'
+    ),
+    # Both accepted 2026-12-24, sent only while dataset_list is offered.
+    "dataset_list": (
+        'dataset_list takes exactly one argument, "pattern": upper case, the first qualifier written '
+        "out without a wildcard, and * or % in at least one later qualifier, for example HLQ.**.NAME."
+    ),
+    "wildcard_search": " dataset_list finds data set names by a pattern.",
+    "unnamed_pattern": (  # accepted 2026-12-24
+        "The first qualifier of that pattern stands in neither the query, an excerpt, an observation "
+        "nor a name the site gives, so it was not searched for."
+    ),
+    LINES_TOOL: (  # accepted 2026-12-24, sent only while the tool is offered
+        'dataset_lines takes "dataset", one exact name, with "find", a list of 1 to 3 plain texts of 2 to '
+        '64 characters each, or "from_line", a whole number from 1, or both.'
     ),
     "wildcard": (
         "The name held a wildcard, and no read takes one. Name one exact data set, or one member "
@@ -236,6 +265,11 @@ FACT_OLD: Final = " The site counts a reply older than {limit} hours as old."
 FACT_NO_AGE: Final = (
     "{name} is a stored command reply of unknown age: its first line gives no usable date and time "
     "with an offset from UTC."
+)
+# accepted 2026-12-24
+FACT_AGE_NOT_SEEN: Final = (
+    "{name} is a stored command reply whose age is unknown here: its first line, which gives its date "
+    "and time, was not among the lines read."
 )
 FACT_RULE: Final = (
     "The acquired_at of such a read says when the stored reply was read, not when it was made. Say "
@@ -371,25 +405,27 @@ def close_names(target: str, names: Sequence[SiteName], tried: Collection[str]) 
 
 def refusal_text(
     tool: str | None, args: Mapping[str, Any] | None, reason: str, *, unnamed: bool = False,
-    listing: bool = False, splunk_offers: Sequence[SplunkOffer] = (),
+    listing: bool = False, searching: bool = False, splunk_offers: Sequence[SplunkOffer] = (),
 ) -> str:
     """The fixed text of a request the agent refused before any call: what was wrong and what the
     tool takes. It repeats nothing the model wrote."""
     if reason != "invalid_arguments" or tool is None:
         return REFUSAL_TEXTS[reason]
     if unnamed:
-        return REFUSAL_TEXTS["unnamed_dataset" if tool in DATASET_TOOLS else "unnamed_job"]
+        return REFUSAL_TEXTS["unnamed_pattern" if tool == "dataset_list" else
+                             "unnamed_dataset" if tool in DATASET_TOOLS else "unnamed_job"]
     args = args or {}
     if tool == "splunk_search" and set(args) == {"template", "parameters"} and not any(
             offer.name == args["template"] for offer in splunk_offers):
         return REFUSAL_TEXTS["splunk_template"]
-    if tool in DATASET_TOOLS:
-        name = args.get("dataset" if tool == "dataset_read" else "library")
+    if tool in DATASET_TOOLS and tool != "dataset_list":
+        name = args.get(_NAME_ARGUMENT[tool])
         if not isinstance(name, str) or (tool == "dataset_read" and set(args) != {"dataset"}):
             return REFUSAL_TEXTS[tool]
         if "*" in name or "%" in name:
             return REFUSAL_TEXTS["wildcard"] + (
-                REFUSAL_TEXTS["wildcard_list"] if listing and tool == "dataset_read" else "")
+                REFUSAL_TEXTS["wildcard_list"] if listing and tool in _CONTENT_TOOLS else "") + (
+                REFUSAL_TEXTS["wildcard_search"] if searching else "")
         if _GENERATION_RE.search(name):
             return REFUSAL_TEXTS["generation"]
         if exact_dataset_name(name):
@@ -400,10 +436,10 @@ def refusal_text(
 
 def _brought(target: str, observations: Sequence[Observation]) -> bool:
     """Whether a read of the turn brought what `target` was after: the same member, or for a
-    name without one a data set of the same last qualifier."""
+    name without one a data set of the same last qualifier. A list of names brought none of them."""
     last, member = _asked_for(target)
     return any(
-        obs.tool in DATASET_TOOLS and obs.has_content
+        obs.tool in DATASET_TOOLS and obs.tool != "dataset_list" and obs.has_content
         and (_asked_for(obs.target)[1] == member if member else _asked_for(obs.target)[0] == last)
         for obs in observations
     )
@@ -451,7 +487,11 @@ class Guidance:
         self.map: SiteMap | None = settings.site_map() if zos else None
         self._moved: dict[str, str] = {}  # the site's name asked for -> the name it stands for
         self._kinds: list[str] = []  # the kinds a request named
-        self._listing = "member_list" in catalogue
+        # With the search inside a data set offered a member is asked for more than once in a turn:
+        # one name then keeps one place (`placed`). These are the full names that were given one.
+        self._one_place = LINES_TOOL in catalogue
+        self._given: set[str] = set()
+        self._listing, self._searching = "member_list" in catalogue, "dataset_list" in catalogue
         self._searched, self._offers = tuple(searched), splunk_offers
         self._together = reads_per_step > 1
         self._corrections = 0
@@ -481,10 +521,10 @@ class Guidance:
         """Note one request the agent refused before any call; `key` names its text when the site
         map refused it (`placed`)."""
         text = REFUSAL_TEXTS[key] if key else refusal_text(
-            tool, args, reason, unnamed=unnamed, listing=self._listing, splunk_offers=self._offers)
+            tool, args, reason, unnamed=unnamed, listing=self._listing, searching=self._searching, splunk_offers=self._offers)
         self._refused.append((step, tool, text))
         if tool in DATASET_TOOLS and reason == "invalid_arguments":
-            name = (args or {}).get("dataset" if tool == "dataset_read" else "library")
+            name = (args or {}).get(_NAME_ARGUMENT[tool])
             if isinstance(name, str):
                 self._wanted.append(name)
 
@@ -646,23 +686,34 @@ class Guidance:
     def _ages(self, observations: Sequence[Observation]) -> tuple[str, ...]:
         """How old each stored command reply that was read is, by its own first line."""
         stored = self._stored()
-        return tuple(_age(obs.target, next((line for line in obs.body.splitlines() if line.strip()), ""),
+        return tuple(FACT_AGE_NOT_SEEN.format(name=obs.target) if obs.tool == LINES_TOOL else
+                     _age(obs.target, next((line for line in obs.body.splitlines() if line.strip()), ""),
                           obs.acquired_at or "", self.map.facts.old_after_hours)
                      for obs in observations
                      if self.map and self.map.facts and obs.has_content and obs.target in stored)
 
-    def placed(self, action: Action, tried: Collection[str], found: Collection[str], written: Sequence[str],
+    @staticmethod
+    def _missed(made: Sequence[Observation]) -> set[str]:
+        """The names a call of the turn showed not to be there: refused as absent or not permitted, or
+        listed without one member. A call that failed otherwise says nothing of the name."""
+        return {obs.target for obs in made if obs.tool in DATASET_TOOLS and (
+            obs.code in _MISSES or (obs.tool == "member_list" and obs.has_content and not obs.brought_text()))}
+
+    def placed(self, action: Action, asked: Collection[tuple[str, str]], made: Sequence[Observation], written: Sequence[str],
                excerpts: Sequence[str], named: Callable[[str, Sequence[str]], bool]) -> tuple[Action, str]:
         """The action with the library the site map means, and the refusal text's key when it means
         none (empty otherwise). A full name the question gives is what is read for its member, also
-        when the request names the kind or another library, until it was `tried`; a kind never
+        when the request names the kind or another library, until it was tried (`asked`); a kind never
         becomes another library than that one. Otherwise two requests are placed: a kind of library
         in a data set's place, and a manual's name for a kind (`Role.example`) that neither the user
         nor a read gives (`named` in `written`). Either becomes the first library of the site's order
         not yet tried for that member. So does a library of the map that no excerpt names while an
-        earlier one of its order was not tried and none held the member (`found`). Every other request
-        is returned as it came."""
-        key = {"dataset_read": "dataset", "member_list": "library"}.get(action.tool or "")
+        earlier one of its order was not tried and none held the member (`made`). Every other request
+        is returned as it came. With the search inside a data set offered, one name keeps the first
+        place it was given for the whole turn, whichever tool asks, until a call showed that it is not
+        there (`_missed`); a query to the manuals gives no place."""
+        content = action.tool in _CONTENT_TOOLS
+        key = _NAME_ARGUMENT[action.tool or ""] if content or action.tool == "member_list" else None
         name = (action.args or {}).get(key or "")
         if self.map is None or key is None or not isinstance(name, str):
             return action, ""
@@ -670,8 +721,8 @@ class Guidance:
         if match:
             library, member = match.group(1), match.group(2) or ""
             role = next((one for one in self.map.roles if one.called(library)), None)
-            if role is not None and not member and action.tool == "dataset_read":
-                return action, "dataset_read"
+            if role is not None and not member and content:
+                return action, action.tool or ""
         elif exact_dataset_name(name):
             library, _, rest = name.partition("(")
             member, role = rest.removesuffix(")"), self.map.role_of(library)
@@ -682,21 +733,27 @@ class Guidance:
         if role is None:
             return action, ""
         self._kinds.append(role.name)
-        prefix = (action.args or {}).get("prefix", "")
+        prefix = member_prefix((action.args or {}).get("prefix")) or ""
 
         def target(one: str) -> str:
-            return f"{one}({member})" if action.tool == "dataset_read" else f"{one}({prefix}*)"
+            return f"{one}({member})" if content else f"{one}({prefix}*)"
 
+        tried = ({data_set_of(one) for tool, one in asked if tool in DATASET_TOOLS} if self._one_place
+                 else {one for _, one in asked})
+        gone = self._missed(made) if self._one_place else tried
+        kept = name in self._given
         own = self._own(role, member)
         if library in own:
             return action, ""
-        left = [one for one in own if target(one) not in tried]
+        left = [one for one in own if target(one) not in (gone if match or kept else tried)]
         if left or (own and match):
             mine = (left or own)[0]
+            if self._one_place and not match:
+                self._given.add(name)
             return replace(action, args={
-                **(action.args or {}), key: target(mine) if action.tool == "dataset_read" else mine}), ""
+                **(action.args or {}), key: target(mine) if content else mine}), ""
         ours = any(library in self.map.libraries(role, system) for system in self.map.systems)
-        if not match and (
+        if not match and not kept and (
                 not (ours or role.example(library)) or named(library, written)
                 or (named(library, excerpts) and not role.example(library))
                 or any(entry.name.partition("(")[0] == library for entry in self.names)):
@@ -704,7 +761,8 @@ class Guidance:
         orders = [self.map.libraries(role, system) for system in self.systems()]
         if ours and orders:
             orders = [one for one in orders if library in one]
-            if not orders or any(
+            found = {obs.target for obs in made if obs.has_content}
+            if not orders or not kept and any(
                     any(target(name) in found for name in one)
                     or all(target(name) in tried for name in one[:one.index(library)]) for one in orders):
                 return action, ""
@@ -713,10 +771,12 @@ class Guidance:
         order = orders[0]
         if not order:
             return action, "kind_not_there"
-        placed = next((one for one in order if target(one) not in tried), order[-1])
-        value = target(placed) if action.tool == "dataset_read" else placed
+        placed = next((one for one in order if target(one) not in gone), order[-1])
+        value = target(placed) if content else placed
         if not match and placed != library:
             self._moved[target(placed)] = name
+            if self._one_place:
+                self._given.add(name)
         return replace(action, args={**(action.args or {}), key: value}), ""
 
     def _next(self, obs: Observation, tried: Collection[str]) -> str:
@@ -724,7 +784,7 @@ class Guidance:
         security product decides, each further miss counts against the person."""
         library, _, rest = obs.target.partition("(")
         role = self.map.role_of(library) if self.map else None
-        if self.map is None or role is None or obs.tool != "dataset_read":
+        if self.map is None or role is None or obs.tool not in _CONTENT_TOOLS:
             return ""
         for system in self.systems():
             order = self.map.libraries(role, system)
@@ -770,6 +830,9 @@ class Guidance:
         for obs in observations:
             text = self._read_text(obs)
             if not text:
+                continue
+            if obs.code == NOT_IN_CODE_PAGE:  # the name was not at fault
+                lines.append(f"- {obs.target}: {text}")
                 continue
             following = "" if held else self._next(obs, tried)
             close = [] if held or following else close_names(obs.target, self.names, tried)

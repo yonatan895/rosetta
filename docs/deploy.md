@@ -12,7 +12,7 @@ reference: this file §7. Design overview: `docs/architecture.md` §3.
 → ingest → smoke — with `set -eu`, so a stage failure stops the run with
 no rollback. When the live generation was built under other extraction rules,
 deploy's `E_RULES_CHANGED` refusal is not a stop: with `INGEST_REINGEST=true`,
-`CORPUS_PVC` and `INGEST_TIMEOUT` unset or at least 86400 the order is validate → load →
+`CORPUS_PVC` and `INGEST_TIMEOUT` unset or at least 86400 deploy says "Not deployed yet, as planned" and the order is validate → load →
 ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)):
 
 - `--skip-load` / `--skip-ingest` skip their stage; `--dry-run` exports
@@ -41,10 +41,10 @@ ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#
   first install runs the pipeline with `CORPUS_PVC`.
 
 Standalone `sh scripts/tools/run-task.sh airgap:deploy` only waits for workload readiness. The agent
-`/healthz` check covers Qdrant and embedding connectivity, the served
-generation's representation contract, **and** the rerank leg when
-`RERANK_ENABLED=true` (HTTP 503 for any non-servable state; with `WORD_SEARCH_FALLBACK_ENABLED=true` an
-unavailable embedding endpoint is `embed: false` with HTTP 200, [agent](agent.md#word-search-only));
+`/healthz` check covers Qdrant and embedding connectivity and the served
+generation's representation contract (HTTP 503 for any non-servable state). With `RERANK_ENABLED=true` it also shows the
+rerank leg: `rerank: false` keeps HTTP 200, and the smoke stage fails on it ([agent](agent.md#rerank-failed)). With `WORD_SEARCH_FALLBACK_ENABLED=true` an
+unavailable embedding endpoint is `embed: false` with HTTP 200 ([agent](agent.md#word-search-only)).
 `/livez` is the process-only liveness probe. Kubelet probes reach the pod port
 directly. No Route reaches the agent (ADR-0018), so no anonymous external caller
 can trigger the `/healthz` Qdrant, embedding or serving-gate evaluation.
@@ -362,7 +362,7 @@ use this: an `airgap.env` in the workspace works as before.
   `validate.sh` rejects any other value before the pipeline pushes
   images; the diagnostic names the key, never the value. One parser
   (`tunables.parse_strict_bool`, re-exported by `model_config`) serves preflight,
-  `map_values.py` and the paced-check record's lifted deadline range.
+  `map_values.py` and the deadline range that `LONG_ANSWER_CHECK_PASSED` lifts.
 - `validate.sh` and `deploy.sh` need only a namespace-admin identity.
   The validate reachability probe is
   API discovery (`get --raw /api`): an anonymous or invalid identity fails, and
@@ -436,11 +436,11 @@ use this: an `airgap.env` in the workspace works as before.
   `files/openwebui/proxy.nginx.conf`) render at the same value, so the proxy never cuts a
   wait the Route allows; at 600 s or less the proxy config is unchanged. The ceiling is the
   request deadline's own (3600 s): a longer Route only holds a silent connection that no
-  agent deadline ends. Until the paced check is recorded, a tool-research turn keeps its
+  agent deadline ends. Until the [long answer check](#long-answer-check) is recorded, a tool-research turn keeps its
   operation deadline below 300 s whatever the Route allows (ADR-0017 D6's interim rule): with
   `TOOL_RESEARCH_DEADLINE_S` unset, `TOOL_RESEARCH_ENABLED=true` is refused with a
   `REQUEST_DEADLINE_S` of 300 or more; set `TOOL_RESEARCH_DEADLINE_S` (at most 299) to run it
-  beside a longer request deadline. With `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` the interim
+  beside a longer request deadline. With `LONG_ANSWER_CHECK_PASSED=true` the interim
   rule is lifted and the Route is the bound: `TOOL_RESEARCH_DEADLINE_S` takes 1 to 3599, below
   `ROUTE_TIMEOUT_S` (300 s unset), and with it unset a `REQUEST_DEADLINE_S` below the Route
   is accepted with the mode on ([paced lift](agent.md#tool-research-paced-lift)). To raise the chain, set the keys together in one `airgap.env` change and one
@@ -452,7 +452,21 @@ use this: an `airgap.env` in the workspace works as before.
   otherwise ask the platform team), whether a load balancer in front of the router has an
   idle timeout of its own (the platform team), and the annotations the Route carries
   after the deploy (`oc -n <ns> get route rag-openwebui -o jsonpath='{.metadata.annotations}'`).
-  The paced slow-model check over the whole path is what shows a long wait survives them.
+  The long answer check, next, is what shows a long wait survives them.
+- <a id="long-answer-check"></a>**Long answer check: `sh scripts/airgap/long_answer_check.sh`.** An answer of tool research, an
+  investigation included, may take 300 s or more only with `LONG_ANSWER_CHECK_PASSED=true`: the operator's record that this
+  command passed. It opens the connection on which a browser gets its answers (`/ws/socket.io` on `https://OPENWEBUI_HOST`),
+  answers the signs of life that Open WebUI sends at least every 25 s, and passes when one still arrives 30 s after
+  `ROUTE_TIMEOUT_S` (after 330 s when that is unset or below 300).
+  - **When.** After the deploy that set `ROUTE_TIMEOUT_S`, on a machine that reaches Open WebUI the way the users do. A web proxy
+    set in `https_proxy` is not used. Where the machine does not trust the site's CA, export `SSL_CERT_FILE=<CA file>`.
+  - **What it touches.** No sign-in, no question, no model, no cluster login. The path is open before sign-in, as the
+    sign-in page itself needs it; the command sends nothing to it but the replies to the signs of life.
+  - **Verdict.** One line: `PASSED` (exit 0; set the key), `FAILED` with the second at which the connection ended (exit 1;
+    leave the key unset), or `NOT DONE` with the reason (exit 2; nothing is known).
+  - **Not checked:** the way inside the namespace, from the agent to Open WebUI. No site device stands there, and the agent
+    writes a keepalive every 15 s.
+  - The key's first name, `TOOL_RESEARCH_SPLUNK_PACED_CHECK`, still counts while the new one is unset.
 - <a id="agent-shutdown"></a>**Stopping an agent pod.** A pod that is stopped, by a deploy, a
   rollback or a node drain, finishes the answers it is writing. Its `terminationGracePeriodSeconds`
   is the longest turn plus 30 s, so 300 s as shipped. The longest turn is the larger of
@@ -670,7 +684,7 @@ Compatibility and lifecycle decisions:
   `check_route_exposure.py`). Every Route in the namespace is listed before
   mutation (a deployer that cannot list Routes fails closed): any Route other
   than the owned `rag-openwebui` Route whose backend or `alternateBackends` is
-  the agent, a Qdrant or the feedback Service is refused, and so is a
+  the agent (`rag-agent`, `rag-agent-pods`), a Qdrant or the feedback Service is refused, and so is a
   `rag-agent` Route the release does not own. A chart-owned `rag-agent` Route
   is deleted before the first release mutation, so a failed rollout keeps no
   known path to the agent. After a successful rollout deploy deletes the
@@ -984,8 +998,8 @@ Compatibility and lifecycle decisions:
   (requests 50m/128Mi, limits 500m/512Mi) are not measured yet.
   `ZOS_READ_ENABLED=true` adds one such pod (`rag-mcp-ftp`, 1 replica) to
   the namespace quota, with no surge pod: its Deployment uses `Recreate`.
-  The bundled OpenObserve is one pod with fixed sizes (requests 100m/256Mi, limits 1 CPU/2Gi, no
-  operator key; [ADR-0006](adr/0006-openobserve-traces-metrics-backend.md), G6), also with no surge pod (`Recreate`).
+  The bundled OpenObserve is one pod (requests 100m/256Mi, limits 1 CPU/2Gi; only the memory limit can be
+  set, as `openobserve.memory_limit` in [limits.yaml](#limits-file); [ADR-0006](adr/0006-openobserve-traces-metrics-backend.md), G6), also with no surge pod (`Recreate`).
   The ingest Job adds one pod (`INGEST_*` keys above; defaults requests
   4 CPU/8Gi, limits 16 CPU/32Gi) while `airgap:ingest` runs: corpus
   additions and maintenance runs (re-ingest, retirement), never during the
@@ -1009,7 +1023,10 @@ Compatibility and lifecycle decisions:
   endpoint then sees up to `INGEST_WORKERS` times that many. At 1 (the
   default, and unset) each worker sends one at a time, as before. It changes
   no vector, chunk identity or rules version, so it needs no re-embed; raise
-  it only as far as the embedding endpoint and the gateway take the load.
+  it only as far as the embedding endpoint and the gateway take the load. When the
+  endpoint answers 429 the Job waits and asks again
+  ([busy endpoint](ingest.md#embedding-endpoint-busy)); if its log shows many
+  `embed_wait` lines, lower `EMBED_REQUEST_STREAMS` or `INGEST_WORKERS`.
   `EMBED_TIMEOUT_S` (60, 10..600 s, up to three decimals) and
   `QDRANT_INGEST_TIMEOUT_S` (120, 30..600 s) set the Job's embed read timeout
   and Qdrant client timeout; the agent's embed timeout is not keyed.
@@ -2721,7 +2738,7 @@ include actual runner CPU, RAM and disk capacity; cleanup runs even after failur
 | `kind-lifecycle-chart` | Three-worker Kind; [every chart option against the API server](testing.md#chart-options), then the first-party chart fresh/repeat/update/failure/rollback/redeploy sequence with PVC guards, then the next ordinary pipeline, all behind the egress boundary |
 | `kind-lifecycle` | Independent three-worker Kind; synthetic snapshot recovery, PVC identity, Qdrant/agent/OpenObserve replacement, old trace persistence and repeat pipeline |
 | `kind-shared-gateway` | Same live pipeline/probe/contracts/smoke but through the shared `GATEWAY_BASE_URL` fallback and the single `api-key` Secret data-key; explicit per-operation URLs stay unset so fallback is exercised |
-| `kind-rerank` | Same live pipeline behind the egress boundary with `RERANK_ENABLED=true` through the test gateway: the minted per-leg `rerank-api-key` reaches the pod through its Secret reference, the gateway refuses a wrong, absent or other-leg key on both rerank routes, one scoped search is one stand-in call, the score route being unavailable is served by the rerank route, a scoped search with rerank on differs from rerank off only by the stand-in's scores (gateway call count the causal check), and with every rerank route down non-identifier search fails closed with the fixed `retrieval failed` message while `/healthz` is 503 with the rerank leg unready, then recovers |
+| `kind-rerank` | Same live pipeline behind the egress boundary with `RERANK_ENABLED=true` through the test gateway: the minted per-leg `rerank-api-key` reaches the pod through its Secret reference, the gateway refuses a wrong, absent or other-leg key on both rerank routes, one scoped search is one stand-in call, the score route being unavailable is served by the rerank route, a scoped search with rerank on differs from rerank off only by the stand-in's scores (gateway call count the causal check), and with every rerank route down non-identifier search answers in its fused order, marked `rerank_failed`, while `/healthz` is 200 with `rerank: false`, then recovers |
 | `kind-gap-rehearsal` | Has run green on `main`; the workflow still lets it fail. A green run on the upstream commit that a gap release is based on is required before a gap release that replaces a layer is promoted (a gap commit never runs on GitHub). Same live pipeline, then a gap release of the same bundle with one visible `src/` change: packed, signed with a key generated in the job, verified, bootstrapped into a second workspace and rehearsed (`airgap:load`, `airgap:deploy`) in a second namespace while the first keeps serving; the change is read from the running agent; three refusals; then the same release is promoted into the first namespace from a third workspace, rolled back to the base release from the base's own workspace (base image ids, base version, `airgap:smoke`) and deployed again; and each layer-replaced image is compared with a factory build of the same commit. Steps, the meaning of "equal" and the limits: [gap release runbook](runbooks/gap-release.md#kind-rehearsal-lane-and-factory-differential) |
 | Manual release Kind lane | Both real models through the authenticated TLS gateway on the same signed bundle ([release gate](release-verification.md)); SCC, Service CA, Routes, node pulls and egress are verified on the site |
 
@@ -2747,16 +2764,14 @@ a score route that is unavailable is served by `/v1/rerank` with the same
 scores; a scoped `/v1/search` with rerank on is the exact reversal of the same
 search with rerank off (same candidates, fusion scores unchanged, stand-in call
 count 1 versus 0); with every rerank route unavailable, non-identifier search
-returns the fixed `502 upstream_error "retrieval failed"`, identifier lookups
-still serve (they bypass rerank), and `/healthz` is `503` with `rerank: false`;
+answers in its fused order with `rerank_failed: true` and no rerank score, identifier lookups
+carry no such mark (they bypass rerank), and `/healthz` is `200` with `rerank: false`;
 the leg and the next search recover when the routes return. Both endpoint
 orders and their fallbacks are pinned in `tests/test_rerank.py`.
 
 What stays site-only: the real rerank endpoint, its key and TLS, its model and
 latency, and ranking quality (golden-set evaluation owns that; the stand-in
-carries no relevance signal). Fail-closed on exhaustion is the current contract
-([serving contract](agent.md#serving-contract)); the lane asserts it and does not
-change it. The lane's assertions run only in a `workflow_dispatch` or `main`
+carries no relevance signal). The lane's assertions run only in a `workflow_dispatch` or `main`
 Kind run; the same scripts' logic is covered hermetically by
 `tests/test_ci_gateway.py`.
 
@@ -3055,9 +3070,23 @@ failed deploy ([dashboard](observability.md#model-performance-dashboard)).
 OpenObserve or collector renders. Export stays fail-open.
 
 **Metrics collector.** With `metrics.enabled=true` (and the bundled OpenObserve) the chart adds a
-stateless `otelcol-contrib` Deployment (no PVC, no Service, same hardening). It scrapes
-`rag-agent:8080/metrics` every 15s and forwards over OTLP/HTTP to
+stateless `otelcol-contrib` Deployment (no PVC, nothing listens, same hardening). It scrapes
+`/metrics` on port 8080 of every agent pod every 15s and forwards over OTLP/HTTP to
 `http://openobserve:5080/api/default` with `Authorization` from `metrics-auth`.
+It finds the pods with a name lookup every 15 s: the headless `Service/rag-agent-pods` answers with the
+address of each one, so the collector has no token and no right on the Kubernetes API.
+- **One instance per pod.** Every series carries `service_instance_id="<pod address>:8080"`. Sum over it
+  after `rate()`, never before: `sum by (outcome) (rate(rag_requests_total[5m]))`. Series stored by a release
+  that scraped through `Service/rag-agent` carry `rag-agent:8080` and mix the pods; do not compare across that upgrade.
+- **Rollout, another replica count.** A new pod is there within a minute, and one that is gone ends within about 30 s. A
+  pod that finishes its last answers accepts no scrape, so its last counts are missing and the
+  collector logs `Failed to scrape Prometheus endpoint` for it until it is gone. That is expected.
+- **A pod that is not ready is scraped too** (`publishNotReadyAddresses`): while Qdrant is away no pod is
+  ready, and that is when the failures count.
+- Only the collector uses this Service. Callers use `rag-agent`, and a Route to either is
+  refused before a deploy.
+- The collector pod carries a checksum of its configuration, so a deploy that changes it replaces the pod.
+
 `NetworkPolicy/otelcol-egress` allows only OpenObserve 5080, the agent 8080 and cluster DNS
 (`openshift-dns`, `kube-system`), never the internet. `metrics.collector.enabled=false` skips it
 (platform forwarding); `true` without metrics and the bundled backend fails the render.
@@ -3072,6 +3101,10 @@ PrometheusRule (it would depend on user-workload monitoring, which ADR-0006 repl
   about 0.6 GB (6% of the 10Gi default; 30% with a 5x margin for less repetitive real spans).
   Keep `openobserve.storage.size` so the budget stays at or below 30% of the volume; re-measure on
   the site and grow the PVC before the budget passes that.
+  Metrics come on top: for three agent pods of about 1,250 series each, 14 days took 0.2 GB with nearly idle counters and
+  0.8 GB with every series changing at every scrape (2 to 8% of 10Gi; computed from two hours of synthetic
+  scrapes on v1.2.0, 0.6 and 2.6 bytes per value). One pod took 0.04 and 0.2 GB. It grows with the number
+  of pods; the new instance names after a rollout took no extra space.
 - **Alert (site-owned).** Alert on the platform's kubelet volume metrics for PVC `openobserve-data`:
   `kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes` above 0.70 (the margin
   between the 30% budget and a full volume), routed to the site's on-call destination. This is a
@@ -3768,7 +3801,7 @@ renders no variable; an explicit `false` renders it as `"false"`. The Open WebUI
   stage budget is the [site tunable](#site-tunables) `RESEARCH_STAGE_BUDGET_S` as the agent
   pod will hold it (30 s unset). One search's timeouts are the agent's own 60 s embed and
   30 s Qdrant timeouts, and with `RERANK_ENABLED` on the site tunable `RERANK_TIMEOUT_S`
-  (5 s unset) for each of its sequential rerank requests but one, at least one: there are
+  (5 s unset) for each of its rerank requests but one, at least one, also when `RERANK_CONCURRENCY` sends several at once: there are
   ceil(`RERANK_CANDIDATES` / `RERANK_BATCH_SIZE`) of them as the pod will hold the keys, 2
   unset and at most 38, so one timeout is counted unset (one request's timeout is not counted). Neither of
   the first two has a key for the agent pod (`EMBED_TIMEOUT_S` is the ingest Job's). So the default budget needs a
@@ -4162,6 +4195,30 @@ deploy, and every answer are unchanged.
   questions that name a manual.
 - **Going back.** Remove the line and re-run `airgap:deploy`.
 
+<a id="not-filed"></a>
+**Not filed** (accepted 2026-12-24). Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables) of the
+agent: `ANSWER_NOT_FILED_ENABLED` (`true`/`false`, default `false`). Unset renders no variable: manifests, release values, the
+output of validate and deploy, and every answer are unchanged.
+- **What it does.** Each message identifier, completion code and manual number of a question is looked up in the whole
+  index. One that no page documents is named in a line before the answer, `Not in the indexed manuals: IEF999X.`, and the
+  model is told not to explain it beyond what the question, a pasted text or a live read says. A question about nothing else gets the titles of the nearest pages instead of excerpts
+  ([agent contract](agent.md#not-filed)).
+- **When it says nothing.** The identifier is mentioned anywhere in the index in any spelling, a manual prints a range that holds
+  it (`IEF450I to IEF459I`) or a form that could stand for it (`IEA49xx`; not `IEFxxxI`, which names no message), a lookup failed or took more than 2 s, or the
+  word may be a job, volume or member name.
+- **What the line means.** The manuals that this site ingested do not hold it. The message may exist: a newer release, a
+  product whose manual is not ingested, or an application of the site.
+- **Cost.** At most three more requests to Qdrant before the answer, only for a question that names an identifier. No model
+  call and no new ingest.
+- **Trying it at a site.** Set `ANSWER_NOT_FILED_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask about a
+  message that exists, then about the same one with a number that does not. No line on the second may be right: see above.
+  Completion codes seldom get a line, since manuals print ranges and forms of most of them.
+- **What to watch.** The feedback report counts the answers with such a line (`not_filed`) and with a lookup that failed
+  (`not_filed_lookup_failed`). Look up some of the named identifiers in the manuals by hand: one that is there
+  is a defect; report it.
+- **What is not measured.** Answers of the site's own model, and the time of the lookups on the site's index.
+- **Going back.** Remove the line and re-run `airgap:deploy`.
+
 <a id="near-passages"></a>
 **Near passages.** Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables)
 of the agent: `ANSWER_NEAR_TOKENS` (0 to 32000, default 0, off); in a models file
@@ -4235,7 +4292,7 @@ release values, the output of validate and deploy, and every answer are unchange
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
 switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
 on, comma-separated. The catalogue is the agent's: `dataset_read`, `manuals_search`,
-`splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status`, `jes_spool_read` and `splunk_explore` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
+`splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status`, `jes_spool_read`, `splunk_explore`, `dataset_list` and `dataset_lines` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
 operator scripts and the chart each keep a copy, and tests fail when the three differ). A tool
 with no scenarios in the site qualification command (ADR-0017 D8, D10;
 `config.TOOL_RESEARCH_QUALIFIED_TOOLS`, copied in the operator scripts) cannot be listed:
@@ -4264,7 +4321,7 @@ release value or script output changes, whatever the keys below hold.
   ordinary read of a data set that a question names, whether `dataset_read` is on the tool list or not. So changing or
   deleting the value of `ZOS_READ_PIPE_SECRET` stops no read of the docs Pipe's users. Three things do, each followed by
   `airgap:deploy`: taking a group out of `ZOS_TOOL_GROUPS`, for its users;
-  `ZOS_READ_ENABLED=false`, for everybody (validate accepts it only once `dataset_read`, `member_list`, `job_status` and
+  `ZOS_READ_ENABLED=false`, for everybody (validate accepts it only once `dataset_read`, `member_list`, `dataset_list`, `dataset_lines`, `job_status` and
   `jes_spool_read` are off `TOOL_RESEARCH_TOOLS`); and revoking the mode's own secret, which stops every live read of the docs Pipe's users, and no answer. Taking
   `dataset_read` off the tool list only stops the reads that the model names.
 - **The audit-tag key.** Every tool call's audit line carries one tag. With z/OS reads on the
@@ -4322,15 +4379,14 @@ release value or script output changes, whatever the keys below hold.
   `srchJobsQuota` and disk quota hold every caller's searches together, and dashboards or
   alerts running as that user count too. The gateway starts at most 3 searches at once for the
   agent, or the site's `limits.max_concurrent_total` ([Splunk side](#splunk-gateway-deploy)), whatever this key says; a
-  further one waits for a slot. ADR-0017 D6 offers no Splunk tool before the paced
-  check and an approved operation deadline, and validate, deploy, the chart and the agent's
-  start-up refuse `splunk_search` until both hold: `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` (chart
-  `toolResearch.splunk.pacedCheck`, the operator's record that the paced check passed at the site)
-  and an operation deadline above 300 s. The recorded check lifts D6's interim rule, so the
+  further one waits for a slot. ADR-0017 D6 offers no Splunk tool before the [long
+  answer check](#long-answer-check) and an approved operation deadline, and validate, deploy, the chart and the agent's
+  start-up refuse `splunk_search` until both hold: `LONG_ANSWER_CHECK_PASSED=true` (chart
+  `toolResearch.splunk.pacedCheck`) and an operation deadline above 300 s. The recorded check lifts D6's interim rule, so the
   operation deadline's bound is the Route's ([paced lift](agent.md#tool-research-paced-lift)).
-  To switch the tool on, in order: pass the paced check at the site; set
-  `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true`, `ROUTE_TIMEOUT_S` of 302 or more and
-  `TOOL_RESEARCH_DEADLINE_S` above 300 and below it (the mode's own deadline, so no other
+  To switch the tool on, in order: set `ROUTE_TIMEOUT_S` to 302 or more, deploy, and pass the check; set
+  `LONG_ANSWER_CHECK_PASSED=true` and
+  `TOOL_RESEARCH_DEADLINE_S` above 300 and below the route (the mode's own deadline, so no other
   request's deadline changes), with the keys above, and deploy; run the
   [qualification](eval.md#tool-research-qualification) with the tool; then add
   `splunk_search` to `TOOL_RESEARCH_TOOLS`, validate and deploy. Without the record the keys
@@ -4391,7 +4447,7 @@ release value or script output changes, whatever the keys below hold.
   tool-research turn is refused until it restarts. Rotation: change the Secret, then restart the agent and the gateway.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
   a tool without the mode switch; a name outside the catalogue (also while the mode is off);
-  a z/OS tool (`dataset_read`, `member_list`, `job_status`, `jes_spool_read`) without
+  a z/OS tool (`dataset_read`, `member_list`, `dataset_list`, `dataset_lines`, `job_status`, `jes_spool_read`) without
   `ZOS_READ_ENABLED=true`; a z/OS tool that the
   bridge's `ZOS_READ_ENABLED_TOOLS` (`dataset_read` when unset) does not name, which would leave the
   agent nothing to offer: add the tool to that list or remove it from `TOOL_RESEARCH_TOOLS`; a
@@ -4451,6 +4507,53 @@ release value or script output changes, whatever the keys below hold.
   `J+7`) and `completion_form` (`code`, `text`, `none`, `not_understood`) say how this server writes that
   job's row. [What a job list leaves out](agent.md#zos-job-list) is said in it. The server's own limit on
   one list (`JESENTRYLIMIT`, 200 entries unless the z/OS team changed it) is theirs to raise.
+- <a id="dataset-list"></a>**Finding a library by a pattern** (`dataset_list`; ADR-0012 and ADR-0017 amendments accepted 2026-12-24).
+  Off unless listed; no key of its own. The planner may then ask for the names that fit a pattern such as
+  `PAY1.**.PARMLIB`, list the members of one of them, and read one.
+  - *To turn it on:* add `dataset_list` to `ZOS_READ_ENABLED_TOOLS` and to `TOOL_RESEARCH_TOOLS` (best together with
+    `member_list` and `dataset_read`), and set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 4 or more: each list and each read is one call, and
+    the default of 2 ends before the read. Run `sh scripts/airgap/qualify_tools.sh --tools
+    dataset_read,member_list,dataset_list`, then `airgap:deploy`.
+  - *What a user can ask:* the first qualifier must be written out. A pattern such as `*.PARMLIB` is refused before any call.
+  - *What a user sees:* with [lists](#zos-read-deploy), only names that the lists permit, and how many others fit, without their names.
+    Where [the security product decides](#zos-no-lists), **every cataloged name that fits, also of data sets that the z/OS user may not
+    read**; reading one is still decided by the security product. If names say too much at your site, leave the tool off or keep the lists.
+  - *What z/OS does:* it searches the catalog and reads the volume entry of each name found. Nothing is recalled or mounted: the bridge switches both off for the
+    session first, and sends no list if z/OS does not confirm it. The answer then says that the read was not used, and the bridge's log has
+    `mcp bridge: SITE <setting> unconfirmed`: ask the z/OS team why the FTP server refuses that setting.
+  - *Bounds:* `zos.max_listing_lines` and `zos.max_read_bytes` of [limits.yaml](#limits-file), and 8 of the 15 seconds of a call. A list
+    that was cut says so. If that happens often, ask with a narrower pattern.
+  - *Refused lists:* where the security product decides, z/OS gives one reply for "nothing fits" and "not permitted", so a list that brings nothing counts as one
+    [refused name](#zos-no-lists).
+  - *First test:* ask "which data sets fit <first qualifier>.**.PARMLIB?" with a first qualifier of yours, and compare the names with
+    ISPF option 3.4 for the same pattern. A line "Lines left out" means that the server writes a row in a form the bridge does not know: send the
+    number and the kind of data set, not the names.
+  - *To turn it off:* remove the name from both keys and re-run `airgap:deploy`.
+- <a id="dataset-lines"></a>**Looking inside a long data set** (`dataset_lines`; ADR-0012 and ADR-0017 amendments accepted 2026-12-24).
+  Off unless listed; no key of its own. The planner may then ask for the lines of one data set or
+  member that hold a text, or for its lines from a number on, where an ordinary read returns only the start.
+  - *To turn it on:* add `dataset_lines` to `ZOS_READ_ENABLED_TOOLS` and to `TOOL_RESEARCH_TOOLS`, together with `dataset_read`.
+    Each search is one z/OS call, so set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 4 or more: the default of 2 is one read and one search. Run
+    `sh scripts/airgap/qualify_tools.sh --tools dataset_read,dataset_lines`, then `airgap:deploy`.
+  - *What may be searched:* exactly what `dataset_read` may read, by the same lists or the same security product, with the same user. No
+    data set is recalled that a read would not recall. Passwords and keys are hidden as in a read, and a search does not find them.
+  - *What is looked for:* 1 to 3 plain texts of 2 to 64 characters. Upper and lower case count as the same, and no character is a wildcard.
+    A text with characters outside the bridge's code page (`ZOS_FTP_ENCODING`) is refused before z/OS is asked. The answer never says that a text
+    is missing where that cannot be judged: when lines hold characters outside that code page, or when a text that was not found is
+    right-to-left or holds a character that the answer then names: `the characters ! | ¢ [ ] ^ and ¬ may arrive from z/OS as other ones`.
+    *Known limit:* with a Turkish, Greek or Central European code page, `cp1252` or `iso8859-15`, a few accented letters typed as a letter
+    and a separate accent are not found when the data set holds them in the other case; the answer then says that the text is missing.
+  - *What comes back:* each line that holds a text, with its number and the 3 lines before and after it, up to 200 lines or
+    the room of `zos.max_read_bytes`; then how far was looked, how many lines were found and where to go on.
+  - *How far it looks:* FTP sends a data set only from its start, so each search reads from line 1, up to `zos.max_log_scan_bytes` of
+    [limits.yaml](#limits-file) (16 MiB, about 200,000 lines of 80 characters) and for 8 of the 15 seconds of a call. A search that
+    stopped there says so, and does not say that the text is missing. If answers often stop at the bytes, raise that limit; if they
+    stop at the time, raise `ZOWE_MCP_TIMEOUT_S`.
+  - *What z/OS sees:* one logon and one read for each search, as for a read. A search that stops early closes the connection; it sends no
+    `ABOR`, and the next call logs on as every call does. The FTP server may write a message about a transfer that did not end.
+  - *First test:* take a listing of which you know a line far down, ask for a word of that line, and compare the number and the text with
+    ISPF. Then ask for a word that is not there: the answer must name the last line of the data set as looked through.
+  - *To turn it off:* remove the name from both keys and re-run `airgap:deploy`.
 - **Before turning it on.** Each tool is switched on only after its qualification receipt
   (ADR-0017 D8), and a change of `TOOL_RESEARCH_PLAN_EFFORT` needs a new one
   ([planning effort](#tool-research-plan-effort)): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>` (Task entry:
@@ -4459,8 +4562,7 @@ release value or script output changes, whatever the keys below hold.
   ([tool-research qualification](eval.md#tool-research-qualification)). Exit 0 is necessary,
   not sufficient. Still owed before the switch: the maintainer's approval of the thresholds
   (until then every receipt says `thresholds` `proposed`, and an exit 0 qualifies nothing);
-  D8's paced-stream check at the site (a stream with keepalives outlives the router's idle
-  limit), recorded with the receipt; and, before the run, the agent container's memory
+  the [long answer check](#long-answer-check) at the site (D8), recorded with the receipt; and, before the run, the agent container's memory
   headroom, because the run loads a second agent app in that container (about 165 MB measured
   in process with a mock model; a container that runs out of memory restarts, serving
   included). The run calls the site's model about 20 times per pass on the pod's own gateway
@@ -4480,15 +4582,15 @@ release value or script output changes, whatever the keys below hold.
   refusal shows the seconds in effect. With `TOOL_RESEARCH_DEADLINE_S` set, the sum must stay
   strictly below that deadline instead, and the refusal names that key. A sum that reaches
   the highest deadline that can be set (299 s, or one second below `ROUTE_TIMEOUT_S` with
-  `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true`) fits under none, so its refusal names the two keys
+  `LONG_ANSWER_CHECK_PASSED=true`) fits under none, so its refusal names the two keys
   of the sum and advises no deadline. With `TOOL_RESEARCH_DEADLINE_S` set and `REQUEST_DEADLINE_S=0`
   (no request deadline), the refusal asks for a request deadline above 0; when
   `TOOL_RESEARCH_DEADLINE_S` is itself at or below the sum, the next run refuses again and
   names that key.
   The rule is ADR-0017 D2's, decided 2026-12-08.
 - **Manuals and z/OS ceilings.** Measured [site tunables](#site-tunables) of the agent:
-  - `TOOL_RESEARCH_MAX_ZOS_CALLS` (1 to 20, default 2): z/OS calls of a turn, dataset reads
-    and member listings alike, step 0's included.
+  - `TOOL_RESEARCH_MAX_ZOS_CALLS` (1 to 20, default 2): z/OS calls of a turn, dataset reads,
+    member lists, line searches and data set lists alike, step 0's included.
   - `TOOL_RESEARCH_MAX_SOURCE_CALLS` (1 to 30, default 12): the reads of z/OS, Splunk and GitLab
     together, step 0's included. For a turn of many reads raise this key, the source's own,
     `TOOL_RESEARCH_MAX_STEPS` and `TOOL_RESEARCH_STAGE_BUDGET_S` together: the budget ends a turn
@@ -4497,9 +4599,8 @@ release value or script output changes, whatever the keys below hold.
     (`zos.max_refused_names` of [limits.yaml](#limits-file)).
   - `TOOL_RESEARCH_MAX_SEARCHES` (1 to 4, default 2): model-written manuals searches of a
     turn, apart from the first retrieval.
-  - `TOOL_RESEARCH_LISTING_ROWS` (1 to 100, default 50): member rows kept of one
-    `member_list` result, newest changed first; later planning calls and the answer see
-    the same rows.
+  - `TOOL_RESEARCH_LISTING_ROWS` (1 to 100, default 50): rows kept of one `member_list` result, newest changed
+    first, or of one `dataset_list` result, by name; later planning calls and the answer see the same rows.
 - **How long a turn investigates.** No tool timeout is counted at start-up, because a call
   still running when the answer's reserved time begins is no longer awaited: the answer
   lists it as not finished and is written from what is held. The investigation therefore has
@@ -4588,12 +4689,12 @@ mapper and the agent's start-up refuse it true without that key
 (`TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true`),
 since only that key's wording lets an answer rest on what was read alone. Unset renders no
 variable, and every turn, prompt, call and client text is unchanged. With it on and a source
-tool (`dataset_read`, `member_list`, `job_status`, `jes_spool_read`, `splunk_search`, `read_file`, `read_job_log`) in
+tool (`dataset_read`, `member_list`, `dataset_list`, `dataset_lines`, `job_status`, `jes_spool_read`, `splunk_search`, `read_file`, `read_job_log`) in
 `TOOL_RESEARCH_TOOLS`, a tool-research turn whose first retrieval finds no usable excerpt still
 makes step 0 and plans, a model-written manuals search that adds nothing no longer ends the
 loop while a source can still be called (the search is then not offered again in that turn),
 and a turn that read text is answered from it, with no citation (an empty z/OS member, GitLab
-file or job log, or a listing that matched no member, is no text, whatever cap lines the
+file or job log, or a list that matched nothing, is no text, whatever cap lines the
 bridge, the gateway or the agent added; a Splunk search with no row is a finding). A turn whose reads brought
 no text ends with the same no-evidence text as with the key off, opened by the list of the
 reads it made ([agent contract](agent.md#tool-directed-research)). With `manuals_search` the only tool
@@ -4761,13 +4862,13 @@ remove the line and re-run `airgap:deploy`.
 <a id="investigation"></a>
 **An investigation of one problem.** Off by default. One optional `airgap.env` key, a measured
 [site tunable](#site-tunables) of the agent: `INVESTIGATION_READS` (0 to 30, 0 is off): the most reads of one round.
-It needs tool research with a z/OS, Splunk or GitLab tool; without one the key does nothing. With it above 0, a
+It needs tool research with a z/OS, Splunk or GitLab tool; without one the key does nothing, and validate says so in a notice. With it above 0, a
 person at the [answer level](#owui-answer-levels) High starts a message with the word investigate (at Low and Medium the status above the answer says that an investigation needs High). The answer then shows a log of the possible causes and of every read
 as it happens, and ends with a report whose lines come from those reads. `more` starts the next round, and `more: look at the volume` steers it
 ([how it works](agent.md#investigation)).
 
 - **Time.** A round runs until `TOOL_RESEARCH_DEADLINE_S` less `TOOL_RESEARCH_ANSWER_RESERVE_S`. At the defaults that is
-  short: raise the deadline, for example to 900, below `ROUTE_TIMEOUT_S`. A round holds its place among the requests for all that time.
+  short: raise the deadline, for example to 900, below `ROUTE_TIMEOUT_S`; from 300 on it needs the [long answer check](#long-answer-check). A round holds its place among the requests for all that time.
 - **Load.** One read at a time, at most 20 of them z/OS reads. A Splunk search of a round leaves one place of the gateway free;
   with a total of one place it gets none. A round makes up to 20 model calls, each with the texts of the last step.
 - **To test it,** set 10, deploy, and ask about a past problem whose cause is known: check the cause, that each line of the report stands
@@ -6156,7 +6257,7 @@ read:
 
 An empty or missing list never means this: validate, deploy, the chart and the bridge refuse it, so losing
 a line in `airgap.env` widens nothing. Validate and deploy print which case is in force for each kind.
-Every other bound stays: read verbs only, no job submission, no wildcard, one exact validated name for each
+Every other bound stays: read verbs only, no job submission, no wildcard in a read, one exact validated name for each
 read, the size, rate, session and logon limits, and the pinned egress.
 
 *What the z/OS user needs, and must not have.* Everybody in `ZOS_TOOL_GROUPS` reads with this one user, so ask the
@@ -6244,7 +6345,7 @@ addresses and paths are never shown):
   without a `ZOS_FTP_CA_FILE` that holds only loadable PEM certificates.
 - D2 and D7: a dataset name that is not exact (wildcard, quote, relative
   generation), a library entry that names a member, `ZOS_READ_ENABLED_TOOLS`
-  outside `dataset_read`, `job_status`, `jes_spool_read` and `member_list`
+  outside `dataset_read`, `job_status`, `jes_spool_read`, `member_list`, `dataset_list` and `dataset_lines`
   (`uss_read` stays unapproved), JES tools without a jobname or owner prefix,
   and `member_list` without `ZOS_READ_LIBRARY_ALLOWLIST`. The word [`security-product`](#zos-no-lists)
   satisfies the last two as well: in `ZOS_READ_JES_JOBNAME_PREFIXES` for the JES tools, in
@@ -6368,7 +6469,7 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    most (named `RETR` and `LIST` commands, counted from transcripts, before a
    form is learned / after): a data set read 2 / 1, or 3 / 2 with
    `ZOS_READ_DATASET_ATTRIBUTES` on; a member read 4 / 1, or 6 / 2 with it on;
-   `member_list` 6 / 2; one site probe run under `auto` (entry, read and
+   `member_list` 6 / 2; `dataset_list` 2 / 1; `dataset_lines` as a read; one site probe run under `auto` (entry, read and
    member-list checks) 11. The learned form is
    held by the bridge process and is learned again after a restart. Under
    `auto` the bridge log adds one line per call, `mcp bridge: name forms
@@ -6415,7 +6516,7 @@ recorded, as with reads off. The order does not matter; keep the gap short.
 adds its `MCP_NODE_IP` variable (the node address the probes print), whether
 `ZOS_BRIDGE_NODES` is set or not; with reads off nothing about the bridge renders.
 
-**Rollback.** With tool research on, first remove the z/OS tools (`dataset_read`, `member_list`, `job_status`, `jes_spool_read`) from
+**Rollback.** With tool research on, first remove the z/OS tools (`dataset_read`, `member_list`, `dataset_list`, `dataset_lines`, `job_status`, `jes_spool_read`) from
 `TOOL_RESEARCH_TOOLS`, or validate refuses; a tool left on the list then needs
 `TOOL_RESEARCH_AUDIT_SECRET` while Open WebUI is on ([tool-directed research](#owui-tool-research)). Then
 `ZOS_READ_ENABLED=false` and `airgap:deploy`: the release
@@ -6833,9 +6934,9 @@ the example, `scripts/airgap/limits.schema.json` for an editor, the chart's sche
 | `splunk.max_rows` | 200 | 50 to 1000 | Rows of one Splunk result that the agent keeps. | The answer says that rows were left out. | The Splunk gateway takes at most 1000 rows. A search that counts gives a better answer than more rows. | backend.max_rows and limits.max_rows of the Splunk gateway file; splunk.max_result_bytes. | rag-agent |
 | `splunk.max_templates` | 12 | 1 to 200 | Search templates of the Splunk gateway file that may be offered to the agent. | The Splunk gateway refuses its file and does not start. | Every planning call names every offered template: those that fit the question best in whole, the others shortened. With many similar templates the model chooses the wrong one more often. The highest value is not measured. | LLM_MAX_MODEL_LEN. | rag-agent and rag-splunk-gateway |
 | `tracing.sample_ratio` | 1 | 0 to 1, can only be lowered | Part of the requests of which a trace is stored; 1 is all, 0 none. | A question whose trace you look for was not stored. | 1 is all of them. Lower it only when the volume of OpenObserve fills; logs and metrics stay complete. | openobserve.storage_size and OPENOBSERVE_RETENTION_DAYS. | rag-agent and rag-splunk-gateway and rag-gitlab-gateway and rag-mcp-ftp and the next ingest Job |
-| `zos.max_listing_lines` | 10000 | 1000 to 50000 | Lines the z/OS bridge reads of one library's directory, one for each member. | The model is told that the bridge stopped reading after this many lines, so the newest members may be missing. The answer says that only part of the list was used. | 50000 lines are about 4 MB in the bridge. The list must still arrive within the time of one z/OS call. The highest value is not measured. | ZOWE_MCP_TIMEOUT_S. | rag-mcp-ftp |
-| `zos.max_log_scan_bytes` | 16777216 | 1048576 to 67108864 | Bytes of one job log that the z/OS bridge reads through to find its end. | Of a longer log only the start is shown, and the answer says so. | The bridge reads for a part of ZOWE_MCP_TIMEOUT_S (8 seconds at its default), so on most lines a higher value alone changes nothing. Every byte is read from z/OS each time. | `ZOWE_MCP_TIMEOUT_S`: the bridge reads for a part of that time. | rag-mcp-ftp |
-| `zos.max_read_bytes` | 262144 | 65536 to 950000 | Bytes of one z/OS member, data set or job log that is read. | The answer says that only part of the text was read; the rest cannot be asked for. | The agent takes at most 1000000 bytes with the frame around the text. Without a large model window a higher value changes nothing. | reads.window_share. | rag-agent and rag-mcp-ftp |
+| `zos.max_listing_lines` | 10000 | 1000 to 50000 | Lines the z/OS bridge reads of one library's directory, one for each member, or of one data set list, one for each name. | The model is told that the bridge stopped reading after this many lines, so members or names may be missing. The answer says that only part of the list was used. | 50000 lines are about 4 MB in the bridge. The list must still arrive within the time of one z/OS call. The highest value is not measured. | ZOWE_MCP_TIMEOUT_S. | rag-mcp-ftp |
+| `zos.max_log_scan_bytes` | 16777216 | 1048576 to 67108864 | Bytes of one job log that the z/OS bridge reads through to find its end, and of one data set that dataset_lines looks through. | Of a longer log only the start is shown; of a longer data set the lines after that are not looked at. The answer says so. | The bridge reads for a part of ZOWE_MCP_TIMEOUT_S (8 seconds at its default), so on most lines a higher value alone changes nothing. Every byte is read from z/OS each time. | `ZOWE_MCP_TIMEOUT_S`: the bridge reads for a part of that time. | rag-mcp-ftp |
+| `zos.max_read_bytes` | 262144 | 65536 to 950000 | Bytes of one z/OS member, data set or job log that is read. | The answer says that only part of the text was read; the rest can be asked for only with dataset_lines. | The agent takes at most 1000000 bytes with the frame around the text. Without a large model window a higher value changes nothing. | reads.window_share. | rag-agent and rag-mcp-ftp |
 | `zos.max_refused_names` | 12 | 1 to 12, can only be lowered | Names that z/OS may refuse for all users together in 15 minutes, where the security product decides what may be read. | "too many names were refused": z/OS reads stop for up to 15 minutes, for everybody. | It protects the shared z/OS user from being suspended, so it can only be lowered. Keep it below the number of violations at which your security product acts. | zos.max_refused_names_per_person must not be higher. | rag-mcp-ftp |
 | `zos.max_refused_names_per_person` | 4 | 1 to 4, can only be lowered | The same for one user. | "too many names were refused", for that user only. | It protects the shared z/OS user from being suspended, so it can only be lowered. | zos.max_refused_names. | rag-mcp-ftp |
 
@@ -6970,7 +7071,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `images.enabled` | `CHAT_IMAGES_ENABLED` | true, false | false |
 | `images.token_reserve` | `LLM_IMAGE_TOKEN_RESERVE` | 256 to 65536 | 6144 |
 | `max_concurrent` | `LLM_MAX_CONCURRENT` | 1 to 1000 | unset leaves only the total |
-| `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore | unset gives the model every tool the site allows |
+| `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines | unset gives the model every tool the site allows |
 | `modes` | `LLM_MODES` | list of research, coding | unset gives the model every mode the site has on |
 | `temperature` | `LLM_TEMPERATURE` | 0 to 2 | 0.2 |
 | `planning.research_excerpts` | `RESEARCH_PLAN_MAX_EXCERPTS` | 1 to 64 | 16 |
@@ -7036,7 +7137,7 @@ a value outside its range with a fixed message that does not show the value. Cha
 | `SITE_EVAL_ROWS` | int 48..400 | 200 | rows per comparison; a change closes the open comparison |
 | `SITE_EVAL_CONCURRENCY` | int 1..4 | 1 | answers in flight at once, never more than the stop allows; question generation stays one call at a time; above `REQUEST_MAX_CONCURRENT` (when that is set) validate refuses it |
 | `SITE_EVAL_STOP_AFTER_FAILURES` | int 1..10 | 3 | failed calls in a row (generator calls and answers, every step) that end the night as `endpoint_pressure`; no more are started |
-| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); an arm may set depth, chunks per manual and per page, selection, `ANSWER_SELECT_CANDIDATES`, `ANSWER_SELECT_IDENTIFIERS_ENABLED`, `ANSWER_SELECT_BY_NEED_ENABLED` and `ANSWER_SELECT_TIMEOUT_S` (whole seconds), neighbour expansion, the reading window (`ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET`), `READ_WHOLE_ENABLED`, the efforts and thinking reserves, rerank, `RERANK_CANDIDATES`, `RERANK_IDENTIFIERS_ENABLED`, `RETRIEVE_IDENTIFIER_FILL_ENABLED`, `RETRIEVE_HEADING_ENTRIES_ENABLED`, research mode, its limits and `RESEARCH_SELECT_ENABLED` (the list is `ARM_KEYS`; what shows each in the rows, and when an arm closes as not applicable: [eval](eval.md#scheduled-evaluation-at-a-site)); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/rosetta/eval/site_arms.py`), so it cannot act as shell text when `airgap.env` is sourced, bare or quoted: it sets this key and nothing else. `airgap.env` is still a shell file the operator owns: a space followed by another `KEY=value` on the arms line itself (a second assignment typed after the value) is an assignment of its own, as on any line of a shell file, and a broken line elsewhere in it (an unclosed quote, `eval`) is outside what any one key can guard. Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/rosetta/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL` (the reranker's URL, model and key may be set while serving keeps `RERANK_ENABLED` off: [rerank depth arms](eval.md#rerank-depth-arms)), a research-mode key (a limit, or `RESEARCH_SELECT_ENABLED`, which acts on research turns only) while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
+| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); an arm may set depth, chunks per manual and per page, selection, `ANSWER_SELECT_CANDIDATES`, `ANSWER_SELECT_IDENTIFIERS_ENABLED`, `ANSWER_SELECT_BY_NEED_ENABLED`, `ANSWER_SELECT_EXCERPT_CHARS` and `ANSWER_SELECT_TIMEOUT_S` (whole seconds), `ANSWER_EXCERPT_NUMBERS_ENABLED`, neighbour expansion, `ANSWER_NEAR_TOKENS`, the reading window (`ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET`), `READ_WHOLE_ENABLED`, the efforts and thinking reserves, rerank, `RERANK_CANDIDATES`, `RERANK_IDENTIFIERS_ENABLED`, `RETRIEVE_IDENTIFIER_FILL_ENABLED`, `RETRIEVE_HEADING_ENTRIES_ENABLED`, research mode, its limits and `RESEARCH_SELECT_ENABLED` (the list is `ARM_KEYS`; what shows each in the rows, and when an arm closes as not applicable: [eval](eval.md#scheduled-evaluation-at-a-site)); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/rosetta/eval/site_arms.py`), so it needs no quotes. Write it without a blank: `airgap.env` is data and nothing in it is run ([settings file](#settings-file)). Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/rosetta/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL` (the reranker's URL, model and key may be set while serving keeps `RERANK_ENABLED` off: [rerank depth arms](eval.md#rerank-depth-arms)), a research-mode key (a limit, or `RESEARCH_SELECT_ENABLED`, which acts on research turns only) while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
 
 **The pod.** One CronJob (`concurrencyPolicy: Forbid`) whose Job runs
 `python -m rosetta.eval.site_night --root /lab` in the agent image, container

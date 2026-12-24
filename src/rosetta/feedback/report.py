@@ -188,12 +188,17 @@ def _settings_group(label: str, answers: list[dict[str, Any]],
                 [_above_zero(t, "cites_rejected_unmapped") for t in tele]),
             "citation_fragment_rejected": _outcome(
                 [_above_zero(t, "cites_rejected_fragment") for t in tele]),
-            # The record holds a null time when the rerank step did not run.
-            "reranked": _outcome([_number(t["rerank_ms"]) is not None if "rerank_ms" in t else None
-                                  for t in tele]),
-            # Only where a search had no question vector: other reports keep their shape.
-            **({"word_search_only": _outcome([bool(t.get("word_search_only")) for t in tele])}
-               if any(t.get("word_search_only") for t in tele) else {}),
+            # The record holds a null time when the rerank step did not run, and says when it failed.
+            "reranked": _outcome([_number(t["rerank_ms"]) is not None and not t.get("rerank_failed")
+                                  if "rerank_ms" in t else None for t in tele]),
+            # Only where a search had no question vector or its reranker failed: other reports keep
+            # their shape.
+            **{key: _outcome([bool(t.get(key)) for t in tele])
+               for key in ("word_search_only", "rerank_failed") if any(t.get(key) for t in tele)},
+            # Of the answers whose question named an identifier that was looked up.
+            **({"not_filed": _outcome([_above_zero(t, "not_filed") for t in tele]),
+                "not_filed_lookup_failed": _outcome([_above_zero(t, "not_filed_failed") for t in tele])}
+               if any("not_filed" in t for t in tele) else {}),
         },
         "numeric": {key: _quantiles([v for t in tele if (v := _number(t.get(key))) is not None],
                                     GROUP_LOW_N) for key in _GROUP_NUMERIC_KEYS},

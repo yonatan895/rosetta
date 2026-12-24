@@ -1,8 +1,8 @@
 """In-pod OpenObserve checks for the kind-observability lane (ADR-0006).
 
-Runs inside the agent pod (`kubectl exec -i deploy/rag-agent -- python3 - CANARY...`) so
-it uses the credential the chart already gave the agent (OTEL_EXPORTER_OTLP_HEADERS);
-CI never reads the Secret. Prints counts and states only: never a canary value, a
+Runs inside an agent pod (`kubectl exec -i deploy/rag-agent -- python3 - "POD_IP POD_IP" CANARY...`,
+the addresses of all agent pods as one argument) so it uses the credential the chart already gave
+the agent (OTEL_EXPORTER_OTLP_HEADERS); CI never reads the Secret. Prints counts and states only: never a canary value, a
 credential, or stored content. Exit 0 only when every check passed.
 """
 from __future__ import annotations
@@ -19,8 +19,9 @@ import httpx2
 BASE = 'http://openobserve:5080'
 AGENT = 'http://localhost:8080'
 HEADER = urllib.parse.unquote(os.environ['OTEL_EXPORTER_OTLP_HEADERS']).split('Authorization=', 1)[1]
-CANARIES = sys.argv[1:]
-assert CANARIES, 'canary strings are required'
+PODS = {f'{address}:8080' for address in sys.argv[1].split()}
+CANARIES = sys.argv[2:]
+assert PODS and CANARIES, 'pod addresses and canary strings are required'
 client = httpx2.Client(base_url=BASE, headers={'Authorization': HEADER}, timeout=60)
 failures: list[str] = []
 
@@ -63,9 +64,19 @@ wait_for('trace_arrival', lambda: search(
     f"SELECT trace_id FROM \"default\" WHERE trace_id = '{trace_id}' AND operation_name = 'v1.search'",
     1).json().get('hits'))
 
-wait_for('metric_arrival', lambda: client.get(
-    '/api/default/prometheus/api/v1/query', params={'query': 'rag_requests_total'}
-).json().get('data', {}).get('result'))
+scraped: set[str] = set()  # the instances whose request counter OpenObserve holds, as last read
+
+
+def read_scraped() -> set[str]:
+    answer = client.get('/api/default/prometheus/api/v1/query', params={'query': 'rag_requests_total'}).json()
+    scraped.clear()
+    scraped.update(series['metric']['service_instance_id'] for series in answer['data']['result'])
+    return scraped
+
+
+wait_for('metric_arrival', read_scraped)
+wait_for('metric_arrival_every_pod', lambda: read_scraped() == PODS)
+print(f'agent pods: running={len(PODS)} scraped={len(scraped & PODS)} other_instances={len(scraped - PODS)}')
 
 time.sleep(10)  # let the batch exporters flush the canary traffic
 scanned = hits = unreadable = 0

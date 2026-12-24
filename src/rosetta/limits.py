@@ -428,8 +428,8 @@ LIMITS: tuple[Limit, ...] = (
         "zos.max_listing_lines", 10000, 1000, 50000,
         {"zosBridge": "MCP_FTP_LISTING_MAX_LINES"},
         ("src/rosetta/mcp/directory.py:LISTING_MAX_LINES",),
-        "Lines the z/OS bridge reads of one library's directory, one for each member.",
-        ("The model is told that the bridge stopped reading after this many lines, so the newest members may be missing. "
+        "Lines the z/OS bridge reads of one library's directory, one for each member, or of one data set list, one for each name.",
+        ("The model is told that the bridge stopped reading after this many lines, so members or names may be missing. "
          "The answer says that only part of the list was used."),
         "50000 lines are about 4 MB in the bridge. The list must still arrive within the time of one z/OS call.",
         "ZOWE_MCP_TIMEOUT_S.",
@@ -439,8 +439,10 @@ LIMITS: tuple[Limit, ...] = (
         "zos.max_log_scan_bytes", 16777216, 1048576, 67108864,
         {"zosBridge": "MCP_FTP_SPOOL_STREAM_MAX_BYTES"},
         ("src/rosetta/mcp/bridge.py:FTPConfig.spool_stream_max_bytes",),
-        "Bytes of one job log that the z/OS bridge reads through to find its end.",
-        "Of a longer log only the start is shown, and the answer says so.",
+        ("Bytes of one job log that the z/OS bridge reads through to find its end, and of one data set that "
+         "dataset_lines looks through."),
+        ("Of a longer log only the start is shown; of a longer data set the lines after that are not looked at. "
+         "The answer says so."),
         ("The bridge reads for a part of ZOWE_MCP_TIMEOUT_S (8 seconds at its default), so on most lines a higher "
          "value alone changes nothing. Every byte is read from z/OS each time."),
         needs=_ZOS,
@@ -453,7 +455,7 @@ LIMITS: tuple[Limit, ...] = (
         ("src/rosetta/config.py:Settings.zowe_mcp_max_bytes",
          "src/rosetta/mcp/bridge.py:FTPConfig.max_bytes",),
         "Bytes of one z/OS member, data set or job log that is read.",
-        "The answer says that only part of the text was read; the rest cannot be asked for.",
+        "The answer says that only part of the text was read; the rest can be asked for only with dataset_lines.",
         ("The agent takes at most 1000000 bytes with the frame around the text. Without a large model window a "
          "higher value changes nothing."),
         "reads.window_share.",

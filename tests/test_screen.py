@@ -265,7 +265,8 @@ def _screen_chain(trees: dict[Path, ast.Module]) -> dict[str, set[int]]:
         grew = False
         for fn in defs:
             position = _settings_position(fn)
-            if position is None or position in chain.get(fn.name, set()):
+            # The sync wrapper of async_search shares its name with every pattern's search.
+            if fn.name == "search" or position is None or position in chain.get(fn.name, set()):
                 continue
             if {_called(n) for n in ast.walk(fn) if isinstance(n, ast.Call)} & chain.keys():
                 chain.setdefault(fn.name, set()).add(position)
@@ -296,7 +297,7 @@ def test_every_source_call_of_the_screen_passes_the_callers_settings() -> None:
     src = Path(__file__).resolve().parents[1] / "src" / "rosetta"
     trees = {path: ast.parse(path.read_text(encoding="utf-8")) for path in sorted(src.rglob("*.py"))}
     chain = _screen_chain(trees)
-    assert {"screen_query", "split_query", "bypass_reason",
+    assert {"screen_query", "split_query", "bypass_reason", "async_search",
             "classify_live_need", "docs_question_target"} <= chain.keys()
     missing = [
         f"{path.relative_to(src)}:{node.lineno} {_called(node)}"

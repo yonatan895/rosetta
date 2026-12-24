@@ -21,15 +21,18 @@ from typing import Any, Self
 from rosetta.mcp.backend import (
     ByteRead,
     DatasetAttributes,
+    DatasetListing,
     JobDetail,
     JobListing,
     JobRecord,
     MemberListing,
     SourceNotFound,
     SpoolReadResult,
+    StreamEnd,
 )
 from rosetta.mcp.bridge import FTPConfig
-from rosetta.zos_names import same_batch_job
+from rosetta.mcp.directory import parse_dataset_listing
+from rosetta.zos_names import matches_dataset_pattern, same_batch_job
 
 _CHUNK = 8192
 
@@ -106,7 +109,9 @@ class MockFTPSession:
     def transfercmd(self, cmd: str, rest: Any = None) -> _MockDataConn:
         # No retrbinary: it would switch a real server to TYPE I.
         self.commands.append(cmd)
-        _, _, arg = cmd.partition(" ")
+        verb, _, arg = cmd.partition(" ")
+        if verb == "LIST":
+            return _MockDataConn("".join(f"{line}\r\n" for line in self._dataset_names(arg.strip("'"))).encode())
         return _MockDataConn(self._read_bytes(arg.strip()))
 
     def voidresp(self) -> str:
@@ -151,6 +156,15 @@ class MockFTPSession:
     def _meta(self, name: str) -> dict[str, Any]:
         path = self._datasets() / name / "_meta.json"
         return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+    def _dataset_names(self, pattern: str) -> list[str]:
+        """The data set list: one header, then the entry row of each name the pattern fits."""
+        held = self._datasets()
+        names = sorted(p.name for p in held.iterdir() if matches_dataset_pattern(pattern, p.name)) if held.is_dir() else []
+        entries = [self._mvs_listing(f"'{name}'") for name in names]
+        if not entries:
+            raise _ftp_perm("550 No data sets found.")
+        return [entries[0][0], *(entry[1] for entry in entries)]
 
     def _mvs_listing(self, arg: str) -> list[str]:
         """DIR forms: ``'NAME'`` lists the data set's entry; ``'LIB(PFX*)'`` its member
@@ -314,6 +328,10 @@ class MockDirectory:
             raise SourceNotFound("no such data set")
         return self._datasets[name]
 
+    def list_datasets(self, pattern: str) -> DatasetListing:
+        self.calls.append(("list_datasets", pattern))
+        return parse_dataset_listing([])
+
 
 class MockZosBackend:
     """In-memory typed ``ZosBackend`` without FTP wire emulation (test-only).
@@ -328,6 +346,7 @@ class MockZosBackend:
         datasets: dict[str, bytes | str] | None = None,
         attributes: dict[str, DatasetAttributes] | None = None,
         listings: dict[str, MemberListing] | None = None,
+        dataset_lists: dict[str, DatasetListing] | None = None,
         uss_files: dict[str, bytes | str] | None = None,
         jobs: Sequence[JobRecord] = (),
         job_details: dict[str, JobDetail] | None = None,
@@ -339,6 +358,7 @@ class MockZosBackend:
         self._datasets = dict(datasets or {})
         self._attributes = dict(attributes or {})
         self._listings = dict(listings or {})
+        self._dataset_lists = dict(dataset_lists or {})
         self._uss_files = dict(uss_files or {})
         self._jobs = tuple(jobs)
         self._job_details = dict(job_details or {})
@@ -370,6 +390,13 @@ class MockZosBackend:
         if library not in self._listings:
             raise SourceNotFound("no such library")
         return self._listings[library]
+
+    def list_datasets(self, pattern: str) -> DatasetListing:
+        self.calls.append(("list_datasets", pattern))
+        self._maybe_raise("list_datasets")
+        if pattern not in self._dataset_lists:
+            raise SourceNotFound("no such data set")
+        return self._dataset_lists[pattern]
 
     def read_dataset(
         self, dataset: str, member: str | None, *, max_bytes: int
@@ -435,6 +462,30 @@ class MockZosBackend:
             if not on_chunk(raw[pos : pos + self._chunk_size]):
                 return SpoolReadResult(complete=False)
         return SpoolReadResult(complete=True)
+
+    def stream_dataset(
+        self,
+        dataset: str,
+        member: str | None,
+        on_chunk: Callable[[bytes], bool],
+        *,
+        deadline: float,
+        timeout_s: float = 15.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> StreamEnd:
+        del timeout_s
+        self.calls.append(("stream_dataset", dataset, member))
+        self._maybe_raise("stream_dataset")
+        key = f"{dataset}({member})" if member else dataset
+        if key not in self._datasets:
+            raise SourceNotFound("no such data set or member")
+        raw = self._to_bytes(self._datasets[key])
+        for pos in range(0, len(raw), self._chunk_size):
+            if clock() >= deadline:
+                return "deadline"
+            if not on_chunk(raw[pos : pos + self._chunk_size]):
+                return "stopped"
+        return "complete"
 
     def close(self) -> None:
         self.calls.append(("close",))

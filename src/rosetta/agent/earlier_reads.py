@@ -91,7 +91,24 @@ _ZOS_LISTING: Final = re.compile(
     rf"(?: {re.escape(live_state.LISTING_UNREAD)})?",
     re.ASCII,
 )
-_ZOS_FAILED: Final = re.compile(rf"z/OS read of (?P<target>[^ ]+) not used{_WHEN}, {_FAILED}", re.ASCII)
+_ZOS_DATASETS: Final = re.compile(
+    rf"{_ZOS_MARK} (?P<target>[^ ]+): data set list read from z/OS{_WHEN}, outcome: "
+    r"(?:(?P<outcome>truncated) \(names shown: [0-9]+; more may exist(?:, not permitted and left out: [0-9]+)?\)\. "
+    r"Only part of the list was used\."
+    r"|(?P<whole>complete) \(names: [0-9]+(?:, not permitted and left out: [0-9]+)?\)\.)"
+    rf"(?: {re.escape(live_state.DATASETS_UNREAD)})?",
+    re.ASCII,
+)
+_ZOS_LINES: Final = re.compile(
+    rf"{_ZOS_MARK} (?P<target>[^ ]+): lines (?:"
+    rf"searched in z/OS{_WHEN}, outcome: (?:(?P<whole>complete) \(lines looked through: (?:[0-9]+ to [0-9]+|none), lines found: [0-9]+\)\."
+    r"|(?P<outcome>truncated) \(lines looked through: (?:[0-9]+ to [0-9]+|none), lines found: [0-9]+, shown: [0-9]+\)\. "
+    r"(?:Only part was looked through or shown|Other lines may hold it and not be found)\.)"
+    rf"|read from z/OS{_WHEN.replace('?P<at>', '?P<read_at>')}, outcome: (?:(?P<read_whole>complete) \(lines: (?:[0-9]+ to [0-9]+|none)\)\."
+    r"|(?P<read_part>truncated) \(lines: (?:[0-9]+ to [0-9]+|none)\)\. Only part of the data set was read\.))",
+    re.ASCII,
+)
+_ZOS_FAILED: Final = re.compile(rf"z/OS read of (?P<lines>lines of )?(?P<target>[^ ]+) not used{_WHEN}, {_FAILED}", re.ASCII)
 _DOCS_MANUALS_ONLY: Final = " This answer uses the manuals only."
 
 _SPLUNK_WINDOW: Final = r"the last day|the last [1-9][0-9]{0,2} days|the window from [^ ]+ to [^ ]+"
@@ -158,7 +175,8 @@ def _failed_ok(match: re.Match[str], table: Mapping[str, tuple[str, str]]) -> bo
 
 
 def _zos_tool(target: str) -> str | None:
-    """dataset_read for one exact name, member_list for a canonical listing target, else None."""
+    """dataset_read for one exact name, member_list for a canonical listing target, dataset_list for
+    a pattern, else None."""
     if not (target.isascii() and target.isprintable()):
         return None
     if live_state.exact_dataset_name(target):
@@ -168,7 +186,15 @@ def _zos_tool(target: str) -> str | None:
         prefix = rest[:-2] or None
         if live_state.listing_target(library, prefix) == target:
             return live_state.ZosListing.tool
-    return None
+    named = live_state.list_target(live_state.ZosDatasetList.tool, {"pattern": target})
+    return live_state.ZosDatasetList.tool if named else None
+
+
+def _zos_named(name: str) -> tuple[str | None, str]:
+    """The tool and target of a ledger line's name, no tool for one that no writer writes so."""
+    target = live_state.ledger_target(name)
+    tool = _zos_tool(target)
+    return (tool if tool is not None and live_state.ledger_name(tool, target) == name else None), target
 
 
 def _cut_matches(match: re.Match[str]) -> bool:
@@ -251,23 +277,32 @@ def parse_line(
     Nothing is trimmed or repaired."""
     if len(line) > MAX_LINE_CHARS:
         return None
-    for pattern, listing in ((_ZOS_READ, False), (_ZOS_LISTING, True)):
+    for pattern, kind in ((_ZOS_READ, live_state.ZosObservation), (_ZOS_LISTING, live_state.ZosListing),
+                          (_ZOS_DATASETS, live_state.ZosDatasetList)):
         match = pattern.fullmatch(line)
         if match is not None:
-            target = match.group("target")
-            tool = _zos_tool(target)
+            tool, target = _zos_named(match.group("target"))
             outcome = match.group("outcome") or match.group("whole")
-            if tool != (live_state.ZosListing.tool if listing else live_state.ZosObservation.tool):
+            if tool is None or tool != kind.tool:
                 return None
-            if not listing and not _cut_matches(match):
+            if pattern is _ZOS_READ and not _cut_matches(match):
                 return None
             return _shown(EarlierRead("zos", tool, target, outcome, match.group("at")))
+    match = _ZOS_LINES.fullmatch(line)
+    if match is not None:
+        if not live_state.exact_dataset_name(match.group("target")):
+            return None
+        outcome = next(filter(None, match.group("whole", "outcome", "read_whole", "read_part")))
+        return _shown(EarlierRead("zos", live_state.ZosLines.tool, match.group("target"), outcome,
+                                  match.group("at") or match.group("read_at")))
     match = _ZOS_FAILED.fullmatch(line)
     if match is not None:
-        tool = _zos_tool(match.group("target"))
+        tool, target = _zos_named(match.group("target"))
+        if match.group("lines"):
+            tool = live_state.ZosLines.tool if tool == live_state.ZosObservation.tool else None
         if tool is None or not _failed_ok(match, live_state._OUTCOMES):
             return None
-        return _shown(EarlierRead("zos", tool, match.group("target"), match.group("outcome"), match.group("at")))
+        return _shown(EarlierRead("zos", tool, target, match.group("outcome"), match.group("at")))
     match = _SPLUNK_READ.fullmatch(line)
     if match is not None:
         if not _splunk_ok(match.group("target"), match.group("window"), match.group("lag"),

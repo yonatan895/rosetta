@@ -27,23 +27,30 @@ import time
 import uuid
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 
 import httpx
+import httpx2
 import pytest
 import yaml
 from scripts.airgap import config_tool, model_config, models_file, tunables
 from scripts.airgap.operator_keys import OPERATOR_KEYS_BY_NAME
 
+from rosetta import zos_lines
 from rosetta.agent import app as agent_app
 from rosetta.agent import (
     caller_key,
+    earlier_reads,
     evidence,
     gitlab_tool,
+    investigation,
+    investigation_log,
+    investigation_report,
     live_state,
     prompt_frames,
     splunk_explore,
     splunk_tool,
+    turn_record,
     user_groups,
     zowe_mcp,
 )
@@ -56,7 +63,7 @@ from rosetta.gateways import smf as gw_smf
 from rosetta.gateways import splunk as gw_splunk
 from rosetta.gateways import splunk_file
 from rosetta.mcp import __main__ as mcp_main
-from rosetta.mcp import bridge, knowledge
+from rosetta.mcp import backend, bridge, dataset_lines, knowledge
 from tests.helpers_agent_local import write_certificate
 from tests.helpers_helm import (
     CHART,
@@ -238,20 +245,90 @@ def test_agent_and_zos_bridge_default_caps_timeouts_and_vocabularies_link(monkey
     assert agent_timeout_s == model_config.ZOS_AGENT_TIMEOUT_DEFAULT_S
 
     assert zowe_mcp.ALLOWLIST == bridge.CLOSED_TOOLS
-    bridge_codes = {
-        bridge.NOT_FOUND,
-        bridge.DENIED,
-        bridge.LOGON_FAILED,
-        bridge.TLS_ERROR,
-        bridge.JES_UNAVAILABLE,
-        bridge.TIMEOUT,
-        bridge.UPSTREAM_ERROR,
-        bridge.INVALID_PARAMS,
-        bridge.NOT_CONFIGURED,
-        bridge.NOT_TEXT,
-        bridge.NOT_ONLINE,
-    }
-    assert bridge_codes <= set(zowe_mcp._BRIDGE_ERROR_MAP)
+
+
+_ZOS_TARGETS = {
+    "dataset_read": "QQ1.A.PARMLIB(PROG00)", "member_list": "QQ1.A.PARMLIB(*)", "dataset_list": "QQ1.*.PARM*",
+    "job_status": "JOB00123", "jes_spool_read": "JOB00123(JESMSGLG)",
+    "dataset_lines": 'QQ1.A.PARMLIB(PROG00) {"find":["AB"]}'}
+
+
+def _held_of(tool: str, result: dict[str, Any]) -> live_state.ZosObservation:
+    """What the agent holds of one bridge result, through its real client and the tool's own reader."""
+    reply = httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": result})
+    client = zowe_mcp.HttpZoweMCP(_ZOS_SETTINGS, httpx2.Client(transport=httpx2.MockTransport(lambda _request: reply)))
+    target, common = _ZOS_TARGETS[tool], {"step": 1}
+    if issubclass(live_state._KINDS[tool], live_state.ZosRows):
+        return live_state.list_named(
+            _ZOS_SETTINGS, client, "r", tool, target, "a" * 64, max_rows=50, max_chars=4000, **common)
+    if tool == "dataset_read":
+        return live_state.read_named_dataset(_ZOS_SETTINGS, client, "r", target, "a" * 64, **common)
+    if tool == "dataset_lines":
+        return live_state.read_named_lines(_ZOS_SETTINGS, client, "r", tool, target, "a" * 64, **common)
+    return live_state.read_named_job(_ZOS_SETTINGS, client, "r", tool, target, "a" * 64, **common)
+
+
+_ZOS_SETTINGS = Settings(_env_file=None, embed_mode="hash", allow_hash_mode=True, zowe_mcp_enabled=True,
+                         zowe_mcp_base_url="http://bridge.example:8080")
+
+
+def _not_whole_everywhere(seen: live_state.ZosObservation) -> None:
+    """Every reader of an observation takes this one, and none takes it for the whole."""
+    assert seen.shortfall() is not None
+    assert seen.fields()["code"] == seen.code and seen.prompt_block(1000)[0]
+    stated = earlier_reads.parse_line(seen.ledger_line())
+    assert (stated is None if isinstance(seen, live_state.ZosJobStatus) else  # a job is never listed as an earlier read
+            stated is not None and (stated.tool, stated.target, stated.outcome) == (seen.tool, seen.target, seen.outcome))
+    state = investigation.Investigation("q")
+    state.add_read(investigation.Planned(seen.tool, seen.target), seen)
+    assert "Not checked:\n- " in investigation_report.report_text(state, state.finding('{"cause": "Z"}'), None, "", {})
+    assert seen.outcome in investigation_log.read_end(seen)
+    assert turn_record.observation_outcome(seen) in ("ok", "empty", "refused", "timeout", "unavailable")
+
+
+def test_every_cut_and_failure_word_of_the_bridge_is_known_to_every_reader_of_a_zos_result() -> None:
+    """A word that the bridge sends and one reader does not know ends the user's turn or passes a part
+    for the whole. The words are the bridge's own types, outside which mypy lets it send none."""
+    assert set(_ZOS_TARGETS) == set(live_state._KINDS)
+    rows = (backend.DatasetRow("QQ1.A.PARMLIB", backend.UNKNOWN_ENTRY),)
+    config = bridge.FTPConfig(host="mf.example.com", user="READER", password="s", library_allowlist=("QQ1.A.PARMLIB",))
+    for shown in (0, 1):
+        lists = {
+            "member_list": bridge._render_member_list(backend.MemberListing(
+                "names", (backend.MemberRow("PROG00"),)[:shown], shown, 0, False), "QQ1.A.PARMLIB", None, 4096),
+            "dataset_list": bridge._render_dataset_list(
+                backend.DatasetListing(rows[:shown], shown, 0, None), config, _ZOS_TARGETS["dataset_list"])}
+        assert set(lists) == {tool for tool, kind in live_state._KINDS.items() if issubclass(kind, live_state.ZosRows)}
+        for word in get_args(backend.CutWord.__value__):
+            for tool, result in lists.items():
+                counts = {**result["structuredContent"], "truncated": True, "truncation": word}
+                seen = _held_of(tool, {**result, "structuredContent": counts})
+                assert isinstance(seen, live_state.ZosRows)
+                assert (seen.outcome, seen.code, seen.shown_rows()) == ("truncated", word, shown)
+                _not_whole_everywhere(seen)
+        for word in get_args(backend.StopWord.__value__):
+            stopped = backend.DatasetListing(rows[:shown], shown, 0, word)
+            result = bridge._render_dataset_list(stopped, config, _ZOS_TARGETS["dataset_list"])
+            assert result["structuredContent"]["truncation"] == word
+    wanted = zos_lines.lines_wanted(["AB"], None)
+    assert wanted is not None
+    for stop in get_args(dataset_lines.Stop.__value__):
+        scan = dataset_lines.LineScan(wanted, "latin-1", ceiling=4096, room=4096)
+        scan.feed(b"AB\r\n")
+        scan.finish(complete=True)
+        scan.stop = stop
+        result = dataset_lines.render(scan, wanted, "QQ1.A.PARMLIB(PROG00)", 4096)
+        word = result["structuredContent"]["truncation"]
+        assert word in get_args(backend.CutWord.__value__)
+        for sent in (word, *get_args(backend.CutWord.__value__)):
+            seen = _held_of("dataset_lines", {**result, "structuredContent": {**result["structuredContent"], "truncation": sent}})
+            assert (seen.outcome, seen.code, seen.target) == ("truncated", sent, "QQ1.A.PARMLIB(PROG00)")
+            _not_whole_everywhere(seen)
+    for word in get_args(bridge.ErrorCode.__value__):
+        for tool in _ZOS_TARGETS:
+            seen = _held_of(tool, bridge._tool_error(word, "fixed words"))
+            assert not seen.has_content and seen.code == zowe_mcp._BRIDGE_ERROR_MAP[word][0]
+            _not_whole_everywhere(seen)
 
 
 def test_zos_framed_spool_tail_survives_agent_head_cap_iff_agent_cap_at_least_bridge_cap() -> None:

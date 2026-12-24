@@ -101,6 +101,37 @@ http://openobserve:5080/api/default
 {{- if $enabled -}}true{{- end -}}
 {{- end -}}
 
+{{/* The collector's configuration; its pod carries the checksum, since the collector reads it only at start.
+Every agent pod is a target of its own: one DNS answer of Service rag-agent-pods holds them all, so the
+collector needs no right on the Kubernetes API. */}}
+{{- define "rosetta.otelcolConfig" -}}
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: rag-agent
+          scrape_interval: 15s
+          metrics_path: /metrics
+          dns_sd_configs:
+            - names: [rag-agent-pods]
+              type: A
+              port: 8080
+              refresh_interval: 15s
+exporters:
+  otlp_http:
+    endpoint: http://openobserve:5080/api/default
+    headers:
+      Authorization: "${env:O2_AUTH}"
+service:
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    metrics:
+      receivers: [prometheus]
+      exporters: [otlp_http]
+{{- end -}}
+
 {{- define "rosetta.serviceMonitorEnabled" -}}
 {{- $enabled := .Values.metrics.enabled -}}
 {{- if kindIs "bool" .Values.metrics.serviceMonitor.enabled -}}
@@ -724,8 +755,8 @@ operator said so, never through an empty list, and never beside a list of the sa
 {{- fail "zosRead.enabledTools must name at least one approved tool (ADR-0012 D7)" -}}
 {{- end -}}
 {{- range $tools -}}
-{{- if not (has . (list "dataset_read" "job_status" "jes_spool_read" "member_list")) -}}
-{{- fail "zosRead.enabledTools must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7) and member_list (ADR-0012 D2 as amended)" -}}
+{{- if not (has . (list "dataset_read" "job_status" "jes_spool_read" "member_list" "dataset_list" "dataset_lines")) -}}
+{{- fail "zosRead.enabledTools must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7), member_list, dataset_list and dataset_lines (ADR-0012 D2 as amended)" -}}
 {{- end -}}
 {{- end -}}
 {{- if and (or (has "job_status" $tools) (has "jes_spool_read" $tools)) (not $z.jesJobnamePrefixes) (not $z.jesOwnerPrefixes) (not (has "jobs" $open)) -}}
@@ -779,7 +810,7 @@ entry's own key otherwise.
 {{- define "rosetta.toolResearchEnabled" -}}
 {{- $t := .Values.toolResearch | default dict -}}
 {{- $tools := $t.tools | default list -}}
-{{- $catalogue := list "dataset_read" "manuals_search" "splunk_search" "read_file" "read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" -}}
+{{- $catalogue := list "dataset_read" "manuals_search" "splunk_search" "read_file" "read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" "dataset_list" "dataset_lines" -}}
 {{- range $tools -}}
 {{- if not (has (toString .) $catalogue) -}}
 {{- fail (printf "toolResearch.tools must be a subset of %s (ADR-0017 D3); tool names are not shown. Remove the name (TOOL_RESEARCH_TOOLS in airgap.env)" (join ", " $catalogue)) -}}
@@ -791,7 +822,7 @@ entry's own key otherwise.
 {{- /* $bridged is the catalogue's z/OS names (a test pins it to the agent's table); a tool added to
      the catalogue with a bridge source adds its name there. Each guard below is the source's, so
      it holds for every one of them. */ -}}
-{{- $bridged := list "dataset_read" "member_list" "job_status" "jes_spool_read" -}}
+{{- $bridged := list "dataset_read" "member_list" "job_status" "jes_spool_read" "dataset_list" "dataset_lines" -}}
 {{- $zosListed := list -}}
 {{- range $tools -}}
 {{- if has (toString .) $bridged -}}
@@ -799,7 +830,7 @@ entry's own key otherwise.
 {{- end -}}
 {{- end -}}
 {{- if and $zosListed (not (include "rosetta.zosReadEnabled" .)) -}}
-{{- fail "toolResearch.tools names dataset_read, member_list, job_status or jes_spool_read without zosRead.enabled=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or remove dataset_read, member_list, job_status and jes_spool_read from TOOL_RESEARCH_TOOLS" -}}
+{{- fail "toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without zosRead.enabled=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or remove dataset_read, member_list, dataset_list, dataset_lines, job_status and jes_spool_read from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- /* The agent offers the operator's whole list when the bridge registers every z/OS tool on it,
      else nothing (D3, answer_tools.start_catalogue), and with nothing to offer it refuses every
@@ -807,7 +838,7 @@ entry's own key otherwise.
 {{- $registered := (.Values.zosRead | default dict).enabledTools | default list -}}
 {{- range $zosListed -}}
 {{- if not (has . $registered) -}}
-{{- fail "toolResearch.tools names dataset_read, member_list, job_status or jes_spool_read that zosRead.enabledTools does not name: the agent offers the whole list only when the bridge registers every z/OS tool on it, else no tool, and refuses every tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to zosRead.enabledTools (ZOS_READ_ENABLED_TOOLS in airgap.env), or remove it from TOOL_RESEARCH_TOOLS" -}}
+{{- fail "toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read that zosRead.enabledTools does not name: the agent offers the whole list only when the bridge registers every z/OS tool on it, else no tool, and refuses every tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to zosRead.enabledTools (ZOS_READ_ENABLED_TOOLS in airgap.env), or remove it from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- end -}}
 {{- if and $t.enabled $tools -}}
@@ -951,7 +982,7 @@ gateway's own guard requires (rosetta.toolGroups). Renders nothing.
 {{- $own := float64 (dig "agent" "TOOL_RESEARCH_DEADLINE_S" 0 (.Values.tunables | default dict)) -}}
 {{- $operation := ternary $own (float64 (.Values.requestDeadlineSeconds | default 0)) (gt $own 0.0) -}}
 {{- if not (and (eq ($s.pacedCheck | toString) "true") (gt $operation 300.0)) -}}
-{{- fail "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered before the paced check and an approved operation deadline (D10 step 5). It needs toolResearch.splunk.pacedCheck=true (TOOL_RESEARCH_SPLUNK_PACED_CHECK, the operator's record that the paced check passed) and an operation deadline above 300 s and below route.timeoutSeconds: set route.timeoutSeconds (ROUTE_TIMEOUT_S) to 302 or more and tunables.agent.TOOL_RESEARCH_DEADLINE_S above 300 and below it, or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
+{{- fail "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds: a Splunk search needs an answer that may take longer than 300 s (D10 step 5). It needs toolResearch.splunk.pacedCheck=true (LONG_ANSWER_CHECK_PASSED, set once sh scripts/airgap/long_answer_check.sh has passed) and an operation deadline above 300 s and below route.timeoutSeconds: set route.timeoutSeconds (ROUTE_TIMEOUT_S) to 302 or more and tunables.agent.TOOL_RESEARCH_DEADLINE_S above 300 and below it, or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- end -}}
 
@@ -966,7 +997,7 @@ mapper holds the same bounds (tunables.py, route_timeout).
 {{- $own := float64 (dig "agent" "TOOL_RESEARCH_DEADLINE_S" 0 (.Values.tunables | default dict)) -}}
 {{- if ne (((.Values.toolResearch | default dict).splunk | default dict).pacedCheck | toString) "true" -}}
 {{- if gt $own 299.0 -}}
-{{- fail "tunables.agent.TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 299 without toolResearch.splunk.pacedCheck=true: ADR-0017 D6's interim bound, which TOOL_RESEARCH_SPLUNK_PACED_CHECK=true (the operator's record that the paced check passed) lifts to below route.timeoutSeconds" -}}
+{{- fail "tunables.agent.TOOL_RESEARCH_DEADLINE_S must be a number from 1 to 299 without toolResearch.splunk.pacedCheck=true: ADR-0017 D6's interim bound, which LONG_ANSWER_CHECK_PASSED=true (once sh scripts/airgap/long_answer_check.sh has passed) lifts to below route.timeoutSeconds" -}}
 {{- end -}}
 {{- else -}}
 {{- $operation := ternary $own (float64 (.Values.requestDeadlineSeconds | default 0)) (gt $own 0.0) -}}

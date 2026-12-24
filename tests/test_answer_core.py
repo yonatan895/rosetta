@@ -2054,6 +2054,9 @@ def test_derived_retrieval_query_is_prose_plus_identifiers_and_bounded():
     # Hex words are message-id shaped by accident: a dump line adds no ids.
     hexdump = "\n".join(f"FFFF{i:03d}A EEEE{i:03d}B 0000{i:04X}" for i in range(400))
     assert derive_retrieval_query(f"{_PASTE_HEAD}\n{hexdump}", settings) == _PASTE_HEAD
+    # A long number with its type letter is kept; a member's or job's shape is not taken for one.
+    numbered = derive_retrieval_query(f"{message}\n12.00.01 JOB00001  +QQZAB1234I REGION ZQXREG02 STARTED", settings)
+    assert "QQZAB1234I" in numbered.split() and "JOB00001" not in numbered
     # A record number the prose holds is not added again.
     assert derive_retrieval_query(f"I looked at the SMF30 record of the job before asking.\n{message}", settings).count("SMF30") == 1
     # Prose-free pastes still search something bounded: identifiers, else the head.
@@ -2063,6 +2066,23 @@ def test_derived_retrieval_query_is_prose_plus_identifiers_and_bounded():
     blob = "7f3a " * 1000
     head = derive_retrieval_query(blob, settings)
     assert 0 < len(head) <= settings.query_max_chars and blob.startswith(head)
+
+
+@pytest.mark.parametrize(("sentences", "kept"), [(1, 9), (60, 1)], ids=["twelve places", "little room beside the sentences"])
+def test_numbers_that_set_no_filter_take_only_what_a_derived_query_has_left(sentences, kept):
+    from rosetta.agent.user_message import derive_retrieval_query
+    from rosetta.retrieve.filters import parse_query
+
+    settings = _settings()
+    log = [f"12.00.{n:02} JOB01234  +QQZAB{1000 + n}I REGION START STEP {n} OF THE LIST ENDED AS PLANNED" for n in range(14)]
+    ask = [f"Why did my region end this morning after step {n:02} of the start?" for n in range(sentences)]
+    message = "\n".join([*ask, *log * 3, "12.40.02 JOB01234  ZZQ104E ABEND S0C4 IN PROGRAM PAYROLL, SEE ZZQPRM07"])
+    without = derive_retrieval_query(re.sub(r"QQZAB\d+I", "", message) + " " * settings.query_max_chars, settings)
+    derived = derive_retrieval_query(message, settings)
+    assert derived.startswith(without) and len(derived) <= settings.query_max_chars
+    parsed = parse_query(derived)
+    assert (parsed.message_ids, parsed.system_codes, parsed.members) == (["ZZQ104E"], ["0C4"], ["ZZQPRM07"])
+    assert derived[len(without):].split() == [f"QQZAB{1000 + n}I" for n in range(kept)]
 
 
 def test_derived_retrieval_query_respects_the_embed_input_bound():

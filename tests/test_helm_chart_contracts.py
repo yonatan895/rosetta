@@ -2976,7 +2976,7 @@ def test_collector_contract():
         ("ConfigMap", "otelcol-config"),
         ("NetworkPolicy", "otelcol-egress"),
     }
-    # Stateless and unexposed: no Service, no PVC beyond the existing claims.
+    # Stateless and unexposed: no Service of its own, no PVC beyond the existing claims.
     assert ("Service", "otelcol") not in docs
     assert "otelcol" not in "".join(k[1] for k in docs if k[0] == "PersistentVolumeClaim")
     dep = docs["Deployment", "otelcol"]
@@ -2995,7 +2995,18 @@ def test_collector_contract():
     cfg = yaml.safe_load(cfg_text)
     (job,) = cfg["receivers"]["prometheus"]["config"]["scrape_configs"]
     assert job["metrics_path"] == "/metrics"
-    assert job["static_configs"] == [{"targets": ["rag-agent:8080"]}]
+    # Every agent pod is a target: a name lookup in a headless Service, no right on the Kubernetes API.
+    (lookup,) = job["dns_sd_configs"]
+    assert "static_configs" not in job and not [k for k in job if k.startswith("kubernetes")]
+    assert (lookup["names"], lookup["type"], lookup["port"]) == (["rag-agent-pods"], "A", 8080)
+    pods = docs["Service", "rag-agent-pods"]
+    assert pods["spec"]["clusterIP"] == "None" and pods["spec"]["publishNotReadyAddresses"] is True
+    assert pods["spec"]["selector"] == docs["Deployment", "rag-agent"]["spec"]["selector"]["matchLabels"]
+    # The agent's ServiceMonitor must not find it, or the platform scrapes every pod twice.
+    assert pods["metadata"]["labels"]["app"] != "rag-agent" and ("Service", "rag-agent-pods") not in off
+    # The collector reads its configuration only at start: another text must replace the pod.
+    assert dep["spec"]["template"]["metadata"]["annotations"] == {
+        "checksum/config": hashlib.sha256(cfg_text.rstrip("\n").encode()).hexdigest()}
     exp = cfg["exporters"]["otlp_http"]
     assert exp["endpoint"] == "http://openobserve:5080/api/default"
     assert exp["headers"] == {"Authorization": "${env:O2_AUTH}"}
@@ -4714,11 +4725,11 @@ TOOLS_OWUI_ENV = "RAG_TOOL_RESEARCH"
 TOOLS_NEEDS_MODE = ("toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10)")
 TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore (ADR-0017 D3); tool names are not shown")
-TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read, member_list, job_status or jes_spool_read without "
+                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines (ADR-0017 D3); tool names are not shown")
+TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without "
                    "zosRead.enabled=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
 TOOLS_NOT_REGISTERED = (
-    "toolResearch.tools names dataset_read, member_list, job_status or jes_spool_read that zosRead.enabledTools "
+    "toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read that zosRead.enabledTools "
     "does not name: the agent "
     "offers the whole list only when the bridge registers every z/OS tool on it, else no tool, and refuses every "
     "tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to zosRead.enabledTools "
@@ -5036,7 +5047,7 @@ def test_tool_research_chart_catalogue_is_the_agents():
 _METRICS_ON = {"metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}}
 _SOURCE_RENDER_DECISIONS: dict[str, tuple[tuple[tuple[object, str], ...], object]] = {
     "zos": (((lambda tool: _tools_alone_values({"tools": [tool]}),
-              "toolResearch.tools names dataset_read, member_list, job_status or jes_spool_read without zosRead"),), None),
+              "toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without zosRead"),), None),
     "manuals": ((), None),
     "splunk": (((lambda tool: _tools_alone_values({"tools": [tool]}),
                  "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true"),
@@ -5097,7 +5108,7 @@ def test_a_second_tool_of_a_source_the_chart_guards_by_name_fails_naming_the_cha
     chart = tmp_path / "rosetta"
     shutil.copytree(owui_chart, chart)
     helpers = chart / "templates" / "_helpers.tpl"
-    listed = '"read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" -}}'
+    listed = '"read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" "dataset_list" "dataset_lines" -}}'
     before = helpers.read_text(encoding="utf-8")
     helpers.write_text(before.replace(listed, listed.replace(" -}}", ' "splunk_stub" -}}'), 1), encoding="utf-8")
     assert helpers.read_text(encoding="utf-8") != before
@@ -5114,10 +5125,10 @@ SPLUNK_SMF30 = {"index": "app_test", "sourcetype": "st:a", "retention_days": 30,
                 "procstep": "F3", "program": "F4", "completion": "F5", "abend": "F6", "subtype": "F7"}
 SPLUNK_AGENT_REF = {"secretKeyRef": {"name": "rag-tools-splunk", "key": "agent-secret"}}
 SPLUNK_TOOL_D6 = (
-    "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered "
-    "before the paced check and an approved operation deadline (D10 step 5). It needs "
-    "toolResearch.splunk.pacedCheck=true (TOOL_RESEARCH_SPLUNK_PACED_CHECK, the operator's record that the paced "
-    "check passed) and an operation deadline above 300 s and below route.timeoutSeconds: set "
+    "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds: a Splunk search needs an "
+    "answer that may take longer than 300 s (D10 step 5). It needs "
+    "toolResearch.splunk.pacedCheck=true (LONG_ANSWER_CHECK_PASSED, set once sh "
+    "scripts/airgap/long_answer_check.sh has passed) and an operation deadline above 300 s and below route.timeoutSeconds: set "
     "route.timeoutSeconds (ROUTE_TIMEOUT_S) to 302 or more and tunables.agent.TOOL_RESEARCH_DEADLINE_S above 300 "
     "and below it, or remove splunk_search from TOOL_RESEARCH_TOOLS")
 SPLUNK_TOOL_GATEWAY_OFF = (

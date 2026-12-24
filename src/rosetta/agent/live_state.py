@@ -33,13 +33,16 @@ from rosetta.agent.source_result import (
     SourceResult,
     screened,
     stated,
+    stated_cut,
 )
 from rosetta.agent.source_result import utc_now as _utc_now
 from rosetta.agent.zowe_mcp import ZoweMCPError
 from rosetta.ports import ZoweMCP
 from rosetta.retrieve.screen import screen_query
 from rosetta.tracing import bind_module_tracer
-from rosetta.zos_names import BATCH_JOB_ID, MVS_DSN_MAX, MVS_NAME_RE, MVS_QUALIFIER
+from rosetta.zos_lines import TOOL as LINES_TOOL
+from rosetta.zos_lines import data_set_of, lines_arguments, lines_target, lines_wanted
+from rosetta.zos_names import BATCH_JOB_ID, MVS_DSN_MAX, MVS_NAME_RE, MVS_QUALIFIER, dataset_pattern
 
 if TYPE_CHECKING:
     from rosetta.config import Settings
@@ -131,6 +134,9 @@ _OUTCOMES: dict[str, OutcomeText] = {
                                    "the same name is not tried again for 10 minutes")),
     "names_held": ("denied", ("too many names were refused, so no new name is tried; "
                               "try again in 15 minutes")),
+    # Only of a search inside a data set, before anything is sent (mcp/dataset_lines.py).
+    "not_in_code_page": ("denied", ("a text to look for has characters that the bridge's code page does not hold, "
+                                    "so nothing was looked through")),
     "not_text": ("denied", "the data set is not text, so it was not read"),
     "not_online": ("unavailable", "the data set is not on disk, so it was not read or recalled"),
     "dry_run": ("dry_run", "dry-run mode plans the read without making it"),
@@ -198,6 +204,8 @@ class LiveResult:
     acquired_at: str | None = None
     # A read's source stated that it returned only part of what was asked (a job log's first and last lines).
     held_back: bool = False
+    # What the last call's source stated beside its text, unchecked.
+    facts: Mapping[str, Any] = field(default_factory=dict)
 
 
 def _truncate(text: str, max_bytes: int) -> tuple[str, bool]:
@@ -349,7 +357,7 @@ def entry_tag(gate: EntryGate, settings: Settings, headers: Iterable[tuple[bytes
     return tags[0].decode("ascii")
 
 
-def _plan_target(args: dict[str, str]) -> str:
+def _plan_target(args: dict[str, Any]) -> str:
     """The target a planned call is audited by: a job read named by its DD, or a job status asked
     by name and owner, by its canonical target (`job_target`'s form); every other call as before."""
     if args.get("ddname"):
@@ -359,12 +367,12 @@ def _plan_target(args: dict[str, str]) -> str:
     return args.get("dataset") or args.get("path") or args.get("job_id") or ""
 
 
-def _plan_targets(plan: list[tuple[str, dict[str, str]]]) -> tuple[str, ...]:
+def _plan_targets(plan: list[tuple[str, dict[str, Any]]]) -> tuple[str, ...]:
     return tuple(_plan_target(args) for _, args in plan)
 
 
 def _call_bridge(
-    settings: Settings, zowe_mcp: ZoweMCP, name: str, args: dict[str, str], audit_tag: str | None,
+    settings: Settings, zowe_mcp: ZoweMCP, name: str, args: dict[str, Any], audit_tag: str | None,
     timeout_s: float | None,
 ) -> dict[str, Any]:
     """The one place that calls the bridge. While the bridge has no list of names of its own it is
@@ -382,7 +390,7 @@ def fetch_live(
     query: str,
     route: str,
     *,
-    plan: list[tuple[str, dict[str, str]]] | None = None,
+    plan: list[tuple[str, dict[str, Any]]] | None = None,
     audit_tag: str | None = None,
     step: int | None = None,
     source: str | None = None,
@@ -423,6 +431,7 @@ def fetch_live(
     texts: list[str] = []
     used: list[str] = []
     truncated_any = held_back = False
+    stated_facts: Mapping[str, Any] = {}
     notes: list[str] = []
     degraded: str | None = None
     max_bytes = settings.zowe_mcp_max_bytes
@@ -453,7 +462,8 @@ def fetch_live(
                 break
             used.append(name)
             facts = result.get("structuredContent")
-            held_back = held_back or (isinstance(facts, dict) and bool(facts.get("truncated")))
+            stated_facts = facts if isinstance(facts, dict) else {}
+            held_back = held_back or bool(stated_facts.get("truncated"))
             for item in result.get("content", []):
                 if isinstance(item, dict) and isinstance(item.get("text"), str):
                     cut, was_cut = _truncate(item["text"], max_bytes)
@@ -482,6 +492,7 @@ def fetch_live(
         targets=targets,
         acquired_at=_utc_now(),
         held_back=held_back,
+        facts=stated_facts,
     )
 
 
@@ -511,6 +522,17 @@ def _source_end(body: str) -> int:
     return len(kept) - len(suffix) if kept.endswith(suffix) else end
 
 
+def ledger_name(tool: str, target: str) -> str:
+    """A target as a ledger line writes it. A pattern stands as code: a chat shows a pair of `*` as
+    emphasis and drops them."""
+    return f"`{target}`" if tool == ZosDatasetList.tool and "*" in target else target
+
+
+def ledger_target(name: str) -> str:
+    """The target that a ledger line names as `name` (`ledger_name`)."""
+    return name[1:-1] if len(name) > 2 and name[0] == name[-1] == "`" else name
+
+
 @dataclass(frozen=True, slots=True)
 class ZosObservation(SourceResult):
     """One Docs-turn dataset read (ADR-0003, ADR-0012): target, `acquired_at`,
@@ -519,6 +541,7 @@ class ZosObservation(SourceResult):
     # The source and tool a tool-research ledger names it by (ADR-0017 D4).
     source: ClassVar[str] = "zos"
     tool: ClassVar[str] = "dataset_read"
+    _ASKED_WORDS: ClassVar[str] = ""  # stands before the target in the line of a call that brought no text
     _FRAME: ClassVar[str] = ZOS
     _CUT_LINE: ClassVar[str] = ZOS_PROMPT_CUT_MARKER
     _TEXTS: ClassVar[Mapping[str, OutcomeText]] = _OUTCOMES
@@ -567,7 +590,8 @@ class ZosObservation(SourceResult):
                 f"outcome: {outcome}.{cut}"
             )
         return (
-            f"z/OS read of {self.target} not used{self._when}, outcome: {outcome} ({self.code}): "
+            f"z/OS read of {self._ASKED_WORDS}{ledger_name(self.tool, self.target)} not used{self._when}, "
+            f"outcome: {outcome} ({self.code}): "
             f"{self.failure}."
         )
 
@@ -587,11 +611,63 @@ _LISTING_ROW_RE = re.compile(
 LISTING_NOT_SHOWN_LINE = "Members not shown: {n}. A longer prefix narrows the list."
 # Ends a listing's ledger line when the bridge could not read some rows of the directory.
 LISTING_UNREAD = "Some directory lines could not be read, so members may be missing."
-_LISTING_TRUNCATIONS = frozenset({"byte_cap", "line_cap"})
+# The data set list (ADR-0012 D2 and ADR-0017 D3 as amended 2026-12-24), the bridge's rows and words.
+_DATASET_ROW_RE = re.compile(
+    rf"{MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+  (?:library, |sequential, )?(?:on disk|not on disk|not confirmed on disk)")
+DATASETS_NOT_SHOWN_LINE = "Names not shown: {n}. A narrower pattern shortens the list."
+DATASETS_UNREAD = "Some lines of the list could not be read, so names may be missing."
 
 
 @dataclass(frozen=True, slots=True)
-class ZosListing(ZosObservation):
+class ZosRows(ZosObservation):
+    """A list the bridge wrote as one row for each name, between fixed lines of its own: what the two
+    kinds of list have in common. `members` is the number of names the list matched."""
+
+    _ROW_RE: ClassVar[re.Pattern[str]]
+    _NOT_SHOWN_LINE: ClassVar[str]
+
+    members: int = 0
+    # The bridge could not read some lines of the list.
+    held_back: bool = False
+
+    def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
+        return ZosObservation.shortfall(self, omitted_chars) or ("held_back" if self.held_back else None)
+
+    def _fitted(self, budget_tokens: int, escape: Callable[[str], str]) -> str:
+        """Cut only when a row goes: without its closing lines alone the listing would read
+        `truncated`, "more exist", with every name shown."""
+        kept = ZosObservation._fitted(self, budget_tokens, escape)
+        return kept if self.shown_rows(len(self.body) - len(kept)) < self.shown_rows() else self.body
+
+    def shown_rows(self, omitted_chars: int = 0) -> int:
+        """The rows of the text that reached a prompt: all of them, or those before the
+        cut of `omitted_chars`."""
+        kept = self.body[: len(self.body) - omitted_chars] if omitted_chars > 0 else self.body
+        return sum(1 for line in kept.split("\n") if self._ROW_RE.fullmatch(line))
+
+    @property
+    def records(self) -> range:
+        # The rows stand together after the bridge's head line (`listing_from_result`).
+        lines = self.body.split("\n")
+        first = next((n for n, line in enumerate(lines, 1) if self._ROW_RE.fullmatch(line)), 1)
+        return range(first, first + self.shown_rows())
+
+    def own_line(self, number: int, line: str, start: int) -> bool:
+        return self._ROW_RE.fullmatch(line) is not None
+
+    def brought_text(self, omitted_chars: int = 0) -> bool:
+        """A listing's own text is its rows: every other line is the bridge's or the
+        agent's (a fixed line, a count, a cap line), so a listing that matched no name, or
+        whose rows were cut away before the prompt, brought none."""
+        return self.has_content and self.shown_rows(omitted_chars) > 0
+
+    def fields(self, omitted_chars: int = 0) -> dict[str, Any]:
+        """The response's `observations` entry: a read's, and the rows it showed."""
+        return {**ZosObservation.fields(self, omitted_chars), "rows": self.shown_rows(omitted_chars)}
+
+
+@dataclass(frozen=True, slots=True)
+class ZosListing(ZosRows):
     """One member listing of a tool-research turn: its target is the library and the optional
     prefix as the bridge frames them (`LIB(PFX*)`, `LIB(*)` without one), its body the rows
     the bridge wrote, cut by the agent at a row end (`listing_from_result`), with the number
@@ -600,11 +676,10 @@ class ZosListing(ZosObservation):
     checks against its own lists like any other name."""
 
     tool: ClassVar[str] = "member_list"
+    _ROW_RE: ClassVar[re.Pattern[str]] = _LISTING_ROW_RE
+    _NOT_SHOWN_LINE: ClassVar[str] = LISTING_NOT_SHOWN_LINE
 
-    members: int = 0
     dated: int = 0
-    # The bridge could not read some rows of the directory.
-    held_back: bool = False
     # Every member the bridge named, also those the agent cut, and whether these are all that the
     # listing matched: what agent/follow.py asks a listing for. Shown nowhere.
     named: frozenset[str] = field(default=frozenset(), repr=False, compare=False)
@@ -620,37 +695,6 @@ class ZosListing(ZosObservation):
         return replace(self, outcome="truncated", code="row_cap", body=body,
                        byte_count=len(body.encode("utf-8", errors="replace")))
 
-    def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
-        return ZosObservation.shortfall(self, omitted_chars) or ("held_back" if self.held_back else None)
-
-    def _fitted(self, budget_tokens: int, escape: Callable[[str], str]) -> str:
-        """Cut only when a member row goes: without its closing lines alone the listing would read
-        `truncated`, "more exist", with every member shown."""
-        kept = ZosObservation._fitted(self, budget_tokens, escape)
-        return kept if self.shown_rows(len(self.body) - len(kept)) < self.shown_rows() else self.body
-
-    def shown_rows(self, omitted_chars: int = 0) -> int:
-        """The member rows of the text that reached a prompt: all of them, or those before the
-        cut of `omitted_chars`."""
-        kept = self.body[: len(self.body) - omitted_chars] if omitted_chars > 0 else self.body
-        return sum(1 for line in kept.split("\n") if _LISTING_ROW_RE.fullmatch(line))
-
-    @property
-    def records(self) -> range:
-        # The rows stand together after the bridge's head line (`listing_from_result`).
-        lines = self.body.split("\n")
-        first = next((n for n, line in enumerate(lines, 1) if _LISTING_ROW_RE.fullmatch(line)), 1)
-        return range(first, first + self.shown_rows())
-
-    def own_line(self, number: int, line: str, start: int) -> bool:
-        return _LISTING_ROW_RE.fullmatch(line) is not None
-
-    def brought_text(self, omitted_chars: int = 0) -> bool:
-        """A listing's own text is its member rows: every other line is the bridge's or the
-        agent's (a fixed line, a count, a cap line), so a listing that matched no member, or
-        whose rows were cut away before the prompt, brought none."""
-        return self.has_content and self.shown_rows(omitted_chars) > 0
-
     def ledger_line(self, omitted_chars: int = 0) -> str:
         """The fixed line stating this listing: the observation citation with its counts when
         its text reached the prompt, else a read's fixed outcome text without the marker."""
@@ -663,9 +707,35 @@ class ZosListing(ZosObservation):
                     f"Only part of the list was used.{unread}")
         return f"{head}complete (members: {self.members}, with a changed date: {self.dated}).{unread}"
 
-    def fields(self, omitted_chars: int = 0) -> dict[str, Any]:
-        """The response's `observations` entry: a read's, and the member rows it showed."""
-        return {**ZosObservation.fields(self, omitted_chars), "rows": self.shown_rows(omitted_chars)}
+
+@dataclass(frozen=True, slots=True)
+class ZosDatasetList(ZosRows):
+    """One data set list of a tool-research turn: its target is the pattern, its body the names the
+    bridge wrote. A later read or listing of one is an ordinary call, which the bridge checks like any
+    other name."""
+
+    tool: ClassVar[str] = "dataset_list"
+    _ROW_RE: ClassVar[re.Pattern[str]] = _DATASET_ROW_RE
+    _NOT_SHOWN_LINE: ClassVar[str] = DATASETS_NOT_SHOWN_LINE
+
+    # Matching names the bridge's own lists do not permit; the bridge gives their number only.
+    not_permitted: int = 0
+
+    def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
+        return ZosRows.shortfall(self, omitted_chars) or ("held_back" if self.not_permitted else None)
+
+    def ledger_line(self, omitted_chars: int = 0) -> str:
+        """The fixed line stating this list with its counts when its text reached the prompt, else a
+        read's fixed outcome text without the marker."""
+        if not self.has_content:
+            return ZosObservation.ledger_line(self, omitted_chars)
+        head = f"{ZOS_OBSERVATION_MARKER} {ledger_name(self.tool, self.target)}: data set list read from z/OS{self._when}, outcome: "
+        hidden = f", not permitted and left out: {self.not_permitted}" if self.not_permitted else ""
+        unread = f" {DATASETS_UNREAD}" if self.held_back else ""
+        if self.final_outcome(omitted_chars) == "truncated":
+            return (f"{head}truncated (names shown: {self.shown_rows(omitted_chars)}; more may exist{hidden}). "
+                    f"Only part of the list was used.{unread}")
+        return f"{head}complete (names: {self.members}{hidden}).{unread}"
 
 
 def _failed[Z: ZosObservation](kind: type[Z], target: str, code: str, acquired_at: str | None = None) -> Z:
@@ -752,16 +822,36 @@ def exact_dataset_name(name: str) -> bool:
 _MEMBER_PREFIX_RE = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
 
 
+def member_prefix(prefix: object) -> str | None:
+    """The prefix a member pattern states: `PROG*` is PROG and `*` is none. None when it is no prefix."""
+    if prefix is None or prefix == "*":
+        return ""
+    text = prefix.removesuffix("*") if isinstance(prefix, str) else ""
+    return text if _MEMBER_PREFIX_RE.fullmatch(text) else None
+
+
 def listing_target(library: object, prefix: object = None) -> str | None:
     """The canonical target of a permitted member listing, `LIB(PFX*)` (`LIB(*)` without a
     prefix), else None: `library` one exact library name of the ADR-0012 D2 grammar with no
-    member, `prefix` absent (None) or 1 to 8 upper-case member characters. Nothing is trimmed,
-    unquoted or case-folded; the bridge checks the library against its own list again."""
+    member, `prefix` absent (None) or 1 to 8 upper-case member characters, also written as the
+    pattern it is (`member_prefix`). Nothing else is trimmed, unquoted or case-folded; the bridge
+    checks the library against its own list again."""
     if not isinstance(library, str) or "(" in library or not exact_dataset_name(library):
         return None
-    if prefix is not None and (not isinstance(prefix, str) or _MEMBER_PREFIX_RE.fullmatch(prefix) is None):
+    first = member_prefix(prefix)
+    return None if first is None else f"{library}({first}*)"
+
+
+def list_target(tool: str, args: Mapping[str, Any]) -> str | None:
+    """The canonical target of a permitted list, else None: `listing_target`'s for `member_list`, and
+    for `dataset_list` the pattern itself (`zos_names.dataset_pattern`), upper case as written."""
+    if tool == "member_list":
+        known = {"library"} <= set(args) <= {"library", "prefix"} and args.get("prefix", "*") is not None
+        return listing_target(args["library"], args.get("prefix")) if known else None
+    pattern = args.get("pattern")
+    if set(args) != {"pattern"} or not isinstance(pattern, str):
         return None
-    return f"{library}({prefix or ''}*)"
+    return pattern if dataset_pattern(pattern) == pattern else None
 
 
 def listing_arguments(target: str) -> dict[str, str]:
@@ -772,12 +862,17 @@ def listing_arguments(target: str) -> dict[str, str]:
     return {"library": library, **({"prefix": prefix} if prefix else {})}
 
 
+def list_arguments(tool: str, target: str) -> dict[str, str]:
+    """The bridge arguments of a canonical list target (`list_target`'s inverse)."""
+    return {"pattern": target} if tool == "dataset_list" else listing_arguments(target)
+
+
 def listing_from_result(
     target: str, result: dict[str, Any], acquired_at: str | None, *, max_bytes: int,
-    max_rows: int, max_chars: int,
-) -> ZosListing:
+    max_rows: int, max_chars: int, kind: type[ZosListing | ZosDatasetList] = ZosListing,
+) -> ZosListing | ZosDatasetList:
     """The observation of one listing answer, its text never longer than `max_chars` and its
-    rows never more than `max_rows`: the bridge's head line, the newest rows that fit, cut at
+    rows never more than `max_rows`: the bridge's head line, the first rows that fit, cut at
     a row end, and the bridge's other fixed lines, with one line stating how many members are
     not shown (`truncated`, `row_cap`, when the agent cut; the bridge's own code when it
     did). The counts are the bridge's when they are whole numbers that agree with the rows, else
@@ -787,13 +882,14 @@ def listing_from_result(
     capped, capped_cut = _truncate("\n".join(texts), max_bytes)
     body = screened(_unframe(capped)[0])
     lines = body.rstrip("\n").split("\n") if body.strip() else []
-    rows = [line for line in lines if _LISTING_ROW_RE.fullmatch(line)]
-    first = next((n for n, line in enumerate(lines) if _LISTING_ROW_RE.fullmatch(line)), len(lines))
+    row_re, not_shown_line = kind._ROW_RE, kind._NOT_SHOWN_LINE
+    rows = [line for line in lines if row_re.fullmatch(line)]
+    first = next((n for n, line in enumerate(lines) if row_re.fullmatch(line)), len(lines))
     head = lines[:first]
-    tail = [line for line in lines[first:] if not _LISTING_ROW_RE.fullmatch(line)]
+    tail = [line for line in lines[first:] if not row_re.fullmatch(line)]
     not_shown_at = next((n for n, line in enumerate(tail)
-                         if line.startswith(LISTING_NOT_SHOWN_LINE.partition("{")[0])), 0)
-    tail = [line for line in tail if not line.startswith(LISTING_NOT_SHOWN_LINE.partition("{")[0])]
+                         if line.startswith(not_shown_line.partition("{")[0])), 0)
+    tail = [line for line in tail if not line.startswith(not_shown_line.partition("{")[0])]
     counts = result.get("structuredContent")
     counts = counts if isinstance(counts, dict) else {}
 
@@ -801,18 +897,17 @@ def listing_from_result(
         value = counts.get(key)
         return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
-    members, dated = whole("members"), whole("with_changed")
+    datasets = kind is ZosDatasetList
+    members, dated = whole("names" if datasets else "members"), 0 if datasets else whole("with_changed")
     if members is None or dated is None or members < len(rows) or dated > members:
         members = len(rows)
         dated = sum(1 for row in rows if " changed " in row)
     word = counts.get("truncation")
-    bridge_cut = word if isinstance(word, str) and word in _LISTING_TRUNCATIONS else None
-    if bridge_cut is None and (word or counts.get("truncated")):
-        bridge_cut = "byte_cap"  # a cut in the words of another release is a cut
+    bridge_cut = stated_cut(word) if word or counts.get("truncated") else None
 
     def text(keep: int) -> str:
         left = members - keep
-        shown_tail = [*tail[:not_shown_at], LISTING_NOT_SHOWN_LINE.format(n=left),
+        shown_tail = [*tail[:not_shown_at], not_shown_line.format(n=left),
                       *tail[not_shown_at:]] if left > 0 else tail
         return "\n".join([*head, *rows[:keep], *shown_tail])
 
@@ -825,19 +920,25 @@ def listing_from_result(
     agent_cut = keep < len(rows)
     cut = agent_cut or bridge_cut is not None or capped_cut or members > keep
     code = "row_cap" if agent_cut else (bridge_cut or ("byte_cap" if cut else None))
+    outcome: Outcome = "truncated" if cut else "complete"
+    byte_count = len(kept.encode("utf-8", errors="replace"))
+    if datasets:
+        return ZosDatasetList(
+            target=target, outcome=outcome, code=code, acquired_at=acquired_at, body=kept, byte_count=byte_count,
+            members=members, held_back=bool(whole("left_out")), not_permitted=whole("not_permitted") or 0)
     return ZosListing(
-        target=target, outcome="truncated" if cut else "complete", code=code,
-        acquired_at=acquired_at, body=kept, byte_count=len(kept.encode("utf-8", errors="replace")),
+        target=target, outcome=outcome, code=code, acquired_at=acquired_at, body=kept, byte_count=byte_count,
         members=members, dated=dated, held_back=bool(whole("left_out")),
         named=frozenset(row.split(" ", 1)[0] for row in rows),
         named_all=not (bridge_cut or capped_cut or whole("left_out") or members > len(rows)),
     )
 
 
-def list_named_library(
+def list_named(
     settings: Settings,
     zowe_mcp: ZoweMCP | None,
     request_id: str,
+    tool: str,
     target: str,
     audit_tag: str,
     *,
@@ -845,20 +946,21 @@ def list_named_library(
     max_rows: int,
     max_chars: int,
     timeout_s: float | None = None,
-) -> ZosListing:
-    """One audited member_list call of a model-named library (ADR-0017 D3 as proposed): one
+) -> ZosListing | ZosDatasetList:
+    """One audited member_list or dataset_list call of a model-named target (ADR-0017 D3 as amended): one
     z/OS call of the turn, logged as a read is (tool, target, bytes, outcome, step, tag; never a
     row). A target outside the grammar is refused here too, with no call."""
-    if listing_target(*listing_arguments(target).values()) != target:
+    kind: type[ZosListing | ZosDatasetList] = ZosDatasetList if tool == "dataset_list" else ZosListing
+    if list_target(tool, list_arguments(tool, target)) != target:
         _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag,
                step=step, source="zos")
-        return _failed(ZosListing, "the named target", "invalid_request")
-    tools, targets = ["member_list"], (target,)
+        return _failed(kind, "the named target", "invalid_request")
+    tools, targets = [tool], (target,)
     if settings.zowe_mcp_dry_run or zowe_mcp is None:
         code = "dry_run" if settings.zowe_mcp_dry_run else "not_configured"
         _audit(request_id, "live", tools, 0, code, targets=targets, audit_tag=audit_tag,
                step=step, source="zos")
-        return _failed(ZosListing, target, code)
+        return _failed(kind, target, code)
     degraded: str | None = None
     result: dict[str, Any] = {}
     with tracer.start_as_current_span(
@@ -867,18 +969,18 @@ def list_named_library(
         t0 = time.monotonic()
         try:
             result = _call_bridge(
-                settings, zowe_mcp, "member_list", listing_arguments(target), audit_tag, timeout_s)
+                settings, zowe_mcp, tool, list_arguments(tool, target), audit_tag, timeout_s)
         except ZoweMCPError as exc:
             degraded = exc.code
         except Exception:  # noqa: BLE001 — degrade, never raise (ADR-0003 fallback)
             degraded = "upstream_error"
         if degraded is not None:
             log.warning(json.dumps(
-                {"request_id": request_id, "action": "live_fetch_error", "tool": "member_list"}))
+                {"request_id": request_id, "action": "live_fetch_error", "tool": tool}))
         texts = [item["text"] for item in result.get("content", [])
                  if isinstance(item, dict) and isinstance(item.get("text"), str)]
         byte_count = sum(len(text.encode("utf-8", errors="replace")) for text in texts)
-        span.set_attributes({"zowe.tools": "" if degraded else "member_list", "zowe.bytes_out": byte_count,
+        span.set_attributes({"zowe.tools": "" if degraded else tool, "zowe.bytes_out": byte_count,
                              "zowe.elapsed_ms": int((time.monotonic() - t0) * 1000)})
         if degraded is not None:
             span.set_attribute("zowe.degraded", degraded)
@@ -886,9 +988,9 @@ def list_named_library(
     _audit(request_id, "live", [] if degraded else tools, byte_count, degraded, targets=targets,
            audit_tag=audit_tag, step=step, source="zos")
     if degraded is not None:
-        return _failed(ZosListing, target, degraded, acquired)
+        return _failed(kind, target, degraded, acquired)
     return listing_from_result(target, result, acquired, max_bytes=settings.zowe_mcp_max_bytes,
-                               max_rows=max_rows, max_chars=max_chars)
+                               max_rows=max_rows, max_chars=max_chars, kind=kind)
 
 
 def read_named_dataset(
@@ -948,6 +1050,8 @@ def observe_docs_question(
     )
     return _observation(target, result)
 
+# The two list tools: a list of names, read later one by one as any other name.
+LIST_TOOLS: tuple[str, ...] = ("member_list", "dataset_list")
 # The job tools of tool research (ADR-0017 D3; proposed amendment of 2026-12-20): a job's status
 # by its exact id, or by its exact name and owner, and one of the job's two log files by the job's
 # id and the file's DD name. The bridge's grammars (mcp/bridge.py) are applied unchanged, with no
@@ -1021,14 +1125,135 @@ class ZosJobLog(ZosJobStatus):
     _READ_WORDS: ClassVar[str] = "job log read from z/OS"
 
 
+# A line of a data set as the bridge writes it (mcp/dataset_lines.py): its number, ":" for a line that
+# holds a looked-for text or "-" for one that stands near it, and the text. "--" stands for lines left out.
+_LINE_ROW_RE = re.compile(r"([0-9]+)([:-]) .*")
+
+
+@dataclass(frozen=True, slots=True)
+class ZosLines(ZosObservation):
+    """One dataset_lines call of tool research (ADR-0017 D3 as amended 2026-12-24): the lines of one
+    data set that hold a text, or those from a line on. `target` is the data set's name alone: what was
+    looked for is the model's text and stands only inside the frame, in `stated`, where it names nothing."""
+
+    tool: ClassVar[str] = LINES_TOOL
+    _ASKED_WORDS: ClassVar[str] = "lines of "
+
+    # The bridge's fixed lines on what was looked through; `body` holds the lines of the data set, or
+    # without any the fixed lines that say so.
+    stated: str = ""
+    searched: bool = False
+    first: int = 0
+    last: int = 0
+    found: int = 0
+
+    @property
+    def lead(self) -> str:
+        return self.stated
+
+    @property
+    def cuttable(self) -> bool:
+        return self.shown_rows() > 0
+
+    def shown_rows(self, omitted_chars: int = 0) -> int:
+        """The lines of the text that reached a prompt: of a search only those that hold a text."""
+        rows = map(_LINE_ROW_RE.fullmatch, self.body[: len(self.body) - max(0, omitted_chars)].split("\n"))
+        return sum(1 for row in rows if row and (row[2] == ":" or not self.searched))
+
+    def number_at_source(self, line: str) -> int | None:
+        row = _LINE_ROW_RE.fullmatch(line)
+        return int(row[1]) if row else None
+
+    def own_line(self, number: int, line: str, start: int) -> bool:
+        return _LINE_ROW_RE.fullmatch(line) is not None
+
+    def brought_text(self, omitted_chars: int = 0) -> bool:
+        """An answered search counts as text it brought also without a line: that nothing was found in
+        what was looked through is its finding."""
+        return self.has_content and (self.shown_rows(omitted_chars) > 0 or not self.cuttable)
+
+    def ledger_line(self, omitted_chars: int = 0) -> str:
+        """The fixed line stating this call with its counts, never what was looked for."""
+        if not self.has_content:
+            return ZosObservation.ledger_line(self, omitted_chars)
+        whole = self.final_outcome(omitted_chars) == "complete"
+        where = f"{self.first} to {self.last}" if self.last >= self.first else "none"
+        head = f"{ZOS_OBSERVATION_MARKER} {self.target}: lines {'searched in' if self.searched else 'read from'} z/OS{self._when}"
+        if not self.searched:
+            return (f"{head}, outcome: {'complete' if whole else 'truncated'} (lines: {where})."
+                    f"{'' if whole else ' Only part of the data set was read.'}")
+        if whole:
+            return f"{head}, outcome: complete (lines looked through: {where}, lines found: {self.found})."
+        why = ("Other lines may hold it and not be found." if self.code == "not_judged" and not omitted_chars
+               else "Only part was looked through or shown.")
+        return (f"{head}, outcome: truncated (lines looked through: {where}, lines found: {self.found}, shown: "
+                f"{self.shown_rows(omitted_chars)}). {why}")
+
+
+def lines_request(args: Mapping[str, Any]) -> str | None:
+    """The canonical target of a permitted dataset_lines call (`zos_lines.lines_target`), else None: one
+    exact name as `dataset_read` takes it, with 1 to 3 plain texts, a first line, or both."""
+    name = args.get("dataset")
+    wanted = lines_wanted(args.get("find"), args.get("from_line"))
+    if wanted is None or not isinstance(name, str) or not exact_dataset_name(name) or not (
+            set(args) <= {"dataset", "find", "from_line"}):
+        return None
+    return lines_target(name, wanted)
+
+
+def _lines_observation(target: str, result: LiveResult, *, searched: bool) -> ZosLines:
+    if result.degraded is not None:
+        return _failed(ZosLines, target, result.degraded, result.acquired_at)
+    lines = screened(_unframe("\n".join(result.texts))[0]).rstrip("\n").split("\n")
+    at = next((n for n, line in enumerate(lines) if _LINE_ROW_RE.fullmatch(line)), int(searched))
+    body = "\n".join(lines[at:])
+
+    def whole(key: str) -> int:
+        value = result.facts.get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+    cut = result.truncated or result.held_back
+    return ZosLines(
+        target=target, outcome="truncated" if cut else "complete",
+        code=stated_cut(result.facts.get("truncation")) if cut else None, acquired_at=result.acquired_at,
+        body=body, byte_count=len(body.encode("utf-8", errors="replace")),
+        stated="".join(f"{line}\n" for line in lines[:at]), searched=searched,
+        first=whole("first"), last=whole("last"), found=whole("matched"))
+
+
+def read_named_lines(
+    settings: Settings,
+    zowe_mcp: ZoweMCP | None,
+    request_id: str,
+    tool: str,
+    target: str,
+    audit_tag: str,
+    *,
+    step: int,
+    timeout_s: float | None = None,
+) -> ZosLines:
+    """One audited dataset_lines call of a model-named data set: one z/OS call of the turn, through the
+    read's own path (`fetch_live`), whose audit line holds the data set's name and never what was looked
+    for. A target outside the grammar is refused here too, with no call and no name in the record."""
+    args = lines_arguments(target)
+    if args is None or lines_request(args) != target:
+        _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag, step=step, source="zos")
+        return _failed(ZosLines, "the named target", "invalid_request")
+    result = fetch_live(
+        settings, zowe_mcp, request_id, "", "live", plan=[(tool, args)], audit_tag=audit_tag,
+        step=step, source="zos", timeout_s=timeout_s,
+    )
+    return _lines_observation(args["dataset"], result, searched="find" in args)
+
+
 _KINDS: Mapping[str, type[ZosObservation]] = {
-    kind.tool: kind for kind in (ZosObservation, ZosListing, ZosJobStatus, ZosJobLog)}
+    kind.tool: kind for kind in (ZosObservation, ZosListing, ZosDatasetList, ZosJobStatus, ZosJobLog, ZosLines)}
 
 
 def cut_short(tool: str, target: str) -> ZosObservation:
     """The observation of a z/OS call the caller stopped waiting for: `unavailable` (`timeout`),
     no text."""
-    return _failed(_KINDS[tool], target, "timeout")
+    return _failed(_KINDS[tool], data_set_of(target), "timeout")
 
 
 def read_named_job(

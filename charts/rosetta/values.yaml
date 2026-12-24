@@ -349,7 +349,9 @@ zosRead:
   libraryAllowlist: []
   # Subset of dataset_read, job_status, jes_spool_read; JES tools need prefixes
   # and the site's verified spool rules and submission blocks (RACF example:
-  # JESSPOOL, JESJOBS). member_list (the member listing) needs libraryAllowlist.
+  # JESSPOOL, JESJOBS). member_list (the member listing) needs libraryAllowlist;
+  # dataset_list (names by a pattern) shows only names the two lists admit;
+  # dataset_lines (the lines that hold a text) reads what dataset_read may read.
   enabledTools: [dataset_read]
   # true: dataset_read first reads the data set's directory entry, returns its record
   # format, lengths and organisation, and refuses an undefined-format or not-on-disk
@@ -400,7 +402,7 @@ zosRead:
 # once a tool is listed; manuals_search is the agent's own retrieval and needs no
 # registration, no bridge and no z/OS read. Refused at render: a tool without
 # enabled, a name outside the catalogue, a tool without pipeSecret, a z/OS tool
-# (dataset_read, member_list, job_status, jes_spool_read) not in zosRead.enabledTools (the
+# (dataset_read, member_list, dataset_list, dataset_lines, job_status, jes_spool_read) not in zosRead.enabledTools (the
 # agent would offer nothing), a z/OS tool without zosRead.enabled (its group and
 # caller-path guards are the z/OS read's, and they and this list are all a read
 # in the mode needs: the mode's secret admits the request), and a tool with
@@ -410,7 +412,7 @@ zosRead:
 toolResearch:
   enabled: false
   # One name per tool switched on. Catalogue: dataset_read, manuals_search,
-  # splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore.
+  # splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines.
   tools: []
   pipeSecret:
     # The mode's own Secret, data key pipe-secret (>= 32 chars of A-Za-z0-9_-);
@@ -440,7 +442,8 @@ toolResearch:
     # A source left out offers none of its templates; one source, or one template of the site's own with offer_to_agent
     # in teamTools.splunk.config, is required.
     smf: {}
-    # ADR-0017 D6: the operator's record that the paced check passed at this site.
+    # ADR-0017 D6: LONG_ANSWER_CHECK_PASSED, the operator's record that
+    # scripts/airgap/long_answer_check.sh passed at this site.
     # splunk_search is refused unless it is true and the operation deadline exceeds
     # 300 s. It lifts the interim 299 s maximum of tunables.agent.TOOL_RESEARCH_DEADLINE_S
     # to the second below route.timeoutSeconds (decided 2026-12-10), and renders with

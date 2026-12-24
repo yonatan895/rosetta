@@ -40,7 +40,7 @@ Stage order:
    `QueryRequest`; the reader protocol and the pinned client always provide
    it); split legs prefetch concurrently while keeping exact leg order. Every
    leg shares the ORIGINAL filter: splitting changes ranking text only, never
-   the constraint allowlist.
+   the constraint allowlist. A message number of the question may then cost one more batch (§7h).
 7. `rrf_fuse` merges the legs per path (§4); paths merge when split —
    comparative peers by distinct document per side (`interleave_split_hits`:
    the sides take turns placing their next document not yet
@@ -57,9 +57,10 @@ Stage order:
 
 Output is `(hits, query_kind, timings)` where `query_kind` is `identifier`
 or `nl`, and timings carry `embed_ms`/`qdrant_ms` plus `rerank_ms` only when
-the rerank leg ran. Nothing in retrieval catches: embed, Qdrant, and rerank
-faults propagate, and the agent maps any retrieval fault to the same
-`502 upstream_error` on both endpoints.
+the rerank leg ran. Embed and Qdrant faults propagate, and the agent maps any
+retrieval fault to the same `502 upstream_error` on both endpoints. A rerank fault
+propagates to every caller but the agent, which answers from the fused order
+([when the reranker fails](#rerank-failure)).
 
 The order of the list is the ranking. `score` is not: it is the fusion value
 (§4; for a comparative question the merged position's `1/(k + position + 1)`), and
@@ -162,7 +163,8 @@ so lexical and semantic candidates are scoped identically before any fusion.
   admitting a known wrong-code sibling after an empty exact lookup. Matching
   chunks may carry additional codes; metadata is not proof of answer relevance.
   Non-empty
-  filtered results never pay a further call, unless the identifier fill is on (§7e). The retry lands on the trace
+  filtered results never pay a further call, unless the identifier fill is on (§7e) or a message
+  number is looked up in its other printed forms (§7h). The retry lands on the trace
   as boolean `rag.filter_fallback` (bounded, never free text).
 - Every dense request (first attempt, empty-filtered retry, each split leg,
   pool capture) carries `SearchParams` from `_dense_search_params`:
@@ -237,7 +239,10 @@ model.
      the message with the shared patterns: message ids, then system codes
      (written back as `abend 0C4`, `U4038`, `wait state 064` so `parse_query`
      reads them), then members (the case-sensitive ingest pattern), then
-     document numbers; first occurrence first, at most 12 in total. Lines
+     document numbers; first occurrence first, at most 12 in total. The
+     numbers with a longer prefix and a type letter that §7h looks up
+     (`LETTERED_NUMBER_RE`) set no filter and come last: they take only the
+     places and the characters that the sentences and the others leave. Lines
      where half or more of the tokens are hex words of 4+ characters are
      skipped: dump words are identifier-shaped by accident.
   A message with neither falls back to its own head, whitespace collapsed,
@@ -269,6 +274,50 @@ model.
   one filtered read with no vector decides. No dense leg, split, fusion, rerank or model
   call: lookups fire on identifiers present in the message, never on a score. The derived
   query and the ordinary retrieval are unchanged.
+
+<a id="is-it-filed"></a>
+## 3d. Whether an identifier is filed (default off)
+
+`retrieve/filed.read_filed` answers for each identifier `filed`, `absent` or `unknown`; only the
+[answer path](agent.md#not-filed) asks, with `ANSWER_NOT_FILED_ENABLED`. It reads the request's bound
+physical collection whole: no product, version or other filter of the turn. The proof rests on the `bm25` leg:
+it holds every word of every chunk, and a sparse search returns exactly the points that share a word with it, so an
+empty result means that no text has the word.
+
+1. **First request:** the stored field (`message_ids`, `system_codes`, `doc_id`) and the word search, both with every
+   spelling below. Any hit: `filed`.
+2. **Second, only for an identifier that no word calls a message or a manual:** the index itself must know the family.
+   Fewer than three other stored ids of its prefix, or no text with the manual's form letters: `unknown`.
+3. **Last:** the texts that may document it under another spelling, at most 128 for each kind. For a message these are two:
+   - **a form with a fixed digit** that could stand for it: `IEA49nnI`, `IOAx022E`;
+   - **a range or list that holds its number**, in a text that names the prefix: `EEQX100E to EEQX503E`, `IST1052 - 1056I`, or
+     the prefix in one cell and `52300-52599`, `100-1FF` or the number alone in another. They are found by both ends: a
+     text with the prefix or a lower id, and with a higher number.
+
+   For a document number: a form with a variable digit, and the number itself or a range of manuals that holds it
+   (`SA38-0668 - SA38-0677`) with its high end at most 30 further on.
+
+   The texts are read as printed, since the word index folds case. One that documents the identifier: `filed`. A full page, or
+   more than 5,000 texts with the prefix or the manual's form letters: `unknown`. Otherwise `absent`.
+
+**Forms.** A form has the identifier's length and first letter. One run of its other characters, or two, is a repeated variable
+letter, in the prefix, the number or both; the type letter may be any. A capital counts as variable when it is an `X`, or an `N`
+or `Y` written twice. A form with **no** fixed digit (`IEFxxxI`) names a whole prefix: it documents no message and counts for nothing.
+
+**Ranges.** "To", "through", "thru" or a dash on the line of the first number makes a range; a dash that opens the next line is a
+list of new messages, and "and" joins two. The ends that are looked for are every number within 1,000 of the
+identifier's and, beyond that, the round ones (`x00`, `x01`, `x99`; of a five-digit number, by thousands). A range with
+an end that is neither may be missed, and so is one in a text that does not print the prefix.
+
+| Family | Spellings and forms that count as filed |
+|---|---|
+| Message id | any letter case; every zero padding of two to five digits; any type suffix letter or none; the number and suffix alone; forms and ranges as above |
+| Completion code (abend, or the Hebrew words for it) | with and without `S`, `U` or `W` and leading zeros; families (`x37`, `U1nnn`); a bare number, family or range in a text that speaks of abends or of completion, system or user codes |
+| Document number | joined, spaced or hyphened, with any edition: another edition is filed |
+
+An error, a batch
+answered in part or a query the word encoder reads as empty is raised, and the caller claims nothing.
+A generation without the `bm25` leg therefore never yields `absent`.
 
 <a id="multi-path"></a>
 ## 3b. Multi-path splitting
@@ -619,9 +668,22 @@ is a finite number; anything else (including NaN/Infinity, which would
 otherwise break strict JSON output) is a spent leg and follows the same
 fallback, never a partially zero-filled or re-ordered ranking. Batch size
 32 (`rerank_batch_size`) and a 5 s timeout per request (`rerank_timeout_s`):
-one search sends ceil(candidates / batch size) requests, one after another.
-Once an async search is cancelled (its deadline included) the scoring thread
-sends no further batch; the request in flight finishes or times out.
+one search sends ceil(candidates / batch size) requests, `RERANK_CONCURRENCY` (default 1:
+one after another) of them in flight at once. The scores are put together in the order of the
+batches, so the order of the hits does not depend on it. After the first failure, or once the
+search is cancelled (its deadline included) or stops waiting, no further request is sent; those
+in flight finish or time out and their scores are dropped.
+
+<a id="rerank-in-flight"></a>
+**Requests in flight.** The bound is per search. An agent pod sends the reranker at most
+`RERANK_CONCURRENCY` times the searches it is scoring, and beside them the one-pair request of the
+readiness check; while the endpoint hangs longer than the check waits, several of those can overlap. Several pods add up. A search that failed, came too late or was cancelled counts as
+being scored until its last request has ended. After a failure or a late search no new search is
+scored before that: it sends nothing, keeps its fused order and is marked like the failed one (the
+readiness check, should it ask then, shows `rerank: false`). Searches that were being scored go on,
+their further passes included. A cancelled search holds nothing back, so its requests, at most
+`RERANK_CONCURRENCY` of them, end beside those of the next search.
+
 How a reranked pool becomes the hit order (`rerank_pool`, shared by live search
 and pool replay):
 - **Scoring fewer candidates never returns fewer hits.** While
@@ -651,7 +713,43 @@ A search whose reranker ran reports it beside its times as counts:
 `rerank_passes`, `rerank_scored` (candidates scored over those passes) and
 `rerank_identifier_passes` (passes on an identifier question); a bypassed search
 has none.
-Anything else raises fail-closed. Rerank input passages are `product/version/doc_id` plus a
+
+<a id="rerank-failure"></a>
+**When the reranker fails.** A failure is a request that times out, is refused or cannot be sent on
+both endpoints, after the cut retry below where that applies; an answer with a wrong number of
+scores, wrong indexes or a score that is not a finite number; or scoring that takes longer in all
+than a quarter of `REQUEST_DEADLINE_S` (67.5 s at the chart's 270; no limit without a deadline).
+That limit holds for all passes of one search together, whatever `RERANK_TIMEOUT_S` says.
+- **The agent answers from the fused order.** It is all or nothing for each search: when one pass
+  fails, no pass keeps its reranked order, no hit has a `rerank_score`, and the rerank counts are
+  gone. The hits are those of the pool that was read for the reranker. The response, the log and the
+  records carry `rerank_failed` ([agent](agent.md#rerank-failed)).
+- **Every other caller gets the error**: the retrieval evaluations, the rank sweep, pool capture
+  and the query demo, none of which has the time limit. A measurement therefore never holds the
+  order without a reranker by accident. Only `AgentResources.retrieve` asks for the fused order
+  (`async_search`, `fused_when_rerank_fails`), and the evaluations that ask an agent count a marked
+  answer as an error row ([eval](eval.md)).
+- **Each search tries again** once no request of the failed one is running
+  ([requests in flight](#rerank-in-flight)). The agent does not remember a failure longer than that. So
+  while the endpoint hangs, searches one after another each wait for up to two request timeouts, one for
+  each endpoint: with requests one after another nothing is left running when a search has failed.
+
+<a id="rerank-prompt"></a>
+**The model's prompt.** Some rerankers are trained with fixed words around the question and the
+passage and give wrong scores without them. `RERANK_PROMPT` adds the words of the model's public
+card, with the card's own default instruction: `qwen3_reranker` (Qwen3-Reranker 0.6B, 4B, 8B) or
+`zerank2` (zerank-2). `none`, the default, sends the bare texts. The texts are in `RERANK_PROMPTS`
+(`retrieve/rerank.py`); a family is there only when its card states them. The prompt goes around the
+passage after any cut, so its end is never cut by the product, and it takes room in the server's window
+for each passage: roughly 100 tokens for `qwen3_reranker`, 13 for `zerank2`.
+- **It must be there once.** vLLM joins question and passage as they are when it has no template:
+  then set the key. vLLM started with `--chat-template`, or a release that reads a template from the
+  model's files (its start-up log says so), adds the prompt: leave `none`.
+- **How to know:** `probe_gateway.py --probe-rerank` compares the server's scores with the example on
+  the model's card, with and without the prompt, and says which value to set
+  ([install](install_and_ops.md#rerank-probe)).
+
+Rerank input passages are `product/version/doc_id` plus a
 `[chunk_type]` tag and bare `message_ids` header, then title/heading, then
 a type-distinct body template (`Table:`/`Syntax:` label line for table/syntax
 bodies; message/narrative keep the bare prose shape), then text
@@ -666,12 +764,15 @@ static 2000 cut would shorten 62% of passages, so instead a batch rejected on
 both legs with HTTP 4xx (not 5xx, transport or shape errors) is re-scored
 once with each passage cut to `RERANK_RETRY_PASSAGE_MAX_CHARS` (2000; the
 tail of the formatted string, so the leading header lines stay); a failing
-retry raises as before (fail closed).
+retry is a failure of the search's scoring. A server that cuts a long prompt itself
+instead of refusing it gives no sign of it: it takes the end of the prompt away and the
+scores are wrong. The rerank probe shows that when the server reports token counts, but not every case
+([what it cannot see](install_and_ops.md#rerank-probe)).
 
 The memoized reranker is keyed by `_reranker_config_key(settings)` —
-a tuple of 8 configuration values (`embed_mode`, `rerank_base_url`, `embed_base_url`,
+a tuple of 10 configuration values (`embed_mode`, `rerank_base_url`, `embed_base_url`,
 `rerank_model`, `rerank_batch_size`, `rerank_timeout_s`, `allow_hash_mode`,
-`http_connect_retries`) in `retrieve/query.py` consumed by `build_reranker()`
+`http_connect_retries`, `rerank_concurrency`, `rerank_prompt`) in `retrieve/query.py` consumed by `build_reranker()`
 and `HttpReranker`, resolving the GC address-reuse limitation of `id(settings)`.
 
 <a id="hebrew-prefix-variants"></a>
@@ -1128,6 +1229,44 @@ alone and says so in every response ([answer line and field](agent.md#word-searc
 
 Off, requests, responses and `/healthz` are those of the other sections, byte for byte.
 
+<a id="printed-forms"></a>
+## 7h. A message number in its other printed form
+
+A manual prints `QQZAB1234I` and a question asks for `QQZAB1234`, or the other way round. The word search
+matches whole words, and the filter (§2) matches the stored form only, so neither finds the entry.
+After the ordinary prefetch, `async_search` therefore looks up the forms of each message number
+that is still without its entry. The stored bytes and the rules version have no part in it, and there is no key.
+
+- **What is read as a number** (`message_numbers`, at most 8 a question): three to eight letters, three to five digits
+  and at most one letter behind them; or five to eight letters and two digits. The number of a job (`JOB01234`, `STC`, `TSU`)
+  is not. That is wider than the shared
+  pattern (Appendix A), which skips a prefix of five letters or more with a type letter. Such a number is
+  no identifier, sets no filter and does not change `query_kind`.
+- **Its forms:** with a letter, the number without it; without one, the number with each letter. Another letter is
+  never a form, because modules of one family differ in nothing else. A word of five letters or more and two digits is
+  shaped like a member (`IEASYS00`): it gets the usual type letters I, E, W, A, D, S and T, and is not looked up when a
+  chunk carries what the question names.
+- **The entry in hand** (`_prefetched_entries`): a chunk of the ordinary prefetch that opens with the number exactly as asked,
+  letter included, needs no lookup. In a long sentence fusion can leave it below the last place, so it takes a place of the
+  lookup's entries. A message id needs none of this (§4), and of a question that names a manual only that manual's chunks count.
+- **When** (`MessageNumber.still_sought`): not when such a chunk is in hand. Without a letter, a line of prose may begin
+  with the number, so the other forms are looked up all the same. Never for a question the injection screen calls a trap (§5).
+- **The lookup** is one batch with two requests a number, eight chunks each: the forms as
+  words, and the chunks whose stored `message_ids` hold one.
+- **Where it looks** (`_printed_form_filters`): in the caller's product and version and in the manual the question names. A
+  question that names a manual gets the entry of that manual; when the search finds nothing in the named manual and goes
+  on without it, an entry of another manual can appear. The manual is then still asked first, with two more requests a number, and an entry found there is the only one taken. Completion codes
+  and members do not limit the lookup: they say what else is asked, not where to look.
+- **What counts:** a number has an entry only if a chunk found opens with one of its forms, in a line of its text or in the last
+  part of its heading path. Without one the result is that of the ordinary search, so `SHA256` or a job number changes nothing.
+- **Its place:** first and in turn come the chunks that open with a number as asked and those of the lookup, together in at most half the
+  places and within the caps (§8), as in section 7c.
+  The identifier fill (§7e) and `ANSWER_SELECT_IDENTIFIERS_ENABLED` count a chunk of the lookup as one that carries the number asked for.
+- **Failure:** the result without the lookup and one warning, `printed_form_fallback`, with the error's type only.
+  **Reported:** `rag.printed_forms` on `retrieve.search`, the count of numbers found or in hand; the time is part of `qdrant_ms`.
+- **Limits.** A chunk that prints another form at the start of a line without being the entry also counts. The exact lookups
+  of a long message (§3c) ask for the stored form only. Pool capture records the ordinary pool, so replay never shows this rule.
+
 <a id="tuning-keys"></a>
 ## 9. Site tuning keys (defaults unchanged)
 
@@ -1137,7 +1276,7 @@ The retrieval and rerank values below are site tunables of the agent pod
 Each default is the value the release was evaluated with, and unset renders
 nothing, so a deployment without the keys sends the same Qdrant and rerank
 requests and returns the same hits. They exist so a deployment can measure a
-value without a release: lifecycle `rollout` (timeout and batch size:
+value without a release: lifecycle `rollout` (timeout, batch size and concurrency:
 `capacity`), review from 2027-02-01, when a paired retrieval measurement
 graduates the value to the default or retires the key. No gain is claimed for
 any of them: the verdicts above (sections 2, 4 and 6) are measurements with the
@@ -1156,10 +1295,12 @@ measured there.
 | `RETRIEVE_SPLIT_MERGE` (`by_document` / `by_evidence`, default `by_document`) | how a comparative question's two sides are merged (section 3b) |
 | `RETRIEVE_IDENTIFIER_FILL_ENABLED` (true/false, default false) | an identifier question's free places are filled, and a numbered member finds its `xx` form (section 7e): at most two more prefetches per path, one after another, and on the answer path a filled list adds one wider search and the selection call |
 | `RETRIEVE_HEADING_ENTRIES_ENABLED` (true/false, default false) | a heading without text of its own is found through the first passage below it (section 7f); no further request |
-| `RERANK_CANDIDATES` (10..300, default 50) | fused candidates the cross-encoder scores, and the points each dense and BM25 request reads per path while it runs. One search sends ceil(this / `RERANK_BATCH_SIZE`) rerank requests, one after another: at a batch of 32, 2 at 50, 4 at 100, 7 at 200 and 10 at 300. Below the hits asked for, the unscored rest follows in fused order (section 6) |
+| `RERANK_CANDIDATES` (10..300, default 50) | fused candidates the cross-encoder scores, and the points each dense and BM25 request reads per path while it runs. One search sends ceil(this / `RERANK_BATCH_SIZE`) rerank requests: at a batch of 32, 2 at 50, 4 at 100, 7 at 200 and 10 at 300. Below the hits asked for, the unscored rest follows in fused order (section 6) |
 | `RERANK_IDENTIFIERS_ENABLED` (true/false, default false) | with `RERANK_ENABLED=true`, an identifier question is reranked too (section 6): the requests and per-leg depth of the row above, on questions that otherwise send no rerank request |
 | `RERANK_FUSION_ALPHA` (0..1) | the cross-encoder's weight in the blend (section 6) |
 | `RERANK_TIMEOUT_S` (1..30), `RERANK_BATCH_SIZE` (8..128) | each rerank request's timeout, and passages per request. Neither is meant to move the order, but both can: a request that times out goes to the other endpoint, whose scores may differ, and a batch both endpoints refuse with 4xx is scored again with every passage of it cut to 2000 characters. At least 8 per batch, so a search sends at most 38 requests |
+| `RERANK_CONCURRENCY` (1..8, default 1) | rerank requests of one search in flight at once; the order does not depend on it (section 6) |
+| `RERANK_PROMPT` (`none` / `qwen3_reranker` / `zerank2`, default `none`) | the reranker model's own words around question and passage, for a server that does not add them ([the model's prompt](#rerank-prompt)) |
 
 A search's trace states what it ran with, never text from the query or the
 corpus. As bounded numbers and booleans: `rag.prefetch_limit`,
@@ -1190,7 +1331,7 @@ pool.
 replay can rerank ([eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-local)).
 At a deployment, the scheduled evaluation compares depths on the site's own
 reranker with serving unchanged ([worked example](eval.md#rerank-depth-arms)).
-One search sends ceil(candidates / batch size) rerank requests one after another
+One search sends ceil(candidates / batch size) rerank requests, `RERANK_CONCURRENCY` at once
 (each may also try the second endpoint and one cut retry): 2 at the defaults, 10
 at 300 and 32, 38 at 300 and 8. A comparative question's paths are merged into
 one pool before scoring; a name-phrase search (section 7c) that runs scores a
@@ -1198,10 +1339,11 @@ second pool, and the identifier fill (section 7e) with `RERANK_IDENTIFIERS_ENABL
 two more, so up to four times that.
 Research mode's start-up rule counts `rerank_timeout_s` for each of them but
 one, at least one: one at the defaults, as before these keys, and every request
-the keys add. One request's timeout is not counted, nor the second endpoint or
-the cut retry, so the rule does not bound a search's rerank time. Without research
-mode no start-up rule applies: the request deadline, when set, ends a turn whose
-reranking runs past it. A pool is no larger than what the two legs return, so a
+the keys add. It counts them one after another also when `RERANK_CONCURRENCY` sends several at
+once. One request's timeout is not counted, nor the second endpoint or
+the cut retry, so the rule does not bound a search's rerank time. The limit of a quarter of
+the request deadline does ([when the reranker fails](#rerank-failure)); without a request
+deadline nothing does. A pool is no larger than what the two legs return, so a
 narrow filter scores fewer candidates than the key asks for.
 
 <a id="identifier-patterns"></a>
@@ -1211,6 +1353,8 @@ One shared pattern set (`regexes.py`) feeds both ingest payloads and query
 parsing: a token matches on both sides or neither — there is never an
 asymmetric false positive, only term matching. Tune before widening any of
 these; widening changes both corpus extraction and query parsing at once.
+A message number in a form these patterns do not read, or in another form than the manual's, is looked up
+beside them (§7h).
 
 Word boundaries of the message, member and code patterns (and of the query-side
 `MEMBER_QUERY_RE`) are Python's `\b`, except that a Hebrew letter (U+05D0 to

@@ -153,7 +153,7 @@ if [ ! -e deploy-refused-once ]; then
     echo deploy-refused >> "$STAGE_LOG"
     mkdir -p dist
     printf '%s\n' mainframe_manuals__genA > dist/stored-rules-changed
-    echo "FAIL: E_RULES_CHANGED: the live generation mainframe_manuals__genA" >&2
+    [ "$ROSETTA_BUILD_FIRST" = 1 ] || echo "FAIL: E_RULES_CHANGED: the live generation mainframe_manuals__genA" >&2
     exit 1
 fi
 echo deploy >> "$STAGE_LOG"
@@ -178,6 +178,7 @@ def _rules_change_pipeline(pipe_tree, *args, ingest_exit=0, **env):
 def test_a_rules_change_builds_the_new_generation_before_the_deploy(pipe_tree):
     r, stages = _rules_change_pipeline(pipe_tree)
     assert r.returncode == 0, r.stderr
+    assert "FAIL" not in r.stdout + r.stderr, "a step of the plan is no failure"
     assert stages == ["validate", "load", "deploy-refused", "ingest", "deploy", "probe", "smoke"]
     assert "CORPUS INGESTION FIRST (PVC: corpus)" in r.stdout
     assert ("retire_legacy.sh --rollback --confirm mainframe_manuals --to mainframe_manuals__genA, then"
@@ -198,6 +199,7 @@ def test_a_rules_change_without_the_operators_word_refuses_before_any_ingest(pip
     r, stages = _rules_change_pipeline(pipe_tree, *args, **env)
     assert r.returncode != 0
     assert stages == ["validate", "load", "deploy-refused"]
+    assert "FAIL: E_RULES_CHANGED: the live generation" in r.stderr
     assert "E_RULES_CHANGED: the new generation must be built before this release is deployed" in r.stderr
     assert named in r.stderr
     assert "the current release keeps answering" in r.stderr

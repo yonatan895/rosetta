@@ -1628,6 +1628,7 @@ def test_the_answer_fields_join_packed_excerpts_to_gold_chunks_by_index() -> Non
     assert error["error"] == "overloaded"
     assert sn.error_code("stream error (something_new)") == "other"
     assert sn.error_code("request error") == "request_error"
+    assert sn.error_code("rerank failed") == "rerank_failed"
 
 
 def test_the_resolution_shrinks_with_rows_and_grows_with_flips() -> None:

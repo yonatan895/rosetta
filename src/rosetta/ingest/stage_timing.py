@@ -88,6 +88,7 @@ class _Run:
         self.started = time.monotonic()
         self.stages: list[dict[str, Any]] = []
         self.open: list[Stage] = []
+        self.embed_waits: dict[str, float] = {}  # EndpointBusy.totals over every process
 
 
 _run: _Run | None = None
@@ -156,6 +157,14 @@ def count(**fields: Any) -> None:
             _merge(stack[-1].fields, fields)
 
 
+@_guarded
+def add_embed_waits(totals: dict[str, float]) -> None:
+    """Add one embedder's waits for a busy endpoint to the run's sum."""
+    with _lock:
+        if _run is not None:
+            _merge(_run.embed_waits, totals)
+
+
 @contextmanager
 def timed(field: str) -> Iterator[None]:
     """Add the wall seconds of the block to `field` of the open stage (a part of a stage that
@@ -174,6 +183,7 @@ class StepClock:
     def __init__(self) -> None:
         self.seconds: dict[str, float] = {}
         self.counts: dict[str, int] = {}
+        self.embed_waits: dict[str, float] = {}
         self._mark = time.monotonic()
 
     @_guarded
@@ -216,9 +226,15 @@ class StepClock:
             self.tally(f"{step}_requests", 1)
 
 
+def embed_waits(embedder: Any) -> dict[str, float]:
+    """An embedder's waits for a busy endpoint so far; empty for one that never waits."""
+    return dict(getattr(getattr(embedder, "busy", None), "totals", {}))
+
+
 class TimedEmbedder:
     """An Embedder that adds the seconds of each dense and sparse call to a StepClock, and the
-    endpoint requests a dense call sent when the inner embedder counts them (`requests`).
+    endpoint requests a dense call sent when the inner embedder counts them (`requests`),
+    and its waits for a busy endpoint.
     It passes every call and every other attribute through unchanged."""
 
     def __init__(self, inner: Any, clock: StepClock) -> None:
@@ -232,16 +248,19 @@ class TimedEmbedder:
 
     def dense(self, texts: list[str]) -> Any:
         before = getattr(self._inner, "requests", 0)
+        waited = embed_waits(self._inner)
         started = time.monotonic()
         try:
             return self._inner.dense(texts)
         finally:
-            self._dense_done(before, started)
+            self._dense_done(before, waited, started)
 
     @_guarded
-    def _dense_done(self, before: Any, started: float) -> None:
+    def _dense_done(self, before: Any, waited: dict[str, float], started: float) -> None:
         self._clock.add("dense", time.monotonic() - started)
         self._clock.tally("dense_requests", getattr(self._inner, "requests", 0) - before)
+        now = embed_waits(self._inner)
+        _merge(self._clock.embed_waits, {key: total - waited.get(key, 0) for key, total in now.items()})
 
     def sparse(self, texts: list[str]) -> Any:
         started = time.monotonic()
@@ -277,6 +296,12 @@ def run_timing() -> Iterator[dict[str, Any]]:
 
 @_guarded
 def _summarize(run: _Run, outcome: dict[str, Any], raised: bool) -> None:
+    if run.embed_waits.get("waits") or run.embed_waits.get("gave_up"):
+        # Before the summary, which stays the run's last timing line.
+        log.warning(json.dumps({
+            "action": "embed_waits", "waits": run.embed_waits["waits"],
+            "worker_seconds": round(run.embed_waits["seconds"], 1), "gave_up": run.embed_waits["gave_up"],
+        }))
     total = time.monotonic() - run.started
     covered = sum(entry["seconds"] for entry in run.stages)
     failed = raised or outcome.get("exit_code") not in (0, None)

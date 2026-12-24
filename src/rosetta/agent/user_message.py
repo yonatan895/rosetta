@@ -19,6 +19,7 @@ from rosetta.agent.tokenizer import estimate_tokens
 from rosetta.config import Settings
 from rosetta.regexes import DOCNO_RE, MEMBER_RE, MSG_RE
 from rosetta.retrieve.filters import (
+    LETTERED_NUMBER_RE,
     find_members_folded,
     find_query_system_codes,
     member_text,
@@ -97,7 +98,7 @@ def _mostly_words(tokens: list[str], word: re.Pattern[str]) -> bool:
     return words >= PROSE_WORD_FRACTION * len(tokens)
 
 
-def _is_hex_line(line: str) -> bool:
+def is_hex_line(line: str) -> bool:
     tokens = line.split()
     hex_words = sum(1 for t in tokens if _HEX_WORD.fullmatch(t))
     return bool(tokens) and hex_words >= HEX_LINE_FRACTION * len(tokens)
@@ -135,7 +136,7 @@ def pasted_identifiers(message: str) -> list[PastedIdentifier]:
     folds into ASCII (a ligature), never makes an identifier here."""
     seen: dict[PastedIdentifier, None] = {}
     for line in message.splitlines():
-        if _is_hex_line(line):
+        if is_hex_line(line):
             continue
         found = (
             *(PastedIdentifier("message_id", v)
@@ -161,7 +162,7 @@ def _code_term(code: str) -> str:
 
 def _identifier_terms(message: str, prose: str) -> list[str]:
     """Identifiers the prose lacks, by family and first occurrence, capped."""
-    message = "\n".join(line for line in message.splitlines() if not _is_hex_line(line))
+    message = "\n".join(line for line in message.splitlines() if not is_hex_line(line))
     have = parse_query(prose)
     # Every member-shaped name, a record type's too: one the prose holds is not added again.
     known = {*have.message_ids, *have.system_codes, *find_members_folded(prose), *have.doc_ids}
@@ -175,6 +176,12 @@ def _identifier_terms(message: str, prose: str) -> list[str]:
     terms.extend(m for m in _first_seen(message, MEMBER_RE) if m not in known)
     terms.extend(d for d in _first_seen(message, DOCNO_RE) if d not in known)
     return list(dict.fromkeys(terms))[:MAX_DERIVED_IDENTIFIERS]
+
+
+def _lettered_numbers(message: str) -> list[str]:
+    """Message numbers the shared pattern does not read (docs/retrieval.md section 7h), by first occurrence."""
+    return _first_seen("\n".join(line for line in message.splitlines() if not is_hex_line(line)).upper(),
+                       LETTERED_NUMBER_RE)
 
 
 def _cut_at_word(text: str, limit: int) -> str:
@@ -217,11 +224,19 @@ def derive_retrieval_query(message: str, settings: Settings) -> str:
         return message
     limit = retrieval_query_limit(settings)
     lines = [" ".join(line.split()) for line in message.splitlines() if is_prose_line(line)]
-    suffix = " ".join(_identifier_terms(message, " ".join(lines)))[:limit].rstrip()
+    terms = _identifier_terms(message, " ".join(lines))
+    suffix = " ".join(terms)[:limit].rstrip()
     if not lines and not suffix:
         lines = [" ".join(message.split())]
     room = limit - (len(suffix) + 1 if suffix else 0)
-    return " ".join(part for part in (_select_prose(lines, room), suffix) if part)
+    query = " ".join(part for part in (_select_prose(lines, room), suffix) if part)
+    # These set no filter: they take only the places and the characters the rest leaves.
+    lettered = [n for n in _lettered_numbers(message) if n not in query.upper()]
+    for number in lettered[: MAX_DERIVED_IDENTIFIERS - len(terms)]:
+        if len(query) + 1 + len(number) > limit:
+            break
+        query += f" {number}"
+    return query
 
 
 def _elide(message: str, keep: int) -> tuple[str, int]:
