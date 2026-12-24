@@ -1397,29 +1397,49 @@ def _opens_entry(payload: dict[str, Any] | None, forms: Sequence[str]) -> bool:
     return entry_headed(f"{leaf}\n{stored.get('text') or ''}", forms)
 
 
+def _printed_form_filters(
+    identifiers: QueryIdentifiers, product: str | None, version: str | None, prefetched: Sequence[_LegPool],
+) -> tuple[models.Filter | None, ...]:
+    """Where section 7h may look for a number's other forms, in this order: under the filter that
+    answered the question's own search. Of its clauses only the one on message ids gives way, since
+    the forms take its place. When that search let go of a named manual, the manual itself is still
+    first."""
+    held, [*_, (relaxed,)] = _query_filters(
+        identifiers.model_copy(update={"message_ids": []}), product, version)
+    if any(not pool.retries for pool in prefetched):
+        return (held,)
+    if any(pool.kinds for pool in prefetched):  # the message and the completion code, each by itself
+        relaxed = build_scope_filter(product=product, version=version)
+    if not identifiers.doc_ids:
+        return (relaxed,)
+    return build_filter(QueryIdentifiers(doc_ids=identifiers.doc_ids), product, version), relaxed
+
+
 async def _printed_form_entries(
     client: BatchReader,
     embedder: Embedder,
     collection: str,
     numbers: Sequence[MessageNumber],
-    scope: models.Filter | None,
+    filters: Sequence[models.Filter | None],
     dense_vec: list[float] | None,
     dense_params: models.SearchParams | None,
     payload_fields: Sequence[str],
 ) -> dict[str, list[SearchHit]]:
     """The entries of message numbers under any form a manual may print, by the number as asked
-    (docs/retrieval.md section 7h). One batch, two requests a number: its forms as words, and the
-    chunks that store one of them. A number is in the result only when a chunk opens with one of its
-    forms; those chunks come first, then the others that hold one. Any failure is one text-free
+    (docs/retrieval.md section 7h). One batch, two requests a number and filter: its forms as words,
+    and the chunks that store one of them. A number is in the result only when a chunk opens with one
+    of its forms, under the first filter that finds one; those chunks come first, then the others that
+    hold one. Any failure is one text-free
     warning and no entry: the search is then the ordinary one."""
     try:
         words = await asyncio.to_thread(embedder.sparse_query, [" ".join(n.forms) for n in numbers])
         requests: list[models.QueryRequest] = []
-        for number, (indices, values) in zip(numbers, words, strict=True):
+        lookups = [(number, one, words_of) for number, words_of in zip(numbers, words, strict=True) for one in filters]
+        for number, flt, (indices, values) in lookups:
             stored = models.FieldCondition(key="message_ids", match=models.MatchAny(any=list(number.forms)))
             by_vector, by_words = _build_prefetch_requests(
-                dense_vec, indices, values, scope, IDENTIFIER_LOOKUP_WINDOW, dense_params, payload_fields)
-            by_vector.filter = models.Filter(must=[*([scope] if scope else []), stored])
+                dense_vec, indices, values, flt, IDENTIFIER_LOOKUP_WINDOW, dense_params, payload_fields)
+            by_vector.filter = models.Filter(must=[*([flt] if flt else []), stored])
             if dense_vec is None:
                 by_vector.using = by_vector.params = None
             requests += (by_vector, by_words)
@@ -1428,7 +1448,9 @@ async def _printed_form_entries(
         log.warning(json_log("retrieve", "printed_form_fallback", error=error_type(exc)))
         return {}
     entries: dict[str, list[SearchHit]] = {}
-    for number, by_id, by_word in zip(numbers, found[0::2], found[1::2], strict=True):
+    for (number, _, _), by_id, by_word in zip(lookups, found[0::2], found[1::2], strict=True):
+        if number.asked in entries:
+            continue
         opening = {str(p.id) for p in (*by_id, *by_word) if _opens_entry(p.payload, number.forms)}
         if opening:
             hits = rrf_fuse(by_id, by_word, RRF_WEIGHTS_IDENTIFIER, limit=IDENTIFIER_LOOKUP_WINDOW * 2)
@@ -1598,7 +1620,8 @@ async def async_search(
             sought = [left for n in numbers if (left := n.still_sought(
                 any(_opens_entry(payload, (n.asked,)) for payload in payloads), not filter_fallback)) is not None]
             entries = await _printed_form_entries(
-                reader, embedder, collection, sought, build_scope_filter(product=product, version=version),
+                reader, embedder, collection, sought,
+                _printed_form_filters(identifiers, product, version, prefetched),
                 leg_vecs[0][0], _dense_search_params(settings), payload_fields,
             ) if sought else {}
             timings["qdrant_ms"] = int((time.monotonic() - t0) * 1000)

@@ -235,11 +235,13 @@ model.
      the user's question out. The chosen lines keep their original order; a
      first choice longer than the room is cut at a word.
   2. *Identifiers* the prose does not already carry, taken from the rest of
-     the message with the shared patterns: message ids, then the numbers with a longer prefix and a
-     type letter that §7h looks up (`LETTERED_NUMBER_RE`), then system codes
+     the message with the shared patterns: message ids, then system codes
      (written back as `abend 0C4`, `U4038`, `wait state 064` so `parse_query`
      reads them), then members (the case-sensitive ingest pattern), then
-     document numbers; first occurrence first, at most 12 in total. Lines
+     document numbers; first occurrence first, at most 12 in total. The
+     numbers with a longer prefix and a type letter that §7h looks up
+     (`LETTERED_NUMBER_RE`) set no filter and come last: they take only the
+     places and the characters that the sentences and the others leave. Lines
      where half or more of the tokens are hex words of 4+ characters are
      skipped: dump words are identifier-shaped by accident.
   A message with neither falls back to its own head, whitespace collapsed,
@@ -1139,7 +1141,8 @@ After the ordinary prefetch, `async_search` therefore looks up the forms of each
 that is still without its entry. The stored bytes and the rules version have no part in it, and there is no key.
 
 - **What is read as a number** (`message_numbers`, at most 8 a question): three to eight letters, three to five digits
-  and at most one letter behind them; or five to eight letters and two digits. That is wider than the shared
+  and at most one letter behind them; or five to eight letters and two digits. The number of a job (`JOB01234`, `STC`, `TSU`)
+  is not. That is wider than the shared
   pattern (Appendix A), which skips a prefix of five letters or more with a type letter. Such a number is looked
   up only: it is no identifier, sets no filter and does not change `query_kind`.
 - **Its forms:** with a letter, the number without it; without one, the number with each letter. Another letter is
@@ -1149,8 +1152,13 @@ that is still without its entry. The stored bytes and the rules version have no 
 - **When** (`MessageNumber.still_sought`): not when a chunk of the ordinary prefetch opens with the number as asked, letter
   included. Without a letter, a line of prose may begin with the number, so the other forms are looked up all the same.
   Never for a question the injection screen calls a trap (§5).
-- **The lookup** is one batch with two requests a number, eight chunks each, in the caller's product and version: the forms as
+- **The lookup** is one batch with two requests a number, eight chunks each: the forms as
   words, and the chunks whose stored `message_ids` hold one.
+- **Where it looks** (`_printed_form_filters`): under the filter that answered the question's own search (§2): the caller's
+  product and version, the manual, the members and the completion codes the question names. Only the clause on message ids
+  gives way, since the forms take its place. So a question that names a manual gets the entry of that manual or none, and beside a
+  completion code only an entry that carries the code is found. When the search itself let go of the named manual, because nothing in it
+  matched, two more requests a number ask that manual alone, and an entry found there is the only one taken.
 - **What counts:** a number has an entry only if a chunk found opens with one of its forms, in a line of its text or in the last
   part of its heading path. Without one the result is that of the ordinary search, so `SHA256` or a job number changes nothing.
 - **Its place:** the chunks that open with a number as asked and those of the lookup come first, in turn, in at most half the

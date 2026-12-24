@@ -1771,8 +1771,36 @@ def test_an_entry_under_another_form_is_not_put_first(question, product, entry):
     assert [h.chunk_id for h in hits] != [entry]
 
 
-@pytest.mark.parametrize(("question", "fails"), [("What does ZZQ410 mean?", True), ("What does ZZQ410E mean?", False)],
-                         ids=["the other form is looked up", "found as asked"])
+@pytest.mark.parametrize(("question", "found"), [
+    ("What does QQZAB1234 mean according to SC11-1001-00?", ["1", "8"]),
+    ("What does QQZAB1234 mean according to SC11-1009-00?", ["9"]),
+    ("What does QQZAB1234 mean after abend S0C4?", ["10"]),
+    ("What does ZZQ410I mean according to SC11-1001-00?", ["7"]),
+    ("What do ZZQ777I and QQZAC1234 mean after abend S0C4?", ["11", "12"]),
+], ids=["its entry only", "it has no entry", "a completion code", "dropped by the search itself",
+        "a message id and a code, each by itself"])
+def test_the_lookup_of_other_forms_keeps_to_what_the_search_was_held_to(question, found):
+    """Six manuals document one message. The fourth question names an id no manual prints: the search lets
+    go of the manual, and the manual's own entry is still the one found."""
+    texts = {n: f"QQZAB1234I The region started, release {n}.\nExplanation: nothing is wrong" for n in range(1, 7)}
+    texts |= {7: "ZZQ410 The volume is full.\nExplanation: no space is left",
+              8: "What the operator does when the region started message appears",
+              9: "What a message means: its prefix names the product", 10: "abend 0C4 is a protection exception",
+              11: "ZZQ777I A step ended.\nExplanation: nothing is wrong",
+              12: "QQZAC1234I A step ended.\nExplanation: abend 0C7 ended it"}
+    texts |= {20 + n: f"ZZQ410 The volume is full, release {n}.\nExplanation: no space is left" for n in range(9)}
+    client, embedder = _coded_collection(texts)
+    for pid in texts:
+        number = {7: 1, 8: 1}.get(pid, pid)
+        client.set_payload("c", payload={"doc_id": f"SC11-10{number:02}-00"}, points=[pid])
+    hits, _, _ = search(client, embedder, "c", question, limit=4, settings=_settings())
+    ids = [h.chunk_id for h in hits]
+    assert ids[: len(found)] == found and not {*"123456"} & {*ids} - {*found}
+
+
+@pytest.mark.parametrize(("question", "fails"), [
+    ("What does ZZQ410 mean?", True), ("What does ZZQ410E mean?", False), ("What does JOB01234 mean?", False),
+], ids=["the other form is looked up", "found as asked", "the number of a job"])
 def test_the_lookup_of_other_forms_is_one_read_that_never_fails_the_search(question, fails, caplog):
     client, embedder = _coded_collection(_PRINTED)
     batches = 0

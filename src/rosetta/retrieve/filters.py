@@ -168,12 +168,13 @@ def find_members_folded(query: str) -> list[str]:
 # A message number as a question may write it, with or without its type letter. Wider than the
 # shared pattern and here for the reason of MEMBER_QUERY_RE. What it reads is looked up and never
 # filtered on or counted as an identifier: a word of this shape that numbers no message (SHA256,
-# JOB01234) finds no entry, and then the search is what it was. Two digits only behind five letters
+# RFC1234) finds no entry, and then the search is what it was. The number of a job, which most pasted
+# logs hold (JOB01234, STC, TSU), is not read. Two digits only behind five letters
 # or more and without a letter: such a word is as often a member (IEASYS00), so of its forms only
 # the ones with a usual type letter are looked for. Another letter is never a form: modules of one
 # family differ in nothing else.
 _MESSAGE_NUMBER_RE = re.compile(
-    WORD_START + r"(?:([A-Z]{3,8}[0-9]{3,5})([A-Z]?)|([A-Z]{5,8}[0-9]{2}))" + WORD_END)
+    WORD_START + r"(?!(?:JOB|STC|TSU)[0-9])(?:([A-Z]{3,8}[0-9]{3,5})([A-Z]?)|([A-Z]{5,8}[0-9]{2}))" + WORD_END)
 _USUAL_TYPE_LETTERS = "IEWADST"
 # A number the shared pattern does not read: a prefix of five letters or more, and the type letter.
 # It has nine characters or more, so no job, member, module or user name is taken for one.

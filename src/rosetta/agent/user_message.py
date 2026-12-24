@@ -171,12 +171,17 @@ def _identifier_terms(message: str, prose: str) -> list[str]:
     for message_id in _first_seen(upper, MSG_RE):
         if message_id not in known:
             terms.append(message_id)
-    terms.extend(n for n in _first_seen(upper, LETTERED_NUMBER_RE) if n not in prose.upper())
     terms.extend(_code_term(c) for c in find_query_system_codes(message) if c not in known)
     # Case-sensitive pattern: the folded one admits every `step01` token of a listing.
     terms.extend(m for m in _first_seen(message, MEMBER_RE) if m not in known)
     terms.extend(d for d in _first_seen(message, DOCNO_RE) if d not in known)
     return list(dict.fromkeys(terms))[:MAX_DERIVED_IDENTIFIERS]
+
+
+def _lettered_numbers(message: str) -> list[str]:
+    """Message numbers the shared pattern does not read (docs/retrieval.md section 7h), by first occurrence."""
+    return _first_seen("\n".join(line for line in message.splitlines() if not _is_hex_line(line)).upper(),
+                       LETTERED_NUMBER_RE)
 
 
 def _cut_at_word(text: str, limit: int) -> str:
@@ -219,11 +224,19 @@ def derive_retrieval_query(message: str, settings: Settings) -> str:
         return message
     limit = retrieval_query_limit(settings)
     lines = [" ".join(line.split()) for line in message.splitlines() if is_prose_line(line)]
-    suffix = " ".join(_identifier_terms(message, " ".join(lines)))[:limit].rstrip()
+    terms = _identifier_terms(message, " ".join(lines))
+    suffix = " ".join(terms)[:limit].rstrip()
     if not lines and not suffix:
         lines = [" ".join(message.split())]
     room = limit - (len(suffix) + 1 if suffix else 0)
-    return " ".join(part for part in (_select_prose(lines, room), suffix) if part)
+    query = " ".join(part for part in (_select_prose(lines, room), suffix) if part)
+    # These set no filter: they take only the places and the characters the rest leaves.
+    lettered = [n for n in _lettered_numbers(message) if n not in query.upper()]
+    for number in lettered[: MAX_DERIVED_IDENTIFIERS - len(terms)]:
+        if len(query) + 1 + len(number) > limit:
+            break
+        query += f" {number}"
+    return query
 
 
 def _elide(message: str, keep: int) -> tuple[str, int]:

@@ -2068,6 +2068,23 @@ def test_derived_retrieval_query_is_prose_plus_identifiers_and_bounded():
     assert 0 < len(head) <= settings.query_max_chars and blob.startswith(head)
 
 
+@pytest.mark.parametrize(("sentences", "kept"), [(1, 9), (60, 1)], ids=["twelve places", "little room beside the sentences"])
+def test_numbers_that_set_no_filter_take_only_what_a_derived_query_has_left(sentences, kept):
+    from rosetta.agent.user_message import derive_retrieval_query
+    from rosetta.retrieve.filters import parse_query
+
+    settings = _settings()
+    log = [f"12.00.{n:02} JOB01234  +QQZAB{1000 + n}I REGION START STEP {n} OF THE LIST ENDED AS PLANNED" for n in range(14)]
+    ask = [f"Why did my region end this morning after step {n:02} of the start?" for n in range(sentences)]
+    message = "\n".join([*ask, *log * 3, "12.40.02 JOB01234  ZZQ104E ABEND S0C4 IN PROGRAM PAYROLL, SEE ZZQPRM07"])
+    without = derive_retrieval_query(re.sub(r"QQZAB\d+I", "", message) + " " * settings.query_max_chars, settings)
+    derived = derive_retrieval_query(message, settings)
+    assert derived.startswith(without) and len(derived) <= settings.query_max_chars
+    parsed = parse_query(derived)
+    assert (parsed.message_ids, parsed.system_codes, parsed.members) == (["ZZQ104E"], ["0C4"], ["ZZQPRM07"])
+    assert derived[len(without):].split() == [f"QQZAB{1000 + n}I" for n in range(kept)]
+
+
 def test_derived_retrieval_query_respects_the_embed_input_bound():
     """A derived query fits the embed-input bound; a message within query_max_chars is left to the
     request guard."""
