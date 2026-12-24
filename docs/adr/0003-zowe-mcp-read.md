@@ -193,6 +193,9 @@
   "closed set of six with `member_list` and `dataset_list`". It finds data set names by a pattern whose first qualifier is
   written out, and is registered only when the operator names it
   ([ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-data-set-names-by-a-pattern)). An unfiltered list stays forbidden.
+- **One more, `dataset_lines`** (proposed 2026-12-24, pending the maintainer): the closed set also holds the search inside one data set, which
+  reads what `dataset_read` may read and is registered only when the operator names it
+  ([ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-the-lines-of-a-long-data-set)).
 - **Not amended:** "A wildcard or unfiltered listing is forbidden." still
   binds jobs: there is no job listing, because a JES listing shows other
   people's jobs, whose entitlements differ per job. A library's directory does

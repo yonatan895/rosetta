@@ -580,12 +580,12 @@ class _Host:
         self.sent: list[str] = []
         self.files = set(files)
         self.cfg = _config(dataset_allowlist=(),
-                           enabled_tools=("dataset_read", "member_list", "job_status", "jes_spool_read"),
+                           enabled_tools=("dataset_read", "member_list", "job_status", "jes_spool_read", "dataset_lines"),
                            security_product_decides=("datasets", "jobs"))
         self.cfg.refused_names._clock = lambda: self.now
 
-    def read(self, name: str, caller: str = "a" * 64) -> str:
-        """`LIB(*)` lists the library's members, any other name is read."""
+    def read(self, name: str, caller: str = "a" * 64, **search: object) -> str:
+        """`LIB(*)` lists the library's members, any other name is read, or looked through for `find`."""
         library = name.partition("(")[0]
         held = {file.partition("(")[0] for file in self.files}
 
@@ -601,7 +601,7 @@ class _Host:
         reply = server.handle_request(
             {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
                 **({"name": "member_list", "arguments": {"library": library}} if name.endswith("(*)")
-                   else {"name": "dataset_read", "arguments": {"dataset": name}}),
+                   else {"name": "dataset_lines" if search else "dataset_read", "arguments": {"dataset": name, **search}}),
                 "_meta": {server.CALLER_META: caller}}},
             self.cfg, connect)
         text = reply["result"]["content"][0]["text"]
@@ -632,6 +632,7 @@ def test_a_refused_name_is_not_sent_again_for_ten_minutes() -> None:
     sent = len(host.sent)
     host.now = 599.0
     assert host.read("PAY.SECRET.DATA", caller="b" * 64) == REFUSED and len(host.sent) == sent
+    assert host.read("PAY.SECRET.DATA", find=["AB"]) == REFUSED and len(host.sent) == sent
     host.now = 601.0
     host.files = {"PAY.SECRET.DATA"}  # the permission was corrected
     assert host.read("PAY.SECRET.DATA") == "read"
@@ -5739,6 +5740,7 @@ def test_zos_backend_seam_has_no_ftplib_imports_and_is_read_only() -> None:
         "list_members",
         "list_datasets",
         "read_dataset",
+        "stream_dataset",
         "read_uss",
         "list_jobs",
         "describe_job",

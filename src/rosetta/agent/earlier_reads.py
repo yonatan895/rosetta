@@ -99,7 +99,16 @@ _ZOS_DATASETS: Final = re.compile(
     rf"(?: {re.escape(live_state.DATASETS_UNREAD)})?",
     re.ASCII,
 )
-_ZOS_FAILED: Final = re.compile(rf"z/OS read of (?P<target>[^ ]+) not used{_WHEN}, {_FAILED}", re.ASCII)
+_ZOS_LINES: Final = re.compile(
+    rf"{_ZOS_MARK} (?P<target>[^ ]+): lines (?:"
+    rf"searched in z/OS{_WHEN}, outcome: (?:(?P<whole>complete) \(lines looked through: [0-9]+ to [0-9]+, lines found: [0-9]+\)\."
+    r"|(?P<outcome>truncated) \(lines looked through: (?:[0-9]+ to [0-9]+|none), lines found: [0-9]+, shown: [0-9]+\)\. "
+    r"Only part was looked through or shown\.)"
+    rf"|read from z/OS{_WHEN.replace('?P<at>', '?P<read_at>')}, outcome: (?:(?P<read_whole>complete) \(lines: (?:[0-9]+ to [0-9]+|none)\)\."
+    r"|(?P<read_part>truncated) \(lines: (?:[0-9]+ to [0-9]+|none)\)\. Only part of the data set was read\.))",
+    re.ASCII,
+)
+_ZOS_FAILED: Final = re.compile(rf"z/OS read of (?P<lines>lines of )?(?P<target>[^ ]+) not used{_WHEN}, {_FAILED}", re.ASCII)
 _DOCS_MANUALS_ONLY: Final = " This answer uses the manuals only."
 
 _SPLUNK_WINDOW: Final = r"the last day|the last [1-9][0-9]{0,2} days|the window from [^ ]+ to [^ ]+"
@@ -279,9 +288,18 @@ def parse_line(
             if pattern is _ZOS_READ and not _cut_matches(match):
                 return None
             return _shown(EarlierRead("zos", tool, target, outcome, match.group("at")))
+    match = _ZOS_LINES.fullmatch(line)
+    if match is not None:
+        if not live_state.exact_dataset_name(match.group("target")):
+            return None
+        outcome = next(filter(None, match.group("whole", "outcome", "read_whole", "read_part")))
+        return _shown(EarlierRead("zos", live_state.ZosLines.tool, match.group("target"), outcome,
+                                  match.group("at") or match.group("read_at")))
     match = _ZOS_FAILED.fullmatch(line)
     if match is not None:
         tool, target = _zos_named(match.group("target"))
+        if match.group("lines"):
+            tool = live_state.ZosLines.tool if tool == live_state.ZosObservation.tool else None
         if tool is None or not _failed_ok(match, live_state._OUTCOMES):
             return None
         return _shown(EarlierRead("zos", tool, target, match.group("outcome"), match.group("at")))

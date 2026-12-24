@@ -18,6 +18,7 @@ from rosetta.config import Settings
 from rosetta.eval import site_map_first_read
 from rosetta.ports import ChatResult
 from rosetta.retrieve.query import SearchHit
+from rosetta.zos_lines import data_set_of
 
 REPO = Path(__file__).resolve().parents[1]
 EXAMPLE = site_map.read_yaml((REPO / "docs/site-map.example.yaml").read_text(encoding="utf-8"))
@@ -41,7 +42,7 @@ class _Planner:
     async def chat(self, messages, **_):
         self.prompts.append(messages[-1].content)
         ask = self.asks.pop(0) if self.asks else None
-        tool = "member_list" if isinstance(ask, dict) else "dataset_read"
+        tool = "dataset_lines" if isinstance(ask, dict) and "find" in ask else "member_list" if isinstance(ask, dict) else "dataset_read"
         args = ask if isinstance(ask, dict) else {"dataset": ask}
         return ChatResult(content=json.dumps({"tool": tool, "args": args} if ask else {"done": True}),
                           finish_reason="stop")
@@ -56,7 +57,8 @@ def _run(query, *asks, there=(), settings=None, catalogue=("dataset_read", "memb
 
     async def read(tool, target, step, timeout_s):
         sent.append(target)
-        kind = live_state.ZosListing if tool == "member_list" else live_state.ZosObservation
+        kind = {"member_list": live_state.ZosListing, "dataset_lines": live_state.ZosLines}.get(tool, live_state.ZosObservation)
+        target = data_set_of(target)
         found = target in there
         return kind(target=target, outcome="complete" if found else "unavailable",
                     code=None if found else "not_readable", acquired_at="2026-12-23T10:00:00Z", body=there.get(target, ""))
@@ -241,6 +243,21 @@ def test_a_stored_reply_comes_with_its_own_age_and_never_as_todays_state(first_l
     assert f"{name} is a stored command reply" in statement and says in statement and says in shown
     assert ("The site counts a reply older than 36 hours as old." in shown) is ("52 days" in says)
     assert "never present it as today's state" in statement and "never present" not in shown
+
+
+def test_a_search_goes_to_the_sites_library_and_the_next_one_to_where_the_member_was_found():
+    asks = [{"dataset": "PARMLIB(IEASYS00)", "find": [text]} for text in ("LFAREA", "LFAREA", "MAXUSER")]
+    sent, _, _ = _run("Where is LFAREA set in IEASYS00 of the parmlib on SYSB?", *asks,
+                      there={"OPS.PROD.PARMLIB(IEASYS00)": "7: LFAREA=1M"}, catalogue=("dataset_read", "dataset_lines"))
+    assert sent == ['OPS.SYSB.PARMLIB(IEASYS00) {"find":["LFAREA"]}', 'OPS.PROD.PARMLIB(IEASYS00) {"find":["LFAREA"]}',
+                    'OPS.PROD.PARMLIB(IEASYS00) {"find":["MAXUSER"]}']
+
+
+def test_a_stored_reply_of_which_only_some_lines_were_read_claims_no_age():
+    name = "OPS.SYSB.FACTS(IPLINFO)"
+    _, ledger, _ = _run("Which LOADxx was used at the last IPL of SYSB?", {"dataset": name, "find": ["LOAD"]},
+                        there={name: "7: LOAD02"}, catalogue=("dataset_read", "dataset_lines"))
+    assert ledger.site.statement().count(tool_guidance.FACT_AGE_NOT_SEEN.format(name=name)) == 1
 
 
 def test_after_a_miss_the_next_library_is_named_and_each_is_tried_once_in_order():

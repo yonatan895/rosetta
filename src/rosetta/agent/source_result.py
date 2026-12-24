@@ -198,6 +198,10 @@ class SourceResult:
         """Whether a cut keeps the end of the text and not its start."""
         return False
 
+    def number_at_source(self, line: str) -> int | None:
+        """The number the source gives a line of the text, where the text states it."""
+        return None
+
     def own_line(self, number: int, line: str, start: int) -> bool:
         """Whether line `number`, which begins at character `start` of the text, is the source's own
         and not one the agent, the bridge or a gateway wrote."""
@@ -254,16 +258,16 @@ class SourceResult:
         omitted = len(self.body) - len(kept)
         if omitted:
             kept = kept.rstrip("\n") + "\n" + self._CUT_LINE
-        return f"{self._header(omitted)}\n{self._framed(neutralize_frames(escape(kept)))}", omitted
+        return f"{self._header(omitted)}\n{self._framed(neutralize_frames(escape(self.lead + kept)))}", omitted
 
     def head_block(self, max_chars: int, escape: Callable[[str], str] = lambda text: text) -> str:
         """The same frame around at most `max_chars` of the text, cut at a line end with the
         visible marker: what a planning prompt shows of a read (ADR-0017 D2)."""
         def cut(limit: int) -> str:
-            head = self.body[: max(0, limit)]
+            head = self.body[: max(0, limit - len(self.lead))]
             if len(head) < len(self.body):
                 head = self._shorter(head, len(head)).rstrip("\n") + "\n" + self._CUT_LINE
-            return escape(head)
+            return escape(self.lead + head)
 
         return self._framed(neutralized_cut(cut, max_chars))
 

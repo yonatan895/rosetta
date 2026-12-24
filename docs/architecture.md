@@ -324,6 +324,7 @@ src/rosetta/
     backend.py        # Typed read-only ZosBackend protocol, records/errors and MCP_ZOS_BACKEND selector
     bridge.py         # Shared z/OS bridge policy, screening, redaction, windowing and framing above ZosBackend
     logon_screen.py   # Redaction of logon secrets batch input writes without a password keyword (also the GitLab gateway's)
+    dataset_lines.py  # dataset_lines: the lines of one data set that hold a text, from a stream with a ceiling
     directory.py      # DirectoryBackend types and DIR listing parsers (member_list, dataset_list, dataset attributes)
     ftp_backend.py    # Default FTP/FTPS ZosBackend implementation (TYPE A, SITE pins, passive mode, name forms, FtpDirectory)
     name_forms.py     # Quoted FTP wire name forms and bounded auto discovery

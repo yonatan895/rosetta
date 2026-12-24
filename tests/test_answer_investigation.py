@@ -49,6 +49,7 @@ from rosetta.agent.live_state import (
     ZosDatasetList,
     ZosJobLog,
     ZosJobStatus,
+    ZosLines,
     ZosListing,
     ZosObservation,
     ZosRows,
@@ -440,7 +441,7 @@ def test_a_read_line_no_writer_makes_is_passed_over():
     ) if log.read_log(head + line + "\n" + log.LOG_CLOSE).read_before}
     zos, splunk, gitlab = markers
     assert taken == {
-        *((tool, zos, "before") for tool in ("dataset_read", "member_list", "dataset_list", "job_status", "jes_spool_read")),
+        *((tool, zos, "before") for tool in ("dataset_read", "member_list", "dataset_list", "dataset_lines", "job_status", "jes_spool_read")),
         *((tool, splunk, "before") for tool in ("splunk_search", "splunk_explore")), ("read_file", gitlab, "after"), ("read_job_log", gitlab, "after")}
 
 
@@ -693,6 +694,7 @@ _KINDS = {  # every kind of result a source module builds, so that a new one is 
     ZosObservation: {"target": _NIGHT}, ZosListing: {"target": "LAB1.JCL(*)"},
     ZosDatasetList: {"target": "LAB1.**.JCL"},
     ZosJobStatus: {"target": "JOB00042"}, ZosJobLog: {"target": "JOB00042.JESMSGLG"},
+    ZosLines: {"target": _NIGHT},
     SplunkObservation: {"target": "failed-steps days=1", "days": 1},
     splunk_explore.ExploreObservation: {"target": "explore form=list source=batch", "days": 0},
     GitLabObservation: {"tool": "read_file", "target": "project=t/a file=f"},

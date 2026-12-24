@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, Final, Literal
 
+from rosetta import zos_lines
 from rosetta.agent.prompt_frames import (
     ZOS,
     neutralize_observation_lines,
@@ -82,19 +83,19 @@ from rosetta.zos_names import (
     same_batch_job,
 )
 
-# Closed tool vocabulary (ADR-0003 decision 2): the four reads, and member_list and dataset_list
-# as the proposed amendments of ADR-0003 and ADR-0012 add them. Any other tool is a new decision record.
+# Closed tool vocabulary (ADR-0003 decision 2): the four reads, and member_list, dataset_list
+# and dataset_lines as the proposed amendments of ADR-0003 and ADR-0012 add them. Any other tool is a new decision record.
 CLOSED_TOOLS: tuple[str, ...] = (
-    "dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list"
+    "dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines"
 )
 
 # ADR-0012 D7: approved pilot subset; `uss_read` is not approved.
 PILOT_APPROVED_TOOLS: tuple[str, ...] = ("dataset_read", "job_status", "jes_spool_read")
 DEFAULT_ENABLED_TOOLS: tuple[str, ...] = ("dataset_read",)
-# The member listing and the data set list (proposed amendments of ADR-0012 D2): each registered only
-# when MCP_ENABLED_TOOLS names it. Kept apart from the pilot subset, which deployment
-# configuration repeats, until a release offers it there.
-LISTING_TOOLS: tuple[str, ...] = ("member_list", "dataset_list")
+# The member listing, the data set list and the search inside a data set (mcp/dataset_lines.py), proposed
+# amendments of ADR-0012 D2: each registered only when MCP_ENABLED_TOOLS names it. Kept apart from the
+# pilot subset, which deployment configuration repeats, until a release offers it there.
+LISTING_TOOLS: tuple[str, ...] = ("member_list", "dataset_list", zos_lines.TOOL)
 
 # ADR-0012 D2: only JESMSGLG and JESYSMSG may be read from spool.
 ALLOWED_JES_DDS: frozenset[str] = frozenset({"JESMSGLG", "JESYSMSG"})
@@ -381,8 +382,8 @@ def parse_library_allowlist(raw: str | Sequence[str]) -> tuple[str, ...]:
 
 
 def parse_enabled_tools(raw: str | Sequence[str]) -> tuple[str, ...]:
-    """Validate `MCP_ENABLED_TOOLS` against the ADR-0012 pilot subset and the listing
-    tools (non-empty)."""
+    """Validate `MCP_ENABLED_TOOLS` against the ADR-0012 pilot subset, the listing tools and the
+    search inside a data set (non-empty)."""
     items = _split_list(raw)
     if not items:
         raise ValueError("MCP_ENABLED_TOOLS must name at least one approved tool")
@@ -391,7 +392,7 @@ def parse_enabled_tools(raw: str | Sequence[str]) -> tuple[str, ...]:
     for name in items:
         if name == "uss_read":
             raise ValueError("uss_read is not approved for the ADR-0012 pilot")
-        if name not in PILOT_APPROVED_TOOLS and name not in LISTING_TOOLS:
+        if name not in (*PILOT_APPROVED_TOOLS, *LISTING_TOOLS):
             raise ValueError(f"tool is not in the approved pilot subset: {name}")
         if name not in seen:
             seen.add(name)
@@ -454,7 +455,7 @@ class FTPConfig:
     # The kinds of name with no list here on purpose: what the z/OS user may read is then the
     # security product's to say. An empty list alone still denies, so a lost value never widens.
     security_product_decides: tuple[str, ...] = ()
-    # jes_spool_read stream ceilings: past either, the read stops head-only.
+    # Stream ceilings of jes_spool_read and dataset_lines: past either, the read stops where it is.
     spool_stream_max_bytes: int = 16 * 1024 * 1024
     spool_stream_max_s: float = SPOOL_STREAM_DEFAULT_S
     # FTP sessions this process may have open at once (MCP_FTP_MAX_SESSIONS); 0: no limit.
@@ -1464,6 +1465,10 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
             _check_member_list_policy(config, args.get("library", ""), args.get("prefix"))
         elif name == "dataset_list":
             _check_dataset_list_policy(config, args.get("pattern"))
+        elif name == zos_lines.TOOL:
+            if zos_lines.lines_wanted(args.get("find"), args.get("from_line")) is None:
+                raise _InvalidParamsError("no lines are asked for")
+            _check_dataset_policy(config, args.get("dataset", ""))
         elif name == "uss_read":
             raise _DeniedError("uss_read is not approved")
     except Exception as exc:  # noqa: BLE001
@@ -1477,8 +1482,8 @@ def asked_name(name: str, args: dict[str, Any], config: FTPConfig) -> AskedName 
     decides about it; None when a list of the bridge admitted it, and for a job's status, which
     lists jobs and opens nothing."""
     if DATASETS in config.security_product_decides:
-        if name == "dataset_read":
-            dsn, member = parse_dataset_target(args["dataset"], args["member"])
+        if name in ("dataset_read", zos_lines.TOOL):
+            dsn, member = parse_dataset_target(args["dataset"], args.get("member"))
             return AskedName(canonical_dataset_name(dsn, member), dsn)
         if name == "member_list":
             library, _ = parse_dataset_target(args["library"])
@@ -1542,14 +1547,9 @@ def dataset_read(
 
     canonical = canonical_dataset_name(dsn, mem)
     try:
-        attributes: dict[str, str | int] | None = None
-        if cfg.dataset_attributes or DATASETS in cfg.security_product_decides:
-            dir_backend: DirectoryBackend = directory if directory is not None else backend
-            attributes = _attributes_for_read(dir_backend, dsn)
-            if attributes["location"] != "online":
-                return _tool_error(NOT_ONLINE, NOT_ONLINE_MESSAGE)
-            if attributes["recfm"] in UNDEFINED_RECFM:
-                return _tool_error(NOT_TEXT, NOT_TEXT_MESSAGE)
+        attributes, refused = entry_for_read(cfg, directory if directory is not None else backend, dsn)
+        if refused is not None:
+            return refused
         read = backend.read_dataset(dsn, mem, max_bytes=cfg.max_bytes)
         raw = read.data
         truncated = read.truncated
@@ -1564,6 +1564,21 @@ def dataset_read(
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes below
         code, message = _classify_error(exc)
         return _tool_error(code, message)
+
+
+def entry_for_read(
+    config: FTPConfig, directory: DirectoryBackend, dsn: str
+) -> tuple[dict[str, str | int] | None, dict[str, Any] | None]:
+    """(the entry when the bridge looks at it, the refusal when its content may not be read): the one
+    rule on recalls and undefined records, for every operation that reads a data set's content."""
+    if not (config.dataset_attributes or DATASETS in config.security_product_decides):
+        return None, None
+    attributes = _attributes_for_read(directory, dsn)
+    if attributes["location"] != "online":
+        return attributes, _tool_error(NOT_ONLINE, NOT_ONLINE_MESSAGE)
+    if attributes["recfm"] in UNDEFINED_RECFM:
+        return attributes, _tool_error(NOT_TEXT, NOT_TEXT_MESSAGE)
+    return attributes, None
 
 
 def closed_attributes(entry: DatasetAttributes) -> dict[str, str | int]:

@@ -28,6 +28,7 @@ from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult
 from rosetta.retrieve.query import SearchHit
 from rosetta.site_map import load, read_yaml
+from rosetta.zos_lines import data_set_of
 
 
 class _UntilRead:
@@ -56,7 +57,7 @@ async def first_read(question: Mapping[str, Any], settings: Settings, model: Any
     until = _UntilRead(model)
 
     async def read(tool: str, target: str, step: int, timeout_s: float) -> Observation:
-        until.first = until.first or target
+        until.first = until.first or data_set_of(target)
         kind = ZosListing if tool == "member_list" else ZosObservation
         return kind(target=target, outcome="complete", code=None, acquired_at="2026-01-01T00:00:00Z", body="NOTED\n")
 

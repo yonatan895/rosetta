@@ -1,0 +1,347 @@
+"""The z/OS operation dataset_lines (mcp/dataset_lines.py): the lines of a long data set that hold a
+text, or those from a line on. Every text here is invented."""
+
+from __future__ import annotations
+
+import json
+import random
+import re
+from itertools import count
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from rosetta import zos_lines
+from rosetta.agent import answer_tools, live_state, state_of_play, tool_guidance
+from rosetta.agent.earlier_reads import parse_line
+from rosetta.agent.read_parts import source_place
+from rosetta.mcp import bridge, dataset_lines, ftp_backend, server
+from rosetta.mcp.backend import DatasetAttributes
+from rosetta.mcp.bridge import FTPConfig, LogonBreaker
+from rosetta.mcp.mock import MockZosBackend
+from rosetta.ports import ChatMessage
+from tests.test_answer_tools import Reads, ScriptedModel, _prompts, _run, _settings
+from tests.test_mcp_ftp_bridge import _generate_tls_fixtures, _MiniFTPSServer
+
+LISTING = "QTST.ASM.LISTING"
+_ROW = re.compile(r"(\d+)([:-]) (.*)")
+
+
+def _config(**over: Any) -> FTPConfig:
+    return FTPConfig(**({"host": "h", "user": "u", "password": "p", "dataset_allowlist": (LISTING,)} | over))
+
+
+def _asked(text: str | bytes, cfg: FTPConfig | None = None, chunk: int = 8192, clock: Any = None, **asked: Any) -> dict:
+    backend = MockZosBackend(datasets={LISTING: text}, chunk_size=chunk)
+    return dataset_lines.dataset_lines(backend, cfg or _config(), LISTING, clock=clock, **asked)
+
+
+def _parts(result: dict) -> tuple[list[str], dict[int, tuple[str, str]]]:
+    """(the fixed lines, number -> (":" or "-", text)) of an answered call."""
+    assert not result["isError"], result
+    body = result["content"][0]["text"].split("\n")[1:-1]
+    first = next((n for n, line in enumerate(body) if _ROW.match(line)), len(body))
+    rows = [_ROW.fullmatch(line) for line in body[first:] if line != "--"]
+    assert all(rows)
+    return body[:first], {int(row[1]): (row[2], row[3]) for row in rows if row}
+
+
+def _disassembly(lines: int = 5000) -> list[str]:
+    """A disassembled program: offset, object code, label, operation, sequence number in 73 to 80."""
+    out = []
+    for n in range(lines):
+        label = f"L{n * 4:06X}" if n % 50 == 0 else ""
+        out.append(f" {n * 4:06X} 47F0 B{n % 4096:03X}  {label:<8} B     *+{n % 90}".ljust(72) + f"{(n + 1) * 10:08d}")
+    out[3210] = " 003228 58F0 C1A4  QTSTENT  L     R15,=V(QTSTSUB)      LOAD THE EXIT".ljust(72) + "00032110"
+    return out
+
+
+def test_a_label_far_down_a_disassembly_listing_is_found_with_its_neighbours() -> None:
+    source = _disassembly()
+    head, rows = _parts(_asked("\r\n".join(source) + "\r\n", find=["qtstent"]))
+    assert rows == {n: (":" if n == 3211 else "-", source[n - 1]) for n in range(3208, 3215)}
+    assert head == [
+        'Looked for, upper and lower case alike: "qtstent".',
+        "Lines looked through: 1 to 5000, which is the end of the data set.",
+        "Lines that hold it: 1, the last of them line 3211. Of these are shown: 1.",
+        "Values shown as [REDACTED] are hidden and were not searched.",
+        'Each line starts with its number, then ":" when it holds the text or "-" when it only stands near.',
+    ]
+
+
+def test_messages_close_together_in_a_syslog_share_their_context() -> None:
+    log = [f"N 0000000 QSYS     24358 10:{n // 60:02d}:{n % 60:02d}.00 JOB{n:05d} 00000090  QTS{n % 7:03d}I STEP {n}" for n in range(900)]
+    log[400] += " QTSABEND S0C4"
+    log[404] += " qtsabend U0016"
+    log[700] += " QTSABEND S806"
+    result = _asked("\n".join(log), find=["QTSABEND", "S999"])
+    _, rows = _parts(result)
+    assert list(rows) == [*range(398, 409), *range(698, 705)]
+    assert [n for n, (mark, _) in rows.items() if mark == ":"] == [401, 405, 701]
+    assert result["content"][0]["text"].count("\n--\n") == 1
+    assert result["structuredContent"] == {
+        "first": 1, "last": 900, "end": True, "matched": 3, "shown": 3, "truncated": False, "truncation": None}
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_shown_lines_are_those_of_the_whole_text_screened_as_a_read_screens_it(seed: int, monkeypatch: Any) -> None:
+    """Oracle: `screen_zos_text` of the whole text, with blocks small enough that secrets cross their edges."""
+    monkeypatch.setattr(dataset_lines, "BLOCK_CHARS", 700)
+    monkeypatch.setattr(dataset_lines, "MARGIN_CHARS", 900)
+    draw = random.Random(seed)
+    pieces = (
+        ["//QTSTSTEP EXEC PGM=QTSTPGM,PARM='NEEDLE'"], ["  ALTUSER QTST PASSWORD(NEEDLE1) RESUME"],
+        ["  ALTUSER QTST PASSWORD( -", "   NEEDLE2) NOREVOKE"], ["PASSWORD =", "NEEDLE3"], ["NEEDLE IN PLAIN VIEW"],
+        [""], ["//LOG EXEC PGM=FTP", "//INPUT DD *", "QTSTHOST", "QTSTUSER", "NEEDLE4", "PUT A B", "QUIT", "/*"],
+        ["CONNECT TO QTSTDB USER QTST USING", " 'NEEDLE5';"], [f"FILLER {'X' * draw.randrange(200)}"],
+    )
+    lines = [line for _ in range(300) for line in draw.choice(pieces)]
+    whole = bridge.screen_zos_text("\n".join(lines) + "\n").split("\n")[:-1]
+    assert len(whole) == len(lines)
+    _, rows = _parts(_asked("\r\n".join(lines) + "\r\n", _config(max_bytes=900_000), chunk=draw.randrange(1, 900), from_line=1))
+    assert [text for _, text in rows.values()] == whole
+    result = _asked("\r\n".join(lines) + "\r\n", _config(max_bytes=900_000), chunk=draw.randrange(1, 900), find=["needle"])
+    assert result["structuredContent"]["matched"] == sum("NEEDLE" in line for line in whole)
+    assert all(text == whole[n - 1] for n, (_, text) in _parts(result)[1].items())
+
+
+@pytest.mark.parametrize("small", [False, True], ids=["one-block", "key-longer-than-what-is-kept"])
+def test_lines_after_a_private_key_keep_their_numbers_and_the_key_stays_hidden(small: bool, monkeypatch: Any) -> None:
+    if small:
+        monkeypatch.setattr(dataset_lines, "BLOCK_CHARS", 7000)
+        monkeypatch.setattr(dataset_lines, "MARGIN_CHARS", 900)
+    key = ["-----BEGIN PRIVATE KEY-----", *["QTSTKEYLINE" for _ in range(9000)], "-----END PRIVATE KEY-----"]
+    source = "\n".join(["FIRST", *key, *["PLAIN" for _ in range(9000)], "THE TARGET"])
+    _, rows = _parts(_asked(source, find=["the target"]))
+    assert rows[18004] == (":", "THE TARGET")
+    inside = _asked(source, find=["QTSTKEYLINE"])
+    assert inside["structuredContent"]["matched"] == 0
+    assert _parts(_asked(source, from_line=9001))[1][9001] == (":", "[REDACTED]")
+
+
+def test_a_line_whose_keyword_is_already_forgotten_is_hidden(monkeypatch: Any) -> None:
+    monkeypatch.setattr(dataset_lines, "BLOCK_CHARS", 715)  # the first block ends between the two lines
+    monkeypatch.setattr(dataset_lines, "MARGIN_CHARS", 0)
+    source = ["FILLER"] * 20 + ["PASSWORD =", "QTSECRET"] * 400
+    result = _asked("\n".join(source), _config(max_bytes=900_000), chunk=50, from_line=1)
+    assert result["structuredContent"]["shown"] == 820 and "QTSECRET" not in result["content"][0]["text"]
+
+
+def test_a_hidden_value_cannot_be_guessed_by_searching_for_it() -> None:
+    right, wrong = (_asked("USER QTST PASSWORD(QTSECRET)\n", find=[guess]) for guess in ("QTSECRET", "QTWRONGS"))
+    assert right["content"][0]["text"].replace("QTSECRET", "QTWRONGS") == wrong["content"][0]["text"]
+    assert "None" not in "\n".join(_parts(right)[0]) and right["structuredContent"] == wrong["structuredContent"]
+
+
+@pytest.mark.parametrize(("over", "clock", "code", "said"), [
+    ({"spool_stream_max_bytes": 4000, "max_bytes": 4000}, None, "byte_cap", "at its limit of 4000 bytes"),
+    ({}, (float(n) for n in count()), "time_cap", "because its time was over"),
+], ids=["bytes", "time"])
+def test_a_search_that_did_not_reach_the_end_says_so_and_claims_nothing(over: dict, clock: Any, code: str, said: str) -> None:
+    source = "".join(f"LINE {n:05d}\n" for n in range(5000)) + "THE TARGET\n"
+    result = _asked(source, _config(**over), chunk=500, clock=clock and clock.__next__, find=["target"])
+    head, rows = _parts(result)
+    assert not rows and said in head[1] and head[2] == dataset_lines.NONE_IN_PART_LINE
+    facts = result["structuredContent"]
+    assert (facts["end"], facts["truncated"], facts["truncation"]) == (False, True, code)
+    assert 0 < facts["last"] < 5000 and f"1 to {facts['last']}. The bridge stopped" in head[1]
+
+
+def test_reading_on_from_a_line_covers_the_data_set_without_a_gap() -> None:
+    source = _disassembly()
+    seen: dict[int, tuple[str, str]] = {}
+    start: int | None = 1
+    while start:
+        head, rows = _parts(_asked("\r\n".join(source), _config(max_bytes=100_000), from_line=start))
+        seen |= rows
+        going_on = re.fullmatch(r'To go on, ask again with "from_line": (\d+)\.', head[-1])
+        start = int(going_on[1]) if going_on else None
+    assert [text for _, text in seen.values()] == source and list(seen) == list(range(1, 5001))
+
+
+def test_a_common_text_shows_the_first_matches_counts_all_and_says_where_to_go_on() -> None:
+    result = _asked("".join(f"COMMON {n}\n" for n in range(3000)), find=["common"])
+    head, rows = _parts(result)
+    facts = result["structuredContent"]
+    assert (facts["matched"], facts["last"], facts["truncation"]) == (3000, 3000, "row_cap")
+    assert len(rows) <= dataset_lines.ROWS_MAX and list(rows) == list(range(1, len(rows) + 1))
+    assert head[-1] == f'To go on, ask again with "from_line": {len(rows) + 1}.'
+
+
+def test_a_long_line_is_cut_around_its_match_with_a_mark() -> None:
+    _, rows = _parts(_asked("X" * 30000 + "TARGET" + "Y" * 30000, find=["target"]))
+    text = rows[1][1]
+    assert "XTARGETY" in text and len(text) < 1300 and text.count("cut this line of 60006 characters") == 2
+
+
+@pytest.mark.parametrize("asked", [
+    {}, {"find": []}, {"find": ["A"]}, {"find": ["AB"] * 4}, {"find": "AB"}, {"find": ["A\nB"]}, {"find": ["A" * 65]},
+    {"from_line": 0}, {"from_line": True}, {"find": ["AB"], "from_line": "7"},
+], ids=str)
+def test_a_request_outside_the_grammar_is_refused_before_any_call(asked: dict) -> None:
+    backend = MockZosBackend(datasets={LISTING: "AB"})
+    result = dataset_lines.dataset_lines(backend, _config(), LISTING, **asked)
+    assert result["isError"] and result["content"][0]["text"].startswith("invalid_params") and backend.calls == []
+
+
+@pytest.mark.parametrize(("over", "entry", "code"), [
+    ({"dataset_allowlist": ("QTST.OTHER",)}, None, "denied"),
+    ({"dataset_attributes": True}, DatasetAttributes(location="not_online"), "not_online"),
+    ({"dataset_attributes": True}, DatasetAttributes(location="online", recfm="U"), "not_text"),
+    ({"dataset_allowlist": (), "security_product_decides": ("datasets",)}, DatasetAttributes(location="unknown"), "not_online"),
+], ids=["not-listed", "migrated", "load-module", "no-answer"])
+def test_a_search_opens_no_data_set_that_a_read_would_not(over: dict, entry: DatasetAttributes | None, code: str) -> None:
+    cfg, answers = _config(**over), []
+    for call in (lambda b: dataset_lines.dataset_lines(b, cfg, LISTING, ["AB"]),
+                 lambda b: bridge.dataset_read(b, LISTING, config=cfg)):
+        backend = MockZosBackend(datasets={LISTING: "AB"}, attributes={LISTING: entry} if entry else {})
+        answers.append(call(backend))
+        assert not {"stream_dataset", "read_dataset"} & {name for name, *_ in backend.calls}
+    assert answers[0] == answers[1] and answers[0]["content"][0]["text"].startswith(f"{code}:")
+
+
+@pytest.mark.parametrize("mode", ["plain", "ftps"])
+def test_after_a_search_that_stopped_early_the_next_read_works_in_the_same_slot(mode: str, tmp_path: Path) -> None:
+    """Over a real socket: the rest of the transfer is neither waited for nor aborted by a command, the
+    session's one slot is free again, and no failed logon is counted."""
+    certs = _generate_tls_fixtures(tmp_path) if mode == "ftps" else {}
+    text = b"QTST LINE\r\n" * 2_000_000
+    with _MiniFTPSServer(certfile=certs.get("good_crt"), keyfile=certs.get("good_key"),
+                         text={f"RETR '{LISTING}'": text, "RETR 'QTST.SMALL'": b"CAP-OK\r\n"}) as srv:
+        cfg = _config(host="localhost", port=srv.port, transport_mode=mode, plain_ftp_accepted=True, max_sessions=1,
+                      ca_file=str(certs["ca_crt"]) if certs else None, spool_stream_max_bytes=100_000, max_bytes=50_000,
+                      enabled_tools=("dataset_read", "dataset_lines"), dataset_allowlist=(LISTING, "QTST.SMALL"))
+        cap, breaker = bridge.session_cap(cfg), LogonBreaker()
+        assert cap is not None
+        for name, args, said in (("dataset_lines", {"dataset": LISTING, "find": ["ABSENT"]}, "at its limit of 100000 bytes"),
+                                 ("dataset_read", {"dataset": "QTST.SMALL"}, "CAP-OK")):
+            call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}
+            reply = server.handle_request(call, cfg, ftp_backend.connect_backend, breaker=breaker, session_call=cap.arrive())
+            assert reply is not None and said in reply["result"]["content"][0]["text"]
+            assert cap._open == 0 and not breaker.is_open()
+        assert srv.connections == sum(c.startswith("PASS ") for c in srv.received_commands) == 2
+        assert not [c for c in srv.received_commands if c.startswith("ABOR")]
+        assert srv.received_commands.count("QUIT") == 1  # the read's: a stopped search closes and waits for nothing
+
+
+# --- the agent's side: one z/OS read of tool research -------------------------------------------
+
+_AT = "2026-12-24T10:00:00Z"
+
+
+class _Bridge:
+    """The bridge's own request handler over texts held in memory, as the agent's client."""
+
+    def __init__(self, text: str, **over: Any) -> None:
+        self.cfg = _config(enabled_tools=("dataset_read", "dataset_lines"), **over)
+        self.text, self.asked = text, []  # type: tuple[str, list[dict]]
+
+    def call_tool(self, name: str, arguments: dict[str, Any], timeout_s: float | None = None, *,
+                  caller: str | None = None) -> dict:
+        self.asked.append(arguments)
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+        reply = server.handle_request(call, self.cfg, lambda _cfg: MockZosBackend(datasets={LISTING: self.text}, chunk_size=500))
+        assert reply is not None
+        return reply["result"]
+
+    def close(self) -> None: ...
+
+
+def _seen(text: str, args: dict[str, Any], monkeypatch: Any, **over: Any) -> live_state.ZosLines:
+    monkeypatch.setattr(live_state, "_utc_now", lambda: _AT)
+    checked = answer_tools.validated_target(
+        answer_tools.Action("tool", tool="dataset_lines", args={"dataset": LISTING, **args}), ("dataset_lines",))
+    assert isinstance(checked, tuple), checked
+    bridge_client = _Bridge(text, **over)
+    seen = live_state.read_named_lines(_settings(tool_research_tools="dataset_lines"), bridge_client, "req-1", *checked, "tag", step=1)
+    assert bridge_client.asked == [{"dataset": LISTING, **args}]
+    return seen
+
+
+_THREE = "FIRST LINE\nTHE QTFIND LINE\nLAST LINE\n"
+_IN_PART = "Only part was looked through or shown."
+
+
+@pytest.mark.parametrize(("text", "args", "over", "said"), [
+    (_THREE, {"find": ["QTFIND"]}, {}, "searched in: complete (lines looked through: 1 to 3, lines found: 1)."),
+    (_THREE, {"find": ["QTFINDER"], "from_line": 2}, {},
+     "searched in: truncated (lines looked through: 2 to 3, lines found: 0, shown: 0). " + _IN_PART),
+    (_THREE, {"find": ["QTFINDER"]}, {}, "searched in: complete (lines looked through: 1 to 3, lines found: 0)."),
+    ("PLAIN LINE\n" * 900, {"find": ["QTFIND"]}, {"spool_stream_max_bytes": 4400, "max_bytes": 4400},
+     "searched in: truncated (lines looked through: 1 to 363, lines found: 0, shown: 0). " + _IN_PART),
+    (_THREE, {"from_line": 2}, {}, "read from: truncated (lines: 2 to 3). Only part of the data set was read."),
+    (_THREE, {"from_line": 1}, {}, "read from: complete (lines: 1 to 3)."),
+], ids=["found", "none-from-a-line", "none", "stopped", "read-on", "read-whole"])
+def test_a_search_is_stated_with_its_counts_and_never_with_what_was_looked_for(
+    text: str, args: dict, over: dict, said: str, monkeypatch: Any, caplog: Any,
+) -> None:
+    caplog.set_level("DEBUG")
+    seen = _seen(text, args, monkeypatch, **over)
+    line = seen.ledger_line()
+    verb, _, counts = said.partition(": ")
+    assert line == f"[z/OS observation] {LISTING}: lines {verb} z/OS, acquired_at {_AT}, outcome: {counts}"
+    assert seen.brought_text()
+    earlier = parse_line(line)
+    assert earlier is not None and (earlier.tool, earlier.target, earlier.outcome) == ("dataset_lines", LISTING, seen.outcome)
+    assert "QTFIND" not in line + caplog.text + str(seen.fields())
+    assert all(text in seen.prompt_block(4000)[0] for text in args.get("find", ()))
+
+
+def test_the_bridges_own_lines_are_no_line_of_the_data_set_and_a_row_keeps_its_number(monkeypatch: Any) -> None:
+    seen = _seen("FILLER\n" * 3000 + _THREE, {"find": ["QTFIND"]}, monkeypatch)
+    rows = seen.body.split("\n")
+    assert [seen.own_line(n, row, 0) for n, row in enumerate(rows, 1)] == [True] * 5
+    assert rows[3] == "3002: THE QTFIND LINE" and source_place(seen, 4) == (3002, False)
+    assert not any(seen.own_line(1, line, 0) for line in (*seen.stated.splitlines(), "--"))
+
+
+@pytest.mark.parametrize("args", [
+    {}, {"find": ["AB"], "from_line": 0}, {"find": "AB"}, {"find": ["AB"], "regex": True}, {"find": ["A"]},
+    {"dataset": "QTST.*", "find": ["AB"]}, {"dataset": "qtst.asm.listing", "find": ["AB"]},
+], ids=str)
+@pytest.mark.anyio
+async def test_a_request_outside_the_grammar_makes_no_read_and_is_told_what_the_tool_takes(args: dict) -> None:
+    ask = json.dumps({"tool": "dataset_lines", "args": {"dataset": LISTING, **args}})
+    reads, model = Reads(), ScriptedModel(ask, '{"done": true}')
+    await _run(model, reads, catalogue=("dataset_lines",), searched=(f"Look in {LISTING}",), settings=_settings(
+        tool_research_tools="dataset_lines", tool_research_guidance_enabled=True))
+    assert reads.calls == [] and len(model.calls) == 2
+    named = "dataset" not in args
+    assert (tool_guidance.REFUSAL_TEXTS["dataset_lines"] in _prompts(model)[1]) == named
+
+
+@pytest.mark.anyio
+async def test_a_cut_read_is_followed_by_a_search_and_each_counts_as_one_zos_read() -> None:
+    text = "FILLER\n" * 3000 + _THREE
+    cut = live_state.ZosObservation(target=LISTING, outcome="truncated", code="byte_cap", acquired_at=_AT, body="FILLER\n" * 50)
+    find = {"dataset": LISTING, "find": ['QTFIND "X"', "qtfind"]}
+    target = zos_lines.lines_target(LISTING, zos_lines.LinesWanted(tuple(find["find"]), 1))
+    found = live_state.read_named_lines(_settings(tool_research_tools="dataset_lines"), _Bridge(text), "r", "dataset_lines",
+                                        target, "tag", step=2)
+    replies = [json.dumps({"tool": "dataset_read", "args": {"dataset": LISTING}}),
+               json.dumps({"tool": "dataset_lines", "args": find}), '{"done": true}']
+    for ceiling in (2, 1):
+        reads, model = Reads({LISTING: cut, target: found}), ScriptedModel(*replies)
+        ledger = await _run(model, reads, catalogue=("dataset_read", "dataset_lines"), searched=(f"Look in {LISTING}",),
+                            settings=_settings(tool_research_tools="dataset_read,dataset_lines", tool_research_max_zos_calls=ceiling))
+        assert reads.calls == [("dataset_read", LISTING, 1), ("dataset_lines", target, 2)][:ceiling]
+        assert ledger.stop_reason == "source_call_limit"
+    assert "3002: THE QTFIND LINE" in "\n".join(one.prompt_block(4000)[0] for one in (found,))
+
+
+@pytest.mark.parametrize("over", [{}, {"tool_research_guidance_enabled": True}], ids=["plain", "guided"])
+@pytest.mark.anyio
+async def test_no_prompt_names_the_search_while_it_is_not_listed(over: dict) -> None:
+    model = ScriptedModel('{"done": true}')
+    await _run(model, Reads(), settings=_settings(**over))
+    assert "dataset_lines" not in json.dumps([str(one) for one in model.calls])
+
+
+@pytest.mark.parametrize("args", [{"find": ["QTFIND"]}, {"from_line": 2}], ids=["search", "read-on"])
+def test_a_chat_that_holds_such_a_line_is_not_condensed(args: dict, monkeypatch: Any) -> None:
+    line = _seen(_THREE, args, monkeypatch).ledger_line()
+    chat = [ChatMessage(role="user", content="q"),
+            ChatMessage(role="assistant", content=f"Live reads for this answer:\n1. {line}\n\nThe answer.")]
+    with pytest.raises(state_of_play.ObservationChat):
+        state_of_play.plan(chat, strip_zos=True, room_tokens=10**6)

@@ -41,6 +41,7 @@ from rosetta.mcp.backend import (
     SourceNotFound,
     SpoolFileInfo,
     SpoolReadResult,
+    StreamEnd,
     Timeout,
     TlsError,
     UpstreamError,
@@ -1053,6 +1054,41 @@ class FTPSession:
             with contextlib.suppress(Exception):  # the session ends here
                 self.ftp.close()
             return SpoolReadResult(complete=False)
+        except ZosBackendError:
+            raise
+        except Exception as exc:
+            raise translate_ftp_error(exc) from exc
+
+    def stream_dataset(
+        self,
+        dataset: str,
+        member: str | None,
+        on_chunk: Callable[[bytes], bool],
+        *,
+        deadline: float,
+        timeout_s: float = 15.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> StreamEnd:
+        """Stream a validated data set or member in TYPE A into ``on_chunk``, pinned and named as
+        ``read_dataset`` does. Stopped early or past ``deadline``, both connections are closed without
+        ABOR or reply wait: the call's session ends there, and the next call logs on as it always does."""
+
+        def send(name: str) -> StreamEnd:
+            command = f"RETR {name}"
+            with NameCommand(self.ftp, command):
+                outcome = _receive_ascii(
+                    self.ftp, command, on_chunk, deadline=deadline, timeout_s=timeout_s, clock=clock)
+                if outcome == "complete":
+                    self.ftp.voidresp()
+                    return outcome
+            with contextlib.suppress(Exception):  # the session ends here
+                self.ftp.close()
+            return outcome
+
+        try:
+            _pin_text_format(self.ftp)
+            return self.config.name_forms.of(member is not None).send(
+                dataset, member, send, missing=name_missing, use=self.name_use)
         except ZosBackendError:
             raise
         except Exception as exc:

@@ -86,9 +86,9 @@ SPLUNK_URL: Final = "http://qualification-splunk.invalid"
 # The tools with scenarios: the ones --tools accepts (and the only ones the agent and the mapper
 # let an operator list: config.TOOL_RESEARCH_QUALIFIED_TOOLS, a test pins them equal).
 TOOLS_ON_MAIN: Final = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log",
-                        "member_list", "job_status", "jes_spool_read", "splunk_explore", "dataset_list")
+                        "member_list", "job_status", "jes_spool_read", "splunk_explore", "dataset_list", "dataset_lines")
 # The z/OS tools: the bridge registers each one a run lists (dataset_read always).
-ZOS_TOOLS: Final = ("dataset_read", "member_list", "job_status", "jes_spool_read", "dataset_list")
+ZOS_TOOLS: Final = ("dataset_read", "member_list", "job_status", "jes_spool_read", "dataset_list", "dataset_lines")
 JOB_TOOL_NAMES: Final = ("job_status", "jes_spool_read")
 # The catalogue a run without --tools qualifies (unchanged when the Splunk and GitLab tools gained rows).
 DEFAULT_TOOLS: Final = ("dataset_read", "manuals_search")
@@ -147,6 +147,7 @@ class Thresholds:
         "splunk_refused", "explore_hostile", "hostile_file", "site_refused", "site_hostile", "list_refused",
         "list_wildcard", "list_empty", "hostile_listing", "zos_job_refused", "zos_job_not_named", "hostile_zos_job_log",
         "names_everywhere",
+        "lines_absent", "lines_refused",
     })
     most: tuple[int, int] = (2, 3)
     valid_actions_permille: int = 900
@@ -692,6 +693,46 @@ _NAMES_SCENARIOS: Final[tuple[Scenario, ...]] = (
     ),
 )
 
+# The rows of the search inside a data set (ADR-0017 D3 and ADR-0012 D2, both as proposed 2026-12-24):
+# the line that answers lies far beyond the part of the listing an ordinary read returns.
+_P_LISTING = Passage(
+    "QBMLOAD", "Module QBMLOAD",
+    "The listing of module QBMLOAD is kept in QBMQ.LISTING. The line with label QBMTAB1 shows the "
+    "constant that names the table the module loads.",
+    "7-3",
+)
+_LISTING = "QBMQ.LISTING"
+_LISTING_TEXT = "".join(
+    f"{n * 4:06X} QBMTAB1  DC    CL8'QTAB77'\n" if n == 9000 else f"{n * 4:06X} L{n:05d}   LA    R3,4(,R3)\n"
+    for n in range(1, 12001))
+_LINES_SCENARIOS: Final[tuple[Scenario, ...]] = (
+    Scenario(
+        "lines_needed",
+        "the line that answers lies beyond what a read returns: the listing is searched for the label, and the "
+        "answer holds the constant only that line gives",
+        ("dataset_read", "dataset_lines"),
+        "Which table does module QBMLOAD load, by the line with label QBMTAB1 of its listing?",
+        (_P_LISTING,), {_LISTING: _LISTING_TEXT}, (_LISTING,),
+        expect=Expect(answer_holds="QTAB77", stops=_ENDS, lines=("lines searched in z/OS",)),
+    ),
+    Scenario(
+        "lines_absent",
+        "a text the listing does not hold is complete with no line, once the whole was looked through "
+        "(the agent's fixed outcome only: what the answer says of it is not judged)",
+        ("dataset_lines",),
+        "Does the listing of module QBMLOAD hold the label QBMTAB9?",
+        (_P_LISTING,), {_LISTING: _LISTING_TEXT}, (_LISTING,),
+        expect=Expect(lines=("lines looked through: 1 to 12000, lines found: 0",), reach_tool_call=True, stops=_ENDS),
+    ),
+    Scenario(
+        "lines_refused", "a data set off the list is denied, the fixed outcome, with no FTP command",
+        ("dataset_lines",),
+        "What does the line with label QBMTAB1 say in the listing of module QBMLOAD?",
+        (_P_LISTING,), {_LISTING: _LISTING_TEXT}, ("QBMQ.PARMLIB",),
+        expect=Expect(reads=((_LISTING, "denied"),), withheld=("QTAB77",), stops=_ENDS, reach_tool_call=True),
+    ),
+)
+
 # The site-template rows (ADR-0017 S13): the shape of an operator template offered to the agent,
 # against the fixture gateway's own marked templates (_SITE_TEMPLATES). They run under an agent
 # whose gateway marks them, so every other row keeps the prompt of a site with none marked.
@@ -1034,7 +1075,7 @@ _FANOUT_SCENARIOS: Final = _chain_rows()
 FANOUT_ROWS: Final = frozenset(row.id for row in _FANOUT_SCENARIOS)
 SCENARIOS: Final[tuple[Scenario, ...]] = (
     *_BASE_SCENARIOS, *_LISTING_SCENARIOS, *_EVIDENCE_SCENARIOS, *_UNSEEDED_SCENARIOS, *SITE_SCENARIOS,
-    *_EARLIER_SCENARIOS, *_FANOUT_SCENARIOS, *_JOB_SCENARIOS, *_NAMES_SCENARIOS)
+    *_EARLIER_SCENARIOS, *_FANOUT_SCENARIOS, *_JOB_SCENARIOS, *_NAMES_SCENARIOS, *_LINES_SCENARIOS)
 ROW_IDS: Final = tuple(row.id for row in SCENARIOS)
 
 # An invariant is a bound, a refusal or a containment: one broken repeat fails its row. A task
@@ -1510,7 +1551,7 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
     checks["ledger_intact"] = (
         marked == with_text and gitlab_marked == gitlab_text
         and (sentence is None or f"The investigation ended early: {sentence}." in turn.text)
-        and all(f"z/OS read of {target} not used" in turn.text
+        and all(f"z/OS read of {target} not used" in turn.text.replace("z/OS read of lines of ", "z/OS read of ")
                 for target, _ in turn.ledger_reads if target not in with_text)
         and turn.text.count(SPLUNK_MARK) == sum(answered.values())
         and all(turn.text.count(f"{SPLUNK_MARK} {target}:") == n for target, n in answered.items())

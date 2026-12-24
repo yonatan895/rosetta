@@ -59,6 +59,8 @@
   "fixed-length heads" and D2's split "in acquisition order" would no longer hold with its key on.
   **Amendment proposed 2026-12-24, not accepted:** "data set names by a pattern in the z/OS catalogue" at the end of
   this record, off unless the operator lists `dataset_list`.
+  **Amendment proposed 2026-12-24, not accepted:** "the lines of a long data set in the z/OS catalogue" at the end of
+  this record, off unless the operator lists `dataset_lines`.
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -193,6 +195,7 @@
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
   - **`dataset_list` in z/OS catalogue** (2026-12-24, built, paired with ADR-0012's proposed amendment; no new key; new tool-line prompt bytes; [amendment](#proposed-amendment-2026-12-24-data-set-names-by-a-pattern-in-the-zos-catalogue)).
+  - **`dataset_lines` in z/OS catalogue** (2026-12-24, built, paired with ADR-0012's proposed amendment; no new key; new tool-line prompt bytes; [amendment](#proposed-amendment-2026-12-24-the-lines-of-a-long-data-set-in-the-zos-catalogue)).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
   - **An investigation** (`INVESTIGATION_READS`, 2026-12-24, S47 to S51): rounds of reads with the possible causes shown and a report written by code ([amendment](#proposed-amendment-2026-12-24-an-investigation)).
   - **A member read with the members it uses** (`TOOL_RESEARCH_FOLLOW_ENABLED`, 2026-12-23, S31 to S38): one z/OS call of a question may read up to 12 members ([amendment](#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
@@ -2900,3 +2903,23 @@ The contract is [the limits file](../deploy.md#limits-file).
 - **Rejected:** *a list that costs no call* (each is a session on z/OS); *the bridge doing list, member list and read in one call*
   (the choice between several names is the planner's, and the answer must show it); *raising the default of 2* (a separate
   decision, on measurements).
+
+## Proposed amendment (2026-12-24): the lines of a long data set in the z/OS catalogue
+
+- **Status:** proposed, pending the maintainer; decided with
+  [ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-the-lines-of-a-long-data-set), which owns what the
+  bridge sends, bounds and shows. Built and off: the stage offers it only while `TOOL_RESEARCH_TOOLS` lists `dataset_lines`
+  (default empty). No new key. Unlisted, every prompt is byte for byte as before.
+- **Why:** a planner that saw a cut read had no way to the rest of the data set.
+- **Declared for this stage (proposed).** `dataset_lines` is a z/OS tool of D3's table, with the groups of every other z/OS read.
+  Arguments: `dataset`, with `find`, `from_line` or both; anything else is `invalid_arguments` with no call, and nothing is repaired.
+- **What was looked for stays inside the frame.** It is text a model wrote, perhaps from a question. The bridge gets it, and the prompt shows it
+  inside the untrusted frame; the ledger, the logs, the progress lines and the response name the data set and give counts.
+- **The turn's budget, one rule:** one search is one z/OS call of D2's ceilings, as one read is: it is one logon, and its bytes and
+  time are bounded as a job log read's. `TOOL_RESEARCH_MAX_ZOS_CALLS` stays 2 by default, which is one read and one search;
+  a site that lists the tool sets 4 or more ([deploy](../deploy.md#dataset-lines)). The default is not changed here.
+- **New bytes that a model reads,** only while the tool is listed: its tool line; with the guidance key on, the text for malformed arguments,
+  and for a stored command reply of which the first line was not among the lines read, that its age is unknown. **D8 rows:**
+  `lines_needed`, `lines_absent` and `lines_refused` (every repeat of the last two must pass).
+- **Rejected:** *searching by the agent itself after a cut read* (the model decides what it needs next, and the answer must show it);
+  *several data sets in one call* (each is a read of its own, with its own permission).

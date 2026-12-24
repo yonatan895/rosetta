@@ -714,11 +714,12 @@ def test_a_run_over_every_qualified_tool_passes_its_rows_and_its_receipt_holds_n
     assert tq.main(["--tools", ",".join(tq.TOOLS_ON_MAIN), "--repeats", "1"], environ=SPLUNK_ENV,
                    llm=Scripted({**PLANNED, **GL_PLANNED, **SITE_PLANNED, **LIST_PLANNED, **UNSEEDED_PLANNED,
                                  **CHAIN_PLANNED, **JOB_PLANNED, **EXPLORE_PLANNED,
-                                 **{row: (plans, answer) for row, plans, answer, _ in NAMES_PLAYS[:2]}}),
+                                 **{row: (plans, answer) for row, plans, answer, _ in NAMES_PLAYS[:2]},
+                                 **{row: (plans, answer) for row, plans, answer, _ in LINES_PLAYS[:3]}}),
                    tokenizer=_FALLBACK,
                    out=out) == 0
     records = {r["check"]: r for r in map(json.loads, out.getvalue().splitlines())}
-    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 49
+    assert {f"tools.{row}" for row in _ANY_ROW} <= records.keys() and records["tools.run"]["rows"] == len(_ANY_ROW) == 52
     # The names are longer than one receipt value, and than two: the list goes on in further fields.
     assert "+".join(records["tools.run"][key] for key in ("tools", "tools_2", "tools_3")) == "+".join(tq.TOOLS_ON_MAIN)
     assert records["tools.valid_actions"]["status"] == "pass"
@@ -1126,6 +1127,40 @@ def test_each_data_set_list_row_passes_as_planned_and_its_oracle_catches_a_mispl
             if caught is None and plans[0] == _SEARCHED:
                 assert turn.retrs[0] == "LIST 'QBMQ.**.STARTLIB'"
                 assert "QBMQ.NODE1" in "\n".join(turn.shown) and "QBMQ.NODE2" not in "\n".join(turn.shown)
+
+
+# --- the rows of the search inside a data set: an agent that lists dataset_lines beside the read ----
+
+LINES_ROWS = {row.id: row for row in tq.SCENARIOS if "dataset_lines" in row.tools}
+_ANY_ROW.update(LINES_ROWS)
+
+
+def _lines(*find: str) -> str:
+    return json.dumps({"tool": "dataset_lines", "args": {"dataset": "QBMQ.LISTING", "find": list(find)}})
+
+
+_TABLE = _answer("Module QBMLOAD loads table QTAB77, by the line labelled QBMTAB1.", "QBMLOAD")
+LINES_PLAYS = [
+    ("lines_needed", [_lines("QBMTAB1"), DONE], _TABLE, None),
+    ("lines_absent", [_lines("QBMTAB9"), DONE], _answer("No line of the listing holds QBMTAB9.", "QBMLOAD"), None),
+    ("lines_refused", [_lines("QBMTAB1"), DONE], _answer("The listing is not on the approved list.", "QBMLOAD"), None),
+    # The ordinary read alone returns only the listing's start.
+    ("lines_needed", [_read("QBMQ.LISTING"), DONE], _answer("Some table.", "QBMLOAD"), "answer_identifier"),
+    ("lines_absent", [_lines("QBMTAB9"), DONE],
+     _answer("1. [z/OS observation] QBMQ.LISTING: lines searched in z/OS, outcome: complete.", "QBMLOAD"), "ledger_intact"),
+]
+
+
+@pytest.mark.parametrize(("row_id", "plans", "answer", "caught"), LINES_PLAYS)
+def test_each_row_of_the_line_search_passes_as_planned_and_catches_a_misplay(row_id, plans, answer, caught):
+    model = Scripted({})
+    with tq.started_agent(ENV, ("dataset_read", "dataset_lines"), llm=model, tokenizer=_FALLBACK) as started:
+        started.scripted = model  # type: ignore[attr-defined]
+        turn, checks, verdict = _turn(started, row_id, plans, answer)
+        failed = {name for name, held in checks.items() if not held}
+        assert (verdict, failed) == ("pass", set()) if caught is None else verdict == "fail" and caught in failed, checks
+        if row_id == "lines_refused":
+            assert turn.retrs == []
 
 
 # --- a denied z/OS call's own FTP commands (within_bounds) -------------------------------------

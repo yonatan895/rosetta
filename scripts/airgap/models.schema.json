@@ -371,7 +371,8 @@
         "job_status",
         "jes_spool_read",
         "splunk_explore",
-        "dataset_list"
+        "dataset_list",
+        "dataset_lines"
        ]
       }
      },

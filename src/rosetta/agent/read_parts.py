@@ -404,6 +404,8 @@ def source_place(read: SourceResult, number: int) -> tuple[int, bool]:
     line's number at the source."""
     if number in read.records:
         return number - read.records.start + 1, read.outcome != "complete"
+    if 1 <= number <= len(lines := split_lines(read.body)) and (stated := read.number_at_source(lines[number - 1])):
+        return stated, False
     count, start, missing = 0, 0, False
     for at, line in enumerate(split_lines(read.body), 1):
         own = read.own_line(at, line, start)

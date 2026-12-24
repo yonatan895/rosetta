@@ -3944,3 +3944,17 @@ Nothing is removed from the extension surface.
 - A member prefix may now also be written as `PROG*`.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 Looking inside a long z/OS data set (off by default)
+
+- New z/OS tool `dataset_lines`: the agent can look through a long data set or member for a text and gets the lines that hold it, with their
+  numbers and the lines around them, or read it on from a line. Until now it saw only the start. Useful for listings, SYSLOG kept in
+  a data set and large members.
+- It reads only what `dataset_read` may read, and hides passwords and keys as a read does. Every answer says how far was looked;
+  "not found" is said only when all of it was.
+- It is off until you add the name to `ZOS_READ_ENABLED_TOOLS` and `TOOL_RESEARCH_TOOLS`; there is no new key. Set
+  `TOOL_RESEARCH_MAX_ZOS_CALLS` to 4 or more with it. Steps, first test and going back:
+  [looking inside a long data set](deploy.md#dataset-lines).
+- The limit `zos.max_log_scan_bytes` now also bounds how much of a data set one search looks through. Its default stays.
+
+Nothing is removed from the extension surface.

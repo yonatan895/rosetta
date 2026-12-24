@@ -159,6 +159,7 @@ from rosetta.agent.live_state import (
     observe_docs_question,
     read_named_dataset,
     read_named_job,
+    read_named_lines,
 )
 from rosetta.agent.metrics import (
     endpoint_for_path,
@@ -271,6 +272,8 @@ from rosetta.tracing import (
     start_span,
     use_span,
 )
+from rosetta.zos_lines import TOOL as LINES_TOOL
+from rosetta.zos_lines import data_set_of
 
 log = logging.getLogger("agent")
 
@@ -1413,7 +1416,7 @@ async def _attach_tool_research(
             raise RuntimeError("tool is not offered")
         # A read the loop stops waiting for is listed as the ledger states it.
         source = SOURCE_TOOLS[tool]
-        named = None if source == "gitlab" else shown_target(target) if source == "splunk" else target
+        named = None if source == "gitlab" else shown_target(target) if source == "splunk" else data_set_of(target)
         with owner.reads.one(tool, named) as listed:
             observation = await _call(tool, target, step, timeout_s)
             listed(observation)
@@ -1427,10 +1430,10 @@ async def _attach_tool_research(
         # A z/OS read runs in a worker thread that no cancellation reaches: a further read of a
         # step keeps its slot until that thread has ended (`to_its_end`; without a slot it is
         # `asyncio.to_thread`).
-        if tool in JOB_TOOLS:
+        if tool in JOB_TOOLS or tool == LINES_TOOL:
             with use_span(owner.span, end_on_exit=False):
                 return await to_its_end(
-                    partial(read_named_job, step=step, timeout_s=timeout_s),
+                    partial(read_named_lines if tool == LINES_TOOL else read_named_job, step=step, timeout_s=timeout_s),
                     settings, zowe_mcp, request.state.request_id, tool, target, tag,
                 )
         if tool in LIST_TOOLS:

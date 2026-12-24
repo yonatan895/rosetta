@@ -286,7 +286,7 @@ def test_the_grammar_has_one_owner_and_the_agent_client_allowlist_is_not_the_cat
     assert live_state.exact_dataset_name("SYS1.PARMLIB(IEASYS00)")
     assert not live_state.exact_dataset_name("SYS1.PARMLIB(IEASYS00) ")
     zos_tools = {tool for tool, source in answer_tools.SOURCE_TOOLS.items() if source == "zos"}
-    assert zos_tools == {"dataset_read", "member_list", "dataset_list", "job_status", "jes_spool_read"}
+    assert zos_tools == {"dataset_read", "member_list", "dataset_list", "dataset_lines", "job_status", "jes_spool_read"}
     assert zos_tools < set(zowe_mcp.ALLOWLIST)
     # The manuals search is the agent's own retrieval, never a bridge tool.
     assert "manuals_search" not in zowe_mcp.ALLOWLIST
@@ -347,7 +347,7 @@ def test_ceilings_are_constants_and_settings_can_only_lower_them():
     assert dict(answer_tools.SOURCE_TOOLS) == {
         "dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
         "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-        "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk", "dataset_list": "zos"}
+        "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk", "dataset_list": "zos", "dataset_lines": "zos"}
     assert tuple(answer_tools.SOURCE_TOOLS) == config.TOOL_RESEARCH_TOOL_NAMES
     for table in (answer_tools.SOURCE_TOOLS, answer_tools.SOURCE_CALL_CEILINGS):
         assert isinstance(table, MappingProxyType)
@@ -1242,6 +1242,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.agent.turn_record",   # the turn's record of each call (no call of its own)
         "rosetta.config", "rosetta.logs", "rosetta.ports",
         "rosetta.retrieve.query", "rosetta.retrieve.screen", "rosetta.tracing",
+        "rosetta.zos_lines",   # the grammar of the search inside a data set (no call of its own)
     }  # no bridge, gateway, HTTP client, importlib or entry-point loading
     loops = [n for n in ast.walk(tree) if isinstance(n, (ast.While, ast.AsyncFor))]
     assert len(loops) == 1

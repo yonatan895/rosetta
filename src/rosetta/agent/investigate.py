@@ -95,6 +95,7 @@ from rosetta.logs import error_type
 from rosetta.ports import ChatMessage, TokenUsage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
+from rosetta.zos_lines import data_set_of
 
 if TYPE_CHECKING:
     from rosetta.agent.answer_core import AnswerCoreDeps
@@ -469,7 +470,7 @@ class _Round:
         self.newest.append(self.state.reads[-1])
         self.emit(log_text.read_end(observation))
         self.mid_line = False
-        source, library, code = observation.source, planned.target.partition("(")[0], observation.code
+        source, library, code = observation.source, data_set_of(planned.target).partition("(")[0], observation.code
         if observation.has_content:
             self.libraries.add(library)
         self.refused += code == "not_readable" and library not in self.libraries

@@ -36,6 +36,7 @@ import yaml
 from scripts.airgap import config_tool, model_config, models_file, tunables
 from scripts.airgap.operator_keys import OPERATOR_KEYS_BY_NAME
 
+from rosetta import zos_lines
 from rosetta.agent import app as agent_app
 from rosetta.agent import (
     caller_key,
@@ -62,7 +63,7 @@ from rosetta.gateways import smf as gw_smf
 from rosetta.gateways import splunk as gw_splunk
 from rosetta.gateways import splunk_file
 from rosetta.mcp import __main__ as mcp_main
-from rosetta.mcp import backend, bridge, knowledge
+from rosetta.mcp import backend, bridge, dataset_lines, knowledge
 from tests.helpers_agent_local import write_certificate
 from tests.helpers_helm import (
     CHART,
@@ -248,7 +249,8 @@ def test_agent_and_zos_bridge_default_caps_timeouts_and_vocabularies_link(monkey
 
 _ZOS_TARGETS = {
     "dataset_read": "QQ1.A.PARMLIB(PROG00)", "member_list": "QQ1.A.PARMLIB(*)", "dataset_list": "QQ1.*.PARM*",
-    "job_status": "JOB00123", "jes_spool_read": "JOB00123(JESMSGLG)"}
+    "job_status": "JOB00123", "jes_spool_read": "JOB00123(JESMSGLG)",
+    "dataset_lines": 'QQ1.A.PARMLIB(PROG00) {"find":["AB"]}'}
 
 
 def _held_of(tool: str, result: dict[str, Any]) -> live_state.ZosObservation:
@@ -261,6 +263,8 @@ def _held_of(tool: str, result: dict[str, Any]) -> live_state.ZosObservation:
             _ZOS_SETTINGS, client, "r", tool, target, "a" * 64, max_rows=50, max_chars=4000, **common)
     if tool == "dataset_read":
         return live_state.read_named_dataset(_ZOS_SETTINGS, client, "r", target, "a" * 64, **common)
+    if tool == "dataset_lines":
+        return live_state.read_named_lines(_ZOS_SETTINGS, client, "r", tool, target, "a" * 64, **common)
     return live_state.read_named_job(_ZOS_SETTINGS, client, "r", tool, target, "a" * 64, **common)
 
 
@@ -306,6 +310,20 @@ def test_every_cut_and_failure_word_of_the_bridge_is_known_to_every_reader_of_a_
             stopped = backend.DatasetListing(rows[:shown], shown, 0, word)
             result = bridge._render_dataset_list(stopped, config, _ZOS_TARGETS["dataset_list"])
             assert result["structuredContent"]["truncation"] == word
+    wanted = zos_lines.lines_wanted(["AB"], None)
+    assert wanted is not None
+    for stop in get_args(dataset_lines.Stop.__value__):
+        scan = dataset_lines.LineScan(wanted, "latin-1", ceiling=4096, room=4096)
+        scan.feed(b"AB\r\n")
+        scan.finish(complete=True)
+        scan.stop = stop
+        result = dataset_lines.render(scan, wanted, "QQ1.A.PARMLIB(PROG00)", 4096)
+        word = result["structuredContent"]["truncation"]
+        assert word in get_args(backend.CutWord.__value__)
+        for sent in (word, *get_args(backend.CutWord.__value__)):
+            seen = _held_of("dataset_lines", {**result, "structuredContent": {**result["structuredContent"], "truncation": sent}})
+            assert (seen.outcome, seen.code, seen.target) == ("truncated", sent, "QQ1.A.PARMLIB(PROG00)")
+            _not_whole_everywhere(seen)
     for word in get_args(bridge.ErrorCode.__value__):
         for tool in _ZOS_TARGETS:
             seen = _held_of(tool, bridge._tool_error(word, "fixed words"))
