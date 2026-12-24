@@ -23,9 +23,9 @@ type ScriptLanguage = Literal["JCL", "REXX", "HLASM", "C"]
 BEFORE: Final = r"(?<![A-Za-z0-9=,('\"&./@#$-])"
 AFTER: Final = r"(?![A-Za-z0-9+#'/=(]|[.:-][A-Za-z0-9])"
 LANGUAGE: Final = (
-    r"(?:(?P<JCL>(?i:jcl))|(?P<REXX>(?i:rexx|edit\s+macro))|(?P<HLASM>(?i:hlasm|(?:high\s+level\s+)?assembler))"
+    r"(?:(?P<JCL>(?i:jcl))|(?P<REXX>(?i:rexx|edit\s+macro)|רקס)|(?P<HLASM>(?i:hlasm|(?:high\s+level\s+)?assembler)|אסמבלר)"
     r"|(?P<OTHER>(?i:cobol|pl/?[i1]|clist|python|java(?:script)?|perl|sql|sas|easytrieve|fortran|groovy|powershell"
-    r"|(?:shell|bash|unix)(?=\s+(?:script|program|command))|bash)|C\+\+|C\#)"
+    r"|(?:shell|bash|unix)(?=\s+(?:script|program|command))|bash)|C\+\+|C\#|קובול|קליסט|פייתון)"
     r"|(?P<C>(?i:metal\s?c|c(?=\s+(?:program|function|routine|code|source)\b))|C))")
 LANGUAGE_WORDS: Final = re.sub(r"\?P<\w+>", "?:", LANGUAGE)
 _LANGUAGE_RE: Final = re.compile(BEFORE + LANGUAGE + AFTER)
@@ -61,7 +61,7 @@ _INNER: Final = (
 _OWN_KIND: Final = r"(?i:job ?steps?|job ?streams?|jobs?|steps?|execs?|procs?|(?:cataloged|in-stream) procedures?)"
 _KIND: Final = (
     r"(?:" + _OWN_KIND + r"|(?i:programs?|(?:sub)?routines?|functions?|scripts?|macros?|exits?|procedures?|code|csect"
-    r"|examples?|samples?|skeletons?))")
+    r"|examples?|samples?|skeletons?|versions?))")
 _CARDS: Final = r"(?i:(?:dfsort|sort|icetool|idcams|iebcopy|adrdssu|control)(?: control)? (?:cards?|statements?|commands?|steps?|jobs?))"
 _LANG: Final = BEFORE + LANGUAGE_WORDS + AFTER
 _THING: Final = (
@@ -71,10 +71,10 @@ _THING: Final = (
 _THEN: Final = (
     r"(?= ?[:,(]| ?$"
     r"| (?i:to) (?!(?:(?:run|start|stop|end|move|wait|finish|complete)\b(?! (?:an?|the|my|our) )|(?:be|use|have|work|support)\b))"
-    r"| (?i:that|which|who|for|with|without|in|under|from|into|using|on|and|or|plus|as|like|where|called|named|please|pls)\b"
+    r"| (?i:that|which|who|for|with|without|in|under|from|into|using|on|and|or|plus|as|like|instead|where|called|named|please|pls)\b"
     r"| [A-Z][A-Z0-9$#@]{1,7}(?= ?$| ?[:,(]| (?i:that|which|to|for|in|with|please|pls)\b)"
     r"| (?:const |unsigned |struct )?(?:int|void|char|long|short|double|unsigned)\b"
-    r"|(?<=example) of |(?<=examples) of |(?<=skeleton) of )")
+    r"|(?<=example) of |(?<=examples) of |(?<=skeleton) of |(?<=version) of )")
 _NEW: Final = (
     r"(?:(?i:an?|one|two|three|some|another) (?:" + _INNER + r"{0,2}?(?i:example|sample|skeleton|template)s? (?i:of|for) (?:(?i:an?) )?)?)")
 _LEAD: Final = (
@@ -113,7 +113,7 @@ _COMMAND_RE: Final = re.compile(
     r"(?:^|[:;] )(?i:(?!(?:" + _GRAMMAR + r")\b)" + _BARE + r" (?:an?|the|all|only|each|every|one|two|three|it|its|this|these)\b"
     r"|(?<=: )(?:copy|read|print|merge|sort|count|convert|list|delete|compare|split)\b)")
 _OWN_RE: Final = re.compile(_OWN_KIND + r"\b|(?i:scripts?)\b|" + _CARDS + r"|אסמבלר|רקס|ג['׳]?וב|סקריפט")
-_CLIST_RE: Final = re.compile(r"(?i)\bclist\b")  # written with the rules for REXX, but it has no shelf
+_CLIST_RE: Final = re.compile(r"(?i)\bclist\b|קליסט")  # written with the rules for REXX, but it has no shelf
 _PURPOSE_RE: Final = re.compile(
     r"(?i) (?:to (?!(?:use|be|have|work|support|finish|complete|wait|jcl|rexx|clist|hlasm|assembler|c|cobol|pl/?i|python|java|proc|cics|db2|ims"
     r"|jes[23]?|sdsf|ispf|uss|unix|z/?os)\b)[a-z]|for (?!string)[a-z]{2,20}ing\b|please\b|pls\b|בבקשה)"
@@ -174,12 +174,16 @@ _HE_THING: Final = (
     + r"|קטנ?ה?|קצר?ה?|פשוטה?|חדשה?|קטן)){0,3})")
 _HE_THEN: Final = r"(?= ?[:,(]| ?$| ש[א-ת]{2,}| ל[א-ת]{3,}| (?:עם|בבקשה|בלי|ללא|ב)(?!\w))"
 _HE_LEAD: Final = r"\s*(?:(?:היי|שלום|אנא|בבקשה|נא)[ ,]+){0,2}"
+# An imperative is also an ordinary word: not "it is written that", "written in".
+HE_IMPERATIVES: Final = (
+    r"(?:כתוב(?!\s+(?:ש(?!גר)|ב(?!בקשה)|כי\s))|כתבי|כתבו|צור|צרי|צרו|הכן|הכיני|הכינו|בנה|המר|המירי|המירו|תרגם|תרגמי|תרגמו|שכתב|שכתבי)"
+)
 _HE_ASKED_RE: Final = re.compile(
     _HE_LEAD + r"(?:(?:(?:אני|אנחנו|אנו) )?(?:גם )?(?:צריכ?(?:ך|ה|ים|ות)|רוצ(?:ה|ים|ות)|מחפש(?:ת|ים|ות)?)|דרוש(?:ה|ים|ות)?|נדרש(?:ת|ים|ות)?"
     r"|אשמח לקבל|אפשר(?: לקבל)?"
     r"|(?:(?:תוכלי?|אפשר|אתה יכול|את יכולה) ל(?!הריץ|הבין|הסביר|בדוק|ראות|מצוא|הפעיל|בטל|הגיש)[א-ת]{2,6}"
     r"|ת(?!וכנית|כנית|בנית|סביר|גיד|ראה|בדוק|מצא|שווה|ספר|פרט|ריץ|פעיל|בטל)[א-ת]{2,5}"
-    r"|תן|תני|תנו|שלחי?)(?: לי| לנו)?) " + _HE_THING + _HE_THEN)
+    r"|" + HE_IMPERATIVES + r"|תן|תני|תנו|שלחי?)(?: לי| לנו)?) " + _HE_THING + _HE_THEN)
 _HE_HEADED_RE: Final = re.compile(_HE_LEAD + _HE_THING + r"(?= ?[:,]| בבקשה| ש[א-ת]{2,}| ל[א-ת]{3,})")
 _POLITE_RE: Final = re.compile(_LEAD + r"(?:" + _YOU + r"|(?i:would you mind) )")
 _GREETS_RE: Final = re.compile(r"(?i)(?:hi|hello|hey|good (?:morning|evening)|dear|thanks|היי|שלום)(?: \w{1,20}){0,2}[ ,.!]*")

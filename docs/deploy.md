@@ -4029,9 +4029,12 @@ variable: manifests, release values, the output of validate and deploy, and ever
 - **An approved script is copied, and guidance is followed.** The model is told so. Put only guidance in the folder that every
   script may follow. Put only scripts on the shelf that a
   reviewer accepts as they are. One is sent only when it is close to the request, and only whole: at most 12,000 characters with
-  its title, which is 145 lines of 80 columns, and more lines when they are shorter. In JCL and HLASM write `*` or `//*` lines
-  instead of blank lines: the index does not keep a blank line, and a script with a line out of its column is not sent. When a script
-  that was found is not sent, the agent's log has one line, `approved script not placed (too long); passage <id>` for example.
+  its title, which is 145 lines of 80 columns, and more lines when they are shorter. Write
+  comment lines instead of blank lines, in all four languages, and leave no blanks at the end of a line: the index does not
+  keep them, and a script is sent only when its text is shown to be that of the file you added. When a script
+  that was found is not sent, the agent's log has one line,
+  `approved script not placed (not proven equal to its file: remove blank lines and blanks at line ends, and add it again); passage <id>`
+  for example. Correct the file and run an ordinary ingest. Scripts added before this release are checked in the same way.
 - **Cost.** One more question to the embedding endpoint and one or two more requests to Qdrant. No model call.
 - **Trying it at a site.** Set `ANSWER_SCRIPT_PLACES_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask for five scripts that
   your team wrote before, with the key off and on, and compare the answers with the real ones. Begin with "Write a ...": other

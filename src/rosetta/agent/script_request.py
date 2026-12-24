@@ -49,7 +49,7 @@ _CONVERT_RE: Final = re.compile(
     r"\b(?i:to|into|as|in)\s+(?:(?i:an?)\s+)?" + _WORD + r"{0,3}?(?=" + BEFORE + LANGUAGE + AFTER + r")", re.MULTILINE)
 _HE_CONVERT_RE: Final = re.compile(
     r"(?<![א-ת])(?:המר|המירי|המירו|להמיר|תמיר|תמירי|תרגם|תרגמי|תרגמו|לתרגם|תתרגם|שכתב|שכתבי|לשכתב|תשכתב)(?![א-ת])"
-    r"(?P<from>[^.?!\n]{0,160}?)(?<![א-ת])ל[-־]?\s?(?=" + LANGUAGE + AFTER + r")")
+    r"(?P<from>[^.?!\n]{0,160}?)(?<![א-ת])[לב][-־]?\s?(?=" + LANGUAGE + AFTER + r"(?!\s+(?:הזה|הזאת|הזו|שלי|שלנו)))")
 _CHANGE_RE: Final = re.compile(
     _CLAUSE + r"(?i:change|modify|rewrite|refactor|extend|adapt|update|simplify|restructure|convert|turn|write|create|make)\s+"
     r"(?:(?i:me)\s+)?(?:(?i:an?|another)\s+(?:(?i:new)\s+)?(?i:version)\s+(?i:of)\s+)?"
@@ -80,9 +80,8 @@ def _pasted_language(message: str) -> ScriptLanguage | None:
     """The language of the code in the message, where its form or its fence says it."""
     if re.search(r"(?m)^//[^\s*]*\s+(?:JOB|EXEC|DD|PROC)\b", message):
         return "JCL"
-    fence = re.search(r"(?m)^`{3}[ \t]*(\w+)", message)
-    languages = named(fence.group(1)) if fence else []
-    if languages:
+    fence = re.search(r"(?m)^`{3}[ \t]*([^\s`]+)", message)
+    if fence and (languages := named(fence.group(1).upper())):
         return known(languages[0])
     if re.search(r"(?i)/\*\s*rexx\b", message):
         return "REXX"
@@ -121,7 +120,7 @@ def _ordered_languages(order: Ordered) -> set[str]:
     languages = named(order.thing) + (named(beside.group()) if beside else [])
     if not languages and (within := re.search(r"\b(?:in|ב) (?=" + LANGUAGE_WORDS + AFTER + ")", order.rest)):
         languages = named(order.rest[within.end():])[:1]
-    if not languages and re.search(r"(?i)\b(?:jobs?|procs?|job ?streams?|job ?steps?|cards?|statements?|commands?)$", order.thing):
+    if not languages and re.search(r"(?i)\b(?:jobs?|procs?|job ?streams?|job ?steps?|cards?|statements?|commands?|ג['׳]?וב)$", order.thing):
         return {"JCL"}
     return set(languages)
 

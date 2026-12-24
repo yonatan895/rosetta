@@ -47,7 +47,7 @@ from rosetta.agent.prompt_frames import (
     neutralize_frames,
 )
 from rosetta.agent.read_parts import TurnReads
-from rosetta.agent.script_order import orders_a_script
+from rosetta.agent.script_order import HE_IMPERATIVES, orders_a_script
 from rosetta.agent.source_result import SourceResult, nothing_read
 from rosetta.agent.splunk_explore import splunk_protocol
 from rosetta.agent.splunk_tool import SplunkObservation
@@ -621,9 +621,6 @@ _FENCE_RE_MARKER = re.compile(r"```")
 # count anywhere, with the site's attached prefixes.
 _HE_REQUEST_START = r"(?:^[ \t]*|[.!?:;]\s+|(?<!\w)(?:אנא|בבקשה|נא|היי|שלום)(?:\s+|\s*,\s*))"
 _HE_FOR_ME = r"\s+(?:לי|לנו)(?!\w)"
-_HE_PRODUCE_IMPERATIVES = (  # not "it is written that", "written in"
-    r"(?:כתוב(?!\s+(?:ש(?!גר)|ב(?!בקשה)|כי\s))|כתבי|כתבו|צור|צרי|צרו|הכן|הכיני|הכינו|בנה|המר|המירי|המירו|תרגם|תרגמי|תרגמו|שכתב|שכתבי)"
-)
 _HE_PRODUCE_VERBS = (
     "לכתוב", "תכתוב", "תכתבי", "תכתבו", "ליצור", "תיצור", "תצור", "תיצרי", "תכין", "תכיני", "תכינו",
     "לבנות", "תבנה", "תבני", "להמיר", "תמיר", "תמירי", "לתרגם", "תתרגם", "תתרגמי",
@@ -631,8 +628,8 @@ _HE_PRODUCE_VERBS = (
 )
 _HE_EXAMPLE = r"(?:דוגמ[האת]|דוגמאות|תבנית|שלד)(?!\w)"
 _HE_CODING_PRODUCE_RE = re.compile(
-    _HE_REQUEST_START + _HE_PRODUCE_IMPERATIVES + r"(?!\w)"
-    r"|(?<!\w)(?<!מה )" + _HE_PRODUCE_IMPERATIVES + _HE_FOR_ME
+    _HE_REQUEST_START + HE_IMPERATIVES + r"(?!\w)"
+    r"|(?<!\w)(?<!מה )" + HE_IMPERATIVES + _HE_FOR_ME
     # "I need a JCL that ...", "I need a REXX exec", "I need an example": the artefact is the want.
     + r"|(?<!\w)(?:אני|אנחנו|אנו)\s+(?:צריך|צריכה|צריכים|צריכות|רוצה|רוצים|רוצות)\s+(?:"
     + _HE_EXAMPLE + r"|(?:(?:jcl|rexx|clist|hlasm)\s+)?(?:job|exec|script|proc|macro|סקריפט|מאקרו)(?!\w)"
@@ -665,7 +662,7 @@ _HE_CODING_MARKER_RE = re.compile(
 )
 # "סקריפט" is a marker only as the object of a coding verb, at most two words after it.
 _HE_SCRIPT_OBJECT = r"\s+(?:לי\s+|לנו\s+)?(?:את\s+)?(?:\S+\s+){0,2}ה?סקריפט(?:ים)?"
-_HE_SCRIPT_VERBS = (_HE_PRODUCE_IMPERATIVES, *_HE_PRODUCE_VERBS, "תקן", "תקני", *_HE_REPAIR_VERBS)
+_HE_SCRIPT_VERBS = (HE_IMPERATIVES, *_HE_PRODUCE_VERBS, "תקן", "תקני", *_HE_REPAIR_VERBS)
 # A Latin word written straight after a Hebrew letter ("בJCL") has no word boundary before it.
 _HE_LATIN_SEAM_RE = re.compile(r"(?<=[א-ת])(?=[a-z])")
 

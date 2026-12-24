@@ -4185,8 +4185,9 @@ Nothing is removed from the extension surface.
   excerpts. Without these folders only the manual example is placed. The prompt says which excerpts these are: the model is told to
   follow the guidance for how a script is written, to keep the structure of the approved script and to use the manual example for
   syntax only.
-- An approved script is sent whole or not at all: at most 12,000 characters, which is 145 lines of 80 columns. In JCL and HLASM use
-  comment lines instead of blank lines ([why](deploy.md#script-places)). The agent's log says when a script was found and not sent.
+- An approved script is sent whole or not at all: at most 12,000 characters, which is 145 lines of 80 columns. Use comment
+  lines instead of blank lines and leave no blanks at the end of a line: a script is sent only when its text is shown to be that of the
+  file you added ([why](deploy.md#script-places)). The agent's log says when a script was found and not sent, and what to do.
 - The four `scripts-` folders are new names with a meaning. If you keep other documents in folders of these names, move them before
   you turn the key on.
 - To try it: set the key, validate and deploy, and ask for a few scripts that your team wrote before. Begin with "Write a ..."
