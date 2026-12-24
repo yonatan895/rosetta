@@ -3176,8 +3176,9 @@ absence, so every response says what it was:
 <a id="rerank-failed"></a>
 ## Rerank failed
 
-With `RERANK_ENABLED=true`, a search whose reranker fails or is late is answered from its fused order, as a
-deployment without a reranker answers ([what counts as a failure](retrieval.md#rerank-failure)). The answer rests on the
+With `RERANK_ENABLED=true`, a search whose reranker fails or is late is answered from its fused order
+([what counts as a failure](retrieval.md#rerank-failure)). That is close to the order with the reranker off, not exactly it: the
+pool was read at the reranker's depth, `RERANK_CANDIDATES`, so some of the hits can differ. The answer rests on the
 same manuals and claims nothing less, so it has no line for the reader; the operator sees it:
 
 - **Field:** `rerank_failed: true` on `/v1/search`, `/v1/answer`, both chat routes and every `final` frame, when it holds for
@@ -3188,8 +3189,9 @@ same manuals and claims nothing less, so it has no line for the reader; the oper
   answers per configuration when there are any, and not as reranked.
 - **Log:** the agent logs `action: rerank_failed` with the error type and the milliseconds for each search:
   `TimeoutError` is the limit of the whole search, `ReadTimeout` one request, `HTTPStatusError` a refusal, `RuntimeError` scores
-  that could not be used.
-- **Readiness:** `/healthz` shows `rerank: false` and the pod stays ready. `airgap:smoke` does not accept a deployment so.
+  that could not be used, `RerankBusy` a search that was not scored because requests of a failed one were
+  still running ([requests in flight](retrieval.md#rerank-in-flight)).
+- **Readiness:** `/healthz` shows `rerank: false` and the pod stays ready. `airgap:smoke` and `check_live.py` do not accept a deployment so.
 - **Measurements:** the answer evaluation counts such an answer as an error row ([eval](eval.md)), never as a judged one.
 
 <a id="research-mode"></a>

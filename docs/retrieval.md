@@ -624,8 +624,18 @@ one search sends ceil(candidates / batch size) requests, `RERANK_CONCURRENCY` (d
 one after another) of them in flight at once. The scores are put together in the order of the
 batches, so the order of the hits does not depend on it. After the first failure, or once the
 search is cancelled (its deadline included) or stops waiting, no further request is sent; those
-in flight finish or time out and their scores are dropped. The bound is per search: the reranker
-may get it times the searches that run at once.
+in flight finish or time out and their scores are dropped.
+
+<a id="rerank-in-flight"></a>
+**Requests in flight.** The bound is per search. An agent pod sends the reranker at most
+`RERANK_CONCURRENCY` times the searches it is scoring, and one more: the one-pair request of the
+readiness check. Several pods add up. A search that failed, came too late or was cancelled counts as
+being scored until its last request has ended. After a failure or a late search no new search is
+scored before that: it sends nothing, keeps its fused order and is marked like the failed one (the
+readiness check, should it ask then, shows `rerank: false`). Searches that were being scored go on,
+their further passes included. A cancelled search holds nothing back, so its requests, at most
+`RERANK_CONCURRENCY` of them, end beside those of the next search.
+
 How a reranked pool becomes the hit order (`rerank_pool`, shared by live search
 and pool replay):
 - **Scoring fewer candidates never returns fewer hits.** While
@@ -671,8 +681,10 @@ That limit holds for all passes of one search together, whatever `RERANK_TIMEOUT
   order without a reranker by accident. Only `AgentResources.retrieve` asks for the fused order
   (`async_search`, `fused_when_rerank_fails`), and the evaluations that ask an agent count a marked
   answer as an error row ([eval](eval.md)).
-- **Each search tries again.** The agent does not remember a failure, so while the endpoint hangs
-  every search first waits for up to two request timeouts, one for each endpoint.
+- **Each search tries again** once no request of the failed one is running
+  ([requests in flight](#rerank-in-flight)). The agent does not remember a failure longer than that. So
+  while the endpoint hangs, searches one after another each wait for up to two request timeouts, one for
+  each endpoint: with requests one after another nothing is left running when a search has failed.
 
 <a id="rerank-prompt"></a>
 **The model's prompt.** Some rerankers are trained with fixed words around the question and the
@@ -706,7 +718,8 @@ once with each passage cut to `RERANK_RETRY_PASSAGE_MAX_CHARS` (2000; the
 tail of the formatted string, so the leading header lines stay); a failing
 retry is a failure of the search's scoring. A server that cuts a long prompt itself
 instead of refusing it gives no sign of it: it takes the end of the prompt away and the
-scores are wrong. The rerank probe shows that when the server reports token counts.
+scores are wrong. The rerank probe shows that when the server reports token counts, but not every case
+([what it cannot see](install_and_ops.md#rerank-probe)).
 
 The memoized reranker is keyed by `_reranker_config_key(settings)` —
 a tuple of 10 configuration values (`embed_mode`, `rerank_base_url`, `embed_base_url`,

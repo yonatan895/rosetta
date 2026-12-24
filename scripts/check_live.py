@@ -27,10 +27,15 @@ from scripts import trace_arrival
 
 def grounded(value: dict) -> bool:
     citations = value.get('citations')
-    return (value.get('verification_state') == 'accepted'
+    return (value.get('verification_state') == 'accepted' and not value.get('rerank_failed')
             and isinstance(value.get('answer'), str) and bool(value['answer'].strip())
             and isinstance(citations, list) and bool(citations)
             and all(isinstance(c, str) and c.strip() for c in citations))
+
+
+def rerank_note(value: dict) -> dict:
+    """What a report row adds when the reranker is on and did not order this reply."""
+    return {'rerank_failed': True} if value.get('rerank_failed') else {}
 
 
 def final_event(body: str) -> dict:
@@ -127,15 +132,22 @@ def check(client: httpx2.Client, trace_client: httpx2.Client, query: str, follow
         response = client.get(path)
         return response.status_code == 200, {'http': response.status_code}
 
-    for name, path in [('health', '/healthz'), ('live', '/livez')]:
-        record(name, lambda path=path: http_ok(path))
+    def health():
+        # The pod stays ready with its reranker down (docs/agent.md#rerank-failed); acceptance does not pass so.
+        response = client.get('/healthz')
+        down = response.status_code == 200 and response.json().get('rerank') is False
+        return response.status_code == 200 and not down, {
+            'http': response.status_code, **({'rerank': False} if down else {})}
+    record('health', health)
+    record('live', lambda: http_ok('/livez'))
 
     def search():
         response = client.post('/v1/search', json={'query': query, 'limit': 3}, headers={
             'traceparent': f'00-{trace_id}-{uuid4().hex[:16]}-01'})
-        hits = response.json().get('hits', [])
-        return response.status_code == 200 and isinstance(hits, list) and bool(hits), {
-            'http': response.status_code, 'hits': len(hits)}
+        body = response.json()
+        hits, note = body.get('hits', []), rerank_note(body)
+        return response.status_code == 200 and isinstance(hits, list) and bool(hits) and not note, {
+            'http': response.status_code, 'hits': len(hits), **note}
     record('search', search)
     answer = {}
 
@@ -145,7 +157,7 @@ def check(client: httpx2.Client, trace_client: httpx2.Client, query: str, follow
         answer = response.json()
         return response.status_code == 200 and grounded(answer), {
             'http': response.status_code, 'verification_state': answer.get('verification_state'),
-            'citations': len(answer.get('citations', []))}
+            'citations': len(answer.get('citations', [])), **rerank_note(answer)}
     record('answer', answer_check)
 
     def chat_followup():
@@ -158,7 +170,7 @@ def check(client: httpx2.Client, trace_client: httpx2.Client, query: str, follow
                 and response.headers.get('content-type', '').startswith('text/event-stream')
                 and grounded(final)), {'http': response.status_code,
                 'verification_state': final.get('verification_state'),
-                'citations': len(final.get('citations', []))}
+                'citations': len(final.get('citations', [])), **rerank_note(final)}
     if checks['answer']['status'] == 'PASS':
         record('chat_followup', chat_followup)
     else:

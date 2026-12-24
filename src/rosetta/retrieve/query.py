@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import threading
 import time
 import unicodedata
 from collections import defaultdict
@@ -1577,6 +1576,9 @@ async def async_search(
         scorer = active_reranker if rerank_active else None
         limit_s = settings.rerank_limit_s() if settings and fused_when_rerank_fails else None
         scoring_s = 0.0
+        from rosetta.retrieve.rerank import RERANK_SEARCH, SearchScoring
+
+        scoring = SearchScoring()  # one for all passes
 
         async def _ranked(
             leg_dense_points: list[list[models.ScoredPoint]],
@@ -1585,8 +1587,6 @@ async def async_search(
             """One prefetched pool fused and reranked when active (not yet diversified)."""
             nonlocal scoring_s
             if scorer is not None:
-                from rosetta.retrieve.rerank import RERANK_STOP
-
                 scored = settings.rerank_candidates if settings else 50
                 rrf_limit = rerank_depths(scored, prefetch_limit, limit)[1]
                 fused_lists = [
@@ -1612,8 +1612,7 @@ async def async_search(
                     attributes={"rag.candidates": min(scored, len(fused))},
                 ) as rr_span:
                     fusion_alpha = settings.rerank_fusion_alpha if settings else 1.0
-                    stop = threading.Event()
-                    stop_token = RERANK_STOP.set(stop)
+                    scoring_token = RERANK_SEARCH.set(scoring)
                     try:
                         # One limit for all passes of the search; None waits as long as they take.
                         reranked = await asyncio.wait_for(asyncio.to_thread(
@@ -1621,12 +1620,13 @@ async def async_search(
                             scorer, scored, fusion_alpha, k, split_head_docs(settings),
                         ), None if limit_s is None else limit_s - scoring_s)
                     except BaseException as exc:
-                        stop.set()  # the thread sends no further batch (RERANK_STOP)
+                        scoring.failed = scoring.failed or isinstance(exc, Exception)  # not when cancelled
+                        scoring.stopped.set()  # the thread sends no further batch
                         if not fused_when_rerank_fails or not isinstance(exc, Exception):
                             raise
                         raise _RerankFailed from exc
                     finally:
-                        RERANK_STOP.reset(stop_token)
+                        RERANK_SEARCH.reset(scoring_token)
                         scoring_s += time.monotonic() - t_rr
                         timings["rerank_ms"] = int(scoring_s * 1000)
                     rr_span.set_attributes(

@@ -1061,7 +1061,7 @@ another name, add `--rerank-card` (`qwen3-reranker-8b`, for example).
 |---|---|
 | `PASS` | nothing; the scores fit the card as the product is configured |
 | `FAIL prompt` | set `RERANK_PROMPT` to the value it names. `none` means that the server adds the prompt itself or that the model has none |
-| `FAIL other-scores` | no form of the prompt fits: ask the platform team which model is served and how it was started. Qwen3-Reranker's original weights need vLLM's `--hf_overrides` of the model card |
+| `FAIL other-scores` | no form of the prompt fits: ask the platform team which model is served and how it was started. Qwen3-Reranker's original weights need vLLM's `--hf_overrides`, which vLLM documents and the model cards do not |
 | `FAIL long-passage` | the server's window is too small for a passage, or it cuts passages without saying so: ask for a larger window and no truncation, or lower `rerank.passage_chars` ([limits file](deploy.md#limits-file)) |
 | `FAIL no-scores` | the endpoint gave no usable scores: the row holds the HTTP statuses or the error type |
 | `FAIL unknown-model`, `FAIL not-configured` | add `--rerank-card`; set the two keys |
@@ -1069,6 +1069,11 @@ another name, add `--rerank-card` (`qwen3-reranker-8b`, for example).
 Scores may differ from the card by 2 before the 0 to 1 form (number formats differ by up to 0.3, a wrong prompt by about 10),
 so a strongly quantized model can fail although its prompt is right: the row's `off_by` shows by how much. A pass says that
 the model gets its input in the right form. It says nothing about the quality on the site's own questions.
+
+What the probe cannot see: a server that cuts silently and whose window is only a little too small (less than about a tenth) for
+the probe's long passage; and a long question, which takes room of its own: the probe's question is short, so a window that passes can
+still be too small for a long question with a long passage. Ask the platform team for the window and for how the server treats
+longer input.
 
 To fill the corpus claim from the bastion, go through a pod that mounts it. The agent
 and ingest images have no `tar`, so `oc cp` into a pod running either fails; stream

@@ -9,6 +9,7 @@ import contextlib
 import json
 import threading
 import time
+from collections import defaultdict
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -23,6 +24,7 @@ from rosetta.retrieve.query import SearchHit, async_search, diversify_hits, sear
 from rosetta.retrieve.rerank import (
     HashReranker,
     HttpReranker,
+    RerankBusy,
     build_reranker,
     format_rerank_text,
     probe_reranker,
@@ -1073,6 +1075,8 @@ def test_a_failed_batch_is_raised_at_once_and_no_further_request_is_sent():
     reranker = HttpReranker(_order_settings(rerank_concurrency=2), client=_client(server))
     with pytest.raises(httpx2.HTTPStatusError):
         reranker.score("q", ["bad", "1", *(str(i) for i in range(2, 40))])
+    with pytest.raises(RerankBusy):  # also for a caller that scores without a search
+        reranker.score("q", ["1"])
     answer.set()  # the request in flight ends now, and its thread would take the next batch
     time.sleep(0.05)
     assert sorted(sent) == [["2", "3"], ["bad", "1"], ["bad", "1"]]
@@ -1108,3 +1112,94 @@ def test_rerank_prompt_is_the_cards_on_both_legs_and_survives_the_cut(prompt):
     card = _CARD_PROMPTS[prompt]
     assert joined == [card.replace("D<", "d" * 2500 + "<")] * 2 + [
         card.replace("D<", "d" * RERANK_RETRY_PASSAGE_MAX_CHARS + "<")]
+
+
+class _Slow:
+    """A reranker that holds its requests. A question with "bad" has its first batch refused; the rest wait."""
+
+    def __init__(self, concurrency: int) -> None:
+        self.settings = _trap_settings(rerank_base_url="http://rerank.invalid/v1", rerank_batch_size=8,
+                                       rerank_concurrency=concurrency, retrieve_name_phrase_enabled=True)
+        self.reranker = HttpReranker(self.settings, client=_client(self))
+        self.lock, self.now, self.peak, self.sent = threading.Lock(), 0, 0, []
+        self.open: dict[str, threading.Event] = defaultdict(threading.Event)
+        self.store = AsyncReaderAdapter(FakeQdrantPoints([_spoint(f"c{i}", f"D{i}", text=f"passage {i};")
+                                                          for i in range(40)]))
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        question, texts = body.get("text_1") or body["query"], body.get("text_2") or body["documents"]
+        with self.lock:
+            self.now += 1
+            self.peak = max(self.peak, self.now)
+            self.sent.append(question)
+        try:
+            if "bad" in question and "passage 0;" in texts[0]:
+                self.until(lambda: self.sent.count(question) >= 3)
+                return httpx2.Response(500)
+            self.open[question].wait(5)
+        finally:
+            with self.lock:
+                self.now -= 1
+        return httpx2.Response(200, json={"data": [{"index": i, "score": 0.5} for i in range(len(texts))]})
+
+    @staticmethod
+    def until(true) -> None:
+        end = time.monotonic() + 5
+        while not true() and time.monotonic() < end:
+            time.sleep(0.002)
+        assert true()
+
+    async def search(self, question: str, **overrides) -> dict[str, int]:
+        settings = self.settings.model_copy(update=overrides)
+        return (await async_search(self.store, FakeEmbedder(), "c", question, limit=5, settings=settings,
+                                   reranker=self.reranker, fused_when_rerank_fails=True))[2]
+
+
+def test_no_search_is_scored_while_requests_of_a_failed_one_run(caplog):
+    """Else each search after a failure adds its own requests to those still running. A search that
+    was being scored when the other failed goes on, its second pass included."""
+    server, bad, beside = _Slow(3), "a bad question", "which job reads PROD.PAY.MASTER"
+
+    async def run() -> None:
+        going_on = asyncio.create_task(server.search(beside))
+        await asyncio.to_thread(server.until, lambda: server.now == 3)
+        assert (await server.search(bad))["rerank_failed"] == 1
+        await asyncio.to_thread(server.until, lambda: server.now == 5)  # two of the failed search still run
+        later = [await server.search("the next one"),
+                 *await asyncio.gather(*(server.search(f"at once {i}") for i in range(3)))]
+        assert all(timings["rerank_failed"] == 1 and "rerank_passes" not in timings for timings in later)
+        server.open[beside].set()
+        timings = await going_on
+        assert timings["rerank_passes"] == 2 and "rerank_failed" not in timings
+        server.open[bad].set()
+        await asyncio.to_thread(server.until, lambda: server.now == 0)
+        server.open["afterwards"].set()
+        assert "rerank_failed" not in await server.search("afterwards")
+
+    asyncio.run(run())
+    assert set(server.sent) == {bad, beside, "afterwards"} and server.peak == 6
+    assert caplog.text.count("RerankBusy") == 4
+
+
+@pytest.mark.parametrize("ended", ["past-its-limit", "cancelled"])
+def test_a_late_search_holds_the_next_one_back_and_a_cancelled_one_does_not(ended):
+    server, first = _Slow(1), "the first one"
+    server.open["the next one"].set()
+
+    async def run() -> dict[str, int]:
+        if ended == "cancelled":
+            task = asyncio.create_task(server.search(first))
+            await asyncio.to_thread(server.until, lambda: server.now == 1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            assert (await server.search(first, request_deadline_s=0.4))["rerank_failed"] == 1
+        timings = await server.search("the next one")
+        server.open[first].set()
+        return timings
+
+    late = ended == "past-its-limit"
+    assert ("rerank_failed" in asyncio.run(run())) is late
+    assert ("the next one" in server.sent) is not late and server.sent.count(first) == 1

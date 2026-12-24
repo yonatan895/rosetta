@@ -1235,8 +1235,10 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=8, maximum=128,
             lifecycle="capacity"),
     Tunable("RERANK_CONCURRENCY", "int", 1, _AGENT, "operational",
-            "Rerank requests of one search in flight at once; 1 sends them one after another. The reranker may "
-            "then get this many times the searches that run at once. The order does not depend on it.",
+            "Rerank requests of one search in flight at once; 1 sends them one after another. Each agent pod "
+            "sends at most this many times the searches it is scoring; one that failed or was cancelled counts until "
+            "its last request has ended, and after a failure no new search is scored before that. The order does not "
+            "depend on it.",
             minimum=1, maximum=8,
             lifecycle="capacity"),
     Tunable("RERANK_PROMPT", "enum", "none", _AGENT, "measured",
