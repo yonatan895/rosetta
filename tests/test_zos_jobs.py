@@ -971,6 +971,14 @@ def test_the_jcl_can_be_seen_without_sending_anything(zos, user):
     ("spool", None, None, None),
     ("data_sets", None, None, None),
     ("spool", ("PASS", "530 no"), Stage.LOGON, Reason.LOGON_REFUSED),
+    # How a server refuses a new data set, or says that no catalog takes its name, is [guess].
+    ("spool", ("STOR", "550 no"), Stage.CREATE, Reason.WRITE_FAILED),
+    ("spool", ("STOR", "+550 no"), Stage.CREATE, Reason.WRITE_FAILED),
+    ("data_sets", ("STOR", "550 not cataloged: no user catalog"), Stage.CREATE, Reason.NO_CATALOG),
+    ("data_sets", ("STOR", "+452 insufficient space"), Stage.CREATE, Reason.NO_SPACE),
+    ("spool", ("STOR", "+250 stored, and no catalog knows it"), Stage.READ_BACK, Reason.NOT_FOUND),
+    ("data_sets", ("RETR", "550 not authorized"), Stage.READ_BACK, Reason.NOT_FOUND),
+    ("spool", ("DELE", "550 no"), Stage.ERASE, Reason.NOT_DELETED),
     ("spool", (f"STOR '{PREFIX}.JOB'", "550 no"), Stage.SUBMIT, Reason.SUBMIT_REFUSED),
     ("spool", "not listed", Stage.OUTPUT_SEEN, Reason.NO_OUTPUT),
     ("spool", "never ends", Stage.JOB_SEEN, Reason.NOT_SEEN),
@@ -1006,3 +1014,23 @@ def test_the_self_test_names_the_stage_that_fails(zos, user, route, fault, faile
         assert not any("SRC" in line for line in zos.jobs[0])
     elif failed is not Stage.DELETE:
         assert lines[-1] == "Output deleted: not tried"
+    assert len(zos.jobs) == (stages.index(failed or Stage.DELETE) > stages.index(Stage.SUBMIT))
+
+
+@pytest.mark.parametrize("route", ["data_sets", "spool"])
+def test_everything_that_is_created_or_deleted_lies_under_the_prefix(zos, user, route):
+    """By the service's own commands and by the DD statements of its jobs, with a prefix of two qualifiers."""
+    def run(zos, job_id, work):
+        machine = Machine(zos, work, job_id)
+        machine.run(zos.jobs[-1])
+        spooled(machine.files, log=machine.log, done=False)(zos, job_id, work)
+    zos.run = run
+    system = service(zos, user, results=route, prefix="DEMO.WORK")
+    assert system.assemble(SOURCE, within_s=1).return_code == 8
+    assert system.disassemble("A.LOAD", "M", within_s=1).reason is None
+    assert system.self_test(within_s=1).failed is None
+    changed = [name for line in zos.commands if (name := line.partition(" ")[2]) and line[:4] in ("STOR", "DELE")]
+    for jcl in zos.jobs:
+        changed += re.findall(r"DSN=([^,]+),DISP=\((?:NEW|MOD)", re.sub(r",\n// +", ",", "\n".join(jcl)))
+    assert len(changed) > 15 and [name for name in changed if not name.strip("'").startswith("DEMO.WORK.")] == [
+        JOB] * (2 if route == "spool" else 0)

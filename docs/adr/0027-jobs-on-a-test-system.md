@@ -58,7 +58,8 @@
    and `OPERATOR`. Checked is only the form: one JOB statement, both places once and in it, a `MSGCLASS`, which no JES3 statement
    can name, columns and continuation; an error names the line. Values are not judged, also not one that stands in both places.
    Refused are steps and other JCL, JES2 statements, operator commands, and the JES3 statements that bring data (`DATASET`),
-   replace the job's processing (`PROCESS`) or need a second job (`ROUTE`). The model neither sees nor sets any of it. `templates/job-statement.example` says what is recommended and why.
+   replace the job's processing (`PROCESS`) or need a second job (`ROUTE`). The model neither sees nor sets any of it.
+   `templates/job-statement.example` says what is recommended and why.
 7. **Results come from data sets, or, chosen for a system, from the spool.** On the spool:
    - Every `SYSOUT` is `*`, so `MSGCLASS` of the JOB statement is the one place for the output class.
    - The job is asked for by the number of the submit's reply only. That number is kept as the last qualifier of a small data set, so
@@ -73,8 +74,11 @@
    leaves a mark, on the spool the log says it. Without it the report says that the source may be incomplete.
 9. **A job that the system starts again after a failure ends as one that ran once.** Its data sets exist by then, so its first step
    deletes them. Of two outputs with one name on the spool, and of two messages about one step, the later one counts.
-10. **Two calls for the operator:** the finished JCL without sending anything, and a self-test that sends a job which copies one line and
-   reports logon, submit, job seen, output seen, output read and delete one by one.
+10. **Two calls for the operator:** the finished JCL without sending anything, and a self-test. It creates, reads and
+    deletes one data set under the prefix, then sends a job which copies one line, and reports each stage by itself: so a right that
+    is missing under the prefix shows before any job is sent. How the server refuses a name whose first qualifier has no catalog of
+    its own is not in the manuals at hand; the test names that as a possible cause. Every data set that the service or its jobs create
+    or delete lies under the prefix, which may have several qualifiers; one such path is all that the service's user needs to write to.
 
 ## What rests on the site's profile alone
 
