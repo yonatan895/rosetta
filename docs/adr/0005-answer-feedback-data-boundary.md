@@ -230,3 +230,11 @@
     schema number stays 1, so the release before opens the store, leaves the table alone, and its
     purge removes a part with its answer. An export with parts has format version 2, which that
     release refuses.
+- **Amends (proposed 2026-12-24, pending the maintainer): the bundled collector reads the purge counts.**
+  Where the feedback service, metrics and the bundled OpenObserve are all on, the ingress policy also
+  admits the collector's pod (`app: otelcol`) on 8080, and that pod mounts the service token as a file.
+  *Reason:* a site without platform monitoring is otherwise never told that saved questions and answers
+  are no longer deleted.
+  *Consequence:* the service has one token, so whoever holds it can also store records and ratings and
+  start a purge. No route returns stored text. The collector sends the token only to `rag-feedback:8080`.
+  *Not chosen:* a `/metrics` without a token, and a second token for it (one more Secret key at every site).

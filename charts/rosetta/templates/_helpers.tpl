@@ -101,9 +101,28 @@ http://openobserve:5080/api/default
 {{- if $enabled -}}true{{- end -}}
 {{- end -}}
 
+{{/* The collector reads the purge counts of the feedback service only where both are deployed. */}}
+{{- define "rosetta.feedbackCollected" -}}
+{{- if and (include "rosetta.otelcolEnabled" .) (include "rosetta.feedbackEnabled" .) -}}true{{- end -}}
+{{- end -}}
+
+{{/* One more scrape job of the configuration below, in its indentation. A helper of its own: the pod
+annotation hashes that text, so scripts/ci/chart_options.py may put no mark inside it. */}}
+{{- define "rosetta.otelcolFeedbackJob" }}
+        - job_name: rag-feedback
+          scrape_interval: 60s
+          metrics_path: /metrics
+          authorization:
+            type: Bearer
+            credentials_file: /etc/rag-feedback/service-token
+          static_configs:
+            - targets: ["rag-feedback:8080"]
+{{- end -}}
+
 {{/* The collector's configuration; its pod carries the checksum, since the collector reads it only at start.
 Every agent pod is a target of its own: one DNS answer of Service rag-agent-pods holds them all, so the
-collector needs no right on the Kubernetes API. */}}
+collector needs no right on the Kubernetes API. The feedback service's token is named here as a file
+only: the collector reads that file at every scrape, so a new token needs no restart of it. */}}
 {{- define "rosetta.otelcolConfig" -}}
 receivers:
   prometheus:
@@ -117,6 +136,7 @@ receivers:
               type: A
               port: 8080
               refresh_interval: 15s
+        {{- if include "rosetta.feedbackCollected" . }}{{ include "rosetta.otelcolFeedbackJob" . }}{{ end }}
 exporters:
   otlp_http:
     endpoint: http://openobserve:5080/api/default

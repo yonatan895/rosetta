@@ -1,6 +1,7 @@
 {{- /*
 Feedback pods' own ingress policy (ADR-0005): a pod no policy selects is open to
-the cluster. Data peer: agent pods only; monitoring only while metrics are on.
+the cluster. Data peer: agent pods only; monitoring, and the bundled collector where
+it is deployed, only while metrics are on.
 Egress untouched (a default-deny site must allow agent -> feedback).
 */ -}}
 {{- if include "rosetta.feedbackEnabled" . }}
@@ -25,6 +26,15 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+    {{- if include "rosetta.feedbackCollected" . }}
+    - from:
+        - podSelector:
+            matchLabels:
+              app: otelcol
+      ports:
+        - protocol: TCP
+          port: 8080
+    {{- end }}
     {{- if .Values.metrics.enabled }}
     - from:
         - namespaceSelector:

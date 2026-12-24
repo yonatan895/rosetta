@@ -60,12 +60,25 @@ spec:
             - name: config
               mountPath: /etc/otelcol-contrib
               readOnly: true
+            {{- if include "rosetta.feedbackCollected" . }}
+            - name: feedback-token
+              mountPath: /etc/rag-feedback
+              readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
       volumes:
         - name: config
           configMap:
             name: otelcol-config
+        {{- if include "rosetta.feedbackCollected" . }}
+        - name: feedback-token
+          secret:
+            secretName: {{ .Values.feedback.secretName }}
+            items:
+              - key: service-token
+                path: service-token
+        {{- end }}
         - name: tmp
           emptyDir: {}
 {{- end }}

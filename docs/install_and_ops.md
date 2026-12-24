@@ -871,7 +871,9 @@ Rules, lifecycle and limits: [deploy.md](deploy.md#feedback-service).
    succeeds). With `METRICS_ENABLED=true` the service's
    `rag_feedback_purge_total{outcome="truncated"}` rises after the first purge
    (about 30 s after the pod starts); `deferred` or `error` series that keep
-   growing mean expired text may still be on the volume.
+   growing mean expired text may still be on the volume. With the bundled OpenObserve
+   the dashboard "Model performance" has a panel for it, "Clean-up of saved questions and answers"
+   ([what it shows](observability.md#model-performance-dashboard)).
 4. Disabling (`FEEDBACK_ENABLED=false`) removes the workload but **keeps the
    claim and its content, and nothing purges while it is off**. To retire the
    feature for good, delete the claim yourself: `oc -n "$NAMESPACE" delete pvc
@@ -879,6 +881,7 @@ Rules, lifecycle and limits: [deploy.md](deploy.md#feedback-service).
    and answer text and must expire within the retention window.
 5. Rotating the token: replace the Secret value, then restart both sides:
    `oc -n "$NAMESPACE" rollout restart statefulset/rag-feedback deployment/rag-agent`.
+   The bundled metrics collector needs no restart: it reads the new value within a few minutes.
 
 #### Exporting and importing feedback records (ADR-0005)
 
