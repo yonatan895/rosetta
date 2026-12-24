@@ -181,6 +181,10 @@
      `SYS FAIL`, `-DUP-` and `-HELD-`; other text is shown as listed, in safe
      characters. What a list leaves out (rows of other kinds, unread lines, the
      server's own `JESENTRYLIMIT`) is counted, said, and makes the result a part.
+     *Proposed 2026-12-24, pending the maintainer:* the class of a row may be
+     blank, so a word is the class only in the class column and when the rest of
+     the row is understood with it; a word that the row does not settle is shown
+     as class or completion.
      *Proposed 2026-12-20, pending the maintainer:* `jes_spool_read` may
      name `ddname` (`JESMSGLG` or `JESYSMSG`) instead of `spool_id`,
      exactly one of the two. The bridge then reads the lowest spool id its

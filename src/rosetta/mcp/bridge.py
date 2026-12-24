@@ -168,6 +168,7 @@ JOBS_SERVER_LIMIT_LINE = (
     "The z/OS server stopped this list at its own limit, so jobs may be missing."
 )
 COMPLETION_AS_LISTED = "completion as listed: "
+CLASS_OR_COMPLETION_AS_LISTED = "class or completion as listed: "
 
 _QUALIFIER_RE = re.compile(r"^[A-Z#$@][A-Z0-9#$@-]{0,7}$")
 _MEMBER_RE = re.compile(r"^[A-Z#$@][A-Z0-9#$@]{0,7}$")
@@ -1776,7 +1777,8 @@ def job_status(
             allowed_any = True
             piece = f"{name} {jid} {status}"
             if job.completion:
-                piece += f" {COMPLETION_AS_LISTED if job.completion_as_listed else ''}{job.completion}"
+                label = CLASS_OR_COMPLETION_AS_LISTED if job.class_unclear else COMPLETION_AS_LISTED
+                piece += f" {label if job.completion_as_listed else ''}{job.completion}"
                 as_listed += job.completion_as_listed
             if rendered:
                 piece = "\n" + piece

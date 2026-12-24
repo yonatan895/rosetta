@@ -1056,11 +1056,44 @@ def _status_of(rows: list[str], fake: FakeFTP | None = None, **asked: str) -> tu
     ("ACTIVE  D STEP=STEPNAME PROC=PROCSTEP CPUT= 7.27 ELAPT= 7.27", "ACTIVE"),
     ("ACTIVE    STEP=         PROC=         CPUT= 7.48 ELAPT= 7.48", "ACTIVE"),
     ("OUTPUT A 3 spool files", "OUTPUT"),
+    ("OUTPUT FLUSHED 3 spool files", "OUTPUT class or completion as listed: FLUSHED"),
 ])
 def test_a_completion_is_a_code_only_in_a_known_form_and_is_else_shown_as_listed(rest: str, shown: str) -> None:
     body, facts, _ = _status_of([f"PAYROLL  JOB00123 READER   {rest}"])
     assert body == f"PAYROLL JOB00123 {shown}"
     assert facts.get("completions_as_listed", 0) == ("as listed" in shown)
+
+
+# (status, class, completion text, what the answer says after the status); a blank class is one the row leaves empty.
+_JOB_ROWS = [
+    ("OUTPUT", "A", "RC=0000", " RC=0000"), ("OUTPUT", "", "RC=0012", " RC=0012"),
+    ("OUTPUT", "PRODBAT", "ABEND=S0C4", " ABEND=S0C4"), ("OUTPUT", "", "(JCL error)", " JCL ERROR"),
+    ("INPUT", "", "-HELD-", " -HELD-"), ("INPUT", "PRODBAT", "-DUP-", " -DUP-"),
+    ("OUTPUT", "A", "", ""), ("INPUT", "", "", ""), ("ACTIVE", "PRODBAT", "", ""),
+    ("OUTPUT", "A", "FLUSHED", " completion as listed: FLUSHED"),
+    ("OUTPUT", "", "FLUSHED", " completion as listed: FLUSHED"),
+    ("OUTPUT", "", "X", " completion as listed: X"),
+    ("OUTPUT", "", "FLUSHED BY <OPER>", " completion as listed: FLUSHED BY ?OPER?"),
+    ("OUTPUT", "", "FLUSHED RC=0012", " completion as listed: FLUSHED RC=0012"),
+    ("INPUT", "", "WAITING", " completion as listed: WAITING"),
+    ("OUTPUT", "PRODBAT", "", " class or completion as listed: PRODBAT"),
+    ("OUTPUT", "PRODBAT", "CC 0012", " class or completion as listed: PRODBAT CC 0012"),
+]
+
+
+@pytest.mark.parametrize("job_id", ["JOB{:05d}", "J{:07d}"])
+@pytest.mark.parametrize("row", [
+    "PAYROLL  {id} READER   {status:<6} {cls:<8} {text}{files}", "PAYROLL  {id} READER   {status:<6}  {cls:<1} {files}{text}",
+], ids=["class-of-eight", "class-of-one"])
+def test_every_word_of_a_job_row_is_understood_or_shown_with_or_without_a_class(row: str, job_id: str) -> None:
+    """Both column layouts and both job number forms JES writes. A word in the class column is the class;
+    one the row does not settle is shown as either, and nothing after the status is dropped unsaid."""
+    ids = [job_id.format(200 + n) for n in range(len(_JOB_ROWS))]
+    rows = [row.format(id=jid, status=status, cls=cls, text=text, files=" 3 spool files " if status == "OUTPUT" else "")
+            for jid, (status, cls, text, _) in zip(ids, _JOB_ROWS, strict=True)]
+    body, facts, _ = _status_of(rows)
+    assert body.split("\n") == [f"PAYROLL {jid} {status}{said}" for jid, (status, _, _, said) in zip(ids, _JOB_ROWS, strict=True)]
+    assert facts == {"completions_as_listed": 8}
 
 
 @pytest.mark.parametrize(("asked", "listed", "sent"), [
@@ -1130,6 +1163,24 @@ def test_a_job_list_that_left_something_out_says_so_and_is_no_complete_result(
             route="live", texts=(body,), acquired_at="t", held_back=stated["truncated"]), live_state.ZosJobStatus)
         assert held.outcome == "truncated" and held.shortfall() is not None
         assert held.ledger_line().endswith("Only part of the text was used.")
+
+
+@pytest.mark.parametrize(("before", "job_id", "note", "facts"), [
+    (_LIMIT, None, bridge.JOBS_SERVER_LIMIT_LINE, {"server_limit": True}),
+    (_LIMIT, "JOB00123", bridge.JOBS_SERVER_LIMIT_LINE, {"server_limit": True}),
+    (_LIMIT, "J0123456", bridge.JOBS_SERVER_LIMIT_LINE, {"server_limit": True}),
+    ("PAYROLL  J0000124 READER   OUTPUT A        RC=0000", None, bridge.JOBS_LEFT_OUT_LINE.format(n=1), {"unread_lines": 1}),
+])
+def test_what_stands_before_the_heading_of_a_job_list_counts_too(
+    before: str, job_id: str | None, note: str, facts: dict,
+) -> None:
+    fake = FakeFTP()
+    listed = job_id or "JOB00123"
+    fake.jes_lines = ["", before, _JES_HEAD, f"PAYROLL  {listed} READER   OUTPUT A        RC=0000"]
+    asked = {"job_id": job_id} if job_id else {"job_name": "PAYROLL", "owner": "READER"}
+    out = bridge.job_status(bridge.FTPSession(fake, _jes_config()), **asked)
+    assert f"\n{note}\nPAYROLL {listed} OUTPUT RC=0000\n" in out["content"][0]["text"]
+    assert out["structuredContent"] == {"truncated": True, **facts}
 
 
 def test_a_log_whose_files_the_server_did_not_all_list_is_not_reported_as_absent() -> None:

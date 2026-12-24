@@ -85,10 +85,14 @@ _COMPLETION_WORDS = frozenset({"RC", "CC", "ABEND", "JCL", "SYS", "SEC", "CONV",
 _ACTIVE_STEP_RE = re.compile(r"STEP=\s*\S*\s+PROC=\s*\S*\s+CPUT=\s*\S*\s+ELAPT=\s*\S*")
 _SPOOL_COUNT_RE = re.compile(r"\b[0-9]+ +SPOOL +FILES?\b", re.IGNORECASE)
 _JOB_CLASS_RE = re.compile(r"[A-Z0-9#$@]{1,8}")
-_JOB_STATUSES = frozenset({"INPUT", "HELD", "ACTIVE", "OUTPUT"})
+_UNFINISHED_STATUSES = frozenset({"INPUT", "HELD", "ACTIVE"})
+_JOB_STATUSES = _UNFINISHED_STATUSES | {"OUTPUT"}
+# The class starts seven or eight characters after the status does, by the server's layout; what
+# starts further on is no class.
+_CLASS_COLUMN_LAST = 8
 _UNSAFE_COMPLETION_RE = re.compile(r"[^A-Z0-9 =.,:()/+*_#$@-]")
 COMPLETION_MAX = 40
-# The server's own limit on the entries of one list, said after the rows or in the final reply.
+# The server's own limit on the entries of one list, said beside the rows or in the final reply.
 _SERVER_LIMIT_RE = re.compile(r"\bJESENTRYLIMIT\s+of\s+[0-9]+\s+reached\b", re.IGNORECASE)
 _LEVEL2_HEADER = ("JOBNAME", "JOBID", "OWNER", "STATUS", "CLASS")
 
@@ -715,23 +719,42 @@ def _jes_mode(session: FTPSession, owner: str = "*", job_name: str = "*") -> Non
         raise JesUnavailable(str(exc)) from exc
 
 
-def _parse_completion(rest: str) -> tuple[str | None, bool]:
-    """(completion, as listed) from what follows a job row's status. Only a known form is a code;
-    anything else is what the row says, in safe characters and cut, never raw line text. The class
-    comes first and may be blank. ADR-0012 D2 names the forms and their source."""
-    tokens = _SPOOL_COUNT_RE.sub(" ", rest.upper()).split()
-    if tokens and _JOB_CLASS_RE.fullmatch(tokens[0]) and tokens[0] not in _COMPLETION_WORDS:
-        del tokens[0]
-    text = " ".join(tokens)
+def _known_completion(text: str) -> tuple[bool, str | None]:
+    """(known, completion) of what stands after a job row's class; the step an active job is in is
+    known and is no completion."""
     if not text or _ACTIVE_STEP_RE.fullmatch(text):
-        return None, False
+        return True, None
     bare = text.removeprefix("(").removesuffix(")")
     if _COMPLETION_CODE_RE.fullmatch(text):
-        return text, False
-    if bare in _COMPLETION_TEXTS:
-        return bare, False
+        return True, text
+    return (True, bare) if bare in _COMPLETION_TEXTS else (False, None)
+
+
+def _parse_completion(row: str) -> tuple[str | None, bool, bool]:
+    """(completion, as listed, may start with the class) from a job row, from its status on. Only a
+    known form is a code; anything else is what the row says, in safe characters and cut, never raw
+    line text. The class comes first and may be blank: a word is the class when it stands in that
+    column and the rest of the row is understood with it. ADR-0012 D2 names the forms and their source."""
+    row = _SPOOL_COUNT_RE.sub(lambda count: " " * len(count[0]), row.upper())
+    status, *tokens = row.split()
+    text = " ".join(tokens)
+    unclear = False
+    if tokens and _JOB_CLASS_RE.fullmatch(tokens[0]) and tokens[0] not in _COMPLETION_WORDS:
+        in_column = row.index(tokens[0], len(status)) <= _CLASS_COLUMN_LAST
+        one_character = len(tokens[0]) == 1
+        rest = " ".join(tokens[1:])
+        known, completion = _known_completion(rest)
+        if rest and known and (in_column or one_character):
+            return completion, False, False
+        if in_column and (one_character or (not rest and status in _UNFINISHED_STATUSES)):
+            text = rest
+        else:
+            unclear = in_column
+    known, completion = _known_completion(text)
+    if known:
+        return completion, False, False
     shown = _UNSAFE_COMPLETION_RE.sub("?", text)
-    return shown if len(shown) <= COMPLETION_MAX else shown[:COMPLETION_MAX] + "...", True
+    return shown if len(shown) <= COMPLETION_MAX else shown[:COMPLETION_MAX] + "...", True, unclear
 
 
 def _parse_job_line(line: str) -> dict[str, Any] | None:
@@ -746,7 +769,7 @@ def _parse_job_line(line: str) -> dict[str, Any] | None:
         return None
     if owner in _JOB_STATUSES and status not in _JOB_STATUSES:
         return None
-    completion, as_listed = _parse_completion(parts[4] if len(parts) > 4 else "")
+    completion, as_listed, class_unclear = _parse_completion(line.split(None, 3)[3])
     return {
         "name": parts[0].upper(),
         "job_id": job_id,
@@ -754,6 +777,7 @@ def _parse_job_line(line: str) -> dict[str, Any] | None:
         "status": status,
         "completion": completion,
         "completion_as_listed": as_listed,
+        "class_unclear": class_unclear,
         "batch": batch,
         "raw": line,
     }
@@ -896,7 +920,8 @@ class FTPSession:
         on_job: Callable[[JobRecord], bool],
     ) -> JobListing:
         """Stream JESINTERFACELEVEL=2 job records until EOF or ``on_job`` returns False. A list by
-        id also holds the job's files, so there only a line with a job id can be an unread row."""
+        id also holds the job's files, so there only a line with a job id can be an unread row. A
+        line before the heading is no row, its columns being unknown, and counts like the others."""
         try:
             _jes_mode(self, owner or "*", job_name or "*")
             saw_header = server_limit = False
@@ -905,10 +930,10 @@ class FTPSession:
 
             def _collect(line: str) -> None:
                 nonlocal saw_header, server_limit, unread
-                if not saw_header:
-                    saw_header = _is_level2_header(line)
+                if not saw_header and _is_level2_header(line):
+                    saw_header = True
                     return
-                parsed = _parse_job_line(line)
+                parsed = _parse_job_line(line) if saw_header else None
                 if parsed is None:
                     if _SERVER_LIMIT_RE.search(line):
                         server_limit = True

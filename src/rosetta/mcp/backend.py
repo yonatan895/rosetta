@@ -104,8 +104,9 @@ class ByteRead:
 @dataclass(frozen=True, slots=True)
 class JobRecord:
     """One row of the job list. `completion` is one of the known forms, or with
-    `completion_as_listed` what the row says there, in safe characters. `batch` is False for a
-    started task, a TSO session or a job group."""
+    `completion_as_listed` what the row says there, in safe characters; with `class_unclear` its
+    first word may be the job's class. `batch` is False for a started task, a TSO session or a job
+    group."""
 
     name: str
     job_id: str
@@ -113,6 +114,7 @@ class JobRecord:
     status: str
     completion: str | None = None
     completion_as_listed: bool = False
+    class_unclear: bool = False
     batch: bool = True
 
 

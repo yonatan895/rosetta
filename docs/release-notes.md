@@ -3915,3 +3915,14 @@ Nothing is removed from the extension surface.
   (`python3 -I scripts/gap_codeowners.py refresh` after the import).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 A job list drops no word of a row, and reads a limit notice before the heading
+
+- **Rows without a job class.** An unknown completion such as `FLUSHED` was taken for the class and left out. It is now shown after
+  `completion as listed:`, as in rows with a class. When a row does not settle whether a word is the class or the completion, it is
+  shown after `class or completion as listed:`. Rows that were understood read as before.
+- **The z/OS server's limit on a list** (`JESENTRYLIMIT`) is now also read when its notice stands before the heading line, so the
+  list no longer counts as complete. Another line before the heading is counted as one that could not be read.
+- Nothing has to be set. To see it: ask for the status of jobs by name and owner when more jobs match than the server lists.
+
+Nothing is removed from the extension surface.

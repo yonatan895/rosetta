@@ -4449,9 +4449,14 @@ trap queries stay on the manuals path.
   numbers are equal, and a log is asked for by the id the server listed. `RC=`
   and `ABEND=` with a code, `JCL ERROR`, `SYS FAIL`, `-DUP-` and `-HELD-` are the
   known completions; any other text there is shown after "completion as listed:"
-  in a safe character set, at most 40 characters, and is never made a code. A
-  list by name and owner opens with a counted line for each thing it left out:
-  the server said that its own limit cut the list, lines that could not be read
+  in a safe character set, at most 40 characters, and is never made a code. The
+  job class before it may be blank: a word is the class when it starts in the
+  class column (seven or eight characters after the start of the status) and the
+  rest of the row is understood with it. A longer word there that leaves the row
+  unexplained, such as a lone one after `OUTPUT`, is shown after "class or
+  completion as listed:". A list by name and owner opens with a counted line for
+  each thing it left out: the server said that its own limit cut the list (before
+  the heading, among the rows or in the closing reply), lines that could not be read
   as jobs, and rows of started tasks, TSO sessions and job groups. It then
   states `truncated` in `structuredContent`, so the agent takes it as a part. A
   log whose DD is missing from a file list the server cut is `upstream_error`,
