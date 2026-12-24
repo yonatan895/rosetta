@@ -50,6 +50,10 @@ class JesUnavailable(ZosBackendError):
     """The JES query interface is unavailable or refused the request."""
 
 
+class JobFiltersNotSet(JesUnavailable):
+    """The job list was not made with the filters that were asked for, so it proves nothing."""
+
+
 # A note on the exception of a logon that ended with a reply that is not text, or with none after its
 # password went out: the security product may have counted it (`bridge.LogonBreaker`).
 LOGON_MAY_COUNT = "the security product may have counted this logon"

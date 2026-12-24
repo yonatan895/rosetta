@@ -192,6 +192,13 @@
      blank, so a word is the class only in the class column and when the rest of
      the row is understood with it; a word that the row does not settle is shown
      as class or completion.
+     *Proposed 2026-12-24, pending the maintainer:* z/OS refuses a job filter with
+     code 200 and keeps the old one, so a list by name and owner is used only when
+     every filter is confirmed, by the plain acceptance of its `SITE` or by the
+     reply to `LIST`, which names the filters in force; else it is
+     `jes_unavailable`. A job asked for by its id is shown when it is listed, and
+     without confirmed filters never called absent. The bridge keeps no list of
+     who may filter: the security product decides. No command and no logon is added.
      *Proposed 2026-12-20, pending the maintainer:* `jes_spool_read` may
      name `ddname` (`JESMSGLG` or `JESYSMSG`) instead of `spool_id`,
      exactly one of the two. The bridge then reads the lowest spool id its
@@ -531,6 +538,8 @@
      - `zos.dataset_read_ascii`: the read's bytes are translated text (no
        U+FFFD under `MCP_FTP_ENCODING`, no control bytes, at least 90%
        printable ASCII);
+     - `zos.jes_filters` (proposed 2026-12-24): whether the job filters were
+       confirmed; `settings` names the ones that were not;
      - `zos.jes_interface_level2`: the `LIST` header; `zos.jes_spool_mapping`:
        the listed `JESMSGLG` id returns a job log banner, not another DD's
        records (APAR PI98636); it names the form of the listed job id and of the

@@ -44,6 +44,7 @@ from rosetta.mcp.backend import (
     DatasetRow,
     DirectoryBackend,
     JesUnavailable,
+    JobFiltersNotSet,
     JobRecord,
     LogonFailed,
     MemberListing,
@@ -151,6 +152,9 @@ NOT_IN_CODE_PAGE_MESSAGE = (
     "a text to look for has characters that the bridge's code page does not hold; nothing was looked through")
 NOT_TEXT_MESSAGE = "z/OS data set is not text (undefined record format); it was not read"
 NOT_ONLINE_MESSAGE = "z/OS data set is not confirmed on disk; it was not read or recalled"
+JOB_FILTERS_MESSAGE = (  # with `jes_unavailable` (proposed 2026-12-24)
+    "the z/OS server did not confirm the job filters (owner, name, status) of this request, "
+    "so it is not known whether the job exists")
 
 # Closed forms of a data set's attributes (the record formats SITE RECFM documents, and the
 # organisations the DIR listing documents); any other value is reported as "unknown".
@@ -171,6 +175,8 @@ LISTING_NO_DATES_LINE = (
     "Members are listed by name."
 )
 LISTING_EMPTY_LINE = "No member matches."
+# Instead of it when lines could not be read or the reading stopped (proposed 2026-12-24).
+LISTING_NONE_SHOWN_LINE = "No matching member is shown."
 LISTING_LEFT_OUT_LINE = "Directory lines left out because they could not be read as members: {n}."
 LISTING_NOT_SHOWN_LINE = "Members not shown: {n}. A longer prefix narrows the list."
 LISTING_LINE_CAP_LINE = (
@@ -1289,6 +1295,8 @@ def _classify_error(exc: Exception) -> tuple[ErrorCode, str]:
         return TLS_ERROR, "FTPS server verification failed"
     if isinstance(exc, (Timeout, TimeoutError)):
         return TIMEOUT, "FTP operation timed out"
+    if isinstance(exc, JobFiltersNotSet):
+        return JES_UNAVAILABLE, JOB_FILTERS_MESSAGE
     if isinstance(exc, JesUnavailable):
         return JES_UNAVAILABLE, "JES FTP interface refused the command"
     if isinstance(exc, SourceNotFound):
@@ -1711,7 +1719,7 @@ def _render_member_list(
     undated = sorted((row for row in kept if row.changed is None), key=lambda row: row.name)
     ordered = [*dated, *undated]
     if not ordered:
-        head = [LISTING_EMPTY_LINE]
+        head = [LISTING_NONE_SHOWN_LINE if left_out or listing.stopped else LISTING_EMPTY_LINE]
     elif dated:
         head = [LISTING_ORDER_LINE]
     else:
@@ -2113,6 +2121,7 @@ __all__ = [
     "LISTING_EMPTY_LINE",
     "LISTING_LEFT_OUT_LINE",
     "LISTING_LINE_CAP_LINE",
+    "LISTING_NONE_SHOWN_LINE",
     "LISTING_NOT_SHOWN_LINE",
     "LISTING_NO_DATES_LINE",
     "LISTING_ORDER_LINE",
