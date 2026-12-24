@@ -1212,7 +1212,10 @@ resolve_feedback() {
 
 describe_feedback() {
     if [ "$FEEDBACK_ENABLED" = "true" ]; then
-        printf '%s' "on: StatefulSet rag-feedback (1 replica), kept RWO claim rag-feedback-data (${FEEDBACK_STORAGE_SIZE:-10Gi}), retention ${FEEDBACK_RETENTION_DAYS:-180} days, token from Secret ${FEEDBACK_SECRET} (key service-token), reached by agent pods only (rag-feedback-ingress)"
+        _fb_peers="agent pods only"
+        [ "${OTEL_COLLECTOR:-0}" != "1" ] || _fb_peers="agent pods, the metrics collector and platform monitoring only"
+        printf '%s' "on: StatefulSet rag-feedback (1 replica), kept RWO claim rag-feedback-data (${FEEDBACK_STORAGE_SIZE:-10Gi}), retention ${FEEDBACK_RETENTION_DAYS:-180} days, token from Secret ${FEEDBACK_SECRET} (key service-token), reached by $_fb_peers (rag-feedback-ingress)"
+        unset _fb_peers
     else
         printf '%s' "off (FEEDBACK_ENABLED=false); a retained rag-feedback-data claim is not purged while off"
     fi

@@ -45,6 +45,15 @@ would widen access to manual text beyond the protected feedback volume.
   No text, ids or request labels.
   The chart ServiceMonitor `rag-feedback` (with `metrics.enabled`, same decision
   as the agent's) scrapes with the service bearer token from the operator Secret.
+- **Purge metrics in the bundled OpenObserve:** with the bundled collector on, it reads the same
+  `/metrics` every 60 s, with that token from a mounted file, and the
+  [dashboard](#model-performance-dashboard) shows the hours since the last purge that worked. The two rules
+  above work there as written, but they miss a purge that fails while the pod restarts every
+  day or two, and a service that is down or cannot be read. This rule finds these too, and is the panel's line in seconds:
+  `time() - (max(max_over_time(rag_feedback_purge_last_success_timestamp_seconds[14d])) > 0 or min(min_over_time(process_start_time_seconds{service_name="rag-feedback"}[14d]))) > 2 * 86400`.
+  Keep `max` and `min` around it: OpenObserve stores the collector's version as a label, so after an upgrade of the
+  collector the older series would count on alone. OpenObserve cannot send an alert to anyone, because its
+  NetworkPolicy denies all egress: look at the panel, or alert from the platform's monitoring.
 - **Periodic analysis report**, from an export file of the
   feedback store (`feedback:report`; [agent.md](agent.md#answer-feedback)): counts, bounded
   labels, one group per [settings digest](agent.md#settings-digest), failure clusters and the
@@ -61,8 +70,10 @@ With the bundled OpenObserve on, `airgap:deploy` loads one dashboard into it aft
 `scripts/dashboards/model_performance.json`, nine panels over the agent's spans. They show, per model,
 speed, failures, tokens and how full the window is; per model and
 [settings digest](agent.md#settings-digest), the citation check of the answers; the time and result of
-each tool; and the request ids of the failed and the slowest turns. It holds numbers, ids and closed words, as tier 1
-does. Reading: port-forward to OpenObserve, sign in, Dashboards, folder `default`, period 14 days.
+each tool; and the request ids of the failed and the slowest turns. With `FEEDBACK_ENABLED` and `METRICS_ENABLED` both `true`, one more
+panel at the end shows the hours since the clean-up of saved questions and answers last worked: up to about 25 is normal, above 48 old
+ones may still be stored. The reason is in `oc -n "$NAMESPACE" logs statefulset/rag-feedback`, lines with `feedback_purge`. The dashboard
+holds numbers, ids and closed words, as tier 1 does. Reading: port-forward to OpenObserve, sign in, Dashboards, folder `default`, period 14 days.
 
 - **Your edits to this dashboard do not last.** The next deploy replaces it with the release's file.
   Duplicate it under another title and change the copy: a deploy touches only the dashboard whose title

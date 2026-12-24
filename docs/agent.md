@@ -598,7 +598,7 @@ retention: [observability](observability.md#data-tiers).
   class, ratings, failed turns by error code, reads by source and outcome with their times, and the `request_id`s of the
   bad ratings; a read's target is never read.
   Deployment (the single-replica StatefulSet `rag-feedback`, the kept claim
-  `rag-feedback-data`, the operator Secret and the agent-only NetworkPolicy,
+  `rag-feedback-data`, the operator Secret and its own NetworkPolicy,
   default off) is in the chart: [deploy.md](deploy.md#feedback-service).
 
 ## 2. Error contract

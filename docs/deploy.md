@@ -816,7 +816,8 @@ Compatibility and lifecycle decisions:
     chart value; the chart renders no Secret). `validate.sh` and `deploy.sh` check
     that the key exists, without reading it, before any mutation. Rotation:
     replace the Secret value, then restart the StatefulSet and the agent
-    Deployment; a mismatch shows as agent `feedback_record status=401` warnings
+    Deployment (the bundled collector reads the new value by itself within a few minutes); a
+    mismatch shows as agent `feedback_record status=401` warnings
     and `rag.feedback.records{outcome="failed"}`, never as an answer failure.
   - **Network.** Policies are additive and a pod selected by none is open to the
     namespace network, so the content store has its own policy. Data peer: pods
@@ -825,7 +826,9 @@ Compatibility and lifecycle decisions:
     `METRICS_ENABLED=true` the monitoring namespaces (same two selectors as the
     agent policy) may also reach 8080; `/metrics` and every data route still
     require the bearer token, and the chart ServiceMonitor `rag-feedback`
-    (same decision as the agent's) scrapes with that token. Because the bearer
+    (same decision as the agent's) scrapes with that token. With the bundled
+    [metrics collector](#trace-backend) on, its pod (`app: otelcol`) may reach 8080 too and
+    holds the token as a mounted file. Because the bearer
     token would otherwise be the only control, `FEEDBACK_ENABLED=true` with
     `AGENT_NETWORK_POLICY=false` is refused before any mutation (and by the chart
     at render). Egress is untouched: a site that default-denies egress must allow
@@ -834,9 +837,9 @@ Compatibility and lifecycle decisions:
     (`FEEDBACK_RETENTION_DAYS`, default 180, 1..3650): 30 s after start, then
     every 24 h, with `wal_truncated: false` and errors retried at 60/300/900 s
     then hourly ([agent.md](agent.md#answer-feedback)). Outcomes are on the
-    bearer-protected `/metrics`; the suggested alert
-    (`time() - rag_feedback_purge_last_success_timestamp_seconds > 2 * 86400`)
-    is platform-owned and not shipped.
+    bearer-protected `/metrics`; the [suggested alerts](observability.md#display-and-analysis)
+    are platform-owned and not shipped. With the bundled OpenObserve and `METRICS_ENABLED=true`,
+    a panel of the [dashboard](observability.md#model-performance-dashboard) shows the hours since the last purge that worked.
     <a id="feedback-notice"></a>
   - **Users are told.** While the store is on, Open WebUI shows a notice that questions, answers and ratings are saved and
     read by the project team, for how long, and not to paste passwords (`rosetta.conversationNotice`, one more entry of
@@ -3074,7 +3077,10 @@ stateless `otelcol-contrib` Deployment (no PVC, nothing listens, same hardening)
 `/metrics` on port 8080 of every agent pod every 15s and forwards over OTLP/HTTP to
 `http://openobserve:5080/api/default` with `Authorization` from `metrics-auth`.
 It finds the pods with a name lookup every 15 s: the headless `Service/rag-agent-pods` answers with the
-address of each one, so the collector has no token and no right on the Kubernetes API.
+address of each one, so the collector needs no right on the Kubernetes API.
+- **The feedback service** ([when it is on](#feedback-service)) is read too, every 60 s, for its purge counts (`service_instance_id="rag-feedback:8080"`). The
+  collector's pod mounts key `service-token` of `FEEDBACK_SECRET` as a file and reads it at every scrape; the ConfigMap
+  names only the path. A wrong token shows as `401 Unauthorized` in the collector's log.
 - **One instance per pod.** Every series carries `service_instance_id="<pod address>:8080"`. Sum over it
   after `rate()`, never before: `sum by (outcome) (rate(rag_requests_total[5m]))`. Series stored by a release
   that scraped through `Service/rag-agent` carry `rag-agent:8080` and mix the pods; do not compare across that upgrade.
@@ -3087,7 +3093,7 @@ address of each one, so the collector has no token and no right on the Kubernete
   refused before a deploy.
 - The collector pod carries a checksum of its configuration, so a deploy that changes it replaces the pod.
 
-`NetworkPolicy/otelcol-egress` allows only OpenObserve 5080, the agent 8080 and cluster DNS
+`NetworkPolicy/otelcol-egress` allows only OpenObserve 5080, the agent 8080, the feedback service 8080 when it is on, and cluster DNS
 (`openshift-dns`, `kube-system`), never the internet. `metrics.collector.enabled=false` skips it
 (platform forwarding); `true` without metrics and the bundled backend fails the render.
 
