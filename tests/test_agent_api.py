@@ -2094,9 +2094,18 @@ CODING_REQUESTS = [
     "//MYJOB JOB\n//S1 EXEC PGM=MYPROG\nwhy does it fail",
     "Code a JCL step that sorts a file",
     "How do I code a GETMAIN macro in HLASM?",
-    "I need a REXX script that lists data sets",
+    "I need a REXX script",
     "Translate this program",
-    "I need a JCL job that copies a data set",
+    # A script named as the thing wanted, with what it is for.
+    "I need JCL that copies a VSAM file",
+    "The old one is gone. We want a REXX that lists jobs",
+    "Can you make me a REXX exec to rename members?",
+    "Give me a job that deletes old generations",
+    # ... or as the opening words.
+    "JCL to sort a file by column 10",
+    "REXX for renaming members",
+    "HLASM please: multiply two numbers",
+    "C program: copy a sequential data set",
     "Fix this code:\n```\n         L     1,=A(PARM)\n```",
 ]
 NON_CODING_REQUESTS = [
@@ -2139,6 +2148,23 @@ NON_CODING_REQUESTS = [
     "I need an exec permission on USS",
     # "how do I code" a parameter is a syntax lookup; "code a" macro is not.
     "How do I code DSNTYPE=LIBRARY in JCL?",
+    # A script that exists, a pair of languages, a headline to look something up.
+    "I need the JCL parameter for the region size",
+    "I need JCL that was submitted last night",
+    "We need a REXX to finish before the batch window",
+    "JCL to COBOL symbol passing",
+    "JCL for beginners",
+    "C program: maximum size of a record",
+    # A report about a script: a message, a completion code, a failure, and what it does instead.
+    "JCL to sort a file shows ICE046A",
+    "Give me a job that avoids S0C7",
+    "JCL to sort a file hangs",
+    "REXX that reads SYSIN leaves out the last line",
+    "REXX script to submit jobs submits only the first one",
+    # A question whether a script is needed.
+    "Do I need JCL to define a GDG base",
+    "I need JCL to define a GDG base?",
+    "I need JCL to define a GDG base, is this true",
     # A fenced console message is not code: the message-id rule holds.
     "Why do I get this?\n```\nIEF453I MYJOB - JOB FAILED - JCL ERROR\n```",
 ]
@@ -2169,6 +2195,9 @@ def test_coding_request_classifier_leaves_lookups_and_diagnostics_alone(query):
     "draft " + " \t" * 60000,
     "מה " * 40000,
     pytest.param("$" * 16000 + " מה זה ?", id="one-line-of-signs"),
+    "i need" + " " * 120000 + "jcl",
+    pytest.param("jcl to sort " + ": " * 60000, id="headline-of-colons"),
+    pytest.param("\n" * 120000 + "צריך", id="empty-lines-before-hebrew"),
 ], ids=lambda message: message[:12].strip())
 def test_coding_classifier_is_linear_on_a_maximal_message(message):
     """The classifier and the prose rule read the whole message (up to the 131072-char body cap),
@@ -2199,8 +2228,12 @@ def test_coding_classifier_is_linear_on_a_maximal_message(message):
     "תכתוב לי תוכנית ב-C שקוראת VSAM",
     "תכתוב לי סקריפט שמנקה קבצים ישנים",
     "//S1 EXEC PGM=IEFBR14\nזה לא עובד",
+    "תן לי REXX שקורא קובץ",
+    "צריך JCL למחיקת קובץ",
+    "אשמח לקבל ג'וב שמעתיק קובץ",
+    "JCL להעתקת ספרייה",
 ], ids=["imperative", "infinitive", "need", "example", "fix", "why-mine", "attached-prefix", "in-c",
-        "script", "pasted"])
+        "script", "pasted", "give", "bare-need", "job", "opens-with-action"])
 def test_a_hebrew_coding_request_is_coding_only_with_the_key(query):
     from rosetta.agent.answer import coding_mode_applies
 
@@ -2214,7 +2247,14 @@ def test_a_hebrew_coding_request_is_coding_only_with_the_key(query):
     "מהו תקן ה-JCL שלנו?",
     "איך לתקן IEFC452I ב-JCL?",
     "אני צריך רשימה של פרמטרי JCL",
-], ids=["written-in", "opens-with-written", "a-standard", "message-id", "a-list"])
+    "צריך JCL להפעלת RACF?",
+    "אני צריך ג'וב שרץ אתמול",
+    "JCL למתחילים",
+    "JCL להרצת שני צעדים, מה המגבלה",
+    "לפי הספר אני צריך ג'וב שמעתיק קובץ",
+    "REXX שקורא קובץ מחזיר רק שורה אחת",
+], ids=["written-in", "opens-with-written", "a-standard", "message-id", "a-list", "is-it-necessary", "that-ran",
+        "for-whom", "headline-that-asks", "says-one-is-needed", "opens-with-that"])
 def test_a_hebrew_lookup_beside_a_coding_word_stays_a_lookup(query):
     from rosetta.agent.answer import coding_mode_applies
 

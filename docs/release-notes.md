@@ -4135,4 +4135,21 @@ Nothing is removed from the extension surface.
   remove its lock with the command in that message, then run the same disposal again: only then does the agent come back.
   A Job that runs on after its command has stopped holds no lock: wait until it has ended before you deploy.
 
+## 2026-12-24 More wordings are read as a request for a script
+
+- "Write a REXX exec ..." was read as a request for code, but "I need JCL that copies a VSAM file", "Give me a REXX that ...",
+  "JCL to sort a file" and "C program: ..." were not. They are now, in the chat and in `/v1/answer`.
+- What changes for such a message: it gets the instructions for code, as "Write a ..." does, so the answer has another style. The
+  settings for hard questions apply to it too (`LLM_REASONING_EFFORT_COMPLEX` and the like); by default they are the same as for any
+  other question. Where the script check is on, it checks these answers too. No instruction text changed.
+- A question stays a question: "Do I need JCL to define a GDG base?", "JCL to COBOL symbol passing". So does a report: "JCL to sort a
+  file ends with ICE046A". Beside a message identifier or a completion code the new wordings do not count; "Write a ..." does.
+- Many wordings are still not recognised, for example "help me with JCL that ...", "do you have a REXX that ..." and "REXX that ..." as the
+  first words. Start with "Write a ..." then.
+- Hebrew requests ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
+- There is no key for this alone. `ANSWER_CODING_MODE_ENABLED=false` in `airgap.env` and a deploy turn coding mode off as a whole,
+  also for "Write a ...", and with it the script check.
+- To see it: ask "JCL to copy a data set". It is now handled as "Write JCL to copy a data set" is.
+- The rule: [agent](agent.md#script-wanted).
+
 Nothing is removed from the extension surface.
