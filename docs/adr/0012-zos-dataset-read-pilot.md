@@ -1089,8 +1089,9 @@ above with no open point remaining. The maintainer accepted this record on
      holds for that system; "not found" is said of that system only.
   6. **The call names its system, and the connector checks it.** A call for a system that it does not speak for is refused before any logon.
   7. **A refused logon stops its own connector only** (D9 as amended). Replacement stays `Recreate` with one replica, so an old and a new pod never hold one
-     password together. A new pod counts from zero, so validate and deploy ask the running connectors first and refuse when one has stopped and its Secret was not
-     written since. A connector that does not answer refuses nothing and is named.
+     password together, but for the moment in which an entry is renamed or a site moves between the single keys and the file. A new pod counts from zero, so validate and deploy
+     ask the running pods first, whatever settings made them, and refuse when one has stopped, its Secret was not written since, and a new pod would hold that password. What a deploy removes
+     while it is stopped is kept in a ConfigMap (Secret name and time). A connector that does not answer refuses nothing and is named.
 - **Guarantees and what establishes them.**
 
   | Guarantee | Established by | Who can change it |

@@ -6222,10 +6222,19 @@ What this release sends without a good logon in between must stay fewer than tha
 | `--probe`, start-up, validate, deploy, the tool qualification, the other name forms of one read | 0 |
 
 With a [systems file](#systems-file) each connector has its own user, count and stop (`rag-mcp-ftp-NAME`), and one stopped connector stops no other. A pod
-is replaced, never run beside its successor (`Recreate`, 1 replica), so two pods never hold one password at the same time. Before any change
-`airgap:validate` and `airgap:deploy` then ask each running connector. They refuse (`E_ZOS_LOGON_STOPPED`) when one has stopped its logons and its
-Secret was not written since that pod started; a connector that does not answer is named and refuses nothing. That check
-does not see a pod that the cluster moves or that you restart by hand: a moved pod may try a refused password once more.
+is replaced, never run beside its successor (`Recreate`, 1 replica). Only while an entry gets another name, or a site moves between the
+single keys and the file, do an old and a new pod hold one password for a moment.
+
+*The check before a deploy* (proposed 2026-12-24). Before any change `airgap:validate` and `airgap:deploy` ask each running pod with the label `app: rag-mcp-ftp`,
+whatever settings made it: from file to file, from the file to the single keys and back, with an older operator file or release that has this check. They refuse (`E_ZOS_LOGON_STOPPED`) when
+one has stopped its logons, its Secret was not written since that pod started, and a new pod would hold that password, also under another Secret's name.
+- *A pod that goes away* (reads off, `enabled: false`, an entry taken out): the deploy keeps the Secret's name and the time in the ConfigMap `rag-zos-logon-stops`,
+  so the refusal still comes when the entry or the reads come back. Writing the Secret clears it. If the password was right and the security team resumed
+  the user, delete that ConfigMap.
+- *What refuses nothing:* a connector that does not answer, or a list or Secret that cannot be read. Each is named. A site that only uses the single keys gets a notice and
+  the deploy goes on as before.
+- *What the check does not see:* a pod that the cluster moves or that you restart by hand (a moved pod may try a refused password once more), and the
+  scripts of a release from before the check. Before you go back to one, correct the password first.
 
 A second release that uses the same z/OS user counts for itself. If the pod can move to another node by itself
 while the limit is that low, set `ZOS_READ_ENABLED=false` until the password is corrected.
@@ -6342,7 +6351,9 @@ Off without the file; a site that sets only the `ZOS_*` keys above renders and a
   that connector to DNS and its own `host_ip` only. All pods keep the label `app: rag-mcp-ftp`, so one `EgressIP` on it gives them all one source address;
   for an address of its own use the label `zos-connector: NAME` as well.
 - **One that is down stops no other.** The agent starts without it, and deploy, which waits for each, names those that are not Ready and leaves the rest running.
-- **Moving a site from the single keys to the file** removes `rag-mcp-ftp` and starts new pods: correct a stopped logon first.
+- **Moving between the single keys and the file,** in either direction, starts new pods. The [check](#zos-logon-stop) refuses it while a logon is stopped.
+- **Long chats.** The summary of a long chat, and the docs Pipe when it leaves old messages out (`RAG_ZOS_SYSTEMS=true` on the Open WebUI pod, set by the chart), carry the system that the user named last.
+  A summary from before this release, or from before the file, does not: the next question that names no system is asked back once.
 - **Running jobs** is no part of a connector. An entry with `jobs` is refused by this release.
 
 **Refused combinations.** Both layers refuse before any cluster change, with a

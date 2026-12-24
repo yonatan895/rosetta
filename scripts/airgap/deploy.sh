@@ -93,6 +93,7 @@ if [ "${OPENWEBUI_ROUTE_INCOMPATIBLE:-0}" = "1" ]; then
         die "cannot remove incompatible owned Route rag-openwebui before the release"
 fi
 
+keep_stopped_logons
 [ -n "${ARGOCD_PROJECT:-}" ] || echo "==> Helm: Qdrant from the vendored chart with PROD values"
 # "$@" is the chart overrides (with_qdrant_overrides, preflight.sh). Whatever the values
 # files and flags produced, the Qdrant render must be private and hardened

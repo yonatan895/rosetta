@@ -115,6 +115,8 @@ def test_each_connector_holds_one_password_and_reaches_one_host(tmp_path):
         assert own.items() <= labels.items() and rule["podSelector"]["matchLabels"] == own and len(own) == 2
         blocks = [to["ipBlock"]["cidr"] for egress in rule["egress"] for to in egress.get("to", ()) if "ipBlock" in to]
         assert blocks == [host], "the rule admits one host"
+    webui = found["Deployment", "rag-openwebui"]["spec"]["template"]["spec"]["containers"]
+    assert {"name": "RAG_ZOS_SYSTEMS", "value": "true"} in [entry for one in webui for entry in one.get("env", ())]
     agent = _env(found["Deployment", "rag-agent"])
     assert "ZOWE_MCP_BASE_URL" not in agent and "ZOWE_MCP_AUTH_TOKEN" not in agent
     systems = zos_systems.load(agent["ZOS_SYSTEMS"].replace("$$", "$"))
@@ -147,17 +149,29 @@ def test_the_chart_itself_refuses_two_connectors_with_one_secret_or_system(tmp_p
 
 # --- before a deploy --------------------------------------------------------------------------
 
-_PODS = {"items": [{
-    "metadata": {"name": "rag-mcp-ftp-test-1"}, "status": {"phase": "Running", "startTime": "2026-12-24T10:00:00Z"},
-    "spec": {"containers": [{"name": "bridge", "env": [
-        {"name": "MCP_FTP_PASSWORD", "valueFrom": {"secretKeyRef": {"name": "zos-user-test", "key": "ftp-password"}}}]}]}}]}
+def _pods(secret: str = "zos-user-test", connector: str = "test") -> dict:
+    """One running pod of a connector of a systems file, or with no `connector` the bridge of the single keys."""
+    labels = {"app": "rag-mcp-ftp", **({"zos-connector": connector} if connector else {})}
+    return {"items": [{
+        "metadata": {"name": f"rag-mcp-ftp-{connector or 'only'}-1", "labels": labels},
+        "status": {"phase": "Running", "startTime": "2026-12-24T10:00:00Z"},
+        "spec": {"containers": [{"name": "bridge", "env": [
+            {"name": "MCP_FTP_PASSWORD", "valueFrom": {"secretKeyRef": {"name": secret, "key": "ftp-password"}}}]}]}}]}
 
 
-def _preflight(tmp_path: Path, breaker: str, written: str = "2026-12-24T09:00:00Z", pods: object = _PODS, text: str = EXAMPLE,
-               check: str = "refuse_stopped_logons"):
+_FILE = "ZOS_SYSTEMS_FILE=systems.yaml\nNAMESPACE=ns\n"
+_SINGLE = "NAMESPACE=ns\nZOS_READ_SECRET={}\n"
+
+
+def _preflight(tmp_path: Path, breaker: str, written: str = "2026-12-24T09:00:00Z", pods: object = _pods(), text: str = EXAMPLE,
+               check: str = "refuse_stopped_logons", env: str = _FILE, reads: str = "true"):
+    """The real check over a scripted kubectl, which keeps the one ConfigMap it is given. The Secrets zos-user-test
+    and zos-user-copy hold one password."""
     make_bin_tree(tmp_path, ["common.sh", "preflight.sh", "systems_file.py", "models_file.py", "logon_stops.py"])
-    (tmp_path / "systems.yaml").write_text(text, encoding="utf-8")
-    (tmp_path / "airgap.env").write_text("ZOS_SYSTEMS_FILE=systems.yaml\nNAMESPACE=ns\n", encoding="utf-8")
+    (tmp_path / "systems.yaml").unlink(missing_ok=True)
+    if "ZOS_SYSTEMS_FILE" in env:
+        (tmp_path / "systems.yaml").write_text(text, encoding="utf-8")
+    (tmp_path / "airgap.env").write_text(env, encoding="utf-8")
     (tmp_path / "pods.json").write_text(json.dumps(pods) if pods is not None else "", encoding="utf-8")
     kubectl = tmp_path / "bin" / "kubectl"
     kubectl.write_text(f"""#!/bin/sh
@@ -166,25 +180,72 @@ case "$*" in
   *go-template*) printf present ;;
   *"get pods"*) cat {tmp_path}/pods.json ;;
   *" exec "*) {f"echo {breaker}" if breaker else "exit 1"} ;;
-  *managedFields*) echo "{written}" ;;
+  *managedFields*) {f'echo "{written}"' if written else "exit 1"} ;;
+  *"get configmap rag-zos-logon-stops"*) [ ! -e {tmp_path}/kept.json ] || cat {tmp_path}/kept.json ;;
+  *"delete configmap rag-zos-logon-stops"*) rm -f {tmp_path}/kept.json ;;
+  *" apply "*) cat > {tmp_path}/kept.json ;;
   *zos-token-*) printf %s {"YWFh" * 12} ;;
-  *zos-user-test*) printf %s 'dQ== c2FtZQ== ' ;;
+  *zos-user-test*|*zos-user-copy*) printf %s 'dQ== c2FtZQ== ' ;;
   *) printf %s 'dQ== b3RoZXI= ' ;;
 esac
 """, encoding="utf-8")
     kubectl.chmod(kubectl.stat().st_mode | stat.S_IXUSR)
     probe = tmp_path / "scripts/airgap/probe.sh"
-    probe.write_text('. "$(dirname -- "$0")/common.sh"\n. "$(dirname -- "$0")/preflight.sh"\nZOS_READ_ENABLED=true\nKC=kubectl\n'
-                     f"{check}\necho went-on\n", encoding="utf-8")
+    probe.write_text('. "$(dirname -- "$0")/common.sh"\n. "$(dirname -- "$0")/preflight.sh"\n'
+                     f"ZOS_READ_ENABLED={reads}\nKC=kubectl\n{check}\necho went-on\n", encoding="utf-8")
     return run_sh(probe, {"PATH": system_path(tmp_path / "bin"), "AIRGAP_ENV": str(tmp_path / "airgap.env")}, tmp_path)
 
 
-def test_a_deploy_stops_before_a_new_pod_sends_a_refused_password_again(tmp_path):
-    done = _preflight(tmp_path, "True")
+_STOPPED = ("E_ZOS_LOGON_STOPPED: pod rag-mcp-ftp-{}-1 stopped its z/OS logons, and Secret zos-user-test was not changed since that "
+            "pod started, so {} would send a password again that z/OS may have refused. Nothing was changed.")
+_OF_FILE, _OF_KEYS = "test of systems.yaml", "the z/OS bridge (ZOS_READ_SECRET={})"
+
+
+@pytest.mark.parametrize(("before", "env", "who"), [
+    ("test", _FILE, _OF_FILE),
+    ("old", _FILE, _OF_FILE),
+    ("test", _SINGLE.format("zos-user-test"), _OF_KEYS.format("zos-user-test")),
+    ("test", _SINGLE.format("zos-user-copy"), _OF_KEYS.format("zos-user-copy")),
+    ("", _FILE, _OF_FILE),
+], ids=["file-to-file", "renamed-entry", "file-to-single-keys", "rollback-with-another-secret-of-one-password", "single-keys-to-file"])
+def test_a_deploy_stops_before_a_new_pod_sends_a_refused_password_again(tmp_path, before, env, who):
+    """Every way a running pod is replaced. Reads off and on again is the test below."""
+    done = _preflight(tmp_path, "True", pods=_pods(connector=before), env=env)
     assert done.returncode != 0 and "went-on" not in done.stdout
-    assert ("E_ZOS_LOGON_STOPPED: pod rag-mcp-ftp-test-1 stopped its z/OS logons, and Secret zos-user-test was not changed since that "
-            "pod started, so test of systems.yaml would send a password again that z/OS may have refused. Nothing was changed.") in done.stderr
+    assert _STOPPED.format(before or "only", who) in done.stderr
     assert "c2FtZQ" not in done.stdout + done.stderr
+
+
+_KEEP = "refuse_stopped_logons\nkeep_stopped_logons"
+
+
+@pytest.mark.parametrize(("off", "before"), [
+    ({"reads": "false"}, "test"), ({"reads": "false", "env": _SINGLE.format("zos-user-test")}, ""),
+    ({"text": EXAMPLE.replace("    # enabled: false ", "    enabled: false ")}, "test"),
+], ids=["reads-off", "reads-off-single-keys", "enabled-false"])
+def test_a_refused_password_is_still_known_when_its_pod_is_gone(tmp_path, off, before):
+    done = _preflight(tmp_path, "True", check=_KEEP, pods=_pods(connector=before), **off)
+    assert done.returncode == 0 and "went-on" in done.stdout, done.stderr
+    # The deploy after it, and one more: no pod runs now.
+    for _ in range(2):
+        assert _preflight(tmp_path, "", check=_KEEP, pods={"items": []}, **off).returncode == 0
+    on = _preflight(tmp_path, "", check=_KEEP, pods={"items": []})
+    assert on.returncode != 0 and "went-on" not in on.stdout
+    assert ("E_ZOS_LOGON_STOPPED: a connector that is gone had stopped its z/OS logons, and its Secret zos-user-test was not changed "
+            "since, so test of systems.yaml would send a password again that z/OS may have refused. Nothing was changed.") in on.stderr
+    assert "c2FtZQ" not in (tmp_path / "kept.json").read_text(encoding="utf-8") + on.stderr
+    # Corrected: the deploy goes on and the record goes.
+    good = _preflight(tmp_path, "", check=_KEEP, pods={"items": []}, written="2026-12-24T11:00:00Z")
+    assert good.returncode == 0 and not (tmp_path / "kept.json").exists(), good.stderr
+
+
+def test_a_site_that_never_had_the_file_is_told_and_goes_on(tmp_path):
+    env = _SINGLE.format("zos-user-test")
+    done = _preflight(tmp_path, "True", pods=_pods(connector=""), env=env)
+    assert done.returncode == 0 and "went-on" in done.stdout, done.stderr
+    assert ("==> Notice: z/OS refused the logons of the bridge, and Secret zos-user-test was not changed since: a new bridge pod "
+            "sends that password once more.") in done.stdout
+    assert "Notice" not in _preflight(tmp_path, "False", pods=_pods(connector=""), env=env).stdout
 
 
 def test_two_secrets_that_hold_one_token_are_refused_without_showing_it(tmp_path):

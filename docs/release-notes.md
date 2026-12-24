@@ -4197,8 +4197,11 @@ Nothing is removed from the extension surface.
   read and why, or asks which one is meant. Users see only the systems open to their groups.
 - **What may be read is decided by the security product alone.** The file takes no lists of names. A hint tells the model what to prefer and
   never refuses a read.
-- **Deploy checks for a stopped logon first**, only with the file: a new pod would send a password again that z/OS has refused. A moved pod may still try
-  it once more ([logon stop](deploy.md#zos-logon-stop)).
-- To turn it off: remove `ZOS_SYSTEMS_FILE`, set the single-system keys again, move the file away, and deploy.
+- **Users can paste a name as an answer shows it,** `SYSA:OPS.PROCLIB(PAY)`, in any case and in quotes.
+- **In a long chat** the system named last is kept when old messages are summarised or left out. A chat with a summary from an earlier release asks once which system is meant.
+- **Deploy checks for a stopped logon first:** a new pod would send a password again that z/OS has refused. The check covers the way back to the single-system keys, and it
+  still knows of the refusal after reads were turned off or an entry was left out. A moved pod may still try once more ([logon stop](deploy.md#zos-logon-stop)). With the
+  single-system keys only, a deploy goes on as before and prints a notice.
+- To turn it off: remove `ZOS_SYSTEMS_FILE`, set the single-system keys again, move the file away, and deploy. If deploy refuses because z/OS had refused a logon, correct the password first.
 
 Nothing is removed from the extension surface.

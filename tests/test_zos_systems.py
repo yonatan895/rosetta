@@ -16,7 +16,7 @@ import pytest
 from scripts.airgap import systems_file
 
 from rosetta import site_map, zos_names, zos_systems
-from rosetta.agent import answer_tools, live_state, state_of_play
+from rosetta.agent import answer_tools, chat_compact, live_state, state_of_play
 from rosetta.agent import app as app_mod
 from rosetta.agent.answer import build_messages
 from rosetta.agent.answer_core import AnswerCoreDeps, client_history
@@ -24,21 +24,30 @@ from rosetta.agent.earlier_reads import earlier_reads
 from rosetta.agent.investigate import run_investigation, start_of
 from rosetta.agent.live_state import ZoweMCPError
 from rosetta.agent.zowe_mcp import SystemsZoweMCP, build_zowe_mcp
-from rosetta.mcp import server
+from rosetta.mcp import ftp_backend, server
 from rosetta.ports import ChatMessage, ChatResult
 from tests.test_answer_tools import _hit
 from tests.test_chat_api import (  # noqa: F401  (fixtures)
     _LIST_ENTRY,
     _MEMBER,
     _ZOS_QUESTION,
+    CompactLLM,
     _chat_payload,
+    _long,
     _permit,
     _post_as,
     _shown,
     chat_client,
     zos,
 )
-from tests.test_mcp_ftp_bridge import FakeFTP
+from tests.test_mcp_ftp_bridge import (
+    _JES_HEAD,
+    _ONE_JOB,
+    FakeFTP,
+    _jes_config,
+    _MiniFTPSServer,
+    _refused_filter,
+)
 from tests.test_mcp_ftp_bridge import _config as _bridge_config
 from tests.test_site_map import EXAMPLE, _settings
 
@@ -70,10 +79,19 @@ def _turn(*said, groups=("admins",), site=_SITE, config=_CONFIG):
     # A follow-up question goes on with the last system the user named.
     (("Show PAY.JCL(A) on SYST", "and PAY.JCL(B)?"), ("admins",), ("SYST",), "earlier"),
     (("Show PAY.JCL(A)",), ("staff",), ("SYSA",), "default"),
+    # Messages that are gone: what stands for them decides as they did, and with nothing known no default does.
+    (("SYST", "and PAY.JCL(B)?"), ("admins",), ("SYST",), "earlier"),
+    ((None, "and PAY.JCL(B)?"), ("admins",), (), "unclear"),
+    ((None, "Show PAY.JCL(A) on SYST", "and PAY.JCL(B)?"), ("admins",), ("SYST",), "earlier"),
+    # A system's name inside a data set name names none; one before a colon does, an unknown one asks.
+    (("Show SYST.PARMLIB(X)",), ("admins",), ("SYSA",), "default"),
+    (("Show SYST:PAY.JCL(A)",), ("admins",), ("SYST",), "named"),
+    (("Show SYST:PAY.JCL(A)",), ("staff",), (), "unclear"),
+    (("Show QQ9:PAY.JCL(A)",), ("admins",), (), "unclear"),
     (("Show PAY.JCL(A)",), ("testers",), ("SYST",), "only"),
     (("Show PAY.JCL(A)",), ("others",), (), "unclear"),
 ], ids=["named", "two", "not-open", "one-of-two-not-open", "unknown", "library", "library-not-open", "follow-up", "default",
-        "only", "no-group"])
+        "gone-named", "gone-unknown", "gone-then-named", "inside-a-name", "typed", "typed-not-open", "typed-unknown", "only", "no-group"])
 def test_code_chooses_the_system_from_the_users_words_and_groups(said, groups, systems, why):
     turn = _turn(*said, groups=groups)
     assert (turn.systems, turn.why) == (systems, why)
@@ -93,6 +111,10 @@ def test_without_a_default_the_question_names_only_the_users_own_systems():
     ({"dataset": "A.B", "system": "SYST"}, ({"dataset": "A.B"}, "SYST")),
     ({"dataset": "SYST:A.B"}, ({"dataset": "A.B"}, "SYST")),
     ({"dataset": "SYST:A.B", "system": "SYSA"}, None),
+    ({"dataset": "syst:a.b(c)"}, ({"dataset": "A.B(C)"}, "SYST")), ({"dataset": "`SYST:A.B`"}, ({"dataset": "A.B"}, "SYST")),
+    ({"dataset": "'SYST:A.B(C)'"}, ({"dataset": "A.B(C)"}, "SYST")), ({"dataset": "SYST:'A.B'"}, ({"dataset": "A.B"}, "SYST")),
+    ({"library": "SYST:A.B", "prefix": "P*"}, ({"library": "A.B", "prefix": "P*"}, "SYST")),
+    ({"job_id": "SYST:JOB01234"}, ({"job_id": "JOB01234"}, "SYST")), ({"dataset": "foo:a.b"}, None),
     ({"dataset": "A.B"}, None), ({"dataset": "A.B", "system": "SYSB"}, None), ({"dataset": "A.B", "system": ["SYSA"]}, None),
 ])
 def test_a_request_goes_to_one_of_the_turns_systems_or_nowhere(args, taken):
@@ -100,6 +122,28 @@ def test_a_request_goes_to_one_of_the_turns_systems_or_nowhere(args, taken):
     # With one system the argument may be left out, and another system is still refused.
     assert _turn("on SYST").take({"dataset": "A.B"}) == ({"dataset": "A.B"}, "SYST")
     assert _turn("on SYST").take({"dataset": "A.B", "system": "SYSA"}) is None
+
+
+@pytest.mark.parametrize("typed", [
+    "SYST:PAY.PROD.JCL(NIGHT1)", "syst:pay.prod.jcl(night1)", "`SYST:PAY.PROD.JCL(NIGHT1)`", "'SYST:PAY.PROD.JCL(NIGHT1)'",
+    "SYST:'PAY.PROD.JCL(NIGHT1)'", '"syst:pay.prod.jcl(night1)"', "(SYST:PAY.PROD.JCL(NIGHT1)).", "SYST:PAY.PROD.JCL", "syst:pay.jcl,"])
+def test_a_name_copied_from_an_answer_is_the_name_it_shows(typed):
+    question = f"Explain {typed} please"
+    name = "PAY.JCL" if "pay.jcl" in typed else "PAY.PROD.JCL" + "(NIGHT1)" * ("(n" in typed.lower())
+    assert _turn(question).systems == ("SYST",)
+    assert live_state.docs_question_target(zos_systems.read_question(_CONFIG, _SITE, (question,))) == name
+
+
+def test_any_other_text_with_a_colon_stays_as_it_is():
+    for text in ("see https://a.example.com/x.y", "at 10:30.45 on C:temp.file.txt", "ftp foo:a.b.c", "SYST: PAY.PROD.JCL"):
+        assert zos_systems.read_question(_CONFIG, _SITE, (text,)) == text
+
+
+@pytest.mark.parametrize("typed", ["QQ9:PAY.PROD.JCL", "qq9:pay.prod.jcl(night2)", "'qq9:pay.prod.jcl'", "my-host:'pay.prod.jcl'", "`QQ9:PAY.JCL(N)`"])
+def test_an_unknown_word_in_the_place_of_the_system_asks_which_one(typed):
+    question = f"Explain {typed}"
+    target = live_state.docs_question_target(zos_systems.read_question(_CONFIG, _SITE, (question,)))
+    assert _turn(question).systems == () and target is not None and target.startswith("PAY.")
 
 
 def test_the_three_owners_of_a_system_name_have_one_form():
@@ -186,9 +230,18 @@ def test_a_member_is_followed_on_its_own_system_and_the_answer_says_why_that_one
     # The job's own library, then the site's PROCLIB of that system: none of another one.
     assert sent == ["SYSA:PAY.JCL(NIGHT1)", "SYSA:OPS.SHARED.PROCLIB(*)", "SYSA:OPS.SYSA.PROCLIB(PAYPROC)"]
     assert ledger.closing == (
-        "z/OS was read on SYSA: the site's default, because the question names no system. "
+        "z/OS was read on SYSA: the site's default, because the question names no system that is open to you here. "
         "The site says of SYSA:OPS.SHARED.PROCLIB: shared with SYST, prefer the libraries of SYSA.")
     assert (ledger.text() or "").endswith(ledger.closing)
+
+
+@pytest.mark.parametrize("typed", ["SYST:PAY.JCL(NIGHT1)", "syst:pay.jcl(night1)", "`SYST:PAY.JCL(NIGHT1)`", "'syst:pay.jcl(night1)'"])
+def test_research_and_the_follower_take_a_name_as_the_user_pasted_it(typed):
+    job = "//NIGHT1 JOB 1\n// JCLLIB ORDER=(OPS.SHARED.PROCLIB)\n//S1 EXEC PAYPROC\n"
+    sent, _, _ = _research(
+        f"What does {typed} run?", {"dataset": typed, "with_members": True},
+        there={"SYST:PAY.JCL(NIGHT1)": job, "SYST:OPS.SYST.PROCLIB(PAYPROC)": "//PAYPROC PROC\n"}, tool_research_follow_enabled=True)
+    assert sent[0] == "SYST:PAY.JCL(NIGHT1)" and len(sent) > 1 and all(one.startswith("SYST:") for one in sent)
 
 
 def test_the_answers_prompt_explains_the_form_only_where_names_carry_a_system():
@@ -339,12 +392,14 @@ def test_a_fault_of_one_connector_takes_no_slot_and_no_turn_of_another():
 
 
 @pytest.mark.anyio
-async def test_a_round_goes_on_with_the_other_system_when_one_refuses_the_logon():
+@pytest.mark.parametrize("pasted", [False, True])
+async def test_a_round_goes_on_with_the_other_system_when_one_refuses_the_logon(pasted):
     from tests.test_answer_investigation import _read as _asks
     from tests.test_answer_investigation import _reply
 
-    replies = [_reply(reads=[{**_asks("PAY.JCL(A)"), "args": {"dataset": "PAY.JCL(A)", "system": "SYSA"}},
-                             {**_asks("PAY.JCL(A)"), "args": {"dataset": "PAY.JCL(A)", "system": "SYST"}}]), _reply()]
+    asked = ([{"dataset": "`sysa:pay.jcl(a)`"}, {"dataset": "'SYST:PAY.JCL(A)'"}] if pasted else
+             [{"dataset": "PAY.JCL(A)", "system": "SYSA"}, {"dataset": "PAY.JCL(A)", "system": "SYST"}])
+    replies = [_reply(reads=[{**_asks("PAY.JCL(A)"), "args": args} for args in asked]), _reply()]
     sent = []
 
     class Model:
@@ -357,7 +412,8 @@ async def test_a_round_goes_on_with_the_other_system_when_one_refuses_the_logon(
         return live_state.ZosObservation(target=target, outcome="complete" if good else "unavailable", code=None if good else "logon_failed",
                                          acquired_at="2026-12-23T10:00:00Z", body="//A JOB 1" if good else "")
 
-    question = "investigate Why does PAY.JCL(A) differ on SYSA and SYST?"
+    question = ("investigate Why does `sysa:pay.jcl(a)` differ from 'SYST:PAY.JCL(A)'?" if pasted else
+                "investigate Why does PAY.JCL(A) differ on SYSA and SYST?")
     messages = [ChatMessage(role="user", content=question)]
     start = start_of(client_history(messages), messages)
     ledger, _ = await run_investigation(
@@ -391,3 +447,141 @@ def test_an_ordinary_answer_reads_on_one_system_or_asks_which(zos, sides, monkey
         assert "z/OS was read on SYST: the one system open to you here." in text
     if groups == ["others"]:
         assert "SYS" not in text.replace(_MEMBER, "")
+
+
+def _answered(zos, sides, monkeypatch, body):  # noqa: F811
+    """(what the answer shows, the logons on each side) of one chat turn at a site whose default is SYSA."""
+    config = {**_SYSTEMS, "default": "SYSA"}
+    for side in sides.values():
+        side.files |= {"PAY.PROD.JCL(NIGHT1)": "X", "PAY.PROD.JCL(NIGHT2)": "X"}
+    monkeypatch.setattr(app_mod.settings, "zos_systems", json.dumps(config))
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_security_product_decides", "datasets")
+    monkeypatch.setattr(app_mod, "zowe_mcp", _client(sides, config))
+    _permit(monkeypatch, zos="staff,admins,testers")
+    zos.last = _post_as(zos, ["admins"], body)[0]
+    text = _shown(zos.last, True)[0] if body["stream"] else ""
+    return text, sides["prod"].logons, sides["test"].logons
+
+
+@pytest.mark.parametrize(("typed", "opens", "test"), [
+    ("SYST:PAY.PROD.JCL(NIGHT2)", "[z/OS observation] SYST:PAY.PROD.JCL(NIGHT2)", 1),
+    ("`syst:pay.prod.jcl(night2)`", "[z/OS observation] SYST:PAY.PROD.JCL(NIGHT2)", 1),
+    ("QQ9:PAY.PROD.JCL(NIGHT2)", _WHICH.format("SYSA, SYSB, SYST"), 0),
+])
+def test_an_ordinary_answer_reads_the_name_an_answer_shows(zos, sides, monkeypatch, typed, opens, test):  # noqa: F811
+    text, on_prod, on_test = _answered(zos, sides, monkeypatch, _chat_payload(f"Explain {typed}"))
+    assert text.startswith(opens) and (on_prod, on_test) == (0, test) and "not permitted" not in text
+
+
+_FIRST = [{"role": "user", "content": "Explain the job in PAY.PROD.JCL(NIGHT1) on SYST"},
+          {"role": "assistant", "content": "The job runs PAYPROC."}]
+_SECOND = [{"role": "user", "content": "What does IEA500I mean?"}, {"role": "assistant", "content": "A message."}]
+
+
+def _summarised(line):
+    """The chat with its first exchange in a summary that states `line`, as the agent writes it."""
+    check = ""
+    for message in _FIRST:
+        check = chat_compact.chain(check, ChatMessage(**message))
+    text = "Goal: look at the night job on SYST.\n\nFindings\n- The job runs PAYPROC."
+    carried = chat_compact.Carried(names=("PAYPROC",), system=line).lines()
+    block = chat_compact.render(chat_compact.Block(f"{text}\n\n{carried}", 2, 2, check, 32000))
+    return [*_FIRST, _SECOND[0], {"role": "assistant", "content": _SECOND[1]["content"] + block}]
+
+
+@pytest.mark.parametrize(("history", "left_out", "reads"), [
+    ([*_FIRST, *_SECOND], None, "SYST"),
+    (_summarised("SYST"), None, "SYST"),
+    (_summarised("none"), None, "SYSA"),
+    (_summarised("not clear"), None, ""),
+    (_summarised(""), None, ""),  # written by an earlier release: the model's words do not decide
+    (_SECOND, {"said": ["Explain the job in on SYST"], "complete": True}, "SYST"),
+    (_SECOND, {"said": ["Explain the job"], "complete": True}, "SYSA"),
+    (_SECOND, {"said": [], "complete": False}, ""),
+    (_summarised("SYSA"), {"said": ["now SYST"], "complete": True}, "SYST"),
+], ids=["whole", "summary", "summary-none", "summary-not-clear", "summary-of-an-earlier-release", "left-out", "left-out-none",
+        "left-out-unknown", "left-out-after-a-summary"])
+def test_a_follow_up_in_a_shortened_chat_keeps_the_system_or_asks(zos, sides, monkeypatch, history, left_out, reads):  # noqa: F811
+    monkeypatch.setattr(app_mod.settings, "chat_compact_at_tokens", 32000)
+    body = _chat_payload("And what does PAY.PROD.JCL(NIGHT2) do?", history=history)
+    text, on_prod, on_test = _answered(zos, sides, monkeypatch, body | ({"left_out": left_out} if left_out else {}))
+    assert (on_prod, on_test) == (int(reads == "SYSA"), int(reads == "SYST"))
+    assert text.startswith(f"[z/OS observation] {reads}:" if reads else _WHICH.format("SYSA, SYSB, SYST"))
+
+
+@pytest.mark.parametrize(("said", "groups", "stated"), [
+    (("on SYST", "What is a DD?"), ("admins",), "SYST"), (("SYSA and SYST",), ("admins",), "SYSA, SYST"),
+    (("What is a DD?",), ("admins",), "none"), (("on SYST",), ("staff",), "not clear"), ((None, "q"), ("admins",), "not clear"),
+    (("on SYST",), ("others",), ""),
+])
+def test_a_summary_states_the_system_named_last_and_it_is_read_back(said, groups, stated):
+    assert zos_systems.named_last(_CONFIG, _SITE, groups, said) == stated
+    back = zos_systems.from_summary(stated)
+    assert back == {"none": "", "not clear": None, "": None}.get(stated, stated)
+    if stated.startswith("SYS"):
+        assert _turn(back, "and PAY.JCL(B)?").systems == tuple(stated.split(", "))
+
+
+@pytest.mark.anyio
+async def test_the_summary_is_written_with_the_codes_own_line_whatever_the_model_says():
+    lie = f"Goal: look at the night job of the payroll.\n\n{chat_compact.SYSTEM_LABEL} SYSB"
+
+    async def chat(messages, **_):
+        return ChatResult(content=lie, finish_reason="stop")
+
+    covered = tuple(ChatMessage(**message) for message in _FIRST)
+    seen = []
+    made = await chat_compact.write_summary(
+        chat_compact.Plan(covered, 3, None, 0, ""), chat, _settings(chat_compact_at_tokens=32000), lambda: 30.0,
+        lambda messages: seen.append(tuple(messages)) or "SYST")
+    block = chat_compact.take_blocks("A." + made.text)[1]
+    written, carried = chat_compact.split_text(block.text)
+    assert seen == [covered] and carried.system == "SYST" and "SYSB" in written
+
+
+@pytest.mark.parametrize(("history", "left_out", "stated"), [
+    (_FIRST, None, "SYST"), ([], None, "none"), ([], {"said": ["on SYST"], "complete": True}, "SYST"),
+    ([], {"said": [], "complete": False}, "not clear"),
+])
+def test_an_answer_that_summarises_the_chat_states_the_system_and_the_next_question_keeps_it(
+        zos, sides, monkeypatch, history, left_out, stated):  # noqa: F811
+    """Over both requests, as the docs Pipe sends them: the first one's answer ends with the summary."""
+    monkeypatch.setattr(app_mod, "llm", CompactLLM("Goal: look at the night job of the payroll.\n\nFindings\n- It runs on SYSB."))
+    app_mod.llm.prompt_tokens = 40_000
+    monkeypatch.setattr(app_mod.settings, "chat_compact_at_tokens", 32000)
+    turns = [*history, *(turn for n in range(6) for turn in (
+        {"role": "user", "content": _long(f"question{n}")}, {"role": "assistant", "content": _long(f"reply{n}")}))]
+    more = {"left_out": left_out} if left_out else {}
+    _answered(zos, sides, monkeypatch, _chat_payload("What is a DD?", history=turns, stream=False) | more)
+    content = zos.last.json()["choices"][0]["message"]["content"]
+    assert f"\n\n{chat_compact.SYSTEM_LABEL} {stated}\n" in chat_compact.take_blocks(content)[1].text + "\n"
+    turns += [{"role": "user", "content": "What is a DD?"}, {"role": "assistant", "content": content}]
+    text, on_prod, on_test = _answered(zos, sides, monkeypatch, _chat_payload("What does PAY.PROD.JCL(NIGHT2) do?", history=turns))
+    assert (on_prod, on_test) == {"SYST": (0, 1), "none": (1, 0), "not clear": (0, 0)}[stated], text
+
+
+# --- a job list and refused names ------------------------------------------------------------
+
+
+def test_refused_names_and_an_incomplete_job_list_are_each_connectors_own(sides):
+    """The two rules live in the bridge, one process for each connector: what one was refused or could not
+    confirm says nothing of another, and both answers carry their system."""
+    client = _client(sides)
+    codes = [_read(client, "SYST", f"PAY.JCL(NONE{n})").code for n in range(5)]
+    assert codes == ["not_readable"] * 4 + ["names_held"]
+    assert _read(client, "SYSA", "PAY.JCL(NONE9)").code == "not_readable" and _read(client, "SYSA").body.strip() == "ON PROD"
+
+    name, reply = _refused_filter("JESSTATUS", "OUTPUT")
+    rows = "".join(f"{row}\r\n" for row in (_JES_HEAD, _ONE_JOB.format(owner="READER"))).encode()
+    settings = _settings(zos_systems=json.dumps(_SYSTEMS), tool_research_tools="job_status")
+    listed = {}
+    with _MiniFTPSServer(replies={name: reply}, text=rows) as cut, _MiniFTPSServer(text=rows) as whole:
+        for system, side, host in (("SYST", sides["test"], cut), ("SYSA", sides["prod"], whole)):
+            side.config = _jes_config(host="127.0.0.1", port=host.port, timeout_s=1.0, call_timeout_s=1.0,
+                                      spool_stream_max_s=0.1, systems=side.config.systems)
+            side.connect = ftp_backend.connect_backend
+            listed[system] = live_state.read_named_job(
+                settings, client, "r", "job_status", f"{system}:PAYROLL/READER", "c" * 64, step=1)
+    line = "This list may be incomplete, because z/OS did not confirm the filter: JESSTATUS."
+    assert {system: (one.target.partition(":")[0], one.outcome, line in one.body) for system, one in listed.items()} == {
+        "SYST": ("SYST", "truncated", True), "SYSA": ("SYSA", "complete", False)}

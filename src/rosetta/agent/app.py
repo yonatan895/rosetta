@@ -30,7 +30,7 @@ from collections.abc import (
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
-from typing import Final, Literal, cast
+from typing import Annotated, Final, Literal, cast
 
 import anyio
 import httpx2
@@ -277,7 +277,7 @@ from rosetta.tracing import (
 from rosetta.zos_lines import TOOL as LINES_TOOL
 from rosetta.zos_lines import data_set_of
 from rosetta.zos_names import on_system
-from rosetta.zos_systems import TurnSystems, read_question
+from rosetta.zos_systems import TurnSystems, from_summary, named_last, read_question
 from rosetta.zos_systems import choose as choose_systems
 
 log = logging.getLogger("agent")
@@ -470,6 +470,9 @@ class _RequestSpan:
         self.earlier_readings: Readings | None = None
         # The z/OS systems the turn may read, at a site with several (_turn_systems).
         self.zos_systems: TurnSystems | None = None
+        # The user's messages of the chat, and what stands for those no longer in it (ChatRequest.said_before).
+        self.said_before: tuple[str | None, ...] = ()
+        self.said: tuple[str, ...] = ()
         self.stage_counts: dict[str, object] = {}
 
     def remaining(self) -> float | None:
@@ -1351,7 +1354,7 @@ def _turn_systems(
     said = tuple(m.content for m in core_input.messages or [] if m.role == "user") or (question,)
     site = settings.site_map()
     if owner.zos_systems is None:
-        owner.zos_systems = choose_systems(config, site, facts.groups, said)
+        owner.zos_systems = choose_systems(config, site, facts.groups, (*owner.said_before, *(owner.said or said)))
     return owner.zos_systems, read_question(config, site, said)
 
 
@@ -2280,6 +2283,17 @@ class AnswerResponse(BaseModel):
     rerank_failed: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
+class LeftOut(BaseModel):
+    """What the docs Pipe says of the user's messages it left out of a chat that is too long, at a site with
+    several z/OS systems (docs/agent.md#several-zos-systems): of each, oldest first, the words that can name a
+    system, and whether that is all of them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    said: list[Annotated[str, Field(max_length=8000)]] = Field(max_length=8000)
+    complete: StrictBool
+
+
 class ChatRequest(BoundedRequestText):
     model_config = ConfigDict(extra="forbid")
 
@@ -2317,6 +2331,7 @@ class ChatRequest(BoundedRequestText):
     # A temporary chat's turn, stated by the docs Pipe (docs/agent.md#temporary-chats): never
     # recorded. Null and false are absent.
     temporary_chat: StrictBool | None = None
+    left_out: LeftOut | None = None
     # Validated images of the latest user message; a content list is a 422 with images off.
     _images: tuple[TurnImage, ...] = PrivateAttr(default=())
     # The chat with its summary applied (docs/agent.md#chat-auto-compact).
@@ -2345,6 +2360,14 @@ class ChatRequest(BoundedRequestText):
     @property
     def history(self) -> chat_compact.History:
         return self._history
+
+    def said_before(self) -> tuple[str | None, ...]:
+        """What is known of the user's messages that are no longer in `messages`, oldest first, for the choice
+        of a z/OS system (`zos_systems.choose`): the summary's own line, then the words of those the
+        docs Pipe left out. None stands for messages of which nothing is known."""
+        summary = self._history.summary
+        return (*(() if summary is None else (from_summary(chat_compact.split_text(summary)[1].system),)),
+                *(() if self.left_out is None else (*(() if self.left_out.complete else (None,)), *self.left_out.said)))
 
     @model_validator(mode="after")
     def _one_effort_selector(self) -> ChatRequest:
@@ -4493,6 +4516,15 @@ def _compaction_due(
     )
 
 
+def _named_last(owner: _RequestSpan, covered: Sequence[ChatMessage]) -> str:
+    """What the summary of these messages states of the z/OS system named last, "" at a site with one."""
+    config = settings.several_systems()
+    if config is None or owner.facts is None:
+        return ""
+    return named_last(config, settings.site_map(), owner.facts.groups,
+                      (*owner.said_before, *(m.content for m in covered if m.role == "user")))
+
+
 async def _write_summary(
     owner: _RequestSpan, due: chat_compact.Plan, deps: AnswerCoreDeps, until: float,
 ) -> chat_compact.Outcome:
@@ -4503,7 +4535,7 @@ async def _write_summary(
     with use_span(owner.span, end_on_exit=False):
         outcome = await chat_compact.write_summary(
             due, turn_record.named("chat_compact", deps.llm.chat), deps.settings,
-            lambda: until - time.monotonic())
+            lambda: until - time.monotonic(), partial(_named_last, owner))
     log.info(json_log(owner.request.state.request_id, "chat_compact",
                       elapsed_ms=int((time.monotonic() - started) * 1000), **outcome.log_fields(),
                       **({"model_id": deps.settings.llm_model_id} if deps.settings.llm_model_id else {})))
@@ -4549,6 +4581,8 @@ async def _chat_response(
         return _state_of_play_response(req, owner, model, groups, effort)
     require_research_mode(req.research_mode, settings)
     observed = _observed_before(req.messages, req.history.summary)
+    owner.said_before = req.said_before()
+    owner.said = tuple(m.content for m in req.messages if m.role == "user")
     tools = (require_tool_research(owner, req, model, groups) if level is None
              else level_tools(owner, req, level, model, groups, observed))
     if tools.research and settings.tool_research_deadline_s > 0:

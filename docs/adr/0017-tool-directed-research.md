@@ -2977,7 +2977,7 @@ The contract is [not filed](../agent.md#not-filed).
 - **Why:** with several systems a planner would have to choose one, and a wrong choice gives a correct-looking answer about the wrong system.
 - **Code chooses, the planner picks among what code permits (D1, D3).** The user's words and groups and the site map give the turn's systems. Every
   z/OS tool then takes `system` as an enumerated argument; any other value is `invalid_arguments` with no call. An answer, an excerpt
-  or a read text never adds a system.
+  or a read text never adds a system. Where a chat was shortened, code carries the system named last; when nothing is known, the user is asked and no default is taken.
 - **No system, no read.** When none is known, a z/OS read is refused under the new reason `system_not_known`, the z/OS tools are not
   offered again in that turn, and the answer opens with one question to the user. The other sources go on. This is one more planning call at most, inside every bound of D2.
 - **Ceilings (D2):** calls per turn count over all systems. Reads in flight count for each connector, so one that hangs takes no slot of another.

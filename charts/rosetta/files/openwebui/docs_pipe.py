@@ -989,6 +989,39 @@ def fit_chat(request: dict[str, Any], limits: ChatLimits) -> tuple[dict[str, Any
     return {**request, "messages": [{"role": "assistant", "content": head}, *turns[start:]]}, True
 
 
+# At a site with several z/OS systems (the chart sets this with the systems file) a turn that leaves older
+# messages out says which words in them can name a system (docs/agent.md#several-zos-systems): the agent
+# knows the systems, this Pipe does not. A data set name names none and is left out; behind a word and a colon it
+# stands as X.X, so the agent sees that a system was named there.
+ZOS_SYSTEMS_ENV = "RAG_ZOS_SYSTEMS"
+LEFT_OUT_MAX_CHARS = 8000
+_LEFT_OUT_NAME = re.compile(
+    r"(?<![\w#$@.&-])(?P<typed>(?<=:)|(?<=:['\"`]))?[A-Z#$@][A-Z0-9#$@-]{0,7}(?:\.[A-Z#$@][A-Z0-9#$@-]{0,7})+"
+    r"(?:\([A-Z#$@][A-Z0-9#$@]{0,7}\))?(?![\w#$@-])", re.ASCII)
+_LEFT_OUT_WORD = re.compile(r"[\w#$@-]+:['\"`]?X\.X|(?<![A-Za-z0-9#$@])[A-Za-z0-9#$@]{1,8}(?![A-Za-z0-9#$@])", re.ASCII)
+
+
+def left_out(before: list[dict[str, Any]], sent: list[dict[str, Any]]) -> dict[str, Any]:
+    """The words of the user's messages in `before` that `fit_chat` did not send, for each message and oldest
+    first; a word that a newer one has too stands there only. Over the bound the oldest go, and `complete` says so."""
+    first = 1 if sent[0]["role"] == "assistant" else 0  # a leading summary block stays
+    said: list[str] = []
+    seen: set[str] = set()
+    room = LEFT_OUT_MAX_CHARS
+    for turn in reversed(before[first:first + len(before) - len(sent)]):
+        if turn["role"] != "user":
+            continue
+        text = _LEFT_OUT_NAME.sub(lambda name: " " if name["typed"] is None else "X.X", turn["content"])
+        words = [word for word in dict.fromkeys(_LEFT_OUT_WORD.findall(text)) if word not in seen]
+        seen.update(words)
+        room -= len(line := " ".join(words))
+        if room < 0:
+            return {"said": said[::-1], "complete": False}
+        if line:
+            said.append(line)
+    return {"said": said[::-1], "complete": True}
+
+
 def _plain(value: object) -> object:
     if isinstance(value, str) and _URL_LIKE.match(value):
         return "Citation: " + value
@@ -1444,9 +1477,12 @@ class Pipe:
                 return STATE_OF_PLAY_TOO_LONG.format(limit=limits.chat)
             trimmed = False
         else:
+            whole = request["messages"]
             request, trimmed = fit_chat(request, limits)
             if request is None:
                 return TOO_LONG.format(limit=limits.last)
+            if trimmed and os.environ.get(ZOS_SYSTEMS_ENV) == "true":
+                request["left_out"] = left_out(whole, request["messages"])
         audit = _audit_headers(__user__)
         if audit is None:
             return AUDIT_UNAVAILABLE
