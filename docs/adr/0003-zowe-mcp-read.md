@@ -189,11 +189,11 @@
   | "A fifth tool is a new ADR, never a flag flip." | "The fifth, `member_list`, lists the members of one library on the library list for the tool-research stage, and is registered only when the operator names it; any other tool is a new decision record, never a flag flip." |
   | "`unavailable` (`timeout` / `jes_unavailable` / `upstream_error` / `not_configured`)" | "`unavailable` (`timeout` / `jes_unavailable` / `upstream_error` / `not_configured` / `not_online`)"; `denied` also covers `not_text` (both only from a bridge with `MCP_DATASET_ATTRIBUTES` on) |
 
-- **A sixth, `dataset_list`** (proposed 2026-12-24, pending the maintainer): "closed set of five with `member_list`" becomes
+- **A sixth, `dataset_list`** (accepted 2026-12-24): "closed set of five with `member_list`" becomes
   "closed set of six with `member_list` and `dataset_list`". It finds data set names by a pattern whose first qualifier is
   written out, and is registered only when the operator names it
   ([ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-data-set-names-by-a-pattern)). An unfiltered list stays forbidden.
-- **One more, `dataset_lines`** (proposed 2026-12-24, pending the maintainer): the closed set also holds the search inside one data set, which
+- **One more, `dataset_lines`** (accepted 2026-12-24): the closed set also holds the search inside one data set, which
   reads what `dataset_read` may read and is registered only when the operator names it
   ([ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-the-lines-of-a-long-data-set)).
 - **Not amended:** "A wildcard or unfiltered listing is forbidden." still

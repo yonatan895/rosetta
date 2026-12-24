@@ -3935,7 +3935,7 @@ Nothing is removed from the extension surface.
 
 - **Rows without a job class.** An unknown completion such as `FLUSHED` was taken for the class and left out. It is now shown after
   `completion as listed:`, as in rows with a class. When a row does not settle whether a word is the class or the completion, it is
-  shown after `class or completion as listed:` (proposed wording, pending the maintainer). A single character that stands outside the
+  shown after `class or completion as listed:`. A single character that stands outside the
   class column is no longer left out either: `F RC=0000` there is shown after `completion as listed:`. All other rows that were
   understood read as before.
 - **The z/OS server's limit on a list** (`JESENTRYLIMIT`) is now also read when its notice stands before the heading line, so the

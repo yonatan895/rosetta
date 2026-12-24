@@ -4001,7 +4001,7 @@ async def test_a_listing_is_one_zos_call_of_the_ceiling_and_a_repeated_one_ends_
     assert (repeated.stop_reason, [o.target for o in repeated.observations]) == ("repeated_action", ["USER.JCL(*)"])
 
 
-# --- the data set list (ADR-0017 D3 and ADR-0012 D2, both as proposed 2026-12-24) ----------------
+# --- the data set list (ADR-0017 D3 and ADR-0012 D2, both as amended 2026-12-24) ----------------
 
 _NAMES_CATALOGUE = ("dataset_read", "member_list", "dataset_list")
 

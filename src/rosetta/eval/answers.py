@@ -1634,7 +1634,7 @@ _ERROR_CODES = frozenset({
 })
 # Approved wording (2026-12-24): an answer searched by words alone is an error row, never a judged one.
 WORD_SEARCH_ONLY_LABEL = "word search only"
-# Wording proposed 2026-12-24: the same for an answer whose reranker failed.
+# Wording accepted 2026-12-24: the same for an answer whose reranker failed.
 RERANK_FAILED_LABEL = "rerank failed"
 _FIXED_FAILURE_LABELS = frozenset({
     WORD_SEARCH_ONLY_LABEL, RERANK_FAILED_LABEL,

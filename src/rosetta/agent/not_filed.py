@@ -43,12 +43,12 @@ TITLES_MAX: Final = 5
 # looked something up.
 NOT_FILED_COUNTS: Final = ("not_filed_checked", "not_filed", "not_filed_alone", "not_filed_failed")
 
-# The reader's line (proposed 2026-12-24). It opens the answer; set by code, never by the model.
+# The reader's line (accepted 2026-12-24). It opens the answer; set by code, never by the model.
 LINE_START: Final = "Not in the indexed manuals: "
 LINE_MORE: Final = ", +{count} more"
 # The line in an assistant message that a client sends back.
 LINE_PATTERN: Final = rf"{re.escape(LINE_START)}[A-Z0-9-]+(?:, [A-Z0-9-]+)*(?:, \+\d+ more)?\."
-# The model's text (proposed 2026-12-24), the first thing in the turn's message.
+# The model's text (accepted 2026-12-24), the first thing in the turn's message.
 REFUSAL: Final = (
     "Not in the indexed manuals: {ids}. Code searched every indexed page for each identifier named "
     "here, in all its spellings, and no page documents it. You may repeat what the question, a text "

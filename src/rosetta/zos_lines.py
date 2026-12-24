@@ -1,5 +1,5 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""What a request for lines of one z/OS data set may ask for (ADR-0012 D2 as proposed 2026-12-24): the
+"""What a request for lines of one z/OS data set may ask for (ADR-0012 D2 as amended 2026-12-24): the
 one grammar of the agent, which checks what the model wrote, and of the bridge, which checks again."""
 
 from __future__ import annotations

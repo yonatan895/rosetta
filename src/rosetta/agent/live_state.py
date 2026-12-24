@@ -611,7 +611,7 @@ _LISTING_ROW_RE = re.compile(
 LISTING_NOT_SHOWN_LINE = "Members not shown: {n}. A longer prefix narrows the list."
 # Ends a listing's ledger line when the bridge could not read some rows of the directory.
 LISTING_UNREAD = "Some directory lines could not be read, so members may be missing."
-# The data set list (ADR-0012 D2 and ADR-0017 D3 as proposed 2026-12-24), the bridge's rows and words.
+# The data set list (ADR-0012 D2 and ADR-0017 D3 as amended 2026-12-24), the bridge's rows and words.
 _DATASET_ROW_RE = re.compile(
     rf"{MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+  (?:library, |sequential, )?(?:on disk|not on disk|not confirmed on disk)")
 DATASETS_NOT_SHOWN_LINE = "Names not shown: {n}. A narrower pattern shortens the list."
@@ -947,7 +947,7 @@ def list_named(
     max_chars: int,
     timeout_s: float | None = None,
 ) -> ZosListing | ZosDatasetList:
-    """One audited member_list or dataset_list call of a model-named target (ADR-0017 D3 as proposed): one
+    """One audited member_list or dataset_list call of a model-named target (ADR-0017 D3 as amended): one
     z/OS call of the turn, logged as a read is (tool, target, bytes, outcome, step, tag; never a
     row). A target outside the grammar is refused here too, with no call."""
     kind: type[ZosListing | ZosDatasetList] = ZosDatasetList if tool == "dataset_list" else ZosListing
@@ -1132,7 +1132,7 @@ _LINE_ROW_RE = re.compile(r"([0-9]+)([:-]) .*")
 
 @dataclass(frozen=True, slots=True)
 class ZosLines(ZosObservation):
-    """One dataset_lines call of tool research (ADR-0017 D3 as proposed 2026-12-24): the lines of one
+    """One dataset_lines call of tool research (ADR-0017 D3 as amended 2026-12-24): the lines of one
     data set that hold a text, or those from a line on. `target` is the data set's name alone: what was
     looked for is the model's text and stands only inside the frame, in `stated`, where it names nothing."""
 

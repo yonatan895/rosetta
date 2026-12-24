@@ -131,7 +131,7 @@ READ_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
         "not tried: too many names were refused a short time ago. Ask for no other new data set "
         "name in this turn."
     ),
-    # proposed 2026-12-24
+    # accepted 2026-12-24
     NOT_IN_CODE_PAGE: (
         "a text to look for has characters that the bridge's code page does not hold, so nothing was "
         "looked through. Look for another part of the line, or read the data set."
@@ -164,17 +164,17 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
         'member_list takes "library", one exact library name without a member, and optionally '
         '"prefix", the first 1 to 8 upper-case characters of the member names, without a wildcard.'
     ),
-    # Both proposed 2026-12-24, sent only while dataset_list is offered.
+    # Both accepted 2026-12-24, sent only while dataset_list is offered.
     "dataset_list": (
         'dataset_list takes exactly one argument, "pattern": upper case, the first qualifier written '
         "out without a wildcard, and * or % in at least one later qualifier, for example HLQ.**.NAME."
     ),
     "wildcard_search": " dataset_list finds data set names by a pattern.",
-    "unnamed_pattern": (  # proposed 2026-12-24
+    "unnamed_pattern": (  # accepted 2026-12-24
         "The first qualifier of that pattern stands in neither the query, an excerpt, an observation "
         "nor a name the site gives, so it was not searched for."
     ),
-    LINES_TOOL: (  # proposed 2026-12-24, sent only while the tool is offered
+    LINES_TOOL: (  # accepted 2026-12-24, sent only while the tool is offered
         'dataset_lines takes "dataset", one exact name, with "find", a list of 1 to 3 plain texts of 2 to '
         '64 characters each, or "from_line", a whole number from 1, or both.'
     ),
@@ -266,7 +266,7 @@ FACT_NO_AGE: Final = (
     "{name} is a stored command reply of unknown age: its first line gives no usable date and time "
     "with an offset from UTC."
 )
-# proposed 2026-12-24
+# accepted 2026-12-24
 FACT_AGE_NOT_SEEN: Final = (
     "{name} is a stored command reply whose age is unknown here: its first line, which gives its date "
     "and time, was not among the lines read."

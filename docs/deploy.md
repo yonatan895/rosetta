@@ -4196,7 +4196,7 @@ deploy, and every answer are unchanged.
 - **Going back.** Remove the line and re-run `airgap:deploy`.
 
 <a id="not-filed"></a>
-**Not filed** (proposed 2026-12-24). Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables) of the
+**Not filed** (accepted 2026-12-24). Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables) of the
 agent: `ANSWER_NOT_FILED_ENABLED` (`true`/`false`, default `false`). Unset renders no variable: manifests, release values, the
 output of validate and deploy, and every answer are unchanged.
 - **What it does.** Each message identifier, completion code and manual number of a question is looked up in the whole
@@ -4507,8 +4507,8 @@ release value or script output changes, whatever the keys below hold.
   `J+7`) and `completion_form` (`code`, `text`, `none`, `not_understood`) say how this server writes that
   job's row. [What a job list leaves out](agent.md#zos-job-list) is said in it. The server's own limit on
   one list (`JESENTRYLIMIT`, 200 entries unless the z/OS team changed it) is theirs to raise.
-- <a id="dataset-list"></a>**Finding a library by a pattern** (`dataset_list`; ADR-0012 and ADR-0017 amendments proposed 2026-12-24,
-  pending the maintainer). Off unless listed; no key of its own. The planner may then ask for the names that fit a pattern such as
+- <a id="dataset-list"></a>**Finding a library by a pattern** (`dataset_list`; ADR-0012 and ADR-0017 amendments accepted 2026-12-24).
+  Off unless listed; no key of its own. The planner may then ask for the names that fit a pattern such as
   `PAY1.**.PARMLIB`, list the members of one of them, and read one.
   - *To turn it on:* add `dataset_list` to `ZOS_READ_ENABLED_TOOLS` and to `TOOL_RESEARCH_TOOLS` (best together with
     `member_list` and `dataset_read`), and set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 4 or more: each list and each read is one call, and
@@ -4529,8 +4529,8 @@ release value or script output changes, whatever the keys below hold.
     ISPF option 3.4 for the same pattern. A line "Lines left out" means that the server writes a row in a form the bridge does not know: send the
     number and the kind of data set, not the names.
   - *To turn it off:* remove the name from both keys and re-run `airgap:deploy`.
-- <a id="dataset-lines"></a>**Looking inside a long data set** (`dataset_lines`; ADR-0012 and ADR-0017 amendments proposed 2026-12-24,
-  pending the maintainer). Off unless listed; no key of its own. The planner may then ask for the lines of one data set or
+- <a id="dataset-lines"></a>**Looking inside a long data set** (`dataset_lines`; ADR-0012 and ADR-0017 amendments accepted 2026-12-24).
+  Off unless listed; no key of its own. The planner may then ask for the lines of one data set or
   member that hold a text, or for its lines from a number on, where an ordinary read returns only the start.
   - *To turn it on:* add `dataset_lines` to `ZOS_READ_ENABLED_TOOLS` and to `TOOL_RESEARCH_TOOLS`, together with `dataset_read`.
     Each search is one z/OS call, so set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 4 or more: the default of 2 is one read and one search. Run

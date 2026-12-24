@@ -56,11 +56,11 @@
   library on the library list, and a data set's attributes on a read; see
   "Amendment (proposed 2026-12-12)" at the end. D1, D2, D7, G1, decided point 3
   and follow-up 3 stand as written until the maintainer accepts it.
-  **Amendment PROPOSED 2026-12-24, not accepted:** a search for data set names by a pattern whose
-  first qualifier is written out; see "Amendment (proposed 2026-12-24)" at the end. D1, D2, D7
-  and G1 stand as written until the maintainer accepts it.
-  **Amendment PROPOSED 2026-12-24, not accepted:** a search inside one long data set; see "Amendment (proposed
-  2026-12-24): the lines of a long data set" at the end. D1, D2 and D7 stand as written until the maintainer accepts it.
+  **Amendment accepted 2026-12-24:** a search for data set names by a pattern whose
+  first qualifier is written out; see "Amendment (proposed 2026-12-24)" at the end. It amends D1, D2
+  and D7; G1 stands.
+  **Amendment accepted 2026-12-24:** a search inside one long data set; see "Amendment (proposed
+  2026-12-24): the lines of a long data set" at the end. It amends D1, D2 and D7.
   *Wording only, 2026-12-11, no decision changed:* where this record
   describes what the site does, it names the site's security product
   generically (RACF, ACF2 or Top Secret); RACF names (`JESSPOOL`, `JESJOBS`,
@@ -111,8 +111,8 @@
   - **Worker-node egress topology (proposed 2026-12-11):** worker-node addresses as a second topology beside `EgressIP` (`ZOS_BRIDGE_NODES` node affinity, empty by default).
   - **Spool read by DD name (proposed 2026-12-20):** `jes_spool_read` takes `ddname` (`JESMSGLG` or `JESYSMSG`) in place of `spool_id`; same scope (ADR-0017's job tools).
   - **Library member listing & dataset attributes (proposed 2026-12-12):** `member_list` fifth operation (off unless named in `ZOS_READ_ENABLED_TOOLS`) and `ZOS_READ_DATASET_ATTRIBUTES` (`MCP_DATASET_ATTRIBUTES`, default `false`).
-  - **Data set names by a pattern (proposed 2026-12-24, built):** `dataset_list`, sixth operation, off unless named in `ZOS_READ_ENABLED_TOOLS`; the first qualifier is written out ([amendment](#amendment-proposed-2026-12-24-data-set-names-by-a-pattern)).
-  - **Lines of a long data set (proposed 2026-12-24, built):** `dataset_lines`, off unless named in `ZOS_READ_ENABLED_TOOLS` ([amendment](#amendment-proposed-2026-12-24-the-lines-of-a-long-data-set)).
+  - **Data set names by a pattern (accepted 2026-12-24, built):** `dataset_list`, sixth operation, off unless named in `ZOS_READ_ENABLED_TOOLS`; the first qualifier is written out ([amendment](#amendment-proposed-2026-12-24-data-set-names-by-a-pattern)).
+  - **Lines of a long data set (accepted 2026-12-24, built):** `dataset_lines`, off unless named in `ZOS_READ_ENABLED_TOOLS` ([amendment](#amendment-proposed-2026-12-24-the-lines-of-a-long-data-set)).
 
 ## Decision
 
@@ -188,7 +188,7 @@
      `SYS FAIL`, `-DUP-` and `-HELD-`; other text is shown as listed, in safe
      characters. What a list leaves out (rows of other kinds, unread lines, the
      server's own `JESENTRYLIMIT`) is counted, said, and makes the result a part.
-     *Proposed 2026-12-24, pending the maintainer:* the class of a row may be
+     *Accepted 2026-12-24:* the class of a row may be
      blank, so a word is the class only in the class column and when the rest of
      the row is understood with it; a word that the row does not settle is shown
      as class or completion.
@@ -938,15 +938,15 @@ above with no open point remaining. The maintainer accepted this record on
 
 ## Amendment (proposed 2026-12-24): data set names by a pattern
 
-- **Status:** PROPOSED. Not accepted; the maintainer accepts or rejects it at the pull request. D1, D2, D7
-  and G1 stand as written until he does. What is built is off: `dataset_list` is registered only when
+- **Status:** accepted by the maintainer 2026-12-24. It amends D1, D2
+  and D7; G1 stands. What is built is off: `dataset_list` is registered only when
   `ZOS_READ_ENABLED_TOOLS` names it, and the tool-research stage offers it only while `TOOL_RESEARCH_TOOLS` lists it
   ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-2026-12-24-data-set-names-by-a-pattern-in-the-zos-catalogue)).
   With neither, the other operations send the same FTP commands and every prompt is byte for byte as before.
 - **Context.** A site names its libraries by a rule: the first qualifier is fixed, the last says what the library holds,
   and those between differ by system. A user who asks for a member of "our PARMLIB" gives no whole name, and the
   names in the manuals are not the site's. The [site map](../deploy.md#site-map) helps where the names are in a file.
-- **Decision (proposed).**
+- **Decision.**
   1. **`dataset_list`, a sixth bridge operation.** One argument, `pattern`: the first qualifier written out in full, then
      qualifiers in which `*` stands for any characters of one qualifier and `%` for one, and `**` alone between dots
      for any number of qualifiers (as a last qualifier `*` does too, as on the server). At least one wildcard, at most 44
@@ -1010,14 +1010,14 @@ above with no open point remaining. The maintainer accepted this record on
 
 ## Amendment (proposed 2026-12-24): the lines of a long data set
 
-- **Status:** PROPOSED. Not accepted; the maintainer accepts or rejects it at the pull request. D1, D2 and D7 stand as
-  written until then. What is built is off: `dataset_lines` is registered only when `ZOS_READ_ENABLED_TOOLS` names it, and the
+- **Status:** accepted by the maintainer 2026-12-24. It amends D1, D2
+  and D7. What is built is off: `dataset_lines` is registered only when `ZOS_READ_ENABLED_TOOLS` names it, and the
   tool-research stage offers it only while `TOOL_RESEARCH_TOOLS` lists it
   ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-2026-12-24-the-lines-of-a-long-data-set-in-the-zos-catalogue)).
   With neither, the other operations send the same FTP commands and every prompt is byte for byte as before.
 - **Context.** A read returns the start of a data set, 256 KiB by default. A disassembly listing, a SYSLOG kept in a data
   set or a large member holds what is asked for further down, and no second read could reach it.
-- **Decision (proposed).**
+- **Decision.**
   1. **`dataset_lines`, one more bridge operation.** One exact data set or member, with 1 to 3 plain texts, a first line, or both.
      The result is each line that holds a text, with its number and 3 lines before and after, or the lines from the first line on.
      Upper and lower case count as the same. No character is a wildcard and there is no regular expression: the time to look

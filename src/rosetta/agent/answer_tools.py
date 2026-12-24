@@ -322,7 +322,7 @@ _TOOL_LINES: Final[Mapping[str, str]] = MappingProxyType({
         "member name is not known. A list shows which members exist and when they changed, not "
         "which one the system uses. No wildcards, quotes, members or names written with a symbol."
     ),
-    # ADR-0017 D3, proposed amendment of 2026-12-24. PROPOSED BYTES, PENDING THE MAINTAINER: sent
+    # ADR-0017 D3, amendment accepted 2026-12-24. Approved bytes: sent
     # only while TOOL_RESEARCH_TOOLS lists the tool.
     "dataset_list": (
         "- dataset_list: finds z/OS data set names by a pattern whose first qualifier is written "
@@ -332,7 +332,7 @@ _TOOL_LINES: Final[Mapping[str, str]] = MappingProxyType({
         "an observation gives the first qualifier but not the whole name; then read one exact "
         "name of the list. A list shows names, not content, and not which one the system uses."
     ),
-    # ADR-0017 D3, proposed amendment of 2026-12-24. PROPOSED BYTES, PENDING THE MAINTAINER: sent
+    # ADR-0017 D3, amendment accepted 2026-12-24. Approved bytes: sent
     # only while TOOL_RESEARCH_TOOLS lists the tool.
     LINES_TOOL: (
         "- dataset_lines: looks inside one z/OS dataset or PDS member for the lines that hold a text, "

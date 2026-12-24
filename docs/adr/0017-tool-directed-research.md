@@ -57,9 +57,9 @@
   **Amendment (accepted 2026-12-24):** "Amendment: the
   planner sees and remembers" at the end of this record (S41 to S45); D1's and D2's
   "fixed-length heads" and D2's split "in acquisition order" would no longer hold with its key on.
-  **Amendment proposed 2026-12-24, not accepted:** "data set names by a pattern in the z/OS catalogue" at the end of
+  **Amendment accepted 2026-12-24:** "data set names by a pattern in the z/OS catalogue" at the end of
   this record, off unless the operator lists `dataset_list`.
-  **Amendment proposed 2026-12-24, not accepted:** "the lines of a long data set in the z/OS catalogue" at the end of
+  **Amendment accepted 2026-12-24:** "the lines of a long data set in the z/OS catalogue" at the end of
   this record, off unless the operator lists `dataset_lines`.
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
@@ -194,8 +194,8 @@
   - **S46 the general Splunk search:** `splunk_explore`, over the site's catalogue ([amendment](#proposed-amendment-the-general-splunk-search)).
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
-  - **`dataset_list` in z/OS catalogue** (2026-12-24, built, paired with ADR-0012's proposed amendment; no new key; new tool-line prompt bytes; [amendment](#proposed-amendment-2026-12-24-data-set-names-by-a-pattern-in-the-zos-catalogue)).
-  - **`dataset_lines` in z/OS catalogue** (2026-12-24, built, paired with ADR-0012's proposed amendment; no new key; new tool-line prompt bytes; [amendment](#proposed-amendment-2026-12-24-the-lines-of-a-long-data-set-in-the-zos-catalogue)).
+  - **`dataset_list` in z/OS catalogue** (2026-12-24, built, paired with ADR-0012's amendment; no new key; new tool-line prompt bytes; [amendment](#proposed-amendment-2026-12-24-data-set-names-by-a-pattern-in-the-zos-catalogue)).
+  - **`dataset_lines` in z/OS catalogue** (2026-12-24, built, paired with ADR-0012's amendment; no new key; new tool-line prompt bytes; [amendment](#proposed-amendment-2026-12-24-the-lines-of-a-long-data-set-in-the-zos-catalogue)).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
   - **An investigation** (`INVESTIGATION_READS`, 2026-12-24, S47 to S51): rounds of reads with the possible causes shown and a report written by code ([amendment](#proposed-amendment-2026-12-24-an-investigation)).
   - **A member read with the members it uses** (`TOOL_RESEARCH_FOLLOW_ENABLED`, 2026-12-23, S31 to S38): one z/OS call of a question may read up to 12 members ([amendment](#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
@@ -773,7 +773,7 @@
      **Decided 2026-12-10 (maintainer):** the operator's record of the paced
      check (`TOOL_RESEARCH_SPLUNK_PACED_CHECK=true`) lifts the interim bound,
      and the operation deadline's bound is then the route timeout's.
-     *As built (2026-12-24, not yet confirmed by the maintainer):* the key is
+     *As built (2026-12-24, confirmed by the maintainer):* the key is
      named `LONG_ANSWER_CHECK_PASSED`, since the bound holds for every long
      tool-research answer; the first name still counts.
      `scripts/airgap/long_answer_check.sh` is the site's part of the check:
@@ -2887,13 +2887,13 @@ The contract is [the limits file](../deploy.md#limits-file).
 
 ## Proposed amendment (2026-12-24): data set names by a pattern in the z/OS catalogue
 
-- **Status:** proposed, pending the maintainer; decided with
+- **Status:** accepted by the maintainer 2026-12-24; decided with
   [ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-data-set-names-by-a-pattern), which owns what the
   bridge sends, bounds and shows. Built and off: the stage offers it only while `TOOL_RESEARCH_TOOLS` lists
   `dataset_list` (default empty). No new key. Unlisted, every prompt is byte for byte as before.
 - **Why:** every name with a wildcard was refused, so the planner could only guess whole names. Now it can find the
   library by a pattern, find the member by a prefix (`member_list`, already there), and read the right one.
-- **Declared for this stage (proposed).** `dataset_list` is a z/OS tool of D3's table, with the groups of every other z/OS
+- **Declared for this stage.** `dataset_list` is a z/OS tool of D3's table, with the groups of every other z/OS
   read. Arguments exactly `{"pattern": <pattern>}`; anything else is `invalid_arguments` with no call, and nothing is
   repaired. Its target is the pattern itself. The agent keeps the first `TOOL_RESEARCH_LISTING_ROWS` names and states a cut
   list as `truncated`. A name of the list is data: it is read only by an ordinary read, checked as any other.
@@ -2916,12 +2916,12 @@ The contract is [the limits file](../deploy.md#limits-file).
 
 ## Proposed amendment (2026-12-24): the lines of a long data set in the z/OS catalogue
 
-- **Status:** proposed, pending the maintainer; decided with
+- **Status:** accepted by the maintainer 2026-12-24; decided with
   [ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-the-lines-of-a-long-data-set), which owns what the
   bridge sends, bounds and shows. Built and off: the stage offers it only while `TOOL_RESEARCH_TOOLS` lists `dataset_lines`
   (default empty). No new key. Unlisted, every prompt is byte for byte as before.
 - **Why:** a planner that saw a cut read had no way to the rest of the data set.
-- **Declared for this stage (proposed).** `dataset_lines` is a z/OS tool of D3's table, with the groups of every other z/OS read.
+- **Declared for this stage.** `dataset_lines` is a z/OS tool of D3's table, with the groups of every other z/OS read.
   Arguments: `dataset`, with `find`, `from_line` or both; anything else is `invalid_arguments` with no call, and nothing is repaired.
 - **What was looked for stays inside the frame.** It is text a model wrote, perhaps from a question. The bridge gets it, and the prompt shows it
   inside the untrusted frame; the ledger, the logs, the progress lines and the response name the data set and give counts.
@@ -2940,7 +2940,7 @@ The contract is [the limits file](../deploy.md#limits-file).
 
 ## Proposed amendment (2026-12-24): an identifier that is not in the manuals
 
-- **Status:** proposed 2026-12-24, pending the maintainer; the sentence for the reader and the text for the model included.
+- **Status:** accepted by the maintainer 2026-12-24; the sentence for the reader and the text for the model included.
   Behind `ANSWER_NOT_FILED_ENABLED` (off). Off, every request, prompt and frame is byte for byte as before.
 - **Why:** a question about an identifier that no indexed page holds is searched again without it, so the model reads
   passages about other things and may invent a meaning. An invented meaning of a message is the worst wrong answer.

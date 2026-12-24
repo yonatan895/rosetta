@@ -84,7 +84,7 @@ from rosetta.zos_names import (
 )
 
 # Closed tool vocabulary (ADR-0003 decision 2): the four reads, and member_list, dataset_list
-# and dataset_lines as the proposed amendments of ADR-0003 and ADR-0012 add them. Any other tool is a new decision record.
+# and dataset_lines as the amendments of ADR-0003 and ADR-0012 add them. Any other tool is a new decision record.
 CLOSED_TOOLS: tuple[str, ...] = (
     "dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines"
 )
@@ -178,7 +178,7 @@ LISTING_LINE_CAP_LINE = (
     "missing. A longer prefix narrows the list."
 )
 
-# Fixed lines inside a data set list (proposed 2026-12-24; counts are the only variable part).
+# Fixed lines inside a data set list (accepted 2026-12-24; counts are the only variable part).
 DATASETS_ORDER_LINE = "Data set names that match, by name."
 DATASETS_NONE_LINE = "No matching data set name is shown."
 DATASETS_NOT_PERMITTED_LINE = (
@@ -1840,7 +1840,7 @@ def _render_dataset_list(listing: DatasetListing, config: FTPConfig, pattern: st
 
 def dataset_list(directory: DirectoryBackend, config: FTPConfig, pattern: str) -> dict[str, Any]:
     """The cataloged data set names of one pattern whose first qualifier is written out (ADR-0012 D2
-    as proposed 2026-12-24): policy first, with no backend call on a refusal, then one list. No data
+    as amended 2026-12-24): policy first, with no backend call on a refusal, then one list. No data
     set is described, opened or recalled for it."""
     try:
         clean = _check_dataset_list_policy(config, pattern)

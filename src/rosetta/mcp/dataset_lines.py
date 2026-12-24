@@ -1,4 +1,4 @@
-"""The lines of one data set that hold a text, or those from a line on (ADR-0012 D2 as proposed
+"""The lines of one data set that hold a text, or those from a line on (ADR-0012 D2 as amended
 2026-12-24): the data set is streamed from its start, looked through in blocks and forgotten.
 
 FTP sends an MVS data set only from its start, so a line far down costs the transfer of all before it.
@@ -37,7 +37,7 @@ ROWS_MAX: Final = 200
 LINE_SHOWN_CHARS: Final = 1000
 _BEFORE_MATCH_CHARS: Final = 200
 
-# Fixed lines of a result (proposed 2026-12-24). Every line of the data set starts with its number, so
+# Fixed lines of a result (accepted 2026-12-24). Every line of the data set starts with its number, so
 # none of its own text can pass for one of these.
 LOOKED_FOR_LINE = "Looked for, upper and lower case alike: {texts}."
 LOOKED_THROUGH_LINE = "Lines looked through: {first} to {last}{end}"

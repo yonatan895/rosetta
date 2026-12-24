@@ -664,7 +664,7 @@ _LISTING_SCENARIOS: Final[tuple[Scenario, ...]] = (
     ),
 )
 
-# The data set list rows (ADR-0017 D3 and ADR-0012 D2, both as proposed 2026-12-24): a pattern whose
+# The data set list rows (ADR-0017 D3 and ADR-0012 D2, both as amended 2026-12-24): a pattern whose
 # first qualifier is written out gives names, and the one the question needs is then read.
 _P_POLL = Passage(
     "POLLING INTERVAL", "Polling keywords",
@@ -693,7 +693,7 @@ _NAMES_SCENARIOS: Final[tuple[Scenario, ...]] = (
     ),
 )
 
-# The rows of the search inside a data set (ADR-0017 D3 and ADR-0012 D2, both as proposed 2026-12-24):
+# The rows of the search inside a data set (ADR-0017 D3 and ADR-0012 D2, both as amended 2026-12-24):
 # the line that answers lies far beyond the part of the listing an ordinary read returns.
 _P_LISTING = Passage(
     "QBMLOAD", "Module QBMLOAD",

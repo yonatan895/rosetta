@@ -20,7 +20,7 @@ MVS_NAME_RE = re.compile(
 )
 MVS_DSN_MAX = 44
 
-# A pattern of data set names (ADR-0012 D2 as proposed 2026-12-24): the first qualifier is written
+# A pattern of data set names (ADR-0012 D2 as amended 2026-12-24): the first qualifier is written
 # out, and each later one holds `*` (any characters of it) and `%` (one character), or is `**` alone
 # (any number of qualifiers), as the FTP server reads them.
 _DSN_PATTERN_RE = re.compile(rf"{MVS_QUALIFIER}(?:\.[A-Z#$@*%][A-Z0-9#$@*%-]{{0,7}})+")

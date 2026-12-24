@@ -70,7 +70,7 @@ from rosetta.zos_names import batch_job_number, other_job_id, same_batch_job
 # SITE pins before every text read (one operand per SITE): strip fixed-record trailing
 # blanks, pin CRLF record ends (the spool window cuts on them). Unverified on site: D8.
 TEXT_FORMAT_SITES: tuple[str, ...] = ("NOTRAILINGBLANKS", "SBSENDEOL=CRLF")
-# SITE settings before a data set list (ADR-0012 D2 as proposed 2026-12-24): recall no migrated data
+# SITE settings before a data set list (ADR-0012 D2 as amended 2026-12-24): recall no migrated data
 # set, mount no volume, and list whole names, not the next qualifier only. All must be confirmed.
 DATASET_LIST_SITES: tuple[str, ...] = ("NOAUTORECALL", "NOAUTOMOUNT", "DATASETMODE")
 # Bytes a list may hold for each line it may have: a row is about 100 characters.
