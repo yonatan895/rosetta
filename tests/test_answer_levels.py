@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from rosetta import levels
 from rosetta.agent.live_question import asks
+from rosetta.config import Settings
 
 
 @pytest.mark.parametrize(("question", "about"), [
@@ -26,6 +30,13 @@ def test_a_level_keeps_the_default_of_what_the_block_leaves_out():
     found = levels.read({"high": {"model": "large", "plan_steps": 4}}, ["small", "large"])
     assert found == {**levels.DEFAULTS, "high": levels.Level("high", "large", "thorough", 4)}
     assert levels.unreached(found, ["small", "large", "other"]) == ["other"]
+
+
+def test_a_level_may_ask_for_as_many_planning_steps_as_the_site_key_takes():
+    (ceiling,) = [rule.le for rule in Settings.model_fields["tool_research_max_steps"].metadata if hasattr(rule, "le")]
+    schema = json.loads((Path(__file__).resolve().parents[1] / "charts/rosetta/values.schema.json").read_text())
+    (level,) = schema["properties"]["models"]["properties"]["reasoning"]["properties"]["levels"]["patternProperties"].values()
+    assert ceiling == levels.PLAN_STEPS_MAX == level["properties"]["plan_steps"]["maximum"]
 
 
 @pytest.mark.parametrize(("block", "named"), [

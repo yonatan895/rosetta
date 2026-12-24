@@ -5418,8 +5418,8 @@ def test_a_refused_tool_research_selection_is_printed_nowhere(tree, raw):
     # An accepted selection is still summarised, tool list included.
     r = _zos_deploy(tree, **_TOOLS_ON)
     assert r.returncode == 0, r.stderr
-    assert r.stdout.count("==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; the docs Pipe "
-                          "lists its tool-research entry only with a listed tool that its source registers") == 1
+    assert r.stdout.count("==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; every answer "
+                          "level may use a listed tool that its source registers, for the users its source permits") == 1
 
 
 @pytest.mark.parametrize("env", [
@@ -5459,8 +5459,8 @@ def test_a_deploy_with_the_manuals_search_listed_gives_both_pods_the_switch(tree
     r = _zos_deploy(tree, **{**_TOOLS_ON, "TOOL_RESEARCH_TOOLS": tools, "REQUEST_DEADLINE_S": deadline})
     assert r.returncode == 0, r.stderr
     assert "upgrade" in _helm_log(tree)
-    assert r.stdout.count(f"==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools {tools}; the docs Pipe "
-                          "lists its tool-research entry only with a listed tool that its source registers") == 1
+    assert r.stdout.count(f"==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools {tools}; every answer "
+                          "level may use a listed tool that its source registers, for the users its source permits") == 1
     agent = _deployment_env(tree, "rag-agent", "agent")
     assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", tools)
     assert agent["REQUEST_DEADLINE_S"] == deadline
