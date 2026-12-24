@@ -1273,9 +1273,40 @@ def _live_doc_ids(fake: PublishFake):
     return {p.payload["doc_id"] for p in fake.alias_target_points(ALIAS)}
 
 
-def test_partial_walk_refuses_and_preserves_unretired_doc(tmp_path, monkeypatch):
-    """Without an approved removal, a partial walk refuses cutover for an ordinary run
-    and a forced repair alike; live is untouched."""
+def _early_refusal(monkeypatch, capsys, corpus, progress, *extra) -> list[dict]:
+    """A run refused before it embeds: the lines that name each reason, as (field, value)."""
+    from rosetta.ingest import run_ingest
+
+    def never(*args, **kwargs):
+        raise AssertionError("a refused run starts no parse worker and builds no embedder")
+
+    capsys.readouterr()
+    with monkeypatch.context() as patched:
+        patched.setattr(run_ingest, "ProcessPoolExecutor", never)
+        patched.setattr(run_ingest, "build_embedder", never)
+        with pytest.raises(RuntimeError, match="^refused_before_embedding: ") as refused:
+            _run_main(monkeypatch, corpus, progress, *extra)
+    assert "\n" not in str(refused.value), "the ingest command shows the last line of the Job log"
+    del refused
+    gc.collect()
+    lines = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    return [{k: v for k, v in line.items() if k not in ("action", "ts", "level", "logger")}
+            for line in lines if line["action"] == "refused_before_embedding"]
+
+
+def _end_checks_only(patched) -> None:
+    """An earlier release: nothing is refused before the build, the checks at its end are."""
+    from rosetta.ingest import run_ingest
+
+    patched.setattr(run_ingest, "_refuse_before_embedding", lambda *args, **kwargs: None)
+
+
+def test_partial_walk_refuses_and_preserves_unretired_doc(tmp_path, monkeypatch, capsys):
+    """Without an approved removal, a partial walk is refused before anything is embedded or
+    written, for an ordinary run and a forced repair alike, also with dense reuse, whose sample
+    is an embedding request, and a hold; the check at the end still refuses the same run. Live is untouched."""
+
+    from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _, b_path = _two_doc_corpus(corpus)
@@ -1286,12 +1317,29 @@ def test_partial_walk_refuses_and_preserves_unretired_doc(tmp_path, monkeypatch)
 
     held = tmp_path / "doc_b.pdf.held"
     b_path.rename(held)
-    for extra in ((), ("--reingest",)):
-        with pytest.raises(RuntimeError, match="unmarked residue"):
-            _run_main(monkeypatch, corpus, progress, *extra)
-        assert fake.aliases[ALIAS] == live_before
-        assert [(p.id, dict(p.payload or {})) for p in fake.collections[live_before]] == points_before
-        assert _live_doc_ids(fake) == {DOC_A, DOC_B}
+    rev_b = load_inventory(progress)[str(b_path)].source_rev
+    store, volume = _store_state(fake), _work_volume(progress)
+    for extra, reuse, hold in (((), "fresh", "false"), (("--reingest",), "fresh", "false"), (("--reingest",), "reuse", "true")):
+        monkeypatch.setenv("INGEST_DENSE_REUSE", reuse)
+        monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", hold)
+        assert _early_refusal(monkeypatch, capsys, corpus, progress, *extra) == [{
+            "reason": "not_in_folder", "doc_id": DOC_B, "source_rev": rev_b, "stored_from": str(b_path),
+            "do": "put the stored file back, or retire the stored one in this run: "
+                  f"INGEST_RETIRE_DOCS={DOC_B}@{rev_b}"}]
+        assert _store_state(fake) == store and _work_volume(progress) == volume
+    monkeypatch.delenv("INGEST_DENSE_REUSE")
+    monkeypatch.delenv("INGEST_HOLD_BEFORE_SWITCH")
+    with monkeypatch.context() as patched:
+        _end_checks_only(patched)
+        for extra in ((), ("--reingest",)):
+            with pytest.raises(RuntimeError, match="unmarked residue"):
+                _run_main(patched, corpus, progress, *extra)
+            assert fake.aliases[ALIAS] == live_before
+            assert [(p.id, dict(p.payload or {})) for p in fake.collections[live_before]] == points_before
+            assert _live_doc_ids(fake) == {DOC_A, DOC_B}
+    [line] = _early_refusal(monkeypatch, capsys, corpus, progress)
+    assert line["do"].endswith("An unfinished build is recorded: abandon it first "
+                               "(docs/install_and_ops.md#refused-before-embedding)")
 
 
 @pytest.mark.parametrize("case", ["unknown-doc", "walked-revision", "replaced-revision"])
@@ -2075,11 +2123,9 @@ def test_retry_with_reordered_or_repeated_retire_flags_resumes(tmp_path, monkeyp
     assert {path: latest.get(path) for path in (str(a), str(b))} == {str(a): "retired", str(b): "retired"}
 
 
-def test_refused_doc_id_file_does_not_abort_a_retirement_publication(tmp_path, monkeypatch):
-    """The retire-conflict walk skips a walked file whose doc_id is
-    refused (no key exists to retire) instead of aborting the publication."""
-    import json
-
+def test_refused_doc_id_file_does_not_abort_a_retirement_publication(tmp_path, monkeypatch, capsys):
+    """The retire-conflict walk skips a walked file whose doc_id is refused (no key exists to
+    retire) and leaves the refusal to the check that names the file."""
     from scripts.make_synthetic_pdf import build_plain
 
 
@@ -2088,11 +2134,8 @@ def test_refused_doc_id_file_does_not_abort_a_retirement_publication(tmp_path, m
     assert _run_main(monkeypatch, corpus, progress) == 0
     b.unlink()
     build_plain(corpus / "hid\u202eden.pdf")
-    # The refused file is an error record, so the run exits 1 without
-    # publishing; the retirement walk itself must not raise.
-    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", DOC_B) == 1
-    records = [json.loads(line) for line in progress.read_text().splitlines() if line.strip()]
-    assert [r["error_type"] for r in records if r["status"] == "error"] == ["DocIdRefused"]
+    [line] = _early_refusal(monkeypatch, capsys, corpus, progress, "--retire-doc", DOC_B)
+    assert (line["reason"], line["error_type"]) == ("file_refused", "DocIdRefused")
     assert _live_doc_ids(fake) == {DOC_A, DOC_B}
 
 
@@ -2158,9 +2201,10 @@ def _marker_revisions_in(fake: PublishFake, physical: str) -> set:
     }
 
 
-def test_duplicate_relabel_never_drops_a_committed_sibling_revision(tmp_path, monkeypatch):
-    """A byte-identical copy elsewhere wins the duplicate election; the published
-    revision is refused as residue, never swept, and only --retire-doc removes it."""
+def test_duplicate_relabel_never_drops_a_committed_sibling_revision(tmp_path, monkeypatch, capsys):
+    """A byte-identical copy elsewhere wins the duplicate election; the published revision is
+    refused, before the build and as residue at its end, never swept, and only --retire-doc
+    removes it: the value the refusal names, in the next run."""
     import shutil
 
     from rosetta.ingest import run_ingest
@@ -2183,18 +2227,23 @@ def test_duplicate_relabel_never_drops_a_committed_sibling_revision(tmp_path, mo
     new_path = corpus / "0ibm" / "zos" / "3.0" / "SA22-0000-00_alpha.pdf"
     new_path.parent.mkdir(parents=True)
     shutil.copyfile(old_path, new_path)
-    with pytest.raises(RuntimeError, match="unmarked residue"):
-        _run_main(monkeypatch, corpus, progress)
+    [line] = _early_refusal(monkeypatch, capsys, corpus, progress)
+    assert (line["reason"], line["path"], line["source_rev"]) == ("other_labels", str(new_path), rev_old)
+    with monkeypatch.context() as patched, pytest.raises(RuntimeError, match="unmarked residue"):
+        _end_checks_only(patched)
+        _run_main(patched, corpus, progress)
     assert fake.aliases[ALIAS] == live_1, "a refusal moves no alias"
     assert [(p.id, dict(p.payload or {})) for p in fake.collections[live_1]] == points_before
     rev_new = load_inventory(progress)[str(new_path)].source_rev
-    assert rev_new and rev_new != rev_old
+    assert rev_new and rev_new != rev_old and line["source_rev_now"] == rev_new
     staging = next(g for g in _gen_collections(fake) if g != live_1)
     assert _revisions_in(fake, staging) == {rev_old, rev_new}, "sibling kept, never swept"
 
     # Documented path through: abandon the refused build, retire explicitly.
     publish_state_path(progress, ALIAS).unlink()
-    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", f"{DOC_A}@{rev_old}") == 0
+    named = line["do"].partition("INGEST_RETIRE_DOCS=")[2]
+    assert named == f"{DOC_A}@{rev_old}"
+    assert _run_main(monkeypatch, corpus, progress, "--retire-doc", named) == 0
     live_2 = fake.aliases[ALIAS]
     assert live_2 not in (live_1, staging)
     assert _revisions_in(fake, live_2) == {rev_new}
@@ -2205,11 +2254,11 @@ def test_duplicate_relabel_never_drops_a_committed_sibling_revision(tmp_path, mo
     assert fake.aliases[ALIAS] == live_2
 
 
-def test_relabel_after_inventory_loss_recovers_by_republishing_original_labels(tmp_path, monkeypatch):
-    """With the inventory lost, recovery is: abandon the refused build, republish
-    (forced) under the original labels to rebuild the inventory, then relabel."""
+def test_relabel_after_inventory_loss_recovers_by_republishing_original_labels(tmp_path, monkeypatch, capsys):
+    """With the inventory lost, a relabel is refused and names the catalog key; without that key
+    recovery is: republish (forced) under the original labels to rebuild the inventory, then
+    relabel."""
     from rosetta.ingest.inventory import load_inventory
-    from rosetta.ingest.publish import publish_state_path
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     path = _build_doc_with_id(corpus, "doc_a", DOC_A)
@@ -2220,10 +2269,9 @@ def test_relabel_after_inventory_loss_recovers_by_republishing_original_labels(t
     rev_old = load_inventory(progress)[str(path)].source_rev
     progress.unlink()  # the inventory is lost
 
-    with pytest.raises(RuntimeError, match="unmarked residue"):
-        _run_main(monkeypatch, corpus, progress, *relabel)
-    publish_state_path(progress, ALIAS).unlink()  # abandon the refused build
-    with pytest.raises(RuntimeError, match="unapproved revision"):
+    [line] = _early_refusal(monkeypatch, capsys, corpus, progress, *relabel)
+    assert line["do"].endswith(f"INGEST_RETIRE_DOCS={DOC_A}@{rev_old} and INGEST_AUTHORIZE_FROM_CATALOG=true")
+    with pytest.raises(RuntimeError, match="no approved history"):
         _run_main(monkeypatch, corpus, progress, *relabel, "--retire-doc", f"{DOC_A}@{rev_old}")
     assert fake.aliases[ALIAS] == live_1, "refusals move no alias"
 
@@ -2231,6 +2279,8 @@ def test_relabel_after_inventory_loss_recovers_by_republishing_original_labels(t
     assert load_inventory(progress)[str(path)].source_rev == rev_old, "inventory rebuilt"
     live_2 = fake.aliases[ALIAS]
     assert _revisions_in(fake, live_2) == {rev_old}
+    with pytest.raises(RuntimeError, match="unapproved revision"):
+        _run_main(monkeypatch, corpus, progress, "--retire-doc", f"{DOC_A}@ibm|zos|9|{'f' * 64}")
 
     assert _run_main(monkeypatch, corpus, progress, *relabel) == 0
     live_3 = fake.aliases[ALIAS]
@@ -2245,11 +2295,10 @@ def test_relabel_after_inventory_loss_recovers_by_republishing_original_labels(t
 
 def _lost_inventory_relabel(tmp_path, monkeypatch, fake):
     """Publish DOC_A under version 2.5, lose the progress file, then relabel to
-    3.0: the refused build is abandoned. Returns (corpus, progress, path,
+    3.0, which is refused before a build. Returns (corpus, progress, path,
     relabel args, live, old revision)."""
     from rosetta.ingest import run_ingest
     from rosetta.ingest.inventory import load_inventory
-    from rosetta.ingest.publish import publish_state_path
 
     _publish_env(monkeypatch)
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
@@ -2263,9 +2312,8 @@ def _lost_inventory_relabel(tmp_path, monkeypatch, fake):
     rev_old = load_inventory(progress)[str(path)].source_rev
     progress.unlink()  # the inventory is lost
     relabel = (*labels, "--version", "3.0")
-    with pytest.raises(RuntimeError, match="unmarked residue"):
+    with pytest.raises(RuntimeError, match="^refused_before_embedding: "):
         _run_main(monkeypatch, corpus, progress, *relabel)
-    publish_state_path(progress, ALIAS).unlink()  # abandon the refused build
     return corpus, progress, path, relabel, live, rev_old
 
 
@@ -2279,7 +2327,7 @@ def test_authorize_from_catalog_retires_a_published_revision_after_inventory_los
         tmp_path, monkeypatch, fake
     )
     retire = ("--retire-doc", f"{DOC_A}@{rev_old}")
-    with pytest.raises(RuntimeError, match="unapproved revision"):
+    with pytest.raises(RuntimeError, match="no approved history"):
         _run_main(monkeypatch, corpus, progress, *relabel, *retire)
     assert fake.aliases[ALIAS] == live_1, "without the flag the inventory is the only authority"
 
@@ -2610,6 +2658,7 @@ def test_a_build_refused_under_latest_only_lineage_recovers_by_abandoning_it(tmp
         with monkeypatch.context() as m2:
             m2.setattr(run_ingest, "embed_batch", failing_embed)
             assert _run_main(monkeypatch, corpus, progress) == 1
+        _end_checks_only(m)  # as that release was
         with pytest.raises(RuntimeError, match="unmarked residue"):
             _run_main(monkeypatch, corpus, progress)
     with pytest.raises(RuntimeError, match="unmarked residue"):
@@ -7712,12 +7761,12 @@ def test_a_removed_text_document_needs_the_retirement_path_and_leaves_the_pdf_al
     rev_1 = load_inventory(progress)[str(path)].source_rev
 
     path.unlink()
-    with pytest.raises(RuntimeError, match="unmarked residue"):
+    with pytest.raises(RuntimeError, match="^refused_before_embedding: "):
         _run_main(monkeypatch, corpus, progress)
     assert fake.aliases[ALIAS] == gen1 and _live_doc_ids(fake) == {DOC_A, TEXT_DOC}
 
-    # Documented path through: abandon the refused build, retire explicitly.
-    publish_state_path(progress, ALIAS).unlink()
+    # Documented path through: retire explicitly; the refusal left no build to abandon.
+    assert not publish_state_path(progress, ALIAS).exists()
     capsys.readouterr()
     flag = TEXT_DOC if retired == "whole" else f"{TEXT_DOC}@{rev_1}"
     assert _run_main(monkeypatch, corpus, progress, "--retire-doc", flag) == 0
@@ -7913,11 +7962,11 @@ def test_two_text_documents_claiming_one_id_follow_the_revision_rules(tmp_path, 
     assert len(fake.alias_target_points(ALIAS)) == len({p.id for p in fake.alias_target_points(ALIAS)})
 
 
-def test_which_text_files_join_a_pdf_corpus_is_the_operators_setting(tmp_path, monkeypatch):
+def test_which_text_files_join_a_pdf_corpus_is_the_operators_setting(tmp_path, monkeypatch, capsys):
     """Off: a PDF corpus with text files beside it runs as a PDF corpus. The default takes
-    Markdown only, and a Markdown file whose name cannot be a document id is that file's
-    error: the run fails and the live generation stays; the operator moves or renames the
-    file and abandons the refused build, as after any file's error. A note whose name can
+    Markdown only, and a Markdown file whose name cannot be a document id refuses the run
+    before it embeds or writes: the live generation stays, and the operator moves or renames
+    the file, with no build to abandon. A note whose name can
     be a document id is not refused: it is published and citable like any document."""
     from rosetta.ingest.inventory import load_inventory
     from rosetta.ingest.publish import publish_state_path
@@ -7936,16 +7985,14 @@ def test_which_text_files_join_a_pdf_corpus_is_the_operators_setting(tmp_path, m
     pdf_points = _doc_points(fake, gen1, DOC_A)
 
     monkeypatch.delenv("INGEST_TEXT_MD_ENABLED")
-    assert _run_main(monkeypatch, corpus, progress) != 0
+    volume = _work_volume(progress)
+    [line] = _early_refusal(monkeypatch, capsys, corpus, progress)  # plain text is not walked by default
+    assert (line["path"], line["error_type"]) == (str(stray), "TextDocIdRefused")
+    assert line["error"].startswith("text_doc_id_refused: ") and "STRAY-BODY-TOKEN" not in json.dumps(line)
     assert fake.aliases[ALIAS] == gen1 and _live_doc_ids(fake) == {DOC_A}
-    records = load_inventory(progress)
-    assert sorted(Path(p).name for p in records) == ["README.md", "doc_a.pdf"], "plain text is not walked by default"
-    refused = records[str(stray)]
-    assert (refused.status, refused.error_type) == ("error", "TextDocIdRefused")
-    assert "STRAY-BODY-TOKEN" not in progress.read_text(encoding="utf-8")
+    assert _work_volume(progress) == volume and not publish_state_path(progress, ALIAS).exists()
 
     stray.unlink()
-    publish_state_path(progress, ALIAS).unlink()  # abandon the refused build
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert fake.aliases[ALIAS] == gen1, "the corpus is the published one again"
     _text_doc(corpus, TEXT_DOC, _TEXT_LINES_1)
@@ -8533,35 +8580,130 @@ def test_a_rebuild_over_other_extraction_rules_writes_only_its_own_points(tmp_pa
 
 
 @pytest.mark.parametrize("case", ["in_one_run", "after_a_run_stopped_with_the_staging_empty",
-                                  "its_marker_bound_to_another_generation", "retired"])
+                                  "its_marker_bound_to_another_generation", "moved_to_another_folder", "retired"])
 def test_a_rebuild_over_other_rules_publishes_without_a_served_document_only_when_it_is_retired(
-        tmp_path, monkeypatch, case):
-    """Live serves two documents and the corpus holds one: the rebuild refuses, run after run,
-    also when an earlier attempt died with its staging still empty and when live's marker of
-    the missing document names another generation, and live keeps serving both. With the
-    missing document retired the rebuild publishes without it."""
+        tmp_path, monkeypatch, capsys, case):
+    """Live serves two documents and the corpus holds one, or holds the other in a folder that
+    gives it other labels: the rebuild refuses before it embeds or writes, run after run, also
+    when an earlier attempt died with its staging still empty and when live's marker of the
+    missing document names another generation, and live keeps serving both. The check at the end
+    refuses the same runs. With the missing document retired the rebuild publishes without it,
+    and with the moved one's old entry retired it publishes the moved one."""
+    from rosetta.ingest.publish import publish_state_path
+
     fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
     if case == "its_marker_bound_to_another_generation":
         for marker in fake.collections[f"{gen_a}__completions"]:
             if (marker.payload or {}).get("doc_id") == DOC_B:
                 marker.payload["target_collection"] = f"{ALIAS}__gen_earlier"
     served = repr(fake.collections[gen_a])
-    (corpus / "doc_b.pdf").unlink()
+    if case == "moved_to_another_folder":
+        moved = corpus / "ibm" / "zos" / "3.0" / "doc_b.pdf"
+        moved.parent.mkdir(parents=True)
+        (corpus / "doc_b.pdf").rename(moved)
+    else:
+        (corpus / "doc_b.pdf").unlink()
     if case == "retired":
         assert _run_main(monkeypatch, corpus, progress, "--reingest", "--retire-doc", DOC_B) == 0
         assert fake.aliases[ALIAS] != gen_a and _live_doc_ids(fake) == {DOC_A}
         return
     if case == "after_a_run_stopped_with_the_staging_empty":
         with monkeypatch.context() as patched:
+            _end_checks_only(patched)
             _crash_in_copy(patched, fake, kind="data", keep="none")
             with pytest.raises(KeyboardInterrupt):
                 _run_main(monkeypatch, corpus, progress, "--reingest")
-    for _ in range(2):
-        with pytest.raises(RuntimeError, match=r"1 completion marker\(s\) remain under another contract") as refused:
-            _run_main(monkeypatch, corpus, progress, "--reingest")
-        del refused
-        gc.collect()
-        assert fake.aliases[ALIAS] == gen_a and repr(fake.collections[gen_a]) == served
+    store, volume = _store_state(fake), _work_volume(progress)
+    [line] = _early_refusal(monkeypatch, capsys, corpus, progress, "--reingest")
+    assert _store_state(fake) == store and _work_volume(progress) == volume
+    if case == "moved_to_another_folder":
+        assert (line["reason"], line["path"]) == ("other_labels", str(moved))
+        named = line["do"].partition("INGEST_RETIRE_DOCS=")[2]
+        assert _run_main(monkeypatch, corpus, progress, "--reingest", "--retire-doc", named) == 0
+        assert _live_doc_ids(fake) == {DOC_A, DOC_B}
+        assert {p.payload["version"] for p in fake.alias_target_points(ALIAS)
+                if p.payload["doc_id"] == DOC_B} == {"3.0"}
+        return
+    assert (line["reason"], line["doc_id"]) == ("not_in_folder", DOC_B)
+    with monkeypatch.context() as patched:
+        _end_checks_only(patched)
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match=r"1 completion marker\(s\) remain under another contract") as refused:
+                _run_main(patched, corpus, progress, "--reingest")
+            del refused
+            gc.collect()
+            assert fake.aliases[ALIAS] == gen_a and repr(fake.collections[gen_a]) == served
+    # Resumed, with the first document already replaced in the staging: still said at the start.
+    assert publish_state_path(progress, ALIAS).exists()
+    [line] = _early_refusal(monkeypatch, capsys, corpus, progress, "--reingest")
+    assert (line["reason"], line["doc_id"]) == ("not_in_folder", DOC_B)
+
+
+def test_a_run_that_could_never_be_published_names_every_reason_at_once(tmp_path, monkeypatch, capsys):
+    """One refused run is enough to correct all: a served document that is gone, a file that
+    does not open, one over a bound and a peer list too short for the replicas are each named,
+    nothing is written, and once they are corrected the same command publishes."""
+    from rosetta.ingest.publish import publish_state_path
+
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    served = (corpus / "doc_b.pdf").read_bytes()
+    (corpus / "doc_b.pdf").unlink()
+    (corpus / "broken.pdf").write_bytes(b"%PDF-1.4 not a document")
+    large = _build_doc_with_id(corpus, "doc_c", DOC_C)
+    monkeypatch.setenv("INGEST_MAX_DOC_PAGES", "1")
+    policy = {"QDRANT_SHARD_NUMBER": "6", "QDRANT_REPLICATION_FACTOR": "3", "QDRANT_WRITE_CONSISTENCY_FACTOR": "2",
+              "QDRANT_PEER_URLS": "http://q0:6333,http://q1:6333"}
+    for key, value in policy.items():
+        monkeypatch.setenv(key, value)
+    store, volume = _store_state(fake), _work_volume(progress)
+    lines = _early_refusal(monkeypatch, capsys, corpus, progress)
+    assert [(line["reason"], line.get("path") or line.get("doc_id"), line.get("error_type")) for line in lines] == [
+        ("settings", None, None),
+        ("file_refused", str(corpus / "broken.pdf"), "FileDataError"),
+        ("file_refused", str(large), "DocumentTooLarge"),
+        ("not_in_folder", DOC_B, None),
+    ]
+    assert lines[0]["error"] == "QDRANT_PEER_URLS names 2 peer(s) and replication_factor is 3"
+    assert lines[2]["error"].startswith("document exceeds ingest bound: pages ")
+    assert _store_state(fake) == store and _work_volume(progress) == volume
+    assert not publish_state_path(progress, ALIAS).exists()
+
+    for key in (*policy, "INGEST_MAX_DOC_PAGES"):
+        monkeypatch.delenv(key)
+    (corpus / "broken.pdf").unlink()
+    (corpus / "doc_b.pdf").write_bytes(served)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, DOC_B, DOC_C}
+
+
+def test_a_resumed_build_is_judged_by_what_its_staging_still_holds(tmp_path, monkeypatch):
+    """A path took over another path's old bytes and then changed: the first attempt deletes
+    that revision from the staging and dies. The records name it under both paths then, so no
+    lineage covers it any more, but the staging does not hold it: the resumed run is not
+    refused and publishes."""
+    from scripts.make_synthetic_pdf import build as make_pdf
+
+    from rosetta.ingest import run_ingest
+
+    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
+    first = corpus / "doc_a.pdf"
+    make_pdf(first, doc_id=DOC_A, title="First Edition")
+    old_bytes = first.read_bytes()
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    second = corpus / "doc_z.pdf"
+    second.write_bytes(old_bytes)
+    make_pdf(first, doc_id=DOC_B, title="Second Edition")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, DOC_B}
+
+    make_pdf(second, doc_id=DOC_A, title="Third Edition")
+    with monkeypatch.context() as patched:
+        _crash_before(patched, run_ingest, "verify_staging_distribution")
+        with pytest.raises(KeyboardInterrupt):
+            _run_main(patched, corpus, progress)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert _live_doc_ids(fake) == {DOC_A, DOC_B}
+    assert "First Edition" not in {p.payload["title"] for p in fake.alias_target_points(ALIAS)}
 
 
 @pytest.mark.parametrize(("damage", "reason", "refusal"), [
@@ -9446,6 +9588,14 @@ def test_every_publish_logs_each_stage_and_a_summary_that_adds_up(tmp_path, monk
     assert seen["rerun"][0]["seal_verify"]["points"] == len(staged)
 
 
+def _blank_pdf(path: Path) -> None:
+    import pymupdf
+
+    with pymupdf.open() as pdf:
+        pdf.new_page()
+        pdf.save(path)
+
+
 @pytest.mark.parametrize("failure", ["raised", "document"])
 def test_a_failed_publish_still_logs_its_summary(tmp_path, monkeypatch, capsys, failure):
     """A run that raises names the stage it failed in, by name only (never the exception's
@@ -9460,7 +9610,7 @@ def test_a_failed_publish_still_logs_its_summary(tmp_path, monkeypatch, capsys, 
     else:
         fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
         _build_doc_with_id(corpus, "doc_a", DOC_A)
-        (corpus / "broken.pdf").write_bytes(b"%PDF-1.4 not a document")
+        _blank_pdf(corpus / "blank.pdf")  # only its parse shows that it holds no text
         capsys.readouterr()
         assert _run_main(monkeypatch, corpus, progress) == 1
     err = capsys.readouterr().err

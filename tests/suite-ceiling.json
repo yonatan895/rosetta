@@ -5,13 +5,13 @@
     "airgap": {"cases": 2320, "bytes": 1480436},
     "answer": {"cases": 5347, "bytes": 2721503},
     "ci": {"cases": 1151, "bytes": 1158630},
-    "corpus": {"cases": 2823, "bytes": 1990303},
+    "corpus": {"cases": 2826, "bytes": 1998787},
     "deploy": {"cases": 3320, "bytes": 1312563},
     "devkit": {"cases": 1149, "bytes": 1465379},
     "eval": {"cases": 1819, "bytes": 1215681},
     "gap": {"cases": 450, "bytes": 393012},
     "shared": {"cases": 0, "bytes": 39420},
-    "specs": {"cases": 245, "bytes": 333876},
+    "specs": {"cases": 245, "bytes": 334361},
     "tools": {"cases": 2695, "bytes": 1332065}
   }
 }

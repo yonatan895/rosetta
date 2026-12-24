@@ -2644,9 +2644,8 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   points the build cannot account for without a copy (no rules version, no revision, or
   no completion marker): the build then copies A first, as earlier releases did, and
   refuses or proceeds as they did. A document A serves that is missing from the corpus
-  and not retired still stops the build before the switch
-  (`representation migration incomplete: N completion marker(s) remain under another
-  contract`). How long the build takes at site scale is unmeasured. There is no key: the
+  and not retired stops the run before it embeds or writes anything
+  ([refused before embedding](#refused-before-embedding)). How long the build takes at site scale is unmeasured. There is no key: the
   earlier release is the only way back to the copying build. A release from before this one
   never resumes this build: until B's generation is sealed, that release's ingest stops with
   `unrecognized publish state`, with or without `INGEST_REINGEST`, and changes nothing. Its
@@ -3374,7 +3373,10 @@ same time, move its file out and set `INGEST_RETIRE_DOCS` in the same run.
   Then do Path 1 steps 4 to 6.
 - **The new generation never holds the retired text.** Path 5 needs one more
   generation after it, not two.
-- **A file missing and not retired** refuses at the end of the rebuild with
+- **A file missing, moved or relabelled and not retired** refuses before the rebuild embeds or
+  writes anything ([refused before embedding](#refused-before-embedding)): correct it and run
+  again. The check at the end stays, and a build that an earlier release left refused by it is
+  still recorded: it refuses with
   `representation migration incomplete: 1 completion marker(s) remain under another
   contract (e.g. <doc id>@<revision>)`, not with `unmarked residue`. Search keeps
   serving the old generation. The refused staging holds only the documents the run
@@ -3409,6 +3411,7 @@ message. Search keeps serving the same build.
 
 | Last log line contains | Meaning | Do |
 |---|---|---|
+| `refused_before_embedding: this run could not be published, so nothing was embedded or written: ...` | The run could already tell at its start that its end would refuse | [Refused before embedding](#refused-before-embedding) |
 | `unmarked residue detected ... refusing cutover without an explicit approved removal ... alias untouched` | A published document is missing from the folder and no retirement names it | Recover (below), then either put the file back or retire it |
 | `publish state records staging '...' for different retirements` or `for different inputs` | An earlier refused run is recorded, and this run's inputs differ | Recover (below) |
 | `--retire-doc '<doc>' has no approved history` | Unknown id, already retired, or the key was left set | Check the id with Check S; clear the key |
@@ -3430,6 +3433,31 @@ the same ingest again with the state file in place: it logs
 goes on; the value leaves the state file at the end of `index_build`. Until then an
 earlier release refuses the state file with `unrecognized publish state`; a held
 candidate is past its index build and does not block it.
+
+<a id="refused-before-embedding"></a>
+**Refused before embedding.** Before its first embedding request and before its first write the
+ingest looks for what would make its end refuse. It then stops with `refused_before_embedding`.
+Search keeps serving the same build. The Job log holds one `"action":"refused_before_embedding"`
+line per reason, above the last line; read them with `$KC -n "$NS" logs job/ingest`. Each names the
+document or file, and `do` says what to change. Correct all of them, then run the same ingest again.
+
+| `reason` | Meaning | Do |
+|---|---|---|
+| `not_in_folder` | A served document (`doc_id`, `source_rev`, and `stored_from` where the inventory knows the file) has no file with its bytes in the folder | Put the file back, or retire the document in this run with the `INGEST_RETIRE_DOCS` value the line gives |
+| `other_labels` | The file is in the folder (`path`), but now reads as another revision (`source_rev_now`): it was moved to a folder that gives it another vendor, product or version, or these labels were changed | Move it back or give the old labels. To keep the new place, retire the stored revision in this run with the value the line gives: the run stores the document under its new labels |
+| `file_refused` | A file cannot be opened, has a name that cannot be a document id, or is over a bound (`error_type`, `error`) | Correct or replace the file, change the bound, or take the file out of the folder |
+| `settings` | The collection distribution values do not fit together or name too few peers | [Collection policy](deploy.md#collection-policy) |
+
+A value of `INGEST_RETIRE_DOCS` holds one entry per document, separated by commas: with several lines,
+join their entries. Where `do` also names `INGEST_AUTHORIZE_FROM_CATALOG=true`, the inventory does not
+know the revision and the run needs both keys. Clear both after the run.
+
+When `do` ends with `An unfinished build is recorded: abandon it first`, an earlier run had begun a
+build: remove it as described next. For a rules-change rebuild that is run again with a retirement,
+also delete the unfinished generation and its `__completions` companion by hand (Path 5 step 6).
+
+A run that passes can still be refused at its end, for what only the build shows: a document without
+text, a bound on passages, a copy of a shard that is not active.
 
 **Recover after a refused run.** Remove the recorded build: delete
 `job/ingest` (once it is Failed), start a pod that mounts the `ingest-work` claim, delete

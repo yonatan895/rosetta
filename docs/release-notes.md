@@ -3930,3 +3930,21 @@ Nothing is removed from the extension surface.
   OpenObserve, after the agent.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 An ingest that cannot be published stops before it embeds
+
+- An ingest now looks at its start for what would make its end refuse: a served document whose file is gone, was
+  moved to a folder that gives it other labels, or was relabelled; a file that cannot be opened, has a name that cannot be a document id or is
+  over a bound on bytes, pages or line length; and collection distribution values that do not fit. It stops with
+  `refused_before_embedding` before the first embedding request and before it writes anything. Until now a rebuild
+  said so only after it had embedded the whole corpus.
+- The Job log names every document, file and setting, each with what to do
+  ([steps](install_and_ops.md#refused-before-embedding)). There is no build to abandon after such a refusal, unless an
+  earlier run left one.
+- One file that cannot be opened used to be recorded as that file's error while the other documents were embedded, and
+  the run then ended unpublished. It now stops the run first.
+- The checks at the end stay. If your monitoring searches for `unmarked residue` or `representation migration
+  incomplete`, add `refused_before_embedding`.
+- There is no key, and nothing stored changes: no new ingest is needed.
+
+Nothing is removed from the extension surface.

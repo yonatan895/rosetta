@@ -305,12 +305,17 @@ def test_an_empty_revision_then_a_fixed_file_conforms_and_recovers(world):
     assert world.c.converged() and world.serving() == {2}
 
 
-def test_a_lost_progress_file_conforms(world):
+def test_a_lost_progress_file_conforms(world, monkeypatch):
+    from rosetta.ingest import run_ingest
+
     world.edit(1)
     assert world.run() == 0
     world.progress.unlink()
     world.c.environment("operator loses the progress file")
     world.edit(2)
+    # This run is refused before its first step, so it is no run of the model
+    # (tests/test_ingest_publish.py); the refusal modelled is the one at the end.
+    monkeypatch.setattr(run_ingest, "_refuse_before_embedding", lambda *a, **k: None)
     # Without lineage the refresh keeps the committed revision 1 beside 2
     # (it never overwrites a committed sibling): refused, and the model agrees
     # no ordinary run recovers (its lost-ledger configuration skips the goal:
@@ -477,11 +482,13 @@ def test_a_run_that_does_not_record_the_document_does_not_conform(world, monkeyp
 
 def test_a_gate_without_its_residue_guards_does_not_conform(world, monkeypatch):
     # Two guards refuse unmarked points at the cutover: the residue audit of
-    # the coverage gate and the source catalog's revision-to-marker match.
+    # the coverage gate and the source catalog's revision-to-marker match. (A third
+    # refuses this run before it embeds; the two are the proof at the end.)
     # The residue: a lineage-less refresh after a lost progress file keeps the
     # committed revision 1 beside 2.
-    from rosetta.ingest import catalog, publish
+    from rosetta.ingest import catalog, publish, run_ingest
 
+    monkeypatch.setattr(run_ingest, "_refuse_before_embedding", lambda *a, **k: None)
     world.edit(1)
     assert world.run() == 0
     world.progress.unlink()

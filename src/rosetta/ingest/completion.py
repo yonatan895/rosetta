@@ -934,7 +934,7 @@ def stale_completion_markers(
     from, `rules_v` this run's extraction rules: a staging started without live's points
     (publish.RebuildCopy) holds none for a document the run neither walked nor retired, so a
     marker bound to `ancestor` under other rules also counts while `ancestor` holds a point of
-    its revision that the build did not write here (`_ancestor_holds_unwritten`)."""
+    its revision that the build did not write here (`ancestor_holds_unwritten`)."""
     if snapshot is not None:
         if not snapshot.completions.control_exists:
             return 0, []
@@ -967,13 +967,13 @@ def stale_completion_markers(
             has_points = (
                 snapshot.has_stored_points(str(doc_id), str(source_rev))
                 if snapshot is not None
-                else _revision_has_points(client, settings, str(doc_id), str(source_rev))
+                else revision_has_points(client, settings, str(doc_id), str(source_rev))
             )
             if not has_points and not (
                 ancestor is not None
                 and payload.get("target_collection") == ancestor
                 and payload.get("rules_v") != rules_v
-                and _ancestor_holds_unwritten(client, settings, ancestor, str(doc_id), str(source_rev))
+                and ancestor_holds_unwritten(client, settings, ancestor, str(doc_id), str(source_rev))
             ):
                 continue
         count += 1
@@ -982,7 +982,7 @@ def stale_completion_markers(
     return count, labels
 
 
-def _revision_has_points(
+def revision_has_points(
     client: QdrantReader, settings: Settings, doc_id: str, source_rev: str
 ) -> bool:
     points, _ = client.scroll(
@@ -994,7 +994,7 @@ def _revision_has_points(
     return bool(points)
 
 
-def _ancestor_holds_unwritten(
+def ancestor_holds_unwritten(
     client: QdrantReader, settings: Settings, ancestor: str, doc_id: str, source_rev: str
 ) -> bool:
     """Whether `ancestor` holds a point of the revision under an id this collection does not
