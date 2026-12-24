@@ -1478,7 +1478,7 @@ arms run when `SITE_EVAL_ARMS=default` (**Arms**, below; `DEFAULT_ARMS` in
   from two identities are never pooled.
 - **Arms** (`SITE_EVAL_ARMS`, [deploy](deploy.md#scheduled-site-evaluation)): one or more
   operator keys from the allow-list in `eval/site_arms.py` (depth, chunks per manual and per page,
-  selection, its candidate count, its identifier key, its need list and its call bound, the excerpt numbers, neighbour expansion, the near passages, the reading window and its sizes,
+  selection, its candidate count, its excerpt length, its identifier key, its need list and its call bound, the excerpt numbers, neighbour expansion, the near passages, the reading window and its sizes,
   whole reading, reasoning effort, thinking reserve, rerank, its depth and its identifier key, research mode, its limits and its
   selection; never tool research, z/OS reads, feedback or any integration), run one per
   comparison in list order. An arm with a comparison closed under the current identity
@@ -2020,8 +2020,7 @@ with the mode off: the module switches the mode on for its own process only.
   calls run at temperature 0, so repeats are only weakly independent. `manual_citations` and
   `within_bounds` hold whatever a model writes (the agent drops a citation outside the hits
   and enforces the ceilings): they guard the agent, not the model. Not part
-  of this command: D8's paced-stream check (a stream with keepalives outlives the router's
-  idle limit), D9's cross-source join class (it needs a second live source) and its trap
+  of this command: D8's paced-stream check ([long answer check](deploy.md#long-answer-check)), D9's cross-source join class (it needs a second live source) and its trap
   class beyond `not_needed`, and the report paired against deterministic-only answers.
 - **The calibration run.** On a development namespace that runs the site's model, the same
   command with `--calibration`, `--repeats` up to 20 (`--rows` for a subset, through the module); the per-row

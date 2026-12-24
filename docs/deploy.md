@@ -12,7 +12,7 @@ reference: this file §7. Design overview: `docs/architecture.md` §3.
 → ingest → smoke — with `set -eu`, so a stage failure stops the run with
 no rollback. When the live generation was built under other extraction rules,
 deploy's `E_RULES_CHANGED` refusal is not a stop: with `INGEST_REINGEST=true`,
-`CORPUS_PVC` and `INGEST_TIMEOUT` unset or at least 86400 the order is validate → load →
+`CORPUS_PVC` and `INGEST_TIMEOUT` unset or at least 86400 deploy says "Not deployed yet, as planned" and the order is validate → load →
 ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)):
 
 - `--skip-load` / `--skip-ingest` skip their stage; `--dry-run` exports
@@ -362,7 +362,7 @@ use this: an `airgap.env` in the workspace works as before.
   `validate.sh` rejects any other value before the pipeline pushes
   images; the diagnostic names the key, never the value. One parser
   (`tunables.parse_strict_bool`, re-exported by `model_config`) serves preflight,
-  `map_values.py` and the paced-check record's lifted deadline range.
+  `map_values.py` and the deadline range that `LONG_ANSWER_CHECK_PASSED` lifts.
 - `validate.sh` and `deploy.sh` need only a namespace-admin identity.
   The validate reachability probe is
   API discovery (`get --raw /api`): an anonymous or invalid identity fails, and
@@ -436,11 +436,11 @@ use this: an `airgap.env` in the workspace works as before.
   `files/openwebui/proxy.nginx.conf`) render at the same value, so the proxy never cuts a
   wait the Route allows; at 600 s or less the proxy config is unchanged. The ceiling is the
   request deadline's own (3600 s): a longer Route only holds a silent connection that no
-  agent deadline ends. Until the paced check is recorded, a tool-research turn keeps its
+  agent deadline ends. Until the [long answer check](#long-answer-check) is recorded, a tool-research turn keeps its
   operation deadline below 300 s whatever the Route allows (ADR-0017 D6's interim rule): with
   `TOOL_RESEARCH_DEADLINE_S` unset, `TOOL_RESEARCH_ENABLED=true` is refused with a
   `REQUEST_DEADLINE_S` of 300 or more; set `TOOL_RESEARCH_DEADLINE_S` (at most 299) to run it
-  beside a longer request deadline. With `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` the interim
+  beside a longer request deadline. With `LONG_ANSWER_CHECK_PASSED=true` the interim
   rule is lifted and the Route is the bound: `TOOL_RESEARCH_DEADLINE_S` takes 1 to 3599, below
   `ROUTE_TIMEOUT_S` (300 s unset), and with it unset a `REQUEST_DEADLINE_S` below the Route
   is accepted with the mode on ([paced lift](agent.md#tool-research-paced-lift)). To raise the chain, set the keys together in one `airgap.env` change and one
@@ -452,7 +452,21 @@ use this: an `airgap.env` in the workspace works as before.
   otherwise ask the platform team), whether a load balancer in front of the router has an
   idle timeout of its own (the platform team), and the annotations the Route carries
   after the deploy (`oc -n <ns> get route rag-openwebui -o jsonpath='{.metadata.annotations}'`).
-  The paced slow-model check over the whole path is what shows a long wait survives them.
+  The long answer check, next, is what shows a long wait survives them.
+- <a id="long-answer-check"></a>**Long answer check: `sh scripts/airgap/long_answer_check.sh`.** An answer of tool research, an
+  investigation included, may take 300 s or more only with `LONG_ANSWER_CHECK_PASSED=true`: the operator's record that this
+  command passed. It opens the connection on which a browser gets its answers (`/ws/socket.io` on `https://OPENWEBUI_HOST`),
+  answers the signs of life that Open WebUI sends at least every 25 s, and passes when one still arrives 30 s after
+  `ROUTE_TIMEOUT_S` (after 330 s when that is unset or below 300).
+  - **When.** After the deploy that set `ROUTE_TIMEOUT_S`, on a machine that reaches Open WebUI the way the users do. A web proxy
+    set in `https_proxy` is not used. Where the machine does not trust the site's CA, export `SSL_CERT_FILE=<CA file>`.
+  - **What it touches.** No sign-in, no question, no model, no cluster login. The path is open before sign-in, as the
+    sign-in page itself needs it; the command sends nothing to it but the replies to the signs of life.
+  - **Verdict.** One line: `PASSED` (exit 0; set the key), `FAILED` with the second at which the connection ended (exit 1;
+    leave the key unset), or `NOT DONE` with the reason (exit 2; nothing is known).
+  - **Not checked:** the way inside the namespace, from the agent to Open WebUI. No site device stands there, and the agent
+    writes a keepalive every 15 s.
+  - The key's first name, `TOOL_RESEARCH_SPLUNK_PACED_CHECK`, still counts while the new one is unset.
 - <a id="agent-shutdown"></a>**Stopping an agent pod.** A pod that is stopped, by a deploy, a
   rollback or a node drain, finishes the answers it is writing. Its `terminationGracePeriodSeconds`
   is the longest turn plus 30 s, so 300 s as shipped. The longest turn is the larger of
@@ -984,8 +998,8 @@ Compatibility and lifecycle decisions:
   (requests 50m/128Mi, limits 500m/512Mi) are not measured yet.
   `ZOS_READ_ENABLED=true` adds one such pod (`rag-mcp-ftp`, 1 replica) to
   the namespace quota, with no surge pod: its Deployment uses `Recreate`.
-  The bundled OpenObserve is one pod with fixed sizes (requests 100m/256Mi, limits 1 CPU/2Gi, no
-  operator key; [ADR-0006](adr/0006-openobserve-traces-metrics-backend.md), G6), also with no surge pod (`Recreate`).
+  The bundled OpenObserve is one pod (requests 100m/256Mi, limits 1 CPU/2Gi; only the memory limit can be
+  set, as `openobserve.memory_limit` in [limits.yaml](#limits-file); [ADR-0006](adr/0006-openobserve-traces-metrics-backend.md), G6), also with no surge pod (`Recreate`).
   The ingest Job adds one pod (`INGEST_*` keys above; defaults requests
   4 CPU/8Gi, limits 16 CPU/32Gi) while `airgap:ingest` runs: corpus
   additions and maintenance runs (re-ingest, retirement), never during the
@@ -4340,15 +4354,14 @@ release value or script output changes, whatever the keys below hold.
   `srchJobsQuota` and disk quota hold every caller's searches together, and dashboards or
   alerts running as that user count too. The gateway starts at most 3 searches at once for the
   agent, or the site's `limits.max_concurrent_total` ([Splunk side](#splunk-gateway-deploy)), whatever this key says; a
-  further one waits for a slot. ADR-0017 D6 offers no Splunk tool before the paced
-  check and an approved operation deadline, and validate, deploy, the chart and the agent's
-  start-up refuse `splunk_search` until both hold: `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` (chart
-  `toolResearch.splunk.pacedCheck`, the operator's record that the paced check passed at the site)
-  and an operation deadline above 300 s. The recorded check lifts D6's interim rule, so the
+  further one waits for a slot. ADR-0017 D6 offers no Splunk tool before the [long
+  answer check](#long-answer-check) and an approved operation deadline, and validate, deploy, the chart and the agent's
+  start-up refuse `splunk_search` until both hold: `LONG_ANSWER_CHECK_PASSED=true` (chart
+  `toolResearch.splunk.pacedCheck`) and an operation deadline above 300 s. The recorded check lifts D6's interim rule, so the
   operation deadline's bound is the Route's ([paced lift](agent.md#tool-research-paced-lift)).
-  To switch the tool on, in order: pass the paced check at the site; set
-  `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true`, `ROUTE_TIMEOUT_S` of 302 or more and
-  `TOOL_RESEARCH_DEADLINE_S` above 300 and below it (the mode's own deadline, so no other
+  To switch the tool on, in order: set `ROUTE_TIMEOUT_S` to 302 or more, deploy, and pass the check; set
+  `LONG_ANSWER_CHECK_PASSED=true` and
+  `TOOL_RESEARCH_DEADLINE_S` above 300 and below the route (the mode's own deadline, so no other
   request's deadline changes), with the keys above, and deploy; run the
   [qualification](eval.md#tool-research-qualification) with the tool; then add
   `splunk_search` to `TOOL_RESEARCH_TOOLS`, validate and deploy. Without the record the keys
@@ -4477,8 +4490,7 @@ release value or script output changes, whatever the keys below hold.
   ([tool-research qualification](eval.md#tool-research-qualification)). Exit 0 is necessary,
   not sufficient. Still owed before the switch: the maintainer's approval of the thresholds
   (until then every receipt says `thresholds` `proposed`, and an exit 0 qualifies nothing);
-  D8's paced-stream check at the site (a stream with keepalives outlives the router's idle
-  limit), recorded with the receipt; and, before the run, the agent container's memory
+  the [long answer check](#long-answer-check) at the site (D8), recorded with the receipt; and, before the run, the agent container's memory
   headroom, because the run loads a second agent app in that container (about 165 MB measured
   in process with a mock model; a container that runs out of memory restarts, serving
   included). The run calls the site's model about 20 times per pass on the pod's own gateway
@@ -4498,7 +4510,7 @@ release value or script output changes, whatever the keys below hold.
   refusal shows the seconds in effect. With `TOOL_RESEARCH_DEADLINE_S` set, the sum must stay
   strictly below that deadline instead, and the refusal names that key. A sum that reaches
   the highest deadline that can be set (299 s, or one second below `ROUTE_TIMEOUT_S` with
-  `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true`) fits under none, so its refusal names the two keys
+  `LONG_ANSWER_CHECK_PASSED=true`) fits under none, so its refusal names the two keys
   of the sum and advises no deadline. With `TOOL_RESEARCH_DEADLINE_S` set and `REQUEST_DEADLINE_S=0`
   (no request deadline), the refusal asks for a request deadline above 0; when
   `TOOL_RESEARCH_DEADLINE_S` is itself at or below the sum, the next run refuses again and
@@ -4779,13 +4791,13 @@ remove the line and re-run `airgap:deploy`.
 <a id="investigation"></a>
 **An investigation of one problem.** Off by default. One optional `airgap.env` key, a measured
 [site tunable](#site-tunables) of the agent: `INVESTIGATION_READS` (0 to 30, 0 is off): the most reads of one round.
-It needs tool research with a z/OS, Splunk or GitLab tool; without one the key does nothing. With it above 0, a
+It needs tool research with a z/OS, Splunk or GitLab tool; without one the key does nothing, and validate says so in a notice. With it above 0, a
 person at the [answer level](#owui-answer-levels) High starts a message with the word investigate (at Low and Medium the status above the answer says that an investigation needs High). The answer then shows a log of the possible causes and of every read
 as it happens, and ends with a report whose lines come from those reads. `more` starts the next round, and `more: look at the volume` steers it
 ([how it works](agent.md#investigation)).
 
 - **Time.** A round runs until `TOOL_RESEARCH_DEADLINE_S` less `TOOL_RESEARCH_ANSWER_RESERVE_S`. At the defaults that is
-  short: raise the deadline, for example to 900, below `ROUTE_TIMEOUT_S`. A round holds its place among the requests for all that time.
+  short: raise the deadline, for example to 900, below `ROUTE_TIMEOUT_S`; from 300 on it needs the [long answer check](#long-answer-check). A round holds its place among the requests for all that time.
 - **Load.** One read at a time, at most 20 of them z/OS reads. A Splunk search of a round leaves one place of the gateway free;
   with a total of one place it gets none. A round makes up to 20 model calls, each with the texts of the last step.
 - **To test it,** set 10, deploy, and ask about a past problem whose cause is known: check the cause, that each line of the report stands
@@ -7054,7 +7066,7 @@ a value outside its range with a fixed message that does not show the value. Cha
 | `SITE_EVAL_ROWS` | int 48..400 | 200 | rows per comparison; a change closes the open comparison |
 | `SITE_EVAL_CONCURRENCY` | int 1..4 | 1 | answers in flight at once, never more than the stop allows; question generation stays one call at a time; above `REQUEST_MAX_CONCURRENT` (when that is set) validate refuses it |
 | `SITE_EVAL_STOP_AFTER_FAILURES` | int 1..10 | 3 | failed calls in a row (generator calls and answers, every step) that end the night as `endpoint_pressure`; no more are started |
-| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); an arm may set depth, chunks per manual and per page, selection, `ANSWER_SELECT_CANDIDATES`, `ANSWER_SELECT_IDENTIFIERS_ENABLED`, `ANSWER_SELECT_BY_NEED_ENABLED` and `ANSWER_SELECT_TIMEOUT_S` (whole seconds), neighbour expansion, the reading window (`ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET`), `READ_WHOLE_ENABLED`, the efforts and thinking reserves, rerank, `RERANK_CANDIDATES`, `RERANK_IDENTIFIERS_ENABLED`, `RETRIEVE_IDENTIFIER_FILL_ENABLED`, `RETRIEVE_HEADING_ENTRIES_ENABLED`, research mode, its limits and `RESEARCH_SELECT_ENABLED` (the list is `ARM_KEYS`; what shows each in the rows, and when an arm closes as not applicable: [eval](eval.md#scheduled-evaluation-at-a-site)); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/rosetta/eval/site_arms.py`), so it cannot act as shell text when `airgap.env` is sourced, bare or quoted: it sets this key and nothing else. `airgap.env` is still a shell file the operator owns: a space followed by another `KEY=value` on the arms line itself (a second assignment typed after the value) is an assignment of its own, as on any line of a shell file, and a broken line elsewhere in it (an unclosed quote, `eval`) is outside what any one key can guard. Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/rosetta/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL` (the reranker's URL, model and key may be set while serving keeps `RERANK_ENABLED` off: [rerank depth arms](eval.md#rerank-depth-arms)), a research-mode key (a limit, or `RESEARCH_SELECT_ENABLED`, which acts on research turns only) while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
+| `SITE_EVAL_ARMS` | arm list, at most 12 arms of 1..4 `KEY:value`; `default`; `none` | unset: no arm (as `none`) | arms compared with the serving configuration, one per comparison, in order: `+` between the `KEY:value` pairs of one arm, `,` between arms (`SITE_EVAL_ARMS=ANSWER_HIT_LIMIT:32,ANSWER_SELECT_ENABLED:false`); an arm may set depth, chunks per manual and per page, selection, `ANSWER_SELECT_CANDIDATES`, `ANSWER_SELECT_IDENTIFIERS_ENABLED`, `ANSWER_SELECT_BY_NEED_ENABLED`, `ANSWER_SELECT_EXCERPT_CHARS` and `ANSWER_SELECT_TIMEOUT_S` (whole seconds), `ANSWER_EXCERPT_NUMBERS_ENABLED`, neighbour expansion, `ANSWER_NEAR_TOKENS`, the reading window (`ANSWER_WINDOW_ENABLED`, `_PER_SIDE`, `_HITS`, `_BUDGET`), `READ_WHOLE_ENABLED`, the efforts and thinking reserves, rerank, `RERANK_CANDIDATES`, `RERANK_IDENTIFIERS_ENABLED`, `RETRIEVE_IDENTIFIER_FILL_ENABLED`, `RETRIEVE_HEADING_ENTRIES_ENABLED`, research mode, its limits and `RESEARCH_SELECT_ENABLED` (the list is `ARM_KEYS`; what shows each in the rows, and when an arm closes as not applicable: [eval](eval.md#scheduled-evaluation-at-a-site)); `default` for the release list (proposed, pending the maintainer); `none` for no arm. The value is letters, digits and `_ : + ,` only (`PATTERN` in `src/rosetta/eval/site_arms.py`), so it needs no quotes. Write it without a blank: `airgap.env` is data and nothing in it is run ([settings file](#settings-file)). Validate and deploy refuse before anything is rendered (`scripts/airgap/site_eval_arms.py`, the first step of the shared preflight render; `airgap:config check` reports the same), naming the arm by position and never the value: the grammar (the old `KEY=value;…` form included), a key that is not an operator key or not on the allow-list (`src/rosetta/eval/site_arms.py`), a value outside its key's range, a value equal to the serving one, `RERANK_ENABLED=true` without `RERANK_BASE_URL` (the reranker's URL, model and key may be set while serving keeps `RERANK_ENABLED` off: [rerank depth arms](eval.md#rerank-depth-arms)), a research-mode key (a limit, or `RESEARCH_SELECT_ENABLED`, which acts on research turns only) while research mode stays off, research mode on without `REQUEST_DEADLINE_S` above 0, an effort `LLM_REASONING_EFFORTS` does not list. The value reaches the CronJob as typed: the night reads a padded integer or pairs in any order as the same arm, with the same ledger name, so a canonical rewrite would protect nothing that refusal before the render does not. Ingest and generations neither check it nor carry it in their values: neither renders the CronJob, and a step that does not use a key does not fail on it. Nothing is ever applied |
 
 **The pod.** One CronJob (`concurrencyPolicy: Forbid`) whose Job runs
 `python -m rosetta.eval.site_night --root /lab` in the agent image, container

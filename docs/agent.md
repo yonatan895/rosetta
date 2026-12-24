@@ -1862,7 +1862,7 @@ immediate 503 (row in `docs/eval.md` section 10).
   recorded paced check: [paced lift](#tool-research-paced-lift)).
   Owner: `app._RequestSpan.rebound`. Operator key `TOOL_RESEARCH_DEADLINE_S`, a
   [site tunable](deploy.md#site-tunables) from 1 to 299, 1 to 3599 with
-  `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` (unset keeps the request deadline).
+  `LONG_ANSWER_CHECK_PASSED=true` (unset keeps the request deadline).
 - **Embed-input bound** (`embed_max_input_chars` > 0, characters of the exact
   dense text): the query path checks prefix + query before any model call;
   `VllmEmbedder.dense` re-checks every remote batch, so ingest batches,
@@ -2017,7 +2017,7 @@ readers:
 | `investigation_reads` | 0, off (0..30) | [An investigation](#investigation), ADR-0017 as amended 2026-12-24: the most reads of one round, which a tool-research message starting with the word investigate asks for. Without a z/OS, Splunk or GitLab tool in `tool_research_tools` it does nothing |
 | `tool_research_site_map` | empty | [tool-directed research](#tool-directed-research), ADR-0017 as amended 2026-12-23 (S25 to S30): the site map as one line of JSON, which the chart fills from the file `SITE_MAP_FILE` names ([deploy](deploy.md#site-map)) while guidance is on. A value `site_map.load` refuses stops the start. Never logged |
 | `tool_research_follow_enabled` | `false` | [A member with the members it uses](#members-together), ADR-0017 as amended 2026-12-24: one `dataset_read` of a question may ask for the member together with the members it uses. Without `dataset_read` in the turn's catalogue it does nothing. Operator key `TOOL_RESEARCH_FOLLOW_ENABLED`, a measured [site tunable](deploy.md#tool-research-follow) |
-| `tool_research_splunk_url` / `tool_research_splunk_secret` / `tool_research_max_splunk_calls` / `tool_research_max_splunk_templates` / `tool_research_splunk_timeout_s` / `tool_research_splunk_paced_check` | unset / unset / 2 (1..4) / 12 (1..200) / 60.0 (5..120) / false | The [Splunk search](#tool-directed-research) (ADR-0017 D4): the Splunk gateway's URL and the agent's own bearer secret for it (never Open WebUI's; at least 32 of A-Z a-z 0-9 _ -; never logged), required only while `splunk_search` is listed; no client is built otherwise. Operator key `TOOL_RESEARCH_SPLUNK_SECRET` (a Secret name), the chart renders the URL; the call ceiling and timeout are [site tunables](deploy.md#site-tunables). `tool_research_splunk_paced_check` (operator key `TOOL_RESEARCH_SPLUNK_PACED_CHECK`) is the operator's record of ADR-0017 D6's paced check; with `splunk_search` listed start-up also needs an operation deadline above 300 s, and the record lifts D6's interim bound on `tool_research_deadline_s` ([paced lift](#tool-research-paced-lift)) |
+| `tool_research_splunk_url` / `tool_research_splunk_secret` / `tool_research_max_splunk_calls` / `tool_research_max_splunk_templates` / `tool_research_splunk_timeout_s` / `tool_research_splunk_paced_check` | unset / unset / 2 (1..4) / 12 (1..200) / 60.0 (5..120) / false | The [Splunk search](#tool-directed-research) (ADR-0017 D4): the Splunk gateway's URL and the agent's own bearer secret for it (never Open WebUI's; at least 32 of A-Z a-z 0-9 _ -; never logged), required only while `splunk_search` is listed; no client is built otherwise. Operator key `TOOL_RESEARCH_SPLUNK_SECRET` (a Secret name), the chart renders the URL; the call ceiling and timeout are [site tunables](deploy.md#site-tunables). `tool_research_splunk_paced_check` (operator key `LONG_ANSWER_CHECK_PASSED`) is the operator's record of ADR-0017 D6's paced check; with `splunk_search` listed start-up also needs an operation deadline above 300 s, and the record lifts D6's interim bound on `tool_research_deadline_s` ([paced lift](#tool-research-paced-lift)) |
 | `tool_research_gitlab_url` / `tool_research_gitlab_secret` / `tool_research_max_gitlab_calls` / `tool_research_gitlab_timeout_s` | unset / unset / 2 (1..6) / 30.0 (5..120) | The [GitLab reads](#tool-directed-research) (ADR-0017 D4): the GitLab gateway's URL and the agent's own bearer secret for it (never Open WebUI's; at least 32 of A-Z a-z 0-9 _ -; never logged), required only while `read_file` or `read_job_log` is listed; no client is built otherwise. Operator key `TOOL_RESEARCH_GITLAB_SECRET` (a Secret name), the chart renders the URL; the call ceiling and timeout are [site tunables](deploy.md#site-tunables) |
 | `tool_research_entry_secret` | unset | The secret the docs Pipe sends with every question while tool research is on (ADR-0017 D4). A turn at an [answer level](#answer-levels) without it reads nothing live and is answered; a request that carries the `tool_research` field is taken only when its `X-Zos-Pipe-Secret` equals this value, with one audit tag (that this also holds for an explicit `false` is the build's rule, pending the maintainer's approval, ADR-0017 D4). Its own Secret, never the z/OS read's (`zowe_mcp_pipe_secret`): that one is not compared on such a request and still gates every ordinary z/OS read, and a z/OS read inside an admitted tool-research turn needs no second secret. Usable only as at least 32 of A-Z a-z 0-9 _ - after surrounding whitespace is removed; unset or unusable refuses every tool-research request (fail closed, no start-up refusal). Never logged. Operator key `TOOL_RESEARCH_PIPE_SECRET` (a Secret name; data key `pipe-secret`), chart `toolResearch.pipeSecret.secretName`; rendered into the agent pod only while the mode is on |
 | `state_of_play_enabled` / `state_of_play_max_tokens` / `state_of_play_zos_strip_enabled` | `false` / 900 (32..16384) / `false` | [state of play](#state-of-play): the switch for the `state_of_play` field, which the docs Pipe sends for the message "State of play"; the draft's output cap (900 is the rehearsed value; the thinking reserve is added to it); with the strip on, a chat holding a z/OS read notice is written up with each reading replaced by a name-and-time line instead of refused. Site tunables `STATE_OF_PLAY_ENABLED` (operational), `STATE_OF_PLAY_MAX_TOKENS` (measured, 200..4000) and `STATE_OF_PLAY_ZOS_STRIP_ENABLED` (measured), [deploy](deploy.md#state-of-play); unset renders no variable |
@@ -2113,7 +2113,7 @@ nothing or needs its own decision.
 | `tool_research_max_steps` | 6 | 1..30 (..6) | the gateway's load: a step is one planning call with one prompt count |
 | `tool_research_max_zos_calls` | 2 | 1..20 (..2) | z/OS work under the bridge's one identity, step 0 included; the ordinary read path keeps 2 (`live_state.MAX_TOOL_CALLS`) |
 | `tool_research_max_searches` | 2 | 1..4 (..2) | the retrieval stack's load (each search is one retrieval: per path one embed and the dense and sparse legs, at most two paths) |
-| `tool_research_answer_reserve_s` / `tool_research_deadline_s` | 232 / 0 | 0..3600 (operator key 1..299) / below 300; below 3600 with the paced-check record (operator key 1..299; 1..3599 with it) | the answer call's time / the route timeout and ADR-0017 D6's interim rule: a tool-research turn's operation deadline, its own or the request deadline, stays below 300 s whatever `ROUTE_TIMEOUT_S` allows until `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` records the paced check, and below `ROUTE_TIMEOUT_S` after it ([paced lift](#tool-research-paced-lift)) |
+| `tool_research_answer_reserve_s` / `tool_research_deadline_s` | 232 / 0 | 0..3600 (operator key 1..299) / below 300; below 3600 with the paced-check record (operator key 1..299; 1..3599 with it) | the answer call's time / the route timeout and ADR-0017 D6's interim rule: a tool-research turn's operation deadline, its own or the request deadline, stays below 300 s whatever `ROUTE_TIMEOUT_S` allows until `LONG_ANSWER_CHECK_PASSED=true` records the paced check, and below `ROUTE_TIMEOUT_S` after it ([paced lift](#tool-research-paced-lift)) |
 | `chat_max_turns` / `chat_max_prior_turn_chars` | 10 / 60000 | 1..200 (..50) / 200..200000 (..5000) | the window. `chat_max_body_chars` refuses a longer request first: at its ceiling, 1,048,576, about 5 turns of 200,000 characters fit, or 200 turns of about 5,000, never 200 of 200,000 |
 | `splunk_context_max_chars` | 4000 | 500..200000 (..50000) | the window; on `/v1/chat*` `chat_max_body_chars` bounds it first. No operator key: no Splunk tool is built, so only a caller's own `splunk_context` reaches it |
 | `query_max_chars` | 2000 | 200..20000, not raised | the embed input and one search's latency |
@@ -2139,7 +2139,7 @@ paced check is recorded, the tool-research stage budget plus its answer reserve
 stays below 299 s whatever the route (ADR-0017 D6's interim rule keeps the
 operation deadline below 300 s; with the default 232 s reserve the stage budget can
 be at most 37 s under the default 270 s deadline, 66 s under 299 s). With
-`TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` the rule is lifted and the operation
+`LONG_ANSWER_CHECK_PASSED=true` the rule is lifted and the operation
 deadline, and so the sum, stays below `ROUTE_TIMEOUT_S` instead
 ([paced lift](#tool-research-paced-lift)). A stream-first chat turn stays alive across
 idle hops through the agent's keepalive comment, sent after
@@ -2183,7 +2183,7 @@ medium-effort record's maximum), set `REQUEST_DEADLINE_S` to at least 1222 s
 Tool research's 900 s ceiling is reachable through the operator path only with the
 paced check recorded. Until then its operation deadline stays below 300 s whatever
 the route allows (ADR-0017 D6's interim rule), so 297 s is its largest usable
-budget. With `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true` ([paced lift](#tool-research-paced-lift)),
+budget. With `LONG_ANSWER_CHECK_PASSED=true` ([paced lift](#tool-research-paced-lift)),
 set in one deploy `ROUTE_TIMEOUT_S` first, above 1132 s; then
 `TOOL_RESEARCH_DEADLINE_S` above 1132 s (the budget plus the default 232 s reserve)
 and below the route (for example 1134 and 1133); then
@@ -3298,7 +3298,7 @@ unset), and the Kind lane's Splunk search step (the lane records no paced
 check, so the operator path refuses the tool there, and the lane's tool list names it as its
 one exception). ADR-0017 D6 offers no Splunk tool before the paced check and an approved
 operation deadline, and the build enforces it: the agent's start-up, the chart and
-validate/deploy refuse `splunk_search` unless `TOOL_RESEARCH_SPLUNK_PACED_CHECK` is true (the
+validate/deploy refuse `splunk_search` unless `LONG_ANSWER_CHECK_PASSED` is true (the
 operator's record of a passed paced check; code cannot verify it) and the operation
 deadline exceeds 300 s.
 <a id="tool-research-paced-lift"></a>Until the paced check is recorded, a tool-research turn's
@@ -3309,11 +3309,12 @@ the operation deadline's bound is then the route timeout's, strictly below `ROUT
 at validate, deploy and the chart, and below 3600 s (the route's own ceiling) in the agent,
 which never sees the route; `TOOL_RESEARCH_DEADLINE_S` then takes 1 to 3599. What a site sets
 to switch the tool on, in order:
-1. Pass the paced check over the whole path at the site (D6, D8), after the read-only checks of
-   a Route above 300 s ([route timeout](deploy.md#route-timeout)). No site command runs it yet;
-   the Kind lane's paced phases use stand-ins.
-2. `TOOL_RESEARCH_SPLUNK_PACED_CHECK=true`, `ROUTE_TIMEOUT_S` of 302 or more, and
-   `TOOL_RESEARCH_DEADLINE_S` above 300 and below the route (for example 600 and 599); the
+1. Deploy `ROUTE_TIMEOUT_S` of 302 or more, after the read-only checks of
+   a Route above 300 s ([route timeout](deploy.md#route-timeout)), and pass the paced check of the site's part of the
+   path (D6, D8): [`long_answer_check.sh`](deploy.md#long-answer-check). The rest of the path is not timed at a
+   site: one timed run and the Kind lane's paced phases stand for it (ADR-0017 D6).
+2. `LONG_ANSWER_CHECK_PASSED=true` and
+   `TOOL_RESEARCH_DEADLINE_S` above 300 and below the route (for example 599 below 600); the
    request deadline of every other request stays as it is. Stage budget plus answer reserve
    stays below that deadline ([rounds that fit](#rounds-that-fit)).
 3. The Splunk search's own keys ([deploy](deploy.md#owui-tool-research)), deployed without

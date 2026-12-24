@@ -3959,4 +3959,22 @@ Nothing is removed from the extension surface.
   ([headroom](deploy.md#trace-backend)).
 - To go back, deploy the earlier release; it removes the Service and replaces the collector pod.
 
+## 2026-12-24 A check for long answers, and clearer messages
+
+- **Correction: undo your edits in `.gitlab-ci.yml` before the import, not after it.** This replaces the first point of "undo this after the
+  import" in the entry "The GitLab pipeline starts on OpenShift, and says what is missing". `scripts/gap/import_release.sh` stops on an edit that is
+  not listed in `gap/patches.md`. Revert the edits on `main` through a merge request, so that the file is the one of the release you imported
+  last; if an edit is listed in `gap/patches.md`, take its entry out in the same merge request. The other points stay: do them after the import.
+- **Correction: the deploying login also needs `patch` on ConfigMaps for `apply.sh`,** beside get, create and delete. The entry "One command for a
+  change" named only those three.
+- **New command: `sh scripts/airgap/long_answer_check.sh`.** It shows whether the Route and the proxies before Open WebUI carry an answer longer
+  than 300 seconds. It holds one browser connection for 30 seconds longer than `ROUTE_TIMEOUT_S` and prints one verdict. No sign-in, no
+  question, no change ([long answer check](deploy.md#long-answer-check)).
+- **New key `LONG_ANSWER_CHECK_PASSED`**, the new name of `TOOL_RESEARCH_SPLUNK_PACED_CHECK`, because every long answer of tool research needs it, not
+  only one with Splunk. The former name still counts, and `airgap:config check` says that it is the former one. You need not change anything.
+- `airgap:validate` prints a notice when `INVESTIGATION_READS` is above 0 and no z/OS, Splunk or GitLab tool is listed.
+- A pipeline that builds the new index first, as planned, no longer prints a line with FAIL before it does so. It says
+  "Not deployed yet, as planned". When a setting for that is missing, it stops with FAIL as before.
+- To go back to an earlier release, write the former name of the key again: that release does not know the new one.
+
 Nothing is removed from the extension surface.

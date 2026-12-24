@@ -3470,18 +3470,24 @@ def test_alias_published_layout_passes_and_deploys(tree, qdrant):
     assert "upgrade" in _helm_log(tree)
 
 
-def test_a_generation_built_under_other_rules_refuses_before_any_mutation(tree, qdrant):
+@pytest.mark.parametrize("build_first", [False, True], ids=["deploy", "the-pipeline-that-builds-first"])
+def test_a_generation_built_under_other_rules_refuses_before_any_mutation(tree, qdrant, build_first):
     """This release's agent would refuse the live generation and the rollout would stall while the
     earlier pods answer: deploy refuses first, names the pipeline's build-first order, and records
-    the live generation for pipeline.sh."""
+    the live generation for pipeline.sh. For a pipeline that has all it needs it is a step, not a FAIL."""
     _bound_alias(qdrant, rules="0123456789abcdef", gen="mainframe_manuals__genA")
-    result = _run(tree, *_layout_env(qdrant))
+    result = _run(tree, *_layout_env(qdrant), *([("ROSETTA_BUILD_FIRST", "1")] if build_first else []))
     assert result.returncode != 0
     assert "built under other extraction rules than this release's" in result.stdout
-    assert ("E_RULES_CHANGED: the live generation mainframe_manuals__genA was built under other "
-            "extraction rules") in result.stderr
-    assert "INGEST_REINGEST=true, CORPUS_PVC and INGEST_TIMEOUT=86400" in result.stderr
-    assert "run-task.sh airgap:pipeline" in result.stderr
+    if build_first:
+        assert "FAIL" not in result.stdout + result.stderr
+        assert ("==> Not deployed yet, as planned: the live generation mainframe_manuals__genA was built under other "
+                "extraction rules, which this release's agent refuses. Nothing was changed.") in result.stdout
+    else:
+        assert ("FAIL: E_RULES_CHANGED: the live generation mainframe_manuals__genA was built under other "
+                "extraction rules") in result.stderr
+        assert "INGEST_REINGEST=true, CORPUS_PVC and INGEST_TIMEOUT=86400" in result.stderr
+        assert "run-task.sh airgap:pipeline" in result.stderr
     tmp_path, _ = tree
     assert (tmp_path / "dist" / "stored-rules-changed").read_text() == "mainframe_manuals__genA\n"
     _first_mutation_free(tree)

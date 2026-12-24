@@ -72,6 +72,18 @@ def parse_strict_bool(name: str, raw: str, default: bool) -> bool:
     raise ValueError(f"{name} must be true/false")
 
 
+# The operator's record that scripts/airgap/long_answer_check.sh passed, and the first name of that key,
+# which still counts while the key itself is unset.
+LONG_ANSWER_KEY = "LONG_ANSWER_CHECK_PASSED"
+LONG_ANSWER_FIRST_NAME = "TOOL_RESEARCH_SPLUNK_PACED_CHECK"
+
+
+def long_answers_allowed(values: Mapping[str, str]) -> bool:
+    """Whether a tool-research answer may take 300 seconds or more (ADR-0017 D6)."""
+    key = LONG_ANSWER_KEY if values.get(LONG_ANSWER_KEY, "") else LONG_ANSWER_FIRST_NAME
+    return parse_strict_bool(key, values.get(key, ""), False)
+
+
 # Pods whose template includes the chart's "rosetta.tunablesEnv" block.
 PODS: tuple[str, ...] = ("agent", "ingest")
 # operational: timing, sizing and switches that leave what was retrieved and answered alone.
@@ -114,9 +126,9 @@ class Tunable:
     id_chars: int = 0
     shape: str = ""
     example: str = ""
-    # A number whose range widens to `lifted_maximum` while the operator boolean key `lifted_by`
-    # is true, read as every reader of that key reads it (parse_strict_bool) (the one dependent range: ADR-0017 D6's paced check lifts the mode
-    # deadline's interim bound). `minimum`/`maximum` stay the range without it, and its message.
+    # A number whose range widens to `lifted_maximum` while `long_answers_allowed`, whose key is
+    # `lifted_by` (the one dependent range: ADR-0017 D6 lifts the mode deadline's interim bound).
+    # `minimum`/`maximum` stay the range without it, and its message.
     lifted_by: str = ""
     lifted_maximum: int | float | None = None
     # The birth rule (operator_keys.LIFECYCLES): why the key exists; a rollout or compat key
@@ -176,7 +188,7 @@ class Tunable:
         `values` (the operator's keys) decides a lifted range; without it the range is unlifted."""
         if self.lifted_by:
             try:
-                on = values is not None and parse_strict_bool(self.lifted_by, values.get(self.lifted_by, ""), False)
+                on = values is not None and long_answers_allowed(values)
             except ValueError:
                 on = False  # the key's own boolean check refuses that spelling, once
             held = Tunable(self.name, self.kind, self.default, self.pods, self.klass, self.description,
@@ -685,7 +697,7 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("TOOL_RESEARCH_DEADLINE_S", "float", 0.0, _AGENT, "operational",
             "Operation deadline of a tool-research request, in seconds from handler entry.",
             minimum=1, maximum=299, unset_means="keeps the request deadline",
-            lifted_by="TOOL_RESEARCH_SPLUNK_PACED_CHECK", lifted_maximum=3599,
+            lifted_by=LONG_ANSWER_KEY, lifted_maximum=3599,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_STEPS", "int", 6, _AGENT, "measured",
             "Planning calls of a tool-research turn (ADR-0017 D2).",
@@ -1318,7 +1330,7 @@ MODELS_ENV = "AIRGAP_MODELS"
 # Operator keys other than tunables that the Task bridge does not carry.
 FILE_ONLY_KEYS: tuple[str, ...] = (
     "LLM_MODELS_FILE", "OPENOBSERVE_RETENTION_DAYS", "QDRANT_OPERATOR_SECRET_ENABLED", "ARGOCD_PROJECT",
-    "SITE_MAP_FILE", "LIMITS_FILE")
+    "SITE_MAP_FILE", "LIMITS_FILE", LONG_ANSWER_KEY)
 
 
 def refuse_task_variables(names: str) -> None:

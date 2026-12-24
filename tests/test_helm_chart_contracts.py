@@ -5125,10 +5125,10 @@ SPLUNK_SMF30 = {"index": "app_test", "sourcetype": "st:a", "retention_days": 30,
                 "procstep": "F3", "program": "F4", "completion": "F5", "abend": "F6", "subtype": "F7"}
 SPLUNK_AGENT_REF = {"secretKeyRef": {"name": "rag-tools-splunk", "key": "agent-secret"}}
 SPLUNK_TOOL_D6 = (
-    "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered "
-    "before the paced check and an approved operation deadline (D10 step 5). It needs "
-    "toolResearch.splunk.pacedCheck=true (TOOL_RESEARCH_SPLUNK_PACED_CHECK, the operator's record that the paced "
-    "check passed) and an operation deadline above 300 s and below route.timeoutSeconds: set "
+    "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds: a Splunk search needs an "
+    "answer that may take longer than 300 s (D10 step 5). It needs "
+    "toolResearch.splunk.pacedCheck=true (LONG_ANSWER_CHECK_PASSED, set once sh "
+    "scripts/airgap/long_answer_check.sh has passed) and an operation deadline above 300 s and below route.timeoutSeconds: set "
     "route.timeoutSeconds (ROUTE_TIMEOUT_S) to 302 or more and tunables.agent.TOOL_RESEARCH_DEADLINE_S above 300 "
     "and below it, or remove splunk_search from TOOL_RESEARCH_TOOLS")
 SPLUNK_TOOL_GATEWAY_OFF = (

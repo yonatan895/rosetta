@@ -76,26 +76,29 @@ if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         *) take_change_lock airgap:pipeline ;;
     esac
 fi
+# What airgap.env lacks for building the new generation first. With nothing missing, deploy's refusal of
+# a rules change is a step of the plan, and ROSETTA_BUILD_FIRST lets deploy say it so.
+_missing=""
+[ "$(bool_flag INGEST_REINGEST false)" = true ] || _missing="$_missing INGEST_REINGEST=true;"
+[ -n "${CORPUS_PVC:-}" ] || _missing="$_missing CORPUS_PVC;"
+[ "$SKIP_INGEST" -eq 0 ] || _missing="$_missing no --skip-ingest;"
+# Unset waits as long as the Job may run (ingest.sh); only a set, shorter value is refused.
+_timeout=${INGEST_TIMEOUT:-$INGEST_JOB_DEADLINE_S}
+case "$_timeout" in
+    *[!0-9]*) _missing="$_missing INGEST_TIMEOUT=$INGEST_JOB_DEADLINE_S;" ;;
+    *) [ "$_timeout" -ge "$INGEST_JOB_DEADLINE_S" ] || _missing="$_missing INGEST_TIMEOUT=$INGEST_JOB_DEADLINE_S;" ;;
+esac
+_build_first=0
+[ -n "$_missing" ] || _build_first=1
 DEPLOY_RC=0
-sh scripts/airgap/deploy.sh || DEPLOY_RC=$?
+ROSETTA_BUILD_FIRST=$_build_first sh scripts/airgap/deploy.sh || DEPLOY_RC=$?
 INGEST_PERFORMED=0
 if [ "$DEPLOY_RC" -ne 0 ]; then
     # Only deploy's rules-change refusal (made before any cluster change) leaves this file.
     [ -s dist/stored-rules-changed ] || exit "$DEPLOY_RC"
     LIVE_BEFORE=$(head -n 1 dist/stored-rules-changed)
-    _missing=""
-    [ "$(bool_flag INGEST_REINGEST false)" = true ] || _missing="$_missing INGEST_REINGEST=true;"
-    [ -n "${CORPUS_PVC:-}" ] || _missing="$_missing CORPUS_PVC;"
-    [ "$SKIP_INGEST" -eq 0 ] || _missing="$_missing no --skip-ingest;"
-    # Unset waits as long as the Job may run (ingest.sh); only a set, shorter value is refused.
-    _timeout=${INGEST_TIMEOUT:-$INGEST_JOB_DEADLINE_S}
-    case "$_timeout" in
-        *[!0-9]*) _missing="$_missing INGEST_TIMEOUT=$INGEST_JOB_DEADLINE_S;" ;;
-        *) [ "$_timeout" -ge "$INGEST_JOB_DEADLINE_S" ] || _missing="$_missing INGEST_TIMEOUT=$INGEST_JOB_DEADLINE_S;" ;;
-    esac
     [ -z "$_missing" ] ||
         die "E_RULES_CHANGED: the new generation must be built before this release is deployed, and the pipeline does that only on the operator's word. Nothing in the namespace was changed; the current release keeps answering. Missing:$_missing set them in airgap.env (INGEST_TIMEOUT at least the ingest Job's own deadline, so the launcher outlives the Job) and run sh scripts/tools/run-task.sh airgap:pipeline again ($REEMBED_RUNBOOK)."
-    unset _missing _timeout
     echo ""
     echo ">>> STAGE 3/5: CORPUS INGESTION FIRST (PVC: $CORPUS_PVC): the live generation was built under other extraction rules"
     echo "    The current release answers until the Job switches the alias; the deploy follows at once."
