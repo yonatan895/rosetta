@@ -18,10 +18,11 @@ refuse_retired_keys
 require_env OPENWEBUI_HOST
 _route=${ROUTE_TIMEOUT_S:-300}
 case "$_route" in
-    *[!0-9]*|?????*) die "ROUTE_TIMEOUT_S must be an integer from 1 to 3600" ;;
+    *[!0-9]*|???????????*) die "ROUTE_TIMEOUT_S must be an integer from 1 to 3600" ;;
 esac
+[ "$_route" -ge 1 ] && [ "$_route" -le 3600 ] || die "ROUTE_TIMEOUT_S must be an integer from 1 to 3600"
 [ "$_route" -ge 300 ] || _route=300
-_seconds=$((_route + 30))
+_seconds=$(expr "$_route" + 30)  # decimal, as the mapper reads it; $(( )) takes 0600 as octal
 
 trap - EXIT
 if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then

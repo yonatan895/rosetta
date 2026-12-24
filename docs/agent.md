@@ -3311,8 +3311,8 @@ which never sees the route; `TOOL_RESEARCH_DEADLINE_S` then takes 1 to 3599. Wha
 to switch the tool on, in order:
 1. Deploy `ROUTE_TIMEOUT_S` of 302 or more, after the read-only checks of
    a Route above 300 s ([route timeout](deploy.md#route-timeout)), and pass the paced check of the site's part of the
-   path (D6, D8): [`long_answer_check.sh`](deploy.md#long-answer-check). The rest of the path has only the Kind lane's
-   paced phases, with stand-ins.
+   path (D6, D8): [`long_answer_check.sh`](deploy.md#long-answer-check). The rest of the path is not timed at a
+   site: one timed run and the Kind lane's paced phases stand for it (ADR-0017 D6).
 2. `LONG_ANSWER_CHECK_PASSED=true` and
    `TOOL_RESEARCH_DEADLINE_S` above 300 and below the route (for example 599 below 600); the
    request deadline of every other request stays as it is. Stage budget plus answer reserve

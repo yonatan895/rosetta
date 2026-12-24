@@ -772,7 +772,11 @@
      tool-research answer; the first name still counts.
      `scripts/airgap/long_answer_check.sh` is the site's part of the check:
      the browser's WebSocket through the Route outlives the route timeout. It
-     does not time the way from the agent to Open WebUI.
+     does not time the way from the agent to Open WebUI. That way was timed
+     once, on 2026-12-24 on a development machine without a Route: a
+     tool-research answer reached the browser's WebSocket complete after 340 s,
+     through this agent and Pipe, the pinned Open WebUI image and the chart's
+     proxy file, from a stand-in model that was silent for 105, 105 and 110 s.
    - *Progress.* Each stated step (the first retrieval, step 0's read, a
      planning call, the read or search it asked for, the answer call; each
      has its own number, so a planning call and the call it asked for, one

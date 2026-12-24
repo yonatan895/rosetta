@@ -90,6 +90,8 @@ def test_a_connection_that_never_opened_is_no_verdict_on_long_answers(sent):
 @pytest.mark.parametrize(("route", "want"), [
     pytest.param("600", (0, "owui.example 630"), id="above-the-route"),
     pytest.param("120", (0, "owui.example 330"), id="never-below-300"),
+    pytest.param("0600", (0, "owui.example 630"), id="a-leading-zero-is-decimal"),
+    pytest.param("3601", (2, "ROUTE_TIMEOUT_S must be an integer from 1 to 3600"), id="above-the-range"),
     pytest.param("10m", (2, "LONG ANSWER CHECK NOT DONE: stopped at the inputs"), id="not-a-number"),
 ])
 def test_the_command_holds_the_connection_longer_than_any_permitted_answer(tmp_path, route, want):
