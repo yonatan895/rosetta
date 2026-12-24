@@ -42,7 +42,15 @@ from rosetta.retrieve.screen import screen_query
 from rosetta.tracing import bind_module_tracer
 from rosetta.zos_lines import TOOL as LINES_TOOL
 from rosetta.zos_lines import data_set_of, lines_arguments, lines_target, lines_wanted
-from rosetta.zos_names import BATCH_JOB_ID, MVS_DSN_MAX, MVS_NAME_RE, MVS_QUALIFIER, dataset_pattern
+from rosetta.zos_names import (
+    BATCH_JOB_ID,
+    MVS_DSN_MAX,
+    MVS_NAME_RE,
+    MVS_QUALIFIER,
+    dataset_pattern,
+    on_system,
+    split_system,
+)
 
 if TYPE_CHECKING:
     from rosetta.config import Settings
@@ -128,6 +136,14 @@ SYSTEM_PROMPT_ZOS_EXTENSION = (
     "something does not exist, that a list is complete, or how many there are; say that only a "
     "part was read.\n"
 )
+# After it where the site has several z/OS systems (proposed 2026-12-24).
+SYSTEM_PROMPT_SYSTEMS_EXTENSION = (
+    "5. The word before the colon of a z/OS name is its system, as in SYSTEM:NAME. Say which system a "
+    "statement is about. What was not found or not read on one system says nothing of another: say on "
+    "which system it was not found, never that it does not exist.\n"
+)
+# Ends the line of a call that found nothing on a named system (proposed 2026-12-24).
+THERE_ONLY = " This holds for system {system} only."
 
 # fetch_live code -> (ADR-0003 outcome, fixed client text); unlisted codes read
 # as `unavailable`/`upstream_error`, so upstream text never reaches a client.
@@ -255,9 +271,10 @@ def _plan_calls(query: str) -> list[tuple[str, dict[str, str]]]:
 def _audit(
     request_id: str, route: str, tools: list[str], byte_count: int, degraded: str | None,
     *, targets: tuple[str, ...] = (), audit_tag: str | None = None,
-    step: int | None = None, source: str | None = None,
+    step: int | None = None, source: str | None = None, system: str = "",
 ) -> None:
-    """The ADR-0012 D3(d) audit record: ids, names, outcome, bytes, tag; never source text."""
+    """The ADR-0012 D3(d) audit record: ids, names, outcome, bytes, tag; never source text. At a site
+    with several z/OS systems also the `system`, which stands in each target too."""
     record: dict[str, Any] = {
         "request_id": request_id,
         "action": "live_fetch",
@@ -267,6 +284,8 @@ def _audit(
         "bytes": byte_count,
         "degraded": degraded,
     }
+    if system:
+        record["system"] = system
     if audit_tag is not None:
         record["audit_tag"] = audit_tag
     if step is not None:
@@ -373,19 +392,22 @@ def _plan_target(args: dict[str, Any]) -> str:
     return args.get("dataset") or args.get("path") or args.get("job_id") or ""
 
 
-def _plan_targets(plan: list[tuple[str, dict[str, Any]]]) -> tuple[str, ...]:
-    return tuple(_plan_target(args) for _, args in plan)
+def _plan_targets(plan: list[tuple[str, dict[str, Any]]], system: str = "") -> tuple[str, ...]:
+    return tuple(on_system(system, _plan_target(args)) for _, args in plan)
 
 
 def _call_bridge(
     settings: Settings, zowe_mcp: ZoweMCP, name: str, args: dict[str, Any], audit_tag: str | None,
-    timeout_s: float | None,
+    timeout_s: float | None, system: str = "",
 ) -> dict[str, Any]:
     """The one place that calls the bridge. While the bridge has no list of names of its own it is
-    told who asks, for every tool, and refuses a call that does not say so."""
+    told who asks, for every tool, and refuses a call that does not say so. `system` says which
+    connector gets the call at a site with several, and that connector checks it again."""
     options: dict[str, Any] = {} if timeout_s is None else {"timeout_s": timeout_s}
     if settings.zos_names_unlisted():
         options["caller"] = audit_tag
+    if system:
+        options["system"] = system
     return zowe_mcp.call_tool(name, args, **options)
 
 
@@ -401,6 +423,7 @@ def fetch_live(
     step: int | None = None,
     source: str | None = None,
     timeout_s: float | None = None,
+    system: str = "",
 ) -> LiveResult:
     """Run the fetch plan; every path returns an audit-logged LiveResult, never raises.
 
@@ -413,7 +436,7 @@ def fetch_live(
         return LiveResult(route=route)
     plan = (_plan_calls(query) if plan is None else plan)[:MAX_TOOL_CALLS]
     planned_names = [name for name, _ in plan]
-    targets = _plan_targets(plan)
+    targets = _plan_targets(plan, system)
     if not plan:
         # Not an empty "success" that would read as a live observation.
         _audit(request_id, route, [], 0, "no_target", audit_tag=audit_tag,
@@ -421,14 +444,14 @@ def fetch_live(
         return LiveResult(route=route, degraded="no_target")
     if settings.zowe_mcp_dry_run:
         _audit(request_id, route, planned_names, 0, "dry_run", targets=targets, audit_tag=audit_tag,
-               step=step, source=source)
+               step=step, source=source, system=system)
         return LiveResult(
             route=route, degraded="dry_run", tools_used=tuple(planned_names), targets=targets
         )
     if zowe_mcp is None:
         _audit(request_id, route, planned_names, 0, "not_configured",
                targets=targets, audit_tag=audit_tag,
-               step=step, source=source)
+               step=step, source=source, system=system)
         return LiveResult(
             route=route, degraded="not_configured", tools_used=tuple(planned_names),
             targets=targets,
@@ -449,7 +472,7 @@ def fetch_live(
             if name == "jes_spool_read" and "spool" not in query.lower() and not _SPOOL_ID_RE.search(query):
                 notes.append("assumed spool file 2 (job log); explicit spool id wins when present")
             try:
-                result = _call_bridge(settings, zowe_mcp, name, args, audit_tag, timeout_s)
+                result = _call_bridge(settings, zowe_mcp, name, args, audit_tag, timeout_s, system)
             except ZoweMCPError as exc:
                 degraded = exc.code
                 log.warning(
@@ -487,7 +510,7 @@ def fetch_live(
         if degraded is not None:
             span.set_attribute("zowe.degraded", degraded)
     _audit(request_id, route, used, byte_count, degraded, targets=targets, audit_tag=audit_tag,
-               step=step, source=source)
+               step=step, source=source, system=system)
     return LiveResult(
         route=route,
         texts=tuple(texts),
@@ -595,10 +618,11 @@ class ZosObservation(SourceResult):
                 f"{ZOS_OBSERVATION_MARKER} {self.target}: {self._READ_WORDS}{self._when}, "
                 f"outcome: {outcome}.{cut}"
             )
+        system = split_system(self.target)[0] if outcome == "not_found" else ""
         return (
             f"z/OS read of {self._ASKED_WORDS}{ledger_name(self.tool, self.target)} not used{self._when}, "
             f"outcome: {outcome} ({self.code}): "
-            f"{self.failure}."
+            f"{self.failure}.{THERE_ONLY.format(system=system) if system else ''}"
         )
 
     def notice(self, omitted_chars: int = 0) -> str:
@@ -965,7 +989,8 @@ def list_named(
     z/OS call of the turn, logged as a read is (tool, target, bytes, outcome, step, tag; never a
     row). A target outside the grammar is refused here too, with no call."""
     kind: type[ZosListing | ZosDatasetList] = ZosDatasetList if tool == "dataset_list" else ZosListing
-    if list_target(tool, list_arguments(tool, target)) != target:
+    system, name = split_system(target)
+    if list_target(tool, list_arguments(tool, name)) != name:
         _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag,
                step=step, source="zos")
         return _failed(kind, "the named target", "invalid_request")
@@ -973,7 +998,7 @@ def list_named(
     if settings.zowe_mcp_dry_run or zowe_mcp is None:
         code = "dry_run" if settings.zowe_mcp_dry_run else "not_configured"
         _audit(request_id, "live", tools, 0, code, targets=targets, audit_tag=audit_tag,
-               step=step, source="zos")
+               step=step, source="zos", system=system)
         return _failed(kind, target, code)
     degraded: str | None = None
     result: dict[str, Any] = {}
@@ -983,7 +1008,7 @@ def list_named(
         t0 = time.monotonic()
         try:
             result = _call_bridge(
-                settings, zowe_mcp, tool, list_arguments(tool, target), audit_tag, timeout_s)
+                settings, zowe_mcp, tool, list_arguments(tool, name), audit_tag, timeout_s, system)
         except ZoweMCPError as exc:
             degraded = exc.code
         except Exception:  # noqa: BLE001 — degrade, never raise (ADR-0003 fallback)
@@ -1000,7 +1025,7 @@ def list_named(
             span.set_attribute("zowe.degraded", degraded)
     acquired = _utc_now()
     _audit(request_id, "live", [] if degraded else tools, byte_count, degraded, targets=targets,
-           audit_tag=audit_tag, step=step, source="zos")
+           audit_tag=audit_tag, step=step, source="zos", system=system)
     if degraded is not None:
         return _failed(kind, target, degraded, acquired)
     return listing_from_result(target, result, acquired, max_bytes=settings.zowe_mcp_max_bytes,
@@ -1019,14 +1044,15 @@ def read_named_dataset(
 ) -> ZosObservation:
     """One audited dataset_read of a model-named target (ADR-0017 D3). A name outside the
     grammar is refused here too, with no call and no text in the record."""
-    if not exact_dataset_name(target):
+    system, name = split_system(target)
+    if not exact_dataset_name(name):
         _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag,
                step=step, source="zos")
         return _failed(ZosObservation, "the named target", "invalid_request")
     result = fetch_live(
         settings, zowe_mcp, request_id, "", "live",
-        plan=[("dataset_read", {"dataset": target})], audit_tag=audit_tag,
-        step=step, source="zos", timeout_s=timeout_s,
+        plan=[("dataset_read", {"dataset": name})], audit_tag=audit_tag,
+        step=step, source="zos", timeout_s=timeout_s, system=system,
     )
     return _observation(target, result)
 
@@ -1040,8 +1066,10 @@ def observe_docs_question(
     *,
     step: int | None = None,
     timeout_s: float | None = None,
+    system: str = "",
 ) -> ZosObservation | None:
     """One dataset_read planned from the user's question (ADR-0012 D1, D2); None when no dataset or a trap.
+    `system` is the one the turn reads on, at a site with several (rosetta/zos_systems.py).
 
     `question` must be the user's own latest message, never derived or model text.
     """
@@ -1060,9 +1088,9 @@ def observe_docs_question(
     result = fetch_live(
         settings, zowe_mcp, request_id, question, route,
         plan=[("dataset_read", {"dataset": target})], audit_tag=audit_tag,
-        step=step, source="zos" if step is not None else None, timeout_s=timeout_s,
+        step=step, source="zos" if step is not None else None, timeout_s=timeout_s, system=system,
     )
-    return _observation(target, result)
+    return _observation(on_system(system, target), result)
 
 # The two list tools: a list of names, read later one by one as any other name.
 LIST_TOOLS: tuple[str, ...] = ("member_list", "dataset_list")
@@ -1249,15 +1277,16 @@ def read_named_lines(
     """One audited dataset_lines call of a model-named data set: one z/OS call of the turn, through the
     read's own path (`fetch_live`), whose audit line holds the data set's name and never what was looked
     for. A target outside the grammar is refused here too, with no call and no name in the record."""
-    args = lines_arguments(target)
-    if args is None or lines_request(args) != target:
+    system, asked = split_system(target)
+    args = lines_arguments(asked)
+    if args is None or lines_request(args) != asked:
         _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag, step=step, source="zos")
         return _failed(ZosLines, "the named target", "invalid_request")
     result = fetch_live(
         settings, zowe_mcp, request_id, "", "live", plan=[(tool, args)], audit_tag=audit_tag,
-        step=step, source="zos", timeout_s=timeout_s,
+        step=step, source="zos", timeout_s=timeout_s, system=system,
     )
-    return _lines_observation(args["dataset"], result, searched="find" in args)
+    return _lines_observation(on_system(system, args["dataset"]), result, searched="find" in args)
 
 
 _KINDS: Mapping[str, type[ZosObservation]] = {
@@ -1286,13 +1315,14 @@ def read_named_job(
     client's allowlist, the byte cap, the audit line of ids and counts). A target outside the
     grammar is refused here too, with no call and no name in the record."""
     kind = _KINDS[tool]
-    args = job_arguments(tool, target)
+    system, job = split_system(target)
+    args = job_arguments(tool, job)
     if args is None:
         _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag,
                step=step, source="zos")
         return _failed(kind, "the named target", "invalid_request")
     result = fetch_live(
         settings, zowe_mcp, request_id, "", "live", plan=[(tool, args)], audit_tag=audit_tag,
-        step=step, source="zos", timeout_s=timeout_s,
+        step=step, source="zos", timeout_s=timeout_s, system=system,
     )
     return _observation(target, result, kind)

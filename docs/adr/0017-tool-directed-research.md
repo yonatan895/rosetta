@@ -196,6 +196,7 @@
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
   - **`dataset_list` in z/OS catalogue** (2026-12-24, built, paired with ADR-0012's amendment; no new key; new tool-line prompt bytes; [amendment](#proposed-amendment-2026-12-24-data-set-names-by-a-pattern-in-the-zos-catalogue)).
   - **`dataset_lines` in z/OS catalogue** (2026-12-24, built, paired with ADR-0012's amendment; no new key; new tool-line prompt bytes; [amendment](#proposed-amendment-2026-12-24-the-lines-of-a-long-data-set-in-the-zos-catalogue)).
+  - **The system of a z/OS read** (2026-12-24, built, off without `ZOS_SYSTEMS_FILE`, paired with ADR-0012's amendment): code decides which systems a turn may read ([amendment](#proposed-amendment-2026-12-24-the-system-of-a-zos-read)).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
   - **An investigation** (`INVESTIGATION_READS`, 2026-12-24, S47 to S51): rounds of reads with the possible causes shown and a report written by code ([amendment](#proposed-amendment-2026-12-24-an-investigation)).
   - **A member read with the members it uses** (`TOOL_RESEARCH_FOLLOW_ENABLED`, 2026-12-23, S31 to S38): one z/OS call of a question may read up to 12 members ([amendment](#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
@@ -2967,3 +2968,24 @@ The contract is [the limits file](../deploy.md#limits-file).
   one that is false is a defect of the lookup and not a reason to soften the text.
 
 The contract is [not filed](../agent.md#not-filed).
+
+## Proposed amendment (2026-12-24): the system of a z/OS read
+
+- **Status:** proposed, pending the maintainer; decided with
+  [ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-several-zos-systems), which owns the connectors and the rule that the security
+  product alone decides what is read. Built and off: without `ZOS_SYSTEMS_FILE` every prompt and reply is byte for byte as before.
+- **Why:** with several systems a planner would have to choose one, and a wrong choice gives a correct-looking answer about the wrong system.
+- **Code chooses, the planner picks among what code permits (D1, D3).** The user's words and groups and the site map give the turn's systems. Every
+  z/OS tool then takes `system` as an enumerated argument; any other value is `invalid_arguments` with no call. An answer, an excerpt
+  or a read text never adds a system. Where a chat was shortened, code carries the system named last; when nothing is known, the user is asked and no default is taken.
+- **No system, no read.** When none is known, a z/OS read is refused under the new reason `system_not_known`, the z/OS tools are not
+  offered again in that turn, and the answer opens with one question to the user. The other sources go on. This is one more planning call at most, inside every bound of D2.
+- **Ceilings (D2):** calls per turn count over all systems. Reads in flight count for each connector, so one that hangs takes no slot of another.
+- **Ledger (D7):** each z/OS target is `SYSTEM:NAME`; a read that found nothing says that this holds for that system; after the list
+  the answer says which system was read and why, unless the question named it.
+- **New bytes that a model reads,** only with the file: the lines on the systems and the site's hints, which stand in a data frame because the site wrote them for reading; a text for a request
+  without a permitted system; one rule in the answer prompt when a z/OS name carries a system. **D8:** no row is added; a site with several systems measures with its own questions first.
+- **Rejected:** *asking in every turn that names no system* (most sites have a default, and the answer says which one it was); *reading on every system at once*
+  (it multiplies logons, and names the user did not ask about count against each connector's limits); *a system's name in the tool's name* (the catalogue would grow with the site).
+
+The contract is [several z/OS systems](../agent.md#several-zos-systems).

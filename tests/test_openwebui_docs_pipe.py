@@ -317,6 +317,30 @@ def test_long_history_is_trimmed_oldest_first_and_the_real_chat_request_accepts_
     assert TRIM_NOTE in [s["description"] for s in _statuses(events)]
 
 
+def test_a_shortened_chat_sends_the_users_left_out_messages_as_they_are(chat_request, monkeypatch):
+    """docs/agent.md#several-zos-systems: what names a system in them is the agent's to say."""
+    said = ["Explain pay.sysb.jcl(night1)\n on SYST", "מה זה?", "and QQ9:PAY.X.JCL?", "This one still fits"]
+    old = [turn for text in said for turn in (
+        {"role": "user", "content": text}, {"role": "assistant", "content": "On SYSA. " + "x" * 24000})]
+    messages = [*old, *_history(4, 24000), {"role": "user", "content": QUESTION}]
+    plain = FakeAgent()
+    run_pipe(plain, messages=messages)
+    assert "left_out" not in plain.bodies()[0]
+    monkeypatch.setenv(docs_pipe.ZOS_SYSTEMS_ENV, "true")
+    fake, short = FakeAgent(), FakeAgent()
+    run_pipe(fake, messages=messages)
+    run_pipe(short, messages=messages[-3:])
+    assert "left_out" not in short.bodies()[0]
+    (body,) = fake.bodies()
+    assert body["left_out"] == {"said": said[:3], "complete": True} and body["messages"] == plain.bodies()[0]["messages"]
+    assert chat_request.model_validate(body).said_before() == tuple(said[:3])
+    # Over the bound the oldest go, each as a whole: a part of one could hide the system that it names.
+    many = [{"role": "user", "content": str(n) * size} for n, size in enumerate((10, 7000, 900, 100))]
+    assert docs_pipe.left_out([*many, messages[-1]], [messages[-1]]) == {
+        "said": [turn["content"] for turn in many[1:]], "complete": True} | {"complete": False}
+    assert docs_pipe.left_out(many[:2], many[1:2]) == {"said": ["0" * 10], "complete": True}
+
+
 def test_trim_keeps_as_many_recent_turns_as_fit():
     fake = FakeAgent()
     run_pipe(fake, messages=[*_history(8, 24000), {"role": "user", "content": QUESTION}],
@@ -1492,7 +1516,7 @@ def test_open_webui_pin_and_install_header():
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
         "LEVELS_ENV", "REFERENCE_ENV", "IMAGES_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
-        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
+        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "ZOS_SYSTEMS_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
         "VALVE_ENCRYPTION_ENV", "COMPACT_ENV", "MAX_BODY_CHARS_ENV", "TURN_ENV"}
     assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
 

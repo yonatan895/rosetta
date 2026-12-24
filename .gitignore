@@ -50,6 +50,8 @@ coverage.xml
 /limits*.yaml
 # The site's names (site-map.yaml.example is tracked)
 /site-map*.yaml
+# The site's z/OS systems (docs/systems.example.yaml is tracked)
+/systems*.yaml
 # Production collection policy preset (non-secret, checked in)
 !scripts/airgap/collection-policy.env
 *-secret.yaml

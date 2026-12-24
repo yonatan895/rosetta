@@ -4193,6 +4193,25 @@ For sites with `job_status` or `jes_spool_read` in `ZOS_READ_ENABLED_TOOLS`, and
 
 Nothing is removed from the extension surface.
 
+## 2026-12-24 Several z/OS systems, off by default
+
+- **New: `ZOS_SYSTEMS_FILE`.** A site that reads more than one z/OS system names them in one file, with one entry for each z/OS service
+  user. Each entry gets a connector of its own: its own password, token, network rule, groups and stop after a refused logon. One that
+  is down or refused does not stop the others. Start with `docs/systems.example.yaml` and the [procedure](deploy.md#systems-file).
+- **You do nothing if you read one system.** Without the key the rendered objects, the prompts and the answers are the same as before.
+- **What users see with the file.** Every z/OS name carries its system, as in `SYSA:OPS.PROCLIB(PAY)`. If the question names no system, the answer says which one was
+  read and why, or asks which one is meant. Users see only the systems open to their groups.
+- **What may be read is decided by the security product alone.** The file takes no lists of names. A hint tells the model what to prefer and
+  never refuses a read.
+- **Users can paste a name as an answer shows it,** `SYSA:OPS.PROCLIB(PAY)`, in any case and in quotes.
+- **In a long chat** the system named last is kept when old messages are summarised or left out. A chat with a summary from an earlier release asks once which system is meant.
+- **Deploy checks for a stopped logon first:** a new pod would send a password again that z/OS has refused. The check covers the way back to the single-system keys, and it
+  still knows of the refusal after reads were turned off or an entry was left out. A moved pod may still try once more ([logon stop](deploy.md#zos-logon-stop)). With the
+  single-system keys only, a deploy goes on as before and prints a notice.
+- To turn it off: remove `ZOS_SYSTEMS_FILE`, set the single-system keys again, move the file away, and deploy. If deploy refuses because z/OS had refused a logon, correct the password first.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-24 Badly rated questions can be asked again after a change
 
 - **One command shows what a change did to the answers people rated bad.** `sh scripts/airgap/replay_rated.sh` asks them again on the

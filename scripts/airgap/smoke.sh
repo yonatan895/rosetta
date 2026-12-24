@@ -75,6 +75,18 @@ elif [ "$_health_rc" -ne 0 ]; then
     die "/healthz probe did not report ok — check the printed body: representation reembed_required/pending needs --reingest, legacy needs a new collection (unsupported stored data), unknown means the store is unreachable, otherwise Qdrant/embedder connectivity"
 fi
 
+# Each z/OS connector of a systems file: a report, never a gate, as one that is down stops no other.
+if [ -n "${ZOS_SYSTEMS_FILE:-}" ] && [ "$(bool_flag ZOS_READ_ENABLED false)" = "true" ]; then
+    while read -r _connector _; do
+        [ -n "$_connector" ] || continue
+        _ready=$($KC -n "$NAMESPACE" get "deploy/$_connector" -o 'jsonpath={.status.readyReplicas}' </dev/null 2>/dev/null) || _ready=
+        case $_ready in 1) _ready=ready ;; *) _ready="NOT ready (docs/deploy.md#zos-logon-stop)" ;; esac
+        echo "z/OS connector $_connector: $_ready"
+    done <<EOF
+$(zos_connectors)
+EOF
+fi
+
 # exit 3 from the pod = empty result = nothing ingested yet (skip, not fail).
 if $KC -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 - "$QUERY" <<'PYEOF'
 import httpx2

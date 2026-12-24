@@ -692,9 +692,45 @@ never values. Admin roles are checked too: an admin role alone signs a user in.
 */}}
 {{- define "rosetta.zosBridgeCaPath" -}}/etc/rosetta/mcp-ftp{{- end -}}
 
-{{- define "rosetta.zosReadEnabled" -}}
+{{/*
+The z/OS connectors as a JSON list: zosRead itself for a site with one z/OS user, else each entry of
+zosRead.connectors laid over it. `name` names the objects.
+*/}}
+{{- define "rosetta.zosConnectors" -}}
 {{- $z := .Values.zosRead | default dict -}}
-{{- if $z.enabled -}}
+{{- $out := list -}}
+{{- range $z.connectors | default list -}}
+{{- $out = append $out (mergeOverwrite (deepCopy (omit $z "connectors")) (deepCopy .) (dict "name" (printf "rag-mcp-ftp-%s" .id))) -}}
+{{- end -}}
+{{- if not $out -}}
+{{- $out = list (merge (dict "name" "rag-mcp-ftp") (deepCopy $z)) -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
+{{- define "rosetta.zosReadEnabled" -}}
+{{- if (.Values.zosRead | default dict).enabled -}}
+{{- $root := . -}}
+{{- $seen := list -}}
+{{- /* Every rule below holds for each connector. */ -}}
+{{- range $z := include "rosetta.zosConnectors" $root | fromJsonArray -}}
+{{- with $root -}}
+{{- if $z.id -}}
+{{- if or (not $z.systems) (not $z.groups) -}}
+{{- fail "zosRead.connectors: each entry must name its systems and the groups that may use it" -}}
+{{- end -}}
+{{- $names := list (printf "connector %s" $z.id) (printf "Secret %s" $z.secretName) (printf "Secret %s" ($z.bridgeToken | default dict).secretName) -}}
+{{- range $z.systems }}{{ $names = append $names (printf "system %s" .) }}{{ end -}}
+{{- range $names -}}
+{{- if has . $seen -}}
+{{- fail "zosRead.connectors: a name, a system or a Secret stands twice: each z/OS user and each token has a Secret of its own, and one connector speaks for a system" -}}
+{{- end -}}
+{{- $seen = append $seen . -}}
+{{- end -}}
+{{- if ne (join "," ($z.securityProductDecides | default list | sortAlpha)) "datasets,jobs" -}}
+{{- fail "zosRead.connectors needs zosRead.securityProductDecides [datasets, jobs]: with several systems the security product's profile of each z/OS user alone decides what is read" -}}
+{{- end -}}
+{{- end -}}
 {{- $guard := "z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c)); change it, or keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)" -}}
 {{- if not .Values.networkPolicy.enabled -}}
 {{- fail (printf "zosRead.enabled=true refused with networkPolicy.enabled=false (AGENT_NETWORK_POLICY): %s" $guard) -}}
@@ -812,6 +848,8 @@ operator said so, never through an empty list, and never beside a list of the sa
 {{- if $timeoutOk }}{{- $timeoutOk = gt (float64 $rawTimeout) (float64 8.0) -}}{{- end -}}
 {{- if not $timeoutOk -}}
 {{- fail "zosRead.enabled=true refused: MCP_FTP_SPOOL_STREAM_MAX_S (8.0) must be strictly below ZOWE_MCP_TIMEOUT_S so the bridge stops streaming before the agent times out the call (ADR-0012 D6)" -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 true

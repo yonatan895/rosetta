@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""systems.yaml: the z/OS systems a site reads, one connector for each z/OS service user
+(docs/deploy.md#systems-file, ADR-0012).
+
+  systems_file.py ENV_FILE NAME CLI_KEYS   print the shell assignments common.sh evaluates
+  systems_file.py --connectors             print "DEPLOYMENT USER_SECRET TOKEN_SECRET" for each connector
+  systems_file.py --describe PREFIX        print what validate and deploy show
+
+ZOS_SYSTEMS_FILE names the file; common.sh runs this right after the operator file. Each entry is held
+as the operator keys of a site with one system, so model_config.zos_read_config judges it by the same
+rules. No entry narrows what is read: the security product's profile of its z/OS user alone decides.
+The YAML is taken as strictly as models.yaml (models_file.py). A refusal names the line and the field,
+never what the file holds there.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+try:
+    from scripts.airgap import models_file
+except ModuleNotFoundError:
+    # Run as a file (python3 -I): the sibling, searched after the standard library.
+    sys.path.append(str(Path(__file__).resolve().parent))
+    import models_file  # type: ignore[no-redef]
+
+SELECT_KEY = "ZOS_SYSTEMS_FILE"
+# What common.sh exports of the file for the stages of one run.
+RESOLVED_ENV = "AIRGAP_SYSTEMS"
+GROUPS_KEY = "ZOS_TOOL_GROUPS"
+CONNECTORS_MAX, SYSTEMS_MAX, HINTS_MAX, HINT_NAME_MAX, HINT_MAX = 16, 16, 12, 44, 160
+GROUPS_MAX = 8  # different groups of all connectors together, as the agent's ZOS_TOOL_GROUPS holds
+
+_PORT = {"type": "integer", "minimum": 1, "maximum": 65535}
+_TEXT = {"type": "string"}
+# Each field and the operator key whose rule it takes.
+FIELDS: dict[str, tuple[str, Mapping[str, object]]] = {
+    "user_secret": ("ZOS_READ_SECRET", _TEXT),
+    "token_secret": ("ZOS_BRIDGE_TOKEN_SECRET", _TEXT),
+    "ftp.host": ("ZOS_FTP_HOST", _TEXT),
+    "ftp.host_ip": ("ZOS_FTP_HOST_IP", _TEXT),
+    "ftp.port": ("ZOS_FTP_PORT", _PORT),
+    "ftp.passive_ports": ("ZOS_FTP_PASSIVE_PORTS", _TEXT),
+    "ftp.transport": ("ZOS_FTP_TRANSPORT_MODE", _TEXT),
+    "ftp.plain_accepted": ("ZOS_FTP_PLAIN_ACCEPTED", {"type": "boolean"}),
+    "ftp.ca_file": ("ZOS_FTP_CA_FILE", _TEXT),
+    "ftp.encoding": ("ZOS_FTP_ENCODING", _TEXT),
+    "ftp.dataset_form": ("ZOS_FTP_DATASET_FORM", _TEXT),
+    "ftp.member_form": ("ZOS_FTP_MEMBER_FORM", _TEXT),
+    "ftp.max_sessions": ("ZOS_FTP_MAX_SESSIONS", {"type": "integer", "minimum": 0, "maximum": 32}),
+}
+# The access rule of ours that a site with one system may still have, and what replaces it here.
+DECIDED = {"ZOS_READ_DATASET_ALLOWLIST": "security-product", "ZOS_READ_JES_JOBNAME_PREFIXES": "security-product"}
+_LISTS = (*DECIDED, "ZOS_READ_LIBRARY_ALLOWLIST", "ZOS_READ_JES_OWNER_PREFIXES")
+# Every key this file is the one place for.
+REPLACED = (*(key for key, _ in FIELDS.values()), GROUPS_KEY, *_LISTS)
+
+_ID = re.compile(r"[a-z](?:[a-z0-9-]{0,14}[a-z0-9])?")
+_SYSTEM = re.compile(r"[A-Z0-9#$@]{1,8}")  # as src/rosetta/site_map.py; a test holds the two equal
+_LINE = re.compile(r"[^<>`\x00-\x1f\x7f]+")
+_NARROWS = re.compile(r"(?:allow|permit|dataset|data_set|librar|prefix|job_?name|member)")
+
+
+def _entries(node: models_file.Node, where: str, most: int) -> list[models_file.Node]:
+    if node.kind != "list" or not 0 < len(node.items) <= most:
+        raise models_file.Refused(node.line, f"{where} must be a list of 1 to {most} entries")
+    return node.items
+
+
+def _line(node: models_file.Node, where: str, most: int) -> str:
+    text = models_file.leaf(node, {"type": "string", "maxLength": most}, where)
+    if _LINE.fullmatch(text) is None:
+        raise models_file.Refused(node.line, f"{where} must be one line without < > or a backquote")
+    return text
+
+
+def _system(node: models_file.Node, where: str) -> str:
+    if node.kind != "scalar" or _SYSTEM.fullmatch(node.text) is None:
+        raise models_file.Refused(node.line, f"{where} must be a system name of 1 to 8 characters in upper case")
+    return node.text
+
+
+def _unknown(key: models_file.Node, where: str) -> models_file.Refused:
+    if key.text == "jobs":
+        return models_file.Refused(key.line, f"{where}.jobs is not known to this release: a connector only reads, "
+                                             "and running jobs is a program of its own")
+    if _NARROWS.search(key.text):
+        return models_file.Refused(key.line, f"{where} takes no list of names: the security product's profile of the "
+                                             "z/OS user alone decides what is read. A hint can say what to prefer")
+    return models_file.Refused(key.line, f"a field that {where} does not take (docs/deploy.md#systems-file lists them)")
+
+
+def _connector(node: models_file.Node, where: str) -> dict[str, Any]:
+    if node.kind != "mapping":
+        raise models_file.Refused(node.line, f"{where} must be a mapping of fields")
+    settings: dict[str, str] = {}
+    found: dict[str, Any] = {"enabled": True, "hints": [], "settings": settings}
+    for key, value in models_file.fields(node, where):
+        place = f"{where}.{key.text}"
+        if key.text == "systems":
+            found["systems"] = [_system(one, f"each entry of {place}") for one in _entries(value, place, SYSTEMS_MAX)]
+        elif key.text == "groups":
+            groups = [_line(one, f"each entry of {place}", 256) for one in _entries(value, place, GROUPS_MAX)]
+            if any("," in one for one in groups):
+                raise models_file.Refused(value.line, f"each entry of {place} must be one group name, without a comma")
+            settings[GROUPS_KEY] = ",".join(groups)
+        elif key.text == "enabled":
+            found["enabled"] = models_file.leaf(value, {"type": "boolean"}, place) == "true"
+        elif key.text == "hints":
+            for one in _entries(value, place, HINTS_MAX):
+                pair = {name.text: text for name, text in models_file.fields(one, place)} if one.kind == "mapping" else {}
+                if set(pair) != {"name", "says"}:
+                    raise models_file.Refused(one.line, f"each entry of {place} must have name and says, and nothing else")
+                found["hints"].append({"name": _line(pair["name"], f"{place} name", HINT_NAME_MAX),
+                                       "says": _line(pair["says"], f"{place} says", HINT_MAX)})
+        elif key.text == "ftp":
+            if value.kind != "mapping":
+                raise models_file.Refused(value.line, f"{place} must be a mapping of fields")
+            for sub, held in models_file.fields(value, place):
+                if f"ftp.{sub.text}" not in FIELDS:
+                    raise _unknown(sub, place)
+                name, spec = FIELDS[f"ftp.{sub.text}"]
+                settings[name] = models_file.leaf(held, spec, f"{place}.{sub.text}")
+        elif key.text in FIELDS:
+            name, spec = FIELDS[key.text]
+            settings[name] = models_file.leaf(value, spec, place)
+        else:
+            raise _unknown(key, where)
+    for needed, there in (("systems", "systems" in found), ("groups", GROUPS_KEY in settings),
+                          ("user_secret", FIELDS["user_secret"][0] in settings),
+                          ("token_secret", FIELDS["token_secret"][0] in settings), ("ftp", "ZOS_FTP_HOST" in settings)):
+        if not there:
+            raise models_file.Refused(node.line, f"{where} must set {needed if needed != 'ftp' else 'ftp.host'}")
+    settings.update(DECIDED)
+    return found
+
+
+def load(text: str) -> dict[str, Any]:
+    """The file as `default` and `connectors`, checked for what only the whole file shows."""
+    root = models_file.tree(text)
+    blocks = {key.text: value for key, value in models_file.fields(root, "the file")} if root.kind == "mapping" else {}
+    if "connectors" not in blocks or not set(blocks) <= {"connectors", "default_system"}:
+        raise models_file.Refused(root.line, "the file must hold connectors and may hold default_system, and nothing else")
+    body = blocks["connectors"]
+    if body.kind != "mapping" or not 0 < len(body.pairs) <= CONNECTORS_MAX:
+        raise models_file.Refused(body.line, f"connectors must map 1 to {CONNECTORS_MAX} names to their settings")
+    connectors = []
+    system_of: dict[str, str] = {}
+    secret_of: dict[str, str] = {}
+    for key, value in models_file.fields(body, "connectors"):
+        if _ID.fullmatch(key.text) is None:
+            raise models_file.Refused(key.line, "a connector's name must be 1 to 16 of a-z 0-9 and -, starting with a "
+                                                "letter and ending with a letter or digit")
+        entry = {"id": key.text, **_connector(value, f"connectors.{key.text}")}
+        for system in entry["systems"]:
+            if system_of.setdefault(system, key.text) != key.text or entry["systems"].count(system) > 1:
+                raise models_file.Refused(key.line, f"connectors.{key.text}.systems names a system that is named "
+                                                    "already: one connector speaks for a system")
+        for field in ("user_secret", "token_secret"):
+            secret = entry["settings"][FIELDS[field][0]]
+            if secret in secret_of:
+                raise models_file.Refused(key.line, f"connectors.{key.text}.{field} is the Secret of "
+                                                    f"{secret_of[secret]}: each z/OS user and each token has a Secret of "
+                                                    "its own, so that no two processes hold one password")
+            secret_of[secret] = f"connectors.{key.text}.{field}"
+        connectors.append(entry)
+    default = _system(blocks["default_system"], "default_system") if "default_system" in blocks else ""
+    if default and default not in system_of:
+        raise models_file.Refused(blocks["default_system"].line, "default_system names a system that no connector speaks for")
+    if not any(entry["enabled"] for entry in connectors):
+        raise models_file.Refused(body.line, "every connector has enabled: false; to turn z/OS reads off, set "
+                                             "ZOS_READ_ENABLED=false in the operator file")
+    return {"default": default, "connectors": connectors}
+
+
+def assignments(env_file: str, name: str, values: Mapping[str, str], cli_keys: Sequence[str]) -> str:
+    data = models_file.read_bytes(Path(env_file).parent if env_file else Path("."), name, SELECT_KEY, "systems")
+    try:
+        held = load(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        raise ValueError(f"{name}: not UTF-8 text") from None
+    except models_file.Refused as exc:
+        raise ValueError(f"{name}{f' line {exc.line}' if exc.line else ''}: {exc}") from None
+    union = dict.fromkeys(group for entry in held["connectors"] if entry["enabled"]
+                          for group in entry["settings"][GROUPS_KEY].split(","))
+    if len(union) > GROUPS_MAX:
+        raise ValueError(f"{name}: the connectors name {len(union)} different groups, and all together may name at "
+                         f"most {GROUPS_MAX}")
+    groups = ",".join(union)
+    # A stage started by a stage inherits exactly the derived groups.
+    both = [key for key in REPLACED if values.get(key)
+            and not (key == GROUPS_KEY and key in cli_keys and values[key] == groups)]
+    if both:
+        raise ValueError(f"{both[0]} is set while {SELECT_KEY} selects {name}: a site describes its z/OS systems "
+                         "either in that file or with the single-system keys, not both. Remove the key, or the file's name")
+    resolved = {"file": name, "digest": hashlib.sha256(data).hexdigest(), **held}
+    return "\n".join((f"{GROUPS_KEY}={shlex.quote(groups)}",
+                      f"export {RESOLVED_ENV}={shlex.quote(json.dumps(resolved, separators=(',', ':')))}"))
+
+
+def resolved(values: Mapping[str, str]) -> dict[str, Any]:
+    """The file as common.sh read it, {} without one."""
+    held: dict[str, Any] = json.loads(values.get(RESOLVED_ENV) or "{}")
+    return held
+
+
+def connectors(values: Mapping[str, str]) -> list[dict[str, Any]]:
+    """The connectors this release runs."""
+    return [entry for entry in resolved(values).get("connectors", ()) if entry["enabled"]]
+
+
+def in_fields(message: str) -> str:
+    """A refusal of the single-system rules, with the file's fields for the operator keys."""
+    names = {**{key: field for field, (key, _) in FIELDS.items()}, GROUPS_KEY: "groups"}
+    return re.sub("|".join(sorted(map(re.escape, names), key=len, reverse=True)), lambda m: names[m.group()], message)
+
+
+def require_known_systems(values: Mapping[str, str], site_map: str) -> None:
+    """With a site map, it is the one list of the systems and states the default."""
+    held = resolved(values)
+    if not held or not site_map:
+        return
+    known = json.loads(site_map)["systems"]
+    if held["default"]:
+        raise ValueError(f"{held['file']}: default_system stands in the site map (SITE_MAP_FILE) while there is one: "
+                         "remove it here")
+    for entry in held["connectors"]:
+        if not set(entry["systems"]) <= set(known):
+            raise ValueError(f"{held['file']}: connectors.{entry['id']}.systems names a system that the site map "
+                             "(SITE_MAP_FILE) does not have under that name: write it there, or use the name it has there")
+
+
+def describe(values: Mapping[str, str]) -> list[str]:
+    held = resolved(values)
+    if not held:
+        return []
+    lines = [f"z/OS systems from {held['file']} (sha256 {held['digest']}): {len(connectors(values))} connectors"
+             + (f", default {held['default']}" if held["default"] else "")]
+    for entry in held["connectors"]:
+        own = entry["settings"]
+        lines.append(f"  {entry['id']}: " + ("" if entry["enabled"] else "NOT DEPLOYED (enabled: false); ")
+                     + f"systems {', '.join(entry['systems'])}; groups {own[GROUPS_KEY]}; {own['ZOS_FTP_HOST']} port "
+                     f"{own.get('ZOS_FTP_PORT', '21')}, {own.get('ZOS_FTP_TRANSPORT_MODE', '?')}; Secrets "
+                     f"{own['ZOS_READ_SECRET']}, {own['ZOS_BRIDGE_TOKEN_SECRET']}; {len(entry['hints'])} hints")
+    return lines
+
+
+def main(argv: list[str]) -> int:
+    if argv[:1] == ["--describe"]:
+        for line in describe(os.environ):
+            print(argv[1] + line)
+        return 0
+    if argv[:1] == ["--connectors"]:
+        for entry in connectors(os.environ):
+            print(f"rag-mcp-ftp-{entry['id']}", entry["settings"]["ZOS_READ_SECRET"], entry["settings"]["ZOS_BRIDGE_TOKEN_SECRET"])
+        return 0
+    try:
+        import yaml  # noqa: F401
+    except ImportError:
+        print(f"FAIL: {SELECT_KEY} needs PyYAML (the yaml module) installed for this host's python3; a per-user "
+              "install does not count (docs/install_and_ops.md)", file=sys.stderr)
+        return 1
+    try:
+        print(assignments(argv[0], argv[1], os.environ, argv[2].split()))
+    except ValueError as exc:
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

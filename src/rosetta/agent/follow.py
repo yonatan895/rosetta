@@ -33,6 +33,7 @@ from rosetta.agent.live_state import (
     TRUNCATION_SUFFIX,
     ZosListing,
     ZosObservation,
+    exact_dataset_name,
 )
 from rosetta.agent.member_references import (
     BY_RULE,
@@ -50,6 +51,7 @@ from rosetta.agent.member_references import (
 from rosetta.agent.prompt_frames import neutralize_frames
 from rosetta.agent.source_result import SourceResult
 from rosetta.site_map import SiteMap, System
+from rosetta.zos_names import on_system, split_system
 
 logger = logging.getLogger(__name__)
 
@@ -305,6 +307,17 @@ class Followed:
         if shown is None or shown.words != NO_ROOM or not isinstance(read, ZosObservation) or read.tool != TOOL:
             return read.ledger_line(omitted)
         return NO_ROOM_LINE.format(target=read.target, when=read._when, outcome=read.outcome)
+
+    def on(self, system: str) -> Followed:
+        """The same with every z/OS name on `system`, at a site with several; as it is without one."""
+        def there(name: str) -> str:
+            return on_system(system, name) if exact_dataset_name(name) else name
+
+        return self if not system else replace(
+            self, root=there(self.root),
+            observations=tuple(replace(one, target=on_system(system, one.target)) for one in self.observations),
+            entries=tuple(replace(one, name=there(one.name), found_in=there(one.found_in)) for one in self.entries),
+            changed=tuple(replace(one, found_in=there(one.found_in)) for one in self.changed))
 
     def names(self) -> str:
         """The exact names code established, each of which counts as named to a later read."""
@@ -736,6 +749,31 @@ async def follow(
     if not any(one.target == root and one.tool == TOOL for one in (*made, *held)) and more_time():
         made.append(await read_one(TOOL, root))
     return _unfollowed(root, made, held)
+
+
+async def follow_there(
+    root: str, read_one: Callable[[str, str], Awaitable[ZosObservation]], *, held: Sequence[ZosObservation] = (),
+    on_read: Callable[[str, Reference], None] | None = None, **options: Any,
+) -> Followed:
+    """`follow` for a root that carries its system, at a site with several: every member is read on that
+    system, reads of another one count for nothing here, and what comes back names the system throughout.
+    A root without a system is `follow` itself."""
+    system, name = split_system(root)
+
+    def bare(one: ZosObservation) -> ZosObservation:
+        return replace(one, target=split_system(one.target)[1])
+
+    async def there(tool: str, target: str) -> ZosObservation:
+        return bare(await read_one(tool, on_system(system, target)))
+
+    def told(target: str, reference: Reference) -> None:
+        if on_read is not None:
+            on_read(on_system(system, target), replace(reference, found_in=on_system(system, reference.found_in)))
+
+    if not system:
+        return await follow(root, read_one, held=held, on_read=on_read, **options)
+    return (await follow(name, there, held=[bare(one) for one in held if split_system(one.target)[0] == system],
+                         on_read=told, **options)).on(system)
 
 
 def taken(args: Mapping[str, Any] | None) -> tuple[Mapping[str, Any] | None, bool]:

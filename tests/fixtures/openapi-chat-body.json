@@ -77,6 +77,16 @@
   "ChatRequest": {
    "additionalProperties": false,
    "properties": {
+    "left_out": {
+     "anyOf": [
+      {
+       "$ref": "#/components/schemas/LeftOut"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
     "level": {
      "anyOf": [
       {
@@ -281,6 +291,31 @@
     }
    },
    "title": "HTTPValidationError",
+   "type": "object"
+  },
+  "LeftOut": {
+   "additionalProperties": false,
+   "description": "The user's messages that the docs Pipe left out of a chat that is too long, at a site with several z/OS\nsystems (docs/agent.md#several-zos-systems): as they are, oldest first, and whether that is all of them.\nRead for the choice of the system alone: never in a prompt, a search, a record or a log.",
+   "properties": {
+    "complete": {
+     "title": "Complete",
+     "type": "boolean"
+    },
+    "said": {
+     "items": {
+      "maxLength": 8000,
+      "type": "string"
+     },
+     "maxItems": 8000,
+     "title": "Said",
+     "type": "array"
+    }
+   },
+   "required": [
+    "said",
+    "complete"
+   ],
+   "title": "LeftOut",
    "type": "object"
   },
   "ValidationError": {

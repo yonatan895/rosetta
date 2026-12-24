@@ -114,6 +114,9 @@ SUMMARY_LINE: Final = (
 NAMES_LABEL: Final = "Names in the summarised messages:"
 CITED_LABEL: Final = "Manual pages the summarised answers cited (not checked again):"
 READS_LABEL: Final = "Live reads in the summarised messages:"
+# At a site with several z/OS systems: what `zos_systems.named_last` says of the summarised messages. It stands right
+# under the model's text, so an earlier release takes it for a line of that. Proposed 2026-12-24.
+SYSTEM_LABEL: Final = "z/OS system the user named last in the summarised messages:"
 READ_BEFORE: Final = "{marker} An earlier answer in this chat used a live read."
 # Ends a list of names or of pages of which a prompt has no room for all. Only a site that raised
 # chat.kept_names_chars or chat.kept_citations can see it. Approved 2026-12-24.
@@ -444,7 +447,7 @@ def _lists_in(text: str, room: int) -> str:
             left_out = len(entries) - count
             return entries[left_out:] + ((more.format(count=left_out),) if more and left_out else ())
 
-        carried = Carried(newest(held.names, names), newest(held.cited, cited), held.reads)
+        carried = Carried(newest(held.names, names), newest(held.cited, cited), held.reads, held.system)
         return "\n\n".join(part for part in (written, carried.lines()) if part)
 
     names = len(_newest(held.names, USUAL_NAMES_CHARS, USUAL_NAMES_CHARS))
@@ -470,14 +473,16 @@ def _lists_in(text: str, room: int) -> str:
 
 @dataclass(frozen=True)
 class Carried:
-    """The lines under the model's text: names, cited pages and live reads, oldest first."""
+    """The lines under the model's text: the z/OS system named last, then names, cited pages and live
+    reads, oldest first."""
 
     names: tuple[str, ...] = ()
     cited: tuple[str, ...] = ()
     reads: tuple[str, ...] = ()
+    system: str = ""
 
     def lines(self) -> str:
-        parts = []
+        parts = [f"{SYSTEM_LABEL} {self.system}"] if self.system else []
         if self.names:
             parts.append(f"{NAMES_LABEL} {', '.join(self.names)}")
         if self.cited:
@@ -493,10 +498,14 @@ def split_text(text: str) -> tuple[str, Carried]:
     text, reads = _cut(text, f"\n\n{READS_LABEL}\n")
     text, cited = _cut(text, f"\n\n{CITED_LABEL}\n")
     text, names = _cut(text, f"\n\n{NAMES_LABEL} ")
+    before, system = _cut(text, f"\n\n{SYSTEM_LABEL} ")
+    # The code's line is the last under the model's text; the same words within that text are the model's.
+    text, system = (text, "") if "\n" in system else (before, system)
     return text, Carried(
         tuple(n for n in names.split(", ") if n),
         tuple(line[2:] for line in cited.split("\n") if line.startswith("- ")),
         tuple(line[2:] for line in reads.split("\n") if line.startswith("- ")),
+        system,
     )
 
 
@@ -887,7 +896,7 @@ def _blocks(shown: Sequence[str], covered: Sequence[ChatMessage], first: int, ro
 
 async def write_summary(
     due: Plan, chat: Callable[..., Awaitable[ChatResult]], settings: Settings,
-    left: Callable[[], float],
+    left: Callable[[], float], named_last: Callable[[Sequence[ChatMessage]], str] = lambda covered: "",
 ) -> Outcome:
     """Summarise the covered messages, oldest first, in as many calls as the window needs, each
     given the summary so far. Never raises for a model fault: the parts finished in `left()` seconds
@@ -895,7 +904,8 @@ async def write_summary(
 
     A reply cut by the length limit lacks its last headings, the corrections and open points. It is
     asked for once more with more room, while there is time for that; a reply still cut is used as
-    the last part, and the newest messages it was given stay in the chat word for word."""
+    the last part, and the newest messages it was given stay in the chat word for word. `named_last` states
+    the z/OS system for the messages that the summary covers in the end."""
     cap = SUMMARY_MAX_TOKENS + max(settings.llm_thinking_reserve_tokens_simple,
                                    settings.llm_thinking_reserve_tokens_complex)
     effort = settings.reasoning_depth_effort("quick")
@@ -961,6 +971,7 @@ async def write_summary(
         return Outcome(f"\n\n{FAILED_LINE}", parts, 0, error)
     covered = due.covered[:at]
     carried = await asyncio.to_thread(carry, carried, sent[:at], shown[:at])
+    carried = replace(carried, system=await asyncio.to_thread(named_last, due.covered[:at]))
     check = due.check
     for message in covered:
         check = chain(check, message)

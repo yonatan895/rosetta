@@ -3182,7 +3182,8 @@ def test_validate_accepts_the_manuals_search_alone_with_zos_reads_off(tree):
         assert "Group statement" not in r.stdout
         assert "    z/OS reads:        off (ZOS_READ_ENABLED=false)" in r.stdout
         assert "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools manuals_search; " in r.stdout
-        assert TOOLS_GOOD_ENTRY not in r.stdout + r.stderr and "zos-" not in r.stdout + r.stderr
+        shown = (r.stdout + r.stderr).replace(str(tree), "")  # the folder's name is the caller's
+    assert TOOLS_GOOD_ENTRY not in shown and "zos-" not in shown
     # The audit-tag key under the data key the operator names.
     r = _tools_alone_validate(tree, AIRGAP_DRYRUN="0", TOOL_RESEARCH_AUDIT_SECRET_KEY="tag-key", MISSING_KEY="audit-key")
     assert r.returncode == 0, r.stderr

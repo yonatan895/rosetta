@@ -47,6 +47,8 @@ REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
         (None, 'eval of the quoted assignments scripts/airgap/models_file.py prints (reached)'),
     ('scripts/airgap/common.sh', '$_limits'):
         (None, 'eval of the quoted assignments scripts/airgap/limits_file.py prints (reached)'),
+    ('scripts/airgap/common.sh', '$_systems'):
+        (None, 'eval of the quoted assignments scripts/airgap/systems_file.py prints (reached)'),
     ('scripts/airgap/common.sh', '$KC'): (None, 'oc or kubectl, as kc() selects'),
     ('scripts/airgap/image_identity.sh', '$KC'): (None, 'oc or kubectl, as kc() selects'),
     ('scripts/devkit/install.sh', '$KC'): (None, 'oc or kubectl, as kc() selects'),
@@ -57,6 +59,8 @@ REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
     ('scripts/airgap/models_file.py', 'import yaml'):
         (None, "the host's installed PyYAML, under python3 -I; only its event parser reads the operator's file"),
     ('scripts/airgap/limits_file.py', 'import yaml'):
+        (None, "the host's installed PyYAML, under python3 -I; models_file.py's event parser reads the operator's file"),
+    ('scripts/airgap/systems_file.py', 'import yaml'):
         (None, "the host's installed PyYAML, under python3 -I; models_file.py's event parser reads the operator's file"),
     ('src/rosetta/site_map.py', 'import yaml'):
         (None, "the host's installed PyYAML, under python3 -I; only its event and node parser reads the site's file"),

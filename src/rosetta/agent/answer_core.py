@@ -150,6 +150,9 @@ class AnswerCoreInput:
     zos: ZosObservation | None = None
     # Fixed line opening a follow-up's answer in an observation-bearing chat.
     answer_notice: str | None = None
+    # What follows the notice of this turn's one z/OS read at a site with several systems: which system
+    # and why, and the site's hints on the name (rosetta/zos_systems.py).
+    system_note: str = ""
     # Per-request tool-research opt-in (ADR-0017, streaming /v1/chat* only), the texts the
     # turn searched, and the stage's ledger once it ran (it then replaces `zos`).
     tool_research: bool = False
@@ -1096,7 +1099,7 @@ def _read_notice(
     if input_data.answer_notice is not None and not zos.has_content:
         # A marked chat stays marked when this turn's own read brought no text.
         notice = f"{input_data.answer_notice}\n\n{notice}"
-    return notice, zos.fields(omitted)
+    return "\n\n".join(filter(None, (notice, input_data.system_note))), zos.fields(omitted)
 
 
 def _with_notice(

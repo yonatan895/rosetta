@@ -4880,7 +4880,10 @@ def test_zos_reads_are_off_by_default_and_the_deploy_is_unchanged(tree):
     assert "==> z/OS reads off (ZOS_READ_ENABLED=false)" in r.stdout
     assert "rag-mcp-ftp" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert "zosRead" not in (tree[0] / "dist" / "rosetta-release-values.yaml").read_text()
+    # One question alone: whether a bridge that runs from before had its logon refused.
     log = _helm_log(tree)
+    assert log.count("app=rag-mcp-ftp") == 1
+    log = log.replace("app=rag-mcp-ftp", "")
     assert "rag-mcp-ftp" not in log and "bridge-token" not in log and "pipe-secret" not in log
     assert "rag-group-statement" not in log  # with every live source off its Secret is not asked for
 

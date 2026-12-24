@@ -83,12 +83,16 @@ ALLOWED = {
     ('v1', 'Service', 'rag-mcp-ftp'),
     ('v1', 'ConfigMap', 'rag-mcp-ftp'),
     ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-mcp-ftp'),
+    # and rag-mcp-ftp-ID of each connector of a systems file (_CONNECTOR below).
     # Scheduled site evaluation, default off. Neither is a disabled-cleanup entry:
     # SITE_EVAL_ENABLED=false lets the release prune the CronJob, and the claim
     # (helm.sh/resource-policy: keep) is never deleted by any deploy path.
     ('batch/v1', 'CronJob', 'rag-site-eval'),
     ('v1', 'PersistentVolumeClaim', 'rag-site-eval'),
 }
+
+
+_CONNECTOR = re.compile(r'(rag-mcp-ftp)-[a-z](?:[a-z0-9-]{0,14}[a-z0-9])?')
 
 
 def check(document, namespace, disabled=False):
@@ -101,7 +105,9 @@ def check(document, namespace, disabled=False):
         if not isinstance(item, dict):
             raise ValueError('invalid resource inventory')
         meta = item.get('metadata', {})
-        if ((item.get('apiVersion'), item.get('kind'), meta.get('name')) not in ALLOWED
+        name = meta.get('name')
+        connector = _CONNECTOR.fullmatch(name) if isinstance(name, str) else None
+        if ((item.get('apiVersion'), item.get('kind'), connector.group(1) if connector else name) not in ALLOWED
                 or meta.get('namespace') != namespace):
             raise Refused('unexpected application resource inventory', item)
         if disabled and (item.get('kind'), meta.get('name')) not in {

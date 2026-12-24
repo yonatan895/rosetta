@@ -989,6 +989,29 @@ def fit_chat(request: dict[str, Any], limits: ChatLimits) -> tuple[dict[str, Any
     return {**request, "messages": [{"role": "assistant", "content": head}, *turns[start:]]}, True
 
 
+# At a site with several z/OS systems (the chart sets this with the systems file) a turn that leaves older
+# messages out sends the user's own beside the chat (docs/agent.md#several-zos-systems): the agent finds the
+# system named last in them. This Pipe judges no word of them.
+ZOS_SYSTEMS_ENV = "RAG_ZOS_SYSTEMS"
+LEFT_OUT_MAX_CHARS = 8000
+
+
+def left_out(before: list[dict[str, Any]], sent: list[dict[str, Any]]) -> dict[str, Any]:
+    """The user's messages in `before` that `fit_chat` did not send, as they are and oldest first. Over the
+    bound the oldest go, each as a whole, and `complete` says so."""
+    first = 1 if sent[0]["role"] == "assistant" else 0  # a leading summary block stays
+    said: list[str] = []
+    room = LEFT_OUT_MAX_CHARS
+    for turn in reversed(before[first:first + len(before) - len(sent)]):
+        if turn["role"] != "user":
+            continue
+        room -= len(turn["content"])
+        if room < 0:
+            return {"said": said[::-1], "complete": False}
+        said.append(turn["content"])
+    return {"said": said[::-1], "complete": True}
+
+
 def _plain(value: object) -> object:
     if isinstance(value, str) and _URL_LIKE.match(value):
         return "Citation: " + value
@@ -1444,9 +1467,14 @@ class Pipe:
                 return STATE_OF_PLAY_TOO_LONG.format(limit=limits.chat)
             trimmed = False
         else:
+            whole = request["messages"]
             request, trimmed = fit_chat(request, limits)
             if request is None:
                 return TOO_LONG.format(limit=limits.last)
+            if trimmed and os.environ.get(ZOS_SYSTEMS_ENV) == "true":
+                left = left_out(whole, request["messages"])
+                if left["said"] or not left["complete"]:
+                    request["left_out"] = left
         audit = _audit_headers(__user__)
         if audit is None:
             return AUDIT_UNAVAILABLE

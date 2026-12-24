@@ -73,6 +73,7 @@ class Instruments:
     admission_rejected: Counter
     feedback_ratings: Counter
     feedback_records: Counter
+    zos_calls: Counter
     settings_info: ObservableGauge
 
 
@@ -158,6 +159,11 @@ def create_instruments(meter: Meter | None = None) -> Instruments:
                          "because nothing said whether its chat is temporary)"),
             unit="1",
         ),
+        zos_calls=meter.create_counter(
+            "rag.zos.calls",
+            description="Calls to the z/OS connectors of a site with several systems, by connector and outcome",
+            unit="1",
+        ),
         # No unit: the exporter would name a gauge of unit "1" a ratio. The digest is a label
         # here only, never on the request series, so a process adds one series.
         settings_info=meter.create_observable_gauge(
@@ -235,6 +241,18 @@ def record_admission_rejected(endpoint: str, reason: str) -> None:
         instruments.admission_rejected.add(1, {"endpoint": endpoint, "reason": reason})
     except Exception as exc:  # noqa: BLE001
         log.debug("otel record_admission_rejected dropped: %s", error_type(exc))
+
+
+def record_zos_call(connector: str, outcome: str) -> None:
+    """One call to a z/OS connector: its id from the site's systems file (16 at most) and a closed
+    outcome code, never a system, a name or a user."""
+    instruments = _instruments
+    if instruments is None:
+        return
+    try:
+        instruments.zos_calls.add(1, {"connector": connector, "outcome": outcome})
+    except Exception as exc:  # noqa: BLE001
+        log.debug("otel record_zos_call dropped: %s", error_type(exc))
 
 
 # Feedback labels come from the store's bounded vocabularies, never text or ids.

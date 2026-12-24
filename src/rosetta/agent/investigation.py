@@ -54,6 +54,7 @@ from rosetta.agent.read_parts import source_place
 from rosetta.agent.source_result import SourceResult
 from rosetta.agent.splunk_tool import shown_target
 from rosetta.zos_lines import data_set_of
+from rosetta.zos_names import split_system
 
 OTHER: Final = "Z"
 LETTERS: Final = "ABCDEFGHIJKLMNOPQRSTUVWXY"
@@ -327,7 +328,7 @@ class Investigation:
         for entry in entries:
             place = self.place(entry.found_in, entry.line)
             read = None if place is None else self.read_of(place[0])
-            if (entry.state == "not_reached" and place is not None and read is not None and exact_dataset_name(entry.name)
+            if (entry.state == "not_reached" and place is not None and read is not None and exact_dataset_name(split_system(entry.name)[1])
                     and entry.name not in self.unread and entry.name not in made and len(self.unread) < MAX_UNREAD):
                 new.append(Unread(entry.name, read.name, place[1], read.number, entry.line))
                 self.unread[entry.name] = new[-1]

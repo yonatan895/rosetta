@@ -61,10 +61,12 @@ from rosetta.agent.answer_tools import (
     held_text,
     job_named,
     read_once,
+    systems_said,
+    systems_section,
     time_before_reserve,
     validated_target,
 )
-from rosetta.agent.follow import LISTING_TOOL, READS_MAX, Limits, follow, site_of, taken
+from rosetta.agent.follow import LISTING_TOOL, READS_MAX, Limits, follow_there, site_of, taken
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
 from rosetta.agent.gitlab_tool import TOOL_LINES as GITLAB_TOOL_LINES
@@ -96,6 +98,8 @@ from rosetta.ports import ChatMessage, TokenUsage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
 from rosetta.zos_lines import NOT_IN_CODE_PAGE, data_set_of
+from rosetta.zos_names import on_system, split_system
+from rosetta.zos_systems import TurnSystems
 
 if TYPE_CHECKING:
     from rosetta.agent.answer_core import AnswerCoreDeps
@@ -180,14 +184,14 @@ async def run_investigation(
     parent_span: trace.Span | None = None, deadline_left: Callable[[], float | None] = lambda: None,
     on_step: Callable[[str, str], None] | None = None, splunk_offers: Sequence[SplunkOffer] = (),
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None, in_flight: InFlight | None = None,
-    said: Sequence[str] = (),
+    said: Sequence[str] = (), systems: TurnSystems | None = None,
 ) -> tuple[ToolLedger, Report | None]:
     """One round. `emit` gets the log's text as it happens; the rest is `run_tool_research`'s. Without
     a report the ledger is answered from as a tool-research turn's is."""
     if any(screen_query(text, settings=deps.settings) == "trap" for text in searched):
         return ToolLedger(() if step0 is None else (step0,), "trap_query", 0), None
     one = _Round(start, emit, searched, hits, catalogue, read, search, deps, deadline_left, on_step,
-                 splunk_offers, gitlab_schemas, in_flight, said)
+                 splunk_offers, gitlab_schemas, in_flight, said, systems)
     report: Report | None = None
     word = "failed"
     try:
@@ -214,7 +218,7 @@ class _Round:
         search: Callable[[str, int], Awaitable[RetrievalResult]], deps: AnswerCoreDeps,
         deadline_left: Callable[[], float | None], on_step: Callable[[str, str], None] | None,
         splunk_offers: Sequence[SplunkOffer], gitlab_schemas: Mapping[str, Mapping[str, Any]] | None,
-        in_flight: InFlight | None, said: Sequence[str],
+        in_flight: InFlight | None, said: Sequence[str], systems: TurnSystems | None = None,
     ) -> None:
         self.start, self.state, self.emit = start, start.state, emit
         self.searched, self.catalogue, self.deps = tuple(searched), tuple(catalogue), deps
@@ -222,6 +226,7 @@ class _Round:
         self._read_source, self._search_manuals = read, search
         self.deadline_left, self.in_flight = deadline_left, in_flight
         self.splunk_offers, self.gitlab_schemas = splunk_offers, gitlab_schemas
+        self.systems = systems
         self.steps = StepNotes(on_step)
         # The site's switch bounds the round; a source's own limit bounds its part of it. The z/OS
         # one is this stage's: TOOL_RESEARCH_MAX_ZOS_CALLS is the size of an ordinary question.
@@ -237,7 +242,7 @@ class _Round:
         self.searched_keys = {normalize_query(text) for text in searched}
         self.search_timings: Counter[str] = Counter()
         self.passages: dict[int, SearchHit] = {}  # by the number the last prompt gave each
-        self.guide = Guidance(self.settings, catalogue, searched, splunk_offers, 1, said) \
+        self.guide = Guidance(self.settings, catalogue, searched, splunk_offers, 1, said, systems) \
             if self.settings.tool_research_guidance_enabled else None
         self.site_lines = SiteLines(splunk_offers)
         self.may_follow = self.settings.tool_research_follow_enabled and FOLLOW_TOOL in catalogue
@@ -375,9 +380,22 @@ class _Round:
     def _refused_call(self, tool: str) -> bool:
         """Whether `tool` has no further call in this round."""
         source = SOURCE_TOOLS[tool]
-        if self.end is not None or source in self.off or self.calls[source] >= self.limits[source]:
+        if self.end is not None or self._is_off(source) or self.calls[source] >= self.limits[source]:
             return True
         return SOURCES[source].lane == "search" and self._room() <= 0
+
+    def _is_off(self, source: str) -> bool:
+        """Whether a source gives nothing more in this round: at a site with several z/OS connectors, when
+        each one of the turn's systems is off, or when it is not known which system is meant."""
+        turn = self.systems
+        if source != "zos" or turn is None:
+            return source in self.off
+        return turn.lanes() <= self.off and bool(turn.systems or turn.wanted)
+
+    def _lane(self, planned: Planned) -> str:
+        """What a read's faults count under: its connector at a site with several, else its source."""
+        source = SOURCE_TOOLS[planned.tool]
+        return self.systems.lane(planned.target) if source == "zos" and self.systems is not None else source
 
     def _room(self) -> int:
         return packed_room(self.settings.research_max_packed_excerpts, self.retrieved, len(self.added))
@@ -404,12 +422,21 @@ class _Round:
         if self.may_follow and action.tool == FOLLOW_TOOL:
             args, members = taken(action.args)
             action = replace(action, args=args)
+        system = ""
+        if self.systems is not None and SOURCE_TOOLS.get(action.tool or "") == "zos" and action.tool in self.catalogue:
+            self.systems.wanted = True
+            there = self.systems.take(action.args)
+            if there is None:
+                return "invalid_arguments" if self.systems.systems else "system_not_known"
+            action, system = replace(action, args=there[0]), there[1]
+            if self._lane(Planned(action.tool or "", on_system(system, "X"))) in self.off:
+                return texts.REFUSED_NO_CALL
         naming = self._naming()
         if self.guide is not None:
             made = self._observations()
             action, unplaced = self.guide.placed(
                 action, {(one.tool, one.target) for one in made}, made,
-                [*self.searched, *(one.body for one in made)], naming, dataset_named)
+                [*self.searched, *(one.body for one in made)], naming, dataset_named, system)
             if unplaced:
                 return "invalid_arguments"
         checked = validated_target(action, self.catalogue, self.splunk_offers, self.gitlab_schemas)
@@ -427,8 +454,8 @@ class _Round:
                 and not dataset_named(target, naming)):
             return texts.REFUSED_UNNAMED
         if members:
-            self.with_members.add(target)
-        return checked
+            self.with_members.add(on_system(system, target))
+        return tool, on_system(system, target)
 
     # --- the reads of a step ---
 
@@ -439,7 +466,7 @@ class _Round:
                 self.end = "time"
             if self.end is not None:
                 break
-            if self._refused_call(planned.tool):
+            if self._refused_call(planned.tool) or self._lane(planned) in self.off:
                 continue
             if SOURCES[SOURCE_TOOLS[planned.tool]].lane == "search":
                 await self._search(planned.target)
@@ -459,7 +486,8 @@ class _Round:
         self.emit(" ")
         self.steps.started("read")
         observation = await read_once(
-            self._read_source, _Read(planned.tool, planned.target, source, self.calls[source]), self.state.step,
+            self._read_source, _Read(planned.tool, planned.target, source, self.calls[source],
+                                     self._lane(planned) if self.systems is not None and source == "zos" else ""), self.state.step,
             self.settings, self.deadline_left, self.in_flight, on_end=self.steps.ended)
         self._take_in(planned, observation, named_in)
         return observation
@@ -475,19 +503,23 @@ class _Round:
             self.libraries.add(library)
         self.refused += code == "not_readable" and library not in self.libraries
         self.calls[source] -= code == NOT_IN_CODE_PAGE  # refused before z/OS was asked
-        self.busy[source] = self.busy[source] + 1 if code in _BUSY else 0
-        if code in _OFF:
-            self.off.add(source)
+        lane = self._lane(planned)
+        self.busy[lane] = self.busy[lane] + 1 if code in _BUSY else 0
+        # Of several z/OS connectors a fault turns off its own alone, and ends the round with the last.
+        several = self.systems is not None and source == "zos"
+        if code in _OFF or several and (code == "logon_failed" or self.busy[lane] >= BUSY_MAX):
+            self.off.add(lane)
+        others = several and not self._is_off(source)
         end: texts.End | None = None
-        if code == "logon_failed":
+        if code == "logon_failed" and not others:
             end = "logon"
         elif self.refused >= REFUSED_NAMES_MAX:
             end = "refused_names"
-        elif self.busy[source] >= BUSY_MAX:
+        elif self.busy[lane] >= BUSY_MAX and not others:
             end = "busy"
         elif len(self.state.reads) >= self.most:
             end = "reads_used"
-        elif not any(one not in self.off and self.calls[one] < self.limits[one] for one in self.live):
+        elif not any(not self._is_off(one) and self.calls[one] < self.limits[one] for one in self.live):
             end = "source_off"
         if self.end is None and end is not None:
             self.end, self.end_source = end, source
@@ -507,11 +539,12 @@ class _Round:
 
         self.may_follow = False  # once a round, as the offer says
         guide = self.guide
-        followed = await follow(
+        followed = await follow_there(
             planned.target, one_read, on_read=about,
             held=[one for one in self._observations() if isinstance(one, ZosObservation)],
             more_time=lambda: self.end is None and self._left() > 0,
-            site=lambda: site_of(*((guide.map, guide.systems()) if guide is not None else (None, ())), planned.target),
+            site=lambda: site_of(*(guide.site_on(planned.target) if guide is not None else (None, ())),
+                                 split_system(planned.target)[1]),
             limits=Limits(min(READS_MAX, self.most - len(state.reads), self.limits["zos"] - self.calls["zos"])),
             list_first=LISTING_TOOL in self.catalogue and self.settings.zos_names_unlisted("datasets"))
         self.followed_names.append(followed.names())
@@ -568,6 +601,7 @@ class _Round:
         if offered:
             sections.append("\n".join([texts.ASK_TOOLS, *(self._tool_line(tool, short) for tool in offered)]))
             sections.append(FOLLOW_OFFER if self.may_follow and FOLLOW_TOOL in offered else "")
+            sections.append(systems_section(self.systems) if any(SOURCE_TOOLS[tool] == "zos" for tool in offered) else "")
             sections.append(self.site_lines.section(made, offered))
             sections.append(guide.names_section(made) if guide is not None and not site_map else "")
         sections += [self._causes(), self._before(), self._reads_made(), self._unread(), self._excerpts()]
@@ -710,11 +744,13 @@ class _Round:
         state, made = self.state, self._observations()
         noted = {at: frozenset((note.line, 0, len(note.text)) for note in state.notes if note.read == read.number)
                  for at, read in enumerate(state.reads)}
+        opening, closing = systems_said(self.systems, made)
         return ToolLedger(
             cast(tuple[Observation, ...], TurnReads(made, noted)),
             _STOPS.get(self.end, "model_done") if self.end is not None else "model_done",
             self.model_calls, tuple(self.made_searches), tuple(self.added), dict(self.search_timings),
-            site=self.guide.note(made) if self.guide is not None else None, investigation=(state.round, word))
+            site=self.guide.note(made) if self.guide is not None else None, investigation=(state.round, word),
+            opening=opening, closing=closing)
 
 
 def _head(text: str, limit: int) -> str:

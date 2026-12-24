@@ -298,7 +298,13 @@ if [ "$GITLAB_GATEWAY_ENABLED" = "true" ]; then
     esac
 fi
 
-if [ "$ZOS_READ_ENABLED" = "true" ]; then
+if [ "$ZOS_READ_ENABLED" = "true" ] && [ -n "${AIRGAP_SYSTEMS:-}" ]; then
+    probe $KC get namespace "$NAMESPACE"
+    [ "$PROBE" != notfound ] ||
+        die "namespace '$NAMESPACE' does not exist: airgap:deploy reads the Secrets that $ZOS_SYSTEMS_FILE names there before it changes anything — create the namespace and the Secrets first"
+    require_zos_read_secrets
+    echo "    z/OS read Secrets of $ZOS_SYSTEMS_FILE have the keys the connectors and the agent read"
+elif [ "$ZOS_READ_ENABLED" = "true" ]; then
     probe $KC get namespace "$NAMESPACE"
     case "$PROBE" in
         notfound)

@@ -87,7 +87,7 @@ SIGNING_CLOSURE = (
     'scripts/airgap/map_values.py', 'scripts/airgap/model_config.py', 'scripts/airgap/models.schema.json',
     'scripts/airgap/models_file.py', 'scripts/airgap/pack.sh',
     'scripts/airgap/reference-docs.json', 'scripts/airgap/reference_docs.py', 'scripts/airgap/release_facts.py',
-    'scripts/airgap/tunables.py',
+    'scripts/airgap/systems_file.py', 'scripts/airgap/tunables.py',
     'scripts/dependency_lock.py',
     'scripts/devkit/_agents_vm/__init__.py', 'scripts/devkit/_agents_vm/config.py',
     'scripts/devkit/_agents_vm/containers.py', 'scripts/devkit/_agents_vm/fence.py',
@@ -111,7 +111,7 @@ SIGNING_IMPORT_NAMES = (
     'allowlist', 'charts_image', 'check_app_ownership', 'config_file', 'dependency_lock', 'devkit_key', 'image_inventory', 'image_layers',
     'image_manifest',
     'levels', 'license_inventory', 'limits', 'limits_file', 'model_config', 'models_file', 'release_facts', 'scripts', 'sign_vault',
-    'splunk_catalogue', 'splunk_file', 'tunables',
+    'splunk_catalogue', 'splunk_file', 'systems_file', 'tunables',
 )
 # Compiled Python runs without its source, even under python3 -I: never tracked in the fork.
 COMPILED = re.compile(r'(?:^|/)__pycache__/|\.(?:pyc|pyo|so|pyd)$', re.IGNORECASE)
