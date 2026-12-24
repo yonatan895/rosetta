@@ -3411,7 +3411,8 @@ def parse_answer(content: str, evidence: PromptEvidence) -> ParsedAnswer:
     )
 
 
-# Wider than the codes retrieval filters on: "abend 4038" names a code to the person asking. A
+# Wider than the codes retrieval filters on: "abend 4038" names a code to the person asking, so a
+# follow-up with it stands alone (`names_subject`), but no filter holds it. A
 # machine or emulator name (S390, S370, S3270) has the shape of a code and is none.
 _ABEND_RE = re.compile(
     r"\b(?:abend(?:\s*=)?\s*(?=[0-9a-f]*\d)[su]?[0-9a-f]{3,4}"
@@ -3428,18 +3429,19 @@ def _max_prior_turn_chars(settings: Settings | None) -> int:
 
 
 def names_identifier(text: str) -> bool:
-    """True when a turn names a message, member, document or abend identifier."""
+    """True when the search extracts a message, member, document or code identifier from the text."""
     from rosetta.retrieve.filters import parse_query
 
-    return parse_query(text).has_identifiers or bool(_ABEND_RE.search(text))
+    return parse_query(text).has_identifiers
 
 
 def names_subject(text: str) -> bool:
-    """True when a turn names an identifier, or a record type, supervisor call or release
-    (SMF30): what a follow-up needs to stand alone, though retrieval filters on none of the latter."""
+    """True when a turn names an identifier, a code the search does not extract ("abend 4038"), or a
+    record type, supervisor call or release (SMF30): what a follow-up needs to stand alone, though
+    retrieval filters on none of the latter."""
     from rosetta.retrieve.filters import names_a_number
 
-    return names_identifier(text) or names_a_number(text)
+    return names_identifier(text) or bool(_ABEND_RE.search(text)) or names_a_number(text)
 
 
 @_refuses_no_shared_read

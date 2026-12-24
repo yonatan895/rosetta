@@ -3329,7 +3329,6 @@ _IDS_ON = {"answer_select_identifiers_enabled": True}
     (_SELECT_Q, 8, {"answer_select_candidates": 3}, "few_candidates", None),
     ("IEA500I rejected", 8, {**_IDS_ON, "answer_select_candidates": 3}, "identifier", None),
     (f"{_TRAP_Q} for IEA500I", 8, _IDS_ON, "identifier", None),
-    ("What does abend 4038 mean?", 8, _IDS_ON, "identifier", None),     # a code no stored field can match
 ])
 async def test_selection_bypass_makes_no_model_call(query, pool, overrides, reason, asked):
     search = _WideSearch({query: [_cand(n) for n in range(1, pool + 1)]})
@@ -3585,6 +3584,8 @@ def test_selection_bypass_reads_the_antecedent_for_traps_only():
     assert bypass_reason(_FOLLOW_UP, _TRAP_Q) == "trap"
     assert bypass_reason(_FOLLOW_UP, _SELECT_Q) is None
     assert bypass_reason(_FOLLOW_UP, None) is None
+    # The search extracts no code from it, so no filter takes the place of the selection.
+    assert bypass_reason("What does abend 4038 mean?") is None
     assert "anchor_identifier" not in get_args(SelectReason.__value__)
     # The identifier key lifts the bypass of a question asked alone, never of an anchored follow-up.
     assert selects_identifier_question("IEA500I rejected", None, _settings(**_IDS_ON))

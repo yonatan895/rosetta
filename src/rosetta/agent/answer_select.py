@@ -31,7 +31,6 @@ from rosetta.agent.user_message import conservative_tokens
 from rosetta.config import Settings
 from rosetta.logs import error_type
 from rosetta.ports import ChatMessage
-from rosetta.retrieve.filters import parse_query
 from rosetta.retrieve.query import SearchHit
 from rosetta.retrieve.screen import screen_query
 
@@ -130,11 +129,10 @@ def bypass_reason(
 def selects_identifier_question(query: str, anchor: str | None, settings: Settings) -> bool:
     """Whether a turn `bypass_reason` calls "identifier" is given to selection after all
     (ANSWER_SELECT_IDENTIFIERS_ENABLED). Not an anchored follow-up (its two searches mark their hits
-    by different questions), not a code retrieval cannot match (no hit shows it), never a trap."""
+    by different questions), never a trap."""
     return (
         settings.answer_select_identifiers_enabled
         and anchor is None
-        and parse_query(query).has_identifiers
         and screen_query(query, settings=settings) != "trap"
     )
 
