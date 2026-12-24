@@ -4604,7 +4604,7 @@ remove the line and re-run `airgap:deploy`.
 [site tunable](#site-tunables) of the agent: `INVESTIGATION_READS` (0 to 30, 0 is off): the most reads of one round.
 It needs tool research with a z/OS, Splunk or GitLab tool; without one the key does nothing. With it above 0, a
 person in tool research starts a message with the word investigate. The answer then shows a log of the possible causes and of every read
-as it happens, and ends with a report whose lines come from those reads. `more` starts the next round
+as it happens, and ends with a report whose lines come from those reads. `more` starts the next round, and `more: look at the volume` steers it
 ([how it works](agent.md#investigation)).
 
 - **Time.** A round runs until `TOOL_RESEARCH_DEADLINE_S` less `TOOL_RESEARCH_ANSWER_RESERVE_S`. At the defaults that is

@@ -530,8 +530,8 @@ def verdict_lines(state: Investigation, found: Finding, shown: Callable[[str], s
     lines = [VERDICT_LINES[found.verdict].format(cause=cause)]
     if found.verdict == "supported":
         lines.append(SUPPORTED_MEANS)
-    elif found.reasons:
-        lines.append(NOT_SUPPORTED_BECAUSE.format(reasons="; ".join(REASONS[r] for r in found.reasons)))
+    elif reasons := [REASONS[reason].format(letter=found.letter) for reason in found.reasons if reason in REASONS]:
+        lines.append(NOT_SUPPORTED_BECAUSE.format(reasons="; ".join(reasons)))
     return "\n\n".join(lines)
 
 

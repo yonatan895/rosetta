@@ -48,14 +48,16 @@ def _claim(state: Investigation, claim: Claim, cites: Mapping[int, str]) -> list
     return lines + [texts.CLAIM_PASSAGE.format(cite=shown(cites[number])) for number in claim.passages]
 
 
-def _other(state: Investigation, letter: str) -> str:
+def _other(state: Investigation, letter: str, *, too_late: bool) -> str:
     speak_for, against = state.tally(letter)
     text = shown(state.causes[letter].text)
+    if too_late:
+        return texts.CAUSE_TOO_LATE.format(letter=letter, text=text)
     if against and not speak_for:
         note = next(note for note in state.notes if (note.letter, note.side) == (letter, "against"))
         read = state.read_of(note.read)
         assert read is not None
-        return texts.CAUSE_RULED_OUT.format(letter=letter, text=text, name=shown(read.name), at=state.at(note.read, note.line).words)
+        return texts.CAUSE_AGAINST.format(letter=letter, text=text, name=shown(read.name), at=state.at(note.read, note.line).words)
     return texts.CAUSE_LEFT.format(letter=letter, text=text)
 
 
@@ -87,12 +89,16 @@ def report_text(
 ) -> str:
     """`ended` is the sentence of `end` ("" for none); `cites` the citation of each excerpt number."""
     others = [letter for letter in state.causes if letter not in (OTHER, found.letter)]
-    if found.verdict == "not_found" and found.letter is not None:
-        others.insert(0, found.letter)
+    heading = texts.OTHER_CAUSES
+    if found.verdict == "not_found":
+        heading = texts.CAUSES_NOT_FOUND
+        others[:0] = [] if found.letter is None else [found.letter]
     parts = [
         verdict_lines(state, found, shown), ended,
         "\n".join(line for claim in found.claims for line in _claim(state, claim, cites)),
-        "\n".join([texts.OTHER_CAUSES, *(_other(state, letter) for letter in others)]) if others else "",
+        "\n".join([heading, *(
+            _other(state, letter, too_late=letter == found.letter and "began_after" in found.reasons) for letter in others)])
+        if others else "",
         "\n".join(_not_checked(state, end)), texts.GO_ON,
     ]
     return "\n\n".join(part for part in parts if part)

@@ -2766,7 +2766,7 @@ model that is to run with the key on needs its own qualification run (D8).
 ### Decisions
 
 - **S47. The log is the state.** The answer opens with a folded log: the question, the causes, each read, each
-  note by read and line. `more` under it starts the next round from it. Prompts of ordinary questions get the
+  note by read and line. `more` or `continue` under it, alone or with a colon and the person's words, starts the next round from it. Prompts of ordinary questions get the
   list of reads and the report, never the log's causes and remarks.
 - **S48. Only a line read in this round is evidence.** The model names a read and a line; code copies the line.
   A line from an earlier round is a pointer to read again. A manuals search has a number in the log, is not
@@ -2776,8 +2776,8 @@ model that is to run with the key on needs its own qualification run (D8).
   line against the cause, a whole read that could have ruled it out, no other cause that fits, and a start that is not after
   the failure. Else the word is "Likely", with what is missing, or "Not found". Code cannot tell a wrong cause
   whose evidence is in good form, so the report is `unverified_draft` like every live answer.
-- **S50. The ends.** The reads, the time, the model calls or the window are used; z/OS refused the logon; z/OS
-  refused two names in libraries not read before; a source was busy or silent twice in a row; no source is left;
+- **S50. The ends.** The reads, the time, the model calls or the window are used; z/OS refused the logon; two
+  names in libraries not read before were refused or not found; a source was busy or silent twice in a row; no source is left;
   two steps brought no note; two replies in a row could not be used. The log or the report says which.
 - **S51. The answer is never lost.** The answer reserve of D2 stays. The verdict's call may use a quarter of it. A round
   without a note, without a usable verdict, or ended by an error of its own closes its log, and the turn is

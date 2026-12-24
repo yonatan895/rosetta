@@ -100,7 +100,7 @@ WRITTEN_MAX: Final = 80
 _NOT_GIVEN: Final = frozenset({"not_found", "not_readable"})  # the search goes on in the next library
 
 OFFER: Final = (
-    'dataset_read also takes "with_members": true beside "dataset", once in this investigation and in a reply '
+    'dataset_read also takes "with_members": true beside "dataset", once for a question and in a reply '
     'with this one read, for example {"tool": "dataset_read", "args": {"dataset": "HLQ.NAME.PDS(MEMBER)", '
     '"with_members": true}}. The member is then read together with the members it uses, without a step for each: '
     "of JCL its procedures, INCLUDE members and control members; of a LOADxx or IEASYSxx member the members it "
