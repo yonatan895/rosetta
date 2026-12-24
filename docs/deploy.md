@@ -230,8 +230,8 @@ bastion runs it every few minutes; each run looks once and ends. It fetches bran
 2. in git, beside `airgap.env`: a file `auto-deploy` with `namespace=<the same>` and `merging=<how merging into main is restricted, who checked it, when>`.
    Whoever can merge there changes the namespace: check it as described in [settings in git](#settings-folder).
 
-- **It never** deploys for another release than the workspace it runs in, touches Qdrant, or goes on when the index would have to be built
-  again: those need a person. While an ingest or another change runs it waits.
+- **It never** deploys another release than the one a person's `apply.sh` proved here last, or goes on when Qdrant would change, the live
+  Qdrant is not as the last deploy left it, Helm's last deploy did not complete, or the index would have to be built again: those need a person. While an ingest or another change runs it waits.
 - **After one failure or refusal of `apply.sh` it stops** (`E_AUTO_STOPPED`), whatever is merged next, until a person's `apply.sh` ends with a proof. The first
   run must be a person's too.
 - **Is it alive?** `last-auto` in ConfigMap `rosetta-change-record` has the time and result of its last look; `drift.sh` prints it, and the line `merging=`. A run that

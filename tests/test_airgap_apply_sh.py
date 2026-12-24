@@ -483,6 +483,32 @@ def test_the_automatic_deploy_takes_merged_settings_once_and_stops_at_the_first_
     assert site.stages() == before and before.count("deploy") == 1
 
 
+@pytest.mark.parametrize(("other", "env", "said"), [
+    ("proof", {}, "E_UNATTENDED_RELEASE: the last proof here is not for release"),
+    ("images", {}, "E_UNATTENDED_RELEASE: the namespace was last deployed with other images"),
+    ("", {"QDRANT_MEMORY": "40Gi"}, "E_UNATTENDED_QDRANT"),
+    ("", {"GONE": "Service/qdrant"}, "E_UNATTENDED_QDRANT"),
+    ("", {"HELM_STATUS": "failed"}, "E_UNATTENDED_RECORD"),
+], ids=["proved-another-release", "deployed-another-release", "live-qdrant-changed", "live-qdrant-missing", "deploy-incomplete"])
+def test_the_automatic_deploy_leaves_a_release_and_a_changed_qdrant_to_a_person(site: Site, other, env, said) -> None:
+    site.deployed()
+    _automatic(site)
+    assert site.run("apply.sh", "--confirm", site.revision).returncode == 0
+    if other == "proof":
+        record = site.state / "record.json"
+        record.write_text(record.read_text().replace(SHA, "e" * 40))
+    if other == "images":
+        agent = site.state / "mainframe-rag.yaml"
+        agent.write_text(agent.read_text().replace(f"rosetta-agent:{SHA}", "rosetta-agent:" + "e" * 40))
+    (site.state / "stages").unlink()
+    site.set("RRF_K=61", root=site.project)
+    stopped = site.run("auto_deploy.sh", AUTO_DEPLOY_NAMESPACE="ns", **env)
+    assert stopped.returncode != 0 and said in stopped.stderr, stopped.stderr
+    assert "deploy" not in site.stages() and " result=stopped " in site.record()["last-auto"]
+    assert "E_AUTO_STOPPED" in site.run("auto_deploy.sh", AUTO_DEPLOY_NAMESPACE="ns").stderr
+    assert "deploy" not in site.stages()
+
+
 @pytest.mark.parametrize(("mark", "env", "said"), [
     ({}, {"AUTO_DEPLOY_NAMESPACE": ""}, "E_AUTO_OFF: automatic deploy is off"),
     ({"namespace": ""}, {}, "auto-deploy does not name namespace ns"),

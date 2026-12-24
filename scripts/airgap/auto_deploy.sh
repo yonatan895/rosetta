@@ -10,8 +10,8 @@
 #   namespace=<the same namespace>
 #   merging=<how merging into main is restricted, who checked it and when>
 # apply.sh does the work. This decides only whether to call it: the newest commit of the merged main branch, for
-# the release of this workspace, never while a change or an ingest runs, never when Qdrant or the index would
-# change, and not again after one failure until a person's run of apply.sh ends with a proof.
+# the release that a person's run of apply.sh proved here last, never while a change or an ingest runs, never when
+# Qdrant or the index would change or the live Qdrant is not as recorded, and not again after one failure until a person's run of apply.sh ends with a proof.
 
 stop_now() {
     echo "FAIL: $*" >&2

@@ -125,7 +125,7 @@ refuse_pending_helm() {
         die "E_HELM_UNREADABLE: cannot read Helm's records (Secrets) in namespace $NAMESPACE. Nothing was changed."
     _hp_found=${_hp_found% }
     [ -z "$_hp_found" ] ||
-        die "E_HELM_PENDING: Helm's record $_hp_found says that an earlier deploy never ended, and Helm refuses the next one until that is settled. Nothing was changed. If a deploy is running elsewhere, wait for it. If it was cut off (killed, lost connection), remove that record only, then deploy again: $KC -n $NAMESPACE delete secret $_hp_found. The deploy goes on from the last complete revision; no workload and no data are touched by this"
+        die "E_HELM_PENDING: Helm's record $_hp_found says that an earlier deploy never ended, and Helm refuses the next one until that is settled. Nothing was changed. If a deploy is running elsewhere, wait for it. If it was cut off (killed, lost connection), remove that record only, then deploy again: $KC -n $NAMESPACE delete secret $_hp_found. The deploy goes on from the last complete revision, or from the start when there is none; no workload and no data are touched by this"
     unset _hp_found
 }
 

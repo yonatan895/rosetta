@@ -22,7 +22,7 @@ take_change_lock() {
     fi
     _cl_who=$(printf '%s' "${USER:-${LOGNAME:-unknown}}" | LC_ALL=C tr -cd 'A-Za-z0-9._@-')
     _cl_host=$(uname -n)
-    trap '' INT TERM HUP
+    trap '' INT TERM HUP PIPE
     CHANGE_LOCK_UID=$($KC -n "$NAMESPACE" create configmap "$CHANGE_LOCK" --from-literal="command=$1" \
         --from-literal="who=$_cl_who" --from-literal="host=$_cl_host" --from-literal="pid=$$" \
         --from-literal="since=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o 'jsonpath={.metadata.uid}' 2>/dev/null) || CHANGE_LOCK_UID=""
@@ -30,6 +30,7 @@ take_change_lock() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
+    trap 'exit 141' PIPE
     [ -n "$CHANGE_LOCK_UID" ] || refuse_held_lock "$1"
     unset _cl_who _cl_host
     export ROSETTA_CHANGE_LOCK="$CHANGE_LOCK_UID"
@@ -67,7 +68,7 @@ release_change_lock() {
     mkdir -p dist
     printf '{"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"uid":"%s"}}\n' "$CHANGE_LOCK_UID" > dist/change-lock-delete-options.json
     $KC delete --raw "/api/v1/namespaces/$NAMESPACE/configmaps/$CHANGE_LOCK" -f dist/change-lock-delete-options.json >/dev/null 2>&1 ||
-        echo "WARNING: this command has ended but could not remove its lock. Remove it: $KC -n $NAMESPACE delete configmap $CHANGE_LOCK" >&2
+        echo "WARNING: this command has ended but could not remove its lock. If the lock still names process $$ of this host, remove it: $KC -n $NAMESPACE delete configmap $CHANGE_LOCK" >&2
     CHANGE_LOCK_UID=""
     unset ROSETTA_CHANGE_LOCK
 }

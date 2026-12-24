@@ -187,7 +187,7 @@ fi
 run $KC apply -f dist/ingest-rendered.yaml
 # From here the unfinished Job itself keeps other changes out, also when this launcher stops.
 release_change_lock
-trap - EXIT INT TERM HUP
+trap - EXIT INT TERM HUP PIPE
 [ "$INGEST_TIMEOUT" -ge "$INGEST_JOB_DEADLINE_S" ] ||
     echo "==> INGEST_TIMEOUT=$INGEST_TIMEOUT is shorter than the Job's own deadline ($INGEST_JOB_DEADLINE_S s): the Job may run on after this launcher stops waiting. Take INGEST_TIMEOUT out of airgap.env to wait as long as the Job may run."
 

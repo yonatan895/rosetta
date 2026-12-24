@@ -7,6 +7,7 @@ CHANGE_RECORD=rosetta-change-record
 # Renders both charts from the settings into $1, and reads what Helm recorded for both releases.
 compare_prepare() {
     CP_DIR=$1
+    CP_INCOMPLETE=0
     rm -rf "$CP_DIR"
     mkdir -p "$CP_DIR"
     # deploy.sh renders the digests that this read-back of the registry gives, so a comparison needs it too.
@@ -46,6 +47,7 @@ compare_read_record() {
     printf '%s\n' "$_cr_text" | python3 scripts/airgap/change_view.py redact > "$CP_DIR/$2-recorded.yaml" ||
         die "cannot read Helm's record of release $1; nothing was compared"
     echo "==> Helm release $1: $_cr_state"
+    case "$_cr_state" in *", deployed") ;; *) CP_INCOMPLETE=1 ;; esac
     unset _cr_known _cr_text _cr_state
 }
 
@@ -63,9 +65,11 @@ compare_run() {
     unset _cr_none _cr_rc
 }
 
+# $@ = the parts, agent and qdrant when none is named; for compare_live too.
 compare_changes() {
     CMP_FOUND=0
-    for _cc_part in agent qdrant; do
+    [ $# -gt 0 ] || set -- agent qdrant
+    for _cc_part in "$@"; do
         compare_run "$_cc_part: no change" python3 scripts/airgap/change_view.py changes \
             "$CP_DIR/$_cc_part-recorded.yaml" "$CP_DIR/$_cc_part-rendered.yaml"
     done
@@ -74,7 +78,8 @@ compare_changes() {
 
 compare_live() {
     CMP_FOUND=0
-    for _cl_part in agent qdrant; do
+    [ $# -gt 0 ] || set -- agent qdrant
+    for _cl_part in "$@"; do
         python3 scripts/airgap/change_view.py objects "$CP_DIR/$_cl_part-recorded.yaml" > "$CP_DIR/$_cl_part-objects.yaml" ||
             die "Helm's record could not be read; nothing was compared"
         [ -s "$CP_DIR/$_cl_part-objects.yaml" ] || continue
