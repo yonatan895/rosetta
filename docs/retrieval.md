@@ -1286,7 +1286,7 @@ entry is still looked up (§7h). `/v1/search` never passes it.
 
 The places are a second read (`agent/script_places.read_places`): one batch with a dense and a BM25 request for the guidance and for the
 manual example, each pair fused as in §4, and one dense request with a score threshold for the approved script, whose passages are then read
-by `source_rev` and joined. A request to change pasted code makes only the pair for the guidance. The labels are
+by `source_rev`, joined and compared with the stored `sha256` of the file. A request to change pasted code makes only the pair for the guidance. The labels are
 the stored `product` ([ingest](ingest.md#1-discovery-and-vendor-inference-walkpy)); nothing is written, and the rules version has no part in it.
 
 <a id="tuning-keys"></a>

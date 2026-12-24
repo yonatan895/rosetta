@@ -11,8 +11,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections import Counter
 from collections.abc import Collection, Iterable
+from hashlib import sha256
 from itertools import pairwise
 from typing import Final
 
@@ -166,7 +166,7 @@ async def read_places(
               for hit in _of_language(_ranked(0, _GUIDANCE_READ * 2), request.language)[:GUIDANCE_PLACES]]
     if language is not None:
         if vector is not None and found[-1]:
-            script = await _whole_script(client, collection, found[-1][0], fields, language)
+            script = await _whole_script(client, collection, found[-1][0], fields)
             places += [] if script is None else [script]
         places += [hit.as_placed("example") for hit in _ranked(each, _EXAMPLE_READ)
                    if is_whole_example(language, hit.text)][:1]
@@ -185,25 +185,24 @@ def _of_language(hits: list[SearchHit], language: ScriptLanguage | None) -> list
 
 async def _whole_script(
     client: AsyncQdrantReader, collection: str, point: models.ScoredPoint, fields: tuple[str, ...],
-    language: ScriptLanguage,
 ) -> SearchHit | None:
-    """The found script as one excerpt, or None and one warning: a part of an approved script, or one
-    with a line out of its column, is not one."""
+    """The found script as one excerpt, or None and one warning: a part of an approved script, or a text
+    that is not shown to be the one of its file, is not one."""
     revision = str((point.payload or {}).get("source_rev") or "")
     records, more = await client.scroll(
-        collection, limit=_SHELF_READ, with_payload=[*fields, "source_rev"],
+        collection, limit=_SHELF_READ, with_payload=[*fields, "source_rev", "sha256"],
         scroll_filter=models.Filter(must=[
             models.FieldCondition(key="source_rev", match=models.MatchValue(value=revision))]))
-    text: str | None = None
-    ordered = reading_order(revision, records) if more is None else None
-    if ordered:
-        text = _joined([hit_from_payload(str(r.id), r.payload or {}, point.score) for r in ordered])
-    if more is not None or (text is not None and len(text) > SHELF_MAX_CHARS):
+    ordered = (reading_order(revision, records) if more is None else None) or []
+    passages = [hit_from_payload(str(r.id), r.payload or {}, point.score) for r in ordered]
+    joined = _joined(passages) if passages else None
+    if more is not None or (joined is not None and len(joined) > SHELF_MAX_CHARS):
         _not_placed("too long", str(point.id))
         return None
-    lines = None if text is None else _fenced(text)
-    if not ordered or text is None or lines is None or not _as_written(language, lines):
-        _not_placed("not certain to be as written", str(point.id))
+    text = joined and _proven(joined, passages, str((ordered[0].payload or {}).get("sha256")))
+    if not text:
+        _not_placed("not proven equal to its file: remove blank lines and blanks at line ends, and add it again",
+                    str(point.id))
         return None
     first, last = ordered[0].payload or {}, ordered[-1].payload or {}
     hit = hit_from_payload(str(ordered[0].id), {
@@ -218,7 +217,7 @@ def _not_placed(reason: str, passage: str) -> None:
 def _joined(passages: list[SearchHit]) -> str | None:
     """The text that consecutive passages of a document were split from, without what the splitter
     repeats at a seam: that opening is computed as the splitter computes it. None when a passage does
-    not open with it. Blank lines inside code are not stored, so they are not here either."""
+    not open with it. Most blank lines inside code are not stored, so they are not here either."""
     text = passages[0].text
     for before, after in pairwise(passages):
         if before.heading != after.heading:
@@ -251,8 +250,30 @@ def _spans(hit: SearchHit) -> tuple[UnitSpan, ...]:
         UnitSpan(0, len(hit.text), UNIT_PROSE),)
 
 
-def _fenced(text: str) -> list[str] | None:
-    """The lines inside the text's code blocks; None without one or with one that is not closed."""
+def _proven(joined: str, passages: list[SearchHit], digest: str) -> str | None:
+    """The joined text of a document's passages when it is shown to be that of its file, else None. The index keeps
+    no heading marks, line ends or byte order mark, and it breaks some lines after a semicolon. These are put
+    back, and the digest of the file, stored with every passage, says whether the result is the file: a line
+    that is lost, moved or changed gives another digest."""
+    for text in (joined, _mended(joined)):
+        lines = _file_lines(text, passages)
+        forms = (start + end.join(lines) + last for start in ("", "\N{ZERO WIDTH NO-BREAK SPACE}")
+                 for end in ("\n", "\r\n") for last in ("", end))
+        if lines and any(sha256(form.encode()).hexdigest() == digest for form in forms):
+            return text
+    return None
+
+
+def _file_lines(text: str, passages: list[SearchHit]) -> list[str]:
+    """The text's lines with the marks of the title and the headings, which the reader takes off; none for
+    a text without a closed code block."""
+    marked = [("# ", passages[0].title)]
+    above: list[str] = []
+    for hit in passages:
+        path = hit.heading.split(" > ")
+        same = next((n for n, (a, b) in enumerate(zip(above, path, strict=False)) if a != b), min(len(above), len(path)))
+        marked += [("#" * (n + 2) + " ", path[n]) for n in range(same, len(path))]
+        above = path
     lines: list[str] = []
     fence, blocks = "", 0
     for line in text.split("\n"):
@@ -260,60 +281,28 @@ def _fenced(text: str) -> list[str] | None:
         if fence:
             if mark and mark.group(1).startswith(fence) and not line[mark.end():].strip():
                 fence = ""
-            else:
-                lines.append(line)
         elif mark:
             fence, blocks = mark.group(1), blocks + 1
-    return lines if blocks and not fence else None
+        elif (at := next((n for n, (_, name) in enumerate(marked) if name == line), None)) is not None:
+            line = marked[at][0] + line
+            del marked[:at + 1]
+        lines.append(line)
+    return lines if blocks and not fence else []
 
 
-_IN_STREAM_RE: Final = re.compile(r"^//\S*[ \t]+DD[ \t]+(?:\*|DATA\b)")
-# Character constants, escaped quotes and closed comments: no quote in them opens a string.
-_C_APART_RE: Final = re.compile(r"'(?:\\.|[^'\\\n])+'|\\.|/\*.*?\*/")
-_C_BROKEN_RE: Final = re.compile(r"(?:^\s*#|//).*;\s*$")
-# The operations that programs use most.
-_OPERATIONS: Final = frozenset(["A", "AFI", "AG", "AGF", "AGFI", "AGHI", "AGR", "AH", "AHI", "AL", "ALR", "AP", "AR", "ASI", "B", "BAL", "BALR", "BAKR", "BAS", "BASR", "BASSM", "BC", "BCR", "BCT", "BCTR", "BE", "BER", "BH", "BHE", "BL", "BLE", "BM", "BNE", "BNER", "BNH", "BNL", "BNM", "BNO", "BNP", "BNZ", "BNZR", "BO", "BP", "BR", "BRAS", "BRASL", "BRC", "BRCL", "BRCT", "BRU", "BSM", "BXH", "BXLE", "BZ", "BZR", "C", "CDS", "CDSG", "CFI", "CG", "CGR", "CH", "CHI", "CL", "CLC", "CLCL", "CLCLE", "CLG", "CLGR", "CLI", "CLIY", "CLM", "CLR", "CP", "CR", "CS", "CSG", "CVB", "CVBG", "CVD", "CVDG", "D", "DP", "DR", "DSG", "DSGR", "ED", "EDMK", "EPSW", "EX", "EXRL", "IC", "ICM", "IILF", "IPM", "J", "JAS", "JASL", "JC", "JCT", "JE", "JH", "JHE", "JL", "JLE", "JLU", "JM", "JNE", "JNH", "JNL", "JNM", "JNO", "JNOP", "JNP", "JNZ", "JO", "JP", "JU", "JZ", "L", "LA", "LAE", "LAM", "LARL", "LAY", "LB", "LCR", "LG", "LGF", "LGFI", "LGFR", "LGH", "LGHI", "LGR", "LH", "LHI", "LLC", "LLGC", "LLGF", "LLGFR", "LLGT", "LLGTR", "LLH", "LM", "LMG", "LNR", "LPR", "LR", "LRL", "LT", "LTG", "LTGR", "LTR", "LY", "M", "MH", "MHI", "MP", "MR", "MS", "MSG", "MSR", "MVC", "MVCIN", "MVCL", "MVCLE", "MVHI", "MVI", "MVIY", "MVN", "MVO", "MVZ", "N", "NC", "NG", "NGR", "NI", "NILF", "NILH", "NILL", "NOP", "NOPR", "NR", "O", "OC", "OG", "OGR", "OI", "OILF", "OILH", "OILL", "OR", "PACK", "PKA", "PR", "S", "SAC", "SAM24", "SAM31", "SAM64", "SAR", "SG", "SGR", "SH", "SL", "SLA", "SLDA", "SLDL", "SLG", "SLGR", "SLL", "SLLG", "SLR", "SP", "SPM", "SR", "SRA", "SRDA", "SRDL", "SRL", "SRLG", "SRP", "SRST", "ST", "STAM", "STC", "STCK", "STCKE", "STCKF", "STCM", "STG", "STH", "STM", "STMG", "STY", "SVC", "TM", "TMY", "TP", "TR", "TRE", "TROT", "TRT", "TRTR", "UNPK", "UNPKA", "X", "XC", "XG", "XGR", "XI", "XR", "ZAP", "ACTR", "AGO", "AIF", "AMODE", "ANOP", "CCW", "CNOP", "COM", "COPY", "CSECT", "CXD", "DC", "DROP", "DS", "DSECT", "DXD", "EJECT", "END", "ENTRY", "EQU", "EXTRN", "GBLA", "GBLB", "GBLC", "ICTL", "ISEQ", "LCLA", "LCLB", "LCLC", "LOCTR", "LTORG", "MACRO", "MEND", "MEXIT", "MNOTE", "OPSYN", "ORG", "POP", "PRINT", "PUNCH", "PUSH", "REPRO", "RMODE", "RSECT", "SETA", "SETB", "SETC", "SPACE", "START", "TITLE", "USING", "WXTRN", "ABEND", "ACB", "ALESERV", "ATTACH", "ATTACHX", "BLDL", "CALL", "CEEDSA", "CEECAA", "CEEENTRY", "CEEPPA", "CEETERM", "CLOSE", "CSVQUERY", "DCB", "DCBD", "DELETE", "DEQ", "DETACH", "DEVTYPE", "DSPSERV", "DYNALLOC", "ENQ", "ESTAE", "ESTAEX", "ESPIE", "EXLST", "FIND", "FREEMAIN", "GENCB", "GET", "GETMAIN", "IARV64", "IDENTIFY", "LINK", "LINKX", "LOAD", "MODCB", "MODESET", "NOTE", "OBTAIN", "OPEN", "POINT", "POST", "PUT", "PUTX", "RDJFCB", "READ", "RETURN", "RPL", "SAVE", "SETRP", "SHOWCB", "SNAP", "SNAPX", "STAX", "STCKCONV", "STIMER", "STIMERM", "STORAGE", "STOW", "SWAREQ", "SYNADAF", "SYNCH", "SYSSTATE", "TESTCB", "TIME", "TPUT", "TGET", "TTIMER", "WAIT", "WRITE", "WTL", "WTO", "WTOR", "XCTL", "XCTLX", "YREGS", "ASMDREG", "CVT", "IEFTIOT1", "IHADCB", "IHAPSA", "IKJTCB"])
-
-
-def _as_written(language: ScriptLanguage, lines: list[str]) -> bool:
-    """Whether each line surely says what it was written to say. The store keeps neither a blank line in
-    code nor the blanks before the line after it: an instruction then stands where a label belongs, and a
-    control statement in column 1. And it may break a line after a semicolon, which matters where the rest
-    was a comment, a string or a directive. REXX and C give columns no meaning."""
-    if language == "JCL":
-        first: bool | None = None
-        for line in lines:
-            if line.startswith(("//", "/*")):
-                first = None
-            elif first is None:
-                first = line[:1].isspace()
-            elif first and not line[:1].isspace():
-                return False
-        return True
-    if language == "C":
-        return not any(_C_BROKEN_RE.search(rest) or rest.count('"') % 2
-                       for rest in (_C_APART_RE.sub("", line) for line in lines))
-    if language != "HLASM":
-        return True
-    indented = [line for line in lines if line[:1].isspace() and line.strip()]
-    used = {line.split()[0].upper() for line in indented}
-    at = Counter(len(line) - len(line.lstrip()) for line in indented).most_common(1)
-    continued = False
-    for line in lines:
-        if line.startswith(("*", ".*", "//", "/*")):
-            continued = False
-            continue
-        if line.rstrip().endswith(";"):
-            return False
-        if not line[:1].isspace():
-            words = line.split()
-            if continued or len(words) < 2 or words[1].upper() not in _OPERATIONS | used:
-                return False
-            # A label may have the name of an operation. What follows then stands where the others' operations do.
-            if words[0].upper() in _OPERATIONS and [line.index(words[1], len(words[0]))] != [n for n, _ in at]:
-                return False
-        continued = len(line) > 71 and not line[71].isspace()
-    return True
+def _mended(text: str) -> str:
+    """The text with the lines put together that the splitter may have broken after a semicolon: the rest of
+    a "for", a remark, or what stood one blank behind. A wrong guess fails the proof."""
+    lines: list[str] = []
+    for line in text.split("\n"):
+        before = lines[-1] if lines else ""
+        indent, above = (len(each) - len(each.lstrip()) for each in (line, before))
+        if before.endswith(";") and (before.count("(") > before.count(")") or (
+                indent != above and (indent == 1 or line.lstrip().startswith("/*")))):
+            lines[-1] += line
+        else:
+            lines.append(line)
+    return "\n".join(lines)
 
 
 # ---- in the prompt -----------------------------------------------------------------------------

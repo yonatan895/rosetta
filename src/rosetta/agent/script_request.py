@@ -13,6 +13,8 @@ from typing import Final, Literal, NamedTuple
 
 from rosetta.agent.answer import (
     _HE_NOT_A_WANT_RE,
+    _HE_PRODUCE_IMPERATIVES,
+    _HE_PRODUCE_VERBS,
     _PASTED_CODE_RE,
     _hebrew_coding_words,
     _wants_a_script,
@@ -37,9 +39,9 @@ class ScriptRequest(NamedTuple):
 _BEFORE: Final = r"(?<![A-Za-z0-9=,('\"&./@#$-])"
 _AFTER: Final = r"(?![A-Za-z0-9+#'/=(]|[.:-][A-Za-z0-9])"
 _LANGUAGE: Final = (
-    r"(?:(?P<JCL>(?i:jcl))|(?P<REXX>(?i:rexx|edit\s+macro))|(?P<HLASM>(?i:hlasm|(?:high\s+level\s+)?assembler))"
+    r"(?:(?P<JCL>(?i:jcl))|(?P<REXX>(?i:rexx|edit\s+macro)|רקס)|(?P<HLASM>(?i:hlasm|(?:high\s+level\s+)?assembler)|אסמבלר)"
     r"|(?P<OTHER>(?i:cobol|pl/?[i1]|clist|python|java(?:script)?|perl|sql|sas|easytrieve|fortran|groovy|powershell"
-    r"|(?:shell|bash|unix)(?=\s+(?:script|program|command))|bash)|C\+\+|C\#)"
+    r"|(?:shell|bash|unix)(?=\s+(?:script|program|command))|bash)|C\+\+|C\#|קובול|קליסט|פייתון)"
     r"|(?P<C>(?i:metal\s?c|c(?=\s+(?:program|function|routine|code|source)\b))|C))")
 _LANGUAGE_RE: Final = re.compile(_BEFORE + _LANGUAGE + _AFTER)
 _LANGUAGE_WORDS: Final = re.sub(r"\?P<\w+>", "?:", _LANGUAGE)
@@ -72,7 +74,7 @@ _CLAUSE: Final = (
     r"|(?:i|we)\s+(?:want|need)\s+you\s+to\s+|help\s+me\s+(?:to\s+)?)?")
 _WORD: Final = (
     r"(?:(?!(?i:of|this|these|that|my|our|your|their|the|about|for|why|how|what|which|whether|in|on|with|from|to|and|or"
-    r"|down|again)\b)[\w/+\#-]+\s+)")
+    r"|down|again)\b|את\b|ש(?!גר|לד|לב)[א-ת])[\w/+\#-]+\s+)")
 _NOT_A_SCRIPT: Final = (
     r"(?!['’]s|\s+(?i:names?|numbers?|ids?|logs?|output|class(?:es)?|card|statement|parameters?|syntax|keywords?|errors?"
     r"|manuals?|reference|library|libraries|standards?|compilers?|options?|listing|queue|status|scheduler|history"
@@ -96,7 +98,12 @@ _CONVERT_RE: Final = re.compile(
     r"\b(?i:to|into|as|in)\s+(?:(?i:an?)\s+)?" + _WORD + r"{0,3}?(?=" + _BEFORE + _LANGUAGE + _AFTER + r")", re.MULTILINE)
 _HE_CONVERT_RE: Final = re.compile(
     r"(?<![א-ת])(?:המר|המירי|המירו|להמיר|תמיר|תמירי|תרגם|תרגמי|תרגמו|לתרגם|תתרגם|שכתב|שכתבי|לשכתב|תשכתב)(?![א-ת])"
-    r"(?P<from>[^.?!\n]{0,160}?)(?<![א-ת])ל[-־]?\s?(?=" + _LANGUAGE + _AFTER + r")")
+    r"(?P<from>[^.?!\n]{0,160}?)(?<![א-ת])[לב][-־]?\s?(?=" + _LANGUAGE + _AFTER + r"(?!\s+(?:הזה|הזאת|הזו|שלי|שלנו)))")
+# "Write me a REXX that ...", with the site's attached prefixes; not "write this REXX again" or "a program that runs JCL".
+_HE_ORDER_RE: Final = re.compile(
+    r"(?<![א-ת])(?:" + "|".join((_HE_PRODUCE_IMPERATIVES, *_HE_PRODUCE_VERBS)) + r"|תן|תני|תנו|צריך|צריכה|צריכים|צריכות|רוצה|רוצים"
+    r"|רוצות)(?![א-ת])(?:\s+(?!את(?![א-ת])|ש(?!גר|לד|לב))[^\s,.:;]+){0,3}?\s+(?:[א-ת]{1,2}[-־]?|[-־])?(?=" + _LANGUAGE + _AFTER
+    + r"|(?P<job>ג['׳]?וב)(?![א-ת]))")
 _CHANGE_RE: Final = re.compile(
     _CLAUSE + r"(?i:change|modify|rewrite|refactor|extend|adapt|update|simplify|restructure|convert|turn|write|create|make)\s+"
     r"(?:(?i:me)\s+)?(?:(?i:an?|another)\s+(?:(?i:new)\s+)?(?i:version)\s+(?i:of)\s+)?"
@@ -122,9 +129,14 @@ def _pasted_language(message: str) -> ScriptLanguage | None:
     """The language of the code in the message, where its form or its fence says it."""
     if re.search(r"(?m)^//[^\s*]*\s+(?:JOB|EXEC|DD|PROC)\b", message):
         return "JCL"
-    fence = re.search(r"(?m)^`{3}[ \t]*(\w+)", message)
-    named = _named(fence.group(1)) if fence else []
-    return _known(named[0]) if named else "REXX" if re.search(r"(?i)/\*\s*rexx\b", message) else None
+    fence = re.search(r"(?m)^`{3}[ \t]*([^\s`]+)", message)
+    if fence and (named := _named(fence.group(1).upper())):
+        return _known(named[0])
+    if re.search(r"(?i)/\*\s*rexx\b", message):
+        return "REXX"
+    if re.search(r"(?im)^\S*[ \t]+csect\b", message):
+        return "HLASM"
+    return "C" if re.search(r"(?m)^\s*#include\s*[<\"]", message) else None
 
 
 def _holds_code(message: str) -> bool:
@@ -149,26 +161,36 @@ def _reports_a_code(message: str, order: re.Match[str] | None) -> bool:
     return False
 
 
-def written_language(message: str) -> ScriptLanguage | None:
-    """The language of what is to be written: the target of a conversion, else the one named with the thing
-    that is ordered (a job, a step or a procedure is JCL), else the only one the message names. None for two
-    without a target and for a language without a shelf."""
+def _ordered(message: str) -> str | None:
+    """The language that the words order: the target of a conversion, else the one named with the thing that
+    is ordered (a job, a step or a procedure is JCL). OTHER for two and for one without a shelf, None when
+    the order names none."""
     if target := _CONVERT_RE.search(message) or _HE_CONVERT_RE.search(message):
-        return _known(target.lastgroup or "")
+        return target.lastgroup
     order = _ORDER_RE.search(message)
+    if order is None and (hebrew := _HE_ORDER_RE.search(message)):
+        return "JCL" if hebrew.group("job") else hebrew.lastgroup
     if order is not None:
         thing = order.group("thing")
         end = _SENTENCE_END_RE.search(message, order.end())
         rest = message[order.end():end.start() if end else len(message)]
         named = _named(thing) + _named((re.match(r"\s*(?:and|or|plus)\s+(?:an?\s+)?(?:\w+\s+)?\S+", rest) or [""])[0])
         if named:
-            return _known(named[0]) if len(set(named)) == 1 else None
+            return named[0] if len(set(named)) == 1 else "OTHER"
         if within := re.search(r"\bin\s+(?=" + _LANGUAGE_WORDS + _AFTER + ")", rest):
-            return _known(next(iter(_named(rest[within.end():])), ""))
+            return next(iter(_named(rest[within.end():])), None)
         if re.search(r"(?i)\b(?:jobs?|procs?|jobstreams?|steps?)$", thing):
             return "JCL"
     elif opening := _OPENING_RE.match(message):
-        return _known(next(iter(_named(message[opening.end():])), ""))
+        return next(iter(_named(message[opening.end():])), None)
+    return None
+
+
+def written_language(message: str) -> ScriptLanguage | None:
+    """The language of what is to be written: the one that the words order, else the only one the message
+    names. None for a language without a shelf."""
+    if ordered := _ordered(message):
+        return _known(ordered)
     every = set(_named(message))
     return _known(every.pop()) if len(every) == 1 else None
 
@@ -193,6 +215,10 @@ def script_request(message: str, hebrew_prefixes: tuple[str, ...] = ()) -> Scrip
     if target is not None and (target.lastgroup or "") not in _named(target.group("from")):
         return ScriptRequest("new", language)
     if _holds_code(message):
-        language = _pasted_language(message) or language
+        # What the words order is what is written; pasted code in another language is what it starts from.
+        ordered, pasted = _ordered(message), _pasted_language(message)
+        if wanted and ordered and ordered != pasted:
+            return ScriptRequest("new", language)
+        language = pasted or language
         return ScriptRequest("change", language) if wanted or _CHANGE_RE.search(message) else None
     return ScriptRequest("new", language) if wanted and target is None else None

@@ -1636,6 +1636,9 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
   ordered ("a REXX exec that submits JCL" is REXX), else the only one in the message. A job, a step or a procedure that is ordered
   is JCL; the word "job" elsewhere is not. For two languages without a target, and for one without a folder (COBOL, PL/I, CLIST),
   there is no approved script and no example, and of the guidance only what names no language.
+- *Code in the message* never replaces the language that the words order: "Write a REXX exec that submits this JCL" with a job
+  below it asks for a new REXX exec. The language of the code counts only when the order names none, and then for a change of that
+  code. An order in the language of the code itself is a change too.
 
 - *The search.* An identifier in the message is a word of it and filters nothing
   ([retrieval](retrieval.md#script-requests)). A message that names an identifier still makes no selection call, and its
@@ -1653,16 +1656,20 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
   passages, document front, read whole) do not read on from a place. A site without such folders gets the example alone. The
   request's product and version bound the places like every search.
 - *An approved script is given whole or not at all.* Ingest splits a document of more than about 3,500 characters into passages that
-  repeat some lines. The passages are joined where the splitter cut them, which is computed as it computes it, so no line is
-  there twice. It is not placed when the document has more than 12,000 characters (`SHELF_MAX_CHARS`; 145 lines of 80 columns with
-  its title), when a seam or the code block is not certain, when a line may have left its column, or when the excerpts or the
-  prompt have no room for it. Then one warning says so: `approved script not placed (<reason>); passage <id>`, with the reason
-  `too long`, `not certain to be as written`, `no room among the excerpts` or `no room in the prompt`.
-- *Blank lines.* The index does not keep a blank line in a script, nor the blanks before the line after it. In HLASM that line would
-  stand in column 1, and in JCL so would a control statement: such a script is not placed. In REXX and C the script is placed
-  without its blank lines, and the line after one has lost its indent. In some C and REXX scripts the index also breaks a line after
-  a semicolon, so a `for` or a comment behind a statement takes several lines: the same script to a compiler. A C script where that may
-  have cut a string, a `//` comment or a directive is not placed.
+  repeat some lines. The passages are joined where the splitter cut them, which is computed as it computes it. It is not placed when the
+  document has more than 12,000 characters (`SHELF_MAX_CHARS`; 145 lines of 80 columns with its title), when it is not shown to be the
+  text of its file, or when the excerpts or the prompt have no room for it. Then one warning says so:
+  `approved script not placed (<reason>); passage <id>`, with the reason `too long`,
+  `not proven equal to its file: remove blank lines and blanks at line ends, and add it again`, `no room among the excerpts` or
+  `no room in the prompt`.
+- *Shown to be the text of its file.* Every passage has the SHA-256 of the file it was read from (`sha256`). The program puts back what
+  the index is known to take away and compares the digest of the result with it. It tries only this: the `#` marks of the title and the
+  headings, line ends as LF or CRLF, a last line end or none, a byte order mark or none, and lines that the index broke after
+  a semicolon. If one of these gives the digest, every line of the script stands as it was approved. If none does, the script is
+  not placed, in all four languages: nothing is guessed. Ingest is unchanged, so this also holds for documents that were added earlier.
+- *Blank lines.* The index loses most blank lines in a script, the blanks before the line after them, and the blanks at the end of
+  some lines. Such a script has another digest and is not placed. The digest cannot say which line
+  differs, so the reason names the usual causes. A document that is not Markdown with the script in a fenced block is never placed.
 - *What the model is told* (`answer.SCRIPT_PLACE_TEXTS`, both proposed 2026-12-24). Above the frame of each placed excerpt stands a
   block `label`: `Excerpt <n> is the site's own guidance:`, `Excerpt <n> is an approved script of the site:` or
   `Excerpt <n> is an example from a manual:`. The tail begins with one line for the kinds that the prompt holds, with all three:
