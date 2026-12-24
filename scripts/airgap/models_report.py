@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""What the models file gives this release, before a deployment (preflight.sh).
+"""What the models file gives this release, before a deployment (preflight.sh), and the served window,
+which is asked without a models file too: then of the operator file's one model.
 
   settings RENDERED        the model settings of the rendered agent pod; with the running
                            Deployment's JSON on stdin (empty: none), what changes against it
@@ -152,7 +153,10 @@ def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str
 
 
 def asked_models() -> list[tuple[str, str, str]]:
-    """Each model's id, gateway name and window."""
+    """Each model's id, gateway name and window; without a models file the one model, with no id."""
+    if "AIRGAP_MODELS" not in os.environ:
+        default = model_config.CHAT_COMPACT_WINDOW_DEFAULTS["LLM_MAX_MODEL_LEN"]
+        return [("", os.environ["LLM_MODEL_REASONING"], os.environ.get("LLM_MAX_MODEL_LEN") or str(default))]
     return [(model["id"], model["settings"]["LLM_MODEL_REASONING"], model["settings"]["LLM_MAX_MODEL_LEN"])
             for model in json.loads(os.environ["AIRGAP_MODELS"])["models"]]
 
@@ -160,8 +164,10 @@ def asked_models() -> list[tuple[str, str, str]]:
 def window_line(line: str, window: str, of: str = "") -> tuple[int, str]:
     parts = _LINE.fullmatch(line.strip())
     if parts and parts[1] == "smaller":
+        lower = ("Lower it in the models file" if "AIRGAP_MODELS" in os.environ
+                 else f"Set it to {parts[2]} or less in the operator file")
         return 3, (f"{f'models.{of}: ' if of else ''}LLM_MAX_MODEL_LEN is {window}, above the {parts[2]} tokens the "
-                   "endpoint serves for this model: the longest prompts would be refused. Lower it in the models file")
+                   f"endpoint serves for this model: the longest prompts would be refused. {lower}")
     head = f"Served window{f' of {of}' if of else ''}: "
     if parts and parts[1] == "verified":
         return 0, f"{head}verified, {parts[2]} tokens (configured {window})"

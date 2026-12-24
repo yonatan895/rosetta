@@ -415,9 +415,11 @@ MODEL_B = ("models: {b: {label: Small, model: model-b, window: 262144, evidence:
 
 
 def _models_run(tree, card, *extra, running=True, models=MODEL_B, live_models=()):
-    """A live deploy of a models file with model b (window 262144) over a running release of model a."""
+    """A live deploy of a models file with model b (window 262144) over a running release of model a;
+    with models None the operator file names model b and no window."""
     root, _ = tree
-    (root / "models.yaml").write_text(models)
+    if models:
+        (root / "models.yaml").write_text(models)
     live = root / "live-agent.json"
     live.write_text(json.dumps({"spec": {"template": {"spec": {"containers": [{"name": "agent", "env": [
         {"name": "LLM_API_KEY", "valueFrom": {"secretKeyRef": {"name": "s", "key": "k"}}},
@@ -429,7 +431,8 @@ def _models_run(tree, card, *extra, running=True, models=MODEL_B, live_models=()
             **({"LLM_MODELS": json.dumps({"keys": [], "models": live_models})} if live_models else {}),
         }.items())]}]}}}}))
     with _models_endpoint(card) as (url, seen):
-        done = _run(tree, ("LLM_MODELS_FILE", "models.yaml"), ("LLM_BASE_URL", url), ("POD_LLM_BASE_URL", url),
+        named = ("LLM_MODELS_FILE", "models.yaml") if models else ("LLM_MODEL_REASONING", "model-b")
+        done = _run(tree, named, ("LLM_BASE_URL", url), ("POD_LLM_BASE_URL", url),
                     *([("LIVE_AGENT_FILE", str(live))] if running else []), *extra)
     return done, seen
 
@@ -523,12 +526,16 @@ def test_a_deploy_names_each_models_live_tools_and_how_they_are_qualified(monkey
                 if "qualify_tools.sh" in line]
 
 
-@pytest.mark.parametrize(("card", "says"), [
-    ({"max_model_len": 262143}, "LLM_MAX_MODEL_LEN is 262144, above the 262143 tokens"),
-    ([{"max_model_len": 262144}, {"max_model_len": 2048}], "LLM_MAX_MODEL_LEN is 262144, above the 2048 tokens"),
+@pytest.mark.parametrize(("card", "models", "says"), [
+    ({"max_model_len": 262143}, MODEL_B, "LLM_MAX_MODEL_LEN is 262144, above the 262143 tokens"),
+    ([{"max_model_len": 262144}, {"max_model_len": 2048}], MODEL_B, "LLM_MAX_MODEL_LEN is 262144, above the 2048 tokens"),
+    # Without a models file, the key unset: its default is what the agent runs with.
+    ({"max_model_len": 262143}, None,
+     ("LLM_MAX_MODEL_LEN is 262144, above the 262143 tokens the endpoint serves for this model: the longest prompts "
+      "would be refused. Set it to 262143 or less in the operator file")),
 ])
-def test_a_window_above_the_served_one_is_refused_before_any_change(tree, card, says):
-    done, _ = _models_run(tree, card)
+def test_a_window_above_the_served_one_is_refused_before_any_change(tree, card, models, says):
+    done, _ = _models_run(tree, card, models=models)
     assert done.returncode == 1 and says in done.stderr
     assert _mutations_before_refusal(tree) == []
 
@@ -550,6 +557,13 @@ def test_an_unsettled_window_is_reported_as_not_verified(tree, card, extra, says
     # Before the change and again from the new pod; never a pass.
     assert done.stdout.count(f"Served window: NOT verified, {says} (configured 262144)") == 2
     assert "Served window: verified" not in done.stdout
+
+
+def test_without_a_models_file_a_window_the_endpoint_does_not_state_is_a_notice(tree):
+    done, _ = _models_run(tree, {}, models=None)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.count("Served window: NOT verified, the endpoint reports no window (configured 262144)") == 2
+    assert "Model settings of this release" not in done.stdout
 
 
 def test_an_endpoint_that_only_drips_is_given_up_after_one_time_limit():

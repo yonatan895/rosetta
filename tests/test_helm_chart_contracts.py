@@ -1666,6 +1666,9 @@ def test_openwebui_workload_is_single_replica_restricted_and_holds_no_model_key(
     # window, a read-only root and no credential of any kind.
     assert purge["image"] == container["image"]
     assert purge["command"] == ["python3", "/opt/rosetta/openwebui/purge_chats.py"]
+    # The running script was read at the pod's start: only a new pod runs a changed one.
+    assert dep["spec"]["template"]["metadata"]["annotations"]["checksum/purge-chats"] == hashlib.sha256(
+        (CHART / "files" / "openwebui" / "purge_chats.py").read_bytes()).hexdigest()
     assert purge["args"] == ["--days", "45", "--data-dir", "/app/backend/data"]
     assert purge["securityContext"]["readOnlyRootFilesystem"] is True
     assert "env" not in purge and "ports" not in purge

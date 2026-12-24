@@ -4115,4 +4115,24 @@ Nothing is removed from the extension surface.
 - `RSN X'008'` and `return code X'008'` are no longer searched as completion code 008; `abended with return code X'0C4'` still is one.
 - A question with a four-digit abend, such as `abend 4038`, now gets the same choice of passages as a question without a code, because the search reads no code in it.
 
+## 2026-12-24 Small traps for operators removed
+
+- **The context window is checked without a models file too.** `airgap:validate` and `airgap:deploy` ask the model server for
+  its window and stop before any change when `LLM_MAX_MODEL_LEN` (unset: 262144) is larger. A server that does not state its
+  window gives the line `Served window: NOT verified` and stops nothing ([served window](deploy.md#served-window)).
+- **An evicted pod no longer stops a deploy, prove or a disposal.** A pod that has ended stays in the list, but runs nothing. Only
+  pods that run or are to run are now compared with the release's images. A pod that waits with a wrong image is still refused.
+- **A changed chat purge script restarts Open WebUI.** Until now the old script ran on until something else restarted the pod.
+  **The Open WebUI pod restarts once with this upgrade,** also when nothing else about it changed.
+- **A killed ingest no longer leaves copies of manuals behind for good.** They stayed on the `ingest-work` volume. The next ingest
+  removes them and writes `parse_leftovers_removed` with their number to the Job log; it never touches those of an ingest that
+  is running. You do nothing, and no new ingest is needed for it.
+- **The alert for the feedback purge.** The one suggested in two documents fired after every restart of the feedback service. If you
+  copied it, replace it with the two in [purge metrics](observability.md#purge-alerts).
+- **A disposal and a deploy no longer run at the same time.** `generations.sh dispose` and `dispose-snapshots` with `--execute` now
+  take the [change lock](deploy.md#change-lock) that deploy and ingest use: the second one stops with `E_CHANGE_RUNNING` and changes
+  nothing. The login needs get, create and delete on ConfigMaps, as for a deploy. After a disposal that was killed outright,
+  remove its lock with the command in that message, then run the same disposal again: only then does the agent come back.
+  A Job that runs on after its command has stopped holds no lock: wait until it has ended before you deploy.
+
 Nothing is removed from the extension surface.

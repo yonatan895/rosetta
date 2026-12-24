@@ -192,11 +192,12 @@ before it) and starts no ingest. The first installation, and a release that need
   that release's workspace with that release's settings.
 
 <a id="change-lock"></a>
-**One change at a time.** deploy, ingest, `retire_legacy.sh --rollback`, the pipeline and `apply.sh` take one lock, ConfigMap
-`rosetta-change-lock`, and give it back when they end. A second command stops with `E_CHANGE_RUNNING`, who holds it, since when, and whether
+**One change at a time.** deploy, ingest, `retire_legacy.sh --rollback`, the pipeline, `apply.sh` and `generations.sh` with `--execute` take one
+lock, ConfigMap `rosetta-change-lock`, and give it back when they end. A second command stops with `E_CHANGE_RUNNING`, who holds it, since when, and whether
 that process still exists on this host. The scripts never remove another's lock: when a command was killed outright, the message has the one line that
 does. An ingest gives the lock back as soon as its Job exists; until that Job has ended, the others stop with `E_INGEST_RUNNING`. The login
-needs get, create, patch and delete on ConfigMaps (`patch` for `apply.sh` only). Not covered: `generations.sh`, `qdrant_keys.sh` and changes made with `oc`.
+needs get, create, patch and delete on ConfigMaps (`patch` for `apply.sh` only). Not covered: `qdrant_keys.sh`, changes made with `oc`, and the
+Job of a disposal that runs on after its launcher has stopped.
 
 A deploy that was killed can leave Helm's record "pending", and Helm then refuses every later one. validate and deploy now name that record and
 the command that removes it (`E_HELM_PENDING`). They also compare `EMBED_MODEL`, `EMBED_MODEL_REVISION` and `DENSE_DIM` with the live
@@ -834,9 +835,8 @@ Compatibility and lifecycle decisions:
     (`FEEDBACK_RETENTION_DAYS`, default 180, 1..3650): 30 s after start, then
     every 24 h, with `wal_truncated: false` and errors retried at 60/300/900 s
     then hourly ([agent.md](agent.md#answer-feedback)). Outcomes are on the
-    bearer-protected `/metrics`; the suggested alert
-    (`time() - rag_feedback_purge_last_success_timestamp_seconds > 2 * 86400`)
-    is platform-owned and not shipped.
+    bearer-protected `/metrics`; the two suggested alerts
+    ([purge metrics](observability.md#purge-alerts)) are platform-owned and not shipped.
     <a id="feedback-notice"></a>
   - **Users are told.** While the store is on, Open WebUI shows a notice that questions, answers and ratings are saved and
     read by the project team, for how long, and not to paste passwords (`rosetta.conversationNotice`, one more entry of
@@ -1898,7 +1898,8 @@ cannot schedule on one node — proven).
   one-shot with a 24h deadline: caller corpus PVC read-only plus an
   auto-created `ingest-work` RWO scratch PVC (sized by `INGEST_WORK_SIZE`,
   default 100Gi, never deleted). Parse workers also put their private
-  per-document PDF copies under `/work/parse-tmp` (`INGEST_PARSE_TMP_DIR`):
+  per-document PDF copies under `/work/parse-tmp` (`INGEST_PARSE_TMP_DIR`; what a killed
+  ingest leaves there, the next one removes):
   size `INGEST_WORK_SIZE` for the existing scratch plus about
   `ingest.workers` x the largest PDF at peak (`ingest_max_pdf_bytes` defaults
   to 0, unbounded). A full volume fails only the affected document with
@@ -2018,7 +2019,7 @@ cannot schedule on one node — proven).
     `mainframe-rag/disposal-agent-image` on `deployment/rag-agent` and
     scales it to 0, waits up to 600 s (longer where the pods' [own time to end](#agent-shutdown)
     needs it) until no `app=rag-agent` pod is left
-    (terminating ones included), renders the Job again with
+    (terminating ones included, evicted ones not: no container of them runs), renders the Job again with
     `--readers-stopped <UTC time of that observation>`, checks the agent is
     still held at 0 on the proven image, and creates the Job suspended
     (`spec.suspend: true`, so it has no pod). It then checks the Deployment
@@ -2045,9 +2046,9 @@ cannot schedule on one node — proven).
     record leaves it (the record is stale); one that finds another image
     keeps the hold and the record. While a `job/generations` this run did
     not create (or could not confirm as its own) has not finished, the exit
-    leaves the agent held with its record and exits 1, as a rerun does: a
-    second launcher started beside a running one refuses its create, deletes
-    nothing and leaves the first run's hold in place. This
+    leaves the agent held with its record and exits 1, as a rerun does. The
+    [change lock](#change-lock) is held from before the first change until after the restore, so a
+    second launcher, a deploy or an ingest started beside a running one stops and changes nothing. This
     runs on success, on a refusal, on the 3600 s wait timing out, on any
     failure after the trap is armed and on INT, TERM, HUP or PIPE (a stdout
     reader that went away) of the script; a second Ctrl-C does not cut the
@@ -2058,8 +2059,9 @@ cannot schedule on one node — proven).
     unreadable), the agent stays at 0 with its record and the script exits 1
     with the delete command, as a rerun does while that Job is unfinished. A failed restore exits
     non-zero with the exact patch to run and keeps the record. A killed
-    script (`kill -9`, a lost bastion) leaves the agent at 0 and the record
-    in the cluster: a rerun of the same command refuses while that
+    script (`kill -9`, a lost bastion) leaves the agent at 0, and the record and the change lock
+    in the cluster: a rerun of the same command first stops with `E_CHANGE_RUNNING` until that lock is
+    removed as its message says, then refuses while that
     `job/generations` is unfinished and leaves the agent down (the Job may
     still delete), and after it has ended finishes the disposal and restores
     the recorded count; a recorded count is never overwritten by the 0 it
@@ -2926,8 +2928,8 @@ Implemented, as one chain bound to the signed MANIFEST:
    using controller UIDs, selectors, the current Deployment ReplicaSet revision
    or StatefulSet update revision. It requires every desired replica's regular
    and applicable init-container repository and `imageID`, including completed
-   init containers; unrelated Jobs and terminating old Pods cannot supply or
-   invalidate this evidence. The deployer needs namespace-scoped list access to
+   init containers; unrelated Jobs, terminating old Pods and Pods that have ended (evicted,
+   completed) cannot supply or invalidate this evidence. The deployer needs namespace-scoped list access to
    Deployments, StatefulSets, ReplicaSets and Pods. Missing workload/controller/status, a wrong
    repository, digest or replica count fails the deploy
    before the legacy-resource cleanup. Residual: between the read-back and the
@@ -3679,7 +3681,7 @@ default **30 days**. An explicit null fails the render.
   lives on is left unshared: its link stops working and its share grants go), every row that
   references a deleted chat by `chat_id`, and file records with their uploads. Deletion runs with `secure_delete`;
   the sidecar then truncates the WAL and runs `VACUUM`, so the text is gone from the claim's
-  files. Users may also delete their own chats.
+  files. Users may also delete their own chats. A release with a changed purge script restarts the pod.
 - An unexpected table layout or a timestamp that is not epoch seconds refuses to delete
   anything. A busy database or a failed vacuum is a failed run. Each run logs one line of counts.
   Failures are retried after 5 minutes and counted in `rag-openwebui-data/.mainframe-rag-purge.json`
@@ -6974,14 +6976,17 @@ Without the key nothing here applies.
   ingest, generations, smoke, the evaluations and the retirement job. A per-user install does not count.
 
 `airgap:validate` and `airgap:deploy` print the model's settings and what they change against
-the running agent (of `extra_body` only the field names, since it takes free text), and check the
-window. A script run in the agent pod asks the endpoint's `GET /v1/models` for the model. Only `max_model_len`, which a vLLM server reports about itself,
+the running agent (of `extra_body` only the field names, since it takes free text).
+
+<a id="served-window"></a>**The served window.** With a models file and without one, both check the
+window (`window` here, else `LLM_MAX_MODEL_LEN` or its default). A script run in the agent pod asks the endpoint's `GET /v1/models` for the model. Only `max_model_len`, which a vLLM server reports about itself,
 decides: below `window` it stops the deploy before any change. LiteLLM's `max_input_tokens` never
 does, because LiteLLM can fill it from its table of public models when the alias has a public name;
 one below `window` is printed for the operator to look at. That, no such field, no answer within
 10 seconds, another endpoint than the running agent's, no agent yet and a dry run are reported as
 `Served window: NOT verified` with the reason, never as a pass. A live deploy then asks once more
 from the new pod; a window found too large there fails the deploy after the release is in place.
+With `LLM_MODEL_REASONING` empty there is no model to ask about.
 
 **Several models.** One agent serves them all ([agent](agent.md#served-models)); limits towards z/OS,
 Splunk and GitLab stay single. Users do not choose among models: Open WebUI shows three [answer levels](#owui-answer-levels), and
