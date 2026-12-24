@@ -10,7 +10,6 @@ A job is submitted at most once for an id, and nothing here submits again after 
 from __future__ import annotations
 
 import contextlib
-import ftplib
 import re
 import secrets
 import string
@@ -25,10 +24,24 @@ from rosetta.mcp.backend import (
     LogonFailed,
     SourceNotFound,
     TlsError,
-    UpstreamError,
     ZosBackendError,
 )
 from rosetta.mcp.bridge import CallDeadline, _LogonBreakerOpen, current_call_deadline
+from rosetta.zos_jobs.connection import (
+    LINK_ERRORS,
+    RECORD_CHARS,
+    SOURCE_LINES_MAX,
+    InUse,
+    JobConnection,
+    NoCatalog,
+    NoSpace,
+    NotOurs,
+    NotSent,
+    NotStored,
+    ReplyLost,
+    SpoolJob,
+    log,
+)
 from rosetta.zos_jobs.form import library_name, module_name
 from rosetta.zos_jobs.reports import (
     DeleteReport,
@@ -45,19 +58,6 @@ from rosetta.zos_jobs.reports import (
     State,
 )
 from rosetta.zos_jobs.results import MADE, DataSetOutput, Output, SpoolOutput, outcome, page, whole
-from rosetta.zos_jobs.session import (
-    RECORD_CHARS,
-    SOURCE_LINES_MAX,
-    JobSession,
-    NoCatalog,
-    NoSpace,
-    NotOurs,
-    NotSent,
-    ReplyLost,
-    SpoolJob,
-    in_use,
-    log,
-)
 from rosetta.zos_jobs.system import JobSystem
 from rosetta.zos_jobs.templates import FINISHED, RETURN_CODE_0, TEMPLATE_DIR, Template
 from rosetta.zos_names import batch_job_number
@@ -90,9 +90,6 @@ _SETTLED = frozenset({Reason.TOO_LONG, Reason.NOT_OURS, Reason.NO_NUMBER, Reason
 _MAYBE_INCOMPLETE = "There is no sign that the disassembler ended with return code 0, so this source may be incomplete."
 # SETAF and SETCF call a program while the source is assembled.
 _CALLS_PROGRAM_RE = re.compile(r"(?!\.?\*)\S*\s+(SETAF|SETCF)(?:\s|\Z)", re.IGNORECASE)
-
-# A reply that is not text ends a session as a broken connection does.
-_LINK_ERRORS = (ZosBackendError, ftplib.Error, OSError, EOFError, UnicodeDecodeError)
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,8 +170,9 @@ class JobService:
     """The jobs of one test system. Build one for each system; thread-safe. Every call ends within the time its
     caller gives, and raises nothing for a failure of the system, the network or the logon: the report says it."""
 
-    def __init__(self, system: JobSystem, *, now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+    def __init__(self, system: JobSystem, connect: Callable[[JobSystem], JobConnection], *, now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
         self._system = system
+        self._connect = connect
         self._now = now
         self._one_job = threading.Lock()
         self._delete_refused = False  # told once
@@ -250,7 +248,7 @@ class JobService:
                     State.ACCEPTED, self._system.name, "yes" if kept.number else "unknown", kept.job_id, kept.number))
         except Refused as refusal:
             return self._refusal(refusal)
-        except _LINK_ERRORS as exc:
+        except LINK_ERRORS as exc:
             return self._refusal(Refused(_why(exc, deadline)))
 
     def part(self, job_id: str, kind: Part, number: int, *, within_s: float) -> PartReport:
@@ -267,7 +265,7 @@ class JobService:
                 return PartReport(lines, more, notes=notes)
         except Refused as refusal:
             return PartReport((), False, refusal.reason)
-        except _LINK_ERRORS as exc:
+        except LINK_ERRORS as exc:
             return PartReport((), False, _why(exc, deadline))
 
     def jobs(self, *, within_s: float) -> JobList:
@@ -277,7 +275,7 @@ class JobService:
                 kept = [entry for entry in self._kept(session) if "SRC" in entry.kinds and self._age(entry) <= KEEP_FOR]
         except Refused as refusal:
             return JobList(self._system.name, reason=refusal.reason)
-        except _LINK_ERRORS as exc:
+        except LINK_ERRORS as exc:
             return JobList(self._system.name, reason=_why(exc, None))
         rows = [JobRow(entry.job_id, entry.kind, self._now() - self._age(entry) - _SLOT, entry.number,
                        "ended" if "DONE" in entry.kinds else "no_end" if self._age(entry) >= LOST_AFTER else "waiting")
@@ -306,7 +304,7 @@ class JobService:
                 report = replace(report, left=sum(not session.delete(self._name(kept, kind)) for kind in others))
         except Refused as refusal:
             report = replace(report, reason=refusal.reason, begun=begun)
-        except _LINK_ERRORS as exc:
+        except LINK_ERRORS as exc:
             report = replace(report, reason=_why(exc, deadline), begun=begun)
         log(f"system={report.system} id={report.job_id} deleted={report.reason is None} left={report.left} reason={report.reason}")
         return report
@@ -317,7 +315,7 @@ class JobService:
         try:
             with CallDeadline(time.monotonic() + within_s).running(), self._session() as session:
                 return self._clean(session, self._kept(session), None)[1]
-        except (Refused, *_LINK_ERRORS):
+        except (Refused, *LINK_ERRORS):
             return None
 
     def self_test(self, *, within_s: float) -> SelfTest:
@@ -351,18 +349,18 @@ class JobService:
             reason = Reason.NOT_CONFIRMED if exc.answered else Reason.REPLY_LOST
         except NotOurs:
             reason = Reason.NOT_OURS
-        except _LINK_ERRORS as exc:
+        except LINK_ERRORS as exc:
             reason = _why(exc, deadline)
         result = SelfTest(self._system.name, kept.job_id, test.job, tuple(test.done), reason, tuple(test.remarks))
         log(f"system={result.system} self-test id={result.job_id} job={result.job} failed={result.failed} reason={reason}")
         return result
 
-    def _test_prefix(self, session: JobSession, name: str, test: _Testing) -> None:
+    def _test_prefix(self, session: JobConnection, name: str, test: _Testing) -> None:
         """What the service itself does under the prefix, the one place where its user must be able to write."""
         line = "ROSETTA TEST"
         try:
             session.write(name, [line])
-        except ftplib.Error as exc:
+        except NotStored as exc:
             raise Refused(Reason.WRITE_FAILED) from exc
         test.done.append(Stage.CREATE)
         try:
@@ -376,7 +374,7 @@ class JobService:
             raise Refused(Reason.NOT_DELETED)
         test.done.append(Stage.ERASE)
 
-    def _test(self, session: JobSession, kept: _Kept, number: str, test: _Testing, deadline: CallDeadline) -> None:
+    def _test(self, session: JobConnection, kept: _Kept, number: str, test: _Testing, deadline: CallDeadline) -> None:
         session.back_to_data_sets()
         spool = self._system.results == "spool"
         if spool:
@@ -413,7 +411,7 @@ class JobService:
             time.sleep(max(0.0, min(POLL_S, deadline.remaining() - _WAIT_RESERVE_S)))
         raise Refused(reason)
 
-    def _test_output(self, session: JobSession, kept: _Kept, job: SpoolJob, test: _Testing) -> None:
+    def _test_output(self, session: JobConnection, kept: _Kept, job: SpoolJob, test: _Testing) -> None:
         seen = self._own_output(session, kept, job).log()
         if seen is None or not any(step.name == "TEST" and step.code is not None for step in seen.steps):
             test.remarks.append(Reason.NO_STEP_CODES)
@@ -462,16 +460,16 @@ class JobService:
             self._one_job.release()
 
     @contextlib.contextmanager
-    def _session(self) -> Iterator[JobSession]:
+    def _session(self) -> Iterator[JobConnection]:
         session = self._open()
         try:
             yield session
         finally:
             session.close()
 
-    def _open(self) -> JobSession:
+    def _open(self) -> JobConnection:
         try:
-            return JobSession.open(self._system)
+            return self._connect(self._system)
         except LogonFailed as exc:
             raise Refused(Reason.LOGON_REFUSED) from exc
         except _LogonBreakerOpen as exc:
@@ -492,7 +490,7 @@ class JobService:
 
     # What is kept
 
-    def _kept(self, session: JobSession) -> list[_Kept]:
+    def _kept(self, session: JobConnection) -> list[_Kept]:
         """The jobs under the prefix. A data set whose name is not of this service's own form is not ours: it is
         neither counted nor ever deleted."""
         found: dict[tuple[str, str], list[str]] = {}
@@ -502,7 +500,7 @@ class JobService:
                 found.setdefault((own[1], own[2]), []).append(own[4])
         return [_Kept(day, job_id, tuple(kinds)) for (day, job_id), kinds in sorted(found.items())]
 
-    def _find(self, session: JobSession, job_id: str, *, begun_too: bool = False) -> _Kept:
+    def _find(self, session: JobConnection, job_id: str, *, begun_too: bool = False) -> _Kept:
         """Of an older one, or one whose deletion began (`begun_too`), some data sets can be gone, so nothing is told from the rest."""
         kept = [entry for entry in self._kept(session) if entry.job_id == job_id and self._age(entry) <= KEEP_FOR
                 and (begun_too or "SRC" in entry.kinds)]
@@ -515,7 +513,7 @@ class JobService:
         assert made is not None  # `_kept` lists no other
         return self._now() - made
 
-    def _clean(self, session: JobSession, kept: list[_Kept], limit: int | None) -> tuple[list[_Kept], int]:
+    def _clean(self, session: JobConnection, kept: list[_Kept], limit: int | None) -> tuple[list[_Kept], int]:
         """Delete what is older than a day, but nothing that is being read."""
         left: list[_Kept] = []
         deleted = 0
@@ -540,11 +538,11 @@ class JobService:
 
     # The output on the spool
 
-    def _own_output(self, session: JobSession, kept: _Kept, job: SpoolJob) -> SpoolOutput:
+    def _own_output(self, session: JobConnection, kept: _Kept, job: SpoolJob) -> SpoolOutput:
         """`Refused` unless the job's own JCL on the spool names the id: a number alone can be another job's by now."""
         return SpoolOutput(session, job, self._name(kept, "SRC"), kept.job_id, self._system.job_name(kept.job_id))
 
-    def _output(self, session: JobSession, kept: _Kept) -> Output:
+    def _output(self, session: JobConnection, kept: _Kept) -> Output:
         if kept.number is None:
             if self._system.results == "spool" and not {"LIST", "MSGS", "DSM"} & set(kept.kinds):
                 raise Refused(Reason.NO_NUMBER)
@@ -559,10 +557,10 @@ class JobService:
             raise Refused(Reason.NO_OUTPUT)
         return self._own_output(session, kept, job)
 
-    def _spool_job(self, session: JobSession, kept: _Kept, number: str) -> SpoolJob | None:
+    def _spool_job(self, session: JobConnection, kept: _Kept, number: str) -> SpoolJob | None:
         return session.spool_job(number, self._system.job_name(kept.job_id))
 
-    def _refuse_not_ended(self, session: JobSession, kept: _Kept) -> None:
+    def _refuse_not_ended(self, session: JobConnection, kept: _Kept) -> None:
         job = None
         if kept.number is not None:
             with contextlib.suppress(NotOurs):
@@ -573,7 +571,7 @@ class JobService:
         elif self._age(kept) < LOST_AFTER and "SRC" in kept.kinds and not self._finished_record(session, kept):
             raise Refused(Reason.NOT_SEEN)
 
-    def _delete_spool(self, session: JobSession, kept: _Kept) -> bool:
+    def _delete_spool(self, session: JobConnection, kept: _Kept) -> bool:
         """Delete the job's output on the spool, if it is still there and this job's. Whether there was one."""
         if kept.number is None:
             return False
@@ -592,7 +590,7 @@ class JobService:
             raise Refused(Reason.NOT_DELETED)
         return True
 
-    def _delete_output(self, session: JobSession, kept: _Kept, job: SpoolJob) -> bool:
+    def _delete_output(self, session: JobConnection, kept: _Kept, job: SpoolJob) -> bool:
         """Delete the output of a job that was just proven to be this one. A refusal changes nothing else."""
         if session.delete_output(job):
             return True
@@ -602,10 +600,10 @@ class JobService:
                 "this is said once")
         return False
 
-    def _delete_old_output(self, session: JobSession, kept: _Kept) -> None:
+    def _delete_old_output(self, session: JobConnection, kept: _Kept) -> None:
         """Best effort, once, after the job's data sets went: so an output that cannot be deleted never blocks a job."""
         assert kept.number is not None
-        with contextlib.suppress(NotOurs, Refused, ZosBackendError, ftplib.Error):
+        with contextlib.suppress(NotOurs, Refused, ZosBackendError):
             job = self._spool_job(session, kept, kept.number)
             if job is not None and job.ended and job.files:
                 self._own_output(session, kept, job)
@@ -641,7 +639,7 @@ class JobService:
                 session = self._open()
                 stack.callback(session.close)
                 entry, notes = self._write(session, _LETTER[kind], lines, notes)
-            except (NotSent, *_LINK_ERRORS) as exc:
+            except (NotSent, *LINK_ERRORS) as exc:
                 raise Refused(_why(exc, deadline)) from exc
             stack.enter_context(self._reading(entry.job_id))
             written = JobReport(State.WRITTEN, self._system.name, job_id=entry.job_id, notes=notes)
@@ -665,7 +663,7 @@ class JobService:
             turn.close()  # the next caller can send while this one waits
             return self._wait(session, replace(entry, kinds=kinds), known.report, deadline, known)
 
-    def _write(self, session: JobSession, letter: str, lines: list[str],
+    def _write(self, session: JobConnection, letter: str, lines: list[str],
                notes: tuple[str, ...]) -> tuple[_Kept, tuple[str, ...]]:
         """The source as a new data set that reads back the same, and what is to be said of its volume."""
         kept, _ = self._clean(session, self._kept(session), CLEAN_PER_CALL)
@@ -682,7 +680,7 @@ class JobService:
             session.write(name, lines)
         except NoSpace as exc:
             raise Refused(Reason.NO_SPACE) from exc
-        except (NotSent, ftplib.Error) as exc:
+        except (NotSent, NotStored) as exc:
             answered = exc.reply if isinstance(exc, NotSent) else True
             raise Refused(Reason.WRITE_FAILED if answered else Reason.NO_ANSWER) from exc
         back = session.read(name, len(lines) * (RECORD_CHARS + 2) + 1024)
@@ -693,11 +691,11 @@ class JobService:
             raise Refused(Reason.READ_BACK_DIFFERS, differs)
         return entry, notes + self._volume_notes(session.volume_of(name))
 
-    def _keep_number(self, session: JobSession, entry: _Kept, job: str) -> tuple[str, ...]:
+    def _keep_number(self, session: JobConnection, entry: _Kept, job: str) -> tuple[str, ...]:
         """The job's number as the name of a data set, so that its id finds its output after this call too."""
         try:
             session.write(self._name(entry, job), [f"ROSETTA JOB {entry.job_id} {job}"])
-        except (NoSpace, NotSent, *_LINK_ERRORS):
+        except (NoSpace, NotSent, *LINK_ERRORS):
             text = f"The number {job} could not be stored on {self._system.name}, so its result can be read in this request only."
             return (text,)
         return ()
@@ -713,7 +711,7 @@ class JobService:
             notes.append(f"Volume {volume}: {hint}.")
         return tuple(notes)
 
-    def _wait(self, session: JobSession, entry: _Kept, report: JobReport, deadline: CallDeadline,
+    def _wait(self, session: JobConnection, entry: _Kept, report: JobReport, deadline: CallDeadline,
               known: _Known) -> JobReport:
         """Look for the finished record until it is there or the call's time is over: on the session that submitted
         while it can still read, then on one more, which reads and submits nothing."""
@@ -729,11 +727,11 @@ class JobService:
                         if report.state is State.READ or report.reason in _SETTLED:
                             return report
                         time.sleep(max(0.0, min(POLL_S, deadline.remaining() - _WAIT_RESERVE_S)))
-            except (Refused, *_LINK_ERRORS):
+            except (Refused, *LINK_ERRORS):
                 continue
         return report
 
-    def _read(self, session: JobSession, kept: _Kept, report: JobReport) -> JobReport:
+    def _read(self, session: JobConnection, kept: _Kept, report: JobReport) -> JobReport:
         """One look: whether the job ended, then what it wrote. Without an answer about its end, what was known stays."""
         if kept.number is not None:
             return self._read_spool(session, kept, report)
@@ -745,7 +743,7 @@ class JobService:
             return self._not_ended(kept, report)
         return self._outcome(session, kept, None, replace(report, state=State.FINISHED, submitted="yes"))
 
-    def _read_spool(self, session: JobSession, kept: _Kept, report: JobReport) -> JobReport:
+    def _read_spool(self, session: JobConnection, kept: _Kept, report: JobReport) -> JobReport:
         """The same where the results are on the spool. JES says whether the job ended; where it shows no such job the
         finished record does."""
         assert kept.number is not None
@@ -768,7 +766,7 @@ class JobService:
         report = replace(report, state=State.FINISHED, submitted="yes", reason=Reason.NO_OUTPUT)
         return report if job is None or not job.files else self._outcome(session, kept, job, report)
 
-    def _finished_record(self, session: JobSession, kept: _Kept) -> bool | None:
+    def _finished_record(self, session: JobConnection, kept: _Kept) -> bool | None:
         """Whether the job's last step wrote its record; None without an answer. Only this and JES say that a job ended:
         one that was cancelled can leave a listing too."""
         record: list[str] = []
@@ -778,16 +776,14 @@ class JobService:
             return None
         except SourceNotFound:
             return None if record else False
-        except UpstreamError as exc:
-            if not in_use(exc):
-                raise
+        except InUse:
             return None
         return record[:1] == [f"ROSETTA DONE {kept.job_id}"]
 
     def _not_ended(self, kept: _Kept, report: JobReport) -> JobReport:
         return replace(report, state=State.LOST if self._age(kept) >= LOST_AFTER else State.LATE)
 
-    def _outcome(self, session: JobSession, kept: _Kept, job: SpoolJob | None, report: JobReport) -> JobReport:
+    def _outcome(self, session: JobConnection, kept: _Kept, job: SpoolJob | None, report: JobReport) -> JobReport:
         kind = kept.kind
         if kind is None:
             return replace(report, reason=Reason.NO_KIND)
@@ -798,7 +794,7 @@ class JobService:
             report = outcome(output, kind, report)
         except Refused as refusal:
             return replace(report, reason=refusal.reason)
-        except _LINK_ERRORS as exc:
+        except LINK_ERRORS as exc:
             return replace(report, reason=_why(exc, current_call_deadline()))
         return report
 

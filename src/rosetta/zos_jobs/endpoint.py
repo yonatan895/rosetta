@@ -18,10 +18,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker, SessionCap
+from rosetta.zos_jobs.connection import log
 from rosetta.zos_jobs.jobstatement import JobStatement
 from rosetta.zos_jobs.reports import JobReport, Kind, Part
 from rosetta.zos_jobs.service import JobService
-from rosetta.zos_jobs.session import log
+from rosetta.zos_jobs.session import JobSession
 from rosetta.zos_jobs.system import JobSystem, ServiceUser
 from rosetta.zos_jobs.texts import (
     next_page,
@@ -61,9 +62,9 @@ def _reported(report: JobReport) -> dict[str, Any]:
             "submitted": report.submitted}
 
 
-def answer(service: JobService, asked: Mapping[str, Any]) -> dict[str, Any]:
-    """One call as `text`, the fixed sentences, and `lines`, what the system holds. `KeyError`, `TypeError` or `ValueError` for a
-    request that is none, before anything is sent."""
+def order(service: JobService, asked: Mapping[str, Any]) -> Callable[[], dict[str, Any]]:
+    """What a request asks for, ready to run: `text`, the fixed sentences, and `lines`, what the system holds. `KeyError`, `TypeError`
+    or `ValueError` for a request that is none, here and never while it runs: the agent takes a refused request as one that sent nothing."""
     within_s = min(WITHIN_S_MAX, max(1.0, float(asked.get("within_s", 30))))
 
     def named(key: str) -> str:
@@ -82,28 +83,38 @@ def answer(service: JobService, asked: Mapping[str, Any]) -> dict[str, Any]:
             libraries = asked.get("macro_libraries")
             if libraries is not None and not (isinstance(libraries, list) and all(isinstance(one, str) for one in libraries)):
                 raise ValueError("macro_libraries")
-            return _reported(service.assemble(named("source"), within_s=within_s, macro_libraries=libraries))
+            source = named("source")
+            return lambda: _reported(service.assemble(source, within_s=within_s, macro_libraries=libraries))
         case "disassemble":
-            section = named("section") if asked.get("section") else None
-            return _reported(service.disassemble(named("library"), named("module"), section, within_s=within_s))
+            library, module, section = named("library"), named("module"), named("section") if asked.get("section") else None
+            return lambda: _reported(service.disassemble(library, module, section, within_s=within_s))
         case "result":
-            return _reported(service.result(named("id"), within_s=within_s))
+            job_id = named("id")
+            return lambda: _reported(service.result(job_id, within_s=within_s))
         case "part":
-            part, page = PARTS[named("part")], int(asked.get("page", 1))
-            found = service.part(named("id"), part, page, within_s=within_s)
-            text = told_part(found, service.name, named("id").strip().upper(), part, page)
-            return {"text": text, "lines": list(found.lines), "id": named("id")}
+            job_id, part, page = named("id"), PARTS[named("part")], int(asked.get("page", 1))
+
+            def read() -> dict[str, Any]:
+                found = service.part(job_id, part, page, within_s=within_s)
+                return {"text": told_part(found, service.name, job_id.strip().upper(), part, page), "lines": list(found.lines), "id": job_id}
+            return read
         case "jobs":
-            first, *rows = told_jobs(service.jobs(within_s=within_s))
-            return {"text": first, "lines": rows, "id": None}
+            def listed() -> dict[str, Any]:
+                first, *rows = told_jobs(service.jobs(within_s=within_s))
+                return {"text": first, "lines": rows, "id": None}
+            return listed
         case "delete":
-            return {"text": told_delete(service.delete(named("id"), within_s=within_s)), "lines": [], "id": named("id")}
+            job_id = named("id")
+            return lambda: {"text": told_delete(service.delete(job_id, within_s=within_s)), "lines": [], "id": job_id}
         case "jcl":
-            return {"text": f"The job as {service.name} would get it now, with an example id. Nothing was sent.",
-                    "lines": service.jcl(kind()), "id": None}
+            wanted = kind()
+            return lambda: {"text": f"The job as {service.name} would get it now, with an example id. Nothing was sent.",
+                            "lines": service.jcl(wanted), "id": None}
         case "self-test":
-            test = service.self_test(within_s=within_s)
-            return {"text": "\n".join(told_test(test)), "lines": [], "id": test.job_id, "ok": test.failed is None}
+            def tested() -> dict[str, Any]:
+                test = service.self_test(within_s=within_s)
+                return {"text": "\n".join(told_test(test)), "lines": [], "id": test.job_id, "ok": test.failed is None}
+            return tested
     raise ValueError("action")
 
 
@@ -115,7 +126,7 @@ def _clean_by_age(service: JobService, wait: Callable[[float], object]) -> None:
 
 
 def mount(app: FastAPI, config: FTPConfig, breaker: LogonBreaker, sessions: SessionCap | None, text: str) -> None:
-    service = JobService(job_system(text, config, breaker, sessions))
+    service = JobService(job_system(text, config, breaker, sessions), JobSession.open)
     threading.Thread(target=_clean_by_age, args=(service, threading.Event().wait), daemon=True).start()
 
     @app.post(PATH)
@@ -124,7 +135,8 @@ def mount(app: FastAPI, config: FTPConfig, breaker: LogonBreaker, sessions: Sess
             asked = await request.json()
             if asked["system"] != service.name:
                 return JSONResponse({"code": "wrong_system", "message": "this connector runs no jobs on that system"}, status_code=409)
-            # A caller that goes away stops nothing: a job that is being sent is sent once and has its id on the system.
-            return JSONResponse(await asyncio.to_thread(answer, service, asked))
+            ordered = order(service, asked)
         except (KeyError, TypeError, ValueError):
             return JSONResponse({"code": "invalid_request", "message": "the request is no order for a job"}, status_code=400)
+        # A caller that goes away stops nothing: a job that is being sent is sent once and has its id on the system.
+        return JSONResponse(await asyncio.to_thread(ordered))

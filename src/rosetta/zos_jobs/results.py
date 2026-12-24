@@ -13,10 +13,10 @@ from dataclasses import replace
 from typing import Protocol
 
 from rosetta.mcp.backend import SourceNotFound
+from rosetta.zos_jobs.connection import End, JobConnection, SpoolJob
 from rosetta.zos_jobs.joblog import CANCELLED, JobLog, read_log
 from rosetta.zos_jobs.messages import ListingScan, scan
 from rosetta.zos_jobs.reports import JobReport, Kind, Part, Reason, Refused, State
-from rosetta.zos_jobs.session import End, JobSession, SpoolJob
 
 # More than the 45 tracks a template gives the longest data set: a read cut at a cap costs the session.
 RESULT_MAX_MB = 8
@@ -49,7 +49,7 @@ class Output(Protocol):
 
 
 class DataSetOutput:
-    def __init__(self, session: JobSession, name: Callable[[str], str], job_id: str, kinds: Sequence[str]) -> None:
+    def __init__(self, session: JobConnection, name: Callable[[str], str], job_id: str, kinds: Sequence[str]) -> None:
         self._session = session
         self._name = name
         self._id = job_id
@@ -86,7 +86,7 @@ _FILES: dict[Part, tuple[str, ...]] = {
 class SpoolOutput:
     """The output files of a job on the spool, once its own JCL there names the id this service gave it."""
 
-    def __init__(self, session: JobSession, job: SpoolJob, source: str, job_id: str, job_name: str) -> None:
+    def __init__(self, session: JobConnection, job: SpoolJob, source: str, job_id: str, job_name: str) -> None:
         self._session = session
         self._job = job
         self._job_name = job_name

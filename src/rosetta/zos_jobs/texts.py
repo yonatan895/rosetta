@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from rosetta.zos_jobs.connection import SOURCE_LINES_MAX
 from rosetta.zos_jobs.reports import (
     DeleteReport,
     JobList,
@@ -20,7 +21,6 @@ from rosetta.zos_jobs.reports import (
     State,
 )
 from rosetta.zos_jobs.results import RESULT_MAX_MB, STEP
-from rosetta.zos_jobs.session import SOURCE_LINES_MAX
 
 _REFUSED: dict[Reason, str] = {
     Reason.EMPTY: "There is no source to assemble.",

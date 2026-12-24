@@ -3,6 +3,7 @@ and so does a RETR of a data set. Its replies are marked: [UG page] stands in th
 manual at hand."""
 from __future__ import annotations
 
+import ast
 import contextlib
 import fnmatch
 import itertools
@@ -262,7 +263,7 @@ def service(zos, user, clock=None, **changes):
     return JobService(JobSystem(**{
         "name": "SYSA", "host": "127.0.0.1", "port": zos.port, "user": user, "prefix": PREFIX, "volume": "WORK01",
         "job_prefix": "DEMO", "job_statement": JobStatement.parse(STATEMENT), "transport": "plain",
-        "plain_ftp_accepted": True, "timeout_s": 2.0} | changes),
+        "plain_ftp_accepted": True, "timeout_s": 2.0} | changes), JobSession.open,
         now=clock or Clock())
 
 
@@ -376,7 +377,7 @@ def test_a_job_without_a_confirmation_is_looked_for_and_never_sent_again(zos, us
 
 
 # The calls of the library's own functions after a job was sent, until the caller has its result.
-STEPS = {"data_sets": 107, "spool": 104}
+STEPS = {"data_sets": 107, "spool": 106}
 
 
 @pytest.mark.parametrize("route", STEPS)
@@ -731,6 +732,16 @@ def test_the_read_only_bridge_never_loads_the_job_library():
         "import sys, rosetta.mcp.__main__, rosetta.mcp.server, rosetta.mcp.ftp_backend, rosetta.mcp.site_probe\n"
         "sys.exit(any(name.startswith('rosetta.zos_jobs') for name in sys.modules))")], check=False)
     assert done.returncode == 0
+
+
+def test_the_rules_of_a_job_know_no_ftp():
+    """So that another connection to z/OS needs one more `JobConnection` and no other rule."""
+    imported = {name: {node.module if isinstance(node, ast.ImportFrom) else alias.name
+                       for node in ast.walk(ast.parse((Path(jobs.__file__).parent / f"{name}.py").read_text()))
+                       if isinstance(node, ast.Import | ast.ImportFrom) for alias in node.names}
+                for name in ("connection", "service", "results", "reports", "texts")}
+    below = {"ftplib", "rosetta.mcp.ftp_backend", "rosetta.zos_jobs.session"}
+    assert not {name: found & below for name, found in imported.items() if found & below}
 
 
 BLOCK = {"system": "SYSA", "prefix": PREFIX, "volume": "WORK01", "job_prefix": "DEMO", "job_card": STATEMENT, "results": "data_sets",
