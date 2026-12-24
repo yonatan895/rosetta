@@ -30,6 +30,7 @@ from opentelemetry import trace
 
 from rosetta.agent import investigation_log as log_text
 from rosetta.agent import investigation_texts as texts
+from rosetta.agent.answer import EvidenceEntry
 from rosetta.agent.answer_research import (
     StepNotes,
     _planning_prompt_fits_sync,
@@ -166,6 +167,7 @@ class Report:
 
     text: str = field(repr=False)
     cited: tuple[SearchHit, ...]  # the manual excerpts its statements name
+    given: tuple[EvidenceEntry, ...]  # those the verdict's prompt held, with how much of each
     usage: TokenUsage
 
 
@@ -197,7 +199,7 @@ async def run_investigation(
             raise
         logger.warning("investigation failed (%s)", error_type(exc))
     ledger = one.ledger(word)
-    one.close(ledger if report is not None else None)
+    one.close(ledger, report)
     note_stop(ledger.stop_reason)
     if parent_span is not None:
         parent_span.set_attributes(ledger.span_attributes())
@@ -265,17 +267,17 @@ class _Round:
             self.emit(log_text.read_start(self.state.next_number, planned))
             self._take_in(planned, step0)
 
-    def close(self, ledger: ToolLedger | None) -> None:
+    def close(self, ledger: ToolLedger, report: Report | None) -> None:
         """The end of the log: with a report the ledger every answer opens with, folded away under the
         log's lines; without one the reason, and the ordinary answer brings its own ledger."""
         if not self.opened:
             return
         text = "\n" if self.mid_line else ""
-        if ledger is None:
+        if report is None:
             quiet = self.state.round > 1 and not self.state.notes and not self.state.round_before_noted
             for sentence in filter(None, (self.sentence(), texts.NOTHING_NEW_TWICE if quiet else "")):
                 text += texts.LOG_END.format(end=sentence) + "\n"
-        elif listed := ledger.text():
+        elif listed := ledger.text(supplied={entry.chunk_id for entry in report.given}):
             text += f"\n{listed}\n"
         self.emit(text + log_text.LOG_CLOSE + "\n")
 
@@ -687,7 +689,19 @@ class _Round:
         cites = {number: hit.cite for number, hit in self.passages.items()}
         cited = dict.fromkeys(number for claim in found.claims for number in claim.passages)
         return Report(report_text(self.state, found, self.end, self.sentence(), cites),
-                      tuple(self.passages[number] for number in cited), self.usage), found.verdict
+                      tuple(self.passages[number] for number in cited), self._given(), self.usage), found.verdict
+
+    def _given(self) -> tuple[EvidenceEntry, ...]:
+        """The excerpts of the last prompt as an ordinary answer's prompt states its own. A cut one holds
+        at least this much: the prompt counts a run of blanks as one."""
+        entries = []
+        for number, hit in self.passages.items():
+            text = hit.text.strip()
+            cut = len(" ".join(text.split())) > PLAN_EXCERPT_CHARS
+            entries.append(EvidenceEntry(
+                prompt_index=number, chunk_id=hit.chunk_id, doc_id=hit.doc_id, cite=hit.cite, truncated=cut,
+                included_chars=PLAN_EXCERPT_CHARS if cut else len(text), source_chars=len(text), est_tokens=0))
+        return tuple(entries)
 
     def ledger(self, word: str) -> ToolLedger:
         """The round as a tool-research turn's ledger, its noted lines first where the answer prompt has

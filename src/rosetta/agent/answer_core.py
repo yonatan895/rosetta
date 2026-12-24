@@ -9,7 +9,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -36,6 +36,7 @@ from rosetta.agent import (
 from rosetta.agent.answer import (
     REASON_MALFORMED_FRAME,
     REASON_MISSING_FINISH,
+    EvidenceEntry,
     ParsedAnswer,
     PreparedPrompt,
     PromptBudgetExceeded,
@@ -960,38 +961,40 @@ def _join_notice(first: str | None, second: str | None) -> str | None:
 
 
 def _lookup_line(
-    input_data: AnswerCoreInput, hits: list[SearchHit], prepared: PreparedPrompt | None
+    input_data: AnswerCoreInput, hits: list[SearchHit], entries: Sequence[EvidenceEntry]
 ) -> str | None:
     """The identifier-lookup line for the text of the excerpts the model was given (each
     entry's retained range, after selection, expansion and packing); None when no lookups ran."""
     outcome = input_data.identifier_lookups
     if outcome is None:
         return None
-    if prepared is None:
-        return outcome.line(())
     by_chunk = {hit.chunk_id: hit for hit in hits}
     return outcome.line([
         (by_chunk[e.chunk_id].text.strip()[e.start_char:e.included_chars], e.doc_id)
-        for e in prepared.evidence.entries
+        for e in entries
         if e.included_chars > 0 and e.chunk_id in by_chunk
     ])
+
+
+def _search_lines(
+    input_data: AnswerCoreInput, hits: list[SearchHit], entries: Sequence[EvidenceEntry]
+) -> str | None:
+    """The agent-written lines on the turn's searches of the manuals: the line on a search by words
+    alone, the identifier-lookup line, then the read-whole line."""
+    limited = WORD_SEARCH_ONLY_LINE if (input_data.timings or {}).get(WORD_SEARCH_ONLY) else None
+    whole = input_data.read_whole
+    return _join_notice(_join_notice(limited, _lookup_line(input_data, hits, entries)),
+                        None if whole is None else whole.line(entries))
 
 
 def _answer_notice(
     input_data: AnswerCoreInput, prepared: PreparedPrompt, hits: list[SearchHit]
 ) -> tuple[str | None, dict[str, Any] | None]:
-    """The agent-written lines opening this turn's answer: the read's notice, the line on a
-    search by words alone, the identifier-lookup line, then the read-whole line; and the
-    observation facts (ADR-0012)."""
+    """The agent-written lines opening this turn's answer: the read's notice, then those on its
+    searches; and the observation facts (ADR-0012)."""
     notice, facts = _read_notice(input_data, prepared)
-    if (input_data.timings or {}).get(WORD_SEARCH_ONLY):
-        # After the ledger, which readers of earlier turns take from an answer's first paragraph.
-        notice = _join_notice(notice, WORD_SEARCH_ONLY_LINE)
-    notice = _join_notice(notice, _lookup_line(input_data, hits, prepared))
-    whole = input_data.read_whole
-    return _join_notice(
-        notice, None if whole is None else whole.line(prepared.evidence.entries)
-    ), facts
+    # After the ledger, which readers of earlier turns take from an answer's first paragraph.
+    return _join_notice(notice, _search_lines(input_data, hits, prepared.evidence.entries)), facts
 
 
 def _read_notice(
@@ -1166,14 +1169,25 @@ def _empty_output(query: str, kind: str, timings: dict[str, int], complexity: st
     )
 
 
+def _reported_text(input_data: AnswerCoreInput, report: Report, hits: list[SearchHit]) -> str:
+    """The report under the lines an ordinary answer opens with, but for the ledger, which stands in
+    the log. They follow the log, which the next round finds only where it opens the message."""
+    ledger = input_data.tool_ledger
+    read = ledger is not None and any(o.has_content for o in ledger.observations)
+    notice = _join_notice(None if read else input_data.answer_notice,
+                          _search_lines(input_data, hits, report.given))
+    return report.text if notice is None else f"{notice}\n\n{report.text}"
+
+
 def _reported_output(
-    input_data: AnswerCoreInput, report: Report, query: str, kind: str, timings: dict[str, int], complexity: str
+    input_data: AnswerCoreInput, report: Report, text: str, query: str, kind: str, timings: dict[str, int],
+    complexity: str
 ) -> AnswerCoreOutput:
-    """The terminal of a round that ended with a report: a live answer, unverified as every one is,
-    with the manual excerpts its statements name as its only citations."""
+    """The terminal of a round that ended with a report, shown as `text`: a live answer, unverified as
+    every one is, with the manual excerpts its statements name as its only citations."""
     ledger, cites = input_data.tool_ledger, list(dict.fromkeys(hit.cite for hit in report.cited))
     return replace(
-        _empty_output(query, kind, timings, complexity), answer=report.text, citations=cites,
+        _empty_output(query, kind, timings, complexity), answer=text, citations=cites,
         verification_state="unverified_draft", hits=list(report.cited), usage=report.usage,
         parsed=ParsedAnswer(answer=report.text, citations=cites, verification_state="unverified_draft"),
         observations=ledger.facts() if ledger else None, tool_research=ledger.summary() if ledger else None,
@@ -1392,9 +1406,10 @@ async def execute_answer_core_stream(
     if input_data.report is not None:
         if on_answer is not None:
             on_answer()
-        yield {"type": "token", "delta": input_data.report.text, "ttft_ms": None}
+        text = _reported_text(input_data, input_data.report, hits)
+        yield {"type": "token", "delta": text, "ttft_ms": None}
         yield {"type": "final", "output": _reported_output(
-            input_data, input_data.report, search_text, kind, timings, complexity)}
+            input_data, input_data.report, text, search_text, kind, timings, complexity)}
         return
 
     observed = _from_observations(input_data, settings, hits)
@@ -1412,7 +1427,7 @@ async def execute_answer_core_stream(
             on_answer()
         yield {"type": "final", "output": _with_notice(
             _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
-            _join_notice(input_data.answer_notice, _lookup_line(input_data, hits, None)), None,
+            _join_notice(input_data.answer_notice, _lookup_line(input_data, hits, ())), None,
         )}
         return
 
@@ -1433,7 +1448,7 @@ async def execute_answer_core_stream(
             on_answer()
         yield {"type": "final", "output": _with_notice(
             _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
-            _join_notice(input_data.answer_notice, _lookup_line(input_data, [], None)), None,
+            _join_notice(input_data.answer_notice, _lookup_line(input_data, [], ())), None,
         )}
         return
 

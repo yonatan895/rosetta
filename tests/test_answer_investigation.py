@@ -15,12 +15,21 @@ import hypothesis
 import pytest
 from hypothesis import strategies as st
 
-from rosetta.agent import gitlab_tool, investigate, splunk_explore
+from rosetta.agent import chat_compact, gitlab_tool, investigate, splunk_explore, splunk_tool
 from rosetta.agent import investigation_log as log
-from rosetta.agent.answer_core import AnswerCoreDeps, client_history
+from rosetta.agent.answer_core import (
+    WORD_SEARCH_ONLY_LINE,
+    AnswerCoreDeps,
+    AnswerCoreInput,
+    client_history,
+    execute_answer_core_stream,
+)
 from rosetta.agent.answer_tools import SOURCE_TOOLS, ToolLedger, validated_target
+from rosetta.agent.answer_whole import WholeOutcome
 from rosetta.agent.core_ports import RetrievalResult
+from rosetta.agent.earlier_reads import earlier_reads
 from rosetta.agent.gitlab_tool import GitLabObservation, failed
+from rosetta.agent.identifier_lookups import LookupOutcome
 from rosetta.agent.investigate import MODEL_CALLS_MAX, Report, run_investigation, start_of
 from rosetta.agent.investigation import (
     Cause,
@@ -38,9 +47,13 @@ from rosetta.agent.investigation_report import report_text
 from rosetta.agent.investigation_texts import REASONS, VERDICT_LINES
 from rosetta.agent.live_state import ZosJobLog, ZosJobStatus, ZosListing, ZosObservation
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, NOTES_CLOSE, data_close
+from rosetta.agent.read_findings import UNKNOWN
 from rosetta.agent.read_parts import REDACTED, source_line
+from rosetta.agent.reading_age import chat_readings
 from rosetta.agent.source_result import SourceResult
 from rosetta.agent.splunk_tool import SplunkObservation, shown_target
+from rosetta.agent.tool_groups import NOT_PERMITTED_NOTICE
+from rosetta.agent.user_message import PastedIdentifier
 from rosetta.config import Settings
 from rosetta.gateways import common as gateway_common
 from rosetta.gateways.gitlab import JOB_LOG_OMITTED
@@ -446,7 +459,7 @@ class _Ran(NamedTuple):
 
 async def _investigate(*replies, texts=_TEXTS, message="investigate Why did NIGHT01 in LAB1.JCL(NIGHT01) fail?",
                        before=(), catalogue=("dataset_read", "manuals_search"), hits=(), search_error=None,
-                       clock=None, offers=(), step0=None, **changed):
+                       clock=None, offers=(), schemas=None, step0=None, **changed):
     """One round over scripted replies: the last one repeats. A reply is a dict, a text or an error."""
     given, reads, prompts, searches, shown = list(replies), [], [], [], []
 
@@ -481,7 +494,7 @@ async def _investigate(*replies, texts=_TEXTS, message="investigate Why did NIGH
     ledger, report = await run_investigation(
         start, emit=shown.append, searched=(start.asked,), hits=list(hits), step0=step0, catalogue=catalogue,
         read=read, search=search, deps=AnswerCoreDeps(settings=settings, llm=Model(), retrieve=None),
-        deadline_left=clock or (lambda: 270.0), splunk_offers=offers)
+        deadline_left=clock or (lambda: 270.0), splunk_offers=offers, gitlab_schemas=schemas)
     return _Ran(ledger, report, "".join(shown), reads, prompts, searches)
 
 
@@ -509,6 +522,35 @@ async def test_a_round_ends_with_a_report_of_lines_that_were_read():
     assert {read.name for read in back.read_before} == {_NIGHT, _STDREG} and len(back.noted_before) == 3
     history = log.in_history(ran.log + report)
     assert history == f"{ran.ledger.text()}\n\n{report}"
+
+
+_WHOLE_READ = "Documents read whole: {} of 2; too long: {}; not read in time: 0; not found or incomplete: 0."
+
+
+@pytest.mark.parametrize(("given", "content", "above"), [
+    ({}, "REGION sets it.", ""),
+    ({"timings": {"word_search_only": 1}}, "REGION sets it.", WORD_SEARCH_ONLY_LINE),
+    ({"identifier_lookups": LookupOutcome(3, (PastedIdentifier("message_id", "IEF450I"), PastedIdentifier("message_id", "IEF451I")), 1, 0, 1)},
+     "IEF451I the step ended.",
+     "No supplied excerpt has an entry for: IEF450I. Not checked (too many identifiers or out of time): 1."),
+    ({"read_whole": WholeOutcome("read", found=2, units=(("given",),), too_long=1)}, "REGION sets it.", _WHOLE_READ.format(1, 1)),
+    ({"read_whole": WholeOutcome("read", found=2, units=(("given",),), too_long=1)}, "REGION  sets it. " * 200, _WHOLE_READ.format(0, 2)),
+    ({"answer_notice": NOT_PERMITTED_NOTICE}, "REGION sets it.", ""),
+    ({"answer_notice": NOT_PERMITTED_NOTICE, "tool_ledger": ToolLedger((), "model_done", 1), "timings": {"word_search_only": 1}},
+     "REGION sets it.", f"{NOT_PERMITTED_NOTICE}\n\n{WORD_SEARCH_ONLY_LINE}"),
+], ids=["nothing to say", "words only", "identifiers", "read whole", "a document cut", "a notice beside reads", "a notice without a read"])
+@pytest.mark.anyio
+async def test_a_report_stands_under_the_lines_an_ordinary_answer_opens_with(given, content, above):
+    hits = [_passage("given", content)]
+    ran = await _investigate(_FIRST, _SECOND, _THIRD, _ANSWER, hits=hits)
+    assert ran.report is not None
+    asked = AnswerCoreInput(**{
+        "query": "Why?", "messages": [ChatMessage(role="user", content="Why?")], "is_chat": True, "hits": hits,
+        "tool_ledger": ran.ledger, "report": ran.report, **given})
+    settings = Settings(_env_file=None, llm_base_url="http://llm.test/v1", llm_model_reasoning="reasoning-test")
+    events = [event async for event in execute_answer_core_stream(asked, AnswerCoreDeps(settings, llm=None, retrieve=None))]
+    assert [event["type"] for event in events] == ["token", "final"]
+    assert events[0]["delta"] == events[1]["output"].answer == "\n\n".join(filter(None, (above, ran.report.text)))
 
 
 @pytest.mark.parametrize(("replies", "options", "reads", "end"), [
@@ -559,6 +601,8 @@ async def test_a_manuals_search_has_a_number_and_is_no_evidence():
     # A statement that names a passage alone has no line, and the report says so.
     assert ran.report is not None and "a statement has no line that was read" in ran.report.text
     assert "From the manuals: SA23-1380-00 Synthetic Reference, found1, p. 1" in ran.report.text
+    # The list of reads counts the excerpt that the verdict was given.
+    assert "outcome: complete (excerpts found: 1, added: 1, in the answer: 1)." in ran.log
     # The note on the search's number was refused, in the prompt after it.
     assert "About your last reply:" in ran.prompts[2]
     failed_search = await _investigate(_reply(causes=_CAUSES, reads=[ask, _read(_NIGHT)]), _THIRD, _ANSWER,
@@ -777,3 +821,96 @@ async def test_text_of_a_read_opens_and_closes_no_frame_of_the_prompt():
     for prompt in ran.prompts:
         assert prompt.count("END_PLANNER_NOTES>") == prompt.count(NOTES_CLOSE) <= 1
         assert prompt.count(data_close(EXCERPTS_DATA)) == 1
+
+
+_SMF = splunk_tool.offers_from_registered(
+    {template["tool"]: {"properties": {"days": {"maximum": 30}}} for template in splunk_tool._data_file()["templates"]})
+_EXPLORE = splunk_explore.ExploreOffer("jobs: job ends. Fields: job.", {"jobs": frozenset({"job"})})
+_GENERAL = {"form": "rows", "source": "jobs", "earliest": "-4h", "latest": "now", "rows": 5, "show": ["job"]}
+_GENERAL_NAME = splunk_explore.shown(splunk_explore.explore_target(_GENERAL, (_EXPLORE,)))
+_SCHEMAS = {name: {"type": "object", "additionalProperties": False, "required": ["project"], "properties": {
+    "project": {"type": "string"}, "file_path": {"type": "string"}, "ref": {"type": "string"},
+    "job_id": {"type": "integer", "minimum": 1}}} for name in gitlab_tool.TOOLS}
+_ROWS_READ = {"acquired_at": _AT, "body": "NIGHT01 STEP020 S878", "byte_count": 20, "rows": 1, "received": 1}
+_SPLUNK_ON = {"tool_research_splunk_url": "http://gw", "tool_research_splunk_secret": "s" * 32,
+              "tool_research_splunk_paced_check": True, "tool_research_deadline_s": 600}
+
+
+@pytest.mark.parametrize(("ask", "seen", "options"), [
+    (_read(_NIGHT), _TEXTS[_NIGHT], {}),
+    ({"tool": "splunk_search", "args": {"template": "failed-steps", "parameters": {"job": "NIGHT01", "days": 1}}},
+     SplunkObservation(target="failed-steps job=NIGHT01 days=1", days=1, outcome="complete", **_ROWS_READ),
+     {"offers": _SMF, **_SPLUNK_ON}),
+    ({"tool": "splunk_explore", "args": _GENERAL},
+     splunk_explore.ExploreObservation(target=_GENERAL_NAME, days=0, outcome="complete", **_ROWS_READ),
+     {"offers": (_EXPLORE,), **_SPLUNK_ON}),
+    ({"tool": "read_file", "args": {"project": "lab/batch", "file_path": "jcl/night.jcl"}},
+     GitLabObservation("read_file", "project=lab/batch file=jcl/night.jcl", "complete", None, _AT, JOB),
+     {"schemas": _SCHEMAS, "tool_research_gitlab_url": "http://gw", "tool_research_gitlab_secret": "s" * 32}),
+], ids=["z/OS", "Splunk template", "general Splunk search", "GitLab"])
+@pytest.mark.anyio
+async def test_a_summarised_round_leaves_its_reads_by_name_and_time_as_any_answer_does(ask, seen, options):
+    """The round alone, then with an ordinary live answer in a second summary: the list under the summary,
+    the ages and the planner's list have both reads. A remark of the log reaches no summary."""
+    ran = await _investigate(
+        _reply(causes=_CAUSES, reads=[ask]), _reply(notes=[_note(1, 1, "A", "for", "UNCHECKED REMARK")]),
+        {"cause": "A", "claims": [{"text": "It ended in STEP020.", "notes": [1]}]},
+        texts={seen.target: seen}, catalogue=(ask["tool"],), **options)
+    assert ran.report is not None and ran.ledger.observations == (seen,)
+    other = _zos("LAB1.OTHER", "X=1")
+    answers = [f"{ran.log}{ran.report.text}", f"{ToolLedger((other,), 'model_done', 1).text()}\n\nX is 1."]
+    settings = Settings(_env_file=None, llm_base_url="http://llm.test/v1", llm_model_reasoning="reasoning-test",
+                        chat_compact_at_tokens=32_000, tool_research_earlier_reads_enabled=True)
+    asked, summary = [], None
+
+    async def chat(messages, **_):
+        asked.append(messages[-1].content)
+        return ChatResult(content="Goal: find out why the job NIGHT01 fails.", finish_reason="stop")
+
+    for number, answer in enumerate(answers, 1):
+        due = chat_compact.Plan((ChatMessage(role="user", content="Why?"), ChatMessage(role="assistant", content=answer)),
+                                1, summary, 2 * number - 2, "")
+        block = chat_compact.take_blocks((await chat_compact.write_summary(due, chat, settings, lambda: 60.0)).text)[1]
+        assert block is not None
+        summary = block.text
+        want = [seen, other][:number]
+        held = chat_readings([], summary, "2026-12-24T19:40:02Z")
+        name = seen.shown_target if isinstance(seen, GitLabObservation) else seen.target
+        assert held is not None and {(r.source, r.target, r.at) for r in held.readings} == {
+            (seen.source, name, _AT), ("zos", "LAB1.OTHER", _AT)} - ({("zos", "LAB1.OTHER", _AT)} if number == 1 else set())
+        assert chat_compact.split_text(summary)[1].reads == tuple(read.ledger_line() for read in want)
+        listed = earlier_reads(chat_compact.ledger_messages(summary), settings, tuple(SOURCE_TOOLS),
+                               options.get("offers", ()), _SCHEMAS)
+        # The planner's list takes no general search, whatever answer it stands in.
+        assert [read.target for read in listed] == [
+            one.target for one in want if not isinstance(one, splunk_explore.ExploreObservation)]
+    assert "UNCHECKED REMARK" in ran.log and "UNCHECKED REMARK" not in "".join([*asked, summary])
+    assert "It ended in STEP020." in asked[0]
+    # A summary whose list lost the read still has its findings marked while the answer is in the chat.
+    for answer in answers:
+        covered = [ChatMessage(role="user", content="Why?"), ChatMessage(role="assistant", content=answer)]
+        block = chat_compact.Block("Goal: x\nFindings:\n- It ended early.", 2, 2, chat_compact._digest(covered), 32_000)
+        history = chat_compact.read_history(
+            [*covered, ChatMessage(role="user", content="And?"),
+             ChatMessage(role="assistant", content=f"Yes.{chat_compact.render(block)}"), covered[0]], at=32_000)
+        assert history.summary is not None and f"- It ended early. ({UNKNOWN})" in history.summary
+
+
+@pytest.mark.anyio
+async def test_a_stopped_round_gives_a_summary_nothing_as_it_gives_a_prompt_nothing():
+    ran = await _investigate(_FIRST, _SECOND, _THIRD, _ANSWER)
+    stopped = [ChatMessage(role="user", content="Why?"),
+               ChatMessage(role="assistant", content=ran.log[: ran.log.index("\n\nLive reads for this answer:")])]
+    asked = []
+
+    async def chat(messages, **_):
+        asked.append(messages[-1].content)
+        return ChatResult(content="Goal: find out why the job NIGHT01 fails.", finish_reason="stop")
+
+    settings = Settings(_env_file=None, llm_base_url="http://llm.test/v1", llm_model_reasoning="reasoning-test",
+                        chat_compact_at_tokens=32_000)
+    outcome = await chat_compact.write_summary(
+        chat_compact.Plan(tuple(stopped), 1, None, 0, ""), chat, settings, lambda: 60.0)
+    block = chat_compact.take_blocks(outcome.text)[1]
+    assert block is not None and block.covers == 2 and not chat_compact.split_text(block.text)[1].reads
+    assert "the region is too small" not in asked[0] and client_history(stopped) == stopped[:1]
