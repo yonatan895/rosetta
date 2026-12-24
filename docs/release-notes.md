@@ -3872,5 +3872,4 @@ Nothing is removed from the extension surface.
 - To try it: run `apply.sh --show` after an ordinary deploy. It must say "no change" for both parts.
 - No key is added. To go back, use the older release's workspace. It does not know the lock, so let no newer command run beside it.
 
-
 Nothing is removed from the extension surface.
