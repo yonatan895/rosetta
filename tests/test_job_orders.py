@@ -132,7 +132,9 @@ def frames_of(response):
     return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: {")]
 
 
-def test_a_job_goes_from_the_chat_to_the_system_and_back_and_no_model_is_asked(tools, site):  # noqa: F811
+def test_a_job_goes_from_the_chat_to_the_system_and_back_and_no_model_is_asked(tools, site, monkeypatch):  # noqa: F811
+    stated, frame = [], app_mod.format_openai_progress
+    monkeypatch.setattr(app_mod, "format_openai_progress", lambda *a: stated.append((*a[2:], len(site.sent))) or frame(*a))
     source = SOURCE.rstrip("\n")
     order = _chat_payload(f"assemble this on SYSA\n{TICKS}\n{source}\n{TICKS}", level="medium")
     response, prompts = _post_as(tools, ["builders"], order)
@@ -150,6 +152,7 @@ def test_a_job_goes_from_the_chat_to_the_system_and_back_and_no_model_is_asked(t
     assert docs_pipe._status_text(final) == "Answered by the job service of z/OS, without the manuals"
     # The step is stated before the connector is called: what the docs Pipe goes by.
     assert frames_of(response)[0]["progress"] == {"step": 1, "kind": "job", "state": "started"}
+    assert stated == [(1, "job", "started", 0), (1, "job", "done", 1)]
     # A colleague reads it, in a chat of their own; and "that job" in this chat is this one, not a newer one.
     listed = _shown(_post_as(tools, ["builders"], _chat_payload("jobs on SYSA"))[0], True)[0]
     assert f"{name}: assembly, sent " in listed
