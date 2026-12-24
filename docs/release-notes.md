@@ -4095,3 +4095,11 @@ Nothing is removed from the extension surface.
 - The rule: [retrieval](retrieval.md#printed-forms).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 Small traps for operators removed
+
+- **The context window is checked without a models file too.** `airgap:validate` and `airgap:deploy` ask the model server for
+  its window and stop before any change when `LLM_MAX_MODEL_LEN` (unset: 262144) is larger. A server that does not state its
+  window gives the line `Served window: NOT verified` and stops nothing ([served window](deploy.md#served-window)).
+
+Nothing is removed from the extension surface.

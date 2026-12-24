@@ -295,8 +295,8 @@ check_qdrant_volume_sizes() {
     unset _live _sts _rel _qv_dir
 }
 
-# With a models file only: the release's model settings, what changes against the running
-# agent, and the served window. Read-only; reads $1/agent-rendered.yaml.
+# With a models file only: the release's model settings and what changes against the running
+# agent. Read-only; reads $1/agent-rendered.yaml.
 preflight_models_file() {
     [ -n "${LLM_MODELS_FILE:-}" ] || return 0
     _mp_live=""
@@ -307,25 +307,25 @@ preflight_models_file() {
     echo "==> Model settings of this release"
     printf '%s' "$_mp_live" | python3 scripts/airgap/models_report.py settings "$1/agent-rendered.yaml" || exit 1
     unset _mp_live
-    check_served_window
 }
 
 # The window the endpoint reports for each model, asked from the running agent pod: a configured
 # window above it refuses; no answer to that question is "NOT verified", never a pass. Sets
-# SERVED_WINDOW to "verified" when that is the answer for every model.
+# SERVED_WINDOW to "verified" when that is the answer for every model. No model: nothing to ask.
 check_served_window() {
     SERVED_WINDOW=""
+    [ -n "${LLM_MODEL_REASONING:-}" ] || return 0
     _sw_lines=""
     if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         _sw_base=$(printf '%s' "$LLM_BASE_URL" | sha256sum | awk '{print $1}')
-        _sw_asked=$(python3 scripts/airgap/models_report.py asked) || exit 1
+        _sw_asked=$(export_operator_env; python3 scripts/airgap/models_report.py asked) || exit 1
         eval "set -- $_sw_asked"
         _sw_lines=$($KC -n "$NAMESPACE" exec -i deploy/rag-agent -c agent -- python3 -I - \
             "$_sw_base" "$@" < scripts/airgap/served_window.py 2>/dev/null) || _sw_lines=""
         [ -z "$_sw_lines" ] || printf '%s\n' "$_sw_lines" | grep -qv '^verified ' || SERVED_WINDOW=verified
     fi
     _sw_rc=0
-    _sw_text=$(python3 scripts/airgap/models_report.py window "$_sw_lines") || _sw_rc=$?
+    _sw_text=$(export_operator_env; python3 scripts/airgap/models_report.py window "$_sw_lines") || _sw_rc=$?
     [ "$_sw_rc" != 3 ] || die "$_sw_text"
     [ "$_sw_rc" = 0 ] || exit 1
     echo "    $_sw_text"
@@ -416,5 +416,6 @@ PY
 
     check_qdrant_volume_sizes "$_pf_dir"
     preflight_models_file "$_pf_dir"
+    check_served_window
     unset _pf_dir
 }

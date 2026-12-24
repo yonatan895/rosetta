@@ -210,7 +210,7 @@ else
     wait_old_agent_pods
     # Asked again from the new pod when the preflight could not settle it (a first install, or
     # another endpoint). A window that is too large then fails a release that is already deployed.
-    [ -z "${LLM_MODELS_FILE:-}" ] || [ "$SERVED_WINDOW" = verified ] || check_served_window
+    [ "$SERVED_WINDOW" = verified ] || check_served_window
     if [ "$OTEL_BUNDLED" = "1" ]; then
         wait_rollout "deploy/openobserve" 120
         [ "$OTEL_COLLECTOR" != "1" ] || wait_rollout "deploy/otelcol" 120

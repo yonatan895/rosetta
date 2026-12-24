@@ -6974,14 +6974,17 @@ Without the key nothing here applies.
   ingest, generations, smoke, the evaluations and the retirement job. A per-user install does not count.
 
 `airgap:validate` and `airgap:deploy` print the model's settings and what they change against
-the running agent (of `extra_body` only the field names, since it takes free text), and check the
-window. A script run in the agent pod asks the endpoint's `GET /v1/models` for the model. Only `max_model_len`, which a vLLM server reports about itself,
+the running agent (of `extra_body` only the field names, since it takes free text).
+
+<a id="served-window"></a>**The served window.** With a models file and without one, both check the
+window (`window` here, else `LLM_MAX_MODEL_LEN` or its default). A script run in the agent pod asks the endpoint's `GET /v1/models` for the model. Only `max_model_len`, which a vLLM server reports about itself,
 decides: below `window` it stops the deploy before any change. LiteLLM's `max_input_tokens` never
 does, because LiteLLM can fill it from its table of public models when the alias has a public name;
 one below `window` is printed for the operator to look at. That, no such field, no answer within
 10 seconds, another endpoint than the running agent's, no agent yet and a dry run are reported as
 `Served window: NOT verified` with the reason, never as a pass. A live deploy then asks once more
 from the new pod; a window found too large there fails the deploy after the release is in place.
+With `LLM_MODEL_REASONING` empty there is no model to ask about.
 
 **Several models.** One agent serves them all ([agent](agent.md#served-models)); limits towards z/OS,
 Splunk and GitLab stay single. Users do not choose among models: Open WebUI shows three [answer levels](#owui-answer-levels), and
