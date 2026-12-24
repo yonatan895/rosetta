@@ -80,8 +80,8 @@ def test_an_order_is_read_with_its_source_byte_for_byte(message, before, request
     *[("assemble that on SYST", [("assistant", text)], ["SYST"], "not certain where the code blocks in the last answer") for text in (
         PROGRAM.rpartition(TICKS)[0],
         f"> {TICKS}\n> A  CSECT\n> {TICKS}",
-        f"1. {TICKS}\nA  CSECT\n{TICKS}\n\nText\n\n{TICKS}\nB  CSECT\n{TICKS}",
-        f"{TICKS}\nA  CSECT{TICKS}\nText\n{TICKS}\nB  CSECT\n{TICKS}",
+        f"1. {TICKS}\nA  CSECT\n   {TICKS}",
+        f"{TICKS}\nA  CSECT{TICKS}\nText\n{TICKS}",
         f"Under\n2. {TICKS}\n   A  CSECT\n   {TICKS}",
         f"Text\n\n     {TICKS}\n     A  CSECT\n     {TICKS}")],
     (f"assemble this on SYST\n> {TICKS}\n> A  CSECT\n> {TICKS}", (), ["SYST"], "not certain where the code blocks in your message"),
