@@ -58,6 +58,10 @@ class Reason(StrEnum):
     NO_OUTPUT = "no_output"  # the job ended, and JES shows this user none of its output
     NOT_OURS = "not_ours"  # what stands under the job's number does not name this job
     NO_NUMBER = "no_number"  # the job ended, and its number, which its output is asked by, is not known
+    NO_KIND = "no_kind"  # the id does not say what the job was for
+    MISSING = "missing"  # an output that this kind of job makes is not there for this user to read
+    NO_STEP_CODES = "no_step_codes"
+    COND = "cond"
     NO_RETURN_CODE = "no_return_code"
     NO_MESSAGES = "no_messages"  # neither a return code nor messages
     NO_SOURCE = "no_source"
@@ -91,6 +95,9 @@ class JobReport:
     return_code: int | None = None
     flagged: int | None = None
     messages: tuple[AssemblerMessage, ...] = ()
+    kind: Kind | None = None
+    missing: tuple[Part, ...] = ()  # what this kind of job makes and this user is not shown
+    log_read: bool = False
     steps: tuple[Step, ...] = ()  # from the job's log, where it can be read
     terminal: tuple[str, ...] = ()  # the assembler's short output, as it stands
     text: tuple[str, ...] = ()  # a disassembly's source, or a listing or job log that has to tell the outcome: its first part
@@ -114,13 +121,15 @@ class Stage(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class SelfTest:
-    """`done` holds the stages that worked. `reason` says why the next one did not; those behind it were not tried."""
+    """`done` holds the stages that worked. `reason` says why the next one did not; those behind it were not tried.
+    `remarks` are about the site's JOB statement and fail nothing."""
 
     system: str
     job_id: str
     job: str | None
     done: tuple[Stage, ...]
     reason: Reason | None = None
+    remarks: tuple[Reason, ...] = ()
 
     @property
     def failed(self) -> Stage | None:
@@ -134,3 +143,4 @@ class PartReport:
     lines: tuple[str, ...]
     more: bool
     reason: Reason | None = None
+    notes: tuple[str, ...] = ()

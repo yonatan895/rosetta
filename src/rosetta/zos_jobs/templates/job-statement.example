@@ -7,7 +7,16 @@
 //*           no held class under JES3, where FTP cannot select held
 //*           output (JCL Reference, DD statement, HOLD, note 3).
 //*           Only the JOB statement can name it.
-//* MSGLEVEL  (1,1), or the job log lacks the steps' return codes.
+//* MSGLEVEL  (1,1). With 0 as the second value the job log has the
+//*           steps' return codes only after an abnormal end, and every
+//*           disassembled source on the spool is told as one that may
+//*           be incomplete. With 0 as the first value the spool shows
+//*           no steps; no result depends on them (pages 432, 433).
+//* COND      better none. If its test is met, the job ends there, and
+//*           COND=EVEN of the last step does not help (JCL Reference,
+//*           page 420). A job without that step's record can be told
+//*           as late, later as lost: with COND=(4,LT) every assembly
+//*           with errors, if results are in data sets.
 //* LINES     in thousands; a job that writes more is cancelled. A long
 //*           listing has about 20 thousand lines. The service reads at
 //*           most 8 MB, about 60 thousand lines, so 50 leaves room for

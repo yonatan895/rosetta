@@ -6,8 +6,10 @@ submit was not confirmed is never told as one that did not run.
 
 from __future__ import annotations
 
-from rosetta.zos_jobs.reports import JobReport, Reason, SelfTest, Stage, State
-from rosetta.zos_jobs.results import RESULT_MAX_MB
+from dataclasses import replace
+
+from rosetta.zos_jobs.reports import JobReport, Part, Reason, SelfTest, Stage, State
+from rosetta.zos_jobs.results import RESULT_MAX_MB, STEP
 from rosetta.zos_jobs.session import SOURCE_LINES_MAX
 
 _REFUSED: dict[Reason, str] = {
@@ -19,8 +21,8 @@ _REFUSED: dict[Reason, str] = {
     Reason.BAD_NAME: "One of the names is not a valid z/OS name, so nothing was sent.",
     Reason.BUSY: "Another job is being sent to {system}. Try again in a moment.",
     Reason.TOO_MANY_KEPT: "{system} already keeps as many jobs as it may. Each is deleted after a day. Nothing was sent.",
-    Reason.UNKNOWN_ID: "Nothing is kept on {system} under this id. Results are deleted after a day, or once they were read whole "
-                       "from the spool.",
+    Reason.UNKNOWN_ID: "Nothing is kept on {system} under this id. Results are deleted after a day, or from the spool once "
+                       "everything the job made was given.",
     Reason.LOGON_REFUSED: "{system} refused the logon of this service. No other logon is sent until an operator acts. "
                           "This request sent no job.",
     Reason.LOGON_STOPPED: "This service sends no logon to {system} until an operator acts. Its log says why. This request "
@@ -38,10 +40,11 @@ _REFUSED: dict[Reason, str] = {
 _NO_OUTCOME: dict[Reason | None, str] = {
     Reason.NO_RETURN_CODE: "but its listing stops before the assembler's return code. More may be flagged than its messages "
                            "say.",
-    Reason.NO_MESSAGES: "but its listing stops before the assembler's return code and its messages are missing, so what was "
-                        "flagged is not known.",
+    Reason.NO_MESSAGES: "but its listing stops before the assembler's return code and there are no messages to read, so what "
+                        "was flagged is not known.",
     Reason.NO_SOURCE: "and left no disassembled source.",
 }
+_PARTS: dict[Part, str] = {"LIST": "listing", "MSGS": "output of messages", "DSM": "disassembled source", "LOG": "log"}
 # What stands at the end of a job that JES shows, but not its output.
 _NOT_SHOWN: dict[Reason | None, str] = {
     Reason.NO_OUTPUT: "The job {id} ended on {system}, but none of its output is visible to this service. Its output class can be a "
@@ -50,6 +53,8 @@ _NOT_SHOWN: dict[Reason | None, str] = {
     Reason.NOT_OURS: "What stands on the spool of {system} under the job's number does not name {id}, so it is not shown.",
     Reason.NO_NUMBER: "The job {id} ended on {system}, but its number is not known, so its output cannot be read. Look on {system} "
                       "for the job whose JOB statement names {id}.",
+    Reason.NO_KIND: "The job {id} ended on {system}, but its id does not say whether it assembled or disassembled, so nothing is said "
+                    "of its output, and nothing was deleted.",
 }
 
 
@@ -88,17 +93,18 @@ def _outcome(report: JobReport) -> str:
                     "for a job that was cancelled while it waited. Ask: log of {id}.")
         case State.READ if report.reason is Reason.INCOMPLETE:
             return (f"The job {{id}} ended on {{system}}{job} and left a disassembled source, but there is no sign that the disassembler "
-                    f"ended with return code 0, so the source may be incomplete.{_abends(report)} Ask: listing of {{id}}.")
+                    f"ended with return code 0, so the source may be incomplete.{_step(report)}{_listing(report)}")
+        case State.READ if report.reason is Reason.MISSING:
+            return (f"The job {{id}} ended on {{system}}{job}, but {_not_visible(report)}.{_may_be_gone(report)}{_step(report)}"
+                    f"{_listing(report) if report.text else ''}")
         case State.READ if report.reason in _NO_OUTCOME:
-            listing = " Ask: listing of {id}." if report.text else " Its listing is empty."
-            why = _abends(report) if report.steps else " The job's own log may say why."
-            return f"The job {{id}} ended on {{system}}{job}, {_NO_OUTCOME[report.reason]}{listing}{why}"
+            return f"The job {{id}} ended on {{system}}{job}, {_NO_OUTCOME[report.reason]}{_listing(report)}{_step(report)}"
         case State.READ if report.return_code is None:
-            return f"Disassembled on {{system}}{job}."
+            return f"Disassembled on {{system}}{job}.{_also_missing(report)}"
         case State.READ:
             count = report.flagged
             flagged = "" if count is None else f", {count or 'no'} statement{'' if count == 1 else 's'} flagged"
-            return f"Assembled on {{system}}{job}: return code {report.return_code}{flagged}."
+            return f"Assembled on {{system}}{job}: return code {report.return_code}{flagged}.{_also_missing(report)}"
         case State.LATE if report.reason is Reason.HELD:
             return f"The job {{id}} is held on {{system}}{job} and has not started. Ask again: result of {{id}}."
         case _ if report.reason is Reason.REPLY_LOST:
@@ -122,6 +128,49 @@ def _abends(report: JobReport) -> str:
     return "".join(f" Step {step.name} ended abnormally, code {step.abend}." for step in report.steps if step.abend)
 
 
+def _step(report: JobReport) -> str:
+    """What the log says of the step that does the work, and every abnormal end."""
+    assert report.kind is not None
+    name = STEP[report.kind]
+    if not report.log_read:
+        return " The job's own log may say why."
+    step = next((step for step in report.steps if step.name == name), None)
+    if step is None:
+        return f"{_abends(report)} The job's log does not show how step {name} ended."
+    if step.code is not None:
+        return f"{_abends(report)} The job's log shows return code {step.code} for step {name}."
+    return _abends(report) + ("" if step.abend else f" Step {name} was not run.")
+
+
+def _not_visible(report: JobReport) -> str:
+    parts = " and ".join(f"its {_PARTS[part]}" for part in report.missing)
+    return f"{parts} {'is' if len(report.missing) == 1 else 'are'} not visible to this service"
+
+
+def _also_missing(report: JobReport) -> str:
+    text = _not_visible(report) if report.missing else ""
+    return f" {text[0].upper()}{text[1:]}." if text else ""
+
+
+def _may_be_gone(report: JobReport) -> str:
+    """Said only where the log shows that the step wrote it: a listing is there after every return code, a source after 0."""
+    assert report.kind is not None
+    code = next((step.code for step in report.steps if step.name == STEP[report.kind]), None)
+    if code is None or (code != 0 and "LIST" not in report.missing):
+        return ""
+    return (f" {'It' if len(report.missing) == 1 else 'They'} can have been printed or deleted. The output class is MSGCLASS in the JOB "
+            "statement that the site wrote.")
+
+
+def _listing(report: JobReport) -> str:
+    """Where a report has to send its reader on to the listing."""
+    if "LIST" in report.missing:
+        return _also_missing(replace(report, missing=("LIST",)))
+    if report.reason is Reason.INCOMPLETE or report.text:
+        return " Ask: listing of {id}."
+    return " Its listing is empty."
+
+
 _STAGES: dict[Stage, str] = {
     Stage.LOGON: "Logon",
     Stage.CREATE: "Data set created",
@@ -134,6 +183,7 @@ _STAGES: dict[Stage, str] = {
     Stage.DELETE: "Output deleted",
 }
 _FAILED: dict[Reason, str] = {
+    Reason.BUSY: "another job of this service is being sent; try again in a moment",
     Reason.LOGON_REFUSED: "the logon was refused; no other is sent until an operator acts",
     Reason.LOGON_STOPPED: "no logon is sent until an operator acts; the log says why",
     Reason.NO_PASSWORD: "the password file cannot be read",
@@ -163,15 +213,24 @@ _FAILED: dict[Reason, str] = {
 }
 
 
+_REMARKS: dict[Reason, str] = {
+    Reason.NO_STEP_CODES: "The job log does not show the steps' return codes, so every disassembled source will be told as one that may "
+                          "be incomplete. MSGLEVEL or JESLOG in the JOB statement, or the system's default for them, can leave them out.",
+    Reason.COND: "The JOB statement has COND=, which can end a job after a return code, before its last step writes the finished "
+                 "record. A job without that record can be told as late, and later as lost.",
+}
+
+
 def told_test(test: SelfTest) -> list[str]:
-    """One line for each stage of the self-test."""
+    """One line for each stage of the self-test, then one for each remark."""
     lines = [f"Self-test on {test.system}, id {test.job_id}" + (f", job {test.job}:" if test.job else ":")]
     for stage in Stage:
         if stage in test.done:
             result = "ok"
         elif stage is test.failed:
-            result = f"failed: {_FAILED[test.reason or Reason.FTP_FAILED]}"
+            how = "not tried" if test.reason is Reason.BUSY else "failed"
+            result = f"{how}: {_FAILED[test.reason or Reason.FTP_FAILED]}"
         else:
             result = "not tried"
         lines.append(f"{_STAGES[stage]}: {result}")
-    return lines
+    return lines + [f"Note: {_REMARKS[remark]}" for remark in test.remarks]
