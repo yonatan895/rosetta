@@ -516,10 +516,13 @@ TUNABLES: tuple[Tunable, ...] = (
                           "its texts",
             review_by="2027-02-01"),
     Tunable("ANSWER_SCRIPT_PLACES_ENABLED", "bool", False, _AGENT, "measured",
-            "In a request for a script, a name (a step, an abend code) no longer narrows the search, and "
-            "the first excerpts are kept for up to two sections of the site's guidance, one script from its "
-            "shelf of approved scripts and one whole example from a manual, in place of the last ones. No "
-            "model call and no new ingest (docs/deploy.md#script-places).",
+            "In a request to write a new script, a name (a step, an abend code) no longer narrows the search, "
+            "and the first excerpts are kept for up to two sections of the site's guidance, one whole script "
+            "from its shelf of approved scripts (at most 12000 characters, 145 full lines of 80 columns; a "
+            "longer one is never sent) and one whole example from a manual, in place of the last ones. A "
+            "request to change pasted code gets the guidance only, a question about a script nothing. Does "
+            "nothing with ANSWER_CODING_MODE_ENABLED=false. No model call and no new ingest "
+            "(docs/deploy.md#script-places).",
             lifecycle="rollout",
             exit_evidence="a comparison of coding answers with and without it on the site's own requests, with "
                           "guidance and approved scripts ingested: graduate to the default or retire the key",

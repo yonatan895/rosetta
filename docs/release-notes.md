@@ -4171,12 +4171,17 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-24 A request for a script starts from your own rules and examples (off by default)
 
-- **New key:** `ANSWER_SCRIPT_PLACES_ENABLED` (`false`, measured). With it on, a message that asks for JCL, REXX, HLASM or C is no
-  longer searched like a question: a step name or an abend code in it does not narrow the search.
+- **New key:** `ANSWER_SCRIPT_PLACES_ENABLED` (`false`, measured). With it on, a message that asks for a new script in JCL,
+  REXX, HLASM or C is no longer searched like a question: a step name or an abend code in it does not narrow the search. A question
+  about a script that exists ("Why does my JCL end with S0C4?") is answered as before, and "Rewrite this JCL so that ..." with the
+  code in the message gets your guidance only.
 - The first excerpts are then up to two sections of your guidance (`house/guidance/<date>/`), one of your approved scripts
   (`site/scripts-jcl/<date>/` and the same for `rexx`, `hlasm` and `c`) and one whole example from a manual. They replace the last
   excerpts. Without these folders only the manual example is placed. The prompt says which excerpts these are: the model is told to
-  follow the guidance, to keep the structure of the approved script and to use the manual example for syntax only.
+  follow the guidance for how a script is written, to keep the structure of the approved script and to use the manual example for
+  syntax only.
+- An approved script is sent whole or not at all: at most 12,000 characters, which is 145 lines of 80 columns. In JCL and HLASM use
+  comment lines instead of blank lines ([why](deploy.md#script-places)). The agent's log says when a script was found and not sent.
 - The four `scripts-` folders are new names with a meaning. If you keep other documents in folders of these names, move them before
   you turn the key on.
 - To try it: set the key, validate and deploy, and ask for a few scripts that your team wrote before. Begin with "Write a ..."

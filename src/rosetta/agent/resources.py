@@ -14,7 +14,8 @@ from typing import Any
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.model_adapter import ModelAdapter
-from rosetta.agent.script_places import ScriptLanguage, read_places
+from rosetta.agent.script_places import read_places
+from rosetta.agent.script_request import ScriptRequest
 from rosetta.agent.tokenizer import with_credential
 from rosetta.config import Settings
 from rosetta.ports import (
@@ -95,13 +96,13 @@ class AgentResources:
         return await read_filed(self.qdrant, self.embedder, settings.qdrant_collection, names)
 
     async def script_places(
-        self, text: str, *, language: ScriptLanguage | None, product: str | None, version: str | None,
+        self, text: str, *, request: ScriptRequest, product: str | None, version: str | None,
         settings: Settings,
-    ) -> tuple[list[SearchHit], dict[str, int]]:
+    ) -> list[SearchHit]:
         """The first places of a request for a script, from the validated physical collection."""
         return await read_places(
             self.qdrant, self.embedder, settings.qdrant_collection, text,
-            language=language, product=product, version=version, settings=settings,
+            request=request, product=product, version=version, settings=settings,
         )
 
     def core_deps(self, settings: Settings | None = None) -> AnswerCoreDeps:

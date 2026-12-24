@@ -1612,7 +1612,7 @@ def _keep_stage_counts(owner: _RequestSpan, found: RetrievalResult) -> None:
         "read_whole_documents": None if found.read_whole is None else len(found.read_whole.units),
         **{key: found.timings.get(key)
            for key in ("rerank_passes", "rerank_scored", "rerank_identifier_passes", "identifier_filled",
-                       "select_identifier_calls", *NOT_FILED_COUNTS, *SCRIPT_COUNTS)},
+                       "select_identifier_calls", *NOT_FILED_COUNTS)},
     }
 
 
@@ -1642,7 +1642,7 @@ def _same_code_fields(output: AnswerCoreOutput) -> dict:
     return {"same_code": True} if output.same_code else {}
 
 
-def _stage_fields(owner: _RequestSpan) -> dict:
+def _stage_fields(owner: _RequestSpan, output: AnswerCoreOutput) -> dict:
     """Counts of what the answer path's optional stages did on this turn (docs/agent.md
     "Stage counts"; the scheduled site evaluation reads them): the candidates offered to the
     selection call, the chunks the reading window, the near passages and the document front added, the documents
@@ -1650,8 +1650,10 @@ def _stage_fields(owner: _RequestSpan) -> dict:
     identifier question, the hits placed after those that carry an identifier the question
     names, the selection call its key let an identifier question make; and the fixed reason
     label of a selection call that fell back. Each key only when its stage ran (or fell back),
-    so a turn where none did keeps its response keys."""
-    return {key: value for key, value in owner.stage_counts.items() if isinstance(value, int | str)}
+    so a turn where none did keeps its response keys. The first places of a request for a script are
+    those of the prompt that was answered."""
+    return {key: value for key, value in owner.stage_counts.items() if isinstance(value, int | str)} | {
+        key: output.timings[key] for key in SCRIPT_COUNTS if key in output.timings}
 
 
 def _json_with(response: Response | None, body: BaseModel, extra: dict):
@@ -3633,7 +3635,7 @@ def _answer_final_frames(
         )
         return
 
-    final = {**output_final_payload(request_id, output, kind), **_stage_fields(owner),
+    final = {**output_final_payload(request_id, output, kind), **_stage_fields(owner, output),
              **_limited_fields(timings)}
     if cut_off := _cut_off_text(output):
         final["answer"] += cut_off
@@ -3736,7 +3738,7 @@ async def _answer_response(
             request_id=request_id,
             answer=output.answer + _cut_off_text(output),
             **_answer_metadata(output),
-        ), _stage_fields(owner))
+        ), _stage_fields(owner, output))
 
     headers = {
         "Cache-Control": "no-cache",
@@ -3927,7 +3929,7 @@ def _chat_final_frames(
     if not output.hits and not output.observations_only:
         yield format_openai_chunk(chat_id, llm_model, delta_content=output.answer)
         extra_meta = {**_answer_metadata(output, hits=[]), **_zos_fields(owner, facts, output),
-                      **_research_fields(owner), **_stage_fields(owner), **_reading_fields(owner),
+                      **_research_fields(owner), **_stage_fields(owner, output), **_reading_fields(owner),
                       **_needs_high_fields(facts)}
         if images is not None:
             extra_meta.update(images.final_fields())
@@ -3957,7 +3959,7 @@ def _chat_final_frames(
     _alert_finish_reason_non_stop(request_id, output.finish_reason)
     extra_meta = {**_answer_metadata(output, hits=[h.model_dump() for h in output.hits]),
                   **_zos_fields(owner, facts, output), **_research_fields(owner),
-                  **_stage_fields(owner), **_reading_fields(owner),
+                  **_stage_fields(owner, output), **_reading_fields(owner),
                   **_omitted_fields(output, _settings_of(facts.model)),
                   **_same_code_fields(output), **_needs_high_fields(facts)}
     if images is not None:
@@ -4583,7 +4585,7 @@ async def _chat_response(
             usage=TokenUsage(),
             hits=[],
             **_answer_metadata(output),
-        ), {**_zos_fields(owner, facts, output), **_research_fields(owner), **_stage_fields(owner)})
+        ), {**_zos_fields(owner, facts, output), **_research_fields(owner), **_stage_fields(owner, output)})
 
     content = output.answer
     # parse_answer moves script fences into `script`; buffered chat clients read only content,
@@ -4624,7 +4626,7 @@ async def _chat_response(
         usage=output.usage,
         hits=output.hits,
         **_answer_metadata(output),
-    ), {**_zos_fields(owner, facts, output), **_research_fields(owner), **_stage_fields(owner),
+    ), {**_zos_fields(owner, facts, output), **_research_fields(owner), **_stage_fields(owner, output),
         **_reading_fields(owner), **_omitted_fields(output, deps.settings),
         **_same_code_fields(output)})
 

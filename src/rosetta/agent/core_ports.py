@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from rosetta.agent.answer_whole import WholeOutcome
     from rosetta.agent.identifier_lookups import LookupOutcome
     from rosetta.agent.not_filed import NotFiled
-    from rosetta.agent.script_places import ScriptLanguage
+    from rosetta.agent.script_request import ScriptRequest
 
 
 @dataclass(frozen=True)
@@ -93,11 +93,11 @@ class FiledReader(Protocol):
 
 class ScriptPlaces(Protocol):
     async def __call__(
-        self, text: str, *, language: ScriptLanguage | None, product: str | None, version: str | None,
+        self, text: str, *, request: ScriptRequest, product: str | None, version: str | None,
         settings: Settings,
-    ) -> tuple[list[SearchHit], dict[str, int]]:
+    ) -> list[SearchHit]:
         """The passages for the first places of a request for a script
-        (`agent.script_places.read_places`) and how many of each kind. A failure is raised. No model
+        (`agent.script_places.read_places`), each marked with its kind. A failure is raised. No model
         call."""
         ...
 

@@ -2473,6 +2473,19 @@ def test_tool_research_done_at_once_without_a_read_is_an_ordinary_recorded_answe
     assert [r.query for r in tools.feedback.records] == ["What is IEA500I?"]
 
 
+def test_tool_research_for_a_request_for_a_script_keeps_the_first_places(tools, monkeypatch):
+    async def places(*_args, **_kwargs):
+        return [agent_hit(text="One rule for a job", chunk_id="rule").as_placed("guidance")]
+
+    monkeypatch.setattr("rosetta.agent.resources.read_places", places)
+    monkeypatch.setattr(app_mod.settings, "answer_script_places_enabled", True)
+    tools.plan('{"done": true}')
+    _, final = _ask(tools, f"Write a JCL job that copies {_MEMBER}", True, tool_research=True)
+    prompt = _final_prompt(tools, True)[-1].content
+    assert final["script_guidance"] == 1 and _retrs(tools) == [f"RETR '{_MEMBER}'"]
+    assert "Excerpt 1 is the site's own guidance:" in prompt and "Follow the guidance for how a script is written" in prompt
+
+
 def test_tool_research_makes_no_planning_call_for_a_trap_or_without_excerpts(tools):
     tools.mock_search.return_hits = False
     _ask(tools, _ZOS_QUESTION, True, tool_research=True)

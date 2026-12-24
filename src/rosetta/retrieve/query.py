@@ -286,10 +286,16 @@ class SearchHit(BaseModel):
     def placed_as(self) -> ScriptPlace | Literal[""]:
         return self._placed_as
 
-    def as_placed(self, kind: ScriptPlace) -> SearchHit:
+    # The stored passages a placed hit was joined from; () for one stored passage. Private: never dumped.
+    _parts: tuple[str, ...] = PrivateAttr(default=())
+
+    def parts(self) -> tuple[str, ...]:
+        return self._parts or (self.chunk_id,)
+
+    def as_placed(self, kind: ScriptPlace, parts: tuple[str, ...] = ()) -> SearchHit:
         """A copy of this hit marked with the kind of first place it takes."""
         copy = self.model_copy()
-        copy._placed_as = kind
+        copy._placed_as, copy._parts = kind, parts
         return copy
 
     def carried(self) -> frozenset[str]:

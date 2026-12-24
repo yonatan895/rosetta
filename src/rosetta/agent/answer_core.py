@@ -79,6 +79,7 @@ from rosetta.agent.images import TurnImages, image_count
 from rosetta.agent.investigate import Report
 from rosetta.agent.investigation_log import in_history as without_log
 from rosetta.agent.live_state import ZosObservation
+from rosetta.agent.script_request import ScriptRequest, script_request
 from rosetta.agent.tokenizer import prompt_token_upper_bound as _prompt_token_upper_bound
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.config import REASONING_EFFORTS, ReasoningEffort, Settings
@@ -256,14 +257,13 @@ type FollowUpMode = Literal["literal", "anchored"]
 @dataclass(frozen=True)
 class SearchPlan:
     """What one turn searches: `query` always, `anchor` (an earlier user message) in
-    `anchored` mode; `mode` is the text-free span label. `script`: the message asks for a script
-    (ANSWER_SCRIPT_PLACES_ENABLED), so both are searched as text; `language` is the one it names."""
+    `anchored` mode; `mode` is the text-free span label. `script`: the script the message asks for
+    (ANSWER_SCRIPT_PLACES_ENABLED); for a new one both are searched as text."""
 
     mode: FollowUpMode
     query: str
     anchor: str | None = None
-    script: bool = False
-    language: script_places.ScriptLanguage | None = None
+    script: ScriptRequest | None = None
 
     @property
     def search_text(self) -> str:
@@ -343,7 +343,7 @@ async def plan_search(
     message = _coding_text(input_data)
     if (deps.settings.answer_script_places_enabled and coding_mode_applies(message, deps.settings)
             and not spl_mode_applies(message, deps.settings)):
-        return SearchPlan(mode, query, anchor, script=True, language=script_places.named_language(message))
+        return SearchPlan(mode, query, anchor, script_request(message, marker_prefixes(deps.settings)))
     return SearchPlan(mode, query, anchor)
 
 
@@ -375,7 +375,7 @@ async def _retrieve_legs(
     """A plan's searches, unfused, run concurrently; either leg failing fails the turn."""
     # Optional keywords are passed only when they apply, so other calls keep their exact set.
     extra: dict[str, Any] = {} if limit is None else {"limit": limit}
-    if plan.script:
+    if plan.script is not None and plan.script.kind == "new":
         extra["names_in_text"] = True
 
     async def _run_leg(query: str) -> RetrievalResult:
@@ -432,7 +432,8 @@ async def retrieve_for_answer(
 ) -> RetrievalResult:
     """The hits one answer turn is packed from: retrieval, candidate selection or research,
     identifier lookups, the not-filed lookup, neighbour expansion, the near passages, the document
-    front, then read whole, each behind its flag. No failure of selection or of a stage after it fails the turn (a research follow-up search
+    front, then read whole, each behind its flag; the first places of a request for a script stand
+    in front of what they leave. No failure of selection or of a stage after it fails the turn (a research follow-up search
     failure does); `parent_span` gets fixed labels and counts, never text. `on_step` (a chat
     stream) is handed to research mode's stage; `deadline_left` (the request's remaining
     seconds) bounds read whole."""
@@ -468,8 +469,10 @@ async def retrieve_for_answer(
         if parent_span is not None:
             parent_span.set_attributes(expanded.span_attributes())
         found = replace(found, hits=hits, window_added=expanded.window_added)
-    if plan.script and deps.script_places is not None:
-        found = await _keep_script_places(plan, source, deps.script_places, deps.settings, found, parent_span)
+    placed: list[SearchHit] = []
+    if plan.script is not None and deps.script_places is not None:
+        found, placed = await _keep_script_places(
+            plan, plan.script, source, deps.script_places, deps.settings, found, parent_span)
     if deps.settings.answer_near_tokens:
         with start_as_current_span(
             tracer, "answer.near", kind=SpanKind.CLIENT, context=ctx,
@@ -508,30 +511,31 @@ async def retrieve_for_answer(
         if parent_span is not None and whole is not None:
             parent_span.set_attributes(whole.span_attributes())
         found = replace(found, hits=hits, read_whole=whole)
-    return found
+    return replace(found, hits=script_places.in_front(placed, found.hits)) if placed else found
 
 
 async def _keep_script_places(
-    plan: SearchPlan, source: AnswerCoreInput, read: ScriptPlaces, settings: Settings,
-    found: RetrievalResult, parent_span: trace.Span | None,
-) -> RetrievalResult:
-    """`found` with the first places of a request for a script in place of its last excerpts. A failed
-    read leaves the excerpts as they are."""
+    plan: SearchPlan, request: ScriptRequest, source: AnswerCoreInput, read: ScriptPlaces,
+    settings: Settings, found: RetrievalResult, parent_span: trace.Span | None,
+) -> tuple[RetrievalResult, list[SearchHit]]:
+    """`found` without as many of its last excerpts as the first places of a request for a script take,
+    and those places: no later stage reads on from them. A failed read leaves the excerpts as they are."""
     with turn_record.tool_call("script_places") as call:
         try:
             async with asyncio.timeout(settings.evidence_timeout_s):
-                places, counts = await read(
-                    plan.search_text, language=plan.language, product=source.product,
+                read_places = await read(
+                    plan.search_text, request=request, product=source.product,
                     version=source.version, settings=settings)
         except Exception as exc:  # noqa: BLE001 — an optional stage must not fail the answer
             log.warning("script places failed (%s); packing the excerpts unchanged", error_type(exc))
             call.set(outcome="fallback", items=0)
-            return found
+            return found, []
+        places, kept = script_places.in_first_places(read_places, found.hits)
         call.set(outcome="ok" if places else "empty", items=len(places))
+    counts = script_places.place_counts(places)
     if parent_span is not None:
         parent_span.set_attributes({f"rag.{name}": count for name, count in counts.items()})
-    return replace(found, hits=script_places.in_first_places(places, found.hits),
-                   timings={**found.timings, **counts})
+    return replace(found, hits=kept, timings={**found.timings, **counts}), places
 
 
 async def _look_up_filed(
@@ -1629,6 +1633,8 @@ async def execute_answer_core_stream(
     if streamed is not None and (rest := streamed.close()):
         yield {"type": "token", "delta": rest, "ttft_ms": None}
     llm_ms = int((time.monotonic() - t0) * 1000)
+    timings = script_places.counts_in_prompt(
+        hits, {entry.chunk_id for entry in prepared.evidence.entries}, timings)
     output = _finalize_answer(
         call.text,
         prepared,

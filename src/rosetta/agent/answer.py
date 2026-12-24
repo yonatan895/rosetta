@@ -1129,7 +1129,8 @@ TAIL_EXCERPT_NUMBERS = (
 # the kind of place, in their order: the name in the label above the excerpt and in the tail's one
 # line, and that line's sentence. Only for the kinds in the prompt; without one, no byte changes.
 SCRIPT_PLACE_TEXTS: dict[ScriptPlace, tuple[str, str]] = {
-    "guidance": ("the site's own guidance", "Follow the guidance."),
+    "guidance": ("the site's own guidance",
+                 "Follow the guidance for how a script is written, and for nothing else."),
     "shelf": ("an approved script of the site",
               "Keep the structure of the approved script and change only what this request needs."),
     "example": ("an example from a manual", "Use the manual example for syntax only."),
@@ -1699,15 +1700,19 @@ def _plan_packed_excerpts(
     for i, hit in order:
         text = hit.text.strip()
         spans = _hit_spans(hit, text)
+        # A script in a first place is whole or not in the prompt.
+        whole = hit.placed_as() == "shelf"
         cap: int | None = None
-        if hit.chunk_type not in ("syntax", "message", "table"):
+        if whole:
+            pass
+        elif hit.chunk_type not in ("syntax", "message", "table"):
             if max_chunk_chars_narrative is not None and len(text) > max_chunk_chars_narrative:
                 cap = max_chunk_chars_narrative
             elif complexity == "complex" and estimate_tokens(text) > narrative_token_cap:
                 cap = int(narrative_token_cap * _APPROX_CHARS_PER_TOKEN)
         elif len(text) > max_chunk_chars:
             cap = max_chunk_chars
-        start, end, required_end = 0, len(text), 0
+        start, end, required_end = 0, len(text), len(text) if whole else 0
         if cap is not None:
             selected = _fitted_range(text, spans, cap, requested, i, hit)
             if selected is None:
@@ -1724,6 +1729,9 @@ def _plan_packed_excerpts(
         ):
             # A window chunk is never cut to fit, and none farther is tried.
             break
+        if whole and (total_tokens + chunk_tokens > budget_tokens
+                      or (window_tokens is not None and total_window + chunk_window > window_tokens)):
+            continue
         if total_tokens + chunk_tokens > budget_tokens and packed:
             rem_tokens = budget_tokens - total_tokens
             # Leave room for the header, or the packed sum exceeds the budget by its size.
@@ -2692,7 +2700,9 @@ def _build_prompt(
                 if hit.chunk_type in ("syntax", "message", "table")
                 else min(max_chunk_chars, narrative_cap)
             )
-            selected = _fitted_range(text, spans, chunk_cap, requested, i, hit)
+            whole = hit.placed_as() == "shelf"
+            selected = ((0, len(text), len(text)) if whole
+                        else _fitted_range(text, spans, chunk_cap, requested, i, hit))
             if selected is None:
                 continue
             start, end, required_end = selected
@@ -2700,6 +2710,8 @@ def _build_prompt(
             header = _priced_header(i, hit)
             # The framed block less its newline before the body, plus the separator.
             chunk_len = len(_shipped_excerpt(i, hit, excerpt.body)) - 1 + (2 if is_chat else 1)
+            if whole and total_chars + chunk_len > max_context_chars:
+                continue
             if total_chars + chunk_len > max_context_chars and (is_chat or packed):
                 # Leave room for the header (label + source metadata) and the separator.
                 remaining = max_context_chars - total_chars - len(header) - (2 if is_chat else 1)

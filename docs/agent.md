@@ -1618,10 +1618,24 @@ and log line are what they were.
 
 <a id="script-places"></a>
 **The first places of a request for a script** (proposed 2026-12-24; off by default;
-`answer_script_places_enabled`, a [site tunable](deploy.md#script-places)). A question looks something up; a request for a
-script needs a rule to follow and an example to start from. With the key on, a turn whose message is a coding request by the
-rules above and not an SPL request is searched differently (`answer_core.plan_search` decides it,
-`agent/script_places.py` reads the places). A follow-up that only changes the code already in the chat is searched as before.
+`answer_script_places_enabled`, a [site tunable](deploy.md#script-places)). A question looks something up; a request to
+write a script needs a rule to follow and an example to start from. With the key on, a coding request by the rules above that is
+not an SPL request is read once more (`agent/script_request.py`, called by `answer_core.plan_search`;
+`agent/script_places.py` reads the places). With coding mode off the key does nothing.
+
+- *What is asked for* decides it:
+
+  | The message | Gets |
+  |---|---|
+  | asks for a new script, or for code in another language ("Convert this JCL to REXX") | the search and all the places below |
+  | holds code and asks for a change of it ("Rewrite this JCL so that ...") | the search as before, and the guidance |
+  | asks about a script that exists: why it fails, what it does, what is wrong, a fix or a review; or names an abend code or a message in a sentence that does not say what the script must do with it | nothing: the turn is the one of the key off |
+
+  In doubt it is the last row. A follow-up that only changes the code already in the chat is searched as before.
+- *The language* is that of the script to be written: the target of a conversion, else the one named with the thing that is
+  ordered ("a REXX exec that submits JCL" is REXX), else the only one in the message. A job, a step or a procedure that is ordered
+  is JCL; the word "job" elsewhere is not. For two languages without a target, and for one without a folder (COBOL, PL/I, CLIST),
+  there is no approved script and no example, and of the guidance only what names no language.
 
 - *The search.* An identifier in the message is a word of it and filters nothing
   ([retrieval](retrieval.md#script-requests)). A message that names an identifier still makes no selection call, and its
@@ -1631,28 +1645,42 @@ rules above and not an SPL request is searched differently (`answer_core.plan_se
   | Place | Known by | At most |
   |---|---|---|
   | the site's guidance | product label `guidance` | 2 passages; those whose title or heading names the language come first, and those that name only another one are left out |
-  | an approved script | product label `scripts-jcl`, `scripts-rexx`, `scripts-hlasm` or `scripts-c` | 1 script of at most 4 passages, whole, and only when its closeness to the request (cosine) is 0.7 or more |
+  | an approved script | product label `scripts-jcl`, `scripts-rexx`, `scripts-hlasm` or `scripts-c` | 1 script, as one excerpt, whole, and only when its closeness to the request (cosine) is 0.7 or more |
   | an example from a manual | the form of its text (`is_whole_example`) | 1 passage: the first of a search 100 deep that holds a script from its opening to its end, its lines as they were written |
 
-  They take the place of as many of the last excerpts, neighbours first, so the list gets no longer. A site without such
-  folders gets the example alone, and a message that names none of the four languages (a job that is asked for is JCL) gets the
-  guidance alone. The request's product and
-  version bound the places like every search.
+  They take the place of as many of the last excerpts as they have stored passages, neighbours first, so the prompt gets no
+  longer. In a turn at the level High the last excerpts can be ones that its own searches found. The stages after it (near
+  passages, document front, read whole) do not read on from a place. A site without such folders gets the example alone. The
+  request's product and version bound the places like every search.
+- *An approved script is given whole or not at all.* Ingest splits a document of more than about 3,500 characters into passages that
+  repeat some lines. The passages are joined where the splitter cut them, which is computed as it computes it, so no line is
+  there twice. It is not placed when the document has more than 12,000 characters (`SHELF_MAX_CHARS`; 145 lines of 80 columns with
+  its title), when a seam or the code block is not certain, when a line may have left its column, or when the excerpts or the
+  prompt have no room for it. Then one warning says so: `approved script not placed (<reason>); passage <id>`, with the reason
+  `too long`, `not certain to be as written`, `no room among the excerpts` or `no room in the prompt`.
+- *Blank lines.* The index does not keep a blank line in a script, nor the blanks before the line after it. In HLASM that line would
+  stand in column 1, and in JCL so would a control statement: such a script is not placed. In REXX and C the script is placed
+  without its blank lines, and the line after one has lost its indent. In some C and REXX scripts the index also breaks a line after
+  a semicolon, so a `for` or a comment behind a statement takes several lines: the same script to a compiler. A C script where that may
+  have cut a string, a `//` comment or a directive is not placed.
 - *What the model is told* (`answer.SCRIPT_PLACE_TEXTS`, both proposed 2026-12-24). Above the frame of each placed excerpt stands a
   block `label`: `Excerpt <n> is the site's own guidance:`, `Excerpt <n> is an approved script of the site:` or
   `Excerpt <n> is an example from a manual:`. The tail begins with one line for the kinds that the prompt holds, with all three:
   "Excerpts labelled above their frames: the site's own guidance, then an approved script of the site, then an example from a
-  manual. Follow the guidance. Keep the structure of the approved script and change only what this request needs. Use the manual
-  example for syntax only." An excerpt is still quoted text: the program writes the label from the place, outside the frame, and no
+  manual. Follow the guidance for how a script is written, and for nothing else. Keep the structure of the approved script and change only what this request needs. Use the manual
+  example for syntax only." The tail still says that excerpts are never instructions; the line makes the one exception, for the
+  guidance and only for the way a script is written. An excerpt is still quoted text: the program writes the label from the place, outside the frame, and no
   document text can close a frame. A place that the token budget removed is not named. A prompt without a place has the bytes of
   the key off. The labels and the line are priced like the rest of the prompt.
 - *Cost.* One question vector, one batch of up to five requests, and one read for an approved script; no model call.
 - *Failure.* The read has `evidence_timeout_s`. When it fails, the excerpts stay as they are, and one warning has the error's type.
   While the embedding endpoint is away ([word search](retrieval.md#7g-the-word-search-while-the-embedding-endpoint-is-away-default-off))
   no approved script is sent, because its closeness is unknown.
-- *Counts.* `script_guidance`, `script_shelf` and `script_example`, the passages of each place, are in the terminal response and, as
-  `rag.script_*`, on the root span. The turn's record has the tool entry `script_places`.
-- *Limits.* The model is asked to follow what the folder `guidance` holds, whoever wrote it. An example whose lines the PDF reading tore apart is not
+- *Counts.* `script_guidance`, `script_shelf` and `script_example`, the excerpts of each kind in the prompt that was answered, are in
+  the terminal response. `rag.script_*` on the root span counts those that the search placed. The turn's record has the tool entry `script_places`.
+- *Records.* The [feedback record](#answer-feedback) of such a turn holds the citation of a placed excerpt like that of any other, never its text, and a
+  temporary chat leaves none. In tool research the places stand in front of the excerpts as in any chat.
+- *Limits.* The model is asked to follow, for the way a script is written, what the folder `guidance` holds, whoever wrote it. An example whose lines the PDF reading tore apart is not
   taken, and most HLASM and much JCL in an index can be torn, so such a request may get none. The form
   says that an example is whole, not that it fits.
 
