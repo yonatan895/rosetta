@@ -1029,7 +1029,8 @@ above with no open point remaining. The maintainer accepted this record on
      of the data set holds what was looked for" is said only after a search from line 1 to the end; any other result is `truncated`.
      Where the search cannot judge whether a line holds the text, no absence is claimed either, and the result is `truncated` with the cap
      `not_judged` and the reason: lines with characters outside the bridge's code page; right-to-left text that was not found, which may be
-     stored in reverse order; and `[`, `]`, `^` or `¬` in a text that was not found, which code pages 037 and 1047 hold in each other's places.
+     stored in reverse order; and a text that was not found with one of the characters that code pages 037, 1047, 500 and 273 hold in each
+     other's places: `the characters ! | ¢ [ ] ^ and ¬ may arrive from z/OS as other ones`.
      A text with a character that the bridge's code page does not hold is refused before any session (`not_in_code_page`).
   6. **Stopping closes the session.** The guide does not describe what the server does with `ABOR` during a transfer, so the bridge closes both
      connections. That costs no further logon, because every call opens its own session, and the slot is free at once.

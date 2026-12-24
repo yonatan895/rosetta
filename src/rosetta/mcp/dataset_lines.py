@@ -63,7 +63,7 @@ UNSURE_MORE_LINE = "More lines may hold what was looked for: {why}."
 UNSURE = {
     "undecoded": "some characters of these lines are not in the bridge's code page and could not be read",
     "reverse": "right-to-left text may be stored in reverse order",
-    "variant": "the characters [ ] ^ and \N{NOT SIGN} may arrive from z/OS as other ones",
+    "variant": "the characters ! | \N{CENT SIGN} [ ] ^ and \N{NOT SIGN} may arrive from z/OS as other ones",
 }
 HIDDEN_LINE = "Values shown as [REDACTED] are hidden and were not searched."
 ROWS_LINE = 'Each line starts with its number, then ":" when it holds the text or "-" when it only stands near.'

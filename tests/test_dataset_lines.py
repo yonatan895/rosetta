@@ -151,6 +151,8 @@ def test_a_search_that_did_not_reach_the_end_says_so_and_claims_nothing(over: di
 
 _HEBREW = "".join(map(chr, (0x5E9, 0x5DC, 0x5D5, 0x5DD)))
 _UMLAUT, _MARK, _NOT = "\N{LATIN CAPITAL LETTER O WITH DIAERESIS}", "\N{COMBINING DIAERESIS}", "\N{NOT SIGN}"
+# Composing turns the first character into another one and changes the order of the two marks.
+_REPLACED = "\N{CJK COMPATIBILITY IDEOGRAPH-F900}q\N{COMBINING DIAERESIS}\N{COMBINING DOT BELOW}"
 
 
 @pytest.mark.parametrize(("encoding", "text"), [
@@ -172,8 +174,9 @@ def test_a_text_the_code_page_does_not_hold_is_refused_before_any_call_and_nothi
 @pytest.mark.parametrize(("encoding", "stored", "text"), [
     ("iso8859-8", f"X {_HEBREW} Y", _HEBREW), ("latin-1", f"GR{_UMLAUT}SSE", f"gro{_MARK}sse"), ("utf-8", f"GRO{_MARK}SSE", f"gr{_UMLAUT}sse"),
     ("latin-1", "LOAD\tR15\xa0NOW", "load r15 now"), ("latin-1", "A LABEL", "LABEL "), ("latin-1", "QT\0SENT", "QTSENT"),
-    ("latin-1", f"IF A {_NOT}= B", f"{_NOT}="),
-], ids=["hebrew", "composed-find", "composed-store", "blanks", "no-blanks-at-the-end", "nul-as-a-read-shows-it", "variant"])
+    ("latin-1", f"IF A {_NOT}= B", f"{_NOT}="), ("utf-8", f"X {_REPLACED}{_UMLAUT} Y", f"{_REPLACED}o{_MARK} y"),
+    ("cp949", "X \N{ANGSTROM SIGN} Y", "x \N{ANGSTROM SIGN}"),
+], ids=["hebrew", "composed-find", "composed-store", "blanks", "no-blanks-at-the-end", "nul-as-a-read-shows-it", "variant", "as-typed", "code-page-holds-only-the-typed-one"])
 def test_a_text_is_found_in_each_form_a_reader_takes_for_the_same(encoding: str, stored: str, text: str) -> None:
     result = _asked(f"FIRST\r\n{stored}\r\nLAST\r\n".encode(encoding), _config(encoding=encoding), find=[text])
     assert _parts(result)[1][2][0] == ":" and result["structuredContent"]["truncated"] is False
@@ -184,7 +187,8 @@ def test_a_text_is_found_in_each_form_a_reader_takes_for_the_same(encoding: str,
     ("ascii", _HEBREW.encode("iso8859-8") + b" HELD", ["HELD"], "undecoded", 1),
     ("iso8859-8", _HEBREW[::-1].encode("iso8859-8"), [_HEBREW], "reverse", 0),
     ("latin-1", b"IF A ^= B HELD", ["HELD", f"{_NOT}="], "variant", 1),
-], ids=["undecoded", "undecoded-beside-a-match", "reverse-order", "one-text-of-two"])
+    *[("latin-1", b"X-Y", [f"X{char}Y"], "variant", 0) for char in "!|\N{CENT SIGN}"],
+], ids=["undecoded", "undecoded-beside-a-match", "reverse-order", "one-text-of-two", "exclamation", "bar", "cent"])
 def test_where_equality_cannot_be_judged_no_absence_is_claimed(
     encoding: str, stored: bytes, find: list[str], why: str, matched: int,
 ) -> None:

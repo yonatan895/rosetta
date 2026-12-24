@@ -4520,7 +4520,7 @@ trap queries stay on the manuals path.
   `ABOR`: the session ends, its slot is free, and it is no failed logon. `structuredContent` holds line numbers, counts and the cap
   (`byte_cap`, `time_cap`, `row_cap`, `not_judged`), never a text. A text with a character that `MCP_FTP_ENCODING` does not hold is
   `not_in_code_page` before any session. No absence is claimed where it cannot be judged (`not_judged`): replacement characters in the
-  lines, or a text not found that is right-to-left or holds `[`, `]`, `^` or `¬`. Sequence numbers in columns 73 to 80 are part of the line, as in a read.
+  lines, or a text not found that is right-to-left or holds a character that the reason names: `the characters ! | ¢ [ ] ^ and ¬ may arrive from z/OS as other ones`. Sequence numbers in columns 73 to 80 are part of the line, as in a read.
 - **Bridge transport, auth, screening & reliability:**
   `MCP_FTP_TRANSPORT_MODE` pins either verified FTPS (`ftps`, default: CA bundle
   `MCP_FTP_CA_FILE`, `CERT_REQUIRED`, hostname check, `PROT P`, zero downgrade

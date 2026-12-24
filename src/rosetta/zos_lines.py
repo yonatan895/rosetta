@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -19,9 +19,9 @@ FROM_LINE_MAX: Final = 99_999_999
 # The bridge's code for a search it refuses before any FTP command: its code page lacks a character of a text.
 NOT_IN_CODE_PAGE: Final = "not_in_code_page"
 _BLANK: Final = "[ \\t\\xa0]"
-# Characters that two common EBCDIC code pages (037 and 1047) hold in each other's places, so that the
+# Characters that common EBCDIC code pages (037, 1047, 500, 273) hold in each other's places, so that the
 # server's table may send one as another.
-_VARIANT: Final = frozenset("[]^\N{NOT SIGN}")
+_VARIANT: Final = frozenset("!|\N{CENT SIGN}[]^\N{NOT SIGN}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,24 +55,40 @@ def lines_wanted(find: object = None, from_line: object = None) -> LinesWanted |
     return LinesWanted(tuple(dict.fromkeys(texts)), first)
 
 
-def _forms(char: str) -> list[str]:
-    """The ways one character may be stored: composed, or as its letter and marks."""
-    return list(dict.fromkeys((char, unicodedata.normalize("NFD", char))))
+def _forms(part: str) -> list[str]:
+    """The ways one letter may be stored: composed, as its letter and marks, or as it was typed."""
+    return list(dict.fromkeys((unicodedata.normalize("NFC", part), unicodedata.normalize("NFD", part), part)))
+
+
+def _letters(text: str) -> list[str]:
+    """A text as typed, each character with the marks that follow it; a blank stands alone."""
+    letters: list[str] = []
+    for char in text:
+        if letters and letters[-1] != " " and unicodedata.combining(unicodedata.normalize("NFD", char)[0]):
+            letters[-1] += char
+        else:
+            letters.append(char)
+    return letters
 
 
 def pattern_of(text: str) -> str:
-    """A regular expression for a plain text as a line may hold it: each letter composed or not; a blank
-    also as a tab or a no-break blank, which a reader sees as one, and at a line's end as nothing,
-    since z/OS sends no blanks there. No character of the text is special."""
-    composed = unicodedata.normalize("NFC", text)
-    inner = composed.rstrip(" ")
-    return "".join(_BLANK if char == " " else re.escape(char) if len(forms := _forms(char)) == 1
-                   else f"(?:{'|'.join(map(re.escape, forms))})" for char in inner) + (
-        rf"(?:{_BLANK}|(?=\n)|\Z)" * (len(composed) - len(inner)))
+    """A regular expression for a plain text as a line may hold it: each letter composed, not
+    composed or as typed (composing replaces some characters by others); a blank also as a tab or a no-break
+    blank, which a reader sees as one, and at a line's end as nothing, since z/OS sends no blanks there.
+    No character of the text is special."""
+    def any_of(patterns: Iterable[str]) -> str:
+        different = list(dict.fromkeys(patterns))
+        return different[0] if len(different) == 1 else f"(?:{'|'.join(different)})"
+
+    inner = text.rstrip(" ")
+    # The second reading is for letters that compose of characters none of which is a mark.
+    return any_of("".join(_BLANK if part == " " else any_of(map(re.escape, _forms(part))) for part in parts)
+                  for parts in (_letters(inner), unicodedata.normalize("NFC", inner))) + (
+        rf"(?:{_BLANK}|(?=\n)|\Z)" * (len(text) - len(inner)))
 
 
 def can_occur(text: str, encoding: str) -> bool:
-    """Whether a code page holds every character of a text, in upper or lower case, composed or not."""
+    """Whether a code page holds every character of a text, in upper or lower case, composed, not or as typed."""
     def held(form: str) -> bool:
         try:
             form.encode(encoding)
@@ -80,8 +96,8 @@ def can_occur(text: str, encoding: str) -> bool:
             return False
         return True
 
-    return all(any(held(form) for one in {char, char.lower(), char.upper()} if len(one) == 1 for form in _forms(one))
-               for char in unicodedata.normalize("NFC", text))
+    return any(all(any(held(form) for one in {part, part.lower(), part.upper()} if len(one) == len(part) for form in _forms(one))
+                   for part in parts) for parts in (_letters(text), unicodedata.normalize("NFC", text)))
 
 
 def may_differ(text: str) -> str | None:
