@@ -408,22 +408,22 @@ def test_allowlist_is_the_bridge_registry_and_read_only() -> None:
     from rosetta.agent.zowe_mcp import ALLOWLIST
     from rosetta.mcp.server import TOOL_SCHEMAS
 
-    assert tuple(sorted(ALLOWLIST)) == tuple(sorted(TOOL_SCHEMAS)) == tuple(sorted(_SIX))
-    # Each name reads, states or lists (the member listing, ADR-0012 D2 as proposed).
-    assert all(re.fullmatch(r"[a-z_]+_(read|status|list)", name) for name in ALLOWLIST)
+    assert tuple(sorted(ALLOWLIST)) == tuple(sorted(TOOL_SCHEMAS)) == tuple(sorted(_SEVEN))
+    # Each name reads, states or lists (the member listing and the lines of a data set, ADR-0012 D2 as proposed).
+    assert all(re.fullmatch(r"[a-z_]+_(read|status|list|lines)", name) for name in ALLOWLIST)
     forbidden = re.compile(r"submit|write|put|delete|cancel|purge|hold|release|console|tso|command|issue|exec|spl|search")
     assert not [name for name in ALLOWLIST if forbidden.search(name)]
 
 
-_SIX = ["dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list"]
+_SEVEN = ["dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines"]
 
 
 @pytest.mark.parametrize(("registered", "warning"), [
     (["dataset_read"], None),
-    (_SIX[:4], None),
-    (_SIX, None),
+    (_SEVEN[:4], None),
+    (_SEVEN, None),
     (["dataset_read", "member_list"], None),
-    ([*_SIX, "dataset_write"], "bridge registers non-allowlisted tools: ['dataset_write']"),
+    ([*_SEVEN, "dataset_write"], "bridge registers non-allowlisted tools: ['dataset_write']"),
     ([], "bridge registered zero tools"),
 ])
 def test_the_start_up_check_accepts_the_closed_set_or_any_part_of_it_and_reports_any_other_tool(
@@ -601,8 +601,8 @@ def test_tool_research_catalogue_is_set_by_the_real_lifespan(
 
 @pytest.mark.parametrize(("registered", "listed", "catalogue", "unreachable"), [
     (["dataset_read"], "dataset_read", ("dataset_read",), 0),
-    (_SIX, "dataset_read", ("dataset_read",), 0),
-    (_SIX, "dataset_read,member_list", ("dataset_read", "member_list"), 0),
+    (_SEVEN, "dataset_read", ("dataset_read",), 0),
+    (_SEVEN, "dataset_read,member_list", ("dataset_read", "member_list"), 0),
     (["dataset_read"], "dataset_read,member_list", (), 0),
     (["dataset_read", "member_list", "dataset_write"], "dataset_read", ("dataset_read",), 1),
 ])
@@ -845,14 +845,15 @@ def test_the_bridge_is_told_the_audit_tag_only_when_it_has_no_list_of_its_own(de
         for tool, listed in (("member_list", "USER.LIB(*)"), ("dataset_list", "USER.**")):
             live_state.list_named(settings, client, "req-1", tool, listed, tag, step=1, max_rows=5,
                                   max_chars=500, timeout_s=timeout_s)
+    live_state.read_named_lines(settings, client, "req-1", "dataset_lines", 'USER.TEST.DATA {"find":["AB"]}', tag, step=1)
     client.close()
     meta = b',"_meta":{"rosetta/audit-tag":"' + b"ab" * 32 + b'"}' if carried else b""
     assert sent[0] == (b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dataset_read",'
                        b'"arguments":{"dataset":"USER.TEST.DATA"}' + meta + b"}}")
     calls = [json.loads(body)["params"] for body in sent]
     assert [call["name"] for call in calls] == [
-        "dataset_read", "dataset_read", "job_status", "jes_spool_read", *("member_list", "dataset_list") * 2]
-    assert [call.get("_meta") for call in calls] == [{"rosetta/audit-tag": tag} if carried else None] * 8
+        "dataset_read", "dataset_read", "job_status", "jes_spool_read", *("member_list", "dataset_list") * 2, "dataset_lines"]
+    assert [call.get("_meta") for call in calls] == [{"rosetta/audit-tag": tag} if carried else None] * 9
 
 
 @pytest.mark.parametrize(("code", "outcome", "message"), [

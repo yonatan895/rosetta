@@ -62,6 +62,7 @@ from rosetta.agent.live_state import (
     exact_dataset_name,
     job_names,
     job_target,
+    lines_request,
     list_target,
 )
 from rosetta.agent.live_state import cut_short as zos_cut_short
@@ -108,6 +109,8 @@ from rosetta.ports import ChatMessage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
 from rosetta.tracing import bind_module_tracer, start_as_current_span
+from rosetta.zos_lines import NOT_IN_CODE_PAGE, data_set_of
+from rosetta.zos_lines import TOOL as LINES_TOOL
 
 if TYPE_CHECKING:
     from rosetta.agent.answer_core import AnswerCoreDeps
@@ -328,6 +331,18 @@ _TOOL_LINES: Final[Mapping[str, str]] = MappingProxyType({
         "** alone between dots for any number of qualifiers. Use it when the query, an excerpt or "
         "an observation gives the first qualifier but not the whole name; then read one exact "
         "name of the list. A list shows names, not content, and not which one the system uses."
+    ),
+    # ADR-0017 D3, proposed amendment of 2026-12-24. PROPOSED BYTES, PENDING THE MAINTAINER: sent
+    # only while TOOL_RESEARCH_TOOLS lists the tool.
+    LINES_TOOL: (
+        "- dataset_lines: looks inside one z/OS dataset or PDS member for the lines that hold a text, "
+        "also far beyond what dataset_read returns, or reads it on from a line. Arguments: "
+        '{"dataset": "<exact upper-case name, as for dataset_read>", "find": ["<plain text>"]}, with 1 to '
+        "3 texts of 2 to 64 characters. A line that holds any of them comes with its number and the 3 "
+        "lines before and after it. Upper and lower case count as the same, and no character is a "
+        'wildcard. Optionally "from_line": <number>, the first line to look at; without "find" the lines '
+        "from there on are returned. Use it for a long listing, log or member when dataset_read was cut "
+        "or only some lines matter."
     ),
     # The job tools (ADR-0017 D3, proposed amendment of 2026-12-20). PROPOSED BYTES, PENDING THE
     # MAINTAINER: sent only while TOOL_RESEARCH_TOOLS lists the tool.
@@ -701,6 +716,9 @@ def validated_target(
         # name was named before is the loop's check (`job_named`), against what it holds.
         target = job_target(tool, args)
         return "invalid_arguments" if target is None else (tool, target)
+    if tool == LINES_TOOL:
+        lines = lines_request(args)
+        return "invalid_arguments" if lines is None else (tool, lines)
     if tool in LIST_TOOLS:
         # One exact library and an optional member prefix, or one pattern (live_state.list_target),
         # nothing else; the bridge checks either against its own lists.
@@ -812,7 +830,7 @@ def dataset_named(target: str, held: Sequence[str]) -> bool:
     Asked only while the bridge has no list of data sets: a name the model wrote from nowhere would
     be a guess against the site's security product. The member may be the model's own choice, and of a
     pattern so may all but the first qualifier, which stands in `held` alone or begins a name there."""
-    name = target.partition("(")[0]
+    name = data_set_of(target).partition("(")[0]
     wild = "*" in name or "%" in name
     after = "" if wild else r"\.?"
     name = re.escape(name.partition(".")[0] if wild else name)
@@ -1695,8 +1713,7 @@ async def run_tool_research(
                     asked_for = replace(asked_for, args=args)
                 if guide is not None:
                     asked_for, no_library = guide.placed(
-                        asked_for, {name for _, name in asked} | {one.target for one in admitted},
-                        {obs.target for obs in observations if obs.has_content},
+                        asked_for, {*asked, *((one.tool, one.target) for one in admitted)}, observations,
                         written, [*written, *holding], dataset_named)
                 checked = validated_target(asked_for, catalogue, splunk_offers, gitlab_schemas)
                 refusal: ToolStopReason | None
@@ -1823,7 +1840,7 @@ async def run_tool_research(
                         })
                 else:
                     asked.add((one.tool, one.target))
-                    if guide is not None and guide.unsent(result):
+                    if result.code == NOT_IN_CODE_PAGE or (guide is not None and guide.unsent(result)):
                         unsent += 1
                     else:
                         calls[one.source] += 1

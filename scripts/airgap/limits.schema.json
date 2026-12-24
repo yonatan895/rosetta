@@ -299,7 +299,7 @@
           "minimum": 1048576,
           "maximum": 67108864,
           "default": 16777216,
-          "description": "Bytes of one job log that the z/OS bridge reads through to find its end."
+          "description": "Bytes of one job log that the z/OS bridge reads through to find its end, and of one data set that dataset_lines looks through."
         },
         "max_read_bytes": {
           "type": "integer",

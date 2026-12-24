@@ -998,7 +998,7 @@ they need a release whose docs Pipe carries the audit tag. The procedure, the pr
 Operator keys add one Docs-chat entry whose answers may read from the listed
 tools, within fixed bounds, showing each call. `TOOL_RESEARCH_ENABLED=true` is
 the mode switch. `TOOL_RESEARCH_TOOLS` holds one name per tool switched on,
-comma-separated; the catalogue is `dataset_read`, `member_list` and `dataset_list`, which need
+comma-separated; the catalogue is `dataset_read`, `member_list`, `dataset_list` and `dataset_lines`, which need
 `ZOS_READ_ENABLED=true` (§4.4.4) and inherit its approvals and refusals,
 `splunk_search`, `read_file` and `read_job_log`, which need their gateway
 ([deploy: tool-directed research](deploy.md#owui-tool-research)), and

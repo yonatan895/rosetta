@@ -755,8 +755,8 @@ operator said so, never through an empty list, and never beside a list of the sa
 {{- fail "zosRead.enabledTools must name at least one approved tool (ADR-0012 D7)" -}}
 {{- end -}}
 {{- range $tools -}}
-{{- if not (has . (list "dataset_read" "job_status" "jes_spool_read" "member_list" "dataset_list")) -}}
-{{- fail "zosRead.enabledTools must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7), member_list and dataset_list (ADR-0012 D2 as amended)" -}}
+{{- if not (has . (list "dataset_read" "job_status" "jes_spool_read" "member_list" "dataset_list" "dataset_lines")) -}}
+{{- fail "zosRead.enabledTools must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7), member_list, dataset_list and dataset_lines (ADR-0012 D2 as amended)" -}}
 {{- end -}}
 {{- end -}}
 {{- if and (or (has "job_status" $tools) (has "jes_spool_read" $tools)) (not $z.jesJobnamePrefixes) (not $z.jesOwnerPrefixes) (not (has "jobs" $open)) -}}
@@ -810,7 +810,7 @@ entry's own key otherwise.
 {{- define "rosetta.toolResearchEnabled" -}}
 {{- $t := .Values.toolResearch | default dict -}}
 {{- $tools := $t.tools | default list -}}
-{{- $catalogue := list "dataset_read" "manuals_search" "splunk_search" "read_file" "read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" "dataset_list" -}}
+{{- $catalogue := list "dataset_read" "manuals_search" "splunk_search" "read_file" "read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" "dataset_list" "dataset_lines" -}}
 {{- range $tools -}}
 {{- if not (has (toString .) $catalogue) -}}
 {{- fail (printf "toolResearch.tools must be a subset of %s (ADR-0017 D3); tool names are not shown. Remove the name (TOOL_RESEARCH_TOOLS in airgap.env)" (join ", " $catalogue)) -}}
@@ -822,7 +822,7 @@ entry's own key otherwise.
 {{- /* $bridged is the catalogue's z/OS names (a test pins it to the agent's table); a tool added to
      the catalogue with a bridge source adds its name there. Each guard below is the source's, so
      it holds for every one of them. */ -}}
-{{- $bridged := list "dataset_read" "member_list" "job_status" "jes_spool_read" "dataset_list" -}}
+{{- $bridged := list "dataset_read" "member_list" "job_status" "jes_spool_read" "dataset_list" "dataset_lines" -}}
 {{- $zosListed := list -}}
 {{- range $tools -}}
 {{- if has (toString .) $bridged -}}
@@ -830,7 +830,7 @@ entry's own key otherwise.
 {{- end -}}
 {{- end -}}
 {{- if and $zosListed (not (include "rosetta.zosReadEnabled" .)) -}}
-{{- fail "toolResearch.tools names dataset_read, member_list, dataset_list, job_status or jes_spool_read without zosRead.enabled=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or remove dataset_read, member_list, dataset_list, job_status and jes_spool_read from TOOL_RESEARCH_TOOLS" -}}
+{{- fail "toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without zosRead.enabled=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3). Turn z/OS reads on (ZOS_READ_ENABLED=true in airgap.env), or remove dataset_read, member_list, dataset_list, dataset_lines, job_status and jes_spool_read from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- /* The agent offers the operator's whole list when the bridge registers every z/OS tool on it,
      else nothing (D3, answer_tools.start_catalogue), and with nothing to offer it refuses every
@@ -838,7 +838,7 @@ entry's own key otherwise.
 {{- $registered := (.Values.zosRead | default dict).enabledTools | default list -}}
 {{- range $zosListed -}}
 {{- if not (has . $registered) -}}
-{{- fail "toolResearch.tools names dataset_read, member_list, dataset_list, job_status or jes_spool_read that zosRead.enabledTools does not name: the agent offers the whole list only when the bridge registers every z/OS tool on it, else no tool, and refuses every tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to zosRead.enabledTools (ZOS_READ_ENABLED_TOOLS in airgap.env), or remove it from TOOL_RESEARCH_TOOLS" -}}
+{{- fail "toolResearch.tools names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read that zosRead.enabledTools does not name: the agent offers the whole list only when the bridge registers every z/OS tool on it, else no tool, and refuses every tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to zosRead.enabledTools (ZOS_READ_ENABLED_TOOLS in airgap.env), or remove it from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- end -}}
 {{- if and $t.enabled $tools -}}

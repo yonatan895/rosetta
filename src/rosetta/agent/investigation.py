@@ -53,6 +53,7 @@ from rosetta.agent.prompt_frames import neutralize_frames
 from rosetta.agent.read_parts import source_place
 from rosetta.agent.source_result import SourceResult
 from rosetta.agent.splunk_tool import shown_target
+from rosetta.zos_lines import data_set_of
 
 OTHER: Final = "Z"
 LETTERS: Final = "ABCDEFGHIJKLMNOPQRSTUVWXY"
@@ -105,10 +106,10 @@ def one_line(text: str, limit: int = SHORT_CHARS) -> str:
 
 def name_before(tool: str, target: str) -> str:
     """A read's name as it may be shown before its result, by the rule of the answer's ledger: a z/OS
-    target, a search without its parameter values, and "" for every other source, whose target is the
+    target without the texts looked for in it, a search without its parameter values, and "" for every other source, whose target is the
     model's own text until the source has answered."""
     source = SOURCE_TOOLS.get(tool)
-    return target if source == "zos" else shown_target(target) if source == "splunk" else ""
+    return data_set_of(target) if source == "zos" else shown_target(target) if source == "splunk" else ""
 
 
 def name_after(observation: SourceResult) -> str:

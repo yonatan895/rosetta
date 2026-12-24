@@ -940,9 +940,10 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
 # name, prefix and tool rules are repeated here (pinned in tests/test_map_values.py).
 # Diagnostics name keys, never roles, dataset names, addresses or paths.
 ZOS_APPROVED_TOOLS = ("dataset_read", "job_status", "jes_spool_read")
-# The two lists (ADR-0012 D2 as amended): admitted beside the pilot subset. The member listing needs the
-# library list; a data set list shows only names either list permits, and the bridge starts with neither empty.
-ZOS_LISTING_TOOLS = ("member_list", "dataset_list")
+# The two lists and the search inside a data set (ADR-0012 D2 as amended): admitted beside the pilot subset. The
+# member listing needs the library list; a data set list shows only names either list permits, and the bridge
+# starts with neither empty; the search reads what dataset_read may read.
+ZOS_LISTING_TOOLS = ("member_list", "dataset_list", "dataset_lines")
 ZOS_DEFAULT_TOOLS = ("dataset_read",)
 ZOS_JES_TOOLS = ("job_status", "jes_spool_read")
 ZOS_TRANSPORT_MODES = ("ftps", "plain")
@@ -1137,8 +1138,8 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         "ZOS_READ_DATASET_ALLOWLIST", values.get("ZOS_READ_DATASET_ALLOWLIST", ""))
     libraries = zos_library_allowlist("ZOS_READ_LIBRARY_ALLOWLIST", values.get("ZOS_READ_LIBRARY_ALLOWLIST", ""))
     tools_message = ("ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read "
-                     "(ADR-0012 D7), member_list and dataset_list (ADR-0012 D2 as amended); uss_read and any "
-                     "other tool stay unapproved")
+                     "(ADR-0012 D7), member_list, dataset_list and dataset_lines (ADR-0012 D2 as amended); uss_read "
+                     "and any other tool stay unapproved")
     tools = zos_bridge_tools(values)
     if not tools or any(tool not in (*ZOS_APPROVED_TOOLS, *ZOS_LISTING_TOOLS) for tool in tools):
         raise ValueError(tools_message)
@@ -1331,7 +1332,7 @@ def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
 TOOL_RESEARCH_TOOL_SOURCES = {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
                               "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
                               "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk",
-                              "dataset_list": "zos"}
+                              "dataset_list": "zos", "dataset_lines": "zos"}
 TOOL_RESEARCH_TOOLS = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools with scenarios in the site qualification command (ADR-0017 D8, D10): a copy of
 # config.TOOL_RESEARCH_QUALIFIED_TOOLS, for the same reason (a test pins the two equal).
@@ -1857,10 +1858,10 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     sources = {TOOL_RESEARCH_TOOL_SOURCES[tool] for tool in tools}
     if "zos" in sources and not parse_strict_bool(
             "ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
-        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, job_status or jes_spool_read without "
+        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read without "
                          "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
                          "ADR-0012 D3). Set ZOS_READ_ENABLED=true, or remove dataset_read, member_list, "
-                         "dataset_list, job_status and jes_spool_read from TOOL_RESEARCH_TOOLS")
+                         "dataset_list, dataset_lines, job_status and jes_spool_read from TOOL_RESEARCH_TOOLS")
     # The agent offers the whole list only when the bridge registers every z/OS tool on it, else
     # nothing (ADR-0017 D3, answer_tools.start_catalogue): both lists are known here, so a list
     # the bridge's would leave empty is refused instead of deployed as a mode that refuses
@@ -1868,7 +1869,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     registered = zos_bridge_tools(values)
     unregistered = {tool for tool in tools if TOOL_RESEARCH_TOOL_SOURCES[tool] == "zos" and tool not in registered}
     if unregistered:
-        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, job_status or jes_spool_read that "
+        raise ValueError("TOOL_RESEARCH_TOOLS names dataset_read, member_list, dataset_list, dataset_lines, job_status or jes_spool_read that "
                          "ZOS_READ_ENABLED_TOOLS does not name (dataset_read when unset): the agent offers the whole list only when the bridge "
                          "registers every z/OS tool on it, else no tool, and refuses every tool-research turn "
                          "(ADR-0017 D3); tool names are not shown. Add the tool to ZOS_READ_ENABLED_TOOLS, or "

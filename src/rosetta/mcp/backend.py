@@ -25,7 +25,7 @@ SUPPORTED_ZOS_BACKENDS: Final[tuple[str, ...]] = ("ftp",)
 # Why a list was not read to its end, and every word a cut list can state: its reader (the agent's
 # `source_result`) knows each, and one word more fails there first (tests/test_cross_process_contracts.py).
 type StopWord = Literal["line_cap", "time_cap"]
-type CutWord = Literal["line_cap", "time_cap", "byte_cap"]
+type CutWord = Literal["line_cap", "time_cap", "byte_cap", "row_cap", "not_judged"]
 ListingForm = Literal["statistics", "load", "names", "unrecognized", "empty"]
 Location = Literal["online", "not_online", "unknown"]
 
@@ -173,6 +173,10 @@ class SpoolReadResult:
     complete: bool
 
 
+# How a streamed data set ended: sent to its end, stopped by the receiver, or past its deadline.
+type StreamEnd = Literal["complete", "stopped", "deadline"]
+
+
 class DirectoryBackend(Protocol):
     """Read-only directory reads of the one z/OS system behind the bridge. Names arrive
     validated and canonical (upper case, no quotes); the prefix is None or 1 to 8 member
@@ -194,7 +198,7 @@ class ZosBackend(Protocol):
     """Typed, strictly read-only z/OS backend protocol behind the shared bridge policy layer.
 
     Covers every closed-allowlist read operation (``dataset_read``, ``job_status``,
-    ``jes_spool_read``, ``member_list``, ``dataset_list``, ``describe_dataset``, plus the unapproved
+    ``jes_spool_read``, ``member_list``, ``dataset_list``, ``dataset_lines``, ``describe_dataset``, plus the unapproved
     ``uss_read`` seam). Names and identifiers arrive validated and canonicalized.
     Implementations raise only ``ZosBackendError`` subclasses.
     """
@@ -232,6 +236,20 @@ class ZosBackend(Protocol):
         timeout_s: float = 15.0,
         clock: Callable[[], float] = time.monotonic,
     ) -> SpoolReadResult: ...
+
+    def stream_dataset(
+        self,
+        dataset: str,
+        member: str | None,
+        on_chunk: Callable[[bytes], bool],
+        *,
+        deadline: float,
+        timeout_s: float = 15.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> StreamEnd:
+        """Send a data set's text from its start into ``on_chunk`` until it ends, ``on_chunk`` returns
+        False or ``deadline`` passes. After the last two the session is over."""
+        ...
 
     def close(self) -> None:
         """End the session. When it returns, the transport's connection is closed, whatever the

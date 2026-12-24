@@ -59,6 +59,8 @@
   **Amendment PROPOSED 2026-12-24, not accepted:** a search for data set names by a pattern whose
   first qualifier is written out; see "Amendment (proposed 2026-12-24)" at the end. D1, D2, D7
   and G1 stand as written until the maintainer accepts it.
+  **Amendment PROPOSED 2026-12-24, not accepted:** a search inside one long data set; see "Amendment (proposed
+  2026-12-24): the lines of a long data set" at the end. D1, D2 and D7 stand as written until the maintainer accepts it.
   *Wording only, 2026-12-11, no decision changed:* where this record
   describes what the site does, it names the site's security product
   generically (RACF, ACF2 or Top Secret); RACF names (`JESSPOOL`, `JESJOBS`,
@@ -110,6 +112,7 @@
   - **Spool read by DD name (proposed 2026-12-20):** `jes_spool_read` takes `ddname` (`JESMSGLG` or `JESYSMSG`) in place of `spool_id`; same scope (ADR-0017's job tools).
   - **Library member listing & dataset attributes (proposed 2026-12-12):** `member_list` fifth operation (off unless named in `ZOS_READ_ENABLED_TOOLS`) and `ZOS_READ_DATASET_ATTRIBUTES` (`MCP_DATASET_ATTRIBUTES`, default `false`).
   - **Data set names by a pattern (proposed 2026-12-24, built):** `dataset_list`, sixth operation, off unless named in `ZOS_READ_ENABLED_TOOLS`; the first qualifier is written out ([amendment](#amendment-proposed-2026-12-24-data-set-names-by-a-pattern)).
+  - **Lines of a long data set (proposed 2026-12-24, built):** `dataset_lines`, off unless named in `ZOS_READ_ENABLED_TOOLS` ([amendment](#amendment-proposed-2026-12-24-the-lines-of-a-long-data-set)).
 
 ## Decision
 
@@ -1004,3 +1007,53 @@ above with no open point remaining. The maintainer accepted this record on
   of first qualifiers; nothing here prevents one.
 - **Owners:** `src/rosetta/zos_names.py` (pattern), `mcp/ftp_backend.py` (`list_datasets`), `mcp/directory.py` (rows),
   `mcp/bridge.py` (policy, rendering, codes); [deploy](../deploy.md#dataset-list) (procedure).
+
+## Amendment (proposed 2026-12-24): the lines of a long data set
+
+- **Status:** PROPOSED. Not accepted; the maintainer accepts or rejects it at the pull request. D1, D2 and D7 stand as
+  written until then. What is built is off: `dataset_lines` is registered only when `ZOS_READ_ENABLED_TOOLS` names it, and the
+  tool-research stage offers it only while `TOOL_RESEARCH_TOOLS` lists it
+  ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-2026-12-24-the-lines-of-a-long-data-set-in-the-zos-catalogue)).
+  With neither, the other operations send the same FTP commands and every prompt is byte for byte as before.
+- **Context.** A read returns the start of a data set, 256 KiB by default. A disassembly listing, a SYSLOG kept in a data
+  set or a large member holds what is asked for further down, and no second read could reach it.
+- **Decision (proposed).**
+  1. **`dataset_lines`, one more bridge operation.** One exact data set or member, with 1 to 3 plain texts, a first line, or both.
+     The result is each line that holds a text, with its number and 3 lines before and after, or the lines from the first line on.
+     Upper and lower case count as the same. No character is a wildcard and there is no regular expression: the time to look
+     must not depend on what a model writes. A letter with a mark is found composed or not; a blank also finds a tab or a no-break
+     blank, and at the end of a line nothing, since z/OS sends no blanks there.
+  2. **No more rights than a read.** The checks are `dataset_read`'s own, in the same order: the lists or the security product, the
+     refused-name limits, the entry where a read looks at it. A data set that a read would not recall is not recalled.
+  3. **From the start, streamed and discarded.** The FTP guide documents no way to begin a text transfer of a data set at a record: a
+     restart in stream mode is an extension for binary transfers. So each search reads from line 1 and keeps only what it shows.
+  4. **Bounds.** `zos.max_log_scan_bytes` (16 MiB), the bridge's reading share of the call's time (8 s of 15), 200 lines and
+     `zos.max_read_bytes` of result, 512 KiB for one line. These are the bounds of a job log read, which reads as much, and no new key.
+  5. **What was not looked at is never "not found".** Every result gives the lines looked through and whether the end was reached. "No line
+     of the data set holds what was looked for" is said only after a search from line 1 to the end; any other result is `truncated`.
+     Where the search cannot judge whether a line holds the text, no absence is claimed either, and the result is `truncated` with the cap
+     `not_judged` and the reason: lines with characters outside the bridge's code page; right-to-left text that was not found, which may be
+     stored in reverse order; and a text that was not found with one of the characters that code pages 037, 1047, 500 and 273 hold in each
+     other's places: `the characters ! | ¢ [ ] ^ and ¬ may arrive from z/OS as other ones`.
+     A text with a character that the bridge's code page does not hold is refused before any session (`not_in_code_page`).
+  6. **Stopping closes the session.** The guide does not describe what the server does with `ABOR` during a transfer, so the bridge closes both
+     connections. That costs no further logon, because every call opens its own session, and the slot is free at once.
+  7. **Screening holds for a line out of its context.** The lines before a match are screened with it, and a private key is followed
+     through all that was discarded. Matches are counted on the screened text, so a search does not tell whether a guess at a hidden value is right.
+- **What a search costs z/OS.** One logon and one read of the data set from its start, up to the bound: as a job log read. A second
+  search of the same data set reads it again; nothing is kept.
+- **Sentences this amendment changes** (old, then new):
+
+  | Where | Today | Proposed |
+  |---|---|---|
+  | D1, as the amendment before this one words it | "the member listing `member_list` and the data set list `dataset_list` (D2)" | "the member listing `member_list`, the data set list `dataset_list` and the search inside a data set `dataset_lines` (D2)" |
+  | D2, `dataset_read` | a longer data set is cut at the byte cap | unchanged for a read; `dataset_lines` reaches the lines after it |
+  | D7, as the amendment before this one words it | "a subset of the closed four, `member_list` and `dataset_list`" | "a subset of the closed four, `member_list`, `dataset_list` and `dataset_lines`" |
+
+- **Site inputs that the first use confirms:** how many bytes arrive in 8 seconds on the site's line; what the FTP server logs for a
+  transfer that the client closed; that line numbers agree with ISPF for a data set with carriage control.
+- **Rejected:** *a larger read* (it fills the model's window with lines nobody asked for); *a regular expression* (its time is not
+  bounded by its length); *`REST`* (item 3); *a batch job that searches* (this bridge submits nothing); *keeping the
+  data set in the bridge between searches* (it would hold screened content beyond the call and could show an old state).
+- **Owners:** `src/rosetta/zos_lines.py` (arguments), `mcp/dataset_lines.py` (search, texts), `mcp/ftp_backend.py`
+  (`stream_dataset`), `mcp/bridge.py` (policy); [deploy](../deploy.md#dataset-lines) (procedure).

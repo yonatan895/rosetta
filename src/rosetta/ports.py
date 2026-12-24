@@ -426,7 +426,7 @@ class ZoweMCP(Protocol):
     Tool results are untrusted; the call site screens them."""
 
     def call_tool(
-        self, name: str, arguments: dict[str, str], timeout_s: float | None = None,
+        self, name: str, arguments: dict[str, Any], timeout_s: float | None = None,
         *, caller: str | None = None,
     ) -> dict: ...
 

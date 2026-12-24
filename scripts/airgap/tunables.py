@@ -239,7 +239,7 @@ def shown(value: Value) -> str:
 # The tools of tool research with scenarios in the site qualification command (ADR-0017 D8, D10):
 # model_config.py's copy of config.TOOL_RESEARCH_QUALIFIED_TOOLS (a test pins the two equal).
 QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log",
-                   "member_list", "job_status", "jes_spool_read", "splunk_explore", "dataset_list")
+                   "member_list", "job_status", "jes_spool_read", "splunk_explore", "dataset_list", "dataset_lines")
 _AGENT = ("agent",)
 _INGEST = ("ingest",)
 # The birth rule of the retrieval and rerank tuning keys: they exist to be measured.

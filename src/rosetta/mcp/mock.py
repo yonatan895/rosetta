@@ -28,6 +28,7 @@ from rosetta.mcp.backend import (
     MemberListing,
     SourceNotFound,
     SpoolReadResult,
+    StreamEnd,
 )
 from rosetta.mcp.bridge import FTPConfig
 from rosetta.mcp.directory import parse_dataset_listing
@@ -461,6 +462,30 @@ class MockZosBackend:
             if not on_chunk(raw[pos : pos + self._chunk_size]):
                 return SpoolReadResult(complete=False)
         return SpoolReadResult(complete=True)
+
+    def stream_dataset(
+        self,
+        dataset: str,
+        member: str | None,
+        on_chunk: Callable[[bytes], bool],
+        *,
+        deadline: float,
+        timeout_s: float = 15.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> StreamEnd:
+        del timeout_s
+        self.calls.append(("stream_dataset", dataset, member))
+        self._maybe_raise("stream_dataset")
+        key = f"{dataset}({member})" if member else dataset
+        if key not in self._datasets:
+            raise SourceNotFound("no such data set or member")
+        raw = self._to_bytes(self._datasets[key])
+        for pos in range(0, len(raw), self._chunk_size):
+            if clock() >= deadline:
+                return "deadline"
+            if not on_chunk(raw[pos : pos + self._chunk_size]):
+                return "stopped"
+        return "complete"
 
     def close(self) -> None:
         self.calls.append(("close",))
