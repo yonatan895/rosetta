@@ -251,13 +251,23 @@ bool_flag() {
 }
 
 # Retired keys refuse with a fixed migration message (model_config.RETIRED_KEYS)
-# before any change. Values are never printed. The same call refuses a site tunable given
+# before any change, and so does a misspelt key (refuse_unknown_keys). Values are never printed.
+# Every script that changes or proves something calls this first. The same call refuses a site tunable given
 # as KEY=value on the task command line, which the Task bridge would drop without a word:
 # the runner wrapper exports the names it saw (RUN_TASK_VARIABLE_NAMES), never a value.
 refuse_retired_keys() {
     command -v python3 >/dev/null 2>&1 || die "python3 is required for the retired-key check"
     export REGISTRY_INTERNAL OPENSHIFT_NAMESPACE VLLM_BASE_URL JAEGER_ENABLED JAEGER_QUERY_URL AGENT_ROUTE UI_ENABLED INGEST_ALIAS_PUBLISH CHAT_CONDENSE_ENABLED QDRANT_TAG QDRANT_STORAGE_SIZE NAME_SWEEP_MAX_PAGES QUERY_HEBREW_VARIANT_MAX_TERMS ANSWER_CUT_OFF_LINE_ENABLED ZOS_READ_APPROVED_ROLES SPLUNK_GATEWAY_APPROVED_ROLES GITLAB_GATEWAY_APPROVED_ROLES TEAM_TOOLS_GROUP_ID OTEL_EXPORTER_OTLP_ENDPOINT
     python3 -I -B scripts/airgap/model_config.py --retired-keys || exit 1
+    refuse_unknown_keys >/dev/null # the notices are for validate and deploy, which call it again
+}
+
+# A misspelt key would silently keep its default. A name in the operator file that is close to a key
+# and that nothing can use refuses; any other unknown name is a notice
+# (docs/deploy.md#unknown-keys). Names only.
+refuse_unknown_keys() {
+    [ -f "${_AIRGAP_ENV_FILE:-}" ] || return 0
+    python3 -I -B scripts/airgap/env_file.py --unknown "$_AIRGAP_ENV_FILE" "$_OPERATOR_ENV_KEYS" "$_RETIRED_ENV_KEYS" || exit 1
 }
 
 enforce_product_rules() {

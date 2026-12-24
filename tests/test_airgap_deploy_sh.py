@@ -5012,8 +5012,10 @@ def test_a_misspelt_zos_key_refuses_the_deploy(tree, source):
     else:
         r = _zos_deploy(tree, ZOS_READ_DRYRUN="true")
     assert r.returncode != 0
-    assert ("E_ZOS_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN?): z/OS read keys "
-            "must be exact") in r.stderr
+    # The file is checked for every key first; the environment only for the z/OS ones.
+    assert {"file": "E_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN",
+            "environment": "E_ZOS_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN?): z/OS read keys "
+                           "must be exact"}[source] in r.stderr
     assert "upgrade" not in _helm_log(tree)
 
 

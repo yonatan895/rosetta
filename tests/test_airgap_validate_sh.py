@@ -2862,12 +2862,12 @@ def test_validate_says_the_platform_scrape_is_off_with_reads_and_metrics(tree):
 
 
 def test_validate_refuses_a_misspelt_zos_key_in_airgap_env(tree):
-    """The env-file form: the config check only warns, the z/OS check refuses."""
+    """The env-file form: the check of every key refuses it before the z/OS one."""
     env_file = tree / "airgap.env"
     env_file.write_text("ZOS_READ_DRYRUN=true\n")
     r = _zos_validate(tree, AIRGAP_ENV=str(env_file))
     assert r.returncode != 0
-    assert "E_ZOS_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN?)" in r.stderr
+    assert "E_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN" in r.stderr
 
 
 def test_validate_accepts_zos_reads_without_open_webui_only_as_a_dry_run(tree):

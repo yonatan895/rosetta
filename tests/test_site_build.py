@@ -25,6 +25,7 @@ SOURCES = (
     "docs/adr",
     "docs/release-notes.md",
     "scripts/airgap/operator_keys.py",
+    "scripts/airgap/env_file.py",
     *MODEL_CONFIG_FILES[:-1],  # the last is in src/rosetta
     "src/rosetta",
     "docs/agent.md",

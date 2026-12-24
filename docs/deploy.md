@@ -584,11 +584,12 @@ use this: an `airgap.env` in the workspace works as before.
     `airgap:validate` runs `config check` as a non-fatal warning first; run
     `airgap:config -- check` explicitly before `airgap:validate` when editing
     `airgap.env`.
-  - <a id="unknown-keys"></a>**A misspelt key stops validate and deploy** (`E_UNKNOWN_KEY`), before any
+  - <a id="unknown-keys"></a>**A misspelt key stops every command that changes or proves something** (`E_UNKNOWN_KEY`: ingest,
+    generations, load, prove, smoke and the rest, as validate and deploy), before any
     change: the line would leave its key at the default without a word. The message has the name and the
     nearest known keys, never the value. It stops only where both hold: the name is close to a known key,
     and nothing can use it. So every other
-    unknown name is a notice, and the deploy goes on: a name like no key, one without a value or not in capitals,
+    unknown name is a notice of validate and deploy, and the command goes on: a name like no key, one without a value or not in capitals,
     one that has a key's whole name in it (`NAMESPACE_OLD`, a value put aside), one that the file exports, and one that these
     scripts use (`ROUTE_DESTINATION_CA_FILE`). Variables that skopeo, helm, kubectl, Python, proxies and TLS libraries read
     (`CONTAINERS_REGISTRIES_CONF`, `KUBECONFIG`, `HTTPS_PROXY`) get no notice either.
@@ -6077,7 +6078,8 @@ addresses and paths are never shown):
   a letter or digit); checked reads on or off, and the message never shows the
   name.
 - A `ZOS_*` name in `airgap.env` or the environment that is not one of the
-  keys in `airgap.env.example` (`E_ZOS_UNKNOWN_KEY`, validate and deploy):
+  keys in `airgap.env.example` (`E_ZOS_UNKNOWN_KEY`, validate and deploy; in the file a close name is refused as
+  [any misspelt key](#unknown-keys) first):
   a misspelt `ZOS_READ_DRY_RUN` must not leave a planned dry run live.
 - D5: `ZOS_FTP_TRANSPORT_MODE` unset or other than `ftps`/`plain`, so there is
   no default and no fallback. `plain` without `ZOS_FTP_PLAIN_ACCEPTED=true`

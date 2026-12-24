@@ -657,6 +657,42 @@ def test_validate_refuses_an_unknown_key_and_only_reports_one_that_may_stand(tmp
     assert "typo-value" not in combined
 
 
+# Every other *.sh of the folder has to refuse a misspelt key, a new one too.
+_NO_UNKNOWN_KEY_CHECK = {
+    **dict.fromkeys(("common.sh", "preflight.sh", "compare.sh", "change_lock.sh", "image_identity.sh", "one_shot_job.sh"),
+                    "sourced by the others"),
+    "bootstrap.sh": "reads no settings file: there is no checkout yet",
+    "config.sh": "only reads: `check` reports the key among all its findings, `show` lists what counts",
+    "auto_deploy.sh": "stops at its marks first; its settings are in git, where no unknown name passes, and apply.sh does the work",
+}
+
+
+def test_every_script_refuses_a_misspelt_key_before_it_calls_anything(tmp_path):
+    names = {path.name for path in (REPO / "scripts/airgap").glob("*.sh")}
+    assert set(_NO_UNKNOWN_KEY_CHECK) < names
+    make_bin_tree(tmp_path, sorted(names))
+    shutil.copy(REPO / "charts/qdrant-openshift.values.yaml", tmp_path / "charts")
+    for tool in ("kubectl", "oc", "helm", "skopeo"):
+        write_stub(tmp_path / "bin" / tool, '#!/bin/sh\necho "$0 $*" >> "$CALLS"\nexit 1\n')
+    env_file, calls = tmp_path / "typo.env", tmp_path / "calls"
+    env_file.write_text("NAMESPACE=ns\nINGEST_HOLD_BEFORE_SWICH=canary\n", encoding="utf-8")
+    refusal = ("FAIL: E_UNKNOWN_KEY: unknown key INGEST_HOLD_BEFORE_SWICH (did you mean INGEST_HOLD_BEFORE_SWITCH?). It is "
+               "used nowhere in this file, so the setting would have no effect. Correct it or take it out.\n")
+    env = {"PATH": system_path(tmp_path / "bin"), "AIRGAP_ENV": str(env_file), "CALLS": str(calls)}
+    got = {}
+    for name in sorted(names - set(_NO_UNKNOWN_KEY_CHECK)):
+        # generations.sh reads its command first; the others take none.
+        args = ("list",) if name == "generations.sh" else ()
+        done = subprocess.run(["sh", str(tmp_path / "scripts/airgap" / name), *args], env=env, cwd=tmp_path,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+        got[name] = (done.returncode, done.stdout, done.stderr)
+    want = dict.fromkeys(got, (1, "", refusal))
+    want["prove.sh"] = (1, "", refusal + "NOT PROVED: stopped at the inputs (before any check)\n")
+    want["drift.sh"] = (2, "", refusal + "NOT COMPARED: stopped at the inputs\n")
+    assert got == want
+    assert not calls.exists()
+
+
 def test_validate_clean_env_emits_no_config_check_warning(tmp_path):
     _validate_tree(tmp_path)
     env_file = tmp_path / "clean.env"

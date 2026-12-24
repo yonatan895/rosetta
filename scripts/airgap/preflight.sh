@@ -18,14 +18,6 @@ s.loader.exec_module(m)
 print(m.extraction_rules_version())' src/rosetta/ingest/rules_version.py
 }
 
-# A misspelt key would silently keep its default. A name in the operator file that is close to a key
-# and that nothing can use refuses; any other unknown name is a notice
-# (docs/deploy.md#unknown-keys). Names only.
-refuse_unknown_keys() {
-    [ -f "${_AIRGAP_ENV_FILE:-}" ] || return 0
-    python3 -I -B scripts/airgap/config_tool.py unknown-keys --env-file "$_AIRGAP_ENV_FILE" || exit 1
-}
-
 require_qdrant_values_file() {
     [ -f charts/qdrant-openshift.values.yaml ] && [ -r charts/qdrant-openshift.values.yaml ] ||
         die "required Qdrant values file is missing or unreadable: charts/qdrant-openshift.values.yaml"

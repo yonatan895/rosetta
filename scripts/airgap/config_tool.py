@@ -8,7 +8,6 @@ contents; `check` emits fixed messages naming keys and rules, never operator or 
 from __future__ import annotations
 
 import argparse
-import difflib
 import hashlib
 import os
 import re
@@ -69,45 +68,9 @@ def scan_env_file(path: Path) -> dict[str, bool]:
     return found
 
 
-# Variables that the tools of these scripts read themselves (skopeo, helm, kubectl, oc, Python, curl).
-_TOOL_VARIABLES = re.compile(
-    r"(?:KUBE|PYTHON|OPENSSL)\w*|(?:HELM|OC|DOCKER|CONTAINERS?|BUILDAH|XDG|GIT|PIP|LC|SSL|CURL)_\w+|"
-    r"STORAGE_(?:DRIVER|OPTS)|REGISTRY_AUTH_FILE|REGISTRIES_CONFIG_PATH|REQUESTS_CA_BUNDLE|NODE_EXTRA_CA_CERTS|"
-    r"SSLKEYLOGFILE|GNUPGHOME|LD_LIBRARY_PATH|PATH|HOME|USER|SHELL|TMPDIR|LANG|TERM|TZ|EDITOR|"
-    r"(?:HTTPS?|NO|ALL|FTP)_PROXY|(?:https?|no|all|ftp)_proxy")
-# Names of the first operator files that no later release had, as keys or as retired keys.
-_FORMER_NAMES = frozenset((
-    "AGENT_IMAGE", "BUNDLE_DIR", "IMAGE_ARCHIVE", "INGEST_IMAGE", "LLM_ESTIMATOR_MARGIN_RATIO", "QDRANT_COLLECTION",
-    "QDRANT_URL", "SPLUNK_HEC_URL", "SPLUNK_TOKEN_SECRET"))
-
-
 def unknown_keys(path: Path) -> tuple[dict[str, str], dict[str, str]]:
-    """Names this release has no key for, each with its message: (those that stop a deploy, those that
-    get a notice). It stops only for a name that is close to a known key and that nothing can use:
-    a file that works is never refused for a variable of its own. Never a value."""
-    here = Path(__file__).resolve().parent
-    known = sorted(operator_keys.OPERATOR_KEYS_BY_NAME)
-    named = {*known, *operator_keys.retired_key_names(), *settings_file.GATEWAY_KEYS,
-             *operator_keys.PROCESS_ENV_ONLY_KEYS, *operator_keys.ci_only_example_keys(here.parents[1])}
-    settings = settings_file.read(path)[0] if path.is_file() else []
-    exported = {setting.name for setting in settings if setting.exported}
-    scripts = "\n".join(script.read_text(encoding="utf-8", errors="replace")
-                        for script in sorted((*here.glob("*.sh"), *here.glob("*.py"))))
-    unknown: dict[str, str] = {}
-    noticed: dict[str, str] = {}
-    for name, non_empty in sorted(scan_env_file(path).items()):
-        if name in named or _TOOL_VARIABLES.fullmatch(name):
-            continue
-        used = name in exported or re.search(rf"(?<!\w){name}(?!\w)", scripts)
-        # A key's whole name with something before or after it (NAMESPACE_OLD) is a value put aside.
-        kept = name in _FORMER_NAMES or any(re.search(rf"(?<![A-Z]){key}(?![A-Z])", name) for key in known)
-        near = difflib.get_close_matches(name, known, n=2, cutoff=0.8)
-        if near and non_empty and name == name.upper() and not used and not kept:
-            unknown[name] = (f"unknown key {name} (did you mean {' or '.join(near)}?). It is used nowhere in this file, "
-                             "so the setting would have no effect. Correct it or take it out.")
-        else:
-            noticed[name] = f"{name} is no key of this release; ignored unless something else reads it."
-    return unknown, noticed
+    """env_file.unknown_keys with this release's keys, which common.sh gives it from its own two lists."""
+    return settings_file.unknown_keys(path, [*operator_keys.OPERATOR_KEYS_BY_NAME], [*operator_keys.retired_key_names()])
 
 
 # Keys with a path that no deploy reads: they are for pack.sh, bootstrap.sh, the task runner and ingest.sh.
@@ -287,8 +250,8 @@ def check_config(
 
     retired_names = set(operator_keys.retired_key_names())
     forbidden_names = set(settings_file.GATEWAY_KEYS)
-    process_only_names = set(operator_keys.PROCESS_ENV_ONLY_KEYS)
-    ci_only_names = set(operator_keys.ci_only_example_keys(Path(__file__).resolve().parents[2]))
+    process_only_names = set(settings_file.PROCESS_ENV_ONLY_KEYS)
+    ci_only_names = set(settings_file.ci_only_example_keys(Path(__file__).resolve().parents[2]))
 
     # 1. Inspect raw env file for unknown keys, forbidden keys, process-env-only keys
     if env_file is not None and env_file.is_file():
@@ -644,9 +607,6 @@ def main(argv: list[str] | None = None) -> int:
         help="Emit findings as WARNING lines and exit 0 (used by validate.sh).",
     )
 
-    p_unknown = sub.add_parser("unknown-keys", help="Refuse names in airgap.env that this release does not know.")
-    p_unknown.add_argument("--env-file", required=True, help="Selected airgap.env path.")
-
     p_files = sub.add_parser("named-files", help="Print one hash of the files that the settings name.")
     p_files.add_argument("--env-file", required=True, help="Selected airgap.env path.")
 
@@ -683,17 +643,9 @@ def main(argv: list[str] | None = None) -> int:
         print(" ".join(unmerged_files(Path(args.env_file).parent, os.environ)))
         return 0
 
-    if args.command == "unknown-keys":
-        unknown, noticed = unknown_keys(Path(args.env_file))
-        for msg in noticed.values():
-            print(f"    Notice: {msg}")
-        for msg in unknown.values():
-            print(f"FAIL: E_UNKNOWN_KEY: {msg}", file=sys.stderr)
-        return 1 if unknown else 0
-
     errors, warnings = check_config(os.environ, env_file=env_file)
     if args.warn_only:
-        # validate.sh reports these once, by `unknown-keys`.
+        # validate.sh reports these once, by refuse_unknown_keys (common.sh).
         own = {msg for found in (unknown_keys(env_file) if env_file else ()) for msg in found.values()}
         errors, warnings = ([msg for msg in found if msg not in own] for found in (errors, warnings))
         for msg in errors:
