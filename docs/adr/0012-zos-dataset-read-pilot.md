@@ -1084,7 +1084,8 @@ above with no open point remaining. The maintainer accepted this record on
      conflict; a hint of the site changes what the model is told and refuses no call.** An entry takes no list of names, and the lists stay for sites with the single keys.
      Ours remain: which user groups may use a connector, one process for each password, the stop after a refused logon, and the form of names, sizes, times and counts.
   3. **One entry may name several systems** when they share a catalog and security database. A system stands in one entry. With a site map, its names are the only list of systems.
-  4. **The connector only reads.** That is the bridge's code (D1, G3) and no setting. An entry with `jobs` is refused.
+  4. **The connector's tools only read.** That is the bridge's code (D1, G3) and no setting. An entry with `jobs` gets a second route beside them, which the
+     tools cannot reach; its user then needs more than read ([ADR-0027](0027-jobs-on-a-test-system.md)).
   5. **Every name carries its system** from the check of a request to the audit line, in one string (`SYSA:SYS1.PARMLIB(IEASYS00)`). A result
      holds for that system; "not found" is said of that system only.
   6. **The call names its system, and the connector checks it.** A call for a system that it does not speak for is refused before any logon.

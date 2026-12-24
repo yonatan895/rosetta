@@ -253,7 +253,7 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   (streaming only, one model call, no retrieval). `temporary_chat` is an optional boolean on the same
   two routes: `true` keeps the turn out of the feedback store ([temporary chats](#temporary-chats)) and
   changes nothing else; `false` and `null` are as absent. `left_out` is an optional object on the same two
-  routes, `{said: [text], complete: boolean}`: what can name a z/OS system in older user messages that the caller did not send
+  routes, `{said: [text], complete: boolean}`: the user's older messages that the caller did not send, for the choice of the z/OS system alone
   ([several z/OS systems](#several-zos-systems)); at any other site it has no effect. `/v1/answer` declares no such field and
   ignores it, as it ignores any field it does not declare. The response is
   `ChatCompletionsResponse{id: "chatcmpl-<request_id>", created, model,
@@ -829,7 +829,8 @@ Live readings are never in it. An excerpt here is what the search found, not a s
   delays it, a leg in a worker thread does not.
   (2) **Progress:** frames with empty `choices` and
   one `progress` object `{"step", "kind", "state"}` from closed vocabularies
-  (`sse.PROGRESS_KINDS`: `search`, `planning`, `answering`, `read`, `compacting`;
+  (`sse.PROGRESS_KINDS`: `search`, `planning`, `answering`, `read`, `compacting`,
+  and `job`, an order on a [z/OS test system](#zos-jobs);
   `sse.PROGRESS_STATES`: `started`, `done`). Each step emits a frame when
   it starts and, unless it ends the turn, a frame when it ends, with one
   `step` number on both frames; numbers count the steps of one stream from
@@ -4233,7 +4234,7 @@ only; the PR lints and types this file directly.
 | Answer level | `pipes()` returns the three `ENTRIES`, in this order, whatever is switched on and however many models are served: `quick` "Rosetta – Low", `standard` "Rosetta – Medium" and `thorough` "Rosetta – High". The ids are those of the earlier depth entries, because chats and grants store them. Open WebUI v0.13.4 shows each as the model `mainframe_rag_docs.<id>` under the entry's name and passes that id as `body["model"]`; it shows a description only from the model's own row in its database, and a name in that row wins over the entry's. An admin writes both by hand ([deploy](deploy.md#owui-model-rows)): the installer's API key may not touch a row. Each entry sends its level and nothing else of it: the agent holds what a level means. Medium is the default (chart `DEFAULT_MODELS`). An id that is not listed any more: `research` is High and every other one Medium. v0.13.4 refuses an unlisted id before the Pipe, and its browser page moves such a chat to the user's default or `DEFAULT_MODELS` when it is opened, so the rule is a second line of defence ([upgrade](deploy.md#owui-answer-levels)). No per-level timeout exists: every level shares `TIMEOUT_S` and the agent's deadlines ([§6a](#6a-request-admission-total-deadline-and-embed-input-bound)). Names and descriptions are pending maintainer approval |
 | Follow-up searches (ADR-0013 D5) | No entry and no field: with `RESEARCH_MODE_ENABLED` the agent uses research mode at High. When the final frame's `research_searches` is 2 to 7 the final status adds "Searched the documentation N times"; no follow-up query text is ever shown (D8 pt 7) |
 | Live tools (ADR-0017 D10) | No entry and no field: the agent decides ([levels](#answer-levels)). While the Open WebUI pod has `RAG_TOOL_RESEARCH=true` (exactly `true`; the chart sets it from `toolResearch` together with the agent's switch, only when a tool is listed) every call carries the mode's secret and the audit tag in the z/OS read's header pair: `X-Zos-Pipe-Secret` holds the value of `RAG_TOOL_RESEARCH_ENTRY_SECRET` (a reference to the operator Secret the agent also reads, data key `pipe-secret`, under the read secret's shape rule), in the read secret's place and never beside it. There is no valve for it and no state. The tag is the z/OS audit tag below whenever that switch is on, so a user has one tag on every audit line; with it off the same construction is keyed with `RAG_TOOL_RESEARCH_AUDIT_KEY` (its own Secret reference, rendered only while z/OS reads are off; at least 32 bytes). With an unusable secret or no tag to send, the call goes out as with tool research off, and the answer is an ordinary one. On every stream a [progress frame](#3-streaming-sse) becomes one `status` event with a fixed text, "Step N: " plus the text of its `kind`/`state` pair in `PROGRESS_TEXTS` (a test pins the table to `sse.PROGRESS_KINDS` × `sse.PROGRESS_STATES`; `step` must be an integer 1..99); a frame outside the vocabulary is skipped, and no frame field reaches the message content. The first status, shown before the request, has no number, because the Pipe does not know yet whether the turn has steps. Status wording is pending maintainer approval |
-| Words of messages left out | While the Open WebUI pod has `RAG_ZOS_SYSTEMS=true` (the chart sets it with a [systems file](deploy.md#systems-file)), a request whose oldest turns were left out has `left_out`: [several z/OS systems](#several-zos-systems). Left out when those turns hold no such word. An agent from before this field answers it with 422: [while a deploy runs](deploy.md#systems-file) |
+| The user's messages left out | While the Open WebUI pod has `RAG_ZOS_SYSTEMS=true` (the chart sets it with a [systems file](deploy.md#systems-file)), a request whose oldest turns were left out has `left_out`: [several z/OS systems](#several-zos-systems). An agent from before this field answers it with 422: [while a deploy runs](deploy.md#systems-file) |
 | State of play | Not in the model picker. While the Open WebUI pod has `RAG_STATE_OF_PLAY=true` (exactly `true`; the chart sets it when the site tunable `STATE_OF_PLAY_ENABLED` is true, the agent's same switch), a last message that says only "State of play" (in any case, with or without a full stop) sends `state_of_play: true` with every turn of the chat, at the chat's level, and is never trimmed: a chat over `MAX_BODY_CHARS` (counted as for the trim) gets the fixed line "This chat is longer than a state of play can read (<limit> characters), so none was written." and no agent call, so a z/OS observation in an early message cannot be dropped before the agent's check. No working status is shown before the draft. The label, the coverage line and the carried-over block pass the citations filter unchanged; the draft's final frame carries `feedback_suppressed`, so no answer reference is added. With the switch off the message is an ordinary question. The agent's `state_of_play_disabled` and `state_of_play_observation_chat` map to fixed lines (below) |
 | Answer text | Prose deltas stream through in order. The model's own citations section (answer prompt rule 7) is unvalidated, so the Pipe hides it: a header alone on its line, as `cites.py` recognizes it (`Citations:`, or the `Sources:`/`References:` aliases), starts a section; a `Citations:` section takes citation and bullet lines, an alias section only citation lines; a blank line after a citation, or any other line, ends it and the text is prose again (an alias header followed by prose is kept). A citation here is any line with a `, ` gap before a `, p. ` tail, a superset of the agent's shape test, which needs the supplied doc ids, so such a line right after a `Citations:` header is hidden even where `cites.py` keeps it as prose. Fenced code is never touched, so a raw section inside a prose fence still shows (the agent unwraps those). Both divergences are accepted. Only the undecided current line is held: at most 64 characters outside a section, where a line that cannot be a header streams at once, and 2048 inside one, past which it is prose; each delta is also held until the next frame. When the terminal frame carries a validated `**Citations:**` list the Pipe shows that list, spelled exactly as `_chat_final_frames` spells it for that frame's `citations`, and it follows the prose unchanged: a held last delta equal to that list is used as the list, not shown as model text, and any other last delta stays model text while the list is rendered from the terminal frame's `citations`; with no validated list none is shown. The header and list-marker patterns are copies of `cites.py`'s, pinned equal by a test. Each delta is yielded as an OpenAI chunk dict, never a raw string, because Open WebUI forwards a yielded string that starts with `data:` as an SSE frame and emits its `event`: model text cannot forge a banner, source or replace event. A non-streaming call gets one string. Tokens are provisional ([answer states](#answer-contract)): the banner arrives only after the terminal frame |
 | Completion | Complete only with a non-null `finish_reason` frame **and** `[DONE]`. A missing finish, a missing `[DONE]` or a malformed frame appends the fixed "stream ended before it completed" text with the incomplete banner |
@@ -4263,7 +4264,8 @@ the user a wait, not the question. The Pipe sends the same request again when al
   ends with the turn's time, with the `deadline_exceeded` text.
 - Every step that the lost call reported is in `REPEATABLE_STEPS`, the steps that change nothing outside. An agent step
   that does change something needs a progress kind of its own, sent before the step starts and at every level, and must
-  not be added to that set. An unknown kind is not repeated.
+  not be added to that set. An unknown kind is not repeated. `job` is such a kind. At a site with [jobs](#zos-jobs) a question that
+  can be an order for one is not asked again either while no step was reported.
 - With z/OS reads on, nothing says that a read had begun: no read step was reported and, from an agent that reported
   no step at all, the question names nothing like a data set. Otherwise it is not asked again. Each read is a logon with the one user that
   everybody reads with; a logon that got no answer counts towards the stop of all logons, and a refused one stops them at
@@ -4455,15 +4457,17 @@ One connector (a z/OS bridge) for each z/OS service user, each for one or more s
 
 When a system so named is not open to the user or has no connector, there is none, and **no other is read in its place**. An
 answer, an excerpt or a read text never decides. A word that looks like a mistyped system also gives none, and so does an unknown word in the place of
-the system, as in `QQ9:PAY.PROD.JCL` (a name in lower case counts there only in single quotes or with a member). With none, no z/OS call is made and the answer opens with one question that
+the system, as in `QQ9:PAY.PROD.JCL` (a name in lower case counts there only in single quotes or with a member), when neither the question nor an earlier message
+names a system; with one named, that word is a label and the name is read on the named system. With none, no z/OS call is made and the answer opens with one question that
 lists the user's own systems only; a reply that is a system's name alone goes on with the question before it.
 
 - **The form `SYSTEM:NAME`** that answers show can be typed or pasted, in any case and in quotes or backticks: the name is read on that system, under the same
   checks. The planner may copy it as well.
 - **A chat that was shortened** keeps the system. Code states the one that the summarised messages named last in a line of the
-  [summary](#chat-auto-compact) (`none` when they named none, `not clear` when one is not open to the user), and the docs Pipe sends, for messages it leaves out, the
-  words that can name a system (`left_out`, 8,000 characters at most, no data set name). They count as those messages did. When nothing is known, as with a summary of an
-  earlier release, whose words are the model's, or with more words than fit, the default is not taken: the answer asks. Neither the line nor the field
+  [summary](#chat-auto-compact) (`none` when they named none, `not clear` when one is not open to the user), and the docs Pipe sends the
+  user's messages that it leaves out as they are (`left_out`, the newest, 8,000 characters at most, none in part). The agent reads them by the same rules as those still in the chat, for
+  the choice of the system alone: they enter no prompt, search, record or log. When nothing is known, as with a summary of an
+  earlier release, whose words are the model's, or behind a message that did not fit, the default is not taken: the answer asks. Neither the line nor the field
   changes the digests of a [kept chat](#replay-part), and no record holds them; a replay reads no live source, so it never asks which system.
 - **The planner** picks among the turn's systems with the argument `system` (or the form `SYSTEM:NAME` that every read shows).
   Code refuses any other value; with one system it may be left out. A z/OS read asked for while no system is known is refused
@@ -4483,6 +4487,36 @@ lists the user's own systems only; a reply that is a system's name alone goes on
 - **The connector checks again:** it refuses a call for a system that it does not speak for, before any logon. That holds when the agent's list is wrong.
 - **Access.** Which data sets may be read is the security product's to say. A hint is the site's text, shown to the planner in a data frame, and refuses nothing.
 - **Metric:** `rag.zos.calls` ([labels](metric-contract.md)).
+
+<a id="zos-jobs"></a>
+### Jobs on a z/OS test system
+
+**Status:** built, off, proposed ([ADR-0027](adr/0027-jobs-on-a-test-system.md)). On only for a system whose entry in the systems file has a
+`jobs` block ([first set-up](deploy.md#zos-jobs)); without one nothing of this section applies and every byte is as before.
+**Decision owners:** `agent/job_orders.py` (what is an order, and the texts), `app._job_order` (who may), `src/rosetta/zos_jobs/` (the job). **Evidence:**
+[orders](../tests/test_job_orders.py), [the service](../tests/test_zos_jobs.py), the Pipe tests.
+
+| A user writes (in any case, with "please" or not) | What happens |
+|---|---|
+| `assemble this on SYST` with the source in a code block; also `… with macro library A.B, C.D on SYST` | one job. Source pasted without a code block is taken when its lines are indented as assembler is |
+| `assemble that on SYST`, `assemble block 2 on SYST` | the code block of the last answer, byte for byte; with several the user is asked which |
+| `disassemble member X of library Y.Z on SYST`, also `section S` | one job |
+| `result of ID`, `listing of ID`, `messages of ID`, `source of ID`, `log of ID`, with `page 2` | reads what the job left. `that job` instead of the id is the last one of this chat |
+| `jobs on SYST` | the jobs that this service keeps there: id, kind, time, state and, with results on the spool, job number |
+| `delete ID` | deletes what the job left; the id must be written out |
+
+- **Only the newest message, and only when it is the order alone** beside a code block. It is read by code before search and planning. No model is offered a job, so a planner, an
+  investigation, a replay or a text that was read cannot start one. What is almost an order is answered with how to write one, and nothing is sent.
+- **No default system.** An order without a system is answered with the question which one, also when only one is permitted. For an id it is the system that this chat named with it,
+  else the only permitted one.
+- **Who.** The signed [group statement](#tool-groups) is checked at every order and every reading against the groups of the block. Everybody it permits sees every job there. Others read that jobs are not open to
+  them. Only a streaming question from the docs Pipe, without images, can be an order.
+- **The answer** opens with the mark of a z/OS reading (`SYST:ID`), then the fixed sentence of the service, then listing or messages as data. No model writes any of it. A later
+  question may have the model explain the messages. The rules for live readings hold: it is not in the feedback store, gets no [state of play](#state-of-play), and has an [age](#reading-age).
+- **Sent once.** The step `job` is reported before the connector is called, and neither the agent nor the Pipe repeats it. When the outcome is not known the answer says so and names the way to look.
+  "Regenerate", or two models side by side, are two orders. At a site with jobs a question that contains a word like "assemble" is not asked again after a lost connection either.
+- **Time.** An order waits up to 45 s for the job, less when the turn has less. After that it gives the id to ask with.
+- **Log.** `job_order` with `outcome`, `order`, `system`, `job`, `submitted`; a refusal is `tool_permission` with source `zos_jobs`.
 
 <a id="caller-model-keys"></a>
 ## The caller's model key

@@ -4232,3 +4232,16 @@ Nothing is removed from the extension surface.
 - The rules: [agent](agent.md#replay-part), [deploy](deploy.md#feedback-replay), ADR-0005 (amendment, proposed).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 Assemble and disassemble on a z/OS test system, off by default
+
+- **New, for a site that allows it: users can order a job in the chat.** "Assemble this on SYST" with a source, or "disassemble member X of library Y on
+  SYST", runs one job on the test system and answers with the return code, the assembler's messages by line, or the source. "Listing of", "log of" and "source of" its id show more.
+- **You do nothing if you do not want it.** Without a `jobs` block in the systems file nothing changes, on z/OS or in any prompt or object.
+- **To try it:** follow the [first set-up](deploy.md#zos-jobs). It needs one path to write under, a wider z/OS profile, your own JOB statement and a group of users.
+  `scripts/airgap/zos_jobs.sh` prints the finished job without sending it, and runs a self-test that says which step fails.
+- **What you should know first:** everybody in the group sees and can delete everybody's jobs; what a job may touch is decided by the z/OS profile alone;
+  an order goes to z/OS once, and if a connection breaks the answer says that it is not known whether the job ran.
+- To turn it off: `enabled: false` in the block, and deploy.
+
+Nothing is removed from the extension surface.
