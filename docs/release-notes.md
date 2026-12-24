@@ -4101,7 +4101,8 @@ Nothing is removed from the extension surface.
   longer searched like a question: a step name or an abend code in it does not narrow the search.
 - The first excerpts are then up to two sections of your guidance (`house/guidance/<date>/`), one of your approved scripts
   (`site/scripts-jcl/<date>/` and the same for `rexx`, `hlasm` and `c`) and one whole example from a manual. They replace the last
-  excerpts. Without these folders only the manual example is placed.
+  excerpts. Without these folders only the manual example is placed. The prompt says which excerpts these are: the model is told to
+  follow the guidance, to keep the structure of the approved script and to use the manual example for syntax only.
 - The four `scripts-` folders are new names with a meaning. If you keep other documents in folders of these names, move them before
   you turn the key on.
 - To try it: set the key, validate and deploy, and ask for a few scripts that your team wrote before. Begin with "Write a ..."

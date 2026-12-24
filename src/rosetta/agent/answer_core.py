@@ -257,7 +257,7 @@ type FollowUpMode = Literal["literal", "anchored"]
 class SearchPlan:
     """What one turn searches: `query` always, `anchor` (an earlier user message) in
     `anchored` mode; `mode` is the text-free span label. `script`: the message asks for a script
-    (ANSWER_SCRIPT_PLACES_ENABLED), so both are searched as text, with an example in the `language`."""
+    (ANSWER_SCRIPT_PLACES_ENABLED), so both are searched as text; `language` is the one it names."""
 
     mode: FollowUpMode
     query: str
@@ -381,7 +381,7 @@ async def _retrieve_legs(
     async def _run_leg(query: str) -> RetrievalResult:
         with turn_record.tool_call("retrieval") as call:
             found = await deps.retrieve(
-                script_places.search_text(query, plan.language), product=source.product,
+                query, product=source.product,
                 version=source.version, settings=deps.settings, **extra,
             )
             call.found(found)
@@ -521,8 +521,8 @@ async def _keep_script_places(
         try:
             async with asyncio.timeout(settings.evidence_timeout_s):
                 places, counts = await read(
-                    script_places.search_text(plan.search_text, plan.language), language=plan.language,
-                    product=source.product, version=source.version, settings=settings)
+                    plan.search_text, language=plan.language, product=source.product,
+                    version=source.version, settings=settings)
         except Exception as exc:  # noqa: BLE001 — an optional stage must not fail the answer
             log.warning("script places failed (%s); packing the excerpts unchanged", error_type(exc))
             call.set(outcome="fallback", items=0)

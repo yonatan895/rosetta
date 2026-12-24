@@ -11,7 +11,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -87,7 +87,7 @@ from rosetta.retrieve.hebrew import (
     has_hebrew,
     marker_prefixes,
 )
-from rosetta.retrieve.query import SearchHit, window_slot
+from rosetta.retrieve.query import ScriptPlace, SearchHit, window_slot
 
 # A site-source read the answer prompt frames (ADR-0017 D5): z/OS, Splunk or GitLab.
 type SourceObservation = ZosObservation | SplunkObservation | GitLabObservation
@@ -930,8 +930,9 @@ SYSTEM_PROMPT_SPL_EXTENSION = (
 
 
 # User-message blocks (name, text), the seam ordering and prefix caching build on: "context",
-# "question", one "excerpt" per packed chunk, "tail" (citation instruction), and "excerpts"
-# (the header alone, only when nothing was packed).
+# "question", one "excerpt" per packed chunk, after its "label" when it holds a first place of a
+# request for a script, "tail" (citation instruction), and "excerpts" (the header alone, only when
+# nothing was packed).
 PromptBlock = tuple[str, str]
 
 # stable_cache static block: fully deterministic so it extends the cacheable prefix; the tail
@@ -1033,6 +1034,15 @@ TAIL_EXCERPT_NUMBERS = (
     "numbers do not replace the 'Citations:' section.\n"
 )
 
+# The first places of a request for a script (docs/agent.md#script-places, proposed 2026-12-24), by
+# the kind of place, in their order: the name in the label above the excerpt and in the tail's one
+# line, and that line's sentence. Only for the kinds in the prompt; without one, no byte changes.
+SCRIPT_PLACE_TEXTS: dict[ScriptPlace, tuple[str, str]] = {
+    "guidance": ("the site's own guidance", "Follow the guidance."),
+    "shelf": ("an approved script of the site",
+              "Keep the structure of the approved script and change only what this request needs."),
+    "example": ("an example from a manual", "Use the manual example for syntax only."),
+}
 # Tail worked example: synthetic, deliberately not corpus-derived.
 TAIL_EXAMPLE_CITE = (
     "SA22-7592-05 z/OS MVS Initialization and Tuning Reference, IEASYSxx > LFAREA, p. 1-17"
@@ -1112,10 +1122,33 @@ def _excerpt_header(index: int, hit: SearchHit) -> str:
     )
 
 
+def _place_label(index: int, hit: SearchHit) -> str:
+    """The code-written line above the frame of an excerpt in a first place, "" for any other. It
+    stands outside the frame, which no document text can close (`prompt_frames`)."""
+    kind = hit.placed_as()
+    return f"Excerpt {index} is {SCRIPT_PLACE_TEXTS[kind][0]}:" if kind else ""
+
+
+def _places_line(hits: Iterable[SearchHit]) -> str:
+    """The tail's line on the first places among `hits`, "" without one."""
+    held = {hit.placed_as() for hit in hits}
+    present = [texts for kind, texts in SCRIPT_PLACE_TEXTS.items() if kind in held]
+    if not present:
+        return ""
+    return (f"Excerpts labelled above their frames: {', then '.join(name for name, _ in present)}. "
+            f"{' '.join(sentence for _, sentence in present)}\n")
+
+
+def _with_label(index: int, hit: SearchHit, framed: str) -> str:
+    label = _place_label(index, hit)
+    return f"{label}\n\n{framed}" if label else framed
+
+
 def _priced_header(index: int, hit: SearchHit) -> str:
-    """Header (neutralised, as the prompt carries it) plus frame delimiters, for pricing:
-    `f"{priced}\\n{body}"` has the framed block's exact length."""
-    return f"{EXCERPT_OPEN}\n{neutralize_frames(_excerpt_header(index, hit))}\n{EXCERPT_CLOSE}"
+    """Header (neutralised, as the prompt carries it) plus frame delimiters and a first place's
+    label, for pricing: `f"{priced}\\n{body}"` has the framed block's exact length."""
+    return _with_label(
+        index, hit, f"{EXCERPT_OPEN}\n{neutralize_frames(_excerpt_header(index, hit))}\n{EXCERPT_CLOSE}")
 
 
 def _shipped_excerpt(index: int, hit: SearchHit, body: str) -> str:
@@ -1124,7 +1157,7 @@ def _shipped_excerpt(index: int, hit: SearchHit, body: str) -> str:
     on it, so a rewrite never grows an excerpt past its cut; for text holding no delimiter it is
     `f"{_priced_header(index, hit)}\\n{body}"`."""
     joined = neutralize_frames(f"{_excerpt_header(index, hit)}\n{body}")
-    return f"{EXCERPT_OPEN}\n{joined}\n{EXCERPT_CLOSE}"
+    return _with_label(index, hit, f"{EXCERPT_OPEN}\n{joined}\n{EXCERPT_CLOSE}")
 
 
 def priced_excerpt_tokens(hit: SearchHit) -> int:
@@ -1810,7 +1843,7 @@ def order_prompt_blocks(
     if policy == "retrieval":
         ordered = framed
     elif policy == "stable_cache":
-        head = [block for block in framed if block[0] in ("context", "excerpts", "excerpt")]
+        head = [block for block in framed if block[0] in ("context", "excerpts", "label", "excerpt")]
         question = next(text for name, text in framed if name == "question")
         tail = next(text for name, text in framed if name == "tail")
         ordered = [
@@ -1843,14 +1876,16 @@ def _assemble_blocks(
     if context_entries:
         blocks.append(("context", "\n\n".join(context_entries)))
     blocks.append(("question", question_text))
-    rendered = [p.render() for p in packed]
-    if rendered:
-        header, body = rendered[0]
-        blocks.append(("excerpt", f"{EXCERPTS_HEADER}\n{header}\n{body}"))
-        blocks.extend(("excerpt", f"{header}\n{body}") for header, body in rendered[1:])
-    else:
-        blocks.append(("excerpts", f"{EXCERPTS_HEADER}\n"))
-    blocks.append(("tail", tail_part))
+    lead = f"{EXCERPTS_HEADER}\n"
+    for excerpt in packed:
+        if label := _place_label(excerpt.index, excerpt.hit):
+            blocks.append(("label", label))
+        header, body = excerpt.render()
+        blocks.append(("excerpt", f"{lead}{header}\n{body}"))
+        lead = ""
+    if not packed:
+        blocks.append(("excerpts", lead))
+    blocks.append(("tail", _places_line(p.hit for p in packed) + tail_part))
     return blocks
 
 
@@ -2296,6 +2331,8 @@ def _build_prompt(
         instructions = STABLE_CACHE_INSTRUCTIONS
     if settings is not None and hits and settings.answer_excerpt_numbers_enabled:
         tail_part = TAIL_EXCERPT_NUMBERS + tail_part
+    # Priced with the line for every place offered; the prompt names those that are left in it.
+    priced_tail = _places_line(hits) + tail_part
 
     if compacted is not None and settings is not None:
         thinking = (
@@ -2305,7 +2342,7 @@ def _build_prompt(
         )
         entry, summary_cut, antecedent = _fit_compacted(
             compacted, whole_turn, hits,
-            [system_content, "\n\n".join([*parts, tail_part]), instructions],
+            [system_content, "\n\n".join([*parts, priced_tail]), instructions],
             settings.llm_max_model_len - settings.llm_reserved_output_tokens - thinking
             - settings.llm_token_safety_margin - image_tokens,
         )
@@ -2430,7 +2467,7 @@ def _build_prompt(
 
         # Planning is estimator-only (no RPC): the body budget after the fixed preamble.
         fixed_tokens = estimate_tokens(
-            system_content + "\n" + "\n".join(parts) + "\n" + tail_part
+            system_content + "\n" + "\n".join(parts) + "\n" + priced_tail
         ) + sum(estimate_tokens(m.content) for m in antecedent) + message_drift + image_tokens
         if longer is not None:
             # A longer last turn takes up to half of what the excerpts had beside its short form.

@@ -17,7 +17,7 @@ from collections import defaultdict
 from collections.abc import Callable, Coroutine, Sequence
 from functools import lru_cache
 from itertools import zip_longest
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind
@@ -240,6 +240,9 @@ def format_citation(
     return cite
 
 
+type ScriptPlace = Literal["guidance", "shelf", "example"]
+
+
 class SearchHit(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -275,6 +278,19 @@ class SearchHit(BaseModel):
     # The question's identifiers this hit's stored chunk carries; read only with
     # ANSWER_SELECT_IDENTIFIERS_ENABLED on. Private: never dumped.
     _carried: frozenset[str] = PrivateAttr(default=frozenset())
+
+    # Why a request for a script holds this hit among its first places
+    # (ANSWER_SCRIPT_PLACES_ENABLED), "" for every other hit. Private: never dumped.
+    _placed_as: ScriptPlace | Literal[""] = PrivateAttr(default="")
+
+    def placed_as(self) -> ScriptPlace | Literal[""]:
+        return self._placed_as
+
+    def as_placed(self, kind: ScriptPlace) -> SearchHit:
+        """A copy of this hit marked with the kind of first place it takes."""
+        copy = self.model_copy()
+        copy._placed_as = kind
+        return copy
 
     def carried(self) -> frozenset[str]:
         return self._carried

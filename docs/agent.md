@@ -1229,7 +1229,8 @@ answers gate a run only with the key on ([eval](eval.md#tool-research-qualificat
   `low`/`high`): `run_local_stack.sh` pins it unless the caller declares
   `LLM_MAX_MODEL_LEN`. On that window, raising the caps reintroduces the
   truncation bug (`finish: length`, dropped `Citations:`).
-- Blocks are named (`context`, `question`, `excerpt`, `tail`, the standalone
+- Blocks are named (`context`, `question`, `excerpt`, the `label` above an
+  excerpt in [a first place](#script-places), `tail`, the standalone
   `excerpts` header when nothing is packed, and the `stable_cache`
   `instructions` block) and packed
   per-type: syntax, message, and table chunks up to `prompt_max_chunk_chars`
@@ -1602,9 +1603,8 @@ rules above and not an SPL request is searched differently (`answer_core.plan_se
 `agent/script_places.py` reads the places). A follow-up that only changes the code already in the chat is searched as before.
 
 - *The search.* An identifier in the message is a word of it and filters nothing
-  ([retrieval](retrieval.md#script-requests)). When the message names JCL, REXX, HLASM or C (a job that is asked for is JCL),
-  the searched text ends with `<language> example`. The prompt and the selection call still get the message without those
-  words. A message that names an identifier still makes no selection call, and its neighbours must still carry the identifier.
+  ([retrieval](retrieval.md#script-requests)). A message that names an identifier still makes no selection call, and its
+  neighbours must still carry the identifier.
 - *The places*, in this order, after neighbour expansion:
 
   | Place | Known by | At most |
@@ -1614,15 +1614,24 @@ rules above and not an SPL request is searched differently (`answer_core.plan_se
   | an example from a manual | the form of its text (`is_whole_example`) | 1 passage: the first of a search 100 deep that holds a script from its opening to its end, its lines as they were written |
 
   They take the place of as many of the last excerpts, neighbours first, so the list gets no longer. A site without such
-  folders gets the example alone, and a message without a language gets the guidance alone. The request's product and
+  folders gets the example alone, and a message that names none of the four languages (a job that is asked for is JCL) gets the
+  guidance alone. The request's product and
   version bound the places like every search.
+- *What the model is told* (`answer.SCRIPT_PLACE_TEXTS`, both proposed 2026-12-24). Above the frame of each placed excerpt stands a
+  block `label`: `Excerpt <n> is the site's own guidance:`, `Excerpt <n> is an approved script of the site:` or
+  `Excerpt <n> is an example from a manual:`. The tail begins with one line for the kinds that the prompt holds, with all three:
+  "Excerpts labelled above their frames: the site's own guidance, then an approved script of the site, then an example from a
+  manual. Follow the guidance. Keep the structure of the approved script and change only what this request needs. Use the manual
+  example for syntax only." An excerpt is still quoted text: the program writes the label from the place, outside the frame, and no
+  document text can close a frame. A place that the token budget removed is not named. A prompt without a place has the bytes of
+  the key off. The labels and the line are priced like the rest of the prompt.
 - *Cost.* One question vector, one batch of up to five requests, and one read for an approved script; no model call.
 - *Failure.* The read has `evidence_timeout_s`. When it fails, the excerpts stay as they are, and one warning has the error's type.
   While the embedding endpoint is away ([word search](retrieval.md#7g-the-word-search-while-the-embedding-endpoint-is-away-default-off))
   no approved script is sent, because its closeness is unknown.
 - *Counts.* `script_guidance`, `script_shelf` and `script_example`, the passages of each place, are in the terminal response and, as
   `rag.script_*`, on the root span. The turn's record has the tool entry `script_places`.
-- *Limits.* The prompt does not say which excerpts are the site's own. An example whose lines the PDF reading tore apart is not
+- *Limits.* The model is asked to follow what the folder `guidance` holds, whoever wrote it. An example whose lines the PDF reading tore apart is not
   taken, and most HLASM and much JCL in an index can be torn, so such a request may get none. The form
   says that an example is whole, not that it fits.
 

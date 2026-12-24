@@ -452,7 +452,7 @@ def test_a_request_for_a_script_is_planned_as_one_on_both_handlers(
                       env={"ANSWER_SCRIPT_PLACES_ENABLED": "true", "ANSWER_EXPAND_ENABLED": "false"}) as c:
         monkeypatch.setattr(app_mod, "qdrant", Index())
         body = final(c.post(path, json=sent))
-    assert asked == [(f"{request} JCL example", True)]
+    assert asked == [(request, True)]
     assert {k: v for k, v in body.items() if k.startswith("script_") and isinstance(v, int) and v is not True} == {
         "script_guidance": 0, "script_shelf": 0, "script_example": 0}
 

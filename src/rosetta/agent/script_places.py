@@ -73,11 +73,6 @@ def named_language(text: str) -> ScriptLanguage | None:
     return match.lastgroup  # type: ignore[return-value]
 
 
-def search_text(text: str, language: ScriptLanguage | None) -> str:
-    """What a request for a script is searched by: its own words, and an example in its language."""
-    return text if language is None else f"{text} {language} example"
-
-
 # ---- a whole example, by the form of its text -------------------------------------------------
 
 _JCL_RE: Final = re.compile(r"(?m)^//(?:[A-Z@#$][\w@#$.]*)?[ \t]+(JOB|EXEC|DD)\b")
@@ -182,7 +177,9 @@ async def read_places(
         if vector is not None and found[-1]:
             script = await _whole_script(client, collection, found[-1][0], fields)
     counts = dict(zip(SCRIPT_COUNTS, map(len, (guidance, script, example)), strict=True))
-    return [*guidance, *script, *example], counts
+    # Marked with its kind, which the prompt builder labels it by.
+    return [*(hit.as_placed("guidance") for hit in guidance), *(hit.as_placed("shelf") for hit in script),
+            *(hit.as_placed("example") for hit in example)], counts
 
 
 def _of_language(hits: list[SearchHit], language: ScriptLanguage | None) -> list[SearchHit]:
