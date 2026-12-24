@@ -358,7 +358,7 @@ class GitLabObservation(SourceResult):
             name = self.shown_target if shown else self.named
             return f"{GITLAB_OBSERVATION_MARKER} {name}: read from GitLab{when}, outcome: {outcome}.{cut}"
         return (f"GitLab read {self.ordinal} ({self.tool}) not used{when}, outcome: {outcome} "
-                f"({self.code}): {self._failure}.")
+                f"({self.code}): {self.failure}.")
 
     def fields(self, omitted_chars: int = 0) -> dict[str, Any]:
         """One entry of the response's `observations`: a read's, naming `shown_target` only."""

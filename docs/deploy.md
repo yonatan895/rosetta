@@ -4459,6 +4459,23 @@ with it off and on. To test it, ask about a member whose deciding line stands ne
 question that needs several long members; compare the reads made and the answer with the key off. Turn it off:
 remove the line and re-run `airgap:deploy`.
 
+<a id="investigation"></a>
+**An investigation of one problem.** Off by default. One optional `airgap.env` key, a measured
+[site tunable](#site-tunables) of the agent: `INVESTIGATION_READS` (0 to 30, 0 is off): the most reads of one round.
+It needs tool research with a z/OS, Splunk or GitLab tool; without one the key does nothing. With it above 0, a
+person in tool research starts a message with the word investigate. The answer then shows a log of the possible causes and of every read
+as it happens, and ends with a report whose lines come from those reads. `more` starts the next round
+([how it works](agent.md#investigation)).
+
+- **Time.** A round runs until `TOOL_RESEARCH_DEADLINE_S` less `TOOL_RESEARCH_ANSWER_RESERVE_S`. At the defaults that is
+  short: raise the deadline, for example to 900, below `ROUTE_TIMEOUT_S`. A round holds its place among the requests for all that time.
+- **Load.** One read at a time, at most 20 of them z/OS reads. A Splunk search of a round leaves one place of the gateway free;
+  with a total of one place it gets none. A round makes up to 20 model calls, each with the texts of the last step.
+- **To test it,** set 10, deploy, and ask about a past problem whose cause is known: check the cause, that each line of the report stands
+  in its member (one that says "of the part read" has another number there), and what is listed as not checked.
+- **What it cannot do:** a wrong cause with lines that fit it can still get the best word. The report says so.
+- **Turn it off:** remove the line and re-run `airgap:deploy`.
+
 <a id="site-map"></a>
 **A site map tells tool research where your libraries are.** Off without a file. The file names your systems
 and their system symbols, your kinds of library (parmlib, proclib, ...) in search order, the members a site

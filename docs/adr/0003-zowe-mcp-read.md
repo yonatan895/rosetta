@@ -88,6 +88,9 @@
      timeout (`zowe_mcp_timeout_s`, default 15 s, distinct from the answer
      timeout), no retry beyond connect-phase, no polling or background
      acquisition. Dry-run plans and audits without calling.
+     **Proposed amendment (2026-12-24, off by default), pending the maintainer:** In an investigation (ADR-0017) the
+     limit is 30 source reads, 20 of them z/OS reads, for each message of a person. No round starts by itself, and none is
+     repeated by itself.
   8. **Transport posture.** Plain FTP inside the isolated network is a
      recorded risk, not site acceptance. It is bounded by the read-only SAF
      profile, secret-mounted credentials and the caps; FTPS (`use_tls`) is
