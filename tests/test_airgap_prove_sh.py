@@ -67,7 +67,7 @@ REFS = {
     "qdrant": f"{REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged",
     "agent": f"{REGISTRY}/rosetta-agent:{{sha}}",
     "ingest": f"{REGISTRY}/rosetta-ingest:{{sha}}",
-    "openobserve": f"{REGISTRY}/openobserve/openobserve:v1.1.2",
+    "openobserve": f"{REGISTRY}/openobserve/openobserve:v1.2.0",
 }
 # role -> (kind, workload name, container, image role)
 WORKLOADS = {

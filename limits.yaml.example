@@ -127,7 +127,7 @@
 #   #   that keeps 10Gi of data can use. The highest value is not measured.
 #   # When reached: The pod restarts with OOMKilled and the dashboard is away for a minute.
 #   # Moves with: Nothing.
-#   memory_limit: 1Gi
+#   memory_limit: 2Gi
 #   # Size of the volume for logs, metrics and traces. It can only grow.
 #   # Range: 5Gi to 10Ti. It counts against the storage quota. An existing volume grows only if its
 #   #   storage class allows it. It never shrinks: once the volume has grown, a smaller size, or

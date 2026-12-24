@@ -270,7 +270,7 @@ LIMITS: tuple[Limit, ...] = (
          "part, more of them gain nothing."),
     ),
     Limit(
-        "openobserve.memory_limit", "1Gi", "512Mi", "32Gi",
+        "openobserve.memory_limit", "2Gi", "512Mi", "32Gi",
         {"openobserve": "OPENOBSERVE_MEMORY_LIMIT"},
         ("charts/rosetta/templates/openobserve-deployment.yaml:OPENOBSERVE_MEMORY_LIMIT",),
         "Memory limit of the OpenObserve pod, which holds logs, metrics and traces.",

@@ -95,7 +95,7 @@ spec:
               memory: 256Mi
             limits:
               cpu: "1"
-              memory: {{ dig "openobserve" "OPENOBSERVE_MEMORY_LIMIT" "1Gi" (.Values.limits | default dict) }}
+              memory: {{ dig "openobserve" "OPENOBSERVE_MEMORY_LIMIT" "2Gi" (.Values.limits | default dict) }}
           volumeMounts:
             - name: data
               mountPath: /data

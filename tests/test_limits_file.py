@@ -257,7 +257,7 @@ def test_a_changed_limit_reaches_its_pods_and_restarts_no_other(tmp_path: Path, 
         asked = [(side[store[0]]["spec"]["resources"]["requests"].pop("storage"),
                   side[store[1]]["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"].pop("memory"))
                  for side in (before, after)]
-        assert asked == [("10Gi", "1Gi"), ("10Ti", "32Gi")]
+        assert asked == [("10Gi", "2Gi"), ("10Ti", "32Gi")]
         # deploy.rollout_wait_s: no Deployment is called failed while the deploy still waits, and no pod restarts for it.
         patience = [{name: doc["spec"].pop("progressDeadlineSeconds", 600) for (kind, name), doc in side.items()
                      if kind == "Deployment"} for side in (before, after)]

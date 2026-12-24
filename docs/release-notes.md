@@ -3914,4 +3914,19 @@ Nothing is removed from the extension surface.
 - For the GitLab fork: `src/rosetta/levels.py` runs on the bastion, so it is on the protected list
   (`python3 -I scripts/gap_codeowners.py refresh` after the import).
 
+## 2026-12-23 OpenObserve 1.2.0, and what going back needs
+
+- The bundled OpenObserve moves from v1.1.2 to v1.2.0, for upstream security fixes. Traces, metrics and the dashboard stay:
+  the first start upgrades the volume `openobserve-data` by itself. You do nothing, and there is no key.
+- **That upgrade of the volume cannot be undone:** v1.1.2 does not start on it. To keep the traces and metrics when
+  you go back, [copy the volume](deploy.md#openobserve-copy) before this upgrade. If v1.2.0 does not start, see
+  [what to do](deploy.md#openobserve-does-not-start).
+- **Check the namespace quota before the deploy: OpenObserve's memory limit rises from 1Gi to 2Gi**, because v1.2.0 needs up to about
+  twice the memory. The namespace needs 1Gi more free in `limits.memory`; requests and CPU stay. The rollout needs no more than that: the
+  old pod stops before the new one starts (`Recreate`). If the quota is short, the old pod is gone, the new one is refused, and the deploy
+  stops at OpenObserve; the agent keeps answering.
+- To go back, follow [going back](install_and_ops.md#going-back), and before you deploy the release before, give OpenObserve
+  a volume that release can read ([steps](deploy.md#openobserve-going-back)). Otherwise that deploy fails at
+  OpenObserve, after the agent.
+
 Nothing is removed from the extension surface.

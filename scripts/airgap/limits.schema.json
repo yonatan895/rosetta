@@ -145,7 +145,7 @@
         "memory_limit": {
           "type": "string",
           "pattern": "^([1-9][0-9]{0,5})([MGT])i$",
-          "default": "1Gi",
+          "default": "2Gi",
           "description": "Memory limit of the OpenObserve pod, which holds logs, metrics and traces."
         },
         "storage_size": {

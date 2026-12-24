@@ -773,10 +773,11 @@ acceptance (a published generation whose search finds no hits reports tracing `S
 the credentials from the `openobserve-credentials` Secret at run time (never
 printed); `TRACE_QUERY_URL`, `TRACE_QUERY_USER` and `TRACE_QUERY_PASSWORD` override.
 
-**Bundle size.** Jaeger v2.20.0 leaves the bundle and OpenObserve v1.1.2
-plus otelcol-contrib 0.160.0 enter it. By registry layer sizes read with
-`skopeo inspect --raw` for linux/amd64 (compressed): Jaeger -50.2 MB,
-OpenObserve +161.8 MB, otelcol +110.8 MB, net +222.4 MB. The
+**Bundle size.** Jaeger v2.20.0 leaves the bundle and OpenObserve v1.2.0
+plus otelcol-contrib 0.160.0 enter it. By compressed layer sizes for
+linux/amd64 (read with `skopeo inspect --raw`; OpenObserve v1.2.0 from its pulled image's
+manifest): Jaeger -50.2 MB,
+OpenObserve +180.1 MB, otelcol +110.8 MB, net +240.7 MB. The
 bundle's `oci-archive` members keep those compressed registry blobs, so the
 bundle grows by about the same amount.
 

@@ -570,7 +570,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     if tracing_enabled and not otel_endpoint:
         optional_images["openobserve"] = {
             "repository": f"{internal_registry}/openobserve/openobserve",
-            "tag": "v1.1.2",
+            "tag": "v1.2.0",
             "pullPolicy": "IfNotPresent",
         }
         # The collector scrapes /metrics: the chart renders it only with
