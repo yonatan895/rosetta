@@ -1,7 +1,8 @@
 """Build tests/unit-durations.json from the raw JUnit of a green ci run's unit shards.
 
 Usage: python scripts/unit_durations.py DIR_OR_TESTS_XML... > tests/unit-durations.json
-Tests faster than MIN_MS are left out and weigh `default_ms` in the shard rule (docs/testing.md).
+Tests faster than MIN_MS are left out and weigh `default_ms` in the shard rule (docs/testing.md), as do
+tests with a name longer than MAX_NAME: a few carry their whole input, up to 500,000 characters.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from pathlib import Path
 
 ATTEMPT_DIR = re.compile(r'evidence-unit-(\d+)-attempt-(\d+)')
 MIN_MS = 20
+MAX_NAME = 1000
 DEFAULT_MS = 5
 
 
@@ -58,7 +60,8 @@ def durations(paths: list[Path]) -> dict:
                 ms[node] = value
             else:
                 ms.setdefault(node, 0)
-    kept = {node: value for node, value in sorted(ms.items()) if value >= MIN_MS}
+    kept = {node: value for node, value in sorted(ms.items())
+            if value >= MIN_MS and len(node) <= MAX_NAME}
     return {'schema_version': 1, 'default_ms': DEFAULT_MS, 'ms': kept}
 
 
