@@ -1853,6 +1853,14 @@ def test_shortened_note_follows_only_a_positive_agent_count(omitted, trimmed, sh
     assert "1200" not in status
 
 
+@pytest.mark.parametrize(("mark", "shown"), [(True, True), (None, False), ("true", False)])
+def test_an_investigation_that_needs_high_is_said_in_the_status_and_not_in_the_answer(mark, shown):
+    _content, events = run_pipe(FakeAgent(_frames("Answer.", meta=_final_meta(investigation_needs_high=mark))))
+    note = "This was answered as an ordinary question: an investigation needs Rosetta – High."
+    assert sum(note in json.dumps(event, ensure_ascii=False) for event in events) == shown == (note in _final_status(events))
+    assert note not in _content and "Rosetta – High" in [entry.name for entry in docs_pipe.ENTRIES]
+
+
 def test_round_trip_maps_the_real_strict_schema_refusal(real_agent):
     transport, searches = real_agent
     content, _events = run_pipe(None, transport=transport,

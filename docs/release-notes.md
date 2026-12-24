@@ -3831,6 +3831,8 @@ Tool research answers one question from a few reads. It does not keep several po
 - Above 0, a message at the answer level High that starts with the word investigate starts a round. The answer shows a log while it works: the
   possible causes, each read, and the lines noted for or against a cause. Then comes a report: the cause with "Best supported by the checks",
   "Likely" or "Not found", each statement with the line it stands on, the other causes, and what was not checked.
+- At Low and Medium such a message is answered as an ordinary question. A user who could start an investigation at High is told so in the status above the answer:
+  "This was answered as an ordinary question: an investigation needs Rosetta – High."
 - `more` or `continue` goes on from there, alone or with a colon and your own words (`more: look at the volume`). Any other message is an ordinary question.
 - Code copies every line and decides the word, from lines read in that round. It cannot tell a wrong cause whose lines fit, so read them before a change.
 - If a round comes to no report, the ordinary answer follows from the same reads.

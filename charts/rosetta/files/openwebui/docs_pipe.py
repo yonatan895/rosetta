@@ -139,6 +139,8 @@ SHORTENED = "Your message was too long for the model; its middle part was not re
 # The agent's SAME_CODE_LINE (`same_code` in the final response). It is known when the answer has
 # ended, so it opens the closing status, which stands above the answer.
 SAME_CODE = "The code below is the same as in the previous answer."
+# `investigation_needs_high`: the message asks for an investigation, which only High makes.
+NEEDS_HIGH = "This was answered as an ordinary question: an investigation needs Rosetta – High."
 DEFAULT_MAX_BODY_CHARS = 131072  # the agent's Settings.chat_max_body_chars default
 # chat.message_max_chars of limits.yaml: the chart gives the agent the same value. While it is set,
 # it is used and not the valve, which an admin may have stored before.
@@ -1495,6 +1497,7 @@ class Pipe:
         readings, searches = _readings_note(final), _research_note(final)
         return ((f"{SAME_CODE} · " if final.get("same_code") is True else "") + _status_text(final)
                 + (f" · {searches}" if searches else "")
+                + (f" · {NEEDS_HIGH}" if final.get("investigation_needs_high") is True else "")
                 + (f" · {SHORTENED}" if shortened else "")
                 + (f" · {IMAGE_READ_FAILED}" if read_failed else "")
                 + (f" · {EARLIER_IMAGE}" if earlier_dropped else "")

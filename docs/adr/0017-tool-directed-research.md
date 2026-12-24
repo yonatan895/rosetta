@@ -2819,7 +2819,8 @@ on needs its own qualification run (D8).
 - **S54.** Code decides from the question's words whether the turn makes a planning call; no model is asked. The words never permit
   anything. A question that names a thing of the site or a time always plans; one that asks what documentation says never does;
   any other plans above low, or in a chat that has read a live source. A message that starts a round of an
-  investigation (S47) always plans at high; at low and medium the word starts nothing.
+  investigation (S47) always plans at high; at low and medium the word starts nothing, and a user who could
+  start one at high is told so beside the answer, never in it.
 - **S55.** A level may lower the planning steps of a question and never raise them. The ceilings on reads are the site's, the
   same at every level.
 - **S56.** One stage a turn: the tool stage, or research mode's at high ([ADR-0013](0013-research-mode.md) D5 as proposed
