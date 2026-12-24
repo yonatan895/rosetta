@@ -21,6 +21,7 @@ from typing import Any, ClassVar, Final
 
 from rosetta.agent.prompt_frames import neutralize_frames
 from rosetta.agent.source_result import (
+    Outcome,
     OutcomeText,
     Shortfall,
     SourceResult,
@@ -282,6 +283,7 @@ class ExploreObservation(SplunkObservation):
     tool: ClassVar[str] = TOOL
     _TEXTS: ClassVar[Mapping[str, OutcomeText]] = _EXPLORE_OUTCOMES
 
+    outcome: Outcome
     note: str = ""
 
     def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:

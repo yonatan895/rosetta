@@ -326,7 +326,7 @@ def first_sentence(text: str) -> str:
     return next((one for one in ends if not _ABBREVIATED_RE.search(one)), text)
 
 
-type SplunkOffer = SmfOffer | SiteOffer | ExploreOffer
+type SplunkOffer = "SmfOffer | SiteOffer | ExploreOffer"  # ExploreOffer's module imports this one
 
 
 def time_bounds(spec: str) -> tuple[int, int]:
