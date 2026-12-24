@@ -3998,4 +3998,21 @@ For sites with `RERANK_ENABLED=true`, or that think about a reranker. With it of
   ([steps](install_and_ops.md#rerank-probe)).
 - A site that sets neither key sends the same requests as before and gets the same order from a reranker that answers in time.
 
+## 2026-12-24 An ingest that cannot be published stops before it embeds
+
+- An ingest now looks at its start for what would make its end refuse: a served document whose file is gone, was
+  moved to a folder that gives it other labels, or was relabelled; a file that cannot be opened, has a name that cannot be a document id or is
+  over a bound on bytes, pages or line length; and collection distribution values that do not fit. It stops with
+  `refused_before_embedding` before the first embedding request and before it writes anything. Until now a rebuild
+  said so only after it had embedded the whole corpus.
+- The Job log names every document, file and setting, each with what to do
+  ([steps](install_and_ops.md#refused-before-embedding)). There is no build to abandon after such a refusal, unless an
+  earlier run left one. When ten or more served documents, or more than half, are missing, it says first to check that
+  the document folder is mounted.
+- One file that cannot be opened used to be recorded as that file's error while the other documents were embedded, and
+  the run then ended unpublished. It now stops the run first.
+- The checks at the end stay. If your monitoring searches for `unmarked residue` or `representation migration
+  incomplete`, add `refused_before_embedding`.
+- There is no key, and nothing stored changes: no new ingest is needed.
+
 Nothing is removed from the extension surface.

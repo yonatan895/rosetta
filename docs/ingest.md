@@ -2044,7 +2044,7 @@ thread pool.
   published revision, because the inventory is the default retirement authority
   (removing a document's records revokes its approval). Restore the progress
   file if a copy exists. Otherwise remove the refused build's
-  `publish-<alias>.json` and rerun the relabel with
+  `publish-<alias>.json`, if one is recorded, and rerun the relabel with
   `--retire-doc DOCID@SOURCEREV --authorize-from-catalog`. The flag is valid only
   with `--retire-doc`. Under the target lock it also approves a requested
   revision that the inventory lacks, provided the live build's sealed source
@@ -2197,7 +2197,8 @@ thread pool.
    from the walk is not a removal instruction — unmarked residue (including
    a previously published document that simply was not walked) refuses
    cutover until the operator either restores the file or names an explicit
-   approved removal (`--retire-doc DOCID[@SOURCEREV]`, repeatable, planned
+   approved removal ([before it embeds](#refused-before-embedding) where that is known at the
+   start; `--retire-doc DOCID[@SOURCEREV]`, repeatable, planned
    under the target lock against the freshest approved inventory and applied
    to staging with revision-scoped deletes before verification (the aliases are
    read once first, and a target that is an alias or that an alias points at is
@@ -2635,7 +2636,9 @@ thread pool.
   `result: skipped` and the `points` it read; `publish_stage`, the `copy` stage line and
   the `publish` line's `staging_mode` say `uncopied`, and the stage line has
   `control_points` and no `points`.
-  - **A document live serves that the run neither walked nor retired still refuses.** Its
+  - **A document live serves that the run neither walked nor retired still refuses:** before
+    the staging exists where the start can know it ([refused before
+    embedding](#refused-before-embedding)), and at the end as the last proof. Its
     copied marker is stale at the migration commit, and live still holds a point of its
     revision under an id the build did not write: the commit refuses with the message a
     copied point gave (`representation migration incomplete: N completion marker(s) remain
@@ -3136,7 +3139,7 @@ thread pool.
 - `_parse_one` traps everything and returns a plain `InventoryRecord(status="error")`
   (message capped at 500 chars, exception class name in `error_type`, doc id or filename
   stem, zero pages/chunks) plus a dummy parsed doc; the future-exception path uses an
-  empty sha. One bad PDF never kills the run, including a file the planner cannot read (§1). Records must stay picklable across spawn
+  empty sha. One bad PDF never kills a run that has begun to parse, including a file the planner cannot read (§1); a file that is refused before its text is read [stops the run before it embeds](#refused-before-embedding). Records must stay picklable across spawn
   IPC (no exception objects — unpicklable exceptions like `httpx2.HTTPStatusError` from
   contextual LLM calls would crash `ProcessPoolExecutor` across process boundaries).
 - A worker that dies (e.g. OOM-killed) breaks the pool and fails every
@@ -3185,6 +3188,36 @@ thread pool.
   with chunks. Each record is one write of one line; a pipe keeps a write of
   up to 4 KiB (PIPE_BUF) whole, and worker lines are short JSON objects of ids,
   counts and timings, far below that.
+
+<a id="refused-before-embedding"></a>
+### Refused before embedding
+
+A publication asks the checks of its end whose inputs exist at its start, and refuses with the code
+`refused_before_embedding` (`ingest/early_refusal.py`, called at the end of the `resolve` stage). It does so
+under the publish lock and before the first write, the first embedding or model request (the sample of
+dense reuse included) and the first parse worker. It is read-only and logs one
+`action: refused_before_embedding` line per reason: ids, paths, labels and what to do, never manual text.
+[Operator steps](install_and_ops.md#refused-before-embedding).
+
+- **When.** Every run that builds: ordinary, `--reingest`, with a hold, and a resumed one. Not a run that
+  only certifies live again, and not a sealed held candidate, which embeds nothing.
+- **Served documents nothing replaces** (`not_in_folder`, `other_labels`). One paged read of the completion
+  markers, one per document, never of the points; a marker that looks left over costs one more read of at
+  most one point, and counts only when its revision has points. A revision is accounted for by
+  `refresh_lineage`, by a walked file that reads as the same revision, or by the retirement plan. A resumed
+  build is judged by its staging's markers, since the first attempt already replaced some documents. Ten or more
+  of them, or more than half of the served documents, put the check of the folder's mount before any other advice. A
+  retirement is printed only as a value that the ingest command takes.
+- **Files the parse worker would refuse before it reads their text** (`file_refused`): the name of a text
+  document, a document id with hidden characters, the bounds on bytes and pages, a text line over its bound, a
+  skipped heading, a file that does not open. Any one of them leaves the run unpublished. Only files that these
+  extraction rules have not read to their end are opened, so a rules-change rebuild opens all.
+- **Collection distribution** (`settings`): an incomplete policy, or fewer peers than copies.
+- **It never replaces the end.** It refuses only what the end refuses, and the end stays the proof. Left to
+  the end: a document without text, the bounds on passages and on the embedding input (all need the whole
+  parse; `--dry-run` shows them), points without a marker (a read of every point), the state of shard copies, a
+  live build that moved meanwhile, and every read-back of what the build wrote. Files that exchanged their
+  names are left to it too: such a build can end `incomplete`, and the same command run again publishes it.
 
 <a id="stage-timing"></a>
 ### Stage timing

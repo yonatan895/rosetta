@@ -52,9 +52,13 @@ from rosetta.config import (
     qdrant_ingest_headers,
     qdrant_pool_limits,
 )
-from rosetta.ingest import access_labels, dense_reuse, server_copy, stage_timing
+from rosetta.ingest import access_labels, dense_reuse, early_refusal, server_copy, stage_timing
 from rosetta.ingest.access_labels import AccessLabels
-from rosetta.ingest.bounds import require_document_within, require_embed_inputs_within
+from rosetta.ingest.bounds import (
+    DocumentTooLarge,
+    require_document_within,
+    require_embed_inputs_within,
+)
 from rosetta.ingest.build import (
     BuildBinding,
     UnboundGenerationError,
@@ -636,6 +640,56 @@ def parse_walked(
     )
 
 
+def _require_file_within(path: Path, settings: Settings) -> None:
+    """The refusals a file's name and size decide, before a byte of it is read."""
+    if is_text_document(path):
+        require_text_doc_id(path)
+        require_document_within("text_bytes", path.stat().st_size, settings.ingest_max_text_bytes)
+    else:
+        require_document_within("pdf_bytes", path.stat().st_size, settings.ingest_max_pdf_bytes)
+
+
+def _require_text_within(text: TextDocument, settings: Settings) -> None:
+    """The refusals of a text document that was read, before its header block is."""
+    require_document_within("pages", text.parsed.page_count, settings.ingest_max_doc_pages)
+    require_document_within(
+        "text_line_chars",
+        max((len(line) for page in text.page_texts for line in page.split("\n")), default=0),
+        settings.ingest_max_text_line_chars,
+    )
+    require_kept_headings(text.parsed)
+
+
+def _look_at(
+    path_str: str, sha: str, settings: Settings, *,
+    vendor: str | None, product: str | None, version: str | None, src: Path,
+) -> str:
+    """One walked file before the build: its source revision, after every refusal its parse
+    worker makes before it reads the text of a PDF's pages. Raises what the worker would."""
+    path = Path(path_str)
+    require_inside_root(path, str(src))
+    _require_file_within(path, settings)
+    if is_text_document(path):
+        text = read_walked_text(
+            path, sha, vendor=vendor, product=product, version=version, corpus_root=src, header=False,
+        )
+        source_rev = walked_source_rev(text.parsed)
+        _require_text_within(text, settings)
+        return source_rev
+    import pymupdf
+
+    doc = pymupdf.open(path)
+    try:
+        parsed = parse_walked(
+            path, sha, vendor=vendor, product=product, version=version, corpus_root=src, doc=doc,
+        )
+        source_rev = walked_source_rev(parsed)
+        require_document_within("pages", parsed.page_count, settings.ingest_max_doc_pages)
+        return source_rev
+    finally:
+        doc.close()
+
+
 def _make_parse_tmp(base: str) -> str:
     """A new 0700 per-call directory under `base` (created 0700 if missing),
     or under the default temp dir when `base` is empty."""
@@ -680,11 +734,7 @@ def _parse_one(args: ParseTask) -> tuple[Any, ...]:
         # error record before the stage it bounds — no partial ingest, no
         # completion. 0 = unbounded (legacy).
         text_document = is_text_document(path)
-        if text_document:
-            require_text_doc_id(path)
-            require_document_within("text_bytes", path.stat().st_size, settings.ingest_max_text_bytes)
-        else:
-            require_document_within("pdf_bytes", path.stat().st_size, settings.ingest_max_pdf_bytes)
+        _require_file_within(path, settings)
         work_path, work_root = path, Path(corpus_root) if corpus_root else None
         if corpus_root and sha:
             try:
@@ -704,13 +754,7 @@ def _parse_one(args: ParseTask) -> tuple[Any, ...]:
             )
             parsed = text.parsed
             source_rev = walked_source_rev(parsed)
-            require_document_within("pages", parsed.page_count, settings.ingest_max_doc_pages)
-            require_document_within(
-                "text_line_chars",
-                max((len(line) for page in text.page_texts for line in page.split("\n")), default=0),
-                settings.ingest_max_text_line_chars,
-            )
-            require_kept_headings(parsed)
+            _require_text_within(text, settings)
             # The header block is read only after every refusal above, so a refused file's
             # header lines are never read (docs/ingest.md section 2, "Header block fields").
             text = read_header(text)
@@ -2857,6 +2901,11 @@ def _run_publish_locked(
             access=access,
             authorize_from_catalog=authorize_from_catalog,
         )
+        if res.live != res.staging:
+            _refuse_before_embedding(
+                res, client, src, progress, settings, vendor=vendor, product=product, version=version,
+                prewalked=prewalked, rules_v=rules_v,
+            )
     if res.live == res.staging:
         return _recertify_live(
             res, client, progress, settings, prewalked=prewalked, rules_v=rules_v,
@@ -3142,6 +3191,65 @@ def _resolve_publication(
         ),
         access=access,
     )
+
+
+def _refuse_before_embedding(
+    res: _Resolution,
+    client: QdrantReader,
+    src: Path,
+    progress: Path,
+    settings: Settings,
+    *,
+    vendor: str | None,
+    product: str | None,
+    version: str | None,
+    prewalked: list[tuple[str, str]],
+    rules_v: str,
+) -> None:
+    """Stop a build that could never be published before its first write and its first
+    embedding or model request (docs/ingest.md#refused-before-embedding): every reason that is
+    known now, each on its own line, then one refusal. The checks after the build stay the
+    proof. Runs in the parent under the publish lock, before any parse worker exists. A sealed
+    candidate (a held build) embeds nothing and is not asked. `client` is the read-only
+    protocol, so the type checker rejects a write here."""
+    if read_build_binding(client, completion_collection_for(res.staging)) is not None:
+        return
+    inventory = load_inventory(progress)
+    looked: dict[str, str | Exception] = {}
+
+    def look(path_str: str, sha: str) -> str | Exception:
+        if path_str not in looked:
+            try:
+                looked[path_str] = _look_at(
+                    path_str, sha, settings, vendor=vendor, product=product, version=version, src=src)
+            except Exception as exc:  # noqa: BLE001 - the worker records any error as this document's failure
+                looked[path_str] = exc
+        return looked[path_str]
+
+    def revision_of(path_str: str, sha: str) -> str | None:
+        found = look(path_str, sha)
+        return found if isinstance(found, str) else None
+
+    reasons = early_refusal.placement_settings(settings)
+    for path_str, sha in prewalked:
+        # A file these rules already read to its end is not opened again.
+        if should_skip(inventory.get(path_str), sha, rules_version=rules_v):
+            continue
+        found = look(path_str, sha)
+        if isinstance(found, Exception):
+            reasons.append(early_refusal.refused_file(
+                path_str, corpus_relpath(path_str, src), found,
+                fixed_text=isinstance(found, (DocIdRefused, TextDocIdRefused, TextHeadingSkipped, DocumentTooLarge)),
+                recorded=res.resumed,
+            ))
+    if res.live is not None:
+        reasons += early_refusal.unreplaced_documents(
+            client, settings, live=res.live, staging=res.staging, walked=prewalked,
+            lineage=refresh_lineage(inventory, complete_revision_history(progress), prewalked),
+            inventory=inventory, revision_of=revision_of, retire_plan=res.retire_plan, rules_v=rules_v,
+            recorded=res.resumed,
+        )
+    early_refusal.refuse(reasons)
 
 
 def _certify_live(
