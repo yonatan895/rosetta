@@ -3383,8 +3383,8 @@ step's span gets `rag.tool_step_members` and `rag.tool_step_follow_stop`.
 ### An investigation
 
 ADR-0017 S47 to S51, proposed 2026-12-24. While `investigation_reads` is above 0, a tool-research turn with a live
-source and no image is a round when its message starts with the word `investigate` and a question, or is only `more` or
-`continue` right under an answer that opens with a log. Any other turn is as before. `agent/investigate.py` runs the
+source and no image is a round when its message starts with the word `investigate` and a question, or is `more` or
+`continue`, alone or with a colon and the user's own words, right under an answer that opens with a log. Any other turn is as before. `agent/investigate.py` runs the
 round, `investigation.py` holds its state and decides the verdict, `investigation_log.py` writes the log and reads
 it back, `investigation_report.py` writes the report, and `investigation_texts.py` owns every word.
 

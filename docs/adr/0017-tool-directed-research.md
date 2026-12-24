@@ -2756,7 +2756,7 @@ model that is to run with the key on needs its own qualification run (D8).
 ### Decisions
 
 - **S47. The log is the state.** The answer opens with a folded log: the question, the causes, each read, each
-  note by read and line. `more` or `continue` as the whole message under it starts the next round from it. Prompts of ordinary questions get the
+  note by read and line. `more` or `continue` under it, alone or with a colon and the person's words, starts the next round from it. Prompts of ordinary questions get the
   list of reads and the report, never the log's causes and remarks.
 - **S48. Only a line read in this round is evidence.** The model names a read and a line; code copies the line.
   A line from an earlier round is a pointer to read again. A manuals search has a number in the log, is not

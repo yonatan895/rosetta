@@ -79,7 +79,7 @@ def _plain(text: str, limit: int) -> str:
 
 
 def open_log(state: Investigation, understood: str) -> str:
-    """The block's opening: the question, what was understood of the request, the causes and
+    """The block's opening: the question, what was understood of the user's wishes, the causes and
     what the rounds before left."""
     lines = [
         "<details>", f"<summary>{texts.LOG_TITLE.format(round=state.round)}</summary>", "",

@@ -816,24 +816,30 @@ _WHY = "why does NIGHT01 fail since Tuesday"
 
 
 @pytest.mark.parametrize(("message", "asked", "under_a_log"), [
-    ("investigate Why did it fail?", "Why did it fail?", "Why did it fail?"),
-    ("Investigate: Why?", "Why?", "Why?"),
+    ("investigate Why did it fail?", ("Why did it fail?", ""), ("Why did it fail?", "")),
+    ("Investigate: Why?", ("Why?", ""), ("Why?", "")),
     ("investigate", None, None),
     ("investigates the job", None, None),
     ("Please investigate the job", None, None),
-    ("more", None, _WHY),
-    (" Continue.\n", None, _WHY),
+    ("more", None, (_WHY, "")),
+    (" Continue.\n", None, (_WHY, "")),
+    ("more:", None, (_WHY, "")),
+    ("More: look at the region", None, (_WHY, "look at the region")),
+    ("continue : first the volume,\nthen: the job", None, (_WHY, "first the volume,\nthen: the job")),
     ("more, look at the region", None, None),
+    ("more - look at: the region", None, None),
     ("More details about IEC070I", None, None),
+    ("More details: IEC070I", None, None),
     ("continue with the volume", None, None),
 ])
-def test_a_round_starts_with_investigate_and_goes_on_with_one_word_alone(message, asked, under_a_log):
+def test_a_round_starts_with_investigate_and_goes_on_with_one_word_or_a_colon_after_it(message, asked, under_a_log):
     messages = [ChatMessage(role="user", content=message)]
     under = [ChatMessage(role="user", content=f"investigate {_WHY}"),
              ChatMessage(role="assistant", content=_log(_round())), *messages]
     for before, expected in ((messages, asked), (under, under_a_log)):
         start = start_of(messages, before)
-        assert (start and (start.asked, start.messages[-1].content)) == (expected and (expected, expected))
+        assert (start and (start.asked, start.wishes)) == expected
+        assert start is None or start.messages[-1].content == "\n\n".join(filter(None, expected))
 
 
 @pytest.mark.anyio
@@ -843,8 +849,10 @@ async def test_more_goes_on_from_the_log_and_reads_again_what_it_relies_on():
     before = [ChatMessage(role="user", content="investigate Why did NIGHT01 fail?"),
               ChatMessage(role="assistant", content=first.log + first.report.text)]
     ran = await _investigate(_reply(reads=[_read(_STDREG)]), _reply(notes=[_note(1, 2, "A", "for")]), _ANSWER,
-                             before=before, message="more")
+                             before=before, message="more: look at the region")
     assert ran.prompts[0].startswith("Question: Why did NIGHT01 in LAB1.JCL(NIGHT01) fail?\n")
+    assert "The user's wishes for this round: look at the region" in ran.prompts[0]
+    assert "Your words: look at the region" in ran.log
     assert f"- noted for A: {_STDREG}, line 2" in ran.prompts[0] and ran.reads == [_STDREG]
     assert ran.log.startswith("<details") and "round 2" in ran.log.lower()
 
