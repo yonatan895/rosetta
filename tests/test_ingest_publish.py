@@ -9687,6 +9687,71 @@ def _reuse_corpus(directory: Path, *, changed: str | None = None) -> None:
         (directory / f"{stem}.md").write_text(f"# Reuse notes {stem}\n\n" + "\n\n".join(sections) + tail + "\n")
 
 
+@pytest.mark.parametrize("streams", [1, 4])
+def test_a_burst_of_429_costs_waits_and_changes_nothing_that_is_stored(tmp_path, monkeypatch, capsys, streams):
+    """The endpoint refuses eight requests in the middle of a run: the run publishes what an
+    undisturbed one does, byte for byte, and its last lines say how long it waited."""
+    import httpx2
+
+    from rosetta.ingest import embed, embed_busy, run_ingest
+
+    refuse = {"left": 0}
+    lock = threading.Lock()
+
+    def answer(request):
+        inputs = json.loads(request.content)["input"]
+        with lock:
+            refuse["left"] -= 1
+            if 0 <= refuse["left"] < 8:
+                return httpx2.Response(429, headers={"Retry-After": "20"})
+        return httpx2.Response(200, json={"data": [
+            {"index": i, "embedding": v} for i, v in enumerate(embed.hash_dense_embed(inputs))]})
+
+    class Served(embed.VllmEmbedder):
+        def sparse(self, texts):
+            return embed.hash_sparse_embed(texts)
+
+    now = [0.0]
+
+    def instant(changed, seconds):
+        now[0] += seconds
+        changed.wait(0)
+
+    monkeypatch.setattr(embed, "EndpointBusy", lambda: embed_busy.EndpointBusy(clock=lambda: now[0], wait=instant))
+    monkeypatch.setattr(run_ingest, "build_embedder", lambda settings: Served(
+        settings.model_copy(update={"embed_mode": "vllm", "embed_base_url": "http://mock/v1", "embed_model": "m",
+                                    "embed_request_max_inputs": 1, "embed_request_streams": streams}),
+        client=httpx2.Client(transport=httpx2.MockTransport(answer))))
+    contents, sums = [], []
+    _fake, corpus, _progress = _fresh_publish(tmp_path, monkeypatch)
+    _reuse_corpus(corpus)
+    _rules(monkeypatch, _OLD_RULES)
+    for burst in (0, 11):  # each on an empty store, over the same files
+        fake, progress = _QuantizationFake(), tmp_path / str(burst) / "inv.jsonl"
+        progress.parent.mkdir()
+        monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings, store=fake: store)
+        monkeypatch.setattr(run_ingest, "_worker_embedder", None)
+        refuse["left"] = burst
+        capsys.readouterr()
+        assert _run_main(monkeypatch, corpus, progress) == 0
+        lines = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+        sums.append([line for line in lines if line.get("action") == "embed_waits"])
+        assert lines[-1].get("action") != "embed_waits"
+        contents.append(_published_content(fake))
+    assert contents[0] == contents[1] and contents[0]["data"]
+    [total] = sums[1]
+    assert sums[0] == [] and total["gave_up"] == 0
+    assert total["waits"] >= 2 and total["worker_seconds"] >= 40.0
+    # The sample that decides about dense reuse waits too: a burst there would embed it all again.
+    _rules(monkeypatch, None)
+    monkeypatch.setenv("INGEST_DENSE_REUSE", "reuse")
+    refuse["left"] = 9
+    assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
+    lines = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
+    assert [line["result"] for line in lines if line.get("action") == "dense_reuse"] == ["reuse"]
+    assert [line["gave_up"] for line in lines if line.get("action") == "embed_waits"] == [0]
+
+
 class _CountingEmbedder:
     """The hash embedder, counting every dense string sent (worker and guard alike); `drift`
     turns each vector a little, as another server of one model would answer."""

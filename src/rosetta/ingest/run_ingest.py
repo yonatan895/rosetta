@@ -121,7 +121,7 @@ from rosetta.ingest.corpus_scan import (
 from rosetta.ingest.dense_reuse import DocReuse, start_report
 from rosetta.ingest.dense_reuse import Report as DenseReuseReport
 from rosetta.ingest.dense_reuse import Reuse as DenseReuse
-from rosetta.ingest.embed import build_embedder, embed_batch, with_heading_words
+from rosetta.ingest.embed import build_embedder, embed_batch, waiting_when_busy, with_heading_words
 from rosetta.ingest.embed_text import chunk_embed_text
 from rosetta.ingest.ibm_pdf import (
     FILENAME_DOCNO_RE,
@@ -221,7 +221,7 @@ from rosetta.ingest.rules_version import extraction_rules_version
 from rosetta.ingest.text_doc import TextDocument, read_header, read_text_document
 from rosetta.ingest.walk import is_text_document
 from rosetta.logs import configure_logging, error_type
-from rosetta.ports import QdrantPoints, QdrantReader, SparseVector
+from rosetta.ports import Embedder, QdrantPoints, QdrantReader, SparseVector
 from rosetta.regexes import DOCNO_RE, FRONT_MATTER_RE, SKIP_ALWAYS_RE
 from rosetta.tracing import setup_tracing, shutdown_tracing, start_as_current_span, start_span
 
@@ -900,8 +900,19 @@ def _load_worker_settings() -> Settings:
 def _get_embedder(settings: Settings):
     global _worker_embedder
     if _worker_embedder is None:
-        _worker_embedder = build_embedder(settings)
+        _worker_embedder = waiting_when_busy(build_embedder(settings))
     return _worker_embedder
+
+
+@contextmanager
+def _sample_embedder(settings: Settings) -> Iterator[Embedder]:
+    """The run's own embedder for dense reuse's sample requests; its waits for a busy endpoint
+    are in the run's sum."""
+    embedder = waiting_when_busy(build_embedder(settings))
+    try:
+        yield embedder
+    finally:
+        stage_timing.add_embed_waits(stage_timing.embed_waits(embedder))
 
 
 def _get_context_client(settings: Settings) -> ContextLLMClient:
@@ -1062,6 +1073,7 @@ def _count_worker_timing(record: InventoryRecord) -> None:
     clock, record._timing = record._timing, None
     if clock is not None:
         stage_timing.count(worker_seconds=clock.seconds, **clock.counts)
+        stage_timing.add_embed_waits(clock.embed_waits)
 
 
 def _upsert_one(
@@ -2491,10 +2503,11 @@ def _dense_reuse_report(
     read and nothing logged."""
     if staging is None or not force_reingest or settings.ingest_dense_reuse != "report":
         return None
-    return start_report(
-        client, settings, build_embedder(settings),
-        live=staging.live, staging=staging.staging, rules_v=rules_v,
-    )
+    with _sample_embedder(settings) as embedder:
+        return start_report(
+            client, settings, embedder,
+            live=staging.live, staging=staging.staging, rules_v=rules_v,
+        )
 
 
 class _BuildChanges(TypedDict, total=False):
@@ -2542,8 +2555,9 @@ def _dense_reuse_attempt(
         if not wants_reuse:
             reason: str | None = "key" if settings.ingest_dense_reuse != "reuse" else "not_forced"
         else:
-            decision = dense_reuse.decide(client, staging_settings, build_embedder(staging_settings),
-                                          live=live, staging=staging, rules_v=rules_v)
+            with _sample_embedder(staging_settings) as embedder:
+                decision = dense_reuse.decide(client, staging_settings, embedder,
+                                              live=live, staging=staging, rules_v=rules_v)
             dense_reuse.log_start(decision, live=live)
             reason = decision.reason
         if reason is None:
@@ -3408,8 +3422,9 @@ def _build_and_cut_over(
             # Its own stage (docs/ingest.md#stage-timing): it runs before the copy, and its sample
             # check waits on the embedding endpoint.
             with stage_timing.stage("dense_reuse"):
-                decision = dense_reuse.decide(client, staging_settings, build_embedder(staging_settings),
-                                              live=live, staging=staging, rules_v=rules_v)
+                with _sample_embedder(staging_settings) as embedder:
+                    decision = dense_reuse.decide(client, staging_settings, embedder,
+                                                  live=live, staging=staging, rules_v=rules_v)
                 dense_reuse.log_start(decision, live=live)
             reuse_state = dense_reuse.STATE_ON if decision.reuses else dense_reuse.STATE_OFF
 
