@@ -1092,11 +1092,17 @@ def _search_text(input_data: AnswerCoreInput, settings: Settings) -> str:
     return derive_retrieval_query(input_data.query, settings)
 
 
+def _without_excerpts(ledger: ToolLedger, settings: Settings) -> bool:
+    """Whether a turn may rest on its reads alone: with the site key on, and always for a round of an
+    investigation, whose reads are what the user asked for (ADR-0017 S50)."""
+    return settings.tool_research_without_excerpts_enabled or ledger.investigation is not None
+
+
 def _from_observations(
     input_data: AnswerCoreInput, settings: Settings, hits: list[SearchHit]
 ) -> bool:
     """Whether this turn is answered from its observations alone (ADR-0017 D1 as proposed
-    2026-12-16): the site key on, no usable excerpt held, and at least one observation of the
+    2026-12-16): `_without_excerpts`, no usable excerpt held, and at least one observation of the
     turn's tool research that brought text of its own (`brought_text`: a z/OS read or GitLab read
     whose own text holds a non-blank character, a listing with a member row, a Splunk search that
     answered, rows or none; what the agent, the bridge or a gateway adds is not the source's
@@ -1104,8 +1110,8 @@ def _from_observations(
     keeps today's outcome: the no-evidence terminal, or the evidence-budget refusal."""
     ledger = input_data.tool_ledger
     return (
-        settings.tool_research_without_excerpts_enabled
-        and ledger is not None
+        ledger is not None
+        and _without_excerpts(ledger, settings)
         and not any(hit.text.strip() for hit in hits)
         and any(observation.brought_text() for observation in ledger.observations)
     )
@@ -1124,12 +1130,12 @@ def _prompted_text(input_data: AnswerCoreInput, prepared: PreparedPrompt) -> boo
 
 
 def _with_ledger(output: AnswerCoreOutput, input_data: AnswerCoreInput, settings: Settings) -> AnswerCoreOutput:
-    """The no-evidence terminal of a turn whose tool research made a source call, with the site
-    key on: the agent-written ledger an answered turn opens with, in front of the unchanged
+    """The no-evidence terminal of a turn whose tool research made a source call, where it may rest on
+    its reads (`_without_excerpts`): the agent-written ledger an answered turn opens with, in front of the unchanged
     terminal text, so the reads the turn made (not found, denied, empty) are stated. A turn that
-    made no source call, and every turn with the key off, is returned as is."""
+    made no source call, and every other turn with the key off, is returned as is."""
     ledger = input_data.tool_ledger
-    if not settings.tool_research_without_excerpts_enabled or ledger is None or not ledger.observations:
+    if ledger is None or not _without_excerpts(ledger, settings) or not ledger.observations:
         return output
     text = ledger.text()
     return output if text is None else replace(output, answer=f"{text}\n\n{output.answer}")
@@ -1395,6 +1401,11 @@ async def execute_answer_core_stream(
     if observed:
         # No hit holds text: none is packed or citable, so the answer rests on what was read.
         hits = []
+        assert input_data.tool_ledger is not None
+        if input_data.tool_ledger.investigation is not None:
+            # The prompt has to say so too (the Live Evidence Protocol), also with that site key off.
+            settings = settings.model_copy(update={"answer_observation_evidence_enabled": True})
+            deps = replace(deps, settings=settings)
     # Empty hits yield only the terminal record (/v1/answer's stream contract).
     if not hits and not observed:
         if on_answer is not None:

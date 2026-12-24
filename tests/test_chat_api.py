@@ -4801,6 +4801,40 @@ def test_an_investigation_without_a_verdict_leaves_the_ordinary_answer(searching
     assert final["tool_research"]["investigation"] == "no_verdict"
 
 
+@pytest.mark.parametrize("word", ["no_notes", "no_verdict", "failed"])
+def test_a_round_without_a_report_or_an_excerpt_is_answered_from_its_reads(searching, monkeypatch, word):
+    """At the default of the two keys an ordinary question without an excerpt needs for that."""
+    from rosetta.agent.answer import SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION
+
+    async def broken(_round):
+        raise RuntimeError("synthetic")
+
+    _without_excerpts(searching, monkeypatch, False)
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
+    if word == "failed":
+        monkeypatch.setattr("rosetta.agent.investigate._Round.verdict", broken)
+    noted = {**json.loads(_ROUND[0]), "next": "report"}
+    searching.plan(json.dumps({**noted, "notes": [], "next": [{"tool": "dataset_read", "args": {"dataset": _MEMBER}}]}),
+                   json.dumps({**noted, "notes": [{**noted["notes"][0], "read": 1}] if word != "no_notes" else []}), "I cannot say")
+    text, final = _ask(searching, f"investigate {_ZOS_QUESTION}", True, tool_research=True)
+    assert text.partition("\n</details>\n\n")[2].startswith(f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n\nFollow the recovery")
+    prompt = _final_prompt(searching, True)
+    assert prompt[0].content.endswith(SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION) and "MAXUSER=500" in prompt[-1].content
+    assert [read["target"] for read in final["observations"]] == [_MEMBER] and final["hits"] == []
+    assert final["tool_research"]["investigation"] == word and final["verification_state"] == "unverified_draft"
+
+
+def test_a_round_that_read_nothing_states_what_it_tried(searching, monkeypatch):
+    _without_excerpts(searching, monkeypatch, False)
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
+    searching.plan(json.dumps({"notes": [], "causes": [], "next": [{"tool": "dataset_read", "args": {"dataset": "GONE.DATA(MEMBER)"}}]}),
+                   '{"notes": [], "causes": [], "next": "report"}')
+    text, _ = _ask(searching, "investigate What does GONE.DATA(MEMBER) set?", True, tool_research=True)
+    answer = text.partition("\n</details>\n\n")[2]
+    assert answer.startswith(f"{_TOOL_HEADER}\n1. z/OS read of GONE.DATA(MEMBER) not used") and searching.fake_llm.stream_calls == []
+    assert answer.endswith("No supporting manual excerpts were found for this question.")
+
+
 def test_the_splunk_searches_of_an_investigation_are_marked_at_its_gateway(splunking, monkeypatch):
     marks: list[bool] = []
     call = app_mod.splunk_gateway.call

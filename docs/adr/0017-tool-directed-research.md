@@ -2761,7 +2761,8 @@ model that is to run with the key on needs its own qualification run (D8).
   list of reads and the report, never the log's causes and remarks.
 - **S47. Only a line read in this round is evidence.** The model names a read and a line; code copies the line.
   A line from an earlier round is a pointer to read again. A manuals search has a number in the log, is not
-  counted as a read, and no note can stand on it: a manual says how z/OS works and not what happened.
+  counted as a read, and no note can stand on it: a manual says how z/OS works and not what happened. A line is
+  named by its number at the source or, where something before it may be missing, as counted in the part read.
 - **S48. Code decides the verdict's word.** "Best supported by the checks" needs a line under every statement, no
   line against the cause, a whole read that could have ruled it out, no other cause that fits, and a start that is not after
   the failure. Else the word is "Likely", with what is missing, or "Not found". Code cannot tell a wrong cause
@@ -2771,7 +2772,8 @@ model that is to run with the key on needs its own qualification run (D8).
   two steps brought no note; two replies in a row could not be used. The log or the report says which.
 - **S50. The answer is never lost.** The answer reserve of D2 stays. The verdict's call may use a quarter of it. A round
   without a note, without a usable verdict, or ended by an error of its own closes its log, and the turn is
-  answered as tool research answers, from the reads made so far.
+  answered as tool research answers, from the reads made so far; also without a manual excerpt, whatever
+  `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` and `ANSWER_OBSERVATION_EVIDENCE_ENABLED` say.
 
 ### Not part of this amendment
 

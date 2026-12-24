@@ -3402,6 +3402,13 @@ manuals their own keys; `MODEL_CALLS_MAX` (20). `tool_research_max_steps`, `_max
 **The ends** are `ENDS` in `investigation_texts.py`. After an end that a read brought, one more call may take notes from the
 last texts. The verdict's call then has a quarter of the answer reserve.
 
+**A line's number** in the log, the report and the next round's pointers is its number at the source (`read_parts.source_place`). After a gap, in a
+text of which only the end was read and after a redaction it is not known, because the bridge and the gateways state bytes and no lines: then the line is
+`line 3 of the part read`, counted among the lines that were read.
+
+**Not checked** gives a read that brought no text the sentence of its ledger line (`SourceResult.failure`). A whole search without rows is
+`nothing was found`.
+
 **The verdict** is code's (`Investigation.finding`): it counts only lines copied in this round. A text the prompt held in part
 could not have ruled a cause out. A manuals search has a number in the log and is neither a read nor evidence; a statement may cite its excerpt.
 
@@ -3411,7 +3418,8 @@ The final frame has `observations`, `tool_research` with `investigation_round` a
 as citations only the excerpts that a statement names. `usage` is the verdict call's.
 
 **Without a report** (the last three words) the log is closed with its end and the turn is answered as a tool-research turn
-is, from the same ledger. An error leaves its type in the log line `investigation failed`.
+is, from the same ledger. With no manual excerpt it is answered from its reads alone, under the [Live Evidence Protocol](#live-evidence), whatever
+`tool_research_without_excerpts_enabled` and `answer_observation_evidence_enabled` say; one that brought no text states its reads above the no-evidence text. An error leaves its type in the log line `investigation failed`.
 
 **In history** the log's lines are dropped from every prompt (`investigation_log.in_history`); the reads and the report stay. A
 stopped round alone is left out. The next round reads the log as untrusted text: it restores the question, causes, reads and pointers, never evidence.

@@ -4472,7 +4472,7 @@ as it happens, and ends with a report whose lines come from those reads. `more` 
 - **Load.** One read at a time, at most 20 of them z/OS reads. A Splunk search of a round leaves one place of the gateway free;
   with a total of one place it gets none. A round makes up to 20 model calls, each with the texts of the last step.
 - **To test it,** set 10, deploy, and ask about a past problem whose cause is known: check the cause, that each line of the report stands
-  in its member, and what is listed as not checked.
+  in its member (one that says "of the part read" has another number there), and what is listed as not checked.
 - **What it cannot do:** a wrong cause with lines that fit it can still get the best word. The report says so.
 - **Turn it off:** remove the line and re-run `airgap:deploy`.
 
