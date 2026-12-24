@@ -124,6 +124,9 @@ def _abends(report: JobReport) -> str:
 
 _STAGES: dict[Stage, str] = {
     Stage.LOGON: "Logon",
+    Stage.CREATE: "Data set created",
+    Stage.READ_BACK: "Data set read back",
+    Stage.ERASE: "Data set deleted",
     Stage.SUBMIT: "Submit",
     Stage.JOB_SEEN: "Job seen",
     Stage.OUTPUT_SEEN: "Output seen",
@@ -147,9 +150,16 @@ _FAILED: dict[Reason, str] = {
     Reason.NOT_OURS: "what stands under the job's number is not this job",
     Reason.NOT_READ: "the output was not read to its end",
     Reason.TOO_LONG: "the output is longer than the one line it should be",
-    Reason.READ_BACK_DIFFERS: "the output is not the line that was sent",
+    Reason.READ_BACK_DIFFERS: "what came back is not what was sent",
     Reason.NO_RECORD: "the output is right, but the job's last step did not write its record under the prefix",
-    Reason.NOT_DELETED: "the server did not delete all that the job left",
+    Reason.NOT_DELETED: "the server did not delete everything; this user may lack the right to delete",
+    Reason.NO_SPACE: "there is no space for it",
+    Reason.WRITE_FAILED: "the server refused to create a data set under the prefix; this user may lack the right, or the first part of "
+                         "the name has no catalog of its own",
+    Reason.NO_CATALOG: "the server refused to create a data set under the prefix, and its reply speaks of a catalog; the first part of "
+                       "the name may have none of its own",
+    Reason.NOT_FOUND: "the server took the data set but does not give it back; this user may lack the right to read it, or it was "
+                      "not cataloged because the first part of the name has no catalog of its own",
 }
 
 

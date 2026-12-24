@@ -51,6 +51,8 @@ class Reason(StrEnum):
     NOT_ENDED = "not_ended"
     NO_RECORD = "no_record"
     NOT_DELETED = "not_deleted"
+    NO_CATALOG = "no_catalog"
+    NOT_FOUND = "not_found"  # what was just stored
     NOT_READ = "not_read"
     TOO_LONG = "too_long"
     NO_OUTPUT = "no_output"  # the job ended, and JES shows this user none of its output
@@ -100,6 +102,9 @@ class Stage(StrEnum):
     """The stages of the self-test, in order."""
 
     LOGON = "logon"
+    CREATE = "create"
+    READ_BACK = "read_back"
+    ERASE = "erase"
     SUBMIT = "submit"
     JOB_SEEN = "job_seen"
     OUTPUT_SEEN = "output_seen"

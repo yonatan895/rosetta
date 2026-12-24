@@ -46,6 +46,9 @@ _KNOWN_AS_RE = re.compile(r"known to JES as\s+([A-Z0-9]+)", re.IGNORECASE)
 # How a full disk may be told: the reply code for it, or the system's abend codes for space.
 _NO_SPACE_RE = re.compile(r"^[45]52|\b[BDE]37\b|\b(?:no|out of|insufficient)\b.{0,20}\bspace\b", re.IGNORECASE)
 
+# How a name that no catalog takes may be told.
+_NO_CATALOG_RE = re.compile(r"\bcatalog", re.IGNORECASE)
+
 
 # A reply that is not text ends a session as a broken connection does.
 _LINK_ERRORS = (ftplib.Error, OSError, EOFError, UnicodeDecodeError)
@@ -84,6 +87,10 @@ class ReplyLost(Exception):
     def __init__(self, *, answered: bool) -> None:
         super().__init__("the job was not confirmed")
         self.answered = answered
+
+
+class NoCatalog(NotSent):
+    """The server's refusal of a new data set speaks of a catalog. No manual at hand prints such a reply."""
 
 
 class NotOurs(Exception):
@@ -207,8 +214,11 @@ class JobSession:
         try:
             self._store(_quoted(name), lines)
         except (ftplib.Error, NotSent) as exc:
-            if _NO_SPACE_RE.search(str(exc.__cause__ if isinstance(exc, NotSent) else exc)):
+            told = str(exc.__cause__ if isinstance(exc, NotSent) else exc)
+            if _NO_SPACE_RE.search(told):
                 raise NoSpace from exc
+            if _NO_CATALOG_RE.search(told):
+                raise NoCatalog(exc.reply if isinstance(exc, NotSent) else _reply_code(exc)) from exc
             raise
 
     def volume_of(self, name: str) -> str | None:

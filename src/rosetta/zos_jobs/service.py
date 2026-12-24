@@ -44,6 +44,7 @@ from rosetta.zos_jobs.session import (
     RECORD_CHARS,
     SOURCE_LINES_MAX,
     JobSession,
+    NoCatalog,
     NoSpace,
     NotOurs,
     NotSent,
@@ -256,8 +257,8 @@ class JobService:
             return None
 
     def self_test(self, *, within_s: float) -> SelfTest:
-        """Send one tiny job that copies a line, and go through every stage of a job's life. At the end it deletes what the job
-        left; what a failed test leaves is the cleaning's."""
+        """Create, read and delete one data set under the prefix, then send one tiny job that copies a line and go through every
+        stage of a job's life. At the end it deletes what the job left; what a failed test leaves is the cleaning's."""
         deadline = CallDeadline(time.monotonic() + within_s)
         now = self._now()
         kept = _Kept(now.strftime("%y%j"), _new_id(now), ("DONE",))
@@ -266,11 +267,17 @@ class JobService:
         try:
             with deadline.running(), self._session() as session:
                 test.done.append(Stage.LOGON)
+                self._test_prefix(session, self._name(kept, "SRC"), test)
                 self._test(session, kept, test, deadline)
         except Refused as refusal:
             reason = refusal.reason
+        except NoSpace:
+            reason = Reason.NO_SPACE
+        except NoCatalog:
+            reason = Reason.NO_CATALOG
         except NotSent as exc:
-            reason = Reason.SUBMIT_REFUSED if exc.reply else _why(exc, deadline)
+            refused = Reason.SUBMIT_REFUSED if Stage.ERASE in test.done else Reason.WRITE_FAILED
+            reason = refused if exc.reply else _why(exc, deadline)
         except ReplyLost as exc:
             reason = Reason.NOT_CONFIRMED if exc.answered else Reason.REPLY_LOST
         except NotOurs:
@@ -280,6 +287,25 @@ class JobService:
         result = SelfTest(self._system.name, kept.job_id, test.job, tuple(test.done), reason)
         log(f"system={result.system} self-test id={result.job_id} job={result.job} failed={result.failed} reason={reason}")
         return result
+
+    def _test_prefix(self, session: JobSession, name: str, test: _Testing) -> None:
+        """What the service itself does under the prefix, the one place where its user must be able to write."""
+        line = "ROSETTA TEST"
+        try:
+            session.write(name, [line])
+        except ftplib.Error as exc:
+            raise Refused(Reason.WRITE_FAILED) from exc
+        test.done.append(Stage.CREATE)
+        try:
+            back = session.read(name, 1024)
+        except SourceNotFound as exc:
+            raise Refused(Reason.NOT_FOUND) from exc
+        if back != [line]:
+            raise Refused(Reason.READ_BACK_DIFFERS)
+        test.done.append(Stage.READ_BACK)
+        if not session.delete(name):
+            raise Refused(Reason.NOT_DELETED)
+        test.done.append(Stage.ERASE)
 
     def _test(self, session: JobSession, kept: _Kept, test: _Testing, deadline: CallDeadline) -> None:
         test.job = session.submit(self._jcl("self-test", kept.day, kept.job_id, {}))
