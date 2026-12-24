@@ -44,6 +44,8 @@
   **Amended 2026-12-23 (maintainer):** D2's ceilings become 30 planning calls, z/OS 20,
   Splunk 8, GitLab 12, and the site-source total a Setting with a default of 12 and a
   ceiling of 30; no default changes. Marked "Amended 2026-12-23" in D2, C6 and "Consequences".
+  **Proposed amendment (pending the maintainer, 2026-12-24):** "Proposed amendment: the limits file" at the end of
+  this record.
   **Amendment accepted 2026-12-23:** "Amendment: the
   site's names and corrections for the planner" at the end of this record (S20 to S24); D3's
   "The model is never shown the allowlist" would no longer hold with its key on.
@@ -2779,3 +2781,16 @@ model that is to run with the key on needs its own qualification run (D8).
 A plan the person confirms first, one investigation at a time for each pod, orders in the user's words that code
 obeys, the reading again of earlier notes by code, and any default change. A model that is to run with the key
 on needs its own qualification run (D8).
+
+## Proposed amendment (2026-12-24): the limits file
+
+- **Status:** PROPOSED, pending the maintainer. The file, its limits and their highest values were approved on 2026-12-23.
+- **One optional file.** `limits.yaml`, named by `LIMITS_FILE`, changes limits that were constants of the code, for
+  the whole release and not only for this stage. Without it every limit keeps its default.
+- **What may stand in it.** Only the limits of one table in code (`src/rosetta/limits.py`), each within its range.
+  Anything else is refused before a deploy.
+- **Protections only downward.** A limit that protects the z/OS account can be lowered there and never raised.
+- **What it never sets.** A secret, a permission, a model, the wording of a prompt, or anything that has a key in
+  `airgap.env`. The ceilings of D2 stay in code, and D2's share of the window is one of the file's limits.
+
+The contract is [the limits file](../deploy.md#limits-file).
