@@ -1898,7 +1898,8 @@ cannot schedule on one node — proven).
   one-shot with a 24h deadline: caller corpus PVC read-only plus an
   auto-created `ingest-work` RWO scratch PVC (sized by `INGEST_WORK_SIZE`,
   default 100Gi, never deleted). Parse workers also put their private
-  per-document PDF copies under `/work/parse-tmp` (`INGEST_PARSE_TMP_DIR`):
+  per-document PDF copies under `/work/parse-tmp` (`INGEST_PARSE_TMP_DIR`; what a killed
+  ingest leaves there, the next one removes):
   size `INGEST_WORK_SIZE` for the existing scratch plus about
   `ingest.workers` x the largest PDF at peak (`ingest_max_pdf_bytes` defaults
   to 0, unbounded). A full volume fails only the affected document with

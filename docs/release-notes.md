@@ -4105,5 +4105,8 @@ Nothing is removed from the extension surface.
   pods that run or are to run are now compared with the release's images. A pod that waits with a wrong image is still refused.
 - **A changed chat purge script restarts Open WebUI.** Until now the old script ran on until something else restarted the pod.
   **The Open WebUI pod restarts once with this upgrade,** also when nothing else about it changed.
+- **A killed ingest no longer leaves copies of manuals behind for good.** They stayed on the `ingest-work` volume. The next ingest
+  removes them and writes `parse_leftovers_removed` with their number to the Job log; it never touches those of an ingest that
+  is running. You do nothing, and no new ingest is needed for it.
 
 Nothing is removed from the extension surface.
