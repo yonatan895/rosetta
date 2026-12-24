@@ -1428,6 +1428,28 @@ def test_a_question_whose_connection_was_lost_is_asked_once_more(monkeypatch, lo
         assert _final_status(events) == SOURCE_MATCHED
 
 
+@pytest.mark.parametrize(("lost", "question", "calls"), [
+    ([_step("job")], "What is a job?", 1),
+    ([_step("job"), format_openai_done()], "x", 1),
+    ([], "Please assemble this on SYST", 1),
+    ([], "the log of that job", 1),
+    ([], "delete j1aa0001", 1),
+    (httpx.ReadTimeout(UPSTREAM_TEXT), "disassemble PAY01 of PAY.LOAD on SYST", 1),
+    (httpx.ConnectError(UPSTREAM_TEXT), "disassemble PAY01 of PAY.LOAD on SYST", 2),
+    ([], QUESTION, 2),
+    ([_step("search")], "How do I assemble a program?", 2),
+], ids=["step-stated", "stream-without-an-end", "no-step-seen", "reading-a-job", "deleting-a-job", "silence", "never-connected", "no-order",
+        "a-search-began"])
+def test_an_order_for_a_job_is_never_sent_twice_when_the_agent_dies(monkeypatch, lost, question, calls):
+    """Only a connection that was never made leaves the agent without the order. The text then says that a job may have been sent."""
+    monkeypatch.setenv(docs_pipe.ZOS_JOBS_ENV, "true")
+    agent = Losing(lost, _frames("Answer."))
+    content, events = run_pipe(None, transport=httpx.MockTransport(agent), messages=_messages(("user", question)))
+    assert len(agent.requests) == calls
+    assert content.startswith("Answer.") if calls == 2 else content == docs_pipe.JOB_LOST
+    assert UPSTREAM_TEXT not in content + json.dumps(events)
+
+
 def test_a_question_is_asked_twice_at_most_and_only_while_time_is_left(monkeypatch):
     agent = Losing([])
     content, events = run_pipe(None, transport=httpx.MockTransport(agent))
@@ -1529,7 +1551,7 @@ def test_open_webui_pin_and_install_header():
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
         "LEVELS_ENV", "REFERENCE_ENV", "IMAGES_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
-        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "ZOS_SYSTEMS_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
+        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "ZOS_SYSTEMS_ENV", "ZOS_JOBS_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
         "VALVE_ENCRYPTION_ENV", "COMPACT_ENV", "MAX_BODY_CHARS_ENV", "TURN_ENV"}
     assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
 

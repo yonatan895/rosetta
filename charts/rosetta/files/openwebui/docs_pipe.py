@@ -130,6 +130,16 @@ DEFAULT_TURN_S = 270.0
 # step that changes something needs a kind of its own, which the agent states before the step on every
 # entry and which never joins this set: a turn that reached any other kind is not asked again.
 REPEATABLE_STEPS = frozenset({"search", "planning", "read", "answering", "compacting"})
+# At a site where a chat may order jobs (the chart sets this with the systems file) a message that may be such an order is
+# never sent twice, also when the agent was lost before it stated a step (docs/agent.md#zos-jobs). It takes more messages for
+# an order than the agent does, and must: the worst is a question that its reader sends again.
+ZOS_JOBS_ENV = "RAG_ZOS_JOBS"
+JOB_STEP = "job"
+_JOB_LIKE = re.compile(r"assembl|\bjobs? on\b|\b(?:of|for|delete|remove)\s+(?:(?:the|that|this)\s+)?(?:last\s+|same\s+)?(?:it\b|job\b|\W?J[0-9A-Z]{7}\b)", re.IGNORECASE)
+# proposed 2026-12-24
+JOB_LOST = ("The connection was lost while an order for a job on z/OS was being handled. It is not known whether a job was sent, and "
+            "nothing was sent again. Before you order it once more, look: write \"jobs on\" and the name of the system.")
+JOB_ANSWERED = "Answered by the job service of z/OS, without the manuals"
 # Whatever the agent could read as an exact data set name in a question holds this.
 _NAME_LIKE = re.compile(r"[A-Za-z0-9#$@-]\.[A-Za-z#$@]")
 NO_TEXT_TURN = "Ask a question in plain text; attachments and images are not supported."
@@ -254,6 +264,8 @@ PROGRESS_TEXTS: dict[tuple[str, str], str] = {
     ("answering", "done"): "Answer written",
     ("compacting", "started"): "Summarising the earlier part of this chat…",
     ("compacting", "done"): "Summarised the earlier part of this chat",
+    (JOB_STEP, "started"): "Handling an order for a job on z/OS…",  # proposed 2026-12-24
+    (JOB_STEP, "done"): "Order for a job on z/OS handled",  # proposed 2026-12-24
 }
 PROGRESS = "Step {step}: {text}"
 PROGRESS_MAX_STEP = 99
@@ -1077,6 +1089,8 @@ def _source_matched(final: dict[str, Any]) -> bool:
 
 
 def _status_text(final: dict[str, Any]) -> str:
+    if final.get("job") is True:
+        return JOB_ANSWERED
     state = final.get("verification_state")
     citations = final.get("citations")
     count = len(citations) if isinstance(citations, list) else 0
@@ -1172,6 +1186,12 @@ def _turn_seconds() -> float:
     return seconds if 0 < seconds < float("inf") else DEFAULT_TURN_S
 
 
+def _may_be_job(steps: set[str], request: dict[str, Any]) -> bool:
+    """Whether a turn that was lost with `steps` begun ordered a job, or may have."""
+    return JOB_STEP in steps or (not steps and os.environ.get(ZOS_JOBS_ENV) == "true"
+                                 and _JOB_LIKE.search(_text(request["messages"][-1]["content"])) is not None)
+
+
 def _may_run_twice(lost: Exception, steps: set[str], request: dict[str, Any]) -> bool:
     """Whether a turn whose connection was lost with `steps` begun may be asked again. A turn that
     is known to have begun a z/OS read, or may have, is not: each read is a logon with the one user
@@ -1181,7 +1201,7 @@ def _may_run_twice(lost: Exception, steps: set[str], request: dict[str, Any]) ->
     question names."""
     if isinstance(lost, NOT_SENT):
         return True  # the agent never had the question
-    if not steps <= REPEATABLE_STEPS:
+    if not steps <= REPEATABLE_STEPS or _may_be_job(steps, request):
         return False
     if os.environ.get(ZOS_AUDIT_ENV) != "true":
         return True
@@ -1572,6 +1592,7 @@ class Pipe:
         shown = _CitationsFilter()
         verdict: str | None = None  # stated already, before the wait for a summary
         started, turn_s = time.monotonic(), _turn_seconds()
+        steps: set[str] = set()
         try:
             if trimmed:
                 await status(TRIMMED, False)
@@ -1585,7 +1606,7 @@ class Pipe:
             while True:
                 agent_list: list[str] = []
                 added: list[str] = []
-                steps: set[str] = set()
+                steps = set()
                 wait_s = self.valves.TIMEOUT_S if end is None else min(
                     self.valves.TIMEOUT_S, end - time.monotonic())
                 timeout = httpx.Timeout(wait_s, connect=min(10.0, wait_s))
@@ -1651,7 +1672,8 @@ class Pipe:
             text = shown.close() + shown.newlines()
             cites = list(dict.fromkeys(c for e in failure.found if isinstance(c := e.get("citation"), str)))
             found = f"\n\n{FOUND}\n\n" + "\n".join(f"- {_plain(c)}" for c in cites) if cites else ""
-            yield text + ("\n\n" if shown.emitted else "") + failure.text + found
+            told = JOB_LOST if JOB_STEP in steps or (failure.text == TRUNCATED and _may_be_job(steps, request)) else failure.text
+            yield text + ("\n\n" if shown.emitted else "") + told + found
             for source in _source_events({"citations": cites, "supplied_evidence": failure.found}, FOUND_LABEL):
                 await event(source)
             # "Cut off" only when some answer text was shown before the failure; a stream
@@ -1659,11 +1681,12 @@ class Pipe:
             # answer in the stream) is a failed request.
             await status(STATE_LABELS["generation_incomplete"]
                          if failure.incomplete and shown.emitted else FAILED, True)
-        except Exception:  # noqa: BLE001 - the fixed-text boundary
+        except Exception as exc:  # noqa: BLE001 - the fixed-text boundary
             # Never raise into Open WebUI: it would show the exception text.
+            told = JOB_LOST if not isinstance(exc, NOT_SENT) and _may_be_job(steps, request) else UNREACHABLE
             try:
                 text = shown.close() + shown.newlines()
             except Exception:  # noqa: BLE001 - the boundary must not raise
                 text = ""
-            yield text + ("\n\n" if shown.emitted else "") + UNREACHABLE
+            yield text + ("\n\n" if shown.emitted else "") + told
             await status(FAILED, True)

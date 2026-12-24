@@ -761,7 +761,7 @@ def connector(zos, tmp_path, jobs=BLOCK):
     return client, ask
 
 
-def test_a_connector_runs_jobs_on_a_route_of_its_own_and_only_with_a_jobs_block(zos, tmp_path):
+def test_a_connector_runs_jobs_on_a_route_of_its_own_and_only_with_a_jobs_block(zos, tmp_path, monkeypatch):
     client, ask = connector(zos, tmp_path)
     plain, asks_plain = connector(zos, tmp_path, None)
     listing_of_tools = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
@@ -780,6 +780,10 @@ def test_a_connector_runs_jobs_on_a_route_of_its_own_and_only_with_a_jobs_block(
     assert ask("jobs").json()["lines"][0].startswith(f"{done['id']}: assembly, sent ")
     assert ask("jcl", kind="disassemble").json()["lines"][0].startswith("//DEMO0000 JOB ") and len(zos.jobs) == 1
     assert ask("delete", id=done["id"]).json()["text"].endswith("was deleted.") and zos.data == {}
+    # An error once the work began is no refused request: the agent would tell that nothing was sent.
+    with monkeypatch.context() as broken, pytest.raises(ValueError, match="in the work"):
+        broken.setattr(JobService, "assemble", lambda *_args, **_more: float("in the work"))
+        ask("assemble", source=SOURCE)
     zos.replies = {"PASS": "530 PASS command failed"}  # [UG 100]
     assert "refused the logon" in ask("jobs").json()["text"]
     zos.replies = {}
