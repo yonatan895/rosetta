@@ -3488,6 +3488,8 @@ count over time, first and last seen, two periods compared, what happened round 
   the number first.
 - An answer says which time range was searched, how many events a filter could not test, and for no rows whether the systems
   asked for had any event at all. A comparison leaves out a system that sent nothing in one of its periods, and names it.
+- When such a search is used, the answer model reads one rule for all Splunk results: no rows means only that the search found nothing, and it
+  says so when nothing can be concluded. With template searches only, its prompt is as before.
 - Numbers are compared as numbers: 12 finds `0012`. State a field's width with `digits` so that the index can answer.
 - **To try it:** in the gateway pod run `python -m rosetta.gateways.splunk --draft-catalogue` for the one source you ask about most, read and
   correct the proposal, run `--check-catalogue FILE --run`, and deploy. Qualify with

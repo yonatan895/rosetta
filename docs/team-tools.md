@@ -720,8 +720,8 @@ marked templates alone, and the planning prompt then speaks of the site's Splunk
 records. One wrong template stops the start on purpose, since a template left out would be missed by
 nobody: run the [check command](#splunk-check-templates) before a deploy.
 
-**How many.** At most `TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES` templates are marked (default 12, 1 to 200; `splunk.max_templates`
-in the site's limits file sets it for the gateway and the agent together). Above it the gateway does not start, and validate says
+**How many.** At most `splunk.max_templates` templates are marked (default 12, 1 to 200). It is set in the site's [limits file](deploy.md#limits-file),
+for the gateway and the agent together; only the check command, run outside a pod, takes it as `TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES`. Above it the gateway does not start, and validate says
 so first. Put the templates used most first: of equal matches the first is shown whole. **After adding templates, run the
 [tool qualification](eval.md#tool-research-qualification) again for each model that may use tools:** more
 choices are harder for a model. The run plays the repository's own templates, never yours, so it does not show whether a
