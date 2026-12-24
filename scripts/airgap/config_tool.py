@@ -18,7 +18,7 @@ from pathlib import Path
 
 try:
     from scripts.airgap import env_file as settings_file
-    from scripts.airgap import limits_file, model_config, operator_keys, site_eval_arms, tunables
+    from scripts.airgap import limits_file, model_config, operator_keys, site_eval_arms, systems_file, tunables
 except ModuleNotFoundError:
     # Run as a file (`python3 -I`): search sibling after stdlib.
     sys.path.append(str(Path(__file__).resolve().parent))
@@ -27,6 +27,7 @@ except ModuleNotFoundError:
     import model_config  # type: ignore[no-redef]
     import operator_keys  # type: ignore[no-redef]
     import site_eval_arms  # type: ignore[no-redef]
+    import systems_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
 
 _DNS_SUBDOMAIN = re.compile(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
@@ -219,6 +220,8 @@ def render_show(
     lines[1:1] = ["", "[Keys every site sets]", *(shown[entry.name] for entry in operator_keys.site_sets_keys())]
     # Only with a limits file: the limits it changes, which are no keys of the registry.
     if described := limits_file.describe(values):
+        lines += ["", *described]
+    if described := systems_file.describe(values):
         lines += ["", *described]
     return "\n".join(lines) + "\n"
 

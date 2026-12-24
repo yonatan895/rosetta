@@ -152,6 +152,20 @@
 # The agent holds the bearer only, never the z/OS ID.
 - name: ZOWE_MCP_ENABLED
   value: "true"
+{{- if .Values.zosRead.connectors }}
+# One connector for each z/OS user (docs/deploy.md#systems-file), each with its own bearer.
+{{- $systems := list }}
+{{- range .Values.zosRead.connectors }}
+{{- $systems = append $systems (dict "id" .id "systems" .systems "groups" .groups "hints" (.hints | default list) "url" (printf "http://rag-mcp-ftp-%s:8081" .id)) }}
+- name: ZOWE_MCP_AUTH_TOKEN_{{ .id | upper | replace "-" "_" }}
+  valueFrom:
+    secretKeyRef:
+      key: bridge-token
+      name: {{ .bridgeToken.secretName }}
+{{- end }}
+- name: ZOS_SYSTEMS
+  value: {{ dict "default" (.Values.zosRead.defaultSystem | default "") "connectors" $systems | toJson | replace "$" "$$" | quote }}
+{{- else }}
 - name: ZOWE_MCP_BASE_URL
   value: http://rag-mcp-ftp:8081
 - name: ZOWE_MCP_AUTH_TOKEN
@@ -159,6 +173,7 @@
     secretKeyRef:
       key: bridge-token
       name: {{ .Values.zosRead.bridgeToken.secretName }}
+{{- end }}
 # A read is planned only for a request whose X-Zos-Pipe-Secret
 # header equals this value (the docs Pipe's).
 - name: ZOWE_MCP_PIPE_SECRET

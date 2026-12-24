@@ -383,6 +383,12 @@ zosRead:
     # FTP sessions the bridge holds open at once at most; further calls wait in the bridge
     # up to its FTP timeout. 0: no limit, and nothing renders (docs/deploy.md).
     maxSessions: 0
+  # Several z/OS systems (docs/deploy.md#systems-file): one bridge, Service, network rule and
+  # pair of Secrets for each entry; secretName, bridgeToken and ftp above then stay unset. Entry:
+  # {id, systems, groups, hints: [{name, says}], secretName, bridgeToken, ftp}.
+  connectors: []
+  # The system meant when a question names none; empty with a site map, which states it.
+  defaultSystem: ""
   resources:
     requests:
       cpu: 50m

@@ -132,6 +132,49 @@ preflight_argocd() {
     unset _al_live
 }
 
+# With a systems file, before any change: no connector may start that would send a password again which z/OS has
+# refused. The count of refused logons lives in the pod, so a new pod does not know of it. A pod that
+# does not answer is told of and refuses nothing.
+refuse_stopped_logons() {
+    [ -n "${AIRGAP_SYSTEMS:-}" ] && [ "${ZOS_READ_ENABLED:-false}" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    _sl_pods=$($KC -n "$NAMESPACE" get pods -l app=rag-mcp-ftp --request-timeout=30s -o json 2>/dev/null |
+        python3 -I scripts/airgap/logon_stops.py pods) || {
+        echo "==> Notice: the running z/OS connectors could not be listed, so whether z/OS refused a logon could not be checked"
+        return 0
+    }
+    while read -r _sl_pod _sl_secret _sl_started; do
+        [ -n "$_sl_pod" ] || continue
+        _sl_open=$($KC -n "$NAMESPACE" exec "pod/$_sl_pod" -c bridge --request-timeout=30s -- python3 -I -c \
+            'import json, urllib.request; print(json.load(urllib.request.urlopen("http://127.0.0.1:8081/healthz", timeout=5))["logon_breaker_open"])' \
+            2>/dev/null </dev/null) || _sl_open=unknown
+        case "$_sl_open" in
+            False) continue ;;
+            True) ;;
+            *) echo "==> Notice: connector pod $_sl_pod did not answer, so whether z/OS refused its logon could not be checked"
+               continue ;;
+        esac
+        _sl_rc=0
+        $KC -n "$NAMESPACE" get secret "$_sl_secret" --show-managed-fields --request-timeout=30s \
+            -o 'jsonpath={.metadata.creationTimestamp} {.metadata.managedFields[*].time}' 2>/dev/null </dev/null |
+            python3 -I scripts/airgap/logon_stops.py unchanged "$_sl_started" || _sl_rc=$?
+        [ "$_sl_rc" != 2 ] ||
+            echo "==> Notice: connector pod $_sl_pod stopped its z/OS logons, and Secret $_sl_secret could not be read, so whether its password was corrected could not be checked"
+        [ "$_sl_rc" = 0 ] || continue
+        while read -r _sl_name _sl_user _sl_token; do
+            [ "$_sl_user" = "$_sl_secret" ] || {
+                secret_values_equal "$_sl_user" ftp-user "$_sl_secret" ftp-user </dev/null &&
+                    secret_values_equal "$_sl_user" ftp-password "$_sl_secret" ftp-password </dev/null
+            } || continue
+            die "E_ZOS_LOGON_STOPPED: pod $_sl_pod stopped its z/OS logons, and Secret $_sl_secret was not changed since that pod started, so ${_sl_name#rag-mcp-ftp-} of $ZOS_SYSTEMS_FILE would send a password again that z/OS may have refused. Nothing was changed. Correct the password in the Secret (docs/deploy.md#zos-logon-stop), or write enabled: false under that connector to deploy the others"
+        done <<EOF
+$(zos_connectors)
+EOF
+    done <<EOF
+$_sl_pods
+EOF
+    unset _sl_pods _sl_pod _sl_secret _sl_started _sl_open _sl_rc _sl_name _sl_user _sl_token
+}
+
 # Cluster inputs read before the render; saves the namespace service CA (destination
 # CA of the Open WebUI reencrypt Route) as $1/namespace-service-ca.crt.
 preflight_cluster_inputs() {
@@ -140,6 +183,7 @@ preflight_cluster_inputs() {
     require_splunk_gateway_secrets
     require_gitlab_gateway_secrets
     require_zos_read_secrets
+    refuse_stopped_logons
     require_tool_research_secrets
     require_group_statement_secret
     require_department_keys

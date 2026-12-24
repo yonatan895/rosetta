@@ -1,0 +1,34 @@
+# Several z/OS systems (docs/deploy.md#systems-file). Copy to systems.yaml beside airgap.env, write your
+# own, and set ZOS_SYSTEMS_FILE=systems.yaml there. Every name in this example is invented.
+# One entry for each z/OS service user: a password is held by one process. A Secret stands here by its
+# name, never its value. What a user may read is decided on z/OS alone, by the security product's profile.
+
+# Meant when a question names no system. With a site map leave it out: the map states it.
+default_system: SYSA
+
+connectors:
+  prod:                               # names the objects: rag-mcp-ftp-prod
+    systems: [SYSA, SYSB]             # one entry serves systems that share their catalog
+    groups: [zos-staff, docs-admins]  # Open WebUI groups that may use it
+    user_secret: zos-user-prod        # Secret with the keys ftp-user and ftp-password
+    token_secret: zos-token-prod      # Secret with the key bridge-token, its own for each entry
+    ftp:
+      host: sysa.example.invalid
+      host_ip: 192.0.2.34             # the one address its network rule admits
+      passive_ports: 50000-50100
+      transport: ftps                 # or plain, with plain_accepted: true
+      ca_file: zos-ca.pem
+    hints:                            # told to the planner and the reader; a hint never refuses a read
+      - {name: OPS.SHARED.PROCLIB, says: "shared with SYST, prefer the libraries of SYSA"}
+  test:
+    systems: [SYST]
+    groups: [zos-test, docs-admins]
+    user_secret: zos-user-test
+    token_secret: zos-token-test
+    ftp:
+      host: syst.example.invalid
+      host_ip: 192.0.2.35
+      passive_ports: 50000-50100
+      transport: ftps
+      ca_file: zos-ca.pem
+    # enabled: false                  # leaves this one out of the next deploy

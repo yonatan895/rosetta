@@ -16,7 +16,7 @@ import typing
 from pathlib import Path
 
 try:
-    from scripts.airgap import limits_file, tunables
+    from scripts.airgap import limits_file, systems_file, tunables
     from scripts.airgap.model_config import (
         MODEL_CONFIG_KEYS,
         SIZING_ENV_KEYS,
@@ -58,6 +58,7 @@ except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
     sys.path.append(str(Path(__file__).resolve().parent))
     import limits_file  # type: ignore[no-redef]
+    import systems_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
     from model_config import (  # type: ignore[no-redef]  # Direct bastion-script execution.
         MODEL_CONFIG_KEYS,
@@ -392,6 +393,10 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
             die("SITE_MAP_FILE is set while nothing would use it: it needs TOOL_RESEARCH_ENABLED=true, "
                 "ZOS_READ_ENABLED=true and TOOL_RESEARCH_GUIDANCE_ENABLED=true (docs/deploy.md#site-map)")
         tool_research = {**tool_research, "siteMap": site_map}
+        try:
+            systems_file.require_known_systems(os.environ, site_map)
+        except ValueError as exc:
+            die(str(exc))
     if generations_args:
         tunable_values = {}
     # The changed limits of limits.yaml, which common.sh has checked: per pod, the ones it reads. The
