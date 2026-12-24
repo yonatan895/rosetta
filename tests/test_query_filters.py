@@ -1793,22 +1793,31 @@ def test_the_lookup_of_other_forms_keeps_to_what_the_search_was_held_to(question
     assert ids[: len(found)] == found and not {*"123456"} & {*ids} - {*found}
 
 
-@pytest.mark.parametrize(("question", "first"), [
-    ("What does QQZAC1234 mean, and what does the operator do after abend S0C4?", ["1", "3"]),
-    ("What does QQZAC1234 mean, and what does the operator do with ZZQ07?", ["2", "3"]),
-    ("What does ZZQ777I mean, and what does the operator do after abend S0C4?", ["4"]),
-], ids=["completion code", "member", "a message id stays first"])
-def test_an_entry_in_its_other_form_joins_what_a_named_code_or_member_finds(question, first):
-    """The search is held to the code or member, whose own entry ranks below what repeats the question."""
-    texts = {1: "0C4 Protection exception.\nExplanation: storage of another key is changed, abend 0C4",
-             2: "ZZQ07 Start options.\nExplanation: one option stands on each line of the member",
-             3: "QQZAC1234I A step ended.\nExplanation: abend 0C7 ended it",
-             4: "ZZQ777I A step ended.\nExplanation: nothing is wrong"}
+@pytest.mark.parametrize("named", ["after abend S0C4", "with ZZQ07"], ids=["completion code", "member"])
+def test_an_entry_in_its_other_form_joins_what_a_named_code_or_member_finds(named):
+    """The question's own search is held to the code or member. The lookup is not."""
+    texts = {3: "QQZAC1234I A step ended.\nExplanation: abend 0C7 ended it"}
     texts |= {10 + n: f"What does the operator do after abend 0C4, and what does it mean, part {n}" for n in range(6)}
     texts |= {20 + n: f"What does the operator do with ZZQ07, and what does it mean, part {n}" for n in range(6)}
     client, embedder = _coded_collection(texts)
+    question = f"What does QQZAC1234 mean, and what does the operator do {named}?"
     hits, _, _ = search(client, embedder, "c", question, limit=4, settings=_settings())
-    assert [h.chunk_id for h in hits[: len(first)]] == first and len(hits) == 4
+    assert hits[0].chunk_id == "3" and len(hits) == 4
+
+
+def test_a_line_that_begins_with_a_named_member_costs_no_better_passage_of_its_page():
+    """A page has one place. The passage that says what to do takes it, not the one that only lists the name."""
+    texts = {1: "What to check after a change of ZZQPRMxx: what appears at every start.\nUpdate it and start again",
+             2: "The search order of the libraries is described here for\nZZQPRMxx and for other members",
+             3: "QQZAC1234I An option was ignored.\nExplanation: its value is unknown"}
+    texts |= {10 + n: f"Reference part {n} names ZZQPRMxx in the order of the alphabet, without a word on its purpose"
+              for n in range(12)}
+    client, embedder = _coded_collection(texts)
+    client.set_payload("c", payload={"doc_id": "SC11-2001-00", "page_start": 10, "page_end": 10, "page_label": "10"},
+                       points=[1, 2])
+    hits, _, _ = search(client, embedder, "c", "We changed ZZQPRMxx and now QQZAC1234 appears at every start. "
+                        "What do I have to check?", limit=12, settings=_settings())
+    assert {"1", "3"} <= {h.chunk_id for h in hits}
 
 
 @pytest.mark.parametrize(("named", "entry", "found"), [

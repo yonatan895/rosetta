@@ -1764,14 +1764,12 @@ async def async_search(
         else:
             fused = await _ranked(leg_dense_points, leg_sparse_points)
         if entries:
-            # The dotted-name rule's order: first and in turn, at most half the places, the entry of a
-            # completion code or member the question names, what opens with a number as asked, and these.
-            others = [*identifiers.system_codes, *(f"S{code}" for code in identifiers.system_codes), *identifiers.members]
-            own = [hit for hit in fused if _opens_entry({"heading_path": hit.heading, "text": hit.text}, others)]
+            # The dotted-name rule's order: what opens with a number as asked and these first, in
+            # turn, at most half the places.
             as_asked = [n.asked for n in numbers]
             opening = [hit for hit in fused if entry_headed(hit.text, as_asked)]
             fused = _phrase_candidates(
-                _in_turns([own, opening, *entries.values()], lambda hit: hit.chunk_id),
+                _in_turns([opening, *entries.values()], lambda hit: hit.chunk_id),
                 fused, limit, max_per_page, max_per_doc,
             )
             span.set_attribute("rag.printed_forms", len(entries))
