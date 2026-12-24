@@ -25,7 +25,7 @@ SOURCES = (
     "docs/adr",
     "docs/release-notes.md",
     "scripts/airgap/operator_keys.py",
-    *MODEL_CONFIG_FILES[:-1],  # the last is in src/rosetta
+    *(path for path in MODEL_CONFIG_FILES if not path.startswith("src/")),  # the others are in src/rosetta
     "src/rosetta",
     "docs/agent.md",
     "tests/fixtures/openapi-chat-body.json",

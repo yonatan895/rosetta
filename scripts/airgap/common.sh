@@ -1418,7 +1418,7 @@ tool_research_lists() {
 }
 
 describe_tool_research() {
-    printf '%s' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; the docs Pipe lists its tool-research entry only with a listed tool that its source registers"
+    printf '%s' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; every answer level may use a listed tool that its source registers, for the users its source permits"
 }
 
 # Site tunables (scripts/airgap/tunables.py): the set keys as KEY=value and the measured

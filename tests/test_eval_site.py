@@ -974,6 +974,7 @@ def test_two_turn_bodies_are_what_the_pipe_sends(site_eval):
     status, report, _, calls = site_eval(agent, [opener], TWO_TURN)
     assert status == 0, report["results"]
     kept, sent = _pipe_session(turn_one, opener["query"], FOLLOW_UPS["message_id"])
+    assert [body.pop("level") for body in sent] == ["medium"] * 2  # a level is the picker's; the eval sends none
     bodies = _chat_bodies(calls)
     assert bodies == [{**sent[0], "temperature": 0.0}, {**sent[1], "temperature": 0.0}]
     assert bodies[1]["messages"][1] == {"role": "assistant", "content": kept}
@@ -2352,7 +2353,9 @@ def test_a_session_sends_its_fixed_history_as_the_pipe_does(site_eval, tmp_path)
     status, report, _, calls = site_eval(_session_agent(), [], SESSION_ARGS,
                                          dataset=["--sessions", str(path)])
     assert status == 0, report["results"]
-    assert _chat_bodies(calls) == [{**_pipe_body(session["turns"]), "temperature": 0.0}]
+    sent = _pipe_body(session["turns"])
+    assert sent.pop("level") == "medium"  # a level is the picker's; the eval sends none
+    assert _chat_bodies(calls) == [{**sent, "temperature": 0.0}]
     row = report["results"][0]
     assert row["id"] == "GTU-01" and row["query"] == "And how do I resolve it?"
     assert row["verdict"] == "pass" and row["session_turns"] == 3

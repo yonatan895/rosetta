@@ -2132,7 +2132,7 @@ checks is proven before the site run. Inputs and the AD FS client are described 
 | Own Route only (R3) | `oc -n "$NAMESPACE" get route` lists `rag-openwebui` as `reencrypt`, with the `OPENWEBUI_HOST` host. No other Route points at the `rag-openwebui` Service. Browser and CLI verify the certificate without bypass. |
 | AD FS sign-in, user and admin (R3) | A test account in the allowed-role group signs in and appears in the admin user list with role `user` (not `pending`). A test account in the admin group signs in and has role `admin`. A test account in no role group is refused (a redirect to `/auth?error=...`, no session). With the [LDAP-attribute-only rule form](deploy.md#adfs-ldap-only-rule-form) the role lists are domain-qualified group names, single-quoted in `airgap.env`. Record the claims check in role-list mode before the deploy: exit 0 for a docs-group account, and exit 0 with `--expect-refused` for an account in neither docs group. Record the ID token size of the test account with the most groups. Above 8000 bytes, show that sign-out of that account returns to the IdP without an error. |
 | Role revocation (R3) | Two tests. **User:** remove a test user from the role group and sign in again: expect a refusal (`/auth?error=...`, no session) when no role group is left, or demotion to `user` for an admin who stays in the user group. **Admin holding a Functions-API key:** (1) the test admin holds a key allowed on `/api/v1/functions`; show it works (for example a listing of Functions answers 200). (2) Remove that admin from the admins group and every role group. (3) Sign in again: expect a refusal (`/auth?error=...`, no session), while the stored role stays admin. (4) Show the key still works. This is the documented residual: the IdP change applies only at the next successful sign-in, and the chart restricts keys to admins and to `/api/v1/functions` and `/api/v1/prompts`, so a removed admin keeps Functions-API admin until demoted. (5) Demote or delete the account in the Open WebUI admin UI. (6) Show the key is now refused. (7) If that admin owned the installer's `admin-api-key`, rotate it (deploy.md, "Admin API key (installer)"). Record ids and status codes only. |
-| Docs model only (V2) | A signed-in user and an admin see only the Rosetta models, the docs Pipe's answer-depth entries. No other model, connection, tool or tool server is listed. Signup and password login are refused. |
+| Docs model only (V2) | A signed-in user and an admin see only the Rosetta models, the three answer levels of the docs Pipe. No other model, connection, tool or tool server is listed. Signup and password login are refused. |
 | Answer with citations (V3) | An ordinary user asks one corpus question. The answer streams to the end and shows source chips with documents. The agent's `/healthz` and a direct `/v1/chat` turn still answer afterwards. |
 | Egress probe from the pod (R2) | From inside the pod, bounded direct-IP TCP attempts, with the tool the image provides as under the Egress row above. Reachable: the agent Service, cluster DNS and the IdP addresses. Blocked: a public address, the API server, Qdrant, the gateway and a pod in another namespace. Record that no policy grants this pod egress beyond the chart's allow-list (agent, DNS, IdP): list the policies that select the pod (`oc -n "$NAMESPACE" get networkpolicy -o yaml`, names and egress rules only); a namespace default-deny that also selects it is expected and adds nothing. Namespace-admin can run the pod-side attempts and read the namespace policies. The API-server and other-namespace targets, and node-level flows, need platform evidence from the network team. |
 | Blocked endpoints at the router (E1) | With `$C` a signed-in user's session cookie and `$H` the Route host, run the POST loop from the "Allow-list proxy" paragraph of [deploy.md](deploy.md#docs-front-end) through the real router and Route (the paragraph's "Site acceptance" block, not a port-forward). Every path must return `403` (`400` for the null byte), and nothing may be stored. An ordinary chat must still answer through the Docs model. |
@@ -2160,6 +2160,9 @@ each before the next `airgap:validate`: create the groups in Open WebUI and the 
 `rag-group-statement`, set `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` or `GITLAB_TOOL_GROUPS`, and take out the
 retired keys that validate names ([procedure](deploy.md#tool-groups)). Without them, validate and deploy
 refuse before any change.
+
+A site whose model picker shows "Rosetta – quick", "Rosetta" and "Rosetta – thorough" after the deploy: an Open WebUI admin
+renames the three once by hand ([steps](deploy.md#owui-model-rows)).
 
 `airgap:pipeline` also ingests when `CORPUS_PVC` is set. For an upgrade that keeps its index, run
 `airgap:validate`, `airgap:load` and `airgap:deploy` one by one instead.
@@ -2946,6 +2949,9 @@ sh scripts/airgap/prove.sh   # last line: "PROVED ..." under its receipt, or "NO
   - A rating: in the same browser session (no command).
   - The eval session: the commands of [the site eval](eval.md#at-a-site).
 
+- **Names in the model picker:** when the deploy prints a line that starts `Notice: Open WebUI keeps the model
+  names`, look at the picker as an ordinary user. If it does not show Rosetta – Low, Rosetta – Medium and Rosetta – High, an admin
+  [renames the three once by hand](deploy.md#owui-model-rows); until then they work under their earlier names.
 - **Docs Pipe mount lag:** the Open WebUI pod does not roll when the Pipe
   changes, and the kubelet refreshes the mounted Pipe about once a minute. A
   deploy that ends with `FAIL: docs Pipe provisioning refused: mounted docs Pipe

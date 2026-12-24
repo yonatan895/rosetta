@@ -30,7 +30,7 @@ from collections.abc import (
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
-from typing import Final, Literal
+from typing import Final, Literal, cast
 
 import anyio
 import httpx2
@@ -55,7 +55,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 from starlette.routing import BaseRoute
 
-from rosetta import limits
+from rosetta import levels, limits
 from rosetta.agent import caller_key, chat_compact, state_of_play, turn_record, where_used
 from rosetta.agent.admission import (
     AdmissionController,
@@ -143,6 +143,7 @@ from rosetta.agent.images import (
     split_chat_images,
 )
 from rosetta.agent.investigate import Start, run_investigation, start_of
+from rosetta.agent.live_question import asks
 from rosetta.agent.live_state import (
     JOB_TOOLS,
     ZOS_HISTORY_NOTICE,
@@ -175,6 +176,7 @@ from rosetta.agent.resources import AgentResources
 from rosetta.agent.served_models import (
     ModelDiscovery,
     ServedModel,
+    configured_levels,
     other_model_settings,
     require_answer_window,
 )
@@ -239,6 +241,7 @@ from rosetta.ingest.bounds import EmbedInputTooLarge, require_embed_inputs_withi
 from rosetta.ingest.embed import build_embedder
 from rosetta.ingest.representation import require_attested_revision
 from rosetta.ingest.rules_version import extraction_rules_version
+from rosetta.levels import Level
 from rosetta.logs import configure_logging, error_type, json_log
 from rosetta.ports import (
     WORD_SEARCH_ONLY,
@@ -309,6 +312,8 @@ settings_digest: str | None = None
 # is the process's own: `settings`, `llm`, `tokenizer` and the values beside them, and is what a
 # request that names no model gets. Request code asks `_settings_of` with the model `_choose_model` gave.
 other_models: Mapping[str, ServedModel] = {}
+# What low, medium and high mean here, fixed in lifespan from LLM_LEVELS.
+answer_levels: Mapping[str, Level] = levels.DEFAULTS
 # What the endpoint's model list says of each model; None while one model is served.
 model_discovery: ModelDiscovery | None = None
 # Built in lifespan only when FEEDBACK_ENABLED; None means no record on any path.
@@ -371,6 +376,8 @@ class _ToolEntry:
     catalogue: tuple[str, ...]
     # The mode was asked for, the model has live tools in it and the user may use none of them.
     live_refused: bool
+    # The stage runs beside candidate selection, not in its place: nobody asked for a live read.
+    keeps_selection: bool = False
 
 
 _NO_TOOLS = _ToolEntry(tag=None, research=False, catalogue=(), live_refused=False)
@@ -398,6 +405,10 @@ class TurnFacts:
     # The source whose observation the chat carries from an earlier turn (_observed_before).
     observed_before: Literal["zos", "other"] | None
     tools: _ToolEntry
+    # The answer level the turn was asked at (docs/agent.md#answer-levels), None for a request that
+    # names its effort and modes itself; and whether research mode's stage runs.
+    level: Level | None
+    research_mode: bool
 
 
 class _RequestSpan:
@@ -969,9 +980,11 @@ def _settings_of(model: ServedModel | None) -> Settings:
     return settings if model is None else model.settings
 
 
-def named_settings(model_id: object) -> Settings:
-    """The Settings of the model a request body names, for what is checked while it is parsed;
-    `_choose_model` refuses an id nobody serves."""
+def named_settings(model_id: object, level: object = None) -> Settings:
+    """The Settings of the model a request body names, itself or by its answer level, for what is
+    checked while it is parsed; `_choose_model` refuses an id nobody serves."""
+    if isinstance(level, str) and level in answer_levels:
+        model_id = answer_levels[level].model
     other = other_models.get(model_id) if isinstance(model_id, str) else None
     return settings if other is None else other.settings
 
@@ -1159,6 +1172,8 @@ def _output_log_fields(
         fields["same_code"] = True
     if facts.key_class is not None:
         fields["model_key"] = facts.key_class
+    if facts.level is not None:
+        fields["answer_level"] = facts.level.name  # `level` is the log line's severity
     return fields | _identity_fields(facts)
 
 
@@ -1385,6 +1400,9 @@ async def _attach_tool_research(
     tag, catalogue = facts.tools.tag, facts.tools.catalogue
     if tag is None:  # unreachable past require_tool_research; a call is never untagged
         return
+    if facts.level is not None and facts.level.plan_steps is not None:
+        deps = replace(deps, settings=deps.settings.model_copy(update={
+            "tool_research_max_steps": min(facts.level.plan_steps, deps.settings.tool_research_max_steps)}))
 
     async def read(tool: str, target: str, step: int, timeout_s: float) -> Observation:
         if (tool not in catalogue or SOURCE_TOOLS.get(tool) not in LIVE_SOURCES
@@ -1483,7 +1501,10 @@ async def _attach_tool_research(
             ), utc_now()),
             said=said,
         )
-    core_input.tool_ledger = ledger
+    # At an answer level nobody asked for the stage: one that read nothing leaves an ordinary turn,
+    # which keeps the excerpts its searches found and says nothing of them. A round was asked for.
+    if facts.level is None or ledger.observations or ledger.site is not None or ledger.investigation is not None:
+        core_input.tool_ledger = ledger
     core_input.zos = None
     if ledger.searches:
         # Ordinary retrieval hits (ADR-0013 D7): appended, first-round order untouched.
@@ -1545,7 +1566,8 @@ def _zos_fields(owner: _RequestSpan, facts: TurnFacts, output: AnswerCoreOutput)
     (ADR-0017), including `feedback_suppressed` while live turns are not kept; empty on every other turn, so those keep the
     reads-off bytes."""
     tools = facts.tools
-    if not tools.research and (tools.tag is None or not _permitted(owner, facts.groups, "zos", tools.tag)):
+    if facts.level is None and not tools.research and (
+            tools.tag is None or not _permitted(owner, facts.groups, "zos", tools.tag)):
         return {}
     fields: dict = {}
     if output.zos_observation is not None:
@@ -1829,7 +1851,7 @@ async def lifespan(_app: FastAPI):
     global tool_reads_in_flight
     global rerank_health, group_statements, word_fallback
     global serving_gate, admission, body_budget, feedback, settings_digest
-    global other_models, model_discovery, model_admission
+    global other_models, model_discovery, model_admission, answer_levels
     settings = load_settings()
     configure_logging(settings.log_level)
     settings_digest = answer_settings_digest(settings)
@@ -1842,6 +1864,7 @@ async def lifespan(_app: FastAPI):
     extra = other_model_settings(settings)
     served = [settings, *(model_settings for _, model_settings in extra.values())]
     require_answer_window(served)
+    answer_levels = configured_levels(settings, extra)
     for model_settings in served:
         model_settings.take_chats_of(max(item.chat_compact_at_tokens for item in served))
     for name, (_, model_settings) in extra.items():
@@ -2215,6 +2238,9 @@ class ChatRequest(BoundedRequestText):
     reasoning_effort: ReasoningEffort | None = None
     # Symbolic depth (Settings.reasoning_depth_effort); with reasoning_effort it is a 422.
     reasoning_depth: ReasoningDepth | None = None
+    # An answer level (docs/agent.md#answer-levels, /v1/chat* only): the deployment decides the
+    # model, the effort and the modes behind it, so a request that names one names none of those.
+    level: Literal["low", "medium", "high"] | None = None
     # Research mode opt-in (ADR-0013, /v1/chat* only); null is absent; any boolean while
     # RESEARCH_MODE_ENABLED is off is a 422 before retrieval.
     research_mode: StrictBool | None = None
@@ -2244,7 +2270,7 @@ class ChatRequest(BoundedRequestText):
     @model_validator(mode="wrap")
     @classmethod
     def _split_images(cls, data: object, handler):
-        named = named_settings(data.get("model_id") if isinstance(data, dict) else None)
+        named = named_settings(data.get("model_id"), data.get("level")) if isinstance(data, dict) else settings
         normalised, images = split_chat_images(data, named)
         model = handler(normalised)
         model._images = images
@@ -2262,6 +2288,10 @@ class ChatRequest(BoundedRequestText):
     def _one_effort_selector(self) -> ChatRequest:
         if self.reasoning_depth is not None and self.reasoning_effort is not None:
             raise ValueError("reasoning_depth and reasoning_effort are exclusive")
+        if self.level is not None and any(
+                own is not None for own in (self.reasoning_depth, self.reasoning_effort, self.model_id,
+                                            self.research_mode, self.tool_research)):
+            raise ValueError("level is exclusive with the fields it decides")
         return self
 
     @model_validator(mode="after")
@@ -2269,7 +2299,7 @@ class ChatRequest(BoundedRequestText):
         # Before any reader of the history: no prompt is built from the agent's own fixed
         # lines a client sends back (docs/agent.md#length-recovery), a summary block included;
         # a state of play reads the whole chat, so it keeps the messages a summary covers.
-        at = 0 if self.state_of_play else named_settings(self.model_id).chat_compact_at_tokens
+        at = 0 if self.state_of_play else named_settings(self.model_id, self.level).chat_compact_at_tokens
         self._history = chat_compact.read_history(self.messages, at=at)
         self.messages = client_history(self._history.messages)
         return self
@@ -3229,6 +3259,38 @@ def require_tool_research(
     return _ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=refused)
 
 
+def level_tools(
+    owner: _RequestSpan, req: ChatRequest, level: Level, model: ServedModel | None,
+    groups: frozenset[str], observed_before: str | None,
+) -> _ToolEntry:
+    """The same decision for a turn at an answer level (docs/agent.md#answer-levels), which did not
+    ask for live tools and is never refused for them. The proofs are those of the mode's entry: its
+    secret with one audit tag, and a proven group for each source. Without them, without a stream
+    or with no live tool left the turn is an ordinary one, and the answer does not say so. The
+    question's words decide first whether the stage is worth its planning call: always for one that
+    asks about the site or starts a round of an investigation, never for one that asks for
+    documentation, and for any other above `low` or in a chat that already read a live source. Of a
+    question that would have planned, the log names each source its user may not use."""
+    headers = owner.request.scope.get("headers") or ()
+    tag = entry_tag("tool_research", settings, headers)
+    # The docs Pipe holds both secrets and a request carries one, so either opens the ordinary read.
+    ordinary = replace(_NO_TOOLS, tag=entry_tag("zos_read", settings, headers)
+                       or (tag if settings.zowe_mcp_enabled else None))
+    if tag is None or not req.stream:
+        return ordinary
+    offered = _model_catalogue(model)
+    asked = asks(req.messages[-1].content if req.messages else "")
+    if _investigation_start(req, offered, level, _settings_of(model)) is not None:
+        asked = "live"
+    if asked == "manuals" or asked == "open" and level.name == "low" and observed_before is None:
+        return ordinary
+    catalogue = _mode_catalogue(owner, offered, groups, tag)
+    if not _has_live_tool(catalogue):
+        return ordinary
+    return _ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=False,
+                      keeps_selection=asked == "open")
+
+
 def _embed_input_refusal(owner: _RequestSpan, endpoint: str, exc: Exception) -> AppError | None:
     """The fixed 422 when the embedder refused an over-bound input pre-model, else None."""
     if not isinstance(exc, EmbedInputTooLarge):
@@ -3584,7 +3646,7 @@ async def _answer_response(
     bound, build = await serving_settings(model)
     facts = TurnFacts(
         model=model, groups=groups, key_class=caller_key.used(), build=build, question=req.query,
-        chat=None, observed_before=None, tools=_NO_TOOLS,
+        chat=None, observed_before=None, tools=_NO_TOOLS, level=None, research_mode=False,
     )
     owner.facts, owner.record_endpoint = facts, "answer_stream" if is_stream else "answer"
     llm_model = bound.require_reasoning_model()
@@ -3889,9 +3951,13 @@ class _ChatLocal:
     start: Start | None = None
 
 
-def _investigation_start(req: ChatRequest, tools: _ToolEntry, settings: Settings) -> Start | None:
-    """The round a tool-research turn asks for: with the key on, a live source it may read and no image."""
-    if not settings.investigation_reads or not tools.research or req.images or not _has_live_tool(tools.catalogue):
+def _investigation_start(
+    req: ChatRequest, catalogue: tuple[str, ...], level: Level | None, settings: Settings,
+) -> Start | None:
+    """The round a turn asks for: with the key on, a live source it may read and no image; of the
+    answer levels at `high` alone."""
+    if (not settings.investigation_reads or req.images or not _has_live_tool(catalogue)
+            or level is not None and level.name != "high"):
         return None
     return start_of(req.messages, req.history.messages)
 
@@ -3949,7 +4015,7 @@ async def _prepare_chat_remote(
     reasoning_effort: ReasoningEffort | None = None,
     images: tuple[TurnImage, ...] = (),
     research_mode: bool = False,
-    tool_research: bool = False,
+    tools: _ToolEntry = _NO_TOOLS,
     on_step: Callable[[str, str], None] | None = None,
     summary: str | None = None,
 ) -> AnswerCoreInput:
@@ -3978,7 +4044,7 @@ async def _prepare_chat_remote(
         is_chat=True,
         reasoning_effort=reasoning_effort,
         research_mode=research_mode,
-        tool_research=tool_research,
+        tool_research=tools.research and not tools.keeps_selection,
         earlier_chat=summary,
         earlier_readings="" if held is None else held.statement(),
     )
@@ -4019,7 +4085,7 @@ async def _prepare_chat_remote(
     core_input.read_whole = found.read_whole
     _keep_stage_counts(owner, found)
     owner.research_searches = found.research_searches
-    if tool_research:
+    if tools.research:
         core_input.searched_texts = tuple(
             text for text in (plan.anchor, plan.query) if text is not None
         )
@@ -4168,27 +4234,32 @@ async def _chat_stream(
                 owner, local, splunk_context=req.splunk_context,
                 product=req.product, version=req.version, temperature=req.temperature,
                 reasoning_effort=effort, images=req.images,
-                research_mode=bool(req.research_mode), tool_research=tool_research,
+                research_mode=facts.research_mode, tools=facts.tools,
                 on_step=steps, summary=req.history.summary,
             )
             steps.close()
             owner.query_class = core_input.query_kind or "unknown"
             owner.hits = len(core_input.hits or [])
             if tool_research:
-                # Step 0 is the ordinary read of the user's own question, made in the mode
-                # only while the mode may read z/OS at all (dataset_read offered) and logged
-                # with the turn's tag. It is skipped when no time is left before the answer
-                # reserve, and bounded by it otherwise.
-                if "dataset_read" in facts.tools.catalogue:
+                # Step 0 is the ordinary read of the user's own question, logged with the turn's
+                # tag. A request that names the mode gets it only while the mode may read data
+                # sets (dataset_read offered); a turn at a level always, since nobody chose the
+                # stage and an ordinary turn would have made it. It is skipped when no time is
+                # left before the answer reserve, and bounded by it otherwise.
+                if facts.level is not None or "dataset_read" in facts.tools.catalogue:
                     await _attach_zos_observation(
                         owner, core_input, facts, core_input.query,
                         step=0, timeout_s=read_bound(settings, owner.remaining), on_step=steps,
                         unseeded=without_excerpts(settings, facts.tools.catalogue),
                     )
+                ordinary_s, began = settings.request_deadline_s, time.monotonic()
                 await _attach_tool_research(
                     owner, core_input, facts, deps, on_step=steps, summary=req.history.summary, start=local.start,
                     emit=lambda text: frames.put_nowait(format_openai_chunk(chat_id, llm_model, delta_content=text)),
                 )
+                if facts.level is not None and not owner.live_read and owner.deadline_s is not None:
+                    # An ordinary turn after all: the ordinary deadline, and the time the stage took.
+                    owner.rebound(min(owner.deadline_s, ordinary_s + time.monotonic() - began))
                 # A manuals search of the stage may have added hits and retrieval time.
                 owner.hits = len(core_input.hits or [])
             else:
@@ -4285,7 +4356,8 @@ async def _chat_stream(
         async for frame in answer:
             if (frame == done and answered and (due := _compaction_due(req, answered[0], deps.settings)) is not None
                     and (seconds := _summary_seconds(
-                        owner, own_period=not tool_research or answered[0].turns_omitted > 0)) is not None):
+                        owner, own_period=not tool_research or answered[0].turns_omitted > 0
+                        or (facts.level is not None and not owner.live_read))) is not None):
                 # The answer's own finish frame is out: what follows can only add to it.
                 added = _summary_frames(
                     owner, due, deps, chat_id, llm_model, steps.next(), seconds)
@@ -4388,19 +4460,22 @@ async def _chat_response(
     root_span = owner.span
     request_id = owner.request.state.request_id
     started = owner.started
-    model = await _choose_model(owner, req.model_id)
+    level = None if req.level is None else answer_levels[req.level]
+    model = await _choose_model(owner, req.model_id if level is None else level.model)
     settings = _settings_of(model)
-    effort = (req.reasoning_effort if req.reasoning_depth is None
-              else settings.reasoning_depth_effort(req.reasoning_depth))
+    depth = req.reasoning_depth if level is None else cast(ReasoningDepth, level.effort)
+    effort = req.reasoning_effort if depth is None else settings.reasoning_depth_effort(depth)
     require_offered_effort(effort, settings)
     if require_state_of_play(req):
         return _state_of_play_response(req, owner, model, groups, effort)
     require_research_mode(req.research_mode, settings)
-    tools = require_tool_research(owner, req, model, groups)
+    observed = _observed_before(req.messages, req.history.summary)
+    tools = (require_tool_research(owner, req, model, groups) if level is None
+             else level_tools(owner, req, level, model, groups, observed))
     if tools.research and settings.tool_research_deadline_s > 0:
         # The mode's own operation deadline (ADR-0017 D6) bounds the turn from here on.
         owner.rebound(settings.tool_research_deadline_s)
-    start = _investigation_start(req, tools, settings)
+    start = _investigation_start(req, tools.catalogue, level, settings) if tools.research else None
     local = replace(await _prepare_chat_local(
         owner, model, groups, req.messages if start is None else start.messages, req.splunk_context), start=start)
     # A log holds what earlier rounds read, also where the round was stopped before its list of reads.
@@ -4408,7 +4483,11 @@ async def _chat_response(
     facts = TurnFacts(
         model=model, groups=groups, key_class=caller_key.used(), build=local.build,
         question=local.turn.query, chat=_chat_mark(owner.request, req),
-        observed_before=_observed_before(req.messages, req.history.summary) or earlier_round, tools=tools,
+        observed_before=observed or earlier_round, tools=tools, level=level,
+        # High without the tool stage has research mode's: a turn never runs both.
+        research_mode=bool(req.research_mode) if level is None else (
+            level.name == "high" and not tools.research
+            and settings.research_mode_enabled and settings.offers_mode("research")),
     )
     owner.facts, owner.record_endpoint = facts, "chat_stream" if req.stream else "chat"
     if req.stream:
@@ -4429,7 +4508,7 @@ async def _chat_response(
         temperature=req.temperature,
         reasoning_effort=effort,
         images=req.images,
-        research_mode=bool(req.research_mode),
+        research_mode=facts.research_mode,
         summary=req.history.summary,
     )
     hits, kind, timings = core_input.hits, core_input.query_kind, core_input.timings

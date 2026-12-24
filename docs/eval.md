@@ -768,7 +768,10 @@ flag, `supplied_evidence`, `evidence_omitted` and `hits`, then `[DONE]`. The row
   Pipe; an error frame is an error row (`stream error (<code>)`) although
   `[DONE]` follows it.
 - **Not measured.** The eval sends `temperature`; the Pipe sends none, so the
-  agent's configured default applies to users. The Pipe's own rendering
+  agent's configured default applies to users. The Pipe sends the answer level the
+  user picked ([levels](agent.md#answer-levels)); the eval sends none and gets the first model at the
+  standard effort without live tools, which is Medium on a site without a `levels` block and without
+  live tools. The Pipe's own rendering
   (hiding the model's citation section, banners) is not scored.
 
 <a id="image-arms"></a>
@@ -1004,7 +1007,7 @@ WebUI Pipe would send. The evaluator runs its own checkout's
 answer is the model prose without its own citations section, followed by the
 agent's validated `**Citations:**` list (source events are not part of the
 message). The turn-2 body is the Pipe's `build_request`/`fit_request` plus
-`temperature`, as on every chat row. A missing Pipe file, or one without the
+`temperature` and without a level, as on every chat row. A missing Pipe file, or one without the
 seams the evaluator drives (`Pipe._transport`, `build_request`, `fit_request`,
 `DEFAULT_MAX_BODY_CHARS`), refuses the run (exit 2) before any request.
 
@@ -1785,8 +1788,8 @@ with the mode off: the module switches the mode on for its own process only.
   cap and effort, the mode deadline, `TOOL_RESEARCH_SPLUNK_PACED_CHECK`) are kept: the run sets no paced
   check or deadline, so `splunk_search` qualifies only where the pod's own Settings carry the
   paced check and an operation deadline above 300 s (ADR-0017 D6); else it is refused (exit 2). The model client is the lifespan's own, so
-  the site's model, effort and transport answer. Each row is one streamed `/v1/chat` turn as
-  the docs Pipe sends it.
+  the site's model, effort and transport answer. Each row is one streamed `/v1/chat` turn with
+  the Pipe's proofs, and asks for the tool stage by its own field instead of a level, so that every row plans.
 - **Fixture sources, started by the module.** The manuals search returns the row's synthetic
   passages whose identifier the query holds; neighbour reads find no stored point; no Qdrant,
   embedding or reranker call follows from a search. `dataset_read` goes through the agent's own

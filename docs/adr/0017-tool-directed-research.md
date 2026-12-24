@@ -181,6 +181,7 @@
   - **A step that made no call is planned again (D1, D2 amendment of 2026-12-19, accepted in principle by the maintainer):** behind `TOOL_RESEARCH_REPLAN_ENABLED` (off by default); once in a row, inside every bound; the planner is told each such step by the ledger's fixed sentence.
   - **An incomplete read is no proof (amended 2026-12-23, S19):** the answer model is told of every read that brought nothing, and the models that a cut or failed read supports no "none", "all" or count.
 - **Still proposed (off by default; not yet accepted by the maintainer):**
+  - **No entry of its own** (2026-12-24, S52 to S56, built): every answer level may use the tools ([amendment](#proposed-amendment-2026-12-24-live-tools-at-every-answer-level-without-an-entry)).
   - **Live tools are permitted by group** (2026-12-22, built): `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS` replace D4's approved-role rule and the role tiers above ([amendment](#proposed-amendment-live-tools-are-permitted-by-group)).
   - `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` + `ANSWER_OBSERVATION_EVIDENCE_ENABLED` (2026-12-16): explore and answer from live observations without manual excerpts (D1, D2, D7).
   - `TOOL_RESEARCH_EARLIER_READS_ENABLED` / `TOOL_RESEARCH_EARLIER_READS_MAX` (2026-12-16): show closed-grammar earlier ledger reads to the planner (D1).
@@ -2789,6 +2790,70 @@ model that is to run with the key on needs its own qualification run (D8).
 A plan the person confirms first, one investigation at a time for each pod, orders in the user's words that code
 obeys, the reading again of earlier notes by code, and any default change. A model that is to run with the key
 on needs its own qualification run (D8).
+
+## Proposed amendment (2026-12-24): live tools at every answer level, without an entry
+
+- **Status:** PROPOSED. The maintainer directed on 2026-12-24 that the model picker holds low, medium and high only, the same
+  model behind them and the same tools for each user by the permissions of their groups; the sentences and the texts are the
+  build's and wait for the maintainer's approval. The contract is [answer levels](../agent.md#answer-levels).
+- **Why now.** The entry was the user's consent to a slower turn and the place where the mode's secret was checked. Since the
+  [group rule](#proposed-amendment-live-tools-are-permitted-by-group) the agent decides for each source by the user's signed
+  groups, so the entry no longer decides who may read. It was one more name in a list that users did not understand.
+
+### Sentences this amendment changes
+
+| Where | Until now | Proposed |
+|---|---|---|
+| D10, "The docs Pipe lists one extra entry only when the mode is on [...] and the entry answers at the standard effort" | one entry | The docs Pipe lists low, medium and high whatever is on. With the mode on, a turn at each of them may use the listed tools, at the level's effort |
+| D1, the entry | a request names the mode with `tool_research`; any fault is a 4xx | the same for a request with the field. A turn at a level is never refused: without the proofs it is an ordinary turn |
+| D1, exclusive with candidate selection | always | a question whose words do not say whether it needs a live source keeps candidate selection, since most such turns read nothing |
+| D1 and D4, step 0 | only while `dataset_read` is listed | the same for a request with the field. A turn at a level makes the ordinary read of a data set its question names whatever is listed, when z/OS reads are on and the user's groups permit z/OS: nobody chose the stage, and the ordinary turn would have read it |
+| D7, answer records and the ledger | a turn of the mode is kept out of the records | what was read decides: a turn at a level that read nothing live is an ordinary turn |
+
+### Decisions (proposed)
+
+- **S52.** The proofs are those of the entry, on every call: the mode's own secret with one audit tag, a stream, and a proven
+  group for each source, asked again before each read.
+- **S53.** Missing proofs give no live source, an ordinary answer and no sentence about it. For a proven user outside a
+  source's groups the agent's log says so in codes, once a turn for each source that the question would have been offered.
+- **S54.** Code decides from the question's words whether the turn makes a planning call; no model is asked. The words never permit
+  anything. A question that names a thing of the site or a time always plans; one that asks what documentation says never does;
+  any other plans above low, or in a chat that has read a live source. A message that starts a round of an
+  investigation (S47) always plans at high; at low and medium the word starts nothing.
+- **S55.** A level may lower the planning steps of a question and never raise them. The ceilings on reads are the site's, the
+  same at every level.
+- **S56.** One stage a turn: the tool stage, or research mode's at high ([ADR-0013](0013-research-mode.md) D5 as proposed
+  2026-12-24), never both.
+
+### What the entry protected, and what does now
+
+| The entry gave | Now | What forbids the counterexample |
+|---|---|---|
+| The mode's secret, on its calls only | on every call of the docs Pipe while a tool is listed | a call without it, or with the z/OS read's, reads nothing in the stage (`app.level_tools`) |
+| One audit tag for each call | the same tag on every call | no tag, no stage; each read's audit line carries it |
+| Streaming only | a buffered turn at a level has no stage | `level_tools` returns before the catalogue is looked at |
+| The z/OS read's own secret, for the ordinary read | the Pipe sends one secret, so with the mode on the mode's secret admits that read too, whatever is listed | switching z/OS reads off, or revoking the mode's secret, stops it; revoking the read's own does not |
+| Never together with research mode | one place decides both (`TurnFacts`) | high takes research mode only when the stage does not run |
+| The user knew that live data could be read | the answer opens with the list of reads, and the final status counts them | a turn that read says so before its first model word; one that did not says nothing |
+
+### Guarantees
+
+| Guarantee | State that establishes it | Who can change that state | Valid for | What forbids the counterexample |
+|---|---|---|---|---|
+| G20. At no level does a user outside a source's groups cause a read of it, or see it offered | G10 and G12, unchanged | as for G12 | one request | `tests/test_chat_api.py` drives the three levels with and without each group and counts source calls |
+| G21. An ordinary question is not lost, refused or left out of the answer records because the stage could have run | the turn's own reads (`_RequestSpan.live_read`), not its entry | nobody: it is set where a source is called | one turn | tests at each level for no secret, no group, a false secret and a stage that read nothing |
+
+### Alternatives
+
+- *Plan every question at every level:* one more model call before the first word of every plain question.
+- *Ask a model whether to plan:* the same price as planning.
+- *Keep the entry beside the three:* what the maintainer asked to end.
+- *Tell the user that live tools are not permitted:* on every ordinary question it would be noise; the log has it.
+
+### Changing this later
+
+When most questions of a site need a live source, or the planning call becomes cheap, S54's words can go and every turn
+plans. When the users' own tokens reach the sources, S52's secret goes with G12's keys.
 
 ## Proposed amendment (2026-12-24): the limits file
 

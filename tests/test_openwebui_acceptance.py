@@ -105,12 +105,15 @@ def test_harness_model_ids_are_the_pipe_entries():
     entries = [(f"{provision.PIPE_ID}.{e['id']}", e["name"]) for e in docs_pipe.Pipe().pipes()]
     assert client.DOCS_FUNCTION == checks.DOCS_FUNCTION == provision.PIPE_ID
     assert list(client.DOCS_MODELS) == entries
-    assert client.DOCS_MODEL == entries[0][0] == "mainframe_rag_docs.standard"
+    assert client.DOCS_MODEL == entries[1][0] == "mainframe_rag_docs.standard"
     assert sorted(i for i, _name in entries) == checks.DOCS_MODELS
+    # What an admin types by hand, and the line that sends them there, name the entries as the Pipe does.
+    steps = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8").partition('<a id="owui-model-rows"></a>')[2]
+    assert all(name in provision.PICKER_NOTICE and f"| `{model}` | {name} |" in steps for model, name in entries)
 
 
 def test_access_grants_every_entry_under_its_own_name(monkeypatch, capsys):
-    """v0.13.4 shows the row's name over the entry's: one shared name would merge the depths."""
+    """v0.13.4 shows the row's name over the entry's: one shared name would merge the levels."""
     calls = []
 
     class FakeSession:
@@ -2233,7 +2236,6 @@ def test_the_lane_and_the_stand_in_use_the_agents_and_the_pipes_own_words():
 
     from rosetta import config
     from rosetta.agent import answer_research, answer_tools
-    from tests.helpers_openwebui import docs_pipe
 
     server, _url = _mock("words", {})
     names = _mock_names(server)
@@ -2256,9 +2258,6 @@ def test_the_lane_and_the_stand_in_use_the_agents_and_the_pipes_own_words():
     lane_cannot_list = ("splunk_search", "read_file", "read_job_log", "member_list", "job_status", "jes_spool_read", "splunk_explore")
     assert checks.TOOL_RESEARCH_TOOLS + lane_cannot_list == config.TOOL_RESEARCH_TOOL_NAMES
     assert set(checks.TOOL_STOP_REASONS) < set(typing.get_args(answer_tools.ToolStopReason.__value__))
-    entry = docs_pipe.TOOL_RESEARCH
-    assert (f"{client.DOCS_FUNCTION}.{entry.id}", entry.name) == client.TOOL_RESEARCH_MODEL
-    assert checks.TOOL_RESEARCH_MODEL == client.TOOL_RESEARCH_MODEL[0] not in checks.DOCS_MODELS
     assert config.Settings.model_fields["tool_research_stage_budget_s"].default == checks.TOOL_STAGE_BUDGET_S
 
 
@@ -2686,7 +2685,7 @@ def test_open_webui_shows_each_step_of_the_tool_turn_as_it_happens_then_the_whol
         mixed = [(9.3, short[:9]), (249.0, [*short[:8], full[8], "Sources: 1"])]
         assert not checks.check_owui_steps(_saved(), mixed, offered, 150.0, 90.0).ok
     assert "Step" not in json.dumps(good.detail) and "Sources" not in json.dumps(good.detail)
-    assert full[0] == "Step 1: Searching the documentation\N{HORIZONTAL ELLIPSIS}" and full[10].startswith("Step 6: Writing")
+    assert full[0] == "Searching the documentation\N{HORIZONTAL ELLIPSIS}" and full[10].startswith("Step 6: Writing")
     late = [(3.1, []), (160.0, full[:11]), (249.0, full)]
     for bad_polls in (late, [(249.0, full)], [], None, polls[:3],
                       [(9.3, full[:11]), (249.0, [*full[:11], checks.PIPE_FAILED])],
@@ -2705,7 +2704,7 @@ def test_open_webui_shows_the_fixed_text_and_request_failed_for_the_failed_retri
 
     fixed = hashlib.sha256(checks.PIPE_FAILURE_TEXT.encode()).hexdigest()
     shown = [*checks.pipe_step_texts(checks.TOOL_FAILED_STEPS), "Request failed"]
-    assert shown[:-1] == ["Step 1: Searching the documentation\N{HORIZONTAL ELLIPSIS}"]
+    assert shown[:-1] == ["Searching the documentation\N{HORIZONTAL ELLIPSIS}"]
     saved = _saved(source_chips=0, source_documents=0, done_s=6.0)
     good = checks.check_owui_failed(saved, [(3.0, shown[:1]), (6.0, shown)], fixed)
     assert good.ok and good.detail["fixed_text"] is True and "Step" not in json.dumps(good.detail)
@@ -2736,11 +2735,11 @@ def _catalogue(tools=2, listed=2, **extra):
 def test_tool_research_is_on_when_both_sides_carry_the_switch_and_every_replica_offers_both_tools():
     """docs/deploy.md's checks after turning it on. The last start-up line of a pod counts; a
     replica that offers nothing, read the bridge with an error or logged no line fails it, as
-    does one tool, a missing switch on either side or an entry the docs user cannot see."""
+    does one tool, a missing switch on either side or a model list that is not the three levels."""
     agent = _deployment("agent", TOOL_RESEARCH_ENABLED="true", TOOL_RESEARCH_TOOLS="dataset_read,manuals_search")
     owui = _deployment("openwebui", RAG_TOOL_RESEARCH="true")
     lines = [checks.catalogue_line(_catalogue())] * 3
-    models = [*checks.DOCS_MODELS, checks.TOOL_RESEARCH_MODEL]
+    models = checks.DOCS_MODELS
     assert lines[0] == {"request_id": "lifespan", "action": "tool_research_catalogue", "tools": 2, "listed": 2}
     good = checks.check_tool_research_on(agent, owui, lines, models)
     assert good.ok and good.detail["replicas"] == 3
@@ -2749,7 +2748,7 @@ def test_tool_research_is_on_when_both_sides_carry_the_switch_and_every_replica_
                     checks.catalogue_line(_catalogue(error="ConnectError"))):
         assert not checks.check_tool_research_on(agent, owui, [*lines[:2], replica], models).ok, replica
     assert not checks.check_tool_research_on(agent, owui, [], models).ok
-    assert not checks.check_tool_research_on(agent, owui, lines, checks.DOCS_MODELS).ok
+    assert not checks.check_tool_research_on(agent, owui, lines, [*models, "mainframe_rag_docs.tool_research"]).ok
     assert not checks.check_tool_research_on(agent, _deployment("openwebui"), lines, models).ok
     assert not checks.check_tool_research_on(agent, _deployment("proxy", RAG_TOOL_RESEARCH="true"), lines, models).ok
     for env in ({"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read"},
@@ -2779,32 +2778,6 @@ def test_each_tool_turn_made_its_model_written_search_once_and_nothing_was_sent_
         assert not checks.check_search_audit("\n".join(bad), good, failed).ok, bad
 
 
-def test_access_grants_the_tool_research_entry_to_the_docs_groups(monkeypatch, capsys):
-    calls = []
-
-    class FakeSession:
-        def __init__(self, _state):
-            pass
-
-        def login(self, _user):
-            return {"signed_in": True}
-
-        def group_ids(self):
-            return {g: f"gid-{g}" for g in client.DOCS_GROUPS}
-
-        def api(self, user, method, path, body=None):
-            calls.append((user, method, path, body))
-            return 200, {}
-
-    monkeypatch.setattr(client, "Session", FakeSession)
-    client.cmd_access_tools("unused-state")
-    grants = [{"principal_type": "group", "principal_id": f"gid-{g}", "permission": "read"} for g in client.DOCS_GROUPS]
-    model, name = client.TOOL_RESEARCH_MODEL
-    assert calls == [(client.ADMIN, "POST", "/api/v1/models/model/access/update",
-                      {"id": model, "name": name, "access_grants": grants})]
-    assert json.loads(capsys.readouterr().out)["tool_research_access_update"] == 200
-
-
 def test_client_hands_the_saved_statuses_to_the_caller_and_keeps_them_out_of_its_result(tmp_path, monkeypatch):
     """A watched saved turn: the statuses seen at each poll and the hash of the saved text go
     to the caller's dict; the returned record stays counts and times."""
@@ -2825,7 +2798,7 @@ def test_client_hands_the_saved_statuses_to_the_caller_and_keeps_them_out_of_its
     monkeypatch.setattr(session, "_post_timed", lambda *a, **k: (200, {"headers_s": 0.1, "max_gap_s": 0.1}), raising=False)
     monkeypatch.setattr(client.time, "sleep", lambda _s: None)
     watch: dict = {}
-    result = session.chat("docs-user", client.TOOL_RESEARCH_MODEL[0], "ZQQUESTION", session_id="s1", watch=watch)
+    result = session.chat("docs-user", client.DOCS_MODEL, "ZQQUESTION", session_id="s1", watch=watch)
     assert [texts for _at, texts in watch["polls"]] == [["Step 1: ZQSTATUSCANARY"], ["Step 1: ZQSTATUSCANARY", "Request failed"]]
     assert watch["content_sha256"] == hashlib.sha256(b"ZQTEXTCANARY").hexdigest()
     assert result["status_events"] == 3 and result["done"] is True and "ZQ" not in json.dumps(result)
@@ -2942,7 +2915,7 @@ operator_paced_tools
         f"{ns}rollout status deploy/rag-agent",
         f"{ns}rollout status deploy/rag-openwebui",
         f"{ns}wait --for=condition=Ready pod/zos-read-client",
-        "admit_route", "start_forwards", f"PYH access-tools {state}", "PHASE paced-tools",
+        "admit_route", "start_forwards", "PHASE paced-tools",
     ]
     made = [c for c in calls if c != "apply -f -"]
     assert len(made) == len(expected) and all(c.startswith(e) for c, e in zip(made, expected, strict=True)), made
@@ -2984,11 +2957,11 @@ def test_the_operator_lane_ends_with_tool_research_under_the_slow_model_and_keep
     assert order == sorted(order) and run.count("airgap:deploy)") == 1 and run.count("airgap:validate)") == 1
     # The summary line the lane reads in the validate log is the operator scripts' own.
     stated = re.search(r"grep -qE '([^']+)' \"\$OWUI_STATE/logs/validate-tools\.log\"", run).group(1)
-    summary = "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read,manuals_search; the docs Pipe"
+    summary = "    Tool research:     on (TOOL_RESEARCH_ENABLED=true), tools dataset_read,manuals_search; every answer level"
     validate_sh = (ROOT / "scripts" / "airgap" / "validate.sh").read_text()
     common_sh = (ROOT / "scripts" / "airgap" / "common.sh").read_text()
     assert 'echo "    Tool research:     $(describe_tool_research)"' in validate_sh
-    assert 'printf \'%s\' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; the docs Pipe' in common_sh
+    assert 'printf \'%s\' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; every answer level' in common_sh
     assert re.search(stated, summary) and not re.search(stated, summary.replace(",manuals_search", ""))
     assert "REQUEST_DEADLINE_S" not in run and "sed -i" not in run and "EMBED_MODE" not in run
     mock = next(s for s in steps if s.get("name", "").startswith("Deploy mock vLLM"))

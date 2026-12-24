@@ -2383,26 +2383,15 @@ def test_users_are_told_what_the_feedback_store_keeps_while_it_is_on(owui_chart,
 RESEARCH_ON = {"models": {"reasoning": {"researchModeEnabled": True}}}
 
 
-def test_openwebui_research_switch_follows_the_agents_switch(owui_chart):
-    """ADR-0013 D5 pt 13: one chart value sets the agent's switch and the Pipe's
-    RAG_RESEARCH_MODE. Off (unset or false) the Open WebUI objects render exactly as
-    before; the default entry stays the standard depth either way."""
-    default = _owui(owui_chart)
-    env = env_map(default["Deployment", "rag-openwebui"], "openwebui")
-    assert "RAG_RESEARCH_MODE" not in env
+def test_the_research_switch_is_the_agents_alone(owui_chart):
+    """ADR-0013 D5: follow-up searches belong to the high level, so Open WebUI renders the same."""
+    default, docs = _owui(owui_chart), _owui(owui_chart, RESEARCH_ON)
+    assert docs["Deployment", "rag-openwebui"] == default["Deployment", "rag-openwebui"]
     assert "RESEARCH_MODE_ENABLED" not in env_map(default["Deployment", "rag-agent"])
-    explicit = _owui(owui_chart, {"models": {"reasoning": {"researchModeEnabled": False}}})
-    for key in (("ConfigMap", "rag-openwebui-proxy"), ("Deployment", "rag-openwebui")):
-        assert explicit[key] == default[key], key
-    docs = _owui(owui_chart, RESEARCH_ON)
-    on = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
-    assert set(on) == set(env) | {"RAG_RESEARCH_MODE"}
-    assert on["RAG_RESEARCH_MODE"]["value"] == "true"
-    assert on["DEFAULT_MODELS"]["value"] == "mainframe_rag_docs.standard"
     assert env_map(docs["Deployment", "rag-agent"])["RESEARCH_MODE_ENABLED"]["value"] == "true"
 
 
-def test_openwebui_state_of_play_entry_follows_the_agents_tunable(owui_chart):
+def test_openwebui_state_of_play_follows_the_agents_tunable(owui_chart):
     """One site tunable sets the agent's STATE_OF_PLAY_ENABLED and the Pipe's
     RAG_STATE_OF_PLAY; unset or false, the Open WebUI objects render exactly as before."""
     default = _owui(owui_chart)
@@ -2552,17 +2541,18 @@ def test_openwebui_refuses_to_enable_without_the_repository_docs_pipe(tmp_path):
     assert r.returncode != 0 and "docs Pipe (#1072)" in r.stderr
 
 
-def test_openwebui_default_model_is_the_pipes_default_answer_depth(owui_chart):
-    """DEFAULT_MODELS names the docs Pipe's first entry as Open WebUI v0.13.4
-    ids it (`<Function id>.<entry id>`), so a renamed or reordered entry cannot leave
-    the default pointing at a model that does not exist."""
+def test_openwebui_default_model_is_the_medium_level(owui_chart):
+    """DEFAULT_MODELS names the docs Pipe's medium entry as Open WebUI v0.13.4 ids it
+    (`<Function id>.<entry id>`), so a renamed entry cannot leave the default pointing at a
+    model that does not exist. A chat whose model is gone goes on with it."""
     from tests.helpers_openwebui import docs_pipe
 
     provision = (CHART / "files" / "openwebui" / "provision_pipe.py").read_text(encoding="utf-8")
     (pipe_id,) = re.findall(r'^PIPE_ID = "([a-z_]+)"$', provision, flags=re.MULTILINE)
     dep = _owui(owui_chart)["Deployment", "rag-openwebui"]
     default = env_map(dep, "openwebui")["DEFAULT_MODELS"]["value"]
-    assert default == f"{pipe_id}.{docs_pipe.Pipe().pipes()[0]['id']}"
+    (medium,) = [entry.id for entry in docs_pipe.ENTRIES if entry.level == "medium"]
+    assert default == f"{pipe_id}.{medium}"
 
 
 def test_openwebui_chart_ships_the_one_copy_of_the_pipe_and_action_the_installer_binds():

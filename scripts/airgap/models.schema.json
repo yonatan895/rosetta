@@ -450,6 +450,95 @@
      }
     }
    }
+  },
+  "levels": {
+   "type": "object",
+   "additionalProperties": false,
+   "minProperties": 1,
+   "description": "What low, medium and high of the model picker mean.",
+   "properties": {
+    "low": {
+     "type": "object",
+     "additionalProperties": false,
+     "minProperties": 1,
+     "properties": {
+      "model": {
+       "type": "string",
+       "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+       "description": "The id of a served model of this file; the first one when left out."
+      },
+      "effort": {
+       "type": "string",
+       "enum": [
+        "quick",
+        "standard",
+        "thorough"
+       ],
+       "description": "Of the model's reasoning settings."
+      },
+      "plan_steps": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 30,
+       "description": "Planning calls of one question at most, within TOOL_RESEARCH_MAX_STEPS."
+      }
+     }
+    },
+    "medium": {
+     "type": "object",
+     "additionalProperties": false,
+     "minProperties": 1,
+     "properties": {
+      "model": {
+       "type": "string",
+       "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+       "description": "The id of a served model of this file; the first one when left out."
+      },
+      "effort": {
+       "type": "string",
+       "enum": [
+        "quick",
+        "standard",
+        "thorough"
+       ],
+       "description": "Of the model's reasoning settings."
+      },
+      "plan_steps": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 30,
+       "description": "Planning calls of one question at most, within TOOL_RESEARCH_MAX_STEPS."
+      }
+     }
+    },
+    "high": {
+     "type": "object",
+     "additionalProperties": false,
+     "minProperties": 1,
+     "properties": {
+      "model": {
+       "type": "string",
+       "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+       "description": "The id of a served model of this file; the first one when left out."
+      },
+      "effort": {
+       "type": "string",
+       "enum": [
+        "quick",
+        "standard",
+        "thorough"
+       ],
+       "description": "Of the model's reasoning settings."
+      },
+      "plan_steps": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 30,
+       "description": "Planning calls of one question at most, within TOOL_RESEARCH_MAX_STEPS."
+      }
+     }
+    }
+   }
   }
  }
 }

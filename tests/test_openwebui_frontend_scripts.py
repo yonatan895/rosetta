@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 import sqlite3
 import ssl
 import subprocess
@@ -50,6 +51,9 @@ def _cert(tmp_path, name):
 
 
 USER_KEY = "sk-synthetic-user-key"
+# What an API key may call (ADR-0007), as the chart sets it: Open WebUI answers 403 to any other path.
+KEY_ENDPOINTS = re.findall(r"name: API_KEYS_ALLOWED_ENDPOINTS\n\s+value: (\S+)", (
+    FILES.parents[1] / "templates" / "openwebui-deployment.yaml").read_text(encoding="utf-8"))[0].split(",")
 
 
 class FakeOpenWebUI:
@@ -64,6 +68,7 @@ class FakeOpenWebUI:
         self.status_override: int | None = None
         self.absent_status = 401
         self.functions_disabled = False  # ENABLE_FUNCTIONS=false: both listings are []
+        self.beyond_the_key: list[str] = []  # calls that the chart's limit on API keys refuses
 
 
 def _server(state, key_file, cert_file):
@@ -84,6 +89,9 @@ def _server(state, key_file, cert_file):
             state.requests.append((method, self.path, auth))
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length)) if length else None
+            if not any(self.path == at or self.path.startswith(f"{at}/") for at in KEY_ENDPOINTS):
+                state.beyond_the_key.append(f"{method} {self.path}")
+                return self._reply(403, {"detail": "UPSTREAM-SECRET-TEXT"})
             if state.status_override:
                 return self._reply(state.status_override, {"detail": "UPSTREAM-SECRET-TEXT"})
             if auth not in (f"Bearer {KEY}", f"Bearer {USER_KEY}"):
@@ -155,6 +163,7 @@ def owui(tmp_path):
     yield state, client, tmp_path
     httpd.shutdown()
     httpd.server_close()
+    assert state.beyond_the_key == []  # whatever a test does, the installer stays inside its key's limit
 
 
 def _writes(state):
@@ -232,7 +241,8 @@ def test_installer_updates_drifted_stored_content(owui):
     state.functions["mainframe_rag_docs"]["content"] = "class Pipe: pass  # edited in the admin UI\n"
     state.requests.clear()
     lines = provision.provision(client, PIPE, PIPE_SHA)
-    assert lines[0].startswith("docs Pipe updated:")
+    # Only an update has names of an earlier release to change; a first install and a repeat say nothing.
+    assert lines[0].startswith("docs Pipe updated:") and lines[1:] == [provision.PICKER_NOTICE]
     assert _writes(state) == [("POST", "/api/v1/functions/id/mainframe_rag_docs/update")]
     assert state.functions["mainframe_rag_docs"]["content"] == PIPE
 

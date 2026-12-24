@@ -2603,6 +2603,17 @@ def other_model_values(values: Mapping[str, str]) -> list[tuple[str, dict[str, s
             for model in (*document["models"][1:], *document.get("disabled", ()))]
 
 
+def unreached_models(values: Mapping[str, str]) -> str | None:
+    """The served models of the models file that no answer level uses, None without one."""
+    names = json.loads(values.get(tunables.MODELS_ENV) or "{}").get("unreached")
+    if not names:
+        return None
+    return (f"no answer level uses {', '.join(names)}, so nobody can reach it from the model picker. Name it under "
+            "levels in the models file, or give it enabled: false" if len(names) == 1 else
+            f"no answer level uses {', '.join(names)}, so nobody can reach them from the model picker. Name them under "
+            "levels in the models file, or give them enabled: false")
+
+
 def require_every_model_starts(values: Mapping[str, str]) -> None:
     """The rules between keys, for every model after the first served one, whose checks are the
     ordinary ones; a disabled model's too, so that it can be enabled as it stands, but for a window without
@@ -2669,6 +2680,8 @@ def main(argv: list[str] | None = None) -> int:
         ingest_resources(os.environ)
         agent_resources(os.environ)
         if (said := smf_not_offered(os.environ)) is not None:
+            print(f"    Notice: {said}")
+        if (said := unreached_models(os.environ)) is not None:
             print(f"    Notice: {said}")
         for said in answer_window_notices(os.environ):
             print(f"    Notice: {said}")

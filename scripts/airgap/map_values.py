@@ -651,6 +651,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
                           **({"modelId": models[0]["id"]} if models else {}),
                           **({"otherModels": {"keys": models_file["keys"], "models": models[1:]}}
                              if len(models) > 1 else {}),
+                          **({"levels": models_file["levels"]} if models_file.get("levels") else {}),
                           **reasoning_overrides(model_config)},
             "rerank": {
                 "enabled": rerank_enabled,

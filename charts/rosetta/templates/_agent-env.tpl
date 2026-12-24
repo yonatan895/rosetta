@@ -37,6 +37,11 @@
 - name: LLM_MODELS
   value: {{ toJson . | quote }}
 {{- end }}
+{{- /* What the answer levels low, medium and high mean (rosetta/levels.py). */}}
+{{- with .Values.models.reasoning.levels }}
+- name: LLM_LEVELS
+  value: {{ toJson . | quote }}
+{{- end }}
 {{- $reasoningEnv := dict "maxModelLen" "LLM_MAX_MODEL_LEN" "reservedOutputTokens" "LLM_RESERVED_OUTPUT_TOKENS" "thinkingReserveTokensSimple" "LLM_THINKING_RESERVE_TOKENS_SIMPLE" "thinkingReserveTokensComplex" "LLM_THINKING_RESERVE_TOKENS_COMPLEX" "reasoningEffortSimple" "LLM_REASONING_EFFORT_SIMPLE" "reasoningEffortComplex" "LLM_REASONING_EFFORT_COMPLEX" "reasoningEfforts" "LLM_REASONING_EFFORTS" "stream" "LLM_STREAM" "effortTransport" "LLM_EFFORT_TRANSPORT" "tokenCountSource" "LLM_TOKEN_COUNT_SOURCE" "codingModeEnabled" "ANSWER_CODING_MODE_ENABLED" "splModeEnabled" "ANSWER_SPL_MODE_ENABLED" "chatImagesEnabled" "CHAT_IMAGES_ENABLED" "imageTokenReserve" "LLM_IMAGE_TOKEN_RESERVE" }}
 {{- /* The window reaches 7 digits: a whole number goes through int64, or toString renders
        it in exponent form (1.048576e+06); strings and booleans render as before. */}}

@@ -13,13 +13,15 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 import httpx2
 
+from rosetta import levels
 from rosetta.agent.admission import AdmissionController
 from rosetta.config import Settings, bearer_auth_headers
+from rosetta.levels import Level
 from rosetta.logs import error_type, json_log
 from rosetta.ports import LLMClient, Tokenizer
 
@@ -76,6 +78,17 @@ def other_model_settings(base: Settings) -> dict[str, tuple[str, Settings]]:
         }))
         for name, label, chosen in entries
     }
+
+
+def configured_levels(base: Settings, others: Collection[str]) -> Mapping[str, Level]:
+    """What the answer levels mean here: LLM_LEVELS by the rule validate and deploy checked it with,
+    the defaults without one. `others` are the ids of the served models after the first."""
+    if not base.llm_levels:
+        return levels.DEFAULTS
+    try:
+        return levels.read(json.loads(base.llm_levels), [base.llm_model_id, *others])
+    except ValueError:
+        raise RuntimeError("LLM_LEVELS is not the block the deployment renders") from None
 
 
 def require_answer_window(models: Sequence[Settings]) -> None:

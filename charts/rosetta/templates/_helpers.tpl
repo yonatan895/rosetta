@@ -289,22 +289,6 @@ true
 {{- end -}}
 {{- end -}}
 
-{{/* The Open WebUI side of the research-mode switch (ADR-0013 D5): the same value sets the
-     agent's RESEARCH_MODE_ENABLED, so the docs Pipe lists its research entry only with it. */}}
-{{- define "rosetta.researchMode" -}}
-{{- if and .Values.openwebui.enabled (eq (toString ((.Values.models).reasoning).researchModeEnabled) "true") -}}
-true
-{{- end -}}
-{{- end -}}
-
-{{/* Whether a model answers in research mode: the site's switch, narrowed by the model's
-     LLM_MODES (`own`; "" narrows nothing). */}}
-{{- define "rosetta.modelResearchEntry" -}}
-{{- if and (include "rosetta.researchMode" .root) (or (not .own) (has "research" (splitList "," .own))) -}}
-true
-{{- end -}}
-{{- end -}}
-
 {{- define "rosetta.openwebuiChatImagesLocation" -}}
 {{- print `
         # Pasted images (#1287), rendered only while chat images are on. The
@@ -1046,8 +1030,8 @@ true
 {{- end -}}
 {{- end -}}
 
-{{/* The Open WebUI side of the tool-research switch (ADR-0017 D10): the docs Pipe lists its
-     entry only while the agent can run the mode: the mode on and a tool listed. A listed z/OS
+{{/* The Open WebUI side of the tool-research switch (ADR-0017 D10): the docs Pipe proves its
+     calls only while the agent can run the mode: the mode on and a tool listed. A listed z/OS
      tool the bridge does not register, which would leave the agent nothing to offer (D3), is
      refused by toolResearchEnabled before this; the manuals search is the agent's own
      retrieval and needs no registration. */}}
@@ -1055,15 +1039,6 @@ true
 {{- $tools := (.Values.toolResearch).tools | default list -}}
 {{- if and .Values.openwebui.enabled (include "rosetta.toolResearchEnabled" .) (not (empty $tools)) -}}
 true
-{{- end -}}
-{{- end -}}
-
-{{/* The same for one model: it may use one of the listed tools. `own` is its LLM_TOOLS (""
-     narrows nothing). */}}
-{{- define "rosetta.modelToolEntry" -}}
-{{- $own := splitList "," (.own | default "") -}}
-{{- if include "rosetta.toolResearchEntry" .root -}}
-{{- range .root.Values.toolResearch.tools -}}{{- if or (not $.own) (has . $own) -}}true{{- end -}}{{- end -}}
 {{- end -}}
 {{- end -}}
 

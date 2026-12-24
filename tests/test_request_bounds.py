@@ -2584,10 +2584,12 @@ def test_the_lanes_checks_tell_its_scripted_tool_turn_from_the_one_whose_retriev
             for line in call.body.decode().splitlines():
                 yield line
 
-        shown: list[str] = []
+        # The Pipe's own first status states the first search, and that step is not shown again.
+        shown: list[str] = [docs_pipe.WORKING]
 
         async def status(text: str) -> None:
-            shown.append(text)
+            if text != docs_pipe.PROGRESS.format(step=1, text=docs_pipe.WORKING):
+                shown.append(text)
 
         with contextlib.suppress(docs_pipe._Failure):
             async for _ in docs_pipe._deltas(wire(), {}, [], status):

@@ -14,6 +14,9 @@ signing closure, which the registry's own inputs stay out of.
 The YAML is taken strictly: plain mappings, lists and scalars, one document, no anchor, alias,
 merge key or tag, no repeated or unknown field, and no value whose type the text only suggests
 (`on`, `1e6`, `010`). A refusal names the line, the field and its key, never a value.
+
+The optional `levels` block says what the answer levels low, medium and high mean. Its rule is
+src/rosetta/levels.py, which the agent reads the same block with.
 """
 
 from __future__ import annotations
@@ -27,6 +30,14 @@ import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+
+# The agent's rule for the levels, as a plain module: the bastion has the file and not the package's
+# dependencies. Searched after the standard library.
+_RULE = Path(__file__).resolve().parents[2] / "src" / "rosetta" / "levels.py"
+sys.path.append(str(_RULE.parent))
+import levels as level_rule
+
+sys.path.remove(str(_RULE.parent))
 
 SELECT_KEY = "LLM_MODELS_FILE"
 MAX_BYTES, MAX_DEPTH = 65536, 12
@@ -228,13 +239,29 @@ def model_keys(schema: Mapping[str, object]) -> list[str]:
     return [key for sub in below.values() if isinstance(sub, dict) for key in model_keys(sub)]  # type: ignore[attr-defined]
 
 
-def load(text: str, schema: Mapping[str, object]) -> dict[str, Model]:
-    """Each model's settings by operator key, in the file's order; the first enabled one is the default."""
+def read_levels(node: Node | None, served: Sequence[str]) -> tuple[dict[str, object], list[str]]:
+    """The `levels` block as JSON holds it ({} without one), checked, and the served models that
+    no level uses."""
+    if node is None:
+        return {}, level_rule.unreached(level_rule.DEFAULTS, served)
+    block = _json_value(node, "levels")
+    try:
+        return block, level_rule.unreached(level_rule.read(block, served), served)  # type: ignore[return-value]
+    except ValueError as exc:
+        lines = {f"levels.{key.text}": key.line for key, _ in node.pairs}
+        raise Refused(next((line for name, line in lines.items() if str(exc).startswith((f"{name}.", f"{name} "))),
+                           node.line), str(exc)) from None
+
+
+def load(text: str, schema: Mapping[str, object]) -> tuple[dict[str, Model], Node | None]:
+    """Each model's settings by operator key, in the file's order, the first enabled one being the
+    default; and the `levels` block, unread."""
     models: Mapping[str, object] = schema["properties"]["models"]  # type: ignore[index]
     root = tree(text)
-    if root.kind != "mapping" or [key.text for key, _ in fields(root, "the file")] != ["models"]:
-        raise Refused(root.line, "the file must hold one field, models")
-    entries = root.pairs[0][1]
+    blocks = {key.text: value for key, value in fields(root, "the file")} if root.kind == "mapping" else {}
+    if "models" not in blocks or not set(blocks) <= {"models", "levels"}:
+        raise Refused(root.line, "the file must hold models and may hold levels, and nothing else")
+    entries = blocks["models"]
     if entries.kind != "mapping" or not entries.pairs:
         raise Refused(entries.line, "models must map each model's id to its settings")
     most = int(models["maxProperties"])  # type: ignore[call-overload]
@@ -249,7 +276,7 @@ def load(text: str, schema: Mapping[str, object]) -> dict[str, Model]:
         _group(value, models["additionalProperties"], f"models.{key.text}", settings)  # type: ignore[arg-type]
         found[key.text] = Model(settings.pop("label", key.text), settings, settings.pop("description", ""),
                                 settings.pop("enabled", "true") == "true")
-    return found
+    return found, blocks.get("levels")
 
 
 def read_bytes(directory: Path, name: str, key: str = SELECT_KEY, stem: str = "models") -> bytes:
@@ -287,19 +314,20 @@ def assignments(env_file: str, name: str, values: Mapping[str, str], cli_keys: S
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     data = read_bytes(Path(env_file).parent if env_file else Path("."), name)
     try:
-        models = load(data.decode("utf-8"), schema)
+        models, block = load(data.decode("utf-8"), schema)
+        served = {key: model for key, model in models.items() if model.enabled}
+        levels, unreached = read_levels(block, list(served)) if served else ({}, [])
     except UnicodeDecodeError:
         raise ValueError(f"{name}: not UTF-8 text") from None
     except Refused as exc:
         raise ValueError(f"{name}{f' line {exc.line}' if exc.line else ''}: {exc}") from None
-    served = {key: model for key, model in models.items() if model.enabled}
     if not served:
         raise ValueError(f"{name}: every model has enabled: false, so none would be served")
     labels: dict[str, str] = {}
     for key, model in served.items():
         if labels.setdefault(model.label, key) != key:
-            raise ValueError(f"{name}: models.{labels[model.label]} and models.{key} have the same label: users "
-                             "could not tell their entries apart")
+            raise ValueError(f"{name}: models.{labels[model.label]} and models.{key} have the same label: nobody "
+                             "could tell them apart")
     default = next(iter(served.values())).settings
     refuse_other_sources(model_keys(schema), default, name, values, cli_keys)
     # A disabled model stays out of `models`, which every reader takes for the served ones.
@@ -307,6 +335,7 @@ def assignments(env_file: str, name: str, values: Mapping[str, str], cli_keys: S
                    for key, model in models.items() if model.enabled is on] for on in (True, False)}
     resolved = {"file": name, "digest": hashlib.sha256(data).hexdigest(), "keys": model_keys(schema),
                 "models": listed[True], "disabled": listed[False], "first": next(iter(models)),
+                "levels": levels, "unreached": unreached,
                 "descriptions": {key: model.description for key, model in models.items() if model.description}}
     lines = [f"{key}={shlex.quote(value)}" for key, value in default.items()]
     lines += [f"_AIRGAP_ENV_MODEL_KEYS={shlex.quote(' '.join(default))}",

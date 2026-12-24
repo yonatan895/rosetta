@@ -456,7 +456,7 @@ def test_a_deploy_shows_what_a_models_file_changes_and_leaves_nothing_of_the_for
         "    LLM_ANSWER_OUTPUT_CEILING: 65536 -> (default)",
         "    LLM_EXTRA_BODY: (default) -> fields top_k, user",
         "    ANSWER_HIT_LIMIT: (default) -> 12",
-        "    Chats on the standard entries, which a answered, are answered by b; a request that names a is refused",
+        "    Levels that name no model, which a answered, are answered by b; a request that names a is refused",
         "    Served window: verified, 262144 tokens (configured 262144)",
     ]
     assert seen == [("/v1/models", "Bearer pod-key")]  # settled before the change: not asked again
@@ -472,7 +472,7 @@ def test_a_deploy_of_several_models_shows_each_ones_changes_and_checks_each_wind
         tree, {"max_model_len": 262144},
         models="models:\n  e: {model: model-e, window: 1024, label: E, enabled: false}\n"
                "  b: {model: model-b, window: 262144, description: For long questions}\n  a: {model: model-a, window: 20000}\n"
-               "  d: {model: model-d, window: 20000}\n",
+               "  d: {model: model-d, window: 20000}\nlevels: {high: {model: d, effort: standard, plan_steps: 4}}\n",
         live_models=[{"id": "b", "label": "B", "settings": {"LLM_MODEL_REASONING": "model-b", "LLM_MAX_MODEL_LEN": "8192"}},
                      {"id": "c", "label": "C", "settings": {"LLM_MODEL_REASONING": "model-c", "LLM_MAX_MODEL_LEN": "8192"}}])
     shown = done.stdout[done.stdout.index("==> Model settings of this release\n"):].splitlines()
@@ -480,6 +480,13 @@ def test_a_deploy_of_several_models_shows_each_ones_changes_and_checks_each_wind
         "Model b: b (the default)", "Model a: a", "Model d: d",
         "Model e: E (enabled: false; its settings are checked and it is not served; the default is b instead)"]
     assert "    For long questions" in shown
+    # What each answer level means, and the served model that none of them uses.
+    assert [line for line in shown if line.startswith("Level ")] == [
+        "Level low: b, effort quick, at most 2 planning steps",
+        "Level medium: b, effort standard, the site's number of planning steps",
+        "Level high: d, effort standard, at most 4 planning steps"]
+    [notice] = [line for line in shown if "no answer level" in line]
+    assert notice.startswith("    Notice: no answer level uses a, so nobody can reach it from the model picker.")
     # Nobody can choose e: its window without room is said, and stops nothing.
     [warning] = [line for line in shown if "WARNING" in line]
     assert warning.startswith("    WARNING: models.e is disabled and would be refused if it were enabled: "
@@ -491,10 +498,9 @@ def test_a_deploy_of_several_models_shows_each_ones_changes_and_checks_each_wind
         "    a: LLM_MAX_MODEL_LEN: 1048576 -> 20000",
         "    a: LLM_ANSWER_OUTPUT_CEILING: 65536 -> (default)",
         "    d: a new model",
-        "    c: no longer served; a chat that used it is told to choose another model",
+        "    c: no longer served",
     ]
-    assert ("    Chats on the standard entries, which a answered, are answered by b; the entries of b's own go away"
-            in shown)
+    assert "    Levels that name no model, which a answered, are answered by b" in shown
     # One list for all three; the one too large window is refused by its model's name.
     assert done.returncode == 1 and "models.a: LLM_MAX_MODEL_LEN is 20000, above the 512 tokens" in done.stderr
     assert "models.b" not in done.stderr and "models.d" not in done.stderr
@@ -5460,8 +5466,8 @@ def test_a_refused_tool_research_selection_is_printed_nowhere(tree, raw):
     # An accepted selection is still summarised, tool list included.
     r = _zos_deploy(tree, **_TOOLS_ON)
     assert r.returncode == 0, r.stderr
-    assert r.stdout.count("==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; the docs Pipe "
-                          "lists its tool-research entry only with a listed tool that its source registers") == 1
+    assert r.stdout.count("==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools dataset_read; every answer "
+                          "level may use a listed tool that its source registers, for the users its source permits") == 1
 
 
 @pytest.mark.parametrize("env", [
@@ -5501,8 +5507,8 @@ def test_a_deploy_with_the_manuals_search_listed_gives_both_pods_the_switch(tree
     r = _zos_deploy(tree, **{**_TOOLS_ON, "TOOL_RESEARCH_TOOLS": tools, "REQUEST_DEADLINE_S": deadline})
     assert r.returncode == 0, r.stderr
     assert "upgrade" in _helm_log(tree)
-    assert r.stdout.count(f"==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools {tools}; the docs Pipe "
-                          "lists its tool-research entry only with a listed tool that its source registers") == 1
+    assert r.stdout.count(f"==> Tool research on (TOOL_RESEARCH_ENABLED=true), tools {tools}; every answer "
+                          "level may use a listed tool that its source registers, for the users its source permits") == 1
     agent = _deployment_env(tree, "rag-agent", "agent")
     assert (agent["TOOL_RESEARCH_ENABLED"], agent["TOOL_RESEARCH_TOOLS"]) == ("true", tools)
     assert agent["REQUEST_DEADLINE_S"] == deadline

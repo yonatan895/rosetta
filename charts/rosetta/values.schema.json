@@ -139,6 +139,21 @@
                 }
               }
             },
+            "levels": {
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^(low|medium|high)$": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "model": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$" },
+                    "effort": { "type": "string", "enum": ["quick", "standard", "thorough"] },
+                    "plan_steps": { "type": "integer", "minimum": 1, "maximum": 30 }
+                  }
+                }
+              }
+            },
             "chatMaxTurns": { "type": "integer", "minimum": 1, "maximum": 200 },
             "chatMaxPriorTurnChars": { "type": "integer", "minimum": 200, "maximum": 200000 },
             "answerHitLimit": { "type": "integer", "minimum": 1, "maximum": 100 },
@@ -790,7 +805,7 @@
         "pipeSecret": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Operator-created Secret holding the tool-research entry's own secret (key pipe-secret), referenced by the agent and Open WebUI (ADR-0017 D4); never its value, never a zosRead Secret.",
+          "description": "Operator-created Secret holding the secret the docs Pipe sends with each question while tool research is on (key pipe-secret), referenced by the agent and Open WebUI (ADR-0017 D4); never its value, never a zosRead Secret.",
           "properties": {
             "secretName": { "type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }
           }
@@ -798,7 +813,7 @@
         "auditKey": {
           "type": "object",
           "additionalProperties": false,
-          "description": "The tool-research entry's audit-tag key while zosRead is off (ADR-0017 D4): an operator-created Secret, never its value.",
+          "description": "The docs Pipe's audit-tag key while zosRead is off (ADR-0017 D4): an operator-created Secret, never its value.",
           "properties": {
             "secretName": { "type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" },
             "key": { "type": "string", "maxLength": 253, "pattern": "^$|^[-._a-zA-Z0-9]+$" }

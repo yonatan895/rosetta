@@ -22,13 +22,15 @@ import re
 import shlex
 import sys
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 try:
-    from scripts.airgap import model_config, operator_keys
+    from scripts.airgap import model_config, models_file, operator_keys
 except ModuleNotFoundError:
     import model_config  # type: ignore[no-redef]
+    import models_file  # type: ignore[no-redef]
     import operator_keys  # type: ignore[no-redef]
 
 DEPLOYMENT, CONTAINER = "rag-agent", "agent"
@@ -97,6 +99,12 @@ def live_tools(env: dict[str, str], own: dict[str, str]) -> list[str]:
     return [name for name in env.get("TOOL_RESEARCH_TOOLS", "").split(",") if name and (not mine or name in mine.split(","))]
 
 
+def level_line(level: Any, labels: dict[str, str], first: str) -> str:
+    """One answer level of the model picker, when the file says what the levels mean."""
+    steps = "the site's number of" if level.plan_steps is None else f"at most {level.plan_steps}"
+    return f"Level {level.name}: {labels[level.model or first]}, effort {level.effort}, {steps} planning steps"
+
+
 def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str]:
     source = json.loads(os.environ["AIRGAP_MODELS"])
     labels = {model["id"]: model["label"] for model in source["models"]}
@@ -115,6 +123,9 @@ def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str
     for model in source.get("disabled", ()):
         lines.append(f"Model {model['id']}: {model['label']} (enabled: false; its settings are checked and it is not served"
                      + (f"; the default is {next(iter(models))} instead)" if model["id"] == source["first"] else ")"))
+    lines += [level_line(level, labels, next(iter(models)))
+              for level in models_file.level_rule.read(source["levels"], labels).values()] if source.get("levels") else []
+    lines += [f"    Notice: {said}" for said in [model_config.unreached_models(os.environ)] if said is not None]
     lines += [f"    WARNING: {said}" for said in model_config.disabled_window_warnings(os.environ)]
     if live is None:
         return [*lines, "    Against the running release: none is running, or it was not read (dry run)"]
@@ -132,11 +143,10 @@ def settings_lines(new: dict[str, str], live: dict[str, str] | None) -> list[str
             continue
         changed += [_changed(of, key, old.get(key), own.get(key))
                     for key in keys if _own(key, old) != _own(key, own)]
-    changed += [f"    {name}: no longer served; a chat that used it is told to choose another model"
+    changed += [f"    {name}: no longer served"
                 for name in before if name and name not in models and name != was_first]
     if was_first and first != was_first:
-        changed.append(f"    Chats on the standard entries, which {was_first} answered, are answered by {first}"
-                       + (f"; the entries of {first}'s own go away" if first in before else "")
+        changed.append(f"    Levels that name no model, which {was_first} answered, are answered by {first}"
                        + (f"; a request that names {was_first} is refused" if was_first not in models else ""))
     return [*lines, "    Against the running release:" + ("" if changed else " no model setting changes"), *changed]
 

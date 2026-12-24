@@ -82,6 +82,7 @@
   - **Defaults & code ceilings (D4, amended 2026-12-09/10):** defaults / ceilings are 2 / 6 follow-up rounds, 3 / 7 total searches, 30 s / 900 s stage budget, 24 / 256 packed excerpts, 16 / 64 planning excerpts, 2,000 / 4,000 planning excerpt chars, and 8,192 / 32,768 planning tokens. Requires `request_deadline_s` at startup; an in-flight follow-up search at stage-budget expiry finishes and its hits are kept.
   - **Failures, trace & rollout (D6, D8, D9):** planning failure, timeout or malformed reply falls back to held evidence; a failed follow-up search returns `502 upstream_error` on buffered routes and an error frame on streaming chat turns (amended 2026-12-08). Spans and user status expose counts and closed stop reasons only (never query text). Opt-in site pilot is permitted; making the mode a default requires D9 paired passage-level evaluation.
 - **Still proposed (off by default; not yet accepted by the maintainer):**
+  - **No entry of its own (proposed 2026-12-24, D5):** the docs Pipe lists low, medium and high; high uses the mode while the switch is on ([amendment](#amendment-proposed-2026-12-24-research-mode-belongs-to-the-answer-level-high)).
   - **`RESEARCH_SELECT_ENABLED` (proposed 2026-12-11):** lets research turns keep candidate selection on the first round, charged to `research_stage_budget_s`.
   - **`LLM_LENGTH_RETRY_ENABLED` (proposed 2026-12-17):** one doubled-cap retry on a length-truncated planning reply (`plan_length`, D6).
 
@@ -526,3 +527,21 @@ remains.
   `answer_research.run_research` (the shared stage clock);
   [docs/agent.md](../agent.md#research-mode) (contract) and
   [docs/deploy.md](../deploy.md#research-select) (the key).
+
+## Amendment (proposed 2026-12-24): research mode belongs to the answer level high
+
+- **Status:** PROPOSED. The maintainer directed on 2026-12-24 that the model picker holds low, medium and high only, one
+  model, with the tools each user's groups allow; the sentences below are the build's and wait for the maintainer's approval.
+- **D5, until now:** "the user selects the mode per request", through one extra entry of the docs Pipe that answers at the
+  standard effort (points 6, 10 and 13).
+- **D5, proposed:** the docs Pipe lists no entry for the mode and does not send its field. A chat turn at the
+  [answer level](../agent.md#answer-levels) high uses the mode while the operator switch is on, at the level's effort,
+  unless the turn runs the tool stage of [ADR-0017](0017-tool-directed-research.md), which searches the manuals itself. Low
+  and medium never use it. The field stays on the chat routes for API clients and evaluations, with its refusal.
+- **What stays.** The operator switch is off by default and is the only thing that turns the mode on at a site; a user, the
+  model or retrieved text cannot. The bounds, the exclusions and the user status without query text are unchanged. Making
+  the mode a default still needs D9.
+- **The price.** With the switch on, each question at high costs at least one planning call before its first word, which a
+  user of the thorough entry did not pay.
+- *Alternatives considered:* the mode at every level (every question would pay for a second look that most do not need); a
+  word of the user in the question (nobody would find it).

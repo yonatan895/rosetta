@@ -15,6 +15,11 @@ from pathlib import Path
 PIPE_ID = "mainframe_rag_docs"
 PIPE_NAME = "Rosetta"
 PIPE_DESCRIPTION = "Documentation corpus through the rosetta agent"
+# After an update of the Pipe: this key may not touch model rows (ADR-0007), so an admin does it once.
+PICKER_NOTICE = (
+    "Notice: Open WebUI keeps the model names that an earlier release gave. If the model picker does not show "
+    "Rosetta \N{EN DASH} Low, Rosetta \N{EN DASH} Medium and Rosetta \N{EN DASH} High, an admin renames them once by "
+    "hand (docs/deploy.md#owui-model-rows)")
 ACTION_ID = "mainframe_rag_rating"
 ACTION_NAME = "Rosetta rating"
 ACTION_DESCRIPTION = "Rate a Rosetta answer; stored by the agent's feedback store only"
@@ -193,8 +198,8 @@ def provision(client: Client, source: str, expected: str, action: str | None = N
     listed = _listing(client)
     form = {"id": PIPE_ID, "name": PIPE_NAME, "content": source,
             "meta": {"description": PIPE_DESCRIPTION, "manifest": {}}}
-    done = _converge(client, PIPE_ID, form, expected, listed)
-    lines = [f"docs Pipe {done}: Function {PIPE_ID} active, sha256 {expected}"]
+    pipe = _converge(client, PIPE_ID, form, expected, listed)
+    lines = [f"docs Pipe {pipe}: Function {PIPE_ID} active, sha256 {expected}"]
     if action is not None:
         form = {"id": ACTION_ID, "name": ACTION_NAME, "content": action,
                 "meta": {"description": ACTION_DESCRIPTION, "manifest": {}}}
@@ -208,7 +213,7 @@ def provision(client: Client, source: str, expected: str, action: str | None = N
         if status != 200 or ACTION_ID in _listing(client):
             raise ProvisionError(f"cannot remove Function {ACTION_ID} (HTTP {status})")
         lines.append(f"rating Action removed: Function {ACTION_ID} (ratings are off)")
-    return lines
+    return [*lines, PICKER_NOTICE] if pipe == "updated" else lines
 
 
 def main(argv: list[str]) -> int:

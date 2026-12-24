@@ -3828,7 +3828,7 @@ Nothing is removed from the extension surface.
 Tool research answers one question from a few reads. It does not keep several possible causes side by side or say what would rule one out.
 
 - **Off by default.** `INVESTIGATION_READS` (measured, default 0). At 0 nothing changes. It needs a z/OS, Splunk or GitLab tool of tool research.
-- Above 0, a tool-research message that starts with the word investigate starts a round. The answer shows a log while it works: the
+- Above 0, a message at the answer level High that starts with the word investigate starts a round. The answer shows a log while it works: the
   possible causes, each read, and the lines noted for or against a cause. Then comes a report: the cause with "Best supported by the checks",
   "Likely" or "Not found", each statement with the line it stands on, the other causes, and what was not checked.
 - `more` or `continue` goes on from there, alone or with a colon and your own words (`more: look at the volume`). Any other message is an ordinary question.
@@ -3873,5 +3873,43 @@ Nothing is removed from the extension surface.
   ([automatic deploy](deploy.md#automatic-deploy)); the amendment of ADR-0009 for it is a proposal.
 - To try it: run `apply.sh --show` after an ordinary deploy. It must say "no change" for both parts.
 - No key is added. To go back, use the older release's workspace. It does not know the lock, so let no newer command run beside it.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 The model picker holds Low, Medium and High
+
+- Open WebUI lists three Rosetta models and no other, whatever is switched on: "Rosetta – Low" (the former "Rosetta – quick"),
+  "Rosetta – Medium" (the former "Rosetta") and "Rosetta – High" (the former "Rosetta – thorough"). The ids behind them are the
+  same, so grants and chats stay. The entries for research, tool research and State of play, and those of further models, are gone.
+- **After the deploy, once: an admin renames the three models by hand.** Until then users see the three levels under their earlier names,
+  and they work. Signed in to Open WebUI: your picture at the bottom left, **Settings**, under **Admin** and **AI** click **Models**. For
+  each of the three click the pencil, change the name, click the line **Description** and type the description, check the
+  group under **Access**, click **Save & Update**. The names, the descriptions and every click are in [the steps](deploy.md#owui-model-rows). The deploy prints a line that
+  points there. A new site has nothing to rename.
+- The rows of the entries that are gone are in nobody's picker. An admin can delete them (in the same list: **Available**, **Unavailable**, the
+  three dots, **Delete**) or leave them.
+- A user who was granted only an entry that is gone needs a grant on the three, or sees no Rosetta model. Tell users to load an
+  open browser tab again. A chat of an entry that is gone goes on at the user's default model.
+- **A grant no longer limits tools or models.** Until now only users with a grant on the tool-research entry, or on the entry of a further model, could use the
+  tools or that model. Now everyone with a grant on a level can: the groups in `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` and
+  `GITLAB_TOOL_GROUPS` decide who may use a tool, and the model keys of the department or the user decide about a model that the site put on a level. Check these before the deploy if a grant was
+  your limit.
+- Live tools need no entry: at every level the agent offers the sources that the user's groups permit (`ZOS_TOOL_GROUPS`,
+  `SPLUNK_TOOL_GROUPS`, `GITLAB_TOOL_GROUPS`) and answers everybody else from the manuals. The proposed texts and rules are in
+  [ADR-0017](adr/0017-tool-directed-research.md).
+- A data set that a question names is read as before at every level, also when `dataset_read` is not in `TOOL_RESEARCH_TOOLS`. While tool
+  research is on, that read is admitted by the mode's secret: revoking `ZOS_READ_PIPE_SECRET` alone does not stop it
+  ([what does](deploy.md#owui-tool-research)).
+- With `RESEARCH_MODE_ENABLED=true`, High makes the follow-up searches of the former research entry.
+- State of play, where it is switched on, is asked for with a message that says only `State of play`.
+- The models file takes an optional `levels` block: model, effort and planning steps of each level
+  ([deploy](deploy.md#answer-levels)). Without it nothing has to be changed. With several models served, `airgap:validate` names each
+  model that no level uses.
+- An answer that could have used a live tool and read nothing is now kept in the feedback store and can be rated.
+- The Open WebUI pod no longer has `RAG_RESEARCH_MODE` and `RAG_MODELS`; `RAG_LEVELS` is new and set by the chart.
+- To go back, deploy the earlier release. An entry whose row was deleted needs its grants again, and the names of the three are
+  changed back by hand.
+- For the GitLab fork: `src/rosetta/levels.py` runs on the bastion, so it is on the protected list
+  (`python3 -I scripts/gap_codeowners.py refresh` after the import).
 
 Nothing is removed from the extension surface.

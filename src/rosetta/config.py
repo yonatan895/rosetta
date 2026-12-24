@@ -306,6 +306,9 @@ class Settings(BaseSettings):
     # The served models after the first, as the deployment renders them from that file
     # (agent/served_models.py reads it); empty: the settings above are the only model's.
     llm_models: str = ""
+    # What the answer levels low, medium and high mean: the models file's `levels` block as JSON
+    # (rosetta/levels.py reads it); empty: its defaults.
+    llm_levels: str = ""
     # Reasoning gateway key; unset keeps the keyless shape. Never logged.
     llm_api_key: str | None = None
     # A user's reasoning-model calls carry the caller's own or a department's key instead of
@@ -533,7 +536,7 @@ class Settings(BaseSettings):
     llm_tools: str = Field(default="", pattern=MODEL_TOOLS_PATTERN)
     # The modes it answers in, of those the site has on; empty: all of them, "none": none. The same.
     llm_modes: str = Field(default="", pattern=r"^(?:|none|(?:research|coding)(?:,(?:research|coding))*)$")
-    # The secret of the docs Pipe's tool-research entry (ADR-0017 D4): a mode request needs it
+    # The secret the docs Pipe sends while the mode is on (ADR-0017 D4): a live read needs it
     # (32+ of A-Za-z0-9_-) plus an audit tag, whether or not z/OS reads are on. Never logged.
     tool_research_entry_secret: str | None = None
     # The Open WebUI groups whose members may use each live source (agent/tool_groups.py), comma

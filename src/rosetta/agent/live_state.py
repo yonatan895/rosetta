@@ -149,6 +149,11 @@ ZOS_HISTORY_NOTICE = (
 )
 
 
+def names_job_or_dataset(query: str) -> bool:
+    """Whether the text holds a job id or a dataset name, by the shapes a read is planned from."""
+    return any(shape.search(query) for shape in (_JOB_ID_RE, _DATASET_RE, _BARE_DATASET_RE))
+
+
 def classify_live_need(query: str, *, settings: Settings | None = None) -> str:
     """Route manual/live/hybrid; unknown phrasing and traps stay manual.
 

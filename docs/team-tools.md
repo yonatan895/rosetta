@@ -1040,7 +1040,7 @@ A sample with invented names: [splunk-catalogue.example.json](../deploy/gateways
    `--tools splunk_search,splunk_explore`. Then add `splunk_explore` to `TOOL_RESEARCH_TOOLS`, validate and deploy.
 
 *Try it with 20 past questions.* Take 20 real questions with answers you know: about 8 a template cannot answer, 4 with an answer of
-"nothing", 4 that are too broad, 2 on a hidden field and 2 round one moment. Ask each in the tool-research entry and compare with
+"nothing", 4 that are too broad, 2 on a hidden field and 2 round one moment. Ask each at Rosetta – High, as a user whose groups permit Splunk, and compare with
 Splunk. Note for each: right, honest ("not known", "not run") or wrong; and how many searches it took.
 
 *Switch it off again* (take the name off `TOOL_RESEARCH_TOOLS` and deploy; the catalogue may stay) when one answer states as fact

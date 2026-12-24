@@ -648,11 +648,11 @@ TUNABLES: tuple[Tunable, ...] = (
                   "lower-case letters, digits and hyphens",
             example="CORP\\storage-team=storage",
             lifecycle="site-fact"),
-    # State of play (docs/agent.md#state-of-play); the chart also lists the Open WebUI entry
+    # State of play (docs/agent.md#state-of-play); the chart also tells the docs Pipe
     # from the switch.
     Tunable("STATE_OF_PLAY_ENABLED", "bool", False, _AGENT, "operational",
-            "The docs Pipe lists the State of play entry, and the agent writes an unverified draft "
-            "of where the incident in one chat stands from that chat alone (one model call, no search).",
+            "A chat message that says only State of play asks for one: the agent writes an unverified "
+            "draft of where the incident stands from that chat alone (one model call, no search).",
             lifecycle="switch"),
     Tunable("STATE_OF_PLAY_MAX_TOKENS", "int", 900, _AGENT, "measured",
             "Output tokens of a state of play beyond the thinking reserve; it stops a runaway draft "
@@ -815,7 +815,7 @@ TUNABLES: tuple[Tunable, ...] = (
                           "and of the ADR-0017 amendment",
             review_by="2027-02-01"),
     Tunable("INVESTIGATION_READS", "int", 0, _AGENT, "measured",
-            "Reads of one round of an investigation: a tool-research question that starts with the word "
+            "Reads of one round of an investigation: a question at the answer level High that starts with the word "
             "investigate is read about step by step, with the possible causes and every read shown in the "
             "chat, and ends with a report whose lines the agent copied. 0 switches it off. It needs a z/OS, "
             "Splunk or GitLab tool in TOOL_RESEARCH_TOOLS; at most 20 of the reads are z/OS reads, and Splunk, "

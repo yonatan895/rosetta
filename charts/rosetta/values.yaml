@@ -396,8 +396,8 @@ zosRead:
 
 # Tool-directed research (ADR-0017 D4, D10); see docs/deploy.md (Tool-directed research).
 # Off: nothing renders. enabled sets the agent's mode switch and tools its tool
-# list. With Open WebUI on, the docs Pipe lists its tool-research entry only when
-# a tool is listed; manuals_search is the agent's own retrieval and needs no
+# list. With Open WebUI on, the docs Pipe sends the mode's secret with every question
+# once a tool is listed; manuals_search is the agent's own retrieval and needs no
 # registration, no bridge and no z/OS read. Refused at render: a tool without
 # enabled, a name outside the catalogue, a tool without pipeSecret, a z/OS tool
 # (dataset_read, member_list, job_status, jes_spool_read) not in zosRead.enabledTools (the

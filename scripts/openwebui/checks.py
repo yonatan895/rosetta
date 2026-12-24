@@ -268,7 +268,6 @@ TOOL_STEPS_BY_STOP = {
 TOOL_TURN_STEPS = TOOL_STEPS_BY_STOP["model_done"]
 TOOL_FAILED_STEPS = ("search",)
 PLANNING_CALLS = max(steps.count("planning") for steps in TOOL_STEPS_BY_STOP.values())
-TOOL_RESEARCH_MODEL = f"{DOCS_FUNCTION}.tool_research"
 TOOL_RESEARCH_TOOLS = ("dataset_read", "manuals_search")
 TOOL_STOP_REASONS = tuple(TOOL_STEPS_BY_STOP)
 # A first retrieval that fails after the response started: the HTTP error's code and message in a frame.
@@ -477,13 +476,13 @@ def check_stream_failed(label: str, turn: dict) -> Verdict:
 
 def pipe_step_texts(kinds: tuple[str, ...]) -> list[str]:
     """The statuses the docs Pipe shows for a turn of these steps: started and done for each
-    but the last, which is on show while it runs."""
+    but the last, which is on show while it runs. The first search is the wait's own status, unnumbered."""
     texts = []
     for number, kind in enumerate(kinds, start=1):
         texts.append(PIPE_STEP.format(step=number, text=PIPE_STEP_TEXTS[kind, "started"]))
         if number < len(kinds):
             texts.append(PIPE_STEP.format(step=number, text=PIPE_STEP_TEXTS[kind, "done"]))
-    return texts
+    return [text.removeprefix("Step 1: ") if number == 0 else text for number, text in enumerate(texts)]
 
 
 def _shown(polls: object, expected: list[str]) -> tuple[list[str], float | None, int | None]:
@@ -498,7 +497,7 @@ def _shown(polls: object, expected: list[str]) -> tuple[list[str], float | None,
 
 def check_owui_steps(result: dict, polls: object, turns: tuple[tuple[str, ...], ...], ttft_s: float,
                      stream_s: float) -> Verdict:
-    """The tool-research entry in Open WebUI: Open WebUI answers the request at once, the saved
+    """A question about a live source in Open WebUI: Open WebUI answers the request at once, the saved
     message shows the Pipe's status for every step, in order and long before the first model
     token, then one closing status that is not the failure label; the saved answer is complete
     with its sources after the whole paced time. TURNS are the step sequences the lane's turn
@@ -558,8 +557,7 @@ def catalogue_line(log_text: str) -> dict | None:
 def check_tool_research_on(agent: dict, openwebui: dict, catalogues: list[dict | None], listed_models: list[str]) -> Verdict:
     """docs/deploy.md's checks after turning tool research on: both sides carry the switch,
     every agent replica's start-up line offers every listed tool (a replica that read the
-    bridge too early offers none and refuses the turns that reach it), and the entry is
-    listed for the docs user."""
+    bridge too early offers none), and the docs user still sees the three levels and nothing else."""
     agent_env, owui_env = _env_of(agent, "agent"), _env_of(openwebui, "openwebui")
     tools = len(TOOL_RESEARCH_TOOLS)
     offered = [None if line is None else (line.get("tools"), line.get("listed"), "error" in line)
@@ -568,11 +566,11 @@ def check_tool_research_on(agent: dict, openwebui: dict, catalogues: list[dict |
           and agent_env.get("TOOL_RESEARCH_TOOLS") == ",".join(TOOL_RESEARCH_TOOLS)
           and owui_env.get("RAG_TOOL_RESEARCH") == "true"
           and bool(offered) and all(line == (tools, tools, False) for line in offered)
-          and TOOL_RESEARCH_MODEL in listed_models)
+          and sorted(listed_models) == DOCS_MODELS)
     return _v("tool-research-on", ok, agent_mode=agent_env.get("TOOL_RESEARCH_ENABLED"),
               agent_tools=agent_env.get("TOOL_RESEARCH_TOOLS"), openwebui_switch=owui_env.get("RAG_TOOL_RESEARCH"),
               replicas=len(offered), offered=[None if line is None else list(line) for line in offered],
-              entry_listed=TOOL_RESEARCH_MODEL in listed_models)
+              levels_only=sorted(listed_models) == DOCS_MODELS)
 
 
 def check_search_audit(log_text: str, good_tag: str, failed_tag: str) -> Verdict:
