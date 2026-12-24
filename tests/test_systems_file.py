@@ -110,6 +110,7 @@ def test_each_connector_holds_one_password_and_reaches_one_host(tmp_path):
         assert named == {f"zos-user-{name}", f"zos-token-{name}"}
         # Its label is on its pod, its Service and its rule, and on no other connector's.
         labels = bridge["spec"]["template"]["metadata"]["labels"]
+        assert labels["app"] == "rag-mcp-ftp" and labels["zos-connector"] == name  # refuse_stopped_logons finds it so
         own = found["Service", f"rag-mcp-ftp-{name}"]["spec"]["selector"]
         rule = found["NetworkPolicy", f"rag-mcp-ftp-{name}"]["spec"]
         assert own.items() <= labels.items() and rule["podSelector"]["matchLabels"] == own and len(own) == 2
@@ -178,7 +179,7 @@ def _preflight(tmp_path: Path, breaker: str, written: str = "2026-12-24T09:00:00
 printf '%s\\n' "$*" >> {tmp_path}/calls.log
 case "$*" in
   *go-template*) printf present ;;
-  *"get pods"*) cat {tmp_path}/pods.json ;;
+  *"get pods -l app=rag-mcp-ftp --"*) cat {tmp_path}/pods.json ;;
   *" exec "*) {f"echo {breaker}" if breaker else "exit 1"} ;;
   *managedFields*) {f'echo "{written}"' if written else "exit 1"} ;;
   *"get configmap rag-zos-logon-stops"*) [ ! -e {tmp_path}/kept.json ] || cat {tmp_path}/kept.json ;;
