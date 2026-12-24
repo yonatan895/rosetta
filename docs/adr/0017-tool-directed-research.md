@@ -2795,7 +2795,7 @@ on needs its own qualification run (D8).
 
 - **Status:** PROPOSED. The maintainer directed on 2026-12-24 that the model picker holds low, medium and high only, the same
   model behind them and the same tools for each user by the permissions of their groups; the sentences and the texts are the
-  build's and wait for his approval. The contract is [answer levels](../agent.md#answer-levels).
+  build's and wait for the maintainer's approval. The contract is [answer levels](../agent.md#answer-levels).
 - **Why now.** The entry was the user's consent to a slower turn and the place where the mode's secret was checked. Since the
   [group rule](#proposed-amendment-live-tools-are-permitted-by-group) the agent decides for each source by the user's signed
   groups, so the entry no longer decides who may read. It was one more name in a list that users did not understand.

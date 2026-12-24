@@ -3459,8 +3459,8 @@ included, is in the [agent contract](agent.md#answer-levels). The ids are those 
 **Once after the upgrade: rename the three models by hand.** Open WebUI keeps a row for each model that an admin gave to a
 group, and shows the row's name in place of the Pipe's. The deploy cannot change a row: its API key may call only the
 Functions and Prompts APIs ([ADR-0007](adr/0007-open-webui-docs-front-end.md)). When it has updated the docs Pipe it prints a
-line that points here. A new site needs none of this: there an admin gives the three to the group, and the rows get
-the new names.
+line that points here. A new site needs none of this: there an admin gives the three to the group (steps 1, 2, 5 and 6), and the rows get
+the new names. A description shows only when an admin types it (step 4).
 
 | Model id | Name | Description | Name until now |
 |---|---|---|---|

@@ -531,7 +531,7 @@ remains.
 ## Amendment (proposed 2026-12-24): research mode belongs to the answer level high
 
 - **Status:** PROPOSED. The maintainer directed on 2026-12-24 that the model picker holds low, medium and high only, one
-  model, with the tools each user's groups allow; the sentences below are the build's and wait for his approval.
+  model, with the tools each user's groups allow; the sentences below are the build's and wait for the maintainer's approval.
 - **D5, until now:** "the user selects the mode per request", through one extra entry of the docs Pipe that answers at the
   standard effort (points 6, 10 and 13).
 - **D5, proposed:** the docs Pipe lists no entry for the mode and does not send its field. A chat turn at the

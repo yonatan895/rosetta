@@ -2949,7 +2949,7 @@ sh scripts/airgap/prove.sh   # last line: "PROVED ..." under its receipt, or "NO
   - A rating: in the same browser session (no command).
   - The eval session: the commands of [the site eval](eval.md#at-a-site).
 
-- **Names in the model picker:** when the deploy ends with a line that starts `Notice: Open WebUI keeps the model
+- **Names in the model picker:** when the deploy prints a line that starts `Notice: Open WebUI keeps the model
   names`, look at the picker as an ordinary user. If it does not show Rosetta – Low, Rosetta – Medium and Rosetta – High, an admin
   [renames the three once by hand](deploy.md#owui-model-rows); until then they work under their earlier names.
 - **Docs Pipe mount lag:** the Open WebUI pod does not roll when the Pipe
