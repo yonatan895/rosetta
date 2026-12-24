@@ -1673,12 +1673,14 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
 - *Shown to be the text of its file.* Every passage has the SHA-256 of the file it was read from (`sha256`). The program puts back what
   the index is known to take away and compares the digest of the result with it. It tries only this: the `#` marks of the title and the
   headings, line ends as LF or CRLF, a last line end or none, a byte order mark or none, lines that the index broke after
-  a semicolon, and blank lines that the index added in the code block. That is at most 32 digests. If one of these gives the digest, every line of the script stands as it was approved, and the model
-  gets that text, heading marks included, with LF line ends. If none does, the script is
-  not placed, in all four languages: nothing is guessed. Ingest is unchanged, so this also holds for documents that were added earlier.
+  a semicolon, and blank lines that the index added in the code block. That is at most 32 digests. If one of these gives the digest,
+  every line of the script stands as it was approved, and the model gets that text, heading marks included, with LF line ends. If none
+  does, the script is not placed, in all four languages: nothing is guessed. Ingest is unchanged, so this also holds for documents that
+  were added earlier.
 - *Blank lines.* The index loses most blank lines in a script, the blanks before the line after them, and the blanks at the end of
   some lines. Such a script has another digest and is not placed. The digest cannot say which line
-  differs, so the reason names the known causes as possibilities. A document that is not Markdown with the script in a fenced block is never placed.
+  differs, so the reason names the known causes as possibilities. A document that is not Markdown with the script in a fenced block
+  is never placed.
 - *What the model is told* (`answer.SCRIPT_PLACE_TEXTS`, both proposed 2026-12-24). Above the frame of each placed excerpt stands a
   block `label`: `Excerpt <n> is the site's own guidance:`, `Excerpt <n> is an approved script of the site:` or
   `Excerpt <n> is an example from a manual:`. The tail begins with one line for the kinds that the prompt holds, with all three:
