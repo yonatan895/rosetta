@@ -24,7 +24,7 @@ from typing import Final
 
 from rosetta.agent import state_of_play
 from rosetta.agent.earlier_reads import MAX_LEDGER_LINES, MAX_LINE_CHARS, SCAN_CHARS
-from rosetta.agent.live_state import ZOS_HISTORY_NOTICE
+from rosetta.agent.live_state import ZOS_HISTORY_NOTICE, ledger_target
 from rosetta.agent.prompt_frames import observation_markers
 from rosetta.agent.user_message import pasted_identifiers
 
@@ -142,7 +142,7 @@ def reading(line: str) -> Reading | None:
     if match is None:
         return None
     at = _AT.search(line, match.end() - 2)
-    return Reading(match["source"], match["target"], WHEN.format(at=at["at"]) if at else UNSTATED,
+    return Reading(match["source"], ledger_target(match["target"]), WHEN.format(at=at["at"]) if at else UNSTATED,
                    _PART.search(line, match.end() - 2) is not None)
 
 

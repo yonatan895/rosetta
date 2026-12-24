@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from typing import Literal
 
 from rosetta.mcp.backend import (
     EMPTY_LISTING,
@@ -33,6 +32,7 @@ from rosetta.mcp.backend import (
     MemberListing,
     MemberRow,
     SourceNotFound,
+    StopWord,
 )
 from rosetta.zos_names import MVS_DSN_MAX, MVS_QUALIFIER
 
@@ -200,7 +200,7 @@ def parse_dataset_entry(lines: Sequence[str], name: str) -> DatasetAttributes:
 
 
 def parse_dataset_listing(
-    lines: Sequence[str], *, stopped: Literal["line_cap", "time_cap"] | None = None
+    lines: Sequence[str], *, stopped: StopWord | None = None
 ) -> DatasetListing:
     """The rows of a data set list: a known data set header, then one line for each name, which
     stands last. Each is judged alone as ``parse_dataset_entry`` judges one entry, so a migrated

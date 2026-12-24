@@ -787,6 +787,17 @@ def test_a_search_that_ran_whole_is_never_called_a_part():
         "- failed-steps days=1: only a part was read"]
 
 
+def test_a_list_with_names_left_out_is_a_part_and_its_pattern_shows_as_typed():
+    names = partial(ZosDatasetList, target="LAB1.*.JC*", outcome="complete", body="LAB1.A.JCL  on disk", members=1)
+    for seen in (names(not_permitted=1), names(held_back=True)):
+        assert _not_checked(seen) == ["- LAB1.&#42;.JC&#42;: only a part was read"]
+        state = Investigation("q")
+        state.add_read(Planned(seen.tool, seen.target), seen)
+        assert "\n1. dataset_list LAB1.&#42;.JC&#42;: " in _log(state)
+        assert log.read_log(_log(state)).read_before == (ReadBefore("dataset_list", "LAB1.*.JC*", "complete"),)
+    assert _not_checked(names()) == []
+
+
 @pytest.mark.anyio
 async def test_a_text_shown_in_part_could_not_have_ruled_the_cause_out():
     long = _zos(_STDREG, MEMBER + "\n" + "\n".join(f"//* {n:04d} {'x' * 60}" for n in range(900)))

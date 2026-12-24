@@ -181,6 +181,13 @@ def _zos_tool(target: str) -> str | None:
     return live_state.ZosDatasetList.tool if named else None
 
 
+def _zos_named(name: str) -> tuple[str | None, str]:
+    """The tool and target of a ledger line's name, no tool for one that no writer writes so."""
+    target = live_state.ledger_target(name)
+    tool = _zos_tool(target)
+    return (tool if tool is not None and live_state.ledger_name(tool, target) == name else None), target
+
+
 def _cut_matches(match: re.Match[str]) -> bool:
     """The cut sentence stands exactly when the outcome is truncated, as the writers put it."""
     return (match.group("cut") is not None) == (match.group("outcome") == "truncated")
@@ -265,20 +272,19 @@ def parse_line(
                           (_ZOS_DATASETS, live_state.ZosDatasetList)):
         match = pattern.fullmatch(line)
         if match is not None:
-            target = match.group("target")
-            tool = _zos_tool(target)
+            tool, target = _zos_named(match.group("target"))
             outcome = match.group("outcome") or match.group("whole")
-            if tool != kind.tool:
+            if tool is None or tool != kind.tool:
                 return None
             if pattern is _ZOS_READ and not _cut_matches(match):
                 return None
             return _shown(EarlierRead("zos", tool, target, outcome, match.group("at")))
     match = _ZOS_FAILED.fullmatch(line)
     if match is not None:
-        tool = _zos_tool(match.group("target"))
+        tool, target = _zos_named(match.group("target"))
         if tool is None or not _failed_ok(match, live_state._OUTCOMES):
             return None
-        return _shown(EarlierRead("zos", tool, match.group("target"), match.group("outcome"), match.group("at")))
+        return _shown(EarlierRead("zos", tool, target, match.group("outcome"), match.group("at")))
     match = _SPLUNK_READ.fullmatch(line)
     if match is not None:
         if not _splunk_ok(match.group("target"), match.group("window"), match.group("lag"),

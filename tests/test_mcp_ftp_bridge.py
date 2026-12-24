@@ -4919,6 +4919,7 @@ def _dl_framed(pattern: str, *body: str) -> str:
 
 def test_dataset_list_shows_only_names_a_list_permits_and_counts_the_others() -> None:
     rows = [DS_HEADER, _ds_row("QQ1.SECRET.PARMLIB"), _ds_row("QQ1.B.PARMLIB", "MIGRAT"), _ds_row("QQ1.A.PARMLIB"),
+            _ds_row("QQ1.A.PARMLIB", "CPDLB2"),  # one name on two volumes: no line that could not be read
             "Migrated                QQ1.LONE.DATA", "V43525 Tape             QQ1.ONE.LIB",
             _ds_row("QQ2.ELSE.PARMLIB"), "a line that names nothing"]
     result, fakes = _dl_call("qq1.**", rows, wire="'QQ1.**'")

@@ -381,6 +381,7 @@ def test_the_readings_of_a_chat_are_found_wherever_the_agent_writes_them():
         want = {(r.source, r.target): r.acquired_at for r in (_fields(o) for o in calls[start:start + 10])
                 if r.outcome in ("complete", "truncated")}
         lines = tuple(read_findings.opening(ledger)[0])
+        assert {read.target for line in lines if (read := read_findings.reading(line))} == {target for _, target in want}
         summary = f"Goal:\n- x\n\n{chat_compact.READS_LABEL}\n" + "\n".join(f"- {line}" for line in lines)
         for messages, carried in (([ChatMessage(role="assistant", content=ledger)], None), ([], summary)):
             held = chat_readings(messages, carried, "2026-12-23T20:00:00Z")

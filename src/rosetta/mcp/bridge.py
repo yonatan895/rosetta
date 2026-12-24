@@ -24,7 +24,7 @@ from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, Literal
+from typing import IO, Any, Final, Literal
 
 from rosetta.agent.prompt_frames import (
     ZOS,
@@ -37,6 +37,7 @@ from rosetta.mcp.backend import (
     LOGON_MAY_COUNT,
     SUPPORTED_ZOS_BACKENDS,
     ZOS_BACKEND_ENV,
+    CutWord,
     DatasetAttributes,
     DatasetListing,
     DatasetRow,
@@ -47,6 +48,7 @@ from rosetta.mcp.backend import (
     MemberListing,
     MemberRow,
     SourceNotFound,
+    StopWord,
     Timeout,
     TlsError,
     UpstreamError,
@@ -121,22 +123,27 @@ AGENT_CALL_TIMEOUT_DEFAULT_S = 15.0
 FTP_TIMEOUT_DEFAULT_S = 15.0
 SPOOL_STREAM_DEFAULT_S = 8.0
 
-# Stable tool-error codes (client-visible; never exception or upstream text).
-NOT_FOUND = "not_found"
-DENIED = "denied"
-LOGON_FAILED = "logon_failed"
-TLS_ERROR = "tls_error"
-JES_UNAVAILABLE = "jes_unavailable"
-TIMEOUT = "timeout"
-UPSTREAM_ERROR = "upstream_error"
-INVALID_PARAMS = "invalid_params"
-NOT_CONFIGURED = "not_configured"
-NOT_TEXT = "not_text"
-NOT_ONLINE = "not_online"
+# Stable tool-error codes (client-visible; never exception or upstream text). `_tool_error` sends no
+# other word, so the agent's table of them is held against this type.
+type ErrorCode = Literal[
+    "not_found", "denied", "logon_failed", "tls_error", "jes_unavailable", "timeout", "upstream_error",
+    "invalid_params", "not_configured", "not_text", "not_online", "not_readable", "names_held",
+]
+NOT_FOUND: Final = "not_found"
+DENIED: Final = "denied"
+LOGON_FAILED: Final = "logon_failed"
+TLS_ERROR: Final = "tls_error"
+JES_UNAVAILABLE: Final = "jes_unavailable"
+TIMEOUT: Final = "timeout"
+UPSTREAM_ERROR: Final = "upstream_error"
+INVALID_PARAMS: Final = "invalid_params"
+NOT_CONFIGURED: Final = "not_configured"
+NOT_TEXT: Final = "not_text"
+NOT_ONLINE: Final = "not_online"
 # Without a list of its own the bridge says what the server's one reply can mean, and no more.
-NOT_READABLE = "not_readable"
+NOT_READABLE: Final = "not_readable"
 NOT_READABLE_MESSAGE = "the target was not found, or the z/OS user may not read it"
-NAMES_HELD = "names_held"
+NAMES_HELD: Final = "names_held"
 NAMES_HELD_MESSAGE = "too many names were refused; no new name is sent for up to 15 minutes"
 NOT_TEXT_MESSAGE = "z/OS data set is not text (undefined record format); it was not read"
 NOT_ONLINE_MESSAGE = "z/OS data set is not confirmed on disk; it was not read or recalled"
@@ -1256,14 +1263,14 @@ def _tool_result(
     return {"content": [{"type": "text", "text": screened}], "isError": False}
 
 
-def _tool_error(code: str, message: str) -> dict[str, Any]:
+def _tool_error(code: ErrorCode, message: str) -> dict[str, Any]:
     return {
         "content": [{"type": "text", "text": f"{code}: {message}"}],
         "isError": True,
     }
 
 
-def _classify_error(exc: Exception) -> tuple[str, str]:
+def _classify_error(exc: Exception) -> tuple[ErrorCode, str]:
     """Stable codes and fixed messages; never exception text, upstream replies or credentials."""
     if isinstance(exc, _InvalidParamsError):
         return INVALID_PARAMS, "invalid target or parameters"
@@ -1702,7 +1709,7 @@ def _render_member_list(
 
     body, shown = _rows_within(head, rows, tail, max_bytes)
     target = f"{library}({prefix or ''}*)"
-    truncation = "line_cap" if listing.stopped else ("byte_cap" if shown < len(rows) else None)
+    truncation: CutWord | None = "line_cap" if listing.stopped else ("byte_cap" if shown < len(rows) else None)
     return {
         "content": [
             {
@@ -1776,11 +1783,12 @@ def _render_dataset_list(listing: DatasetListing, config: FTPConfig, pattern: st
     """The names that fit the pattern and may be shown, by name; fixed lines count the rest. The
     filter does not trust the server's own pattern handling."""
     fitting = {row.name: row for row in reversed(listing.rows) if matches_dataset_pattern(pattern, row.name)}
-    left_out = listing.left_out + len(listing.rows) - len(fitting)
+    # A name listed twice (a data set on two volumes) is one name and no line that could not be read.
+    left_out = listing.left_out + sum(row.name not in fitting for row in listing.rows)
     permitted = [row for name, row in sorted(fitting.items()) if _permitted_dataset(config, name)]
     hidden = len(fitting) - len(permitted)
     rows = [_dataset_line(row) for row in permitted]
-    stop_line = {"line_cap": DATASETS_LINE_CAP_LINE, "time_cap": DATASETS_TIME_CAP_LINE}
+    stop_line: dict[StopWord, str] = {"line_cap": DATASETS_LINE_CAP_LINE, "time_cap": DATASETS_TIME_CAP_LINE}
 
     def tail(shown: int) -> list[str]:
         return [
@@ -1792,7 +1800,7 @@ def _render_dataset_list(listing: DatasetListing, config: FTPConfig, pattern: st
 
     head = [DATASETS_ORDER_LINE if rows else DATASETS_NONE_LINE]
     body, shown = _rows_within(head, rows, tail, config.max_bytes)
-    truncation = listing.stopped or ("byte_cap" if shown < len(rows) else None)
+    truncation: CutWord | None = listing.stopped or ("byte_cap" if shown < len(rows) else None)
     return {
         "content": [
             {"type": "text", "text": frame_untrusted_observation(body, tool="dataset_list", target=pattern)}

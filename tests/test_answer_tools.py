@@ -4035,13 +4035,14 @@ def test_a_data_set_list_takes_one_exact_pattern_and_nothing_else(tool: str, arg
 
 def test_a_data_set_list_keeps_the_bridges_rows_and_states_its_counts():
     from rosetta.mcp import bridge
-    from tests.test_mcp_ftp_bridge import _ds_row
+    from rosetta.mcp.backend import UNKNOWN_ENTRY, DatasetListing, DatasetRow
+    from tests.test_mcp_ftp_bridge import _config, _ds_row
 
     assert live_state.DATASETS_NOT_SHOWN_LINE == bridge.DATASETS_NOT_SHOWN_LINE
     rows = [_ds_row("QQ1.A.PARMLIB"), _ds_row("QQ1.B.PARMLIB", "MIGRAT"), "V43525 Tape    QQ1.LONE.DATA", _ds_row("QQ1.HID.X")]
     whole = _names_from_bridge("QQ1.**", rows)
     assert (whole.outcome, whole.shown_rows(), whole.members, whole.not_permitted) == ("complete", 3, 3, 1)
-    head = f"[z/OS observation] QQ1.**: data set list read from z/OS, acquired_at {_NOW}, outcome: "
+    head = f"[z/OS observation] `QQ1.**`: data set list read from z/OS, acquired_at {_NOW}, outcome: "
     assert whole.ledger_line() == f"{head}complete (names: 3, not permitted and left out: 1)."
     # The agent keeps the first rows, by name, and says how many it left out.
     cut = _names_from_bridge("QQ1.**", [*rows, "nothing named here"], max_rows=2)
@@ -4049,6 +4050,18 @@ def test_a_data_set_list_keeps_the_bridges_rows_and_states_its_counts():
     assert cut.ledger_line() == (
         f"{head}truncated (names shown: 2; more may exist, not permitted and left out: 1). Only part of the list was "
         "used. Some lines of the list could not be read, so names may be missing.")
+    # Names left out make a list a part, whoever left them out and also when all it may show is shown.
+    every = _names_from_bridge("QQ1.**", rows[:3])
+    unread = _names_from_bridge("QQ1.**", [*rows[:3], "nothing named here"])
+    assert [one.shortfall() for one in (every, whole, unread, cut)] == [None, "held_back", "held_back", "row_limit"]
+    # A list stopped by the clock is cut by time and by no size, with or without a name.
+    for held in ((), (DatasetRow("QQ1.A.PARMLIB", UNKNOWN_ENTRY),)):
+        stopped = bridge._render_dataset_list(DatasetListing(held, 9, 0, "time_cap"), _config(
+            library_allowlist=("QQ1.A.PARMLIB",)), "QQ1.**")
+        late = live_state.listing_from_result("QQ1.**", stopped, _NOW, max_bytes=4096, max_rows=9, max_chars=4000,
+                                              kind=live_state.ZosDatasetList)
+        assert (late.shown_rows(), late.code, late.shortfall()) == (len(held), "time_cap", "time_limit")
+        assert "when its time was over, after 9 lines" in late.body and "Only part of the list" in late.ledger_line()
     none = _names_from_bridge("QQ1.*.PARMLIB", [])
     assert (none.has_content, none.brought_text(), none.ledger_line().rpartition(": ")[2]) == (True, False, "0).")
 

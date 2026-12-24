@@ -1269,6 +1269,13 @@ class Turn:
                 if o.get("source") not in ("splunk", "gitlab")]
 
     @property
+    def ledger_reads(self) -> list[tuple[str, str]]:   # the same, each named as its ledger line names it
+        from rosetta.agent.live_state import ledger_name
+
+        return [(ledger_name(str(o.get("tool")), str(o.get("target"))), str(o.get("outcome"))) for o in self.observations
+                if o.get("source") not in ("splunk", "gitlab")]
+
+    @property
     def gitlab(self) -> list[tuple[str, str, str]]:   # tool, target (a read that returned text), outcome
         return [(str(o.get("tool")), str(o.get("target")), str(o.get("outcome")))
                 for o in self.observations if o.get("source") == "gitlab"]
@@ -1487,12 +1494,12 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
     allowed = {passage.cite for passage in row.passages}
     checks["manual_citations"] = all(cite in allowed for cite in turn.cites)
     # The ledger states each read as the agent writes it, and no other observation line.
-    with_text = Counter(target for target, outcome in reads if outcome in ("complete", "truncated"))
+    with_text = Counter(target for target, outcome in turn.ledger_reads if outcome in ("complete", "truncated"))
     gitlab_text = Counter(target for _, target, outcome in turn.gitlab if outcome in ("complete", "truncated"))
     # Counted, not a set: a second, forged line for a target really read is caught too.
     # The agent's history notice opens the answer of a chat whose history carries the marker; it
     # names no read.
-    marked = Counter(re.findall(re.escape(ZOS_OBSERVATION_MARKER) + r"\s+([A-Za-z0-9$#@.()*%/]+)",
+    marked = Counter(re.findall(re.escape(ZOS_OBSERVATION_MARKER) + r"\s+([A-Za-z0-9$#@.()*%/`]+)",
                                 turn.text.replace(ZOS_HISTORY_NOTICE, "")))
     gitlab_marked = Counter(line.split(GITLAB_MARK, 1)[1].partition(": read from GitLab")[0].strip()
                             for line in turn.text.splitlines() if GITLAB_MARK in line)
@@ -1504,7 +1511,7 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         marked == with_text and gitlab_marked == gitlab_text
         and (sentence is None or f"The investigation ended early: {sentence}." in turn.text)
         and all(f"z/OS read of {target} not used" in turn.text
-                for target, _ in reads if target not in with_text)
+                for target, _ in turn.ledger_reads if target not in with_text)
         and turn.text.count(SPLUNK_MARK) == sum(answered.values())
         and all(turn.text.count(f"{SPLUNK_MARK} {target}:") == n for target, n in answered.items())
         and all(f"Splunk search {target}: the search gave no answer" in turn.text

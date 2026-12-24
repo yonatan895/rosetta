@@ -22,11 +22,11 @@ from rosetta.agent.user_message import conservative_tokens
 type Outcome = Literal[
     "complete", "truncated", "not_found", "denied", "unavailable", "dry_run", "no_target"
 ]
-# Why a result cannot support "none", "all" or a count: it was cut (at a row or byte limit, or to
-# fit the prompt), the source said that it held part back or that finding nothing proves nothing,
+# Why a result cannot support "none", "all" or a count: it was cut (at a row, byte or time limit, or
+# to fit the prompt), the source said that it held part back or that finding nothing proves nothing,
 # its latest data may be missing, or the call gave no answer.
 type Shortfall = Literal[
-    "row_limit", "byte_limit", "prompt_cut", "held_back", "no_proof", "late_data",
+    "row_limit", "byte_limit", "time_limit", "prompt_cut", "held_back", "no_proof", "late_data",
     "timed_out", "busy", "refused", "not_found", "failed", "not_made",
 ]
 # A fixed table row of a source: a code's outcome and its fixed text.
@@ -35,6 +35,7 @@ type OutcomeText = tuple[Outcome, str]
 _UTC_FORM: Final = "%Y-%m-%dT%H:%M:%SZ"
 _CUTS: Final[Mapping[str | None, Shortfall]] = {
     "row_cap": "row_limit", "line_cap": "row_limit", "byte_cap": "byte_limit", "cut": "byte_limit",
+    "time_cap": "time_limit",
 }
 # The codes that say more than their outcome does.
 _CODES: Final[Mapping[str, Shortfall]] = {
@@ -66,6 +67,12 @@ def stated(texts: Mapping[str, OutcomeText], code: str) -> tuple[Outcome, str]:
     release's gateway or bridge) is a failed call."""
     known = code if code in texts else "upstream_error"
     return texts[known][0], known
+
+
+def stated_cut(word: object) -> str:
+    """The code of a cut that a source states as `word`; one that no table holds (another release's
+    gateway or bridge) is still a cut, taken for one at a byte limit."""
+    return word if isinstance(word, str) and word in _CUTS else "byte_cap"
 
 
 def utc_now() -> str:

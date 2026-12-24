@@ -60,6 +60,7 @@ _MARKERS: Final = {name.replace("/", "").lower(): marker for name, marker in OBS
 _OUTCOMES: Final[frozenset[str]] = frozenset(get_args(Outcome.__value__))
 # "&" first when written and last when read.
 _ENTITIES: Final = (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("[", "&#91;"), ("`", "&#96;"))
+_STAR: Final = ("*", "&#42;")
 
 
 def shown(text: str) -> str:
@@ -69,8 +70,13 @@ def shown(text: str) -> str:
     return text
 
 
+def shown_name(name: str) -> str:
+    """The name of a read as the chat gets it: a pair of `*` of a pattern would show as emphasis."""
+    return shown(name).replace(*_STAR) if name.count("*") > 1 else shown(name)
+
+
 def _plain(text: str, limit: int) -> str:
-    for char, entity in reversed(_ENTITIES):
+    for char, entity in (_STAR, *reversed(_ENTITIES)):
         text = text.replace(entity, char)
     return one_line(text, limit)
 
@@ -89,10 +95,10 @@ def open_log(state: Investigation, understood: str) -> str:
         lines.append(texts.LOG_UNDERSTOOD.format(text=shown(wishes)))
     head = "\n".join(lines) + "\n" + cause_lines(state, state.causes)
     lines = []
-    lines += (texts.LOG_READ_BEFORE.format(tool=read.tool, name=shown(read.name), outcome=read.outcome)
+    lines += (texts.LOG_READ_BEFORE.format(tool=read.tool, name=shown_name(read.name), outcome=read.outcome)
               for read in state.read_before)
     lines += (texts.LOG_NOTED_BEFORE.format(
-        side=note.side, letter=note.letter, name=shown(note.name), at=note.at.words, text=shown(note.why)).rstrip()
+        side=note.side, letter=note.letter, name=shown_name(note.name), at=note.at.words, text=shown(note.why)).rstrip()
         for note in state.noted_before)
     return head + "".join(line + "\n" for line in lines) + "".join(map(unread_line, state.unread.values()))
 
@@ -113,7 +119,7 @@ def read_start(number: int, planned: Planned, named_in: tuple[int, Place] | None
     name = name_before(planned.tool, planned.target)
     where = "" if named_in is None else texts.LOG_READ_WHERE.format(read=named_in[0], at=named_in[1].words)
     template = texts.LOG_READ if name else texts.LOG_READ_UNNAMED
-    return template.format(number=number, tool=planned.tool, name=shown(name), where=where) + " "
+    return template.format(number=number, tool=planned.tool, name=shown_name(name), where=where) + " "
 
 
 def read_end(observation: SourceResult) -> str:
@@ -146,7 +152,7 @@ def so_far_line(state: Investigation, most: int) -> str:
 
 
 def unread_line(unread: Unread) -> str:
-    place = shown(unread.found_in) if unread.read is None else texts.LOG_PLACE_READ.format(read=unread.read)
+    place = shown_name(unread.found_in) if unread.read is None else texts.LOG_PLACE_READ.format(read=unread.read)
     return texts.LOG_NOT_READ.format(name=shown(unread.name), place=place, at=unread.at.words) + "\n"
 
 

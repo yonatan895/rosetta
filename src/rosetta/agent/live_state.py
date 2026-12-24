@@ -33,6 +33,7 @@ from rosetta.agent.source_result import (
     SourceResult,
     screened,
     stated,
+    stated_cut,
 )
 from rosetta.agent.source_result import utc_now as _utc_now
 from rosetta.agent.zowe_mcp import ZoweMCPError
@@ -511,6 +512,17 @@ def _source_end(body: str) -> int:
     return len(kept) - len(suffix) if kept.endswith(suffix) else end
 
 
+def ledger_name(tool: str, target: str) -> str:
+    """A target as a ledger line writes it. A pattern stands as code: a chat shows a pair of `*` as
+    emphasis and drops them."""
+    return f"`{target}`" if tool == ZosDatasetList.tool and "*" in target else target
+
+
+def ledger_target(name: str) -> str:
+    """The target that a ledger line names as `name` (`ledger_name`)."""
+    return name[1:-1] if len(name) > 2 and name[0] == name[-1] == "`" else name
+
+
 @dataclass(frozen=True, slots=True)
 class ZosObservation(SourceResult):
     """One Docs-turn dataset read (ADR-0003, ADR-0012): target, `acquired_at`,
@@ -567,7 +579,7 @@ class ZosObservation(SourceResult):
                 f"outcome: {outcome}.{cut}"
             )
         return (
-            f"z/OS read of {self.target} not used{self._when}, outcome: {outcome} ({self.code}): "
+            f"z/OS read of {ledger_name(self.tool, self.target)} not used{self._when}, outcome: {outcome} ({self.code}): "
             f"{self.failure}."
         )
 
@@ -587,7 +599,6 @@ _LISTING_ROW_RE = re.compile(
 LISTING_NOT_SHOWN_LINE = "Members not shown: {n}. A longer prefix narrows the list."
 # Ends a listing's ledger line when the bridge could not read some rows of the directory.
 LISTING_UNREAD = "Some directory lines could not be read, so members may be missing."
-_LISTING_TRUNCATIONS = frozenset({"byte_cap", "line_cap", "time_cap"})
 # The data set list (ADR-0012 D2 and ADR-0017 D3 as proposed 2026-12-24), the bridge's rows and words.
 _DATASET_ROW_RE = re.compile(
     rf"{MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+  (?:library, |sequential, )?(?:on disk|not on disk|not confirmed on disk)")
@@ -698,12 +709,15 @@ class ZosDatasetList(ZosRows):
     # Matching names the bridge's own lists do not permit; the bridge gives their number only.
     not_permitted: int = 0
 
+    def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
+        return ZosRows.shortfall(self, omitted_chars) or ("held_back" if self.not_permitted else None)
+
     def ledger_line(self, omitted_chars: int = 0) -> str:
         """The fixed line stating this list with its counts when its text reached the prompt, else a
         read's fixed outcome text without the marker."""
         if not self.has_content:
             return ZosObservation.ledger_line(self, omitted_chars)
-        head = f"{ZOS_OBSERVATION_MARKER} {self.target}: data set list read from z/OS{self._when}, outcome: "
+        head = f"{ZOS_OBSERVATION_MARKER} {ledger_name(self.tool, self.target)}: data set list read from z/OS{self._when}, outcome: "
         hidden = f", not permitted and left out: {self.not_permitted}" if self.not_permitted else ""
         unread = f" {DATASETS_UNREAD}" if self.held_back else ""
         if self.final_outcome(omitted_chars) == "truncated":
@@ -877,9 +891,7 @@ def listing_from_result(
         members = len(rows)
         dated = sum(1 for row in rows if " changed " in row)
     word = counts.get("truncation")
-    bridge_cut = word if isinstance(word, str) and word in _LISTING_TRUNCATIONS else None
-    if bridge_cut is None and (word or counts.get("truncated")):
-        bridge_cut = "byte_cap"  # a cut in the words of another release is a cut
+    bridge_cut = stated_cut(word) if word or counts.get("truncated") else None
 
     def text(keep: int) -> str:
         left = members - keep
