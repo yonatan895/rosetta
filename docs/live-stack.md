@@ -288,7 +288,7 @@ lanes; never `kind load`: images come from the bundle through the authenticated
 `kind-registry:5000` path) runs the pipeline in a PSA `restricted` namespace and
 then `scripts/ci/observability_lane.sh`: OpenObserve and the otelcol collector are
 admitted and running, a v1.search trace arrives, `rag_requests_total` arrives
-through the collector, and a canary scan of every stream in the `default` and
+through the collector from every running agent pod and from no other instance, and a canary scan of every stream in the `default` and
 `_meta` orgs plus the backend and collector container logs finds 0 hits. Record
 the run id and GHCR tags in the PR.
 

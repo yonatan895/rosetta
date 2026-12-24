@@ -670,7 +670,7 @@ Compatibility and lifecycle decisions:
   `check_route_exposure.py`). Every Route in the namespace is listed before
   mutation (a deployer that cannot list Routes fails closed): any Route other
   than the owned `rag-openwebui` Route whose backend or `alternateBackends` is
-  the agent, a Qdrant or the feedback Service is refused, and so is a
+  the agent (`rag-agent`, `rag-agent-pods`), a Qdrant or the feedback Service is refused, and so is a
   `rag-agent` Route the release does not own. A chart-owned `rag-agent` Route
   is deleted before the first release mutation, so a failed rollout keeps no
   known path to the agent. After a successful rollout deploy deletes the
@@ -3055,9 +3055,23 @@ failed deploy ([dashboard](observability.md#model-performance-dashboard)).
 OpenObserve or collector renders. Export stays fail-open.
 
 **Metrics collector.** With `metrics.enabled=true` (and the bundled OpenObserve) the chart adds a
-stateless `otelcol-contrib` Deployment (no PVC, no Service, same hardening). It scrapes
-`rag-agent:8080/metrics` every 15s and forwards over OTLP/HTTP to
+stateless `otelcol-contrib` Deployment (no PVC, nothing listens, same hardening). It scrapes
+`/metrics` on port 8080 of every agent pod every 15s and forwards over OTLP/HTTP to
 `http://openobserve:5080/api/default` with `Authorization` from `metrics-auth`.
+It finds the pods with a name lookup every 15 s: the headless `Service/rag-agent-pods` answers with the
+address of each one, so the collector has no token and no right on the Kubernetes API.
+- **One instance per pod.** Every series carries `service_instance_id="<pod address>:8080"`. Sum over it
+  after `rate()`, never before: `sum by (outcome) (rate(rag_requests_total[5m]))`. Series stored by a release
+  that scraped through `Service/rag-agent` carry `rag-agent:8080` and mix the pods; do not compare across that upgrade.
+- **Rollout, another replica count.** A new pod is there within a minute, and one that is gone ends within about 30 s. A
+  pod that finishes its last answers accepts no scrape, so its last counts are missing and the
+  collector logs `Failed to scrape Prometheus endpoint` for it until it is gone. That is expected.
+- **A pod that is not ready is scraped too** (`publishNotReadyAddresses`): while Qdrant is away no pod is
+  ready, and that is when the failures count.
+- Only the collector uses this Service. Callers use `rag-agent`, and a Route to either is
+  refused before a deploy.
+- The collector pod carries a checksum of its configuration, so a deploy that changes it replaces the pod.
+
 `NetworkPolicy/otelcol-egress` allows only OpenObserve 5080, the agent 8080 and cluster DNS
 (`openshift-dns`, `kube-system`), never the internet. `metrics.collector.enabled=false` skips it
 (platform forwarding); `true` without metrics and the bundled backend fails the render.
@@ -3072,6 +3086,10 @@ PrometheusRule (it would depend on user-workload monitoring, which ADR-0006 repl
   about 0.6 GB (6% of the 10Gi default; 30% with a 5x margin for less repetitive real spans).
   Keep `openobserve.storage.size` so the budget stays at or below 30% of the volume; re-measure on
   the site and grow the PVC before the budget passes that.
+  Metrics come on top: for three agent pods of about 1,250 series each, 14 days took 0.2 GB with nearly idle counters and
+  0.8 GB with every series changing at every scrape (2 to 8% of 10Gi; computed from two hours of synthetic
+  scrapes on v1.2.0, 0.6 and 2.6 bytes per value). One pod took 0.04 and 0.2 GB. It grows with the number
+  of pods; the new instance names after a rollout took no extra space.
 - **Alert (site-owned).** Alert on the platform's kubelet volume metrics for PVC `openobserve-data`:
   `kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes` above 0.70 (the margin
   between the 30% budget and a full volume), routed to the site's on-call destination. This is a

@@ -2976,7 +2976,7 @@ def test_collector_contract():
         ("ConfigMap", "otelcol-config"),
         ("NetworkPolicy", "otelcol-egress"),
     }
-    # Stateless and unexposed: no Service, no PVC beyond the existing claims.
+    # Stateless and unexposed: no Service of its own, no PVC beyond the existing claims.
     assert ("Service", "otelcol") not in docs
     assert "otelcol" not in "".join(k[1] for k in docs if k[0] == "PersistentVolumeClaim")
     dep = docs["Deployment", "otelcol"]
@@ -2995,7 +2995,18 @@ def test_collector_contract():
     cfg = yaml.safe_load(cfg_text)
     (job,) = cfg["receivers"]["prometheus"]["config"]["scrape_configs"]
     assert job["metrics_path"] == "/metrics"
-    assert job["static_configs"] == [{"targets": ["rag-agent:8080"]}]
+    # Every agent pod is a target: a name lookup in a headless Service, no right on the Kubernetes API.
+    (lookup,) = job["dns_sd_configs"]
+    assert "static_configs" not in job and not [k for k in job if k.startswith("kubernetes")]
+    assert (lookup["names"], lookup["type"], lookup["port"]) == (["rag-agent-pods"], "A", 8080)
+    pods = docs["Service", "rag-agent-pods"]
+    assert pods["spec"]["clusterIP"] == "None" and pods["spec"]["publishNotReadyAddresses"] is True
+    assert pods["spec"]["selector"] == docs["Deployment", "rag-agent"]["spec"]["selector"]["matchLabels"]
+    # The agent's ServiceMonitor must not find it, or the platform scrapes every pod twice.
+    assert pods["metadata"]["labels"]["app"] != "rag-agent" and ("Service", "rag-agent-pods") not in off
+    # The collector reads its configuration only at start: another text must replace the pod.
+    assert dep["spec"]["template"]["metadata"]["annotations"] == {
+        "checksum/config": hashlib.sha256(cfg_text.rstrip("\n").encode()).hexdigest()}
     exp = cfg["exporters"]["otlp_http"]
     assert exp["endpoint"] == "http://openobserve:5080/api/default"
     assert exp["headers"] == {"Authorization": "${env:O2_AUTH}"}
