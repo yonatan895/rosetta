@@ -95,7 +95,7 @@ log = logging.getLogger(__name__)
 _EMPTY_ANSWER_MAX_TERMS = 5
 
 
-# PROPOSED wording, true when one or all of the turn's searches had no question vector
+# Approved wording (2026-12-24), true when one or all of the turn's searches had no question vector
 # (docs/retrieval.md section 7g). Opens the answer, after the lines on what the turn read.
 WORD_SEARCH_ONLY_LINE: Final = (
     "At least one search for this answer could use only the words of the question, "
@@ -104,7 +104,7 @@ WORD_SEARCH_ONLY_LINE: Final = (
 
 def empty_hits_answer(query: str, *, word_search_only: bool = False) -> str:
     """Message for the no-hits path; identifier queries name the missing codes (capped).
-    A turn with a search by words alone is no proof of absence, and its message says so (PROPOSED wording).
+    A turn with a search by words alone is no proof of absence, and its message says so (wording approved 2026-12-24).
 
     Not an unfiltered-serve fallback: that would serve the must_not sibling.
     """

@@ -1,6 +1,6 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """The part of a long read that matters, and a fair share of the answer prompt for every read
-(ADR-0017, proposed amendment of 2026-12-23, "the planner sees and remembers"). Only with
+(ADR-0017, amendment accepted 2026-12-24, "the planner sees and remembers"). Only with
 TOOL_RESEARCH_NOTES_ENABLED.
 
 Plain functions with every size as an argument, no state and no model call. `rank_lines` weighs the
@@ -10,7 +10,7 @@ lines that hold a name, a number, a code or a time looked for, with the lines ar
 states what it left out. `whole_part` is a read with every line numbered, for a planning prompt.
 `fair_shares` divides a budget; `fair_blocks` does both for the answer prompt, where a read that
 fits is the block it always was.
-PROPOSED BYTES, PENDING THE MAINTAINER: the four texts below, which stand inside a read's frame."""
+Approved bytes (2026-12-24): the four texts below, which stand inside a read's frame."""
 
 from __future__ import annotations
 

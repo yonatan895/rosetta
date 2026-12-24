@@ -1,6 +1,6 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""The general Splunk search as a tool-research tool (ADR-0015 D2 and ADR-0017 S13 as amended,
-proposed): `splunk_explore`.
+"""The general Splunk search as a tool-research tool (ADR-0015 D2 and ADR-0017 S13 as
+amended): `splunk_explore`.
 
 The planner sends a request of checked parts, never search text. This module admits a request by its
 shape, its closed words and the characters a value may hold, and sends it to the Splunk gateway, which
@@ -8,7 +8,7 @@ owns the catalogue, composes the search and prices it (gateways/splunk_compose.p
 does not run comes back with its reason, which the next planning step reads.
 
 What is shown of a call (ledger, prompts, response, audit) is its form, its sources, its times and the
-fields the catalogue names, never a value. PROPOSED BYTES, PENDING THE MAINTAINER: every text below."""
+fields the catalogue names, never a value. Approved bytes (2026-12-24): every text below."""
 
 from __future__ import annotations
 

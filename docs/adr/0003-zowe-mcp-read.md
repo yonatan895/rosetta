@@ -22,7 +22,7 @@
   **Amended 2026-12-23 (maintainer):** in that stage the maximum becomes 20 z/OS reads per request
   ([ADR-0017](0017-tool-directed-research.md), D2 and C6); the default stays 2 and the ordinary read path keeps two.
   Everywhere else the model still never chooses a read.
-  **Proposed amendment (pending the maintainer, 2026-12-23):** in ADR-0017's stage, behind a key that is
+  **Amendment (accepted 2026-12-24):** in ADR-0017's stage, behind a key that is
   off by default, one of the z/OS calls decision 7 bounds may read up to 12 members, one at a time
   ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-a-member-is-read-with-the-members-it-uses), S31 to S38).
   **Proposed amendment (pending the maintainer):** "Proposed amendment: the
@@ -90,7 +90,7 @@
      timeout (`zowe_mcp_timeout_s`, default 15 s, distinct from the answer
      timeout), no retry beyond connect-phase, no polling or background
      acquisition. Dry-run plans and audits without calling.
-     **Proposed amendment (2026-12-24, off by default), pending the maintainer:** In an investigation (ADR-0017) the
+     **Amendment (accepted 2026-12-24, off by default):** In an investigation (ADR-0017) the
      limit is 30 source reads, 20 of them z/OS reads, for each message of a person. No round starts by itself, and none is
      repeated by itself.
   8. **Transport posture.** Plain FTP inside the isolated network is a

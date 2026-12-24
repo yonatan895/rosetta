@@ -327,8 +327,8 @@ exception: they apply from the acceptance of this section.
   are relied on. If push options do not create the draft at the site, agents push
   only and a person opens the merge request.
 
-  **Settings in git and an automatic deploy (proposed 2026-12-24; not in
-  effect until the maintainer accepts it).** A namespace's settings may live in
+  **Settings in git and an automatic deploy (accepted by the
+  maintainer 2026-12-24).** A namespace's settings may live in
   `gap/config/<namespace>/`, and one command by a person, `apply.sh`, brings the
   namespace to them. For one named development namespace, and only when that
   namespace is not the one that holds the live service, a scheduler on the

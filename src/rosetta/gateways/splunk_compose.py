@@ -1,4 +1,4 @@
-"""The composer of the general Splunk search (ADR-0015 D2 as amended, proposed): a request of checked
+"""The composer of the general Splunk search (ADR-0015 D2 as amended): a request of checked
 parts and the site's catalogue in, one search out. It sends nothing and reads no clock.
 
 A request is data: a form, a source, fields by the catalogue's names, values, a time and a number of

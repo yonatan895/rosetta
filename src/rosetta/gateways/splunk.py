@@ -1340,7 +1340,7 @@ def _agent_caller(
 ) -> tuple[dict[str, Any], Template | None]:
     """The agent's caller (ADR-0017 D4), or nothing while its secret is unset: its secret, its
     SMF tools (smf.py) built from the site names file, then the operator templates marked for it
-    (ADR-0017 S13, proposed), then the general search of a configuration with a catalogue
+    (ADR-0017 S13), then the general search of a configuration with a catalogue
     (splunk_explore.py), and its own per-caller limits; and the search for any step end. The
     secret and the names file come together; neither alone starts."""
     from rosetta.gateways import smf, splunk_explore

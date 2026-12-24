@@ -1,6 +1,6 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""Which site templates a turn's planning prompts show in full (ADR-0017 S13, proposed amendment of
-2026-12-23), when the deployment offers more than `splunk_tool.SITE_FULL_LINES` of them.
+"""Which site templates a turn's planning prompts show in full (ADR-0017 S13, amendment accepted
+2026-12-24), when the deployment offers more than `splunk_tool.SITE_FULL_LINES` of them.
 
 Up to that number every template is shown in full, as before. Above it the best matching ones are,
 and every other keeps one short line, so none is hidden and the model may call any of them. A step
@@ -31,7 +31,7 @@ from rosetta.agent.splunk_tool import (
 if TYPE_CHECKING:
     from rosetta.agent.answer_tools import Observation
 
-# PROPOSED BYTES, PENDING THE MAINTAINER: heads the templates a call named by their short line.
+# Approved bytes (2026-12-24): heads the templates a call named by their short line.
 RETURNED_HEADING: Final = (
     "Site templates you named by their short line, now in full. Nothing was searched for them; ask "
     "again with exactly these parameters if one is still needed:"

@@ -256,7 +256,7 @@ class Template:
     default_rows: int | None = None
     macros: tuple[MacroCall, ...] = ()
     index_from_macro: bool = False
-    # Offered to the agent's caller too (ADR-0017 S13, proposed): only with the operator's mark,
+    # Offered to the agent's caller too (ADR-0017 S13): only with the operator's mark,
     # inside AGENT_* below; `lag_s` is how far its data can lag behind now, `example` one
     # argument set the site probe runs.
     offer_to_agent: bool = False
@@ -526,7 +526,7 @@ _TEMPLATE_KEYS: Final = frozenset(
     }
 )
 
-# The bounds of a template offered to the agent's caller (ADR-0017 S13, proposed), checked when
+# The bounds of a template offered to the agent's caller (ADR-0017 S13), checked when
 # the configuration loads: its description sits in every planning prompt, so it is short,
 # printable and left unchanged by the agent's frame neutraliser; its parameters are of the
 # kinds the agent can state and check.

@@ -1,6 +1,6 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """One z/OS member read together with the members it uses (docs/agent.md#members-together;
-ADR-0017, amendment proposed 2026-12-23). Only with TOOL_RESEARCH_FOLLOW_ENABLED.
+ADR-0017, amendment accepted 2026-12-24). Only with TOOL_RESEARCH_FOLLOW_ENABLED.
 
 "follow" opens nothing itself. Every read goes through the caller's "read", which makes the checks of
 an ordinary read, one at a time; each comes back as its own observation. "member_references" says
@@ -12,7 +12,7 @@ and otherwise once a name was missed: a library that gave its list can be read, 
 list is missing, and no further name is refused to find that out.
 An error in the following of names ends the following and never the turn ("_unfollowed").
 "fit" says after the shares of a prompt are known how much of each member the model gets.
-PROPOSED BYTES, PENDING THE MAINTAINER: every text here and in member_references.NOT_FOLLOWED."""
+Approved bytes (2026-12-24): every text here and in member_references.NOT_FOLLOWED."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ logger = logging.getLogger(__name__)
 TOOL: Final = "dataset_read"
 LISTING_TOOL: Final = "member_list"
 ARGUMENT: Final = "with_members"
-# The bounds of one call and how many a question may have (ADR-0017 as proposed 2026-12-23).
+# The bounds of one call and how many a question may have (ADR-0017 as amended 2026-12-24).
 READS_MAX: Final = 12
 LEVELS_MAX: Final = 4
 REFUSED_NAMES_MAX: Final = 2

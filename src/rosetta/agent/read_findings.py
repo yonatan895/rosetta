@@ -1,6 +1,6 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """What an answer concluded from a live read, for the summary of a long chat
-(docs/agent.md#chat-auto-compact; ADR-0017, proposed amendment of 2026-12-23).
+(docs/agent.md#chat-auto-compact; ADR-0017, amendment accepted 2026-12-24).
 
 An answer that used a z/OS, Splunk or GitLab read opens with the agent's own list of its reads.
 Its text after that list goes to the summary call under the names and times of those reads
@@ -28,7 +28,7 @@ from rosetta.agent.live_state import ZOS_HISTORY_NOTICE
 from rosetta.agent.prompt_frames import observation_markers
 from rosetta.agent.user_message import pasted_identifiers
 
-# --- Texts: PROPOSED, PENDING THE MAINTAINER --------------------------------------------------------
+# --- Texts: approved 2026-12-24 --------------------------------------------------------
 
 # Opens the text of such an answer in the summary call; one line per read follows, as a finding names it.
 SHOWN_HEAD: Final = "This answer used live reads of site systems. What it concluded from them is as read then. The reads:"

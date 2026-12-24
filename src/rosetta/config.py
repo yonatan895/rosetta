@@ -615,17 +615,17 @@ class Settings(BaseSettings):
     tool_research_site_map: str = ""
     # One dataset_read of a question may ask for the member together with the members it uses:
     # code follows the names in the text, at most 12 members and 4 levels, one read at a time, each
-    # with every check of an ordinary read (agent/follow.py; ADR-0017, amendment proposed
-    # 2026-12-23). Off: every prompt, request and answer as before.
+    # with every check of an ordinary read (agent/follow.py; ADR-0017, amendment accepted
+    # 2026-12-24). Off: every prompt, request and answer as before.
     tool_research_follow_enabled: bool = False
     # The planner sees the relevant part of a long read instead of its first characters and the newest
     # excerpts first, and keeps short notes, each on a line it was shown, that code copies; the answer
-    # shares its room for reads fairly (ADR-0017, proposed amendment of 2026-12-23;
+    # shares its room for reads fairly (ADR-0017, amendment accepted 2026-12-24;
     # agent/plan_memory.py, agent/read_parts.py). Off: every prompt, request and answer as before.
     tool_research_notes_enabled: bool = False
     # Reads of one round of an investigation, which a message that starts with "investigate" asks for;
-    # 0: there is none, and every prompt, request and answer is as before (ADR-0017, proposed
-    # amendment of 2026-12-24; agent/investigate.py).
+    # 0: there is none, and every prompt, request and answer is as before (ADR-0017, amendment
+    # accepted 2026-12-24; agent/investigate.py).
     investigation_reads: int = Field(default=0, ge=0, le=30)
     # The Splunk tool (ADR-0017 D3, D4): the agent is a second caller of the Splunk gateway, at
     # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one

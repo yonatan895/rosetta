@@ -1,6 +1,6 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """Every word an investigation reads or writes: the words that start it, its log, its report, its
-two prompts and what it tells the model about a reply. PROPOSED BYTES, PENDING THE MAINTAINER, each on
+two prompts and what it tells the model about a reply. Approved bytes (2026-12-24), each on
 one line of its own.
 
 The log is written and read back from the same templates (`investigation_log`), so a changed word

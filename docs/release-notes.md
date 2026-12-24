@@ -3872,7 +3872,7 @@ Nothing is removed from the extension surface.
 - **`sh scripts/airgap/drift.sh`** compares the cluster with the last deploy and with the settings, and changes nothing. Exit 0 is the same, 1 is
   different, 2 is not compared. It may run every night ([drift](deploy.md#drift-check)).
 - **`auto_deploy.sh` is off** and nothing starts it. A site can let it deploy merged settings to one development namespace
-  ([automatic deploy](deploy.md#automatic-deploy)); the amendment of ADR-0009 for it is a proposal.
+  ([automatic deploy](deploy.md#automatic-deploy)); ADR-0009 is amended for it.
 - To try it: run `apply.sh --show` after an ordinary deploy. It must say "no change" for both parts.
 - No key is added. To go back, use the older release's workspace. It does not know the lock, so let no newer command run beside it.
 
@@ -3897,7 +3897,7 @@ Nothing is removed from the extension surface.
   `GITLAB_TOOL_GROUPS` decide who may use a tool, and the model keys of the department or the user decide about a model that the site put on a level. Check these before the deploy if a grant was
   your limit.
 - Live tools need no entry: at every level the agent offers the sources that the user's groups permit (`ZOS_TOOL_GROUPS`,
-  `SPLUNK_TOOL_GROUPS`, `GITLAB_TOOL_GROUPS`) and answers everybody else from the manuals. The proposed texts and rules are in
+  `SPLUNK_TOOL_GROUPS`, `GITLAB_TOOL_GROUPS`) and answers everybody else from the manuals. The rules are in
   [ADR-0017](adr/0017-tool-directed-research.md).
 - A data set that a question names is read as before at every level, also when `dataset_read` is not in `TOOL_RESEARCH_TOOLS`. While tool
   research is on, that read is admitted by the mode's secret: revoking `ZOS_READ_PIPE_SECRET` alone does not stop it

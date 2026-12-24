@@ -3432,7 +3432,7 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
 models are served: Rosetta – Low, Rosetta – Medium and Rosetta – High ([ids and descriptions](#owui-model-rows)).
 What a level means is the site's setting ([the `levels` block](#answer-levels)); what the agent does with it, live tools
 included, is in the [agent contract](agent.md#answer-levels). The ids are those of the earlier depth entries, so grants and chats stay.
-`DEFAULT_MODELS` (chart, fixed) selects Medium for new chats. Names and descriptions are pending maintainer approval.
+`DEFAULT_MODELS` (chart, fixed) selects Medium for new chats.
 
 - **Grants.** Open WebUI shows a model only with its own read grant: grant all three to the docs group. Whoever had the
   three depth entries needs nothing. A user who was granted only an entry that is gone (research, tool research, State of
@@ -3639,8 +3639,7 @@ renders no variable; an explicit `false` renders it as `"false"`. The Open WebUI
   - `RESEARCH_PLAN_MAX_EXCERPTS` (1 to 64, default 16): excerpts shown to the planning call.
   - `RESEARCH_PLAN_EXCERPT_CHARS` (100 to 4000, default 2000): characters of each of them.
 - **What users see.** Nothing to choose. An answer at High that needed follow-up searches says "Searched the documentation N
-  times" in its final status (the agent's count, first search included); the queries are never shown. The wording is pending
-  maintainer approval.
+  times" in its final status (the agent's count, first search included); the queries are never shown.
 - **What it costs.** At High, for a question that does not use live tools: at least one planning call before the first word,
   and up to `RESEARCH_MAX_ROUNDS` of them, each with a search. Without `RESEARCH_SELECT_ENABLED` they take the place of the candidate selection
   call. Low and Medium are unchanged. A turn that runs the tool stage does its own manuals searches and never research
@@ -4125,7 +4124,7 @@ release value or script output changes, whatever the keys below hold.
   `TOOL_RESEARCH_AUDIT_SECRET_KEY`, default `audit-key`) is required: printable ASCII from at
   least 32 random bytes, as for the read's key. The Open WebUI pod reads it as
   `RAG_TOOL_RESEARCH_AUDIT_KEY`.
-- **The general Splunk search (`splunk_explore`, proposed).** Listed only beside `splunk_search`, whose rules below it shares, and
+- **The general Splunk search (`splunk_explore`).** Listed only beside `splunk_search`, whose rules below it shares, and
   with `backend.catalogue` in `SPLUNK_GATEWAY_CONFIG_FILE`; validate, deploy and the chart refuse it otherwise. Writing the catalogue,
   trying it and switching it off: [team tools](team-tools.md#splunk-explore).
 - **The Splunk search (`splunk_search`, ADR-0017 D4).** The agent becomes the Splunk gateway's

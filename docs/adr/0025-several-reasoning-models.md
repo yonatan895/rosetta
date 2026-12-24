@@ -44,6 +44,6 @@ operator's list designates". It is in the same change and takes effect when the 
 
 With no file or one model, manifests, requests and prompts are the same as before. Users do not
 choose among them: Open WebUI shows low, medium and high, and the file's `levels` block says which model answers at each
-([answer levels](../agent.md#answer-levels), proposed 2026-12-24). Each further model adds one HTTP client and one token counter in
+([answer levels](../agent.md#answer-levels), accepted 2026-12-24). Each further model adds one HTTP client and one token counter in
 each agent replica. The behaviour is owned by [agent](../agent.md#served-models) and the file by
 [deploy](../deploy.md#models-file).

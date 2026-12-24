@@ -1,6 +1,6 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""An investigation on the answer path: a second stage beside tool research (ADR-0017, proposed
-amendment of 2026-12-24). Only with INVESTIGATION_READS above 0, for a tool-research turn whose message
+"""An investigation on the answer path: a second stage beside tool research (ADR-0017, amendment
+accepted 2026-12-24). Only with INVESTIGATION_READS above 0, for a tool-research turn whose message
 starts with one of `investigation_texts.START_WORDS`, or is one of MORE_WORDS, alone or with a colon and
 the user's own words, under an answer that opens with a log.
 

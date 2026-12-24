@@ -151,13 +151,13 @@ SITE_PREFERENCE: Final = (
     "searches:"
 )
 # Heads the short lines, only when more than SITE_FULL_LINES site templates are offered.
-# PROPOSED BYTES, PENDING THE MAINTAINER.
+# Approved bytes (2026-12-24).
 SITE_SHORT_HEADING: Final = (
     "More site templates, each by its name and the first sentence of its description only. Any of them "
     'can be used too. To see what one takes, name it with "parameters": {}: nothing is searched, and '
     "its full line comes back for the next step:"
 )
-# The same for a model whose window holds only the names. PROPOSED BYTES, PENDING THE MAINTAINER.
+# The same for a model whose window holds only the names. Approved bytes (2026-12-24).
 SITE_NAMES_HEADING: Final = (
     "More site templates, each by its name only. Any of them can be used too. To see what one is for and "
     'what it takes, name it with "parameters": {}: nothing is searched, and its full line comes back for '

@@ -1,6 +1,6 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """What the tool-research planner sees of its reads and remembers from step to step (ADR-0017,
-proposed amendment of 2026-12-23, "the planner sees and remembers"). Only with
+amendment accepted 2026-12-24, "the planner sees and remembers"). Only with
 TOOL_RESEARCH_NOTES_ENABLED; without it nothing here is built.
 
 A note is the model's short remark on one line, or a few, of a read it was shown. The model gives
@@ -8,7 +8,7 @@ the place; code checks it against the text the source gave and copies the line i
 line go back to the planner alone, inside a frame of their own, as data: the answer prompt gets
 neither, only the noted line numbers, which are kept first where a read has to be cut
 (`read_parts.TurnReads`). Notes live as long as the turn and are never logged, cited or stored.
-PROPOSED BYTES, PENDING THE MAINTAINER: every text below."""
+Approved bytes (2026-12-24): every text below."""
 
 from __future__ import annotations
 

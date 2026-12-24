@@ -523,7 +523,7 @@ def time_left_from_scope(scope: MutableMapping[str, Any]) -> float | None:
     return left if isinstance(left, float) else None
 
 
-# The agent's mark on a search of an investigation (ADR-0015 D10, proposed amendment of 2026-12-23). It
+# The agent's mark on a search of an investigation (ADR-0015 D10, amendment accepted 2026-12-24). It
 # can only lower what the call may take, so it needs no proof: any value counts.
 INVESTIGATION_HEADER: Final = b"x-rag-investigation"
 INVESTIGATION_SCOPE_KEY: Final = "tool_auth.investigation"
