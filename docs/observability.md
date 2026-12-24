@@ -32,7 +32,7 @@ would widen access to manual text beyond the protected feedback volume.
   authority on rated answers) and `rag.feedback.records` (recorded, duplicate, dropped,
   failed, [unstated](agent.md#temporary-chats)) on the existing `/metrics`. Bounded labels only, never ids or text.
   Shown beside the request, latency and admission panels.
-- **Purge metrics (feedback service `/metrics`):** the service schedules
+- <a id="purge-alerts"></a>**Purge metrics (feedback service `/metrics`):** the service schedules
   its own retention purge and exports `rag_feedback_purge_total{outcome}`
   (`truncated`, `deferred`, `error`), `rag_feedback_purge_last_success_timestamp_seconds`
   and `rag_feedback_purged_rows_total{kind}` (bearer-protected, 404 unless

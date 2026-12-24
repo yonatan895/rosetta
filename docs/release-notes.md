@@ -4108,5 +4108,7 @@ Nothing is removed from the extension surface.
 - **A killed ingest no longer leaves copies of manuals behind for good.** They stayed on the `ingest-work` volume. The next ingest
   removes them and writes `parse_leftovers_removed` with their number to the Job log; it never touches those of an ingest that
   is running. You do nothing, and no new ingest is needed for it.
+- **The alert for the feedback purge.** The one suggested in two documents fired after every restart of the feedback service. If you
+  copied it, replace it with the two in [purge metrics](observability.md#purge-alerts).
 
 Nothing is removed from the extension surface.

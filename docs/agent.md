@@ -531,8 +531,8 @@ retention: [observability](observability.md#data-tiers).
   `rag_feedback_purge_last_success_timestamp_seconds` (set only on `truncated`;
   0 until the first success) and `rag_feedback_purged_rows_total{kind="answers|ratings"}`,
   from the service's own registry: no request- or content-derived labels.
-  Suggested platform-owned alert:
-  `time() - rag_feedback_purge_last_success_timestamp_seconds > 2 * 86400`.
+  The two suggested platform-owned alerts, which stay quiet after a restart:
+  [purge metrics](observability.md#purge-alerts).
   Single replica, single uvicorn worker only (one SQLite writer, one
   scheduler, one per-process registry). The service entry point is
   `python -m uvicorn --factory rosetta.feedback.service:app_from_env`;

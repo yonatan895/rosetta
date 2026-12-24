@@ -834,9 +834,8 @@ Compatibility and lifecycle decisions:
     (`FEEDBACK_RETENTION_DAYS`, default 180, 1..3650): 30 s after start, then
     every 24 h, with `wal_truncated: false` and errors retried at 60/300/900 s
     then hourly ([agent.md](agent.md#answer-feedback)). Outcomes are on the
-    bearer-protected `/metrics`; the suggested alert
-    (`time() - rag_feedback_purge_last_success_timestamp_seconds > 2 * 86400`)
-    is platform-owned and not shipped.
+    bearer-protected `/metrics`; the two suggested alerts
+    ([purge metrics](observability.md#purge-alerts)) are platform-owned and not shipped.
     <a id="feedback-notice"></a>
   - **Users are told.** While the store is on, Open WebUI shows a notice that questions, answers and ratings are saved and
     read by the project team, for how long, and not to paste passwords (`rosetta.conversationNotice`, one more entry of
