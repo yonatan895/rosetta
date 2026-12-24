@@ -568,8 +568,8 @@ def _patient(embedder, clock):
 
 
 @pytest.mark.parametrize(("stated", "waits"), [
-    (["7", "Thu, 24 Dec 2026 12:00:12 GMT", "3600", "9" * 5000], [7, 12, 60, 60]),
-    ([None, "soon", "-5", "0", "1.5", "Thu, 24 Dec 2026 11:59:00 GMT", ""], [1, 2, 4, 8, 16, 30, 30]),
+    (["7", "Thu, 24 Dec 2026 12:00:12 GMT", "3600", "9" * 5000, "2.5"], [7, 12, 60, 60, 2.5]),
+    ([None, "soon", "-5", "0", "1.5.1", "Thu, 24 Dec 2026 11:59:00 GMT", ""], [1, 2, 4, 8, 16, 30, 30]),
 ])
 def test_a_busy_endpoint_is_asked_again_after_the_wait_it_states(caplog, stated, waits):
     """The number of seconds or the date, 60 at most; without a usable statement from 1 to 30.
@@ -662,6 +662,63 @@ def test_one_refusal_pauses_every_stream_and_one_request_asks_first_afterwards()
     times = [at for at, _text in sent]
     assert times == [1000.0] * 3 + [1020.0] + [1050.0] * 3  # the last two after the first's answer
     assert embedder.busy.totals == {"waits": 2, "seconds": 50.0, "gave_up": 0}
+
+
+def test_the_others_go_at_once_when_the_first_request_after_a_pause_times_out():
+    """They are not left waiting for an answer that never comes, up to their own five minutes."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    import httpx2
+
+    two = threading.Barrier(2, timeout=10)
+    sent: list[float] = []
+
+    def post(inputs):
+        sent.append(clock.now)
+        if clock.now == 1000.0:
+            two.wait()
+            return 429, "20"
+        if len(sent) == 3:
+            with clock._moved:
+                assert clock._moved.wait_for(lambda: len(clock._ends) == 1, 5), "the other waits for this answer"
+            raise httpx2.ReadTimeout("slow")
+        return 200
+
+    clock = _StoppedClock(alone=False)
+    embedder, _seen = _streaming_vllm_embedder(post, embed_request_streams=2)
+    _patient(embedder, clock)
+    with ThreadPoolExecutor(1) as caller:
+        result = caller.submit(embedder.dense, ["a", "b"])
+        clock.step(embedder.busy, waiting=2)
+        with pytest.raises(httpx2.ReadTimeout):
+            result.result(15)
+    assert sent == [1000.0] * 2 + [1020.0] * 2
+
+
+def test_one_unlucky_request_does_not_stop_the_next_from_waiting_while_others_are_answered():
+    """One request is refused for five minutes while another is answered after every pause: only
+    that one fails, and the next still waits after its first 429."""
+    import httpx2
+
+    refusals = {"a": 99, "b": 1}
+
+    def post(inputs):
+        refusals[inputs[0]] -= 1
+        return (429, "60") if refusals[inputs[0]] >= 0 else 200
+
+    def wait(changed, seconds):
+        clock.wait(changed, seconds)
+        assert embedder.busy.send(lambda: httpx2.Response(200)).status_code == 200
+
+    clock = _StoppedClock()
+    embedder, _seen = _streaming_vllm_embedder(post)
+    _patient(embedder, clock).busy._wait = wait
+    with pytest.raises(httpx2.HTTPStatusError):
+        embedder.dense(["a"])
+    assert embedder.dense(["b"]) == [[1.0, float(ord("b"))]]
+    assert clock.slept == [60] * 6
+    assert embedder.busy.totals["gave_up"] == 1
 
 
 @pytest.mark.parametrize("streams", [1, 2])

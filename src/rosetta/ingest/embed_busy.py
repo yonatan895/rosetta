@@ -41,7 +41,7 @@ def stated_wait(value: str | None, now: datetime) -> float | None:
     """The seconds a Retry-After header asks for, given as a number or as a date; None when it
     asks for nothing that can be waited for (absent, unreadable, zero or past)."""
     text = (value or "").strip()
-    if text.isascii() and text.isdigit():
+    if text.isascii() and text.replace(".", "", 1).isdigit():
         seconds = float(text)
     else:
         try:

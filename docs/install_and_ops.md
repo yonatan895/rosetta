@@ -1094,6 +1094,12 @@ higher limit on the embedding key. After 5 minutes without an answer a request g
 document fails, `gave_up` counts it, and the run ends unpublished. Run the same ingest again
 when the endpoint answers: it embeds only the documents that are missing
 (a first ingest, with nothing published yet, needs `INGEST_REINGEST=true` for that).
+An endpoint that takes far fewer requests at once than the ingest sends still fails documents, only
+slowly: when `"action":"embed_request"` lines with `"status":429` appear, do not wait for the end, but
+delete the Job, set a lower `EMBED_REQUEST_STREAMS` or `INGEST_WORKERS` and run the same ingest again.
+With `INGEST_DENSE_REUSE=reuse` the sample check at the start gives up after 5 minutes too, and the build
+then embeds every passage again: look at the first `"action":"dense_reuse"` line (`"result":"fresh"`)
+before you leave a long rebuild alone.
 
 <a id="adding-documents"></a>
 #### 4.5.1 Adding documents to the corpus
