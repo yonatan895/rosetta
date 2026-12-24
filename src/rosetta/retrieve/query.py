@@ -1400,19 +1400,34 @@ def _opens_entry(payload: dict[str, Any] | None, forms: Sequence[str]) -> bool:
 def _printed_form_filters(
     identifiers: QueryIdentifiers, product: str | None, version: str | None, prefetched: Sequence[_LegPool],
 ) -> tuple[models.Filter | None, ...]:
-    """Where section 7h may look for a number's other forms, in this order: under the filter that
-    answered the question's own search. Of its clauses only the one on message ids gives way, since
-    the forms take its place. When that search let go of a named manual, the manual itself is still
-    first."""
-    held, [*_, (relaxed,)] = _query_filters(
-        identifiers.model_copy(update={"message_ids": []}), product, version)
-    if any(not pool.retries for pool in prefetched):
-        return (held,)
-    if any(pool.kinds for pool in prefetched):  # the message and the completion code, each by itself
-        relaxed = build_scope_filter(product=product, version=version)
+    """Where section 7h may look for a number's other forms, in this order: in the caller's scope and
+    the manual the question names, then without the manual if the question's own search let go of it.
+    A completion code or member says what else is asked, not where to look."""
+    scope = build_scope_filter(product=product, version=version)
     if not identifiers.doc_ids:
-        return (relaxed,)
-    return build_filter(QueryIdentifiers(doc_ids=identifiers.doc_ids), product, version), relaxed
+        return (scope,)
+    manual = build_filter(QueryIdentifiers(doc_ids=identifiers.doc_ids), product, version)
+    return (manual, scope) if all(pool.retries for pool in prefetched) else (manual,)
+
+
+def _prefetched_entries(
+    numbers: Sequence[MessageNumber], identifiers: QueryIdentifiers, prefetched: Sequence[_LegPool],
+) -> dict[str, list[SearchHit]]:
+    """The prefetched chunks that open with a number exactly as asked, type letter included, by the
+    number (section 7h). A message id needs none of it: fusion puts its entry first. Of a question that
+    names a manual, that manual's chunks only."""
+    entries: dict[str, list[SearchHit]] = {}
+    for number in numbers:
+        if number.asked in identifiers.message_ids or not number.asked[-1].isalpha():
+            continue
+        dense, sparse = (
+            [p for p in _in_turns(legs, lambda p: str(p.id)) if _opens_entry(p.payload, (number.asked,))
+             and (not identifiers.doc_ids or (p.payload or {}).get("doc_id") in identifiers.doc_ids)]
+            for legs in ([pool.dense for pool in prefetched], [pool.sparse for pool in prefetched])
+        )
+        if dense or sparse:
+            entries[number.asked] = rrf_fuse(dense, sparse, RRF_WEIGHTS_IDENTIFIER, limit=IDENTIFIER_LOOKUP_WINDOW)
+    return entries
 
 
 async def _printed_form_entries(
@@ -1429,8 +1444,7 @@ async def _printed_form_entries(
     (docs/retrieval.md section 7h). One batch, two requests a number and filter: its forms as words,
     and the chunks that store one of them. A number is in the result only when a chunk opens with one
     of its forms, under the first filter that finds one; those chunks come first, then the others that
-    hold one. Any failure is one text-free
-    warning and no entry: the search is then the ordinary one."""
+    hold one. Any failure is one text-free warning and no entry."""
     try:
         words = await asyncio.to_thread(embedder.sparse_query, [" ".join(n.forms) for n in numbers])
         requests: list[models.QueryRequest] = []
@@ -1624,6 +1638,7 @@ async def async_search(
                 _printed_form_filters(identifiers, product, version, prefetched),
                 leg_vecs[0][0], _dense_search_params(settings), payload_fields,
             ) if sought else {}
+            entries = _prefetched_entries(numbers, identifiers, prefetched) | entries
             timings["qdrant_ms"] = int((time.monotonic() - t0) * 1000)
 
         weights, k, max_per_page, max_per_doc = _ranking_params(settings, identifiers.has_identifiers)
@@ -1749,12 +1764,14 @@ async def async_search(
         else:
             fused = await _ranked(leg_dense_points, leg_sparse_points)
         if entries:
-            # The dotted-name rule's order: what opens with a number as asked and these first, in
-            # turn, at most half the places.
+            # The dotted-name rule's order: first and in turn, at most half the places, the entry of a
+            # completion code or member the question names, what opens with a number as asked, and these.
+            others = [*identifiers.system_codes, *(f"S{code}" for code in identifiers.system_codes), *identifiers.members]
+            own = [hit for hit in fused if _opens_entry({"heading_path": hit.heading, "text": hit.text}, others)]
             as_asked = [n.asked for n in numbers]
             opening = [hit for hit in fused if entry_headed(hit.text, as_asked)]
             fused = _phrase_candidates(
-                _in_turns([opening, *entries.values()], lambda hit: hit.chunk_id),
+                _in_turns([own, opening, *entries.values()], lambda hit: hit.chunk_id),
                 fused, limit, max_per_page, max_per_doc,
             )
             span.set_attribute("rag.printed_forms", len(entries))

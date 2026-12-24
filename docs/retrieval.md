@@ -1143,29 +1143,30 @@ that is still without its entry. The stored bytes and the rules version have no 
 - **What is read as a number** (`message_numbers`, at most 8 a question): three to eight letters, three to five digits
   and at most one letter behind them; or five to eight letters and two digits. The number of a job (`JOB01234`, `STC`, `TSU`)
   is not. That is wider than the shared
-  pattern (Appendix A), which skips a prefix of five letters or more with a type letter. Such a number is looked
-  up only: it is no identifier, sets no filter and does not change `query_kind`.
+  pattern (Appendix A), which skips a prefix of five letters or more with a type letter. Such a number is
+  no identifier, sets no filter and does not change `query_kind`.
 - **Its forms:** with a letter, the number without it; without one, the number with each letter. Another letter is
   never a form, because modules of one family differ in nothing else. A word of five letters or more and two digits is
   shaped like a member (`IEASYS00`): it gets the usual type letters I, E, W, A, D, S and T, and is not looked up when a
   chunk carries what the question names.
-- **When** (`MessageNumber.still_sought`): not when a chunk of the ordinary prefetch opens with the number as asked, letter
-  included. Without a letter, a line of prose may begin with the number, so the other forms are looked up all the same.
-  Never for a question the injection screen calls a trap (§5).
+- **The entry in hand** (`_prefetched_entries`): a chunk of the ordinary prefetch that opens with the number exactly as asked,
+  letter included, needs no lookup. In a long sentence fusion can leave it below the last place, so it takes a place of the
+  lookup's entries. A message id needs none of this (§4), and of a question that names a manual only that manual's chunks count.
+- **When** (`MessageNumber.still_sought`): not when such a chunk is in hand. Without a letter, a line of prose may begin
+  with the number, so the other forms are looked up all the same. Never for a question the injection screen calls a trap (§5).
 - **The lookup** is one batch with two requests a number, eight chunks each: the forms as
   words, and the chunks whose stored `message_ids` hold one.
-- **Where it looks** (`_printed_form_filters`): under the filter that answered the question's own search (§2): the caller's
-  product and version, the manual, the members and the completion codes the question names. Only the clause on message ids
-  gives way, since the forms take its place. So a question that names a manual gets the entry of that manual or none, and beside a
-  completion code only an entry that carries the code is found. When the search itself let go of the named manual, because nothing in it
-  matched, two more requests a number ask that manual alone, and an entry found there is the only one taken.
+- **Where it looks** (`_printed_form_filters`): in the caller's product and version and in the manual the question names. A
+  question that names a manual gets the entry of that manual; when the search finds nothing in the named manual and goes
+  on without it, an entry of another manual can appear. The manual is then still asked first, with two more requests a number, and an entry found there is the only one taken. Completion codes
+  and members do not limit the lookup: they say what else is asked, not where to look.
 - **What counts:** a number has an entry only if a chunk found opens with one of its forms, in a line of its text or in the last
   part of its heading path. Without one the result is that of the ordinary search, so `SHA256` or a job number changes nothing.
-- **Its place:** the chunks that open with a number as asked and those of the lookup come first, in turn, in at most half the
-  places and within the caps (§8), as in section 7c. The identifier fill (§7e) and `ANSWER_SELECT_IDENTIFIERS_ENABLED` count a
-  chunk of the lookup as one that carries the number asked for.
-- **Failure:** the ordinary result and one warning, `printed_form_fallback`, with the error's type only.
-  **Reported:** `rag.printed_forms` on `retrieve.search`, the count of numbers found this way; the time is part of `qdrant_ms`.
+- **Its place:** first and in turn come the chunks that open with a completion code or member the question names, those that open with
+  a number as asked and those of the lookup, together in at most half the places and within the caps (§8), as in section 7c.
+  The identifier fill (§7e) and `ANSWER_SELECT_IDENTIFIERS_ENABLED` count a chunk of the lookup as one that carries the number asked for.
+- **Failure:** the result without the lookup and one warning, `printed_form_fallback`, with the error's type only.
+  **Reported:** `rag.printed_forms` on `retrieve.search`, the count of numbers found or in hand; the time is part of `qdrant_ms`.
 - **Limits.** A chunk that prints another form at the start of a line without being the entry also counts. The exact lookups
   of a long message (§3c) ask for the stored form only. Pool capture records the ordinary pool, so replay never shows this rule.
 

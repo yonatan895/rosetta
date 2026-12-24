@@ -1774,20 +1774,15 @@ def test_an_entry_under_another_form_is_not_put_first(question, product, entry):
 @pytest.mark.parametrize(("question", "found"), [
     ("What does QQZAB1234 mean according to SC11-1001-00?", ["1", "8"]),
     ("What does QQZAB1234 mean according to SC11-1009-00?", ["9"]),
-    ("What does QQZAB1234 mean after abend S0C4?", ["10"]),
     ("What does ZZQ410I mean according to SC11-1001-00?", ["7"]),
-    ("What do ZZQ777I and QQZAC1234 mean after abend S0C4?", ["11", "12"]),
-], ids=["its entry only", "it has no entry", "a completion code", "dropped by the search itself",
-        "a message id and a code, each by itself"])
+], ids=["its entry only", "it has no entry", "dropped by the search itself"])
 def test_the_lookup_of_other_forms_keeps_to_what_the_search_was_held_to(question, found):
-    """Six manuals document one message. The fourth question names an id no manual prints: the search lets
+    """Six manuals document one message. The last question names an id no manual prints: the search lets
     go of the manual, and the manual's own entry is still the one found."""
     texts = {n: f"QQZAB1234I The region started, release {n}.\nExplanation: nothing is wrong" for n in range(1, 7)}
     texts |= {7: "ZZQ410 The volume is full.\nExplanation: no space is left",
               8: "What the operator does when the region started message appears",
-              9: "What a message means: its prefix names the product", 10: "abend 0C4 is a protection exception",
-              11: "ZZQ777I A step ended.\nExplanation: nothing is wrong",
-              12: "QQZAC1234I A step ended.\nExplanation: abend 0C7 ended it"}
+              9: "What a message means: its prefix names the product"}
     texts |= {20 + n: f"ZZQ410 The volume is full, release {n}.\nExplanation: no space is left" for n in range(9)}
     client, embedder = _coded_collection(texts)
     for pid in texts:
@@ -1796,6 +1791,41 @@ def test_the_lookup_of_other_forms_keeps_to_what_the_search_was_held_to(question
     hits, _, _ = search(client, embedder, "c", question, limit=4, settings=_settings())
     ids = [h.chunk_id for h in hits]
     assert ids[: len(found)] == found and not {*"123456"} & {*ids} - {*found}
+
+
+@pytest.mark.parametrize(("question", "first"), [
+    ("What does QQZAC1234 mean, and what does the operator do after abend S0C4?", ["1", "3"]),
+    ("What does QQZAC1234 mean, and what does the operator do with ZZQ07?", ["2", "3"]),
+    ("What does ZZQ777I mean, and what does the operator do after abend S0C4?", ["4"]),
+], ids=["completion code", "member", "a message id stays first"])
+def test_an_entry_in_its_other_form_joins_what_a_named_code_or_member_finds(question, first):
+    """The search is held to the code or member, whose own entry ranks below what repeats the question."""
+    texts = {1: "0C4 Protection exception.\nExplanation: storage of another key is changed, abend 0C4",
+             2: "ZZQ07 Start options.\nExplanation: one option stands on each line of the member",
+             3: "QQZAC1234I A step ended.\nExplanation: abend 0C7 ended it",
+             4: "ZZQ777I A step ended.\nExplanation: nothing is wrong"}
+    texts |= {10 + n: f"What does the operator do after abend 0C4, and what does it mean, part {n}" for n in range(6)}
+    texts |= {20 + n: f"What does the operator do with ZZQ07, and what does it mean, part {n}" for n in range(6)}
+    client, embedder = _coded_collection(texts)
+    hits, _, _ = search(client, embedder, "c", question, limit=4, settings=_settings())
+    assert [h.chunk_id for h in hits[: len(first)]] == first and len(hits) == 4
+
+
+@pytest.mark.parametrize(("named", "entry", "found"), [
+    ("QQZAB1234I", "1", True), ("QQZAB1235", "2", False), ("QQZAB1234I and ZZQ999I of SC11-1077-00", "1", False),
+], ids=["as printed", "a line that begins with it", "not of the manual"])
+def test_a_long_question_keeps_the_entry_its_own_search_holds(named, entry, found):
+    """Fusion leaves the entry below the last place: the other chunks repeat the question's words."""
+    texts = {1: "QQZAB1234I The region started.\nExplanation: " + "nothing is wrong with it " * 40,
+             2: "QQZAB1235 and others are numbers of a list " + "that is printed for a reader " * 40,
+             3: "A chunk of the manual the question names"}
+    texts |= {10 + n: f"Our batch job stopped last night: what should the operator check first before a restart, part {n}"
+              for n in range(12)}
+    client, embedder = _coded_collection(texts)
+    client.set_payload("c", payload={"doc_id": "SC11-1077-00"}, points=[3])
+    hits, _, _ = search(client, embedder, "c", f"Our batch job stopped last night and the operator saw {named}. "
+                        "What should I check first before a restart?", limit=4, settings=_settings())
+    assert (entry in [h.chunk_id for h in hits]) == found
 
 
 @pytest.mark.parametrize(("question", "fails"), [
