@@ -146,13 +146,14 @@ def test_all_letter_codes_need_uppercase_and_adjacency() -> None:
 
 @pytest.mark.parametrize(("query", "codes"), [
     ("reason code X'008' from RACROUTE; reason code is X'00C', reason code: X'010', RSN=X'014'", []),
+    ("RSN X'008', return code X'00C', return codes X'010' and X'014', RC=X'018' and RC X'01C'", []),
     ("abend 878 with reason codes X'010', X'014' and X'018'", ["878"]),
     ("system completion code X'0C4', reason code 010", ["0C4"]),
     # A code beside an abend or completion phrase stays one, whatever stands before it.
     ("reason code 008 abend S0C4", ["008", "0C4"]),
     ("What is the reason code of 878 abend? And the reason codes of X'B37' abends?", ["878", "B37"]),
     ("reason codes X'004' and X'0C4' abend, RSN=X'222' system completion code", ["0C4", "222"]),
-], ids=["its own value", "a list", "the completion code beside it", "before an abend", "of an abend",
+], ids=["its own value", "RSN without a sign, and a return code", "a list", "the completion code beside it", "before an abend", "of an abend",
         "a list that ends in an abend"])
 def test_a_question_never_reads_a_reason_code_as_a_completion_code(query, codes) -> None:
     """Query side only: the shared pattern, which ingest reads too, is unchanged."""

@@ -36,10 +36,10 @@ from rosetta.regexes import (
 MEMBER_QUERY_RE = re.compile(WORD_START + r"([A-Za-z]{3,8}(?:[xX]{2}|\d{2}))" + WORD_END)
 
 
-# A reason code is its own family (Appendix A of docs/retrieval.md), but the shared pattern reads
-# any X'hhh' as a completion code. The question side leaves out an X'hhh' written as the value of a
-# reason code (after "reason codes", also the list that follows), unless an abend or completion
-# phrase comes straight after it. Here and not in regexes.py: ingest extraction and
+# A reason or return code is its own family (Appendix A of docs/retrieval.md), but the shared pattern
+# reads any X'hhh' as a completion code. The question side leaves out an X'hhh' written as the value of
+# one (after "reason codes", also the list that follows), unless an abend or completion phrase comes
+# straight after it. Here and not in regexes.py: ingest extraction and
 # extraction_rules_version stay. A bare code after "reason code" is read by neither side.
 _REASON_VALUE = (
     r"X'[0-9A-F]{3}'(?![0-9A-F])"
@@ -47,14 +47,14 @@ _REASON_VALUE = (
 )
 _REASON_CODE_RE = re.compile(
     WORD_START
-    + r"(?:reason\s+code(?P<many>s)?\s*(?:is\s+|[:=]\s*)?|RSN\s*=\s*)" + _REASON_VALUE
+    + r"(?:(?:reason|return)\s+code(?P<many>s)?|RSN|RC)\s*(?:is\s+|[:=]\s*)?" + _REASON_VALUE
     + r"(?(many)(?:\s*(?:[,/]\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)" + _REASON_VALUE + ")*)",
     re.IGNORECASE,
 )
 
 
 def find_query_system_codes(text: str) -> list[str]:
-    """Completion codes a question or a pasted message names, its reason codes left out."""
+    """Completion codes a question or a pasted message names, its reason and return codes left out."""
     return find_system_codes(_REASON_CODE_RE.sub(" ; ", text))
 
 

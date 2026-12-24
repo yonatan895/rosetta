@@ -1423,12 +1423,13 @@ feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
   words of slack. `reason code` is deliberately **not** a phrase here: reason
   codes are a different family, and admitting it routed DYNALLOC's into the
   system-codes filter. On the question side (`filters.find_query_system_codes`, used by
-  `parse_query` and by the derived query of a long message) an `X'hhh'` written as a reason code's
-  own value is left out before the pattern reads: `reason code X'008'`, with `is`, `=` or `:`
-  between, `RSN=X'008'`, and after `reason codes` the list that follows. One that `abend`,
+  `parse_query` and by the derived query of a long message) an `X'hhh'` written as a reason or
+  return code's own value is left out before the pattern reads: `reason code X'008'`, `return code X'008'`,
+  `RSN X'008'` or `RC X'008'`, with `is`, `=` or `:` between or nothing, and after `reason codes` or
+  `return codes` the list that follows. One that `abend`,
   `completion code` or `system completion` comes straight after stays a completion code. The
-  search therefore no longer filters on a reason code, while the prompt's
-  [resolved-code line](agent.md#resolved-system-code) still reads it as a completion code:
+  search therefore filters on neither, while the prompt's
+  [resolved-code line](agent.md#resolved-system-code) still reads either as a completion code:
   changing that line awaits the maintainer's decision. The shared pattern is
   unchanged, so ingest and `rules_version` are too. Model numbers sharing the S+3-hex shape (`S370`, `S390`)
   are excluded by name; form numbers by a lookahead for the `-dddd` tail, since
