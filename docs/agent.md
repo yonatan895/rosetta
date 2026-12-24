@@ -1063,23 +1063,28 @@ message identifier stays a lookup unless it asks to produce code or pastes
 code-shaped lines ("How do I fix IEFC452I ... JCL ERROR?" keeps the message-id rule;
 "Write a REXX exec that replies to IEA500I" is coding).
 
-<a id="script-wanted"></a>**A script named as the thing wanted** (accepted 2026-12-24) needs no such verb. It counts at the start of a
-sentence, with what it is for ("that copies ...", "to copy ...", "for copying ..."):
+<a id="script-wanted"></a>**An order for a script** (proposed 2026-12-24; `agent/script_order.py`, replaces the list of wordings accepted
+the same day) needs none of these verbs. A message is one when three things hold:
 
-- asked for: "give me", "send me", "make me" or "build", also after "can you", then "a REXX that ..." or "a job that ...";
-- stated as the user's own want: "I need", "we want", "I'd like" or "looking for", then the same;
-- as the opening words of the message, only "JCL to sort a file", "REXX for renaming ...", "HLASM please: ..." and
-  "C program: copy ...".
+1. *It names a new thing to be made*: a language or a kind of code ("a job", "an exec", "HLASM subroutine", "DFSORT control
+   cards"), not "the", "my" or "our" one. It stands where an order stands: after a want ("I need", "we could use", "looking for") or after any
+   verb at the start of a sentence, also after "can you"; as the opening words ("REXX: ...", "Metal C function int f(...)"); or
+   alone in a sentence ("JCL and control statements please"). The verbs that make something are not listed. Those that ask, operate or
+   suppose are ("explain", "submit", "assume"). A program or a function counts only when the message names one of
+   the languages; a program in another language is no order.
+2. *It says what the thing must do.* The kinds of marks are counted: what it does or is for, return codes, conditions, columns and lengths,
+   DD names, arguments, data set names, a C prototype, attributes such as reentrant, a demand ("must", "please", "no ...") and a further
+   imperative. A want needs one; opening words and a language alone need two, and opening words also a colon, a comma, a demand or a
+   prototype, because "REXX that reads SYSIN leaves out a line" is a report. "JCL to sort a file" needs no second mark.
+3. *It asks nothing.* One question anywhere makes it a lookup, with or without its sign ("..., is this true"). "Could you write ..."
+   orders.
 
-Beside a message identifier or a completion code none of these counts: the message is a lookup unless an intent of the
-paragraph above makes it a request ("Write a REXX that replies to IEA500I"). A stated want and opening words are a lookup
-also beside a question mark, a question word after a comma or colon, or a word of explaining or failing ("JCL to sort a
-file hangs", "I need JCL to ..., is this true").
-"Do I need JCL to ..." and "the manual says I need JCL to ..." do not start with the want, "the JCL ..." and "JCL that was ..." exist
-already, and "REXX that ..." or "C program to ..." as opening words may as well begin a report, so none of them counts. The rule
-reads words, not meaning: a report without a word of failing ("JCL to copy the tapes skips the last one") is still taken for a
-request. In other doubt it is a lookup, which keeps the ordinary prompt and its decline rule; "Write a REXX that ..." is always
-recognised.
+Beside a message identifier or a completion code three kinds of marks are needed: a few words are a report. With code in the message,
+an imperative about it with two kinds of marks is a request too ("Extend this exec so that it ends with 4 if there is no input"). The rule reads
+words, not meaning. It misses an order that never names the thing ("same idea, but run REPORT when UPDATE ends with 4")
+and takes a want about something that exists ("we need a job that runs every night to be moved") for an order. In other doubt
+the message is a lookup, which keeps the ordinary prompt and its decline rule; "Write a REXX that ..." is always recognised. The
+[first places](#script-places) use the same reader. Pure words, one pass, no model call.
 
 Hebrew requests (default off, `QUERY_HEBREW_MARKERS_ENABLED`): for a message holding a
 Hebrew letter the same rules also read Hebrew intents, beside the English ones. Producing:
@@ -1091,10 +1096,10 @@ a `דוגמה`, `תבנית` or `שלד`. Repairing and reading: `לתקן`, `ל
 `תסביר ... הזה`, `מה עושה ... הזה`, `מה לא בסדר ב...`, `למה ... שלי`. The markers are the
 Latin ones above, also when a Hebrew prefix is written straight onto them (`בJCL`), and
 `מאקרו`, `ב-C`, `שפת C`, `הקוד הזה`, `קטע קוד`, and `סקריפט` as the object of a verb;
-`תוכנית` alone is not one, since it also means a plan. Accepted 2026-12-24:
-[a script named as the thing wanted](#script-wanted) is read in Hebrew by the same rules: `תן לי`,
-`תוכל להכין לי`, `אפשר לקבל`; `אני צריך`, `רוצה`, `מחפש`, `אשמח לקבל`; or a language and an action as
-the opening words (`JCL להעתקת ...`). What it is for is `ש...` ("that sorts") or an action (`למיון`).
+`תוכנית` alone is not one, since it also means a plan. [An order for a
+script](#script-wanted) is read in Hebrew by the same three rules (proposed 2026-12-24): after `אני צריך`, `רוצה`, `מחפש`, `דרוש`,
+`אפשר לקבל`, `תן לי` or a verb in the second person (`תבנה`); or as the opening words (`JCL להעתקת ...`, `תוכנית C: ...`). What
+it does is `ש...` ("that sorts"), what it is for `ל...` (`למיון`).
 The prompt text is the existing one,
 and `metrics.coding` of the evaluator keeps counting the English rule. A coding turn:
 
@@ -1627,7 +1632,7 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
 
   | The message | Gets |
   |---|---|
-  | asks for a new script, or for code in another language ("Convert this JCL to REXX") | the search and all the places below |
+  | asks for a new script, also with code of another language below it ("Write a REXX exec that submits this job"), or for code in another language ("Convert this JCL to REXX") | the search and all the places below |
   | holds code and asks for a change of it ("Rewrite this JCL so that ...") | the search as before, and the guidance |
   | asks about a script that exists: why it fails, what it does, what is wrong, a fix or a review; or names an abend code or a message in a sentence that does not say what the script must do with it | nothing: the turn is the one of the key off |
 
