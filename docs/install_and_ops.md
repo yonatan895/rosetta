@@ -920,6 +920,37 @@ upload it.
   retention window (`expired` in the counts) are removed by the first purge
   after restart (about 30 s).
 - Stdout of import is counts only. Delete the file and any copy afterwards.
+- **Earlier chat messages** ([kept for a replay](deploy.md#feedback-replay)) are left out too, and the export says for how many
+  answers. For a backup add `--with-replay`; such a file never goes to the coding agents' machine.
+
+<a id="replay-rated-answers"></a>
+#### Asking badly rated questions again (ADR-0005)
+
+After a change of model, settings, release or index, this shows whether the answers that people rated bad are different now.
+It needs `exec` on the namespace and up to two model answers for each case. Each case is asked with the excerpts of then, which tests
+the model and its instructions alone, and with its own search. To have the chat and the excerpts of then, set
+[`FEEDBACK_REPLAY_ENABLED=true`](deploy.md#feedback-replay) before people rate.
+
+1. The report, without any text, for the newest 20 answers rated bad:
+
+   ```sh
+   sh scripts/airgap/replay_rated.sh
+   ```
+
+   `LIMIT=50` takes more, `CASE=<answer reference>` takes one, whatever its rating. In the table, `as then` counts the sources that were supplied
+   then too, and `right document` says where the document that the rating's comment names stands now. A note says when something could
+   not be compared, for example after an index rebuild.
+2. The old and new answers side by side, for one person to judge, on the terminal or in a new private file:
+
+   ```sh
+   ANSWERS=screen CASE=<answer reference> sh scripts/airgap/replay_rated.sh
+   ANSWERS="$HOME/replay.txt" sh scripts/airgap/replay_rated.sh
+   ```
+
+   The file holds questions and answers: read it, then delete it (`shred -u FILE`). Never paste, attach or upload it.
+3. Judge by reading. A model does not judge, and a case does not become an evaluation question by itself.
+
+Nothing is stored by this, and z/OS, Splunk and GitLab are not read.
 
 <a id="compare-configurations"></a>
 #### Comparing two configurations on live questions

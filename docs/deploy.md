@@ -840,8 +840,9 @@ Compatibility and lifecycle decisions:
     <a id="feedback-notice"></a>
   - **Users are told.** While the store is on, Open WebUI shows a notice that questions, answers and ratings are saved and
     read by the project team, for how long, and not to paste passwords (`rosetta.conversationNotice`, one more entry of
-    `WEBUI_BANNERS`). It says whether [live and failed turns](#feedback-live-and-failed) are kept. A user can dismiss it; it returns
-    when a number of days or that key changes. Switching the store off and deploying restarts Open WebUI without it; an open page
+    `WEBUI_BANNERS`). It says whether [live and failed turns](#feedback-live-and-failed) are kept, and the
+    [earlier messages of a chat](#feedback-replay) while they are. A user can dismiss it; it returns
+    when a number of days or one of those keys changes. Switching the store off and deploying restarts Open WebUI without it; an open page
     shows it until it is reloaded. Every record and comment is also
     [screened for passwords](agent.md#saved-text-screening) before it is stored; there is no key for either.
     <a id="feedback-live-and-failed"></a>
@@ -858,6 +859,19 @@ Compatibility and lifecycle decisions:
     - *Going back to a release without the key:* it opens the store and treats these records as ordinary ones, kept for the general
       window, exported and counted. Set `FEEDBACK_RETENTION_DAYS=90` or less while on it, and give
       nobody outside the team an export made there.
+    <a id="feedback-replay"></a>
+  - **Asking rated questions again (default off).** `FEEDBACK_REPLAY_ENABLED=true` in `airgap.env`, a
+    [site tunable](#site-tunables) of the agent, also keeps with each answer the earlier messages of its chat and which excerpts the
+    model was given ([what is stored](agent.md#replay-part)). Without `FEEDBACK_ENABLED=true` it is refused by validate, the mapper and the
+    agent's start-up (`FEEDBACK_REPLAY_ENABLED=true needs FEEDBACK_ENABLED=true`).
+    - *What it is for:* after a change, `scripts/airgap/replay_rated.sh` asks the badly rated questions again and shows
+      what differs ([runbook](install_and_ops.md#replay-rated-answers)). Answers recorded before the key was on can be asked again too, without their chat.
+    - *Space:* up to 64,000 characters of chat for each answer, usually far less. A long chat is stored again with every answer in it.
+    - *Never kept:* anything of a chat that used z/OS, Splunk or GitLab.
+    - *Users are told:* with the key on, the [notice](#feedback-notice) has one more sentence.
+    - *Memory:* the command starts a second agent process in an agent pod while it runs. Run it at a quiet time.
+    - *Going back to a release without the key:* take the key out of `airgap.env`. That release opens the store, does not show the kept
+      chats, and removes them with their answers. Its exports do not hold them and do not say so.
   - **Lifecycle.** The pod runs the same image as the agent, so every release
     restarts it; records sent meanwhile are dropped and counted and ratings
     return `feedback_unavailable` (ADR-0005). The deploy waits for

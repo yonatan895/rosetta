@@ -11,7 +11,14 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from rosetta.feedback.service import create_app
-from rosetta.feedback.store import AnswerRecord, FeedbackStore, Rating, UnknownAnswerError
+from rosetta.feedback.store import (
+    AnswerRecord,
+    FeedbackStore,
+    Rating,
+    ReplayMessage,
+    ReplayPart,
+    UnknownAnswerError,
+)
 from tests.helpers_eval_local import free_port as _free_port
 
 RID = "0123456789ab"
@@ -202,7 +209,8 @@ def test_purged_and_replaced_text_does_not_survive_on_disk(tmp_path):
     path = tmp_path / "feedback.sqlite3"
     store = FeedbackStore(path, clock=lambda: now[0])
     old = AnswerRecord(request_id="aaaaaaaaaaaa", endpoint="answer", query="PURGED-QUERY-CANARY",
-                       answer="PURGED-ANSWER-CANARY", finalized_at=now[0] - 200 * 86400)
+                       answer="PURGED-ANSWER-CANARY", finalized_at=now[0] - 200 * 86400,
+                       replay=ReplayPart(history=[ReplayMessage(role="user", content="PURGED-CHAT-CANARY")]))
     keep = AnswerRecord(request_id="bbbbbbbbbbbb", endpoint="answer", query="q", answer="a")
     assert store.record_answer(old) and store.record_answer(keep)
     store.add_rating(Rating(request_id="aaaaaaaaaaaa", rating="bad", comment="PURGED-COMMENT-CANARY"))
@@ -211,7 +219,7 @@ def test_purged_and_replaced_text_does_not_survive_on_disk(tmp_path):
     assert store.purge(retention_days=180) == {"answers": 1, "ratings": 1, "wal_truncated": True}
     on_disk = b"".join(p.read_bytes() for p in tmp_path.iterdir() if p.is_file())
     for canary in (b"PURGED-QUERY-CANARY", b"PURGED-ANSWER-CANARY", b"PURGED-COMMENT-CANARY",
-                   b"REPLACED-COMMENT-CANARY"):
+                   b"PURGED-CHAT-CANARY", b"REPLACED-COMMENT-CANARY"):
         assert canary not in on_disk, canary
     assert store.rating("bbbbbbbbbbbb")["comment"] == "kept"
     assert store.record_answer(AnswerRecord(request_id="cccccccccccc", endpoint="chat", query="q2",

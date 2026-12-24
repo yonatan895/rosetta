@@ -4153,3 +4153,21 @@ Nothing is removed from the extension surface.
 - The rule: [agent](agent.md#script-wanted).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 Badly rated questions can be asked again after a change
+
+- **One command shows what a change did to the answers people rated bad.** `sh scripts/airgap/replay_rated.sh` asks them again on the
+  running build, once with the excerpts of then and once with a new search, and prints a table without any text. With `ANSWERS=screen` or
+  `ANSWERS=<new file>` it also shows the old and new answers for a person to judge
+  ([runbook](install_and_ops.md#replay-rated-answers)).
+- **Off by default.** `FEEDBACK_REPLAY_ENABLED` (default false, needs `FEEDBACK_ENABLED=true`) keeps with each answer the earlier messages of
+  its chat and which excerpts the model was given. While it is off, records, prompts and the rendered manifests are as before; the command works,
+  but asks each question without its chat and only with a new search.
+- **Never kept:** anything of a chat that used z/OS, Splunk or GitLab, and temporary chats.
+- **Users are told:** with the key on, the notice in Open WebUI has one more sentence.
+- To see it: turn the key on, deploy, ask a question and a follow-up, rate the second answer Bad, then run the command.
+- **Exports:** an ordinary export leaves the chat messages out and says so; add `--with-replay` for a backup.
+- **Going back** to an earlier release: take the key out of `airgap.env` first. The store opens there as it is.
+- The rules: [agent](agent.md#replay-part), [deploy](deploy.md#feedback-replay), ADR-0005 (amendment, proposed).
+
+Nothing is removed from the extension surface.

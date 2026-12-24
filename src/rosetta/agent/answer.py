@@ -1401,6 +1401,8 @@ class PreparedPrompt:
     turns_omitted: int = 0
     # Some of what the summary of the chat's earlier part says is not in the prompt.
     summary_cut: bool = False
+    # The prompt holds that summary, whole or in part.
+    summary_sent: bool = False
     # With auto-compact on: the part of the prompt that is this turn's live reads, 0 to 1.
     live_share: float = 0.0
 
@@ -2174,7 +2176,7 @@ def _build_prompt(
     older_turns: list[list[ChatMessage]] = history_turns[:-1]
     turns_given = len(older_turns)
     whole_turn = antecedent
-    summary_cut = False
+    summary_cut = summary_sent = False
     if compacted is not None:
         # The reads and the question are sized as they are without the key.
         antecedent = compacted.last_turn
@@ -2400,6 +2402,7 @@ def _build_prompt(
             settings.llm_max_model_len - settings.llm_reserved_output_tokens - thinking
             - settings.llm_token_safety_margin - image_tokens,
         )
+        summary_sent = bool(entry)
         if entry:
             context_entries.insert(0, entry)
             parts = [*context_entries, question_text]
@@ -2694,6 +2697,7 @@ def _build_prompt(
         followed=followed,
         turns_omitted=turns_given - len(older_turns),
         summary_cut=summary_cut,
+        summary_sent=summary_sent,
         live_share=(_least_share(live_texts, [m.content for m in final])
                     if live_texts and settings is not None and settings.chat_compact_at_tokens else 0.0),
     )

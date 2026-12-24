@@ -169,7 +169,8 @@ true
 What Open WebUI's users are told while the feedback store is on (ADR-0005): a JSON list of one
 banner, else an empty one. The days are the store's own: its general window, and at most 90 for live
 and failed turns (LIVE_AND_FAILED_DAYS in feedback/store.py), which it names as kept only while they
-are. The browser remembers a dismissal by id, so another window or that switch shows it again.
+are, and the earlier messages of a chat, while those are kept for a replay. The browser remembers a
+dismissal by id, so another window or either switch shows it again.
 */}}
 {{- define "rosetta.conversationNotice" -}}
 {{- $banners := list -}}
@@ -185,6 +186,10 @@ are. The browser remembers a dismissal by id, so another window or that switch s
 {{- if gt $days $own -}}
 {{- $kept = printf ": for %s, or %d days when z/OS, Splunk or GitLab was used or an error came instead of an answer." $span $own -}}
 {{- end -}}
+{{- end -}}
+{{- if eq (toString (dig "agent" "FEEDBACK_REPLAY_ENABLED" false (.Values.tunables | default dict))) "true" -}}
+{{- $id = printf "%s-chat" $id -}}
+{{- $kept = printf "%s The earlier messages of a chat are saved again with each new question in it." $kept -}}
 {{- end -}}
 {{- $banners = list (dict "id" $id "type" "info" "content" (printf "Your questions, the answers and your ratings are saved and read by the project team to improve the assistant%s Temporary chats are not saved. Do not paste passwords." $kept) "dismissible" true "timestamp" 1798000000) -}}
 {{- end -}}

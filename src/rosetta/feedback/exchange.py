@@ -24,6 +24,7 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from rosetta.feedback.store import (
+    RATINGS,
     SCHEMA_VERSION,
     AnswerRecord,
     FeedbackStore,
@@ -34,10 +35,14 @@ from rosetta.feedback.store import (
     is_live_or_failed,
     read_snapshot,
     store_in_use,
+    without_replay,
 )
 
 FORMAT = "feedback-export"
 VERSION = 1
+# The version of a file in which an answer carries its replay part (ADR-0005). A file without one is
+# still version 1, byte for byte; a release from before the part refuses this one (`unsupported_version`).
+REPLAY_VERSION = 2
 EXIT_REFUSED = 2
 # Allowed clock skew; a later timestamp would outlive the retention window.
 MAX_FUTURE_SKEW_S = 300.0
@@ -65,7 +70,8 @@ def _line(obj: dict[str, Any]) -> bytes:
 
 def build_export(answers: list[dict[str, Any]], ratings: list[dict[str, Any]], *,
                  exported_at: float, retention_days: int) -> bytes:
-    body = _line({"kind": "header", "format": FORMAT, "version": VERSION,
+    version = REPLAY_VERSION if any("replay" in a for a in answers) else VERSION
+    body = _line({"kind": "header", "format": FORMAT, "version": version,
                   "store_schema": SCHEMA_VERSION, "exported_at": exported_at,
                   "retention_days": retention_days})
     body += b"".join(_line({"kind": "answer", **a}) for a in answers)
@@ -132,8 +138,9 @@ def parse_export(data: bytes, *, now: float) -> tuple[list[dict[str, Any]], list
     # is as forgeable as the rows: bound records by the earlier of the two.
     limit = min(limit, header["exported_at"] + MAX_FUTURE_SKEW_S)
     # header["retention_days"] is informational; import applies its own retention.
-    if header["version"] != VERSION:
+    if header["version"] not in (VERSION, REPLAY_VERSION):
         raise Refused("unsupported_version")
+    optional = {"replay"} if header["version"] == REPLAY_VERSION else set()
     if header["store_schema"] != SCHEMA_VERSION:
         raise Refused("schema_mismatch")
     answers: list[dict[str, Any]] = []
@@ -144,7 +151,8 @@ def parse_export(data: bytes, *, now: float) -> tuple[list[dict[str, Any]], list
         kind = row.get("kind")
         if kind not in ("answer", "rating"):
             raise Refused(f"bad_format_line_{n}")
-        if set(row) != (_ANSWER_KEYS if kind == "answer" else _RATING_KEYS) \
+        if (set(row) - optional if kind == "answer" else set(row)) != (
+                _ANSWER_KEYS if kind == "answer" else _RATING_KEYS) \
                 or (created := _timestamp(row["created_at"], limit)) is None:
             raise Refused(f"invalid_{kind}_line_{n}")
         fields = {k: v for k, v in row.items() if k not in ("kind", "created_at")}
@@ -153,6 +161,8 @@ def parse_export(data: bytes, *, now: float) -> tuple[list[dict[str, Any]], list
             rec = _validate(AnswerRecord, {**fields, "finalized_at": created},
                             "invalid_answer", n)
             out = {**rec.model_dump(exclude={"finalized_at"}), "created_at": created}
+            if out["replay"] is None:
+                del out["replay"]
             # Telemetry numbers must be finite floats or signed 64-bit ints.
             if not all(
                 (math.isfinite(v) if isinstance(v, float)
@@ -208,10 +218,12 @@ def _read_input(source: str) -> bytes:
         raise Refused("input_unreadable") from None
 
 
-def _check_stdout() -> None:
-    """Refuse a terminal, a group/other-readable file or one in a git work tree.
+def _check_stdout(*, terminal: bool = False) -> None:
+    """Refuse a terminal (unless `terminal`), a group/other-readable file or one in a git work tree.
     A pipe is not inspectable here; the runbook's `umask 077` covers it."""
     if sys.stdout.isatty():
+        if terminal:
+            return
         raise Refused("output_is_terminal")
     try:
         st = os.fstat(sys.stdout.fileno())
@@ -230,9 +242,11 @@ def _check_stdout() -> None:
 
 
 def run_export(db: Path, out: str, *, retention_days: int, clock: Callable[[], float],
-               with_live_and_failed: bool = False) -> tuple[int, int]:
-    """Write the export. The records of live and failed turns and their ratings are left out
-    unless asked for (ADR-0005); returns how many of each were."""
+               with_live_and_failed: bool = False, with_replay: bool = False, rated: str | None = None,
+               request_id: str | None = None) -> tuple[int, int, int]:
+    """Write the export: every answer, those `rated` so, or the one of `request_id`. The records of
+    live and failed turns, their ratings, and every replay part are left out unless asked for (ADR-0005);
+    returns how many of each were."""
     if out == "-":
         _check_stdout()
     if out != "-" and _inside_git_worktree(Path(out)):
@@ -244,11 +258,19 @@ def run_export(db: Path, out: str, *, retention_days: int, clock: Callable[[], f
     except (sqlite3.Error, OSError):
         raise Refused("store_unreadable") from None
     # The store is released here; only now is output written.
+    if rated is not None or request_id is not None:
+        wanted = {r["request_id"] for r in ratings if r["rating"] == rated} if rated else {request_id}
+        answers = [a for a in answers if a["request_id"] in wanted]
+        ratings = [r for r in ratings if r["request_id"] in wanted]
     held_back: set[str] = set() if with_live_and_failed else {
         a["request_id"] for a in answers if is_live_or_failed(a["telemetry"])}
     kept_ratings = [r for r in ratings if r["request_id"] not in held_back]
-    left_out = (len(held_back), len(ratings) - len(kept_ratings))
-    answers, ratings = [a for a in answers if a["request_id"] not in held_back], kept_ratings
+    answers = [a for a in answers if a["request_id"] not in held_back]
+    parts = 0 if with_replay else sum("replay" in a for a in answers)
+    left_out = (len(held_back), len(ratings) - len(kept_ratings), parts)
+    if parts:
+        answers = [without_replay(a) for a in answers]
+    ratings = kept_ratings
     data = build_export(answers, ratings, exported_at=clock(), retention_days=retention_days)
     if out == "-":
         sys.stdout.buffer.write(data)
@@ -303,6 +325,12 @@ def main(argv: list[str] | None = None, *, clock: Callable[[], float] = time.tim
     exp.add_argument("--with-live-and-failed", action="store_true",
                      help="also export answers that used a live source and failed turns, with their "
                           "ratings; never for the coding agents' machine")
+    exp.add_argument("--with-replay", action="store_true",
+                     help="also export the earlier messages of the chats and the excerpt ids kept for a "
+                          "replay; never for the coding agents' machine")
+    which = exp.add_mutually_exclusive_group()
+    which.add_argument("--rated", choices=RATINGS, help="only the answers with this rating")
+    which.add_argument("--request-id", help="only the answer with this reference")
     imp = sub.add_parser("import", help="restore an export; stop the service first (a lock probe refuses only if the store is held at that moment)")
     imp.add_argument("--in", dest="src", required=True, help="export file or - for stdin")
     imp.add_argument("--db", help="store file (default FEEDBACK_STORE_PATH)")
@@ -316,11 +344,16 @@ def main(argv: list[str] | None = None, *, clock: Callable[[], float] = time.tim
         db = Path(args.db or _settings_default("feedback_store_path"))
         retention = args.retention_days or _settings_default("feedback_retention_days")
         if args.command == "export":
-            answers, ratings = run_export(db, args.out, retention_days=retention, clock=clock,
-                                          with_live_and_failed=args.with_live_and_failed)
+            answers, ratings, parts = run_export(db, args.out, retention_days=retention, clock=clock,
+                                          with_live_and_failed=args.with_live_and_failed,
+                                          with_replay=args.with_replay, rated=args.rated,
+                                          request_id=args.request_id)
             if answers:
                 print(f"feedback-exchange: left out {answers} live or failed records and {ratings} "
                       "ratings (--with-live-and-failed includes them)", file=sys.stderr)
+            if parts:
+                print(f"feedback-exchange: left out the earlier chat messages and excerpt ids of {parts} "
+                      "answers (--with-replay includes them)", file=sys.stderr)
         else:
             counts = run_import(args.src, db, merge=args.merge, keep_existing=args.keep_existing,
                                 retention_days=retention, clock=clock)

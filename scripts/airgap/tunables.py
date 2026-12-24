@@ -685,14 +685,20 @@ TUNABLES: tuple[Tunable, ...] = (
             "line naming what was read and when, and what later answers quoted stays. Premise: every "
             "reader of the site repository may read the allowlisted libraries (docs/deploy.md#state-of-play).",
             lifecycle="switch"),
-    # What the feedback store also keeps (ADR-0005, live and failed turns); the notice the chart shows
-    # Open WebUI's users names it from the switch. model_config.feedback_config refuses it without the
-    # store.
+    # What the feedback store also keeps (ADR-0005, live and failed turns; replay of rated answers); the
+    # notice the chart shows Open WebUI's users names it from the switch. model_config.feedback_config
+    # refuses each without the store.
     Tunable("FEEDBACK_LIVE_AND_FAILED_ENABLED", "bool", False, _AGENT, "operational",
             "The feedback store also keeps answers that used z/OS, Splunk or GitLab, with the list of "
             "reads and never their text, and questions that ended in an error; both for at most 90 days. "
             "Records are screened for passwords first, and Open WebUI tells its users. Needs "
             "FEEDBACK_ENABLED=true (docs/deploy.md#feedback-live-and-failed).",
+            lifecycle="switch"),
+    Tunable("FEEDBACK_REPLAY_ENABLED", "bool", False, _AGENT, "operational",
+            "The feedback store also keeps, with each answer, the earlier messages of its chat and which "
+            "excerpts the model was given, so that a badly rated question can be asked again after a "
+            "change. Not kept for answers that used z/OS, Splunk or GitLab. Open WebUI tells its users. "
+            "Needs FEEDBACK_ENABLED=true (docs/deploy.md#feedback-replay).",
             lifecycle="switch"),
     # Tool-directed research (ADR-0017).
     Tunable("TOOL_RESEARCH_STAGE_BUDGET_S", "float", 20.0, _AGENT, "operational",

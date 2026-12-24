@@ -22,6 +22,9 @@ from rosetta.feedback.store import (
     AnswerRecord,
     FeedbackStore,
     Rating,
+    ReplayExcerpt,
+    ReplayMessage,
+    ReplayPart,
     read_snapshot,
     store_in_use,
 )
@@ -245,6 +248,29 @@ def test_live_and_failed_turns_leave_the_store_only_when_asked_for(tmp_path, cap
     assert read_snapshot(restored) == read_snapshot(db)
 
 
+def test_replay_parts_leave_the_store_only_when_asked_for_and_come_back_whole(tmp_path, capsys):
+    """ADR-0005: a part is a chat's text, so an ordinary export has none, says so, and is the file of
+    before the part existed. One with parts is of the next version and restores them, also beside
+    the same answer that came without."""
+    db, source = tmp_path / "s.sqlite3", FeedbackStore(tmp_path / "s.sqlite3", clock=lambda: NOW)
+    part = ReplayPart(history=[ReplayMessage(role="user", content=NASTY)], summary=NASTY,
+                      excerpts=[ReplayExcerpt(id="a-b", sha256="0" * 64, start=0, end=7)])
+    source.record_answer(AnswerRecord(request_id="000000000001", endpoint="chat", query="q", answer="a",
+                                      finalized_at=NOW, replay=part))
+    source.close()
+    plain, whole, target = tmp_path / "plain.jsonl", tmp_path / "whole.jsonl", tmp_path / "d.sqlite3"
+    argv = ["export", "--db", str(db), "--retention-days", "180", "--out"]
+    assert exchange.main([*argv, str(plain)], clock=lambda: NOW) == 0
+    assert capsys.readouterr().err == ("feedback-exchange: left out the earlier chat messages and excerpt ids of 1 "
+                                       "answers (--with-replay includes them)\n")
+    assert exchange.main([*argv, str(whole), "--with-replay"], clock=lambda: NOW) == 0
+    assert [json.loads(_lines(p)[0])["version"] for p in (plain, whole)] == [1, 2]
+    assert "replay" not in json.loads(_lines(plain)[1]) and SENTINEL.encode() not in plain.read_bytes()
+    assert _import(plain, target) == 0 and _import(whole, target, "--merge") == 0
+    assert _import(plain, target, "--merge") == 0
+    assert read_snapshot(target) == read_snapshot(db) and read_snapshot(db)[0][0]["replay"] == part.model_dump()
+
+
 def _tampered(source, tmp_path):
     out = tmp_path / "good.jsonl"
     assert _export(source, out) == 0
@@ -271,7 +297,7 @@ def _mutate(lines, idx, **changes):
 
 
 @pytest.mark.parametrize("case", [
-    "flipped_byte", "truncated", "no_trailer", "version_2", "schema_2", "dangling_rating",
+    "flipped_byte", "truncated", "no_trailer", "version_3", "schema_2", "dangling_rating",
     "long_comment", "unknown_field", "duplicate_id", "bad_enum", "count_mismatch"])
 def test_tampered_files_are_refused_without_writing_or_echoing_text(source, tmp_path, capsys, case):
     good, lines = _tampered(source, tmp_path)
@@ -282,7 +308,7 @@ def test_tampered_files_are_refused_without_writing_or_echoing_text(source, tmp_
         "flipped_byte": good.read_bytes().replace(b"plain", b"plaiz"),
         "truncated": good.read_bytes()[:-40],
         "no_trailer": b"\n".join(lines[:-1]) + b"\n",
-        "version_2": _rehash(_mutate(lines, 0, version=2)),
+        "version_3": _rehash(_mutate(lines, 0, version=3)),
         "schema_2": _rehash(_mutate(lines, 0, store_schema=2)),
         "dangling_rating": _rehash(_mutate(lines, rating_idx, request_id="0000000000ff")),
         "long_comment": _rehash(_mutate(lines, rating_idx, comment=big)),

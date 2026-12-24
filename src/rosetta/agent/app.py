@@ -174,6 +174,7 @@ from rosetta.agent.not_filed import NOT_FILED_COUNTS
 from rosetta.agent.prompt_frames import observation_markers
 from rosetta.agent.read_list import ReadList
 from rosetta.agent.reading_age import Readings, chat_readings
+from rosetta.agent.replay_part import replay_part
 from rosetta.agent.request_text import BoundedRequestText
 from rosetta.agent.resources import AgentResources
 from rosetta.agent.served_models import (
@@ -1774,6 +1775,8 @@ def _record_feedback(
             script=output.script, citations=list(output.citations),
             supplied=[excerpt.citation for excerpt in output.supplied],
             telemetry=telemetry, finalized_at=time.time(),
+            replay=(replay_part(output, live=live, at_level=facts.level is not None)
+                    if settings.feedback_replay_enabled else None),
         ))
     except Exception as exc:  # noqa: BLE001 — best-effort by contract
         log.warning(json_log(request_id, "feedback_record", error=error_type(exc)))

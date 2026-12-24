@@ -677,6 +677,10 @@ class AnswerCoreOutput:
     # A change request answered with the previous answer's code (docs/agent.md#same-code): the
     # transports say so above the answer (SAME_CODE_LINE). Never parsed or stored as text.
     same_code: bool = False
+    # What the turn was answered from, for its replay part alone (agent/replay_part.py): its input, and
+    # the prompt the kept answer was asked with, None when no model was asked. Never in a response or a log.
+    asked: AnswerCoreInput | None = None
+    prompt: PreparedPrompt | None = None
 
 
 class CoreToken(TypedDict):
@@ -1484,7 +1488,8 @@ async def execute_answer_core_stream(
         if on_answer is not None:
             on_answer()
         yield {"type": "final", "output": _with_notice(
-            _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
+            _with_ledger(replace(_empty_output(search_text, kind, timings, complexity), asked=input_data),
+                         input_data, settings),
             _join_notice(input_data.answer_notice, _join_notice(
                 _not_filed_line(input_data), _lookup_line(input_data, hits, ()))), None,
         )}
@@ -1508,7 +1513,8 @@ async def execute_answer_core_stream(
         if on_answer is not None:
             on_answer()
         yield {"type": "final", "output": _with_notice(
-            _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
+            _with_ledger(replace(_empty_output(search_text, kind, timings, complexity), asked=input_data),
+                         input_data, settings),
             _join_notice(input_data.answer_notice, _join_notice(
                 _not_filed_line(input_data), _lookup_line(input_data, [], ()))), None,
         )}
@@ -1618,6 +1624,7 @@ async def execute_answer_core_stream(
         # The scripts stand as the model wrote them; the section comes after the whole text.
         yield {"type": "token", "delta": f"\n\n{found.section}", "ttft_ms": None}
         output = replace(output, answer=f"{output.answer}\n\n{found.section}".lstrip("\n"), script_check=found)
+    output = replace(output, asked=input_data, prompt=prepared)
     if buffered:
         # Of the prompt that was answered; a stream has already shown its own.
         notice, zos_facts = _answer_notice(input_data, prepared, hits)

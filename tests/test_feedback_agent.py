@@ -19,7 +19,7 @@ from rosetta.agent.read_list import ReadList
 from rosetta.answer_settings import answer_settings_digest
 from rosetta.config import Settings
 from rosetta.feedback.client import FeedbackClient
-from rosetta.feedback.store import REQUEST_ID_RE, AnswerRecord, Rating
+from rosetta.feedback.store import REQUEST_ID_RE, AnswerRecord, Rating, ReplayMessage, ReplayPart
 from rosetta.ingest.build import BuildBinding
 from rosetta.ports import ChatResult, TokenUsage
 from tests.fakes import ServingGateFake
@@ -128,6 +128,7 @@ def test_every_finalized_answer_is_recorded_exactly_once(feedback_client, monkey
     assert telemetry["settings_digest"] == answer_settings_digest(app_mod.settings)
     assert telemetry["corpus_build"] == BUILD_ID
     assert "model_id" not in telemetry  # no models file: the record is as before
+    assert "replay" not in record.sent()  # FEEDBACK_REPLAY_ENABLED is off: so is what is sent
     if endpoint == "answer":
         assert record.request_id == response.json()["request_id"]
     if endpoint == "answer_stream":
@@ -314,6 +315,8 @@ def test_enabled_feedback_requires_its_endpoint_and_token():
         Settings(_env_file=None, feedback_enabled=True, feedback_url="http://feedback.internal")
     with pytest.raises(ValueError, match="FEEDBACK_LIVE_AND_FAILED_ENABLED=true needs FEEDBACK_ENABLED=true"):
         Settings(_env_file=None, feedback_live_and_failed_enabled=True)
+    with pytest.raises(ValueError, match="FEEDBACK_REPLAY_ENABLED=true needs FEEDBACK_ENABLED=true"):
+        Settings(_env_file=None, feedback_replay_enabled=True)
 
 
 def _settings(**overrides):
@@ -367,7 +370,8 @@ async def test_every_text_is_screened_for_passwords_before_it_leaves(monkeypatch
 
     record = AnswerRecord(request_id=RID, endpoint="chat", query=_PASTED, answer=_PASTED, script=_PASTED,
                           citations=[_CITE], telemetry={"n": 1, "reads": json.dumps(
-                              [{"source": "gitlab", "target": "file=password=Zq7xSECRET5"}, {"target": None}])})
+                              [{"source": "gitlab", "target": "file=password=Zq7xSECRET5"}, {"target": None}])},
+                          replay=ReplayPart(history=[ReplayMessage(role="user", content=_PASTED)], summary=_PASTED))
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
         client = FeedbackClient(_settings(), client=http)
         client.start()
@@ -378,11 +382,16 @@ async def test_every_text_is_screened_for_passwords_before_it_leaves(monkeypatch
                 await asyncio.wait_for(client._queue.join(), 10)
         else:
             client.submit(record.model_copy(update={"answer": too_much}))
-        client.submit(record.model_copy(update={"script": "//STEP1 EXEC PGM=IEFBR14\n" * 4000}))
+        # A part of a chat that cannot be screened is left out alone.
+        client.submit(record.model_copy(update={
+            "script": "//STEP1 EXEC PGM=IEFBR14\n" * 4000,
+            "replay": ReplayPart(history=[ReplayMessage(role="user", content="pwd." * 16_000)])}))
         client.submit(record)
         await asyncio.wait_for(client._queue.join(), 20)
         assert outcomes == ["failed", "recorded", "recorded"]
         assert sent[0]["script"] == "//STEP1 EXEC PGM=IEFBR14\n" * 4000
+        assert sent[0]["replay"] == ReplayPart(not_kept="not_screened").model_dump()
+        assert sent[1]["replay"]["summary"] == sent[1]["replay"]["history"][0]["content"] == sent[1]["query"]
         assert await client.rate(Rating(request_id=RID, rating="bad", comment=_PASTED)) == "ok"
         assert "SECRET" not in json.dumps(sent)
         assert [read["target"] is None for read in json.loads(sent[1]["telemetry"]["reads"])] == [False, True]

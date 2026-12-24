@@ -44,6 +44,9 @@
   `FEEDBACK_LIVE_AND_FAILED_ENABLED` the store also holds answers of turns
   that read z/OS, Splunk or GitLab, answers in chats that hold such a reading, and turns
   that ended in an error. See "Live and failed turns" below.)*
+  *(Amendment, proposed 2026-12-24, awaiting the maintainer's decision; off by default: with
+  `FEEDBACK_REPLAY_ENABLED` a record also holds the chat its answer was made from. See "Replay of
+  rated answers" at the end.)*
 - **Consequences / rules:**
   - No observability backend choice (the SigNoz/ClickHouse or OpenObserve
     qualification) may ingest question, answer, excerpt or
@@ -188,3 +191,42 @@
     and failed turns as kept only while they are, and it goes when the store is switched off.
 
   Records stored before are not screened; they expire with the window.
+- **Amendment (proposed 2026-12-24; off by default): replay of rated answers.**
+  - *Status:* proposed; the maintainer decides. Built, and switched off as shipped.
+  - *Why:* a bad rating says that an answer was wrong, not whether a later build does better. To ask
+    the question again fairly, one needs what the model was given then.
+  - *What is stored.* With `FEEDBACK_REPLAY_ENABLED` (default off, needs `FEEDBACK_ENABLED`) each answer
+    record gains one part, `replay`, with exactly these fields:
+
+    | Field | Holds |
+    |---|---|
+    | `history` | the earlier messages of the chat as they stood in the prompt (role, text), after compaction |
+    | `summary` | the summary of the chat before them, when the prompt held one |
+    | `excerpts` | for each supplied excerpt: chunk id, SHA-256 of the chunk's text, first and last character used; never its text |
+    | `product`, `version`, `reasoning_effort`, `temperature`, `research_mode`, `tool_research` | what the request asked for |
+    | `prompt_sha256` | the digest of the instructions to the model |
+    | `not_kept` | why the part holds none of the above: `live_source`, `image`, `splunk_context`, `too_long` or `not_screened` |
+
+    The model, the answer level, the release and the corpus build were already in the record.
+  - *Bound:* at most 64,000 characters of chat and 1,000 excerpts. A part that would hold more keeps
+    only `too_long`; nothing is cut.
+  - *Live sources:* a turn that used z/OS, Splunk or GitLab, or whose chat holds such a reading, keeps only
+    `live_source`, also when live turns are recorded. A failed turn has no part.
+  - *The rules of the question and the answer hold for the part:* temporary and unstated chats are not
+    recorded; its texts pass the password screens, and one that cannot be screened keeps only
+    `not_screened`; the purge removes it with its answer. A message can so stay longer than its own
+    record: until the window of the last answer in whose chat it stood has passed.
+  - *Readers:* those of the record, the project team, by commands in the store's pod. The model provider
+    of the running build sees the chat again when a case is asked again.
+  - *Export:* an export leaves the parts out unless its operator asks for them, and says how many. One that
+    holds them never goes to the coding agents' machine.
+  - *Asking again:* an operator command reads the cases from the store and answers them in the agent's pod,
+    from the excerpts of then and with a search of its own. It records nothing and reads no live
+    source. Its report holds no text. The old and new answers are shown only on the operator's
+    terminal or in a new private file outside any git work tree, which the operator deletes. A person
+    judges; no model does, and no case enters an evaluation set.
+  - *Users are told* by one more sentence of the notice in Open WebUI while the key is on.
+  - *Store and going back:* the parts lie in a table of their own, made with the first part. The store's
+    schema number stays 1, so the release before opens the store, leaves the table alone, and its
+    purge removes a part with its answer. An export with parts has format version 2, which that
+    release refuses.

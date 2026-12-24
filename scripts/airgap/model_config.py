@@ -337,8 +337,8 @@ def network_policy(values: Mapping[str, str]) -> tuple[bool, list[str]]:
 # bearer token; size and retention are the operator's data decisions.
 FEEDBACK_DEFAULT_STORAGE_SIZE = "10Gi"
 FEEDBACK_DEFAULT_RETENTION_DAYS = 180  # ADR-0005; Settings bounds 1..3650
-# A site tunable (tunables.py) of the agent, which starts only with the store on.
-LIVE_AND_FAILED_KEY = "FEEDBACK_LIVE_AND_FAILED_ENABLED"
+# Site tunables (tunables.py) of the agent, which starts with one only with the store on.
+STORE_ADDITIONS = ("FEEDBACK_LIVE_AND_FAILED_ENABLED", "FEEDBACK_REPLAY_ENABLED")
 _DNS_SUBDOMAIN = re.compile(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
 _QUANTITY = re.compile(r"[1-9][0-9]*(?:Mi|Gi|Ti)")
 
@@ -361,9 +361,10 @@ def feedback_config(values: Mapping[str, str]) -> dict[str, object] | None:
             raise ValueError("FEEDBACK_RETENTION_DAYS must be an integer from 1 to 3650")
         days = int(raw_days)
     if not enabled:
-        raw = values.get(LIVE_AND_FAILED_KEY, "")
-        if raw and tunables.BY_NAME[LIVE_AND_FAILED_KEY].parse(raw):
-            raise ValueError(f"{LIVE_AND_FAILED_KEY}=true needs FEEDBACK_ENABLED=true")
+        for key in STORE_ADDITIONS:
+            raw = values.get(key, "")
+            if raw and tunables.BY_NAME[key].parse(raw):
+                raise ValueError(f"{key}=true needs FEEDBACK_ENABLED=true")
         return None
     if not secret:
         raise ValueError("FEEDBACK_SECRET is required when FEEDBACK_ENABLED=true "
