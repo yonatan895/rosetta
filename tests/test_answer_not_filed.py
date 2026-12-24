@@ -26,7 +26,7 @@ from tests.test_answer_core import CoreFakeLLM, _deps, _entry, _settings
 
 _TEXTS = [
     "ZZQ701I Explanation: original text", "ZZQ702I Explanation: original text",
-    "ZZQ703E Explanation: original text, see ZZQ001I through ZZQ999I",
+    "ZZQ703E Explanation: original text",
     "The members ZZQ4xxI belong to the synthetic writer.",
     "Messages ZZQ650I - ZZQ659I are issued by the synthetic reader.",
     "New in this edition:\n- ZZQ720I\n- ZZQ729I",
@@ -35,8 +35,12 @@ _TEXTS = [
     "The user abend 4091 ends the synthetic job.", "Offset B62 holds the synthetic flag.",
     "See SA99\N{EN DASH}1234 for the original text.",
     "QZQx311I Explanation: the prefix letter varies", "QZW31nI, QZR3nx2t and QZTxxxI are synthetic forms",
-    "QZVANN4I and QZUX311I are capital forms", "The field qzyxxxx and the word aaaaaaa are no messages",
+    "QZVANN4I and QZUX311I are capital forms", "The field qzy12xx and the word aaaaaaa are no messages",
+    "QYA100E to QYA503E are the identifiers of the first server", "All messages: QYB001I - QYB999I",
+    "QYC Synthetic reader\n2300-2599\n8411, 8412", "QYD: in the range 100-1FF",
+    "Messages QYE1052 through 1078I are new", "Added:\n- QYF120I\n- QYF480I",
     "The user abend 5nn9 ends it.", "קוד סיום 77A ends the synthetic job.",
+    "Volumes 1 - 4, SA95-1372 - SA95-1375; Primer, SA94-6247 through 6254",
     "The manual SA97-xxxx and the manual SA9n-4321 are synthetic.",
 ]
 _MESSAGE, _CODE, _BOOK = "message_id", "system_code", "doc_number"
@@ -74,12 +78,23 @@ async def _index() -> AsyncQdrantClient:
     (NamedIdentifier(_MESSAGE, "QZQC312I", cued=True), "absent"),
     (NamedIdentifier(_MESSAGE, "QZW317I", cued=True), "filed"),
     (NamedIdentifier(_MESSAGE, "QZR3452E", cued=True), "filed"),
-    (NamedIdentifier(_MESSAGE, "QZT123I", cued=True), "filed"),
+    (NamedIdentifier(_MESSAGE, "QZT123I", cued=True), "absent"),
+    (NamedIdentifier(_MESSAGE, "QYA464I", cued=True), "filed"),
+    (NamedIdentifier(_MESSAGE, "QYA504I", cued=True), "absent"),
+    (NamedIdentifier(_MESSAGE, "QYB655I", cued=True), "filed"),
+    (NamedIdentifier(_MESSAGE, "QYC2457I", cued=True), "filed"),
+    (NamedIdentifier(_MESSAGE, "QYC8412E", cued=True), "filed"),
+    (NamedIdentifier(_MESSAGE, "QYD180I", cued=True), "filed"),
+    (NamedIdentifier(_MESSAGE, "QYE1060E", cued=True), "filed"),
+    (NamedIdentifier(_MESSAGE, "QYF300I", cued=True), "absent"),
     (NamedIdentifier(_MESSAGE, "QZVA124I", cued=True), "filed"),
     (NamedIdentifier(_MESSAGE, "QZUC311I", cued=True), "filed"),
     (NamedIdentifier(_MESSAGE, "QZY1234I", cued=True), "absent"),
     (NamedIdentifier(_CODE, "U5129", cued=True), "filed"),
     (NamedIdentifier(_CODE, "77A", cued=True), "filed"),
+    (NamedIdentifier(_BOOK, "SA95-1374", cued=True), "filed"),
+    (NamedIdentifier(_BOOK, "SA95-1376", cued=True), "absent"),
+    (NamedIdentifier(_BOOK, "SA94-6250", cued=True), "filed"),
     (NamedIdentifier(_BOOK, "SA97-4321", cued=True), "filed"),
     (NamedIdentifier(_BOOK, "SA98-4321", cued=True), "filed"),
     (NamedIdentifier(_CODE, "0C4", cued=True), "filed"),
@@ -92,8 +107,10 @@ async def _index() -> AsyncQdrantClient:
 ], ids=["gap-between-filed", "payload-only", "leading-zero", "other-severity", "family", "range",
         "a-list-is-no-range", "written-apart", "unknown-prefix", "called-a-message",
         "prefix-letter-varies", "prefix-form-of-another-number", "digit-varies", "digits-and-type-vary",
-        "all-but-the-prefix-varies", "capital-n", "capital-x", "small-first-letter-is-no-form", "code-digit-varies",
-        "hebrew-code-word", "book-number-varies", "book-series-varies", "with-its-S",
+        "a-form-without-a-digit", "range-with-odd-ends", "past-its-end", "whole-volume",
+        "prefix-in-another-cell", "in-a-list-beside-the-prefix", "hex-range", "second-end-bare", "list-of-new-ones",
+        "capital-n", "capital-x", "small-first-letter-is-no-form", "code-digit-varies",
+        "hebrew-code-word", "book-range", "past-a-book-range", "book-range-with-a-bare-end", "book-number-varies", "book-series-varies", "with-its-S",
         "x37", "bare-user-code", "same-digits-no-code", "other-edition", "named-in-text", "no-book"])
 def test_absent_means_no_spelling_in_the_whole_index(name, verdict):
     async def ask():
@@ -173,7 +190,8 @@ _LINE = "Not in the indexed manuals: ZZQ711I."
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("question", ["What does message ZZQ711I mean?", "מה המשמעות של ההודעה ZZQ711I?", "zzq711i"])
+@pytest.mark.parametrize("question", ["What does message ZZQ711I mean?", "מה המשמעות של ההודעה ZZQ711I?", "zzq711i",
+                                      "Message ZZQ711I: how do I fix?"])
 async def test_a_question_about_an_absent_identifier_gets_a_refusal_and_titles(question):
     output, prompt, _ = await _turn(question, _Index("ZZQ711I"))
     assert prompt.startswith(_LINE) and "Say nothing else about what it means" in prompt and "Decline." in prompt
@@ -194,7 +212,10 @@ async def test_a_question_about_an_absent_identifier_gets_a_refusal_and_titles(q
         body="/* ZZQ711I: SYNTHETIC FILE EMPTY */", byte_count=35)}),
     ("ZZQ711I USER CODE 4\nWhat does it mean?", {}),
     ("zzq711i: user code 4. What does it mean?", {}),
-], ids=["also-a-filed-one", "also-something-general", "telemetry", "a-live-read", "pasted-text", "said-after-a-colon"])
+    ("zzq711i is about an abend. What does zzq711i mean?", {}),
+    ("What does ZZQ711I mean, we got it with code 4", {}),
+], ids=["also-a-filed-one", "also-something-general", "telemetry", "a-live-read", "pasted-text", "said-after-a-colon",
+        "said-in-its-own-sentence", "said-in-the-question"])
 async def test_every_other_question_keeps_its_excerpts_and_what_the_turn_says_of_the_identifier(question, fields):
     output, prompt, _ = await _turn(question, _Index("ZZQ711I"), **fields)
     assert prompt.startswith(_LINE) and "Decline." not in prompt

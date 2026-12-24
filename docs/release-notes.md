@@ -3938,7 +3938,7 @@ Nothing is removed from the extension surface.
   model is told not to explain it beyond what the question, a pasted text or a live read says. A question about nothing else gets
   page titles instead of excerpts.
 - It says nothing when a lookup failed or was late, when the word may be something else, such as a job or a volume, or when a
-  manual prints a form that could stand for it (`IEFxxxI`). In a broad library the line is therefore rare.
+  manual prints a range that holds the identifier or a form that could stand for it (`IEA49xx`). Completion codes seldom get a line.
 - To try it: set the key, validate and deploy, and ask about a message with a number that does not exist
   ([steps](deploy.md#not-filed)). No new ingest is needed.
 - To see it: `not_filed` in the response and the answer log line, and the outcomes `not_filed` and `not_filed_lookup_failed` in the

@@ -3195,10 +3195,11 @@ those proved absent:
   `, +N more`). It stands after a live-read notice or ledger. `client_history` drops it from assistant messages.
 - **The excerpts** give way to the titles of the 5 nearest pages only when the whole question is about absent
   identifiers: every one it names is absent, and what is left are words that ask ("what does message … mean"). Only then is
-  the model asked to decline. A turn with evidence of its own is never such a question: a live read, a forwarded record, an
-  image, text in capitals as a system writes it, or anything after `IEF999X:` or `IEF999X -`.
+  the model asked to decline. The words that may be left are a short closed list (`not_filed._ASKS`, `_PLAIN`, `_LABELS`): any other
+  word, a number included, may state something about the identifier, and the excerpts stay. So they do beside a live read, a
+  forwarded record or an image.
 
-Nothing is said of an identifier that is filed in any spelling or that a form with variable characters may stand for, whose lookup failed, was cut at its limit or passed 2 s, or
+Nothing is said of an identifier that is filed in any spelling, that a printed range holds, that a form such as `IEA49xx` may stand for, whose lookup failed, was cut at its limit or passed 2 s, or
 that may be something else: a job, volume or member name, part of a data set name or path, `KEY=value`, a hex dump
 line, a return or reason code. An unmarked word ("IEF999X" without "message") counts only when the index holds three other
 messages of its prefix, so an application's own messages are not claimed absent.
@@ -3214,9 +3215,9 @@ messages of its prefix, so an application's own messages are not claimed absent.
 | No hits at all | the line, then the fixed no-hits text; no model call, as before |
 | Lookup failed or late | nothing is said; `not_filed_failed` is 1; the turn goes on |
 
-**What it cannot see.** An identifier that the index mentions but does not explain counts as filed. Many manuals print
-the form of their messages (`IEFxxxI`); then no message of that prefix is claimed absent, so in a broad library the line is
-rare. A completion code is almost never claimed absent, because broad libraries print such forms and ranges of them.
+**What it cannot see.** An identifier that the index mentions but does not explain counts as filed, and so does a number that
+stands alone in a passage which names the prefix. A completion code is almost never claimed absent, because broad libraries
+print forms and ranges of them. The ranges it can miss are in [the proof](retrieval.md#is-it-filed).
 
 **Access.** The lookup reads the whole index and the line speaks of all of it. A later filter by who may read a document must
 cover this lookup too: titles, and "filed" itself, would otherwise tell a reader about pages they may not see.

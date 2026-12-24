@@ -19,7 +19,6 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from rosetta.agent import chat_topic
 from rosetta.agent.answer import DECLINE_PREFIX
 from rosetta.agent.core_ports import FiledReader
 from rosetta.agent.user_message import is_hex_line
@@ -94,20 +93,19 @@ _BOOK_BESIDE = _words(
 # Passed over on the way to the word that says it: "message id IEF999I", "meaning of IEF999I".
 _BETWEEN = _words("id ids identifier number no code the a an of is called named מספר של עם את")
 _MEANING_BEFORE = _words("meaning explain משמעות המשמעות הסבר")
-# Beside the identifier these leave the question wholly about it (with chat_topic's request words).
-_ASKING_WORDS = _MESSAGE_BEFORE | _MESSAGE_AFTER | _BOOK_BESIDE | _MEANING_BEFORE | _words(
-    "code codes abend abends abended completion user wait state id identifier number manual title say says cover "
-    "covers about respond response action operator programmer issued issue received receive see seen seeing "
-    "got getting appear appears appeared fix resolve solve handle correct look find describe documented "
-    "documentation manuals mainframe z/os zos mvs ibm "
-    "קוד אבנד מצב מספר לטפל לתקן לפתור קיבלתי קיבלנו מקבל מקבלים מופיע מופיעה הופיע הופיעה פעולה תגובה "
-    "כתוב מדבר מדברת עוסק עוסקת תיעוד כותרת נושא"
-)
-
-# Capitals that are not the text of a pasted message; the second group only beside a completion code.
-_CAPITALS = re.compile(r"(?<!\w)[A-Z]{2,}(?!\w)")
-_NO_MESSAGE_TEXT = frozenset({"MSG", "MESSAGE", "ID", "MVS", "ZOS", "OS", "IBM"})
-_CODE_CAPITALS = frozenset({"ABEND", "ABENDS", "SYSTEM", "USER", "COMPLETION", "CODE", "WAIT", "STATE"})
+# The only words a question wholly about an identifier may hold beside it. Any other word, a number
+# included, may state something about it: then the model is not asked to decline.
+_LABELS = _BOOK_BESIDE | _words(
+    "message messages msg msgs msgid id identifier code codes abend abends completion number "
+    "הודעה הודעת הודעות ההודעה קוד אבנד מספר")
+_CODE_LABELS = _words("system user סיום מערכת משתמש")
+_ASKS = _words(
+    "what what's whats how why explain describe meaning summarize "
+    "מה מהי מהו למה מדוע איך כיצד הסבר הסבירו תסביר להסביר משמעות המשמעות סכם")
+_PLAIN = _words(
+    "does do did is are mean means say says about of the a an in on for to me i we you can could should please "
+    "tell and or cause causes respond response handle fix resolve look up find manual manuals mvs ibm zos z os "
+    "של את על עם אומר אומרת אומרים אפשר בבקשה לי אני לעשות עושים לטפל מטפלים לתקן פותרים")
 
 _WORD_BEFORE = re.compile(r"([^\W_]+(?:'[^\W_]+)?)[\s\"':#(\[]*\Z")
 _WORD_AFTER = re.compile(r"[\s\"')\]:,]*([^\W_]+)")
@@ -194,15 +192,15 @@ def named_identifiers(text: str) -> tuple[list[NamedIdentifier], str]:
     return list(names.values()), "\n".join(rest)
 
 
-def _says_something(message: str, rest: str, names: Sequence[NamedIdentifier]) -> bool:
-    """Whether the message itself may state something about its identifiers: text in capitals, as a
-    system writes it, or anything after "IEF999I:" or "IEF999I -". Then no decline is asked for."""
-    allowed = _NO_MESSAGE_TEXT
-    if all(name.family == "system_code" for name in names):
-        allowed |= _CODE_CAPITALS
-    upper = message.translate(_ASCII_UPPER)
-    return bool(set(_CAPITALS.findall(rest)) - allowed) or any(
-        re.search(re.escape(name.value) + r"\s*(?::|=|\s-|\N{EN DASH})\s*\w", upper) for name in names)
+def _only_asks(rest: str, names: Sequence[NamedIdentifier]) -> bool:
+    """Whether what a message holds beside its identifiers is a plain question and states nothing:
+    each sentence is labels ("message IEF999X"), or plain words around one that asks."""
+    labels = _LABELS | _CODE_LABELS if all(name.family == "system_code" for name in names) else _LABELS
+    for sentence in re.split(r"[.!?:;\n]+", rest):
+        words = {word.casefold() for word in re.findall(r"[^\W_]+(?:'[^\W_]+)?", sentence)}
+        if not words <= (labels | _ASKS | _PLAIN if words & _ASKS else labels):
+            return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -266,8 +264,7 @@ async def look_up(
         log.warning("not-filed lookup failed (%s)", error_type(exc))
         return NotFiled(len(asked), failed=True)
     absent = tuple(_shown(n) for n, verdict in zip(asked, verdicts, strict=True) if verdict == "absent")
-    alone = (len(absent) == len(names) and not anchor and not _says_something(message, rest, own)
-             and not chat_topic.subject_words(rest, _ASKING_WORDS))
+    alone = len(absent) == len(names) and not anchor and _only_asks(rest, own)
     return NotFiled(len(asked), absent, alone=alone)
 
 

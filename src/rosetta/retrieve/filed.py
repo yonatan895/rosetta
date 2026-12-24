@@ -3,8 +3,8 @@
 
 The answer is about the whole collection, never a product or version, and errs one way: "absent"
 only when no stored payload and no indexed word carries the identifier in any spelling known here,
-no text states a range that covers it or prints a form with variable characters that could stand for
-it, and no read was cut at its limit. The word index
+no text states a range or list of numbers that holds it or prints a form with a fixed digit that could
+stand for it, and no read was cut at its limit. The word index
 proves it: the bm25 leg holds every word of every chunk, and a sparse search returns exactly the
 points that share a word with it. Anything else is "filed" or "unknown", which claim nothing.
 """
@@ -32,7 +32,6 @@ READ_LIMIT = 128
 NEIGHBOURS = 3
 _READ_FIELDS = ["doc_id", "title", "heading_path", "text", "message_ids"]
 _WIDEST_NUMBER = 5
-_USER_CODES = 4096
 _SUFFIXES = ("", *ascii_uppercase)
 _SEVERITIES = ("", "I", "E", "W", "A", "D", "S")
 _MESSAGE = re.compile(r"([A-Z]+)(\d+)([A-Z]?)")
@@ -42,14 +41,19 @@ _THROUGH = rf"(?:[ \t]*[{_DASH}]\s*|\s+(?:to|through|thru)\s+)"
 # What a text that holds a bare number says when the number is a completion code.
 _OF_CODES = re.compile(
     r"abend|(?:completion|system|user)\s+codes?|אבנד|קודי?\s+(?:ה?סיום|ה?מערכת|ה?משתמש)", re.IGNORECASE)
-# The letters manuals print for a character that varies, where any letter would find other identifiers.
+# The letters manuals print for a character that varies: the usual ones, and two side by side.
 _MARKS = "xnyzstcm"
-_SECOND_MARKS = "xny"
+_MARK_PAIRS = (("x", "n"), ("x", "y"), ("x", "s"), ("n", "x"), ("n", "s"), ("s", "n"), ("m", "n"), ("m", "s"))
+_FORM_ENDS = ("", "i", "e", "w", "a", "d", "s", "x", "n", "t", "y", "c", "l", "m")
 _CAPITAL_MARK = re.compile("X|NN|YY")
 # A form of a message or a manual's number: its first letter never varies and is a capital.
 _LED_BY_A_CAPITAL = r"(?<!\w)[A-Z]\w+"
-# Points that hold a manual's form letters. More than this many and its number cannot be decided.
+# Points that hold a manual's form letters or a message's prefix. More than this many: not decided.
 BESIDE_LIMIT = 5000
+# A range is found by its ends: every number this near, and the round ones of the whole width.
+_RANGE_REACH = 1000
+# A range of manuals names the volumes of one title.
+_BOOK_RANGE_REACH = 30
 
 
 @dataclass(frozen=True)
@@ -64,41 +68,46 @@ class NamedIdentifier:
 
 
 @dataclass(frozen=True)
+class _Read:
+    """Texts to read before a name is called absent: those with one of `words`, and with one of `beside`
+    when it is given. `documents` says whether a text documents the name."""
+
+    words: Sequence[str]
+    documents: Callable[[str], bool]
+    beside: Sequence[str] = ()
+
+
+@dataclass(frozen=True)
 class _Spelling:
-    """What to look for: payload values, words that are the identifier, words whose text has to be
-    read (`covers` decides), and words that show its family exists (`known` decides)."""
+    """What to look for: payload values, words that are the identifier, words that show its family
+    exists (`known` decides), and the texts to read last."""
 
     field: str
     values: list[str]
     words: list[str]
-    read: list[str]
-    covers: Callable[[str], bool]
     near: list[str]
     known: Callable[[Sequence[models.ScoredPoint]], bool]
-    # Words with variable characters that could stand for it, whether a text prints one (`stands`), and
-    # words one of which the same text must hold too.
-    forms: Sequence[str]
-    stands: Callable[[str], bool]
-    beside: Sequence[str] = ()
+    reads: list[_Read]
 
 
-def _variable(body: str, fixed: int, letters: int, ends: Iterable[str] = ("",)) -> set[str]:
-    """`body` in lower case with one or two runs of characters printed as a variable letter: IOAx711I,
-    IEFxxxI, IEA49nnI, ZZQxnnnI. The first `fixed` characters never vary. One run takes any letter
-    outside the first `letters` characters and a usual one there; so do two runs."""
-    body, places, found = body.lower(), range(fixed, len(body) + 1), set[str]()
-    closing = list(dict.fromkeys(end.lower() for end in ends))
-    few = [end for end in closing if end in ("", *"ieawds", *"xnty")] or closing
-    runs = list(combinations(places, 2))
+def _variable(body: str, fixed: int, letters: int, end: str | None = None) -> set[str]:
+    """`body` in lower case with characters printed as a variable letter: one run of them (IOAx711I,
+    IEA49nnI), or two (IGC0xnnn, IOAx03nE). The first `fixed` characters never vary, and the first
+    `letters` only with a usual letter. `end`: its type letter, which may be any; None: it has none.
+    At least one digit stays: a form without one names a whole prefix and documents no message."""
+    body, found = body.lower(), set[str]()
+    ends = ("",) if end is None else tuple(dict.fromkeys((*_FORM_ENDS, end.lower())))
+    few = ("",) if end is None else tuple(dict.fromkeys(("", "i", end.lower())))
+    runs = list(combinations(range(fixed, len(body) + 1), 2))
     for low, high in runs:
-        for mark in _MARKS if low < letters else ascii_lowercase:
-            head = body[:low] + mark * (high - low) + body[high:]
-            found.update(head + end for end in closing)
-            for start, stop in runs:
-                if start >= high and mark in _MARKS:
-                    found.update(head[:start] + other * (stop - start) + head[stop:] + end
-                                 for other in _SECOND_MARKS if start > high or other != mark for end in few)
-    return found
+        for mark in ascii_lowercase if low >= letters else _MARKS:
+            found.update(body[:low] + mark * (high - low) + body[high:] + last
+                         for last in (ends if mark in _MARKS else few))
+        for start, stop in runs:
+            for first, second in _MARK_PAIRS if start == high else _MARK_PAIRS[:2] if start > high else ():
+                form = body[:low] + first * (high - low) + body[high:start] + second * (stop - start) + body[stop:]
+                found.update(form + last for last in ends)
+    return {form for form in found if any(char.isdigit() for char in form)}
 
 
 def _printed(forms: set[str], word: str = r"\w+") -> Callable[[str], bool]:
@@ -119,29 +128,52 @@ def _wild(prefix: str, digits: str, endings: Iterable[str]) -> list[str]:
             for n in range(1, len(digits)) for mark in "xn" for end in ends]
 
 
-def _in_range(prefix: str, number: int, of: int, base: int = 10) -> Callable[[str], bool]:
-    """Whether a text states a range that covers the number. One over nine tenths of all `of` numbers
-    there can be names a whole volume or family, not its members, and covers nothing."""
+def _in_range(kind: str, number: int, base: int) -> Callable[[str], bool]:
+    """Whether a text states a range of completion codes that holds the number."""
     digit = r"\d" if base == 10 else "[0-9A-F]"
-    one = rf"{prefix}({digit}{{2,{_WIDEST_NUMBER}}})[A-Z]?"
-    stated = re.compile(
-        rf"(?<!\w){one}{_THROUGH}(?:{prefix})?({digit}{{2,{_WIDEST_NUMBER}}})[A-Z]?(?!\w)", re.IGNORECASE)
-
-    def covers(text: str) -> bool:
-        ranges = ((int(match[1], base), int(match[2], base)) for match in stated.finditer(text))
-        return any(low <= number <= high and high - low < 0.9 * of for low, high in ranges)
-
-    return covers
+    end = rf"{kind}?({digit}{{2,{_WIDEST_NUMBER}}})"
+    stated = re.compile(rf"(?<!\w){end}{_THROUGH}{end}(?!\w)", re.IGNORECASE)
+    return lambda text: any(int(low, base) <= number <= int(high, base) for low, high in stated.findall(text))
 
 
-def _block_ends(number: int, width: int) -> list[int]:
-    """The numbers a printed range that covers this one begins or ends with, when it is a round one."""
-    ends: set[int] = set()
-    for power in range(1, width):
-        block = 10 ** power
-        low = number - number % block
-        ends |= {low, low + 1, low + block - 1}
-    return sorted(ends)
+def _in_numbers(prefix: str, numbers: Iterable[str]) -> Callable[[str], bool]:
+    """Whether a text that names the prefix prints the number, bare or in a range: "EEQX100E to EEQX503E",
+    "IST1052 - 1056I", or "IKJ" in one cell and "52300-52599" or "100-1FF" in another. An end without the
+    prefix has the number's own width."""
+    named = re.compile(rf"(?<!\w){prefix}(?![A-Za-z_])")
+    before, after = r"(?<![\w-])(?<!\d[.,])", r"(?![\w-]|[.,]\d)"
+    end = rf"(\$?{prefix})?(\d{{2,{_WIDEST_NUMBER}}})[A-Z]?"
+    stated = re.compile(f"{before}{end}{_THROUGH}{end}{after}")
+    alone = [(digits, re.compile(f"{before}{digits}[A-Z]?{after}"),
+              re.compile(rf"{before}(\d[0-9A-F]{{{len(digits) - 1}}}){_THROUGH}([0-9A-F]{{{len(digits)}}}){after}"))
+             for digits in numbers]
+
+    def documents(text: str) -> bool:
+        if named.search(text) is None:
+            return False
+        for first, low, second, high in stated.findall(text):
+            if any(int(low) <= int(digits) <= int(high) and (first or second or len(low) == len(high) == len(digits))
+                   for digits, _, _ in alone):
+                return True
+        return any(
+            bare.search(text) is not None or any(low <= digits <= high for low, high in hexadecimal.findall(text))
+            for digits, bare, hexadecimal in alone)
+
+    return documents
+
+
+def _range_ends(prefix: str, digits: str, suffix: str) -> tuple[list[str], list[str]]:
+    """The words of a range that holds the number: its low end or the prefix alone, and its high end."""
+    number, width = int(digits), len(digits)
+    unit = max(100, 10 ** (width - 2))
+    ends = {n: tuple(dict.fromkeys((*_SEVERITIES, suffix)))
+            for n in range(max(0, number - _RANGE_REACH), min(10 ** width, number + _RANGE_REACH + 1))}
+    ends |= {n: _SUFFIXES for start in range(0, 10 ** width, unit) for n in (start, start + 1, start + unit - 1)}
+    low = [f"{prefix}{str(n).zfill(width)}{end}" for n, letters in ends.items() if n <= number for end in letters]
+    high = [f"{lead}{str(n).zfill(width)}{end}" for n, letters in ends.items() if n >= number
+            for lead, few in ((prefix, letters), ("", dict.fromkeys(("", "I", suffix)))) for end in few]
+    step = 16 ** (width - 2)
+    return [prefix, *low], [*high, *(f"{n:0{width}x}" for n in range(step - 1, 16 ** width, step))]
 
 
 def _message(value: str) -> _Spelling:
@@ -156,8 +188,9 @@ def _message(value: str) -> _Spelling:
     parted = [f"{n}{suffix}" for n in widths] if suffix else []
     hundred = number - number % 100
     # As written, and without the zeros a console adds.
-    forms = set[str]().union(*(
-        _variable(prefix + n, 1, len(prefix), _SUFFIXES) for n in {digits, bare.zfill(min(3, width))}))
+    written = sorted({digits, bare.zfill(min(3, width))})
+    forms = set[str]().union(*(_variable(prefix + n, 1, len(prefix), suffix) for n in written))
+    ranges = [_range_ends(prefix, n, suffix) for n in written]
 
     def known(points: Sequence[models.ScoredPoint]) -> bool:
         stored = {i for p in points for i in (p.payload or {}).get("message_ids") or ()}
@@ -165,13 +198,12 @@ def _message(value: str) -> _Spelling:
 
     return _Spelling(
         field="message_ids", values=ids,
-        words=[*ids, *parted, *_wild(prefix, digits, dict.fromkeys(("", "I", suffix)))],
-        read=[f"{prefix}{str(n).zfill(width)}{end}" for n in _block_ends(number, width)
-              for end in dict.fromkeys((*_SEVERITIES, suffix))],
-        covers=_in_range(prefix, number, 10 ** width),
+        words=[*ids, *parted],
         near=[f"{prefix}{str(n).zfill(width)}{end}" for n in range(hundred, hundred + 100)
               for end in dict.fromkeys((*_SEVERITIES[:5], suffix))],
-        known=known, forms=sorted(forms), stands=_printed(forms, _LED_BY_A_CAPITAL),
+        known=known,
+        reads=[_Read(sorted(forms), _printed(forms, _LED_BY_A_CAPITAL)),
+               *(_Read(high, _in_numbers(prefix, written), low) for low, high in ranges)],
     )
 
 
@@ -184,8 +216,9 @@ def _code(value: str) -> _Spelling:
     number, width = int(code, base), len(code)
     ends = [code[:-1] + end for end in ("0", "1", "9" if base == 10 else "F")]
     if kind == "U":
-        ends += [str(n).zfill(width) for n in _block_ends(number, width)]
-    ranged = _in_range(f"{kind}?", number, _USER_CODES if kind == "U" else base ** width, base)
+        ends += [str(n).zfill(width) for block in (10, 100, 1000) for low in (number - number % block,)
+                 for n in (low, low + 1, low + block - 1)]
+    ranged = _in_range(kind, number, base)
     # A bare number or family is everywhere: it counts in a text that speaks of codes.
     bare = re.compile(rf"(?<!\w)(?:0*{plain}|{'|'.join(families)})(?!\w)", re.IGNORECASE)
 
@@ -202,10 +235,11 @@ def _code(value: str) -> _Spelling:
     return _Spelling(
         field="system_codes", values=[value],
         words=[f"{kind}{form}" for form in (code, plain, *families)],
-        read=list(dict.fromkeys([
-            code, plain, *families, *(f"{lead}{end}" for end in ends for lead in ("", kind))])),
-        covers=covers, near=[], known=lambda _points: False,
-        forms=sorted({*alone, *(f"{kind.lower()}{form}" for form in alone)}), stands=stands,
+        near=[], known=lambda _points: False,
+        reads=[
+            _Read(list(dict.fromkeys([
+                code, plain, *families, *(f"{lead}{end}" for end in ends for lead in ("", kind))])), covers),
+            _Read(sorted({*alone, *(f"{kind.lower()}{form}" for form in alone)}), stands)],
     )
 
 
@@ -213,6 +247,10 @@ def _document(value: str) -> _Spelling:
     form, number = value.split("-")[:2]
     stem = f"{form}-{number}"
     printed = re.compile(rf"(?<!\w){form}[\s{_DASH}]*{number}(?!\d)", re.IGNORECASE)
+    end = r"(\d{4})(?:-\d\d)?"
+    stated = re.compile(rf"(?<!\w){form}[\s{_DASH}]*{end}{_THROUGH}(?:{form}[\s{_DASH}]*)?{end}(?!\w)", re.IGNORECASE)
+    # The number, or the high end of a range that holds it.
+    ends = [f"{n:04d}" for n in range(int(number), min(10_000, int(number) + _BOOK_RANGE_REACH + 1))]
     numbers, series = _variable(number, 0, 0), _variable(form, 1, len(form) - 2)
     joined = {*(form.lower() + n for n in numbers), *(s + number for s in series)}
     parted = re.compile(rf"(?<!\w)([A-Z][A-Za-z]{{1,3}}\w\w)[\s{_DASH}]*(\w{{4}})(?!\w)")
@@ -221,12 +259,16 @@ def _document(value: str) -> _Spelling:
         return any(
             (s.lower() in series and (n == number or n.lower() in numbers)) or (s == form and n.lower() in numbers)
             for s, n in parted.findall(text))
+
+    def covers(text: str) -> bool:
+        return printed.search(text) is not None or any(low <= number <= high for low, high in stated.findall(text))
+
     return _Spelling(
         field="doc_id", values=[stem, *(f"{stem}-{n:02d}" for n in range(100))],
         words=[f"{form}{number}", *(f"{form}{number}{n:02d}" for n in range(100))],
-        read=[number], covers=lambda text: printed.search(text) is not None,
-        near=[form], known=bool, forms=sorted({number, *numbers, *joined}), stands=stands,
-        beside=sorted({form.lower(), *series, *joined}),
+        near=[form], known=bool,
+        reads=[_Read(ends, covers, [form]),
+               _Read(sorted({number, *numbers, *joined}), stands, sorted({form.lower(), *series, *joined}))],
     )
 
 
@@ -281,35 +323,28 @@ async def read_filed(
     verdicts: list[Verdict] = ["unknown" if i in left else "filed" for i in range(at)]
     if not left:
         return verdicts
+    # A word that nothing in the question calls an identifier counts only in a family the index knows.
     doubted = [i for i in left if not names[i].cued and spelled[i].near]
-    second = await found([
-        *await by_words([spelled[i].read for i in left], READ_LIMIT, _READ_FIELDS),
-        *(await by_words([spelled[i].near for i in doubted], READ_LIMIT, _READ_FIELDS) if doubted else []),
-    ])
-    near = dict(zip(doubted, second[len(left):], strict=True))
-    for i, points in zip(left, second[:len(left)], strict=True):
-        spelling = spelled[i]
-        if any(spelling.covers(_text(point)) for point in (*points, *near.get(i, ()))):
-            verdicts[i] = "filed"
-        elif len(points) < READ_LIMIT and (names[i].cued or spelling.known(near.get(i, ()))):
-            verdicts[i] = "absent"
-    # Only what would be claimed is looked up in every form that could stand for it.
-    claimed = [i for i in left if verdicts[i] == "absent"]
-    if not claimed:
+    family = await found(await by_words(
+        [spelled[i].near for i in doubted], READ_LIMIT, _READ_FIELDS)) if doubted else []
+    known = {i for i, points in zip(doubted, family, strict=True) if spelled[i].known(points)}
+    reads = [(i, read) for i in left if names[i].cued or i in known for read in spelled[i].reads]
+    if not reads:
         return verdicts
-    printed = await by_words([spelled[i].forms for i in claimed], READ_LIMIT, _READ_FIELDS)
-    crowded = [i for i in claimed if spelled[i].beside]
-    beside = await by_words([spelled[i].beside for i in crowded], BESIDE_LIMIT) if crowded else []
-    for i, words in zip(crowded, beside, strict=True):
-        at_form = claimed.index(i)
-        printed[at_form] = printed[at_form].model_copy(update={"prefetch": [
+    texts = await by_words([read.words for _, read in reads], READ_LIMIT, _READ_FIELDS)
+    joined = [at_read for at_read, (_, read) in enumerate(reads) if read.beside]
+    beside = await by_words([reads[at_read][1].beside for at_read in joined], BESIDE_LIMIT) if joined else []
+    for at_read, words in zip(joined, beside, strict=True):
+        texts[at_read] = texts[at_read].model_copy(update={"prefetch": [
             models.Prefetch(query=words.query, using=words.using, limit=BESIDE_LIMIT)]})
     beyond = [words.model_copy(update={"limit": 1, "offset": BESIDE_LIMIT}) for words in beside]
-    third = await found([*printed, *beyond])
-    cut = {i for i, points in zip(crowded, third[len(claimed):], strict=True) if points}
-    for i, points in zip(claimed, third[:len(claimed)], strict=True):
-        if any(spelled[i].stands(_text(point)) for point in points):
+    last = await found([*texts, *beyond])
+    cut = {at_read for at_read, points in enumerate(last[:len(reads)]) if len(points) >= READ_LIMIT}
+    cut |= {at_read for at_read, points in zip(joined, last[len(reads):], strict=True) if points}
+    for i in {i for i, _ in reads}:
+        own = [at_read for at_read, (name, _) in enumerate(reads) if name == i]
+        if any(reads[at_read][1].documents(_text(point)) for at_read in own for point in last[at_read]):
             verdicts[i] = "filed"
-        elif len(points) >= READ_LIMIT or i in cut:
-            verdicts[i] = "unknown"
+        elif cut.isdisjoint(own):
+            verdicts[i] = "absent"
     return verdicts

@@ -279,29 +279,38 @@ physical collection whole: no product, version or other filter of the turn. The 
 it holds every word of every chunk, and a sparse search returns exactly the points that share a word with it, so an
 empty result means that no text has the word.
 
-1. **One batch:** the stored field (`message_ids`, `system_codes`, `doc_id`) and the word search, both with every
+1. **First request:** the stored field (`message_ids`, `system_codes`, `doc_id`) and the word search, both with every
    spelling below. Any hit: `filed`.
-2. **One more batch for the rest:** the texts (at most 128) that hold a word a covering range or a spelling in several
-   words would contain. A text that covers the identifier: `filed`. A full page: `unknown`, since there may be more. For an identifier no
-   word calls a message or a manual, the index itself must know the family: fewer than three other stored ids of its prefix, or no text
-   with the manual's form letters, is `unknown`.
-3. **A last batch, only for what would be claimed absent:** the texts that print a form with variable characters. A form that
-   could stand for the identifier: `filed`. A full page, or for a document number more than 5,000 texts with the manual's form
-   letters: `unknown`. Otherwise `absent`.
+2. **Second, only for an identifier that no word calls a message or a manual:** the index itself must know the family.
+   Fewer than three other stored ids of its prefix, or no text with the manual's form letters: `unknown`.
+3. **Last:** the texts that may document it under another spelling, at most 128 for each kind. For a message these are two:
+   - **a form with a fixed digit** that could stand for it: `IEA49nnI`, `IOAx022E`;
+   - **a range or list that holds its number**, in a text that names the prefix: `EEQX100E to EEQX503E`, `IST1052 - 1056I`, or
+     the prefix in one cell and `52300-52599`, `100-1FF` or the number alone in another. They are found by both ends: a
+     text with the prefix or a lower id, and with a higher number.
 
-A form has the identifier's length and its first letter; one or two runs of its other characters, in the prefix, the number or both,
-are a repeated variable letter, and the type suffix may be any: `IEFxxxI`, `IEA49nnI`, `IOAx711I`, `IEAnnxt`. A run may be any
-small letter inside a message's number; in its prefix, and for a second run, the usual ones (`x`, `n`, `y` and a few more). A
-capital counts as variable when it is an `X`, or an `N` or `Y` written twice. The
-word index folds case, so the text itself is read. A form without any fixed digit counts too: it stands for every number.
+   For a document number: a form with a variable digit, and the number itself or a range of manuals that holds it
+   (`SA38-0668 - SA38-0677`) with its high end at most 30 further on.
+
+   The texts are read as printed, since the word index folds case. One that documents the identifier: `filed`. A full page, or
+   more than 5,000 texts with the prefix or the manual's form letters: `unknown`. Otherwise `absent`.
+
+**Forms.** A form has the identifier's length and first letter. One run of its other characters, or two, is a repeated variable
+letter, in the prefix, the number or both; the type letter may be any. A capital counts as variable when it is an `X`, or an `N`
+or `Y` written twice. A form with **no** fixed digit (`IEFxxxI`) names a whole prefix: it documents no message and counts for nothing.
+
+**Ranges.** "To", "through", "thru" or a dash on the line of the first number makes a range; a dash that opens the next line is a
+list of new messages, and "and" joins two. The ends that are looked for are every number within 1,000 of the
+identifier's and, beyond that, the round ones (`x00`, `x01`, `x99`; of a five-digit number, by thousands). A range with
+an end that is neither may be missed, and so is one in a text that does not print the prefix.
 
 | Family | Spellings and forms that count as filed |
 |---|---|
-| Message id | any letter case; every zero padding of two to five digits; any type suffix letter or none; the number and suffix alone; family forms with `x` or `n` (`IEA49xx`); a stated range (`IEE012A - IEE195I`, "through") |
+| Message id | any letter case; every zero padding of two to five digits; any type suffix letter or none; the number and suffix alone; forms and ranges as above |
 | Completion code (abend, or the Hebrew words for it) | with and without `S`, `U` or `W` and leading zeros; families (`x37`, `U1nnn`); a bare number, family or range in a text that speaks of abends or of completion, system or user codes |
 | Document number | joined, spaced or hyphened, with any edition: another edition is filed |
 
-A range over nine tenths of all numbers of its width names a volume, not its members, and covers nothing. An error, a batch
+An error, a batch
 answered in part or a query the word encoder reads as empty is raised, and the caller claims nothing.
 A generation without the `bm25` leg therefore never yields `absent`.
 
