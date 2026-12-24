@@ -524,6 +524,17 @@ async def test_a_round_ends_with_a_report_of_lines_that_were_read():
     assert history == f"{ran.ledger.text()}\n\n{report}"
 
 
+@hypothesis.settings(max_examples=300, derandomize=True, database=None, deadline=None)
+@hypothesis.given(
+    st.lists(st.sampled_from(["IEF451I", "a", "word", " ", " " * 9, "\n", "\t", "\r\n", *map(chr, (0x1C, 0x85, 0xA0, 0x2028, 0x200B))]), max_size=40),
+    st.integers(1, 60))
+def test_the_part_of_an_excerpt_a_report_speaks_of_is_the_part_its_prompt_held(pieces, limit):
+    text = "".join(pieces).strip()
+    held = investigate._head_reach(text, limit)
+    assert " ".join(text[:held].split()) == investigate._head(text, limit).rstrip(" ")
+    assert (held == len(text)) == (len(" ".join(text.split())) <= limit)
+
+
 _WHOLE_READ = "Documents read whole: {} of 2; too long: {}; not read in time: 0; not found or incomplete: 0."
 
 
@@ -533,12 +544,16 @@ _WHOLE_READ = "Documents read whole: {} of 2; too long: {}; not read in time: 0;
     ({"identifier_lookups": LookupOutcome(3, (PastedIdentifier("message_id", "IEF450I"), PastedIdentifier("message_id", "IEF451I")), 1, 0, 1)},
      "IEF451I the step ended.",
      "No supplied excerpt has an entry for: IEF450I. Not checked (too many identifiers or out of time): 1."),
+    # Runs of blanks are one in the prompt, so it holds the second entry; the first stands after its cut.
+    ({"identifier_lookups": LookupOutcome(3, (PastedIdentifier("message_id", "IEF450I"), PastedIdentifier("message_id", "IEF451I")), 1, 0, 1)},
+     ("COLUMN" + " " * 60) * 20 + "\nIEF451I the step ended.\n" + "word " * 400 + "\nIEF450I the step failed.",
+     "No supplied excerpt has an entry for: IEF450I. Not checked (too many identifiers or out of time): 1."),
     ({"read_whole": WholeOutcome("read", found=2, units=(("given",),), too_long=1)}, "REGION sets it.", _WHOLE_READ.format(1, 1)),
     ({"read_whole": WholeOutcome("read", found=2, units=(("given",),), too_long=1)}, "REGION  sets it. " * 200, _WHOLE_READ.format(0, 2)),
     ({"answer_notice": NOT_PERMITTED_NOTICE}, "REGION sets it.", ""),
     ({"answer_notice": NOT_PERMITTED_NOTICE, "tool_ledger": ToolLedger((), "model_done", 1), "timings": {"word_search_only": 1}},
      "REGION sets it.", f"{NOT_PERMITTED_NOTICE}\n\n{WORD_SEARCH_ONLY_LINE}"),
-], ids=["nothing to say", "words only", "identifiers", "read whole", "a document cut", "a notice beside reads", "a notice without a read"])
+], ids=["nothing to say", "words only", "identifiers", "identifiers in a cut excerpt", "read whole", "a document cut", "a notice beside reads", "a notice without a read"])
 @pytest.mark.anyio
 async def test_a_report_stands_under_the_lines_an_ordinary_answer_opens_with(given, content, above):
     hits = [_passage("given", content)]

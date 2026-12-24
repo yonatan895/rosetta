@@ -431,7 +431,7 @@ def test_validate_refuses_plaintext_gateway_key_in_env_file(tree):
     "eval 'LLM_API_KEY=sk-plaintext-must-die'",
 ], ids=["export", "readonly", "declare", "typeset", "dashdash", "chained", "multi", "quoted", "eval"])
 def test_validate_refuses_plaintext_gateway_key_under_any_shell_syntax(tree, line):
-    """The operator file is sourced, so export/readonly forms must not bypass the guard."""
+    """Whatever else is wrong with the line, the refusal says first that a key stands in the file."""
     r = _run(tree, {"AIRGAP_ENV": _write_env_file(tree, f"{line}\n")})
     assert r.returncode != 0
     assert "plaintext gateway virtual key" in r.stderr
@@ -606,7 +606,7 @@ def _guard_run(tree, manifest_rel, extra_env=None):
 def _guard_tree(tree, *, commit=False):
     """A tree that runs the real common.sh guard against dist/MANIFEST.txt."""
     (tree / "scripts" / "airgap").mkdir(parents=True, exist_ok=True)
-    for name in ("common.sh", "release_facts.py"):  # the guard asks the release reader
+    for name in ("common.sh", "env_file.py", "release_facts.py"):  # the guard asks the release reader
         shutil.copy(REPO / "scripts" / "airgap" / name, tree / "scripts" / "airgap" / name)
     (tree / "dist").mkdir(exist_ok=True)
     write_signed_manifest(tree / "dist", f"sha: {IMAGE_SHA}\n")
@@ -653,7 +653,7 @@ def test_checkout_guard_refuses_release_evidence_without_manifest(tree):
     not downgrade to the connected notice. Without evidence the notice needs the opt-out,
     which never waives evidence."""
     (tree / "scripts" / "airgap").mkdir(parents=True, exist_ok=True)
-    for name in ("common.sh", "release_facts.py"):  # the guard asks the release reader
+    for name in ("common.sh", "env_file.py", "release_facts.py"):  # the guard asks the release reader
         shutil.copy(REPO / "scripts" / "airgap" / name, tree / "scripts" / "airgap" / name)
     (tree / "dist").mkdir(exist_ok=True)
     dev = _guard_run(tree, "dist/MANIFEST.txt", _OPT_OUT)
@@ -677,7 +677,7 @@ def _make_approved(root):
     """A real git checkout whose HEAD equals the packed MANIFEST sha, with
     tracked executable and chart content and a signed MANIFEST in dist/."""
     (root / "scripts" / "airgap").mkdir(parents=True)
-    for name in ("common.sh", "release_facts.py"):  # the guard asks the release reader
+    for name in ("common.sh", "env_file.py", "release_facts.py"):  # the guard asks the release reader
         shutil.copy(REPO / "scripts" / "airgap" / name, root / "scripts" / "airgap" / name)
     (root / "charts").mkdir()
     (root / "charts" / "values.yaml").write_text("replicas: 1\n")
@@ -1557,9 +1557,14 @@ def test_validate_live_refuses_a_plain_checkout_and_passes_with_the_opt_out(tree
 
 def test_checkout_guard_wired_into_all_launch_paths():
     """Includes the writer-key retire_legacy.sh and the key Secret's own script."""
-    for name in ("deploy.sh", "ingest.sh", "validate.sh", "load.sh", "retire_legacy.sh", "qdrant_keys.sh"):
-        text = (REPO / "scripts" / "airgap" / name).read_text()
-        assert "check_checkout_sha" in text, name
+    airgap = REPO / "scripts" / "airgap"
+    for name in ("ingest.sh", "validate.sh", "load.sh", "retire_legacy.sh", "qdrant_keys.sh"):
+        assert "check_checkout_sha" in (airgap / name).read_text(), name
+    # deploy and the commands around it resolve their inputs, this guard included, in one function.
+    inputs = _shell_functions((airgap / "preflight.sh").read_text())["resolve_deploy_inputs"]
+    assert "    check_checkout_sha\n" in inputs
+    for name in ("deploy.sh", "apply.sh", "drift.sh", "auto_deploy.sh"):
+        assert "\nresolve_deploy_inputs\n" in (airgap / name).read_text(), name
 
 
 def test_model_validation_preserves_caller_over_file_precedence(tree):
@@ -1986,9 +1991,9 @@ def test_validate_openwebui_refuses_an_incomplete_selection(tree, key, needle):
     "GITLAB_TOOL_GROUPS=CORP\\docs-admins",
 ], ids=["role-list", "tool-groups"])
 def test_validate_openwebui_domain_qualified_roles_single_quoted_pass_unquoted_refused(tree, unquoted):
-    r"""sh drops a backslash outside single quotes when it sources the file
-    (DOMAIN\group -> DOMAINgroup), so validate refuses that form before any tool
-    with a fixed message, and accepts the documented single-quoted value."""
+    r"""A shell would drop a backslash outside single quotes (DOMAIN\group -> DOMAINgroup), so
+    validate refuses that form before any tool with a fixed message, and accepts the
+    documented single-quoted value."""
     _openwebui_tree(tree)
     base = {k: v for k, v in OWUI_OPERATOR_ENV.items() if not k.endswith("_ROLES")}
     good = tree / "roles-good.env"
@@ -2003,7 +2008,7 @@ def test_validate_openwebui_domain_qualified_roles_single_quoted_pass_unquoted_r
     r, calls = _run_with_recording_stubs(tree, {**base, "AIRGAP_ENV": str(bad)})
     assert r.returncode != 0
     assert "has a backslash outside single quotes" in r.stderr
-    assert "Single-quote the whole value" in r.stderr and "CORP" not in r.stderr
+    assert "put the whole value in single quotes" in r.stderr and "CORP" not in r.stderr
     assert calls == []
 
 
@@ -2783,58 +2788,26 @@ def test_validate_takes_a_name_form_as_the_site_probe_prints_it(tree):
     assert refused.returncode != 0 and "ZOS_FTP_MEMBER_FORM must be a quoted name form" in refused.stderr
 
 
-def _zos_literal_message(key: str) -> str:
-    return (f"{key} in {{}} must be written once, on one line, as one literal that sh keeps unchanged "
-            f"(single-quoted when it contains \"$\": sh turns A$#B into A0B), for example {key}='A$#B'")
-
-
-def _refuses_zos_line(tree, key, text):
-    """Validate with reads off refuses the env file before any tool runs and shows no name."""
+@pytest.mark.parametrize(("text", "why"), [
+    ("ZOS_READ_LIBRARY_ALLOWLIST=TEAM.A$#B.LIB\n", 'has a "$" that a shell would replace'),
+    ("ZOS_READ_LIBRARY_ALLOWLIST='SITE.LIB,\nTEAM.A$#B.LIB'\n", "must be written once, on one line"),
+    ("ZOS_READ_LIBRARY_ALLOWLIST=SITE.LIB\nZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'\n", "must be written once, on one line"),
+], ids=["dollar", "two-lines", "twice"])
+def test_validate_refuses_a_zos_name_list_that_may_not_be_what_was_meant(tree, text, why):
+    """With reads off too, before any tool runs, and no name is shown."""
     env_file = tree / "zosliteral.env"
     env_file.write_text(text, encoding="utf-8")
     helm_log = tree / "helm.log"
     r = _zos_validate(tree, AIRGAP_ENV=str(env_file), ZOS_READ_ENABLED="false", HELM_LOG=str(helm_log),
-                      **{key: None})
+                      ZOS_READ_LIBRARY_ALLOWLIST=None)
     assert r.returncode != 0
-    assert f"FAIL: {_zos_literal_message(key).format(env_file)}" in r.stderr
+    assert re.search(rf"(?m)^  line \d, ZOS_READ_LIBRARY_ALLOWLIST: {re.escape(why)}", r.stderr), r.stderr
     assert "TEAM" not in r.stderr + r.stdout and not helm_log.exists()
 
 
-# Each form below is one sh changes while sourcing (TEAM.A$#B.LIB becomes TEAM.A0B.LIB, or the
-# quote and the "#" stay in the name); validate refuses it with the same fixed message.
-@pytest.mark.parametrize(("key", "text"), [
-    ("ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_DATASET_ALLOWLIST=TEAM.A$#B.SEQ\n"),
-    ("ZOS_READ_LIBRARY_ALLOWLIST", 'ZOS_READ_LIBRARY_ALLOWLIST="SITE.LIB,\nTEAM.A$#B.LIB"\n'),
-    ("ZOS_READ_LIBRARY_ALLOWLIST", "ZOS_READ_LIBRARY_ALLOWLIST=SITE.LIB,TEAM.A\\\n$#B.LIB\n"),
-    ("ZOS_READ_JES_JOBNAME_PREFIXES", "ZOS_READ_JES_JOBNAME_PREFIXES='TEAM'\\\n$#B\n"),
-    ("ZOS_READ_JES_OWNER_PREFIXES", "ZOS_READ_JES_OWNER_PREFIXES='TEAM'#$#\n"),
-], ids=["unquoted-dollar", "double-quoted-two-lines", "backslash-continuation", "quote-then-continuation",
-        "hash-glued-to-quote"])
-def test_validate_refuses_a_zos_name_list_that_sourcing_changes(tree, key, text):
-    _refuses_zos_line(tree, key, text)
-
-
-@pytest.mark.parametrize("text", [
-    "eval 'ZOS_READ_LIBRARY_ALLOWLIST=TEAM.A$#B.LIB'\n",
-    "read -r ZOS_READ_LIBRARY_ALLOWLIST <<E\nTEAM.A$#B.LIB\nE\n",
-    ". {other}\n",
-    ': "${ZOS_READ_LIBRARY_ALLOWLIST:=TEAM.A$#B.LIB}"\n',
-], ids=["eval", "read", "sourced-file", "default-expansion"])
-def test_validate_refuses_a_zos_name_list_set_without_its_own_assignment_line(tree, text):
-    """A value the file sets by shell code has no literal to compare with, so it is refused."""
-    other = tree / "other.env"
-    other.write_text("ZOS_READ_LIBRARY_ALLOWLIST=TEAM.A$#B.LIB\n", encoding="utf-8")
-    _refuses_zos_line(tree, "ZOS_READ_LIBRARY_ALLOWLIST", text.replace("{other}", str(other)))
-
-
-def test_validate_refuses_a_single_quoted_zos_name_list_over_two_lines(tree):
-    """sh keeps it unchanged, but the rule is one literal on one line."""
-    _refuses_zos_line(tree, "ZOS_READ_LIBRARY_ALLOWLIST", "ZOS_READ_LIBRARY_ALLOWLIST='SITE.LIB,\nTEAM.A$#B.LIB'\n")
-
-
 def test_zos_name_lists_from_the_env_file_reach_the_bridge_policy_byte_for_byte(tree, monkeypatch):
-    """Names written as one literal sh keeps unchanged (single-quoted with $ # @, $ and $#) pass
-    validate, which sources the file, maps it and renders the chart; after kubelet's $$ collapse the bridge's own env loader holds exactly what the
+    """Names written as one literal (single-quoted with $ # @, $ and $#) pass
+    validate, which reads the file, maps it and renders the chart; after kubelet's $$ collapse the bridge's own env loader holds exactly what the
     operator wrote, and its policy admits a member of each library."""
     import yaml
 
@@ -2843,7 +2816,7 @@ def test_zos_name_lists_from_the_env_file_reach_the_bridge_policy_byte_for_byte(
 
     libraries = ["A$B.LIB", "C#D.LIB", "E@F.LIB", "G$$H.LIB", "J$#K.LIB"]
     env_file = tree / "zoslib.env"
-    # Each line is one literal sh keeps unchanged: export with leading blanks and a comment after a
+    # Each line is one literal: export with leading blanks and a comment after a
     # blank, a double-quoted value without "$", an unquoted one, and a CRLF line end.
     env_file.write_text(f"  export ZOS_READ_LIBRARY_ALLOWLIST='{','.join(libraries)}'  # PROCLIBs $x\n"
                         'ZOS_READ_DATASET_ALLOWLIST="Q#@.SEQ"\n'
@@ -2992,6 +2965,10 @@ def test_validate_reaches_every_check_of_the_deploy_preflight():
               **_shell_functions((airgap / "preflight.sh").read_text())}
     assert deploy.count(DEPLOY_FIRST_CHANGE) == 1
     preflight, after = deploy.split(DEPLOY_FIRST_CHANGE)
+    # The first half of the preflight is one function that apply.sh and drift.sh call too: read it in place,
+    # or a check added there alone would pass unseen.
+    assert preflight.count("\nresolve_deploy_inputs\n") == 1
+    preflight = preflight.replace("\nresolve_deploy_inputs\n", "\n" + shared.pop("resolve_deploy_inputs"))
     # The boundary holds: nothing before it changes the cluster.
     for change in ("new-project", "create namespace", "helm upgrade", " delete ", " apply ", "run "):
         assert change not in _shell_code(preflight), change
@@ -3084,7 +3061,7 @@ def test_validate_reads_every_department_key_and_refuses_a_group_name_sh_would_c
     groups.write_text("DEPARTMENT_KEY_GROUPS=CORP\\Storage=storage\n")
     r = _run(tree, env)
     assert r.returncode != 0
-    assert "DEPARTMENT_KEY_GROUPS in " in r.stderr and "has a backslash outside single quotes" in r.stderr
+    assert "line 1, DEPARTMENT_KEY_GROUPS: has a backslash outside single quotes" in r.stderr
     assert "CORP" not in r.stderr
 
 

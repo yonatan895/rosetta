@@ -692,15 +692,14 @@ class _Round:
                       tuple(self.passages[number] for number in cited), self._given(), self.usage), found.verdict
 
     def _given(self) -> tuple[EvidenceEntry, ...]:
-        """The excerpts of the last prompt as an ordinary answer's prompt states its own. A cut one holds
-        at least this much: the prompt counts a run of blanks as one."""
+        """The excerpts of the last prompt as an ordinary answer's prompt states its own."""
         entries = []
         for number, hit in self.passages.items():
             text = hit.text.strip()
-            cut = len(" ".join(text.split())) > PLAN_EXCERPT_CHARS
+            held = _head_reach(text, PLAN_EXCERPT_CHARS)
             entries.append(EvidenceEntry(
-                prompt_index=number, chunk_id=hit.chunk_id, doc_id=hit.doc_id, cite=hit.cite, truncated=cut,
-                included_chars=PLAN_EXCERPT_CHARS if cut else len(text), source_chars=len(text), est_tokens=0))
+                prompt_index=number, chunk_id=hit.chunk_id, doc_id=hit.doc_id, cite=hit.cite,
+                truncated=held < len(text), included_chars=held, source_chars=len(text), est_tokens=0))
         return tuple(entries)
 
     def ledger(self, word: str) -> ToolLedger:
@@ -718,6 +717,19 @@ class _Round:
 
 def _head(text: str, limit: int) -> str:
     return _neutralize(" ".join(text.split())[:limit])
+
+
+def _head_reach(text: str, limit: int) -> int:
+    """Where in `text`, which has no blanks around it, the part ends that `_head` shows of it: a run of
+    blanks counts there as one."""
+    shown = end = 0
+    for word in re.finditer(r"\S+", text):
+        start = shown + 1 if shown else 0
+        if start >= limit:
+            break
+        shown = min(start + len(word[0]), limit)
+        end = word.start() + shown - start
+    return end
 
 
 def _messages(system: str, sections: Sequence[str], notes: str) -> list[ChatMessage]:

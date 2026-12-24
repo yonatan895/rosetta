@@ -984,7 +984,7 @@ def _installed_release(root: Path, up_priv: Path) -> Path:
     of the release scripts whose HEAD equals the signed dist/MANIFEST.txt sha."""
     from tests.helpers_airgap import write_signed_manifest
 
-    for rel in ("scripts/airgap/common.sh", "scripts/airgap/image_manifest.py",
+    for rel in ("scripts/airgap/common.sh", "scripts/airgap/env_file.py", "scripts/airgap/image_manifest.py",
                 "scripts/airgap/release_facts.py", "scripts/airgap/charts_image.py", "scripts/gap/release.sh",
                 "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
                 "scripts/gap/image_layers.py"):
@@ -1101,7 +1101,8 @@ class RehearsalSites:
     def workspace(self, name: str, **values: str) -> Path:
         ws = self.root / name
         (ws / "scripts" / "airgap").mkdir(parents=True)
-        shutil.copy2(REPO / "scripts/airgap/common.sh", ws / "scripts/airgap/common.sh")
+        for script in ("common.sh", "env_file.py"):
+            shutil.copy2(REPO / "scripts/airgap" / script, ws / "scripts/airgap" / script)
         self.write_env(ws, **values)
         return ws
 
@@ -1820,7 +1821,7 @@ def test_ledger_proof_reads_the_ledger_as_bytes(tmp_path: Path):
 
 LANE = REPO / "scripts/ci/gap_rehearsal.sh"
 _LANE_RELEASE_FILES = ("scripts/airgap/common.sh", "scripts/airgap/image_identity.sh", "scripts/airgap/image_manifest.py",
-                       "scripts/airgap/map_values.py", *MODEL_CONFIG_FILES,
+                       "scripts/airgap/env_file.py", "scripts/airgap/map_values.py", *MODEL_CONFIG_FILES,
                        "scripts/airgap/release_facts.py", "scripts/airgap/charts_image.py",
                        "scripts/airgap/collection-policy.env", "scripts/gap/release.sh",
                        "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",

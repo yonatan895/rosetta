@@ -162,6 +162,106 @@ workload listings and a recorded manifest written by hand. In a running pod and 
 real API server, the checks are evidence only where a cluster lane or a site has run
 `prove.sh`.
 
+<a id="one-command"></a>
+**One command for a change: `sh scripts/airgap/apply.sh`.** It brings a namespace that is already installed to its settings: check
+the settings, validate, show what will change, ask, deploy, prove, record. It has no deploy of its own: `validate.sh`,
+`deploy.sh` and `prove.sh` do the work, and each still works alone. It loads no image (for a new release run `airgap:load` once
+before it) and starts no ingest. The first installation, and a release that needs the index built again, stay with
+`airgap:pipeline`; with `ARGOCD_PROJECT` set, use `airgap:deploy`.
+
+| Call | What it does |
+|---|---|
+| `apply.sh --show` | validates and shows; changes nothing, takes no lock |
+| `apply.sh` | the same, then asks: type the name of the namespace |
+| `apply.sh --confirm <revision>` | no question, for exactly the settings revision that `--show` named |
+
+- **Settings revision.** For settings in git it is the commit that last changed the folder; a change that is not committed, a file that
+  git ignores or a missing `release` stops the command. A workspace's own `airgap.env` works too: its revision is `file-` and a hash.
+- **Files that a key names** (models, limits and site map files, gateway configurations, CA files) add `+` and a hash of their content, so a
+  `--confirm` from before such a change is refused. `git revert` brings back only those that are in the project: keep them there.
+- **Settings come from the file only.** A key that the shell exports stops `apply.sh`, `drift.sh` and `auto_deploy.sh`
+  (`E_SETTINGS_SHELL`, with the names). `KC`, `SKOPEO_ARGS` and the trust keys still come from the shell.
+- **What it shows.** (1) Helm's record of the last deploy against this render: `+` added, `-` removed, `~` changed. (2) What the cluster
+  answers to the new objects in a dry run; this is a hint, because Helm merges in another way. (3) What was changed by hand since:
+  each field that the last deploy declared, against the live object. Values of Secrets and values that may be credentials are never shown;
+  of a longer text only the number of changed lines.
+- **What it records.** ConfigMap `rosetta-change-record`: `last-try` and `last-proof`, each one line with time, state, release and settings
+  revision. The states are `deploying`, `deploy-failed`, `proving`, `not-proved` and `proved`. When a run was cut off or failed, the next one
+  says so; running again is safe. `oc get configmap rosetta-change-record -o yaml` shows it.
+- **To go back,** take the last good settings (`git revert` in the settings project) and run it again. For an earlier release, run it from
+  that release's workspace with that release's settings.
+
+<a id="change-lock"></a>
+**One change at a time.** deploy, ingest, `retire_legacy.sh --rollback`, the pipeline and `apply.sh` take one lock, ConfigMap
+`rosetta-change-lock`, and give it back when they end. A second command stops with `E_CHANGE_RUNNING`, who holds it, since when, and whether
+that process still exists on this host. The scripts never remove another's lock: when a command was killed outright, the message has the one line that
+does. An ingest gives the lock back as soon as its Job exists; until that Job has ended, the others stop with `E_INGEST_RUNNING`. The login
+needs get, create, patch and delete on ConfigMaps (`patch` for `apply.sh` only). Not covered: `generations.sh`, `qdrant_keys.sh` and changes made with `oc`.
+
+A deploy that was killed can leave Helm's record "pending", and Helm then refuses every later one. validate and deploy now name that record and
+the command that removes it (`E_HELM_PENDING`). They also compare `EMBED_MODEL`, `EMBED_MODEL_REVISION` and `DENSE_DIM` with the live
+index; deploy stops before any change when one differs (`E_EMBEDDING_CHANGED`).
+
+<a id="drift-check"></a>
+**Has something changed since: `sh scripts/airgap/drift.sh`.** Read-only, and it repairs nothing. It prints the age of the last proof, then
+compares the live objects with the last deploy, the last deploy with the settings, and the live index with this release.
+
+| Exit | Last line | Meaning |
+|---|---|---|
+| 0 | `NO DRIFT ...` | everything was read, nothing differs |
+| 1 | `DRIFT ...` | each difference has its own line above |
+| 2 | `NOT COMPARED: stopped at ...` | something could not be read, or a change is running; never "no drift" |
+
+- Only fields that the deploy declared are compared, so what the platform fills in is not reported; amounts are compared as amounts
+  (`1024Mi` is `1Gi`). It therefore does not see what was only added, such as a variable: `prove.sh` finds that for the agent.
+- It asks no model and logs on to no live source. Like deploy it reads the image digests back from the registry, so it needs `skopeo`
+  and a login that may pull; when an image is missing there or is another one, the end is exit 2. It does not look at running image digests or at the served code: that is `prove.sh`.
+- It reads Helm's records, which are Secrets, so its login can read every Secret of the namespace.
+- **Every night:** let cron on the bastion run it, with a login that lasts, and keep the output:
+  `15 5 * * * cd <workspace> && AIRGAP_ENV=<settings>/airgap.env KUBECONFIG=<file> sh scripts/airgap/drift.sh > <log> 2>&1`. Nothing sends a
+  message, so a person looks at the last line and at the date of the file.
+
+<a id="automatic-deploy"></a>
+**Automatic deploy to a development namespace: `auto_deploy.sh`, off.** Nothing starts it unless the site sets it up. A scheduler on the
+bastion runs it every few minutes; each run looks once and ends. It fetches branch `main` of the settings project and calls
+`apply.sh --confirm <revision> --unattended` when the settings of the folder are new. It needs **both** marks:
+
+1. on the bastion: `AUTO_DEPLOY_NAMESPACE=<namespace>`;
+2. in git, beside `airgap.env`: a file `auto-deploy` with `namespace=<the same>` and `merging=<how merging into main is restricted, who checked it, when>`.
+   Whoever can merge there changes the namespace: check it as described in [settings in git](#settings-folder).
+
+- **It never** deploys another release than the one a person's `apply.sh` proved here last, or goes on when Qdrant would change, the live
+  Qdrant is not as the last deploy left it, Helm's last deploy did not complete, or the index would have to be built again: those need a person. While an ingest or another change runs it waits.
+- **Every file that a key names must be a committed, unchanged file of the settings folder** (no link), or it stops with `E_AUTO_FILES` and the key's name, because a file elsewhere can change without a merge.
+- **After one failure or refusal of `apply.sh` it stops** (`E_AUTO_STOPPED`), whatever is merged next, until a person's `apply.sh` ends with a proof. The first
+  run must be a person's too.
+- **Is it alive?** `last-auto` in ConfigMap `rosetta-change-record` has the time and result of its last look; `drift.sh` prints it, and the line `merging=`. A run that
+  stops before it reaches the namespace (no fetch, a missing mark, a wrong `release`) leaves that time old: its reason is in the scheduler's log.
+- **To switch it off,** stop the timer, or remove either mark.
+
+A systemd example; `KUBECONFIG` is a login limited to that namespace, and a cron line does the same.
+
+```ini
+# /etc/systemd/system/rosetta-auto-deploy.service
+[Service]
+Type=oneshot
+User=<bastion user>
+WorkingDirectory=<release workspace>
+Environment=AUTO_DEPLOY_NAMESPACE=<namespace> AIRGAP_ENV=<settings checkout>/gap/config/<namespace>/airgap.env
+Environment=KUBECONFIG=<file> SNEAKERNET_TRUSTED_PUB=<file>
+ExecStart=/bin/sh scripts/airgap/auto_deploy.sh
+
+# /etc/systemd/system/rosetta-auto-deploy.timer
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=5min
+[Install]
+WantedBy=timers.target
+```
+
+Evidence: `tests/test_airgap_apply_sh.py` runs the three scripts, the real render and a real settings repository over a stand-in cluster. No run
+on a real cluster is recorded here.
+
 Production transfer additionally requires [the manual release gate](release-verification.md)
 and its [completed evidence record](release-record.md). The existing scripts
 do not enforce that record; their success banner is pipeline acceptance only.
@@ -173,9 +273,55 @@ block go-live under [site OpenShift acceptance](install_and_ops.md#site-openshif
 
 `common.sh` is sourced by every air-gap script and implements one rule:
 **explicit non-empty environment wins over the env file.** It snapshots all
-documented operator keys (`OPERATOR_ENV_KEYS`) before sourcing, then
-restores the snapshot over whatever the file assigned; empty stays unset
+documented operator keys (`OPERATOR_ENV_KEYS`) before it reads the file, then
+restores the snapshot over whatever the file set; empty stays unset
 (matching the `${VAR:-default}` idiom everywhere).
+
+<a id="settings-file"></a>**The settings file is data.** `airgap.env` (or the file `AIRGAP_ENV` names) holds one `KEY=value` on a
+line, comments and blank lines. Nothing in it is run. One reader (`scripts/airgap/env_file.py`) serves every stage. A line
+that is something else stops every stage before anything runs: the message names each such line and its key, says what
+to change, and never shows a value.
+
+| Write | For |
+|---|---|
+| `KEY=value`, also `export KEY=value` | a value without blanks, quotes, `$`, `\`, `~` at the start of a path, or any of `; & \| < > ( )` |
+| `KEY='value'` | everything else. Between single quotes each character is itself, line ends too (`QDRANT_PEER_URLS`) |
+| `KEY="value"` | the same, but `\$`, `\"`, `\\` and an escaped backquote stand for the character, and a backslash at a line's end joins the next line |
+
+A `#` after a blank starts a comment; inside a value (`http://host/#x`) it is part of it. Windows line ends and a byte order mark
+are accepted and dropped. Apart from those, an accepted value is exactly what `sh` would have given.
+
+What worked while `sh` ran the file and is now refused, with the change to make:
+
+| Was | Write |
+|---|---|
+| `A=$B/x`, `$(command)`, `$((60 * 60))` | the result itself, or `export` it in the shell before the command |
+| `A=DOMAIN\group` (`sh` dropped the backslash) | `A='DOMAIN\group'` |
+| `A=~/key.pub` | the full path |
+| `A=x; B=y`, `A=x;` | one setting on a line, no `;` |
+| `readonly A=x`, `set -a`, `. other.env`, a function or a command | `A=x`; copy the other file's lines; take the rest out |
+
+<a id="settings-folder"></a>**Settings in git.** A namespace's settings can live in the site's own GitLab project, one folder each:
+`gap/config/<namespace>/` with `airgap.env`, the `models*.yaml`, `limits*.yaml` and `site-map*.yaml` files it names (they are read beside it), and
+`release`, a file with one line: the release commit (the `sha:` line of `MANIFEST.txt`; `#` comments are allowed). Run the
+commands from the release's workspace, with `AIRGAP_ENV` naming the file in a separate checkout of that project. Nobody has to
+use this: an `airgap.env` in the workspace works as before.
+
+- **The release line is compared** with the verified `MANIFEST.txt` by validate, load, deploy and ingest. Another
+  commit stops them before any change (`E_SETTINGS_RELEASE`). Without a file `release` nothing is compared.
+- **A file that git tracks names no program and no trust key.** `KC`, `SKOPEO_ARGS`, `SNEAKERNET_TRUSTED_PUB`,
+  `SNEAKERNET_GAP_TRUSTED_PUB`, `AIRGAP_BUNDLE_DIR` and `AIRGAP_ENV` are refused there: `export` them in the shell, so that who can
+  change the settings cannot choose what runs on the bastion or whose signature counts. A name that is no key of the
+  release (`PATH`, a proxy) is refused there too. In an untracked file they still work, and `airgap:config -- check` and
+  `airgap:validate` give a notice for the keys above.
+- Other files that a key names (`QDRANT_EXTRA_VALUES`, `*_CONFIG_FILE`, `*_CA_FILE`) are read from the workspace when the path is
+  relative. For one in the settings project give the full path.
+- git ignores `*.env` here. Add `gap/config/.gitignore` with the line `!*.env`, or `git add` leaves the file out.
+- Secrets stay out: the folder names Secrets, it never holds one.
+- **Who can merge decides what is deployed**, so restrict it on the branch the bastion reads: **Settings > Repository > Protected
+  branches**, "Allowed to merge" Maintainers, "Allowed to push and merge" No one. `.gitlab/CODEOWNERS` adds an approval only where
+  the licence has it: look on the same page for a "Code owner approval" switch. Without the switch the file is plain text and
+  nobody has to approve. "Enterprise Edition" on the Help page does not prove a licence.
 
 - File selection: exported `AIRGAP_ENV` path wins, else local
   `./airgap.env` when present, else no file. An explicitly selected
@@ -443,19 +589,16 @@ restores the snapshot over whatever the file assigned; empty stays unset
     nearest known keys, never the value. It stops only where both hold: the name is close to a known key,
     and nothing can use it. So every other
     unknown name is a notice, and the deploy goes on: a name like no key, one without a value or not in capitals,
-    one that has a key's whole name in it (`NAMESPACE_OLD`, a value put aside), one that the file uses anywhere in any form, exports or puts in front of a command, one that these scripts use
-    (`ROUTE_DESTINATION_CA_FILE`), and every name in a file that reads another file, or uses `eval`, `set -a` in any form or a
-    here-document. Variables that skopeo, helm, kubectl, Python, proxies and TLS libraries read
+    one that has a key's whole name in it (`NAMESPACE_OLD`, a value put aside), one that the file exports, and one that these
+    scripts use (`ROUTE_DESTINATION_CA_FILE`). Variables that skopeo, helm, kubectl, Python, proxies and TLS libraries read
     (`CONTAINERS_REGISTRIES_CONF`, `KUBECONFIG`, `HTTPS_PROXY`) get no notice either.
   - **Another release's file.** A retired key left empty passes. With a value it is refused with its
     migration by every stage, as before. Every key that a former release had is known, retired or a
     notice, so an older `airgap.env` is never stopped as unknown. A key of a newer release is unknown here, and
     stops only when it is close to a key of this one: [go back](install_and_ops.md#going-back) with the older release's own workspace and file, or take the line out.
 - The plaintext gateway-key guard (`LLM_API_KEY`, `EMBED_API_KEY`,
-  `RERANK_API_KEY`, `CONTEXT_LLM_API_KEY`) scans the operator file text before it
-  is sourced (any `export`/`readonly`/`declare`/chained form) and rejects any
-  such variable whose sourced value differs from the caller's environment, so
-  no shell syntax can smuggle a key in. Process-environment keys for
+  `RERANK_API_KEY`, `CONTEXT_LLM_API_KEY`) refuses a file that sets one of them, also
+  on a line that is refused for its form. Process-environment keys for
   `local:ask` stay allowed.
 - Task discovery never loads private env files. Air-gap tasks bridge only
   caller-set operator values to `common.sh`; CLI assignments win over the
@@ -737,9 +880,8 @@ Compatibility and lifecycle decisions:
   `refused (application resource belongs to another Helm release: v1 ConfigMap/rag-openwebui-proxy)`.
   Every object the chart renders must be in that inventory, or the deploy after
   the one that created it is refused; a test feeds the full render back as the
-  live inventory. Operators must serialize
-  deployment operations in that namespace; this read-before-write check is
-  not a distributed lock. Adoption changes management metadata, not authorization.
+  live inventory. This read-before-write check is not a lock: [one change at a
+  time](#change-lock) is what keeps two deployments apart. Adoption changes management metadata, not authorization.
   Application installs/upgrades explicitly use `--server-side=false` to preserve
   client-side apply during migration. Helm 4's default server-side apply can
   adopt unchanged legacy objects but then conflict with `kubectl-client-side-apply`
@@ -800,7 +942,7 @@ Compatibility and lifecycle decisions:
   allowlist: no added capabilities and `drop: [ALL]`, `runAsNonRoot` with no UID 0,
   no `hostPort`, host namespaces or RBAC objects, and only the chart's own
   ServiceAccount. `CI_REHEARSAL` is captured read-only before the operator file
-  is sourced, so the file cannot forge it.
+  is read, so the file cannot forge it.
 - **Site sizing keys.** A quota-bound site fits the release with these
   `airgap.env` keys, not with the CI-only overlays. Unset keeps the shipped
   default, so the default render is unchanged. Qdrant:
@@ -2575,7 +2717,7 @@ include actual runner CPU, RAM and disk capacity; cleanup runs even after failur
 | `kind-lifecycle` | Independent three-worker Kind; synthetic snapshot recovery, PVC identity, Qdrant/agent/OpenObserve replacement, old trace persistence and repeat pipeline |
 | `kind-shared-gateway` | Same live pipeline/probe/contracts/smoke but through the shared `GATEWAY_BASE_URL` fallback and the single `api-key` Secret data-key; explicit per-operation URLs stay unset so fallback is exercised |
 | `kind-rerank` | Same live pipeline behind the egress boundary with `RERANK_ENABLED=true` through the test gateway: the minted per-leg `rerank-api-key` reaches the pod through its Secret reference, the gateway refuses a wrong, absent or other-leg key on both rerank routes, one scoped search is one stand-in call, the score route being unavailable is served by the rerank route, a scoped search with rerank on differs from rerank off only by the stand-in's scores (gateway call count the causal check), and with every rerank route down non-identifier search fails closed with the fixed `retrieval failed` message while `/healthz` is 503 with the rerank leg unready, then recovers |
-| `kind-gap-rehearsal` | Not gating until its first green run on `main`; a green run on the commit a release is cut from is required before a gap release that replaces a layer is promoted. Same live pipeline, then a gap release of the same bundle with one visible `src/` change: packed, signed with a key generated in the job, verified, bootstrapped into a second workspace and rehearsed (`airgap:load`, `airgap:deploy`) in a second namespace while the first keeps serving; the change is read from the running agent; three refusals; then the same release is promoted into the first namespace from a third workspace, rolled back to the base release from the base's own workspace (base image ids, base version, `airgap:smoke`) and deployed again; and each layer-replaced image is compared with a factory build of the same commit. Steps, the meaning of "equal" and the limits: [gap release runbook](runbooks/gap-release.md#kind-rehearsal-lane-and-factory-differential) |
+| `kind-gap-rehearsal` | Has run green on `main`; the workflow still lets it fail. A green run on the upstream commit that a gap release is based on is required before a gap release that replaces a layer is promoted (a gap commit never runs on GitHub). Same live pipeline, then a gap release of the same bundle with one visible `src/` change: packed, signed with a key generated in the job, verified, bootstrapped into a second workspace and rehearsed (`airgap:load`, `airgap:deploy`) in a second namespace while the first keeps serving; the change is read from the running agent; three refusals; then the same release is promoted into the first namespace from a third workspace, rolled back to the base release from the base's own workspace (base image ids, base version, `airgap:smoke`) and deployed again; and each layer-replaced image is compared with a factory build of the same commit. Steps, the meaning of "equal" and the limits: [gap release runbook](runbooks/gap-release.md#kind-rehearsal-lane-and-factory-differential) |
 | Manual release Kind lane | Both real models through the authenticated TLS gateway on the same signed bundle ([release gate](release-verification.md)); SCC, Service CA, Routes, node pulls and egress are verified on the site |
 
 <a id="kind-rerank-lane"></a>
@@ -3159,9 +3301,8 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
 - **Settings.** `OPENWEBUI_OIDC_ROLES_CLAIM` equals `OPENWEBUI_OIDC_GROUP_CLAIM`: the group claim
   is the roles claim. `OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES` are
   domain-qualified AD group names. Single-quote each list in `airgap.env`, for example
-  `OPENWEBUI_OIDC_ADMIN_ROLES='DOMAIN\docs-admins'`. The file is sourced by `sh`, which removes an
-  unquoted backslash, so validate and deploy refuse a role line whose backslash is outside single
-  quotes (fixed message, value not shown). Names are comma-separated with no spaces. Open WebUI
+  `OPENWEBUI_OIDC_ADMIN_ROLES='DOMAIN\docs-admins'`. A backslash outside single
+  quotes is refused (fixed message, value not shown). Names are comma-separated with no spaces. Open WebUI
   v0.13.4 compares them exactly and case-sensitively with the claim values (`utils/oauth.py`
   `get_user_role`; the configured names are trimmed, the claim values are not), so copy the case
   the token carries.
@@ -3763,8 +3904,7 @@ release values, the output of validate and deploy, and every answer are unchange
     whole); a manual listed here is read by top-level section.
   - `READ_WHOLE_COMPANIONS` (up to 16 names, comma-separated; `DOC_ID` for a text document,
     `LIBRARY(MEMBER)` for a member, for example the members that define system symbols; in
-    `airgap.env` single-quote a list that holds a member name, because `sh` sources the file
-    and an unquoted `(` stops every task):
+    `airgap.env` single-quote a list that holds a member name: an unquoted `(` stops every task):
     read after the hits' own documents when an answer read a member whole, from the budget left,
     each once; one already read with a hit is not read or counted again. Unset: none.
 - **Store requests per answer, worst case.** One identity read, then for each document tried
@@ -5818,16 +5958,11 @@ string, followed by the line end or by blanks and an optional `#` comment
 (a `#` right after a closing quote is not a comment, so that line is refused).
 Single-quote a value that holds `$` or parentheses, for example
 `ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'` or
-`ZOS_READ_DATASET_ALLOWLIST='SYS1.PARMLIB(IEASYS00)'`: unquoted, `(` is a shell syntax
-error, so sourcing the file fails and every task stops. The file is sourced by `sh`,
-which would turn `$#` or `$$`, a backslash or a continued line into another
-name, so after sourcing, validate and deploy compare each of the four values
-the file set with its literal (quotes removed, nothing else interpreted) and
-refuse the file unless they are byte-identical. A value set by `eval`,
-`read`, `${KEY:=...}`, another sourced file, a second assignment line or a
-quoted value spread over lines (even single-quoted) is refused the same way.
-A value that comes only from the process environment, not from the file, has
-no literal to compare with and is not checked.
+`ZOS_READ_DATASET_ALLOWLIST='SYS1.PARMLIB(IEASYS00)'`: unquoted, both stop every
+task, like any line that is [no plain setting](#settings-file). For these four
+keys a second line for the same key and a value spread over lines are refused too,
+so the bridge gets the names that the file shows. A value that comes only from the
+process environment is not checked for its form.
 
 Either way each read is one `RETR` of one named member or dataset, with the
 same size, decoding, screening, breaker and audit rules, and the same fixed
@@ -5948,12 +6083,9 @@ addresses and paths are never shown):
   IPv4 `ZOS_FTP_HOST`) or `ZOS_FTP_PASSIVE_PORTS`. An IPv4 host
   that differs from `ZOS_FTP_HOST_IP` is refused: the bridge reaches one host.
 - A `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_LIBRARY_ALLOWLIST`,
-  `ZOS_READ_JES_JOBNAME_PREFIXES` or `ZOS_READ_JES_OWNER_PREFIXES` value the
-  env file set that is not byte-identical to its one one-line literal, reads
-  on or off: `sh` changed it when sourcing the file, or the file set it
-  without such a line, so the bridge would get a name the operator did not
-  write. The message names the key and the file, asks for the value written
-  once on one line, single-quoted when it holds `$`, and never shows it.
+  `ZOS_READ_JES_JOBNAME_PREFIXES` or `ZOS_READ_JES_OWNER_PREFIXES` value that the
+  env file sets twice or spreads over lines, reads on or off. The message names the
+  key, the line and the file, and never shows the value.
 - `FEEDBACK_ENABLED=true` is **not** refused (D6, Option 7A): the agent
   suppresses the answer record on observation-bearing turns instead, unless
   [live turns are kept](#feedback-live-and-failed).

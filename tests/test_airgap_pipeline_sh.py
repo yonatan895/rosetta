@@ -18,12 +18,14 @@ from tests.helpers_airgap import (
     install_rendering_helm,
     make_bin_tree,
     system_path,
+    write_client_stub,
     write_stub,
 )
 
 IMAGE_SHA = "e" * 40
 
 STUB_PIPE_TOOL = "#!/bin/sh\nexit 0\n"
+LOCK_READS = '#!/bin/sh\ncase "$*" in "get namespace "*|*" get job ingest "*) exit 0 ;; esac\n'
 
 
 @pytest.fixture
@@ -34,8 +36,10 @@ def pipe_tree(tmp_path):
     )
     copy_chart(tmp_path)
     shutil.copy(REPO / "charts" / "qdrant-openshift.values.yaml", tmp_path / "charts")
-    for name in ("skopeo", "helm", "kubectl", "oc"):
+    for name in ("skopeo", "helm"):
         write_stub(tmp_path / "bin" / name, STUB_PIPE_TOOL)
+    for name in ("kubectl", "oc"):
+        write_client_stub(tmp_path / "bin" / name, STUB_PIPE_TOOL)
     install_rendering_helm(tmp_path)
     return tmp_path
 
@@ -113,9 +117,9 @@ def test_pipeline_live_gateway_probe_gates_ingest(pipe_tree, probe_exit, skip_in
             pipe_tree / "scripts" / "airgap" / f"{stage}.sh",
             f'#!/bin/sh\necho {stage} >> "$STAGE_LOG"\n',
         )
-    write_stub(
+    write_client_stub(
         pipe_tree / "bin" / "custom-kc",
-        '#!/bin/sh\nprintf "probe %s\\n" "$*" >> "$STAGE_LOG"\n'
+        LOCK_READS + 'printf "probe %s\\n" "$*" >> "$STAGE_LOG"\n'
         f'exit {probe_exit}\n',
     )
     r = _run_pipeline(pipe_tree, *(["--skip-ingest"] if skip_ingest else []), extra_env={
@@ -164,7 +168,7 @@ def _rules_change_pipeline(pipe_tree, *args, ingest_exit=0, **env):
         write_stub(pipe_tree / "scripts" / "airgap" / f"{stage}.sh",
                    f'#!/bin/sh\necho {stage} >> "$STAGE_LOG"\n{body}')
     write_stub(pipe_tree / "scripts" / "airgap" / "deploy.sh", REFUSING_DEPLOY)
-    write_stub(pipe_tree / "bin" / "custom-kc", '#!/bin/sh\necho probe >> "$STAGE_LOG"\n')
+    write_client_stub(pipe_tree / "bin" / "custom-kc", LOCK_READS + 'echo probe >> "$STAGE_LOG"\n')
     r = _run_pipeline(pipe_tree, *args, extra_env={
         "AIRGAP_DRYRUN": "0", "KC": "custom-kc", "STAGE_LOG": str(log), "CORPUS_PVC": "corpus",
         "INGEST_REINGEST": "true", **env})
@@ -231,7 +235,7 @@ def test_a_held_ordinary_ingest_says_nothing_was_published(pipe_tree):
     log = pipe_tree / "stages.log"
     for stage in ("validate", "load", "deploy", "ingest", "smoke"):
         write_stub(pipe_tree / "scripts" / "airgap" / f"{stage}.sh", f'#!/bin/sh\necho {stage} >> "$STAGE_LOG"\n')
-    write_stub(pipe_tree / "bin" / "custom-kc", '#!/bin/sh\necho probe >> "$STAGE_LOG"\n')
+    write_client_stub(pipe_tree / "bin" / "custom-kc", LOCK_READS + 'echo probe >> "$STAGE_LOG"\n')
     r = _run_pipeline(pipe_tree, extra_env={"AIRGAP_DRYRUN": "0", "KC": "custom-kc", "STAGE_LOG": str(log),
                                             "CORPUS_PVC": "corpus", "INGEST_HOLD_BEFORE_SWITCH": "true"})
     assert r.returncode == 0, r.stderr
@@ -758,12 +762,12 @@ def _gap_pipeline_tree(pipe_tree, airgap_env: str, *, dryrun: bool):
     write_git_identity_stub(pipe_tree, IMAGE_SHA)
     log = pipe_tree / "tool.log"
     # The namespace has the Secret keys and OpenObserve credentials validate reads.
-    recording = ('#!/bin/sh\nprintf \'%s %s\\n\' "${0##*/}" "$*" >> "$TOOL_LOG"\n'
+    recording = ('#!/bin/sh\nname=${0##*/}\nprintf \'%s %s\\n\' "${name%.rest}" "$*" >> "$TOOL_LOG"\n'
                  '[ "$*" = \'config current-context\' ] && echo rehearsal-ctx\n'
                  'case "$*" in *"get secret openobserve-credentials "*jsonpath=*) printf %s VGVzdC1wYXNzMQ== ;;\n'
                  '  *go-template=*) echo present ;; esac\nexit 0\n')
     for name in ("kubectl", "oc"):
-        write_stub(pipe_tree / "bin" / name, recording)
+        write_client_stub(pipe_tree / "bin" / name, recording)
     if dryrun:
         write_stub(pipe_tree / "bin" / "skopeo", recording)
         write_signed_manifest(pipe_tree / "dist", f"sha: {IMAGE_SHA}\n", origin="gap", key=gap_release_key())

@@ -15,6 +15,9 @@ generation's representation manifest records: rules_changed (also printed: `LIVE
 and `FORWARD <physical>` for each other generation the re-point accepts that records V: that
 release's own generations, kept after going back) means that release's agent refuses the live
 generation, so the new generation is built first, or the alias is pointed forward to a kept one.
+With --embed-model, --embed-revision and --dense-dim, the deploying release's settings, a generation
+under the same rules is held to them too: embedding_changed (also printed: `LIVE`, and `CHANGED
+<setting>` for each that differs), which that release's agent refuses as well.
 `rollback --to PHYSICAL` re-points the alias at a retained generation it published (going back across
 a rules change: docs/install_and_ops.md "What the re-embed means").
 Output is fixed text, names and counts: never payloads, keys or upstream error text.
@@ -37,6 +40,8 @@ KEEP_SUFFIX = "_d53595e_keep"
 MANIFEST_PREFIX = "representation-manifest"
 PUBLICATION_PREFIX = "publication-metadata"
 BUILD_FIELDS = ("build_schema", "build_id", "logical_alias", "data_collection")
+# The operator's setting -> the manifest's field.
+EMBEDDING_FIELDS = {"EMBED_MODEL": "embed_model", "EMBED_MODEL_REVISION": "embed_model_revision", "DENSE_DIM": "dense_dim"}
 EXIT_REFUSED = 4  # distinct from a failed kubectl exec (1)
 EXIT_UNREADABLE = 3
 
@@ -121,6 +126,16 @@ def live_rules(store: Qdrant, control: str) -> str | None:
     manifest = payload.get("manifest") if payload.get("record_type") == MANIFEST_PREFIX else None
     rules = manifest.get("extraction_rules") if isinstance(manifest, dict) else None
     return rules if isinstance(rules, str) and rules else None
+
+
+def embedding_changes(store: Qdrant, control: str, wanted: dict[str, str]) -> list[str]:
+    """The settings of `wanted` (setting: value) that the generation was not built with. A field the
+    manifest does not have proves nothing and is left out."""
+    record = store.retrieve(control, manifest_point_id(control))
+    manifest = ((record or {}).get("payload") or {}).get("manifest")
+    built = manifest if isinstance(manifest, dict) else {}
+    return [name for name, value in wanted.items()
+            if built.get(EMBEDDING_FIELDS[name]) is not None and str(built[EMBEDDING_FIELDS[name]]) != value]
 
 
 def classify(store: Qdrant, logical: str, rules: str | None = None) -> str:
@@ -237,6 +252,9 @@ def main(argv: list[str], stdin_key: str) -> int:
     parser.add_argument("command", choices=("check", "rollback"))
     parser.add_argument("--collection", required=True)
     parser.add_argument("--rules", default=None)
+    parser.add_argument("--embed-model", dest="EMBED_MODEL")
+    parser.add_argument("--embed-revision", dest="EMBED_MODEL_REVISION")
+    parser.add_argument("--dense-dim", dest="DENSE_DIM")
     parser.add_argument("--to", default=None)
     args = parser.parse_args(argv)
     names = [args.collection] + ([args.to] if args.to is not None else [])
@@ -265,7 +283,15 @@ def main(argv: list[str], stdin_key: str) -> int:
     try:
         if args.command == "check":
             code = classify(store, args.collection, args.rules)
-            if code == "rules_changed":
+            if code == "ok":
+                physical = store.aliases()[args.collection]
+                wanted = {name: str(vars(args)[name]).strip() for name in EMBEDDING_FIELDS if vars(args)[name]}
+                changes = embedding_changes(store, physical + COMPLETIONS_SUFFIX, wanted)
+                if changes:
+                    code = "embedding_changed"
+                    print(f"LIVE {physical} {live_rules(store, physical + COMPLETIONS_SUFFIX)}")
+                    print("".join(f"CHANGED {name}\n" for name in changes), end="")
+            elif code == "rules_changed":
                 physical = store.aliases()[args.collection]
                 print(f"LIVE {physical} {live_rules(store, physical + COMPLETIONS_SUFFIX)}")
                 for forward in forward_generations(store, args.collection, args.rules):
