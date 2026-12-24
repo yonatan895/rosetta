@@ -269,7 +269,7 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("ANSWER_NOT_FILED_ENABLED", "bool", False, _AGENT, "measured",
             "Each message identifier, completion code and manual number of a question is looked up in the "
             "whole index. One that no page documents is named in a line above the answer, and the model is told "
-            "not to explain it; a question about nothing else gets page titles instead of excerpts. At most two "
+            "not to explain it; a question about nothing else gets page titles instead of excerpts. At most three "
             "more index reads, within 2 s. False looks up nothing (docs/agent.md#not-filed).",
             lifecycle="rollout",
             exit_evidence="the share of answers with not_filed in the feedback report, each such line checked "

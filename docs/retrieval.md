@@ -285,12 +285,20 @@ empty result means that no text has the word.
    words would contain. A text that covers the identifier: `filed`. A full page: `unknown`, since there may be more. For an identifier no
    word calls a message or a manual, the index itself must know the family: fewer than three other stored ids of its prefix, or no text
    with the manual's form letters, is `unknown`.
-   Otherwise `absent`.
+3. **A last batch, only for what would be claimed absent:** the texts that print a form with variable characters. A form that
+   could stand for the identifier: `filed`. A full page, or for a document number more than 5,000 texts with the manual's form
+   letters: `unknown`. Otherwise `absent`.
+
+A form has the identifier's length and its first letter; one or two runs of its other characters, in the prefix, the number or both,
+are a repeated variable letter, and the type suffix may be any: `IEFxxxI`, `IEA49nnI`, `IOAx711I`, `IEAnnxt`. A run may be any
+small letter inside a message's number; in its prefix, and for a second run, the usual ones (`x`, `n`, `y` and a few more). A
+capital counts as variable when it is an `X`, or an `N` or `Y` written twice. The
+word index folds case, so the text itself is read. A form without any fixed digit counts too: it stands for every number.
 
 | Family | Spellings and forms that count as filed |
 |---|---|
 | Message id | any letter case; every zero padding of two to five digits; any type suffix letter or none; the number and suffix alone; family forms with `x` or `n` (`IEA49xx`); a stated range (`IEE012A - IEE195I`, "through") |
-| Completion code | with and without `S`, `U` or `W` and leading zeros; families (`x37`, `U1nnn`); a bare number, family or range in a text that speaks of abends or of completion, system or user codes |
+| Completion code (abend, or the Hebrew words for it) | with and without `S`, `U` or `W` and leading zeros; families (`x37`, `U1nnn`); a bare number, family or range in a text that speaks of abends or of completion, system or user codes |
 | Document number | joined, spaced or hyphened, with any edition: another edition is filed |
 
 A range over nine tenths of all numbers of its width names a volume, not its members, and covers nothing. An error, a batch

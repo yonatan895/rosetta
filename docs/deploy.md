@@ -4168,16 +4168,17 @@ agent: `ANSWER_NOT_FILED_ENABLED` (`true`/`false`, default `false`). Unset rende
 output of validate and deploy, and every answer are unchanged.
 - **What it does.** Each message identifier, completion code and manual number of a question is looked up in the whole
   index. One that no page documents is named in a line before the answer, `Not in the indexed manuals: IEF999X.`, and the
-  model is told not to explain it. A question about nothing else gets the titles of the nearest pages instead of excerpts
+  model is told not to explain it beyond what the question, a pasted text or a live read says. A question about nothing else gets the titles of the nearest pages instead of excerpts
   ([agent contract](agent.md#not-filed)).
-- **When it says nothing.** The identifier is mentioned anywhere in the index in any spelling, a lookup failed or took more than 2 s, or the
+- **When it says nothing.** The identifier is mentioned anywhere in the index in any spelling, a manual prints a form that could
+  stand for it (`IEFxxxI` stands for every message of that prefix, so expect few such lines), a lookup failed or took more than 2 s, or the
   word may be a job, volume or member name.
 - **What the line means.** The manuals that this site ingested do not hold it. The message may exist: a newer release, a
   product whose manual is not ingested, or an application of the site.
-- **Cost.** At most two more requests to Qdrant before the answer, only for a question that names an identifier. No model
+- **Cost.** At most three more requests to Qdrant before the answer, only for a question that names an identifier. No model
   call and no new ingest.
 - **Trying it at a site.** Set `ANSWER_NOT_FILED_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask about a
-  message that exists, then about the same one with a number that does not.
+  message that exists, then about one with a prefix or number that does not. No line on the second may be right: see above.
 - **What to watch.** The feedback report counts the answers with such a line (`not_filed`) and with a lookup that failed
   (`not_filed_lookup_failed`). Look up some of the named identifiers in the manuals by hand: one that is there
   is a defect; report it.

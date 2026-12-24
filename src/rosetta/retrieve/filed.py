@@ -3,7 +3,8 @@
 
 The answer is about the whole collection, never a product or version, and errs one way: "absent"
 only when no stored payload and no indexed word carries the identifier in any spelling known here,
-no text states a range or family that covers it, and no read was cut at its limit. The word index
+no text states a range that covers it or prints a form with variable characters that could stand for
+it, and no read was cut at its limit. The word index
 proves it: the bm25 leg holds every word of every chunk, and a sparse search returns exactly the
 points that share a word with it. Anything else is "filed" or "unknown", which claim nothing.
 """
@@ -14,7 +15,8 @@ import asyncio
 import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from string import ascii_uppercase
+from itertools import combinations
+from string import ascii_lowercase, ascii_uppercase
 from typing import Literal
 
 from qdrant_client import models
@@ -38,7 +40,16 @@ _DASH = r"\-\N{HYPHEN}\N{NON-BREAKING HYPHEN}\N{EN DASH}\N{EM DASH}"
 # "IEE012A - IEE195I", "ICE127I / through ICE133I"; a dash that opens the next line is a list's.
 _THROUGH = rf"(?:[ \t]*[{_DASH}]\s*|\s+(?:to|through|thru)\s+)"
 # What a text that holds a bare number says when the number is a completion code.
-_OF_CODES = re.compile(r"abend|(?:completion|system|user)\s+codes?", re.IGNORECASE)
+_OF_CODES = re.compile(
+    r"abend|(?:completion|system|user)\s+codes?|אבנד|קודי?\s+(?:ה?סיום|ה?מערכת|ה?משתמש)", re.IGNORECASE)
+# The letters manuals print for a character that varies, where any letter would find other identifiers.
+_MARKS = "xnyzstcm"
+_SECOND_MARKS = "xny"
+_CAPITAL_MARK = re.compile("X|NN|YY")
+# A form of a message or a manual's number: its first letter never varies and is a capital.
+_LED_BY_A_CAPITAL = r"(?<!\w)[A-Z]\w+"
+# Points that hold a manual's form letters. More than this many and its number cannot be decided.
+BESIDE_LIMIT = 5000
 
 
 @dataclass(frozen=True)
@@ -64,6 +75,41 @@ class _Spelling:
     covers: Callable[[str], bool]
     near: list[str]
     known: Callable[[Sequence[models.ScoredPoint]], bool]
+    # Words with variable characters that could stand for it, whether a text prints one (`stands`), and
+    # words one of which the same text must hold too.
+    forms: Sequence[str]
+    stands: Callable[[str], bool]
+    beside: Sequence[str] = ()
+
+
+def _variable(body: str, fixed: int, letters: int, ends: Iterable[str] = ("",)) -> set[str]:
+    """`body` in lower case with one or two runs of characters printed as a variable letter: IOAx711I,
+    IEFxxxI, IEA49nnI, ZZQxnnnI. The first `fixed` characters never vary. One run takes any letter
+    outside the first `letters` characters and a usual one there; so do two runs."""
+    body, places, found = body.lower(), range(fixed, len(body) + 1), set[str]()
+    closing = list(dict.fromkeys(end.lower() for end in ends))
+    few = [end for end in closing if end in ("", *"ieawds", *"xnty")] or closing
+    runs = list(combinations(places, 2))
+    for low, high in runs:
+        for mark in _MARKS if low < letters else ascii_lowercase:
+            head = body[:low] + mark * (high - low) + body[high:]
+            found.update(head + end for end in closing)
+            for start, stop in runs:
+                if start >= high and mark in _MARKS:
+                    found.update(head[:start] + other * (stop - start) + head[stop:] + end
+                                 for other in _SECOND_MARKS if start > high or other != mark for end in few)
+    return found
+
+
+def _printed(forms: set[str], word: str = r"\w+") -> Callable[[str], bool]:
+    """Whether a text prints one of the forms as a form: the index folds case, and a variable
+    character is a small letter, an X, or an N or Y written more than once."""
+
+    def stands(text: str) -> bool:
+        return any(one.lower() in forms and (not one.isupper() or _CAPITAL_MARK.search(one) is not None)
+                   for one in re.findall(word, text))
+
+    return stands
 
 
 def _wild(prefix: str, digits: str, endings: Iterable[str]) -> list[str]:
@@ -109,6 +155,9 @@ def _message(value: str) -> _Spelling:
     ids = [f"{prefix}{n}{end}" for n in widths for end in _SUFFIXES]
     parted = [f"{n}{suffix}" for n in widths] if suffix else []
     hundred = number - number % 100
+    # As written, and without the zeros a console adds.
+    forms = set[str]().union(*(
+        _variable(prefix + n, 1, len(prefix), _SUFFIXES) for n in {digits, bare.zfill(min(3, width))}))
 
     def known(points: Sequence[models.ScoredPoint]) -> bool:
         stored = {i for p in points for i in (p.payload or {}).get("message_ids") or ()}
@@ -122,7 +171,7 @@ def _message(value: str) -> _Spelling:
         covers=_in_range(prefix, number, 10 ** width),
         near=[f"{prefix}{str(n).zfill(width)}{end}" for n in range(hundred, hundred + 100)
               for end in dict.fromkeys((*_SEVERITIES[:5], suffix))],
-        known=known,
+        known=known, forms=sorted(forms), stands=_printed(forms, _LED_BY_A_CAPITAL),
     )
 
 
@@ -143,12 +192,20 @@ def _code(value: str) -> _Spelling:
     def covers(text: str) -> bool:
         return _OF_CODES.search(text) is not None and (bare.search(text) is not None or ranged(text))
 
+    alone = set[str]().union(*(_variable(form, 0, 0) for form in {code, code.zfill(4)}))
+    led = _printed({f"{kind.lower()}{form}" for form in alone})
+    unled = _printed(alone)
+
+    def stands(text: str) -> bool:
+        return led(text) or (_OF_CODES.search(text) is not None and unled(text))
+
     return _Spelling(
         field="system_codes", values=[value],
         words=[f"{kind}{form}" for form in (code, plain, *families)],
         read=list(dict.fromkeys([
             code, plain, *families, *(f"{lead}{end}" for end in ends for lead in ("", kind))])),
         covers=covers, near=[], known=lambda _points: False,
+        forms=sorted({*alone, *(f"{kind.lower()}{form}" for form in alone)}), stands=stands,
     )
 
 
@@ -156,11 +213,20 @@ def _document(value: str) -> _Spelling:
     form, number = value.split("-")[:2]
     stem = f"{form}-{number}"
     printed = re.compile(rf"(?<!\w){form}[\s{_DASH}]*{number}(?!\d)", re.IGNORECASE)
+    numbers, series = _variable(number, 0, 0), _variable(form, 1, len(form) - 2)
+    joined = {*(form.lower() + n for n in numbers), *(s + number for s in series)}
+    parted = re.compile(rf"(?<!\w)([A-Z][A-Za-z]{{1,3}}\w\w)[\s{_DASH}]*(\w{{4}})(?!\w)")
+
+    def stands(text: str) -> bool:
+        return any(
+            (s.lower() in series and (n == number or n.lower() in numbers)) or (s == form and n.lower() in numbers)
+            for s, n in parted.findall(text))
     return _Spelling(
         field="doc_id", values=[stem, *(f"{stem}-{n:02d}" for n in range(100))],
         words=[f"{form}{number}", *(f"{form}{number}{n:02d}" for n in range(100))],
         read=[number], covers=lambda text: printed.search(text) is not None,
-        near=[form], known=bool,
+        near=[form], known=bool, forms=sorted({number, *numbers, *joined}), stands=stands,
+        beside=sorted({form.lower(), *series, *joined}),
     )
 
 
@@ -177,11 +243,11 @@ def _text(point: models.ScoredPoint) -> str:
 async def read_filed(
     client: BatchReader, embedder: Embedder, collection: str, names: Sequence[NamedIdentifier],
 ) -> list[Verdict]:
-    """One verdict for each name, in order, from at most two requests over the whole collection. Any
+    """One verdict for each name, in order, from at most three requests over the whole collection. Any
     failure is raised: a caller that catches it knows nothing."""
 
     async def by_words(
-        wanted: Sequence[list[str]], limit: int, fields: list[str] | None = None,
+        wanted: Sequence[Sequence[str]], limit: int, fields: list[str] | None = None,
     ) -> list[models.QueryRequest]:
         vectors = await asyncio.to_thread(embedder.sparse_query, [" ".join(words) for words in wanted])
         if len(vectors) != len(wanted) or not all(indices for indices, _ in vectors):
@@ -227,4 +293,23 @@ async def read_filed(
             verdicts[i] = "filed"
         elif len(points) < READ_LIMIT and (names[i].cued or spelling.known(near.get(i, ()))):
             verdicts[i] = "absent"
+    # Only what would be claimed is looked up in every form that could stand for it.
+    claimed = [i for i in left if verdicts[i] == "absent"]
+    if not claimed:
+        return verdicts
+    printed = await by_words([spelled[i].forms for i in claimed], READ_LIMIT, _READ_FIELDS)
+    crowded = [i for i in claimed if spelled[i].beside]
+    beside = await by_words([spelled[i].beside for i in crowded], BESIDE_LIMIT) if crowded else []
+    for i, words in zip(crowded, beside, strict=True):
+        at_form = claimed.index(i)
+        printed[at_form] = printed[at_form].model_copy(update={"prefetch": [
+            models.Prefetch(query=words.query, using=words.using, limit=BESIDE_LIMIT)]})
+    beyond = [words.model_copy(update={"limit": 1, "offset": BESIDE_LIMIT}) for words in beside]
+    third = await found([*printed, *beyond])
+    cut = {i for i, points in zip(crowded, third[len(claimed):], strict=True) if points}
+    for i, points in zip(claimed, third[:len(claimed)], strict=True):
+        if any(spelled[i].stands(_text(point)) for point in points):
+            verdicts[i] = "filed"
+        elif len(points) >= READ_LIMIT or i in cut:
+            verdicts[i] = "unknown"
     return verdicts

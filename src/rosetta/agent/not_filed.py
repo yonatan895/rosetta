@@ -52,14 +52,17 @@ LINE_PATTERN: Final = rf"{re.escape(LINE_START)}[A-Z0-9-]+(?:, [A-Z0-9-]+)*(?:, 
 # The model's text (proposed 2026-12-24), the first thing in the turn's message.
 REFUSAL: Final = (
     "Not in the indexed manuals: {ids}. Code searched every indexed page for each identifier named "
-    "here, in all its spellings, and no page documents it. Do not say what such an identifier means, "
-    "what causes it or how to respond to it: not from memory, not from its prefix or number, and not "
-    "from an excerpt about another identifier."
+    "here, in all its spellings, and no page documents it. You may repeat what the question, a text "
+    "pasted into it, or a record or live read supplied with this turn states about such an identifier; "
+    "say that it comes from there. Say nothing else about what it means, what causes it or how to respond "
+    "to it: not from memory, not from its prefix or number, and not from an excerpt about another "
+    "identifier."
 )
 REFUSAL_REST: Final = (
-    " Say that it is not in the indexed manuals, and answer the rest of the question from the excerpts.")
+    " Say that it is not in the indexed manuals, and answer the rest of the question from the evidence "
+    "supplied.")
 REFUSAL_ALONE: Final = (
-    " The whole question is about it, so no excerpt is supplied. Do not identify it: decline. Begin your "
+    " The whole question is about it and states nothing about it, so no excerpt is supplied. Decline. Begin your "
     f'reply with one line that is exactly "{DECLINE_PREFIX}" followed by the identifier.'
 )
 REFUSAL_TITLES: Final = (
@@ -100,6 +103,11 @@ _ASKING_WORDS = _MESSAGE_BEFORE | _MESSAGE_AFTER | _BOOK_BESIDE | _MEANING_BEFOR
     "קוד אבנד מצב מספר לטפל לתקן לפתור קיבלתי קיבלנו מקבל מקבלים מופיע מופיעה הופיע הופיעה פעולה תגובה "
     "כתוב מדבר מדברת עוסק עוסקת תיעוד כותרת נושא"
 )
+
+# Capitals that are not the text of a pasted message; the second group only beside a completion code.
+_CAPITALS = re.compile(r"(?<!\w)[A-Z]{2,}(?!\w)")
+_NO_MESSAGE_TEXT = frozenset({"MSG", "MESSAGE", "ID", "MVS", "ZOS", "OS", "IBM"})
+_CODE_CAPITALS = frozenset({"ABEND", "ABENDS", "SYSTEM", "USER", "COMPLETION", "CODE", "WAIT", "STATE"})
 
 _WORD_BEFORE = re.compile(r"([^\W_]+(?:'[^\W_]+)?)[\s\"':#(\[]*\Z")
 _WORD_AFTER = re.compile(r"[\s\"')\]:,]*([^\W_]+)")
@@ -186,6 +194,17 @@ def named_identifiers(text: str) -> tuple[list[NamedIdentifier], str]:
     return list(names.values()), "\n".join(rest)
 
 
+def _says_something(message: str, rest: str, names: Sequence[NamedIdentifier]) -> bool:
+    """Whether the message itself may state something about its identifiers: text in capitals, as a
+    system writes it, or anything after "IEF999I:" or "IEF999I -". Then no decline is asked for."""
+    allowed = _NO_MESSAGE_TEXT
+    if all(name.family == "system_code" for name in names):
+        allowed |= _CODE_CAPITALS
+    upper = message.translate(_ASCII_UPPER)
+    return bool(set(_CAPITALS.findall(rest)) - allowed) or any(
+        re.search(re.escape(name.value) + r"\s*(?::|=|\s-|\N{EN DASH})\s*\w", upper) for name in names)
+
+
 @dataclass(frozen=True)
 class NotFiled:
     """One turn's lookups. `names` are proved absent; `alone`: the whole question is about them.
@@ -217,6 +236,14 @@ class NotFiled:
             self.checked, len(self.names), int(self.alone), int(self.failed)), strict=True))
 
 
+_LINE_ABOVE = re.compile(rf"\A\s*{LINE_PATTERN}\s*(?:\n|\Z)")
+
+
+def below_line(answer: str) -> str:
+    """An answer without the reader's line that opens it: what the model wrote, for a test of it."""
+    return _LINE_ABOVE.sub("", answer, count=1)
+
+
 def titles_of(hits: Sequence[SearchHit]) -> list[str]:
     return [" ".join(hit.cite.split()) for hit in hits]
 
@@ -239,7 +266,7 @@ async def look_up(
         log.warning("not-filed lookup failed (%s)", error_type(exc))
         return NotFiled(len(asked), failed=True)
     absent = tuple(_shown(n) for n, verdict in zip(asked, verdicts, strict=True) if verdict == "absent")
-    alone = (len(absent) == len(names) and not anchor
+    alone = (len(absent) == len(names) and not anchor and not _says_something(message, rest, own)
              and not chat_topic.subject_words(rest, _ASKING_WORDS))
     return NotFiled(len(asked), absent, alone=alone)
 

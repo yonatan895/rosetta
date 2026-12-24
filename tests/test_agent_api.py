@@ -426,7 +426,7 @@ def test_an_identifier_that_is_not_filed_reaches_the_answer_its_log_line_and_its
     counts = {"not_filed_checked": 1, "not_filed": 1, "not_filed_alone": 1, "not_filed_failed": 0}
     assert {key: body[key] for key in counts} == counts and body["supplied_evidence"] == []
     assert [(name, [c.key for f in filters for c in f.must]) for name, filters in asked] == [
-        ("physical", ["message_ids"]), ("physical", [])]
+        ("physical", ["message_ids"]), ("physical", []), ("physical", [])]
     assert '"not_filed":1' in capsys.readouterr().err
 
 

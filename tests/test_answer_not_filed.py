@@ -34,6 +34,10 @@ _TEXTS = [
     "ABEND S0C4 original text", "The x37 abends report a full data set.",
     "The user abend 4091 ends the synthetic job.", "Offset B62 holds the synthetic flag.",
     "See SA99\N{EN DASH}1234 for the original text.",
+    "QZQx311I Explanation: the prefix letter varies", "QZW31nI, QZR3nx2t and QZTxxxI are synthetic forms",
+    "QZVANN4I and QZUX311I are capital forms", "The field qzyxxxx and the word aaaaaaa are no messages",
+    "The user abend 5nn9 ends it.", "קוד סיום 77A ends the synthetic job.",
+    "The manual SA97-xxxx and the manual SA9n-4321 are synthetic.",
 ]
 _MESSAGE, _CODE, _BOOK = "message_id", "system_code", "doc_number"
 
@@ -66,6 +70,18 @@ async def _index() -> AsyncQdrantClient:
     (NamedIdentifier(_MESSAGE, "ZZQ777I"), "filed"),
     (NamedIdentifier(_MESSAGE, "QQX123I"), "unknown"),
     (NamedIdentifier(_MESSAGE, "QQX123I", cued=True), "absent"),
+    (NamedIdentifier(_MESSAGE, "QZQC311I", cued=True), "filed"),
+    (NamedIdentifier(_MESSAGE, "QZQC312I", cued=True), "absent"),
+    (NamedIdentifier(_MESSAGE, "QZW317I", cued=True), "filed"),
+    (NamedIdentifier(_MESSAGE, "QZR3452E", cued=True), "filed"),
+    (NamedIdentifier(_MESSAGE, "QZT123I", cued=True), "filed"),
+    (NamedIdentifier(_MESSAGE, "QZVA124I", cued=True), "filed"),
+    (NamedIdentifier(_MESSAGE, "QZUC311I", cued=True), "filed"),
+    (NamedIdentifier(_MESSAGE, "QZY1234I", cued=True), "absent"),
+    (NamedIdentifier(_CODE, "U5129", cued=True), "filed"),
+    (NamedIdentifier(_CODE, "77A", cued=True), "filed"),
+    (NamedIdentifier(_BOOK, "SA97-4321", cued=True), "filed"),
+    (NamedIdentifier(_BOOK, "SA98-4321", cued=True), "filed"),
     (NamedIdentifier(_CODE, "0C4", cued=True), "filed"),
     (NamedIdentifier(_CODE, "D37", cued=True), "filed"),
     (NamedIdentifier(_CODE, "U4091", cued=True), "filed"),
@@ -74,7 +90,10 @@ async def _index() -> AsyncQdrantClient:
     (NamedIdentifier(_BOOK, "SA99-1234"), "filed"),
     (NamedIdentifier(_BOOK, "SA99-9999-00", cued=True), "absent"),
 ], ids=["gap-between-filed", "payload-only", "leading-zero", "other-severity", "family", "range",
-        "a-list-is-no-range", "written-apart", "unknown-prefix", "called-a-message", "with-its-S",
+        "a-list-is-no-range", "written-apart", "unknown-prefix", "called-a-message",
+        "prefix-letter-varies", "prefix-form-of-another-number", "digit-varies", "digits-and-type-vary",
+        "all-but-the-prefix-varies", "capital-n", "capital-x", "small-first-letter-is-no-form", "code-digit-varies",
+        "hebrew-code-word", "book-number-varies", "book-series-varies", "with-its-S",
         "x37", "bare-user-code", "same-digits-no-code", "other-edition", "named-in-text", "no-book"])
 def test_absent_means_no_spelling_in_the_whole_index(name, verdict):
     async def ask():
@@ -83,11 +102,26 @@ def test_absent_means_no_spelling_in_the_whole_index(name, verdict):
     assert asyncio.run(ask()) == [verdict]
 
 
-def test_a_read_that_was_cut_proves_nothing(monkeypatch):
+@pytest.mark.parametrize("value", ["ZZQ705I", "QZY1234I"], ids=["texts-of-a-range", "texts-of-a-form"])
+def test_a_read_that_was_cut_proves_nothing(monkeypatch, value):
     monkeypatch.setattr(filed, "READ_LIMIT", 1)
 
     async def ask():
-        return await read_filed(await _index(), HashEmbedder(), "c", [NamedIdentifier(_MESSAGE, "ZZQ705I", True)])
+        return await read_filed(await _index(), HashEmbedder(), "c", [NamedIdentifier(_MESSAGE, value, True)])
+
+    assert asyncio.run(ask()) == ["unknown"]
+
+
+def test_more_texts_of_a_manuals_form_letters_than_one_read_holds_prove_nothing(monkeypatch):
+    monkeypatch.setattr(filed, "BESIDE_LIMIT", 1)
+
+    async def ask():
+        client = await _index()
+        await client.upsert("c", [models.PointStruct(
+            id=at, vector={"bm25": models.SparseVector(**dict(zip(
+                ("indices", "values"), HashEmbedder().sparse(["GC96 original text"])[0], strict=True)))},
+            payload={"text": "GC96 original text"}) for at in (90, 91)])
+        return await read_filed(client, HashEmbedder(), "c", [NamedIdentifier(_BOOK, "GC96-4321", True)])
 
     assert asyncio.run(ask()) == ["unknown"]
 
@@ -142,7 +176,7 @@ _LINE = "Not in the indexed manuals: ZZQ711I."
 @pytest.mark.parametrize("question", ["What does message ZZQ711I mean?", "מה המשמעות של ההודעה ZZQ711I?", "zzq711i"])
 async def test_a_question_about_an_absent_identifier_gets_a_refusal_and_titles(question):
     output, prompt, _ = await _turn(question, _Index("ZZQ711I"))
-    assert prompt.startswith(_LINE) and "Do not say what such an identifier means" in prompt
+    assert prompt.startswith(_LINE) and "Say nothing else about what it means" in prompt and "Decline." in prompt
     assert f"- {_HITS[0].cite}\n- {_HITS[1].cite}" in prompt
     assert _HITS[0].text not in prompt and "original synthetic entry text" not in prompt
     assert output.answer.startswith(f"{_LINE}\n\nNothing in the supplied excerpts")
@@ -154,13 +188,17 @@ async def test_a_question_about_an_absent_identifier_gets_a_refusal_and_titles(q
 @pytest.mark.parametrize(("question", "fields"), [
     ("What do ZZQ711I and ZZQ701I mean?", {}),
     ("After ZZQ711I, how do I size the LFAREA?", {}),
-    ("What does ZZQ711I mean?", {"splunk_context": "a forwarded record"}),
+    ("What does ZZQ711I mean?", {"splunk_context": "ZZQ711I SYNTHETIC FILE EMPTY"}),
     ("What does ZZQ711I mean?", {"zos": ZosObservation(
-        target="A.B(C)", outcome="complete", acquired_at="2026-12-10T02:15:00Z", body="REGION=0M", byte_count=9)}),
-], ids=["also-a-filed-one", "also-something-general", "telemetry", "a-live-read"])
-async def test_every_other_question_keeps_its_excerpts_under_the_refusal(question, fields):
+        target="A.B(C)", outcome="complete", acquired_at="2026-12-10T02:15:00Z",
+        body="/* ZZQ711I: SYNTHETIC FILE EMPTY */", byte_count=35)}),
+    ("ZZQ711I USER CODE 4\nWhat does it mean?", {}),
+    ("zzq711i: user code 4. What does it mean?", {}),
+], ids=["also-a-filed-one", "also-something-general", "telemetry", "a-live-read", "pasted-text", "said-after-a-colon"])
+async def test_every_other_question_keeps_its_excerpts_and_what_the_turn_says_of_the_identifier(question, fields):
     output, prompt, _ = await _turn(question, _Index("ZZQ711I"), **fields)
-    assert prompt.startswith(_LINE) and "answer the rest of the question from the excerpts" in prompt
+    assert prompt.startswith(_LINE) and "Decline." not in prompt
+    assert "You may repeat what the question, a text pasted into it, or a record or live read" in prompt
     assert all(hit.text in prompt for hit in _HITS)
     assert _LINE in output.answer
 

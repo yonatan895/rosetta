@@ -2878,14 +2878,20 @@ The contract is [the limits file](../deploy.md#limits-file).
 - **Code decides, not the model.** Code proves by exact lookup over the whole index that an identifier is absent, writes the
   line that opens the answer, and tells the model first. The line joins the lines of D7 that the agent writes; it
   stands after the ledger and is dropped from the history of later turns.
-- **Doubt is silence.** A lookup that failed, was late or was cut, and a word that may be something else, claim nothing. A false
+- **Doubt is silence.** A lookup that failed, was late or was cut, a word that may be something else, and an identifier that a
+  printed form with variable characters could stand for (`IEFxxxI`, at any place of it), claim nothing. This makes the line rare
+  in a broad library, since many manuals print the form of their messages. A false
   "not in the manuals" costs trust in a manual that answers; a missing line costs what is lost today.
 - **Excerpts give way only when nothing else is asked.** A question wholly about absent identifiers gets titles for its
   excerpts. In every other turn, and always beside a live read, the excerpts stay under the refusal.
+- **The turn's own evidence speaks.** The model may repeat what the question, a pasted text, a forwarded record or a live read of
+  the turn states about the identifier, named as coming from there. Beside such evidence it is never asked to decline.
 - **What stays.** The four verification states and their rule (D7), citations from supplied excerpts only, and
   [ADR-0005](0005-answer-feedback-data-boundary.md): the record's telemetry gains four counts and no identifier.
 - **Alternatives:** *a note above the passages* in every case: models follow the passages more than a note.
   *Decline without a model call:* loses the place to look, and a wrong reading of the question would be final.
+  *Let a form without a fixed digit prove nothing* (`IEFxxxI` is a convention, not a message): fires more often; it needs a
+  decision, since such a form could stand for any number.
   *Match the line to the retrieval's own filter:* that filter is scoped to a product and version and knows fewer spellings, so it proves no absence.
 - **Changing this later.** When a site's record shows such lines and none false, the key becomes the default and is retired;
   one that is false is a defect of the lookup and not a reason to soften the text.
