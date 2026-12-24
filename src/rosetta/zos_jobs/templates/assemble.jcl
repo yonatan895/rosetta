@@ -1,6 +1,3 @@
-//@JOB@ JOB (@ACCT@),'@ID@',CLASS=@CLASS@,
-//             MSGCLASS=@MSGCLASS@,MSGLEVEL=(1,1),LINES=(5,CANCEL),
-//             SYSTEM=@SYS@
 //ASM      EXEC PGM=ASMA90,REGION=64M,TIME=(0,30),
 //             PARM=('LIST(133),TERM,NOOBJECT,NODECK',
 //             'XREF(SHORT),FLAG(RECORD)')

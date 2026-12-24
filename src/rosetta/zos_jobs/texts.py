@@ -6,7 +6,8 @@ submit was not confirmed is never told as one that did not run.
 
 from __future__ import annotations
 
-from rosetta.zos_jobs.service import RESULT_MAX_MB, JobReport, Reason, State
+from rosetta.zos_jobs.reports import JobReport, Reason, SelfTest, Stage, State
+from rosetta.zos_jobs.results import RESULT_MAX_MB
 from rosetta.zos_jobs.session import SOURCE_LINES_MAX
 
 _REFUSED: dict[Reason, str] = {
@@ -18,13 +19,15 @@ _REFUSED: dict[Reason, str] = {
     Reason.BAD_NAME: "One of the names is not a valid z/OS name, so nothing was sent.",
     Reason.BUSY: "Another job is being sent to {system}. Try again in a moment.",
     Reason.TOO_MANY_KEPT: "{system} already keeps as many jobs as it may. Each is deleted after a day. Nothing was sent.",
-    Reason.UNKNOWN_ID: "Nothing is kept on {system} under this id. Results are deleted after a day.",
+    Reason.UNKNOWN_ID: "Nothing is kept on {system} under this id. Results are deleted after a day, or once they were read whole "
+                       "from the spool.",
     Reason.LOGON_REFUSED: "{system} refused the logon of this service. No other logon is sent until an operator acts. "
                           "This request sent no job.",
     Reason.LOGON_STOPPED: "This service sends no logon to {system} until an operator acts. Its log says why. This request "
                           "sent no job.",
     Reason.NO_PASSWORD: "The logon to {system} is not set up. This request sent no job.",
     Reason.TLS: "The secure connection to {system} failed. This request sent no job.",
+    Reason.NO_TIME: "The time of this request was over before {system} had answered everything. This request sent no job.",
     Reason.NO_ANSWER: "There was no working connection to {system}. This request sent no job.",
     Reason.FTP_FAILED: "The FTP server of {system} did not do a step that is needed. This request sent no job.",
     Reason.NO_SPACE: "There is no space in the work area of {system}. This request sent no job.",
@@ -38,6 +41,15 @@ _NO_OUTCOME: dict[Reason | None, str] = {
     Reason.NO_MESSAGES: "but its listing stops before the assembler's return code and its messages are missing, so what was "
                         "flagged is not known.",
     Reason.NO_SOURCE: "and left no disassembled source.",
+}
+# What stands at the end of a job that JES shows, but not its output.
+_NOT_SHOWN: dict[Reason | None, str] = {
+    Reason.NO_OUTPUT: "The job {id} ended on {system}, but none of its output is visible to this service. Its output class can be a "
+                      "held one, or one whose output is printed or deleted at once. The class is MSGCLASS in the JOB statement "
+                      "that the site wrote.",
+    Reason.NOT_OURS: "What stands on the spool of {system} under the job's number does not name {id}, so it is not shown.",
+    Reason.NO_NUMBER: "The job {id} ended on {system}, but its number is not known, so its output cannot be read. Look on {system} "
+                      "for the job whose JOB statement names {id}.",
 }
 
 
@@ -55,25 +67,40 @@ def _outcome(report: JobReport) -> str:
             return "{system} did not take the job. The source was stored, and nothing ran."
         case State.WRITTEN if report.reason is Reason.FTP_FAILED:
             return "The FTP server of {system} did not confirm that it takes jobs. The source was stored, and nothing ran."
+        case State.WRITTEN if report.reason is Reason.NO_TIME:
+            return "The time of this request was over before the job was sent. The source was stored, and nothing ran."
         case State.WRITTEN:
             return "The connection to {system} failed before the job was sent. The source was stored, and nothing ran."
         case State.LOST:
             return ("There is no result of {id} after 30 minutes. The job may have been cancelled or held, or it could not "
-                    "start. Look on {system} for the job with the programmer name {id}.")
+                    "start. Look on {system} for the job whose JOB statement names {id}.")
         case State.FINISHED if report.reason is Reason.TOO_LONG:
             return (f"The job {{id}} ended on {{system}}{job}. Its result is longer than the {RESULT_MAX_MB} MB this service "
                     "reads, so its outcome is not known. Its parts can still be read.")
+        case State.FINISHED if report.reason in _NOT_SHOWN:
+            return _NOT_SHOWN[report.reason]
         case State.FINISHED:
             return f"The job {{id}} ended on {{system}}{job}, but its result was not read to the end. Ask again: result of {{id}}."
+        case State.READ if report.reason is Reason.CANCELLED:
+            return f"The job {{id}} was cancelled on {{system}}{job}.{_abends(report)}"
+        case State.READ if report.reason is Reason.JCL_ERROR:
+            return (f"The job {{id}} did not run as a whole on {{system}}{job}: the system reports a JCL error. It uses the same words "
+                    "for a job that was cancelled while it waited. Ask: log of {id}.")
+        case State.READ if report.reason is Reason.INCOMPLETE:
+            return (f"The job {{id}} ended on {{system}}{job} and left a disassembled source, but there is no sign that the disassembler "
+                    f"ended with return code 0, so the source may be incomplete.{_abends(report)} Ask: listing of {{id}}.")
         case State.READ if report.reason in _NO_OUTCOME:
             listing = " Ask: listing of {id}." if report.text else " Its listing is empty."
-            return f"The job {{id}} ended on {{system}}{job}, {_NO_OUTCOME[report.reason]}{listing} The job's own log may say why."
+            why = _abends(report) if report.steps else " The job's own log may say why."
+            return f"The job {{id}} ended on {{system}}{job}, {_NO_OUTCOME[report.reason]}{listing}{why}"
         case State.READ if report.return_code is None:
             return f"Disassembled on {{system}}{job}."
         case State.READ:
             count = report.flagged
             flagged = "" if count is None else f", {count or 'no'} statement{'' if count == 1 else 's'} flagged"
             return f"Assembled on {{system}}{job}: return code {report.return_code}{flagged}."
+        case State.LATE if report.reason is Reason.HELD:
+            return f"The job {{id}} is held on {{system}}{job} and has not started. Ask again: result of {{id}}."
         case _ if report.reason is Reason.REPLY_LOST:
             return ("The job was being sent to {system}, and no confirmation came. It is not known whether the job ran. "
                     "It was not sent again. Ask: result of {id}.")
@@ -89,3 +116,52 @@ def _outcome(report: JobReport) -> str:
             return f"The job was sent to {{system}}{job}, and there is no sign yet that it ended. Ask: result of {{id}}."
         case _:
             return "There is no sign yet that the job {id} ended on {system}. It may not have started. Ask again: result of {id}."
+
+
+def _abends(report: JobReport) -> str:
+    return "".join(f" Step {step.name} ended abnormally, code {step.abend}." for step in report.steps if step.abend)
+
+
+_STAGES: dict[Stage, str] = {
+    Stage.LOGON: "Logon",
+    Stage.SUBMIT: "Submit",
+    Stage.JOB_SEEN: "Job seen",
+    Stage.OUTPUT_SEEN: "Output seen",
+    Stage.OUTPUT_READ: "Output read",
+    Stage.DELETE: "Output deleted",
+}
+_FAILED: dict[Reason, str] = {
+    Reason.LOGON_REFUSED: "the logon was refused; no other is sent until an operator acts",
+    Reason.LOGON_STOPPED: "no logon is sent until an operator acts; the log says why",
+    Reason.NO_PASSWORD: "the password file cannot be read",
+    Reason.TLS: "the secure connection failed",
+    Reason.NO_ANSWER: "the connection failed or ended",
+    Reason.NO_TIME: "the time of the test was over",
+    Reason.FTP_FAILED: "the FTP server did not do a step that is needed",
+    Reason.SUBMIT_REFUSED: "the server refused the job",
+    Reason.REPLY_LOST: "no confirmation came; the job may run",
+    Reason.NOT_CONFIRMED: "the answer was no confirmation; the job may run",
+    Reason.NOT_SEEN: "the job was not seen in time; it can still wait, or this user may not see it",
+    Reason.NOT_ENDED: "the job was seen, but did not end in time",
+    Reason.NO_OUTPUT: "the job ended, but its output is not visible; look at the output class, MSGCLASS in the JOB statement",
+    Reason.NOT_OURS: "what stands under the job's number is not this job",
+    Reason.NOT_READ: "the output was not read to its end",
+    Reason.TOO_LONG: "the output is longer than the one line it should be",
+    Reason.READ_BACK_DIFFERS: "the output is not the line that was sent",
+    Reason.NO_RECORD: "the output is right, but the job's last step did not write its record under the prefix",
+    Reason.NOT_DELETED: "the server did not delete all that the job left",
+}
+
+
+def told_test(test: SelfTest) -> list[str]:
+    """One line for each stage of the self-test."""
+    lines = [f"Self-test on {test.system}, id {test.job_id}" + (f", job {test.job}:" if test.job else ":")]
+    for stage in Stage:
+        if stage in test.done:
+            result = "ok"
+        elif stage is test.failed:
+            result = f"failed: {_FAILED[test.reason or Reason.FTP_FAILED]}"
+        else:
+            result = "not tried"
+        lines.append(f"{_STAGES[stage]}: {result}")
+    return lines

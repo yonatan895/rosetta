@@ -1,0 +1,57 @@
+"""How the steps of a job ended, from the messages in its log (ADR-0027). The forms are those of MVS System Messages,
+volume 8; a line of another form says nothing here."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
+
+_STEP = r"(?P<job>\S+)\s+(?:\S+\s+)?(?P<step>[^\s-]\S*)\s+(?:-\s+)?"
+_CODE_RE = re.compile(rf"\bIEF142I\s+{_STEP}STEP WAS EXECUTED - COND CODE\s+(?P<code>[0-9]{{1,4}})")
+_NOT_RUN_RE = re.compile(rf"\bIEF272I\s+{_STEP}STEP WAS NOT EXECUTED")
+_ABEND_RE = re.compile(rf"\bIEF450I\s+{_STEP}ABEND=?\s*(?:S(?P<system>[0-9A-F]{{3}}))?[\s,]*(?:U(?P<user>[0-9]{{4}}))?")
+_COMPLETION_RE = re.compile(
+    rf"\bIEF472I\s+{_STEP}COMPLETION CODE - SYSTEM=S?(?P<system>[0-9A-F]{{3}})\s+USER=U?(?P<user>[0-9]{{4}})")
+_JCL_ERROR_RE = re.compile(r"\bIEF(?:C452I|452I|453I)\s.*\bJCL ERROR\b")
+# The system codes of an operator's cancel, with a dump and without (JCL Reference, "COND parameter").
+CANCELLED = frozenset({"S122", "S222"})
+
+
+@dataclass(frozen=True, slots=True)
+class Step:
+    """One step: its return code, or how it ended abnormally (S and a system code, U and a user code). Neither: it was
+    not run."""
+
+    name: str
+    code: int | None = None
+    abend: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class JobLog:
+    steps: tuple[Step, ...]
+    jcl_error: bool
+
+    def ended_with(self, name: str, code: int) -> bool:
+        return any(step.name == name and step.code == code for step in self.steps)
+
+
+def read_log(lines: Iterable[str], job_name: str) -> JobLog:
+    steps: dict[str, Step] = {}
+    jcl_error = False
+    for line in lines:
+        jcl_error = jcl_error or _JCL_ERROR_RE.search(line) is not None
+        for form in (_CODE_RE, _NOT_RUN_RE, _ABEND_RE, _COMPLETION_RE):
+            found = form.search(line)
+            if found is None or found["job"] != job_name:
+                continue
+            step = steps.setdefault(found["step"], Step(found["step"]))
+            if form is _CODE_RE:
+                step = replace(step, code=int(found["code"]))
+            elif form is not _NOT_RUN_RE and (found["system"] or found["user"]):
+                system = found["system"] if found["system"] not in (None, "000") else None
+                step = replace(step, abend=f"S{system}" if system else f"U{found['user']}")
+            steps[step.name] = step
+            break
+    return JobLog(tuple(steps.values()), jcl_error)

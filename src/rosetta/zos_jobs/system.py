@@ -14,10 +14,11 @@ from pathlib import Path
 from typing import Literal
 
 from rosetta.mcp.bridge import LogonBreaker
+from rosetta.zos_jobs.jobstatement import JobStatement
 from rosetta.zos_names import MVS_DSN_MAX, MVS_MEMBER, MVS_QUALIFIER
 
-# What stands behind the prefix: a day, a job id and a kind, .D26357.J7K2QHMN.LIST.
-_NAME_TAIL = len(".D26357.J7K2QHMN.LIST")
+# What stands behind the prefix: a day, a job id and a kind, or the job's number, .D26357.J7K2QHMN.JOB04711.
+_NAME_TAIL = len(".D26357.J7K2QHMN.JOB04711")
 _DSN_RE = re.compile(rf"{MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+")
 _USER_RE = re.compile(r"[A-Z0-9#$@]{1,8}")
 _VOLUME_RE = re.compile(r"[A-Z0-9#$@]{1,6}")
@@ -86,6 +87,9 @@ class ServiceUser:
 class JobSystem:
     """One test system: how to reach it, where the jobs' data sets go, and what fills the fixed templates.
 
+    `job_statement` is the site's own text; `job_name` goes into its first place. `results` says where a job leaves its
+    listing and messages: in data sets under the prefix, or on the spool, in the output class of `job_statement`.
+
     `prefix` is the address the service writes under, not a fence: what the user may read, write or submit is the
     security product's to say. `macro_libraries` is what an assembly gets when its caller names none.
     `volume_hints` says what is known of a volume ("shared with another system"); a source that lands on one is
@@ -97,9 +101,8 @@ class JobSystem:
     prefix: str
     volume: str
     job_name: str
-    account: str = ""
-    job_class: str = "A"
-    message_class: str = "A"
+    job_statement: JobStatement
+    results: Literal["data_sets", "spool"] = "data_sets"
     port: int = 21
     transport: Literal["ftps", "plain"] = "ftps"
     plain_ftp_accepted: bool = False
@@ -117,6 +120,8 @@ class JobSystem:
                              f"{MVS_DSN_MAX - _NAME_TAIL} characters")
         if not _VOLUME_RE.fullmatch(self.volume):
             raise ValueError("volume must be a volume serial")
+        if not re.fullmatch(MVS_MEMBER, self.job_name):
+            raise ValueError("job_name must be a job name in upper case")
         if self.code_page not in CODE_PAGES:
             raise ValueError(f"code_page must be one of: {', '.join(sorted(CODE_PAGES))}")
         if any(library_name(name) != name for name in (*self.macro_libraries, *self.step_libraries)):

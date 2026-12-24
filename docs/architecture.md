@@ -331,10 +331,14 @@ src/rosetta/
     site_probe.py     # Read-only D8 FTP site probe
     mock.py           # MockFTPSession (FTP-wire tests), MockDirectory and typed MockZosBackend (test-only)
   zos_jobs/           # Assemble and disassemble on a test system (ADR-0027, proposed): a library nothing uses yet
-    service.py        # One job's life, the report, cleaning and limits
+    service.py        # One job's life, cleaning and limits, the self-test, the finished JCL without a submit
+    reports.py        # The states, reasons and reports a call returns
+    results.py        # What an ended job left, in data sets or on the spool, and what that says
     session.py        # The user's FTP session: write, read back, submit once, read, delete (reads through mcp/ftp_backend.py)
     system.py         # One system's parameter object; the z/OS user, held by one process with its count of refused logons
-    templates.py      # The fixed JCL in templates/ and the form of every value that goes into it
+    jobstatement.py   # The site's own JOB statement: its two places and its form
+    templates.py      # The fixed steps in templates/ and the form of every value that goes into them
+    joblog.py         # The return code or abnormal end of each step, from the job's log
     messages.py       # The assembler's diagnostics on the user's own line numbers
     texts.py          # The sentence a person reads for each outcome
   config.py           # Pydantic Settings & environment validation

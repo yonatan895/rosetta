@@ -1,0 +1,14 @@
+//@JOB@ JOB (ACCOUNT),'@ID@',CLASS=A,MSGCLASS=X,
+//             MSGLEVEL=(1,1),LINES=(50,CANCEL),SYSTEM=TESTSYS
+//* The service puts the job's name in the first place and its id in
+//* the second. All other values are the site's. Recommended:
+//* MSGCLASS  a class that nothing prints and nothing deletes. If
+//*           results are read from the spool, it holds them too: then
+//*           no held class under JES3, where FTP cannot select held
+//*           output (JCL Reference, DD statement, HOLD, note 3).
+//* MSGLEVEL  (1,1), or the job log lacks the steps' return codes.
+//* LINES     in thousands; a job that writes more is cancelled. A long
+//*           listing has about 20 thousand lines. The service reads at
+//*           most 8 MB, about 60 thousand lines, so 50 leaves room for
+//*           the listing and still ends a job that runs away.
+//* SYSTEM    the test system by name, or another one can run the job.
