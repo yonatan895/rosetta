@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from rosetta.config import Settings
@@ -37,6 +38,10 @@ OTHER_LABELS = "other_labels"
 FILE_REFUSED = "file_refused"
 SETTINGS_REFUSED = "settings"
 
+# What INGEST_RETIRE_DOCS cannot carry in single quotes: the settings file, the ingest command and the chart
+# refuse it, or a comma splits it (scripts/airgap/env_file.py, ingest.sh, the chart's schema).
+_KEY_REFUSES = re.compile(r"""[\x00-\x1f\x7f'"\\*?,]|__[A-Z0-9_]+__""")
+
 
 @dataclass(frozen=True)
 class Reason:
@@ -47,6 +52,7 @@ class Reason:
     example: str
     names: Mapping[str, str]
     do: str
+    check_folder: bool = False
 
 
 class RefusedBeforeEmbedding(RuntimeError):
@@ -66,8 +72,10 @@ class RefusedBeforeEmbedding(RuntimeError):
                 (len(reasons) - served - files, "setting(s) that do not fit"),
             ) if count
         ]
+        check = "first check that the document folder is mounted and complete; " if any(
+            r.check_folder for r in reasons) else ""
         super().__init__(
-            f"{REFUSED_CODE}: this run could not be published, so nothing was embedded or written: "
+            f"{REFUSED_CODE}: this run could not be published, so nothing was embedded or written: {check}"
             f"{', '.join(counted)} (e.g. {reasons[0].example}). The lines above name each one and "
             f"what to do; see {RUNBOOK}"
         )
@@ -78,7 +86,9 @@ def refuse(reasons: list[Reason]) -> None:
     if not reasons:
         return
     for reason in reasons:
-        log.error(json.dumps({"action": REFUSED_CODE, "reason": reason.reason, **reason.names, "do": reason.do}))
+        do = f"first check that the document folder is mounted and complete; then {reason.do}" if (
+            reason.check_folder) else reason.do
+        log.error(json.dumps({"action": REFUSED_CODE, "reason": reason.reason, **reason.names, "do": do}))
     raise RefusedBeforeEmbedding(reasons)
 
 
@@ -112,13 +122,23 @@ def refused_file(path: str, relpath: str, error: Exception, *, fixed_text: bool,
     if fixed_text:
         names["error"] = str(error)
         do = "correct the file or the bound that the error names"
+        last = _abandon_first(recorded)
     else:
-        do = "the file cannot be read as a document: replace it"
+        # A share can fail for a moment: the same run again needs no change, and keeps a recorded build.
+        abandon = f"abandon the recorded unfinished build ({RUNBOOK}) and " if recorded else ""
+        do = f"run the same ingest again first; if it names this file again, {abandon}replace the file"
+        last = ""
     return Reason(
         # A name with a control or bidirectional character is shown escaped, never as it is.
         FILE_REFUSED, relpath if relpath.isprintable() else ascii(relpath), names,
-        f"{do}, or take the file out of the folder (and retire its document if it is served)" + _abandon_first(recorded),
+        f"{do}, or take the file out of the folder (and retire its document if it is served)" + last,
     )
+
+
+def many_missing(missing: int, served: int) -> bool:
+    """More than half of the served documents, or ten: rather a folder that is not mounted than
+    files somebody took out. Nobody should retire served documents for that."""
+    return missing >= 10 or 2 * missing > served
 
 
 def unreplaced_documents(
@@ -157,6 +177,7 @@ def unreplaced_documents(
     scoped = settings.model_copy(update={"qdrant_collection": source})
     stored_at = {rec.source_rev: path for path, rec in inventory.items() if rec.source_rev}
     approved = {(rec.doc_id, rec.source_rev) for rec in inventory.values() if rec.status in COMPLETE_STATUSES}
+    served: set[tuple[str, str]] = set()
     left: dict[tuple[str, str], Reason] = {}
     for point in scroll_all_points(
         client, control, scroll_filter=None,
@@ -165,7 +186,10 @@ def unreplaced_documents(
     ):
         marker: dict[str, Any] = point.payload or {}
         doc_id, rev = str(marker.get("doc_id") or ""), str(marker.get("source_rev") or "")
-        if not doc_id or not rev or rev in gone or (doc_id, rev) in left:
+        if not doc_id or not rev:
+            continue
+        served.add((doc_id, rev))
+        if rev in gone or (doc_id, rev) in left:
             continue
         path = path_of.get(str(marker.get("sha256") or ""))
         now = revision_of(path, str(marker["sha256"])) if path is not None else None
@@ -180,7 +204,28 @@ def unreplaced_documents(
             doc_id, rev, path=path, now=now, stored_at=stored_at.get(rev),
             approved=(doc_id, rev) in approved, recorded=recorded,
         )
-    return [left[key] for key in sorted(left)]
+    many = many_missing(len(left), len(served))
+    return [replace(left[key], check_folder=many) for key in sorted(left)]
+
+
+def _retirement(doc_id: str, rev: str, *, approved: bool) -> str:
+    """How to retire a stored revision, as a line the settings file takes as printed. A value the
+    ingest command would refuse is never printed."""
+    catalog = "" if approved else " and INGEST_AUTHORIZE_FROM_CATALOG=true"
+    value = f"{doc_id}@{rev}"
+    if "@" in doc_id or _KEY_REFUSES.search(doc_id):
+        return ". INGEST_RETIRE_DOCS does not take this document id"
+    if not _KEY_REFUSES.search(rev):
+        if value.isascii():
+            return f", or retire the stored one in this run: INGEST_RETIRE_DOCS='{value}'{catalog}"
+        return (", or retire the stored one in this run: INGEST_RETIRE_DOCS='<document id>@<revision>'"
+                f"{catalog}, both copied from Check S (docs/install_and_ops.md), because this log does not show "
+                "every letter as it is")
+    if not doc_id.isascii():
+        return ". INGEST_RETIRE_DOCS does not take this revision"
+    return (", or retire the whole document, because INGEST_RETIRE_DOCS does not take this revision: take every "
+            f"file of the document out of the folder and set INGEST_RETIRE_DOCS='{doc_id}'{catalog} for this run; "
+            "clear the key before a file of it goes back")
 
 
 def _unreplaced(
@@ -194,13 +239,9 @@ def _unreplaced(
     else:
         names |= {"path": path, "source_rev_now": str(now)}
         back = "put the file back into its old folder (or give the old --vendor, --product and --version)"
-    retire = f"INGEST_RETIRE_DOCS={doc_id}@{rev}"
-    if not approved:
-        retire += " and INGEST_AUTHORIZE_FROM_CATALOG=true"
     return Reason(
         reason=NOT_IN_FOLDER if path is None else OTHER_LABELS,
         example=doc_id,
         names=names,
-        do=f"{back}, or retire the stored one in this run: {retire}"
-        + _abandon_first(recorded),
+        do=back + _retirement(doc_id, rev, approved=approved) + _abandon_first(recorded),
     )

@@ -3205,7 +3205,9 @@ dense reuse included) and the first parse worker. It is read-only and logs one
   markers, one per document, never of the points; a marker that looks left over costs one more read of at
   most one point, and counts only when its revision has points. A revision is accounted for by
   `refresh_lineage`, by a walked file that reads as the same revision, or by the retirement plan. A resumed
-  build is judged by its staging's markers, since the first attempt already replaced some documents.
+  build is judged by its staging's markers, since the first attempt already replaced some documents. Ten or more
+  of them, or more than half of the served documents, put the check of the folder's mount before any other advice. A
+  retirement is printed only as a value that the ingest command takes.
 - **Files the parse worker would refuse before it reads their text** (`file_refused`): the name of a text
   document, a document id with hidden characters, the bounds on bytes and pages, a text line over its bound, a
   skipped heading, a file that does not open. Any one of them leaves the run unpublished. Only files that these

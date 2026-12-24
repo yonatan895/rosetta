@@ -942,7 +942,10 @@ def test_ingest_authorize_from_catalog_from_airgap_env_file_only(ingest_tree, wi
     tmp_path, _ = ingest_tree
     lines = ["INGEST_AUTHORIZE_FROM_CATALOG=true"]
     if with_retire:
-        lines.append("INGEST_RETIRE_DOCS='SA22-0000-00@ibm|zos|2.5|abc'")
+        # The line a refused ingest prints goes into the file as it is.
+        from rosetta.ingest.early_refusal import _retirement
+
+        lines = _retirement("SA22-0000-00", "ibm|zos|2.5|abc", approved=False).partition("run: ")[2].split(" and ")
     env_file = tmp_path / "site.env"
     env_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
     r = _run_ingest(ingest_tree, ("AIRGAP_ENV", str(env_file)))

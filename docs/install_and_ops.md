@@ -3443,14 +3443,24 @@ document or file, and `do` says what to change. Correct all of them, then run th
 
 | `reason` | Meaning | Do |
 |---|---|---|
-| `not_in_folder` | A served document (`doc_id`, `source_rev`, and `stored_from` where the inventory knows the file) has no file with its bytes in the folder | Put the file back, or retire the document in this run with the `INGEST_RETIRE_DOCS` value the line gives |
-| `other_labels` | The file is in the folder (`path`), but now reads as another revision (`source_rev_now`): it was moved to a folder that gives it another vendor, product or version, or these labels were changed | Move it back or give the old labels. To keep the new place, retire the stored revision in this run with the value the line gives: the run stores the document under its new labels |
-| `file_refused` | A file cannot be opened, has a name that cannot be a document id, or is over a bound (`error_type`, `error`) | Correct or replace the file, change the bound, or take the file out of the folder |
+| `not_in_folder` | A served document (`doc_id`, `source_rev`, and `stored_from` where the inventory knows the file) has no file with its bytes in the folder | Put the file back, or retire the document in this run with the `INGEST_RETIRE_DOCS` line the text gives |
+| `other_labels` | The file is in the folder (`path`), but now reads as another revision (`source_rev_now`): it was moved to a folder that gives it another vendor, product or version, or these labels were changed | Move it back or give the old labels. To keep the new place, retire the stored revision in this run with the line the text gives: the run stores the document under its new labels |
+| `file_refused` | A file cannot be opened, has a name that cannot be a document id, or is over a bound (`error_type`, `error`) | A file that could not be read (no `error`): run the same ingest again first, a file share can fail for a moment. Otherwise correct or replace the file, change the bound, or take the file out of the folder |
 | `settings` | The collection distribution values do not fit together or name too few peers | [Collection policy](deploy.md#collection-policy) |
 
-A value of `INGEST_RETIRE_DOCS` holds one entry per document, separated by commas: with several lines,
-join their entries. Where `do` also names `INGEST_AUTHORIZE_FROM_CATALOG=true`, the inventory does not
-know the revision and the run needs both keys. Clear both after the run.
+**Check the folder first.** When ten or more served documents, or more than half of them, are not in the
+folder as stored, the last line and the `do` of each say `first check that the document folder is
+mounted and complete`. Do that before anything else, and retire nothing while files are missing by accident:
+a retired document is no longer found.
+
+The text gives `INGEST_RETIRE_DOCS='<document id>@<revision>'` as `airgap.env` takes it: keep the single
+quotes, the revision holds `|`. The value holds one entry per document, separated by commas: with several
+lines, join their entries inside one pair of quotes. For a revision with letters outside ASCII, copy the
+document id and the revision from Check S, since the log shows such letters as codes. A revision with a comma, a
+quote, a backslash (a label with `|` has one), `*` or `?` cannot be retired by itself: the text then gives the
+whole document, with every file of it out of the folder for that run. Where `do` also names
+`INGEST_AUTHORIZE_FROM_CATALOG=true`, the inventory does not know the revision and the run needs both keys.
+Clear both after the run.
 
 When `do` ends with `An unfinished build is recorded: abandon it first`, an earlier run had begun a
 build: remove it as described next. For a rules-change rebuild that is run again with a retirement,

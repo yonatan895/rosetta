@@ -3940,7 +3940,8 @@ Nothing is removed from the extension surface.
   said so only after it had embedded the whole corpus.
 - The Job log names every document, file and setting, each with what to do
   ([steps](install_and_ops.md#refused-before-embedding)). There is no build to abandon after such a refusal, unless an
-  earlier run left one.
+  earlier run left one. When ten or more served documents, or more than half, are missing, it says first to check that
+  the document folder is mounted.
 - One file that cannot be opened used to be recorded as that file's error while the other documents were embedded, and
   the run then ended unpublished. It now stops the run first.
 - The checks at the end stay. If your monitoring searches for `unmarked residue` or `representation migration
