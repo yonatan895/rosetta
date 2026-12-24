@@ -179,7 +179,7 @@
   - **A step that made no call is planned again (D1, D2 amendment of 2026-12-19, accepted in principle by the maintainer):** behind `TOOL_RESEARCH_REPLAN_ENABLED` (off by default); once in a row, inside every bound; the planner is told each such step by the ledger's fixed sentence.
   - **An incomplete read is no proof (amended 2026-12-23, S19):** the answer model is told of every read that brought nothing, and the models that a cut or failed read supports no "none", "all" or count.
 - **Still proposed (off by default; not yet accepted by the maintainer):**
-  - **No entry of its own** (2026-12-24, S51 to S55, built): every answer level may use the tools ([amendment](#proposed-amendment-2026-12-24-live-tools-at-every-answer-level-without-an-entry)).
+  - **No entry of its own** (2026-12-24, S52 to S56, built): every answer level may use the tools ([amendment](#proposed-amendment-2026-12-24-live-tools-at-every-answer-level-without-an-entry)).
   - **Live tools are permitted by group** (2026-12-22, built): `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS` replace D4's approved-role rule and the role tiers above ([amendment](#proposed-amendment-live-tools-are-permitted-by-group)).
   - `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` + `ANSWER_OBSERVATION_EVIDENCE_ENABLED` (2026-12-16): explore and answer from live observations without manual excerpts (D1, D2, D7).
   - `TOOL_RESEARCH_EARLIER_READS_ENABLED` / `TOOL_RESEARCH_EARLIER_READS_MAX` (2026-12-16): show closed-grammar earlier ledger reads to the planner (D1).
@@ -2801,16 +2801,16 @@ on needs its own qualification run (D8).
 
 ### Decisions (proposed)
 
-- **S51.** The proofs are those of the entry, on every call: the mode's own secret with one audit tag, a stream, and a proven
+- **S52.** The proofs are those of the entry, on every call: the mode's own secret with one audit tag, a stream, and a proven
   group for each source, asked again before each read.
-- **S52.** Missing proofs give no live source, an ordinary answer and no sentence about it. The agent's log says why.
-- **S53.** Code decides from the question's words whether the turn makes a planning call; no model is asked. The words never permit
+- **S53.** Missing proofs give no live source, an ordinary answer and no sentence about it. The agent's log says why.
+- **S54.** Code decides from the question's words whether the turn makes a planning call; no model is asked. The words never permit
   anything. A question that names a thing of the site or a time always plans; one that asks what documentation says never does;
   any other plans above low, or in a chat that has read a live source. A message that starts a round of an
-  investigation (S46) always plans at high; at low and medium the word starts nothing.
-- **S54.** A level may lower the planning steps of a question and never raise them. The ceilings on reads are the site's, the
+  investigation (S47) always plans at high; at low and medium the word starts nothing.
+- **S55.** A level may lower the planning steps of a question and never raise them. The ceilings on reads are the site's, the
   same at every level.
-- **S55.** One stage a turn: the tool stage, or research mode's at high ([ADR-0013](0013-research-mode.md) D5 as proposed
+- **S56.** One stage a turn: the tool stage, or research mode's at high ([ADR-0013](0013-research-mode.md) D5 as proposed
   2026-12-24), never both.
 
 ### What the entry protected, and what does now
@@ -2839,5 +2839,5 @@ on needs its own qualification run (D8).
 
 ### Changing this later
 
-When most questions of a site need a live source, or the planning call becomes cheap, S53's words can go and every turn
-plans. When the users' own tokens reach the sources, S51's secret goes with G12's keys.
+When most questions of a site need a live source, or the planning call becomes cheap, S54's words can go and every turn
+plans. When the users' own tokens reach the sources, S52's secret goes with G12's keys.
