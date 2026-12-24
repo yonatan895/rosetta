@@ -280,26 +280,37 @@ def refusal(path: str, problems: list[Problem]) -> str:
     return "\n".join(out)
 
 
+def _refuse_unknown(unknown: dict[str, str]) -> int:
+    for msg in unknown.values():
+        print(f"FAIL: E_UNKNOWN_KEY: {msg}", file=sys.stderr)
+    return 1 if unknown else 0
+
+
 def main(argv: list[str]) -> int:
-    """env_file.py FILE [KEY...]: the file as shell assignments; KEY... are the keys of this release.
+    """env_file.py FILE "KEY..." "RETIRED KEY...": the file as shell assignments; the keys are this release's.
     env_file.py --unknown FILE "KEY..." "RETIRED KEY...": refuses a misspelt key, notices for other unknown names."""
-    if argv[1] == "--unknown":
-        unknown, noticed = unknown_keys(Path(argv[2]), argv[3].split(), argv[4].split())
+    only_unknown = argv[1] == "--unknown"
+    path, known, retired = argv[2 if only_unknown else 1:]
+    if only_unknown:
+        unknown, noticed = unknown_keys(Path(path), known.split(), retired.split())
         for msg in noticed.values():
             print(f"    Notice: {msg}")
-        for msg in unknown.values():
-            print(f"FAIL: E_UNKNOWN_KEY: {msg}", file=sys.stderr)
-        return 1 if unknown else 0
-    path = argv[1]
+        return _refuse_unknown(unknown)
     try:
         settings, problems = read(Path(path))
     except OSError as exc:
         print(f"FAIL: cannot read {path}: {exc.strerror}", file=sys.stderr)
         return 1
+    unknown = {}
     if not problems and in_a_repository(Path(path)):
-        problems = not_from_a_repository(settings, frozenset(argv[2:]))
+        # A misspelt key first: exporting it, as the other refusal says, would hide the mistake.
+        unknown = unknown_keys(Path(path), known.split(), retired.split())[0]
+        problems = [problem for problem in not_from_a_repository(settings, frozenset(f"{known} {retired}".split()))
+                    if problem.name not in unknown]
+    refused = _refuse_unknown(unknown)
     if problems:
         print(refusal(path, problems), file=sys.stderr)
+    if problems or refused:
         return 1
     lines = [f"{'export ' if setting.exported else ''}{setting.name}={shlex.quote(setting.value)}" for setting in settings]
     lines.append(f"_AIRGAP_ENV_FILE_KEYS={shlex.quote(' '.join(sorted({setting.name for setting in settings})))}")

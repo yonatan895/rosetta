@@ -57,8 +57,7 @@ elif [ -f airgap.env ]; then
 fi
 if [ -s "$_AIRGAP_ENV_FILE" ]; then
     command -v python3 >/dev/null 2>&1 || die "python3 is required to read $_AIRGAP_ENV_FILE"
-    # shellcheck disable=SC2086
-    _settings=$(python3 -I -B scripts/airgap/env_file.py "$_AIRGAP_ENV_FILE" $_OPERATOR_ENV_KEYS $_RETIRED_ENV_KEYS) || exit 1
+    _settings=$(python3 -I -B scripts/airgap/env_file.py "$_AIRGAP_ENV_FILE" "$_OPERATOR_ENV_KEYS" "$_RETIRED_ENV_KEYS") || exit 1
     eval "$_settings"
     unset _settings
 fi

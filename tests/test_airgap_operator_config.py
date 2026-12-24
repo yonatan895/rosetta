@@ -595,6 +595,12 @@ def test_a_settings_file_in_git_names_no_program_and_no_trust_key(tmp_path, line
     shared = _settings_shell(tmp_path, env_file=site, SHOW="NAMESPACE")
     assert shared.returncode == 1 and shared.stdout == b""
     assert f"line 2, {name}: comes only from the shell" in shared.stderr.decode() and b"canary" not in shared.stderr
+    # A typo is named as one: exported, as the other refusal says, it would still have no effect.
+    site.write_text(f"NAMESPACE=ns\n{line}\nINGEST_HOLD_BEFORE_SWICH=canary\n")
+    typo = _settings_shell(tmp_path, env_file=site, SHOW="NAMESPACE").stderr.decode()
+    assert typo.startswith("FAIL: E_UNKNOWN_KEY: unknown key INGEST_HOLD_BEFORE_SWICH (did you mean INGEST_HOLD_BEFORE_SWITCH?)")
+    assert "INGEST_HOLD_BEFORE_SWICH: comes" not in typo and "canary" not in typo
+    assert f"line 2, {name}: comes only from the shell" in typo
 
 
 # REQUEST_DEADLINE is one letter group away from REQUEST_DEADLINE_S, so only its use decides.

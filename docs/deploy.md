@@ -312,7 +312,7 @@ use this: an `airgap.env` in the workspace works as before.
 - **A file that git tracks names no program and no trust key.** `KC`, `SKOPEO_ARGS`, `SNEAKERNET_TRUSTED_PUB`,
   `SNEAKERNET_GAP_TRUSTED_PUB`, `AIRGAP_BUNDLE_DIR` and `AIRGAP_ENV` are refused there: `export` them in the shell, so that who can
   change the settings cannot choose what runs on the bastion or whose signature counts. A name that is no key of the
-  release (`PATH`, a proxy) is refused there too. In an untracked file they still work, and `airgap:config -- check` and
+  release (`PATH`, a proxy) is refused there too, a [misspelt key](#unknown-keys) as such. In an untracked file they still work, and `airgap:config -- check` and
   `airgap:validate` give a notice for the keys above.
 - Other files that a key names (`QDRANT_EXTRA_VALUES`, `*_CONFIG_FILE`, `*_CA_FILE`) are read from the workspace when the path is
   relative. For one in the settings project give the full path.
