@@ -4095,3 +4095,19 @@ Nothing is removed from the extension surface.
 - The rule: [retrieval](retrieval.md#printed-forms).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 More wordings are read as a request for a script (proposed 2026-12-24)
+
+- "Write a REXX exec ..." was read as a request for code, but "I need JCL that copies a VSAM file", "Give me a REXX that ...",
+  "JCL to sort a file" and "C program: ..." were not. They are now, in the chat and in `/v1/answer`.
+- What changes for such a message: it gets the instructions for code and the higher reasoning effort, as "Write a ..." does, so the
+  answer has another style and can take longer. Where the script check is on, it checks these answers too. No instruction text changed.
+- A question stays a question: "I need the JCL parameter for ...", "JCL to COBOL symbol passing", "a job that failed". When a request is
+  still not recognised, start it with "Write a ...".
+- Hebrew requests ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
+- There is no key for this alone. `ANSWER_CODING_MODE_ENABLED=false` in `airgap.env` and a deploy turn coding mode off as a whole,
+  also for "Write a ...", and with it the script check.
+- To see it: ask "JCL to copy a data set". It is now handled as "Write JCL to copy a data set" is.
+- The rule: [agent](agent.md#script-wanted).
+
+Nothing is removed from the extension surface.

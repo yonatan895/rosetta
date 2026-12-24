@@ -1063,6 +1063,21 @@ message identifier stays a lookup unless it asks to produce code or pastes
 code-shaped lines ("How do I fix IEFC452I ... JCL ERROR?" keeps the message-id rule;
 "Write a REXX exec that replies to IEA500I" is coding).
 
+<a id="script-wanted"></a>**A script named as the thing wanted** (proposed 2026-12-24) needs no such verb. Two forms count, and
+both name the language, or a job, exec, proc or script, together with what it is for:
+
+- wanted: "I need", "we want", "I'd like", "give me", "show me", "can you make", "looking for", "help me with" or
+  "do you have", then "JCL that copies ...", "a REXX to ...", "an HLASM program for ...", "a job that ...";
+- as the opening words of the message: "JCL to sort a file", "REXX exec that lists ...", "C program: copy ...",
+  "HLASM please: ...", "Program X in HLASM: ...", or a C function with its signature.
+
+What stays a lookup: "the JCL ..." (one that exists), a language followed by another noun ("JCL DISP values", "REXX
+manual"), two languages ("JCL to COBOL symbol passing"), "that was", "that we run" or "that failed", "C function that
+returns ..." as opening words (a library function is looked up so), and an opening form in a message with a question
+mark, a question word after a colon, or a word such as "explain", "syntax", "difference", "failed". In doubt it is a
+lookup: a missed request keeps the ordinary prompt, and "Write a REXX that ..." is always recognised. Missed on purpose:
+a language named only at the end ("split a file, JCL") and "REXX: read a file ...".
+
 Hebrew requests (default off, `QUERY_HEBREW_MARKERS_ENABLED`): for a message holding a
 Hebrew letter the same rules also read Hebrew intents, beside the English ones. Producing:
 `לכתוב`, `ליצור`, `לבנות`, `להמיר`, `לתרגם`, `לשכתב` and their second-person forms
@@ -1073,7 +1088,11 @@ a `דוגמה`, `תבנית` or `שלד`. Repairing and reading: `לתקן`, `ל
 `תסביר ... הזה`, `מה עושה ... הזה`, `מה לא בסדר ב...`, `למה ... שלי`. The markers are the
 Latin ones above, also when a Hebrew prefix is written straight onto them (`בJCL`), and
 `מאקרו`, `ב-C`, `שפת C`, `הקוד הזה`, `קטע קוד`, and `סקריפט` as the object of a verb;
-`תוכנית` alone is not one, since it also means a plan. The prompt text is the existing one,
+`תוכנית` alone is not one, since it also means a plan. Proposed 2026-12-24: `אסמבלר` and `תוכנית C` are markers
+too, and [a script named as the thing wanted](#script-wanted) is read in Hebrew: `תן לי`, `אני צריך`, `מחפש`, `אשמח לקבל`,
+`אפשר`, `יש לך` before the script, or the script as the opening words, with `ש...` ("that sorts"), `עם` or an action
+(`להעתקת`, `למיון`). `צריך` without `אני` counts only at the start of a message without a question mark, since it also asks
+whether something is necessary. The prompt text is the existing one,
 and `metrics.coding` of the evaluator keeps counting the English rule. A coding turn:
 
 - is `complex` (effort, context, thinking reserve, output cap), overriding the
