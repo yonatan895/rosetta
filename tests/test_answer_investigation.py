@@ -521,7 +521,7 @@ async def test_a_round_ends_with_a_report_of_lines_that_were_read():
     ([_reply(reads=[_read("LAB1.A(X)"), _read("LAB1.A(Y)"), _read("LAB1.A(Z)")])],
      {"texts": {f"LAB1.A({m})": _zos(f"LAB1.A({m})", "", "unavailable", "busy") for m in "XYZ"}}, 2,
      "z/OS was busy or gave no answer twice"),
-    ([_FIRST], {"texts": {_NIGHT: _zos(_NIGHT, "", "unavailable", "not_configured")}}, 1, "z/OS is switched off"),
+    ([_FIRST], {"texts": {_NIGHT: _zos(_NIGHT, "", "unavailable", "not_configured")}}, 1, "z/OS takes no new read now: it is switched off"),
     ([_reply(reads=[_read("LAB1.A(X)")]), _reply(reads=[_read("LAB1.A(Y)")]), _reply(reads=[_read("LAB1.A(Z)")])],
      {}, 2, "the last two steps brought nothing new"),
     ([_FIRST, _reply(reads=[_read(_NIGHT)])], {}, 1, "the model's replies could not be used"),

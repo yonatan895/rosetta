@@ -1094,7 +1094,7 @@ def _search_text(input_data: AnswerCoreInput, settings: Settings) -> str:
 
 def _without_excerpts(ledger: ToolLedger, settings: Settings) -> bool:
     """Whether a turn may rest on its reads alone: with the site key on, and always for a round of an
-    investigation, whose reads are what the user asked for (ADR-0017 S50)."""
+    investigation, whose reads are what the user asked for (ADR-0017 S51)."""
     return settings.tool_research_without_excerpts_enabled or ledger.investigation is not None
 
 

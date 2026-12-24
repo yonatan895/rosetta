@@ -188,7 +188,7 @@
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
-  - **An investigation** (`INVESTIGATION_READS`, 2026-12-24, S46 to S50): rounds of reads with the possible causes shown and a report written by code ([amendment](#proposed-amendment-2026-12-24-an-investigation)).
+  - **An investigation** (`INVESTIGATION_READS`, 2026-12-24, S47 to S51): rounds of reads with the possible causes shown and a report written by code ([amendment](#proposed-amendment-2026-12-24-an-investigation)).
   - **A member read with the members it uses** (`TOOL_RESEARCH_FOLLOW_ENABLED`, 2026-12-23, S31 to S38): one z/OS call of a question may read up to 12 members ([amendment](#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
   - **D8 qualification thresholds** (proposed from rung 1, pending site calibration and maintainer approval) and **ADR-0020** batch-pod scope pointer.
 
@@ -2522,7 +2522,7 @@ reads, a question spends its steps on names that code can read off the text.
 
 ### Sentences this amendment changes
 
-- D2 (as amended): "z/OS at most 6". New, with the key on: "z/OS at most 6 calls, of which one may be
+- D2 (as amended), the bound on z/OS calls. New, with the key on: "of the z/OS calls one may be
   a follow call that reads up to 12 members, and at most 20 z/OS reads and 30 live reads for one
   question, members counted".
 - D1: "One action per step, one call in flight". A follow call is one action; its reads are made one
@@ -2542,10 +2542,9 @@ reads, a question spends its steps on names that code can read off the text.
   twice, inside the time D2 gives the stage. It ends at the first refused logon, at the second refused
   name and at the second read without an answer, and says so.
 - **S34. How it is counted.** A follow call is one call under `TOOL_RESEARCH_MAX_ZOS_CALLS` and under
-  the total of 12. Whatever a site sets, one question makes at most 20 z/OS reads and 30 live reads in
+  `TOOL_RESEARCH_MAX_SOURCE_CALLS`. Whatever a site sets, one question makes at most 20 z/OS reads and 30 live reads in
   all, each member counted: the call takes fewer members when less is left and says so, and no read
-  follows once the sum is reached. At today's ceilings the sum is lower: 1 + 12 = 13 z/OS reads at the
-  default of 2 calls, 5 + 12 = 17 at 6. A follow call whose first member brought nothing followed
+  follows once the sum is reached. At the default of 2 calls the sum is 1 + 12 = 13 z/OS reads. A follow call whose first member brought nothing followed
   nothing: it was one ordinary read, and the question may ask again.
 - **S35. Each read is an ordinary read.** Each member passes the caller's group, the bridge's list or
   the security product, the name rules, the size cap, the credential screening, the logon stop and
@@ -2756,21 +2755,21 @@ model that is to run with the key on needs its own qualification run (D8).
 
 ### Decisions
 
-- **S46. The log is the state.** The answer opens with a folded log: the question, the causes, each read, each
+- **S47. The log is the state.** The answer opens with a folded log: the question, the causes, each read, each
   note by read and line. `more` under it starts the next round from it. Prompts of ordinary questions get the
   list of reads and the report, never the log's causes and remarks.
-- **S47. Only a line read in this round is evidence.** The model names a read and a line; code copies the line.
+- **S48. Only a line read in this round is evidence.** The model names a read and a line; code copies the line.
   A line from an earlier round is a pointer to read again. A manuals search has a number in the log, is not
   counted as a read, and no note can stand on it: a manual says how z/OS works and not what happened. A line is
   named by its number at the source or, where something before it may be missing, as counted in the part read.
-- **S48. Code decides the verdict's word.** "Best supported by the checks" needs a line under every statement, no
+- **S49. Code decides the verdict's word.** "Best supported by the checks" needs a line under every statement, no
   line against the cause, a whole read that could have ruled it out, no other cause that fits, and a start that is not after
   the failure. Else the word is "Likely", with what is missing, or "Not found". Code cannot tell a wrong cause
   whose evidence is in good form, so the report is `unverified_draft` like every live answer.
-- **S49. The ends.** The reads, the time, the model calls or the window are used; z/OS refused the logon; z/OS
+- **S50. The ends.** The reads, the time, the model calls or the window are used; z/OS refused the logon; z/OS
   refused two names in libraries not read before; a source was busy or silent twice in a row; no source is left;
   two steps brought no note; two replies in a row could not be used. The log or the report says which.
-- **S50. The answer is never lost.** The answer reserve of D2 stays. The verdict's call may use a quarter of it. A round
+- **S51. The answer is never lost.** The answer reserve of D2 stays. The verdict's call may use a quarter of it. A round
   without a note, without a usable verdict, or ended by an error of its own closes its log, and the turn is
   answered as tool research answers, from the reads made so far; also without a manual excerpt, whatever
   `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` and `ANSWER_OBSERVATION_EVIDENCE_ENABLED` say.

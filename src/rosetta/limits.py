@@ -439,8 +439,8 @@ LIMITS: tuple[Limit, ...] = (
         ("src/rosetta/mcp/bridge.py:FTPConfig.spool_stream_max_bytes",),
         "Bytes of one job log that the z/OS bridge reads through to find its end.",
         "Of a longer log only the start is shown, and the answer says so.",
-        ("The bridge reads for at most 8 seconds, so on most lines a higher value changes nothing. Every byte is "
-         "read from z/OS each time."),
+        ("The bridge reads for a part of ZOWE_MCP_TIMEOUT_S (8 seconds at its default), so on most lines a higher "
+         "value alone changes nothing. Every byte is read from z/OS each time."),
         needs=_ZOS,
         measured=True,
     ),

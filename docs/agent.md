@@ -3382,7 +3382,7 @@ step's span gets `rag.tool_step_members` and `rag.tool_step_follow_stop`.
 <a id="investigation"></a>
 ### An investigation
 
-ADR-0017 S46 to S50, proposed 2026-12-24. While `investigation_reads` is above 0, a tool-research turn with a live
+ADR-0017 S47 to S51, proposed 2026-12-24. While `investigation_reads` is above 0, a tool-research turn with a live
 source and no image is a round when its message starts with the word `investigate` and a question, or with `more` or
 `continue` right under an answer that opens with a log. Any other turn is as before. `agent/investigate.py` runs the
 round, `investigation.py` holds its state and decides the verdict, `investigation_log.py` writes the log and reads
