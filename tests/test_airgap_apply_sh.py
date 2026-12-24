@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from scripts.airgap import config_tool, operator_keys
 
 from tests import test_airgap_deploy_sh as packed
 from tests.helpers_airgap import (
@@ -322,6 +323,56 @@ def test_the_drift_check_tells_same_from_different_from_not_compared(site: Site,
     calls = log.read_text().splitlines() if log.exists() else []
     assert all(call.startswith(("-n ns get ", "-n ns exec -i deploy/rag-agent -- python3 -c ")) for call in calls), calls
     assert site.stages() == [] and site.lock() == [] and site.record() == {}
+
+
+def test_settings_from_the_shell_are_refused_by_name_before_any_change(site: Site) -> None:
+    _automatic(site)
+    for script, *args in (["apply.sh", "--confirm", site.revision], ["apply.sh", "--show"], ["drift.sh"], ["auto_deploy.sh"]):
+        refused = site.run(script, *args, RRF_K="77", AGENT_MEMORY_LIMIT="9Gi", AUTO_DEPLOY_NAMESPACE="ns")
+        assert refused.returncode != 0
+        assert "E_SETTINGS_SHELL: the shell sets AGENT_MEMORY_LIMIT RRF_K, which" in refused.stderr
+        assert "77" not in refused.stderr and "9Gi" not in refused.stderr
+    assert site.stages() == [] and site.record() == {} and site.lock() == []
+    # What only the shell may set stays allowed.
+    assert site.run("apply.sh", "--show", SKOPEO_ARGS="--retry-times 3", KC="kubectl").returncode == 0
+
+
+def test_the_revision_counts_the_content_of_every_file_that_a_key_names(site: Site, tmp_path: Path, monkeypatch) -> None:
+    keys = config_tool.file_keys()
+    assert {"SPLUNK_GATEWAY_CONFIG_FILE", "GITLAB_GATEWAY_CA_FILE", "LLM_MODELS_FILE", "LIMITS_FILE", "SITE_MAP_FILE",
+            "ZOS_FTP_CA_FILE", "OPENWEBUI_IDP_CA_FILE", "QDRANT_EXTRA_VALUES"} <= set(keys)
+    # A key of the registry that looks like a path is counted, or it is one that no deploy reads.
+    paths = {entry.name for entry in operator_keys.OPERATOR_KEYS if entry.key_type == "path" or "_FILE" in entry.name}
+    assert paths == {*keys, *config_tool.NO_DEPLOY_PATHS, "AIRGAP_ENV", "AIRGAP_BUNDLE_DIR", "SNEAKERNET_TRUSTED_PUB",
+                     "SNEAKERNET_GAP_TRUSTED_PUB"}
+    folder, workspace = tmp_path / "folder", tmp_path / "here"
+    folder.mkdir()
+    workspace.mkdir()
+    monkeypatch.chdir(workspace)
+    assert config_tool.named_files(folder, {}) == ""
+    for key in keys:
+        seen = {config_tool.named_files(folder, {key: "named"})}
+        for place in (folder, workspace):
+            for text in ("one", "two"):
+                (place / "named").write_text(text)
+                seen.add(config_tool.named_files(folder, {key: "named"}))
+            (place / "named").unlink()
+        assert len(seen) == 5, key
+    # The whole way, with a file in the workspace: a revision from before the change confirms nothing.
+    monkeypatch.undo()
+    values = site.root / "extra.yaml"
+    values.write_text("podLabels: {a: one}\n")
+    site.set("QDRANT_EXTRA_VALUES=extra.yaml")
+    shown = site.run("apply.sh", "--show")
+    assert shown.returncode == 0, shown.stderr
+    before = shown.stdout.rsplit("--confirm ", 1)[1].strip()
+    assert before.startswith(site.revision + "+")
+    values.write_text("podLabels: {a: two}\n")
+    late = site.run("apply.sh", "--confirm", before)
+    assert late.returncode != 0 and "E_CONFIRM" in late.stderr and "deploy" not in site.stages()
+    values.write_text("podLabels: {a: one}\n")
+    assert site.run("apply.sh", "--confirm", before).returncode == 0
+    assert site.record()["last-proof"].endswith(f" settings={before}")
 
 
 def test_the_revision_of_settings_outside_git_covers_the_files_beside_them(site: Site, tmp_path: Path) -> None:

@@ -177,6 +177,10 @@ before it) and starts no ingest. The first installation, and a release that need
 
 - **Settings revision.** For settings in git it is the commit that last changed the folder; a change that is not committed, a file that
   git ignores or a missing `release` stops the command. A workspace's own `airgap.env` works too: its revision is `file-` and a hash.
+- **Files that a key names** (models, limits and site map files, gateway configurations, CA files) add `+` and a hash of their content, so a
+  `--confirm` from before such a change is refused. `git revert` brings back only those that are in the project: keep them there.
+- **Settings come from the file only.** A key that the shell exports stops `apply.sh`, `drift.sh` and `auto_deploy.sh`
+  (`E_SETTINGS_SHELL`, with the names). `KC`, `SKOPEO_ARGS` and the trust keys still come from the shell.
 - **What it shows.** (1) Helm's record of the last deploy against this render: `+` added, `-` removed, `~` changed. (2) What the cluster
   answers to the new objects in a dry run; this is a hint, because Helm merges in another way. (3) What was changed by hand since:
   each field that the last deploy declared, against the live object. Values of Secrets and values that may be credentials are never shown;

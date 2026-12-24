@@ -38,6 +38,7 @@ _mark() { sed -n "s/^$1=//p" "$_folder/auto-deploy" 2>/dev/null | tr -d '\r' | h
 . "$(dirname -- "$0")/one_shot_job.sh"
 . "$(dirname -- "$0")/compare.sh"
 
+refuse_shell_settings
 resolve_deploy_inputs
 [ "$NAMESPACE" = "$AUTO_DEPLOY_NAMESPACE" ] ||
     die "E_AUTO_OFF: the settings are for namespace $NAMESPACE, not for $AUTO_DEPLOY_NAMESPACE"
@@ -73,7 +74,10 @@ if [ -n "$_lock" ] || ! job_ended; then
     echo "Waiting: another change or an ingest is running in namespace $NAMESPACE. Nothing was changed"
     exit 0
 fi
-if sh scripts/airgap/apply.sh --confirm "$SETTINGS_ID" --unattended; then
+# What this script read from the settings file must not reach apply.sh as if the shell had set it.
+_read_here=$(python3 -I -B scripts/airgap/config_tool.py settings-among "$_OPERATOR_ENV_KEYS") || exit 1
+# shellcheck disable=SC2086
+if (unset $_read_here; exec sh scripts/airgap/apply.sh --confirm "$SETTINGS_ID" --unattended); then
     record_look deployed
 else
     record_look stopped

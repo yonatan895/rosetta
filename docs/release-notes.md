@@ -3842,7 +3842,7 @@ Nothing is removed from the extension surface.
 ## 2026-12-24 One command for a change, one change at a time, and a check for drift
 
 - **`sh scripts/airgap/apply.sh`** checks the settings, shows what a deploy would change, asks, deploys, proves and records the result.
-  `--show` only looks. The commands you use now, and their order, stay as they are ([one command](deploy.md#one-command)).
+  `--show` only looks. Settings come from the file: a key that the shell exports is refused by name (`E_SETTINGS_SHELL`). The commands you use now, and their order, stay as they are ([one command](deploy.md#one-command)).
 - **deploy, ingest, the pipeline and `retire_legacy.sh --rollback` exclude each other now.** The second one stops with
   `E_CHANGE_RUNNING` or `E_INGEST_RUNNING` before any change. **The login needs get, create and delete on ConfigMaps** of the
   namespace. A command that was killed outright leaves its lock; the message has the line that removes it

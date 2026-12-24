@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import hashlib
 import os
 import re
 import sys
@@ -106,6 +107,32 @@ def unknown_keys(path: Path) -> tuple[dict[str, str], dict[str, str]]:
         else:
             noticed[name] = f"{name} is no key of this release; ignored unless something else reads it."
     return unknown, noticed
+
+
+# Keys with a path that no deploy reads: they are for pack.sh, bootstrap.sh and the task runner.
+NO_DEPLOY_PATHS = frozenset({"SNEAKERNET_SIGNING_KEY", "AIRGAP_TASK_ARCHIVE", "AIRGAP_WORKSPACE"})
+
+
+def file_keys() -> tuple[str, ...]:
+    """The keys that name a file a deploy reads, from the registry: a new one counts unless it is listed above
+    or comes only from the shell (a program, a trust key, the settings file itself)."""
+    return tuple(entry.name for entry in operator_keys.OPERATOR_KEYS
+                 if (entry.key_type == "path" or entry.name.endswith("_FILE"))
+                 and entry.name not in NO_DEPLOY_PATHS and entry.name not in settings_file.SHELL_ONLY_KEYS)
+
+
+def named_files(folder: Path, values: Mapping[str, str]) -> str:
+    """One hash over the content of every file that a key names; empty when none does. A bare name is read
+    beside the settings file and a relative path from the workspace: both places count, whatever the key."""
+    lines = []
+    for key in file_keys():
+        for place in (folder, Path(".")) if values.get(key) else ():
+            try:
+                held = hashlib.sha256((place / values[key]).read_bytes()).hexdigest()
+            except OSError:
+                held = "none"
+            lines.append(f"{key} {held}\n")
+    return hashlib.sha256("".join(lines).encode()).hexdigest()[:16] if lines else ""
 
 
 def _single_line(value: str) -> str:
@@ -596,7 +623,17 @@ def main(argv: list[str] | None = None) -> int:
     p_unknown = sub.add_parser("unknown-keys", help="Refuse names in airgap.env that this release does not know.")
     p_unknown.add_argument("--env-file", required=True, help="Selected airgap.env path.")
 
+    p_files = sub.add_parser("named-files", help="Print one hash of the files that the settings name.")
+    p_files.add_argument("--env-file", required=True, help="Selected airgap.env path.")
+
+    p_among = sub.add_parser("settings-among", help="Of these keys, print the ones that are settings of a deploy.")
+    p_among.add_argument("keys", help="Space-separated keys.")
+
     args = parser.parse_args(argv)
+    if args.command == "settings-among":
+        shell = {*settings_file.SHELL_ONLY_KEYS, *NO_DEPLOY_PATHS, "AIRGAP_DRYRUN"}
+        print(" ".join(key for key in args.keys.split() if key not in shell))
+        return 0
     env_file = Path(args.env_file) if args.env_file else None
     try:
         # Like every stage: a site tunable named on the task command line never arrived.
@@ -609,6 +646,10 @@ def main(argv: list[str] | None = None) -> int:
         cli_keys = set(args.cli_keys.split()) if args.cli_keys is not None else None
         sys.stdout.write(render_show(os.environ, env_file=env_file, cli_keys=cli_keys,
                                      model_keys=frozenset(args.model_keys.split())))
+        return 0
+
+    if args.command == "named-files":
+        print(named_files(Path(args.env_file).parent, os.environ))
         return 0
 
     if args.command == "unknown-keys":

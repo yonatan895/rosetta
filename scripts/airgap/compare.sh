@@ -113,13 +113,26 @@ _settings_git() {
     LC_ALL=C env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git -c core.fsmonitor= -C "$_si_dir" "$@"
 }
 
+# A key that the shell sets wins over the file, so it would be deployed and recorded under a revision that does
+# not hold it. KC, SKOPEO_ARGS, the trust keys and the like are no settings and stay allowed.
+refuse_shell_settings() {
+    _rs_found=$(python3 -I -B scripts/airgap/config_tool.py settings-among "$_AIRGAP_ENV_CLI_KEYS") || exit 1
+    [ -z "$_rs_found" ] ||
+        die "E_SETTINGS_SHELL: the shell sets $_rs_found, which would win over the settings file and be in no settings revision. Nothing was changed. Run: unset $_rs_found. What is meant to stay belongs in the settings file"
+    unset _rs_found
+}
+
 # Sets SETTINGS_ID, which names the exact settings: the commit that last changed the settings folder, or for a
-# file outside git "file-" and its hash. SETTINGS_PROBLEM says why the settings cannot be named, else empty.
+# file outside git "file-" and its hash; then, when keys name other files, "+" and a hash of their content. SETTINGS_PROBLEM says why the settings cannot be named, else empty.
 settings_identity() {
     SETTINGS_ID=""
     SETTINGS_PROBLEM=""
     [ -n "$_AIRGAP_ENV_FILE" ] || {
         SETTINGS_PROBLEM="there is no settings file: the settings come from the shell only"
+        return 0
+    }
+    _si_files=$(export_operator_env; python3 -I -B scripts/airgap/config_tool.py named-files --env-file "$_AIRGAP_ENV_FILE") || {
+        SETTINGS_PROBLEM="the files that the settings name could not be read"
         return 0
     }
     case $_AIRGAP_ENV_FILE in */*) _si_dir=${_AIRGAP_ENV_FILE%/*} ;; *) _si_dir=. ;; esac
@@ -136,7 +149,7 @@ settings_identity() {
         esac
     fi
     if [ "$_si_own" = 1 ]; then
-        SETTINGS_ID=file-$(cat "$_AIRGAP_ENV_FILE" "$_si_dir"/models*.yaml "$_si_dir"/limits*.yaml "$_si_dir"/site-map*.yaml 2>/dev/null | sha256sum | cut -c1-40)
+        SETTINGS_ID=file-$(sha256sum < "$_AIRGAP_ENV_FILE" | cut -c1-40)${_si_files:++$_si_files}
         return 0
     fi
     if ! _settings_git ls-files --error-unmatch -- "$_si_base" >/dev/null 2>&1; then
@@ -149,8 +162,9 @@ settings_identity() {
     else
         SETTINGS_ID=$(_settings_git log -1 --format=%H -- . 2>/dev/null) || SETTINGS_ID=""
         [ -n "$SETTINGS_ID" ] || SETTINGS_PROBLEM="git names no commit for $_si_dir"
+        SETTINGS_ID=$SETTINGS_ID${_si_files:++$_si_files}
     fi
-    unset _si_top _si_open _si_own _si_base
+    unset _si_top _si_open _si_own _si_base _si_files
 }
 
 # $1 = last-try or last-proof: that line of the record, empty when there is none.
