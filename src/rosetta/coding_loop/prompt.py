@@ -41,7 +41,8 @@ def for_round(task: Task) -> Prompt:
     shown = [test for test in task.agreement.tests if test.shown]
     parts += [_test(test) for test in shown]
     held = len(task.agreement.tests) - len(shown)
-    parts.append(f"{held} more {'test is' if held == 1 else 'tests are'} held back. You learn only whether the program passes.")
+    parts.append(f"{held} more {'test is' if held == 1 else 'tests are'} held back. Of a failure there you learn "
+                 "only that it happened, and whether the program ended abnormally.")
     if task.versions:
         last = task.versions[-1]
         parts.append(f"Your last program, version {last.n}:\n```rexx\n{last.program}\n```")
