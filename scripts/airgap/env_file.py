@@ -7,16 +7,18 @@ script does anything; a refusal names the file, the line and the key, never a va
 accepted, its value is what dash and bash give for that line. Only a line end written on Windows
 differs: a shell would keep it in the value.
 
-common.sh runs this file and evaluates what it prints: assignments with quoted values, nothing else.
-config_tool.py imports it. Stdlib only, Python 3.9 ("python3 -I" on the bastion).
+common.sh runs this file and evaluates what it prints: assignments with quoted values, nothing else. Then every
+command asks it for misspelt keys (--unknown). config_tool.py imports it. Stdlib only, Python 3.9 ("python3 -I" on the bastion).
 """
 
 from __future__ import annotations
 
+import difflib
 import re
 import shlex
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -30,6 +32,24 @@ ONE_LINE_KEYS: tuple[str, ...] = (
 # bundle read next. From a file that others can change they would decide what the operator's login runs.
 SHELL_ONLY_KEYS: tuple[str, ...] = (
     "KC", "SKOPEO_ARGS", "SNEAKERNET_TRUSTED_PUB", "SNEAKERNET_GAP_TRUSTED_PUB", "AIRGAP_BUNDLE_DIR", "AIRGAP_ENV")
+# Honored from the caller's process environment only, never from the settings file.
+PROCESS_ENV_ONLY_KEYS: tuple[str, ...] = (
+    "CI_REHEARSAL",
+    "AIRGAP_UNVERIFIED_CHECKOUT",
+    "GAP_PROMOTE_IDENTITY",
+    "GAP_REHEARSAL_INSTALLED_WORKSPACE",
+    "GAP_REHEARSAL_KUBE_CONTEXT",
+)
+# Variables that the tools of these scripts read themselves (skopeo, helm, kubectl, oc, Python, curl).
+_TOOL_VARIABLES = re.compile(
+    r"(?:KUBE|PYTHON|OPENSSL)\w*|(?:HELM|OC|DOCKER|CONTAINERS?|BUILDAH|XDG|GIT|PIP|LC|SSL|CURL)_\w+|"
+    r"STORAGE_(?:DRIVER|OPTS)|REGISTRY_AUTH_FILE|REGISTRIES_CONFIG_PATH|REQUESTS_CA_BUNDLE|NODE_EXTRA_CA_CERTS|"
+    r"SSLKEYLOGFILE|GNUPGHOME|LD_LIBRARY_PATH|PATH|HOME|USER|SHELL|TMPDIR|LANG|TERM|TZ|EDITOR|"
+    r"(?:HTTPS?|NO|ALL|FTP)_PROXY|(?:https?|no|all|ftp)_proxy")
+# Names of the first operator files that no later release had, as keys or as retired keys.
+_FORMER_NAMES = frozenset((
+    "AGENT_IMAGE", "BUNDLE_DIR", "IMAGE_ARCHIVE", "INGEST_IMAGE", "LLM_ESTIMATOR_MARGIN_RATIO", "QDRANT_COLLECTION",
+    "QDRANT_URL", "SPLUNK_HEC_URL", "SPLUNK_TOKEN_SECRET"))
 
 _NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 _SETTING = re.compile(rf"[ \t]*(export[ \t]+)?({_NAME})=")
@@ -204,6 +224,46 @@ def not_from_a_repository(settings: list[Setting], known: frozenset[str]) -> lis
             for setting in settings if setting.value and (setting.name in SHELL_ONLY_KEYS or setting.name not in known)]
 
 
+def ci_only_example_keys(root: Path) -> tuple[str, ...]:
+    """GitLab CI/CD variable names shown indented in `airgap.env.example` prose
+    ('not from this file') and never consumed by scripts/airgap/."""
+    example = root / "airgap.env.example"
+    if not example.is_file():
+        return ()
+    return tuple(sorted(set(re.findall(r"(?m)^#[ \t]{2,}(CI_[A-Z0-9_]+)=", example.read_text(encoding="utf-8")))))
+
+
+def unknown_keys(path: Path, known: Iterable[str], retired: Iterable[str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Names this release has no key for, each with its message: (those that stop every command, those
+    that get a notice). It stops only for a name that is close to a known key and that nothing can use:
+    a file that works is never refused for a variable of its own. Never a value."""
+    here = Path(__file__).resolve().parent
+    known = sorted(known)
+    named = {*known, *retired, *GATEWAY_KEYS, *PROCESS_ENV_ONLY_KEYS, *ci_only_example_keys(here.parents[1])}
+    settings = read(path)[0] if path.is_file() else []
+    exported = {setting.name for setting in settings if setting.exported}
+    non_empty = {setting.name for setting in settings if setting.value}
+    scripts = ""
+    unknown: dict[str, str] = {}
+    noticed: dict[str, str] = {}
+    for name in sorted({setting.name for setting in settings}):
+        if name in named or _TOOL_VARIABLES.fullmatch(name):
+            continue
+        # Without the comments: a typo that one of them gives as an example is not used.
+        scripts = scripts or re.sub(r"(?m)^[ \t]*#.*$", "", "\n".join(
+            script.read_text(encoding="utf-8", errors="replace") for script in sorted((*here.glob("*.sh"), *here.glob("*.py")))))
+        used = name in exported or re.search(rf"(?<!\w){name}(?!\w)", scripts)
+        # A key's whole name with something before or after it (NAMESPACE_OLD) is a value put aside.
+        kept = name in _FORMER_NAMES or any(re.search(rf"(?<![A-Z]){key}(?![A-Z])", name) for key in known)
+        near = difflib.get_close_matches(name, known, n=2, cutoff=0.8)
+        if near and name in non_empty and name == name.upper() and not used and not kept:
+            unknown[name] = (f"unknown key {name} (did you mean {' or '.join(near)}?). It is used nowhere in this file, "
+                             "so the setting would have no effect. Correct it or take it out.")
+        else:
+            noticed[name] = f"{name} is no key of this release; ignored unless something else reads it."
+    return unknown, noticed
+
+
 def refusal(path: str, problems: list[Problem]) -> str:
     """What the operator reads; a gateway key comes first, whatever else is wrong with its line."""
     out = []
@@ -220,18 +280,37 @@ def refusal(path: str, problems: list[Problem]) -> str:
     return "\n".join(out)
 
 
+def _refuse_unknown(unknown: dict[str, str]) -> int:
+    for msg in unknown.values():
+        print(f"FAIL: E_UNKNOWN_KEY: {msg}", file=sys.stderr)
+    return 1 if unknown else 0
+
+
 def main(argv: list[str]) -> int:
-    """env_file.py FILE [KEY...]: the file as shell assignments; KEY... are the keys of this release."""
-    path = argv[1]
+    """env_file.py FILE "KEY..." "RETIRED KEY...": the file as shell assignments; the keys are this release's.
+    env_file.py --unknown FILE "KEY..." "RETIRED KEY...": refuses a misspelt key, notices for other unknown names."""
+    only_unknown = argv[1] == "--unknown"
+    path, known, retired = argv[2 if only_unknown else 1:]
+    if only_unknown:
+        unknown, noticed = unknown_keys(Path(path), known.split(), retired.split())
+        for msg in noticed.values():
+            print(f"    Notice: {msg}")
+        return _refuse_unknown(unknown)
     try:
         settings, problems = read(Path(path))
     except OSError as exc:
         print(f"FAIL: cannot read {path}: {exc.strerror}", file=sys.stderr)
         return 1
+    unknown = {}
     if not problems and in_a_repository(Path(path)):
-        problems = not_from_a_repository(settings, frozenset(argv[2:]))
+        # A misspelt key first: exporting it, as the other refusal says, would hide the mistake.
+        unknown = unknown_keys(Path(path), known.split(), retired.split())[0]
+        problems = [problem for problem in not_from_a_repository(settings, frozenset(f"{known} {retired}".split()))
+                    if problem.name not in unknown]
+    refused = _refuse_unknown(unknown)
     if problems:
         print(refusal(path, problems), file=sys.stderr)
+    if problems or refused:
         return 1
     lines = [f"{'export ' if setting.exported else ''}{setting.name}={shlex.quote(setting.value)}" for setting in settings]
     lines.append(f"_AIRGAP_ENV_FILE_KEYS={shlex.quote(' '.join(sorted({setting.name for setting in settings})))}")

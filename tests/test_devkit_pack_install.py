@@ -1353,6 +1353,8 @@ def test_command_scan_reads_command_positions_and_skips_data(tmp_path):
         "    *) kappa\n"
         "        ;;\n"
         "esac\n"
+        "case \"$2\" in patthree) echo '==> quoted, no redirection' ;;\n"
+        "    patfour|patfive) omega ;; esac\n"
         "for t in lambda mu; do command -v \"$t\" >/dev/null || exit 1; done\n"
         "command -v nu >/dev/null\n"
         "env -u GIT_DIR xi --arg\n"
@@ -1368,5 +1370,5 @@ def test_command_scan_reads_command_positions_and_skips_data(tmp_path):
     assert kitcmd.scan(script) - kitcmd.defined_functions([script]) == {
         "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu",
         "nu", "env", "xi", "omicron", "pi", "rho", "sigma", "tau", "upsilon", "cat", "phi", "find", "xargs",
-        "chi", "psi"}
+        "chi", "psi", "omega"}
     assert kitcmd.interpreter(script) == {"sh"}

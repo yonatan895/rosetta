@@ -32,6 +32,7 @@ try:
     from scripts.airgap import limits_file as _limits_file
     from scripts.airgap import model_config as _model_config
     from scripts.airgap import tunables as _tunables
+    from scripts.airgap.env_file import ci_only_example_keys
     from scripts.airgap.model_config import RETIRED_KEYS
 except ModuleNotFoundError:
     # Run as a file (`python3 -I`): search sibling after stdlib.
@@ -39,6 +40,7 @@ except ModuleNotFoundError:
     import limits_file as _limits_file  # type: ignore[no-redef]
     import model_config as _model_config  # type: ignore[no-redef]
     import tunables as _tunables  # type: ignore[no-redef]
+    from env_file import ci_only_example_keys  # type: ignore[no-redef]
     from model_config import RETIRED_KEYS  # type: ignore[no-redef]
 
 # The preflight bounds tables (model_config) that must carry the registry range.
@@ -61,25 +63,6 @@ VALID_SURFACES: frozenset[str] = frozenset({
     "qdrant_helm",     # charts/qdrant-*.tgz --set-string in deploy.sh / model_config.py --qdrant-sizing
     "tunable",         # scripts/airgap/tunables.py: refusal, chart values, schema and pod env from the entry
 })
-
-# Honored from the caller's process environment only, never from airgap.env.
-PROCESS_ENV_ONLY_KEYS: tuple[str, ...] = (
-    "CI_REHEARSAL",
-    "AIRGAP_UNVERIFIED_CHECKOUT",
-    "GAP_PROMOTE_IDENTITY",
-    "GAP_REHEARSAL_INSTALLED_WORKSPACE",
-    "GAP_REHEARSAL_KUBE_CONTEXT",
-)
-
-
-def ci_only_example_keys(root: Path) -> tuple[str, ...]:
-    """GitLab CI/CD variable names shown indented in `airgap.env.example` prose
-    ('not from this file') and never consumed by scripts/airgap/."""
-    example = root / "airgap.env.example"
-    if not example.is_file():
-        return ()
-    return tuple(sorted(set(re.findall(r"(?m)^#[ \t]{2,}(CI_[A-Z0-9_]+)=", example.read_text(encoding="utf-8")))))
-
 
 # Why a key exists (the birth rule; --check refuses an entry without one):
 #   site-fact  a fact only the site knows (registry, namespace, endpoints, models, names)

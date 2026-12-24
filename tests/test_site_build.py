@@ -25,6 +25,7 @@ SOURCES = (
     "docs/adr",
     "docs/release-notes.md",
     "scripts/airgap/operator_keys.py",
+    "scripts/airgap/env_file.py",
     *(path for path in MODEL_CONFIG_FILES if not path.startswith("src/")),  # the others are in src/rosetta
     "src/rosetta",
     "docs/agent.md",
