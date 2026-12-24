@@ -8,7 +8,17 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from rosetta.zos_jobs.reports import JobReport, Part, Reason, SelfTest, Stage, State
+from rosetta.zos_jobs.reports import (
+    DeleteReport,
+    JobList,
+    JobReport,
+    Part,
+    PartReport,
+    Reason,
+    SelfTest,
+    Stage,
+    State,
+)
 from rosetta.zos_jobs.results import RESULT_MAX_MB, STEP
 from rosetta.zos_jobs.session import SOURCE_LINES_MAX
 
@@ -20,14 +30,13 @@ _REFUSED: dict[Reason, str] = {
                       "was not sent.",
     Reason.BAD_NAME: "One of the names is not a valid z/OS name, so nothing was sent.",
     Reason.BUSY: "Another job is being sent to {system}. Try again in a moment.",
-    Reason.TOO_MANY_KEPT: "{system} already keeps as many jobs as it may. Each is deleted after a day. Nothing was sent.",
-    Reason.UNKNOWN_ID: "Nothing is kept on {system} under this id. Results are deleted after a day, or from the spool once "
-                       "everything the job made was given.",
+    Reason.TOO_MANY_KEPT: "{system} already keeps as many jobs as it may, and each goes after a day. Nothing was sent. To free a place, ask: "
+                          "jobs on {system}, then: delete, with the id of one that nobody needs.",
+    Reason.UNKNOWN_ID: "Nothing is kept on {system} under this id. What a job left goes after a day, or when somebody deletes it.",
     Reason.LOGON_REFUSED: "{system} refused the logon of this service. No other logon is sent until an operator acts. "
                           "This request sent no job.",
     Reason.LOGON_STOPPED: "This service sends no logon to {system} until an operator acts. Its log says why. This request "
                           "sent no job.",
-    Reason.NO_PASSWORD: "The logon to {system} is not set up. This request sent no job.",
     Reason.TLS: "The secure connection to {system} failed. This request sent no job.",
     Reason.NO_TIME: "The time of this request was over before {system} had answered everything. This request sent no job.",
     Reason.NO_ANSWER: "There was no working connection to {system}. This request sent no job.",
@@ -171,6 +180,59 @@ def _listing(report: JobReport) -> str:
     return " Its listing is empty."
 
 
+_NO_PART: dict[Reason, str] = {
+    Reason.MISSING: "The job {id} has no {part} that this service can see on {system}, or it is shorter.",
+    Reason.NOT_ENDED: "The job {id} has not ended on {system}, so its {part} cannot be read yet.",
+    Reason.NOT_READ: "The {part} of {id} was not read to its end, so nothing of it is shown. Ask again.",
+    Reason.TOO_LONG: f"The {{part}} of {{id}} is longer than the {RESULT_MAX_MB} MB this service reads.",
+}
+
+
+def told_part(report: PartReport, system: str, job_id: str, part: Part, number: int) -> str:
+    if report.reason is None:
+        place = f", page {number}" if report.more or number > 1 else ""
+        more = f" For the next page ask: {_PARTS[part].split()[-1]} of {job_id} page {number + 1}." if report.more else ""
+        return " ".join([f"The {_PARTS[part]} of {job_id} on {system}{place}.{more}", *report.notes])
+    text = _NO_PART.get(report.reason) or _NOT_SHOWN.get(report.reason) or _REFUSED.get(report.reason) or _REFUSED[Reason.FTP_FAILED]
+    return text.format(system=system, id=job_id, part=_PARTS[part])
+
+
+_ENDS = {"ended": "ended", "waiting": "no sign of its end yet", "no_end": "no sign of its end after 30 minutes"}
+
+
+def told_jobs(jobs: JobList) -> list[str]:
+    """A line of its own for each job. It names nobody: this service does not know who sent a job."""
+    if jobs.reason is not None:
+        return [_REFUSED.get(jobs.reason, _REFUSED[Reason.FTP_FAILED]).format(system=jobs.system)]
+    if not jobs.rows:
+        return [f"This service keeps no job on {jobs.system}."]
+    kinds = {"assemble": "assembly", "disassemble": "disassembly", None: "self-test"}
+    return [f"Jobs of this service kept on {jobs.system}: {len(jobs.rows)} of at most {jobs.most}. Each goes after a day."] + [
+        f"{row.job_id}: {kinds[row.kind]}, sent {row.sent:%Y-%m-%d %H:%M} UTC, {_ENDS[row.state]}{f', job {row.job}' if row.job else ''}"
+        for row in jobs.rows]
+
+
+def told_delete(report: DeleteReport) -> str:
+    match report.reason:
+        case None if report.left:
+            text = "The job {id} was deleted on {system}. {left} of its data sets could not be; they go after a day."
+        case None:
+            text = "What the job {id} left on {system} was deleted."
+        case Reason.IN_USE:
+            text = "Somebody reads the job {id} just now, so nothing was deleted. Try again in a moment."
+        case Reason.NOT_ENDED:
+            text = "The job {id} has not ended on {system}, so nothing was deleted."
+        case Reason.NOT_SEEN:
+            text = "There is no sign yet that the job {id} ended on {system}, so nothing was deleted. After 30 minutes it can be."
+        case Reason.NOT_DELETED if not report.begun:
+            text = "{system} refused to delete what the job {id} left. Nothing was deleted."
+        case _ if report.begun:
+            text = "The deletion of {id} on {system} was not finished. Ask again: delete {id}."
+        case _:
+            text = _REFUSED.get(report.reason, _REFUSED[Reason.FTP_FAILED])
+    return text.format(id=report.job_id, system=report.system, left=report.left)
+
+
 _STAGES: dict[Stage, str] = {
     Stage.LOGON: "Logon",
     Stage.CREATE: "Data set created",
@@ -186,7 +248,6 @@ _FAILED: dict[Reason, str] = {
     Reason.BUSY: "another job of this service is being sent; try again in a moment",
     Reason.LOGON_REFUSED: "the logon was refused; no other is sent until an operator acts",
     Reason.LOGON_STOPPED: "no logon is sent until an operator acts; the log says why",
-    Reason.NO_PASSWORD: "the password file cannot be read",
     Reason.TLS: "the secure connection failed",
     Reason.NO_ANSWER: "the connection failed or ended",
     Reason.NO_TIME: "the time of the test was over",

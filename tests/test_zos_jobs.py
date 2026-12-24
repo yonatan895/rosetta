@@ -4,6 +4,7 @@ manual at hand."""
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import itertools
 import re
 import socket
@@ -18,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from rosetta.mcp.bridge import LogonBreaker
 from rosetta.mcp.ftp_backend import FTPSession
 from rosetta.zos_jobs import results
 from rosetta.zos_jobs import service as jobs
@@ -26,9 +28,9 @@ from rosetta.zos_jobs.messages import scan
 from rosetta.zos_jobs.reports import Reason, Stage, State
 from rosetta.zos_jobs.service import JobService
 from rosetta.zos_jobs.session import JobSession, SpoolJob
-from rosetta.zos_jobs.system import JobSystem, ServiceUser, UserHeld
+from rosetta.zos_jobs.system import JobSystem, ServiceUser
 from rosetta.zos_jobs.templates import TEMPLATE_DIR, TemplateError
-from rosetta.zos_jobs.texts import told, told_test
+from rosetta.zos_jobs.texts import told, told_delete, told_jobs, told_part, told_test
 from tests.test_mcp_ftp_bridge import _generate_tls_fixtures
 
 PREFIX = "DEMO.SYSA.WORK"
@@ -74,7 +76,7 @@ def over_tls(conn):
 class OnSpool:
     """A job as JES shows it: its files are pairs of a DD name and its lines."""
 
-    def __init__(self, files=(), status="OUTPUT", completion="RC=0008", name="DEMOJOBA"):
+    def __init__(self, files=(), status="OUTPUT", completion="RC=0008", name="DEMO0001"):
         self.files, self.status, self.completion, self.name = list(files), status, completion, name
 
     def listed(self, number):
@@ -97,6 +99,7 @@ class Zos:
         self.spool = {}
         self.fault = (0, "")  # (number of a command, before | during | after): the connection breaks there
         self.after_submit = lambda: None
+        self.on = {}  # what happens elsewhere when a command comes
         self._listener = socket.create_server(("127.0.0.1", 0))
         self.port = self._listener.getsockname()[1]
         threading.Thread(target=self._accept, daemon=True).start()
@@ -114,6 +117,10 @@ class Zos:
         data, _ = passive.accept()
         return self.tls.wrap_socket(data, server_side=True) if over_tls(conn) else data
 
+    def number(self):
+        """The number of the job that came last."""
+        return f"JOB{4710 + len(self.jobs):05}"
+
     def _reader(self, lines):
         self.jobs.append(lines)
         done = next((line.split()[-1] for line in lines if line.startswith("ROSETTA DONE ")), None)
@@ -121,7 +128,7 @@ class Zos:
             self.run(self, done, next(found[1] for line in lines if (found := re.search(r"DSN=(.*)\.J\w+\.DONE,", line))))
 
     def _serve(self, conn):
-        filetype = "SEQ"
+        filetype, listed = "SEQ", "*"
         # One port for all data of a session: a port for each transfer uses up the host's, as each stays taken for a minute.
         with conn, socket.create_server(("127.0.0.1", 0)) as passive, contextlib.suppress(OSError):
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -129,6 +136,7 @@ class Zos:
             stream = conn.makefile("rb")
             while line := stream.readline().decode().rstrip("\r\n"):
                 self.commands.append(line)
+                self.on.pop(line, lambda: None)()
                 number, where = self.fault
                 at = where if number == len(self.commands) else ""
                 if at == "before":
@@ -137,6 +145,8 @@ class Zos:
                 name = rest.strip("'")
                 # A reply that starts with + is the final one, after the data arrived.
                 reply = self.replies.get(line) or self.replies.get(verb) or ""
+                if verb == "USER":
+                    listed = f"{rest}*"  # JES shows the jobs whose name starts with the user's, until told otherwise
                 if verb == "PASS":
                     self.logons += 1
                 if line == "AUTH TLS":
@@ -156,6 +166,7 @@ class Zos:
                     pass
                 elif verb == "SITE":
                     filetype = rest.removeprefix("FILETYPE=") if rest.startswith("FILETYPE=") else filetype
+                    listed = rest.removeprefix("JESJOBNAME=") if rest.startswith("JESJOBNAME=") else listed
                     reply = "200 SITE command was accepted"
                 elif verb == "DELE" and filetype == "JES":
                     found = self.spool.pop(name, None)
@@ -172,7 +183,7 @@ class Zos:
                     if filetype == "JES":
                         self._reader(lines)
                         self.after_submit()
-                        reply = reply[1:] or "250-It is known to JES as JOB04711\r\n250 Transfer completed successfully."  # [UG 142]
+                        reply = reply[1:] or f"250-It is known to JES as {self.number()}\r\n250 Transfer completed successfully."  # [UG 142]
                     elif reply:
                         reply = reply[1:]
                     else:
@@ -182,7 +193,7 @@ class Zos:
                     number, _, file = name.partition(".")
                     if verb == "LIST" and filetype == "JES":
                         job = self.spool.get(name)
-                        out = job and job.listed(name)
+                        out = job.listed(name) if job and fnmatch.fnmatch(job.name, listed) else None
                         # [UG 146], printed there for a list by owner; for one job "an error reply" [UG 139].
                         absent = "250 No tasks found for JESJOBName=DEMOJOB*, JESSTATUS=ALL and JESOwner=DEMOJOB"
                     elif filetype == "JES" and file.isdigit():
@@ -234,10 +245,7 @@ def quick(monkeypatch):
 
 @pytest.fixture
 def user(tmp_path):
-    (tmp_path / "password").write_text("s3cret\n")
-    held = ServiceUser("DEMOJOB", tmp_path / "password", tmp_path / "logons")
-    yield held
-    held.close()
+    return ServiceUser("DEMOJOB", "s3cret", LogonBreaker(state_file=tmp_path / "logons"))
 
 
 @pytest.fixture
@@ -250,7 +258,7 @@ def zos():
 def service(zos, user, clock=None, **changes):
     return JobService(JobSystem(**{
         "name": "SYSA", "host": "127.0.0.1", "port": zos.port, "user": user, "prefix": PREFIX, "volume": "WORK01",
-        "job_name": "DEMOJOBA", "job_statement": JobStatement.parse(STATEMENT), "transport": "plain",
+        "job_prefix": "DEMO", "job_statement": JobStatement.parse(STATEMENT), "transport": "plain",
         "plain_ftp_accepted": True, "timeout_s": 2.0} | changes),
         now=clock or Clock())
 
@@ -266,7 +274,7 @@ def test_a_source_is_assembled_and_its_messages_name_the_users_lines(zos, user):
     assert "//X EXEC PGM=OTHER" not in jcl and jcl.count("/*") == 1
     at = jcl.index("//SYSLIB   DD DISP=SHR,DSN=DEMO.MACLIB")
     assert jcl[at + 1] == "//         DD DISP=SHR,DSN=SYS1.MACLIB"
-    assert jcl[:3] == [f"//DEMOJOBA JOB (1234,'A B'),'{report.job_id}',CLASS=A,", *STATEMENT.splitlines()[1:]]
+    assert jcl[:3] == [f"//DEMO{report.job_id[-4:]} JOB (1234,'A B'),'{report.job_id}',CLASS=A,", *STATEMENT.splitlines()[1:]]
     assert max(map(len, jcl)) <= 71 and not any("STEPLIB" in line for line in jcl)
     assert told(report) == "Assembled on SYSA, job JOB04711: return code 8, 1 statement flagged."
     assert told(replace(report, flagged=None)) == "Assembled on SYSA, job JOB04711: return code 8."
@@ -312,18 +320,17 @@ CALLS = 54  # the commands of one whole call
 def test_a_connection_broken_at_any_point_never_sends_a_job_twice_or_hides_one(zos, tmp_path):
     """Every command of a whole call, broken before it is done, half-way and before its reply. The judge is the
     server's own list of jobs, and the next call works."""
-    (tmp_path / "password").write_text("s3cret")
     played = 0
 
     def play(fault, within_s=0.6):
         nonlocal played
         played += 1
         zos.data, zos.jobs, zos.commands, zos.fault = {}, [], [], fault
-        with contextlib.closing(ServiceUser("DEMOJOB", tmp_path / "password", tmp_path / f"logons{played}")) as user:
-            report = service(zos, user).assemble(SOURCE, within_s=within_s)
-            sent = len(zos.jobs)
-            zos.fault = (0, "")
-            return report, sent, service(zos, user).assemble(SOURCE, within_s=5).state
+        user = ServiceUser("DEMOJOB", "s3cret", LogonBreaker(state_file=tmp_path / f"logons{played}"))
+        report = service(zos, user).assemble(SOURCE, within_s=within_s)
+        sent = len(zos.jobs)
+        zos.fault = (0, "")
+        return report, sent, service(zos, user).assemble(SOURCE, within_s=5).state
 
     assert play((0, ""), within_s=5)[1:] == (1, State.READ)
     calls = zos.commands.index("QUIT") + 1
@@ -366,7 +373,7 @@ def test_a_job_without_a_confirmation_is_looked_for_and_never_sent_again(zos, us
 
 
 # The calls of the library's own functions after a job was sent, until the caller has its result.
-STEPS = {"data_sets": 106, "spool": 105}
+STEPS = {"data_sets": 107, "spool": 104}
 
 
 @pytest.mark.parametrize("route", STEPS)
@@ -567,22 +574,58 @@ def test_a_result_that_is_not_read_to_its_end_says_nothing_of_the_program(zos, u
     assert (whole.state, whole.reason, whole.return_code) == (State.READ, None, None if kind == "DSM" else 8)
 
 
-def test_of_two_callers_one_sends_and_the_other_is_told_to_try_again(zos, user, monkeypatch):
+def at_once(*calls):
+    """What each call gives, all of them started together."""
+    given = [None] * len(calls)
+    threads = [threading.Thread(target=lambda at=at, call=call: given.__setitem__(at, call())) for at, call in enumerate(calls)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return given
+
+
+@pytest.mark.parametrize("route", ["data_sets", "spool"])
+def test_of_two_jobs_sent_at_once_one_hangs_and_the_other_neither_waits_for_it_nor_shows_it(zos, user, route):
+    def run(zos, job_id, work):
+        hangs = len(zos.jobs) == 1
+        if route == "spool":
+            spooled(LISTED, done=not hangs, status="ACTIVE" if hangs else "OUTPUT")(zos, job_id, work)
+        elif not hangs:
+            assembled(zos, job_id, work)
+    zos.run = run
+    system = service(zos, user, results=route)  # its clock stands still, so both orders are of one moment
+
+    def order():
+        started = time.monotonic()
+        return system.assemble(SOURCE, within_s=2), time.monotonic() - started
+    (first, waited), (second, took) = sorted(at_once(order, order), key=lambda given: given[0].job)
+    assert (first.state, first.messages, first.text) == (State.LATE, (), ())
+    assert (second.state, second.reason, second.return_code) == (State.READ, None, 8)
+    assert took < 1 < waited
+    names = [jcl[0].split()[0] for jcl in zos.jobs]
+    assert names == [f"//DEMO{report.job_id[-4:]}" for report in (first, second)] and len(set(names)) == 2
+    assert (first.job, second.job) == ("JOB04711", "JOB04712")
+
+
+def test_a_caller_that_gets_no_turn_to_send_is_told_to_try_again(zos, user, monkeypatch):
     monkeypatch.setattr(jobs, "BUSY_WAIT_S", 0.1)
-    zos.run = never_ends
     system = service(zos, user)
-    reports = []
-    callers = [threading.Thread(target=lambda: reports.append(system.assemble(SOURCE, within_s=1))) for _ in range(2)]
-    for caller in callers:
-        caller.start()
-    for caller in callers:
-        caller.join()
-    assert sorted(report.state for report in reports) == [State.LATE, State.REFUSED]
-    assert len(zos.jobs) == 1
     with system._one_job:
+        assert told(system.assemble(SOURCE, within_s=1)) == "Another job is being sent to SYSA. Try again in a moment."
         test = system.self_test(within_s=1)
-    assert (test.done, len(zos.jobs)) == ((), 1)
+    assert (test.done, zos.jobs) == ((), [])
     assert told_test(test)[1] == "Logon: not tried: another job of this service is being sent; try again in a moment"
+
+
+def test_an_id_whose_end_is_taken_is_made_anew_and_nothing_is_overwritten(zos, user, monkeypatch):
+    """The end is the end of the job's name too."""
+    taken = f"{PREFIX}.D26357.J00DAAAA.SRC"
+    zos.data[taken] = ("WORK01", ["another one's"])
+    drawn = iter("AAAA" "AAAA" "AAAB")
+    monkeypatch.setattr(jobs.secrets, "choice", lambda _of: next(drawn))
+    assert service(zos, user).assemble(SOURCE, within_s=5).job_id.endswith("AAAAB")
+    assert zos.data[taken][1] == ["another one's"]
 
 
 def test_a_refused_logon_stops_every_system_of_the_user_and_outlives_the_process(zos, user, tmp_path):
@@ -592,15 +635,12 @@ def test_a_refused_logon_stops_every_system_of_the_user_and_outlives_the_process
         stopped = service(other, user, name="SYSB").assemble(SOURCE, within_s=2)
         assert told(stopped) == ("This service sends no logon to SYSB until an operator acts. Its log says why. "
                                  "This request sent no job.")
-        with pytest.raises(UserHeld):
-            ServiceUser("DEMOJOB", tmp_path / "password", tmp_path / "logons")
-        user.close()
-        with contextlib.closing(ServiceUser("DEMOJOB", tmp_path / "password", tmp_path / "logons")) as again:
-            system = service(other, again, name="SYSB")
-            assert system.assemble(SOURCE, within_s=2).reason is Reason.LOGON_STOPPED
-            assert (zos.logons, other.logons) == (1, 0)
-            assert again.logons.reset()
-            assert system.assemble(SOURCE, within_s=5).state is State.READ
+        again = replace(user, logons=LogonBreaker(state_file=tmp_path / "logons"))
+        system = service(other, again, name="SYSB")
+        assert system.assemble(SOURCE, within_s=2).reason is Reason.LOGON_STOPPED
+        assert (zos.logons, other.logons, "s3cret" in repr(again)) == (1, 0, False)
+        assert again.logons.reset()
+        assert system.assemble(SOURCE, within_s=5).state is State.READ
 
 
 def test_own_data_sets_older_than_a_day_go_and_nothing_else(zos, user):
@@ -609,17 +649,18 @@ def test_own_data_sets_older_than_a_day_go_and_nothing_else(zos, user):
     # Of an old job a part can be gone already, so nothing is told from the rest.
     zos.data[f"{PREFIX}.D26356.J7IAAAAA.SRC"] = ("WORK01", ["x"])
     assert service(zos, user).result("J7IAAAAA", within_s=5).reason is Reason.UNKNOWN_ID
-    old = [f"D26356.J7IAAAAA.{kind}" for kind in ("LIST", "DONE", "SRC")]
+    old = [f"D26356.J7IAAAAA.{kind}" for kind in ("SRC", "DONE", "LIST")]
     for name in (*old, *kept):
         zos.data[f"{PREFIX}.{name}"] = ("WORK01", ["x"])
     system = service(zos, user, max_kept=2)
     assert system.clean(within_s=5) == 3
-    # The source goes last: while it is there, the job is still counted.
     assert [line for line in zos.commands if line.startswith("DELE")] == [f"DELE '{PREFIX}.{name}'" for name in old]
     assert sorted(zos.data) == [f"{PREFIX}.{name}" for name in kept]
     assert system.assemble(SOURCE, within_s=5).state is State.READ
-    assert system.assemble(SOURCE, within_s=5).reason is Reason.TOO_MANY_KEPT
-    assert len(zos.jobs) == 1
+    full = system.assemble(SOURCE, within_s=5)
+    assert (full.reason, len(zos.jobs)) == (Reason.TOO_MANY_KEPT, 1)
+    assert told(full) == ("SYSA already keeps as many jobs as it may, and each goes after a day. Nothing was sent. To free a place, ask: "
+                          "jobs on SYSA, then: delete, with the id of one that nobody needs.")
 
 
 @pytest.mark.parametrize("source, reason, line", [
@@ -777,7 +818,9 @@ def spooled(files, log=("IEF142I DEMOJOBA ASM - STEP WAS EXECUTED - COND CODE 00
     name is [guess]."""
     def run(zos, job_id, work):
         jcl = [f"        1 {line}".replace(job_id, of or job_id) for line in zos.jobs[-1] if line.startswith("//")]
-        zos.spool[JOB] = OnSpool([("JESMSGLG", ["J E S  J O B  L O G"]), ("JESJCL", jcl), ("JESYSMSG", list(log)), *files], **shown)
+        named = {"name": f"DEMO{job_id[-4:]}"} | shown
+        messages = [line.replace("DEMOJOBA", named["name"]) for line in log]
+        zos.spool[zos.number()] = OnSpool([("JESMSGLG", ["J E S  J O B  L O G"]), ("JESJCL", jcl), ("JESYSMSG", messages), *files], **named)
         if done:
             zos.data[f"{work}.{job_id}.DONE"] = ("WORK01", [f"ROSETTA DONE {job_id}"])
     return run
@@ -853,11 +896,17 @@ def in_jes_mode(commands):
     return found
 
 
-@pytest.mark.parametrize("job_name", ["DEMOJOBA", "TESTASM"])
-def test_a_result_on_the_spool_is_found_by_its_id_and_goes_once_it_was_read(zos, user, job_name):
-    log = f"IEF142I {job_name} ASM - STEP WAS EXECUTED - COND CODE 0008"
-    zos.run = spooled(LISTED, log=(log, f"IEF142I {job_name} FIN - STEP WAS EXECUTED - COND CODE 0000"), name=job_name)
-    changes = {"results": "spool", "job_name": job_name}
+@pytest.mark.parametrize("of_user, prefix, asked", [("DEMOJOB", "DEMO", ["SITE JESJOBNAME=DEMO*"]), ("DEMOJOB", "T1", ["SITE JESJOBNAME=T1*"]),
+                                                    ("DEMO", "DEMO", [])], ids=["part of the user's name", "another one", "the user's name"])
+def test_a_result_on_the_spool_is_found_by_its_id_and_stays_until_somebody_deletes_it(zos, user, of_user, prefix, asked):
+    user = replace(user, name=of_user)
+    log = "IEF142I {} ASM - STEP WAS EXECUTED - COND CODE 0008"
+
+    def run(zos, job_id, work):
+        name = zos.jobs[-1][0].split()[0][2:]
+        spooled(LISTED, log=(log.format(name), f"IEF142I {name} FIN - STEP WAS EXECUTED - COND CODE 0000"), name=name)(zos, job_id, work)
+    zos.run = run
+    changes = {"results": "spool", "job_prefix": prefix}
     report = service(zos, user, **changes).assemble(SOURCE, within_s=5)
     assert (report.state, report.reason, report.return_code, report.flagged, report.job) == (State.READ, None, 8, 1, JOB)
     assert [(step.name, step.code, step.abend) for step in report.steps] == [("ASM", 8, None), ("FIN", 0, None)]
@@ -868,14 +917,17 @@ def test_a_result_on_the_spool_is_found_by_its_id_and_goes_once_it_was_read(zos,
     allowed = rf"STOR '{PREFIX}\.JOB'|LIST {JOB}|RETR {JOB}\.\d"
     sent = [command for command in in_jes_mode(zos.commands) if not command.startswith("SITE ")]
     assert sent and all(re.fullmatch(allowed, command) for command in sent), sent
-    assert ("SITE JESJOBNAME=TESTASM" in zos.commands) == (job_name != "DEMOJOBA")
+    assert [command for command in zos.commands if "JESJOBNAME" in command] == asked
     later = service(zos, user, **changes)  # another process, which has the id only
     assert (later.result(report.job_id, within_s=5).return_code, set(zos.spool)) == (8, {JOB})
-    assert later.part(report.job_id, "LOG", 1, within_s=5).lines[1] == log
-    whole = later.part(report.job_id, "LIST", 1, within_s=5)
-    assert (list(whole.lines), whole.more) == (listing(""), False)
+    assert later.part(report.job_id, "LOG", 1, within_s=5).lines[1] == log.format(prefix + report.job_id[len(prefix) - 8:])
+    for _reader in range(2):
+        whole = later.part(report.job_id, "LIST", 1, within_s=5)
+        assert (list(whole.lines), whole.more) == (listing(""), False)
+    assert told_part(whole, "SYSA", report.job_id, "LIST", 1) == f"The listing of {report.job_id} on SYSA."
+    assert told_delete(later.delete(report.job_id, within_s=5)) == f"What the job {report.job_id} left on SYSA was deleted."
     assert (zos.spool, zos.data) == ({}, {})
-    assert later.result(report.job_id, within_s=5).reason is Reason.UNKNOWN_ID
+    assert later.result(report.job_id, within_s=5).reason is later.delete(report.job_id, within_s=5).reason is Reason.UNKNOWN_ID
 
 
 @pytest.mark.parametrize("log, reason, words", [
@@ -893,24 +945,10 @@ def test_only_a_return_code_0_makes_a_source_on_the_spool_whole(zos, user, log, 
     report = system.disassemble("A.LOAD", "M", within_s=5)
     assert (report.state, report.reason, report.text) == (State.READ, reason, ("L1       CSECT", "         END"))
     assert words in told(report)
-    assert set(zos.spool) == {JOB}  # nobody was given the listing yet
     source = system.part(report.job_id, "DSM", 1, within_s=5)
     assert (source.lines, len(source.notes)) == (report.text, 0 if reason is None else 1)
     assert system.part(report.job_id, "LIST", 1, within_s=5).lines == ("1 a listing",)
-    assert (set(zos.spool), len(zos.data)) == ((set(), 0) if reason is None else ({JOB}, 3))
     assert reason is None or source.notes[0].endswith("so this source may be incomplete.")
-
-
-def test_a_result_of_several_pages_goes_after_the_last_of_them_was_given(zos, user):
-    zos.run = spooled((("SYSPUNCH", [f"L{n}" for n in range(1300)]), ("SYSPRINT", ["1 a listing"])),
-                      log=("IEF142I DEMOJOBA DASM - STEP WAS EXECUTED - COND CODE 0000",))
-    system = service(zos, user, results="spool")
-    report = system.disassemble("A.LOAD", "M", within_s=5)
-    assert (report.reason, len(report.text), report.more) == (None, 600, True)
-    for part, number, lines in (("LIST", 1, 1), ("DSM", 3, 100), ("DSM", 2, 600), ("DSM", 3, 100)):
-        assert set(zos.spool) == {JOB}  # page 2 was not given yet, or page 3 not after it
-        assert len(system.part(report.job_id, part, number, within_s=5).lines) == lines
-    assert (zos.spool, zos.data) == ({}, {})
 
 
 STEP_SEEN = {
@@ -962,7 +1000,7 @@ def sentence(route, kind, step, first, second):
 
 
 @pytest.mark.parametrize("route, kind", [(route, kind) for route in ("data_sets", "spool") for kind in ("assemble", "disassemble")])
-def test_each_state_of_a_jobs_output_has_its_sentence_and_only_a_whole_one_that_was_given_goes(zos, user, route, kind):
+def test_each_state_of_a_jobs_output_has_its_sentence_and_reading_deletes_nothing(zos, user, route, kind):
     """Every way the step can end with every state of both outputs. The job's JCL on the spool is what MSGLEVEL=0 leaves:
     the JOB statement (JCL Reference, "MSGLEVEL parameter")."""
     job_id, letter = "J7KX0001", "A" if kind == "assemble" else "D"
@@ -980,8 +1018,8 @@ def test_each_state_of_a_jobs_output_has_its_sentence_and_only_a_whole_one_that_
         zos.spool = {}
         if route == "spool":
             zos.data[f"{base}.{JOB}"] = ("WORK01", ["x"])
-            zos.spool[JOB] = OnSpool([("JESJCL", [f"        1 //DEMOJOBA JOB (1),'{job_id}',MSGCLASS=X,MSGLEVEL=0"]),
-                                      ("JESYSMSG", [STEP_SEEN[step].format("ASM" if kind == "assemble" else "DASM")]),
+            zos.spool[JOB] = OnSpool([("JESJCL", [f"        1 //DEMO0001 JOB (1),'{job_id}',MSGCLASS=X,MSGLEVEL=0"]),
+                                      ("JESYSMSG", [STEP_SEEN[step].format("ASM" if kind == "assemble" else "DASM").replace("DEMOJOBA", "DEMO0001")]),
                                       *((dds[part], lines) for part, lines in there.items())])
             zos.replies = {f"RETR {JOB}.{3 + list(there).index(part)}": "+451 aborted" for part in cut}
         else:
@@ -998,10 +1036,7 @@ def test_each_state_of_a_jobs_output_has_its_sentence_and_only_a_whole_one_that_
             given = system.part(job_id, part, 1, within_s=5)
             if part not in there:
                 assert (given.lines, given.reason) == ((), Reason.MISSING)
-        good = {"whole"} if kind == "assemble" else {"whole", "empty"}
-        whole = states[0] == "whole" and states[1] in good | {"empty"} and (kind == "assemble" or step == "0")
-        if ((zos.data, zos.spool) == kept) == (route == "spool" and whole):
-            wrong.append((step, states, "kept" if zos.data else "deleted"))
+        assert (zos.data, zos.spool) == kept
         played += 1
     assert not wrong, "\n".join(map(str, wrong[:10]))
     assert played == 16 * len(steps)
@@ -1036,7 +1071,7 @@ def test_an_output_that_goes_between_the_list_and_the_read_is_told_as_missing(zo
 ], ids=["JCL error", "cancelled", "abend", "held", "active", "another job's name", "another job's id"])
 def test_a_job_that_did_not_run_to_its_end_is_told_as_what_jes_shows(zos, user, job, state, reason, words):
     zos.run = spooled(**job)
-    report = service(zos, user, results="spool").assemble(SOURCE, within_s=0.5)
+    report = service(zos, user, results="spool").assemble(SOURCE, within_s=1)
     assert (report.state, report.reason, report.submitted, report.return_code) == (state, reason, "yes", None)
     assert words in told(report)
     if state is not State.READ:
@@ -1072,18 +1107,87 @@ def test_an_ended_job_without_visible_output_is_told_as_that(zos, user, how, rea
     assert len(zos.jobs) == 1
 
 
-def test_a_refused_delete_is_said_once_and_stops_nothing(zos, user, capsys):
+def test_a_refused_delete_leaves_the_result_readable(zos, user):
     zos.replies = {f"DELE {JOB}": "550 DELE fails: NODE1.DEMOJOB.DEMOJOBA.JOB04711. User not authorized."}  # [UG 145]
-    zos.run = spooled(SOURCE_BACK, log=("IEF142I DEMOJOBA DASM - STEP WAS EXECUTED - COND CODE 0000",))
+    zos.run = spooled(LISTED)
     system = service(zos, user, results="spool")
-    reports = [system.disassemble("A.LOAD", "M", within_s=5) for _ in range(2)]
-    assert [(report.state, report.reason, report.notes) for report in reports] == [(State.READ, None, ())] * 2
-    # The second job took the first one's number in this stand-in, so its listing is asked for twice.
-    listings = [system.part(reports[1].job_id, "LIST", 1, within_s=5) for _ in range(2)]
-    assert [part.lines for part in listings] == [("1 a listing",)] * 2
-    assert [part.notes for part in listings] == [("The output of job JOB04711 could not be deleted from the spool.",), ()]
-    assert capsys.readouterr().err.count("was not deleted") == 1
-    assert system.result(reports[1].job_id, within_s=5).state is State.READ
+    job_id = system.assemble(SOURCE, within_s=5).job_id
+    assert told_delete(system.delete(job_id, within_s=5)) == f"SYSA refused to delete what the job {job_id} left. Nothing was deleted."
+    assert system.result(job_id, within_s=5).return_code == 8
+    zos.replies = {f"DELE '{PREFIX}.D26357.{job_id}.DONE'": "550 in use"}
+    assert told_delete(system.delete(job_id, within_s=5)) == (
+        f"The job {job_id} was deleted on SYSA. 1 of its data sets could not be; they go after a day.")
+    assert system.result(job_id, within_s=5).reason is Reason.UNKNOWN_ID
+
+
+@pytest.mark.parametrize("route", ["data_sets", "spool"])
+def test_a_job_is_not_deleted_while_it_is_read_or_runs_and_not_read_while_it_is_deleted(zos, user, route):
+    zos.run = spooled(LISTED) if route == "spool" else assembled
+    system = service(zos, user, results=route)
+    job_id = system.assemble(SOURCE, within_s=5).job_id
+    seen = []
+    listing_read = f"RETR {JOB}.4" if route == "spool" else f"RETR '{PREFIX}.D26357.{job_id}.LIST'"
+    source_gone = f"DELE '{PREFIX}.D26357.{job_id}.SRC'"
+    zos.on = {listing_read: lambda: seen.extend(at_once(lambda: system.delete(job_id, within_s=5), lambda: system.result(job_id, within_s=5)))}
+    assert (system.result(job_id, within_s=5).return_code, seen[0].reason, seen[1].return_code) == (8, Reason.IN_USE, 8)
+    zos.on = {source_gone: lambda: seen.append(system.result(job_id, within_s=5))}
+    assert (system.delete(job_id, within_s=5).reason, seen[2].reason) == (None, Reason.UNKNOWN_ID)
+    assert (zos.data, zos.spool) == ({}, {})
+    # A job that has not ended is not deleted: on the spool the command would cancel it.
+    zos.run = spooled(LISTED, status="ACTIVE", done=False) if route == "spool" else never_ends
+    clock = Clock()
+    running = service(zos, user, clock, results=route)
+    job_id = running.assemble(SOURCE, within_s=0.4).job_id
+    assert "so nothing was deleted" in told_delete(running.delete(job_id, within_s=5))
+    clock.at += timedelta(minutes=33)
+    assert running.delete(job_id, within_s=5).reason is (Reason.NOT_ENDED if route == "spool" else None)
+
+
+@pytest.mark.parametrize("route, commands", [("data_sets", 20), ("spool", 29)])
+def test_a_delete_that_breaks_at_any_point_never_leaves_a_result_that_reads_as_another(zos, tmp_path, route, commands):
+    zos.run = spooled(LISTED) if route == "spool" else assembled
+    wrong = []
+
+    def play(fault):
+        zos.data, zos.jobs, zos.spool, zos.fault = {}, [], {}, (0, "")
+        user = ServiceUser("DEMOJOB", "s3cret", LogonBreaker())
+        system = service(zos, user, results=route)
+        first = system.assemble(SOURCE, within_s=5)
+        zos.commands, zos.fault = [], fault
+        system.delete(first.job_id, within_s=2)
+        sent, zos.fault = len(zos.commands), (0, "")
+        after = system.result(first.job_id, within_s=5)
+        again = system.delete(first.job_id, within_s=5).reason
+        return replace(after, looked_at=None, job_id=None), again, sent
+    for number in range(commands + 1):
+        for where in ("before", "after") if number else ("",):
+            after, again, sent = play((number, where))
+            if not number:
+                assert (after.reason, sent) == (Reason.UNKNOWN_ID, commands)
+            elif not (after.return_code == 8 and after.reason is None or after.reason in (Reason.UNKNOWN_ID, Reason.NO_OUTPUT)):
+                wrong.append((number, where, after))
+            if again not in (None, Reason.UNKNOWN_ID) or zos.data or zos.spool:
+                wrong.append((number, where, again, set(zos.data), set(zos.spool)))
+    assert not wrong, "\n".join(map(str, wrong))
+
+
+def test_the_jobs_that_are_kept_are_listed_without_a_name(zos, user):
+    clock = Clock()
+    system = service(zos, user, clock, results="spool")
+    assert told_jobs(system.jobs(within_s=5)) == ["This service keeps no job on SYSA."]
+    zos.run = spooled(LISTED)
+    first = system.assemble(SOURCE, within_s=5).job_id
+    clock.at += timedelta(minutes=10)
+    zos.run = never_ends
+    second = system.disassemble("A.LOAD", "M", within_s=0.4).job_id
+    zos.data[f"{PREFIX}.D26357.J00A0000.LIST"] = ("WORK01", ["x"])  # its deletion began
+    zos.data[f"{PREFIX}.D26356.J7AA0000.SRC"] = ("WORK01", ["x"])  # older than a day
+    head = "Jobs of this service kept on SYSA: 2 of at most 20. Each goes after a day."
+    ended = f"{first}: assembly, sent 2026-12-23 09:04 UTC, ended, job JOB04711"
+    waiting = f"{second}: disassembly, sent 2026-12-23 09:14 UTC, no sign of its end yet, job JOB04712"
+    assert told_jobs(system.jobs(within_s=5)) == [head, waiting, ended]
+    clock.at += timedelta(minutes=33)
+    assert told_jobs(system.jobs(within_s=5)) == [head, waiting.replace("end yet", "end after 30 minutes"), ended]
 
 
 @pytest.mark.parametrize("shown, deleted", [
@@ -1109,7 +1213,7 @@ def test_the_jcl_can_be_seen_without_sending_anything(zos, user):
     system.assemble(SOURCE, within_s=0.3, macro_libraries=["demo.maclib"])
     submitted = zos.jobs[0]
     job_id = submitted[-2].split()[-1]
-    assert [line.replace(job_id, "J00A0000") for line in submitted] == jcl
+    assert [line.replace(job_id, "J00A0000").replace(f"DEMO{job_id[-4:]}", "DEMO0000") for line in submitted] == jcl
     assert "//SYSLIB   DD DISP=SHR,DSN=A.LOAD" in system.jcl("disassemble", library="a.load")
     with pytest.raises(ValueError, match="not a valid z/OS name"):
         system.jcl("disassemble", library="A.B,DISP=OLD")
@@ -1181,7 +1285,7 @@ def test_everything_that_is_created_or_deleted_lies_under_the_prefix(zos, user, 
     for jcl in zos.jobs:
         changed += re.findall(r"DSN=([^,]+),DISP=\((?:NEW|MOD)", re.sub(r",\n// +", ",", "\n".join(jcl)))
     assert len(changed) > 15 and [name for name in changed if not name.strip("'").startswith("DEMO.WORK.")] == [
-        JOB] * (route == "spool")
+        "JOB04713"] * (route == "spool")  # of the self-test, which was read
 
 
 @pytest.mark.parametrize("route, more, code, remarks", [

@@ -141,7 +141,7 @@ class JobSession:
     def open(cls, system: JobSystem) -> JobSession:
         """Log on, counted by the user's own `LogonBreaker`, and set data sets and the code page."""
         config = FTPConfig(
-            host=system.host, port=system.port, user=system.user.name, password=system.user.password(),
+            host=system.host, port=system.port, user=system.user.name, password=system.user.password,
             timeout_s=system.timeout_s, transport_mode=system.transport,
             plain_ftp_accepted=system.plain_ftp_accepted, ca_file=system.ca_file)
         try:
@@ -179,11 +179,11 @@ class JobSession:
         self._require(f"FILETYPE={mode}")
         self._mode = mode
         # JES lists the user's own jobs, and of those the ones whose name starts with the user's. Asked only where that
-        # leaves the job out: it can need a right of its own. A refusal shows as a job that is not listed.
-        if mode == "JES" and not self._filtered and not self._system.job_name.startswith(self._system.user.name):
+        # leaves the jobs out: it can need a right of its own. A refusal shows as a job that is not listed.
+        if mode == "JES" and not self._filtered and not self._system.job_prefix.startswith(self._system.user.name):
             self._filtered = True
             with contextlib.suppress(ftplib.Error):
-                site_reply(self._ftp, f"JESJOBNAME={self._system.job_name}")
+                site_reply(self._ftp, f"JESJOBNAME={self._system.job_prefix}*")
 
     def _store(self, target: str, lines: list[str]) -> str:
         """Send `lines` and return the final reply. `NotSent` when the transfer did not open, so that the server
@@ -313,9 +313,9 @@ class JobSession:
             on_line(rest.decode("latin-1").rstrip("\r "))
         return End.WHOLE
 
-    def spool_job(self, number: str) -> SpoolJob | None:
+    def spool_job(self, number: str, name: str) -> SpoolJob | None:
         """The job JES lists under `number`, or None: it is not there, or not for this user to see, which the server
-        does not always tell apart. `NotOurs` when its name is not the one this service submits under."""
+        does not always tell apart. `NotOurs` when its name is not `name`, the one it was sent with."""
         self._switch("JES")
         lines: list[str] = []
         try:
@@ -331,7 +331,7 @@ class JobSession:
             return None
         if not any(map(_is_level2_header, lines)):
             raise UpstreamError("the list of jobs has no heading, so its columns are not known")
-        if rows[0]["name"] != self._system.job_name:
+        if rows[0]["name"] != name:
             raise NotOurs
         files: dict[str, int] = {}
         for found in filter(None, map(_parse_spool_table_line, lines)):

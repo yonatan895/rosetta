@@ -35,7 +35,6 @@ class Reason(StrEnum):
     UNKNOWN_ID = "unknown_id"
     LOGON_REFUSED = "logon_refused"
     LOGON_STOPPED = "logon_stopped"  # no logon was sent; the bridge's breaker logs which of its reasons it was
-    NO_PASSWORD = "no_password"
     TLS = "tls"
     NO_ANSWER = "no_answer"
     NO_TIME = "no_time"  # the caller's time was over; nothing is known against the system
@@ -51,6 +50,7 @@ class Reason(StrEnum):
     NOT_ENDED = "not_ended"
     NO_RECORD = "no_record"
     NOT_DELETED = "not_deleted"
+    IN_USE = "in_use"  # somebody reads or deletes the job just now
     NO_CATALOG = "no_catalog"
     NOT_FOUND = "not_found"  # what was just stored
     NOT_READ = "not_read"
@@ -144,3 +144,31 @@ class PartReport:
     more: bool
     reason: Reason | None = None
     notes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class JobRow:
+    job_id: str
+    kind: Kind | None  # None: the self-test's
+    sent: datetime
+    job: str | None  # the number JES gave, where it is kept
+    state: Literal["ended", "waiting", "no_end"]
+
+
+@dataclass(frozen=True, slots=True)
+class JobList:
+    system: str
+    rows: tuple[JobRow, ...] = ()
+    most: int = 0
+    reason: Reason | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteReport:
+    """`begun`: something of the job was gone before the `reason` came, so nothing is told of it any more."""
+
+    system: str
+    job_id: str
+    reason: Reason | None = None
+    left: int = 0  # data sets that could not be deleted
+    begun: bool = False

@@ -1,7 +1,11 @@
 //@JOB@ JOB (ACCOUNT),'@ID@',CLASS=A,MSGCLASS=X,
 //             MSGLEVEL=(1,1),LINES=(50,CANCEL),SYSTEM=TESTSYS
 //* The service puts the job's name in the first place and its id in
-//* the second. All other values are the site's. Recommended:
+//* the second. All other values are the site's. The names differ, so
+//* jobs run beside one another: JES lets jobs of one name wait for
+//* each other (DUPJOBNM of JES3, default NO). A site that wants one at
+//* a time says so with a job class of its own or its initiators.
+//* Recommended:
 //* MSGCLASS  a class that nothing prints and nothing deletes. If
 //*           results are read from the spool, it holds them too: then
 //*           no held class under JES3, where FTP cannot select held
