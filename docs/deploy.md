@@ -3461,7 +3461,7 @@ the new names. A description shows only when an admin types it (step 4).
 
 | Model id | Name | Description | Name until now |
 |---|---|---|---|
-| `mainframe_rag_docs.quick` | Rosetta – Low | Short answers to simple questions. | Rosetta – quick |
+| `mainframe_rag_docs.quick` | Rosetta – Low | For simple questions. | Rosetta – quick |
 | `mainframe_rag_docs.standard` | Rosetta – Medium | For most questions. | Rosetta |
 | `mainframe_rag_docs.thorough` | Rosetta – High | For hard questions. Takes longer. | Rosetta – thorough |
 
@@ -4609,7 +4609,7 @@ remove the line and re-run `airgap:deploy`.
 **An investigation of one problem.** Off by default. One optional `airgap.env` key, a measured
 [site tunable](#site-tunables) of the agent: `INVESTIGATION_READS` (0 to 30, 0 is off): the most reads of one round.
 It needs tool research with a z/OS, Splunk or GitLab tool; without one the key does nothing. With it above 0, a
-person at the [answer level](#owui-answer-levels) High starts a message with the word investigate. The answer then shows a log of the possible causes and of every read
+person at the [answer level](#owui-answer-levels) High starts a message with the word investigate (at Low and Medium the status above the answer says that an investigation needs High). The answer then shows a log of the possible causes and of every read
 as it happens, and ends with a report whose lines come from those reads. `more` starts the next round, and `more: look at the volume` steers it
 ([how it works](agent.md#investigation)).
 

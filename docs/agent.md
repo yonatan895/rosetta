@@ -3444,7 +3444,10 @@ ADR-0017 S47 to S51, proposed 2026-12-24. While `investigation_reads` is above 0
 source and no image is a round when its message starts with the word `investigate` and a question, or is `more` or
 `continue`, alone or with a colon and the user's own words, right under an answer that opens with a log. Of the
 [answer levels](#answer-levels) only high makes rounds, whatever the question's words are; at low and medium the word is one of
-the question's. Any other turn is as before. `agent/investigate.py` runs the
+the question's. When such a message could have started a round at `high` (by the high level's model, its tools and the user's
+groups, in a stream), the final response has `investigation_needs_high: true`, absent otherwise, and the docs Pipe adds to its closing status
+`This was answered as an ordinary question: an investigation needs Rosetta – High.` (proposed). The note is in no answer text, prompt, summary
+or feedback record. Any other turn is as before. `agent/investigate.py` runs the
 round, `investigation.py` holds its state and decides the verdict, `investigation_log.py` writes the log and reads
 it back, `investigation_report.py` writes the report, and `investigation_texts.py` owns every word.
 

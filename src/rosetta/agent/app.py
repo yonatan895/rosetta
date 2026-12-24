@@ -378,6 +378,8 @@ class _ToolEntry:
     live_refused: bool
     # The stage runs beside candidate selection, not in its place: nobody asked for a live read.
     keeps_selection: bool = False
+    # The message asks for a round of an investigation, which its user could start at `high` alone.
+    investigation_needs_high: bool = False
 
 
 _NO_TOOLS = _ToolEntry(tag=None, research=False, catalogue=(), live_refused=False)
@@ -1617,6 +1619,12 @@ def _omitted_fields(output: AnswerCoreOutput, model_settings: Settings) -> dict:
     if not (model_settings.chat_compact_at_tokens and output.turns_omitted):
         return {}
     return {"turns_omitted": output.turns_omitted}
+
+
+def _needs_high_fields(facts: TurnFacts) -> dict:
+    """That the message asked for an investigation at a level that makes none, for the docs Pipe's
+    note (docs/agent.md#investigation); absent otherwise. The answer and its record do not hold it."""
+    return {"investigation_needs_high": True} if facts.tools.investigation_needs_high else {}
 
 
 def _same_code_fields(output: AnswerCoreOutput) -> dict:
@@ -3259,6 +3267,18 @@ def require_tool_research(
     return _ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=refused)
 
 
+def _investigation_needs_high(req: ChatRequest, level: Level, groups: frozenset[str]) -> bool:
+    """Whether a turn below `high` asks for a round that its user could start at `high`, by that
+    level's model and the user's groups. It decides a note to the reader and nothing of the turn."""
+    if level.name == "high":
+        return False
+    high = answer_levels["high"]
+    model = other_models.get(high.model or "")
+    permitted = tuple(name for name in _model_catalogue(model)
+                      if refusal(settings, SOURCE_TOOLS[name], groups) is None)
+    return _investigation_start(req, permitted, high, _settings_of(model)) is not None
+
+
 def level_tools(
     owner: _RequestSpan, req: ChatRequest, level: Level, model: ServedModel | None,
     groups: frozenset[str], observed_before: str | None,
@@ -3278,6 +3298,8 @@ def level_tools(
                        or (tag if settings.zowe_mcp_enabled else None))
     if tag is None or not req.stream:
         return ordinary
+    needs_high = _investigation_needs_high(req, level, groups)
+    ordinary = replace(ordinary, investigation_needs_high=needs_high)
     offered = _model_catalogue(model)
     asked = asks(req.messages[-1].content if req.messages else "")
     if _investigation_start(req, offered, level, _settings_of(model)) is not None:
@@ -3288,7 +3310,7 @@ def level_tools(
     if not _has_live_tool(catalogue):
         return ordinary
     return _ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=False,
-                      keeps_selection=asked == "open")
+                      keeps_selection=asked == "open", investigation_needs_high=needs_high)
 
 
 def _embed_input_refusal(owner: _RequestSpan, endpoint: str, exc: Exception) -> AppError | None:
@@ -3893,7 +3915,8 @@ def _chat_final_frames(
     if not output.hits and not output.observations_only:
         yield format_openai_chunk(chat_id, llm_model, delta_content=output.answer)
         extra_meta = {**_answer_metadata(output, hits=[]), **_zos_fields(owner, facts, output),
-                      **_research_fields(owner), **_stage_fields(owner), **_reading_fields(owner)}
+                      **_research_fields(owner), **_stage_fields(owner), **_reading_fields(owner),
+                      **_needs_high_fields(facts)}
         if images is not None:
             extra_meta.update(images.final_fields())
         root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
@@ -3924,7 +3947,7 @@ def _chat_final_frames(
                   **_zos_fields(owner, facts, output), **_research_fields(owner),
                   **_stage_fields(owner), **_reading_fields(owner),
                   **_omitted_fields(output, _settings_of(facts.model)),
-                  **_same_code_fields(output)}
+                  **_same_code_fields(output), **_needs_high_fields(facts)}
     if images is not None:
         extra_meta.update(images.final_fields())
     _record_answered(owner, "chat", kind, output, llm_model)

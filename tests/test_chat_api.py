@@ -5653,10 +5653,39 @@ def test_only_high_starts_a_round_of_an_investigation_whatever_its_question(sear
         text, rounds[level] = _ask(searching, asked, True, level=level)
     assert [found.get("tool_research", {}).get("investigation_round") for found in rounds.values()] == [None, None, 1]
     assert _retrs(searching) == ["RETR 'BIG.DATA.SET'"] and [r.query for r in searching.feedback.records] == [asked] * 2
+    assert [found.get("investigation_needs_high") for found in rounds.values()] == [True, True, None]
     searching.plan('{"notes": [], "causes": [], "next": "report"}')
     _, final = _ask(searching, "more", True, level="high", history=[
         {"role": "user", "content": asked}, {"role": "assistant", "content": text}])
     assert final["tool_research"]["investigation_round"] == 2 and final["feedback_suppressed"] is True
+
+
+@pytest.mark.parametrize(("change", "told"), [
+    ({}, True), ({"question": _ABOUT_THE_SITE}, None), ({"reads": 0}, None), ({"groups": [_OTHERS]}, None),
+    ({"groups": None}, None), ({"stream": False}, None), ({"secret": _WRONG_SECRET}, None),
+    ({"tools": ("", "manuals_search")}, None), ({"tools": ("manuals_search", "")}, True),
+], ids=["permitted", "ordinary-question", "switched-off", "another-group", "no-statement", "buffered", "wrong-secret",
+        "high-has-a-model-without-live-tools", "only-high-has-live-tools"])
+def test_a_message_that_could_start_an_investigation_at_high_alone_is_marked_for_a_note(searching, monkeypatch, change, told):
+    """The mark is a field beside the answer; the text and the record do not hold it."""
+    from types import SimpleNamespace
+
+    asked = change.get("question", f"investigate {_ABOUT_THE_SITE}")
+    monkeypatch.setitem(_TOOL_HEADERS, "X-Zos-Pipe-Secret", change.get("secret", _ENTRY_SECRET))
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", change.get("reads", 5))
+    _permit(monkeypatch, zos=_ZOS_READERS)
+    if tools := change.get("tools"):  # of the first model and of the one that High names
+        other = SimpleNamespace(settings=app_mod.settings.model_copy(update={"llm_tools": tools[1]}))
+        monkeypatch.setattr(app_mod.settings, "llm_tools", tools[0])
+        monkeypatch.setattr(app_mod, "other_models", {"other": other})
+        monkeypatch.setattr(app_mod, "answer_levels", {
+            **app_mod.answer_levels, "high": app_mod.answer_levels["high"]._replace(model="other")})
+    stream = change.get("stream", True)
+    searching.plan('{"done": true}')
+    res, _ = _post_as(searching, change.get("groups", [_ZOS_READERS]), _chat_payload(asked, level="medium", stream=stream))
+    text, final = _shown(res, stream)
+    assert final.get("investigation_needs_high") is told and "Rosetta – High" not in text
+    assert all("investigation_needs_high" not in record.model_dump_json() for record in searching.feedback.records)
 
 
 @pytest.mark.parametrize(("groups", "headers"), [
