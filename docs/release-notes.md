@@ -4094,3 +4094,25 @@ Nothing is removed from the extension surface.
 - The rule: [retrieval](retrieval.md#printed-forms).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 A completion code is found beside a step, job or member name
+
+- A question such as `abend S0C4 in STEP01` now gets the passages that explain the code first. Until now the search
+  looked for passages that fit the code and the name together, and the explanation of the code was often missing.
+- This replaces the sentence of 2026-12-22 that a question with a member beside a code is searched as before.
+- The other places are filled as before. `abend S0C4 after a change of IEASYSxx` gets the explanation of the code and the
+  passages on the member; the code takes at most half the places.
+- You do nothing: there is no key, and the index is not rebuilt.
+- Only a question that names a completion code beside such a name, and no message, costs one more read of Qdrant. If that
+  read fails, the answer is the one of before, and the agent's log has one warning, `code_entry_fallback`.
+- The rule: [retrieval](retrieval.md#2-prefetch-and-filters).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 Data set names and codes in a question are read as they are written
+
+- With z/OS reads on, a data set name in backticks or in a pasted DD statement (`DSN=`) is now read; a name with a generation after it, `NAME (-1)`, is refused instead of reading `NAME`.
+- `RSN X'008'` and `return code X'008'` are no longer searched as completion code 008; `abended with return code X'0C4'` still is one.
+- A question with a four-digit abend, such as `abend 4038`, now gets the same choice of passages as a question without a code, because the search reads no code in it.
+
+Nothing is removed from the extension surface.

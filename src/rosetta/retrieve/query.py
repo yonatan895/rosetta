@@ -1436,6 +1436,38 @@ def _prefetched_entries(
     return entries
 
 
+async def _code_entries(
+    client: BatchReader,
+    collection: str,
+    leg_vecs: Sequence[_LegVectors],
+    identifiers: QueryIdentifiers,
+    product: str | None,
+    version: str | None,
+    prefetch_limit: int,
+    dense_params: models.SearchParams | None,
+    payload_fields: Sequence[str],
+) -> dict[str, list[SearchHit]]:
+    """What the question finds without the names of a member's shape beside its completion codes, by the
+    code (docs/retrieval.md section 2): such a name is as often a job or step, and keeps the search from
+    the code's entry. Any failure is one text-free warning and no entry."""
+    flt = build_filter(identifiers.model_copy(update={"members": []}), product, version)
+    try:
+        pools = await _prefetch_leg_points(client, collection, leg_vecs, flt, (), prefetch_limit, dense_params,
+                                           tuple(dict.fromkeys((*payload_fields, "system_codes"))))
+    except Exception as exc:  # noqa: BLE001 - any failure leaves the ordinary search
+        log.warning(json_log("retrieve", "code_entry_fallback", error=error_type(exc)))
+        return {}
+    entries: dict[str, list[SearchHit]] = {}
+    for code in identifiers.system_codes:
+        dense, sparse = (
+            [p for p in _in_turns(legs, lambda p: str(p.id)) if code in ((p.payload or {}).get("system_codes") or ())]
+            for legs in ([pool.dense for pool in pools], [pool.sparse for pool in pools])
+        )
+        if dense or sparse:
+            entries[code] = rrf_fuse(dense, sparse, RRF_WEIGHTS_IDENTIFIER, limit=prefetch_limit)
+    return entries
+
+
 async def _printed_form_entries(
     client: BatchReader,
     embedder: Embedder,
@@ -1651,6 +1683,11 @@ async def async_search(
                 leg_vecs[0][0], _dense_search_params(settings), payload_fields,
             ) if sought else {}
             entries = _prefetched_entries(numbers, identifiers, prefetched) | entries
+            if identifiers.system_codes and identifiers.members and not identifiers.message_ids:
+                entries |= await _code_entries(
+                    reader, collection, leg_vecs, identifiers, product, version, prefetch_limit,
+                    _dense_search_params(settings), payload_fields,
+                )
             timings["qdrant_ms"] = int((time.monotonic() - t0) * 1000)
 
         weights, k, max_per_page, max_per_doc = _ranking_params(settings, identifiers.has_identifiers)
@@ -1771,7 +1808,7 @@ async def async_search(
                 str(p.id): carried_identifiers(p.payload or {}, identifiers)
                 for dense, sparse in pools for p in (*dense, *sparse)
             }
-            # What the lookup of section 7h found carries the number the question asks for.
+            # What the lookup of section 7h or of a completion code found carries what the question asks for.
             for asked, found in entries.items():
                 for hit in found:
                     carried[hit.chunk_id] = carried.get(hit.chunk_id, frozenset()) | {asked}
@@ -1816,8 +1853,8 @@ async def async_search(
             else:
                 fused = await _ranked(leg_dense_points, leg_sparse_points)
             if entries:
-                # The dotted-name rule's order: what opens with a number as asked and these first, in
-                # turn, at most half the places.
+                # The dotted-name rule's order: what opens with a number as asked, and the entries of numbers
+                # and completion codes, first, in turn, at most half the places.
                 as_asked = [n.asked for n in numbers]
                 opening = [hit for hit in fused if entry_headed(hit.text, as_asked)]
                 fused = _phrase_candidates(
