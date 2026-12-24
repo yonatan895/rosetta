@@ -8,7 +8,6 @@ ingest:
   scan_page_size: 500
 openobserve:
   memory_limit: 3Gi
-  storage_size: 20Gi
 splunk:
   max_templates: 40
 tracing:

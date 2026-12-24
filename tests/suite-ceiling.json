@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "set_from": "56f626213d734156dee3302b0f6e13f7c79e2b65",
+  "set_from": "599a95d9d6b6438ca9b77c078d4efb7ad67be811",
   "areas": {
-    "airgap": {"cases": 2319, "bytes": 1479568},
+    "airgap": {"cases": 2320, "bytes": 1480436},
     "answer": {"cases": 5347, "bytes": 2721503},
     "ci": {"cases": 1151, "bytes": 1158630},
     "corpus": {"cases": 2823, "bytes": 1990303},
