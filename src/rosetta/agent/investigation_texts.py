@@ -25,6 +25,10 @@ type Reason = Literal[
 START_WORDS: Final = ("investigate",)
 MORE_WORDS: Final = ("more", "continue")
 
+# --- where a line stands: its number at the source, or its count where a part before it is missing ---
+LINE: Final = "line {number}"
+LINE_IN_PART: Final = "line {number} of the part read"
+
 # --- the log ---
 UNDERSTOOD: Final = "at most {reads} reads"
 UNDERSTOOD_WISHES: Final = "at most {reads} reads. Your words: {wishes}"
@@ -39,21 +43,21 @@ LOG_READ: Final = "{number}. {tool} {name}{where}:"
 # alone, then the name beside the outcome, and no name when no text came back.
 LOG_READ_UNNAMED: Final = "{number}. {tool}{where}:"
 LOG_READ_NAMED_END: Final = "{marker} {name}: {outcome}{when}"
-LOG_READ_WHERE: Final = " (named in read {read}, line {line})"
+LOG_READ_WHERE: Final = " (named in read {read}, {at})"
 LOG_READ_END: Final = "{marker} {outcome}{when}"
 LOG_READ_WHEN: Final = ", {time}"
 # A search of the manuals has a number among the reads, no words and no outcome of a source.
 LOG_SEARCH_END: Final = "{passages} passages{when}"
 LOG_SEARCH_FAILED_END: Final = "no answer{when}"
 LOG_END: Final = "- {end}"
-LOG_NOTE: Final = "- Note {side} {letter}, read {read}, line {line}: {text}"
+LOG_NOTE: Final = "- Note {side} {letter}, read {read}, {at}: {text}"
 LOG_SO_FAR: Final = "- So far: {made} of {most} reads. {tallies}. Names not read yet: {unread}"
 LOG_TALLY: Final = "{letter} {speak_for} for, {against} against"
-LOG_NOT_READ: Final = "- Not read: {name}, named in {place}, line {line}"
+LOG_NOT_READ: Final = "- Not read: {name}, named in {place}, {at}"
 LOG_PLACE_READ: Final = "read {read}"
 # What a later round's log carries of the rounds before it.
 LOG_READ_BEFORE: Final = "- Read before: {tool} {name}, {outcome}"
-LOG_NOTED_BEFORE: Final = "- Noted before {side} {letter}, {name}, line {line}: {text}"
+LOG_NOTED_BEFORE: Final = "- Noted before {side} {letter}, {name}, {at}: {text}"
 
 # --- why a round ended ---
 ENDS: Final[Mapping[End, str]] = MappingProxyType({
@@ -90,11 +94,11 @@ REASONS: Final[Mapping[Reason, str]] = MappingProxyType({
 
 # --- the report under the verdict ---
 CLAIM: Final = "- {text}"
-CLAIM_LINE: Final = "  - {line} ({name}, line {number}{when})"
+CLAIM_LINE: Final = "  - {line} ({name}, {at}{when})"
 CLAIM_WHEN: Final = ", read {time}"
 CLAIM_PASSAGE: Final = "  - From the manuals: {cite}"
 OTHER_CAUSES: Final = "Other causes:"
-CAUSE_RULED_OUT: Final = "- {letter}: {text}. Ruled out by {name}, line {line}."
+CAUSE_RULED_OUT: Final = "- {letter}: {text}. Ruled out by {name}, {at}."
 CAUSE_LEFT: Final = "- {letter}: {text}. Not ruled out."
 NOT_CHECKED: Final = "Not checked:"
 NOT_CHECKED_NAME: Final = "- {name}: {reason}"
@@ -141,13 +145,13 @@ ASK_NOTE_WHY: Final = " | your remark: {text}"
 ASK_NOTES_SHORT: Final = "(of older notes the line is left out)"
 ASK_BEFORE: Final = "From earlier rounds. These texts are no longer held: read a member again before you rely on it."
 ASK_READ_BEFORE: Final = "- {tool} {name}: {outcome}"
-ASK_NOTED_BEFORE: Final = "- noted {side} {letter}: {name}, line {line}: {text}"
+ASK_NOTED_BEFORE: Final = "- noted {side} {letter}: {name}, {at}: {text}"
 ASK_READS: Final = "Reads made in this round (do not repeat one):"
 ASK_READ: Final = "{number}. {ledger_line}"
 ASK_SEARCH: Final = "{number}. manuals_search: {passages} passages"
 ASK_SEARCH_FAILED: Final = "{number}. manuals_search: no answer"
 ASK_UNREAD: Final = "Names that stand in a text and were not read:"
-ASK_UNREAD_NAME: Final = "- {name}, named in {place}, line {line}"
+ASK_UNREAD_NAME: Final = "- {name}, named in {place}, {at}"
 ASK_FAULTS: Final = "About your last reply:"
 ASK_TEXT: Final = "Text of read {number}, {name}:"
 ASK_LEFT: Final = "Reads left: {left}. Reply with JSON only:"

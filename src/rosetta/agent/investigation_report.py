@@ -43,7 +43,7 @@ def _claim(state: Investigation, claim: Claim, cites: Mapping[int, str]) -> list
         assert read is not None
         at = read.observation.acquired_at
         lines.append(texts.CLAIM_LINE.format(
-            line=_code(note.text), name=shown(read.name), number=note.line,
+            line=_code(note.text), name=shown(read.name), at=state.at(note.read, note.line).words,
             when=texts.CLAIM_WHEN.format(time=at) if at else ""))
     return lines + [texts.CLAIM_PASSAGE.format(cite=shown(cites[number])) for number in claim.passages]
 
@@ -55,7 +55,7 @@ def _other(state: Investigation, letter: str) -> str:
         note = next(note for note in state.notes if (note.letter, note.side) == (letter, "against"))
         read = state.read_of(note.read)
         assert read is not None
-        return texts.CAUSE_RULED_OUT.format(letter=letter, text=text, name=shown(read.name), line=note.line)
+        return texts.CAUSE_RULED_OUT.format(letter=letter, text=text, name=shown(read.name), at=state.at(note.read, note.line).words)
     return texts.CAUSE_LEFT.format(letter=letter, text=text)
 
 

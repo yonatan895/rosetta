@@ -32,6 +32,7 @@ from rosetta.agent.investigation import (
     Cause,
     Investigation,
     Note,
+    Place,
     Planned,
     Pointer,
     ReadBefore,
@@ -91,7 +92,7 @@ def open_log(state: Investigation, understood: str) -> str:
     lines += (texts.LOG_READ_BEFORE.format(tool=read.tool, name=shown(read.name), outcome=read.outcome)
               for read in state.read_before)
     lines += (texts.LOG_NOTED_BEFORE.format(
-        side=note.side, letter=note.letter, name=shown(note.name), line=note.line, text=shown(note.why)).rstrip()
+        side=note.side, letter=note.letter, name=shown(note.name), at=note.at.words, text=shown(note.why)).rstrip()
         for note in state.noted_before)
     return head + "".join(line + "\n" for line in lines) + "".join(map(unread_line, state.unread.values()))
 
@@ -106,11 +107,11 @@ def cause_lines(state: Investigation, letters: Iterable[str]) -> str:
     return "".join(line + "\n" for line in out)
 
 
-def read_start(number: int, planned: Planned, named_in: tuple[int, int] | None = None) -> str:
+def read_start(number: int, planned: Planned, named_in: tuple[int, Place] | None = None) -> str:
     """A read's line up to its outcome, to be sent before the read is made; without a name when the
     ledger would not show one yet."""
     name = name_before(planned.tool, planned.target)
-    where = "" if named_in is None else texts.LOG_READ_WHERE.format(read=named_in[0], line=named_in[1])
+    where = "" if named_in is None else texts.LOG_READ_WHERE.format(read=named_in[0], at=named_in[1].words)
     template = texts.LOG_READ if name else texts.LOG_READ_UNNAMED
     return template.format(number=number, tool=planned.tool, name=shown(name), where=where) + " "
 
@@ -129,10 +130,11 @@ def search_end(passages: int | None, at: str) -> str:
     return end.format(passages=passages, when=texts.LOG_READ_WHEN.format(time=at)) + "\n"
 
 
-def note_line(note: Note) -> str:
+def note_line(state: Investigation, note: Note) -> str:
     """Where the line stands and the model's remark, never the line itself."""
     return texts.LOG_NOTE.format(
-        side=note.side, letter=note.letter, read=note.read, line=note.line, text=shown(note.why)).rstrip() + "\n"
+        side=note.side, letter=note.letter, read=note.read, at=state.at(note.read, note.line).words,
+        text=shown(note.why)).rstrip() + "\n"
 
 
 def so_far_line(state: Investigation, most: int) -> str:
@@ -145,14 +147,17 @@ def so_far_line(state: Investigation, most: int) -> str:
 
 def unread_line(unread: Unread) -> str:
     place = shown(unread.found_in) if unread.read is None else texts.LOG_PLACE_READ.format(read=unread.read)
-    return texts.LOG_NOT_READ.format(name=shown(unread.name), place=place, line=unread.line) + "\n"
+    return texts.LOG_NOT_READ.format(name=shown(unread.name), place=place, at=unread.at.words) + "\n"
 
 
 # --- reading back ---
 
+# The longer form first: it holds the other.
+_AT_WORDS: Final = "|".join(
+    re.escape(words).replace(re.escape("{number}"), "[1-9][0-9]{0,6}") for words in (texts.LINE_IN_PART, texts.LINE))
 _FIELDS: Final = {
     "round": "[0-9]{1,3}", "text": ".*", "letter": f"[{LETTERS}{OTHER}]", "side": "|".join(SIDES),
-    "number": "[1-9][0-9]{0,2}", "read": "[1-9][0-9]{0,2}", "line": "[1-9][0-9]{0,6}",
+    "number": "[1-9][0-9]{0,2}", "read": "[1-9][0-9]{0,2}", "at": _AT_WORDS,
     "tool": "|".join(tool for tool, source in SOURCE_TOOLS.items() if source in _MARKERS), "name": rf"[^ ].{{0,{NAME_CHARS}}}?",
     "place": rf"[^ ].{{0,{NAME_CHARS}}}?", "outcome": "|".join(sorted(_OUTCOMES)),
     "marker": "|".join(map(re.escape, _MARKERS.values())),
@@ -178,7 +183,7 @@ def _ending_in_text(template: str) -> re.Pattern[str]:
 # The tools whose reads are named before their result, and those named after it.
 _BEFORE: Final = "(?P<tool>" + "|".join(t for t, source in SOURCE_TOOLS.items() if source in _MARKERS and name_before(t, "x")) + ")"
 _AFTER: Final = "(?P<tool>" + "|".join(t for t, source in SOURCE_TOOLS.items() if source in _MARKERS and not name_before(t, "x")) + ")"
-_WHERE: Final = "(?:" + _form(texts.LOG_READ_WHERE, read="[0-9]+", line="[0-9]+") + ")?"
+_WHERE: Final = "(?:" + _form(texts.LOG_READ_WHERE, read="[0-9]+", at=f"(?:{_AT_WORDS})") + ")?"
 _WHEN: Final = "(?:" + _form(texts.LOG_READ_WHEN) + ")?"
 _TITLE: Final = re.compile("<summary>" + _form(texts.LOG_TITLE) + "</summary>")
 _QUESTION: Final = re.compile(_form(texts.LOG_QUESTION))
@@ -193,6 +198,13 @@ _NOT_READ: Final = re.compile(_form(texts.LOG_NOT_READ))
 _PLACE_READ: Final = re.compile(_form(texts.LOG_PLACE_READ))
 _READ_BEFORE: Final = re.compile(_form(texts.LOG_READ_BEFORE))
 _NOTED_BEFORE: Final = _ending_in_text(texts.LOG_NOTED_BEFORE)
+
+
+def _at(words: str) -> Place:
+    number = re.search("[0-9]+", words)
+    assert number is not None
+    line = int(number[0])
+    return Place(line, words != texts.LINE.format(number=line))
 
 
 def _block(message: str) -> tuple[int, list[str]] | None:
@@ -242,10 +254,10 @@ def read_log(message: str) -> Investigation | None:
             if _MARKERS[SOURCE_TOOLS[m["tool"]]] == m["marker"]:
                 reads.setdefault(int(m["number"]), ReadBefore(m["tool"], name, m["outcome"]))
         elif (m := _NOTE.fullmatch(line)) and (read := reads.get(int(m["read"]))) and m["letter"] in causes:
-            pointers.append(Pointer(_side(m["side"]), m["letter"], read.name, int(m["line"]), _plain(m["text"] or "", 160)))
+            pointers.append(Pointer(_side(m["side"]), m["letter"], read.name, _at(m["at"]), _plain(m["text"] or "", 160)))
             noted = True
         elif m := _NOTED_BEFORE.fullmatch(line):
-            pointers.append(Pointer(_side(m["side"]), m["letter"], _plain(m["name"], NAME_CHARS), int(m["line"]),
+            pointers.append(Pointer(_side(m["side"]), m["letter"], _plain(m["name"], NAME_CHARS), _at(m["at"]),
                                     _plain(m["text"] or "", 160)))
         elif m := _READ_BEFORE.fullmatch(line):
             before.append(ReadBefore(m["tool"], _plain(m["name"], NAME_CHARS), m["outcome"]))
@@ -260,7 +272,7 @@ def read_log(message: str) -> Investigation | None:
             found_in = _plain(m["place"], NAME_CHARS) if place is None else (
                 reads[int(place["read"])].name if int(place["read"]) in reads else "")
             if found_in and exact_dataset_name(m["name"]):
-                unread.setdefault(m["name"], Unread(m["name"], found_in, int(m["line"])))
+                unread.setdefault(m["name"], Unread(m["name"], found_in, _at(m["at"])))
         elif not question and (m := _QUESTION.fullmatch(line)):
             question = _plain(m["text"], QUESTION_CHARS)
     if not question:

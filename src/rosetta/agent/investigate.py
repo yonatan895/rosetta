@@ -67,7 +67,7 @@ from rosetta.agent.follow import LISTING_TOOL, READS_MAX, Limits, follow, site_o
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
 from rosetta.agent.gitlab_tool import TOOL_LINES as GITLAB_TOOL_LINES
-from rosetta.agent.investigation import Investigation, Planned, Read, Search, Taken, one_line
+from rosetta.agent.investigation import Investigation, Place, Planned, Read, Search, Taken, one_line
 from rosetta.agent.investigation_report import report_text
 from rosetta.agent.live_state import JOB_TOOLS, ZosObservation
 from rosetta.agent.member_references import Reference
@@ -304,7 +304,7 @@ class _Round:
             shown, self.with_members = self.newest, set()
             step = Taken(False) if reply is None else self.state.take(
                 reply, source_line, self._validate, again=lambda read: read[1] in self.with_members)
-            self.emit(log_text.cause_lines(self.state, step.causes) + "".join(map(log_text.note_line, step.notes)))
+            self.emit(log_text.cause_lines(self.state, step.causes) + "".join(log_text.note_line(self.state, note) for note in step.notes))
             self.faults = step.faults
             if last:
                 return
@@ -444,10 +444,10 @@ class _Round:
                 await self._read_with_members(planned)
             else:
                 unread = self.state.unread.get(planned.target)
-                await self._read(planned, None if unread is None or unread.read is None else (unread.read, unread.line))
+                await self._read(planned, None if unread is None or unread.read is None else (unread.read, unread.at))
         self.emit(log_text.so_far_line(self.state, self.most))
 
-    async def _read(self, planned: Planned, named_in: tuple[int, int] | None = None) -> Observation:
+    async def _read(self, planned: Planned, named_in: tuple[int, Place] | None = None) -> Observation:
         source = SOURCE_TOOLS[planned.tool]
         self.calls[source] += 1
         # In two pieces, so that the name is seen while the read runs: the docs Pipe holds the last one.
@@ -461,7 +461,7 @@ class _Round:
         self._take_in(planned, observation, named_in)
         return observation
 
-    def _take_in(self, planned: Planned, observation: Observation, named_in: tuple[int, int] | None = None) -> None:
+    def _take_in(self, planned: Planned, observation: Observation, named_in: tuple[int, Place] | None = None) -> None:
         """A made read's place in the round, the rest of its line in the log and the end it may bring."""
         self.state.add_read(planned, observation, named_in=named_in)
         self.newest.append(self.state.reads[-1])
@@ -491,7 +491,7 @@ class _Round:
     async def _read_with_members(self, planned: Planned) -> None:
         """A member with the members it uses (TOOL_RESEARCH_FOLLOW_ENABLED), each a read of this round
         with a line of its own; the names that were not reached stay for a later step."""
-        state, places = self.state, dict[str, tuple[int, int]]()
+        state, places = self.state, dict[str, tuple[int, Place]]()
 
         def about(target: str, reference: Reference) -> None:
             if (place := state.place(reference.found_in, reference.line)) is not None:
@@ -624,7 +624,7 @@ class _Round:
         lines = [
             *(texts.ASK_READ_BEFORE.format(tool=read.tool, name=read.name, outcome=read.outcome)
               for read in state.read_before),
-            *(texts.ASK_NOTED_BEFORE.format(side=note.side, letter=note.letter, name=note.name, line=note.line,
+            *(texts.ASK_NOTED_BEFORE.format(side=note.side, letter=note.letter, name=note.name, at=note.at.words,
                                             text=note.why) for note in state.noted_before)]
         return "\n".join([texts.ASK_BEFORE, *map(_neutralize, lines)]) if lines else ""
 
@@ -643,7 +643,9 @@ class _Round:
     def _unread(self) -> str:
         names = list(self.state.unread.values())[-UNREAD_SHOWN:]
         return "\n".join([texts.ASK_UNREAD, *(_neutralize(texts.ASK_UNREAD_NAME.format(
-            name=one.name, place=one.found_in, line=one.line)) for one in names)]) if names else ""
+            name=one.name, place=one.found_in,
+            # In a text of this round the number the model is shown there.
+            at=one.at.words if one.line is None else texts.LINE.format(number=one.line))) for one in names)]) if names else ""
 
     def _excerpts(self) -> str:
         """The newest excerpts first, each with its number among all the round holds."""

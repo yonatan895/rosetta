@@ -15,7 +15,7 @@ import hypothesis
 import pytest
 from hypothesis import strategies as st
 
-from rosetta.agent import investigate, splunk_explore
+from rosetta.agent import gitlab_tool, investigate, splunk_explore
 from rosetta.agent import investigation_log as log
 from rosetta.agent.answer_core import AnswerCoreDeps, client_history
 from rosetta.agent.answer_tools import SOURCE_TOOLS, ToolLedger, validated_target
@@ -26,6 +26,7 @@ from rosetta.agent.investigation import (
     Cause,
     Investigation,
     Note,
+    Place,
     Planned,
     Pointer,
     ReadBefore,
@@ -37,9 +38,14 @@ from rosetta.agent.investigation_report import report_text
 from rosetta.agent.investigation_texts import REASONS, VERDICT_LINES
 from rosetta.agent.live_state import ZosJobLog, ZosJobStatus, ZosListing, ZosObservation
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, NOTES_CLOSE, data_close
+from rosetta.agent.read_parts import REDACTED, source_line
 from rosetta.agent.source_result import SourceResult
 from rosetta.agent.splunk_tool import SplunkObservation, shown_target
 from rosetta.config import Settings
+from rosetta.gateways import common as gateway_common
+from rosetta.gateways.gitlab import JOB_LOG_OMITTED
+from rosetta.mcp import logon_screen
+from rosetta.mcp.bridge import SPOOL_GAP_MARKER
 from rosetta.ports import ChatMessage, ChatResult
 from rosetta.retrieve.query import SearchHit
 
@@ -224,7 +230,7 @@ def _log(state, *, close=True):
     out = log.open_log(state, "at most 30 reads")
     for number, read in enumerate(state.reads, 1):
         out += log.read_start(number, read.planned, read.named_in) + log.read_end(read.observation)
-        out += "".join(log.note_line(note) for note in state.notes if note.read == number)
+        out += "".join(log.note_line(state, note) for note in state.notes if note.read == number)
     out += log.so_far_line(state, 30) + "".join(map(log.unread_line, state.unread.values()))
     return out + log.LOG_CLOSE if close else out
 
@@ -236,9 +242,9 @@ def _left(state):
         "causes": {letter: (cause.text, cause.dropped) for letter, cause in state.causes.items()},
         "read": [*state.read_before, *(ReadBefore(r.planned.tool, r.name, r.observation.outcome) for r in state.reads)],
         "noted": [*state.noted_before,
-                  *(Pointer(n.side, n.letter, state.reads[n.read - 1].name, n.line, n.why)
+                  *(Pointer(n.side, n.letter, state.reads[n.read - 1].name, Place(n.line), n.why)
                     for number in range(1, len(state.reads) + 1) for n in state.notes if n.read == number)],
-        "unread": [(one.name, one.found_in, one.line) for one in state.unread.values()],
+        "unread": [(one.name, one.found_in, one.at) for one in state.unread.values()],
     }
 
 
@@ -247,7 +253,7 @@ def _gives(state):
         "question": state.question, "round": state.round,
         "causes": {letter: (cause.text, cause.dropped) for letter, cause in state.causes.items()},
         "read": list(state.read_before), "noted": list(state.noted_before),
-        "unread": [(one.name, one.found_in, one.line) for one in state.unread.values()],
+        "unread": [(one.name, one.found_in, one.at) for one in state.unread.values()],
     }
 
 
@@ -345,7 +351,7 @@ def test_an_edited_log_never_changes_the_verdict():
 
 def test_a_note_of_an_earlier_round_counts_only_when_its_line_is_noted_again():
     state = log.read_log(_log(_round()))
-    assert Pointer("for", "A", "LAB1.INCLUDE(STDREG)", 2, "a small region") in state.noted_before
+    assert Pointer("for", "A", "LAB1.INCLUDE(STDREG)", Place(2), "a small region") in state.noted_before
     number = state.add_read(Planned("dataset_read", "LAB1.INCLUDE(STDREG)"), _zos("LAB1.INCLUDE(STDREG)", "// SET X=1\n// SET RGN=0M"))
     assert state.tally("A") == (0, 0)
     _step(state, {"notes": [_note(number, 2, "A", "against", "no limit now")], "next": "report"})
@@ -357,7 +363,7 @@ def test_a_third_round_still_has_what_the_first_one_left():
     new = state.not_reached([
         _Entry("LAB1.PROC(NIGHTP)"), _Entry("LAB1.PROC(NIGHTP)", 1), _Entry("LAB1.INCLUDE(STDREG)"), _Entry("&LIB(NIGHTP)"),
         _Entry("LAB1.PROC(NIGHTQ)", state="not_followed"), _Entry("LAB1.PROC(NIGHTR)", found_in="LAB1.JCL(OTHER)")])
-    assert new == (Unread("LAB1.PROC(NIGHTP)", "LAB1.JCL(NIGHT01)", 2, 2),) == tuple(state.unread.values())
+    assert new == (Unread("LAB1.PROC(NIGHTP)", "LAB1.JCL(NIGHT01)", Place(2), 2, 2),) == tuple(state.unread.values())
     second = log.read_log(_log(state))
     opening = log.open_log(second, "")
     refused = _zos("LAB1.PROC(NIGHTP)", "", "not_found", "not_readable")
@@ -380,7 +386,7 @@ def test_a_read_is_named_as_the_ledger_names_it_and_a_gitlab_read_only_once_text
         (Planned("splunk_search", search), SplunkObservation(
             target="failed-logons earliest=-24h latest=now", outcome="complete", acquired_at=_AT, body="x", byte_count=1, days=0)),
     ):
-        state.add_read(planned, observation, named_in=(1, 2))
+        state.add_read(planned, observation, named_in=(1, Place(2)))
     state.notes.append(Note(1, 2, "y", "Z", "for", "here", 1))
     assert log.read_start(1, state.reads[0].planned) == "1. read_file: "
     written = _log(state)
@@ -389,7 +395,7 @@ def test_a_read_is_named_as_the_ledger_names_it_and_a_gitlab_read_only_once_text
     back = log.read_log(written)
     assert back.read_before == (ReadBefore("read_file", name, "complete"),
                                 ReadBefore("splunk_search", "failed-logons earliest=-24h latest=now", "complete"))
-    assert back.noted_before == (Pointer("for", "Z", name, 2, "here"),)
+    assert back.noted_before == (Pointer("for", "Z", name, Place(2), "here"),)
 
 
 def test_a_read_line_no_writer_makes_is_passed_over():
@@ -616,6 +622,62 @@ _KINDS = {  # every kind of result a source module builds, so that a new one is 
 
 def _kinds(base=SourceResult):
     return [one for kind in base.__subclasses__() for one in (kind, *_kinds(kind))]
+
+
+def _source(first, last):
+    """Lines of a source, each of which states its own number there."""
+    return [f"L{number:05d} step ended" for number in range(first, last + 1)]
+
+
+_HEAD_AND_END = [*_source(1, 10), SPOOL_GAP_MARKER.format(n=99_000), *_source(5000, 5010)]
+_CARDS = [f"{card:<72}{number:08d}" for number, card in enumerate(
+    ("//NIGHT01 JOB (ACCT)", "//STEP010 EXEC PGM=SORT", "//SYSOUT DD SYSOUT=*"), 1)]
+_ROWS = "Members of LAB1.INCLUDE: 2.\n" + LISTING
+
+
+def _spool(lines):
+    return ZosJobLog(target="JOB00042.JESMSGLG", outcome="truncated", code="byte_cap", acquired_at=_AT, body="\n".join(lines))
+
+
+def _job_log(text):
+    framed = f"<tool-output tool=read_job_log>\n{json.dumps({'text': text, 'truncated': False})}\n</tool-output>"
+    return gitlab_tool.observation_from_result("read_job_log", "project=t/a job=5", {"content": [{"type": "text", "text": framed}]})
+
+
+@pytest.mark.parametrize(("seen", "line", "holds", "where"), [
+    (_spool(_HEAD_AND_END), 7, "L00007", "line 7"),
+    (_spool(_HEAD_AND_END), 13, "L05001", "line 12 of the part read"),
+    (_job_log(JOB_LOG_OMITTED.format("9 MB") + "\n".join(_source(5000, 5010))), 4, "L05002", "line 3 of the part read"),
+    (_job_log("\n".join(_source(1, 20))), 4, "L00004", "line 4"),
+    (_job_log("\n".join(_source(1, 90_000))), 2, "step ended", "line 1 of the part read"),
+    (_zos(_NIGHT, "\n".join(_CARDS)), 2, "PGM=SORT", "line 2"),
+    (_zos(_NIGHT, "\n".join([*_source(1, 3), f"KEY {REDACTED}", *_source(30, 33)])), 4, REDACTED, "line 4"),
+    (_zos(_NIGHT, "\n".join([*_source(1, 3), f"KEY {REDACTED}", *_source(30, 33)])), 5, "L00030", "line 5 of the part read"),
+    (ZosListing(target="LAB1.INCLUDE(*)", outcome="complete", acquired_at=_AT, body=_ROWS, members=2), 3, "OLDREG", "line 2"),
+    (ZosListing(target="LAB1.INCLUDE(*)", outcome="truncated", code="row_cap", acquired_at=_AT, body=_ROWS, members=9), 2,
+     "STDREG", "line 1 of the part read"),
+], ids=["before a gap", "after a gap", "an end part", "a whole job log", "cut by the agent", "sequence numbers",
+        "a redaction", "after a redaction", "a listing", "a listing cut"])
+def test_a_line_has_its_number_at_the_source_or_words_that_say_what_is_counted(seen, line, holds, where):
+    """In the log, in the report, for a cause ruled out, and in the log of the next round and the one after."""
+    state = Investigation("q", causes={"Z": Cause("something else"), "A": Cause("a"), "B": Cause("b")})
+    planned = Planned(seen.tool, seen.target)
+    state.add_read(planned, seen)
+    taken = state.take(json.dumps({"notes": [_note(1, line, "A", "for"), _note(1, line, "B", "against")], "next": "report"}),
+                       source_line, _validate)
+    assert not taken.faults and holds in state.notes[0].text
+    found = state.finding('{"cause": "A", "claims": [{"text": "c", "notes": [1]}]}')
+    report, name = report_text(state, found, None, "", {}), state.reads[0].name
+    assert f" ({name}, {where}, read {seen.acquired_at})" in report and f"Ruled out by {name}, {where}." in report
+    written = _log(state)
+    assert f"- Note for A, read 1, {where}:\n" in written
+    back = log.read_log(written)
+    assert [note.at.words for note in back.noted_before] == [where, where] == [
+        note.at.words for note in log.read_log(_log(back)).noted_before]
+
+
+def test_the_mark_of_a_redaction_is_the_one_the_bridge_and_the_gateways_write():
+    assert REDACTED == logon_screen.REDACTED == gateway_common.REDACTED
 
 
 def _not_checked(*observations):

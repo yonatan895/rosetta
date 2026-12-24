@@ -38,6 +38,8 @@ from rosetta.agent.investigation_texts import (
     FAULT_READ_REFUSED,
     FAULT_READS_MANY,
     FAULT_REPLY,
+    LINE,
+    LINE_IN_PART,
     NOT_SUPPORTED_BECAUSE,
     OTHER_CAUSE,
     REASONS,
@@ -48,6 +50,7 @@ from rosetta.agent.investigation_texts import (
 )
 from rosetta.agent.live_state import exact_dataset_name
 from rosetta.agent.prompt_frames import neutralize_frames
+from rosetta.agent.read_parts import source_place
 from rosetta.agent.source_result import SourceResult
 from rosetta.agent.splunk_tool import shown_target
 
@@ -114,6 +117,18 @@ def name_after(observation: SourceResult) -> str:
     return observation.shown_target or "" if isinstance(observation, GitLabObservation) else ""
 
 
+class Place(NamedTuple):
+    """Where a line stands, as the user and the next round are told: its number at the source or, with
+    `in_part`, its count among the lines that were read."""
+
+    line: int
+    in_part: bool = False
+
+    @property
+    def words(self) -> str:
+        return (LINE_IN_PART if self.in_part else LINE).format(number=self.line)
+
+
 @dataclass(frozen=True, slots=True)
 class Cause:
     text: str
@@ -143,7 +158,7 @@ class Read:
     name: str  # as the log and the report show it (`name_before`, `name_after`); "" for none
     step: int
     number: int  # among the reads and the searches of this round
-    named_in: tuple[int, int] | None = None  # (read, line) of this round
+    named_in: tuple[int, Place] | None = None  # (read, where) of this round
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,7 +173,7 @@ class Search:
 @dataclass(frozen=True, slots=True)
 class Note:
     read: int
-    line: int
+    line: int  # of the read's text as the model is shown it; `Investigation.at` says where it stands
     text: str  # copied here from the read
     letter: str
     side: Side
@@ -183,18 +198,20 @@ class Pointer:
     side: Side
     letter: str
     name: str
-    line: int
+    at: Place
     why: str
 
 
 @dataclass(frozen=True, slots=True)
 class Unread:
-    """A name a text holds that was not read; `read` is None when an earlier round found it."""
+    """A name a text holds that was not read; `read`, and `line` of its text, are None when an earlier
+    round found it."""
 
     name: str
     found_in: str
-    line: int
+    at: Place
     read: int | None = None
+    line: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,7 +288,7 @@ class Investigation:
         return mine.count("for"), mine.count("against")
 
     def add_read(
-        self, planned: Planned, observation: SourceResult, *, named_in: tuple[int, int] | None = None,
+        self, planned: Planned, observation: SourceResult, *, named_in: tuple[int, Place] | None = None,
     ) -> int:
         """Take a made read in; its number in this round. Its name is no longer one not read."""
         name, number = name_before(planned.tool, planned.target) or name_after(observation), self.next_number
@@ -291,9 +308,15 @@ class Investigation:
         """The read with this number; None for a search, another number or no number."""
         return next((read for read in self.reads if type(number) is int and read.number == number), None)
 
-    def place(self, found_in: str, line: int) -> tuple[int, int] | None:
-        """A line of a target as (read, line) of this round, None when it was not read in it."""
-        return next(((read.number, line) for read in self.reads if read.planned.target == found_in), None)
+    def at(self, read: int, line: int) -> Place:
+        """Where line `line` of the text of this round's read `read` stands."""
+        made = self.read_of(read)
+        assert made is not None
+        return Place(*source_place(made.observation, line))
+
+    def place(self, found_in: str, line: int) -> tuple[int, Place] | None:
+        """A line of a target as (read, where it stands) of this round, None when it was not read in it."""
+        return next(((read.number, self.at(read.number, line)) for read in self.reads if read.planned.target == found_in), None)
 
     def not_reached(self, entries: Iterable[MapEntry]) -> tuple[Unread, ...]:
         """Remember the names of a map that stand in a text of this round and were not read, not even
@@ -303,9 +326,9 @@ class Investigation:
         for entry in entries:
             place = self.place(entry.found_in, entry.line)
             read = None if place is None else self.read_of(place[0])
-            if (entry.state == "not_reached" and read is not None and exact_dataset_name(entry.name)
+            if (entry.state == "not_reached" and place is not None and read is not None and exact_dataset_name(entry.name)
                     and entry.name not in self.unread and entry.name not in made and len(self.unread) < MAX_UNREAD):
-                new.append(Unread(entry.name, read.name, entry.line, read.number))
+                new.append(Unread(entry.name, read.name, place[1], read.number, entry.line))
                 self.unread[entry.name] = new[-1]
         return tuple(new)
 
