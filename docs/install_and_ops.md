@@ -903,9 +903,11 @@ upload it.
   It leaves out the records of [live and failed turns](deploy.md#feedback-live-and-failed) and says how many. For a
   backup, or the team's own analysis, add `--with-live-and-failed`; such a file never goes to the coding agents' machine
   and is deleted within those records' 90 days.
-  It reads one snapshot and closes the store before writing. Exporting at the
-  instant the scheduled purge fires can add one `deferred` purge count; the
-  retry ladder converges.
+  It reads and writes one record at a time, so its memory does not grow with the
+  store. It holds the answers recorded when it started, less any that the purge
+  removes meanwhile, with their ratings of that moment. A file without its last
+  line, the trailer, is incomplete (import refuses it with `no_trailer`): export again. While it lists the
+  answers, a purge that fires can add one `deferred` count; the retry ladder converges.
 - **Import into an empty store** (a new claim or a Postgres-move rehearsal): the
   target must not be served. Copy the file into a pod that mounts the claim
   with the service stopped, then run `... exchange import --in FILE --db
@@ -923,6 +925,38 @@ upload it.
   retention window (`expired` in the counts) are removed by the first purge
   after restart (about 30 s).
 - Stdout of import is counts only. Delete the file and any copy afterwards.
+- **Earlier chat messages** ([kept for a replay](deploy.md#feedback-replay)) are left out too, and the export says for how many
+  answers. For a backup add `--with-replay`; such a file never goes to the coding agents' machine.
+
+<a id="replay-rated-answers"></a>
+#### Asking badly rated questions again (ADR-0005)
+
+After a change of model, settings, release or index, this shows whether the answers that people rated bad are different now.
+It needs `exec` on the namespace and at least two model answers for each case, more with a research level, candidate selection or
+an answer that is asked again for its length. They are paid with the agent's own model key. Each case is asked with the excerpts of then, which tests
+the model and its instructions alone, and with its own search. To have the chat and the excerpts of then, set
+[`FEEDBACK_REPLAY_ENABLED=true`](deploy.md#feedback-replay) before people rate.
+
+1. The report, without any text, for the newest 20 answers rated bad:
+
+   ```sh
+   sh scripts/airgap/replay_rated.sh
+   ```
+
+   `LIMIT=50` takes more, `CASE=<answer reference>` takes one, whatever its rating. In the table, `as then` counts the sources that were supplied
+   then too, and `right document` says where the document that the rating's comment names stands now. A note says when something could
+   not be compared, for example after an index rebuild.
+2. The old and new answers side by side, for one person to judge, on the terminal or in a new private file:
+
+   ```sh
+   ANSWERS=screen CASE=<answer reference> sh scripts/airgap/replay_rated.sh
+   ANSWERS="$HOME/replay.txt" sh scripts/airgap/replay_rated.sh
+   ```
+
+   The file holds questions and answers: read it, then delete it (`shred -u FILE`). Never paste, attach or upload it.
+3. Judge by reading. A model does not judge, and a case does not become an evaluation question by itself.
+
+Nothing is stored by this, and z/OS, Splunk and GitLab are not read.
 
 <a id="compare-configurations"></a>
 #### Comparing two configurations on live questions

@@ -4115,6 +4115,8 @@ Nothing is removed from the extension surface.
 - `RSN X'008'` and `return code X'008'` are no longer searched as completion code 008; `abended with return code X'0C4'` still is one.
 - A question with a four-digit abend, such as `abend 4038`, now gets the same choice of passages as a question without a code, because the search reads no code in it.
 
+Nothing is removed from the extension surface.
+
 ## 2026-12-24 Small traps for operators removed
 
 - **The context window is checked without a models file too.** `airgap:validate` and `airgap:deploy` ask the model server for
@@ -4135,6 +4137,8 @@ Nothing is removed from the extension surface.
   remove its lock with the command in that message, then run the same disposal again: only then does the agent come back.
   A Job that runs on after its command has stopped holds no lock: wait until it has ended before you deploy.
 
+Nothing is removed from the extension surface.
+
 ## 2026-12-24 More wordings are read as a request for a script
 
 - "Write a REXX exec ..." was read as a request for code, but "I need JCL that copies a VSAM file", "Give me a REXX that ...",
@@ -4152,6 +4156,8 @@ Nothing is removed from the extension surface.
 - To see it: ask "JCL to copy a data set". It is now handled as "Write JCL to copy a data set" is.
 - The rule: [agent](agent.md#script-wanted).
 
+Nothing is removed from the extension surface.
+
 ## 2026-12-24 The dashboard shows whether saved questions and answers are still deleted
 
 - **Who this is for:** sites with `FEEDBACK_ENABLED=true`, `METRICS_ENABLED=true` and the bundled OpenObserve. For all others nothing changes, except that with
@@ -4163,7 +4169,7 @@ Nothing is removed from the extension surface.
 - You do nothing, and there is no key. The deploy replaces the collector pod once. That pod now mounts the token of `FEEDBACK_SECRET`, and the
   policy `rag-feedback-ingress` admits it on port 8080 ([network](deploy.md#feedback-service)).
 - OpenObserve cannot send an alert. A site with platform monitoring can set up
-  [three rules](observability.md#display-and-analysis) there; the panel's own query does not work on it. The rules do not find a
+  [three rules](observability.md#purge-alerts) there; the panel's own query does not work on it. The rules do not find a
   clean-up that keeps failing while the pod restarts more often than every two hours: only the panel shows that.
 - To go back, deploy the earlier release.
 
@@ -4184,5 +4190,26 @@ For sites with `job_status` or `jes_spool_read` in `ZOS_READ_ENABLED_TOOLS`, and
   member is shown." and how many lines were left out. It said "No member matches." before.
 - To see it: run the site probe with `--job-id`. Its new line `zos.jes_filters` reads `fail` when the user may not search; the
   z/OS team decides whether it should ([deploy](deploy.md#tool-research-job-tools)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 Badly rated questions can be asked again after a change
+
+- **One command shows what a change did to the answers people rated bad.** `sh scripts/airgap/replay_rated.sh` asks them again on the
+  running build, once with the excerpts of then and once with a new search, and prints a table without any text. With `ANSWERS=screen` or
+  `ANSWERS=<new file>` it also shows the old and new answers for a person to judge
+  ([runbook](install_and_ops.md#replay-rated-answers)).
+- **Off by default.** `FEEDBACK_REPLAY_ENABLED` (default false, needs `FEEDBACK_ENABLED=true`) keeps with each answer the earlier messages of
+  its chat and which excerpts the model was given. While it is off, records, prompts and the rendered manifests are as before; the command works,
+  but asks each question without its chat and only with a new search.
+- **Never kept:** temporary chats, and any chat whose earlier answers are not all proven to be Rosetta's own and without z/OS, Splunk or
+  GitLab. The command says so for such a case and asks the question alone.
+- **Exports of a large store** no longer need memory in proportion to it: records are read and written one by one beside the
+  running service, and the scheduled purge is not held up. An export that ends early has no last line, and an import refuses it.
+- **Users are told:** with the key on, the notice in Open WebUI has one more sentence.
+- To see it: turn the key on, deploy, ask a question and a follow-up, rate the second answer Bad, then run the command.
+- **Exports:** an ordinary export leaves the chat messages out and says so; add `--with-replay` for a backup.
+- **Going back** to an earlier release: take the key out of `airgap.env` first. The store opens there as it is.
+- The rules: [agent](agent.md#replay-part), [deploy](deploy.md#feedback-replay), ADR-0005 (amendment, proposed).
 
 Nothing is removed from the extension surface.
