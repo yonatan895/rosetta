@@ -78,8 +78,8 @@ def _fault(test: AgreedTest, evidence: Evidence) -> Fault | None:
     said = "".join(f"\n  {line}" for line in evidence.said)
     said = f"\nIt wrote with SAY, or the system wrote for it:{said}" if said else ""
     if evidence.ran is Ran.CHANGED:
-        return Fault(f"Test {test.name}: after the run the program or its input in the data sets of the run was not what it was "
-                     f"before. A program must not write there.{said}", 0)
+        return Fault(f"Test {test.name}: after the run the program or its input was not what it was before, or a data set of the "
+                     f"run was missing. The program must change none of them but OUT.{said}", 0)
     if evidence.ran is Ran.ABNORMAL:
         code = f", code {evidence.code}" if evidence.code else ""
         return Fault(f"Test {test.name}: the program ended abnormally{code}.{said}", 0)

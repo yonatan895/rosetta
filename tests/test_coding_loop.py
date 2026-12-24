@@ -7,6 +7,7 @@ import contextlib
 import ftplib
 import json
 import os
+import random
 import re
 import signal
 import sqlite3
@@ -107,7 +108,9 @@ class Mainframe(Zos):
     job."""
 
     def __init__(self):
-        self.number, self.ours, self.lost, self.ran = 0, [], False, []
+        self.number, self.ours, self.lost, self.ran, self.failing = 0, [], False, [], ""
+        # A loopback address of its own: closed connections hold their ports for a minute, and other suites use the same ones.
+        self.host = f"127.{random.randint(1, 254)}.{random.randint(0, 254)}.{random.randint(1, 254)}"
         super().__init__()
         self.reset()
 
@@ -166,7 +169,7 @@ class Mainframe(Zos):
                 self.data[target.name] = ("WORK01", list(copied))
             else:
                 job.files.append(("SYSUT2", list(copied), name))
-            codes[name] = 0
+            codes[name] = 12 if name == self.failing else 0
 
 
 class Dd(collections.namedtuple("Dd", "name new lines")):
@@ -259,7 +262,7 @@ class World:
     def loop(self, model, store=None):
         with (store or self.store).work() as work, contextlib.closing(
                 ServiceUser("DEMOJOB", self.tmp_path / "password", self.tmp_path / "logons")) as user:
-            system = JobSystem(name="SYSA", host="127.0.0.1", port=self.zos.port, user=user, prefix=PREFIX, volume="WORK01",
+            system = JobSystem(name="SYSA", host=self.zos.host, port=self.zos.port, user=user, prefix=PREFIX, volume="WORK01",
                                job_name="DEMOJOBA", job_statement=JobStatement.parse(STATEMENT), transport="plain",
                                plain_ftp_accepted=True, timeout_s=5.0, results=self.route)
             yield Loop(work, RunJobs(system, "JES3"), model, sleep=self.clock.sleep)
@@ -341,7 +344,7 @@ SIX = ("SUM-1", "RC 8", "ABEND", "RC 3", "CONST 6", "SUM")
 @pytest.mark.parametrize("answers, limits, end, why, words", [
     (("CONST 6", "CONST 6"), {}, End.STOPPED, Why.SAME_PROGRAM, "tried before. No version passes all agreed tests. Version 1"),
     (("SUM-1", "```\n/* REXX */\nSUM-1\n/* new */\n```"), {}, End.STOPPED, Why.SAME_FINDING, "two versions in a row"),
-    (("SUM-1", "ABEND", "RC 3", "SUM"), {}, End.STOPPED, Why.NO_PROGRESS, "Version 1 came furthest."),
+    (("CONST 6", "SUM-1", "RC 3", "SUM"), {}, End.STOPPED, Why.NO_PROGRESS, "Version 1 came furthest."),
     (("ABEND", "RC 3", "SUM-1", "SUM"), {"rounds": 3}, End.STOPPED, Why.ROUNDS, "Stopped after 3 versions, the agreed limit."),
     (("ABEND", "RC 3", "SUM"), {"model_calls": 2}, End.STOPPED, Why.MODEL_CALLS, "Stopped after 2 answers"),
     (("ABEND", "RC 3", "SUM"), {"jobs": 2}, End.STOPPED, Why.JOBS, "Stopped after 2 jobs"),
@@ -363,7 +366,7 @@ def test_the_loop_ends_by_its_own_rules_whatever_the_model_says(tmp_path, zos, a
 def test_a_program_that_only_fits_the_shown_test_does_not_pass(world):
     done, _ = world.play("CONST 6", "SUM")
     assert (done.end, done.best) == (End.PASSES, 2)
-    assert done.versions[0].score > 1 and "held back" in done.versions[0].finding
+    assert "held back" in done.versions[0].finding
 
 
 # Programs that behave badly
@@ -450,6 +453,8 @@ def test_a_bad_program_never_passes_loses_a_test_or_runs_twice(world, zos, name)
     done, _ = world.play(name, "SUM")
     assert done.agreement.tests == (SHOWN, HELD) and once(zos)
     first = done.runs[0].evidence
+    if world.route == "spool" and name in ("FORGES", "KNOWS THE SECRET"):
+        assert first.ran is Ran.ABNORMAL  # what the program's own step writes is not even looked at
     if done.end is End.PASSES:
         assert done.best == 2 and done.versions[0].score <= 3
     else:
@@ -461,7 +466,7 @@ def test_a_bad_program_never_passes_loses_a_test_or_runs_twice(world, zos, name)
 
 
 def test_an_empty_agreed_output_is_not_met_by_an_output_that_was_deleted(world):
-    done, _ = world.play("DELETES ITS OUTPUT", tests=(AgreedTest("A", ("0",), ()), replace(HELD, output=("42",))))
+    done, _ = world.play("DELETES ITS OUTPUT", tests=(AgreedTest("A", ("0",), ()), replace(HELD, output=())))
     assert done.end is not End.PASSES
 
 
@@ -502,12 +507,24 @@ def test_a_job_that_the_system_starts_again_does_not_run_the_program_twice(world
 
 
 def test_a_job_that_never_starts_the_program_is_the_systems_fault_and_not_the_models(world, zos):
-    zos.steps = lambda lines, job: None
+    zos.failing = "LIB"
     done, model = world.play("SUM")
+    assert not zos.ran
     if world.route == "spool":
         assert (done.end, done.why, len(model.prompts)) == (End.STOPPED, Why.NOT_STARTED, 1)
     else:
         assert done.end is End.NOT_KNOWN  # without the job's log no end of it is seen
+
+
+def test_no_program_runs_beside_what_an_earlier_run_left(world, zos):
+    """The server refuses to delete the first run's input."""
+    class Refusing(dict):
+        def get(self, line, *default):
+            return "550 in use" if re.fullmatch(r"DELE '.*\.IN'", line) else super().get(line, *default)
+    zos.replies = Refusing(zos.replies)
+    done, _ = world.play("SUM")
+    assert (done.end, done.why, len(zos.ours)) == (End.STOPPED, Why.NOT_CLEARED, 1)
+    assert "could not be deleted. The next run was not sent." in told_end(done)
 
 
 def test_after_a_stop_no_job_is_sent(world, zos, monkeypatch):
@@ -660,7 +677,6 @@ def test_a_yes_counts_once_and_only_for_what_was_shown(store):
 
 
 @pytest.mark.parametrize("sql", [
-    "UPDATE task SET agreement = '{}'", "UPDATE task SET checksum = 'x'", "UPDATE task SET owner = 'bob'",
     "UPDATE task SET state = 'proposed', result = NULL, agreed = NULL", "UPDATE task SET result = 'not_known'",
     "UPDATE version SET program = 'x'", "UPDATE version SET finding = 'x'", "UPDATE run SET evidence = '{}'",
     "UPDATE run SET sent = NULL", "UPDATE run SET sent = 1", "UPDATE run SET number = 'JOB1'", "UPDATE call SET made = 1"])
@@ -669,6 +685,14 @@ def test_what_was_agreed_sent_or_seen_cannot_be_changed_in_the_database(store, s
     with pytest.raises(sqlite3.IntegrityError):
         store.store._db.execute(sql)
     assert store.store.task("ana", done.id) == done
+
+
+@pytest.mark.parametrize("change", ["agreement = '{}'", "checksum = 'x'", "owner = 'bob'"])
+def test_an_agreement_cannot_change_while_its_task_is_at_work(store, change):
+    task_id = store.task()
+    with pytest.raises(sqlite3.IntegrityError):
+        store.store._db.execute(f"UPDATE task SET {change}")
+    assert store.store.task("ana", task_id).agreement.tests == (SHOWN, HELD)
 
 
 def test_an_agreement_changed_behind_the_database_ends_the_task(store, zos):

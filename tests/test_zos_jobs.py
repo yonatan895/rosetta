@@ -89,6 +89,8 @@ class OnSpool:
 class Zos:
     """One system: its data sets, the jobs its internal reader got, its spool, and a fault to play once."""
 
+    host = "127.0.0.1"
+
     def __init__(self, run=assembled, tls=None):
         self.tls = tls
         self.data, self.jobs, self.commands, self.logons = {}, [], [], 0
@@ -96,7 +98,7 @@ class Zos:
         self.spool = {}
         self.fault = (0, "")  # (number of a command, before | during | after): the connection breaks there
         self.after_submit = lambda: None
-        self._listener = socket.create_server(("127.0.0.1", 0))
+        self._listener = socket.create_server((self.host, 0))
         self.port = self._listener.getsockname()[1]
         threading.Thread(target=self._accept, daemon=True).start()
 
@@ -143,7 +145,7 @@ class Zos:
                     stream = conn.makefile("rb")
                     continue
                 if verb == "PASV":
-                    passive = socket.create_server(("127.0.0.1", 0))
+                    passive = socket.create_server((self.host, 0))
                     port = passive.getsockname()[1]
                     reply = f"227 ok (127,0,0,1,{port >> 8},{port & 255})"
                 elif reply and not reply.startswith("+"):
@@ -359,7 +361,7 @@ def test_a_job_without_a_confirmation_is_looked_for_and_never_sent_again(zos, us
 
 
 # The calls of the library's own functions after a job was sent, until the caller has its result.
-STEPS = {"data_sets": 101, "spool": 116}
+STEPS = {"data_sets": 101, "spool": 120}
 
 
 @pytest.mark.parametrize("route", STEPS)

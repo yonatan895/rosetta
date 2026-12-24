@@ -26,7 +26,7 @@
 4. **Code ends the loop.** 6 versions, 40 jobs, 8 model calls, 30 minutes; the same finding twice, the same program again, or two
    versions no better than the best before; two answers in a row without a usable program. What the model says of its
    own success is not read. The best version is the one with the most tests passed in the agreed order, then the one that came further in
-   the next test, then the earlier one.
+   the next test, then the later one.
 5. **An act is a row before it is done.** A model call counts before it is made. A run is marked as sent before the submit and is never
    sent again. If no end of it is seen, the task ends as "not known", with the id and the job number to look for.
 6. **A finished run is known by what the job's other steps wrote,** each line with a random number of that run. The first
