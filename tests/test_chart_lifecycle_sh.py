@@ -353,7 +353,7 @@ def test_published_bundle_entry_uses_resolved_operator_values(tmp_path):
     for relative in ('scripts/ci', 'scripts/airgap'):
         (root / relative).mkdir(parents=True)
     copy_repo_files(root, 'scripts/ci/rehearse_chart.sh', 'scripts/airgap/common.sh', 'scripts/airgap/map_values.py',
-                    *MODEL_CONFIG_FILES)
+                    'scripts/airgap/env_file.py', *MODEL_CONFIG_FILES)
     (root / 'airgap.env').write_text(
         'INTERNAL_REGISTRY=registry.test/team\nNAMESPACE=file-namespace\n'
         'IMAGE_SHA=' + 'a' * 40 + '\n'

@@ -459,38 +459,161 @@ def _validate_tree(tmp_path):
     install_rendering_helm(tmp_path)
 
 
+# --- The settings file is data (docs/deploy.md#settings-file) ------------------
+
+
+def _settings_shell(tmp_path: Path, shell: str = "sh", *, env_file: Path | None = None,
+                    **env: str) -> subprocess.CompletedProcess[bytes]:
+    """common.sh loaded by `shell`; prints each variable that SHOW names, NUL-ended."""
+    probe = tmp_path / "scripts" / "airgap" / "show-probe.sh"
+    probe.write_text('. "$(dirname -- "$0")/common.sh"\nfor k in $SHOW; do eval "printf \'%s\\\\0\' \\"\\$$k\\""; done\n')
+    return subprocess.run([shell, str(probe)], cwd=tmp_path, capture_output=True, check=False, env={
+        "PATH": system_path(tmp_path / "bin"), "AIRGAP_ENV": str(env_file or tmp_path / "site.env"), **env})
+
+
+# Every form that an example, a guide or a former release's file shows, with the value it means.
+_FORMS = [
+    ("NAMESPACE=mainframe-rag", "mainframe-rag"),
+    ("QDRANT_RELEASE=qdrant                # helm release name", "qdrant"),
+    ("STORAGE_CLASS=                       # REQUIRED", ""),
+    ("  export PULL_SECRET=site-pull", "site-pull"),
+    ("GATEWAY_BASE_URL=https://gw.example/v1#frag", "https://gw.example/v1#frag"),
+    ("EMBED_MODEL_REVISION='rev 1 # not a comment'  # a comment", "rev 1 # not a comment"),
+    ("OPENWEBUI_OIDC_ADMIN_ROLES='DOMAIN\\docs-admins'", "DOMAIN\\docs-admins"),
+    ("ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'", "TEAM.A$#B.LIB"),
+    ("ZOS_FTP_MEMBER_FORM=\"'{dsn}({member})'\"", "'{dsn}({member})'"),
+    ('LLM_EXTRA_BODY="{\\"top_k\\": 1, \\"cost\\": \\"\\$5\\"}"', '{"top_k": 1, "cost": "$5"}'),
+    ("SKOPEO_ARGS=\"--retry-times 3 \\\n --debug\"", "--retry-times 3  --debug"),
+    ("QDRANT_PEER_URLS='http://a:6333,\n\thttp://b:6333'", "http://a:6333,\n\thttp://b:6333"),
+    ("QUERY='it'\"'\"'s here'", "it's here"),  # what shlex.quote writes
+    ("QUERY_HEBREW_PREFIXES=ה,ב,ל", "ה,ב,ל"),
+    ("OPENWEBUI_OIDC_SCOPES=''", ""),
+]
+
+
+@pytest.mark.parametrize(("shell", "end"), [("dash", "\n"), ("bash", "\r\n")])
+def test_each_quoting_form_reaches_the_scripts_as_written(tmp_path, shell, end):
+    """Also with the line ends and the byte order mark of a Windows editor, in both shells."""
+    make_bin_tree(tmp_path, ["common.sh"])
+    text = "#!/bin/sh\n\n" + "".join(f"{line}\n" for line, _ in _FORMS)
+    mark = b"\xef\xbb\xbf" if end == "\r\n" else b""
+    (tmp_path / "site.env").write_bytes(mark + text.replace("\n", end).encode())
+    names = [re.match(r"\s*(?:export )?(\w+)=", line)[1] for line, _ in _FORMS]
+    done = _settings_shell(tmp_path, shell, SHOW=" ".join(names))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.decode().split("\0")[:-1] == [value for _, value in _FORMS]
+    # The shell's own value wins, an empty one does not.
+    over = _settings_shell(tmp_path, shell, SHOW="NAMESPACE PULL_SECRET", NAMESPACE="from the shell", PULL_SECRET="")
+    assert over.stdout == b"from the shell\0site-pull\0"
+
+
+@pytest.mark.parametrize(("line", "said"), [
+    ("KC=$(touch ran)", 'line 2, KC: has a "$" that a shell would replace'),
+    ('KC="`touch ran`"', "line 2, KC: has a command in backquotes"),
+    ("NAMESPACE=${HOME}/canary", 'line 2, NAMESPACE: has a "$" that a shell would replace'),
+    ("NAMESPACE=canary; touch ran", "line 2, NAMESPACE: has one of ; & | < > ( ) outside quotes"),
+    ("NAMESPACE=canary touch ran", "line 2, NAMESPACE: has more text after the value"),
+    ("NAMESPACE= canary", "line 2, NAMESPACE: has more text after the value"),
+    ("NAMESPACE = canary", 'line 2, NAMESPACE: has a blank before "="'),
+    ("NAMESPACE+=canary", 'line 2, NAMESPACE: adds to a value with "+="'),
+    ("NAMESPACE=DOMAIN\\canary", "line 2, NAMESPACE: has a backslash outside single quotes"),
+    ('NAMESPACE="DOMAIN\\canary"', "line 2, NAMESPACE: has a backslash outside single quotes"),
+    ("NAMESPACE='canary'#x", 'line 2, NAMESPACE: has a "#" right after the closing quote'),
+    ("SNEAKERNET_TRUSTED_PUB=~/canary.pub", 'line 2, SNEAKERNET_TRUSTED_PUB: starts a path with "~"'),
+    ("NAMESPACE='canary", "line 2, NAMESPACE: opens a quote that is never closed"),
+    ("NAMESPACE=can\x07ary", "line 2, NAMESPACE: has a control character"),
+    ("readonly GAP_PROMOTE_IDENTITY=canary", 'line 2, GAP_PROMOTE_IDENTITY: is a shell "readonly" line'),
+    ("export NAMESPACE", 'line 2: is a shell "export" line'),
+    ("set -a", "line 2: sets a shell option"),
+    (". ./canary.env", "line 2: reads another file"),
+    ("f() { touch ran; }", "line 2: is not KEY=value"),
+    ("touch ran", "line 2: is not KEY=value"),
+    ("Y2FuYXJ5 =", 'line 2: has a blank before "="'),  # the end of a wrapped secret is no name to show
+    ("_AIRGAP_ENV_FILE=canary", "line 2, _AIRGAP_ENV_FILE: is a name that the shell or these scripts use"),
+])
+def test_a_line_that_is_no_plain_setting_is_refused_before_anything_runs(tmp_path, line, said):
+    """The refusal names the line and the key, never the value, and every such line at once."""
+    make_bin_tree(tmp_path, ["common.sh"])
+    (tmp_path / "site.env").write_text(f"NAMESPACE=ns\n{line}\nmore canary\n", encoding="utf-8")
+    done = _settings_shell(tmp_path, SHOW="NAMESPACE")
+    err = done.stderr.decode()
+    assert done.returncode == 1 and done.stdout == b""
+    assert f"  {said}" in err, err
+    assert ("line 3: is not KEY=value" in err) is ("never closed" not in said), err
+    assert "canary" not in err and "Y2Fu" not in err and not (tmp_path / "ran").exists()
+
+
+def test_the_reader_and_the_shells_agree_on_every_line_it_accepts(tmp_path):
+    """Generated lines, judged by dash and bash themselves: what is accepted runs nothing, says nothing
+    and gives the shell's own value."""
+    import random
+
+    from scripts.airgap import env_file
+
+    pieces = ["a", "Z", "_", "/", "=", ",", ":", "{", "}", "[", "*", "?", "!", "%", "-", ".", "#", " ", "\t", "'", '"', "\\", "$",
+              "`", "~", "\n", ";", "&", "|", "<", ">", "(", ")", "ש", "é", "'x y'", '"x y"', "$A", "$#", "\\\n", '\\"', "  # c"]
+    draw = random.Random(20261223)
+    accepted: list[bytes] = []
+    for number in range(4000):
+        path = tmp_path / f"{len(accepted)}.env"
+        value = "".join(draw.choice(pieces) for _ in range(draw.randint(0, 6)))
+        path.write_text(f"{draw.choice(('', 'export ', '  '))}K={value}\nL={number}\n", encoding="utf-8", newline="")
+        settings, problems = env_file.read(path)
+        if not problems:
+            values = {setting.name: setting.value for setting in settings}
+            accepted.append(f"{values['K']}\0{values.get('L', '')}\0".encode())
+    assert len(accepted) > 1000  # enough lines were judged
+    script = f'i=0; while [ $i -lt {len(accepted)} ]; do K=; L=; . "./$i.env"; printf "%s\\0%s\\0" "$K" "$L"; i=$((i+1)); done'
+    for shell in ("dash", "bash"):
+        done = subprocess.run([shutil.which(shell), "-c", script], cwd=tmp_path, capture_output=True, check=False,
+                              env={"PATH": "/nonexistent", "HOME": "/h", "LC_ALL": "C.UTF-8"})
+        assert (done.returncode, done.stderr) == (0, b"")
+        assert done.stdout == b"".join(accepted)
+
+
+def _git(folder: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                   check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("line", ["KC=./canary", "SKOPEO_ARGS=canary", "SNEAKERNET_TRUSTED_PUB=/canary.pub",
+                                  "SNEAKERNET_GAP_TRUSTED_PUB=/canary.pub", "AIRGAP_BUNDLE_DIR=/canary", "PATH=/canary"])
+def test_a_settings_file_in_git_names_no_program_and_no_trust_key(tmp_path, line):
+    """An untracked file of the workspace keeps them, and config check says what will change."""
+    make_bin_tree(tmp_path, ["common.sh", "config.sh"])
+    folder = tmp_path / "settings"
+    folder.mkdir()
+    site = folder / "site.env"
+    site.write_text(f"NAMESPACE=ns\n{line}\n")
+    name = line.partition("=")[0]
+    _git(tmp_path, "init", "-q")
+    own = _settings_shell(tmp_path, env_file=site, SHOW="NAMESPACE")
+    assert (own.returncode, own.stdout) == (0, b"ns\0"), own.stderr
+    check = _run_config_sh(tmp_path, {"PATH": system_path(tmp_path / "bin"), "AIRGAP_ENV": str(site)}, "check")
+    assert (f"{name} is read from this file as before" in check.stdout + check.stderr) is (name != "PATH")
+    _git(tmp_path, "add", "-f", "settings/site.env")
+    shared = _settings_shell(tmp_path, env_file=site, SHOW="NAMESPACE")
+    assert shared.returncode == 1 and shared.stdout == b""
+    assert f"line 2, {name}: comes only from the shell" in shared.stderr.decode() and b"canary" not in shared.stderr
+
+
 # REQUEST_DEADLINE is one letter group away from REQUEST_DEADLINE_S, so only its use decides.
 _TYPO = "REQUEST_DEADLINE=canary"
 
 
 @pytest.mark.parametrize(("text", "outcome"), [
     (_TYPO, "stops"),
-    (f"readonly {_TYPO}  # REQUEST_DEADLINE in seconds", "stops"),
     (f'{_TYPO}\nLLM_EXTRA_BODY="{{\n INSIDE_A_VALUE=1\n}}"', "stops"),
     ("SITE_ROOM=1", "notice"),  # like SITE_EVAL_ROWS, but not a slip of it
     ("REQUEST_DEADLINE=", "notice"),
     ("request_deadline_s=1", "notice"),
     ("INGEST_JOB_DEADLINE_S=5", "notice"),  # the scripts' own variable
-    (f"{_TYPO}\nREQUEST_DEADLINE_S=$REQUEST_DEADLINE", "notice"),
-    (f"{_TYPO}\nSKOPEO_ARGS=\"--a \\\n --b $REQUEST_DEADLINE\"", "notice"),
-    (f"{_TYPO}\nLLM_EXTRA_BODY='{{\n # $REQUEST_DEADLINE\n}}'", "notice"),
-    (f"{_TYPO}\nREQUEST_DEADLINE_S=$((REQUEST_DEADLINE*2))", "notice"),
-    (f"{_TYPO}\nREQUEST_DEADLINE_S=${{REQUEST_DEADLINE:-300}}", "notice"),
-    (f"{_TYPO}\nexport REQUEST_DEADLINE", "notice"),
     (f"export {_TYPO}", "notice"),
-    (f"{_TYPO} ./site-helper", "notice"),
-    (f"set -a\n{_TYPO}", "notice"),
-    (f"set -e -a\n{_TYPO}", "notice"),
-    (f"set -o errexit \\\n -ua\n{_TYPO}", "notice"),
-    (f"set -o allexport\n{_TYPO}", "notice"),
-    (f"set -eu\n{_TYPO}", "stops"),
     ("NAMESPACE_OLD=1", "notice"),  # a value put aside
     ("OLD_NAMESPACE=1", "notice"),
     ("EMBED_MODEL2=1", "notice"),
     ("NAMESPACES=1", "stops"),
     ("SPLUNK_TOKEN_SECRET=1", "notice"),  # in the first operator files only
-    (f"{_TYPO}\n. ./site.env", "notice"),
-    (f"cat > x <<E\n{_TYPO}\nE", "notice"),
     ("export CONTAINERS_REGISTRIES_CONF=/x\nKUBECONFIG=/x\nhttps_proxy=x\nSSL_CERT_FILE=/x\nPYTHONPATH=/x", None),
 ])
 def test_only_a_name_close_to_a_key_that_nothing_can_use_stops(text, outcome, tmp_path):

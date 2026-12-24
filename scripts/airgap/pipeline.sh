@@ -16,6 +16,8 @@
 #   sh scripts/airgap/pipeline.sh [--skip-load] [--skip-ingest] [--dry-run]
 
 . "$(dirname -- "$0")/common.sh"
+. "$(dirname -- "$0")/one_shot_job.sh"
+. "$(dirname -- "$0")/change_lock.sh"
 
 refuse_retired_keys
 
@@ -65,6 +67,15 @@ echo ""
 echo ">>> STAGE 3/5: STACK DEPLOYMENT"
 mkdir -p dist
 rm -f dist/stored-rules-changed
+# Held from here to the end, across its stages. The first deploy into a namespace that does not
+# exist yet makes it and takes the lock itself.
+if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+    KC=${KC:-$(kc)}
+    case $($KC get namespace "$NAMESPACE" 2>&1 >/dev/null || true) in
+        *"(NotFound)"*) ;;
+        *) take_change_lock airgap:pipeline ;;
+    esac
+fi
 DEPLOY_RC=0
 sh scripts/airgap/deploy.sh || DEPLOY_RC=$?
 INGEST_PERFORMED=0

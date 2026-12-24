@@ -10,34 +10,10 @@
 . "$(dirname -- "$0")/common.sh"
 . "$(dirname -- "$0")/image_identity.sh"
 . "$(dirname -- "$0")/preflight.sh"
+. "$(dirname -- "$0")/one_shot_job.sh"
+. "$(dirname -- "$0")/change_lock.sh"
 
-require_qdrant_values_file
-
-enforce_product_rules
-resolve_aliases
-require_env INTERNAL_REGISTRY NAMESPACE STORAGE_CLASS EMBED_MODEL DENSE_DIM EMBED_MODEL_REVISION EMBED_BASE_URL
-require_embed_revision
-check_secret_name "${GATEWAY_API_KEY_SECRET:-}" GATEWAY_API_KEY_SECRET
-check_secret_name "${PULL_SECRET:-}" PULL_SECRET
-check_secret_name "${GATEWAY_CA_CONFIGMAP:-}" GATEWAY_CA_CONFIGMAP
-resolve_observability
-resolve_network_policy
-resolve_feedback
-resolve_openwebui
-resolve_splunk_gateway
-resolve_gitlab_gateway
-resolve_zos_read
-refuse_unknown_zos_keys
-refuse_unknown_keys
-resolve_tool_research
-require_image_sha
-MANIFEST=$(find_manifest)
-check_manifest_sha
-check_checkout_sha
-check_gap_release_stage "$MANIFEST"
-select_qdrant_chart
-require_kc
-command -v helm >/dev/null 2>&1 || die "helm is required on the air-gap bastion"
+resolve_deploy_inputs
 
 # Optional components: the resolve_* calls above select them; map_values.py
 # refuses invalid selections before any mutation.
@@ -99,6 +75,11 @@ if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     fi
 fi
 
+take_change_lock airgap:deploy
+# Read again under the lock: an ingest or an alias switch may have ended since the preflight.
+check_stored_layout > /dev/null
+refuse_rules_change dist
+
 # Retire the owned console Route (ADR-0018) first: a failed rollout must not keep a
 # known path to the agent.
 if [ "${OWNED_ROUTE_PRESENT:-0}" = "1" ]; then
@@ -117,14 +98,7 @@ fi
 # files and flags produced, the Qdrant render must be private and hardened
 # (check_qdrant_render.py) before any apply.
 deploy_qdrant_release() {
-    helm template "$QDRANT_RELEASE" "$CHART" -n "$NAMESPACE" "$@" > dist/qdrant-rendered.yaml ||
-        die "cannot render the Qdrant release for validation"
-    _key_secret=""
-    [ "$QDRANT_OPERATOR_SECRET_ENABLED" != "true" ] || _key_secret=$(qdrant_fullname)-apikey
-    python3 scripts/airgap/check_qdrant_render.py "$INTERNAL_REGISTRY/qdrant/qdrant:" "$QDRANT_RELEASE" \
-        ${_key_secret:+"$_key_secret"} < dist/qdrant-rendered.yaml ||
-        die "rendered Qdrant release refused (see above)"
-    unset _key_secret
+    render_qdrant_release dist "$@"
     [ -n "${ARGOCD_PROJECT:-}" ] || run helm upgrade -i "$QDRANT_RELEASE" "$CHART" "$@"
 }
 with_qdrant_overrides release deploy_qdrant_release

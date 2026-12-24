@@ -422,13 +422,12 @@ key, a second namespace and the declarations. The release steps it runs are
 this runbook's commands; what it does not run as written is listed at the end
 of this section.
 
-**Status: the lane exists and does not gate until its first green run on
-`main`. Until then the job may fail without failing the workflow, so a green
-workflow says nothing about this lane. A green run of the lane on the commit a
-release is cut from is required before a gap release that replaces a layer is
-promoted ([below](#not-yet-in-the-pipeline)). The lane, with
-the promotion, the rollback and the redeploy of step 3, has run green once on
-a cluster, on a branch commit, which is not a run on `main`. A recorded green run cites the `kind-gap-rehearsal`
+**Status: the lane has run green on `main`. The workflow still lets the job
+fail without failing itself, so a green workflow says nothing about this lane:
+read the job. A green run of the lane on the base commit, the upstream release
+commit that the gap release is built on, is required before a gap release that
+replaces a layer is promoted ([below](#not-yet-in-the-pipeline)). The gap
+release's own commit never reaches GitHub, so it cannot have a run there. A recorded green run cites the `kind-gap-rehearsal`
 job's own conclusion and its `gap rehearsal proved:` lines, which the lane
 prints only after it observed each fact, to the step log, the job summary and
 `proved.txt` in the evidence artifact.**
@@ -599,7 +598,7 @@ runs with `--signed-label ephemeral --require-rsa-3072` and the lane's own
 
 ## Not yet in the pipeline
 
-- For layer replacement: the differential test against a factory build of the same tree and the Kind lane that rehearses a gap bundle with a visible `src/` change exist (the `gap-rehearsal` lane). A green run of that lane on the commit the release is cut from is **required before a release that replaces a layer is promoted**; a green run on another commit does not count.
+- For layer replacement: the differential test against a factory build of the same tree and the Kind lane that rehearses a gap bundle with a visible `src/` change exist (the `gap-rehearsal` lane). A green run of that lane on the base commit (the upstream release commit the gap release is built on) is **required before a release that replaces a layer is promoted**; a green run on another commit does not count.
 - The generated gate table, the upstream-after-gap check (D8: record-only
   until the first upstream import after a gap release) and the promotion
   attestation (D9).

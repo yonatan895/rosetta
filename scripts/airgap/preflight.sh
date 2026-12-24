@@ -18,6 +18,14 @@ s.loader.exec_module(m)
 print(m.extraction_rules_version())' src/rosetta/ingest/rules_version.py
 }
 
+# A misspelt key would silently keep its default. A name in the operator file that is close to a key
+# and that nothing can use refuses; any other unknown name is a notice
+# (docs/deploy.md#unknown-keys). Names only.
+refuse_unknown_keys() {
+    [ -f "${_AIRGAP_ENV_FILE:-}" ] || return 0
+    python3 -I -B scripts/airgap/config_tool.py unknown-keys --env-file "$_AIRGAP_ENV_FILE" || exit 1
+}
+
 require_qdrant_values_file() {
     [ -f charts/qdrant-openshift.values.yaml ] && [ -r charts/qdrant-openshift.values.yaml ] ||
         die "required Qdrant values file is missing or unreadable: charts/qdrant-openshift.values.yaml"
@@ -76,6 +84,49 @@ resolve_qdrant_release_inputs() {
 
 argocd_live() {
     $KC -n "$NAMESPACE" get applications.argoproj.io/rosetta --ignore-not-found -o json
+}
+
+# Every input of a deploy, resolved and checked before anything is rendered or read from the cluster.
+resolve_deploy_inputs() {
+    require_qdrant_values_file
+    enforce_product_rules
+    resolve_aliases
+    require_env INTERNAL_REGISTRY NAMESPACE STORAGE_CLASS EMBED_MODEL DENSE_DIM EMBED_MODEL_REVISION EMBED_BASE_URL
+    require_embed_revision
+    check_secret_name "${GATEWAY_API_KEY_SECRET:-}" GATEWAY_API_KEY_SECRET
+    check_secret_name "${PULL_SECRET:-}" PULL_SECRET
+    check_secret_name "${GATEWAY_CA_CONFIGMAP:-}" GATEWAY_CA_CONFIGMAP
+    resolve_observability
+    resolve_network_policy
+    resolve_feedback
+    resolve_openwebui
+    resolve_splunk_gateway
+    resolve_gitlab_gateway
+    resolve_zos_read
+    refuse_unknown_zos_keys
+    refuse_unknown_keys
+    resolve_tool_research
+    require_image_sha
+    MANIFEST=$(find_manifest)
+    check_manifest_sha
+    check_checkout_sha
+    check_gap_release_stage "$MANIFEST"
+    select_qdrant_chart
+    require_kc
+    command -v helm >/dev/null 2>&1 || die "helm is required on the air-gap bastion"
+}
+
+# Helm refuses an upgrade while its latest record says "pending", which a killed deploy leaves behind for good.
+refuse_pending_helm() {
+    [ -z "${ARGOCD_PROJECT:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    _hp_found=$($KC -n "$NAMESPACE" get secret \
+        -l "owner=helm,name in (mainframe-rag,$QDRANT_RELEASE),status in (pending-install,pending-upgrade,pending-rollback)" \
+        -o 'jsonpath={range .items[*]}{.metadata.name}{" "}{end}' 2>/dev/null) ||
+        die "E_HELM_UNREADABLE: cannot read Helm's records (Secrets) in namespace $NAMESPACE. Nothing was changed."
+    _hp_found=${_hp_found% }
+    [ -z "$_hp_found" ] ||
+        die "E_HELM_PENDING: Helm's record $_hp_found says that an earlier deploy never ended, and Helm refuses the next one until that is settled. Nothing was changed. If a deploy is running elsewhere, wait for it. If it was cut off (killed, lost connection), remove that record only, then deploy again: $KC -n $NAMESPACE delete secret $_hp_found. The deploy goes on from the last complete revision, or from the start when there is none; no workload and no data are touched by this"
+    unset _hp_found
 }
 
 # Before any change: Application rosetta is absent, or ours with no sync running.
@@ -197,6 +248,21 @@ with_qdrant_overrides() {
     "$@"
 }
 
+# with_qdrant_overrides release render_qdrant_release DIR: writes DIR/qdrant-rendered.yaml, checked.
+render_qdrant_release() {
+    _rq_dir=$1
+    shift
+    helm template "$QDRANT_RELEASE" "$CHART" -n "$NAMESPACE" "$@" > "$_rq_dir/qdrant-rendered.yaml" ||
+        die "cannot render the Qdrant release for validation"
+    _key_secret=""
+    [ "$QDRANT_OPERATOR_SECRET_ENABLED" != "true" ] || _key_secret=$(qdrant_fullname)-apikey
+    python3 scripts/airgap/check_qdrant_render.py "$INTERNAL_REGISTRY/qdrant/qdrant:" "$QDRANT_RELEASE" \
+        ${_key_secret:+"$_key_secret"} < "$_rq_dir/qdrant-rendered.yaml" ||
+        die "rendered Qdrant release refused (see above)"
+    unset _key_secret
+    unset _rq_dir
+}
+
 # With QDRANT_OPERATOR_SECRET_ENABLED the chart renders no key Secret. Helm deletes an object that
 # leaves its release unless the LIVE object says keep, and Qdrant's keys would go with it: the
 # Secret must exist, be whole and say keep before any change. No value is read.
@@ -287,8 +353,9 @@ preflight_cluster_state() {
     [ "$OPENWEBUI_ENABLED" != "true" ] || require_secret_keys "$OPENWEBUI_SECRET" webui-secret-key oidc-client-secret
     require_qdrant_key_secret
     preflight_argocd
+    refuse_pending_helm
     # Adopt only first-party objects this render lists, never another release's or
-    # controller's. Nothing here locks: the operator must serialize deployments in the namespace.
+    # controller's. Nothing here locks: deploy.sh takes the namespace's lock (change_lock.sh) after it.
     if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         $KC -n "$NAMESPACE" get -f "$_pf_dir/agent-rendered.yaml" --ignore-not-found -o json > "$_pf_dir/app-existing.json"
         python3 scripts/airgap/check_app_ownership.py "$NAMESPACE" < "$_pf_dir/app-existing.json"

@@ -60,7 +60,7 @@ def test_ca_preflight_requires_configmap_and_key(tmp_path, state):
     # shape while ignoring repo ./airgap.env.
     empty_env = tmp_path / "empty.env"
     empty_env.write_text("")
-    result = subprocess.run(['sh', '-c', '. "$COMMON"; check_gateway_ca'],
+    result = subprocess.run(['sh', '-c', '. "$COMMON"; check_gateway_ca', str(COMMON)],
         capture_output=True, text=True, check=False,
         env={**os.environ, 'AIRGAP_ENV': str(empty_env), 'COMMON': str(COMMON), 'KC': str(kc),
              'NAMESPACE': 'test', 'AIRGAP_DRYRUN': '0', 'GATEWAY_CA_CONFIGMAP': 'gateway-ca'})
@@ -70,7 +70,7 @@ def test_ca_preflight_requires_configmap_and_key(tmp_path, state):
 def test_operator_ca_environment_beats_file(tmp_path):
     config = tmp_path / 'airgap.env'
     config.write_text('GATEWAY_CA_CONFIGMAP=stale\n')
-    result = subprocess.run(['sh', '-c', '. "$COMMON"; echo "$GATEWAY_CA_CONFIGMAP"'],
+    result = subprocess.run(['sh', '-c', '. "$COMMON"; echo "$GATEWAY_CA_CONFIGMAP"', str(COMMON)],
         capture_output=True, text=True, check=False,
         env={**os.environ, 'AIRGAP_ENV': str(config), 'COMMON': str(COMMON), 'GATEWAY_CA_CONFIGMAP': 'explicit'})
     assert result.returncode == 0

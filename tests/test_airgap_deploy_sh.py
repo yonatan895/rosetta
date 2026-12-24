@@ -8,6 +8,7 @@ placeholder pull-secret name must never reach a cluster.
 import contextlib
 import hashlib
 import json
+import os
 import re
 import shlex
 import shutil
@@ -47,6 +48,7 @@ from tests.helpers_airgap import (
     set_openwebui_pin,
     sha256_bytes,
     system_path,
+    write_client_stub,
     write_git_identity_stub,
     write_signed_manifest,
     write_stub,
@@ -80,6 +82,8 @@ def test_packaging_pr_gate_checks_vendored_qdrant_chart():
 
 
 STUB_BIN = """#!/bin/sh
+# Not logged: the selector of this read spells the verb that the tests look for as a change.
+case "$*" in *'status in (pending-install,'*) printf '%s' "${{HELM_PENDING:-}}"; exit 0 ;; esac
 printf '%s\\n' "$@" >> "$HELM_LOG"
 # After the release is applied, the client call that names CLIENT_HANGS answers a minute late.
 if [ -n "${{CLIENT_HANGS:-}}" ] && grep -qx upgrade "$HELM_LOG"; then
@@ -119,6 +123,7 @@ case "$*" in
     [ "${{LIVE_STS_FAIL:-}}" != 1 ] || exit 1
     # Answers only the StatefulSet's real name, like a cluster would.
     case "$*" in *"get statefulset ${{LIVE_STS_NAME:-none}} "*) [ -z "${{LIVE_STS_FILE:-}}" ] || cat "$LIVE_STS_FILE" ;; esac ;;
+  *'get job ingest '*) printf '%s' "${{INGEST_JOB:-}}" ;;
   *'get secret -l owner=helm,name='*)
     [ -z "${{HELM_RELEASE_SECRET:-}}" ] || echo "secret/sh.helm.release.v1.$HELM_RELEASE_SECRET.v1" ;;
   *'rollout status '*)
@@ -267,9 +272,7 @@ def tree(tmp_path):
     shutil.copy(REPO / "images.txt", tmp_path / "images.txt")
     helm_log = tmp_path / "helm-args.log"
     for name in ("helm", "kubectl", "oc"):
-        p = tmp_path / "bin" / name
-        p.write_text(STUB_BIN.format())
-        p.chmod(0o755)
+        write_client_stub(tmp_path / "bin" / name, STUB_BIN.format())
     install_rendering_helm(tmp_path)
     write_stub(tmp_path / "bin" / "skopeo", STUB_SKOPEO)
     return tmp_path, helm_log
@@ -2004,8 +2007,8 @@ def test_openwebui_enabled_deploy_renders_verifies_and_installs_the_pipe(tree):
     assert "docs Pipe installed" in r.stdout
 
 
-# Domain-qualified AD group names (tokenGroups claim): sh drops a backslash outside single
-# quotes when it sources airgap.env (DOMAIN\group -> DOMAINgroup), so the documented form is
+# Domain-qualified AD group names (tokenGroups claim): a shell would drop a backslash
+# outside single quotes (DOMAIN\group -> DOMAINgroup), so the documented form in airgap.env is
 # single-quoted, and Task, the mapper and Helm must keep it as is.
 QUALIFIED_ROLES = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "CORP\\docs-users,CORP\\docs-readers",
                    "OPENWEBUI_OIDC_ADMIN_ROLES": "CORP\\docs-admins"}
@@ -2063,34 +2066,14 @@ def test_openwebui_domain_qualified_roles_reach_the_pod_verbatim(tree, source):
         "OAUTH_ROLES_CLAIM": "groups", "OAUTH_GROUP_CLAIM": "groups"}
 
 
-@pytest.mark.parametrize("line", [
-    "OPENWEBUI_OIDC_ADMIN_ROLES=CORP\\docs-admins",           # unquoted: sh eats the backslash
-    'OPENWEBUI_OIDC_ADMIN_ROLES="CORP\\docs-admins"',         # double quotes: not the documented form
-    "export OPENWEBUI_OIDC_ALLOWED_ROLES=CORP\\docs-users",
-    "OPENWEBUI_OIDC_ADMIN_ROLES='CORP\\a','CORP\\b'",         # two quoted pieces
-    "X=1; OPENWEBUI_OIDC_ALLOWED_ROLES=CORP\\docs-users",
-])
-def test_openwebui_role_backslash_outside_single_quotes_refuses_before_mutation(tree, line):
+def test_a_settings_file_with_a_line_that_is_no_setting_refuses_the_deploy_before_mutation(tree):
+    """What each form is refused for: test_airgap_operator_config."""
     env_file = tree[0] / "airgap.env"
-    env_file.write_text(line + "\n")
+    env_file.write_text("OPENWEBUI_OIDC_ADMIN_ROLES=CORP\\docs-admins\n")
     r = _owui_deploy(tree, ("AIRGAP_ENV", str(env_file)))
     assert r.returncode != 0
-    assert ("has a backslash outside single quotes; sh removes it when sourcing the file "
-            "(DOMAIN\\group would become DOMAINgroup). Single-quote the whole value, for "
-            "example OPENWEBUI_OIDC_ADMIN_ROLES='DOMAIN\\docs-admins'") in r.stderr
+    assert "line 1, OPENWEBUI_OIDC_ADMIN_ROLES: has a backslash outside single quotes" in r.stderr
     assert "CORP" not in r.stderr  # the value is never printed
-    assert not _helm_log(tree)
-
-
-def test_zos_name_list_that_sourcing_changes_refuses_deploy_before_mutation(tree):
-    """The deploy path loads the env file through the same check as validate."""
-    env_file = tree[0] / "airgap.env"
-    env_file.write_text('ZOS_READ_LIBRARY_ALLOWLIST="SITE.LIB,\nTEAM.A$#B.LIB"\n')
-    r = _owui_deploy(tree, ("AIRGAP_ENV", str(env_file)))
-    assert r.returncode != 0
-    assert (f"ZOS_READ_LIBRARY_ALLOWLIST in {env_file} must be written once, on one line, as one literal "
-            "that sh keeps unchanged") in r.stderr
-    assert "TEAM" not in r.stderr
     assert not _helm_log(tree)
 
 
@@ -2416,6 +2399,25 @@ def test_release_deploy_refuses_a_bundle_its_origin_anchor_did_not_sign(tree, or
     assert "upgrade" in _helm_log(tree)
 
 
+@pytest.mark.parametrize(("line", "said"), [
+    ("0" * 40 + "\n", f"names release {'0' * 40}, but this workspace is release {IMAGE_SHA}"),
+    ("next week\n", "must hold one line, the release commit"),
+    (f"# since the last visit\n{IMAGE_SHA}\r\n", None),
+], ids=["another", "no-commit", "this"])
+def test_settings_that_name_another_release_stop_the_deploy(tree, line, said):
+    """The file "release" beside the settings file, against the verified MANIFEST."""
+    _release(tree)
+    folder = tree[0] / "settings"
+    folder.mkdir()
+    (folder / "airgap.env").write_text("NAMESPACE=ns\n")
+    (folder / "release").write_bytes(line.encode())
+    done = _run(tree, *_BOTH_ANCHORS, *_RELEASE_PATH, ("AIRGAP_ENV", str(folder / "airgap.env")))
+    assert (done.returncode == 0) is (said is None), done.stderr
+    if said:
+        assert f"FAIL: E_SETTINGS_RELEASE: {folder}/release {said}" in done.stderr
+        assert _mutations(tree) == []
+
+
 def test_release_deploy_of_a_gap_release_uses_the_gap_anchor_only(tree):
     """Refused when only the upstream anchor is set: the upstream key cannot stand in."""
     _release(tree, origin="gap", key=gap_release_key())
@@ -2526,21 +2528,6 @@ def test_a_gap_release_without_a_declared_stage_is_refused_before_any_cluster_ca
     _refused_before_any_cluster_write(tree, result, "this checkout is a gap release (origin: gap)")
     assert result.stderr.count("FAIL:") == 1
     assert _helm_log(tree) == "", "no client call before the stage is known"
-    assert _run_gap(tree).returncode == 0
-
-
-def test_a_readonly_stage_declaration_in_airgap_env_is_refused_before_any_cluster_call(tree):
-    """A readonly line cannot be ignored (its value would stay in every child's
-    environment), so it is refused with a fixed message naming the key only."""
-    _rehearsal(tree)
-    identity = release_identity(tree[0] / "dist")
-    (tree[0] / "airgap.env").write_text(_REH_ENV + f"readonly GAP_PROMOTE_IDENTITY='{identity}'\n")
-    result = _run(tree, *_BOTH_ANCHORS, *_RELEASE_PATH, ("NAMESPACE", ""), ("INTERNAL_REGISTRY", ""),
-                  ("FAKE_KUBE_CTX", REH_CTX))
-    _refused_before_any_cluster_write(tree, result, "GAP_PROMOTE_IDENTITY is read-only after loading the operator env file")
-    assert identity not in result.stdout + result.stderr
-    assert _helm_log(tree) == ""
-    (tree[0] / "airgap.env").write_text(_REH_ENV)
     assert _run_gap(tree).returncode == 0
 
 
@@ -3081,7 +3068,7 @@ def test_owned_route_removed_before_a_failing_release_stays_gone_and_the_next_ru
     existing = _route(port="http", termination="edge")
     owned_state = tree[0] / "owned-route-state.json"
     owned_state.write_text(json.dumps(existing))
-    kubectl = tree[0] / "bin/kubectl"
+    kubectl = tree[0] / "bin/kubectl.rest"
     kubectl.write_text(kubectl.read_text().replace(
         '[ "${DELETE_FAIL:-}" != 1 ] || exit 1 ;;',
         '[ "${DELETE_FAIL:-}" != 1 ] || exit 1\n'
@@ -3494,6 +3481,67 @@ def test_a_generation_built_under_other_rules_refuses_before_any_mutation(tree, 
     assert _mutations(tree) == []
     # Read-only, with the pod's serving key.
     assert all(op.split(":")[0] in ("aliases_get", "exists", "retrieve") for op in qdrant.ops), qdrant.ops
+
+
+@pytest.mark.parametrize("built", [
+    {"embed_model": "another"}, {"embed_model_revision": "rev-0"}, {"dense_dim": 128}, {"dense_dim": 64}])
+def test_a_generation_built_with_another_embedding_setting_refuses_before_any_mutation(tree, qdrant, built):
+    """The same rules, another model, revision or dimension: named by its key, before any change.
+    An equal value deploys."""
+    _bound_alias(qdrant, gen="mainframe_manuals__genA")
+    points = qdrant.collections["mainframe_manuals__genA__completions"]["points"].values()
+    next(p["payload"]["manifest"] for p in points if "manifest" in p["payload"]).update(
+        {"embed_model": "embed", "embed_model_revision": "rev-1", "dense_dim": 64, **built})
+    result = _run(tree, *_layout_env(qdrant))
+    recorded = tree[0] / "dist" / "stored-rules-changed"
+    if built == {"dense_dim": 64}:
+        assert result.returncode == 0, result.stderr
+        assert not recorded.exists()
+        return
+    key = {"embed_model": "EMBED_MODEL", "embed_model_revision": "EMBED_MODEL_REVISION", "dense_dim": "DENSE_DIM"}[
+        next(iter(built))]
+    assert result.returncode != 0
+    assert (f"FAIL: E_EMBEDDING_CHANGED: the live generation mainframe_manuals__genA was built with another value of "
+            f"{key} than airgap.env has") in result.stderr
+    # The pipeline builds first on this record, as after a rules change.
+    assert recorded.read_text() == "mainframe_manuals__genA\n"
+    assert _mutations(tree) == []
+
+
+def _lock_calls(tree):
+    log = tree[0] / "bin" / "kubectl.lock"
+    return log.read_text().split() if log.exists() else []
+
+
+@pytest.mark.parametrize(("env", "said"), [
+    ({"LOCK_HELD": "airgap:ingest|ann|other-host|7|2026-01-02T03:04:05Z"},
+     ("E_CHANGE_RUNNING: airgap:ingest holds namespace ns since 2026-01-02T03:04:05Z (by ann on other-host, process 7). "
+      "airgap:deploy changed nothing. Look on that host whether it still runs.")),
+    ({"LOCK_HELD": "airgap:deploy|ann|HERE|999999999|2026-01-02T03:04:05Z"}, "That process is gone from this host"),
+    ({"LOCK_HELD": "airgap:deploy|ann|HERE|1|2026-01-02T03:04:05Z"}, "That process exists on this host: wait for it."),
+    ({"INGEST_JOB": "0a1b-2c||"}, "E_INGEST_RUNNING: job/ingest in namespace ns has not finished"),
+    ({"HELM_PENDING": "sh.helm.release.v1.qdrant.v7 "},
+     "E_HELM_PENDING: Helm's record sh.helm.release.v1.qdrant.v7 says that an earlier deploy never ended"),
+    ({"ROSETTA_CHANGE_LOCK": "mine", "LOCK_UID": "another"}, "E_CHANGE_LOCK_LOST"),
+], ids=["held", "stale", "alive", "ingest", "helm-pending", "lost"])
+def test_another_change_in_the_namespace_stops_the_deploy_before_any_mutation(tree, env, said):
+    env = {key: value.replace("HERE", os.uname().nodename) for key, value in env.items()}
+    result = _run(tree, *env.items())
+    assert result.returncode == 1
+    assert said in result.stderr
+    if "LOCK_HELD" in env:
+        assert result.stderr.rstrip().endswith("-n ns delete configmap rosetta-change-lock")
+    assert _mutations(tree) == []
+    # Another's lock is never removed, an own one always.
+    assert _lock_calls(tree) == {"INGEST_JOB": ["take", "release"], "LOCK_HELD": ["take"]}.get(next(iter(env)), [])
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_deploy_gives_its_lock_back(tree, fails):
+    result = _run(tree, ("INGEST_JOB", "0a1b-2c||Complete=True,"), *([("ROLLOUT_FAIL", "1")] if fails else []))
+    assert (result.returncode != 0) is fails, result.stderr
+    assert "upgrade" in _helm_log(tree)
+    assert _lock_calls(tree) == ["take", "release"]
 
 
 def _kept_generation(qdrant, gen, build_id, *, served=True):
@@ -4743,7 +4791,7 @@ def test_the_operator_lanes_tool_research_airgap_env_deploys_reads_and_both_swit
 
     root, _log = tree
     # The cluster stand-in answers for tool research's Secret under the lane's name for it.
-    kubectl = root / "bin" / "kubectl"
+    kubectl = root / "bin" / "kubectl.rest"
     assert "'get secret tools-pipe '" in kubectl.read_text()
     kubectl.write_text(kubectl.read_text().replace("'get secret tools-pipe '", "'get secret rag-tools-pipe '"))
     text, site = operator_lane_tool_env(tmp_path_factory.mktemp("owui-state"), {
@@ -4970,7 +5018,7 @@ def test_a_misspelt_zos_key_refuses_the_deploy(tree, source):
 
 
 def test_an_unknown_key_in_airgap_env_stops_the_deploy_before_any_change(tree):
-    """A file with variables of its own, however it uses them, and a retired key left empty still deploys."""
+    """A file with a variable of its own and a retired key left empty still deploys."""
     env_file = tree[0] / "airgap.env"
     env_file.write_text("REQUEST_DEADLINE=canary-value\n")
     refused = _run(tree, ("AIRGAP_ENV", str(env_file)))
@@ -4978,8 +5026,8 @@ def test_an_unknown_key_in_airgap_env_stops_the_deploy_before_any_change(tree):
     assert "FAIL: E_UNKNOWN_KEY: unknown key REQUEST_DEADLINE (did you mean REQUEST_DEADLINE_S" in refused.stderr
     assert ("It is used nowhere in this file, so the setting would have no effect. Correct it or take it out."
             in refused.stderr) and "canary-value" not in refused.stdout + refused.stderr
-    env_file.write_text("UI_ENABLED=\nHELM_CACHE_HOME=/var/tmp/helm\nWAIT_MIN=60\nINGEST_TIMEOUT=$((WAIT_MIN * 60))\n"
-                        'REG_AUTH=/run/auth.json\nSKOPEO_ARGS="--retry-times 3 \\\n  --dest-authfile $REG_AUTH"\n')
+    env_file.write_text("UI_ENABLED=\nHELM_CACHE_HOME=/var/tmp/helm\nWAIT_MIN=60\n"
+                        'SKOPEO_ARGS="--retry-times 3 \\\n  --dest-authfile /run/auth.json"\n')
     passed = _run(tree, ("AIRGAP_ENV", str(env_file)))
     assert passed.returncode == 0, passed.stderr
     assert "    Notice: WAIT_MIN is no key of this release; ignored unless something else reads it." in passed.stdout
