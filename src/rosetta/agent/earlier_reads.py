@@ -29,16 +29,20 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-from rosetta.agent import gitlab_tool, live_state, splunk_tool
+from rosetta.agent import follow, gitlab_tool, live_state, splunk_tool
 from rosetta.agent.answer_tools import (
+    EARLIER_READ_AGE,
     EARLIER_READ_LINE,
+    EARLIER_READ_NO_AGE,
     EARLIER_READ_WHEN,
+    EARLIER_READS_NOW,
     LEDGER_HEADER,
     MAX_MANUALS_SEARCHES,
     MAX_SOURCE_CALLS,
     STOP_SENTENCES,
     _neutralize,
 )
+from rosetta.agent.source_result import age_text, seconds_since
 from rosetta.agent.splunk_tool import SiteOffer, SplunkOffer
 from rosetta.config import Settings
 from rosetta.logs import error_type
@@ -47,20 +51,21 @@ from rosetta.ports import ChatMessage
 log = logging.getLogger(__name__)
 
 # The most entries a planning prompt lists; TOOL_RESEARCH_EARLIER_READS_MAX can only lower it.
-# Two turns of the per-turn source-call ceiling (answer_tools.MAX_SOURCE_CALLS).
-MAX_EARLIER_READS: Final = 2 * MAX_SOURCE_CALLS
+# Two turns of the twelve reads one answer makes unless the site raises the total; a kept summary of
+# a chat holds as many. It does not follow a raised total: every planning prompt would pay for it.
+MAX_EARLIER_READS: Final = 24
 # Work bounds on the client-supplied history. Messages: the answer's own window
 # (Settings.chat_history_messages), assistant messages only. Lines: a ledger holds its header, at most
-# one line per source call and per manuals search, and one stop line; a longer one is not the
+# one line per source call, per member a follow call read and per manuals search, and one stop line; a longer one is not the
 # writer's and is dropped. Characters: the longest line the writer emits is under 1,500 (a GitLab
 # read with a long project path and a shown file path of 256 characters), so a line over
 # MAX_LINE_CHARS is dropped before any pattern reads it, and a message is read only up to
 # SCAN_CHARS, which holds the longest ledger plus the history notice before it.
-MAX_LEDGER_LINES: Final = MAX_SOURCE_CALLS + MAX_MANUALS_SEARCHES + 1
+MAX_LEDGER_LINES: Final = MAX_SOURCE_CALLS + follow.CALLS_MAX * follow.READS_MAX + MAX_MANUALS_SEARCHES + 1
 MAX_LINE_CHARS: Final = 2048
 SCAN_CHARS: Final = 1024 + MAX_LEDGER_LINES * (MAX_LINE_CHARS + 1)
 
-_SOURCE_WORDS: Final = {"zos": "z/OS", "splunk": "Splunk", "gitlab": "GitLab"}
+SOURCE_WORDS: Final = {"zos": "z/OS", "splunk": "Splunk", "gitlab": "GitLab"}
 # What a message is trimmed of before its first paragraph is read: ASCII white space only.
 _ASCII_SPACE: Final = " \t\r\n"
 # Numbers are converted only from these ASCII forms (str.isdigit also admits other scripts'
@@ -91,13 +96,15 @@ _DOCS_MANUALS_ONLY: Final = " This answer uses the manuals only."
 
 _SPLUNK_WINDOW: Final = r"the last day|the last [1-9][0-9]{0,2} days|the window from [^ ]+ to [^ ]+"
 _SPLUNK_LAG: Final = re.escape(splunk_tool.SITE_LAG_LINE).replace(re.escape("{lag}"), "(?P<lag>[1-9][0-9]{0,6})")
+_SPLUNK_LIMITS: Final = "|".join(re.escape(text) for text in sorted(splunk_tool.limits_texts(), key=len, reverse=True))
+_STEP_ENDS: Final = "|".join(re.escape(line) for line in splunk_tool.STEP_ENDS_LINES.values())
 _SPLUNK_READ: Final = re.compile(
     rf"{re.escape(splunk_tool.SPLUNK_OBSERVATION_MARKER)} (?P<target>[^:]+): searched Splunk over "
     rf"(?P<window>{_SPLUNK_WINDOW}){_WHEN}, outcome: (?P<outcome>complete|truncated)"
-    rf"(?:: not seen in the window\.(?: {re.escape(splunk_tool.GATEWAY_STEP_ENDS_LINE)})?"
+    rf"(?:: not seen in the window\.(?: (?:{_STEP_ENDS}))?"
     r"|(?P<rows> \(rows: [0-9]+(?: of [0-9]+ received)?\)\.)"
     r"(?P<cut> Only part of the result was used\.)?)"
-    rf"(?: {_SPLUNK_LAG})?(?P<counted> {re.escape(splunk_tool.SITE_COUNT_LINE)})?",
+    rf"(?: {_SPLUNK_LAG})?(?P<counted> {re.escape(splunk_tool.SITE_COUNT_LINE)})?(?: (?P<limits>{_SPLUNK_LIMITS}))?",
     re.ASCII,
 )
 _SPLUNK_FAILED: Final = re.compile(
@@ -130,9 +137,18 @@ class EarlierRead:
         """The read as the planning prompt lists it (answer_tools.EARLIER_READ_LINE)."""
         when = "" if self.acquired_at is None else EARLIER_READ_WHEN.format(acquired_at=self.acquired_at)
         return EARLIER_READ_LINE.format(
-            source=_SOURCE_WORDS[self.source], tool=self.tool, target=self.target,
+            source=SOURCE_WORDS[self.source], tool=self.tool, target=self.target,
             outcome=self.outcome, when=when,
         )
+
+
+def dated_lines(reads: Sequence[EarlierRead], now: str) -> tuple[str, ...]:
+    """The planning prompt's lines of the listed reads with the age of each, and the time now; none
+    for no read."""
+    ages = [seconds_since(read.acquired_at, now) for read in reads]
+    lines = [read.line() + (EARLIER_READ_NO_AGE if age is None else EARLIER_READ_AGE.format(age=age_text(age)))
+             for read, age in zip(reads, ages, strict=True)]
+    return (*lines, EARLIER_READS_NOW.format(now=now)) if lines else ()
 
 
 def _failed_ok(match: re.Match[str], table: Mapping[str, tuple[str, str]]) -> bool:
@@ -161,18 +177,19 @@ def _cut_matches(match: re.Match[str]) -> bool:
 
 
 def _splunk_ok(
-    target: str, window: str | None, lag: str | None, counted: bool, offers: Sequence[SplunkOffer]
+    target: str, window: str | None, lag: str | None, counted: bool, limits: str | None,
+    offers: Sequence[SplunkOffer],
 ) -> bool:
     """A target one of the request's offered templates accepts unchanged, with the window and
-    lag and counting lines its writer states for it (`window` None: a search that gave no answer states
-    neither). An SMF target re-validates as a canonical target (splunk_tool.parse_target); a
+    lag, counting and limits lines its writer states for it (`window` None: a search that gave no
+    answer states none). An SMF target re-validates as a canonical target (splunk_tool.parse_target); a
     site template's shown target names an offered site template and a window it admits."""
     if not (target.isascii() and target.isprintable()):
         return False
     parts = target.split(" ")
     offer = next((o for o in offers if o.name == parts[0]), None)
     if isinstance(offer, SiteOffer):
-        if len(parts) != 3 or not parts[1].startswith("earliest=") or not parts[2].startswith("latest="):
+        if limits is not None or len(parts) != 3 or not parts[1].startswith("earliest=") or not parts[2].startswith("latest="):
             return False
         earliest, latest = parts[1][9:], parts[2][7:]
         if not splunk_tool.window_fits(earliest, latest, offer.max_window_s):
@@ -187,7 +204,8 @@ def _splunk_ok(
         return False
     if splunk_tool.parse_target(target, offers) is None:
         return False
-    return window is None or window == splunk_tool.window_text(int(days))
+    return window is None or (window == splunk_tool.window_text(int(days))
+                              and limits == splunk_tool.limits_text(offer.name))
 
 
 def _gitlab_ok(match: re.Match[str], schemas: Mapping[str, Mapping[str, object]] | None) -> bool:
@@ -253,7 +271,7 @@ def parse_line(
     match = _SPLUNK_READ.fullmatch(line)
     if match is not None:
         if not _splunk_ok(match.group("target"), match.group("window"), match.group("lag"),
-                          match.group("counted") is not None, splunk_offers):
+                          match.group("counted") is not None, match.group("limits"), splunk_offers):
             return None
         if match.group("rows") is not None and not _cut_matches(match):
             return None
@@ -262,7 +280,7 @@ def parse_line(
     match = _SPLUNK_FAILED.fullmatch(line)
     if match is not None:
         target = match.group("target")
-        if not _splunk_ok(target, None, None, False, splunk_offers) or not _failed_ok(match, splunk_tool._OUTCOMES):
+        if not _splunk_ok(target, None, None, False, None, splunk_offers) or not _failed_ok(match, splunk_tool._OUTCOMES):
             return None
         return _shown(EarlierRead("splunk", splunk_tool.TOOL, target, match.group("outcome"), match.group("at")))
     match = _GITLAB_READ.fullmatch(line)

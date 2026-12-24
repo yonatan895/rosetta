@@ -19,9 +19,47 @@ Shared helpers; no general-purpose PodSpec framework. Protected defaults
 {{- end }}
 {{- end -}}
 
+{{/* The changed limits of limits.yaml that a pod reads (src/rosetta/limits.py), written the same way
+     from limits.<pod>.<VARIABLE>. A limit is in the env of each pod that reads it and of no other,
+     so changing one restarts exactly those. */}}
+{{- define "rosetta.limitsEnv" -}}
+{{- range $name, $value := (dig .pod (dict) (.ctx.Values.limits | default (dict))) }}
+- name: {{ $name }}
+  value: {{ include "rosetta.tunableValue" $value }}
+{{- end }}
+{{- end -}}
+
+{{- /* The progressDeadlineSeconds of a Deployment, or nothing: the chart's own (`own`, 0 where the
+     Kubernetes default of 600 holds), and with deploy.rollout_wait_s of limits.yaml at least ten times
+     that wait. kubectl ends a wait as soon as this time is over, and the deploy waits for one
+     workload after the other, so the last one may have stood still through all the waits before. */ -}}
+{{- define "rosetta.progressDeadline" -}}
+{{- $wait := mul 10 (int64 (dig "deployments" "ROLLOUT_WAIT_S" 0 (.ctx.Values.limits | default dict))) -}}
+{{- if or .own (gt $wait 600) -}}
+{{- max $wait .own -}}
+{{- end -}}
+{{- end -}}
+
 {{- /* A tunable's value as env text (a whole float64 without its ".0"). */ -}}
 {{- define "rosetta.tunableValue" -}}
 {{- if and (kindIs "float64" .) (eq (floor .) .) }}{{ int64 . | toString | quote }}{{ else }}{{ . | toString | quote }}{{ end -}}
+{{- end -}}
+
+{{- /* Seconds the longest turn may take: the larger of requestDeadlineSeconds and a tool-research
+     turn's own deadline; with the request deadline off, route.timeoutSeconds, after which nobody is
+     connected. */ -}}
+{{- define "rosetta.longestTurnSeconds" -}}
+{{- $turn := float64 (.Values.requestDeadlineSeconds | default 0) -}}
+{{- if le $turn 0.0 -}}
+{{- $turn = float64 .Values.route.timeoutSeconds -}}
+{{- end -}}
+{{- int64 (ceil (maxf $turn (float64 (dig "agent" "TOOL_RESEARCH_DEADLINE_S" 0 (.Values.tunables | default dict))))) -}}
+{{- end -}}
+
+{{- /* Seconds a stopped agent pod may take to end (docs/deploy.md#agent-shutdown): its longest turn,
+     and 30 for the pause before SIGTERM and for closing. */ -}}
+{{- define "rosetta.agentGraceSeconds" -}}
+{{- add 30 (int64 (include "rosetta.longestTurnSeconds" .)) -}}
 {{- end -}}
 
 {{- define "rosetta.qdrantUrl" -}}
@@ -94,6 +132,32 @@ same way (ADR-0017 D4).
 {{- end -}}
 true
 {{- end -}}
+{{- end -}}
+
+{{/*
+What Open WebUI's users are told while the feedback store is on (ADR-0005): a JSON list of one
+banner, else an empty one. The days are the store's own: its general window, and at most 90 for live
+and failed turns (LIVE_AND_FAILED_DAYS in feedback/store.py), which it names as kept only while they
+are. The browser remembers a dismissal by id, so another window or that switch shows it again.
+*/}}
+{{- define "rosetta.conversationNotice" -}}
+{{- $banners := list -}}
+{{- if .Values.feedback.enabled -}}
+{{- $days := int .Values.feedback.retentionDays -}}
+{{- $span := ternary "1 day" (printf "%d days" $days) (eq $days 1) -}}
+{{- $id := printf "rosetta-conversations-kept-%d" $days -}}
+{{- $kept := printf ", for %s. This does not include answers that used z/OS, Splunk or GitLab, or questions that got an error." $span -}}
+{{- if eq (toString (dig "agent" "FEEDBACK_LIVE_AND_FAILED_ENABLED" false (.Values.tunables | default dict))) "true" -}}
+{{- $own := min 90 $days -}}
+{{- $id = printf "%s-%d" $id $own -}}
+{{- $kept = printf ", for %s. This includes answers that used z/OS, Splunk or GitLab, and questions that got an error." $span -}}
+{{- if gt $days $own -}}
+{{- $kept = printf ": for %s, or %d days when z/OS, Splunk or GitLab was used or an error came instead of an answer." $span $own -}}
+{{- end -}}
+{{- end -}}
+{{- $banners = list (dict "id" $id "type" "info" "content" (printf "Your questions, the answers and your ratings are saved and read by the project team to improve the assistant%s Temporary chats are not saved. Do not paste passwords." $kept) "dismissible" true "timestamp" 1798000000) -}}
+{{- end -}}
+{{- $banners | toJson -}}
 {{- end -}}
 
 {{/*
@@ -177,6 +241,14 @@ byte-identical to their blocks in files/openwebui/proxy.nginx.conf (tests pin it
 {{- if not (include "rosetta.chatImages" .) -}}
 {{- $conf = replace (include "rosetta.openwebuiChatImagesLocation" .) "" $conf -}}
 {{- end -}}
+{{- /* chat.message_max_chars of limits.yaml: 8 bytes for each character, in whole MiB. The shipped 131072
+     characters are the file's 1m. An unsaved or an edited chat sends a message two or three times in
+     one request, and a Hebrew letter is 2 bytes. The chat-images location holds the same text. */ -}}
+{{- with dig "openwebui" "RAG_CHAT_MAX_BODY_CHARS" 0 (.Values.limits | default dict) -}}
+{{- $mib := add 1 (div (sub (mul 8 (int64 .)) 1) 1048576) -}}
+{{- $conf = replace "client_max_body_size 1m;" (printf "client_max_body_size %dm;" $mib) $conf -}}
+{{- $conf = replace "client_max_body_size 55m;" (printf "client_max_body_size %dm;" (add 54 $mib)) $conf -}}
+{{- end -}}
 {{- /* The proxy's 600 s idle limits never undercut the Route's timeout (ROUTE_TIMEOUT_S):
      above 600 s both take its value, after the removals above, whose text holds them too. */ -}}
 {{- if include "rosetta.liveSourceForSome" . -}}
@@ -213,22 +285,6 @@ byte-identical to their blocks in files/openwebui/proxy.nginx.conf (tests pin it
 {{- if eq (toString .settings.CHAT_IMAGES_ENABLED) "true" -}}{{- $on = true -}}{{- end -}}
 {{- end -}}
 {{- if and .Values.openwebui.enabled $on -}}
-true
-{{- end -}}
-{{- end -}}
-
-{{/* The Open WebUI side of the research-mode switch (ADR-0013 D5): the same value sets the
-     agent's RESEARCH_MODE_ENABLED, so the docs Pipe lists its research entry only with it. */}}
-{{- define "rosetta.researchMode" -}}
-{{- if and .Values.openwebui.enabled (eq (toString ((.Values.models).reasoning).researchModeEnabled) "true") -}}
-true
-{{- end -}}
-{{- end -}}
-
-{{/* Whether a model answers in research mode: the site's switch, narrowed by the model's
-     LLM_MODES (`own`; "" narrows nothing). */}}
-{{- define "rosetta.modelResearchEntry" -}}
-{{- if and (include "rosetta.researchMode" .root) (or (not .own) (has "research" (splitList "," .own))) -}}
 true
 {{- end -}}
 {{- end -}}
@@ -723,7 +779,7 @@ entry's own key otherwise.
 {{- define "rosetta.toolResearchEnabled" -}}
 {{- $t := .Values.toolResearch | default dict -}}
 {{- $tools := $t.tools | default list -}}
-{{- $catalogue := list "dataset_read" "manuals_search" "splunk_search" "read_file" "read_job_log" "member_list" "job_status" "jes_spool_read" -}}
+{{- $catalogue := list "dataset_read" "manuals_search" "splunk_search" "read_file" "read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" -}}
 {{- range $tools -}}
 {{- if not (has (toString .) $catalogue) -}}
 {{- fail (printf "toolResearch.tools must be a subset of %s (ADR-0017 D3); tool names are not shown. Remove the name (TOOL_RESEARCH_TOOLS in airgap.env)" (join ", " $catalogue)) -}}
@@ -778,8 +834,14 @@ entry's own key otherwise.
 {{- fail "toolResearch.auditKey.key must not be empty" -}}
 {{- end -}}
 {{- end -}}
-{{- if has "splunk_search" $tools -}}
+{{- if or (has "splunk_search" $tools) (has "splunk_explore" $tools) -}}
 {{- include "rosetta.toolResearchSplunkGuards" . -}}
+{{- end -}}
+{{- if and (has "splunk_explore" $tools) (not (has "splunk_search" $tools)) -}}
+{{- fail "toolResearch.tools names splunk_explore without splunk_search: the general search is offered beside the fixed ones, whose checks it shares. Add splunk_search to TOOL_RESEARCH_TOOLS, or remove splunk_explore from it" -}}
+{{- end -}}
+{{- if and (has "splunk_explore" $tools) (not (kindIs "map" (get (fromJson (toString .Values.teamTools.splunk.config)).backend "catalogue"))) -}}
+{{- fail "toolResearch.tools names splunk_explore without a catalogue: the general search may read only what backend.catalogue of teamTools.splunk.config names. Write one (docs/team-tools.md#splunk-explore), or remove splunk_explore from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- if or (has "read_file" $tools) (has "read_job_log" $tools) -}}
 {{- include "rosetta.toolResearchGitlabGuards" . -}}
@@ -834,14 +896,15 @@ gateway's own guard requires (rosetta.toolGroups). Renders nothing.
 {{- fail "toolResearch.tools names splunk_search with nothing to search with: set a block in toolResearch.splunk.smf (TOOL_RESEARCH_SPLUNK_SMF30, TOOL_RESEARCH_SPLUNK_SMF14_15 or TOOL_RESEARCH_SPLUNK_SMF62_64 in airgap.env; the gateway's SMF templates have no default site names, ADR-0017 D3), or mark a template of your own with offer_to_agent in teamTools.splunk.config, or remove splunk_search from TOOL_RESEARCH_TOOLS" -}}
 {{- end -}}
 {{- $common := list "index" "sourcetype" "retention_days" "job" -}}
-{{- /* What smf30 may add (gateways/smf_templates.json owns the patterns): name to pattern, "" for a field name. */ -}}
-{{- $may := dict "subtype_value" "[A-Za-z0-9_.:-]{1,64}" "good_code" "0{1,8}" "job_number" "" -}}
+{{- /* What each source may add (gateways/smf_templates.json owns the patterns): name to pattern, "" for a field name. */ -}}
+{{- $may := dict "smf30" (dict "subtype_value" "[A-Za-z0-9_.:-]{1,64}" "good_code" "0{1,8}" "job_number" "") "smf14_15" (dict "system" "") "smf62_64" (dict "system" "" "opened" "" "opened_value" "[A-Za-z0-9_.:-]{1,64}") -}}
+{{- $also := dict "smf30" "subtype_value, good_code, job_number" "smf14_15" "system" "smf62_64" "system, opened, opened_value" -}}
 {{- $wanted := dict "smf30" (concat $common (list "step" "procstep" "program" "completion" "abend" "subtype")) "smf14_15" (concat $common (list "dataset" "record_type")) "smf62_64" (concat $common (list "dataset" "record_type")) -}}
 {{- $allowed := $backend.allowed_indexes | default list -}}
 {{- range $source, $block := $smf -}}
 {{- $want := index $wanted $source -}}
 {{- $key := printf "TOOL_RESEARCH_SPLUNK_%s" (upper $source) -}}
-{{- $optional := ternary $may dict (eq $source "smf30") -}}
+{{- $optional := index $may $source -}}
 {{- $named := list -}}
 {{- if kindIs "map" $block -}}
 {{- range keys $block }}{{ if not (hasKey $optional .) }}{{ $named = append $named . }}{{ end }}{{ end -}}
@@ -851,7 +914,7 @@ gateway's own guard requires (rosetta.toolGroups). Renders nothing.
 {{- if not (and (kindIs "map" $block) (hasKey $block .)) }}{{ $exact = false }}{{ end -}}
 {{- end -}}
 {{- if not $exact -}}
-{{- fail (printf "toolResearch.splunk.smf.%s must have exactly the keys %s%s (ADR-0017 D3); names and values are not shown (%s in airgap.env)" $source (join ", " $want) (ternary ", and optionally subtype_value, good_code, job_number" "" (eq $source "smf30")) $key) -}}
+{{- fail (printf "toolResearch.splunk.smf.%s must have exactly the keys %s%s (ADR-0017 D3); names and values are not shown (%s in airgap.env)" $source (join ", " $want) (printf ", and optionally %s" (index $also $source)) $key) -}}
 {{- end -}}
 {{- range $name, $value := $block -}}
 {{- $text := toString $value -}}
@@ -967,8 +1030,8 @@ true
 {{- end -}}
 {{- end -}}
 
-{{/* The Open WebUI side of the tool-research switch (ADR-0017 D10): the docs Pipe lists its
-     entry only while the agent can run the mode: the mode on and a tool listed. A listed z/OS
+{{/* The Open WebUI side of the tool-research switch (ADR-0017 D10): the docs Pipe proves its
+     calls only while the agent can run the mode: the mode on and a tool listed. A listed z/OS
      tool the bridge does not register, which would leave the agent nothing to offer (D3), is
      refused by toolResearchEnabled before this; the manuals search is the agent's own
      retrieval and needs no registration. */}}
@@ -976,15 +1039,6 @@ true
 {{- $tools := (.Values.toolResearch).tools | default list -}}
 {{- if and .Values.openwebui.enabled (include "rosetta.toolResearchEnabled" .) (not (empty $tools)) -}}
 true
-{{- end -}}
-{{- end -}}
-
-{{/* The same for one model: it may use one of the listed tools. `own` is its LLM_TOOLS (""
-     narrows nothing). */}}
-{{- define "rosetta.modelToolEntry" -}}
-{{- $own := splitList "," (.own | default "") -}}
-{{- if include "rosetta.toolResearchEntry" .root -}}
-{{- range .root.Values.toolResearch.tools -}}{{- if or (not $.own) (has . $own) -}}true{{- end -}}{{- end -}}
 {{- end -}}
 {{- end -}}
 

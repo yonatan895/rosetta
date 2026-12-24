@@ -50,6 +50,16 @@ class Embedder(Protocol):
     def sparse_query(self, queries: list[str]) -> list[SparseVector]: ...
 
 
+class DenseUnavailable(Exception):
+    """Raised by the agent's own embedder (agent/word_fallback.py) and by no other: the question has
+    no vector because the embedding endpoint is away, and the search may run on its words alone."""
+
+
+# The marker of such a search: its count in the retrieval timings (so a turn that sums them is marked
+# when any of its searches was), the response field, the log field and the recorded outcome.
+WORD_SEARCH_ONLY = "word_search_only"
+
+
 @runtime_checkable
 class Reranker(Protocol):
     """Relevance scores for candidate chunks."""

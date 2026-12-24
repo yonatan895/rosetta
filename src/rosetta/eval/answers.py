@@ -1081,6 +1081,7 @@ def _chat_answer_data(
         key: terminal[key]
         for key in ("citations", "citations_inferred", "inferred_indices",
                     "verification_state", "script", "script_review_required",
+                    "word_search_only",
                     # Read by `capture.evidence_capture` only.
                     "supplied_evidence", "evidence_omitted", "hits")
         if key in terminal
@@ -1260,6 +1261,10 @@ def _judge_response(
         or any(not isinstance(cite, str) for cite in citation_values)
     ):
         row.update(verdict="error", failures=["malformed answer response"], elapsed_ms=elapsed_ms)
+        return row
+    if data.get("word_search_only"):
+        # The embedding endpoint was away: not an answer of the configuration being measured.
+        row.update(verdict="error", failures=[WORD_SEARCH_ONLY_LABEL], elapsed_ms=elapsed_ms)
         return row
     # The scorers read the model's own [n] form, as chat rows already do.
     answer = as_written(answer_value)
@@ -1622,7 +1627,10 @@ _ERROR_CODES = frozenset({
     "tool_research_stream_only", "unsupported_image", "unsupported_reasoning_effort",
     "upstream_error",
 })
+# Approved wording (2026-12-24): an answer searched by words alone is an error row, never a judged one.
+WORD_SEARCH_ONLY_LABEL = "word search only"
 _FIXED_FAILURE_LABELS = frozenset({
+    WORD_SEARCH_ONLY_LABEL,
     "empty answer body", "explicit refusal on an answer-tier query",
     "zero validated citations", "only inferred citations …", "trap answered",
     "missing required substring", "forbidden substring present",

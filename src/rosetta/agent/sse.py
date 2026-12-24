@@ -144,6 +144,9 @@ def format_openai_chunk(
 # Progress of a chat stream: closed vocabularies, so a frame never carries a name, a
 # query, an argument or model text. ADR-0017 D6's kinds: a manuals search, planning, answering
 # and a source read; and the summary of a chat's older part after an answer (chat auto-compact).
+# None of these changes anything outside. A step that does needs a kind of its own, sent before the step
+# starts and on every entry: the docs Pipe may ask a question again whose connection broke, but never past a
+# kind that is not in its REPEATABLE_STEPS (docs/agent.md#asking-once-more).
 PROGRESS_KINDS = ("search", "planning", "answering", "read", "compacting")
 PROGRESS_STATES = ("started", "done")
 
@@ -169,12 +172,16 @@ def format_openai_done() -> str:
     return "data: [DONE]\n\n"
 
 
-def format_openai_error(code: str = SSE_ERROR_CODE, message: str = SSE_ERROR_MESSAGE) -> str:
+def format_openai_error(
+    code: str = SSE_ERROR_CODE, message: str = SSE_ERROR_MESSAGE, supplied: Sequence[SuppliedExcerpt] = ()
+) -> str:
     """OpenAI-compatible SSE error frame: strict OpenAI `error` object plus an additive
-    top-level `verification_state` hardcoded `generation_incomplete`."""
-    payload = {
+    top-level `verification_state` hardcoded `generation_incomplete` and, when the model held
+    manual excerpts, those as `supplied_evidence`."""
+    payload: dict[str, Any] = {
         "error": {"code": code, "message": message},
         "verification_state": "generation_incomplete",
+        **({"supplied_evidence": [e.model_dump() for e in supplied]} if supplied else {}),
     }
     return f"data: {json.dumps(payload, allow_nan=False)}\n\n"
 

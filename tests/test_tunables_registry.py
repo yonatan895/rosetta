@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import annotated_types
@@ -23,6 +24,7 @@ import yaml
 from pydantic import ValidationError
 from scripts.airgap import config_tool, operator_keys, tunables
 
+from rosetta import limits
 from rosetta.config import Settings
 from tests.helpers_airgap import make_bin_tree, system_path
 
@@ -146,6 +148,25 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
 COMPANIONS = {name: {"LLM_REASONING_EFFORTS": "low,medium,high,xhigh"} for name in (
     "TOOL_RESEARCH_PLAN_EFFORT", "LLM_REASONING_EFFORT_QUICK", "LLM_REASONING_EFFORT_THOROUGH")}
 COMPANIONS["CHAT_COMPACT_AT_TOKENS"] = {"LLM_MAX_MODEL_LEN": "1048576"}
+# The store the key adds to: the operator's keys, and what the chart then gives the agent.
+COMPANIONS["FEEDBACK_LIVE_AND_FAILED_ENABLED"] = {
+    "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback", "FEEDBACK_URL": "http://rag-feedback:8080",
+    "FEEDBACK_API_KEY": "synthetic"}
+# The Job of limits.yaml, which must outlive the longest wait (common.sh gives the file as this text).
+COMPANIONS["INGEST_SWAP_INDEX_WAIT_S"] = {"AIRGAP_LIMITS": json.dumps(
+    {"file": "limits.yaml", "limits": {"ingest.job_deadline_s": {"value": 604800, "line": 2}}})}
+# What the operator sets beside all the site keys at once: the window the highest threshold needs, the store
+# and the Job's deadline.
+BESIDE = {**COMPANIONS["CHAT_COMPACT_AT_TOKENS"], **COMPANIONS["INGEST_SWAP_INDEX_WAIT_S"],
+          "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback"}
+
+
+def together(pick: Callable[[tunables.Tunable], tunables.Value]) -> dict[str, tunables.Value]:
+    """Every site key at once with the value `pick` gives it, but for one pair no pod starts with:
+    the reading window gives way to the near passages
+    (test_near_passages_beside_the_reading_window_are_refused_...)."""
+    chosen = {entry.name: pick(entry) for entry in SITE_KEYS}
+    return {**chosen, "ANSWER_WINDOW_ENABLED": False} if chosen["ANSWER_NEAR_TOKENS"] else chosen
 
 
 def companion(entry: tunables.Tunable) -> dict[str, str]:
@@ -427,6 +448,54 @@ def test_a_compact_threshold_the_pod_would_refuse_stops_validate_the_mapper_and_
         Settings(_env_file=None, chat_compact_at_tokens=most + 1)
 
 
+_MODEL = {"LLM_MODEL_REASONING": "m", "LLM_BASE_URL": "http://vllm:8000/v1"}
+
+
+@pytest.mark.parametrize(("env", "outcome"), [
+    ({"LLM_MAX_MODEL_LEN": "10880"}, "refused"),  # 2560 + 8192 + 128
+    ({"LLM_MAX_MODEL_LEN": "10881"}, "leaves 1 tokens for the question"),
+    ({"LLM_MAX_MODEL_LEN": "17880"}, None),
+    ({"LLM_MAX_MODEL_LEN": "16384", "LLM_THINKING_RESERVE_TOKENS_COMPLEX": "16384"},
+     "leaves no room for a complex question"),
+    ({"LLM_MAX_MODEL_LEN": "4096", "LLM_MODEL_REASONING": ""}, None),  # no model: nothing to answer with
+])
+def test_a_window_its_reserves_fill_stops_validate_the_mapper_config_check_and_the_start(env, outcome, tmp_path):
+    """One token of room is let through with a notice: a window that answers today is never refused."""
+    from scripts.airgap.config_tool import check_config
+
+    from rosetta.agent.served_models import require_answer_window
+
+    env = {**_MODEL, **env}
+    out = tmp_path / "values.yaml"
+    model = Settings(_env_file=None, llm_model_id="m1", **{key.lower(): value for key, value in env.items()})
+    checked = run_tool("model_config.py", env=env)
+    mapped = run_tool("map_values.py", "--without-ingest-job", "--out", str(out), env=env)
+    errors = check_config({"OPENWEBUI_ENABLED": "false", **env})[0]
+    if outcome == "refused":
+        numbers = ("LLM_MAX_MODEL_LEN is 10880, and the reserves leave no room in it for a question: "
+                   "LLM_RESERVED_OUTPUT_TOKENS 2560, LLM_THINKING_RESERVE_TOKENS_SIMPLE 8192, "
+                   "LLM_THINKING_RESERVE_TOKENS_COMPLEX 8192 and a margin of 128. Set LLM_MAX_MODEL_LEN to the "
+                   "window the model is served with, or lower the reserves")
+        assert checked.stderr == mapped.stderr == f"FAIL: {numbers}\n" and not out.exists()
+        assert numbers in errors
+        with pytest.raises(RuntimeError) as refused:
+            require_answer_window([model])
+        assert str(refused.value) == f"model m1: {numbers}"
+        other = {"id": "b", "label": "B", "settings": env}
+        several = run_tool("model_config.py", env={**_MODEL, tunables.MODELS_ENV: json.dumps(
+            {"keys": sorted(env), "models": [{**other, "id": "a", "settings": _MODEL}, other]})})
+        assert several.stderr == f"FAIL: models.b: {numbers}\n"
+        disabled = run_tool("model_config.py", env={**_MODEL, tunables.MODELS_ENV: json.dumps(
+            {"keys": sorted(env), "models": [{**other, "id": "a", "settings": _MODEL}], "disabled": [other]})})
+        assert (disabled.returncode, disabled.stdout) == (
+            0, f"    WARNING: models.b is disabled and would be refused if it were enabled: {numbers}\n")
+    else:
+        assert checked.returncode == mapped.returncode == 0, checked.stderr + mapped.stderr
+        require_answer_window([model])
+        assert not [error for error in errors if "LLM_MAX_MODEL_LEN" in error]
+        assert (f"Notice: LLM_MAX_MODEL_LEN {outcome}" in checked.stdout) if outcome else "Notice" not in checked.stdout
+
+
 def test_unset_writes_no_values_and_no_environment(tmp_path):
     values, docs = render(tmp_path, {})
     assert "tunables" not in values and tunable_env(docs) == {}
@@ -446,10 +515,9 @@ def zero_led(value: tunables.Value) -> str:
     (sample, tunables.shown), (lambda entry: ends(entry)[1], zero_led),
 ], ids=["lowest", "highest", "sample", "leading zeros"])
 def test_set_values_reach_exactly_the_declared_pods_and_change_nothing_else(pick, spell, tmp_path, monkeypatch):
-    chosen = {entry.name: pick(entry) for entry in SITE_KEYS}
-    beside = COMPANIONS["CHAT_COMPACT_AT_TOKENS"]  # the window the highest threshold needs
-    values, docs = render(tmp_path, {**beside, **{name: spell(value) for name, value in chosen.items()}})
-    _, plain = render(tmp_path, beside)
+    chosen = together(pick)
+    values, docs = render(tmp_path, {**BESIDE, **{name: spell(value) for name, value in chosen.items()}})
+    _, plain = render(tmp_path, BESIDE)
     assert yaml.safe_load(values)["tunables"] == {
         pod: {entry.name: chosen[entry.name] for entry in SITE_KEYS if pod in entry.pods}
         for pod in tunables.PODS}
@@ -461,6 +529,11 @@ def test_set_values_reach_exactly_the_declared_pods_and_change_nothing_else(pick
         for pod in tunables.PODS}
     for entry in SITE_KEYS:
         assert agent_reads(monkeypatch, entry, tunables.shown(chosen[entry.name])) == chosen[entry.name]
+    # A stopped agent pod outlives its longest turn, so TOOL_RESEARCH_DEADLINE_S moves these two
+    # (test_agent_pod_outlives_its_longest_turn holds their values).
+    for doc in (*docs, *plain):
+        if doc["kind"] == "Deployment" and doc["metadata"]["name"] == "rag-agent":
+            del doc["spec"]["progressDeadlineSeconds"], doc["spec"]["template"]["spec"]["terminationGracePeriodSeconds"]
     assert without_tunables(docs) == plain
     # In name order after the pod's own entries, so a new key never moves an existing one.
     for doc in docs:
@@ -472,8 +545,8 @@ def test_set_values_reach_exactly_the_declared_pods_and_change_nothing_else(pick
 
 def test_the_generations_job_gets_no_tunable_and_a_refused_value_still_stops_it(tmp_path):
     out = tmp_path / "generations.yaml"
-    env = {entry.name: tunables.shown(sample(entry)) for entry in SITE_KEYS}
-    env |= COMPANIONS["CHAT_COMPACT_AT_TOKENS"]
+    env = {name: tunables.shown(value) for name, value in together(sample).items()}
+    env |= BESIDE
     done = run_tool("map_values.py", "--out", str(out), "--generations-arg", "list", env=env)
     assert done.returncode == 0, done.stderr
     assert "tunables" not in out.read_text(encoding="utf-8")
@@ -561,11 +634,11 @@ def test_airgap_config_lists_and_bounds_every_tunable_from_the_registry(tmp_path
     for entry in SITE_KEYS:
         default = "<unset>" if entry.unset_means else tunables.shown(entry.default)
         assert f"  {entry.name} = {default}  [default]\n" in shown
-    chosen = {entry.name: tunables.shown(sample(entry)) for entry in SITE_KEYS}
+    chosen = {name: tunables.shown(value) for name, value in together(sample).items()}
     shown = config_tool.render_show(chosen, cli_keys=set(chosen))
     for name, text in chosen.items():
         assert f"  {name} = {text}  [set (env)]\n" in shown
-    errors, _ = config_tool.check_config({**BASE, **COMPANIONS["CHAT_COMPACT_AT_TOKENS"], **chosen})
+    errors, _ = config_tool.check_config({**BASE, **BESIDE, **chosen})
     assert not [error for error in errors if any(name in error for name in NAMES)]
     # One message per refused key, the registry's own, with the looser spellings of the
     # older keys ("1" for a boolean) refused too.
@@ -660,9 +733,11 @@ def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_pat
                     "set it in the operator file (airgap.env) or the environment\n"))
     # Every stage, the ones that read no tunable included: none runs without the key.
     stages = sorted(path.name for path in AIRGAP.glob("*.sh")
-                    if "refuse_retired_keys" in path.read_text(encoding="utf-8")
-                    or "enforce_product_rules" in path.read_text(encoding="utf-8"))
-    stages.remove("common.sh")
+                    if any(call in path.read_text(encoding="utf-8")
+                           for call in ("refuse_retired_keys", "enforce_product_rules", "resolve_deploy_inputs")))
+    # Sourced files, and the automatic deploy, which stops at its missing mark before any setting is read.
+    for name in ("common.sh", "preflight.sh", "compare.sh", "auto_deploy.sh"):
+        stages.remove(name)
     assert {"validate.sh", "deploy.sh", "ingest.sh", "generations.sh", "pipeline.sh", "smoke.sh", "pack.sh",
             "load.sh"} <= set(stages)
     entry = tunables.BY_NAME["HTTP_CONNECT_RETRIES"]
@@ -671,8 +746,10 @@ def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_pat
         args = ("list",) if stage == "generations.sh" else ()
         done = _stage(tmp_path, stage, *args, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {entry.name}"})
         # The proof ends every refusal with its own fixed line naming where it stopped.
-        closing = "NOT PROVED: stopped at the inputs (before any check)\n" if stage == "prove.sh" else ""
-        assert (done.returncode, done.stdout, done.stderr) == (1, "", _not_carried(entry) + closing), stage
+        closing = {"prove.sh": "NOT PROVED: stopped at the inputs (before any check)\n",
+                   "drift.sh": "NOT COMPARED: stopped at the inputs\n"}.get(stage, "")
+        code = 2 if stage == "drift.sh" else 1
+        assert (done.returncode, done.stdout, done.stderr) == (code, "", _not_carried(entry) + closing), stage
     # The same key from the environment or the operator file is honoured.
     entry = tunables.BY_NAME["HTTP_CONNECT_RETRIES"]
     text = tunables.shown(sample(entry))
@@ -715,7 +792,8 @@ def test_the_runner_wrapper_refuses_a_tunable_given_as_a_task_variable(tmp_path)
 def test_write_regenerates_what_an_entry_owns_and_check_fails_on_drift(tmp_path):
     for relative in ("scripts/airgap/common.sh", "airgap.env.example", "charts/rosetta/values.schema.json",
                      "taskfiles/airgap.yml", "tests/fixtures/extension-surface.json",
-                     "scripts/airgap/models.schema.json", "models.yaml.example", "docs/deploy.md"):
+                     "scripts/airgap/models.schema.json", "models.yaml.example",
+                     "scripts/airgap/limits.schema.json", "limits.yaml.example", "docs/deploy.md"):
         (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / relative, tmp_path / relative)
     before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
@@ -768,7 +846,9 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
         "qdrant_url", "feedback_url", "feedback_store_path",
         "ingest_parse_tmp_dir", "bm25_cache_dir", "zowe_mcp_enabled", "zowe_mcp_base_url",
         "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "context_cache_path", "tool_research_splunk_url",
+        "tool_research_listed_libraries", "tool_research_listed_datasets", "tool_research_site_map",
         "tool_research_gitlab_url", "department_keys_path", "llm_model_id", "llm_models",
+        "llm_levels",
     ),
     ("wiring", "a secret: the chart wires a Secret reference, never a value"): (
         "qdrant_api_key", "feedback_api_key", "feedback_service_token", "zowe_mcp_auth_token",
@@ -786,16 +866,16 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
         "allow_hash_mode",
     ),
     ("pending", "operational; gets an entry in a later slice"): (
-        "qdrant_timeout_s", "answer_timeout_s", "query_max_chars", "llm_token_safety_margin",
-        "llm_tokenize_timeout_s", "chat_max_body_chars", "chat_image_types", "chat_image_read_max_tokens",
+        "answer_timeout_s", "query_max_chars", "llm_token_safety_margin",
+        "llm_tokenize_timeout_s", "chat_image_types", "chat_image_read_max_tokens",
         "chat_image_read_max_chars", "chat_image_read_timeout_s", "feedback_queue_size",
         "feedback_timeout_s", "feedback_drain_timeout_s", "feedback_purge_first_delay_s",
         "feedback_purge_interval_s", "ingest_max_pdf_bytes", "ingest_max_doc_pages",
         "ingest_max_doc_chunks", "http_max_connections", "http_max_keepalive_connections",
-        "health_qdrant_timeout_s", "health_embed_timeout_s", "health_rerank_timeout_s",
-        "health_rerank_ttl_s", "representation_cache_ttl_s", "log_level", "otel_sample_ratio",
-        "otel_export_queue_size", "otel_export_timeout_ms", "batch_size", "ingest_upsert_streams",
-        "ingest_scan_page_size", "ingest_copy_request_bytes", "zowe_mcp_max_bytes", "evidence_max_bytes",
+        "health_qdrant_timeout_s", "health_rerank_timeout_s",
+        "health_rerank_ttl_s", "representation_cache_ttl_s", "log_level",
+        "otel_export_queue_size", "otel_export_timeout_ms", "batch_size",
+        "ingest_copy_request_bytes", "evidence_max_bytes",
         "evidence_timeout_s",
         "context_llm_timeout_s",
     ),
@@ -813,6 +893,7 @@ def test_every_settings_field_is_an_operator_key_a_tunable_or_listed_with_a_clas
     fields = set(Settings.model_fields)
     keyed = {field for field in fields if field.upper() in env_names}
     declared = {entry.setting for entry in tunables.TUNABLES}
+    limited = {name.lower() for entry in limits.LIMITS for name in entry.env.values()} & fields
     listed = [field for row in UNKEYED.values() for field in row]
     assert all(klass in ("wiring", "not viable", "pending") and reason.strip() for klass, reason in UNKEYED)
     assert len(listed) == len(set(listed)), "a Settings field is listed twice"
@@ -822,4 +903,5 @@ def test_every_settings_field_is_an_operator_key_a_tunable_or_listed_with_a_clas
     assert not keyed & declared, sorted(keyed & declared)
     assert not keyed & set(listed), sorted(keyed & set(listed))
     assert not declared & set(listed), sorted(declared & set(listed))
-    assert fields == keyed | declared | set(listed), sorted(fields - keyed - declared - set(listed))
+    assert not limited & (keyed | declared | set(listed)), sorted(limited & (keyed | declared | set(listed)))
+    assert fields == keyed | declared | limited | set(listed), sorted(fields - keyed - declared - limited - set(listed))

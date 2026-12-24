@@ -70,7 +70,7 @@ Every rule in `checks.py` has a counterexample in
 | arbitrary non-root UID | `id` in the container equals the namespace UID, group 0, not the image `USER`; every container has the restricted shape |
 | zero egress | the pod's CoreDNS queries name only the IdP and the agent; real sockets from the pod reach the agent and the IdP and fail to reach 1.1.1.1, 8.8.8.8, the API server, Qdrant, the gateway and a pod in another namespace; the lane's shared boundary policy excludes the Open WebUI pod, and the suite fails if any policy but the chart's selects it for egress |
 | no vector store or uploads after use | `inspect_data.py` in the pod after answers: no vector paths or tables, no `uploads/`, no retrieval rows |
-| Rosetta models only | both users list exactly the docs Pipe's entries `mainframe_rag_docs.standard`, `.quick`, `.thorough`; IdP group claim mapped; signup and password login refused |
+| Rosetta models only | both users list exactly the docs Pipe's three answer levels `mainframe_rag_docs.quick`, `.standard`, `.thorough`, in that order; IdP group claim mapped; signup and password login refused |
 | citations | one saved turn has finished, text, and source events with documents (the Pipe's source chips) |
 | legacy chat | a chat stored with the pre-manifold model id `mainframe_rag_docs` is no longer listed, `/api/config` serves `default_models` = `mainframe_rag_docs.standard`, and a turn on that chat sent with the default answers with source chips. The browser's own switch to the default (`Chat.svelte` `loadChat`) is the pilot browser trace |
 | C1 admin edits | a live admin config edit takes effect, never reaches the `config` table and is gone after a restart |
@@ -126,7 +126,7 @@ API server) use Service names, count a name-resolution failure as blocked, and h
 control from the bridge, so on their own they do not prove the bridge's egress rule (open follow-up:
 probe by IP with a DNS control). The chart refuses reads while its docs Pipe lacks the audit
 tag. Checks: an allowlisted read (outcome `complete`, byte count equal to the
-fixture), an off-list read (`denied`, no fixture text), the next ordinary request (a cited answer
+fixture; `feedback_suppressed` exactly while the agent keeps no live turns), an off-list read (`denied`, no fixture text), the next ordinary request (a cited answer
 with no z/OS fields), the allowlisted read without the Pipe secret and with a wrong one (answered
 as with reads off: no z/OS fields, no fixture text, no audit line), the same read from a user outside
 `ZOS_TOOL_GROUPS` (the documentation answer, refused as `not_in_group`), the bridge's 401 without the bearer or with a wrong one, and both
@@ -224,13 +224,11 @@ proxy images come from the bundle through `airgap:load`. It follows the
     deploy the bridge and set both switches;
   - `paced-tools` puts the deployed bridge in mock mode (lane-only, as the
     [z/OS read phase](#zos-read-lane) does), restarts the agent once the bridge is Ready (deploy.md's
-    remedy when a replica read the bridge's tool list too early), grants the entry to the docs
-    groups, and runs the phase.
+    remedy when a replica read the bridge's tool list too early), and runs the phase.
 
   The phase first holds deploy.md's checks (`tool-research-on`: the switch on both sides, every
-  agent replica's `tool_research_catalogue` line offering both tools, the entry listed for the
-  docs user). Then four marked turns run at once, so the phase takes one answer's time: a
-  tool-research turn through Open WebUI as a user of the entry, and a tool-research, an ordinary
+  agent replica's `tool_research_catalogue` line offering both tools, and the docs user still seeing the three levels only). Then four marked turns run at once, so the phase takes one answer's time: a
+  live question through Open WebUI at Rosetta – Medium as a user of a permitted group, and a tool-research, an ordinary
   and a research-mode turn straight to the agent from the client pod (`stream_probe.py`, the
   Pipe's request and, for tool research, its two headers: the audit tag and tool research's own
   secret from the `rag-tools-pipe` mount, in the read secret's header, ADR-0017 D4). The tool-research question names the

@@ -171,14 +171,16 @@ RUNNER_RESOURCE_KEYS = tuple(
 RUNNER_TOP_KEYS = frozenset({"concurrent", "check_interval", "log_level", "log_format",
                              "shutdown_timeout", "runners"})
 RUNNER_ENTRY_KEYS = frozenset({"name", "url", "token", "executor", "limit",
-                               "request_concurrency", "output_limit", "kubernetes"})
+                               "request_concurrency", "output_limit", "environment", "kubernetes"})
 RUNNER_KUBERNETES_KEYS = frozenset({
     "namespace", "service_account", "image", "helper_image", "image_pull_secrets",
     "pull_policy", "allowed_images", "allowed_services", "privileged",
     "allow_privilege_escalation", "automount_service_account_token", "cap_drop", "pod_labels",
-    "pod_security_context",
+    "pod_security_context", "volumes", "poll_timeout",
     *RUNNER_RESOURCE_KEYS,
 })
+# Seconds the runner may wait for a job pod; GitLab Runner's own example uses the upper bound.
+RUNNER_MAX_POLL_TIMEOUT = 3600
 RUNNER_POD_SECURITY_KEYS = frozenset({"run_as_non_root"})
 RUNNER_PULL_POLICIES = frozenset({"if-not-present", "always", "never"})
 
@@ -922,11 +924,19 @@ def _toml_documents(path: Path) -> list[dict[str, Any]]:
         raise ProofError("runner-config-unreadable", path.name) from exc
 
 
+def runner_exact_values(contract: Contract) -> tuple[dict[str, Any], list[str]]:
+    """The one volumes table and the one environment list a runner configuration may set."""
+    claim = _require(_require(contract.raw.get("runner_inputs"), dict).get("claim"), dict)
+    environment = _require(contract.raw.get("runner_environment"), dict)
+    return {"pvc": [claim]}, sorted(_require(environment.get("values"), list))
+
+
 def check_runner_config(contract: Contract, params: Params, paths: list[Path],
                         findings: Findings) -> list[dict[str, Any]]:
     """ADR-0009 section 2 runner rules: every key allow-listed, every value allowed."""
     role = runner_job_role(contract)
     prefix = params.get("REGISTRY_PATH").rstrip("/") + "/"
+    volumes, environment = runner_exact_values(contract)
     rows = []
     for path in paths:
         for doc in _toml_documents(path):
@@ -947,6 +957,13 @@ def check_runner_config(contract: Contract, params: Params, paths: list[Path],
                     + [f"runners.{k}" for k in runner if k not in RUNNER_ENTRY_KEYS]
                     + [f"runners.kubernetes.{k}" for k in kube
                        if k not in RUNNER_KUBERNETES_KEYS])
+                # Both keys may only hold the contract's own value: any other is as unknown as another key.
+                if "volumes" in kube and kube["volumes"] != volumes:
+                    refused.append("runners.kubernetes.volumes")
+                ambient = runner.get("environment", environment)
+                if not isinstance(ambient, list) or sorted(map(str, ambient)) != environment:
+                    refused.append("runners.environment")
+                poll_timeout = kube.get("poll_timeout", 1)
                 security = kube.get("pod_security_context", {})
                 if isinstance(security, dict):
                     refused += [f"runners.kubernetes.pod_security_context.{k}"
@@ -963,6 +980,8 @@ def check_runner_config(contract: Contract, params: Params, paths: list[Path],
                         and "@sha256:" in kube[k] for k in ("image", "helper_image")),
                     "pull_policy": isinstance(pull_policy, list)
                     and set(pull_policy) <= RUNNER_PULL_POLICIES,
+                    "poll_timeout": type(poll_timeout) is int
+                    and 0 < poll_timeout <= RUNNER_MAX_POLL_TIMEOUT,
                     "cap_drop_all": "ALL" in (kube.get("cap_drop") or []),
                     "pod_security_context": isinstance(security, dict)
                     and security.get("run_as_non_root", True) is True,

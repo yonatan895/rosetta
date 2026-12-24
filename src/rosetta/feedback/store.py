@@ -37,6 +37,28 @@ COMMENT_MAX_CHARS = 2000
 
 Scalar = int | float | str | bool | None
 
+# Live and failed turns (ADR-0005): the agent marks such a record in its telemetry, under this
+# key and with one of these values, so neither the schema nor the export format changes and a
+# release from before the mark still opens the store. They are kept for this many days at most,
+# whatever the agent's key says now, and never longer than the general window.
+RECORD_CLASS_KEY = "record_class"
+RecordClass = Literal["live", "failed"]
+RECORD_CLASSES: tuple[str, ...] = get_args(RecordClass)
+LIVE_AND_FAILED_DAYS = 90
+# The mark as `record_answer` and `import_records` write it. A quote inside a telemetry value is
+# escaped there, so no value can be taken for it.
+_MARK_SQL = f"instr(telemetry, '\"{RECORD_CLASS_KEY}\": \"') > 0"
+
+
+def is_live_or_failed(telemetry: dict[str, Any]) -> bool:
+    """Whether the record is one of a live or a failed turn."""
+    return isinstance(telemetry.get(RECORD_CLASS_KEY), str)
+
+
+def kept_days(telemetry: dict[str, Any], retention_days: int) -> int:
+    """How many days the record is kept, of a general window of `retention_days`."""
+    return min(LIVE_AND_FAILED_DAYS, retention_days) if is_live_or_failed(telemetry) else retention_days
+
 
 def _distinct(reasons: list[str]) -> list[str]:
     if len(set(reasons)) != len(reasons):
@@ -295,7 +317,7 @@ class FeedbackStore:
         Any conflict raises ImportConflictError unless `keep_existing` (target rows
         win); a newer differing rating replaces. Returns counts only."""
         counts = {"inserted": 0, "duplicate": 0, "conflict": 0, "superseded": 0, "expired": 0}
-        cutoff = self._clock() - retention_days * 86400
+        now = self._clock()
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
@@ -310,7 +332,8 @@ class FeedbackStore:
                              a["script"], json.dumps(a["citations"]), json.dumps(a["supplied"]),
                              json.dumps(a["telemetry"], sort_keys=True)))
                         counts["inserted"] += 1
-                        counts["expired"] += a["created_at"] < cutoff
+                        counts["expired"] += (
+                            a["created_at"] < now - kept_days(a["telemetry"], retention_days) * 86400)
                     elif existing == a:
                         counts["duplicate"] += 1
                     else:
@@ -364,19 +387,22 @@ class FeedbackStore:
         return row[0], state if isinstance(state, str) else None
 
     def purge(self, *, retention_days: int) -> dict[str, int | bool]:
-        """Delete answers (cascading ratings) past retention, then truncate the WAL.
+        """Delete answers (cascading ratings) past retention, those of live and failed turns past
+        their own shorter one (`kept_days`), then truncate the WAL.
 
         Idempotent: a concurrent reader yields `wal_truncated: false` at once,
         without a busy wait that would stall writers."""
         if retention_days < 1:
             raise ValueError("retention_days must be at least 1")
-        cutoff = self._clock() - retention_days * 86400
+        now = self._clock()
+        cutoffs = (now - retention_days * 86400, now - min(LIVE_AND_FAILED_DAYS, retention_days) * 86400)
+        expired = f"created_at < ? OR (created_at < ? AND {_MARK_SQL})"
         with self._lock:
             ratings = self._db.execute(
                 "SELECT COUNT(*) FROM ratings WHERE request_id IN"
-                " (SELECT request_id FROM answers WHERE created_at < ?)", (cutoff,)
+                f" (SELECT request_id FROM answers WHERE {expired})", cutoffs
             ).fetchone()[0]
-            answers = self._db.execute("DELETE FROM answers WHERE created_at < ?", (cutoff,)).rowcount
+            answers = self._db.execute(f"DELETE FROM answers WHERE {expired}", cutoffs).rowcount
             # The WAL still holds pre-delete page images; a held read snapshot
             # makes TRUNCATE busy, so do not wait (writers share this lock).
             self._db.execute("PRAGMA busy_timeout=0")

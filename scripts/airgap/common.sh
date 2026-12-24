@@ -8,14 +8,14 @@ REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$REPO_ROOT"
 
 # Explicit (non-empty) environment beats the env file: snapshot operator keys,
-# source the file, restore. Empty counts as unset, matching ${VAR:-default}.
-OPERATOR_ENV_KEYS="AGENT_CPU_LIMIT AGENT_CPU_REQUEST AGENT_MEMORY_LIMIT AGENT_MEMORY_REQUEST AGENT_NETWORK_POLICY AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES AIRGAP_APP_REGISTRY AIRGAP_BUNDLE_DIR AIRGAP_DRYRUN AIRGAP_ENV AIRGAP_TASK_ARCHIVE AIRGAP_WORKSPACE ANSWER_CODING_MODE_ENABLED ANSWER_CURRENCY_LINE_ENABLED ANSWER_DOCUMENT_FRONT_CHUNKS ANSWER_EXCERPT_NUMBERS_ENABLED ANSWER_EXPAND_BUDGET ANSWER_EXPAND_ENABLED ANSWER_EXPAND_PER_HIT ANSWER_HIT_LIMIT ANSWER_OBSERVATION_EVIDENCE_ENABLED ANSWER_SELECT_BY_NEED_ENABLED ANSWER_SELECT_CANDIDATES ANSWER_SELECT_ENABLED ANSWER_SELECT_EXCERPT_CHARS ANSWER_SELECT_IDENTIFIERS_ENABLED ANSWER_SELECT_TIMEOUT_S ANSWER_SPL_MODE_ENABLED ANSWER_WINDOW_BUDGET ANSWER_WINDOW_ENABLED ANSWER_WINDOW_HITS ANSWER_WINDOW_PER_SIDE CALLER_MODEL_KEYS_ENABLED CHAT_COMPACT_AT_TOKENS CHAT_FOLLOWUP_ANCHOR_ENABLED CHAT_FOLLOWUP_TOPIC_ENABLED CHAT_IMAGES_ENABLED CHAT_IMAGE_MAX_BYTES CHAT_IMAGE_MAX_COUNT CHAT_IMAGE_MAX_PIXELS CHAT_MAX_PRIOR_TURN_CHARS CHAT_MAX_TURNS CHAT_STREAM_PROGRESS_ENABLED CONTEXTUAL_EMBED_ENABLED CONTEXT_LLM_BASE_URL CONTEXT_LLM_MODEL CORPUS_PVC DENSE_DIM DENSE_HNSW_EF DENSE_QUANTIZATION DENSE_QUANT_OVERSAMPLING DENSE_QUANT_RESCORE DENSE_QUERY_INSTRUCTION DEPARTMENT_KEY_GROUPS EMBED_BASE_URL EMBED_MAX_INPUT_CHARS EMBED_MODE EMBED_MODEL EMBED_MODEL_REVISION EMBED_REQUEST_MAX_CHARS EMBED_REQUEST_MAX_INPUTS EMBED_REQUEST_STREAMS EMBED_TIMEOUT_S FEEDBACK_ENABLED FEEDBACK_RETENTION_DAYS FEEDBACK_SECRET FEEDBACK_STORAGE_SIZE GATEWAY_API_KEY_SECRET GATEWAY_API_KEY_SECRET_KEY GATEWAY_BASE_URL GATEWAY_CA_CONFIGMAP GATEWAY_PROBE_MAX_TOKENS GHCR_OWNER GITLAB_GATEWAY_AUTH_MODE GITLAB_GATEWAY_CA_FILE GITLAB_GATEWAY_CONFIG_FILE GITLAB_GATEWAY_CPU_LIMIT GITLAB_GATEWAY_CPU_REQUEST GITLAB_GATEWAY_EGRESS_CIDRS GITLAB_GATEWAY_EGRESS_PORT GITLAB_GATEWAY_ENABLED GITLAB_GATEWAY_IDP_EGRESS_CIDRS GITLAB_GATEWAY_IDP_EGRESS_PORT GITLAB_GATEWAY_MEMORY_LIMIT GITLAB_GATEWAY_MEMORY_REQUEST GITLAB_GATEWAY_SECRET GITLAB_TOOL_GROUPS HTTP_CONNECT_RETRIES IDENTIFIER_LOOKUPS_BUDGET_S IDENTIFIER_LOOKUPS_CONCURRENCY IDENTIFIER_LOOKUPS_ENABLED IDENTIFIER_LOOKUPS_MAX IDENTIFIER_LOOKUPS_PACKED_EXCERPTS IMAGE_SHA INGEST_AUTHORIZE_FROM_CATALOG INGEST_CARRY_BATCH INGEST_COPY_PASSTHROUGH INGEST_COPY_SERVER_SIDE INGEST_COPY_STREAMS INGEST_CPU_LIMIT INGEST_CPU_REQUEST INGEST_DEFER_OPTIMIZERS INGEST_DENSE_REUSE INGEST_DIRECT_WRITES INGEST_EXTRA_PATCH INGEST_FINISH_INTERRUPTED_COPY INGEST_HOLD_BEFORE_SWITCH INGEST_MAX_TEXT_BYTES INGEST_MAX_TEXT_LINE_CHARS INGEST_MEMORY_LIMIT INGEST_MEMORY_REQUEST INGEST_REINGEST INGEST_RETIRE_DOCS INGEST_SEAL_READERS INGEST_SEAL_SCHEMA INGEST_SWAP_INDEX_WAIT_S INGEST_TEXT_MD_ENABLED INGEST_TEXT_PHRASE_INDEX_ENABLED INGEST_TEXT_TXT_ENABLED INGEST_TIMEOUT INGEST_UNCOMPRESSED_READS INGEST_WORKERS INGEST_WORK_SIZE INSECURE_REGISTRY INTERNAL_REGISTRY KC LLM_ANSWER_OUTPUT_CEILING LLM_BASE_URL LLM_EFFORT_TRANSPORT LLM_EXTRA_BODY LLM_IMAGE_TOKEN_RESERVE LLM_LARGE_PROMPT_BUDGET_ENABLED LLM_LENGTH_RETRY_ENABLED LLM_MAX_CONCURRENT LLM_MAX_MODEL_LEN LLM_MODELS_FILE LLM_MODEL_REASONING LLM_MODES LLM_REASONING_EFFORTS LLM_REASONING_EFFORT_COMPLEX LLM_REASONING_EFFORT_QUICK LLM_REASONING_EFFORT_SIMPLE LLM_REASONING_EFFORT_THOROUGH LLM_RESERVED_OUTPUT_TOKENS LLM_STREAM LLM_TEMPERATURE LLM_THINKING_RESERVE_TOKENS_COMPLEX LLM_THINKING_RESERVE_TOKENS_SIMPLE LLM_TOKEN_COUNT_SOURCE LLM_TOOLS METRICS_ENABLED NAMESPACE NAME_SWEEP_ENABLED NAME_SWEEP_MAX_CHUNKS NAME_SWEEP_TIMEOUT_S OPENOBSERVE_RETENTION_DAYS OPENOBSERVE_RUN_AS_ID OPENWEBUI_ENABLED OPENWEBUI_HOST OPENWEBUI_IDP_CA_FILE OPENWEBUI_IDP_EGRESS_CIDRS OPENWEBUI_IDP_EGRESS_PORT OPENWEBUI_OIDC_ADMIN_ROLES OPENWEBUI_OIDC_ALLOWED_ROLES OPENWEBUI_OIDC_CLIENT_ID OPENWEBUI_OIDC_EMAIL_CLAIM OPENWEBUI_OIDC_GROUP_CLAIM OPENWEBUI_OIDC_PROVIDER_URL OPENWEBUI_OIDC_ROLES_CLAIM OPENWEBUI_OIDC_SCOPES OPENWEBUI_OIDC_USERNAME_CLAIM OPENWEBUI_RATINGS_ENABLED OPENWEBUI_RETENTION_DAYS OPENWEBUI_SECRET OPENWEBUI_STORAGE_SIZE OTEL_DEPLOYMENT_ENVIRONMENT OTEL_EXPORTER_OTLP_ENDPOINT OTEL_SERVICE_NAME PROMPT_ORDER PULL_SECRET QDRANT_CPU_LIMIT QDRANT_CPU_REQUEST QDRANT_DATA_SIZE QDRANT_EXTRA_VALUES QDRANT_IMAGE QDRANT_INGEST_TIMEOUT_S QDRANT_MEMORY_LIMIT QDRANT_MEMORY_REQUEST QDRANT_PEER_URLS QDRANT_RELEASE QDRANT_REPLICATION_FACTOR QDRANT_SHARD_NUMBER QDRANT_SNAPSHOT_SIZE QDRANT_WRITE_CONSISTENCY_FACTOR QUERY QUERY_HEBREW_MARKERS_ENABLED QUERY_HEBREW_PREFIXES QUERY_HEBREW_PREFIX_VARIANTS_ENABLED QUERY_HEBREW_TRAP_SCREEN_ENABLED READ_WHOLE_BUDGET_S READ_WHOLE_COMPANIONS READ_WHOLE_ENABLED READ_WHOLE_LIBRARIES READ_WHOLE_MAX_CHUNKS READ_WHOLE_MAX_DOCUMENTS READ_WHOLE_PAGE_SIZE READ_WHOLE_TOKEN_BUDGET REQUEST_BODY_BUDGET_BYTES REQUEST_DEADLINE_S REQUEST_MAX_BODY_BYTES REQUEST_MAX_CONCURRENT REQUEST_QUEUE_MAX REQUEST_QUEUE_WAIT_S RERANK_BASE_URL RERANK_BATCH_SIZE RERANK_CANDIDATES RERANK_ENABLED RERANK_ENDPOINT_ORDER RERANK_FUSION_ALPHA RERANK_IDENTIFIERS_ENABLED RERANK_MODEL RERANK_TIMEOUT_S RESEARCH_MAX_PACKED_EXCERPTS RESEARCH_MAX_ROUNDS RESEARCH_MAX_SEARCHES RESEARCH_MODE_ENABLED RESEARCH_PLAN_EXCERPT_CHARS RESEARCH_PLAN_MAX_EXCERPTS RESEARCH_PLAN_MAX_TOKENS RESEARCH_SELECT_ENABLED RESEARCH_STAGE_BUDGET_S RETRIEVE_HEADING_ENTRIES_ENABLED RETRIEVE_IDENTIFIER_FILL_ENABLED RETRIEVE_MAX_CHUNKS_PER_DOC RETRIEVE_MAX_CHUNKS_PER_PAGE RETRIEVE_NAME_PHRASE_ENABLED RETRIEVE_NAME_PHRASE_TIMEOUT_MS RETRIEVE_PREFETCH_LIMIT RETRIEVE_SPLIT_MERGE ROUTE_TIMEOUT_S RRF_K RRF_SPARSE_BOOST_SYNTAX RRF_SPARSE_BOOST_TABLE RRF_WEIGHT_DENSE_IDENTIFIER RRF_WEIGHT_DENSE_NL RRF_WEIGHT_SPARSE_IDENTIFIER RRF_WEIGHT_SPARSE_NL SERVICEMONITOR_ENABLED SITE_EVAL_ARMS SITE_EVAL_CONCURRENCY SITE_EVAL_ENABLED SITE_EVAL_MAX_CALLS SITE_EVAL_PAUSE_S SITE_EVAL_ROWS SITE_EVAL_START SITE_EVAL_STOP_AFTER_FAILURES SITE_EVAL_WINDOW_MINUTES SKOPEO_ARGS SNAPSHOT_STORAGE_CLASS SNEAKERNET_GAP_TRUSTED_PUB SNEAKERNET_KEY_TRUSTED SNEAKERNET_SIGNING_KEY SNEAKERNET_TRUSTED_PUB SPLUNK_EGRESS_CIDRS SPLUNK_EGRESS_PORT SPLUNK_GATEWAY_AUTH_MODE SPLUNK_GATEWAY_CA_FILE SPLUNK_GATEWAY_CONFIG_FILE SPLUNK_GATEWAY_CPU_LIMIT SPLUNK_GATEWAY_CPU_REQUEST SPLUNK_GATEWAY_ENABLED SPLUNK_GATEWAY_IDP_EGRESS_CIDRS SPLUNK_GATEWAY_IDP_EGRESS_PORT SPLUNK_GATEWAY_MEMORY_LIMIT SPLUNK_GATEWAY_MEMORY_REQUEST SPLUNK_GATEWAY_SECRET SPLUNK_TOOL_GROUPS STATE_OF_PLAY_ENABLED STATE_OF_PLAY_MAX_TOKENS STATE_OF_PLAY_ZOS_STRIP_ENABLED STORAGE_CLASS TEAM_MODEL_EGRESS_CIDRS TEAM_MODEL_EGRESS_PORT TOOL_RESEARCH_ANSWER_RESERVE_S TOOL_RESEARCH_AUDIT_SECRET TOOL_RESEARCH_AUDIT_SECRET_KEY TOOL_RESEARCH_DEADLINE_S TOOL_RESEARCH_EARLIER_READS_ENABLED TOOL_RESEARCH_EARLIER_READS_MAX TOOL_RESEARCH_ENABLED TOOL_RESEARCH_GITLAB_IN_FLIGHT TOOL_RESEARCH_GITLAB_SECRET TOOL_RESEARCH_GITLAB_TIMEOUT_S TOOL_RESEARCH_LISTING_ROWS TOOL_RESEARCH_MAX_GITLAB_CALLS TOOL_RESEARCH_MAX_SEARCHES TOOL_RESEARCH_MAX_SPLUNK_CALLS TOOL_RESEARCH_MAX_STEPS TOOL_RESEARCH_MAX_ZOS_CALLS TOOL_RESEARCH_PIPE_SECRET TOOL_RESEARCH_PLAN_EFFORT TOOL_RESEARCH_PLAN_MAX_TOKENS TOOL_RESEARCH_READS_PER_STEP TOOL_RESEARCH_REPLAN_ENABLED TOOL_RESEARCH_SEARCHES_IN_FLIGHT TOOL_RESEARCH_SPLUNK_IN_FLIGHT TOOL_RESEARCH_SPLUNK_PACED_CHECK TOOL_RESEARCH_SPLUNK_SECRET TOOL_RESEARCH_SPLUNK_SMF14_15 TOOL_RESEARCH_SPLUNK_SMF30 TOOL_RESEARCH_SPLUNK_SMF62_64 TOOL_RESEARCH_SPLUNK_TIMEOUT_S TOOL_RESEARCH_STAGE_BUDGET_S TOOL_RESEARCH_TOOLS TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED TOOL_RESEARCH_ZOS_IN_FLIGHT TRACE_QUERY_PASSWORD TRACE_QUERY_URL TRACE_QUERY_USER TRACE_TIMEOUT ZOS_BRIDGE_CPU_LIMIT ZOS_BRIDGE_CPU_REQUEST ZOS_BRIDGE_MEMORY_LIMIT ZOS_BRIDGE_MEMORY_REQUEST ZOS_BRIDGE_NODES ZOS_BRIDGE_TOKEN_SECRET ZOS_FTP_CA_FILE ZOS_FTP_DATASET_FORM ZOS_FTP_ENCODING ZOS_FTP_HOST ZOS_FTP_HOST_IP ZOS_FTP_MAX_SESSIONS ZOS_FTP_MEMBER_FORM ZOS_FTP_PASSIVE_PORTS ZOS_FTP_PLAIN_ACCEPTED ZOS_FTP_PORT ZOS_FTP_TRANSPORT_MODE ZOS_READ_AUDIT_SECRET ZOS_READ_AUDIT_SECRET_KEY ZOS_READ_DATASET_ALLOWLIST ZOS_READ_DATASET_ATTRIBUTES ZOS_READ_DRY_RUN ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS ZOS_READ_JES_JOBNAME_PREFIXES ZOS_READ_JES_OWNER_PREFIXES ZOS_READ_LIBRARY_ALLOWLIST ZOS_READ_PIPE_SECRET ZOS_READ_SECRET ZOS_TOOL_GROUPS ZOWE_MCP_TIMEOUT_S"
+# read the file, restore. Empty counts as unset, matching ${VAR:-default}.
+OPERATOR_ENV_KEYS="AGENT_CPU_LIMIT AGENT_CPU_REQUEST AGENT_MEMORY_LIMIT AGENT_MEMORY_REQUEST AGENT_NETWORK_POLICY AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES AIRGAP_APP_REGISTRY AIRGAP_BUNDLE_DIR AIRGAP_DRYRUN AIRGAP_ENV AIRGAP_TASK_ARCHIVE AIRGAP_WORKSPACE ANSWER_CODING_MODE_ENABLED ANSWER_CURRENCY_LINE_ENABLED ANSWER_DOCUMENT_FRONT_CHUNKS ANSWER_EXCERPT_NUMBERS_ENABLED ANSWER_EXPAND_BUDGET ANSWER_EXPAND_ENABLED ANSWER_EXPAND_PER_HIT ANSWER_HIT_LIMIT ANSWER_NEAR_TOKENS ANSWER_OBSERVATION_EVIDENCE_ENABLED ANSWER_SCRIPT_CHECK_ENABLED ANSWER_SELECT_BY_NEED_ENABLED ANSWER_SELECT_CANDIDATES ANSWER_SELECT_ENABLED ANSWER_SELECT_EXCERPT_CHARS ANSWER_SELECT_IDENTIFIERS_ENABLED ANSWER_SELECT_TIMEOUT_S ANSWER_SPL_MODE_ENABLED ANSWER_WINDOW_BUDGET ANSWER_WINDOW_ENABLED ANSWER_WINDOW_HITS ANSWER_WINDOW_PER_SIDE ARGOCD_PROJECT CALLER_MODEL_KEYS_ENABLED CHAT_COMPACT_AT_TOKENS CHAT_FOLLOWUP_ANCHOR_ENABLED CHAT_FOLLOWUP_TOPIC_ENABLED CHAT_IMAGES_ENABLED CHAT_IMAGE_MAX_BYTES CHAT_IMAGE_MAX_COUNT CHAT_IMAGE_MAX_PIXELS CHAT_MAX_PRIOR_TURN_CHARS CHAT_MAX_TURNS CHAT_STREAM_PROGRESS_ENABLED CONTEXTUAL_EMBED_ENABLED CONTEXT_LLM_BASE_URL CONTEXT_LLM_MODEL CORPUS_PVC DENSE_DIM DENSE_HNSW_EF DENSE_QUANTIZATION DENSE_QUANT_OVERSAMPLING DENSE_QUANT_RESCORE DENSE_QUERY_INSTRUCTION DEPARTMENT_KEY_GROUPS EMBED_BASE_URL EMBED_MAX_INPUT_CHARS EMBED_MODE EMBED_MODEL EMBED_MODEL_REVISION EMBED_REQUEST_MAX_CHARS EMBED_REQUEST_MAX_INPUTS EMBED_REQUEST_STREAMS EMBED_TIMEOUT_S FEEDBACK_ENABLED FEEDBACK_LIVE_AND_FAILED_ENABLED FEEDBACK_RETENTION_DAYS FEEDBACK_SECRET FEEDBACK_STORAGE_SIZE GATEWAY_API_KEY_SECRET GATEWAY_API_KEY_SECRET_KEY GATEWAY_BASE_URL GATEWAY_CA_CONFIGMAP GATEWAY_PROBE_MAX_TOKENS GHCR_OWNER GITLAB_GATEWAY_AUTH_MODE GITLAB_GATEWAY_CA_FILE GITLAB_GATEWAY_CONFIG_FILE GITLAB_GATEWAY_CPU_LIMIT GITLAB_GATEWAY_CPU_REQUEST GITLAB_GATEWAY_EGRESS_CIDRS GITLAB_GATEWAY_EGRESS_PORT GITLAB_GATEWAY_ENABLED GITLAB_GATEWAY_IDP_EGRESS_CIDRS GITLAB_GATEWAY_IDP_EGRESS_PORT GITLAB_GATEWAY_MEMORY_LIMIT GITLAB_GATEWAY_MEMORY_REQUEST GITLAB_GATEWAY_SECRET GITLAB_TOOL_GROUPS HTTP_CONNECT_RETRIES IDENTIFIER_LOOKUPS_BUDGET_S IDENTIFIER_LOOKUPS_CONCURRENCY IDENTIFIER_LOOKUPS_ENABLED IDENTIFIER_LOOKUPS_MAX IDENTIFIER_LOOKUPS_PACKED_EXCERPTS IMAGE_SHA INGEST_AUTHORIZE_FROM_CATALOG INGEST_CARRY_BATCH INGEST_COPY_PASSTHROUGH INGEST_COPY_SERVER_SIDE INGEST_COPY_STREAMS INGEST_CPU_LIMIT INGEST_CPU_REQUEST INGEST_DEFER_OPTIMIZERS INGEST_DENSE_REUSE INGEST_DIRECT_WRITES INGEST_EXTRA_PATCH INGEST_FINISH_INTERRUPTED_COPY INGEST_HOLD_BEFORE_SWITCH INGEST_MAX_TEXT_BYTES INGEST_MAX_TEXT_LINE_CHARS INGEST_MEMORY_LIMIT INGEST_MEMORY_REQUEST INGEST_REINGEST INGEST_RETIRE_DOCS INGEST_SEAL_READERS INGEST_SEAL_SCHEMA INGEST_SWAP_INDEX_WAIT_S INGEST_TEXT_MD_ENABLED INGEST_TEXT_PHRASE_INDEX_ENABLED INGEST_TEXT_TXT_ENABLED INGEST_TIMEOUT INGEST_UNCOMPRESSED_READS INGEST_WORKERS INGEST_WORK_SIZE INSECURE_REGISTRY INTERNAL_REGISTRY INVESTIGATION_READS KC LIMITS_FILE LLM_ANSWER_OUTPUT_CEILING LLM_BASE_URL LLM_EFFORT_TRANSPORT LLM_EXTRA_BODY LLM_IMAGE_TOKEN_RESERVE LLM_LARGE_PROMPT_BUDGET_ENABLED LLM_LENGTH_RETRY_ENABLED LLM_MAX_CONCURRENT LLM_MAX_MODEL_LEN LLM_MODELS_FILE LLM_MODEL_REASONING LLM_MODES LLM_REASONING_EFFORTS LLM_REASONING_EFFORT_COMPLEX LLM_REASONING_EFFORT_QUICK LLM_REASONING_EFFORT_SIMPLE LLM_REASONING_EFFORT_THOROUGH LLM_RESERVED_OUTPUT_TOKENS LLM_STREAM LLM_TEMPERATURE LLM_THINKING_RESERVE_TOKENS_COMPLEX LLM_THINKING_RESERVE_TOKENS_SIMPLE LLM_TOKEN_COUNT_SOURCE LLM_TOOLS METRICS_ENABLED NAMESPACE NAME_SWEEP_ENABLED NAME_SWEEP_MAX_CHUNKS NAME_SWEEP_TIMEOUT_S OPENOBSERVE_RETENTION_DAYS OPENOBSERVE_RUN_AS_ID OPENWEBUI_ENABLED OPENWEBUI_HOST OPENWEBUI_IDP_CA_FILE OPENWEBUI_IDP_EGRESS_CIDRS OPENWEBUI_IDP_EGRESS_PORT OPENWEBUI_OIDC_ADMIN_ROLES OPENWEBUI_OIDC_ALLOWED_ROLES OPENWEBUI_OIDC_CLIENT_ID OPENWEBUI_OIDC_EMAIL_CLAIM OPENWEBUI_OIDC_GROUP_CLAIM OPENWEBUI_OIDC_PROVIDER_URL OPENWEBUI_OIDC_ROLES_CLAIM OPENWEBUI_OIDC_SCOPES OPENWEBUI_OIDC_USERNAME_CLAIM OPENWEBUI_RATINGS_ENABLED OPENWEBUI_RETENTION_DAYS OPENWEBUI_SECRET OPENWEBUI_STORAGE_SIZE OTEL_DEPLOYMENT_ENVIRONMENT OTEL_EXPORTER_OTLP_ENDPOINT OTEL_SERVICE_NAME PROMPT_ORDER PULL_SECRET QDRANT_CPU_LIMIT QDRANT_CPU_REQUEST QDRANT_DATA_SIZE QDRANT_EXTRA_VALUES QDRANT_IMAGE QDRANT_INGEST_TIMEOUT_S QDRANT_MEMORY_LIMIT QDRANT_MEMORY_REQUEST QDRANT_OPERATOR_SECRET_ENABLED QDRANT_PEER_URLS QDRANT_RELEASE QDRANT_REPLICATION_FACTOR QDRANT_SHARD_NUMBER QDRANT_SNAPSHOT_SIZE QDRANT_WRITE_CONSISTENCY_FACTOR QUERY QUERY_HEBREW_MARKERS_ENABLED QUERY_HEBREW_PREFIXES QUERY_HEBREW_PREFIX_VARIANTS_ENABLED QUERY_HEBREW_TRAP_SCREEN_ENABLED READ_WHOLE_BUDGET_S READ_WHOLE_COMPANIONS READ_WHOLE_ENABLED READ_WHOLE_LIBRARIES READ_WHOLE_MAX_CHUNKS READ_WHOLE_MAX_DOCUMENTS READ_WHOLE_PAGE_SIZE READ_WHOLE_TOKEN_BUDGET REQUEST_BODY_BUDGET_BYTES REQUEST_DEADLINE_S REQUEST_MAX_BODY_BYTES REQUEST_MAX_CONCURRENT REQUEST_QUEUE_MAX REQUEST_QUEUE_WAIT_S RERANK_BASE_URL RERANK_BATCH_SIZE RERANK_CANDIDATES RERANK_ENABLED RERANK_ENDPOINT_ORDER RERANK_FUSION_ALPHA RERANK_IDENTIFIERS_ENABLED RERANK_MODEL RERANK_TIMEOUT_S RESEARCH_MAX_PACKED_EXCERPTS RESEARCH_MAX_ROUNDS RESEARCH_MAX_SEARCHES RESEARCH_MODE_ENABLED RESEARCH_PLAN_EXCERPT_CHARS RESEARCH_PLAN_MAX_EXCERPTS RESEARCH_PLAN_MAX_TOKENS RESEARCH_SELECT_ENABLED RESEARCH_STAGE_BUDGET_S RETRIEVE_HEADING_ENTRIES_ENABLED RETRIEVE_IDENTIFIER_FILL_ENABLED RETRIEVE_MAX_CHUNKS_PER_DOC RETRIEVE_MAX_CHUNKS_PER_PAGE RETRIEVE_NAME_PHRASE_ENABLED RETRIEVE_NAME_PHRASE_TIMEOUT_MS RETRIEVE_PREFETCH_LIMIT RETRIEVE_SPLIT_MERGE ROUTE_TIMEOUT_S RRF_K RRF_SPARSE_BOOST_SYNTAX RRF_SPARSE_BOOST_TABLE RRF_WEIGHT_DENSE_IDENTIFIER RRF_WEIGHT_DENSE_NL RRF_WEIGHT_SPARSE_IDENTIFIER RRF_WEIGHT_SPARSE_NL SERVICEMONITOR_ENABLED SITE_EVAL_ARMS SITE_EVAL_CONCURRENCY SITE_EVAL_ENABLED SITE_EVAL_MAX_CALLS SITE_EVAL_PAUSE_S SITE_EVAL_ROWS SITE_EVAL_START SITE_EVAL_STOP_AFTER_FAILURES SITE_EVAL_WINDOW_MINUTES SITE_MAP_FILE SKOPEO_ARGS SNAPSHOT_STORAGE_CLASS SNEAKERNET_GAP_TRUSTED_PUB SNEAKERNET_KEY_TRUSTED SNEAKERNET_SIGNING_KEY SNEAKERNET_TRUSTED_PUB SPLUNK_EGRESS_CIDRS SPLUNK_EGRESS_PORT SPLUNK_GATEWAY_AUTH_MODE SPLUNK_GATEWAY_CA_FILE SPLUNK_GATEWAY_CONFIG_FILE SPLUNK_GATEWAY_CPU_LIMIT SPLUNK_GATEWAY_CPU_REQUEST SPLUNK_GATEWAY_ENABLED SPLUNK_GATEWAY_IDP_EGRESS_CIDRS SPLUNK_GATEWAY_IDP_EGRESS_PORT SPLUNK_GATEWAY_MEMORY_LIMIT SPLUNK_GATEWAY_MEMORY_REQUEST SPLUNK_GATEWAY_SECRET SPLUNK_TOOL_GROUPS STATE_OF_PLAY_ENABLED STATE_OF_PLAY_MAX_TOKENS STATE_OF_PLAY_ZOS_STRIP_ENABLED STORAGE_CLASS TEAM_MODEL_EGRESS_CIDRS TEAM_MODEL_EGRESS_PORT TOOL_RESEARCH_ANSWER_RESERVE_S TOOL_RESEARCH_AUDIT_SECRET TOOL_RESEARCH_AUDIT_SECRET_KEY TOOL_RESEARCH_DEADLINE_S TOOL_RESEARCH_EARLIER_READS_ENABLED TOOL_RESEARCH_EARLIER_READS_MAX TOOL_RESEARCH_ENABLED TOOL_RESEARCH_FOLLOW_ENABLED TOOL_RESEARCH_GITLAB_IN_FLIGHT TOOL_RESEARCH_GITLAB_SECRET TOOL_RESEARCH_GITLAB_TIMEOUT_S TOOL_RESEARCH_GUIDANCE_ENABLED TOOL_RESEARCH_LISTING_ROWS TOOL_RESEARCH_MAX_GITLAB_CALLS TOOL_RESEARCH_MAX_SEARCHES TOOL_RESEARCH_MAX_SOURCE_CALLS TOOL_RESEARCH_MAX_SPLUNK_CALLS TOOL_RESEARCH_MAX_STEPS TOOL_RESEARCH_MAX_ZOS_CALLS TOOL_RESEARCH_NOTES_ENABLED TOOL_RESEARCH_PIPE_SECRET TOOL_RESEARCH_PLAN_EFFORT TOOL_RESEARCH_PLAN_MAX_TOKENS TOOL_RESEARCH_READS_PER_STEP TOOL_RESEARCH_REPLAN_ENABLED TOOL_RESEARCH_SEARCHES_IN_FLIGHT TOOL_RESEARCH_SPLUNK_IN_FLIGHT TOOL_RESEARCH_SPLUNK_PACED_CHECK TOOL_RESEARCH_SPLUNK_SECRET TOOL_RESEARCH_SPLUNK_SMF14_15 TOOL_RESEARCH_SPLUNK_SMF30 TOOL_RESEARCH_SPLUNK_SMF62_64 TOOL_RESEARCH_SPLUNK_TIMEOUT_S TOOL_RESEARCH_STAGE_BUDGET_S TOOL_RESEARCH_TOOLS TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED TOOL_RESEARCH_ZOS_IN_FLIGHT TRACE_QUERY_PASSWORD TRACE_QUERY_URL TRACE_QUERY_USER TRACE_TIMEOUT WORD_SEARCH_FALLBACK_ENABLED ZOS_BRIDGE_CPU_LIMIT ZOS_BRIDGE_CPU_REQUEST ZOS_BRIDGE_MEMORY_LIMIT ZOS_BRIDGE_MEMORY_REQUEST ZOS_BRIDGE_NODES ZOS_BRIDGE_TOKEN_SECRET ZOS_FTP_CA_FILE ZOS_FTP_DATASET_FORM ZOS_FTP_ENCODING ZOS_FTP_HOST ZOS_FTP_HOST_IP ZOS_FTP_MAX_SESSIONS ZOS_FTP_MEMBER_FORM ZOS_FTP_PASSIVE_PORTS ZOS_FTP_PLAIN_ACCEPTED ZOS_FTP_PORT ZOS_FTP_TRANSPORT_MODE ZOS_READ_AUDIT_SECRET ZOS_READ_AUDIT_SECRET_KEY ZOS_READ_DATASET_ALLOWLIST ZOS_READ_DATASET_ATTRIBUTES ZOS_READ_DRY_RUN ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS ZOS_READ_JES_JOBNAME_PREFIXES ZOS_READ_JES_OWNER_PREFIXES ZOS_READ_LIBRARY_ALLOWLIST ZOS_READ_PIPE_SECRET ZOS_READ_SECRET ZOS_TOOL_GROUPS ZOWE_MCP_TIMEOUT_S"
 _OPERATOR_ENV_KEYS="$OPERATOR_ENV_KEYS"
 _RETIRED_ENV_KEYS="AGENT_ROUTE ANSWER_CUT_OFF_LINE_ENABLED CHAT_CONDENSE_ENABLED GITLAB_GATEWAY_APPROVED_ROLES INGEST_ALIAS_PUBLISH JAEGER_ENABLED JAEGER_QUERY_URL NAME_SWEEP_MAX_PAGES OPENSHIFT_NAMESPACE QDRANT_STORAGE_SIZE QDRANT_TAG QUERY_HEBREW_VARIANT_MAX_TERMS REGISTRY_INTERNAL SPLUNK_GATEWAY_APPROVED_ROLES TEAM_TOOLS_GROUP_ID UI_ENABLED VLLM_BASE_URL ZOS_READ_APPROVED_ROLES"
 # Process-env-only opt-ins (CI_REHEARSAL, AIRGAP_UNVERIFIED_CHECKOUT, gap stage
 # declarations): the operator file travels to the gap and is copied between
 # workspaces, so their process values are captured readonly here and restored
-# after sourcing; the file's own assignments are discarded (a readonly GAP_* is refused).
+# after it is read; the file's own assignments are discarded.
 readonly _CI_REHEARSAL_PROCESS_ENV="${CI_REHEARSAL:-}"
 readonly _AIRGAP_UNVERIFIED_CHECKOUT_PROCESS_ENV="${AIRGAP_UNVERIFIED_CHECKOUT:-}"
 readonly _GAP_PROMOTE_IDENTITY_PROCESS_ENV="${GAP_PROMOTE_IDENTITY:-}"
@@ -43,123 +43,23 @@ die() {
     exit 1
 }
 
-# The operator file is sourced (export/readonly/declare lines run too): its text
-# is scanned first (any assignment prefix, even after ;/&&) and key values are
-# compared after (any syntax, incl. eval). Fixed message; values never printed.
-_GATEWAY_KEY_VARS="LLM_API_KEY EMBED_API_KEY RERANK_API_KEY CONTEXT_LLM_API_KEY"
-_plaintext_key_die() {
-    die "plaintext gateway virtual key in $1 — keys live only in the cluster Secret named by GATEWAY_API_KEY_SECRET (see airgap.env.example); delete the plaintext assignment"
-}
-_scan_env_file_keys() {
-    [ -s "$1" ] || return 0
-    _alt='LLM_API_KEY|EMBED_API_KEY|RERANK_API_KEY|CONTEXT_LLM_API_KEY'
-    if grep -Eq "(^|[;&|({[:space:]])(${_alt})\+?=[^[:space:]]" "$1" 2>/dev/null; then
-        # `KEY=` / `KEY=""` are empty assignments, not keys.
-        if grep -E "(^|[;&|({[:space:]])(${_alt})\+?=" "$1" | grep -Ev "^[[:space:]]*#" |
-            grep -Evq "(${_alt})\+?=(\"\"|'')?([[:space:]]*(#.*)?)?\$"; then
-            _plaintext_key_die "$1"
-        fi
-    fi
-    unset _alt
-}
-for _k in $_GATEWAY_KEY_VARS; do
-    eval "_pre_set_${_k}=\${$_k+set}; _pre_val_${_k}=\${$_k:-}"
-done
-# Sourcing drops a backslash outside single quotes (DOMAIN\group becomes
-# DOMAINgroup, matching nobody), so a line of one of these keys with a backslash
-# must be one single-quoted value. The value is never printed.
-_GROUP_NAME_KEYS="OPENWEBUI_OIDC_ALLOWED_ROLES OPENWEBUI_OIDC_ADMIN_ROLES ZOS_TOOL_GROUPS SPLUNK_TOOL_GROUPS GITLAB_TOOL_GROUPS"
-_scan_env_file_roles() {
-    [ -s "$1" ] || return 0
-    _rk="($(printf '%s' "$_GROUP_NAME_KEYS" | tr ' ' '|'))"
-    if grep -E "(^|[;&|({[:space:]])${_rk}\+?=" "$1" | grep -Ev "^[[:space:]]*#" |
-        grep -F '\' |
-        grep -Evq "^[[:space:]]*(export[[:space:]]+)?${_rk}='[^']*'[[:space:]]*(#.*)?\$"; then
-        die "a role or group list ($(printf '%s' "$_GROUP_NAME_KEYS" | sed 's/ /, /g')) in $1 has a backslash outside single quotes; sh removes it when sourcing the file (DOMAIN\\group would become DOMAINgroup). Single-quote the whole value, for example OPENWEBUI_OIDC_ADMIN_ROLES='DOMAIN\\docs-admins'"
-    fi
-    unset _rk
-}
-# The same for the group names that select a department key.
-_scan_env_file_groups() {
-    [ -s "$1" ] || return 0
-    _gk='DEPARTMENT_KEY_GROUPS'
-    if grep -E "(^|[;&|({[:space:]])${_gk}\+?=" "$1" | grep -Ev "^[[:space:]]*#" |
-        grep -F '\' |
-        grep -Evq "^[[:space:]]*(export[[:space:]]+)?${_gk}='[^']*'[[:space:]]*(#.*)?\$"; then
-        die "DEPARTMENT_KEY_GROUPS in $1 has a backslash outside single quotes; sh removes it when sourcing the file, and the name would match no group. Single-quote the whole value"
-    fi
-    unset _gk
-}
-# The four z/OS name lists must reach the bridge exactly as written, but sourcing
-# rewrites a value ("$", a backslash, quotes, a continued line) and a value may come
-# from eval, read or another sourced file. So it is not the text that is scanned:
-# after sourcing, each list key the file left non-empty must have exactly one
-# assignment line, [blanks][export ]KEY=<literal>, the literal being unquoted text
-# without blanks, one single-quoted or one double-quoted string, followed by the
-# line end or by blanks and an optional # comment (a CRLF ending is a line end); and
-# the literal's text, quotes removed and nothing else interpreted, must equal the
-# sourced value byte for byte. A key the process environment set is the
-# environment's, not the file's. No value is printed.
-_ZOS_NAME_LIST_KEYS="ZOS_READ_DATASET_ALLOWLIST ZOS_READ_LIBRARY_ALLOWLIST ZOS_READ_JES_JOBNAME_PREFIXES ZOS_READ_JES_OWNER_PREFIXES"
-_check_sourced_zos_names() {
-    _zcr=$(printf '\r')
-    _zq="'"
-    for _zk in $_ZOS_NAME_LIST_KEYS; do
-        case " $_cli_saved_keys " in *" $_zk "*) continue ;; esac
-        eval "_zv=\${$_zk:-}"
-        [ -n "$_zv" ] || continue
-        _zre="^[[:space:]]*(export[[:space:]]+)?${_zk}="
-        _zlit=""
-        _zcrlf=""
-        if [ "$(grep -cE "$_zre" "$1" || true)" = 1 ]; then
-            _zr=$(grep -E "$_zre" "$1" | sed -E "s/${_zre}//")
-            case $_zr in *"$_zcr") _zr=${_zr%"$_zcr"}; _zcrlf=1 ;; esac
-            _zlit=$(printf '%s\n' "$_zr" | sed -nE \
-                -e "s/^${_zq}([^${_zq}]*)${_zq}([[:space:]]+(#.*)?)?\$/\1/p" -e t \
-                -e "s/^\"([^\"]*)\"([[:space:]]+(#.*)?)?\$/\1/p" -e t \
-                -e "s/^([^[:space:]${_zq}\"]+)([[:space:]]+(#.*)?)?\$/\1/p")
-        fi
-        if [ -z "$_zlit" ] || { [ "$_zlit" != "$_zv" ] && { [ -z "$_zcrlf" ] || [ "$_zlit$_zcr" != "$_zv" ]; }; }; then
-            die "${_zk} in $1 must be written once, on one line, as one literal that sh keeps unchanged (single-quoted when it contains \"\$\": sh turns A\$#B into A0B), for example ${_zk}='A\$#B'"
-        fi
-    done
-    unset _zcr _zq _zk _zv _zre _zlit _zcrlf _zr
-}
-_check_sourced_keys() {
-    for _k in $_GATEWAY_KEY_VARS; do
-        eval "_now=\${$_k:-}; _was=\${_pre_val_${_k}}"
-        if [ -n "$_now" ] && [ "$_now" != "$_was" ]; then
-            _plaintext_key_die "$1"
-        fi
-    done
-    unset _now _was
-}
-
+# The operator file is data (docs/deploy.md#settings-file): env_file.py reads it, refuses every line that is not
+# KEY=value before anything runs, and prints quoted assignments only. An explicit AIRGAP_ENV must load or fail
+# closed before any mutation (relative = repo root). Unset: ./airgap.env when present, else env only.
 _AIRGAP_ENV_FILE=""
+_AIRGAP_ENV_FILE_KEYS=""
 if [ -n "${AIRGAP_ENV:-}" ]; then
-    # An explicit AIRGAP_ENV must load or fail closed before any mutation
-    # (relative = repo root). Unset: ./airgap.env when present, else env only.
-    if [ -f "$AIRGAP_ENV" ] && [ -r "$AIRGAP_ENV" ]; then
-        _AIRGAP_ENV_FILE="$AIRGAP_ENV"
-        _scan_env_file_keys "$AIRGAP_ENV"
-        _scan_env_file_roles "$AIRGAP_ENV"
-        _scan_env_file_groups "$AIRGAP_ENV"
-        # shellcheck disable=SC1091
-        . "$AIRGAP_ENV"
-        _check_sourced_keys "$AIRGAP_ENV"
-        _check_sourced_zos_names "$AIRGAP_ENV"
-    else
+    { [ -f "$AIRGAP_ENV" ] && [ -r "$AIRGAP_ENV" ]; } ||
         die "AIRGAP_ENV selects '$AIRGAP_ENV' but it is not a readable regular file (fix the path or unset AIRGAP_ENV to use airgap.env/environment-only)"
-    fi
+    _AIRGAP_ENV_FILE="$AIRGAP_ENV"
 elif [ -f airgap.env ]; then
     _AIRGAP_ENV_FILE="airgap.env"
-    _scan_env_file_keys airgap.env
-    _scan_env_file_roles airgap.env
-    _scan_env_file_groups airgap.env
-    # shellcheck disable=SC1091
-    . ./airgap.env
-    _check_sourced_keys airgap.env
-    _check_sourced_zos_names airgap.env
+fi
+if [ -s "$_AIRGAP_ENV_FILE" ]; then
+    command -v python3 >/dev/null 2>&1 || die "python3 is required to read $_AIRGAP_ENV_FILE"
+    _settings=$(python3 -I -B scripts/airgap/env_file.py "$_AIRGAP_ENV_FILE" "$_OPERATOR_ENV_KEYS" "$_RETIRED_ENV_KEYS") || exit 1
+    eval "$_settings"
+    unset _settings
 fi
 
 _AIRGAP_ENV_CLI_KEYS="$_cli_saved_keys"
@@ -172,10 +72,8 @@ CI_REHEARSAL=$_CI_REHEARSAL_PROCESS_ENV
 AIRGAP_UNVERIFIED_CHECKOUT=$_AIRGAP_UNVERIFIED_CHECKOUT_PROCESS_ENV
 # Gap stage declarations: only process-env values survive and stay exported
 # (stages run as children, so `export GAP_...=` in airgap.env would declare
-# one); a readonly one in the operator file is refused.
+# one).
 for _k in GAP_PROMOTE_IDENTITY GAP_REHEARSAL_INSTALLED_WORKSPACE GAP_REHEARSAL_KUBE_CONTEXT; do
-    ( unset "$_k" ) 2>/dev/null ||
-        die "$_k is read-only after loading the operator env file — the gap release stage is declared in the process environment only; delete that line from airgap.env"
     eval "_v=\${_${_k}_PROCESS_ENV}"
     if [ -n "$_v" ]; then
         eval "${_k}=\$_v; export ${_k}"
@@ -221,6 +119,31 @@ else
         die "models.yaml is beside the operator file but LLM_MODELS_FILE is not set, so it would not count: set LLM_MODELS_FILE=models.yaml in the operator file, or move the file away"
 fi
 unset _models
+
+# Limits file (LIMITS_FILE, docs/deploy.md#limits-file): limits that have no operator key. limits_file.py
+# reads it as strictly; each changed limit is then exported under the name its pods read it by, and
+# AIRGAP_LIMITS carries them for the values mapper. Those names are refused from any other place, so
+# that a value which no pod would get never passes for one.
+unset AIRGAP_LIMITS
+LIMIT_ENV_NAMES="CHAT_MAX_BODY_CHARS GENERATIONS_TIMEOUT HEALTH_EMBED_TIMEOUT_S INGEST_JOB_DEADLINE_S INGEST_JOB_RETRIES INGEST_SCAN_PAGE_SIZE INGEST_UPSERT_STREAMS LIMIT_CHAT_KEPT_CITATIONS LIMIT_CHAT_KEPT_NAMES_CHARS LIMIT_GITLAB_MAX_READ_BYTES LIMIT_GUIDANCE_MAX_KINDS LIMIT_GUIDANCE_MAX_SYSTEMS LIMIT_INGEST_INDEX_BUILD_WAIT_S LIMIT_PLAN_EXCERPTS LIMIT_PLAN_EXCERPT_CHARS LIMIT_READS_PLANNER_CHARS LIMIT_READS_WINDOW_SHARE LIMIT_RERANK_PASSAGE_CHARS LIMIT_SEARCH_MESSAGE_IDENTIFIERS LIMIT_SPLUNK_MAX_RESULT_BYTES LIMIT_SPLUNK_MAX_ROWS LIMIT_ZOS_MAX_REFUSED_NAMES LIMIT_ZOS_MAX_REFUSED_NAMES_PER_PERSON MCP_FTP_LISTING_MAX_LINES MCP_FTP_MAX_BYTES MCP_FTP_SPOOL_STREAM_MAX_BYTES OPENOBSERVE_MEMORY_LIMIT OPENOBSERVE_STORAGE_SIZE OTEL_SAMPLE_RATIO QDRANT_TIMEOUT_S RAG_CHAT_MAX_BODY_CHARS ROLLOUT_WAIT_S TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES ZOWE_MCP_MAX_BYTES"
+for _k in $LIMIT_ENV_NAMES; do
+    eval "_v=\${$_k:-}"
+    [ -n "$_v" ] || continue
+    [ -n "${LIMITS_FILE:-}" ] ||
+        die "$_k is a limit, not a key of the operator file or the environment: set it in limits.yaml (docs/deploy.md#limits-file)"
+    export "${_k?}"
+done
+unset _k _v
+if [ -n "${LIMITS_FILE:-}" ]; then
+    command -v python3 >/dev/null 2>&1 || die "python3 is required for LIMITS_FILE"
+    _limits=$(python3 -I -B scripts/airgap/limits_file.py "$_AIRGAP_ENV_FILE" "$LIMITS_FILE" "$_OPERATOR_ENV_KEYS") || exit 1
+    eval "$_limits"
+else
+    case $_AIRGAP_ENV_FILE in */*) _limits=${_AIRGAP_ENV_FILE%/*}/limits.yaml ;; *) _limits=limits.yaml ;; esac
+    { [ ! -e "$_limits" ] && [ ! -L "$_limits" ]; } ||
+        die "limits.yaml is beside the operator file but LIMITS_FILE is not set, so it would not count: set LIMITS_FILE=limits.yaml in the operator file, or move the file away"
+fi
+unset _limits
 
 # AIRGAP_DRYRUN is a safety interlock, normalized once to 1/0; any other
 # spelling (" 1", "1\n", "on") is refused rather than run live.
@@ -327,35 +250,28 @@ bool_flag() {
 }
 
 # Retired keys refuse with a fixed migration message (model_config.RETIRED_KEYS)
-# before any change. Values are never printed. The same call refuses a site tunable given
+# before any change, and so does a misspelt key (refuse_unknown_keys). Values are never printed.
+# Every script that changes or proves something calls this first. The same call refuses a site tunable given
 # as KEY=value on the task command line, which the Task bridge would drop without a word:
 # the runner wrapper exports the names it saw (RUN_TASK_VARIABLE_NAMES), never a value.
 refuse_retired_keys() {
     command -v python3 >/dev/null 2>&1 || die "python3 is required for the retired-key check"
     export REGISTRY_INTERNAL OPENSHIFT_NAMESPACE VLLM_BASE_URL JAEGER_ENABLED JAEGER_QUERY_URL AGENT_ROUTE UI_ENABLED INGEST_ALIAS_PUBLISH CHAT_CONDENSE_ENABLED QDRANT_TAG QDRANT_STORAGE_SIZE NAME_SWEEP_MAX_PAGES QUERY_HEBREW_VARIANT_MAX_TERMS ANSWER_CUT_OFF_LINE_ENABLED ZOS_READ_APPROVED_ROLES SPLUNK_GATEWAY_APPROVED_ROLES GITLAB_GATEWAY_APPROVED_ROLES TEAM_TOOLS_GROUP_ID OTEL_EXPORTER_OTLP_ENDPOINT
     python3 -I -B scripts/airgap/model_config.py --retired-keys || exit 1
+    refuse_unknown_keys >/dev/null # the notices are for validate and deploy, which call it again
+}
+
+# A misspelt key would silently keep its default. A name in the operator file that is close to a key
+# and that nothing can use refuses; any other unknown name is a notice
+# (docs/deploy.md#unknown-keys). Names only.
+refuse_unknown_keys() {
+    [ -f "${_AIRGAP_ENV_FILE:-}" ] || return 0
+    python3 -I -B scripts/airgap/env_file.py --unknown "$_AIRGAP_ENV_FILE" "$_OPERATOR_ENV_KEYS" "$_RETIRED_ENV_KEYS" || exit 1
 }
 
 enforce_product_rules() {
     refuse_retired_keys
     [ "${EMBED_MODE:-}" != "hash" ] || die "EMBED_MODE=hash is CI/dev only; air-gap uses the in-cluster vLLM endpoint"
-    refuse_plaintext_gateway_keys
-}
-
-# Gateway keys reach manifests only via an operator Secret, never as plaintext
-# in the env file (it travels on sneakernet media and lingers on bastions).
-# Process-env keys stay usable for local runs; they never enter manifests.
-refuse_plaintext_gateway_keys() {
-    _env_file=""
-    if [ -n "${AIRGAP_ENV:-}" ]; then
-        [ -f "$AIRGAP_ENV" ] && _env_file="$AIRGAP_ENV"
-    elif [ -f airgap.env ]; then
-        _env_file="airgap.env"
-    fi
-    if [ -n "$_env_file" ]; then
-        _scan_env_file_keys "$_env_file"
-    fi
-    unset _env_file
 }
 
 # Secret names land in sed replacements and manifests: DNS-subdomain charset
@@ -721,6 +637,19 @@ _guard_git() {
         GIT_NO_REPLACE_OBJECTS=1 git -C "$REPO_ROOT" --work-tree="$REPO_ROOT" "$@"
 }
 
+# A settings folder names its release beside the settings file (docs/deploy.md#settings-folder): one line,
+# the release commit. Settings written for one release never run with another. $1 = the verified commit.
+check_settings_release() {
+    case $_AIRGAP_ENV_FILE in */*) _sr_file=${_AIRGAP_ENV_FILE%/*}/release ;; *) return 0 ;; esac
+    { [ -e "$_sr_file" ] || [ -L "$_sr_file" ]; } && [ ! -d "$_sr_file" ] || return 0
+    _sr_want=$(tr -d ' \t\r' < "$_sr_file" | grep -v -e '^#' -e '^$') || _sr_want=""
+    printf '%s\n' "$_sr_want" | awk 'NR > 1 || !/^[0-9a-f]+$/ || length($0) != 40 { bad = 1 } END { exit bad }' ||
+        die "E_SETTINGS_RELEASE: $_sr_file must hold one line, the release commit (40 of 0-9 a-f; the sha: line of MANIFEST.txt)"
+    [ "$_sr_want" = "$1" ] ||
+        die "E_SETTINGS_RELEASE: $_sr_file names release $_sr_want, but this workspace is release $1. Nothing was changed. Run the command from the workspace of the release the settings name, or commit the new release line"
+    unset _sr_file _sr_want
+}
+
 # Executing-checkout identity (docs/deploy.md §4): outside dry-run, a verified
 # packed MANIFEST, HEAD at its sha and no tracked change, incl. index-flag-hidden
 # files (an edited script would run under the release claim). IMAGE_SHA alone
@@ -756,6 +685,7 @@ check_checkout_sha() {
     checkout_sha=$(_guard_git rev-parse HEAD 2>/dev/null) || checkout_sha=""
     [ -n "$checkout_sha" ] || \
         die "executing checkout identity cannot be resolved (no usable git checkout here) while a packed MANIFEST names a sha — run from the approved bundle checkout; overriding IMAGE_SHA alone never changes which code executes"
+    check_settings_release "$packed_sha"
     [ "$checkout_sha" = "$packed_sha" ] || \
         die "executing checkout HEAD does not match the packed MANIFEST sha — run from the approved bundle checkout (git rev-parse HEAD and the MANIFEST sha: line must agree); overriding IMAGE_SHA alone never changes which code executes"
     _diff_rc=0
@@ -923,8 +853,14 @@ REEMBED_RUNBOOK="docs/install_and_ops.md#upgrade-across-a-rules-change"
 FLAT_MIGRATION="This release cannot migrate it: the last release with the flat-collection migration (airgap:retire-legacy --stage copy, then --stage retire) is 5bdf0ece; run it from that release's workspace by its runbook, then upgrade from there ($LAYOUT_RUNBOOK)."
 # The ingest Job's own deadline (charts/rosetta/templates/ingest-job.yaml
 # activeDeadlineSeconds): a launcher that gives up sooner leaves a Job that can
-# switch the alias with no deploy behind it.
-INGEST_JOB_DEADLINE_S=86400
+# switch the alias with no deploy behind it. ingest.job_deadline_s of limits.yaml sets both.
+INGEST_JOB_DEADLINE_S=${INGEST_JOB_DEADLINE_S:-86400}
+# deploy.rollout_wait_s of limits.yaml: the least time the deploy waits for each workload.
+ROLLOUT_WAIT_S=${ROLLOUT_WAIT_S:-0}
+# at_least_rollout_wait SECONDS: this wait of the release, or the site's when that is longer.
+at_least_rollout_wait() {
+    if [ "$1" -ge "$ROLLOUT_WAIT_S" ]; then printf '%s' "$1"; else printf '%s' "$ROLLOUT_WAIT_S"; fi
+}
 LAYOUT_BOOT='import sys;k=sys.stdin.readline().rstrip("\n");s=sys.stdin.read();sys.argv[0]="legacy_layout.py";exec(compile(s,"legacy_layout.py","exec"),{"__name__":"__main__","QDRANT_KEY_FROM_STDIN":k})'
 # Vendored Qdrant chart `qdrant.fullname`: the release name when it contains
 # "qdrant", else <release>-qdrant; StatefulSet, Service, pods and Secret use it.
@@ -934,14 +870,27 @@ qdrant_fullname() {
         *) printf '%s-qdrant' "$QDRANT_RELEASE" ;;
     esac
 }
+# The Qdrant key Secret by presence only, never a value: "" when absent, else "whole keep
+# <resourceVersion>", with "-" for a missing key or local.yaml (a chart-form pod that restarts
+# without local.yaml runs open), and "-" when it does not say keep.
+qdrant_key_secret_state() {
+    $KC -n "$NAMESPACE" get secret "$(qdrant_fullname)-apikey" --ignore-not-found -o 'go-template={{$w := "-"}}{{with .data}}{{if and (index . "api-key") (index . "read-only-api-key") (index . "local.yaml")}}{{$w = "whole"}}{{end}}{{end}}{{$k := "-"}}{{with .metadata.annotations}}{{if eq (print (index . "helm.sh/resource-policy")) "keep"}}{{$k = "keep"}}{{end}}{{end}}{{$w}} {{$k}} {{.metadata.resourceVersion}}' 2>/dev/null
+}
 layout_exec() {
     cat - scripts/airgap/legacy_layout.py |
         $KC -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 -c "$LAYOUT_BOOT" "$@"
 }
+# $1 = a release name. Prints what records that it was deployed here before, nothing when nothing does:
+# Helm's own Secrets, or a sync that Argo CD completed.
+recorded_release() {
+    $KC -n "$NAMESPACE" get secret -l "owner=helm,name=$1" -o name || return 1
+    [ -z "${ARGOCD_PROJECT:-}" ] || $KC -n "$NAMESPACE" get applications.argoproj.io/rosetta --ignore-not-found \
+        -o 'jsonpath={.status.history[*].id}'
+}
 # Fail closed before any change: a fresh install (no Qdrant StatefulSet) and an
 # alias-published, build-bound corpus pass; the d53595e plain collection, an
 # unbound publication, a generation without a readable manifest, and anything
-# unreadable refuse. A generation built under other extraction rules is not
+# unreadable refuse. A generation built under other extraction rules or embedding settings is not
 # refused here (validate must still pass for the re-embed): it sets
 # STORED_RULES_CHANGED=1 and LIVE_GENERATION, and the caller decides
 # (refuse_rules_change). Client text is not echoed.
@@ -949,6 +898,7 @@ check_stored_layout() {
     STORED_RULES_CHANGED=0
     LIVE_GENERATION=""
     FORWARD_GENERATIONS=""
+    STORED_EMBEDDING_CHANGED=""
     if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
         echo "==> [dryrun] stored Qdrant layout check skipped (reads the cluster)"
         return 0
@@ -958,7 +908,7 @@ check_stored_layout() {
     if [ -z "$_sts" ]; then
         # Fresh only when no Helm release exists either (as in the volume-size
         # check): a release without its StatefulSet refuses.
-        _rel=$($KC -n "$NAMESPACE" get secret -l "owner=helm,name=$QDRANT_RELEASE" -o name 2>/dev/null) ||
+        _rel=$(recorded_release "$QDRANT_RELEASE" 2>/dev/null) ||
             die "E_LAYOUT_UNVERIFIED: cannot verify the stored Qdrant layout: the Helm release records in namespace $NAMESPACE are unreadable. Nothing was changed."
         [ -z "$_rel" ] ||
             die "E_LAYOUT_UNVERIFIED: the Qdrant release exists but its StatefulSet was not found; cannot verify the stored layout. Nothing was changed."
@@ -969,18 +919,22 @@ check_stored_layout() {
     _rules=$(release_rules_version 2>/dev/null) || _rules=""  # preflight.sh
     printf '%s\n' "$_rules" | grep -Eqx '[0-9a-f]{16}' ||
         die "E_LAYOUT_UNVERIFIED: cannot read this release's extraction-rules version from src/rosetta/ingest/rules_version.py in this checkout. Nothing was changed."
-    _check=$(printf '\n' | layout_exec check --collection "$LEGACY_COLLECTION" --rules "$_rules" 2>/dev/null) || _check=""
+    _check=$(printf '\n' | layout_exec check --collection "$LEGACY_COLLECTION" --rules "$_rules" "--embed-model=${EMBED_MODEL:-}" \
+        "--embed-revision=${EMBED_MODEL_REVISION:-}" "--dense-dim=${DENSE_DIM:-}" 2>/dev/null) || _check=""
     _layout=$(printf '%s\n' "$_check" | sed -n 's/^LAYOUT //p' | tail -n 1)
     case "$_layout" in
         empty) echo "==> Stored layout: no corpus collection yet" ;;
         ok) echo "==> Stored layout: $LEGACY_COLLECTION is an alias with a build-bound publication" ;;
-        rules_changed)
+        rules_changed|embedding_changed)
             LIVE_GENERATION=$(printf '%s\n' "$_check" | sed -n 's/^LIVE \([A-Za-z0-9_][A-Za-z0-9_.-]*\) [0-9a-f]*$/\1/p' | tail -n 1)
             [ -n "$LIVE_GENERATION" ] ||
                 die "E_LAYOUT_UNVERIFIED: cannot verify the stored Qdrant layout: the live generation was not named. Nothing was changed. See $REEMBED_RUNBOOK."
             FORWARD_GENERATIONS=$(printf '%s\n' "$_check" | sed -n 's/^FORWARD \([A-Za-z0-9_][A-Za-z0-9_.-]*\)$/\1/p' | tr '\n' ' ' | sed 's/ *$//')
             STORED_RULES_CHANGED=1
-            if [ -n "$FORWARD_GENERATIONS" ]; then
+            STORED_EMBEDDING_CHANGED=$(printf '%s\n' "$_check" | sed -n 's/^CHANGED \([A-Z_]*\)$/\1/p' | tr '\n' ' ' | sed 's/ *$//; s/ /, /g')
+            if [ "$_layout" = embedding_changed ]; then
+                echo "==> Stored layout: $LEGACY_COLLECTION is an alias with a build-bound publication, built with another value of $STORED_EMBEDDING_CHANGED: this release's agent refuses it. airgap:deploy refuses and names the two ways on ($REEMBED_RUNBOOK)"
+            elif [ -n "$FORWARD_GENERATIONS" ]; then
                 echo "==> Stored layout: $LEGACY_COLLECTION is an alias with a build-bound publication, built under other extraction rules than this release's ($_rules): this release's agent refuses it. This release's generations that served before are kept ($FORWARD_GENERATIONS): point the alias forward to one, with nothing embedded; airgap:deploy and airgap:pipeline refuse and build nothing until then ($REEMBED_RUNBOOK)"
             else
                 echo "==> Stored layout: $LEGACY_COLLECTION is an alias with a build-bound publication, built under other extraction rules than this release's ($_rules): this release's agent refuses it until the new generation is built. airgap:pipeline builds it before the deploy when INGEST_REINGEST=true; airgap:deploy alone refuses ($REEMBED_RUNBOOK)"
@@ -1017,6 +971,8 @@ refuse_rules_change() {
             die "E_RULES_CHANGED: the live generation $LIVE_GENERATION was built under other extraction rules, which this release's agent refuses, so this deploy would stall at its rollout. Nothing was changed. This release's generation $FORWARD_GENERATIONS served before and is kept: point the alias forward to it, with nothing embedded: sh scripts/airgap/retire_legacy.sh --rollback --confirm $LEGACY_COLLECTION --to $FORWARD_GENERATIONS, then run sh scripts/tools/run-task.sh airgap:deploy again. Remove INGEST_REINGEST from airgap.env if it is still set: an ingest with it while this generation is not live re-embeds the whole corpus into a third generation ($REEMBED_RUNBOOK)." ;;
     esac
     printf '%s\n' "$LIVE_GENERATION" > "$1/stored-rules-changed"
+    [ -z "$STORED_EMBEDDING_CHANGED" ] ||
+        die "E_EMBEDDING_CHANGED: the live generation $LIVE_GENERATION was built with another value of $STORED_EMBEDDING_CHANGED than airgap.env has, and this release's agent refuses it, so this deploy would stall at its rollout. Nothing was changed. If the change is not meant, correct $STORED_EMBEDDING_CHANGED. If it is, the whole corpus is embedded again, while the current release keeps answering: set INGEST_REINGEST=true, CORPUS_PVC and INGEST_TIMEOUT=$INGEST_JOB_DEADLINE_S in airgap.env, then run sh scripts/tools/run-task.sh airgap:pipeline ($REEMBED_RUNBOOK)."
     die "E_RULES_CHANGED: the live generation $LIVE_GENERATION was built under other extraction rules, which this release's agent refuses, so this deploy would stall at its rollout. Nothing was changed. Build the new generation first while the current release keeps answering: set INGEST_REINGEST=true, CORPUS_PVC and INGEST_TIMEOUT=$INGEST_JOB_DEADLINE_S in airgap.env, then run sh scripts/tools/run-task.sh airgap:pipeline ($REEMBED_RUNBOOK)."
 }
 
@@ -1171,6 +1127,24 @@ map_app_values() {
     else
         echo "==> Gateway keys off: keyless model endpoints"
     fi
+    # The site map (docs/deploy.md#site-map): checked and turned into one line of JSON here, only for
+    # the release values of deploy and validate. The ingest and generations renders hold no agent.
+    AIRGAP_SITE_MAP=""
+    case " $* " in *" --without-ingest-job "*) _agent_render=1 ;; *) _agent_render="" ;; esac
+    if [ -n "${SITE_MAP_FILE:-}" ] && [ -n "$_agent_render" ]; then
+        case $SITE_MAP_FILE in
+            *[!A-Za-z0-9._-]*) _site_map="" ;;
+            site-map*.yaml) _site_map=$SITE_MAP_FILE ;;
+            *) _site_map="" ;;
+        esac
+        [ -n "$_site_map" ] ||
+            die "SITE_MAP_FILE must be the name of a site-map*.yaml file beside the operator file, not a path"
+        case $_AIRGAP_ENV_FILE in */*) _site_map=${_AIRGAP_ENV_FILE%/*}/$_site_map ;; esac
+        AIRGAP_SITE_MAP=$(python3 -I -B src/rosetta/site_map.py "$_site_map") || exit 1
+        unset _site_map
+    fi
+    unset _agent_render
+    export AIRGAP_SITE_MAP
     python3 -I -B scripts/airgap/map_values.py "$@"
 }
 
@@ -1387,16 +1361,11 @@ resolve_zos_read() {
 # dry run live: any non-operator ZOS_* name in airgap.env, or ZOS_READ_*/ZOS_FTP_*/
 # ZOS_BRIDGE_* in the environment, refuses, reads on or off. Names only.
 refuse_unknown_zos_keys() {
-    _uz_out=$(python3 -I - "${_AIRGAP_ENV_FILE:-}" "$_OPERATOR_ENV_KEYS $_RETIRED_ENV_KEYS" <<'PY'
-import difflib, os, re, sys
-path, known = sys.argv[1], set(sys.argv[2].split())
+    _uz_out=$(python3 -I - "$_AIRGAP_ENV_FILE_KEYS" "$_OPERATOR_ENV_KEYS $_RETIRED_ENV_KEYS" <<'PY'
+import difflib, os, sys
+known = set(sys.argv[2].split())
 names = {k for k in os.environ if k.startswith(("ZOS_READ_", "ZOS_FTP_", "ZOS_BRIDGE_"))}
-if path and os.path.isfile(path):
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            m = re.match(r"\s*(?:export\s+)?(ZOS_[A-Za-z0-9_]*)\s*=", line)
-            if m:
-                names.add(m.group(1))
+names |= {k for k in sys.argv[1].split() if k.startswith("ZOS_")}
 bad = sorted(names - known)
 for name in bad:
     hint = difflib.get_close_matches(name, sorted(k for k in known if k.startswith("ZOS_")), n=1, cutoff=0.6)
@@ -1458,15 +1427,16 @@ tool_research_lists() {
 }
 
 describe_tool_research() {
-    printf '%s' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; the docs Pipe lists its tool-research entry only with a listed tool that its source registers"
+    printf '%s' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; every answer level may use a listed tool that its source registers, for the users its source permits"
 }
 
 # Site tunables (scripts/airgap/tunables.py): the set keys as KEY=value and the measured
-# ones away from their default, each line after prefix $1. Prints nothing while none is
+# ones away from their default, then the changed limits, each line after prefix $1. Prints nothing while none is
 # set, so an unset key changes no script output; a refused value is printed nowhere.
 describe_tunables() {
     export_operator_env
     python3 -I scripts/airgap/tunables.py --describe "$1" || exit 1
+    [ -z "${AIRGAP_LIMITS:-}" ] || python3 -I -B scripts/airgap/limits_file.py --describe "$1" || exit 1
 }
 
 # The Secret of department model keys (docs/agent.md#caller-model-keys), before mutation: every

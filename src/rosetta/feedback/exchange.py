@@ -31,6 +31,7 @@ from rosetta.feedback.store import (
     Rating,
     StoreSchemaError,
     UnknownAnswerError,
+    is_live_or_failed,
     read_snapshot,
     store_in_use,
 )
@@ -228,7 +229,10 @@ def _check_stdout() -> None:
         raise Refused("output_in_git_worktree")
 
 
-def run_export(db: Path, out: str, *, retention_days: int, clock: Callable[[], float]) -> None:
+def run_export(db: Path, out: str, *, retention_days: int, clock: Callable[[], float],
+               with_live_and_failed: bool = False) -> tuple[int, int]:
+    """Write the export. The records of live and failed turns and their ratings are left out
+    unless asked for (ADR-0005); returns how many of each were."""
     if out == "-":
         _check_stdout()
     if out != "-" and _inside_git_worktree(Path(out)):
@@ -240,12 +244,18 @@ def run_export(db: Path, out: str, *, retention_days: int, clock: Callable[[], f
     except (sqlite3.Error, OSError):
         raise Refused("store_unreadable") from None
     # The store is released here; only now is output written.
+    held_back: set[str] = set() if with_live_and_failed else {
+        a["request_id"] for a in answers if is_live_or_failed(a["telemetry"])}
+    kept_ratings = [r for r in ratings if r["request_id"] not in held_back]
+    left_out = (len(held_back), len(ratings) - len(kept_ratings))
+    answers, ratings = [a for a in answers if a["request_id"] not in held_back], kept_ratings
     data = build_export(answers, ratings, exported_at=clock(), retention_days=retention_days)
     if out == "-":
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
     else:
         _write_private(Path(out), data)
+    return left_out
 
 
 def run_import(src: str, db: Path, *, merge: bool, keep_existing: bool, retention_days: int,
@@ -290,6 +300,9 @@ def main(argv: list[str] | None = None, *, clock: Callable[[], float] = time.tim
     exp.add_argument("--out", required=True, help="new file (mode 0600) or - for stdout")
     exp.add_argument("--retention-days", type=int,
                      help="recorded in the header (default FEEDBACK_RETENTION_DAYS)")
+    exp.add_argument("--with-live-and-failed", action="store_true",
+                     help="also export answers that used a live source and failed turns, with their "
+                          "ratings; never for the coding agents' machine")
     imp = sub.add_parser("import", help="restore an export; stop the service first (a lock probe refuses only if the store is held at that moment)")
     imp.add_argument("--in", dest="src", required=True, help="export file or - for stdin")
     imp.add_argument("--db", help="store file (default FEEDBACK_STORE_PATH)")
@@ -303,7 +316,11 @@ def main(argv: list[str] | None = None, *, clock: Callable[[], float] = time.tim
         db = Path(args.db or _settings_default("feedback_store_path"))
         retention = args.retention_days or _settings_default("feedback_retention_days")
         if args.command == "export":
-            run_export(db, args.out, retention_days=retention, clock=clock)
+            answers, ratings = run_export(db, args.out, retention_days=retention, clock=clock,
+                                          with_live_and_failed=args.with_live_and_failed)
+            if answers:
+                print(f"feedback-exchange: left out {answers} live or failed records and {ratings} "
+                      "ratings (--with-live-and-failed includes them)", file=sys.stderr)
         else:
             counts = run_import(args.src, db, merge=args.merge, keep_existing=args.keep_existing,
                                 retention_days=retention, clock=clock)

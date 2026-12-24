@@ -14,6 +14,7 @@ import pytest
 
 from rosetta.agent import gitlab_tool, live_state
 from rosetta.agent.live_state import LiveResult, classify_live_need, fetch_live
+from rosetta.agent.read_list import ReadList
 from rosetta.agent.zowe_mcp import HttpZoweMCP, ZoweMCPError, build_zowe_mcp, probe_zowe_mcp
 from rosetta.config import Settings
 
@@ -346,6 +347,9 @@ def test_fetch_job_failure_two_calls_and_spool_assumption() -> None:
     assert fake.calls[1][1] == {"job_id": "JOB00023", "spool_id": "2"}
     assert any("spool file 2" in note for note in out.notes)
     assert out.texts == ("PAYROLL JOB00023 OUTPUT RC=0008", "IEF142I RC=8")
+    for job in ("JOB123456", "J0123456"):  # both forms of a number above 99999
+        out = fetch_live(_settings(), fake, "req-1", f"Why did {job} fail?", "hybrid")
+        assert [args["job_id"] for _, args in fake.calls[-2:]] == [job, job]
     explicit = FakeZoweMCP({"job_status": "X", "jes_spool_read": "Y"})
     out = fetch_live(_settings(), explicit, "req-1", "Show spool file 3 of JOB00023.", "live")
     assert explicit.calls[1][1]["spool_id"] == "3"
@@ -1306,7 +1310,7 @@ async def test_the_read_target_is_screened_off_the_event_loop(monkeypatch, timeo
     monkeypatch.setattr(app_mod, "settings", agent_settings, raising=False)
     monkeypatch.setattr(app_mod, "docs_question_target", target)
     monkeypatch.setattr(app_mod, "observe_docs_question", lambda *args, **kwargs: None)
-    owner = SimpleNamespace(request=SimpleNamespace(state=SimpleNamespace(request_id="req-1")),
+    owner = SimpleNamespace(reads=ReadList(), request=SimpleNamespace(state=SimpleNamespace(request_id="req-1")),
                             span=trace.INVALID_SPAN)
     core_input = AnswerCoreInput(query="Read USER.TEST.DATA", hits=[object()])  # type: ignore[list-item]
     asyncio.get_running_loop().call_later(0.05, released.set)
@@ -1365,7 +1369,7 @@ async def test_a_further_zos_read_of_a_step_keeps_its_slot_until_its_bridge_call
                         "tool_catalogue": ("dataset_read", "member_list"),
                         "tool_reads_in_flight": flight}.items():
         monkeypatch.setattr(app_mod, name, value, raising=False)
-    owner = SimpleNamespace(request=SimpleNamespace(state=SimpleNamespace(request_id="req-1")),
+    owner = SimpleNamespace(reads=ReadList(), request=SimpleNamespace(state=SimpleNamespace(request_id="req-1")),
                             span=trace.INVALID_SPAN, remaining=lambda: None, endpoint="chat")
     facts = turn_facts(tag="audit", research=True, catalogue=("dataset_read", "member_list"))
     hit = SearchHit(chunk_id="h1", doc_id="SA23-1380-00", title="Synthetic Reference", heading="LFAREA",

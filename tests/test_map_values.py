@@ -1221,7 +1221,7 @@ def test_openobserve_and_otelcol_images_follow_tracing(monkeypatch, mapper_env, 
         assert load_values(out)["tracing"]["endpoint"] == (endpoint if endpoint != "off" else "")
         return
     assert images["openobserve"] == {
-        "repository": "reg.internal/openobserve/openobserve", "tag": "v1.1.2",
+        "repository": "reg.internal/openobserve/openobserve", "tag": "v1.2.0",
         "pullPolicy": "IfNotPresent"}
     assert images["otelcol"] == {
         "repository": "reg.internal/otel/opentelemetry-collector-contrib", "tag": "0.160.0",
@@ -1361,6 +1361,8 @@ def test_feedback_selection_round_trips_with_independent_defaults(monkeypatch, m
     ({**FEEDBACK_ON, "FEEDBACK_RETENTION_DAYS": "1e2"}, "FEEDBACK_RETENTION_DAYS must be"),
     ({**FEEDBACK_ON, "FEEDBACK_RETENTION_DAYS": "-5"}, "FEEDBACK_RETENTION_DAYS must be"),
     ({**FEEDBACK_ON, "AGENT_NETWORK_POLICY": "false"}, "requires AGENT_NETWORK_POLICY to be enabled"),
+    ({"FEEDBACK_LIVE_AND_FAILED_ENABLED": "true"},
+     "FEEDBACK_LIVE_AND_FAILED_ENABLED=true needs FEEDBACK_ENABLED=true"),
     # Shapes are checked even while the feature is off: a typo fails today.
     ({"FEEDBACK_RETENTION_DAYS": "forever"}, "FEEDBACK_RETENTION_DAYS must be"),
 ])
@@ -2238,10 +2240,15 @@ SPLUNK_CA_MOUNT = "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt"
 PRIVATE_MARKER = "private-site-text-7731"
 
 
+SPLUNK_AUTH = {"issuer": "https://idp.example.test/adfs", "audience": "urn:splunk",
+               "jwks_url": "https://idp.example.test/keys", "allowed_groups": ["splunk-users"]}
+
+
 def _gateway_doc(**top) -> dict:
     doc = {"gateway": "splunk",
            "backend": {"base_url": "https://splunk.example.test:8089", "ca_file": SPLUNK_CA_MOUNT,
-                       "allowed_indexes": ["main"], "templates": [], "tool_name": PRIVATE_MARKER}}
+                       "allowed_indexes": ["main"], "tool_name": PRIVATE_MARKER, "templates": [
+                           {"name": "errors", "description": "Errors.", "indexes": ["main"], "search": "error"}]}}
     doc.update(top)
     return doc
 
@@ -2314,8 +2321,9 @@ def test_team_tools_bearer_selection_emits_the_exact_block(monkeypatch, mapper_e
 
 
 def test_team_tools_oidc_selection_carries_the_idp_egress_ports_and_sizing(monkeypatch, mapper_env, tmp_path):
-    doc = _gateway_doc(auth={"allowed_groups": ["splunk-users"]},
-                       token_exchange={"client_secret_env": "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"},
+    doc = _gateway_doc(auth=SPLUNK_AUTH,
+                       token_exchange={"client_secret_env": "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET", "client_id": "gw",
+                                       "token_endpoint": "https://idp.example.test/token", "audience": "urn:splunk-mcp"},
                        limits={"tool_timeout_s": 45}, backend={**_gateway_doc()["backend"], "timeout_s": 40})
     _splunk_env(monkeypatch, tmp_path, config=doc, SPLUNK_GATEWAY_AUTH_MODE="oidc",
                 SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28, 203.0.113.64/28", SPLUNK_GATEWAY_IDP_EGRESS_PORT="8443",
@@ -2367,9 +2375,10 @@ _CA_SHAPE = ("SPLUNK_GATEWAY_CA_FILE must hold only PEM certificates that load "
     # The groups key is needed in either auth mode, and a gateway that reads the user's own token
     # admits no group outside it.
     ({"SPLUNK_GATEWAY_AUTH_MODE": "oidc", "SPLUNK_TOOL_GROUPS": None}, None, None, _groups_unset("splunk")),
-    (_SPLUNK_OIDC, _gateway_doc(auth={"allowed_groups": ["splunk-users", PRIVATE_MARKER]}), None,
+    (_SPLUNK_OIDC, _gateway_doc(auth={**SPLUNK_AUTH, "allowed_groups": ["splunk-users", PRIVATE_MARKER]}), None,
      _wider_gateway("splunk")),
-    (_SPLUNK_OIDC, _gateway_doc(auth={"issuer": PRIVATE_MARKER}), None, _wider_gateway("splunk")),
+    (_SPLUNK_OIDC, _gateway_doc(auth={"issuer": PRIVATE_MARKER, "audience": "a", "jwks_url": "https://idp.example.test/keys"}),
+     None, "the gateway refuses to start with this file: auth.allowed_groups must name at least one group"),
     ({"SPLUNK_GATEWAY_SECRET": "Splunk_GW"}, None, None, "SPLUNK_GATEWAY_SECRET must be a DNS-subdomain Secret name"),
     ({"SPLUNK_EGRESS_CIDRS": "192.0.2.300/32"}, None, None, "SPLUNK_EGRESS_CIDRS must be comma-separated IPv4 CIDRs"),
     ({"TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24,198.51.100.0/24"}, None, None,
@@ -2443,8 +2452,9 @@ def test_team_tools_private_key_as_ca_is_refused_without_echo(monkeypatch, mappe
 # would write a surrogate pair the chart's YAML reader refuses), a DEL and a
 # tab (as JSON whitespace: JSON strings may not hold one raw).
 _EXOTIC_CONFIG = ('{\r\n  "gateway": "splunk",\r\n  "backend": {"ca_file": "' + SPLUNK_CA_MOUNT + '",\r\n'
-                  '\t"base_url": "https://splunk.example.test:8089",\r\n'
-                  '    "description": "café \U0001F600 del\x7f end"}\r\n}\r\n')
+                  '\t"base_url": "https://splunk.example.test:8089", "allowed_indexes": ["main"],\r\n'
+                  '    "templates": [{"name": "errors", "indexes": ["main"], "search": "error",\r\n'
+                  '    "description": "café \U0001F600 del\x7f end"}]}\r\n}\r\n')
 
 
 def test_team_tools_config_and_ca_round_trip_byte_exact(monkeypatch, mapper_env, tmp_path):
@@ -2492,10 +2502,10 @@ def test_team_tools_sizing_defaults_mirror_the_chart_values():
 def test_team_tools_timeout_defaults_are_the_gateways_own():
     from scripts.airgap import model_config
 
-    from rosetta.gateways import splunk
+    from rosetta.gateways import splunk_file
 
-    assert splunk.SplunkBackend.__dataclass_fields__["timeout_s"].default == model_config.SPLUNK_BACKEND_TIMEOUT_DEFAULT
-    assert splunk.LIMIT_DEFAULTS["tool_timeout_s"] == model_config.SPLUNK_TOOL_TIMEOUT_DEFAULT
+    assert splunk_file.SplunkBackend.__dataclass_fields__["timeout_s"].default == model_config.SPLUNK_BACKEND_TIMEOUT_DEFAULT
+    assert splunk_file.LIMIT_DEFAULTS["tool_timeout_s"] == model_config.SPLUNK_TOOL_TIMEOUT_DEFAULT
 
 
 # --------------------------------------- Team tools: GitLab gateway (ADR-0014)
@@ -2919,6 +2929,21 @@ def _zos_env(monkeypatch, tmp_path, **env) -> None:
             monkeypatch.delenv(key, raising=False)
         else:
             monkeypatch.setenv(key, value)
+
+
+def test_a_site_map_reaches_the_chart_only_where_the_planner_would_use_it(monkeypatch, mapper_env, tmp_path):
+    """The JSON common.sh made of the site's file; a map nothing would read is refused, not dropped."""
+    text = '{"systems":{"SYSA":""},"roles":{"parmlib":{"libraries":["OPS.&SYSNAME..PARMLIB"]}}}'
+    tools = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read",
+             "TOOL_RESEARCH_PIPE_SECRET": "tools-pipe"}
+    _zos_env(monkeypatch, tmp_path, **tools, AIRGAP_SITE_MAP=text, TOOL_RESEARCH_GUIDANCE_ENABLED="true")
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert yaml.safe_load(out.read_text(encoding="utf-8"))["toolResearch"]["siteMap"] == text
+    monkeypatch.setenv("TOOL_RESEARCH_GUIDANCE_ENABLED", "false")
+    r, _ = mapper_env()
+    assert r.returncode == 1 and "SITE_MAP_FILE is set while nothing would use it" in r.stderr
+    assert "OPS." not in r.stderr
 
 
 def test_zos_reads_off_emit_nothing_and_write_byte_identical_values(monkeypatch, mapper_env, tmp_path):
@@ -3361,7 +3386,7 @@ def test_zos_tool_and_prefix_rules_are_the_bridges_own():
 TOOLS_NEEDS_MODE = ("TOOL_RESEARCH_TOOLS is set while TOOL_RESEARCH_ENABLED=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10). Set TOOL_RESEARCH_ENABLED=true, or clear TOOL_RESEARCH_TOOLS")
 TOOLS_CATALOGUE = ("TOOL_RESEARCH_TOOLS must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log, member_list, job_status, jes_spool_read (ADR-0017 D3); "
+                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore (ADR-0017 D3); "
                    "tool names are not shown")
 TOOLS_NEEDS_ZOS = ("TOOL_RESEARCH_TOOLS names dataset_read, member_list, job_status or jes_spool_read without "
                    "ZOS_READ_ENABLED=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; "
@@ -4000,9 +4025,7 @@ def test_splunk_search_takes_each_smf_source_that_is_set(tmp_path):
     assert both["splunk"]["smf"] == {"smf30": {**SMF30_MAPPED, "subtype_value": "STEP:4", "good_code": "0000",
                                                   "job_number": "F8"}}
     # The site's own marked template alone is enough; without one the refusals below hold.
-    doc = _smf_gateway_doc()
-    doc["backend"]["templates"] = [{"name": "own", "offer_to_agent": True}]
-    (tmp_path / "own.json").write_text(json.dumps(doc))
+    (tmp_path / "own.json").write_text(json.dumps(_marked_doc(1)))
     own = _splunk_tool_config(tmp_path, TOOL_RESEARCH_SPLUNK_SMF30=None, ROUTE_TIMEOUT_S="600",
                               TOOL_RESEARCH_DEADLINE_S="301", SPLUNK_GATEWAY_CONFIG_FILE=str(tmp_path / "own.json"))
     assert own["tools"] == ["manuals_search", "splunk_search"] and not own["splunk"].get("smf")
@@ -4010,6 +4033,161 @@ def test_splunk_search_takes_each_smf_source_that_is_set(tmp_path):
                               TOOL_RESEARCH_TOOLS="manuals_search")
     assert got["splunk"]["smf"] == {"smf14_15": {"index": "idx_b", "sourcetype": "st:b", "retention_days": 366,
                                                  "job": "G1", "dataset": "G2", "record_type": "G3"}}
+
+
+def _marked_doc(count: int, **change: object) -> dict:
+    """The gateway configuration with `count` marked templates of every parameter kind."""
+    doc = _smf_gateway_doc()
+    doc["backend"] |= {"max_rows": 77, "templates": [{
+        "name": f"own_{i:03d}", "description": f"Records of feed {i}. One row per hour.", "indexes": ["idx_a"],
+        "search": 'a="{a}" b="{b}" c="{c}" d="{d}" | where x > {e}', "max_window_s": 86400, "offer_to_agent": True, "lag_s": 60,
+        "default_earliest": "-4h", "params": {
+            "a": {"type": "identifier", "description": "First."}, "b": {"type": "mvs_name"}, "c": {"type": "mvs_dataset"},
+            "d": {"type": "enum", "values": ["X", "Y"], "default": "X"},
+            "e": {"type": "integer", "minimum": 0, "maximum": 9, "description": "Last."}},
+        "example": {"a": "A", "b": "B", "c": "C.D", "e": 1}, **change} for i in range(count)]}
+    return doc
+
+
+def test_validate_builds_a_templates_lines_as_the_agent_writes_them(monkeypatch):
+    """Kills: the size validate states drifting from the prompt (another text, a key left out)."""
+    from scripts.airgap import model_config
+
+    from rosetta.gateways import splunk_check, splunk_file
+
+    for change in ({}, {"params": {}, "search": "x", "example": {}, "description": "No sentence, e.g. this"},
+                   {"description": "Jobs of vol. 3, e.g. PAYROLL, with a CPU share above 0.5. One row per job."}):
+        doc = _marked_doc(1, **change)["backend"]
+        backend = splunk_check.bounds_from(doc)
+        built = splunk_file.template_from_doc(doc["templates"][0], 0, allowed_indexes=backend.allowed_indexes,
+                                         max_window_s=backend.max_window_s, max_rows=backend.max_rows)
+        offer = splunk_check._planner_line(backend, built)
+        assert offer is not None
+        assert model_config._template_lines(built, 77) == (offer.line(), offer.short_line(), offer.short_line(name_only=True))
+    assert offer.short_line() == "  - own_000: Jobs of vol. 3, e.g. PAYROLL, with a CPU share above 0.5."
+
+
+def _with_catalogue(**system: object) -> dict:
+    """A gateway file whose general search has one source; `system` changes that source's one field."""
+    doc = _marked_doc(1)
+    doc["backend"]["catalogue"] = {"time_zone": "EST5EDT,M3.2.0,M11.1.0", "sources": {"steps": {
+        "about": "Steps.", "index": doc["backend"]["allowed_indexes"][0], "select": {"sourcetype": ["demo:steps"]},
+        "events_per_day": 1000, "kept_days": 30, "system_field": "system",
+        "fields": {"system": {"splunk_name": "SYS", "kind": "name", "open": True, "indexed": True, **system}}}}}
+    return doc
+
+
+def test_validate_refuses_each_file_the_gateway_refuses_to_start_with_and_names_the_template(tmp_path):
+    """Kills: a file that passes validate and then stops the gateway, which takes Splunk down for everybody."""
+    from scripts.airgap import model_config
+
+    from rosetta.gateways import config_file, splunk
+
+    described = _marked_doc(1)["backend"]["templates"][0]["params"]
+    def texts(description: str) -> dict:
+        return _marked_doc(1, params={**described, "a": {"type": "identifier", "description": description}})
+
+    twice, many, slow = _marked_doc(2), _marked_doc(257), _marked_doc(1)
+    twice["backend"]["templates"][1]["name"] = "own_000"
+    for template in many["backend"]["templates"][1:]:
+        for key in ("offer_to_agent", "lag_s", "example"):
+            del template[key]
+    slow["backend"]["max_rows"] = 300
+    one = "backend.templates[0] (own_000)"
+    for doc, said in ((_marked_doc(1), None), (_marked_doc(1, description="Rows [one per feed]."), f"{one}.description"),
+                      (texts("x" * 121), f"{one}.params.a.description"), (texts("é"), f"{one}.params.a.description"),
+                      (_marked_doc(1, name="smf_job_steps"), "backend.templates[0] (smf_job_steps).name is a repository"),
+                      (twice, "names must be unique: own_000"), (_marked_doc(1, lag_s=8 * 86400), f"{one}.lag_s"),
+                      (_marked_doc(1, example=None), f"{one}.example"), (many, "a list of 1 to 256 templates"),
+                      (slow, "backend.max_rows must be at most limits.max_rows"),
+                      (_with_catalogue(kind="text"), "backend.catalogue.sources.steps.system_field must name an open field of kind name"),
+                      (_with_catalogue(digits=4), "backend.catalogue.sources.steps.fields.system.digits is set only on a field of kind number"),
+                      (_with_catalogue(), None),
+                      (_marked_doc(13), "at most 12 templates to the agent, and 13 are marked")):
+        for template in doc["backend"]["templates"]:
+            if template.get("example", 0) is None:
+                del template["example"]
+        path = tmp_path / "gw.json"
+        path.write_text(json.dumps(doc))
+        values = {"SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_CONFIG_FILE": str(path), "SPLUNK_GATEWAY_AUTH_MODE": "bearer"}
+        if said is None:
+            model_config.require_splunk_templates_fit(values)
+            continue
+        with pytest.raises(config_file.GatewayConfigError) as gateway:
+            splunk.build_gateway({"GATEWAY_CONFIG_FILE": str(path), "SPLUNK_AUTH_MODE": "bearer"})
+        with pytest.raises(ValueError, match="the gateway refuses to start with this file") as validate:
+            model_config.require_splunk_templates_fit(values)
+        assert said in str(validate.value)
+        assert str(gateway.value) in re.sub(r" \([a-z0-9_]+\)", "", str(validate.value))
+
+
+def test_validate_states_the_templates_share_of_the_window_and_refuses_what_cannot_fit(tmp_path):
+    """Kills: more templates marked than the site's number passing validate, a prompt no planning call can
+    hold deployed, and the smallest model that reads the templates not the one measured."""
+    from scripts.airgap import model_config
+
+    path = tmp_path / "gw.json"
+    def values(count: int, **env: str) -> dict[str, str]:
+        path.write_text(json.dumps(_marked_doc(count)))
+        return {"SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_CONFIG_FILE": str(path),
+                "SPLUNK_GATEWAY_AUTH_MODE": "bearer", "TOOL_RESEARCH_ENABLED": "true",
+                "TOOL_RESEARCH_TOOLS": "splunk_search", **env}
+
+    fits = values(200, TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES="200", LLM_MAX_MODEL_LEN="32768")
+    model_config.require_splunk_templates_fit(fits)
+    small = {"id": "small", "settings": {"LLM_MAX_MODEL_LEN": "32768"}}
+    unread = {"id": "unread", "settings": {"LLM_MAX_MODEL_LEN": "16384", "LLM_TOOLS": "none"}}
+    from scripts.airgap import tunables
+    models = json.dumps({"keys": ["LLM_MAX_MODEL_LEN", "LLM_TOOLS"], "models": [{"id": "big", "settings": {}}, small, unread]})
+    said = model_config.splunk_templates_size({**fits, "LLM_MAX_MODEL_LEN": "", tunables.MODELS_ENV: models})
+    assert said is not None and said.startswith("200 Splunk templates are offered to the agent (at most 200).")
+    assert "of the smallest window that reads them (32768 tokens)" in said
+    assert "WARNING" not in said
+    with pytest.raises(ValueError, match="the agent would leave some of them out"):
+        model_config.require_splunk_templates_fit({**fits, "LLM_MAX_MODEL_LEN": "10752"})
+    # Shown shorter they still fit this window: said, not refused.
+    tight = {**fits, "LLM_MAX_MODEL_LEN": "13312"}
+    model_config.require_splunk_templates_fit(tight)
+    assert "fewer whole lines (12 down to 4), then the others by name only, then names alone, and only then leaves out" in str(model_config.splunk_templates_size(tight))
+    # Between the two prices: long value lists that a tokenizer may or may not fit are said, not refused.
+    listed = {"type": "enum", "values": [f"DB2P{i:02d}" for i in range(64)]}
+    for enums, warned in ((0, False), (6, True)):
+        params = {f"p{i}": listed for i in range(enums)} or {"a": {"type": "identifier"}}
+        path.write_text(json.dumps(_marked_doc(
+            12, params=params, search=" ".join(f'{name}="{{{name}}}"' for name in params),
+            example=dict.fromkeys(params, "DB2P00"))))
+        env = {**fits, "TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES": ""}
+        model_config.require_splunk_templates_fit(env)
+        said = model_config.splunk_templates_size(env)
+        assert said is not None and ("WARNING: they may not fit" in said) is warned, (enums, said)
+    unmarked = _marked_doc(1)
+    for key in ("offer_to_agent", "lag_s", "example"):
+        del unmarked["backend"]["templates"][0][key]
+    path.write_text(json.dumps(unmarked))
+    assert model_config.splunk_templates_size(env) is None
+    # What the agent would leave out, or cut, is said before a deploy, with the template's name.
+    doc = {**_marked_doc(2), "limits": {"max_rows": 500}}
+    doc["backend"]["max_rows"] = 500
+    env = values(1)
+    path.write_text(json.dumps(doc))
+    said = model_config.splunk_templates_size(env)
+    assert said is not None and said.endswith("at most 200 rows of each, fewer than the gateway's max_rows (500) allows")
+    doc["backend"]["templates"][1]["params"]["d"]["values"] = ["X", *(f"V{i}" for i in range(64))]
+    path.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match=r"backend\.templates\[1\] \(own_001\)\.params\.d is offered to the agent: at most 64 values"):
+        model_config.require_splunk_templates_fit(env)
+
+
+def test_validate_says_which_key_lacks_the_name_the_data_set_use_searches_need():
+    """Kills: a half-named pair that silently leaves both searches out, or a word about them to a site that
+    names neither source or both in full."""
+    from scripts.airgap.model_config import smf_not_offered
+
+    first, second = "TOOL_RESEARCH_SPLUNK_SMF14_15", "TOOL_RESEARCH_SPLUNK_SMF62_64"
+    said = smf_not_offered({first: SMF14_15_RAW + ",system=G4"})
+    assert said is not None and said.endswith(f"It is missing in {second}. The other searches are as before.")
+    assert smf_not_offered({first: SMF14_15_RAW + ",system=G4", second: SMF14_15_RAW + ",system=G4,opened=G5"}) is None
+    assert smf_not_offered({"TOOL_RESEARCH_SPLUNK_SMF30": SMF30_RAW}) is None
 
 
 @pytest.mark.parametrize(("raw", "want"), [
@@ -5015,6 +5193,23 @@ def test_a_hit_limit_that_leaves_research_mode_no_follow_up_place_is_refused_as_
     _agent_settings(monkeypatch, {**values, "RESEARCH_MODE_ENABLED": "false"})
 
 
+def test_near_passages_beside_the_reading_window_are_refused_as_the_agent_refuses_them(monkeypatch, mapper_env):
+    """validate, the deploy mapper and the agent's own start, one rule."""
+    from pydantic import ValidationError
+    from scripts.airgap.config_tool import check_config
+
+    both = {"ANSWER_NEAR_TOKENS": "6000", "ANSWER_WINDOW_ENABLED": "true"}
+    refusal = ("ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED=true cannot both be on: the agent refuses to "
+               "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false")
+    assert [error for error in check_config(both)[0] if "ANSWER_NEAR" in error] == [refusal]
+    with pytest.raises(ValidationError, match="cannot both be on"):
+        _agent_settings(monkeypatch, both)
+    for name, value in both.items():
+        monkeypatch.setenv(name, value)
+    result, _ = mapper_env()
+    assert result.returncode == 1 and refusal in result.stderr
+
+
 @pytest.mark.parametrize("mode", [None, "", "false", "0", "no"])
 def test_research_mode_off_checks_no_start_up_bound(monkeypatch, mapper_env, mode):
     """With the mode off the agent starts whatever the stage budget and the deadline are, so
@@ -5106,3 +5301,30 @@ def test_the_research_start_up_rule_is_the_agents_over_rerank_candidates_batch_a
                 mismatches += model_config.research_mode_starts(
                     deadline, 30, rerank, timeout, candidates, batch) is not agent_starts
     assert (rows, mismatches) == (100, 0)
+
+
+def test_the_general_splunk_search_is_mapped_only_beside_the_fixed_one_and_with_a_catalogue(tmp_path):
+    lifted = {"ROUTE_TIMEOUT_S": "600", "TOOL_RESEARCH_DEADLINE_S": "301"}
+    both = {**lifted, "TOOL_RESEARCH_TOOLS": "splunk_search,splunk_explore"}
+    with pytest.raises(ValueError, match="names splunk_explore without a catalogue"):
+        _splunk_tool_config(tmp_path, **both)
+    doc = _smf_gateway_doc()
+    doc["backend"]["catalogue"] = _with_catalogue()["backend"]["catalogue"]
+    (tmp_path / "own.json").write_text(json.dumps(doc))
+    own = {"SPLUNK_GATEWAY_CONFIG_FILE": str(tmp_path / "own.json")}
+    assert _splunk_tool_config(tmp_path, **both, **own)["tools"] == ["splunk_search", "splunk_explore"]
+    with pytest.raises(ValueError, match="names splunk_explore without splunk_search"):
+        _splunk_tool_config(tmp_path, **lifted, **own, TOOL_RESEARCH_TOOLS="splunk_explore")
+
+
+def test_validate_says_when_the_general_splunk_search_may_not_fit_the_smallest_window(tmp_path):
+    from scripts.airgap import model_config
+
+    path = tmp_path / "gw.json"
+    path.write_text(json.dumps(_with_catalogue()))
+    env = {"SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_CONFIG_FILE": str(path), "SPLUNK_GATEWAY_AUTH_MODE": "bearer",
+           "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "splunk_search,splunk_explore"}
+    said = str(model_config.splunk_explore_size({**env, "LLM_MAX_MODEL_LEN": "131072"}))
+    assert "its catalogue holds 1 sources" in said and "WARNING" not in said
+    assert "WARNING: it may not fit" in str(model_config.splunk_explore_size({**env, "LLM_MAX_MODEL_LEN": "9216"}))
+    assert model_config.splunk_explore_size({**env, "TOOL_RESEARCH_TOOLS": "splunk_search"}) is None

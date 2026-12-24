@@ -63,6 +63,73 @@ resolve_qdrant_release_inputs() {
     validate_helm_inputs
     # CI-rehearsal knob (never set in the air gap); empty keeps the git values.
     QDRANT_EXTRA_VALUES=${QDRANT_EXTRA_VALUES:-}
+    QDRANT_OPERATOR_SECRET_ENABLED=$(bool_flag QDRANT_OPERATOR_SECRET_ENABLED false)
+    [ -n "${ARGOCD_PROJECT:-}" ] || return 0
+    export ARGOCD_PROJECT  # for the programs: check_app_ownership.py, argocd_application.py
+    # Argo CD applies this release (ADR-0016). It renders without the cluster, so the chart must make no key.
+    check_value_syntax ARGOCD_PROJECT '[a-z0-9]([-a-z0-9.]*[a-z0-9])?' "the name of an Argo CD project"
+    [ "$QDRANT_OPERATOR_SECRET_ENABLED" = "true" ] ||
+        die "E_ARGOCD_KEYS: ARGOCD_PROJECT needs QDRANT_OPERATOR_SECRET_ENABLED=true: otherwise every render would make new Qdrant keys (docs/deploy.md#argo-cd)"
+    # Argo CD writes <namespace>_rosetta into a label, which holds 63 characters.
+    [ "${#NAMESPACE}" -le 55 ] || die "E_ARGOCD_NAMESPACE: with ARGOCD_PROJECT the name of NAMESPACE may have at most 55 characters"
+}
+
+argocd_live() {
+    $KC -n "$NAMESPACE" get applications.argoproj.io/rosetta --ignore-not-found -o json
+}
+
+# Every input of a deploy, resolved and checked before anything is rendered or read from the cluster.
+resolve_deploy_inputs() {
+    require_qdrant_values_file
+    enforce_product_rules
+    resolve_aliases
+    require_env INTERNAL_REGISTRY NAMESPACE STORAGE_CLASS EMBED_MODEL DENSE_DIM EMBED_MODEL_REVISION EMBED_BASE_URL
+    require_embed_revision
+    check_secret_name "${GATEWAY_API_KEY_SECRET:-}" GATEWAY_API_KEY_SECRET
+    check_secret_name "${PULL_SECRET:-}" PULL_SECRET
+    check_secret_name "${GATEWAY_CA_CONFIGMAP:-}" GATEWAY_CA_CONFIGMAP
+    resolve_observability
+    resolve_network_policy
+    resolve_feedback
+    resolve_openwebui
+    resolve_splunk_gateway
+    resolve_gitlab_gateway
+    resolve_zos_read
+    refuse_unknown_zos_keys
+    refuse_unknown_keys
+    resolve_tool_research
+    require_image_sha
+    MANIFEST=$(find_manifest)
+    check_manifest_sha
+    check_checkout_sha
+    check_gap_release_stage "$MANIFEST"
+    select_qdrant_chart
+    require_kc
+    command -v helm >/dev/null 2>&1 || die "helm is required on the air-gap bastion"
+}
+
+# Helm refuses an upgrade while its latest record says "pending", which a killed deploy leaves behind for good.
+refuse_pending_helm() {
+    [ -z "${ARGOCD_PROJECT:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    _hp_found=$($KC -n "$NAMESPACE" get secret \
+        -l "owner=helm,name in (mainframe-rag,$QDRANT_RELEASE),status in (pending-install,pending-upgrade,pending-rollback)" \
+        -o 'jsonpath={range .items[*]}{.metadata.name}{" "}{end}' 2>/dev/null) ||
+        die "E_HELM_UNREADABLE: cannot read Helm's records (Secrets) in namespace $NAMESPACE. Nothing was changed."
+    _hp_found=${_hp_found% }
+    [ -z "$_hp_found" ] ||
+        die "E_HELM_PENDING: Helm's record $_hp_found says that an earlier deploy never ended, and Helm refuses the next one until that is settled. Nothing was changed. If a deploy is running elsewhere, wait for it. If it was cut off (killed, lost connection), remove that record only, then deploy again: $KC -n $NAMESPACE delete secret $_hp_found. The deploy goes on from the last complete revision, or from the start when there is none; no workload and no data are touched by this"
+    unset _hp_found
+}
+
+# Before any change: Application rosetta is absent, or ours with no sync running.
+preflight_argocd() {
+    [ -n "${ARGOCD_PROJECT:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    [ -n "$(find_manifest)" ] ||
+        die "E_ARGOCD_RELEASE: ARGOCD_PROJECT needs a packed release: this checkout has no signed charts artifact"
+    _al_live=$(argocd_live) ||
+        die "E_ARGOCD_UNREADABLE: cannot read Application rosetta in namespace $NAMESPACE: Argo CD is not installed here, or this identity may not read Applications. Nothing was changed."
+    printf '%s' "$_al_live" | python3 -I scripts/airgap/argocd_application.py idle "$NAMESPACE" || exit 1
+    unset _al_live
 }
 
 # Cluster inputs read before the render; saves the namespace service CA (destination
@@ -118,7 +185,7 @@ require_openobserve_credentials() {
         [ "$_oo_present" = present ] ||
             die "E_OPENOBSERVE_CREDENTIALS: Secret openobserve-credentials must exist with non-empty keys root-user-email, root-user-password, otlp-headers and metrics-auth"
     done
-    # OpenObserve v1.1.2 panics at startup on a weak root password (crash-loop). The
+    # OpenObserve v1.2.0 panics at startup on a weak root password (crash-loop). The
     # value stays in a shell variable and reaches the checks on stdin, never argv or output.
     _oo_pw=$(_read_oo_secret_key root-user-password) || _oo_pw=""
     # Characters, not bytes (dash's ${#var} counts bytes): drop UTF-8 continuation bytes.
@@ -144,6 +211,8 @@ with_qdrant_overrides() {
     _qo_scope=$1
     shift
     set -- "$@" -n "$NAMESPACE" -f charts/qdrant-openshift.values.yaml
+    [ "$QDRANT_OPERATOR_SECRET_ENABLED" != "true" ] ||
+        set -- "$@" -f charts/qdrant-operator-secret.values.yaml
     if [ "$_qo_scope" = release ]; then
         set -- "$@" --set-string "image.repository=$INTERNAL_REGISTRY/qdrant/qdrant" \
             --set-string "image.tag=$QDRANT_IMAGE_TAG" \
@@ -171,6 +240,38 @@ with_qdrant_overrides() {
     "$@"
 }
 
+# with_qdrant_overrides release render_qdrant_release DIR: writes DIR/qdrant-rendered.yaml, checked.
+render_qdrant_release() {
+    _rq_dir=$1
+    shift
+    helm template "$QDRANT_RELEASE" "$CHART" -n "$NAMESPACE" "$@" > "$_rq_dir/qdrant-rendered.yaml" ||
+        die "cannot render the Qdrant release for validation"
+    _key_secret=""
+    [ "$QDRANT_OPERATOR_SECRET_ENABLED" != "true" ] || _key_secret=$(qdrant_fullname)-apikey
+    python3 scripts/airgap/check_qdrant_render.py "$INTERNAL_REGISTRY/qdrant/qdrant:" "$QDRANT_RELEASE" \
+        ${_key_secret:+"$_key_secret"} < "$_rq_dir/qdrant-rendered.yaml" ||
+        die "rendered Qdrant release refused (see above)"
+    unset _key_secret
+    unset _rq_dir
+}
+
+# With QDRANT_OPERATOR_SECRET_ENABLED the chart renders no key Secret. Helm deletes an object that
+# leaves its release unless the LIVE object says keep, and Qdrant's keys would go with it: the
+# Secret must exist, be whole and say keep before any change. No value is read.
+require_qdrant_key_secret() {
+    [ "$QDRANT_OPERATOR_SECRET_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    _qk_name=$(qdrant_fullname)-apikey
+    _qk_state=$(qdrant_key_secret_state) ||
+        die "E_QDRANT_KEYS_UNREADABLE: cannot read Secret $_qk_name in namespace $NAMESPACE. Nothing was changed."
+    case "$_qk_state" in
+        "") die "E_QDRANT_KEYS_ABSENT: QDRANT_OPERATOR_SECRET_ENABLED=true needs Secret $_qk_name in namespace $NAMESPACE. Nothing was changed. Create it: sh scripts/airgap/qdrant_keys.sh create" ;;
+        "whole keep "*) echo "==> Qdrant keys: read from Secret $_qk_name, which the operator owns" ;;
+        "whole "*) die "E_QDRANT_KEYS_NOT_KEPT: Secret $_qk_name does not say helm.sh/resource-policy: keep, so Helm may delete it with the running keys when the chart stops rendering it. Nothing was changed. Keep the Secret and its keys: sh scripts/airgap/qdrant_keys.sh adopt" ;;
+        *) die "E_QDRANT_KEYS_INCOMPLETE: Secret $_qk_name must hold non-empty api-key, read-only-api-key and local.yaml: a Qdrant pod still in the chart's form reads only local.yaml, and runs without authentication when it is missing. Nothing was changed. New keys, all three: sh scripts/airgap/qdrant_keys.sh rotate --confirm $_qk_name" ;;
+    esac
+    unset _qk_name _qk_state
+}
+
 # StatefulSet volume claim templates are immutable: the rendered sizes must equal the
 # existing StatefulSet's. Writes $1/qdrant-size-probe.yaml, $1/qdrant-live-statefulset.json.
 check_qdrant_volume_sizes() {
@@ -184,7 +285,7 @@ check_qdrant_volume_sizes() {
         die "cannot read the existing Qdrant StatefulSet"
     if [ -z "$_live" ]; then
         # No StatefulSet is fine only on a fresh install, never with an existing release.
-        _rel=$($KC -n "$NAMESPACE" get secret -l "owner=helm,name=$QDRANT_RELEASE" -o name) ||
+        _rel=$(recorded_release "$QDRANT_RELEASE") ||
             die "cannot check for an existing Qdrant release"
         [ -z "$_rel" ] || die "the Qdrant release exists but its StatefulSet was not found; refusing to guess its volume sizes"
     fi
@@ -242,8 +343,11 @@ preflight_cluster_state() {
     # Operator-created Secrets: key presence only, values never read.
     [ "$FEEDBACK_ENABLED" != "true" ] || require_secret_keys "$FEEDBACK_SECRET" service-token
     [ "$OPENWEBUI_ENABLED" != "true" ] || require_secret_keys "$OPENWEBUI_SECRET" webui-secret-key oidc-client-secret
+    require_qdrant_key_secret
+    preflight_argocd
+    refuse_pending_helm
     # Adopt only first-party objects this render lists, never another release's or
-    # controller's. Nothing here locks: the operator must serialize deployments in the namespace.
+    # controller's. Nothing here locks: deploy.sh takes the namespace's lock (change_lock.sh) after it.
     if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         $KC -n "$NAMESPACE" get -f "$_pf_dir/agent-rendered.yaml" --ignore-not-found -o json > "$_pf_dir/app-existing.json"
         python3 scripts/airgap/check_app_ownership.py "$NAMESPACE" < "$_pf_dir/app-existing.json"

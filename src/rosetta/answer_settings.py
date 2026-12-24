@@ -12,9 +12,11 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import os
 from collections.abc import Iterable
 from typing import Final
 
+from rosetta import limits
 from rosetta.config import Settings
 
 # The Settings whose value can change what a successful answer rests on or says, also only when a
@@ -33,6 +35,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "rrf_weight_sparse_identifier", "rrf_sparse_boost_syntax", "rrf_sparse_boost_table",
     "retrieve_max_chunks_per_page", "retrieve_prefetch_limit", "retrieve_max_chunks_per_doc",
     "retrieve_identifier_fill_enabled", "retrieve_heading_entries_enabled", "retrieve_split_merge",
+    "word_search_fallback_enabled", "health_embed_timeout_s",  # the fallback's wait for the vector
     "answer_hit_limit", "chat_followup_anchor_enabled", "chat_followup_topic_enabled",
     # Rerank.
     "rerank_enabled", "rerank_model", "rerank_endpoint_order", "rerank_candidates",
@@ -42,7 +45,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "answer_select_identifiers_enabled", "answer_select_by_need_enabled", "answer_expand_enabled",
     "answer_expand_budget", "answer_expand_per_hit", "answer_window_enabled",
     "answer_window_per_side", "answer_window_budget", "answer_window_hits",
-    "answer_document_front_chunks",
+    "answer_near_tokens", "answer_document_front_chunks",
     "identifier_lookups_enabled", "identifier_lookups_max",
     "identifier_lookups_packed_excerpts", "read_whole_enabled", "read_whole_token_budget",
     "read_whole_max_documents", "read_whole_max_chunks",
@@ -52,12 +55,15 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "research_max_packed_excerpts", "research_plan_max_excerpts",
     "research_plan_excerpt_chars", "research_plan_max_tokens", "research_select_enabled",
     "tool_research_enabled", "tool_research_tools", "tool_research_max_steps",
-    "tool_research_max_zos_calls", "tool_research_listing_rows", "tool_research_max_searches",
+    "tool_research_max_zos_calls", "tool_research_max_source_calls", "tool_research_listing_rows", "tool_research_max_searches",
     "tool_research_without_excerpts_enabled",
     "tool_research_plan_max_tokens", "tool_research_plan_effort", "llm_tools", "llm_modes",
     "tool_research_earlier_reads_enabled", "tool_research_earlier_reads_max",
     "tool_research_reads_per_step", "tool_research_replan_enabled",
-    "tool_research_max_splunk_calls", "tool_research_max_gitlab_calls",
+    "tool_research_guidance_enabled", "tool_research_listed_libraries", "tool_research_listed_datasets",
+    "tool_research_site_map", "tool_research_follow_enabled", "tool_research_notes_enabled",
+    "investigation_reads",
+    "tool_research_max_splunk_calls", "tool_research_max_splunk_templates", "tool_research_max_gitlab_calls",
     "zowe_mcp_enabled", "zowe_mcp_max_bytes", "zowe_mcp_dry_run", "zowe_mcp_security_product_decides",
     # Whose turns may use a live source: they decide what such a turn read.
     "zos_tool_groups", "splunk_tool_groups", "gitlab_tool_groups",
@@ -66,8 +72,9 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "prompt_max_chunk_chars_complex", "prompt_order", "splunk_context_max_chars",
     "answer_coding_mode_enabled", "answer_spl_mode_enabled", "answer_currency_line_enabled",
     "answer_observation_evidence_enabled", "answer_excerpt_numbers_enabled",
+    "answer_script_check_enabled",
     "llm_reasoning_effort_simple", "llm_reasoning_effort_complex", "llm_reasoning_effort_quick",
-    "llm_reasoning_effort_thorough", "llm_reasoning_efforts", "llm_temperature", "llm_extra_body",
+    "llm_reasoning_effort_thorough", "llm_levels", "llm_reasoning_efforts", "llm_temperature", "llm_extra_body",
     "llm_effort_transport", "llm_max_model_len", "llm_reserved_output_tokens",
     "llm_thinking_reserve_tokens_simple", "llm_thinking_reserve_tokens_complex",
     "llm_answer_output_ceiling", "llm_length_retry_enabled", "llm_token_safety_margin",
@@ -123,11 +130,12 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
     # Read by a start-up check only; the deadline it admits is counted.
     "tool_research_splunk_paced_check",
     # Health probes.
-    "health_qdrant_timeout_s", "health_embed_timeout_s", "health_rerank_timeout_s",
+    "health_qdrant_timeout_s", "health_rerank_timeout_s",
     "health_rerank_ttl_s",
     # Logs, metrics, traces and the feedback record, written about an answer.
     "llm_model_id", "llm_models", "log_level", "metrics_enabled", "otel_sample_ratio", "otel_export_queue_size",
-    "otel_export_timeout_ms", "feedback_enabled", "feedback_queue_size", "feedback_timeout_s",
+    "otel_export_timeout_ms", "feedback_enabled", "feedback_live_and_failed_enabled", "feedback_queue_size",
+    "feedback_timeout_s",
     "feedback_drain_timeout_s", "feedback_retention_days", "feedback_purge_first_delay_s",
     "feedback_purge_interval_s",
     # Read by the ingest process only: they shape a stored corpus, whose build an answer names apart.
@@ -152,8 +160,11 @@ def unclassed_settings(names: Iterable[str]) -> list[str]:
 
 def answer_settings_digest(settings: Settings) -> str:
     """12 hex characters over the effective values of ANSWER_SETTINGS, defaults included, so a
-    release that changes a default or adds a counted Setting gives a new digest too."""
+    release that changes a default or adds a counted Setting gives a new digest too. A changed limit
+    of limits.yaml that is no Setting counts as well; without one the digest is of the Settings alone."""
     values = {name: getattr(settings, name) for name in ANSWER_SETTINGS}
+    values |= {name: value for name, value in limits.changed("agent", os.environ).items()
+               if limits.BY_NAME[name].env["agent"].lower() not in Settings.model_fields}
     # One request form has one digest, however the deployment spells its JSON.
     with contextlib.suppress(ValueError):
         values["llm_extra_body"] = json.loads(settings.llm_extra_body or "{}")

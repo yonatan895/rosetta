@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import calendar
 import itertools
+import json
 import math
 import random
 import re
@@ -921,6 +922,38 @@ def test_the_walk_takes_text_documents_only_by_the_suffixes_it_is_given(tmp_path
     assert [is_text_document(Path(n)) for n in ("a.md", "A.TXT", "a.pdf", "a.markdown", "md")] == [True, True, False, False, False]
     with pytest.raises(ValueError, match="not a text document suffix"):
         walk_documents(tmp_path, (".rst",))
+
+
+def test_files_left_out_by_their_suffix_are_counted_in_one_line(tmp_path, caplog):
+    """The plan (a dry run's too) and the readability probe both say it; hidden files, the
+    access label file and what the run reads are never in it."""
+    from rosetta.ingest.corpus_scan import scan_corpus, unreadable_paths
+
+    deep = tmp_path / ("d" * 120)
+    for folder in (deep, tmp_path / ".git", tmp_path / "sub"):
+        folder.mkdir()
+    for name in ("a.pdf", "b.md", "access-labels.conf", ".git/x.docx", ".y.docx"):
+        _write(tmp_path, name, "x")
+    caplog.set_level("INFO")
+
+    def lines(call, text) -> list[dict]:
+        caplog.clear()
+        call(tmp_path, text=text)
+        return [json.loads(r.getMessage()) for r in caplog.records if "files_left_out" in r.getMessage()]
+
+    assert lines(scan_corpus, (".md",)) == []
+    for name in ("1.docx", "2.DOCX", "3.docx", "4.docx", "5.docx", "n.txt", "sub/access-labels.conf", "README",
+                 "Plan v1.2 (final draft)", f"{deep.name}/z.html"):
+        _write(tmp_path, name, "x")
+    [planned] = lines(scan_corpus, (".md",))
+    assert planned == {
+        "action": "files_left_out", "files": 10,
+        "suffixes": {".docx": 5, "(none)": 1, "(other)": 1, ".conf": 1, ".html": 1, ".txt": 1},
+        "names": ["1.docx", "README", "Plan v1.2 (final draft)", "sub/access-labels.conf",
+                  "..." + f"{deep.name}/z.html"[-100:]],
+    }
+    assert lines(unreadable_paths, (".md",)) == [planned]
+    assert ".txt" not in lines(scan_corpus, (".md", ".txt"))[0]["suffixes"]
 
 
 # ----------------------------------------------- the read-only site check ---

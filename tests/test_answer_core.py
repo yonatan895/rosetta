@@ -17,6 +17,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+from rosetta.agent import script_findings
 from rosetta.agent.answer import (
     REASON_MALFORMED_FRAME,
     REASON_MISSING_FINISH,
@@ -36,6 +37,7 @@ from rosetta.agent.answer_core import (
     SearchPlan,
     _output_cap,
     _prompt_token_upper_bound,
+    client_history,
     execute_answer_core,
     execute_answer_core_stream,
     plan_search,
@@ -3690,7 +3692,8 @@ PDF_SCOPE_ENTRY_MODULES = (
 # because it loads the docs Pipe by file path, which that walk cannot follow.
 NO_PDF_OFFLINE_ENTRY_MODULES = ("rosetta.tools.docx_unify.__main__", "rosetta.eval.site_night",
                                 "rosetta.eval.keypoints", "rosetta.eval.judge_rule_compare",
-                                "rosetta.eval.citation_classes")
+                                "rosetta.eval.citation_classes", "rosetta.agent.site_map_check",
+                                "rosetta.eval.site_map_first_read")
 PDF_LIBRARIES = ("pymupdf", "fitz")
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -4543,3 +4546,80 @@ async def test_the_cut_off_line_is_owed_only_after_answer_text_of_a_length_finis
     assert output.cut_off is False
     # Never parsed as the answer's text, never among the shown tokens the core yields.
     assert CUT_OFF_LINE not in output.answer and not any(CUT_OFF_LINE in d for d in shown)
+
+
+# ---------------------------------------------------------------- the form check of scripts
+_ASK_JCL = "Write a JCL job for IEA500I that copies a data set."
+_BAD_JCL = "//COPY JOB (A),'N',CLASS=A\n//S1 EXEC PGM=IEBGENER\n//SYSUT1 DD DSN=A.B\n//     DISP=SHR"
+_GOOD_JCL = _BAD_JCL.replace("DSN=A.B\n", "DSN=A.B,\n")
+_NO_COMMA = "this line holds operands, and the statement before it does not end with a comma."
+
+
+def _script_answer(*codes: str) -> tuple[str, str]:
+    fences = "\n\n".join(f"~~~jcl\n{code}\n~~~".replace("~", "`") for code in codes)
+    return f"The job copies A.B [1].\n\n{fences}\n\nCitations:\n- {agent_hit().cite}", "stop"
+
+
+async def _script_turn(model, mode):
+    return await _length_turn(model, mode, source=AnswerCoreInput(query=_ASK_JCL), answer_script_check_enabled=True)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["json", "stream"])
+async def test_the_findings_follow_an_answer_whose_scripts_stay_as_written(mode):
+    model = _LengthModel(_script_answer(_BAD_JCL, _GOOD_JCL))
+    output, shown = await _script_turn(model, mode)
+    rules = "(JCL): checked for columns and continuation, statement form and names, duplicate DD names."
+    section = "\n\n".join([
+        script_findings.SECTION, f"- Script 1 {rules}\n- Script 2 {rules}",
+        f"Found in script 1:\n- Line 4: {_NO_COMMA}", script_findings.SECTION_END])
+    assert output.answer == f"The job copies A.B [1].\n\n{section}"
+    assert output.script == f"{_BAD_JCL}\n\n{_GOOD_JCL}" and output.citations == [agent_hit().cite]
+    assert output.script_check.facts == {"script_checks": 2, "script_findings": 1}
+    assert len(model.calls) == 1
+    assert shown == ([model.script[0][0], f"\n\n{section}"] if mode == "stream" else [])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("first", "query", "enabled"), [
+    (_script_answer(_BAD_JCL), _ASK_JCL, False),
+    (_script_answer(_BAD_JCL), "What does IEA500I mean?", True),
+    ((_script_answer(_BAD_JCL)[0], "length"), _ASK_JCL, True),
+    ((_DONE, "stop"), _ASK_JCL, True),
+], ids=["key-off", "no-coding-turn", "cut-off", "no-script"])
+async def test_an_answer_that_is_not_checked_is_as_without_the_key(first, query, enabled):
+    output, shown = await _length_turn(
+        _LengthModel(first), "stream", source=AnswerCoreInput(query=query), answer_script_check_enabled=enabled)
+    assert shown == [first[0]]
+    assert output.script_check is None and script_findings.SECTION not in output.answer
+
+
+@pytest.mark.anyio
+async def test_a_fault_of_the_form_check_leaves_the_answer_and_logs_its_type_only(monkeypatch, caplog):
+    def fault(tag, code):
+        raise ValueError(code)
+
+    monkeypatch.setattr("rosetta.agent.script_findings.check_script", fault)
+    model = _LengthModel(_script_answer(_BAD_JCL))
+    with caplog.at_level("WARNING", logger="rosetta.agent.answer_core"):
+        output, shown = await _script_turn(model, "stream")
+    assert shown == [model.script[0][0]] and output.script == _BAD_JCL
+    assert [r.getMessage() for r in caplog.records] == ["script check failed (ValueError)"]
+
+
+_FORM_SECTION = script_findings.check_answer(_script_answer(_BAD_JCL, _GOOD_JCL, _BAD_JCL)[0]).section
+_NO_FINDING = script_findings.check_answer(_script_answer(_GOOD_JCL)[0]).section
+
+
+@pytest.mark.parametrize(("role", "sent", "held"), [
+    # "Fix this" is asked about findings the model can read, in a form it was not the writer of.
+    ("assistant", f"The job.\n\n{_FORM_SECTION}\n\n**Citations:**\n- A",
+     ("The job.\n\n(A program checked the form of the scripts above and added this note; it is no part of the answer. "
+      f"It found in script 1: Line 4: {_NO_COMMA} In script 3: Line 4: {_NO_COMMA})\n\n**Citations:**\n- A")),
+    ("assistant", f"The job.\n\n{_NO_FINDING}", "The job."),
+    # Nobody else's words are touched: a person's, or the model's between the two fixed lines.
+    ("user", f"What is this?\n\n{_FORM_SECTION}", None),
+    ("assistant", f"{script_findings.SECTION}\n\nMy own words.\n\n{script_findings.SECTION_END}", None),
+], ids=["findings", "nothing-found", "person", "model"])
+def test_a_later_prompt_holds_the_findings_as_a_short_note(role, sent, held):
+    assert client_history([ChatMessage(role=role, content=sent)])[0].content == (sent if held is None else held)

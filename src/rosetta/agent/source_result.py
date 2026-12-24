@@ -32,6 +32,7 @@ type Shortfall = Literal[
 # A fixed table row of a source: a code's outcome and its fixed text.
 type OutcomeText = tuple[Outcome, str]
 
+_UTC_FORM: Final = "%Y-%m-%dT%H:%M:%SZ"
 _CUTS: Final[Mapping[str | None, Shortfall]] = {
     "row_cap": "row_limit", "line_cap": "row_limit", "byte_cap": "byte_limit", "cut": "byte_limit",
 }
@@ -69,7 +70,23 @@ def stated(texts: Mapping[str, OutcomeText], code: str) -> tuple[Outcome, str]:
 
 def utc_now() -> str:
     """The acquisition time of an observation, UTC to the second."""
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime(_UTC_FORM)
+
+
+def seconds_since(at: str | None, now: str) -> int | None:
+    """From an acquisition time to `now`, both as `utc_now` writes them. None, an unknown age, for a
+    time that is missing, has another form or lies after `now`."""
+    try:
+        start, end = (datetime.strptime(text, _UTC_FORM).replace(tzinfo=UTC) for text in (at or "", now))
+    except ValueError:
+        return None
+    return int((end - start).total_seconds()) if end >= start else None
+
+
+def age_text(seconds: float) -> str:
+    """An age as every prompt states it, in whole hours or days gone by."""
+    hours = int(seconds // 3600)
+    return "less than one hour" if hours < 1 else f"{hours} h" if hours < 72 else f"{hours // 24} days"
 
 
 def screened(text: str) -> str:
@@ -147,9 +164,49 @@ class SourceResult:
         return f", acquired_at {self.acquired_at}" if self.acquired_at else ""
 
     @property
-    def _failure(self) -> str:
-        """The fixed text of a call that brought nothing."""
+    def failure(self) -> str:
+        """The fixed text of a call that brought nothing, the ledger's words wherever it is stated."""
         return self._TEXTS.get(self.code or "", self._TEXTS["upstream_error"])[1]
+
+    # What a caller that shows only the relevant part of a read needs of its source
+    # (agent/read_parts.py).
+    @property
+    def lead(self) -> str:
+        """What stands inside the frame before the text."""
+        return ""
+
+    @property
+    def records(self) -> range:
+        """The numbers (from 1) of the lines that are each one record (a search's row, a member),
+        never cut while they fit; empty for a text read line by line."""
+        return range(0)
+
+    @property
+    def cuttable(self) -> bool:
+        """Whether a part of the text may stand for it; the fixed lines of an empty search may not."""
+        return True
+
+    @property
+    def keeps_end(self) -> bool:
+        """Whether a cut keeps the end of the text and not its start."""
+        return False
+
+    def own_line(self, number: int, line: str, start: int) -> bool:
+        """Whether line `number`, which begins at character `start` of the text, is the source's own
+        and not one the agent, the bridge or a gateway wrote."""
+        raise NotImplementedError
+
+    def brought_text(self, omitted_chars: int = 0) -> bool:
+        raise NotImplementedError
+
+    def cut_block(self, safe: str, omitted_chars: int) -> str:
+        """The block of a read shown in part: its header and frame around `safe`, neutralised
+        text that starts with `lead`."""
+        return f"{self._header(omitted_chars)}\n{self._framed(safe)}"
+
+    def framed(self, safe: str) -> str:
+        """The frame alone around neutralised text: what a planning prompt shows."""
+        return self._framed(safe)
 
     def ledger_line(self, omitted_chars: int = 0) -> str:
         raise NotImplementedError

@@ -200,6 +200,24 @@ def test_ingest_and_generations_run_with_an_arms_value_preflight_would_refuse(ge
         assert "arms" not in (gen_tree / "dist" / f"rosetta-{name}-values.yaml").read_text()
 
 
+def test_the_limits_file_reaches_the_ingest_job_and_the_generations_wait(gen_tree):
+    """The generations Job keeps its own deadline, no retry and no ingest limit: only the wait for it moves."""
+    (gen_tree / "limits.yaml").write_text(
+        "ingest:\n  job_deadline_s: 172800\n  job_retries: 0\n  scan_page_size: 500\ngenerations:\n  wait_s: 7200\n",
+        encoding="utf-8")
+    site = (("CORPUS_PVC", "my-manuals-pvc"), ("LIMITS_FILE", "limits.yaml"))
+    listed = _run(gen_tree, "list", extra=site)
+    ingest = _run_with_args(gen_tree / "scripts" / "airgap" / "ingest.sh", _env(gen_tree, site), gen_tree, ())
+    for result in (listed, ingest):
+        assert result.returncode == 0, result.stderr
+    assert "job/generations --timeout=7200s" in listed.stdout
+    jobs = {name: (gen_tree / "dist" / f"{name}-rendered.yaml").read_text() for name in ("generations", "ingest")}
+    assert "backoffLimit: 0" in jobs["generations"] and "activeDeadlineSeconds: 86400" in jobs["generations"]
+    assert "backoffLimit: 0" in jobs["ingest"] and "activeDeadlineSeconds: 172800" in jobs["ingest"]
+    assert "INGEST_SCAN_PAGE_SIZE" not in jobs["generations"]
+    assert rendered_env(jobs["ingest"], "ingest")["INGEST_SCAN_PAGE_SIZE"] == "500"
+
+
 def test_the_generations_render_opts_out_of_zos_reads(gen_tree):
     """An enabled z/OS deployment still runs it: no z/OS input or CA file is read, no bridge rendered."""
     result = _run(gen_tree, "list", "--format", "json", extra=(
@@ -216,6 +234,23 @@ def test_the_generations_render_opts_out_of_tool_research(gen_tree):
         ("TOOL_RESEARCH_TOOLS", "dataset_read,manuals_search"), ("TOOL_RESEARCH_PIPE_SECRET", "tool-research-pipe")))
     assert result.returncode == 0, result.stderr
     assert "toolResearch" not in (gen_tree / "dist" / "rosetta-generations-values.yaml").read_text()
+
+
+def test_ingest_and_generations_run_with_a_site_map_set(gen_tree):
+    """The map is for the agent alone: with one named in the operator file both steps run and
+    neither's values hold it. Deploy and validate check it."""
+    repo = Path(__file__).resolve().parents[1]
+    (gen_tree / "src" / "rosetta").mkdir(parents=True, exist_ok=True)
+    shutil.copy(repo / "src" / "rosetta" / "site_map.py", gen_tree / "src" / "rosetta" / "site_map.py")
+    shutil.copy(repo / "docs" / "site-map.example.yaml", gen_tree / "site-map.yaml")
+    site = (("CORPUS_PVC", "my-manuals-pvc"), ("SITE_MAP_FILE", "site-map.yaml"), ("ZOS_READ_ENABLED", "true"),
+            ("TOOL_RESEARCH_ENABLED", "true"), ("TOOL_RESEARCH_TOOLS", "dataset_read"),
+            ("TOOL_RESEARCH_PIPE_SECRET", "tool-research-pipe"), ("TOOL_RESEARCH_GUIDANCE_ENABLED", "true"))
+    listed = _run(gen_tree, "list", extra=site)
+    ingest = _run_with_args(gen_tree / "scripts" / "airgap" / "ingest.sh", _env(gen_tree, site), gen_tree, ())
+    for result, name in ((listed, "generations"), (ingest, "ingest")):
+        assert result.returncode == 0, result.stderr
+        assert "siteMap" not in (gen_tree / "dist" / f"rosetta-{name}-values.yaml").read_text()
 
 
 def _job(rendered):
@@ -647,6 +682,8 @@ elif a[:3] == ['-n', 'test-ns', 'get'] and 'deployment' in a and 'rag-agent' in 
     print('|'.join([str(dep['rv']), str(dep['replicas']), 'true' if dep['paused'] else '',
                     ann.get('mainframe-rag/disposal-prior-replicas', ''),
                     ann.get('mainframe-rag/disposal-agent-image', ''), dep['image']]), end='')
+elif 'deployment/rag-agent' in a and any('terminationGracePeriodSeconds' in x for x in a):
+    print(env('AGENT_GRACE') or '', end='')
 elif 'patch' in a and 'deployment' in a:
     body = json.loads(flag('-p'))
     restore = body['spec']['replicas'] != 0
@@ -1040,7 +1077,7 @@ def test_execute_stops_readers_runs_the_job_and_restores_the_recorded_count(site
     _cluster(tree, replicas=2, image=agent, running=digest,
              jobs={"ingest": "ingest|Complete=True,", "generations": "generations|Complete=True,"})
     before = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    result = _dispose(tree, JOB_LOG="DONE build aaaaaaaa is retired\n")
+    result = _dispose(tree, JOB_LOG="DONE build aaaaaaaa is retired\n", AGENT_GRACE="1230")
     after = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     assert result.returncode == 0, result.stderr
     assert "DONE build aaaaaaaa is retired" in result.stdout
@@ -1070,6 +1107,8 @@ def test_execute_stops_readers_runs_the_job_and_restores_the_recorded_count(site
         "--for=condition=complete")]
     order[4] = next(i for i in range(order[3], len(ops)) if "get deployment rag-agent" in ops[i])
     assert order == sorted(order)
+    # A pod that may finish its answers for longer than the usual 600 s is waited for.
+    assert "--timeout=1290s" in ops[order[2]]
     # The finished earlier Job is replaced before the reader stop, so nothing
     # but the held-at-0 recheck sits between the stop and the apply.
     assert _index(ops, "delete --raw") < _index(ops, "patch deployment")
@@ -1089,6 +1128,7 @@ def test_the_agent_is_restored_whatever_the_job_outcome(site, env):
     assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
     ops = _operations(tree).splitlines()
     if env["JOB_OUTCOME"] == "hang":
+        assert "stopped waiting: job/generations in namespace test-ns has not finished" in result.stderr
         # The unfinished Job is deleted before any reader comes back.
         assert _index(ops, "delete --raw", last=True) > _index(ops, "create -f")
         assert _index(ops, "delete --raw", last=True) < _index(ops, "patch deployment", last=True)

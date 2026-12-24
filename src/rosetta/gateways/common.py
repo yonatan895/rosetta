@@ -19,7 +19,7 @@ import unicodedata
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 from urllib.parse import unquote
@@ -28,6 +28,14 @@ import httpx2
 
 from rosetta import call_parts
 from rosetta.call_parts import META_KEY, CallParts
+from rosetta.gateways.config_file import (
+    ERRORS,
+    GatewayConfig,
+    GatewayConfigError,
+    GatewayError,
+    Limits,
+    config_from_document,
+)
 from rosetta.logs import error_type
 from rosetta.mcp.server import (
     INVALID_PARAMS,
@@ -40,14 +48,13 @@ from rosetta.mcp.server import (
 from rosetta.mcp.tool_auth import (
     AgentCallerMiddleware,
     ASGIApp,
-    GatewayAuthConfig,
     GatewayAuthMiddleware,
     JwksCache,
     Principal,
     ServiceBearerMiddleware,
-    TokenExchangeConfig,
     TokenExchanger,
     audit_tag_from_scope,
+    investigation_from_scope,
     principal_from_scope,
     time_left_from_scope,
 )
@@ -58,182 +65,6 @@ CONFIG_ENV: Final = "GATEWAY_CONFIG_FILE"
 HEALTH_PATH: Final = "/healthz"
 MCP_PATH: Final = "/mcp"
 _NAME_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
-
-# Tool-level failures: fixed text, stable codes. Every gateway's codes live in
-# this one table, so codes never collide or drift.
-ERRORS: Final[dict[str, str]] = {
-    "invalid_arguments": "the tool arguments are not valid",
-    "rate_limited": "too many tool calls; try again later",
-    "busy": "another tool call for this user is still running",
-    "not_found": "the requested item was not found",
-    "upstream_refused": "the backend refused the gateway",
-    "upstream_unavailable": "the backend is unavailable",
-    "upstream_timeout": "the backend did not answer in time",
-    "upstream_too_large": "the backend answer is too large",
-    "upstream_error": "the backend could not answer this request",
-    "internal": "the tool failed",
-    "project_not_allowed": "the project is not available through this gateway",
-    "binary_content": "the file is not text",
-    "upstream_protocol": "the backend did not answer in the expected protocol",
-    "search_refused": "the backend refused or could not finish the search; try a narrower time range",
-}
-
-
-# Why a backend call brought nothing, for the decision log: no connection was made; the backend
-# asked for fewer calls (429); it was overloaded (503); Splunk's limit of searches at once, or a
-# disk limit, was reached; no answer came in time; a connection broke after the request was sent;
-# any other status; an error of the protocol, or of the search itself, in no form known here.
-CAUSES: Final = frozenset({
-    "not_connected", "rate", "overloaded", "search_quota", "disk_quota", "timeout", "broken",
-    "status", "rpc_error", "search_error",
-})
-
-
-class GatewayError(Exception):
-    """A refused or failed tool call with a fixed client-facing message. `cause` is the
-    operator's finer class of it, one of `CAUSES`, for the decision log only. `after_s` is how
-    long after the request a refusal, or the failure to connect, came."""
-
-    def __init__(self, code: str, cause: str | None = None, retry_after_s: float | None = None) -> None:
-        if code not in ERRORS or (cause is not None and cause not in CAUSES):
-            raise ValueError("unknown gateway error code")
-        super().__init__(code)
-        self.code = code
-        self.message = ERRORS[code]
-        self.cause = cause
-        self.retry_after_s = retry_after_s
-        self.after_s = math.inf
-
-
-class GatewayConfigError(Exception):
-    """A configuration error at start-up. Messages name keys, never values."""
-
-
-# --- configuration --------------------------------------------------------------
-
-
-_OPTIONAL_LIMITS: Final = frozenset({"max_concurrent_total", "rate_per_minute_total"})
-
-
-@dataclass(frozen=True)
-class Limits:
-    """Per-gateway caps. Every field is a positive bound."""
-
-    rate_per_minute: int = 30
-    max_concurrent_per_user: int = 1
-    tool_timeout_s: float = 30.0
-    max_request_bytes: int = 64 * 1024
-    max_result_bytes: int = 64 * 1024
-    max_rows: int = 200
-    max_field_chars: int = 4096
-    max_string_arg_chars: int = 1024
-    # Gateway-wide caps over all callers, per pod; None means none. Set where the
-    # backend credential is shared (Splunk, ADR-0015 D10).
-    max_concurrent_total: int | None = None
-    rate_per_minute_total: int | None = None
-
-    def __post_init__(self) -> None:
-        for f in fields(self):
-            value = getattr(self, f.name)
-            if f.name in _OPTIONAL_LIMITS:
-                if value is not None and (
-                    isinstance(value, bool) or not isinstance(value, int) or value <= 0
-                ):
-                    raise GatewayConfigError(f"limits.{f.name} must be a positive integer")
-                continue
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise GatewayConfigError(f"limits.{f.name} must be a number")
-            if f.type == "int" and not isinstance(value, int):
-                raise GatewayConfigError(f"limits.{f.name} must be an integer")
-            if not math.isfinite(value) or value <= 0:
-                raise GatewayConfigError(f"limits.{f.name} must be positive")
-
-
-@dataclass(frozen=True)
-class GatewayConfig:
-    """One gateway's configuration: caller verification, the optional token
-    exchange, the limits and the gateway's own `backend` section (validated
-    by the gateway module)."""
-
-    gateway: str
-    auth: GatewayAuthConfig | None
-    exchange: TokenExchangeConfig | None = None
-    limits: Limits = field(default_factory=Limits)
-    backend: Mapping[str, Any] = field(default_factory=dict)
-
-
-_AUTH_LISTS: Final = frozenset({"accepted_audiences", "allowed_groups", "algorithms"})
-_AUTH_KEYS: Final = frozenset(f.name for f in fields(GatewayAuthConfig)) - {"gateway"}
-_EXCHANGE_KEYS: Final = frozenset(f.name for f in fields(TokenExchangeConfig))
-_LIMIT_KEYS: Final = frozenset(f.name for f in fields(Limits))
-_TOP_KEYS: Final = frozenset({"gateway", "auth", "token_exchange", "limits", "backend"})
-
-
-def _section(
-    doc: Mapping[str, Any], key: str, allowed: frozenset[str], *, required: bool
-) -> dict[str, Any]:
-    value = doc.get(key)
-    if value is None:
-        if required:
-            raise GatewayConfigError(f"{key} is required")
-        return {}
-    if not isinstance(value, dict):
-        raise GatewayConfigError(f"{key} must be an object")
-    unknown = sorted(set(value) - allowed)
-    if unknown:
-        raise GatewayConfigError(f"{key} has unknown keys: {', '.join(unknown)}")
-    return dict(value)
-
-
-def config_from_document(
-    doc: object,
-    gateway: str,
-    *,
-    require_auth: bool = True,
-    limit_defaults: Mapping[str, Any] | None = None,
-) -> GatewayConfig:
-    """Validate a parsed configuration for `gateway`. Unknown keys (a misspelt limit
-    must not fall back to its default) and empty `allowed_groups` are refused;
-    `auth` may be absent only with `require_auth=False` (bearer mode, ADR-0014)."""
-    if set(limit_defaults or {}) - _LIMIT_KEYS:
-        raise ValueError("limit_defaults names an unknown limit")
-    if not isinstance(doc, dict):
-        raise GatewayConfigError("the configuration must be a JSON object")
-    unknown = sorted(set(doc) - _TOP_KEYS)
-    if unknown:
-        raise GatewayConfigError(f"unknown top-level keys: {', '.join(unknown)}")
-    if doc.get("gateway") != gateway:
-        raise GatewayConfigError("gateway does not name this gateway")
-    auth = _section(doc, "auth", _AUTH_KEYS, required=require_auth)
-    for key in _AUTH_LISTS & set(auth):
-        items = auth[key]
-        if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
-            raise GatewayConfigError(f"auth.{key} must be a list of strings")
-        auth[key] = tuple(items) if key == "algorithms" else frozenset(items)
-    if (auth or require_auth) and not auth.get("allowed_groups"):
-        raise GatewayConfigError("auth.allowed_groups must name at least one group")
-    if not isinstance(auth.get("require_single_audience", False), bool):
-        raise GatewayConfigError("auth.require_single_audience must be true or false")
-    if "jwks_file" in auth:
-        if not isinstance(auth["jwks_file"], str):
-            raise GatewayConfigError("auth.jwks_file must be a path")
-        auth["jwks_file"] = Path(auth["jwks_file"])
-    exchange_doc = _section(doc, "token_exchange", _EXCHANGE_KEYS, required=False)
-    limits_doc = _section(doc, "limits", _LIMIT_KEYS, required=False)
-    backend = doc.get("backend", {})
-    if not isinstance(backend, dict):
-        raise GatewayConfigError("backend must be an object")
-    try:
-        auth_config = GatewayAuthConfig(gateway=gateway, **auth) if auth else None
-        exchange = TokenExchangeConfig(**exchange_doc) if exchange_doc else None
-    except (TypeError, ValueError, OSError) as exc:
-        # tool_auth's messages name fields only; TypeError is a missing field.
-        raise GatewayConfigError(
-            f"invalid auth or token_exchange: {error_type(exc)}: {exc}"
-        ) from None
-    limits = Limits(**{**dict(limit_defaults or {}), **limits_doc})
-    return GatewayConfig(gateway, auth_config, exchange, limits, backend)
-
 
 def load_config(
     gateway: str,
@@ -795,6 +626,7 @@ class _Waiting:
     turn: str
     own: Limits
     granted: asyncio.Future[Slot | None]
+    spares_one: bool = False
 
 
 class Slot:
@@ -837,6 +669,7 @@ class UserLimiter:
         turn: str = "",
         wait_s: float = 0.0,
         gone: asyncio.Future[None] | None = None,
+        spares_one: bool = False,
     ) -> Slot:
         """One call's slot, waiting at most `wait_s` for one (then `busy`) and no longer than
         its caller stays (`gone` done: `_Disconnected`). `caller_limits` replaces the per-caller
@@ -847,14 +680,17 @@ class UserLimiter:
         full queue takes a call in the place of the newest waiting call of the turn that holds
         the most, running and waiting, while that is at least two more than the call's own
         turn holds: no caller and no turn that asks for many reads at once holds the others
-        out, and the call that gives up its place is `busy`."""
+        out, and the call that gives up its place is `busy`. A call that `spares_one` (a search of
+        an investigation) takes a slot only while another one stays free under the gateway-wide
+        cap; with a cap of one it is `busy` at once."""
         own = caller_limits or self._limits
         self._check_rates(sub, own)
-        if self._free(sub, own):
+        if self._free(sub, own, spares_one):
             return self._take(sub, turn)
-        if wait_s <= 0 or not self._place(sub, turn, own):
+        never = spares_one and self._limits.max_concurrent_total == 1
+        if wait_s <= 0 or never or not self._place(sub, turn, own):
             raise GatewayError("busy")
-        mine = _Waiting(sub, turn, own, asyncio.get_running_loop().create_future())
+        mine = _Waiting(sub, turn, own, asyncio.get_running_loop().create_future(), spares_one)
         self._waiting.append(mine)
         kept = False
         try:
@@ -929,10 +765,10 @@ class UserLimiter:
             self._total_calls.append(now)
         return True
 
-    def _free(self, sub: str, own: Limits) -> bool:
+    def _free(self, sub: str, own: Limits, spares_one: bool) -> bool:
         total = self._limits.max_concurrent_total
         return self._active.get(sub, 0) < own.max_concurrent_per_user and (
-            total is None or self._total_active < total
+            total is None or self._total_active < total - spares_one
         )
 
     def _take(self, sub: str, turn: str) -> Slot:
@@ -955,7 +791,7 @@ class UserLimiter:
             del self._turns[sub, turn]
         # Every slot a waiting call can take is given now, so none is free for a call that
         # arrives later while an earlier one could have had it.
-        while ready := [w for w in self._waiting if self._free(w.sub, w.own)]:
+        while ready := [w for w in self._waiting if self._free(w.sub, w.own, w.spares_one)]:
             first = min(ready, key=lambda w: (self._active.get(w.sub, 0), self._turns.get((w.sub, w.turn), 0)))
             self._waiting.remove(first)
             first.granted.set_result(self._take(first.sub, first.turn))
@@ -1519,13 +1355,14 @@ class GatewayApp:
                 await self._call(
                     principal_from_scope(scope), tool, params.get("arguments") or {},
                     audit_tag_from_scope(scope), time_left_from_scope(scope), gone,
+                    investigation_from_scope(scope),
                 ),
             )
         return _rpc_error(msg_id, METHOD_NOT_FOUND, "unsupported method")
 
     async def _run(
         self, principal: Principal, tool: Tool, args: dict[str, Any], ctx: ToolContext,
-        turn: str, wait_s: float, gone: asyncio.Future[None],
+        turn: str, wait_s: float, gone: asyncio.Future[None], spares_one: bool,
     ) -> ToolOutput:
         """The handler's result, in a slot, by `ctx.ends_at` (`upstream_timeout`) and while the
         caller stays (`_Disconnected`). The handler runs in its own task, which gives the slot
@@ -1533,7 +1370,7 @@ class GatewayApp:
         assert ctx.ends_at is not None
         clock = asyncio.get_running_loop().time
         slot = await self.limiter.acquire(
-            principal.sub, self.caller_limits, turn=turn, wait_s=wait_s, gone=gone
+            principal.sub, self.caller_limits, turn=turn, wait_s=wait_s, gone=gone, spares_one=spares_one
         )
         call_parts.enter("source")
         limit_s = self.limits.tool_timeout_s if self.finish_abandoned else ctx.ends_at - clock()
@@ -1571,7 +1408,7 @@ class GatewayApp:
 
     async def _call(
         self, principal: Principal, tool: Tool, arguments: object, tag: str | None,
-        time_left_s: float | None, gone: asyncio.Future[None],
+        time_left_s: float | None, gone: asyncio.Future[None], spares_one: bool,
     ) -> dict[str, object]:
         request_id = uuid.uuid4().hex
         # A call the agent made for a user is attributed by the tag it forwarded (ADR-0017 D4).
@@ -1594,7 +1431,7 @@ class GatewayApp:
                                   principal.sub, self.caller_limits or self.limits))
             with call_parts.measured(parts):
                 output = await self._run(principal, tool, args, ctx, caller_hash,
-                                         time_s * QUEUE_WAIT_SHARE, gone)
+                                         time_s * QUEUE_WAIT_SHARE, gone, spares_one)
             parts.enter(None)
             if not isinstance(output, ToolOutput):
                 raise TypeError("a handler returns a ToolOutput")

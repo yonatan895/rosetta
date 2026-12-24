@@ -1169,15 +1169,17 @@ async def test_async_search_embeds_dense_and_sparse_concurrently_in_batch():
     assert kind == "nl"
     assert set(timings) >= {"embed_ms", "qdrant_ms"}
 
-    # Byte-identical parity against HashEmbedder.
+    # Byte-identical parity against HashEmbedder; a caller that asks is given every leg's vector.
+    held: list[list[float]] = []
     ref_hits, ref_kind, _ = await async_search(
         AsyncReaderAdapter(FakeQdrant(dense=[p1, p3], sparse=[p2])),
         base_embedder,
         "mainframe_manuals",
         comp_query,
         limit=5,
-        settings=settings,
+        settings=settings, question_vectors=held,
     )
+    assert held == base_embedder.dense_query(seen_dense[0])
     assert [h.model_dump() for h in hits] == [h.model_dump() for h in ref_hits]
     assert kind == ref_kind
 
@@ -1367,6 +1369,37 @@ def test_identifier_lookup_is_exact_scoped_and_puts_the_entry_first(embedder):
     assert [h.chunk_id for h in entry] == ["2", "1"]  # in scope, carrying it, entry first
     assert absent == []  # no relaxed retry: an unannotated mention is not an entry
     assert [h.chunk_id for h in code] == ["6"]
+
+
+def test_a_search_by_words_alone_keeps_the_identifier_filter_and_says_what_it_was(embedder):
+    from rosetta.ports import DenseUnavailable
+    from rosetta.retrieve.query import async_search
+
+    class Away(FakeEmbedder):
+        def dense_query(self, queries):
+            raise DenseUnavailable
+
+        def sparse_query(self, queries):
+            return [([9 if "0C4" in query.split() else 99], [1.0]) for query in queries]
+
+    points = [
+        _lookup_point(1, "0C4 explanation, original text", sparse=(9,), system_codes=["0C4"]),
+        _lookup_point(2, "Original text that carries the code elsewhere", system_codes=["0C4"]),
+        _lookup_point(3, "Original text of the manual asked for", doc_id="SA22-0002-00"),
+        _lookup_point(4, "Original text with the question's words only", sparse=(99,)),
+    ]
+
+    async def run(query):
+        client, held = await _lookup_collection(points), []
+        hits, _, timings = await async_search(client, Away(), "c", query, settings=_settings(rerank_enabled=False),
+                                              question_vectors=held)
+        assert held == []  # nothing to score further passages by
+        return [hit.chunk_id for hit in hits], timings["word_search_only"]
+
+    # The code is written 0C4, the manual's number is in no text: neither falls to the relaxed filter.
+    assert asyncio.run(run("S0C4")) == (["1"], 1)
+    assert asyncio.run(run("SA22-0002-00")) == (["3"], 1)
+    assert asyncio.run(run("an ordinary question")) == (["4"], 1)
 
 
 def test_identifier_coverage_on_a_synthetic_log_with_lookups_off_and_on(embedder):

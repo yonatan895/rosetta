@@ -100,6 +100,8 @@
   - **Content & feedback boundary (D6):** `TYPE A` text (`latin-1` default), trailing-blank strip, 256 KiB cap (head/tail windowing for job logs with open-key redaction), screened and delimited as `[z/OS observation]`. Product code never writes read content to logs, traces, Qdrant or feedback (`_record_feedback` suppressed and `Answer reference:` omitted on observation turns/histories; `STATE_OF_PLAY_ZOS_STRIP_ENABLED=false` by default, confirmed 2026-12-19).
 - **Still proposed (off by default; not yet accepted by the maintainer):**
   - **Tool groups and no name lists (proposed 2026-12-22, built):** `ZOS_TOOL_GROUPS` replaces `ZOS_READ_APPROVED_ROLES`, and the word `security-product` may stand in place of a list ([amendment](#amendment-proposed-2026-12-22-tool-groups-and-no-name-lists)).
+  - **The lists shown to the tool-research planner (accepted 2026-12-23, off by default):** the entries that fit, to permitted callers only; the lists' authority is unchanged ([ADR-0017](0017-tool-directed-research.md#amendment-accepted-2026-12-23-the-sites-names-and-corrections-for-the-planner)).
+  - **A member read with the members it uses (accepted 2026-12-24, built, off by default):** one tool-research call may read up to 12 members, each by this record's checks as a read of its own; D1, D2 and G1 stand ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
   - **Logon stop (proposed 2026-12-22, built):** after a refused logon none is sent until an operator acts; the former cool-down let one more through every 15 minutes ([amendment](#amendment-proposed-2026-12-22-a-refused-logon-stops-all-logons)).
   - **Worker-node egress topology (proposed 2026-12-11):** worker-node addresses as a second topology beside `EgressIP` (`ZOS_BRIDGE_NODES` node affinity, empty by default).
   - **Spool read by DD name (proposed 2026-12-20):** `jes_spool_read` takes `ddname` (`JESMSGLG` or `JESYSMSG`) in place of `spool_id`; same scope (ADR-0017's job tools).
@@ -171,6 +173,14 @@
      `JESMSGLG` and `JESYSMSG` only — `JESJCL`, `SYSPRINT` and `SYSOUT` are
      excluded to preserve E3 sensitivity and avoid hitting the 256 KiB cap.
      Any off-allowlist job, prefix or DD is `denied` with no `RETR`.
+     *Amended 2026-12-23, accepted by the maintainer the same day:* a job id is `JOB` and five
+     digits or `J` and seven, as the z/OS 2.2 and 3.2 manuals give it (JES2 and
+     JES3 choose by the number, JES2 for all jobs of a complex at once), compared
+     by number; six or seven digits after `JOB` are sent in the second form.
+     Known completions are `RC=` and `ABEND=` with a code, `JCL ERROR`,
+     `SYS FAIL`, `-DUP-` and `-HELD-`; other text is shown as listed, in safe
+     characters. What a list leaves out (rows of other kinds, unread lines, the
+     server's own `JESENTRYLIMIT`) is counted, said, and makes the result a part.
      *Proposed 2026-12-20, pending the maintainer:* `jes_spool_read` may
      name `ddname` (`JESMSGLG` or `JESYSMSG`) instead of `spool_id`,
      exactly one of the two. The bridge then reads the lowest spool id its
@@ -380,8 +390,8 @@
      screening pairs them and no value whose key fell in the gap survives.
      Whole lines are trimmed last.
      `MCP_FTP_SPOOL_STREAM_MAX_BYTES`
-     (16 MiB) and `MCP_FTP_SPOOL_STREAM_MAX_S` (8 s, below the agent's default
-     15 s call timeout) stop a longer stream, which returns the head with a
+     (16 MiB) and `MCP_FTP_SPOOL_STREAM_MAX_S` (8 s at the agent's default
+     15 s call timeout, the same share of a longer one) stop a longer stream, which returns the head with a
      stop marker; a `LIST` BYTE-COUNT above the byte ceiling reads the head
      only. `dataset_read` and `job_status` stay head-only.
    - *(2026-11-22 amendment.)* Open private key at a job-log gap:
@@ -428,6 +438,14 @@
      (preserving ADR-0011). The pilot improvement loop relies on content-free
      structured telemetry plus human-distilled synthetic repro fixtures from
      30-day Open WebUI chats.
+     *Amendment (accepted 2026-12-23; off by default):* with `FEEDBACK_LIVE_AND_FAILED_ENABLED` the suppression above ends for
+     ordinary, research and tool-research turns: the answer written from a reading is an
+     [ADR-0005](0005-answer-feedback-data-boundary.md) record with its own window, screening
+     and export rule, and the turn shows its answer reference. The observation itself still
+     never enters the feedback store; the read's target, outcome, time and size do.
+     State-of-play turns stay out. G4 and decided point 7 read accordingly: the default
+     export, the only one the coding-agents VM may get, holds no such record. With the key
+     off this section stands as written.
 7. **D7, the bridge registers only approved tools (decided 2026-11-21, Option
    4A).** The registered tool set is configured by `MCP_ENABLED_TOOLS`, a
    subset of the closed four: **default `dataset_read` only**; opt-in
@@ -504,7 +522,8 @@
        printable ASCII);
      - `zos.jes_interface_level2`: the `LIST` header; `zos.jes_spool_mapping`:
        the listed `JESMSGLG` id returns a job log banner, not another DD's
-       records (APAR PI98636).
+       records (APAR PI98636); it names the form of the listed job id and of the
+       completion, in closed words.
 
      Still a site check, judged from the receipt or by hand: the unit of the
      JES `LIST` BYTE-COUNT column (`zos.jes_spool_mapping` records
@@ -520,6 +539,8 @@
    logon per run instead.
    **Proposed amendment (2026-12-22, built):** no cool-down; [a refused logon stops all logons until an operator
    acts](#amendment-proposed-2026-12-22-a-refused-logon-stops-all-logons), and the probe shares the bridge's count.
+   **Amendment (accepted 2026-12-24, off by default):** An investigation (ADR-0017) ends at the first refused logon, for all
+   sources, and after two names that z/OS refused in libraries not read before in the same round.
 
 ## Shared credentials (replaces ADR-0011's z/OS row for the pilot)
 
@@ -845,8 +866,8 @@ above with no open point remaining. The maintainer accepted this record on
 
 ## Amendment (proposed 2026-12-22): tool groups and no name lists
 
-- **Status:** proposed, pending the maintainer's reading of this text. He directed that the permissions
-  of the one shared z/OS user alone decide what z/OS returns. The groups are decided in
+- **Status:** accepted 2026-12-23 by the maintainer: the permissions of the one shared z/OS user alone
+  may decide what z/OS returns. The groups are decided in
   [ADR-0017](0017-tool-directed-research.md#proposed-amendment-live-tools-are-permitted-by-group).
 - **D3(b), who may read.** `ZOS_READ_APPROVED_ROLES` is replaced by `ZOS_TOOL_GROUPS`. The premise of E3 and
   D3(a) is restated: every member of these groups may read, with their own ID, what the one z/OS user can.

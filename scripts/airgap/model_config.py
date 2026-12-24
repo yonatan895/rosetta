@@ -18,10 +18,11 @@ from fractions import Fraction
 from urllib.parse import urlsplit
 
 try:
-    from scripts.airgap import tunables
+    from scripts.airgap import limits_file, tunables
 except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
     sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+    import limits_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
 
 REASONING_INTEGER_FIELDS = {
@@ -336,6 +337,8 @@ def network_policy(values: Mapping[str, str]) -> tuple[bool, list[str]]:
 # bearer token; size and retention are the operator's data decisions.
 FEEDBACK_DEFAULT_STORAGE_SIZE = "10Gi"
 FEEDBACK_DEFAULT_RETENTION_DAYS = 180  # ADR-0005; Settings bounds 1..3650
+# A site tunable (tunables.py) of the agent, which starts only with the store on.
+LIVE_AND_FAILED_KEY = "FEEDBACK_LIVE_AND_FAILED_ENABLED"
 _DNS_SUBDOMAIN = re.compile(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
 _QUANTITY = re.compile(r"[1-9][0-9]*(?:Mi|Gi|Ti)")
 
@@ -358,6 +361,9 @@ def feedback_config(values: Mapping[str, str]) -> dict[str, object] | None:
             raise ValueError("FEEDBACK_RETENTION_DAYS must be an integer from 1 to 3650")
         days = int(raw_days)
     if not enabled:
+        raw = values.get(LIVE_AND_FAILED_KEY, "")
+        if raw and tunables.BY_NAME[LIVE_AND_FAILED_KEY].parse(raw):
+            raise ValueError(f"{LIVE_AND_FAILED_KEY}=true needs FEEDBACK_ENABLED=true")
         return None
     if not secret:
         raise ValueError("FEEDBACK_SECRET is required when FEEDBACK_ENABLED=true "
@@ -654,6 +660,59 @@ def _splunk_gateway_config(text: str, mode: str) -> None:
                          "(the only variable the chart sets, from Secret key token-exchange-client-secret)")
 
 
+def _splunk_file():  # type: ignore[no-untyped-def]
+    """The gateway's own reader of its file (src/rosetta/gateways/splunk_file.py) as a plain module of this
+    checkout, never of a `rosetta` this host has installed. It runs on this host's Python with the
+    standard library alone; the rest of the gateway does not."""
+    beside = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, os.pardir, "src", "rosetta", "gateways")
+    sys.path.append(beside)   # searched after the standard library, like the sibling modules above
+    try:
+        import splunk_catalogue  # noqa: F401 - splunk_file asks for it by name when a file holds a catalogue
+        import splunk_file
+    except ModuleNotFoundError:
+        raise ValueError("the Splunk gateway's rules for its file (src/rosetta/gateways/splunk_file.py, splunk_catalogue.py) are "
+                         "missing in this checkout") from None
+    finally:
+        sys.path.remove(beside)
+    return splunk_file
+
+
+def _splunk_backend(values: Mapping[str, str], text: str):  # type: ignore[no-untyped-def]
+    """The site's file as the gateway loads it when it starts, or the gateway's refusal with the name
+    of the template it is about. Not checked here: what only the running gateway sees, the Splunk
+    server and the definitions of the macros."""
+    key, rules = "SPLUNK_GATEWAY_CONFIG_FILE", _splunk_file()
+    if len(text.encode("utf-8")) > SPLUNK_CONFIG_MAX_BYTES:
+        raise ValueError(f"{key} is larger than {SPLUNK_CONFIG_MAX_BYTES} bytes, more than the "
+                         "cluster keeps in one ConfigMap: use fewer templates, or shorter searches and value lists")
+    mode = values.get("SPLUNK_GATEWAY_AUTH_MODE", "") or "oidc"
+    _splunk_gateway_config(text, mode)
+    doc = json.loads(text)
+    try:
+        return rules.backend_from_document(doc, mode, rules.agent_templates_max(values))
+    except rules.GatewayConfigError as exc:
+        said = str(exc)
+    if said.startswith(rules.AGENT_TEMPLATES_ENV):
+        raise ValueError(said)
+    templates = doc["backend"].get("templates")
+    names = [one.get("name") if isinstance(one, dict) else None
+             for one in (templates if isinstance(templates, list) else [])]
+    names = [name if isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name) else None for name in names]
+
+    def named(at: re.Match[str]) -> str:
+        name = names[int(at.group(1))]
+        return at.group() if name is None else f"{at.group()} ({name})"
+
+    said = re.sub(r"backend\.templates\[([0-9]+)\]", named, said)
+    if "names must be unique" in said:
+        said += ": " + ", ".join(sorted({name for name in names if name is not None and names.count(name) > 1}))
+    if "templates to the agent" in said:
+        marked = sum(isinstance(one, dict) and one.get("offer_to_agent") is True for one in templates)
+        said += (f", and {marked} are marked with offer_to_agent: raise splunk.max_templates in the limits file "
+                 f"(at most {rules.AGENT_MAX_TEMPLATES}), or mark fewer")
+    raise ValueError(f"{key}: the gateway refuses to start with this file: {said}")
+
+
 def _gitlab_gateway_config(text: str, mode: str) -> None:
     """The deploy-relevant rules of the site's GitLab gateway configuration."""
     key = "GITLAB_GATEWAY_CONFIG_FILE"
@@ -852,7 +911,7 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
         raise ValueError(f"SPLUNK_GATEWAY_ENABLED=true ({mode} mode) but required inputs are missing: "
                          f"{', '.join(missing)}. Set them, or keep SPLUNK_GATEWAY_ENABLED=false")
     config = _site_text("SPLUNK_GATEWAY_CONFIG_FILE", config_file)
-    _splunk_gateway_config(config, mode)
+    _splunk_backend(values, config)
     if mode == "oidc":
         _require_gateway_groups(config, "SPLUNK", groups)
     ca_bundle = _site_text("SPLUNK_GATEWAY_CA_FILE", ca_file)
@@ -1247,7 +1306,8 @@ def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
     if not parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False):
         return
     for unwired in _ZOS_UNWIRED_BOUND_KEYS:
-        if values.get(unwired, "") != "":
+        # limits.yaml sets the two byte caps together (zos.max_read_bytes).
+        if values.get(unwired, "") != "" and unwired not in limits_file.from_file(values):
             raise ValueError(
                 f"ZOS_READ_ENABLED=true refused: {unwired} is not wired to the rendered pods "
                 f"(rag-mcp-ftp and rag-agent keep fixed {ZOS_BRIDGE_MAX_BYTES_DEFAULT}-byte / "
@@ -1269,7 +1329,7 @@ def require_zos_bridge_agent_bounds(values: Mapping[str, str]) -> None:
 # source that has them is covered by them.
 TOOL_RESEARCH_TOOL_SOURCES = {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
                               "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-                              "job_status": "zos", "jes_spool_read": "zos"}
+                              "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk"}
 TOOL_RESEARCH_TOOLS = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools with scenarios in the site qualification command (ADR-0017 D8, D10): a copy of
 # config.TOOL_RESEARCH_QUALIFIED_TOOLS, for the same reason (a test pins the two equal).
@@ -1298,7 +1358,11 @@ TOOL_RESEARCH_SPLUNK_SMF_NAMES: dict[str, tuple[str, ...]] = {
 }
 # Names a source may add: the data file owns their patterns and defaults (`optional`); one without a
 # pattern is a site field name.
-TOOL_RESEARCH_SPLUNK_SMF_OPTIONAL: dict[str, tuple[str, ...]] = {"smf30": ("subtype_value", "good_code", "job_number")}
+TOOL_RESEARCH_SPLUNK_SMF_OPTIONAL: dict[str, tuple[str, ...]] = {
+    "smf30": ("subtype_value", "good_code", "job_number"),
+    "smf14_15": ("system",),
+    "smf62_64": ("system", "opened", "opened_value"),
+}
 _SMF_INDEX = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,79}")
 _SMF_SOURCETYPE = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 _SMF_RETENTION = re.compile(r"[0-9]{1,3}")
@@ -1376,6 +1440,200 @@ def _smf_site_names(source: str, raw: str) -> dict[str, object] | None:
     return {name: names[name] for name in (*wanted, *optional) if name in names}
 
 
+def smf_not_offered(values: Mapping[str, str]) -> str | None:
+    """What validate says when the gateway leaves out built-in searches because a data set source
+    does not give a name they need (gateways/smf.not_offered, the same text); no refusal. None when
+    they are offered, or neither source is set."""
+    given = {source: _smf_site_names(source, values.get(key, "")) or {}
+             for source, key in TOOL_RESEARCH_SPLUNK_SMF_KEYS.items()}
+    if not any(given.values()):
+        return None   # nothing to read the gateway's data file for
+    lacking = [source for template in _smf_data("templates") if template.get("needs")
+               and any(given[source] for source in template["sources"])
+               for source in template["sources"] if not set(template["needs"]) <= set(given[source])]
+    keys = " and ".join(TOOL_RESEARCH_SPLUNK_SMF_KEYS[source] for source in dict.fromkeys(lacking))
+    return str(_smf_data("not_offered")).replace("{keys}", keys) if lacking else None
+
+
+# The operator's own Splunk templates offered to the agent (docs/team-tools.md#splunk-agent-templates).
+# What each may hold and how many there may be is the gateway's own rule, run here (_splunk_backend). A
+# planning prompt shows SPLUNK_TEMPLATES_WHOLE of them whole; one that does not hold that shows fewer, below
+# SPLUNK_TEMPLATES_LEAST_WHOLE the others by name only, down to names alone before one is left out; the agent asks for
+# splunk.max_rows of limits.yaml at most. The lines are built here as the agent writes them (agent/splunk_tool.py, held equal by a test).
+SPLUNK_TEMPLATES_WHOLE = 12
+SPLUNK_TEMPLATES_LEAST_WHOLE = 4
+# This host has no tokenizer, so a size is two numbers. Characters a token, (fewest, most), counted with the
+# tokenizers of Qwen3 and Gemma: value lists from 1.0 (numbers) and 1.2 (codes such as S0C4 or DB2P01) to 7.5
+# (long words); other text from 2.7 (short lines) to 5.4 (sentences). And the tokens the rest of a planning
+# prompt takes before the first read, (least, most): 2,000 of plain prose to 4,000 of dense excerpts.
+SPLUNK_LIST_CHARS_PER_TOKEN = (1.0, 7.5)
+SPLUNK_TEXT_CHARS_PER_TOKEN = (2.7, 5.4)
+SPLUNK_PLANNING_REST_TOKENS = (2000, 4000)
+# A ConfigMap holds at most 1 MiB, the CA bundle and the SMF names included.
+SPLUNK_CONFIG_MAX_BYTES = 1000 * 1000
+_TEMPLATE_KIND_TEXT = {
+    "identifier": '"<1 to 64 of A-Z a-z 0-9 _ . : ->"',
+    "mvs_name": '"<1 to 8 upper-case letters, digits, #, $ or @, starting with a letter, # $ or @>"',
+    "mvs_dataset": '"<exact upper-case data set name without a member, for example HLQ.NAME.DATA>"',
+}
+_SENTENCE_END = re.compile(r"[.!?](?= +[A-Z0-9(]|$)")
+_ABBREVIATED = re.compile(
+    r"(?:^|[ (])(?:(?:[a-z]\.){2,}|(?:approx|cf|excl|incl|max|min|nos?|resp|vols?|vs)\.)$", re.IGNORECASE)
+
+
+def _template_lines(template, rows: int) -> tuple[str, str, str]:  # type: ignore[no-untyped-def]
+    """The whole line, the short one and the name alone of one marked template (the gateway's `Template`)
+    in the agent's prompt."""
+    required, optional, notes = [], "", []
+    for param in template.params:
+        text = (f'"<one of {", ".join(param.values)}>"' if param.kind == "enum"
+                else f"<integer from {param.minimum} to {param.maximum}>" if param.kind == "integer"
+                else _TEMPLATE_KIND_TEXT[param.kind])
+        if param.default is None:
+            required.append(f'"{param.name}": {text}')
+        else:
+            optional += f', optionally "{param.name}": {text}'
+        if param.description:
+            notes.append(f"{param.name}: {param.description}")
+    head, description = f"  - {template.name}: ", template.description
+    earliest = [f'Use "earliest": "{template.default_earliest}" unless the question needs a longer window.'
+                ] if template.earliest_set else []
+    lag = [f"Its data can lag by up to {template.lag_s} seconds."] if template.lag_s else []
+    said = " ".join([f"The window spans at most {template.max_window_s} seconds.", *earliest, *lag,
+                     *(["Parameter notes:", *notes] if notes else [])])
+    given = ", ".join([*required, '"earliest": "<relative time>"', '"latest": "<relative time>"'])
+    ends = (description[:at.end()] for at in _SENTENCE_END.finditer(description))
+    first = next((one for one in ends if not _ABBREVIATED.search(one)), description)
+    return (f'{head}{description} Parameters: {{{given}}}{optional}, optionally "rows": <1 to {rows}>. {said}',
+            head + first, f"  - {template.name}")
+
+
+def _marked_templates(values: Mapping[str, str]) -> tuple[int, int, tuple[int, int, int], int]:
+    """(templates marked for the agent, the most characters they take of one planning prompt, their
+    tokens, the gateway's row limit); zeros without the gateway. The tokens are three: shown the shortest
+    way before one is left out at the most characters a token, then as usual at the most and at the
+    least. Refused is what the gateway refuses to start with."""
+    if not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
+        return 0, 0, (0, 0, 0), 0
+    backend = _splunk_backend(values, _site_text("SPLUNK_GATEWAY_CONFIG_FILE",
+                                                 values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))
+    marked = [template for template in backend.templates if template.offer_to_agent]
+    lines = [(_template_lines(template, min(backend.max_rows, int(limits_file.value("splunk.max_rows", values)))),
+              sum(len(", ".join(param.values)) for param in template.params)) for template in marked]
+
+    def taken(whole: int, short: int) -> tuple[int, int, int]:
+        """The most characters of a prompt with `whole` whole lines and the others in the form `short`, then
+        their tokens at the least and at the most: whole are those whose whole line adds most."""
+        order = sorted(lines, key=lambda line: len(line[0][short]) - len(line[0][0]))
+        listed = sum(size for _, size in order[:whole])
+        chars = sum(len(forms[0 if at < whole else short]) + 1 for at, (forms, _) in enumerate(order))
+        least, most = (math.ceil(listed / SPLUNK_LIST_CHARS_PER_TOKEN[kind]
+                                 + (chars - listed) / SPLUNK_TEXT_CHARS_PER_TOKEN[kind]) for kind in (1, 0))
+        return chars, least, most
+
+    chars, least, most = taken(SPLUNK_TEMPLATES_WHOLE, 1)
+    return len(marked), chars, (taken(0, 2)[1], least, most), backend.max_rows
+
+
+def _plans_splunk(values: Mapping[str, str]) -> bool:
+    """Whether this model's planning prompt lists the Splunk templates."""
+    return (parse_strict_bool("TOOL_RESEARCH_ENABLED", values.get("TOOL_RESEARCH_ENABLED", ""), False)
+            and "splunk_search" in _zos_items(values.get("TOOL_RESEARCH_TOOLS", ""))
+            and "splunk_search" in (values.get("LLM_TOOLS") or "splunk_search").split(","))
+
+
+def _model_window(values: Mapping[str, str]) -> int:
+    """The model's window; the default for a malformed one, which its owner refuses."""
+    raw = values.get("LLM_MAX_MODEL_LEN", "")
+    return int(raw) if re.fullmatch(r"[0-9]{1,9}", raw) else int(CHAT_COMPACT_WINDOW_DEFAULTS["LLM_MAX_MODEL_LEN"])
+
+
+def _splunk_room(values: Mapping[str, str]) -> int:
+    """The tokens this model's window leaves a planning prompt beside its reply."""
+    reply = int(tunables.effective(values)["tool_research_plan_max_tokens"])
+    return _model_window(values) - reply - TOKEN_SAFETY_MARGIN
+
+
+def require_splunk_templates_fit(values: Mapping[str, str]) -> None:
+    """The gateway's own check of its file, then that the marked templates can fit the window of this
+    model: refused only when they cannot in the shortest form the agent has before it leaves one out, even
+    with the most characters a token. Call it after the
+    owners of the keys it reads."""
+    marked, _, (least, _, _), _ = _marked_templates(values)
+    if not marked or not _plans_splunk(values):
+        return
+    room = _splunk_room(values) - SPLUNK_PLANNING_REST_TOKENS[0]
+    if least > room:
+        raise ValueError(f"the {marked} Splunk templates marked with offer_to_agent take at least "
+                         f"{least} tokens of a planning prompt even when each is shown by "
+                         "its name only, and this model's window "
+                         f"(LLM_MAX_MODEL_LEN) leaves at most {max(0, room)}: the agent would leave some of them out. "
+                         "Shorten descriptions and value lists, or mark fewer")
+
+
+def splunk_templates_size(values: Mapping[str, str]) -> str | None:
+    """What validate says of the marked templates' share of the smallest window that reads them."""
+    marked, chars, (_, least, most), rows = _marked_templates(values)
+    planning = [own for own in (values, *(own for _, own in other_model_values(values))) if _plans_splunk(own)]
+    if not marked or not planning:
+        return None
+    window = min(map(_model_window, planning))
+    room = min(map(_splunk_room, planning)) - SPLUNK_PLANNING_REST_TOKENS[1]
+    share = " to ".join(f"{100 * tokens / window:.1f}%" for tokens in (least, most))
+    asked = limits_file.value("splunk.max_rows", values)
+    return (f"{marked} Splunk templates are offered to the agent (at most "
+            f"{_splunk_file().agent_templates_max(values)}). They take up to {chars} characters of each planning "
+            f"prompt, {least} to {most} tokens by the kind of text: {share} of the smallest window that reads them "
+            f"({window} tokens)."
+            + (f" WARNING: they may not fit: that model may have only {max(0, room)} tokens for them. The agent counts "
+               f"at each step. A step they do not fit shows fewer whole lines ({SPLUNK_TEMPLATES_WHOLE} down to "
+               f"{SPLUNK_TEMPLATES_LEAST_WHOLE}), then the others by name only, then names alone, and only then leaves out the "
+               "last of the file, at the end all of them. It logs how many are whole, short and left out" if most > room else "")
+            + (" " if most <= room else ". ")
+            + "After adding templates, run the tool "
+            "qualification again for each model and ask one question for each new template"
+            + (f". The agent asks for at most {asked} rows of each, fewer than the gateway's max_rows "
+               f"({rows}) allows" if rows > asked else ""))
+
+
+# The general search's own lines in a planning prompt before its sources (the agent's EXPLORE_HEAD; pinned in
+# tests/test_cross_process_contracts.py), in characters.
+SPLUNK_EXPLORE_HEAD_CHARS = 1589
+
+
+def splunk_explore_size(values: Mapping[str, str]) -> str | None:
+    """What validate says of the general search's lines in the smallest window that plans with it, beside the
+    marked templates as usual."""
+    def plans(own: Mapping[str, str]) -> bool:
+        return (parse_strict_bool("TOOL_RESEARCH_ENABLED", own.get("TOOL_RESEARCH_ENABLED", ""), False)
+                and "splunk_explore" in _zos_items(own.get("TOOL_RESEARCH_TOOLS", ""))
+                and "splunk_explore" in (own.get("LLM_TOOLS") or "splunk_explore").split(","))
+
+    planning = [own for own in (values, *(own for _, own in other_model_values(values))) if plans(own)]
+    if not planning or not parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False):
+        return None
+    text = _site_text("SPLUNK_GATEWAY_CONFIG_FILE", values.get("SPLUNK_GATEWAY_CONFIG_FILE", ""))
+    catalogue = _splunk_backend(values, text).catalogue
+    if catalogue is None:
+        return None
+    import splunk_catalogue  # loaded with the gateway's rules just now (_splunk_file)
+
+    listed, hidden = splunk_catalogue.describe(catalogue)
+    # Each source's line stands behind "  - ".
+    chars = SPLUNK_EXPLORE_HEAD_CHARS + len(listed) + 5 * len(catalogue.sources)
+    least, most = (math.ceil(chars / SPLUNK_TEXT_CHARS_PER_TOKEN[kind]) for kind in (1, 0))
+    window, room = min(map(_model_window, planning)), min(map(_splunk_room, planning)) - SPLUNK_PLANNING_REST_TOKENS[1]
+    templates = _marked_templates(values)[2][2]
+    return (f"The general Splunk search (splunk_explore) adds {chars} characters to each planning prompt, {least} to {most} "
+            f"tokens by the kind of text; its catalogue holds {len(catalogue.sources)} sources."
+            + (f" {hidden} open fields are not listed for lack of room: shorten the about texts or hide fields nobody asks about."
+               if hidden else "")
+            + (f" WARNING: it may not fit the smallest window that plans with it ({window} tokens). The agent counts at each "
+               "step. A step it does not fit shows each source with its field names only, then less of each template, and only then "
+               "does not offer the general search. It logs tool_research_splunk_explore_does_not_fit. Shorten the catalogue, or "
+               "give that model fewer tools" if most + templates > room else ""))
+
+
 TOOL_RESEARCH_SPLUNK_PACED_KEY = "TOOL_RESEARCH_SPLUNK_PACED_CHECK"
 TOOL_RESEARCH_SPLUNK_D6_REFUSAL = (
     "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered "
@@ -1419,7 +1677,7 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
         backend = doc["backend"]
         allowed, templates = backend["allowed_indexes"], backend.get("templates")
     except (ValueError, KeyError, TypeError, AttributeError):
-        allowed, templates = [], None
+        backend, allowed, templates = {}, [], None
     own = isinstance(templates, list) and any(
         isinstance(t, dict) and t.get("offer_to_agent") is True for t in templates)
     if not smf and not own:
@@ -1435,7 +1693,28 @@ def _tool_research_splunk(values: Mapping[str, str], secret: str,
             raise ValueError(f"{TOOL_RESEARCH_SPLUNK_SMF_KEYS[source]} index must be listed in backend.allowed_indexes "
                              "of SPLUNK_GATEWAY_CONFIG_FILE: the gateway refuses to start otherwise (ADR-0015 D2); "
                              "the value is not shown")
+    if smf and isinstance(backend.get("max_window_s"), int) and backend["max_window_s"] < 86400:
+        raise ValueError("SPLUNK_GATEWAY_CONFIG_FILE backend.max_window_s must be at least one day (86400) while a "
+                         "TOOL_RESEARCH_SPLUNK_SMF key is set: the gateway refuses to start otherwise")
     return {"secretName": secret, "smf": smf}
+
+
+def _tool_research_explore(values: Mapping[str, str], tools: list[str]) -> None:
+    """splunk_explore beside splunk_search, whose guards it shares, and with a catalogue in the gateway's
+    configuration. What the catalogue holds the gateway's own rules have checked by now (_splunk_backend); what it claims
+    of Splunk only --check-catalogue --run compares."""
+    if "splunk_search" not in tools:
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_explore without splunk_search: the general search is offered "
+                         "beside the fixed ones, whose checks it shares. Add splunk_search to TOOL_RESEARCH_TOOLS, or "
+                         "remove splunk_explore from it")
+    try:
+        catalogue = json.loads(_site_text("SPLUNK_GATEWAY_CONFIG_FILE", values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")))["backend"]["catalogue"]
+    except (ValueError, KeyError, TypeError):
+        catalogue = None
+    if not isinstance(catalogue, dict):
+        raise ValueError("TOOL_RESEARCH_TOOLS names splunk_explore without a catalogue: the general search may read only "
+                         "what backend.catalogue of SPLUNK_GATEWAY_CONFIG_FILE names. Write one "
+                         "(docs/team-tools.md#splunk-explore), or remove splunk_explore from TOOL_RESEARCH_TOOLS")
 
 
 def _tool_research_gitlab(values: Mapping[str, str], secret: str) -> None:
@@ -1679,6 +1958,8 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     operation_deadline = rule["tool_research_deadline_s"] or deadline
     if "splunk" in sources and not (paced_check and operation_deadline > OPERATION_DEADLINE_INTERIM_S):
         raise ValueError(TOOL_RESEARCH_SPLUNK_D6_REFUSAL)
+    if "splunk_explore" in tools:
+        _tool_research_explore(values, tools)
     if any(tool not in TOOL_RESEARCH_QUALIFIED_TOOLS for tool in tools):
         raise ValueError("TOOL_RESEARCH_TOOLS names a tool with no scenarios in the site qualification command "
                          "(ADR-0017 D8, D10): it cannot be listed until its scenarios exist; tool names are not "
@@ -1751,8 +2032,10 @@ def require_research_mode_starts(values: Mapping[str, str]) -> None:
     stage = float(held["research_stage_budget_s"])
     rerank_numbers = (float(held["rerank_timeout_s"]), int(held["rerank_candidates"]), int(held["rerank_batch_size"]))
     rerank = lenient_bool(values.get("RERANK_ENABLED", ""))
-    if not research_mode_starts(deadline, stage, rerank, *rerank_numbers):
-        overrun = research_search_overrun_s(rerank, *rerank_numbers)
+    # What search.qdrant_timeout_s of limits.yaml adds to the release's.
+    longer = float(limits_file.value("search.qdrant_timeout_s", values)) - RESEARCH_SEARCH_TIMEOUTS_S["qdrant_timeout_s"]
+    if not research_mode_starts(deadline, stage + longer, rerank, *rerank_numbers):
+        overrun = research_search_overrun_s(rerank, *rerank_numbers) + longer
         # With ROUTE_TIMEOUT_S set, a sum that no whole-second deadline below the route can
         # clear names the route instead; unset keeps the text below byte for byte.
         lowest = math.floor(stage + overrun) + 1
@@ -1779,6 +2062,16 @@ def require_research_mode_starts(values: Mapping[str, str]) -> None:
             f"to start with a packed cap ({cap}) at or below the hit limit ({hit_limit}), because a full first "
             "search would leave no follow-up search a place (ADR-0013 D4). Raise RESEARCH_MAX_PACKED_EXCERPTS, "
             f"lower ANSWER_HIT_LIMIT, or set {RESEARCH_MODE_KEY}=false")
+
+
+def require_one_text_around_hits(values: Mapping[str, str]) -> None:
+    """The agent's start-up rule (config.Settings): the near passages and the reading window are two
+    ways to add the text around the hits, and one answer takes one of them."""
+    held = tunables.effective(values)
+    if held["answer_near_tokens"] and held["answer_window_enabled"]:
+        raise ValueError(
+            "ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED=true cannot both be on: the agent refuses to "
+            "start. Each adds text around the hits; set ANSWER_NEAR_TOKENS=0 or ANSWER_WINDOW_ENABLED=false")
 
 
 def validate_operator_booleans(values: Mapping[str, str]) -> None:
@@ -1978,6 +2271,70 @@ def require_chat_compact_fits(values: Mapping[str, str]) -> None:
         raise ValueError(
             f"{CHAT_COMPACT_KEY} must be at most {most}: LLM_MAX_MODEL_LEN less LLM_RESERVED_OUTPUT_TOKENS, "
             f"the larger thinking reserve and a margin of {TOKEN_SAFETY_MARGIN} tokens")
+
+
+# Below this room for its prompt a model still answers, from few passages or none on a long question.
+ANSWER_ROOM_LOW = 7000
+
+
+def _answer_room(values: Mapping[str, str]) -> tuple[dict[str, int], int, int]:
+    """The window keys as they count, and the tokens they leave the prompt of a simple and of a
+    complex question."""
+    held = {name: int(values.get(name, "") or default) for name, default in CHAT_COMPACT_WINDOW_DEFAULTS.items()}
+    left = held["LLM_MAX_MODEL_LEN"] - held["LLM_RESERVED_OUTPUT_TOKENS"] - TOKEN_SAFETY_MARGIN
+    return (held, left - held["LLM_THINKING_RESERVE_TOKENS_SIMPLE"],
+            left - held["LLM_THINKING_RESERVE_TOKENS_COMPLEX"])
+
+
+def _disabled_models(values: Mapping[str, str]) -> set[str]:
+    return {model["id"] for model in json.loads(values.get(tunables.MODELS_ENV) or "{}").get("disabled", ())}
+
+
+def disabled_window_warnings(values: Mapping[str, str]) -> list[str]:
+    """One line for each disabled model that require_answer_window would refuse: nobody can choose it, so
+    it does not stop the release of the others."""
+    disabled = _disabled_models(values)
+    lines = []
+    for name, own in other_model_values(values) if disabled else ():
+        if name in disabled:
+            try:
+                require_answer_window(own)
+            except ValueError as exc:
+                lines.append(f"models.{name} is disabled and would be refused if it were enabled: {exc}")
+    return lines
+
+
+def require_answer_window(values: Mapping[str, str]) -> None:
+    """The agent's start-up rule for a model's window (served_models.require_answer_window): with no
+    token left for any prompt every question is refused. Call it after the owners of the keys."""
+    held, simple, complex_ = _answer_room(values)
+    if values.get("LLM_MODEL_REASONING") and max(simple, complex_) <= 0:
+        raise ValueError(
+            f"LLM_MAX_MODEL_LEN is {held['LLM_MAX_MODEL_LEN']}, and the reserves leave no room in it for a "
+            f"question: LLM_RESERVED_OUTPUT_TOKENS {held['LLM_RESERVED_OUTPUT_TOKENS']}, "
+            f"LLM_THINKING_RESERVE_TOKENS_SIMPLE {held['LLM_THINKING_RESERVE_TOKENS_SIMPLE']}, "
+            f"LLM_THINKING_RESERVE_TOKENS_COMPLEX {held['LLM_THINKING_RESERVE_TOKENS_COMPLEX']} and a margin of "
+            f"{TOKEN_SAFETY_MARGIN}. Set LLM_MAX_MODEL_LEN to the window the model is served with, or lower "
+            "the reserves")
+
+
+def answer_window_notices(values: Mapping[str, str]) -> list[str]:
+    """One line for each model whose window answers, but badly; a refused one has none."""
+    lines = []
+    for name, own in (("", values), *other_model_values(values)):
+        _, simple, complex_ = _answer_room(own)
+        where = f"models.{name}: " if name else ""
+        if not own.get("LLM_MODEL_REASONING") or max(simple, complex_) <= 0:
+            continue
+        if min(simple, complex_) <= 0:
+            kind, key = (("simple", "LLM_THINKING_RESERVE_TOKENS_SIMPLE") if simple <= 0
+                         else ("complex", "LLM_THINKING_RESERVE_TOKENS_COMPLEX"))
+            lines.append(f"{where}LLM_MAX_MODEL_LEN leaves no room for a {kind} question, so each of them is "
+                         f"refused: raise it, or lower {key}")
+        elif min(simple, complex_) < ANSWER_ROOM_LOW:
+            lines.append(f"{where}LLM_MAX_MODEL_LEN leaves {min(simple, complex_)} tokens for the question, the "
+                         "chat and the passages: answers rest on few passages, and a long question is refused")
+    return lines
 
 
 def require_callers_keys_encrypted(values: Mapping[str, str]) -> None:
@@ -2246,17 +2603,35 @@ def other_model_values(values: Mapping[str, str]) -> list[tuple[str, dict[str, s
             for model in (*document["models"][1:], *document.get("disabled", ()))]
 
 
+def unreached_models(values: Mapping[str, str]) -> str | None:
+    """The served models of the models file that no answer level uses, None without one."""
+    names = json.loads(values.get(tunables.MODELS_ENV) or "{}").get("unreached")
+    if not names:
+        return None
+    return (f"no answer level uses {', '.join(names)}, so nobody can reach it from the model picker. Name it under "
+            "levels in the models file, or give it enabled: false" if len(names) == 1 else
+            f"no answer level uses {', '.join(names)}, so nobody can reach them from the model picker. Name them under "
+            "levels in the models file, or give them enabled: false")
+
+
 def require_every_model_starts(values: Mapping[str, str]) -> None:
     """The rules between keys, for every model after the first served one, whose checks are the
-    ordinary ones; a disabled model's too, so that it can be enabled as it stands. The agent would refuse to start on any of them.
+    ordinary ones; a disabled model's too, so that it can be enabled as it stands, but for a window without
+    room (disabled_window_warnings). The agent would refuse to start on any of them.
     `values` must hold the site's own switches: call it at validate and for the deploy render only."""
+    disabled = _disabled_models(values)
     for name, own in other_model_values(values):
         try:
             tunables.overrides(own)
             validate_model_config(own)
             require_research_mode_starts(own)
+            require_one_text_around_hits(own)
             require_plan_effort_sent(own)
             require_chat_compact_fits(own)
+            if name not in disabled:
+                require_answer_window(own)
+            require_splunk_templates_fit(own)
+            limits_file.require_limits_fit(own)
         except ValueError as exc:
             raise ValueError(f"models.{name}: {exc}") from None
 
@@ -2292,13 +2667,33 @@ def main(argv: list[str] | None = None) -> int:
         validate_model_config(os.environ)
         # After the owners of the keys it reads, so each keeps its own refusal.
         require_research_mode_starts(os.environ)
+        require_one_text_around_hits(os.environ)
         require_plan_effort_sent(os.environ)
         require_callers_keys_encrypted(os.environ)
         require_chat_compact_fits(os.environ)
+        require_answer_window(os.environ)
+        require_splunk_templates_fit(os.environ)
+        # The rules of limits.yaml between its limits and the keys above.
+        limits_file.require_limits_fit(os.environ)
         require_every_model_starts(os.environ)
         qdrant_sizing(os.environ)
         ingest_resources(os.environ)
         agent_resources(os.environ)
+        if (said := smf_not_offered(os.environ)) is not None:
+            print(f"    Notice: {said}")
+        if (said := unreached_models(os.environ)) is not None:
+            print(f"    Notice: {said}")
+        for said in answer_window_notices(os.environ):
+            print(f"    Notice: {said}")
+        for said in disabled_window_warnings(os.environ):
+            print(f"    WARNING: {said}")
+        if (said := splunk_templates_size(os.environ)) is not None:
+            print(f"    Notice: {said}")
+        if (said := splunk_explore_size(os.environ)) is not None:
+            print(f"    Notice: {said}")
+        for said in dict.fromkeys(said for own in (os.environ, *(values for _, values in other_model_values(os.environ)))
+                                  for said in limits_file.notices(own)):
+            print(f"    Notice: {said}")
     except ValueError as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1

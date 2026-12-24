@@ -20,8 +20,8 @@ O2_NAME="${O2_NAME:-local-openobserve}"
 O2_COLLECTOR_NAME="${O2_COLLECTOR_NAME:-local-otelcol}"
 O2_VOLUME="${O2_VOLUME:-local-openobserve-data}"
 O2_NETWORK="${O2_NETWORK:-local-openobserve-net}"
-# Digests pinned from images.txt (OpenObserve v1.1.2, otelcol-contrib 0.160.0). Bump deliberately.
-O2_IMAGE="${O2_IMAGE:-docker.io/openobserve/openobserve@sha256:4a154849432f75c4fb024de32fe34163c02406c905dab22bf8d213d2e3386392}"
+# Digests pinned from images.txt (OpenObserve v1.2.0, otelcol-contrib 0.160.0). Bump deliberately.
+O2_IMAGE="${O2_IMAGE:-docker.io/openobserve/openobserve@sha256:896361d533cac56ef346d940b1ddd6664e04d5f9606bd80b4a2e28069a33020e}"
 O2_COLLECTOR_IMAGE="${O2_COLLECTOR_IMAGE:-docker.io/otel/opentelemetry-collector-contrib@sha256:799dc6cf12c96192af37b5bdba804da8c10b3bc563b43cb90c3f3c58d9572ad6}"
 O2_MEMORY="${O2_MEMORY:-1g}"
 O2_COLLECTOR="${O2_COLLECTOR:-0}"
@@ -85,7 +85,7 @@ fi
 if [ ! -e "$O2_ENV_FILE" ]; then
     mkdir -p "$(dirname "$O2_ENV_FILE")"
     ( umask 077
-      _pw="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')Aa1!"  # v1.1.2 needs upper+lower+digit+special
+      _pw="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')Aa1!"  # v1.2.0 needs upper+lower+digit+special
       _email="local@openobserve.invalid"
       _b64="$(printf '%s:%s' "$_email" "$_pw" | base64 | tr -d '\n')"
       printf 'ZO_ROOT_USER_EMAIL=%s\nZO_ROOT_USER_PASSWORD=%s\nO2_BASIC_AUTH=%s\n' "$_email" "$_pw" "$_b64" > "$O2_ENV_FILE" )

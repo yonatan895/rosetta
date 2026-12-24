@@ -32,7 +32,7 @@ models:
     #   large_prompt_budget: false  # LLM_LARGE_PROMPT_BUDGET_ENABLED: true, false
     # history:
     #   turns: 10  # CHAT_MAX_TURNS: 1 to 200
-    #   turn_chars: 4000  # CHAT_MAX_PRIOR_TURN_CHARS: 200 to 200000
+    #   turn_chars: 60000  # CHAT_MAX_PRIOR_TURN_CHARS: 200 to 200000
     # evidence:
     #   hits: 16  # ANSWER_HIT_LIMIT: 1 to 100
     #   per_manual: 5  # RETRIEVE_MAX_CHUNKS_PER_DOC: 1 to 100
@@ -41,6 +41,7 @@ models:
     #   select_by_need: false  # ANSWER_SELECT_BY_NEED_ENABLED: true, false
     #   expand_budget: 16  # ANSWER_EXPAND_BUDGET: 1 to 128
     #   window_budget: 256  # ANSWER_WINDOW_BUDGET: 0 to 1024
+    #   near_tokens: 0  # ANSWER_NEAR_TOKENS: 0 to 32000
     #   document_front: 0  # ANSWER_DOCUMENT_FRONT_CHUNKS: 0 to 128
     #   research_excerpts: 24  # RESEARCH_MAX_PACKED_EXCERPTS: 1 to 256
     #   excerpt_numbers: false  # ANSWER_EXCERPT_NUMBERS_ENABLED: true, false
@@ -50,7 +51,7 @@ models:
     #   enabled: false  # CHAT_IMAGES_ENABLED: true, false
     #   token_reserve: 6144  # LLM_IMAGE_TOKEN_RESERVE: 256 to 65536
     # max_concurrent:   # LLM_MAX_CONCURRENT: 1 to 1000
-    # tools:   # LLM_TOOLS: list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read
+    # tools:   # LLM_TOOLS: list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore
     # modes:   # LLM_MODES: list of research, coding
     # temperature: 0.2  # LLM_TEMPERATURE: 0 to 2
     # planning:
@@ -87,7 +88,7 @@ models:
     #   large_prompt_budget: false  # LLM_LARGE_PROMPT_BUDGET_ENABLED: true, false
     # history:
     #   turns: 10  # CHAT_MAX_TURNS: 1 to 200
-    #   turn_chars: 4000  # CHAT_MAX_PRIOR_TURN_CHARS: 200 to 200000
+    #   turn_chars: 60000  # CHAT_MAX_PRIOR_TURN_CHARS: 200 to 200000
     # evidence:
     #   hits: 16  # ANSWER_HIT_LIMIT: 1 to 100
     #   per_manual: 5  # RETRIEVE_MAX_CHUNKS_PER_DOC: 1 to 100
@@ -96,6 +97,7 @@ models:
     #   select_by_need: false  # ANSWER_SELECT_BY_NEED_ENABLED: true, false
     #   expand_budget: 16  # ANSWER_EXPAND_BUDGET: 1 to 128
     #   window_budget: 256  # ANSWER_WINDOW_BUDGET: 0 to 1024
+    #   near_tokens: 0  # ANSWER_NEAR_TOKENS: 0 to 32000
     #   document_front: 0  # ANSWER_DOCUMENT_FRONT_CHUNKS: 0 to 128
     #   research_excerpts: 24  # RESEARCH_MAX_PACKED_EXCERPTS: 1 to 256
     #   excerpt_numbers: false  # ANSWER_EXCERPT_NUMBERS_ENABLED: true, false
@@ -105,7 +107,7 @@ models:
     #   enabled: false  # CHAT_IMAGES_ENABLED: true, false
     #   token_reserve: 6144  # LLM_IMAGE_TOKEN_RESERVE: 256 to 65536
     # max_concurrent:   # LLM_MAX_CONCURRENT: 1 to 1000
-    # tools:   # LLM_TOOLS: list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read
+    # tools:   # LLM_TOOLS: list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore
     # modes:   # LLM_MODES: list of research, coding
     # temperature: 0.2  # LLM_TEMPERATURE: 0 to 2
     # planning:
@@ -115,3 +117,9 @@ models:
     #   tool_tokens: 8192  # TOOL_RESEARCH_PLAN_MAX_TOKENS: 32 to 32768
     #   tool_effort: lowest  # TOOL_RESEARCH_PLAN_EFFORT: lowest, low, medium, high, xhigh
     # compact_at:   # CHAT_COMPACT_AT_TOKENS: 32000 to 1000000
+# What low, medium and high of the model picker mean. A level can name one of the models above
+# (model: its id); without one the first answers. This is what they mean without the block:
+# levels:
+#   low: {effort: quick, plan_steps: 2}
+#   medium: {effort: standard}
+#   high: {effort: thorough}

@@ -27,7 +27,7 @@ from rosetta.agent import app as app_mod
 from rosetta.agent.answer import SYSTEM_PROMPT_CODING_EXTENSION
 from rosetta.agent.excerpt_numbers import NUMBERS_HEADING
 from rosetta.agent.serve import _TlsMark
-from rosetta.agent.served_models import listed_state, other_model_settings
+from rosetta.agent.served_models import configured_levels, listed_state, other_model_settings
 from rosetta.agent.tokenizer import estimate_tokens
 from rosetta.answer_settings import answer_settings_digest
 from rosetta.config import Settings
@@ -72,6 +72,7 @@ def model(index: int) -> dict[str, str]:
         "LLM_TEMPERATURE": ("0", "0.35", "0.7", "1.5", "2")[index],
         # Fits the window above with both reserves.
         "CHAT_COMPACT_AT_TOKENS": str(32000 + index), "ANSWER_DOCUMENT_FRONT_CHUNKS": str(7 + index),
+        "ANSWER_NEAR_TOKENS": str(900 + index),
         "LLM_LARGE_PROMPT_BUDGET_ENABLED": ("false", "true")[index % 2],
         "ANSWER_EXCERPT_NUMBERS_ENABLED": ("true", "false")[index % 2],
         "ANSWER_SELECT_BY_NEED_ENABLED": ("false", "true")[index % 2],
@@ -478,6 +479,20 @@ def test_a_list_the_deployment_does_not_render_stops_the_start(change):
         other_model_settings(Settings(_env_file=None, llm_model_id="m0", llm_models=json.dumps(document)))
 
 
+def test_levels_the_deployment_does_not_render_stop_the_start():
+    base = Settings(_env_file=None, llm_model_id="m0", llm_levels='{"low": {"model": "m9"}}')
+    with pytest.raises(RuntimeError, match="^LLM_LEVELS is not the block the deployment renders$"):
+        configured_levels(base, ["m1"])
+
+
+def test_a_later_model_whose_window_its_reserves_fill_stops_the_start(monkeypatch, gateway):
+    document = json.loads(catalogue_env(0, 1)["LLM_MODELS"])
+    document["models"][0]["settings"].update(LLM_MAX_MODEL_LEN="2048", CHAT_COMPACT_AT_TOKENS="0")
+    with (pytest.raises(RuntimeError, match="^model m1: LLM_MAX_MODEL_LEN is 2048, and the reserves leave no room"),
+          agent(monkeypatch, gateway, 0, 1, LLM_MODELS=json.dumps(document))):
+        pass
+
+
 def test_a_full_model_queues_its_own_requests_and_holds_no_slot_of_another(
     monkeypatch, gateway, servable_representation_gate
 ):
@@ -581,9 +596,10 @@ class Switching:
             env={**SITE, "ANSWER_SELECT_ENABLED": "false", "LLM_BASE_URL": gateway.url, "LLM_MODEL_ID": "large",
                  **settings("large", 450_000, 400_000), "LLM_MODELS": json.dumps({"keys": KEYS, "models": [
                      {"id": "small", "label": "Small", "settings": settings("small", 48_000, 32_000)
-                      | {"LLM_MAX_CONCURRENT": "1"}}]}), **env})
+                      | {"LLM_MAX_CONCURRENT": "1"}}]}),
+                 "LLM_LEVELS": json.dumps({"low": {"model": "small"}}), **env})
         monkeypatch.setenv("RAG_CHAT_COMPACT_AT_TOKENS", "400000")
-        monkeypatch.setenv("RAG_MODELS", json.dumps([{"id": "small", "name": "Small", "compact_at": 32_000}]))
+        monkeypatch.setenv("RAG_LEVELS", json.dumps({"low": {"compact_at": 32_000}}))
 
     def grow(self, topic: str, exchanges: int, words: int = 3_000) -> None:
         """Exchanges of two messages, each a token a word."""
@@ -596,7 +612,7 @@ class Switching:
         self.gateway.calls.clear()
         self.messages.append({"role": "user", "content": "And what is IEA500I?"})
         if self.through == "pipe":
-            entry = "standard" if name == "large" else f"model-{name}"
+            entry = "standard" if name == "large" else "quick"  # the low level, which names the small model
             forward = httpx.MockTransport(lambda request: httpx.Response(200, content=self.client.post(
                 request.url.path, content=request.content, headers={"content-type": "application/json"}).content))
             content, events = run_pipe(None, transport=forward, messages=self.messages,

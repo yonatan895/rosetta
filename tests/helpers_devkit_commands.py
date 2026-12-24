@@ -200,6 +200,8 @@ def _strip_comments(text: str) -> str:
 
 OPERATOR = re.compile(r";;|&&|\|\||>>|<<-?|[<>]&|[;&|()<>\n]")
 
+REDIRECTIONS = frozenset({"<", ">", ">>", "<<", "<<-", "<&", ">&"})
+
 
 def _blank_expansions(text: str) -> str:
     """Replace ``$((...))`` and ``${...}`` with a plain word: their insides are never
@@ -291,7 +293,7 @@ def _commands(text: str) -> set[str]:
             expect = True
             i += 1
             continue
-        if any(c in tok for c in "<>"):
+        if tok in REDIRECTIONS:
             i += 2  # the redirection's target is not a command
             continue
         if not expect:

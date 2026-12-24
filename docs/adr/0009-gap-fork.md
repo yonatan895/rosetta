@@ -36,7 +36,9 @@
   default, identity or baseline. The enforcement and tooling it commits to
   are follow-up items (listed at the end); the section after the
   Decision says which of them exist today. Pointer to
-  [ADR-0016](0016-argo-cd-pinned-to-signed-release.md) (deferred; withdrawn
+  [ADR-0016](0016-argo-cd-pinned-to-signed-release.md) (its amendment of
+  2026-12-22 is accepted for a new development namespace, off by default; its
+  D6 flow is deferred; withdrawn
   from the delivery path 2026-12-08 / 2026-12-12, confirmed 2026-12-19):
   its proposed amendments (pinned Argo CD apply in Decision, §1, §5 steps
   5 to 7; tools-namespace bastion in §2, §8; per-namespace manifests in
@@ -83,7 +85,7 @@
 - **Approved delivery direction (2026-12-08; rolled out per implementing change):**
   - Unified upstream/gap release path (signed commit on a named runtime image, shared agent/ingest app image, single statement file, bind-mounted wheels at build time, dev kit as a runtime image); upstream releases require rehearse-then-promote only when the runtime changes or a re-embed is needed. No hot-loaded prompts/rules, no release driver, no signed outbound evidence channel.
 - **Deferred / not adopted:**
-  - **ADR-0016 (Argo CD deploy):** deferred and withdrawn from the delivery path (2026-12-08 / 2026-12-12); `airgap:deploy` stays the deploy path.
+  - **ADR-0016 (Argo CD deploy):** deferred and withdrawn from the delivery path (2026-12-08 / 2026-12-12); `airgap:deploy` stays the deploy path. Its amendment of 2026-12-22 lets that same command apply through Argo CD in a new development namespace, off by default.
   - **Mechanical rehearsal-before-promotion check (§5 D9) & §5 D8 guard:** still deferred / unbuilt; tracked manually in release records.
 
 ## Enforced today and still promised
@@ -107,7 +109,7 @@ exists here. "Site record" items cannot be verified from this tree.
 | F8 | Owner-document updates. **Partly:** `docs/deploy.md`, `docs/task-runner.md`, `docs/live-stack.md`, `docs/licensing.md` and `docs/install_and_ops.md` carry gap content; the remaining Consequences entries are not confirmed updated here. | Those files contain the gap sections. |
 | F9 | Namespace isolation: the manifests in `deploy/workspace/` and `scripts/devkit/isolation_proof.py` exist. **Partly:** the live proof at a site is not recorded here. | The directory and script exist. |
 | F11 | GitLab CI iteration: `.gitlab-ci.yml` shards the unit job (`parallel: 4`), marks every job `interruptible` with automatic cancellation of redundant pipelines, sets the `gate` and `wip` runner tags, and selects lanes on branch pipelines through `scripts/gitlab_lanes.py`; `tests/test_ci_gitlab_parity.py` pins the pipeline shape. **Enforced by test.** Running it on a real site runner is not recorded here. | `grep -n 'F11\|interruptible\|parallel:' .gitlab-ci.yml` finds the markers; the pipeline-shape cases in `tests/test_ci_gitlab_parity.py` and `scripts/gitlab_lanes.py` cover them. |
-| F6 | Gap release pipeline (§5). **Partly, in code:** increment 1, `scripts/gap/release.sh` (classify, pack, assemble, verify), `scripts/gap/sign_vault.py`, the `gap_*` MANIFEST checks in `bootstrap.sh` and the shared chain check, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md). Also the `sign` workspace role, the rehearsal egress policy, `release.sh rehearse-check` (on the rehearsal workspace's resolved deploy target) and `render-role`, and the bastion-to-Vault isolation probe. Increment 2, `scripts/gap/image_layers.py`: uncompressed replacement of the `src/` and `scripts/` image layers; its registry round trip ran in review with `load.sh`'s skopeo commands; the factory differential and the Kind lane with a visible `src/` change exist as the `kind-gap-rehearsal` lane (`scripts/ci/gap_rehearsal.sh`), non-gating until its first green run on `main`; a green run of it on the commit the release is cut from is required before a gap release that replaces a layer is promoted (maintainer decision, 2026-12-03). Not started: the generated gate table and the §5 D8 guard; no site has run it. Amendment 2026-12-08 (maintainer's decision): the Kind lane with a visible `src/` change is merged as the end-to-end proof of this path; a release driver is not part of F6. | The scripts and `tests/test_gap_release.py`, `tests/test_gap_allowlist.py`, `tests/test_gap_image_layers.py`, `tests/test_gap_sign_vault.py` exist. |
+| F6 | Gap release pipeline (§5). **Partly, in code:** increment 1, `scripts/gap/release.sh` (classify, pack, assemble, verify), `scripts/gap/sign_vault.py`, the `gap_*` MANIFEST checks in `bootstrap.sh` and the shared chain check, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md). Also the `sign` workspace role, the rehearsal egress policy, `release.sh rehearse-check` (on the rehearsal workspace's resolved deploy target) and `render-role`, and the bastion-to-Vault isolation probe. Increment 2, `scripts/gap/image_layers.py`: uncompressed replacement of the `src/` and `scripts/` image layers; its registry round trip ran in review with `load.sh`'s skopeo commands; the factory differential and the Kind lane with a visible `src/` change exist as the `kind-gap-rehearsal` lane (`scripts/ci/gap_rehearsal.sh`), which has run green on `main` and which the workflow still lets fail; a green run of it on the base commit, the upstream release commit the gap release is built on, is required before a gap release that replaces a layer is promoted (maintainer decision, 2026-12-03). Not started: the generated gate table and the §5 D8 guard; no site has run it. Amendment 2026-12-08 (maintainer's decision): the Kind lane with a visible `src/` change is merged as the end-to-end proof of this path; a release driver is not part of F6. | The scripts and `tests/test_gap_release.py`, `tests/test_gap_allowlist.py`, `tests/test_gap_image_layers.py`, `tests/test_gap_sign_vault.py` exist. |
 
 A gap release can carry a `src/` or image-bound `scripts/` change through
 layer replacement (increment 2). The maintainer raised F6 in priority on
@@ -128,7 +130,9 @@ The maintainer decided on 2026-12-08:
    this decision.
 6. The rehearsal rule in §5 below.
 7. The release driver is not made a permanent part.
-8. ADR-0016 and a separate deployer stay off the delivery path.
+8. ADR-0016 and a separate deployer stay off the delivery path. *(Amended
+   2026-12-22: ADR-0016's amendment is accepted for a new development
+   namespace; `airgap:deploy` still runs it.)*
 9. The dev kit becomes a runtime image under the same statement.
 10. No hot-loaded prompts or rule data, and no signed evidence channel.
 
@@ -269,7 +273,9 @@ exception: they apply from the acceptance of this section.
     `*_overwrite_allowed` setting (ServiceAccount, namespace, annotations,
     helper image), restricts `allowed_images` and `allowed_services` to the
     site registry, runs no privileged container, and sets requests and
-    limits on every container (build, helper and services).
+    limits on every container (build, helper and services). It mounts one
+    volume, read-only: the claim `mfr-runner-inputs` with the pinned Task
+    archive and the BM25 cache, which holds no secret.
 - **CI capacity and agent iteration (2026-10-30).** Gap agents reach the CI
   namespace only through GitLab: they push a branch and read the result (on the
   agents VM, through its GitLab broker; see "Agents VM" under Secrets).
@@ -320,6 +326,24 @@ exception: they apply from the acceptance of this section.
   no person in the loop, so the isolation proof below must hold before agent pushes
   are relied on. If push options do not create the draft at the site, agents push
   only and a person opens the merge request.
+
+  **Settings in git and an automatic deploy (accepted by the
+  maintainer 2026-12-24).** A namespace's settings may live in
+  `gap/config/<namespace>/`, and one command by a person, `apply.sh`, brings the
+  namespace to them. For one named development namespace, and only when that
+  namespace is not the one that holds the live service, a scheduler on the
+  bastion's host may call the same command without a person. It needs two marks,
+  one on that host and one in the settings folder; the second says how merging
+  into `main` is restricted. It uses a login of its own, bound to that namespace
+  alone. That login can read every Secret of the namespace, because Helm keeps
+  its records in Secrets, and can start any pod there; so no Secret of the live
+  service may be stored in that namespace. It is kept in a file on the host that
+  only the bastion user reads, never in a pod, in GitLab or in the settings
+  folder, so the rule above that no F9-defined pod in the production namespace
+  mounts a Secret stands. A release, Qdrant or index change, and every deploy to
+  the live namespace, stay with a person. A nightly read-only comparison
+  (`drift.sh`) reports and never repairs
+  ([deploy](../deploy.md#automatic-deploy)).
 
   The runner manager holds the operator's runner token Secret. Job pods
   pull with a pull-only registry robot in the CI namespace, never the
@@ -549,15 +573,14 @@ After `IMPORT READY`:
      made the patch's change to a path is a comment only.
    - **Job services.** When the release adds or changes a job service image
      (a `services` reference in `.gitlab-ci.yml` differs from the previous
-     release's), do its mirror step in
-     [deploy](../deploy.md#quay-image-roles) before the push: its
-     `images.txt` digest is under the CI registry path by a
-     registry-to-registry copy that preserves it, the CI pull-only robot can
-     read it, and the runner's `allowed_services` covers it. Without that
-     digest under the CI path the job that names the service cannot start
-     it, so every merge-request and tag pipeline fails and nothing can
-     merge: do not push the import branch until the `skopeo inspect` proof
-     of that step passes.
+     release's, or the default of its image variable does), run
+     `sh scripts/airgap/ci_service_images.sh <CI_APPROVED_REGISTRY>` on the
+     bastion after that release's `airgap:load` and before the push
+     ([deploy](../deploy.md#quay-image-roles)). It puts both images under the
+     CI registry path and prints which project variables to set. The CI
+     pull-only robot must be able to read them and the runner's
+     `allowed_services` must cover them. Without the image `setup-services`
+     cannot start, so every pipeline fails and nothing can merge.
 2. Push the branch with the command the script printed
    (`git -C "$FORK" push origin "import/$SHA"`).
    Let the branch pipeline of that push finish before step 3. No merge

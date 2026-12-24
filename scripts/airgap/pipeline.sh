@@ -5,8 +5,8 @@
 # the order is validate, load, ingest, deploy, smoke: the current release keeps
 # answering while the new generation is built, and the deploy follows the
 # switch at once. That order runs only on the operator's INGEST_REINGEST=true,
-# with CORPUS_PVC and an INGEST_TIMEOUT no shorter than the Job's deadline;
-# otherwise it refuses, naming them ($REEMBED_RUNBOOK). With
+# with CORPUS_PVC and an INGEST_TIMEOUT that is unset or no shorter than the Job's
+# deadline; otherwise it refuses, naming them ($REEMBED_RUNBOOK). With
 # INGEST_HOLD_BEFORE_SWITCH=true the Job stops before the switch and the pipeline
 # ends there, nothing deployed; the same pipeline without the key switches and deploys.
 # After going back, when a generation of this release that served is kept,
@@ -16,6 +16,8 @@
 #   sh scripts/airgap/pipeline.sh [--skip-load] [--skip-ingest] [--dry-run]
 
 . "$(dirname -- "$0")/common.sh"
+. "$(dirname -- "$0")/one_shot_job.sh"
+. "$(dirname -- "$0")/change_lock.sh"
 
 refuse_retired_keys
 
@@ -65,6 +67,15 @@ echo ""
 echo ">>> STAGE 3/5: STACK DEPLOYMENT"
 mkdir -p dist
 rm -f dist/stored-rules-changed
+# Held from here to the end, across its stages. The first deploy into a namespace that does not
+# exist yet makes it and takes the lock itself.
+if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+    KC=${KC:-$(kc)}
+    case $($KC get namespace "$NAMESPACE" 2>&1 >/dev/null || true) in
+        *"(NotFound)"*) ;;
+        *) take_change_lock airgap:pipeline ;;
+    esac
+fi
 DEPLOY_RC=0
 sh scripts/airgap/deploy.sh || DEPLOY_RC=$?
 INGEST_PERFORMED=0
@@ -76,9 +87,10 @@ if [ "$DEPLOY_RC" -ne 0 ]; then
     [ "$(bool_flag INGEST_REINGEST false)" = true ] || _missing="$_missing INGEST_REINGEST=true;"
     [ -n "${CORPUS_PVC:-}" ] || _missing="$_missing CORPUS_PVC;"
     [ "$SKIP_INGEST" -eq 0 ] || _missing="$_missing no --skip-ingest;"
-    _timeout=${INGEST_TIMEOUT:-3600}
+    # Unset waits as long as the Job may run (ingest.sh); only a set, shorter value is refused.
+    _timeout=${INGEST_TIMEOUT:-$INGEST_JOB_DEADLINE_S}
     case "$_timeout" in
-        ""|*[!0-9]*) _missing="$_missing INGEST_TIMEOUT=$INGEST_JOB_DEADLINE_S;" ;;
+        *[!0-9]*) _missing="$_missing INGEST_TIMEOUT=$INGEST_JOB_DEADLINE_S;" ;;
         *) [ "$_timeout" -ge "$INGEST_JOB_DEADLINE_S" ] || _missing="$_missing INGEST_TIMEOUT=$INGEST_JOB_DEADLINE_S;" ;;
     esac
     [ -z "$_missing" ] ||
@@ -88,8 +100,13 @@ if [ "$DEPLOY_RC" -ne 0 ]; then
     echo ">>> STAGE 3/5: CORPUS INGESTION FIRST (PVC: $CORPUS_PVC): the live generation was built under other extraction rules"
     echo "    The current release answers until the Job switches the alias; the deploy follows at once."
     echo "    Going back after the switch: sh scripts/airgap/retire_legacy.sh --rollback --confirm $LEGACY_COLLECTION --to $LIVE_BEFORE, then airgap:deploy from the earlier release's workspace ($REEMBED_RUNBOOK)"
-    sh scripts/airgap/ingest.sh ||
-        die "E_REEMBED_NOT_DEPLOYED: the ingest stage did not end with a completed Job, so the deploy did not run. While job/ingest is not Complete the alias has not moved and the current release keeps answering; if it completes later, run sh scripts/tools/run-task.sh airgap:deploy at once, or, with INGEST_HOLD_BEFORE_SWITCH=true, where it holds instead of switching, the pipeline again without the key ($REEMBED_RUNBOOK)."
+    # The ingest's own exit code goes on (124: it stopped waiting, the Job may still run).
+    INGEST_RC=0
+    sh scripts/airgap/ingest.sh || INGEST_RC=$?
+    if [ "$INGEST_RC" -ne 0 ]; then
+        echo "FAIL: E_REEMBED_NOT_DEPLOYED: the ingest stage did not end with a completed Job, so the deploy did not run. While job/ingest is not Complete the alias has not moved and the current release keeps answering; if it completes later, run sh scripts/tools/run-task.sh airgap:deploy at once, or, with INGEST_HOLD_BEFORE_SWITCH=true, where it holds instead of switching, the pipeline again without the key ($REEMBED_RUNBOOK)." >&2
+        exit "$INGEST_RC"
+    fi
     INGEST_PERFORMED=1
     if [ "$(bool_flag INGEST_HOLD_BEFORE_SWITCH false)" = true ]; then
         echo ""

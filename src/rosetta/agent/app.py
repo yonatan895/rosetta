@@ -30,7 +30,7 @@ from collections.abc import (
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
-from typing import Literal
+from typing import Final, Literal, cast
 
 import anyio
 import httpx2
@@ -55,6 +55,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import ClientDisconnect
 from starlette.routing import BaseRoute
 
+from rosetta import levels, limits
 from rosetta.agent import caller_key, chat_compact, state_of_play, turn_record, where_used
 from rosetta.agent.admission import (
     AdmissionController,
@@ -112,9 +113,10 @@ from rosetta.agent.chat_turn import (
     prepare_chat_turn,
     too_large_message,
 )
+from rosetta.agent.code_follow_up import SAME_CODE_LINE
 from rosetta.agent.core_ports import ModelDone, RetrievalResult
 from rosetta.agent.currency import currency_lines, currency_text
-from rosetta.agent.earlier_reads import earlier_reads
+from rosetta.agent.earlier_reads import dated_lines, earlier_reads
 from rosetta.agent.evidence import (
     PUBLIC_FAILURES,
     SOURCES_LIMIT_MAX,
@@ -140,6 +142,8 @@ from rosetta.agent.images import (
     span_attributes,
     split_chat_images,
 )
+from rosetta.agent.investigate import Start, run_investigation, start_of
+from rosetta.agent.live_question import asks
 from rosetta.agent.live_state import (
     JOB_TOOLS,
     ZOS_HISTORY_NOTICE,
@@ -165,22 +169,32 @@ from rosetta.agent.metrics import (
     setup_metrics,
 )
 from rosetta.agent.prompt_frames import observation_markers
+from rosetta.agent.read_list import ReadList
+from rosetta.agent.reading_age import Readings, chat_readings
 from rosetta.agent.request_text import BoundedRequestText
 from rosetta.agent.resources import AgentResources
 from rosetta.agent.served_models import (
     ModelDiscovery,
     ServedModel,
+    configured_levels,
     other_model_settings,
+    require_answer_window,
 )
 from rosetta.agent.serving import ServingGate, ServingGeneration
+from rosetta.agent.source_result import utc_now
+from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
+from rosetta.agent.splunk_explore import is_explore_target
 from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
 from rosetta.agent.splunk_gateway import search as splunk_search
 from rosetta.agent.splunk_tool import (
+    MAX_ROWS,
+    SITE_FULL_LINES,
     SiteOffer,
     SplunkObservation,
     SplunkOffer,
     audit_name,
-    offers_from_listing,
+    read_listing,
+    shown_target,
 )
 from rosetta.agent.sse import (
     KEEPALIVE_FRAME,
@@ -203,6 +217,12 @@ from rosetta.agent.tool_groups import LIVE_SOURCES, NOT_PERMITTED_NOTICE, refusa
 from rosetta.agent.user_groups import GroupStatements, UserGroups
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.agent.where_used import WhereUsedRequest, WhereUsedResponse
+from rosetta.agent.word_fallback import (
+    UNAVAILABLE_STATUS,
+    WordSearchFallback,
+    is_unavailable,
+    question_timeout,
+)
 from rosetta.agent.zowe_mcp import build_zowe_mcp, probe_zowe_mcp
 from rosetta.answer_settings import answer_settings_away_from_default, answer_settings_digest
 from rosetta.config import (
@@ -215,14 +235,16 @@ from rosetta.config import (
 )
 from rosetta.feedback.client import FeedbackClient
 from rosetta.feedback.rating import UiFeedbackRequest, rating_response
-from rosetta.feedback.store import AnswerRecord
+from rosetta.feedback.store import RECORD_CLASS_KEY, AnswerRecord
 from rosetta.feedback.store import Endpoint as FeedbackEndpoint
 from rosetta.ingest.bounds import EmbedInputTooLarge, require_embed_inputs_within
 from rosetta.ingest.embed import build_embedder
 from rosetta.ingest.representation import require_attested_revision
 from rosetta.ingest.rules_version import extraction_rules_version
+from rosetta.levels import Level
 from rosetta.logs import configure_logging, error_type, json_log
 from rosetta.ports import (
+    WORD_SEARCH_ONLY,
     AsyncQdrantReader,
     ChatMessage,
     Embedder,
@@ -256,6 +278,8 @@ http: httpx2.AsyncClient
 http_sync: httpx2.Client
 qdrant: AsyncQdrantReader
 embedder: Embedder
+# The embedder above with WORD_SEARCH_FALLBACK_ENABLED, for the readiness ping; else None.
+word_fallback: WordSearchFallback | None = None
 llm: LLMClient
 tokenizer: Tokenizer
 reranker: Reranker | None = None
@@ -288,6 +312,8 @@ settings_digest: str | None = None
 # is the process's own: `settings`, `llm`, `tokenizer` and the values beside them, and is what a
 # request that names no model gets. Request code asks `_settings_of` with the model `_choose_model` gave.
 other_models: Mapping[str, ServedModel] = {}
+# What low, medium and high mean here, fixed in lifespan from LLM_LEVELS.
+answer_levels: Mapping[str, Level] = levels.DEFAULTS
 # What the endpoint's model list says of each model; None while one model is served.
 model_discovery: ModelDiscovery | None = None
 # Built in lifespan only when FEEDBACK_ENABLED; None means no record on any path.
@@ -350,6 +376,10 @@ class _ToolEntry:
     catalogue: tuple[str, ...]
     # The mode was asked for, the model has live tools in it and the user may use none of them.
     live_refused: bool
+    # The stage runs beside candidate selection, not in its place: nobody asked for a live read.
+    keeps_selection: bool = False
+    # The message asks for a round of an investigation, which its user could start at `high` alone.
+    investigation_needs_high: bool = False
 
 
 _NO_TOOLS = _ToolEntry(tag=None, research=False, catalogue=(), live_refused=False)
@@ -377,6 +407,10 @@ class TurnFacts:
     # The source whose observation the chat carries from an earlier turn (_observed_before).
     observed_before: Literal["zos", "other"] | None
     tools: _ToolEntry
+    # The answer level the turn was asked at (docs/agent.md#answer-levels), None for a request that
+    # names its effort and modes itself; and whether research mode's stage runs.
+    level: Level | None
+    research_mode: bool
 
 
 class _RequestSpan:
@@ -413,8 +447,18 @@ class _RequestSpan:
         # What the turn did, for its response fields and record: a live source was read, the
         # sources its user was refused (logged once each), the optional stages' counts.
         self.live_read = False
+        # For the feedback store alone (ADR-0005): the turn once it is formed and the endpoint its
+        # record names, whether it came to an answer, and its live reads.
+        self.facts: TurnFacts | None = None
+        self.record_endpoint: FeedbackEndpoint = "answer"
+        self.answered = False
+        # The manual excerpts the model holds while its answer is not finished: a failed chat
+        # stream's error frame carries them (docs/agent.md#passages-of-a-failed-answer).
+        self.supplied: tuple[SuppliedExcerpt, ...] = ()
+        self.reads = ReadList()
         self.sources_refused: tuple[str, ...] = ()
         self.research_searches: int | None = None
+        self.earlier_readings: Readings | None = None
         self.stage_counts: dict[str, object] = {}
 
     def remaining(self) -> float | None:
@@ -454,6 +498,7 @@ class _RequestSpan:
                         outcome=recorded.outcome or self.outcome or "unknown",
                         verification_state=recorded.verification_state,
                     )
+                    _record_failed_turn(self, recorded.outcome or self.outcome)
                 self.span.end()
 
     def release_slot(self) -> None:
@@ -463,6 +508,9 @@ class _RequestSpan:
             ticket.release()
             if held:
                 record_admission(self.endpoint, delta=-1)
+
+    def supplies(self, supplied: tuple[SuppliedExcerpt, ...]) -> None:
+        self.supplied = supplied
 
     def answer_begins(self) -> None:
         """The answer core is about to call the model (or to send the fixed text of a turn
@@ -934,9 +982,11 @@ def _settings_of(model: ServedModel | None) -> Settings:
     return settings if model is None else model.settings
 
 
-def named_settings(model_id: object) -> Settings:
-    """The Settings of the model a request body names, for what is checked while it is parsed;
-    `_choose_model` refuses an id nobody serves."""
+def named_settings(model_id: object, level: object = None) -> Settings:
+    """The Settings of the model a request body names, itself or by its answer level, for what is
+    checked while it is parsed; `_choose_model` refuses an id nobody serves."""
+    if isinstance(level, str) and level in answer_levels:
+        model_id = answer_levels[level].model
     other = other_models.get(model_id) if isinstance(model_id, str) else None
     return settings if other is None else other.settings
 
@@ -1046,6 +1096,17 @@ def _timing_parts(
     return parts
 
 
+def _limited_fields(timings: Mapping[str, int]) -> dict[str, bool]:
+    """`word_search_only: true` when any search of the turn ran without the question's vector
+    (docs/retrieval.md section 7g); nothing otherwise, so every other body and line is unchanged."""
+    return {WORD_SEARCH_ONLY: True} if timings.get(WORD_SEARCH_ONLY) else {}
+
+
+def _answered_outcome(timings: Mapping[str, int]) -> str:
+    """The recorded outcome of a finished request: `ok`, or what limited its search."""
+    return WORD_SEARCH_ONLY if timings.get(WORD_SEARCH_ONLY) else "ok"
+
+
 def _answer_span_attrs(
     kind: str,
     hits: list[SearchHit],
@@ -1102,12 +1163,19 @@ def _output_log_fields(
         fields["ttft_ms"] = output.ttft_ms
     if output.length_retry:
         fields["length_retry"] = True
+    fields |= _limited_fields(timings)
     if output.parsed.cites_repaired:
         fields["cites_repaired"] = output.parsed.cites_repaired
     if output.excerpt_numbers_unsupplied:
         fields["excerpt_numbers_unsupplied"] = output.excerpt_numbers_unsupplied
+    if output.script_check is not None:
+        fields |= output.script_check.facts
+    if output.same_code:
+        fields["same_code"] = True
     if facts.key_class is not None:
         fields["model_key"] = facts.key_class
+    if facts.level is not None:
+        fields["answer_level"] = facts.level.name  # `level` is the log line's severity
     return fields | _identity_fields(facts)
 
 
@@ -1150,8 +1218,8 @@ def _unpublish_feedback() -> None:
     feedback = None
 
 
-# z/OS observation turns (flagged, marker in history or in the answer) are kept out of
-# _record_feedback, so z/OS data never enters the feedback store or its exports.
+# Live turns (flagged, marker in history or in the answer) are records of their own class, which
+# _record_feedback hands over only while FEEDBACK_LIVE_AND_FAILED_ENABLED is on (ADR-0005).
 
 
 def _messages_carry_zos_observation(messages: Sequence[ChatMessage]) -> bool:
@@ -1161,7 +1229,7 @@ def _messages_carry_zos_observation(messages: Sequence[ChatMessage]) -> bool:
 def _observed_before(
     messages: Sequence[ChatMessage], summary: str | None
 ) -> Literal["zos", "other"] | None:
-    """A chat that carries an observation citation stays out of the feedback store; one that
+    """A chat that carries an observation citation is a live one to the feedback store; one that
     carries a z/OS citation also opens a z/OS read's answer with the history notice. The
     Splunk citation is looked for whatever the tool switch says, as the z/OS one is. A summary
     names the live reads of the messages it stands for, so it is looked at with them."""
@@ -1173,7 +1241,8 @@ def _observed_before(
 
 
 def _feedback_suppressed(owner: _RequestSpan, facts: TurnFacts) -> bool:
-    """Whether the chat carries a live read of an earlier turn, or this turn made one."""
+    """Whether the chat carries a live read of an earlier turn, or this turn made one: such a turn
+    is recorded only while live turns are kept."""
     return facts.observed_before is not None or owner.live_read
 
 
@@ -1192,21 +1261,31 @@ async def _start_gitlab_schemas(gateway: GitLabGateway) -> dict | None:
         return None
 
 
+# Site templates not offered that the start-up line names, with the check each failed.
+NOT_OFFERED_NAMED: Final = 20
+
+
 async def _start_splunk_offers(gateway: SplunkGateway) -> tuple[SplunkOffer, ...] | None:
     """The templates the gateway lists for the agent, the SMF ones and the site templates its
     operator marked (ADR-0017 S13), None when they could not be read (the catalogue then fails
     closed until restart; the agent still starts). When the gateway lists a site template, one
-    line counts those offered and those this agent cannot represent, which are not offered."""
+    line counts those offered and those not, and names each of the latter with the failed check (the
+    first NOT_OFFERED_NAMED). Above SITE_FULL_LINES site templates it also says when the agent asks
+    for fewer rows than the gateway allows; below, validate alone does."""
     try:
         listing = await gateway.listing()
     except SplunkToolError as exc:
         log.warning(json_log("lifespan", "tool_research_splunk", error=exc.code))
         return None
-    offers, refused = offers_from_listing(listing)
+    listed = read_listing(listing, settings.tool_research_max_splunk_templates)
+    offers, refused, lowered = listed.offers, listed.not_offered, listed.rows_lowered
     sites = sum(isinstance(offer, SiteOffer) for offer in offers)
+    lowered = lowered if sites > SITE_FULL_LINES else ()
     if sites or refused:
-        (log.warning if refused else log.info)(json_log(
-            "lifespan", "tool_research_splunk_site_templates", offered=sites, not_offered=refused))
+        (log.warning if refused or lowered else log.info)(json_log(
+            "lifespan", "tool_research_splunk_site_templates", offered=sites, not_offered=len(refused),
+            **({"failed_checks": dict(refused[:NOT_OFFERED_NAMED])} if refused else {}),
+            **({"rows_lowered_to": MAX_ROWS, "rows_lowered_for": len(lowered)} if lowered else {})))
     return offers
 
 
@@ -1255,7 +1334,7 @@ async def _attach_zos_observation(
     allowed, excerpts were retrieved and `question` (the user's own text) names an exact dataset.
     `unseeded` (a tool-research turn that may go on without excerpts, ADR-0017 D1 as proposed
     2026-12-16) makes the read with no excerpt retrieved as well.
-    Such a turn, and its follow-ups via the carried marker, stay out of the feedback store.
+    Such a turn, and its follow-ups via the carried marker, are live ones to the feedback store.
     `timeout_s` (tool-research turns only) ends the wait for the read, which is then recorded
     as `unavailable`; at zero or less no read is made. `on_step` (a stream) is told when a
     read of a named dataset starts and when it ends, and nothing when no read is made. The turn's
@@ -1265,7 +1344,7 @@ async def _attach_zos_observation(
         return
     if facts.observed_before == "zos":
         core_input.answer_notice = ZOS_HISTORY_NOTICE
-    # Not at the gate above: that one also keeps a chat with an earlier read out of the feedback store.
+    # Not at the gate above: what it does for a chat with an earlier read holds without the tool.
     if not settings.offers_tool("dataset_read"):
         return
     if (core_input.hits or unseeded) and (timeout_s is None or timeout_s > 0):
@@ -1276,6 +1355,7 @@ async def _attach_zos_observation(
         if say is not None:
             say("read", "started")
         with (use_span(owner.span, end_on_exit=False),
+              owner.reads.one("dataset_read", target, asked=target is not None) as listed,
               turn_record.tool_call("dataset_read", step=step, active=target is not None)
               as recorded):
             # An ordinary turn makes the call exactly as before tool research existed.
@@ -1294,6 +1374,7 @@ async def _attach_zos_observation(
                     observation = None if target is None else cut_short_read(target)
             if observation is not None:
                 recorded.observed(observation)
+                listed(observation)
         if say is not None:
             say("read", "done")
         if observation is not None:
@@ -1304,26 +1385,42 @@ async def _attach_zos_observation(
 async def _attach_tool_research(
     owner: _RequestSpan, core_input: AnswerCoreInput, facts: TurnFacts, deps: AnswerCoreDeps,
     on_step: Callable[[str, str], None] | None = None, summary: str | None = None,
+    start: Start | None = None, emit: Callable[[str], None] = lambda text: None,
 ) -> None:
     """The tool-research stage of an opted-in turn (ADR-0017), after retrieval and step 0,
     inside the response stream: the loop's reads join the turn's ledger, the hits of its
     manuals searches join the turn's evidence after the first-round hits, and a turn that made
-    any source call stays out of the feedback store. Every count and check is the stage's own;
+    any source call is a live one to the feedback store. Every count and check is the stage's own;
     `on_step` is told each planning call, read and search as it starts and as it ends. No wait
     in the stage outlasts the answer reserve. Cancelling it (the client left, or the turn
-    failed) cancels the call in flight and starts no further step."""
+    failed) cancels the call in flight and starts no further step.
+
+    With `start` the stage is a round of an investigation (agent/investigate.py) over the same reads,
+    whose log `emit` sends and whose report, when it comes to one, answers the turn."""
     request = owner.request
     settings = _settings_of(facts.model)
     tag, catalogue = facts.tools.tag, facts.tools.catalogue
     if tag is None:  # unreachable past require_tool_research; a call is never untagged
         return
+    if facts.level is not None and facts.level.plan_steps is not None:
+        deps = replace(deps, settings=deps.settings.model_copy(update={
+            "tool_research_max_steps": min(facts.level.plan_steps, deps.settings.tool_research_max_steps)}))
 
     async def read(tool: str, target: str, step: int, timeout_s: float) -> Observation:
         if (tool not in catalogue or SOURCE_TOOLS.get(tool) not in LIVE_SOURCES
                 or not _permitted(owner, facts.groups, SOURCE_TOOLS[tool], tag)):
             raise RuntimeError("tool is not offered")
+        # A read the loop stops waiting for is listed as the ledger states it.
+        source = SOURCE_TOOLS[tool]
+        named = None if source == "gitlab" else shown_target(target) if source == "splunk" else target
+        with owner.reads.one(tool, named) as listed:
+            observation = await _call(tool, target, step, timeout_s)
+            listed(observation)
+            return observation
+
+    async def _call(tool: str, target: str, step: int, timeout_s: float) -> Observation:
         if SOURCE_TOOLS[tool] == "splunk":
-            return await _splunk_search(request, target, step, timeout_s, tag)
+            return await _splunk_search(request, target, step, timeout_s, tag, investigation=start is not None)
         if SOURCE_TOOLS[tool] == "gitlab":
             return await _gitlab_read(request, tool, target, step, timeout_s, tag)
         # A z/OS read runs in a worker thread that no cancellation reaches: a further read of a
@@ -1372,31 +1469,44 @@ async def _attach_tool_research(
         finally:
             audit_manuals_search(request.state.request_id, tag, step=step, degraded=degraded)
 
-    ledger = await run_tool_research(
-        searched=core_input.searched_texts,
-        hits=core_input.hits or [],
-        step0=core_input.zos,
-        catalogue=catalogue,
-        read=read,
-        search=search,
-        deps=deps,
-        parent_span=owner.span,
-        deadline_left=owner.remaining,
-        on_step=on_step,
-        splunk_offers=splunk_offers,
-        gitlab_schemas=gitlab_schemas,
-        in_flight=tool_reads_in_flight,
-        # The history's own reads, names only, once per turn; nothing with the key off. Only
-        # reads this request could name itself: its tools, offered templates and schemas
-        # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
-        earlier=tuple(read.line() for read in earlier_reads(
-            [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
-            settings, catalogue,
-            splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
+    said = tuple(message.content for message in core_input.messages or [] if message.role == "user")
+    if start is not None:
+        ledger, core_input.report = await run_investigation(
+            start, emit=emit, searched=core_input.searched_texts, hits=core_input.hits or [],
+            step0=core_input.zos, catalogue=catalogue, read=read, search=search, deps=deps,
+            parent_span=owner.span, deadline_left=owner.remaining, on_step=on_step,
+            splunk_offers=splunk_offers, gitlab_schemas=gitlab_schemas, in_flight=tool_reads_in_flight, said=said,
+        )
+    else:
+        ledger = await run_tool_research(
+            searched=core_input.searched_texts,
+            hits=core_input.hits or [],
+            step0=core_input.zos,
+            catalogue=catalogue,
+            read=read,
+            search=search,
+            deps=deps,
+            parent_span=owner.span,
+            deadline_left=owner.remaining,
+            on_step=on_step,
+            splunk_offers=splunk_offers,
             gitlab_schemas=gitlab_schemas,
-        )),
-    )
-    core_input.tool_ledger = ledger
+            in_flight=tool_reads_in_flight,
+            # The history's own reads, names only, once per turn; nothing with the key off. Only
+            # reads this request could name itself: its tools, offered templates and schemas
+            # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
+            earlier=dated_lines(earlier_reads(
+                [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
+                settings, catalogue,
+                splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
+                gitlab_schemas=gitlab_schemas,
+            ), utc_now()),
+            said=said,
+        )
+    # At an answer level nobody asked for the stage: one that read nothing leaves an ordinary turn,
+    # which keeps the excerpts its searches found and says nothing of them. A round was asked for.
+    if facts.level is None or ledger.observations or ledger.site is not None or ledger.investigation is not None:
+        core_input.tool_ledger = ledger
     core_input.zos = None
     if ledger.searches:
         # Ordinary retrieval hits (ADR-0013 D7): appended, first-round order untouched.
@@ -1405,24 +1515,27 @@ async def _attach_tool_research(
         for key, value in ledger.search_timings.items():
             timings[key] = timings.get(key, 0) + value
         core_input.timings = timings
-    if ledger.observations:
+    if ledger.observations or ledger.site is not None:
         owner.live_read = True
 
 
 async def _splunk_search(
-    request: Request, target: str, step: int, timeout_s: float, tag: str
+    request: Request, target: str, step: int, timeout_s: float, tag: str, *, investigation: bool = False,
 ) -> SplunkObservation:
     """One Splunk search of a tool-research turn (ADR-0017 D4): the canonical target's template
     and parameters through the gateway as the agent's own caller, with the turn's audit tag.
-    The audit line names the template and outcome only; rows are never logged or kept."""
+    The audit line names the template (of a general search its form, source, fields and times) and the
+    outcome only; rows are never logged or kept."""
     observation: SplunkObservation | None = None
     try:
-        observation = await splunk_search(splunk_gateway, splunk_offers, target, tag, timeout_s)
+        observation = await splunk_search(splunk_gateway, splunk_offers, target, tag, timeout_s,
+                                          investigation=investigation)
         return observation
     finally:
         # A search the stage stopped waiting for is audited as the timeout it is stated as.
         audit_splunk_search(
             request.state.request_id, tag, step=step, template=audit_name(target),
+            tool=SPLUNK_EXPLORE if is_explore_target(target) else "splunk_search",
             byte_count=0 if observation is None else observation.byte_count,
             degraded="timeout" if observation is None
             else None if observation.has_content else observation.code,
@@ -1452,10 +1565,11 @@ async def _gitlab_read(
 
 def _zos_fields(owner: _RequestSpan, facts: TurnFacts, output: AnswerCoreOutput) -> dict:
     """Response fields of a z/OS observation turn (ADR-0012) and of a tool-research turn
-    (ADR-0017), including `feedback_suppressed`; empty on every other turn, so those keep the
+    (ADR-0017), including `feedback_suppressed` while live turns are not kept; empty on every other turn, so those keep the
     reads-off bytes."""
     tools = facts.tools
-    if not tools.research and (tools.tag is None or not _permitted(owner, facts.groups, "zos", tools.tag)):
+    if facts.level is None and not tools.research and (
+            tools.tag is None or not _permitted(owner, facts.groups, "zos", tools.tag)):
         return {}
     fields: dict = {}
     if output.zos_observation is not None:
@@ -1464,7 +1578,7 @@ def _zos_fields(owner: _RequestSpan, facts: TurnFacts, output: AnswerCoreOutput)
         fields["observations"] = output.observations
     if output.tool_research is not None:
         fields["tool_research"] = output.tool_research
-    if _feedback_suppressed(owner, facts):
+    if _feedback_suppressed(owner, facts) and not settings.feedback_live_and_failed_enabled:
         fields["feedback_suppressed"] = True
     return fields
 
@@ -1485,11 +1599,18 @@ def _keep_stage_counts(owner: _RequestSpan, found: RetrievalResult) -> None:
         "select_needs_empty": found.select_needs_empty,
         "window_added": found.window_added,
         "front_added": found.front_added,
+        "near_added": found.near_added,
         "read_whole_documents": None if found.read_whole is None else len(found.read_whole.units),
         **{key: found.timings.get(key)
            for key in ("rerank_passes", "rerank_scored", "rerank_identifier_passes", "identifier_filled",
                        "select_identifier_calls")},
     }
+
+
+def _reading_fields(owner: _RequestSpan) -> dict:
+    """How many live readings the chat already held and how old they are, for the docs Pipe's
+    notice (agent/reading_age.py); absent for a chat without one."""
+    return {} if owner.earlier_readings is None else owner.earlier_readings.fields()
 
 
 def _omitted_fields(output: AnswerCoreOutput, model_settings: Settings) -> dict:
@@ -1500,10 +1621,22 @@ def _omitted_fields(output: AnswerCoreOutput, model_settings: Settings) -> dict:
     return {"turns_omitted": output.turns_omitted}
 
 
+def _needs_high_fields(facts: TurnFacts) -> dict:
+    """That the message asked for an investigation at a level that makes none, for the docs Pipe's
+    note (docs/agent.md#investigation); absent otherwise. The answer and its record do not hold it."""
+    return {"investigation_needs_high": True} if facts.tools.investigation_needs_high else {}
+
+
+def _same_code_fields(output: AnswerCoreOutput) -> dict:
+    """That the answer's code is the previous answer's code again (docs/agent.md#same-code), known
+    only when the answer has ended: the docs Pipe states it above the answer. Absent otherwise."""
+    return {"same_code": True} if output.same_code else {}
+
+
 def _stage_fields(owner: _RequestSpan) -> dict:
     """Counts of what the answer path's optional stages did on this turn (docs/agent.md
     "Stage counts"; the scheduled site evaluation reads them): the candidates offered to the
-    selection call, the chunks the reading window and the document front added, the documents
+    selection call, the chunks the reading window, the near passages and the document front added, the documents
     read whole, the rerank passes with the candidates they scored and the passes on an
     identifier question, the hits placed after those that carry an identifier the question
     names, the selection call its key let an identifier question make; and the fixed reason
@@ -1561,20 +1694,61 @@ class _UnstatedChats:
 _unstated_chats = _UnstatedChats()
 
 
+def _recordable(facts: TurnFacts) -> bool:
+    """Whether the turn's chat may be recorded at all: never a temporary one, nor one that nothing
+    states, which is counted."""
+    if facts.chat == "unstated":
+        _unstated_chats.note()
+    return facts.chat in (None, "ordinary")
+
+
+def _record_identity(facts: TurnFacts) -> dict[str, str | None]:
+    """The models, rules version and release a feedback record names."""
+    return {
+        "llm_model": _settings_of(facts.model).llm_model_reasoning,
+        "embed_model": settings.embed_model,
+        "embed_model_revision": settings.embed_model_revision or None,
+        "extraction_rules_version": extraction_rules_version(),
+        "release": os.environ.get("IMAGE_SHA", "").strip() or None,
+    }
+
+
+def _record_failed_turn(owner: _RequestSpan, outcome: str | None) -> None:
+    """Hand a turn that ended in an error to the feedback client, by the key (ADR-0005): the
+    question, its fixed code and the reads it made, never a part of an unfinished answer. Not one
+    whose user stopped it or left, and not a request refused before the turn was formed."""
+    client, facts = feedback, owner.facts
+    if (client is None or facts is None or owner.answered or not settings.feedback_live_and_failed_enabled
+            or outcome in (None, "ok", "client_disconnect") or not _recordable(facts)):
+        return
+    request_id = owner.request.state.request_id
+    try:
+        client.submit(AnswerRecord(
+            request_id=request_id, endpoint=owner.record_endpoint, query=facts.question, answer="",
+            telemetry={
+                **_identity_fields(facts), **_record_identity(facts),
+                RECORD_CLASS_KEY: "failed", "error_code": "internal" if outcome == "unhandled" else outcome,
+                "elapsed_ms": int((time.monotonic() - owner.started) * 1000), "reads": owner.reads.text(),
+            },
+            finalized_at=time.time(),
+        ))
+    except Exception as exc:  # noqa: BLE001 — best-effort by contract
+        log.warning(json_log(request_id, "feedback_record", error=error_type(exc)))
+
+
 def _record_feedback(
     owner: _RequestSpan, facts: TurnFacts, endpoint: FeedbackEndpoint, output: AnswerCoreOutput, fields: dict
 ) -> None:
-    """Hand one finalized answer to the feedback client; best-effort, never slows or fails it."""
+    """Hand one finalized answer to the feedback client; best-effort, never slows or fails it. An
+    answer that used a live source is kept only by the key, as a record of its own class."""
     client = feedback
+    owner.answered = True
     if client is None:
         return
     # Every source's marker, from the one frame table (z/OS's included), read when called.
-    if _feedback_suppressed(owner, facts) or any(
-            marker in output.answer for marker in observation_markers()):
-        return
-    if facts.chat not in (None, "ordinary"):
-        if facts.chat == "unstated":
-            _unstated_chats.note()
+    live = _feedback_suppressed(owner, facts) or any(
+        marker in output.answer for marker in observation_markers())
+    if (live and not settings.feedback_live_and_failed_enabled) or not _recordable(facts):
         return
     request_id = owner.request.state.request_id
     try:
@@ -1582,14 +1756,10 @@ def _record_feedback(
         telemetry = {k: v for k, v in fields.items()
                      if (v is None or isinstance(v, (bool, int, float, str)))
                      and (k == "image_count" or not k.startswith("image_"))}
-        telemetry.update(
-            reasoning_effort=output.reasoning_effort,
-            llm_model=_settings_of(facts.model).llm_model_reasoning,
-            embed_model=settings.embed_model,
-            embed_model_revision=settings.embed_model_revision or None,
-            extraction_rules_version=extraction_rules_version(),
-            release=os.environ.get("IMAGE_SHA", "").strip() or None,
-        )
+        telemetry.update(reasoning_effort=output.reasoning_effort, **_record_identity(facts))
+        if live:
+            telemetry |= {RECORD_CLASS_KEY: "live", "earlier_read": facts.observed_before is not None,
+                          "reads": owner.reads.text()}
         client.submit(AnswerRecord(
             request_id=request_id, endpoint=endpoint, query=facts.question, answer=output.answer,
             script=output.script, citations=list(output.citations),
@@ -1687,18 +1857,22 @@ async def lifespan(_app: FastAPI):
     global settings, http, http_sync, qdrant, embedder, llm, tokenizer, reranker, zowe_mcp
     global tool_catalogue, splunk_gateway, splunk_offers, gitlab_gateway, gitlab_schemas
     global tool_reads_in_flight
-    global rerank_health, group_statements
+    global rerank_health, group_statements, word_fallback
     global serving_gate, admission, body_budget, feedback, settings_digest
-    global other_models, model_discovery, model_admission
+    global other_models, model_discovery, model_admission, answer_levels
     settings = load_settings()
     configure_logging(settings.log_level)
     settings_digest = answer_settings_digest(settings)
     log.info(json_log("lifespan", "settings_away_from_default", settings=settings.away_from_default(),
                       settings_digest=settings_digest,
                       digest_settings=answer_settings_away_from_default(settings)))
+    if changed := limits.startup_line("agent", os.environ):
+        log.info(changed)
     # Refuses to start on a model whose settings do not fit together.
     extra = other_model_settings(settings)
     served = [settings, *(model_settings for _, model_settings in extra.values())]
+    require_answer_window(served)
+    answer_levels = configured_levels(settings, extra)
     for model_settings in served:
         model_settings.take_chats_of(max(item.chat_compact_at_tokens for item in served))
     for name, (_, model_settings) in extra.items():
@@ -1741,7 +1915,16 @@ async def lifespan(_app: FastAPI):
         http_sync = http_sync_client
         # One dispatch point for embed_mode; the reasoning-model client has its own pool and
         # timeout. LLM env stays request-time fail-fast (assert_reasoning_model).
-        embedder = build_embedder(settings, http_sync)
+        embedder, word_fallback = build_embedder(settings, http_sync), None
+        if settings.word_search_fallback_enabled:
+            # A pool of its own for the questions' shorter wait.
+            question_client = httpx2.Client(
+                timeout=question_timeout(settings),
+                transport=httpx2.HTTPTransport(retries=settings.http_connect_retries, limits=http_limits),
+            )
+            owned.push_async_callback(_close_client, question_client)
+            embedder = word_fallback = WordSearchFallback(
+                build_embedder(settings, question_client), settings)
         # Off-loop: LLM_TOKEN_COUNT_SOURCE=auto runs its warn-only startup count check here.
         tokenizer = await asyncio.to_thread(build_tokenizer, settings, http_sync)
         reranker = build_reranker(settings, http_sync)
@@ -1921,6 +2104,8 @@ class SearchResponse(BaseModel):
     request_id: str
     query_kind: str
     hits: list[EvidenceSearchHit]
+    # Present, and true, only when the question had no vector and its words alone were searched.
+    word_search_only: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @field_validator("hits", mode="before")
     @classmethod
@@ -2037,6 +2222,8 @@ class AnswerResponse(BaseModel):
     evidence_omitted: int = 0
     # Characters of the user's message left out to fit the model window (count only).
     message_omitted_chars: int = 0
+    # As on SearchResponse, for any search of the turn.
+    word_search_only: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class ChatRequest(BoundedRequestText):
@@ -2059,6 +2246,9 @@ class ChatRequest(BoundedRequestText):
     reasoning_effort: ReasoningEffort | None = None
     # Symbolic depth (Settings.reasoning_depth_effort); with reasoning_effort it is a 422.
     reasoning_depth: ReasoningDepth | None = None
+    # An answer level (docs/agent.md#answer-levels, /v1/chat* only): the deployment decides the
+    # model, the effort and the modes behind it, so a request that names one names none of those.
+    level: Literal["low", "medium", "high"] | None = None
     # Research mode opt-in (ADR-0013, /v1/chat* only); null is absent; any boolean while
     # RESEARCH_MODE_ENABLED is off is a 422 before retrieval.
     research_mode: StrictBool | None = None
@@ -2088,7 +2278,7 @@ class ChatRequest(BoundedRequestText):
     @model_validator(mode="wrap")
     @classmethod
     def _split_images(cls, data: object, handler):
-        named = named_settings(data.get("model_id") if isinstance(data, dict) else None)
+        named = named_settings(data.get("model_id"), data.get("level")) if isinstance(data, dict) else settings
         normalised, images = split_chat_images(data, named)
         model = handler(normalised)
         model._images = images
@@ -2106,6 +2296,10 @@ class ChatRequest(BoundedRequestText):
     def _one_effort_selector(self) -> ChatRequest:
         if self.reasoning_depth is not None and self.reasoning_effort is not None:
             raise ValueError("reasoning_depth and reasoning_effort are exclusive")
+        if self.level is not None and any(
+                own is not None for own in (self.reasoning_depth, self.reasoning_effort, self.model_id,
+                                            self.research_mode, self.tool_research)):
+            raise ValueError("level is exclusive with the fields it decides")
         return self
 
     @model_validator(mode="after")
@@ -2113,7 +2307,7 @@ class ChatRequest(BoundedRequestText):
         # Before any reader of the history: no prompt is built from the agent's own fixed
         # lines a client sends back (docs/agent.md#length-recovery), a summary block included;
         # a state of play reads the whole chat, so it keeps the messages a summary covers.
-        at = 0 if self.state_of_play else named_settings(self.model_id).chat_compact_at_tokens
+        at = 0 if self.state_of_play else named_settings(self.model_id, self.level).chat_compact_at_tokens
         self._history = chat_compact.read_history(self.messages, at=at)
         self.messages = client_history(self._history.messages)
         return self
@@ -2151,6 +2345,7 @@ class ChatCompletionsResponse(BaseModel):
     supplied_evidence: list[SuppliedExcerpt] = Field(default_factory=list)
     evidence_omitted: int = 0
     message_omitted_chars: int = 0
+    word_search_only: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class HealthzResponse(BaseModel):
@@ -2583,11 +2778,47 @@ _SERVING_BUILD_TOMBSTONED = (
 )
 
 
+async def _ping_embed() -> tuple[bool, bool]:
+    """(the embedding endpoint answered the ping, the agent can serve without it). The second is
+    true only with WORD_SEARCH_FALLBACK_ENABLED and an endpoint that is away: a question is then
+    searched by its words, and taking the pod out of service would leave nobody to do it. While a
+    slow failure is remembered the endpoint is not asked, so the probe answers at once. The ping then
+    has one limit for all its connect attempts and the reply, inside the one of /healthz; a ping
+    that /healthz itself cuts is remembered too, so the next probe finds the pod ready."""
+    if word_fallback is not None and not word_fallback.may_ask():
+        return False, True
+    started = time.monotonic()
+    unavailable = False
+    try:
+        async with asyncio.timeout(None if word_fallback is None else settings.health_embed_timeout_s):
+            resp = await http.post(
+                f"{(settings.embed_base_url or '').rstrip('/')}/embeddings",
+                json={"model": settings.embed_model, "input": ["ping"]},
+                timeout=(settings.health_embed_timeout_s if word_fallback is None
+                         else question_timeout(settings)),
+                headers=bearer_auth_headers(settings.embed_api_key),
+            )
+        answered = resp.status_code == 200
+        unavailable = resp.status_code in UNAVAILABLE_STATUS
+    except asyncio.CancelledError:
+        if word_fallback is not None:
+            word_fallback.ended(started, unavailable=True)
+        raise
+    except Exception as exc:  # noqa: BLE001
+        answered, unavailable = False, isinstance(exc, TimeoutError) or is_unavailable(exc)
+        log.warning(json_log("healthz", "health", embed_error=error_type(exc)))
+    if word_fallback is None:
+        return answered, False
+    word_fallback.ended(started, unavailable=unavailable)
+    return answered, unavailable
+
+
 async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     """Readiness for GET /healthz: (body, status). Degraded is non-2xx since
     Kubernetes probes treat 200-399 as success; `empty` stays ready so deploy can precede ingest."""
     qdrant_ok = False
     embed_ok: bool | None = None
+    words_serve = False
     try:
         base = settings.qdrant_url.rstrip("/")
         # Pooled async client only (a sync GET would stall the loop); each scrape opens and closes
@@ -2606,17 +2837,7 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
         raise AppError(503, "qdrant_unready", "qdrant is not ready") from exc
 
     if settings.embed_base_url and settings.embed_model:
-        try:
-            resp = await http.post(
-                f"{settings.embed_base_url.rstrip('/')}/embeddings",
-                json={"model": settings.embed_model, "input": ["ping"]},
-                timeout=settings.health_embed_timeout_s,
-                headers=bearer_auth_headers(settings.embed_api_key),
-            )
-            embed_ok = resp.status_code == 200
-        except Exception as exc:  # noqa: BLE001
-            embed_ok = False
-            log.warning(json_log("healthz", "health", embed_error=error_type(exc)))
+        embed_ok, words_serve = await _ping_embed()
 
     # Uncached: probes must see an alias rollback or a degraded contract immediately.
     representation = "unknown"
@@ -2641,7 +2862,8 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     representation_ok = representation in ("compatible", "record_only_drift", "empty")
     status = (
         "ok"
-        if qdrant_ok and embed_ok is not False and representation_ok and rerank_ok is not False
+        if qdrant_ok and (embed_ok is not False or words_serve) and representation_ok
+        and rerank_ok is not False
         else "degraded"
     )
     return (
@@ -2658,9 +2880,18 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     )
 
 
+# All legs of one /healthz together; below the readiness probe's timeoutSeconds (12, the chart's).
+HEALTHZ_TIMEOUT_S = 11.0
+
+
 @app.get("/healthz", response_model=HealthzResponse)
 async def healthz(response: Response) -> HealthzResponse:
-    body, code = await evaluate_healthz()
+    try:
+        async with asyncio.timeout(HEALTHZ_TIMEOUT_S):
+            body, code = await evaluate_healthz()
+    except TimeoutError as exc:
+        log.warning(json_log("healthz", "health", error=error_type(exc)))
+        raise AppError(503, "health_timeout", "the readiness check took too long") from exc
     response.status_code = code
     return body
 
@@ -2715,6 +2946,7 @@ async def _search_response(req, response, owner):
             log.error(json_log(request_id, "search", error=error_type(exc)))
             raise AppError(502, "upstream_error", "retrieval failed") from exc
         root_span.set_attributes({"rag.query_kind": kind, "rag.hits": len(hits)})
+        limited = _limited_fields(timings)
         log.info(
             json_log(
                 request_id,
@@ -2725,13 +2957,14 @@ async def _search_response(req, response, owner):
                 qdrant_ms=timings.get("qdrant_ms"),
                 rerank_ms=timings.get("rerank_ms"),
                 elapsed_ms=int((time.monotonic() - started) * 1000),
+                **limited,
             )
         )
     timing_parts = _timing_parts(timings)
     if timing_parts:
         response.headers["Server-Timing"] = ", ".join(timing_parts)
     references = await _mint_references(request_id, generation, hits)
-    _record_endpoint(request, "search", "ok", started, query_class=kind, hits=len(hits))
+    _record_endpoint(request, "search", _answered_outcome(timings), started, query_class=kind, hits=len(hits))
     return SearchResponse(
         request_id=request_id,
         query_kind=kind,
@@ -2739,6 +2972,7 @@ async def _search_response(req, response, owner):
             EvidenceSearchHit(**hit.model_dump(), reference=references.get(hit.chunk_id))
             for hit in hits
         ],
+        **limited,
     )
 
 
@@ -3033,6 +3267,52 @@ def require_tool_research(
     return _ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=refused)
 
 
+def _investigation_needs_high(req: ChatRequest, level: Level, groups: frozenset[str]) -> bool:
+    """Whether a turn below `high` asks for a round that its user could start at `high`, by that
+    level's model and the user's groups. It decides a note to the reader and nothing of the turn."""
+    if level.name == "high":
+        return False
+    high = answer_levels["high"]
+    model = other_models.get(high.model or "")
+    permitted = tuple(name for name in _model_catalogue(model)
+                      if refusal(settings, SOURCE_TOOLS[name], groups) is None)
+    return _investigation_start(req, permitted, high, _settings_of(model)) is not None
+
+
+def level_tools(
+    owner: _RequestSpan, req: ChatRequest, level: Level, model: ServedModel | None,
+    groups: frozenset[str], observed_before: str | None,
+) -> _ToolEntry:
+    """The same decision for a turn at an answer level (docs/agent.md#answer-levels), which did not
+    ask for live tools and is never refused for them. The proofs are those of the mode's entry: its
+    secret with one audit tag, and a proven group for each source. Without them, without a stream
+    or with no live tool left the turn is an ordinary one, and the answer does not say so. The
+    question's words decide first whether the stage is worth its planning call: always for one that
+    asks about the site or starts a round of an investigation, never for one that asks for
+    documentation, and for any other above `low` or in a chat that already read a live source. Of a
+    question that would have planned, the log names each source its user may not use."""
+    headers = owner.request.scope.get("headers") or ()
+    tag = entry_tag("tool_research", settings, headers)
+    # The docs Pipe holds both secrets and a request carries one, so either opens the ordinary read.
+    ordinary = replace(_NO_TOOLS, tag=entry_tag("zos_read", settings, headers)
+                       or (tag if settings.zowe_mcp_enabled else None))
+    if tag is None or not req.stream:
+        return ordinary
+    needs_high = _investigation_needs_high(req, level, groups)
+    ordinary = replace(ordinary, investigation_needs_high=needs_high)
+    offered = _model_catalogue(model)
+    asked = asks(req.messages[-1].content if req.messages else "")
+    if _investigation_start(req, offered, level, _settings_of(model)) is not None:
+        asked = "live"
+    if asked == "manuals" or asked == "open" and level.name == "low" and observed_before is None:
+        return ordinary
+    catalogue = _mode_catalogue(owner, offered, groups, tag)
+    if not _has_live_tool(catalogue):
+        return ordinary
+    return _ToolEntry(tag=tag, research=True, catalogue=catalogue, live_refused=False,
+                      keeps_selection=asked == "open", investigation_needs_high=needs_high)
+
+
 def _embed_input_refusal(owner: _RequestSpan, endpoint: str, exc: Exception) -> AppError | None:
     """The fixed 422 when the embedder refused an over-bound input pre-model, else None."""
     if not isinstance(exc, EmbedInputTooLarge):
@@ -3147,6 +3427,7 @@ def _answer_metadata(output: AnswerCoreOutput, *, hits: list | None = None) -> d
         "supplied_evidence": [e.model_dump() for e in output.supplied] if has_hits else [],
         "evidence_omitted": len(output.evidence.omitted_indices) if has_hits else 0,
         "message_omitted_chars": output.message_omitted_chars if has_hits else 0,
+        **_limited_fields(output.timings),
     }
 
 
@@ -3157,7 +3438,7 @@ def _record_no_hits(
     _record_endpoint(
         owner.request,
         endpoint,
-        "ok",
+        _answered_outcome(output.timings),
         owner.started,
         query_class=kind,
         hits=0,
@@ -3172,7 +3453,7 @@ def _record_answered(
     _record_endpoint(
         owner.request,
         endpoint,
-        "ok",
+        _answered_outcome(output.timings),
         owner.started,
         query_class=kind,
         hits=len(output.hits),
@@ -3255,7 +3536,7 @@ async def _stream_answer_core(
     Closed before a final or error frame, the turn is recorded as generation_incomplete."""
     core_events = execute_answer_core_stream(
         core_input, deps, parent_span=owner.span, on_answer=owner.answer_begins,
-        deadline_left=owner.remaining, deadline_s=owner.deadline_s,
+        on_supplied=owner.supplies, deadline_left=owner.remaining, deadline_s=owner.deadline_s,
     )
     bounded = _deadline_iter(owner, core_events)
     try:
@@ -3269,10 +3550,13 @@ async def _stream_answer_core(
                     yield token_frame(delta)
             elif item["type"] == "final":
                 owner.stream_terminal = True
+                owner.supplied = ()  # the final frame lists the answer's own
                 for frame in final_frames(item["output"]):
                     yield frame
     except Exception as exc:  # noqa: BLE001 — streaming SSE generator traps upstream error
         owner.stream_terminal = True
+        if isinstance(exc, caller_key.ModelKeyRefused):
+            owner.supplied = ()  # a refusal, not a failed answer
         _record_stream_failure(owner, endpoint, action, kind, hit_count, exc)
         for frame in error_frames(*stream_error_fields(exc)):
             yield frame
@@ -3297,7 +3581,7 @@ def _finish_answer(
             log.info(
                 json_log(
                     request_id, "answer", query_kind=kind, hits=0, rerank_ms=timings.get("rerank_ms"),
-                    **_identity_fields(facts),
+                    **_limited_fields(timings), **_identity_fields(facts),
                 )
             )
         _record_feedback(owner, facts, endpoint, output, fields)
@@ -3333,11 +3617,12 @@ def _answer_final_frames(
                 kind,
                 verification_state=output.verification_state,
                 script_review_required=output.script_review_required,
-            ),
+            ) | _limited_fields(timings),
         )
         return
 
-    final = {**output_final_payload(request_id, output, kind), **_stage_fields(owner)}
+    final = {**output_final_payload(request_id, output, kind), **_stage_fields(owner),
+             **_limited_fields(timings)}
     if cut_off := _cut_off_text(output):
         final["answer"] += cut_off
     _finish_answer(owner, facts, kind, timings, llm_model, output, stream=True)
@@ -3383,8 +3668,9 @@ async def _answer_response(
     bound, build = await serving_settings(model)
     facts = TurnFacts(
         model=model, groups=groups, key_class=caller_key.used(), build=build, question=req.query,
-        chat=None, observed_before=None, tools=_NO_TOOLS,
+        chat=None, observed_before=None, tools=_NO_TOOLS, level=None, research_mode=False,
     )
+    owner.facts, owner.record_endpoint = facts, "answer_stream" if is_stream else "answer"
     llm_model = bound.require_reasoning_model()
 
     # Retrieval and LLM legs guarded separately: one fault maps to one code on every endpoint.
@@ -3629,13 +3915,14 @@ def _chat_final_frames(
     if not output.hits and not output.observations_only:
         yield format_openai_chunk(chat_id, llm_model, delta_content=output.answer)
         extra_meta = {**_answer_metadata(output, hits=[]), **_zos_fields(owner, facts, output),
-                      **_research_fields(owner), **_stage_fields(owner)}
+                      **_research_fields(owner), **_stage_fields(owner), **_reading_fields(owner),
+                      **_needs_high_fields(facts)}
         if images is not None:
             extra_meta.update(images.final_fields())
         root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
         _record_no_hits(owner, "chat", kind, output)
         log.info(json_log(request_id, "chat", query_kind=kind, hits=0, stream=True,
-                          **_identity_fields(facts)))
+                          **_limited_fields(timings), **_identity_fields(facts)))
         _record_feedback(owner, facts, "chat_stream", output, _with_image_fields(
             _output_log_fields(facts, output, kind, timings, owner.started, stream=True), images))
         yield format_openai_chunk(chat_id, llm_model, finish_reason="stop", extra=extra_meta)
@@ -3658,7 +3945,9 @@ def _chat_final_frames(
     _alert_finish_reason_non_stop(request_id, output.finish_reason)
     extra_meta = {**_answer_metadata(output, hits=[h.model_dump() for h in output.hits]),
                   **_zos_fields(owner, facts, output), **_research_fields(owner),
-                  **_stage_fields(owner), **_omitted_fields(output, _settings_of(facts.model))}
+                  **_stage_fields(owner), **_reading_fields(owner),
+                  **_omitted_fields(output, _settings_of(facts.model)),
+                  **_same_code_fields(output), **_needs_high_fields(facts)}
     if images is not None:
         extra_meta.update(images.final_fields())
     _record_answered(owner, "chat", kind, output, llm_model)
@@ -3681,6 +3970,19 @@ class _ChatLocal:
     deps: AnswerCoreDeps
     build: str | None
     llm_model: str
+    # The round of an investigation the turn is (agent/investigate.py); None on every other turn.
+    start: Start | None = None
+
+
+def _investigation_start(
+    req: ChatRequest, catalogue: tuple[str, ...], level: Level | None, settings: Settings,
+) -> Start | None:
+    """The round a turn asks for: with the key on, a live source it may read and no image; of the
+    answer levels at `high` alone."""
+    if (not settings.investigation_reads or req.images or not _has_live_tool(catalogue)
+            or level is not None and level.name != "high"):
+        return None
+    return start_of(req.messages, req.history.messages)
 
 
 async def _prepare_chat_local(
@@ -3736,7 +4038,7 @@ async def _prepare_chat_remote(
     reasoning_effort: ReasoningEffort | None = None,
     images: tuple[TurnImage, ...] = (),
     research_mode: bool = False,
-    tool_research: bool = False,
+    tools: _ToolEntry = _NO_TOOLS,
     on_step: Callable[[str, str], None] | None = None,
     summary: str | None = None,
 ) -> AnswerCoreInput:
@@ -3754,6 +4056,7 @@ async def _prepare_chat_remote(
         await _read_turn_images(owner, deps, images, turn.query) if images else None
     )
 
+    held = owner.earlier_readings = chat_readings(turn.messages[:-1], summary)
     core_input = AnswerCoreInput(
         query=turn.query,
         messages=turn.messages,
@@ -3764,8 +4067,9 @@ async def _prepare_chat_remote(
         is_chat=True,
         reasoning_effort=reasoning_effort,
         research_mode=research_mode,
-        tool_research=tool_research,
+        tool_research=tools.research and not tools.keeps_selection,
         earlier_chat=summary,
+        earlier_readings="" if held is None else held.statement(),
     )
     # An image turn searches typed text plus image reads, as the active message, so
     # condensation, anchoring and the identifier bypass see it.
@@ -3804,7 +4108,7 @@ async def _prepare_chat_remote(
     core_input.read_whole = found.read_whole
     _keep_stage_counts(owner, found)
     owner.research_searches = found.research_searches
-    if tool_research:
+    if tools.research:
         core_input.searched_texts = tuple(
             text for text in (plan.anchor, plan.query) if text is not None
         )
@@ -3953,25 +4257,32 @@ async def _chat_stream(
                 owner, local, splunk_context=req.splunk_context,
                 product=req.product, version=req.version, temperature=req.temperature,
                 reasoning_effort=effort, images=req.images,
-                research_mode=bool(req.research_mode), tool_research=tool_research,
+                research_mode=facts.research_mode, tools=facts.tools,
                 on_step=steps, summary=req.history.summary,
             )
             steps.close()
             owner.query_class = core_input.query_kind or "unknown"
             owner.hits = len(core_input.hits or [])
             if tool_research:
-                # Step 0 is the ordinary read of the user's own question, made in the mode
-                # only while the mode may read z/OS at all (dataset_read offered) and logged
-                # with the turn's tag. It is skipped when no time is left before the answer
-                # reserve, and bounded by it otherwise.
-                if "dataset_read" in facts.tools.catalogue:
+                # Step 0 is the ordinary read of the user's own question, logged with the turn's
+                # tag. A request that names the mode gets it only while the mode may read data
+                # sets (dataset_read offered); a turn at a level always, since nobody chose the
+                # stage and an ordinary turn would have made it. It is skipped when no time is
+                # left before the answer reserve, and bounded by it otherwise.
+                if facts.level is not None or "dataset_read" in facts.tools.catalogue:
                     await _attach_zos_observation(
                         owner, core_input, facts, core_input.query,
                         step=0, timeout_s=read_bound(settings, owner.remaining), on_step=steps,
                         unseeded=without_excerpts(settings, facts.tools.catalogue),
                     )
-                await _attach_tool_research(owner, core_input, facts, deps, on_step=steps,
-                                            summary=req.history.summary)
+                ordinary_s, began = settings.request_deadline_s, time.monotonic()
+                await _attach_tool_research(
+                    owner, core_input, facts, deps, on_step=steps, summary=req.history.summary, start=local.start,
+                    emit=lambda text: frames.put_nowait(format_openai_chunk(chat_id, llm_model, delta_content=text)),
+                )
+                if facts.level is not None and not owner.live_read and owner.deadline_s is not None:
+                    # An ordinary turn after all: the ordinary deadline, and the time the stage took.
+                    owner.rebound(min(owner.deadline_s, ordinary_s + time.monotonic() - began))
                 # A manuals search of the stage may have added hits and retrieval time.
                 owner.hits = len(core_input.hits or [])
             else:
@@ -4061,13 +4372,15 @@ async def _chat_stream(
         token_frame=lambda delta: format_openai_chunk(chat_id, llm_model, delta_content=delta),
         final_frames=final_frames,
         error_frames=lambda code, message: (
-            format_openai_error(code, message), format_openai_done()
+            format_openai_error(code, message, owner.supplied), format_openai_done()
         ),
     )
     try:
         async for frame in answer:
             if (frame == done and answered and (due := _compaction_due(req, answered[0], deps.settings)) is not None
-                    and (seconds := _summary_seconds(owner, own_period=not tool_research)) is not None):
+                    and (seconds := _summary_seconds(
+                        owner, own_period=not tool_research or answered[0].turns_omitted > 0
+                        or (facts.level is not None and not owner.live_read))) is not None):
                 # The answer's own finish frame is out: what follows can only add to it.
                 added = _summary_frames(
                     owner, due, deps, chat_id, llm_model, steps.next(), seconds)
@@ -4089,14 +4402,16 @@ COMPACT_MIN_S = 30.0
 
 def _summary_seconds(owner: _RequestSpan, *, own_period: bool) -> float | None:
     """How long a summary may take; None: not on this turn. An ordinary stream gives it a period
-    of its own, as long as the turn's. A buffered answer is not sent before it, and a tool-research
-    turn's operation deadline holds the whole turn (ADR-0017 D6): both have what is left."""
+    of its own, as long as the request deadline. A buffered answer is not sent before it, and a
+    tool-research turn's operation deadline holds the whole turn (ADR-0017 D6): both have what is
+    left. A streamed tool-research turn that had to leave older messages out has the period of an
+    ordinary stream: turns that all end late would otherwise never bring the chat a summary."""
     left = owner.remaining()
     if left is None:
         return settings.answer_timeout_s
     if own_period:
         # The delivery of its frames is bounded by the same new period, plus the time to send them.
-        budget = owner.deadline_s or settings.answer_timeout_s
+        budget = settings.request_deadline_s or settings.answer_timeout_s
         owner.rebound(time.monotonic() - owner.started + budget + COMPACT_SEND_MARGIN_S)
         return budget
     left -= COMPACT_SEND_MARGIN_S
@@ -4107,13 +4422,17 @@ def _compaction_due(
     req: ChatRequest, output: AnswerCoreOutput, model_settings: Settings,
 ) -> chat_compact.Plan | None:
     """The compaction this answer makes due by the threshold of the model that wrote it
-    (docs/agent.md#chat-auto-compact). The count is the model server's own of the answer's prompt;
-    without one, the prompt builder's."""
+    (docs/agent.md#chat-auto-compact). The count is the model server's own of the answer's prompt,
+    without one the prompt builder's, less the share of this turn's live reads: the next question
+    does not send them again. The excerpts stay in it: the next question brings as many of its own.
+    It decides when a summary is written and nothing else: each prompt is fitted to the window by
+    its own count, and messages left out there are a reason for a summary whatever this says."""
     if not model_settings.chat_compact_at_tokens:
         return None
+    counted = output.usage.prompt_tokens or output.prompt_tokens or 0
     return chat_compact.plan(
         req.history, model_settings.chat_compact_at_tokens,
-        prompt_tokens=output.usage.prompt_tokens or output.prompt_tokens or 0,
+        prompt_tokens=counted - int(counted * output.live_share),
         omitted=output.turns_omitted,
     )
 
@@ -4164,24 +4483,36 @@ async def _chat_response(
     root_span = owner.span
     request_id = owner.request.state.request_id
     started = owner.started
-    model = await _choose_model(owner, req.model_id)
+    level = None if req.level is None else answer_levels[req.level]
+    model = await _choose_model(owner, req.model_id if level is None else level.model)
     settings = _settings_of(model)
-    effort = (req.reasoning_effort if req.reasoning_depth is None
-              else settings.reasoning_depth_effort(req.reasoning_depth))
+    depth = req.reasoning_depth if level is None else cast(ReasoningDepth, level.effort)
+    effort = req.reasoning_effort if depth is None else settings.reasoning_depth_effort(depth)
     require_offered_effort(effort, settings)
     if require_state_of_play(req):
         return _state_of_play_response(req, owner, model, groups, effort)
     require_research_mode(req.research_mode, settings)
-    tools = require_tool_research(owner, req, model, groups)
+    observed = _observed_before(req.messages, req.history.summary)
+    tools = (require_tool_research(owner, req, model, groups) if level is None
+             else level_tools(owner, req, level, model, groups, observed))
     if tools.research and settings.tool_research_deadline_s > 0:
         # The mode's own operation deadline (ADR-0017 D6) bounds the turn from here on.
         owner.rebound(settings.tool_research_deadline_s)
-    local = await _prepare_chat_local(owner, model, groups, req.messages, req.splunk_context)
+    start = _investigation_start(req, tools.catalogue, level, settings) if tools.research else None
+    local = replace(await _prepare_chat_local(
+        owner, model, groups, req.messages if start is None else start.messages, req.splunk_context), start=start)
+    # A log holds what earlier rounds read, also where the round was stopped before its list of reads.
+    earlier_round: Literal["other"] | None = "other" if start is not None and start.state.round > 1 else None
     facts = TurnFacts(
         model=model, groups=groups, key_class=caller_key.used(), build=local.build,
         question=local.turn.query, chat=_chat_mark(owner.request, req),
-        observed_before=_observed_before(req.messages, req.history.summary), tools=tools,
+        observed_before=observed or earlier_round, tools=tools, level=level,
+        # High without the tool stage has research mode's: a turn never runs both.
+        research_mode=bool(req.research_mode) if level is None else (
+            level.name == "high" and not tools.research
+            and settings.research_mode_enabled and settings.offers_mode("research")),
     )
+    owner.facts, owner.record_endpoint = facts, "chat_stream" if req.stream else "chat"
     if req.stream:
         if not req.images:
             _require_embed_legs(owner, local, req.splunk_context)
@@ -4200,7 +4531,7 @@ async def _chat_response(
         temperature=req.temperature,
         reasoning_effort=effort,
         images=req.images,
-        research_mode=bool(req.research_mode),
+        research_mode=facts.research_mode,
         summary=req.history.summary,
     )
     hits, kind, timings = core_input.hits, core_input.query_kind, core_input.timings
@@ -4222,7 +4553,7 @@ async def _chat_response(
         with use_span(root_span, end_on_exit=False):
             root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
             log.info(json_log(request_id, "chat", query_kind=kind, hits=0,
-                              **_identity_fields(facts)))
+                              **_limited_fields(timings), **_identity_fields(facts)))
         _record_feedback(owner, facts, "chat", output, _with_image_fields(
             _output_log_fields(facts, output, kind, timings, started, stream=False), images))
         return _chat_json(images, ChatCompletionsResponse(
@@ -4244,13 +4575,17 @@ async def _chat_response(
     content = output.answer
     # parse_answer moves script fences into `script`; buffered chat clients read only content,
     # so the script returns as one language-tagged fence. Streams keep raw deltas.
-    if output.script is not None:
+    if output.script_check is not None:
+        content = output.script_check.with_scripts(content)
+    elif output.script is not None:
         content += f"\n\n```{output.script_lang or ''}\n{output.script}\n```"
     content += _cut_off_text(output) + numbers_text(output.excerpt_numbers)
     if output.citations:
         if settings.answer_currency_line_enabled:
             content += currency_text(currency_lines(output.citations, output.hits))
         content += "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in output.citations)
+    if output.same_code:
+        content = f"{SAME_CODE_LINE}\n\n{content}"
 
     with use_span(root_span, end_on_exit=False):
         fields = _with_image_fields(
@@ -4277,7 +4612,8 @@ async def _chat_response(
         hits=output.hits,
         **_answer_metadata(output),
     ), {**_zos_fields(owner, facts, output), **_research_fields(owner), **_stage_fields(owner),
-        **_omitted_fields(output, deps.settings)})
+        **_reading_fields(owner), **_omitted_fields(output, deps.settings),
+        **_same_code_fields(output)})
 
 
 def require_state_of_play(req: ChatRequest) -> bool:

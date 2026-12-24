@@ -7,6 +7,7 @@ skopeo copy flags and post-push identity read-back, with a stub registry.
 import hashlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import tarfile
@@ -17,8 +18,10 @@ from scripts.airgap import image_manifest
 
 from tests.helpers_airgap import (
     GAP_MANIFEST_LINES,
+    MODEL_CONFIG_FILES,
     REPO,
     copy_gap_tools,
+    copy_repo_files,
     gap_release_anchor,
     gap_release_key,
     gen_other_pub,
@@ -52,12 +55,12 @@ IMAGE_SHA = "b" * 40
 # `inspect` of an archive always fails (load never needs it). Every call is logged.
 STUB_SKOPEO = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$SKOPEO_LOG"
-src=""; dst=""
+src=""; dst=""; from=""
 for a in "$@"; do
   case "$a" in
     oci-archive:*) src="${a#oci-archive:}" ;;
     docker-archive:*) echo "stub: docker-archive transport is not used by load" >&2; exit 1 ;;
-    docker://*) dst="${a#docker://}" ;;
+    docker://*) from="$dst"; dst="${a#docker://}" ;;
   esac
 done
 key=$(printf '%s' "$dst" | tr '/:@' '___')
@@ -69,7 +72,9 @@ case "$1" in
     cat "$f"
     ;;
   copy)
-    if [ -n "$src" ] && [ -n "$dst" ]; then
+    if [ -n "$from" ]; then
+      cp "$SKOPEO_STATE/registry/$(printf '%s' "$from" | tr '/:@' '___').raw" "$SKOPEO_STATE/registry/$key.raw"
+    elif [ -n "$src" ] && [ -n "$dst" ]; then
       mkdir -p "$SKOPEO_STATE/registry"
       stubdir="$(dirname "$src")/.skopeo-stub"
       name=$(basename "$src")
@@ -121,7 +126,7 @@ def _write_member(path: Path, image: str) -> bytes:
 
 
 def _stage_stub_images(artdir: Path, sha: str, oauth: bool = False,
-                       openwebui: bool = False) -> dict[str, str]:
+                       openwebui: bool = False, charts: bool = False) -> dict[str, str]:
     """Write each image member as an oci-archive; return the MANIFEST digest per image.
     The archive keeps the registry's manifest bytes (pack uses --preserve-digests)."""
     stub = artdir / ".skopeo-stub"
@@ -139,6 +144,8 @@ def _stage_stub_images(artdir: Path, sha: str, oauth: bool = False,
     if openwebui:
         tars["openwebui"] = "openwebui-image.tar"
         tars["openwebui_proxy"] = "openwebui-proxy-image.tar"  # ADR-0007 E1: rides with it
+    if charts:
+        tars["charts"] = "charts-image.tar"
     digests = {}
     for image, tar in tars.items():
         raw = _write_member(artdir / tar, image)
@@ -148,13 +155,13 @@ def _stage_stub_images(artdir: Path, sha: str, oauth: bool = False,
 
 
 IMAGE_MEMBERS = ("qdrant-image.tar", "openobserve-image.tar", "otelcol-image.tar", "oauth-proxy-image.tar",
-                 "openwebui-image.tar", "openwebui-proxy-image.tar")
+                 "openwebui-image.tar", "openwebui-proxy-image.tar", "charts-image.tar")
 
 
 def _make_artifacts(artdir: Path, sha: str = IMAGE_SHA, corrupt: bool = False, oauth: bool = False,
-                    openwebui: bool = False):
+                    openwebui: bool = False, charts: bool = False):
     artdir.mkdir(parents=True, exist_ok=True)
-    digests = _stage_stub_images(artdir, sha, oauth, openwebui)
+    digests = _stage_stub_images(artdir, sha, oauth, openwebui, charts)
     files = {
         **task_members(),
         "repo.bundle": b"bundle-content\n",
@@ -182,6 +189,9 @@ def _make_artifacts(artdir: Path, sha: str = IMAGE_SHA, corrupt: bool = False, o
             f"openwebui_proxy_digest: {digests['openwebui_proxy']}\n"
             f"openwebui_proxy_config_digest: {_config_of('openwebui_proxy')}\n"
         ).encode()
+    if charts:
+        files["MANIFEST.txt"] += (f"charts_digest: {digests['charts']}\n"
+                                  f"charts_config_digest: {_config_of('charts')}\n").encode()
     for name, content in files.items():
         (artdir / name).write_bytes(content)
     members = [*files, *(name for name in sorted(p.name for p in artdir.glob("*.tar"))
@@ -266,10 +276,8 @@ def test_load_succeeds_from_the_parent_dir_and_an_explicit_bundle_dir(load_tree)
     subdir = tmp_path / "clone-dir"
     subdir.mkdir()
     copy_task_tools(subdir)
-    (subdir / "scripts" / "airgap").mkdir(parents=True)
-    for f in ("common.sh", "load.sh", "image_identity.sh", "image_manifest.py", "model_config.py",
-              "tunables.py", "release_facts.py"):
-        shutil.copy(REPO / "scripts" / "airgap" / f, subdir / "scripts" / "airgap" / f)
+    copy_repo_files(subdir, *MODEL_CONFIG_FILES, *(f"scripts/airgap/{name}" for name in (
+        "common.sh", "load.sh", "image_identity.sh", "image_manifest.py", "release_facts.py", "env_file.py")))
     env = {"PATH": system_path(tmp_path / 'bin'), "SKOPEO_LOG": str(skopeo_log),
            "SKOPEO_STATE": str(tmp_path / "skopeo-state"), "IMAGE_SHA": IMAGE_SHA,
            "INTERNAL_REGISTRY": "reg.internal:5000", "SNEAKERNET_TRUSTED_PUB": str(release_anchor())}
@@ -714,7 +722,7 @@ def test_load_signed_missing_task_member_refuses_before_push(load_tree):
 REGISTRY = "reg.internal:5000"
 REF = {
     "qdrant": f"{REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged",
-    "openobserve": f"{REGISTRY}/openobserve/openobserve:v1.1.2",
+    "openobserve": f"{REGISTRY}/openobserve/openobserve:v1.2.0",
     "otelcol": f"{REGISTRY}/otel/opentelemetry-collector-contrib:0.160.0",
     "ingest": f"{REGISTRY}/rosetta-ingest:{IMAGE_SHA}",
     "agent": f"{REGISTRY}/rosetta-agent:{IMAGE_SHA}",
@@ -968,6 +976,30 @@ def test_load_verifies_optional_signed_member_like_the_others(load_tree, selecti
     assert f"registry image {ref} is not the packed image" in second.stderr
 
 
+CHARTS_REF = f"{REGISTRY}/rosetta-charts:{IMAGE_SHA}"
+
+
+def test_the_charts_artifact_is_pushed_only_for_argo_cd_and_must_keep_its_exact_digest(load_tree):
+    """ADR-0016: without ARGOCD_PROJECT load needs no new registry repository. With it, a registry that
+    rewrites the manifest (same config, which load accepts for an image) is refused: Argo CD reads by digest."""
+    root, log = load_tree
+    artdir = root / "dist"
+    _make_artifacts(artdir, charts=True)
+    helm = _run_load(load_tree)
+    assert helm.returncode == 0, helm.stderr
+    assert "Loaded 5 images" in helm.stdout and "rosetta-charts" not in log.read_text()
+    argo = _run_load(load_tree, ("ARGOCD_PROJECT", "apps"))
+    assert argo.returncode == 0, argo.stderr
+    assert "Loaded 6 images" in argo.stdout
+    pushed = next(line for line in log.read_text().splitlines() if CHARTS_REF in line and "copy" in line)
+    assert "--preserve-digests" in pushed
+    raw = _archive_manifest(artdir, "charts-image.tar")
+    (artdir / ".skopeo-stub/pushed/charts-image.tar.raw").write_bytes(raw + b"\n")
+    rewritten = _run_load(load_tree, ("ARGOCD_PROJECT", "apps"))
+    assert rewritten.returncode != 0
+    assert "the registry changed it" in rewritten.stderr
+
+
 def test_load_ignores_the_retired_oauth_proxy_member_of_an_older_signed_bundle(load_tree):
     """ADR-0018: a bundle derived from a base packed with the console sidecar still lists
     it; load verifies the rest and never pushes it, live or in dry-run."""
@@ -1059,3 +1091,46 @@ def test_gap_rehearsal_load_refuses_a_changed_fixed_tag_on_the_live_registry(loa
     assert ok.returncode == 0, ok.stderr
     assert _copies(log)
     assert all("reg.internal:5000/rehearsal/" in line for line in _copies(log))
+
+
+def test_the_ci_service_images_reach_the_ci_path_and_the_settings_name_their_digests(load_tree):
+    tmp_path, skopeo_log = load_tree
+    for name in ("scripts/airgap/ci_service_images.sh", "images.txt", ".gitlab-ci.yml"):
+        shutil.copy(REPO / name, tmp_path / name)
+    _make_artifacts(tmp_path / "dist")
+    assert _run_load(load_tree).returncode == 0
+    digests = {name: _digest_of_archive(tmp_path / "dist", f"{name}-image.tar") for name in ("qdrant", "openobserve")}
+    env = {"PATH": system_path(tmp_path / "bin"), "SKOPEO_LOG": str(skopeo_log),
+           "SKOPEO_STATE": str(tmp_path / "skopeo-state"), "INTERNAL_REGISTRY": "reg.internal:5000",
+           "SKOPEO_ARGS": "--dest-authfile /run/auth.json --tmpdir /work/tmp"}
+
+    def run(ci_path):
+        skopeo_log.write_text("")
+        result = subprocess.run(["sh", "scripts/airgap/ci_service_images.sh", ci_path], cwd=tmp_path, env=env,
+                                capture_output=True, text=True, check=False)
+        return result, [line for line in skopeo_log.read_text().splitlines() if line.startswith("copy ")]
+
+    # Another path: both images are copied, with the push login for both ends, and named by the digest found there.
+    result, copies = run("quay.internal/ci-tools")
+    assert result.returncode == 0, result.stderr
+    assert copies == [
+        f"copy --src-authfile /run/auth.json --dest-authfile /run/auth.json docker://reg.internal:5000/{image} "
+        f"docker://quay.internal/ci-tools/{image}"
+        for image in ("qdrant/qdrant:v1.19.2-unprivileged", "openobserve/openobserve:v1.2.0")]
+    assert result.stdout.splitlines()[-2:] == [
+        f"  CI_QDRANT_IMAGE=quay.internal/ci-tools/qdrant/qdrant@{digests['qdrant']}",
+        f"  CI_OPENOBSERVE_IMAGE=quay.internal/ci-tools/openobserve/openobserve@{digests['openobserve']}"]
+    # The path load.sh filled: nothing to copy, and nothing to set for an image the pipeline names already.
+    pipeline = tmp_path / ".gitlab-ci.yml"
+    pipeline.write_text(re.sub(r'(?m)^(  CI_QDRANT_IMAGE: ".*@)sha256:[0-9a-f]{64}"$',
+                               lambda m: f'{m[1]}{digests["qdrant"]}"', pipeline.read_text()))
+    result, copies = run("reg.internal:5000")
+    assert result.returncode == 0 and copies == [], result.stderr
+    assert "CI_QDRANT_IMAGE: leave it unset" in result.stdout
+    assert f"CI_OPENOBSERVE_IMAGE=reg.internal:5000/openobserve/openobserve@{digests['openobserve']}" in result.stdout
+    # An image that is not the bundle's is neither copied nor named.
+    swapped = tmp_path / "skopeo-state/registry" / f"{_registry_key('reg.internal:5000/qdrant/qdrant:v1.19.2-unprivileged')}.raw"
+    swapped.write_bytes(_manifest(_config_of("other"), _config_of("layer")))
+    result, copies = run("quay.internal/ci-tools")
+    assert result.returncode != 0 and copies == [] and "CI_QDRANT_IMAGE" not in result.stdout
+    assert "is not the packed image" in result.stderr

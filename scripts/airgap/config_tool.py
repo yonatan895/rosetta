@@ -8,18 +8,22 @@ contents; `check` emits fixed messages naming keys and rules, never operator or 
 from __future__ import annotations
 
 import argparse
-import difflib
+import hashlib
 import os
 import re
+import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
 
 try:
-    from scripts.airgap import model_config, operator_keys, site_eval_arms, tunables
+    from scripts.airgap import env_file as settings_file
+    from scripts.airgap import limits_file, model_config, operator_keys, site_eval_arms, tunables
 except ModuleNotFoundError:
     # Run as a file (`python3 -I`): search sibling after stdlib.
     sys.path.append(str(Path(__file__).resolve().parent))
+    import env_file as settings_file  # type: ignore[no-redef]
+    import limits_file  # type: ignore[no-redef]
     import model_config  # type: ignore[no-redef]
     import operator_keys  # type: ignore[no-redef]
     import site_eval_arms  # type: ignore[no-redef]
@@ -51,57 +55,71 @@ _COLLECTION_POLICY_PRESET = {
     "QDRANT_REPLICATION_FACTOR": "3",
     "QDRANT_WRITE_CONSISTENCY_FACTOR": "2",
 }
-_ASSIGNMENT_RE = re.compile(
-    r"(?:^|[;&|({\s])"
-    r"(?:(?:export|readonly|declare|typeset)(?:\s+-[A-Za-z]+|\s+--)*\s+)*"
-    r"([A-Za-z_][A-Za-z0-9_]*)\+?=([^\s;#&|)]*(?:'[^']*'|\"(?:\\.|[^\"\\])*\"|[^\s;#&|)]*)*)"
-)
 
 
 def scan_env_file(path: Path) -> dict[str, bool]:
-    """Return `{key: is_non_empty}` for every uncommented assignment in `path`; a pure text
-    scan that never executes the file or returns assigned values."""
+    """Return `{key: is_non_empty}` for every setting in `path`, never a value. common.sh has refused a
+    file with a line that is no setting before it comes here."""
     if not path.is_file():
         return {}
     found: dict[str, bool] = {}
-    in_single_quote = False
-    for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if in_single_quote:
-            if "'" in raw_line:
-                in_single_quote = False
-            continue
-        stripped = raw_line.lstrip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        code = _strip_comment(raw_line)
-        if code.count("'") % 2 == 1:
-            in_single_quote = True
-        for match in _ASSIGNMENT_RE.finditer(code):
-            key = match.group(1)
-            rhs = match.group(2).strip()
-            non_empty = rhs not in ("", '""', "''")
-            found[key] = found.get(key, False) or non_empty
+    for setting in settings_file.read(path)[0]:
+        found[setting.name] = found.get(setting.name, False) or setting.value != ""
     return found
 
 
-def _strip_comment(line: str) -> str:
-    in_single = False
-    in_double = False
-    escaped = False
-    for idx, ch in enumerate(line):
-        if escaped:
-            escaped = False
-            continue
-        if ch == "\\" and not in_single:
-            escaped = True
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double and (idx == 0 or line[idx - 1].isspace()):
-            return line[:idx]
-    return line
+def unknown_keys(path: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """env_file.unknown_keys with this release's keys, which common.sh gives it from its own two lists."""
+    return settings_file.unknown_keys(path, [*operator_keys.OPERATOR_KEYS_BY_NAME], [*operator_keys.retired_key_names()])
+
+
+# Keys with a path that no deploy reads: they are for pack.sh, bootstrap.sh, the task runner and ingest.sh.
+NO_DEPLOY_PATHS = frozenset({"SNEAKERNET_SIGNING_KEY", "AIRGAP_TASK_ARCHIVE", "AIRGAP_WORKSPACE", "INGEST_EXTRA_PATCH"})
+
+
+def file_keys() -> tuple[str, ...]:
+    """The keys that name a file a deploy reads, from the registry: a new one counts unless it is listed above
+    or comes only from the shell (a program, a trust key, the settings file itself)."""
+    return tuple(entry.name for entry in operator_keys.OPERATOR_KEYS
+                 if (entry.key_type == "path" or entry.name.endswith("_FILE"))
+                 and entry.name not in NO_DEPLOY_PATHS and entry.name not in settings_file.SHELL_ONLY_KEYS)
+
+
+def named_files(folder: Path, values: Mapping[str, str]) -> str:
+    """One hash over the content of every file that a key names; empty when none does. A bare name is read
+    beside the settings file and a relative path from the workspace: both places count, whatever the key."""
+    lines = []
+    for key in file_keys():
+        for place in (folder, Path(".")) if values.get(key) else ():
+            try:
+                held = hashlib.sha256((place / values[key]).read_bytes()).hexdigest()
+            except OSError:
+                held = "none"
+            lines.append(f"{key} {held}\n")
+    return hashlib.sha256("".join(lines).encode()).hexdigest()[:16] if lines else ""
+
+
+def unmerged_files(folder: Path, values: Mapping[str, str]) -> list[str]:
+    """The keys whose file can change without a merge: one of the files that named_files counts is not, byte
+    for byte, a file of HEAD in the settings folder, or is a link, or there is none."""
+    root = folder.resolve()
+
+    def merged(path: Path) -> bool:
+        real = path.parent.resolve() / path.name
+        if real.is_symlink() or root not in real.parents:
+            return False
+        env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+        held = subprocess.run(["git", "-c", "core.fsmonitor=", "-C", str(root), "show", f"HEAD:./{real.relative_to(root).as_posix()}"],
+                              env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+        return held.returncode == 0 and held.stdout == real.read_bytes()
+
+    found = []
+    for key in file_keys():
+        if values.get(key):
+            paths = [path for path in (folder / values[key], Path(values[key])) if os.path.lexists(path)]
+            if not paths or not all(path.is_file() and merged(path) for path in paths):
+                found.append(key)
+    return found
 
 
 def _single_line(value: str) -> str:
@@ -199,6 +217,9 @@ def render_show(
     # The keys every site sets come first (the registry's site_sets flag), each line as its
     # section below shows it.
     lines[1:1] = ["", "[Keys every site sets]", *(shown[entry.name] for entry in operator_keys.site_sets_keys())]
+    # Only with a limits file: the limits it changes, which are no keys of the registry.
+    if described := limits_file.describe(values):
+        lines += ["", *described]
     return "\n".join(lines) + "\n"
 
 
@@ -227,16 +248,15 @@ def check_config(
     errors: list[str] = []
     warnings: list[str] = []
 
-    known_operator = operator_keys.OPERATOR_KEYS_BY_NAME
     retired_names = set(operator_keys.retired_key_names())
-    forbidden_names = set(operator_keys.FORBIDDEN_ENV_FILE_KEYS)
-    process_only_names = set(operator_keys.PROCESS_ENV_ONLY_KEYS)
-    ci_only_names = set(operator_keys.ci_only_example_keys(Path(__file__).resolve().parents[2]))
-    suggestion_pool = sorted(set(known_operator) | retired_names)
+    forbidden_names = set(settings_file.GATEWAY_KEYS)
+    process_only_names = set(settings_file.PROCESS_ENV_ONLY_KEYS)
+    ci_only_names = set(settings_file.ci_only_example_keys(Path(__file__).resolve().parents[2]))
 
     # 1. Inspect raw env file for unknown keys, forbidden keys, process-env-only keys
     if env_file is not None and env_file.is_file():
         file_assignments = scan_env_file(env_file)
+        unknown, noticed = unknown_keys(env_file)
         for key, non_empty in sorted(file_assignments.items()):
             if key in forbidden_names:
                 if non_empty:
@@ -262,12 +282,16 @@ def check_config(
             if key in retired_names:
                 # Reported with migration details in step 2 below if non-empty.
                 continue
-            if key not in known_operator:
-                matches = difflib.get_close_matches(key, suggestion_pool, n=3, cutoff=0.6)
-                if matches:
-                    _add_unique(errors, f"unknown key {key} (did you mean {', '.join(matches)}?)")
-                else:
-                    _add_unique(errors, f"unknown key {key}")
+            if key in unknown:
+                _add_unique(errors, unknown[key])
+            elif key in noticed:
+                _add_unique(warnings, noticed[key])
+            if key in settings_file.SHELL_ONLY_KEYS and non_empty:
+                _add_unique(
+                    warnings,
+                    f"{key} is read from this file as before. Before the file is kept in git, move it to the shell "
+                    "(export): there it is refused (docs/deploy.md#settings-folder)",
+                )
 
     effective = _effective_with_aliases(values)
 
@@ -482,17 +506,20 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
     except ValueError as exc:
         _add_unique(errors, str(exc))
 
-    for rule in (model_config.require_plan_effort_sent, model_config.require_model_tools_allowed,
-                 model_config.require_model_modes_on, model_config.require_every_model_starts):
+    for rule in (model_config.require_one_text_around_hits, model_config.require_plan_effort_sent,
+                 model_config.require_model_tools_allowed, model_config.require_model_modes_on,
+                 limits_file.require_limits_fit, model_config.require_every_model_starts):
         try:
             rule(effective)
         except ValueError as exc:
             _add_unique(errors, str(exc))
 
-    try:
-        model_config.require_chat_compact_fits(effective)
-    except ValueError as exc:
-        _add_unique(errors, str(exc))
+    for rule in (model_config.require_chat_compact_fits, model_config.require_answer_window,
+                 model_config.require_splunk_templates_fit):
+        try:
+            rule(effective)
+        except ValueError as exc:
+            _add_unique(errors, str(exc))
 
     try:
         model_config.require_callers_keys_encrypted(effective)
@@ -580,7 +607,20 @@ def main(argv: list[str] | None = None) -> int:
         help="Emit findings as WARNING lines and exit 0 (used by validate.sh).",
     )
 
+    p_files = sub.add_parser("named-files", help="Print one hash of the files that the settings name.")
+    p_files.add_argument("--env-file", required=True, help="Selected airgap.env path.")
+
+    p_unmerged = sub.add_parser("unmerged-files", help="Print the keys whose file is not committed in the settings folder.")
+    p_unmerged.add_argument("--env-file", required=True, help="Selected airgap.env path.")
+
+    p_among = sub.add_parser("settings-among", help="Of these keys, print the ones that are settings of a deploy.")
+    p_among.add_argument("keys", help="Space-separated keys.")
+
     args = parser.parse_args(argv)
+    if args.command == "settings-among":
+        shell = {*settings_file.SHELL_ONLY_KEYS, *NO_DEPLOY_PATHS, "AIRGAP_DRYRUN"}
+        print(" ".join(key for key in args.keys.split() if key not in shell))
+        return 0
     env_file = Path(args.env_file) if args.env_file else None
     try:
         # Like every stage: a site tunable named on the task command line never arrived.
@@ -595,8 +635,19 @@ def main(argv: list[str] | None = None) -> int:
                                      model_keys=frozenset(args.model_keys.split())))
         return 0
 
+    if args.command == "named-files":
+        print(named_files(Path(args.env_file).parent, os.environ))
+        return 0
+
+    if args.command == "unmerged-files":
+        print(" ".join(unmerged_files(Path(args.env_file).parent, os.environ)))
+        return 0
+
     errors, warnings = check_config(os.environ, env_file=env_file)
     if args.warn_only:
+        # validate.sh reports these once, by refuse_unknown_keys (common.sh).
+        own = {msg for found in (unknown_keys(env_file) if env_file else ()) for msg in found.values()}
+        errors, warnings = ([msg for msg in found if msg not in own] for found in (errors, warnings))
         for msg in errors:
             print(f"WARNING: config check: {msg}", file=sys.stderr)
         for msg in warnings:

@@ -4,7 +4,8 @@ gateway to the agent's caller only (`service:rag-agent`, ADR-0017 D4).
 The template text is the repository's (`smf_templates.json`, fixed at build); the site names
 (index, sourcetype, field names, retention) fill its slots from the operator's names file
 (`SPLUNK_SMF_NAMES_FILE`). A template whose sources are not all named (`jobs-by-dataset`: at
-least one) is not built, so it is not listed. A search for step ends that found none is followed
+least one), or do not all give the optional names it needs, is not built, so it is not listed
+(`missing_needs` says why). A search for step ends that found none is followed
 by one bounded search for any step end, and says so when there is none (`STEP_ENDS_LINE`). Each
 filled template passes the same checks as an operator template (ADR-0015 D3) and is composed by the
 same function, which writes the index clause, the time bounds and the row cap. Parameters are typed and refused outside their type,
@@ -21,22 +22,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from rosetta.gateways.common import (
-    GatewayConfigError,
-    GatewayError,
-    Tool,
-    ToolContext,
-    ToolOutput,
-)
-from rosetta.gateways.splunk import (
-    ROW_CAP_LINE,
-    Param,
-    Template,
-    compose_spl,
-    result_output,
-    run_search,
-    template_from_doc,
-)
+from rosetta.gateways.common import Tool, ToolContext, ToolOutput
+from rosetta.gateways.config_file import GatewayConfigError, GatewayError
+from rosetta.gateways.splunk import compose_spl, result_output, run_search
+from rosetta.gateways.splunk_file import ROW_CAP_LINE, Param, Template, template_from_doc
 
 if TYPE_CHECKING:
     from rosetta.gateways.splunk import SplunkBackend, SplunkMcpClient
@@ -54,9 +43,13 @@ STEP_ENDS_LINE: Final = (
     "No step end of any job could be found in the last day either, so this does not show that nothing ran or "
     "failed: the site's SMF names or the SMF feed may need a check."
 )
-# The longest that second search may take, inside the call's own backend time; and how long one that
-# found a step end stands for the next empty searches. One that found none is asked again.
-STEP_ENDS_TIMEOUT_S: Final = 10.0
+# The same when that second search could not be made or gave no answer.
+STEP_ENDS_UNCHECKED_LINE: Final = (
+    "It could not be checked whether the last day holds any step end, so this does not show that nothing ran or "
+    "failed."
+)
+# How long a second search that found a step end stands for the next empty searches. One that found
+# none is asked again.
 STEP_ENDS_KEPT_S: Final = 600.0
 # Kept free before the caller is answered whatever happens (`ToolContext.ends_at`), so that the empty
 # result already known is given and not a timeout; with less than STEP_ENDS_LEAST_S left, nothing is asked.
@@ -74,7 +67,8 @@ class SmfTemplate:
     """One template of the data file: its tool-research name, its gateway tool name, the
     sources it reads (all, or with `any_source` at least one), its parameters (name to kind)
     and optional ones (name to kind and the search terms it adds), the search terms per source,
-    the terms an optional site name adds (`source.name` to terms) and the pipeline after them."""
+    the terms an optional site name adds (`source.name` to terms), the pipeline after them, the
+    optional names each source must give for it (`needs`) and the template it takes the place of."""
 
     name: str
     tool: str
@@ -86,6 +80,8 @@ class SmfTemplate:
     terms: Mapping[str, str]
     with_name: Mapping[str, str]
     pipeline: str
+    needs: tuple[str, ...] = ()
+    replaces: str | None = None
 
 
 def load_templates(path: Path = DATA_FILE) -> tuple[Mapping[str, tuple[str, ...]], tuple[SmfTemplate, ...]]:
@@ -104,6 +100,8 @@ def load_templates(path: Path = DATA_FILE) -> tuple[Mapping[str, tuple[str, ...]
             terms=dict(t["terms"]),
             with_name=dict(t.get("with_name", {})),
             pipeline=t["pipeline"],
+            needs=tuple(t.get("needs", ())),
+            replaces=t.get("replaces"),
         )
         for t in doc["templates"]
     )
@@ -213,6 +211,20 @@ def _fill(text: str, names: Mapping[str, Mapping[str, Any]], present: Sequence[s
     return _SLOT_RE.sub(one, kept)
 
 
+def missing_needs(template: SmfTemplate, names: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """The sources that do not give every optional name `template` needs."""
+    return [s for s in template.sources if not set(template.needs) <= set(names.get(s, {}))] if template.needs else []
+
+
+def not_offered(names: Mapping[str, Mapping[str, Any]], path: Path = DATA_FILE) -> str | None:
+    """What the operator is told when the searches over data set use are not offered though one of
+    their sources is named; None when they are offered, or no such source is named."""
+    lacking = [s for t in load_templates(path)[1] if any(s in names for s in t.sources) for s in missing_needs(t, names)]
+    text: str = json.loads(path.read_text(encoding="utf-8"))["not_offered"]
+    keys = " and ".join(f"TOOL_RESEARCH_SPLUNK_{s.upper()}" for s in dict.fromkeys(lacking))
+    return text.replace("{keys}", keys) if lacking else None
+
+
 @dataclass(frozen=True)
 class SmfTool:
     """One built template: its data, the window it may search (days) and its composed variants
@@ -232,11 +244,14 @@ def build_smf_tools(
     templates: Sequence[SmfTemplate],
 ) -> list[SmfTool]:
     """The templates the site names make available, each linted after its names are filled. The
-    window is the shortest retention of the sources searched, within `backend.max_window_s`."""
+    window is the shortest retention of the sources searched, within `backend.max_window_s`. A
+    template that another built one replaces is left out."""
     built: list[SmfTool] = []
     for template in templates:
         present = [s for s in template.sources if s in names]
         if not present or (not template.any_source and len(present) != len(template.sources)):
+            continue
+        if missing_needs(template, names):
             continue
         days = min([*(int(names[s]["retention_days"]) for s in present), backend.max_window_s // DAY_S])
         if days < 1:
@@ -272,7 +287,8 @@ def build_smf_tools(
         params = {k: Param(k, kind) for k, kind in kinds.items()}
         ends = next((e for s in present if (e := step_end_search(backend, names, s)) is not None), None)
         built.append(SmfTool(template, days, variants, params, ends))
-    return built
+    replaced = {tool.template.replaces for tool in built}
+    return [tool for tool in built if tool.template.name not in replaced]
 
 
 def step_end_search(
@@ -294,27 +310,30 @@ class StepEnds:
     """Whether the feed holds any step end: asked only after a search for step ends found no row,
     so a wrong site name or a dead feed is not read as "nothing failed". One search of one row over
     the last day, never the call's shorter window (a quiet hour is no fault); a step end found
-    stands for STEP_ENDS_KEPT_S. A search that fails or runs out of time decides nothing."""
+    stands for STEP_ENDS_KEPT_S. A search that fails, or has no time, decides nothing, and that is said."""
 
     def __init__(self, client: SplunkMcpClient) -> None:
         self._client = client
         self._seen_at: float | None = None
 
-    async def none(self, search: Template, ctx: ToolContext, left_s: float) -> bool:
-        """True when the last day holds no step end at all."""
+    async def line(self, search: Template, ctx: ToolContext, left_s: float) -> str | None:
+        """The line an empty result ends with: None once a step end was found, in all of `left_s`."""
         if self._seen_at is not None and time.monotonic() - self._seen_at < STEP_ENDS_KEPT_S:
-            return False
+            return None
+        if left_s < STEP_ENDS_LEAST_S:
+            return STEP_ENDS_UNCHECKED_LINE
         spl, rows = compose_spl(self._client.backend, search, {}, ctx)
-        deadline = asyncio.get_running_loop().time() + min(left_s, STEP_ENDS_TIMEOUT_S)
+        deadline = asyncio.get_running_loop().time() + left_s
         try:
             async with asyncio.timeout_at(deadline):
                 result = await self._client.run_query(spl, deadline)
             found = result_output(self._client.backend, result, rows).rows
         except (TimeoutError, GatewayError):
-            return False
+            return STEP_ENDS_UNCHECKED_LINE
         if found:
             self._seen_at = time.monotonic()
-        return found is not None and not found
+            return None
+        return STEP_ENDS_UNCHECKED_LINE if found is None else STEP_ENDS_LINE
 
 
 def smf_schema(tool: SmfTool) -> dict[str, Any]:
@@ -354,8 +373,9 @@ def smf_tools(client: SplunkMcpClient, tools: Sequence[SmfTool]) -> list[Tool]:
                     left_s = min(left_s, ctx.ends_at - asyncio.get_running_loop().time() - STEP_ENDS_MARGIN_S)
                 if ctx.abandoned.is_set():
                     left_s = 0.0   # nobody waits: no search is started
-                if left_s >= STEP_ENDS_LEAST_S and await step_ends.none(built.step_end, ctx, left_s):
-                    return ToolOutput(rows=[], continuation=lambda _shown: STEP_ENDS_LINE)
+                line = await step_ends.line(built.step_end, ctx, left_s)
+                if line is not None:
+                    return ToolOutput(rows=[], continuation=lambda _shown: line)
             return output
 
         return handler

@@ -42,8 +42,8 @@ operator's list designates". It is in the same change and takes effect when the 
 
 ## Consequences
 
-With no file or one model, manifests, requests and prompts are the same as before. Each further model
-adds one entry in Open WebUI, and one for each of research and tool research that its settings name (an
-admin must grant each), one HTTP client and one token counter in
+With no file or one model, manifests, requests and prompts are the same as before. Users do not
+choose among them: Open WebUI shows low, medium and high, and the file's `levels` block says which model answers at each
+([answer levels](../agent.md#answer-levels), accepted 2026-12-24). Each further model adds one HTTP client and one token counter in
 each agent replica. The behaviour is owned by [agent](../agent.md#served-models) and the file by
 [deploy](../deploy.md#models-file).

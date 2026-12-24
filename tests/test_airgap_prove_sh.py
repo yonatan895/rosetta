@@ -67,7 +67,7 @@ REFS = {
     "qdrant": f"{REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged",
     "agent": f"{REGISTRY}/rosetta-agent:{{sha}}",
     "ingest": f"{REGISTRY}/rosetta-ingest:{{sha}}",
-    "openobserve": f"{REGISTRY}/openobserve/openobserve:v1.1.2",
+    "openobserve": f"{REGISTRY}/openobserve/openobserve:v1.2.0",
 }
 # role -> (kind, workload name, container, image role)
 WORKLOADS = {
@@ -198,6 +198,7 @@ LEFT_TO_A_PERSON = ("receipt: left to a person: unexpected workloads, the Open W
 STUB_KC = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$KC_LOG"
 case "$*" in
+  *'get applications.argoproj.io/rosetta '*) cat "$HELM_DIR/application.json" ;;
   *'get deployments,statefulsets,replicasets,pods -o json'*)
     # The listing read again after the smoke is "$PODS_FILE.after" when a test wrote one.
     if [ -f "$PODS_FILE.read" ] && [ -f "$PODS_FILE.after" ]; then cat "$PODS_FILE.after"; else cat "$PODS_FILE"; fi
@@ -282,7 +283,8 @@ class Site:
         root.mkdir()
         self.tmp.mkdir(parents=True)
         make_bin_tree(root, ["common.sh", "prove.sh", "smoke.sh", "code_tree.py", "image_identity.sh",
-                             "image_manifest.py", "check_pod_images.py", "check_agent_rollout.py", "preflight.sh"])
+                             "image_manifest.py", "check_pod_images.py", "check_agent_rollout.py", "preflight.sh",
+                             "argocd_application.py"])
         copy_gap_tools(root)
         for name in ("kubectl", "oc"):
             write_stub(root / "bin" / name, STUB_KC)
@@ -1090,6 +1092,59 @@ def test_the_same_change_recorded_by_helm_is_the_applied_template(site: Site) ->
     assert site.calls("helm.log")[-1] == "get manifest mainframe-rag --namespace ns --revision 5"
 
 
+CHARTS_REF = f"{REGISTRY}/rosetta-charts:{{sha}}"
+
+
+def _argo_site(site: Site, monkeypatch, *, drifted: str = "") -> list[dict]:
+    """The same release as Argo CD applied it: its Application, and its manifest recorded on every workload."""
+    monkeypatch.setitem(REFS, "charts", CHARTS_REF)
+    site.refs["charts"] = CHARTS_REF.format(sha=site.sha)
+    site.push("charts", _registry_manifest("charts"))
+    site.manifest()
+    manifest = site.root / "dist/MANIFEST.txt"
+    write_signed_manifest(site.root / "dist", manifest.read_text().replace("origin: upstream\n", "")
+                          + f"charts_digest: {site.digests['charts']}\n")
+    items = site.deploy(("qdrant", "agent"))
+    for item in items:
+        if item["kind"] in ("Deployment", "StatefulSet"):
+            item["metadata"]["labels"] = {"app.kubernetes.io/instance": "ns_rosetta"}
+            item["metadata"]["annotations"]["kubectl.kubernetes.io/last-applied-configuration"] = json.dumps(
+                {"kind": item["kind"], "spec": item["spec"]})
+    site.listing(items)
+    revisions = [site.digests["charts"]] * 2
+    (site.state / "helm/application.json").write_text(json.dumps({"status": {
+        "operationState": {"phase": "Succeeded"},
+        "sync": {"status": "OutOfSync" if drifted else "Synced", "revisions": revisions},
+        "resources": [{"kind": "Service", "name": "rag-agent", "status": drifted or "Synced"}]}}))
+    return items
+
+
+def test_a_release_argo_cd_applied_is_proved_without_helms_record(site: Site, monkeypatch) -> None:
+    _argo_site(site, monkeypatch)
+    result = site.run(ARGOCD_PROJECT="apps", QDRANT_OPERATOR_SECRET_ENABLED="true")
+    assert result.returncode == 0, result.stderr
+    assert ("receipt: in sync with the signed charts; 2 workload templates as Argo CD applied them "
+            "(2 containers, 4 variables, 2 mounts, 4 volumes)") in result.stdout
+    assert "that the Application's values are this checkout's render" in result.stdout
+    assert site.calls("helm.log") == []
+
+
+@pytest.mark.parametrize(("drifted", "message"), [
+    ("OutOfSync", "FAIL: the cluster differs from the release: Service/rag-agent OutOfSync"),
+    # Argo CD shows no variable that was only added: the comparison covers workloads other than the agent.
+    ("", "FAIL: a pod template is not the one Argo CD applied (1 field(s) differ; first 1: qdrant: containers[qdrant].env[ADDED])"),
+], ids=["out-of-sync", "variable-added-by-hand"])
+def test_a_cluster_changed_after_argo_cd_applied_it_is_not_proved(site: Site, monkeypatch, drifted, message) -> None:
+    items = _argo_site(site, monkeypatch, drifted=drifted)
+    if not drifted:
+        qdrant = next(item for item in items if item["kind"] == "StatefulSet")
+        qdrant["spec"]["template"]["spec"]["containers"][0]["env"] = [{"name": "ADDED", "value": "secret-looking"}]
+        site.listing(items)
+    result = site.run(ARGOCD_PROJECT="apps", QDRANT_OPERATOR_SECRET_ENABLED="true")
+    _refused(result, "check c (served code)", message)
+    assert "secret-looking" not in result.stdout + result.stderr
+
+
 def test_a_name_from_the_cluster_cannot_forge_a_line_of_the_output(site: Site) -> None:
     items = site.deploy(("qdrant", "agent"))
     spec = _agent(items)["spec"]["template"]["spec"]
@@ -1167,7 +1222,7 @@ def test_the_checks_left_to_a_person_are_one_list_in_both_documents_and_in_the_r
     # Each has its command, or says that it has none.
     assert all("`" in line or "(no command)" in line or "](eval.md#at-a-site)" in line for line in owner)
     prove = (REPO / "scripts/airgap/prove.sh").read_text(encoding="utf-8")
-    assert f'echo "{LEFT_TO_A_PERSON}"' in prove and f'echo "{NOT_CHECKED}"' in prove
+    assert f'echo "{LEFT_TO_A_PERSON}"' in prove and f'echo "{NOT_CHECKED.replace("Helm's record is", "$RECORD")}"' in prove
 
 
 # --- how a run ends ------------------------------------------------------------------------------

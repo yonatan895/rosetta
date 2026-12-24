@@ -5,6 +5,7 @@ vLLM embeddings, LLM_MODEL_REASONING before /v1/answer. EMBED_MODE=hash is CI/de
 """
 
 import contextlib
+import functools
 import math
 import os
 import re
@@ -28,10 +29,14 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from rosetta import limits
 from rosetta.model_args import EffortTransport, ModelRequestArgs, parse_body_fields
 from rosetta.retrieve.hebrew import DEFAULT_PREFIXES as HEBREW_DEFAULT_PREFIXES
 from rosetta.retrieve.hebrew import PREFIX_LIST_PATTERN as HEBREW_PREFIX_LIST_PATTERN
 from rosetta.retrieve.screen import HEBREW_TRAPS_DEFAULT
+from rosetta.site_map import SiteMap
+from rosetta.site_map import load_json as load_site_map
+from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE
 
 # Fixed hash-embedder dimension so CI never depends on the site's DENSE_DIM.
 HASH_EMBED_DIM = 256
@@ -86,14 +91,14 @@ SplitMerge = Literal["by_document", "by_evidence"]
 TOOL_RESEARCH_TOOL_SOURCES: Mapping[str, str] = MappingProxyType(
     {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
      "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-     "job_status": "zos", "jes_spool_read": "zos"}
+     "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk"}
 )
 TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools the site qualification command has scenarios for (ADR-0017 D8, D10): only these may
 # be listed. Equal to the tools the command's rows name, and to the mapper's copy (test-pinned).
 TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
     "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log", "member_list",
-    "job_status", "jes_spool_read")
+    "job_status", "jes_spool_read", "splunk_explore")
 # LLM_TOOLS: the names above, comma-separated, or none (the registry's pattern, test-pinned).
 MODEL_TOOLS_PATTERN = f"^(?:|none|(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)})(?:,(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)}))*)$"
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
@@ -239,6 +244,11 @@ _GROUP_NAME = r"""[^\s,"'$](?:[^,"'$\t\r\n]{0,118}[^\s,"'$])?"""
 TOOL_GROUPS_PATTERN = rf"^(?:|{_GROUP_NAME}(?:,{_GROUP_NAME}){{0,7}})$"
 
 
+@functools.lru_cache(maxsize=4)
+def _site_map_of(text: str) -> SiteMap:
+    return load_site_map(text)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -296,6 +306,9 @@ class Settings(BaseSettings):
     # The served models after the first, as the deployment renders them from that file
     # (agent/served_models.py reads it); empty: the settings above are the only model's.
     llm_models: str = ""
+    # What the answer levels low, medium and high mean: the models file's `levels` block as JSON
+    # (rosetta/levels.py reads it); empty: its defaults.
+    llm_levels: str = ""
     # Reasoning gateway key; unset keeps the keyless shape. Never logged.
     llm_api_key: str | None = None
     # A user's reasoning-model calls carry the caller's own or a department's key instead of
@@ -366,6 +379,9 @@ class Settings(BaseSettings):
     # text carries that heading's words more strongly (retrieve/query.py word_reader,
     # docs/retrieval.md section 7f).
     retrieve_heading_entries_enabled: bool = False
+    # A question whose vector cannot be had because the embedding endpoint is away is searched by
+    # its words alone, and the answer says so (agent/word_fallback.py, docs/retrieval.md section 7g).
+    word_search_fallback_enabled: bool = False
     # The phrase request's own time limit; on expiry the search is the ordinary one.
     retrieve_name_phrase_timeout_ms: int = Field(default=2000, ge=100, le=10000)
     ingest_text_phrase_index_enabled: bool = False
@@ -438,6 +454,10 @@ class Settings(BaseSettings):
     # Only the first answer_window_hits hits, in the order packing labels them, get a window; the
     # rest keep the walk. At or above the number of hits, every hit; 100 is answer_hit_limit's ceiling.
     answer_window_hits: int = Field(default=8, ge=1, le=100)
+    # Near passages (docs/agent.md#near-passages): of the passages within 8 reading positions of a
+    # hit, those whose stored vector is nearest the question's join the prompt, best first, until
+    # this many tokens are used. 0: off, no read. Needs stored reading_position.
+    answer_near_tokens: int = Field(default=0, ge=0, le=32000)
     # Document front (docs/agent.md#document-front): a question naming exactly one stored document
     # and nothing inside it gets that document's first this-many chunks in reading order beside
     # its hits, in the prompt room those leave. 0: off, no read. Needs stored reading_position.
@@ -446,6 +466,9 @@ class Settings(BaseSettings):
     # line per such document: its version, owner and status (docs/agent.md#the-currency-line).
     # Off: no header field is read and nothing changes.
     answer_currency_line_enabled: bool = False
+    # A coding answer's JCL, REXX, HLASM and C blocks are checked for their form by fixed rules, and
+    # the answer ends with what was found (docs/agent.md#script-check).
+    answer_script_check_enabled: bool = False
     # An answer prompt holding a live observation states the excerpts and the observations
     # together as its evidence (docs/agent.md#live-evidence). Off: every prompt is unchanged.
     answer_observation_evidence_enabled: bool = False
@@ -513,7 +536,7 @@ class Settings(BaseSettings):
     llm_tools: str = Field(default="", pattern=MODEL_TOOLS_PATTERN)
     # The modes it answers in, of those the site has on; empty: all of them, "none": none. The same.
     llm_modes: str = Field(default="", pattern=r"^(?:|none|(?:research|coding)(?:,(?:research|coding))*)$")
-    # The secret of the docs Pipe's tool-research entry (ADR-0017 D4): a mode request needs it
+    # The secret the docs Pipe sends while the mode is on (ADR-0017 D4): a live read needs it
     # (32+ of A-Za-z0-9_-) plus an audit tag, whether or not z/OS reads are on. Never logged.
     tool_research_entry_secret: str | None = None
     # The Open WebUI groups whose members may use each live source (agent/tool_groups.py), comma
@@ -525,8 +548,10 @@ class Settings(BaseSettings):
     # it replaces during a rotation. Unset: no request has groups. Never logged.
     group_statement_key: str | None = None
     previous_group_statement_key: str | None = None
-    tool_research_max_steps: int = Field(default=6, ge=1, le=12)
-    tool_research_max_zos_calls: int = Field(default=2, ge=1, le=6)
+    tool_research_max_steps: int = Field(default=6, ge=1, le=30)
+    tool_research_max_zos_calls: int = Field(default=2, ge=1, le=20)
+    # Reads of every source of one answer together, step 0 included, beside each source's own ceiling.
+    tool_research_max_source_calls: int = Field(default=12, ge=1, le=30)
     # Member rows one member_list observation keeps, newest first; the planning prompt's head of
     # an observation (answer_tools.PLAN_OBSERVATION_CHARS) bounds it too, whichever is smaller.
     tool_research_listing_rows: int = Field(default=50, ge=1, le=100)
@@ -575,12 +600,42 @@ class Settings(BaseSettings):
     # row, inside every bound (ADR-0017, amendment of 2026-12-19; the rule is
     # answer_tools.run_tool_research's). Off: every prompt and every stop as before.
     tool_research_replan_enabled: bool = False
+    # The planner is shown the site's own z/OS names that fit the question and, for a request that
+    # brought nothing, what was wrong and the close names; a request refused before anything was
+    # sent takes no place under its source's ceiling, a few times a turn (ADR-0017,
+    # amendment of 2026-12-23; agent/tool_guidance.py). Off: every prompt, stop and answer as before.
+    tool_research_guidance_enabled: bool = False
+    # The bridge's two lists, as the chart gives them to the agent while guidance is on: whole
+    # libraries, then exact names, comma-separated. Never logged; the bridge decides each read.
+    tool_research_listed_libraries: str = ""
+    tool_research_listed_datasets: str = ""
+    # The site map (rosetta/site_map.py) as one line of JSON, from the site's own file
+    # (SITE_MAP_FILE): systems and their symbols, library kinds in search order, facts. Used only
+    # while guidance is on, for turns that may use z/OS. Empty: nothing of it applies. Never logged.
+    tool_research_site_map: str = ""
+    # One dataset_read of a question may ask for the member together with the members it uses:
+    # code follows the names in the text, at most 12 members and 4 levels, one read at a time, each
+    # with every check of an ordinary read (agent/follow.py; ADR-0017, amendment accepted
+    # 2026-12-24). Off: every prompt, request and answer as before.
+    tool_research_follow_enabled: bool = False
+    # The planner sees the relevant part of a long read instead of its first characters and the newest
+    # excerpts first, and keeps short notes, each on a line it was shown, that code copies; the answer
+    # shares its room for reads fairly (ADR-0017, amendment accepted 2026-12-24;
+    # agent/plan_memory.py, agent/read_parts.py). Off: every prompt, request and answer as before.
+    tool_research_notes_enabled: bool = False
+    # Reads of one round of an investigation, which a message that starts with "investigate" asks for;
+    # 0: there is none, and every prompt, request and answer is as before (ADR-0017, amendment
+    # accepted 2026-12-24; agent/investigate.py).
+    investigation_reads: int = Field(default=0, ge=0, le=30)
     # The Splunk tool (ADR-0017 D3, D4): the agent is a second caller of the Splunk gateway, at
     # this URL with its own secret (32+ of A-Za-z0-9_-, never Open WebUI's), and waits for one
     # search at most this long. Both are required while splunk_search is listed; never logged.
     tool_research_splunk_url: str | None = None
     tool_research_splunk_secret: str | None = None
-    tool_research_max_splunk_calls: int = Field(default=2, ge=1, le=4)
+    tool_research_max_splunk_calls: int = Field(default=2, ge=1, le=8)
+    # The operator's own templates offered to the planner (ADR-0017 S13). The Splunk gateway reads the
+    # same variable and refuses to start with more marked; the agent offers the first this many.
+    tool_research_max_splunk_templates: int = Field(default=12, ge=1, le=200)
     tool_research_splunk_timeout_s: float = Field(default=60.0, ge=5.0, le=120.0, allow_inf_nan=False)
     # ADR-0017 D6: "no Splunk tool is offered before that check" (the paced slow-model check: a
     # paced stream with keepalives outlives the site router's idle limit, recorded with the
@@ -594,7 +649,7 @@ class Settings(BaseSettings):
     # WebUI's), and waits for one read at most this long. Required while either is listed.
     tool_research_gitlab_url: str | None = None
     tool_research_gitlab_secret: str | None = None
-    tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=6)
+    tool_research_max_gitlab_calls: int = Field(default=2, ge=1, le=12)
     tool_research_gitlab_timeout_s: float = Field(default=30.0, ge=5.0, le=120.0, allow_inf_nan=False)
     # Operation deadline of a mode request, from handler entry (ADR-0017 D6): it replaces
     # request_deadline_s for that request once the mode is known; 0 keeps request_deadline_s.
@@ -662,9 +717,9 @@ class Settings(BaseSettings):
     # Abuse-only body cap; the Pipe valve MAX_BODY_CHARS must carry the same value.
     chat_max_body_chars: int = Field(default=131072, ge=1000, le=1048576)
     chat_max_turns: int = Field(default=10, ge=1, le=200)
-    # Characters kept of each prior chat message; chat_max_body_chars refuses a longer request
-    # first.
-    chat_max_prior_turn_chars: int = Field(default=4000, ge=200, le=200_000)
+    # Characters kept of each prior chat message while the prompt fits the window
+    # (docs/agent.md#earlier-messages); chat_max_body_chars refuses a longer request first.
+    chat_max_prior_turn_chars: int = Field(default=60_000, ge=200, le=200_000)
     # Chat auto-compact (docs/agent.md#chat-auto-compact): the chat is sent whole until an answer's
     # prompt reaches this many tokens, then its older part becomes a summary. 0 = off. It replaces
     # the two caps above and raises the chat's body limit (chat_body_limit).
@@ -689,6 +744,9 @@ class Settings(BaseSettings):
     # Answer feedback (ADR-0005), best-effort off the answer path. No rater identity:
     # the agent port is reachable without the OAuth proxy.
     feedback_enabled: bool = False
+    # Also keep answers that used a live source and turns that failed, marked, screened for
+    # passwords and for at most 90 days (feedback/store.py).
+    feedback_live_and_failed_enabled: bool = False
     feedback_url: str | None = None
     feedback_api_key: str | None = None
     feedback_queue_size: int = Field(default=256, ge=1, le=10000)
@@ -746,7 +804,8 @@ class Settings(BaseSettings):
     http_max_connections: int = Field(default=200, ge=10, le=2000)
     http_max_keepalive_connections: int = Field(default=100, ge=5, le=1000)
 
-    # A cold vLLM can take ~10 s to answer the embed ping.
+    # A cold vLLM can take ~10 s to answer the embed ping. With WORD_SEARCH_FALLBACK_ENABLED a
+    # question's own embed call waits no longer than the ping either.
     health_qdrant_timeout_s: float = 5.0
     health_embed_timeout_s: float = 10.0
     # The rerank probe is a real GPU call, so its outcome is cached for the TTL.
@@ -811,7 +870,7 @@ class Settings(BaseSettings):
     ingest_carry_batch: int = Field(default=1, ge=1, le=256)
     # Seconds the alias switch may wait for the staging data collection to report green
     # (docs/ingest.md#swap-index-wait); 0 switches without reading its status.
-    ingest_swap_index_wait_s: int = Field(default=0, ge=0, le=7200)
+    ingest_swap_index_wait_s: int = Field(default=0, ge=0, le=172800)
     # The staging data copy is made by the Qdrant peers themselves: each recovers each staging
     # shard from its own stream of the live shard (docs/ingest.md#server-side-copy); false, or
     # a layout that copy was not proven on, copies through the points API.
@@ -841,6 +900,21 @@ class Settings(BaseSettings):
         for key in (self.group_statement_key, self.previous_group_statement_key):
             if key and key.strip() in others - {""}:
                 raise ValueError("GROUP_STATEMENT_KEY must not hold the value of another secret of the docs Pipe")
+        return self
+
+    @model_validator(mode="after")
+    def _changed_limits_fit(self) -> Settings:
+        """The rules of limits.yaml (limits.RULES) this process can judge, as the deploy did."""
+        def value(name: str) -> limits.Number:
+            entry = limits.BY_NAME.get(name)
+            setting = (entry.env["agent"] if entry else name).lower()
+            if entry and setting not in type(self).model_fields:  # a constant of the code
+                return limits.amount(limits.read(name, "agent", os.environ))
+            held: limits.Number = getattr(self, setting)
+            return held
+
+        for name, said in limits.broken(value, pod="agent"):
+            raise ValueError(f"{name} ({limits.FILE}): {said}")
         return self
 
     @model_validator(mode="after")
@@ -897,6 +971,8 @@ class Settings(BaseSettings):
             self.feedback_url and self.feedback_api_key and self.feedback_api_key.strip()
         ):
             raise ValueError("FEEDBACK_ENABLED requires FEEDBACK_URL and FEEDBACK_API_KEY")
+        if self.feedback_live_and_failed_enabled and not self.feedback_enabled:
+            raise ValueError("FEEDBACK_LIVE_AND_FAILED_ENABLED=true needs FEEDBACK_ENABLED=true")
         return self
 
     def research_search_overrun_s(self) -> float:
@@ -940,6 +1016,13 @@ class Settings(BaseSettings):
             raise ValueError(
                 "RESEARCH_MODE_ENABLED requires ANSWER_HIT_LIMIT below RESEARCH_MAX_PACKED_EXCERPTS"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _one_way_to_add_text_around_hits(self) -> Settings:
+        # Restated by scripts/airgap/model_config.py (require_one_text_around_hits).
+        if self.answer_near_tokens and self.answer_window_enabled:
+            raise ValueError("ANSWER_NEAR_TOKENS above 0 and ANSWER_WINDOW_ENABLED cannot both be on")
         return self
 
     def department_key_entries(self) -> list[tuple[str, str]]:
@@ -1125,6 +1208,33 @@ class Settings(BaseSettings):
     def offers_tool(self, name: str) -> bool:
         """Whether this model may use a tool the site allows: LLM_TOOLS only narrows."""
         return not self.llm_tools or name in self.llm_tools.split(",")
+
+    def site_map(self) -> SiteMap | None:
+        """The site map (rosetta/site_map.py), None without one."""
+        return _site_map_of(self.tool_research_site_map) if self.tool_research_site_map else None
+
+    @field_validator("tool_research_site_map")
+    @classmethod
+    def _site_map(cls, value: str) -> str:
+        """Empty, or the JSON site_map.py printed on the bastion, by the same rules."""
+        if value:
+            try:
+                load_site_map(value)
+            except (ValueError, RecursionError):
+                raise ValueError("TOOL_RESEARCH_SITE_MAP is not a site map it takes") from None
+        return value
+
+    @field_validator("tool_research_listed_libraries", "tool_research_listed_datasets")
+    @classmethod
+    def _listed_names(cls, value: str, info: ValidationInfo) -> str:
+        """Empty, or exact names of the bridge's grammar, comma-separated; only the second list
+        may name a member. They reach a prompt, so nothing else does."""
+        for name in value.split(",") if value else ():
+            match = MVS_NAME_RE.fullmatch(name)
+            if match is None or len(match.group(1)) > MVS_DSN_MAX or (
+                    match.group(2) and info.field_name == "tool_research_listed_libraries"):
+                raise ValueError(f"{str(info.field_name).upper()} is not a list of names it takes")
+        return value
 
     @field_validator("read_whole_libraries", "read_whole_companions")
     @classmethod

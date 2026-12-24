@@ -16,7 +16,7 @@ import typing
 from pathlib import Path
 
 try:
-    from scripts.airgap import tunables
+    from scripts.airgap import limits_file, tunables
     from scripts.airgap.model_config import (
         MODEL_CONFIG_KEYS,
         SIZING_ENV_KEYS,
@@ -36,12 +36,15 @@ try:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
+        require_answer_window,
         require_callers_keys_encrypted,
         require_chat_compact_fits,
         require_every_model_starts,
         require_no_retired_keys,
+        require_one_text_around_hits,
         require_plan_effort_sent,
         require_research_mode_starts,
+        require_splunk_templates_fit,
         require_zos_bridge_agent_bounds,
         route_timeout,
         site_eval_config,
@@ -54,6 +57,7 @@ try:
 except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
     sys.path.append(str(Path(__file__).resolve().parent))
+    import limits_file  # type: ignore[no-redef]
     import tunables  # type: ignore[no-redef]
     from model_config import (  # type: ignore[no-redef]  # Direct bastion-script execution.
         MODEL_CONFIG_KEYS,
@@ -74,12 +78,15 @@ except ModuleNotFoundError:
         pem_certificates,
         reasoning_overrides,
         request_overrides,
+        require_answer_window,
         require_callers_keys_encrypted,
         require_chat_compact_fits,
         require_every_model_starts,
         require_no_retired_keys,
+        require_one_text_around_hits,
         require_plan_effort_sent,
         require_research_mode_starts,
+        require_splunk_templates_fit,
         require_zos_bridge_agent_bounds,
         route_timeout,
         site_eval_config,
@@ -377,8 +384,19 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         tunable_values = tunables.overrides(os.environ)
     except ValueError as exc:
         die(str(exc))
+    # The site map, which common.sh has checked and turned into JSON (site_map.py).
+    site_map = os.environ.get("AIRGAP_SITE_MAP", "")
+    if site_map:
+        guided = (tunable_values.get("agent") or {}).get("TOOL_RESEARCH_GUIDANCE_ENABLED") is True
+        if not (guided and zos_read and tool_research and tool_research.get("enabled")):
+            die("SITE_MAP_FILE is set while nothing would use it: it needs TOOL_RESEARCH_ENABLED=true, "
+                "ZOS_READ_ENABLED=true and TOOL_RESEARCH_GUIDANCE_ENABLED=true (docs/deploy.md#site-map)")
+        tool_research = {**tool_research, "siteMap": site_map}
     if generations_args:
         tunable_values = {}
+    # The changed limits of limits.yaml, which common.sh has checked: per pod, the ones it reads. The
+    # generations render takes none: its Job keeps the release's deadline and no retry.
+    limit_values = {} if generations_args else limits_file.chart_values(os.environ, ingest=not deploy_only)
 
     # ADR-0012 D6 cross-process bridge/agent byte-cap and timeout pairing, after tunables
     # so ZOWE_MCP_TIMEOUT_S keeps its own range refusal first.
@@ -393,13 +411,14 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         require_research_mode_starts(os.environ)
     except ValueError as exc:
         die(str(exc))
-    # The planning effort and the plain model address a pod would refuse to start with, after the
-    # tunables.
+    # The two ways to add text around the hits, the planning effort and the plain model address a pod
+    # would refuse to start with, after the tunables.
     # With a models file, every rule for every model, the first one's too: the call above holds a
     # fixed set of keys. Judged against the site's own switches, so only for the deploy render:
     # ingest and generations render their Job with the answer path switched off, and that Job
     # reads no model of the file.
     try:
+        require_one_text_around_hits(os.environ)
         require_plan_effort_sent(os.environ)
         require_callers_keys_encrypted(os.environ)
         if deploy_only and os.environ.get(tunables.MODELS_ENV):
@@ -407,10 +426,14 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
             require_every_model_starts(os.environ)
     except ValueError as exc:
         die(str(exc))
-    # The auto-compact threshold a pod would refuse to start with, against the model window.
+    # The auto-compact threshold and the window a pod would refuse to start with.
     try:
         reasoning_overrides(os.environ)
         require_chat_compact_fits(os.environ)
+        if deploy_only:
+            require_answer_window(os.environ)
+        require_splunk_templates_fit(os.environ)
+        limits_file.require_limits_fit(os.environ)
     except ValueError as exc:
         die(str(exc))
 
@@ -547,7 +570,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     if tracing_enabled and not otel_endpoint:
         optional_images["openobserve"] = {
             "repository": f"{internal_registry}/openobserve/openobserve",
-            "tag": "v1.1.2",
+            "tag": "v1.2.0",
             "pullPolicy": "IfNotPresent",
         }
         # The collector scrapes /metrics: the chart renders it only with
@@ -628,6 +651,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
                           **({"modelId": models[0]["id"]} if models else {}),
                           **({"otherModels": {"keys": models_file["keys"], "models": models[1:]}}
                              if len(models) > 1 else {}),
+                          **({"levels": models_file["levels"]} if models_file.get("levels") else {}),
                           **reasoning_overrides(model_config)},
             "rerank": {
                 "enabled": rerank_enabled,
@@ -661,6 +685,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         **({"groupStatement": statement} if statement else {}),
         **({"siteEval": site_eval} if site_eval else {}),
         **({"tunables": tunable_values} if tunable_values else {}),
+        **({"limits": limit_values} if limit_values else {}),
         "route": {
             "timeoutSeconds": route_timeout_s,
             "destinationCA": route_ca,

@@ -19,7 +19,12 @@
   **Amended 2026-12-10 (maintainer):** "1. I approve both", answering "Approve the 900-second time-budget ceilings, and the ADR-0003 amendment for six z/OS reads in tool research?": decision 7
   allows six reads per request in tool-directed research only; the ordinary
   read path keeps two.
+  **Amended 2026-12-23 (maintainer):** in that stage the maximum becomes 20 z/OS reads per request
+  ([ADR-0017](0017-tool-directed-research.md), D2 and C6); the default stays 2 and the ordinary read path keeps two.
   Everywhere else the model still never chooses a read.
+  **Amendment (accepted 2026-12-24):** in ADR-0017's stage, behind a key that is
+  off by default, one of the z/OS calls decision 7 bounds may read up to 12 members, one at a time
+  ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-a-member-is-read-with-the-members-it-uses), S31 to S38).
   **Proposed amendment (pending the maintainer):** "Proposed amendment: the
   member listing as a fifth operation" at the end of this record; decisions 2
   and 6 stand as written until he accepts it.
@@ -45,7 +50,7 @@
      and every other request are unchanged.)* Caller-supplied
      `splunk_context` is unchanged; observations are a sibling block, never a
      replacement.
-  2. **First supported operation: `job_status`.** One exact `JOBnnnnn` id per
+  2. **First supported operation: `job_status`.** One exact `JOBnnnnn` or `Jnnnnnnn` id per
      request (`job_name` + `owner` only when both are exact). A wildcard or
      unfiltered listing is forbidden. It is the only operation approved to
      reach an answer prompt. `dataset_read`, `uss_read` and `jes_spool_read`
@@ -85,6 +90,9 @@
      timeout (`zowe_mcp_timeout_s`, default 15 s, distinct from the answer
      timeout), no retry beyond connect-phase, no polling or background
      acquisition. Dry-run plans and audits without calling.
+     **Amendment (accepted 2026-12-24, off by default):** In an investigation (ADR-0017) the
+     limit is 30 source reads, 20 of them z/OS reads, for each message of a person. No round starts by itself, and none is
+     repeated by itself.
   8. **Transport posture.** Plain FTP inside the isolated network is a
      recorded risk, not site acceptance. It is bounded by the read-only SAF
      profile, secret-mounted credentials and the caps; FTPS (`use_tls`) is

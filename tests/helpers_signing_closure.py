@@ -29,10 +29,12 @@ ROOT_VARIABLES: Mapping[tuple[str, str], str] = {
 # Execution references that name no tracked file, by (file, word as scanned): the repository
 # path they run, or None for a file outside the repository, with the reason.
 REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
-    ('scripts/airgap/common.sh', '$AIRGAP_ENV'):
-        (None, 'the operator settings file, untracked by policy (AGENTS.md)'),
-    ('scripts/airgap/common.sh', './airgap.env'):
-        (None, 'the operator settings file, untracked by policy (AGENTS.md)'),
+    ('scripts/airgap/common.sh', '$_settings'):
+        (None, 'eval of the quoted assignments scripts/airgap/env_file.py prints (reached)'),
+    ('src/rosetta/gateways/splunk_file.py', 'import rosetta'):
+        (None, 'only inside the package, in the gateway; model_config.py loads the plain module, with config_file.py'),
+    ('src/rosetta/gateways/splunk_catalogue.py', 'import rosetta'):
+        (None, 'only inside the package, in the gateway; model_config.py loads the plain module, with splunk_file.py'),
     ('scripts/devkit/install.sh', '$KIT/image_manifest.py'):
         ('scripts/airgap/image_manifest.py', 'the kit copy scripts/devkit/pack.sh makes of it'),
     ('scripts/gap/import_release.sh', 'bootstrap.sh'):
@@ -43,6 +45,8 @@ REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
         (None, 'eval of the shell assignments scripts/airgap/map_values.py prints (reached)'),
     ('scripts/airgap/common.sh', '$_models'):
         (None, 'eval of the quoted assignments scripts/airgap/models_file.py prints (reached)'),
+    ('scripts/airgap/common.sh', '$_limits'):
+        (None, 'eval of the quoted assignments scripts/airgap/limits_file.py prints (reached)'),
     ('scripts/airgap/common.sh', '$KC'): (None, 'oc or kubectl, as kc() selects'),
     ('scripts/airgap/image_identity.sh', '$KC'): (None, 'oc or kubectl, as kc() selects'),
     ('scripts/devkit/install.sh', '$KC'): (None, 'oc or kubectl, as kc() selects'),
@@ -52,6 +56,10 @@ REVIEWED: Mapping[tuple[str, str], tuple[str | None, str]] = {
         (None, 'the task binary it just unpacked and checked against scripts/tools/task-pin.txt'),
     ('scripts/airgap/models_file.py', 'import yaml'):
         (None, "the host's installed PyYAML, under python3 -I; only its event parser reads the operator's file"),
+    ('scripts/airgap/limits_file.py', 'import yaml'):
+        (None, "the host's installed PyYAML, under python3 -I; models_file.py's event parser reads the operator's file"),
+    ('src/rosetta/site_map.py', 'import yaml'):
+        (None, "the host's installed PyYAML, under python3 -I; only its event and node parser reads the site's file"),
     ('charts/rosetta/files/openwebui/docs_pipe.py', 'import httpx'):
         (None, 'a chart file common.sh names; it runs inside the Open WebUI image, not here'),
     ('charts/rosetta/files/openwebui/docs_pipe.py', 'import pydantic'):
@@ -619,7 +627,8 @@ class _Derivation:
         self.labels.pop()
 
     def python_tree(self, tree: ast.AST, label: str, here: str) -> None:
-        for node in ast.walk(tree):
+        # Paths before imports: a directory the program appends to sys.path is one of its paths.
+        for node in sorted(ast.walk(tree), key=lambda item: isinstance(item, (ast.Import, ast.ImportFrom))):
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     self.module(alias.name, (), label, here)
@@ -663,8 +672,9 @@ class _Derivation:
                 self.reach(candidate)
 
     def python_roots(self, here: str) -> list[str]:
-        """sys.path entries a reached program can have: the root and every reached script's directory."""
-        return sorted({'', here, *(posixpath.dirname(p) for p in self.closure
+        """sys.path entries a reached program can have: the root, every reached script's directory, and
+        the gateways', which model_config.py appends for the Splunk gateway's own reader of its file."""
+        return sorted({'', 'src/rosetta/gateways', here, *(posixpath.dirname(p) for p in self.closure
                                    if p.endswith('.py') and p not in COPIED)})
 
     def module(self, name: str, names: Iterable[str], label: str, here: str) -> None:

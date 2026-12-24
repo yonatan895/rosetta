@@ -15,7 +15,7 @@ Build a **citation-first expert mainframe agent** that answers operational quest
 | Layer | System | Job |
 |---|---|---|
 | Live state (caller-supplied) | Splunk (existing) | Events, jobs, messages *now* (context in, not crawl — ADR-0001) |
-| Live state (agent-fetched, Splunk) | Splunk gateway (ADR-0015), one caller of the agent (ADR-0017) | Default-off: tool-directed research may run four fixed SMF templates (jobs by program, job steps, failed steps, jobs by data set) through the template gateway as the caller `service:rag-agent`; the model picks a template and validated parameters, never SPL. Rows are untrusted observations for one answer, never cached, indexed or stored, so Splunk stays the system of record and nothing is crawled ([agent.md](agent.md#tool-directed-research)) |
+| Live state (agent-fetched, Splunk) | Splunk gateway (ADR-0015), one caller of the agent (ADR-0017) | Default-off: tool-directed research may run fixed SMF templates (jobs by program, job steps, failed steps, jobs by data set, data sets by job) through the template gateway as the caller `service:rag-agent`; the model picks a template and validated parameters, never SPL. Rows are untrusted observations for one answer, never cached, indexed or stored, so Splunk stays the system of record and nothing is crawled ([agent.md](agent.md#tool-directed-research)) |
 | Live state (agent-fetched) | Zowe MCP server, read-only (ADR-0003) | Authorized typed read-only observations; only exact-target `job_status` is approved; a read-only pilot (`dataset_read` default, opt-in `job_status` and DD-scoped `jes_spool_read`) is proposed (ADR-0012); `uss_read` unapproved; bounded, audited, default-off; the Docs routes plan the pilot's `dataset_read` when enabled (see [agent.md](agent.md#source-observations)) |
 | Knowledge | Qdrant (self-hosted) | Manuals, precedent, "what does this mean / how is this supposed to work" |
 | Reasoning | Internal vLLM / LiteLLM (platform team) | Thinking model for citation + solution / script generation |
@@ -299,10 +299,13 @@ src/rosetta/
     metrics.py        # Prometheus counters/gauges (opt-in /metrics)
     live_state.py     # Zowe live-state routing/fetch and the Docs-path observation (ADR-0003, ADR-0012, default-off)
     source_result.py  # Closed outcomes, completeness and common part of the z/OS, Splunk and GitLab observations
+    investigate.py    # A round of an investigation as it runs (off by default): steps, reads, ends, verdict
+    investigation.py  # The round as data: causes, notes, checks (investigation_log.py: its log in the chat; investigation_report.py: its report; investigation_texts.py: every word)
     gateway_client.py # The one HTTP client of the Splunk and GitLab gateways
     zowe_mcp.py       # Zowe MCP client (read-only tools; mock backend for sim)
     chat_turn.py      # One active-user boundary for chat routes, retrieval and prompts
     chat_topic.py     # Which earlier message a follow-up is about (off by default)
+    code_follow_up.py # A message that goes on with the chat's code, and an answer that repeats it
     user_message.py   # Long messages: derived retrieval query, token-budgeted prompt text
     core_ports.py     # Typed operations supplied to the answer use case
     model_adapter.py  # Normalizes legacy chat/stream seams; never owns the shared client

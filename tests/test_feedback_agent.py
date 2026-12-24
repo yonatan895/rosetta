@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import MagicMock, call
 
@@ -14,6 +15,7 @@ import pytest
 
 from rosetta.agent import app as app_mod
 from rosetta.agent import gitlab_tool, splunk_tool
+from rosetta.agent.read_list import ReadList
 from rosetta.answer_settings import answer_settings_digest
 from rosetta.config import Settings
 from rosetta.feedback.client import FeedbackClient
@@ -23,6 +25,7 @@ from rosetta.ports import ChatResult, TokenUsage
 from tests.fakes import ServingGateFake
 from tests.fakes import parse_sse_events as _parse_sse_events
 from tests.helpers_agent_local import agent_client, agent_hit
+from tests.helpers_groups import turn_facts
 
 QUERY = "IEA500I"
 BUILD_ID = "12345678-1234-4234-8234-123456789abc"
@@ -155,6 +158,66 @@ def test_disabled_feedback_builds_no_client_and_records_nothing(monkeypatch, syn
         assert client.post("/v1/answer", json={"query": QUERY}).status_code == 200
 
 
+@pytest.mark.parametrize("endpoint,call", _CALLS)
+def test_a_failed_turn_is_recorded_only_by_the_key_and_without_a_part_of_an_answer(
+        feedback_client, monkeypatch, endpoint, call):
+    """ADR-0005, live and failed turns: the question and the fixed code the caller got; the text a
+    stream had already sent is not kept as if it were an answer."""
+    class Failing(_AnswerLLM):
+        def chat(self, messages, reasoning_effort=None, temperature=None):
+            raise RuntimeError("SYNTHETIC-UPSTREAM")
+
+        async def chat_stream(self, messages, reasoning_effort=None, temperature=None):
+            yield {"type": "token", "delta": "SYNTHETIC-PART", "ttft_ms": 5}
+            raise RuntimeError("SYNTHETIC-UPSTREAM")
+
+    monkeypatch.setattr(app_mod, "llm", Failing())
+    assert "upstream_error" in call(feedback_client).text
+    assert _records() == []
+    monkeypatch.setattr(app_mod.settings, "feedback_live_and_failed_enabled", True)
+    assert "upstream_error" in call(feedback_client).text
+    [record] = _records()
+    assert (record.endpoint, record.query, record.answer) == (endpoint, QUERY, "")
+    telemetry = record.telemetry
+    assert (telemetry["record_class"], telemetry["error_code"], telemetry["reads"]) == (
+        "failed", "upstream_error", "[]")
+    assert telemetry["settings_digest"] == answer_settings_digest(app_mod.settings)
+    assert "SYNTHETIC" not in record.model_dump_json()
+    # The next answer is an ordinary record again.
+    monkeypatch.setattr(app_mod, "llm", _AnswerLLM())
+    assert call(feedback_client).status_code == 200
+    assert len(_records()) == 2 and "record_class" not in _records()[-1].telemetry
+
+
+@pytest.mark.parametrize(("chat", "ended", "recorded"), [
+    ("ordinary", RuntimeError("SYNTHETIC-FAULT"), ["internal"]),
+    ("ordinary", asyncio.CancelledError(), []),  # the user stopped it, perhaps over a pasted password
+    ("temporary", RuntimeError("SYNTHETIC-FAULT"), []),
+])
+def test_which_failed_turns_are_recorded(feedback_client, monkeypatch, chat, ended, recorded):
+    monkeypatch.setattr(app_mod.settings, "feedback_live_and_failed_enabled", True)
+    request = SimpleNamespace(state=SimpleNamespace(request_id=RID))
+    with (pytest.raises(type(ended)),
+          app_mod._request_span(request, app_mod.start_span(app_mod.tracer, "t"), "chat", 0.0) as owner):
+        owner.facts = turn_facts(chat=chat, question=QUERY)
+        raise ended
+    assert [r.telemetry["error_code"] for r in _records()] == recorded
+
+
+@pytest.mark.parametrize(("raised", "code"), [(asyncio.CancelledError, "timeout"), (RuntimeError, "internal")])
+def test_a_read_that_never_came_back_is_still_listed(raised, code):
+    """The read a turn stopped waiting for is often why it failed."""
+    reads = ReadList()
+    with pytest.raises(raised), reads.one("splunk_search", "failed-steps days=1"):
+        raise raised
+    with reads.one("dataset_read", None, asked=False):
+        pass  # the question named no data set: nothing was read
+    [row] = json.loads(reads.text())
+    assert row.pop("ms") >= 0
+    assert row == {"source": "splunk", "tool": "splunk_search", "target": "failed-steps days=1",
+                   "outcome": "unavailable", "code": code, "bytes": 0}
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_observation_history_suppresses_feedback_and_next_manual_turn_records(
     feedback_client, stream
@@ -249,6 +312,8 @@ def test_a_failing_feedback_client_never_changes_the_answer(feedback_client, mon
 def test_enabled_feedback_requires_its_endpoint_and_token():
     with pytest.raises(ValueError, match="FEEDBACK_URL and FEEDBACK_API_KEY"):
         Settings(_env_file=None, feedback_enabled=True, feedback_url="http://feedback.internal")
+    with pytest.raises(ValueError, match="FEEDBACK_LIVE_AND_FAILED_ENABLED=true needs FEEDBACK_ENABLED=true"):
+        Settings(_env_file=None, feedback_live_and_failed_enabled=True)
 
 
 def _settings(**overrides):
@@ -281,6 +346,48 @@ async def test_full_queue_drops_without_blocking_and_delivery_failures_are_absor
         await client.aclose()
     assert outcomes == ["dropped", "failed"]
     assert seen == [("/v1/answers", "Bearer feedback-test-token")]
+
+
+# One of each form a screen of the product owns (gateways, z/OS logons, announced in a sentence).
+_PASTED = "PASSWORD=Zq7xSECRET1\nLOGON OPER01/Zq7xSECRET2\nALTUSER OPER01 PASSWORD(Zq7xSECRET3)\nmy password is Zq7xSECRET4"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("too_much", [None, "pwd." * 125_000])
+async def test_every_text_is_screened_for_passwords_before_it_leaves(monkeypatch, too_much):
+    """ADR-0005: every record and comment, whether live and failed turns are kept or not. A text that
+    cannot be screened, or whose screening would hold up the running turns (here some seconds in one
+    regular expression), is counted and not sent, and the next record is."""
+    outcomes, sent = [], []
+    monkeypatch.setattr("rosetta.feedback.client.record_feedback_record", outcomes.append)
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx2.Response(201, json={"id": 1})
+
+    record = AnswerRecord(request_id=RID, endpoint="chat", query=_PASTED, answer=_PASTED, script=_PASTED,
+                          citations=[_CITE], telemetry={"n": 1, "reads": json.dumps(
+                              [{"source": "gitlab", "target": "file=password=Zq7xSECRET5"}, {"target": None}])})
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
+        client = FeedbackClient(_settings(), client=http)
+        client.start()
+        if too_much is None:
+            with monkeypatch.context() as broken:
+                broken.setattr("rosetta.feedback.screen.screened", MagicMock(side_effect=RecursionError))
+                client.submit(record)
+                await asyncio.wait_for(client._queue.join(), 10)
+        else:
+            client.submit(record.model_copy(update={"answer": too_much}))
+        client.submit(record.model_copy(update={"script": "//STEP1 EXEC PGM=IEFBR14\n" * 4000}))
+        client.submit(record)
+        await asyncio.wait_for(client._queue.join(), 20)
+        assert outcomes == ["failed", "recorded", "recorded"]
+        assert sent[0]["script"] == "//STEP1 EXEC PGM=IEFBR14\n" * 4000
+        assert await client.rate(Rating(request_id=RID, rating="bad", comment=_PASTED)) == "ok"
+        assert "SECRET" not in json.dumps(sent)
+        assert [read["target"] is None for read in json.loads(sent[1]["telemetry"]["reads"])] == [False, True]
+        assert sent[1]["query"].count("\n") == _PASTED.count("\n") and sent[1]["citations"] == [_CITE]
+        await client.aclose()
 
 
 @pytest.mark.anyio

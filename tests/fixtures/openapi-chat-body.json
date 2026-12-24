@@ -77,6 +77,22 @@
   "ChatRequest": {
    "additionalProperties": false,
    "properties": {
+    "level": {
+     "anyOf": [
+      {
+       "enum": [
+        "low",
+        "medium",
+        "high"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Level"
+    },
     "max_tokens": {
      "anyOf": [
       {
@@ -108,17 +124,6 @@
      ],
      "title": "Model"
     },
-    "product": {
-     "anyOf": [
-      {
-       "type": "string"
-      },
-      {
-       "type": "null"
-      }
-     ],
-     "title": "Product"
-    },
     "model_id": {
      "anyOf": [
       {
@@ -129,6 +134,17 @@
       }
      ],
      "title": "Model Id"
+    },
+    "product": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Product"
     },
     "reasoning_depth": {
      "anyOf": [

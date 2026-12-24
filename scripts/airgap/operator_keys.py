@@ -23,19 +23,24 @@ import argparse
 import json
 import re
 import sys
+import textwrap
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 try:
+    from scripts.airgap import limits_file as _limits_file
     from scripts.airgap import model_config as _model_config
     from scripts.airgap import tunables as _tunables
+    from scripts.airgap.env_file import ci_only_example_keys
     from scripts.airgap.model_config import RETIRED_KEYS
 except ModuleNotFoundError:
     # Run as a file (`python3 -I`): search sibling after stdlib.
     sys.path.append(str(Path(__file__).resolve().parent))
+    import limits_file as _limits_file  # type: ignore[no-redef]
     import model_config as _model_config  # type: ignore[no-redef]
     import tunables as _tunables  # type: ignore[no-redef]
+    from env_file import ci_only_example_keys  # type: ignore[no-redef]
     from model_config import RETIRED_KEYS  # type: ignore[no-redef]
 
 # The preflight bounds tables (model_config) that must carry the registry range.
@@ -58,33 +63,6 @@ VALID_SURFACES: frozenset[str] = frozenset({
     "qdrant_helm",     # charts/qdrant-*.tgz --set-string in deploy.sh / model_config.py --qdrant-sizing
     "tunable",         # scripts/airgap/tunables.py: refusal, chart values, schema and pod env from the entry
 })
-
-# Plaintext gateway keys refused in airgap.env.
-FORBIDDEN_ENV_FILE_KEYS: tuple[str, ...] = (
-    "LLM_API_KEY",
-    "EMBED_API_KEY",
-    "RERANK_API_KEY",
-    "CONTEXT_LLM_API_KEY",
-)
-
-# Honored from the caller's process environment only, never from airgap.env.
-PROCESS_ENV_ONLY_KEYS: tuple[str, ...] = (
-    "CI_REHEARSAL",
-    "AIRGAP_UNVERIFIED_CHECKOUT",
-    "GAP_PROMOTE_IDENTITY",
-    "GAP_REHEARSAL_INSTALLED_WORKSPACE",
-    "GAP_REHEARSAL_KUBE_CONTEXT",
-)
-
-
-def ci_only_example_keys(root: Path) -> tuple[str, ...]:
-    """GitLab CI/CD variable names shown indented in `airgap.env.example` prose
-    ('not from this file') and never consumed by scripts/airgap/."""
-    example = root / "airgap.env.example"
-    if not example.is_file():
-        return ()
-    return tuple(sorted(set(re.findall(r"(?m)^#[ \t]{2,}(CI_[A-Z0-9_]+)=", example.read_text(encoding="utf-8")))))
-
 
 # Why a key exists (the birth rule; --check refuses an entry without one):
 #   site-fact  a fact only the site knows (registry, namespace, endpoints, models, names)
@@ -276,6 +254,22 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         _EX_PRE, ci_rehearsal_only=True,
         lifecycle="interlock",
     ),
+    # A fact of the namespace that every deploy must repeat, so it is not carried by the task command line.
+    OperatorKey(
+        "QDRANT_OPERATOR_SECRET_ENABLED", _SEC_CLUSTER, "bool", False,
+        "The operator, not the Qdrant chart, owns the key Secret (scripts/airgap/qdrant_keys.sh).",
+        frozenset({"shell_snapshot", "example", "preflight", "qdrant_helm"}),
+        lifecycle="switch",
+    ),
+    # Likewise a fact of the namespace: which deploy tool writes it.
+    OperatorKey(
+        "ARGOCD_PROJECT", _SEC_CLUSTER, "str", "",
+        "The platform's Argo CD project; set, Argo CD applies the release instead of Helm (ADR-0016).",
+        frozenset({"shell_snapshot", "example", "preflight"}),
+        lifecycle="rollout",
+        exit_evidence="every namespace deploys through Argo CD (the Helm path goes), or none uses its view after a few releases (this key goes)",
+        review_by="2027-06-01",
+    ),
     OperatorKey(
         "QDRANT_DATA_SIZE", _SEC_CLUSTER, "str", "500Gi",
         "Site sizing override for Qdrant data PVC (Ki/Mi/Gi/Ti; immutable after StatefulSet creation).",
@@ -429,6 +423,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     OperatorKey(
         "LLM_MODELS_FILE", _SEC_INFERENCE, "str", "",
         "Name of the models*.yaml file beside the operator file that holds the model settings.",
+        frozenset({"shell_snapshot", "example", "preflight"}),
+        lifecycle="site-fact",
+    ),
+    OperatorKey(
+        "LIMITS_FILE", _SEC_CHAT, "str", "",
+        "Name of the limits*.yaml file beside the operator file that changes limits which have no key here (docs/deploy.md#limits-file).",
         frozenset({"shell_snapshot", "example", "preflight"}),
         lifecycle="site-fact",
     ),
@@ -669,7 +669,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         model_field="history.turns", lifecycle="capacity",
     ),
     OperatorKey(
-        "CHAT_MAX_PRIOR_TURN_CHARS", _SEC_CHAT, "int", 4000,
+        "CHAT_MAX_PRIOR_TURN_CHARS", _SEC_CHAT, "int", 60000,
         "Maximum characters kept per prior chat message (200..200000).",
         _EX_CHART, helm_path="models.reasoning.chatMaxPriorTurnChars",
         chart_env=("CHAT_MAX_PRIOR_TURN_CHARS",), min_value=200, max_value=200000,
@@ -743,9 +743,9 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "RESEARCH_MODE_ENABLED", _SEC_CHAT, "bool", False,
-        "Research mode (ADR-0013): the agent switch and the docs Pipe's research entry, one value.",
+        "Research mode (ADR-0013): follow-up manual searches for a question at the answer level High.",
         _EX_CHART, helm_path="models.reasoning.researchModeEnabled",
-        chart_env=("RESEARCH_MODE_ENABLED", "RAG_RESEARCH_MODE"),
+        chart_env=("RESEARCH_MODE_ENABLED",),
         lifecycle="switch",
     ),
     OperatorKey(
@@ -1172,6 +1172,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         lifecycle="interlock",
     ),
     OperatorKey(
+        "SITE_MAP_FILE", _SEC_ZOS, "str", "",
+        "Name of the site-map*.yaml file beside the operator file: the site's systems, symbols and library kinds in search order, for the tool-research planner (docs/deploy.md#site-map). A hint where to look; it permits nothing.",
+        frozenset({"shell_snapshot", "example", "preflight"}),
+        lifecycle="site-fact",
+    ),
+    OperatorKey(
         "ZOS_READ_ENABLED_TOOLS", _SEC_ZOS, "str", "dataset_read",
         "Bridge tools, a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7) and member_list (needs ZOS_READ_LIBRARY_ALLOWLIST).",
         _EX_MAP, helm_path="zosRead.enabledTools",
@@ -1303,7 +1309,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     # --- Tool-directed research (default OFF) ---
     OperatorKey(
         "TOOL_RESEARCH_ENABLED", _SEC_TOOL_RESEARCH, "bool", False,
-        "Tool-directed research (ADR-0017): the agent's mode switch; with a tool listed, the docs Pipe's entry.",
+        "Tool-directed research (ADR-0017): the switch; with a tool listed, every answer level may use it for the users its source permits.",
         _EX_CHART, helm_path="toolResearch.enabled",
         chart_env=("TOOL_RESEARCH_ENABLED", "RAG_TOOL_RESEARCH"),
         lifecycle="switch",
@@ -1311,19 +1317,19 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     OperatorKey(
         "TOOL_RESEARCH_TOOLS", _SEC_TOOL_RESEARCH, "str", "",
         "Comma-separated tool switches for the mode, a subset of dataset_read, manuals_search, splunk_search, read_file, "
-        "read_job_log, member_list, job_status, jes_spool_read (ADR-0017 D10).",
+        "read_job_log, member_list, job_status, jes_spool_read, splunk_explore (ADR-0017 D10).",
         _EX_CHART, helm_path="toolResearch.tools", chart_env=("TOOL_RESEARCH_TOOLS",),
         lifecycle="switch",
     ),
     OperatorKey(
         "TOOL_RESEARCH_PIPE_SECRET", _SEC_TOOL_RESEARCH, "secret-ref", "",
-        "Operator-created Secret with data key pipe-secret (the tool-research entry's own secret; required with a tool listed), read by the agent and Open WebUI.",
+        "Operator-created Secret with data key pipe-secret (the secret the docs Pipe sends with each question; required with a tool listed), read by the agent and Open WebUI.",
         _EX_MAP, helm_path="toolResearch.pipeSecret.secretName",
         lifecycle="site-fact",
     ),
     OperatorKey(
         "TOOL_RESEARCH_AUDIT_SECRET", _SEC_TOOL_RESEARCH, "secret-ref", "",
-        "Operator-created Secret holding the docs Pipe's audit-tag key for the entry: required with a tool listed while z/OS reads are off; with them on, empty or the z/OS read's.",
+        "Operator-created Secret holding the docs Pipe's audit-tag key: required with a tool listed while z/OS reads are off; with them on, empty or the z/OS read's.",
         _EX_MAP, helm_path="toolResearch.auditKey.secretName",
         lifecycle="site-fact",
     ),
@@ -1355,14 +1361,17 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     OperatorKey(
         "TOOL_RESEARCH_SPLUNK_SMF14_15", _SEC_TOOL_RESEARCH, "str", "",
         "Site names of the SMF 14 and 15 records for splunk_search, comma-separated name=value: index, "
-        "sourcetype, retention_days, job, dataset, record_type (unset: no SMF 14/15 templates).",
+        "sourcetype, retention_days, job, dataset, record_type, and optionally system (the field that holds the system "
+        "id; with it here and in the SMF 62 key, the searches over data set use are offered) (unset: no SMF 14/15 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf14_15",
         lifecycle="site-fact",
     ),
     OperatorKey(
         "TOOL_RESEARCH_SPLUNK_SMF62_64", _SEC_TOOL_RESEARCH, "str", "",
         "Site names of the SMF 62 and 64 records for splunk_search, comma-separated name=value: index, "
-        "sourcetype, retention_days, job, dataset, record_type (unset: no SMF 62/64 templates).",
+        "sourcetype, retention_days, job, dataset, record_type, and optionally system (as for SMF 14/15), opened (the "
+        "field that says whether the open succeeded) and opened_value (what it holds when it did, 1 when left out) "
+        "(unset: no SMF 62/64 templates).",
         _EX_MAP, helm_path="toolResearch.splunk.smf.smf62_64",
         lifecycle="site-fact",
     ),
@@ -1508,10 +1517,10 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         lifecycle="capacity",
     ),
     OperatorKey(
-        "INGEST_TIMEOUT", _SEC_INGEST, "int", 3600,
-        "Seconds ingest.sh waits for job/ingest completion.",
+        "INGEST_TIMEOUT", _SEC_INGEST, "int", None,
+        "Seconds ingest.sh waits for job/ingest completion (unset: the Job's own deadline).",
         _EX_PRE, min_value=1,
-        site_sets=True, lifecycle="capacity",
+        lifecycle="capacity",
     ),
     OperatorKey(
         "INGEST_WORK_SIZE", _SEC_INGEST, "str", "100Gi",
@@ -1842,14 +1851,32 @@ def models_schema() -> str:
     standard = model["properties"]["reasoning"]["properties"]["standard"]  # type: ignore[index]
     efforts = next(iter(standard["properties"].values()))["enum"]
     standard.update(type=["object", "string"], pattern=f"^({'|'.join(efforts)})$")
+    rule = _level_rule()
+    level = {"type": "object", "additionalProperties": False, "minProperties": 1, "properties": {
+        "model": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+                  "description": "The id of a served model of this file; the first one when left out."},
+        "effort": {"type": "string", "enum": list(rule.EFFORTS), "description": "Of the model's reasoning settings."},
+        "plan_steps": {"type": "integer", "minimum": 1, "maximum": rule.PLAN_STEPS_MAX,
+                       "description": "Planning calls of one question at most, within TOOL_RESEARCH_MAX_STEPS."}}}
     return json.dumps({
         "$schema": "http://json-schema.org/draft-07/schema#",
         "$comment": "Generated by scripts/airgap/operator_keys.py --write, do not edit.",
         "type": "object", "additionalProperties": False, "required": ["models"],
         "properties": {"models": {
             "type": "object", "minProperties": 1, "maxProperties": MAX_MODELS,
-            "propertyNames": {"pattern": "^[a-z0-9][a-z0-9-]{0,31}$"}, "additionalProperties": model}},
+            "propertyNames": {"pattern": "^[a-z0-9][a-z0-9-]{0,31}$"}, "additionalProperties": model},
+            "levels": {"type": "object", "additionalProperties": False, "minProperties": 1,
+                       "description": "What low, medium and high of the model picker mean.",
+                       "properties": dict.fromkeys(rule.NAMES, level)}},
     }, indent=1) + "\n"
+
+
+def _level_rule() -> Any:
+    try:
+        from scripts.airgap import models_file
+    except ModuleNotFoundError:
+        import models_file  # type: ignore[no-redef]
+    return models_file.level_rule
 
 
 def models_example() -> str:
@@ -1878,6 +1905,11 @@ def models_example() -> str:
             value = ("{}" if entry.model_form == "mapping"
                      else f"[{default.replace(',', ', ')}]" if default and entry.model_form == "list" else default)
             lines.append(f"    # {'  ' * len(groups)}{leaf}: {value}  # {entry.name}: {_model_values(entry)}")
+    lines += ["# What low, medium and high of the model picker mean. A level can name one of the models above",
+              "# (model: its id); without one the first answers. This is what they mean without the block:",
+              "# levels:"]
+    lines += [f"#   {level.name}: {{effort: {level.effort}" + (f", plan_steps: {level.plan_steps}" if level.plan_steps else "") + "}"
+              for level in _level_rule().DEFAULTS.values()]
     return "\n".join(lines) + "\n"
 
 
@@ -2077,7 +2109,100 @@ def check_sync(root: Path) -> list[str]:
             findings.append(f"{relative}: differs from the registry's model_field entries{regenerate}")
     if models_doc() not in (root / MODELS_DOC).read_text(encoding="utf-8"):
         findings.append(f"{MODELS_DOC}: the models.yaml table differs from the registry's model_field entries{regenerate}")
+
+    # 10. The same for limits.yaml, whose table is src/rosetta/limits.py.
+    findings.extend(limits_findings(root))
     return findings
+
+
+# --- limits.yaml: the schema, the example, the documentation table, the chart's values schema and
+# common.sh's list of names, from src/rosetta/limits.py.
+LIMITS_SCHEMA = "scripts/airgap/limits.schema.json"
+LIMITS_EXAMPLE = "limits.yaml.example"
+LIMITS_DOC_BEGIN = "<!-- limits.yaml: generated by operator_keys.py --write, do not edit -->"
+LIMITS_DOC_END = "<!-- end of limits.yaml -->"
+_LIMITS = _limits_file.table
+
+
+def _limit_groups() -> dict[str, list[Any]]:
+    groups: dict[str, list[Any]] = {}
+    for entry in _LIMITS.LIMITS:
+        groups.setdefault(entry.name.partition(".")[0], []).append(entry)
+    return groups
+
+
+def _limit_leaf(entry: Any) -> dict[str, object]:
+    if isinstance(entry.default, str):  # a size; its range is limits_file.py's to judge
+        return {"type": "string", "pattern": f"^{_LIMITS.SIZE.pattern}$"}
+    return {"type": "integer" if isinstance(entry.default, int) else "number",
+            "minimum": entry.minimum, "maximum": entry.maximum}
+
+
+def limits_schema() -> str:
+    """limits.schema.json: for an editor; limits_file.py reads the table itself."""
+    return json.dumps({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$comment": "Generated by scripts/airgap/operator_keys.py --write, do not edit.",
+        "type": "object", "additionalProperties": False,
+        "properties": {group: {"type": "object", "additionalProperties": False, "minProperties": 1, "properties": {
+            entry.name.partition(".")[2]: {**_limit_leaf(entry), "default": entry.default, "description": entry.what}
+            for entry in entries}} for group, entries in _limit_groups().items()},
+    }, indent=2) + "\n"
+
+
+def limits_example() -> str:
+    """limits.yaml.example: every limit at its default, commented out, so a copy changes nothing."""
+    lines = ["# yaml-language-server: $schema=scripts/airgap/limits.schema.json",
+             "# Generated by scripts/airgap/operator_keys.py --write, do not edit.",
+             "# Limits that have no key in airgap.env (docs/deploy.md#limits-file). Copy to limits.yaml beside",
+             "# airgap.env, set LIMITS_FILE=limits.yaml there, and write only the limits you change: take the",
+             "# \"# \" away before the group's name and before the limit. A limit left out keeps its default."]
+    for group, entries in _limit_groups().items():
+        lines += ["", f"# {group}:"]
+        for entry in entries:
+            for text in (entry.what, f"Range: {entry.range()}. {entry.why_not_more()}", f"When reached: {entry.reached}",
+                         f"Moves with: {entry.moves_with}"):
+                lines += textwrap.wrap(text, 100, initial_indent="#   # ", subsequent_indent="#   #   ")
+            lines.append(f"#   {entry.name.partition('.')[2]}: {_LIMITS.shown(entry.default)}")
+    return "\n".join(lines) + "\n"
+
+
+def limits_doc() -> str:
+    lines = [LIMITS_DOC_BEGIN, "", "| Limit | Default | Range | What it limits | When it is reached | Why not more | Moves with | Restarts |",
+             "|---|---|---|---|---|---|---|---|"]
+    for entry in _LIMITS.LIMITS:
+        pods = _limits_file.restarts(entry)
+        lines.append(f"| `{entry.name}` | {_LIMITS.shown(entry.default)} | {entry.range()} | {entry.what} | "
+                     f"{entry.reached} | {entry.why_not_more()} | {entry.moves_with} | {pods} |")
+    return "\n".join([*lines, "", LIMITS_DOC_END])
+
+
+def limits_chart_schema() -> dict[str, object]:
+    """The chart schema subtree for `limits`: closed per pod, as the tunables' is."""
+    return {"type": "object", "additionalProperties": False, "properties": {
+        pod: {"type": "object", "additionalProperties": False, "properties": {
+            entry.env[pod]: _limit_leaf(entry) for entry in _LIMITS.LIMITS if pod in entry.env}}
+        for pod in _LIMITS.PODS if pod != _LIMITS.SCRIPTS}}
+
+
+def _limit_env_line() -> str:
+    return f'LIMIT_ENV_NAMES="{" ".join(_limits_file.env_names())}"'
+
+
+def limits_findings(root: Path) -> list[str]:
+    again = " (run operator_keys.py --write, then scripts/extension_surface.py --write)"
+    held = {LIMITS_SCHEMA: limits_schema(), LIMITS_EXAMPLE: limits_example()}
+    findings = [f"{name}: differs from src/rosetta/limits.py{again}" for name, text in held.items()
+                if not (root / name).is_file() or (root / name).read_text(encoding="utf-8") != text]
+    chart = root / "charts/rosetta/values.schema.json"
+    if chart.is_file() and json.loads(chart.read_text(encoding="utf-8"))["properties"].get("limits") != limits_chart_schema():
+        findings.append(f"values.schema.json: the limits subtree differs from src/rosetta/limits.py{again}")
+    for name, text in ((MODELS_DOC, limits_doc()), ("scripts/airgap/common.sh", f"\n{_limit_env_line()}\n")):
+        if text not in (root / name).read_text(encoding="utf-8"):
+            findings.append(f"{name}: the generated limits part differs from src/rosetta/limits.py{again}")
+    # A limit has one place: what is a key of the operator file is no limit of this file.
+    return findings + [f"src/rosetta/limits.py: {name} is an operator key already" for name in _limits_file.env_names()
+                       if name in OPERATOR_KEYS_BY_NAME]
 
 
 def write_generated(root: Path) -> None:
@@ -2098,6 +2223,12 @@ def write_generated(root: Path) -> None:
     replace(root / "airgap.env.example",
             re.escape(SITE_SETS_BEGIN) + r".*?" + re.escape(SITE_SETS_END), site_sets_block())
     replace(root / MODELS_DOC, re.escape(MODELS_DOC_BEGIN) + r".*?" + re.escape(MODELS_DOC_END), models_doc())
+    replace(root / MODELS_DOC, re.escape(LIMITS_DOC_BEGIN) + r".*?" + re.escape(LIMITS_DOC_END), limits_doc())
+    replace(root / "scripts" / "airgap" / "common.sh", r'^LIMIT_ENV_NAMES="[^"]*"', _limit_env_line())
+    replace(root / "charts" / "rosetta" / "values.schema.json", r'^    "limits": [^\n]*$',
+            f'    "limits": {json.dumps(limits_chart_schema(), separators=(", ", ": "))},')
+    (root / LIMITS_SCHEMA).write_text(limits_schema(), encoding="utf-8")
+    (root / LIMITS_EXAMPLE).write_text(limits_example(), encoding="utf-8")
     (root / MODELS_SCHEMA).write_text(models_schema(), encoding="utf-8")
     (root / MODELS_EXAMPLE).write_text(models_example(), encoding="utf-8")
 

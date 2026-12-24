@@ -5,10 +5,16 @@
 # namespace and name it in the Runner resource's `config` field. Set the Runner's `concurrent` to the
 # value here (`limit` caps this registration either way). Create the runner in GitLab with tag
 # `gate`, untagged jobs refused.
-# Placeholders: PULL_SECRET is the pull-only robot Secret (never the push robot); REGISTRY_PATH is the
-# site registry path job and service images come from; DEVKIT_* and RUNNER_HELPER_* render the job and
-# helper images as <repository>@<digest>; JOB_*, HELPER_*, SERVICE_* are requests and limits (about
+# Placeholders: PULL_SECRET is the pull-only robot Secret (never the push robot). It must exist in the CI
+# namespace itself: a job pod cannot use a Secret of another namespace. REGISTRY_PATH is the site registry
+# path job and service images come from; DEVKIT_* and RUNNER_HELPER_* render the job and helper images as
+# <repository>@<digest>; JOB_*, HELPER_*, SERVICE_* are requests and limits (about
 # 1 CPU per slot).
+# RUNNER_HELPER_* is GitLab's own helper image of the runner manager's version, which the release does not bring.
+# The volume holds the two files the jobs need, read-only. Fill it once, before the first pipeline
+# (docs/runbooks/gitlab-pipeline.md, section 3), then set the project variables
+#   CI_TASK_ARCHIVE=/opt/mfr-inputs/task_linux_amd64.tar.gz and CI_BM25_CACHE_DIR=/opt/mfr-inputs/bm25
+# poll_timeout: the kit image is large, and the first job of a node waits for its pull (GitLab's default is 180 s).
 # Jobs may override nothing: no job override setting is present.
 concurrent = 1
 
@@ -24,6 +30,7 @@ concurrent = 1
     helper_image = "${RUNNER_HELPER_REPOSITORY}@${RUNNER_HELPER_DIGEST}"
     image_pull_secrets = ["${PULL_SECRET}"]
     pull_policy = ["if-not-present"]
+    poll_timeout = 900
     allowed_images = ["${REGISTRY_PATH}/**/*"]
     allowed_services = ["${REGISTRY_PATH}/**/*"]
     privileged = false
@@ -47,6 +54,10 @@ concurrent = 1
     service_memory_limit = "${SERVICE_MEMORY_LIMIT}"
     service_ephemeral_storage_request = "${SERVICE_EPHEMERAL_STORAGE_REQUEST}"
     service_ephemeral_storage_limit = "${SERVICE_EPHEMERAL_STORAGE_LIMIT}"
+    [[runners.kubernetes.volumes.pvc]]
+      name = "mfr-runner-inputs"
+      mount_path = "/opt/mfr-inputs"
+      read_only = true
     [runners.kubernetes.pod_labels]
       "workspace.mainframe-rag.io/role" = "runner"
     [runners.kubernetes.pod_security_context]

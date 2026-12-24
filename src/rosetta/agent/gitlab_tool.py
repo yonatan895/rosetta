@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar, Final
 
+from rosetta import limits
 from rosetta.agent.prompt_frames import (
     GITLAB,
     neutralize_frames,
@@ -43,7 +44,7 @@ TOOLS: Final = (READ_FILE, READ_JOB_LOG)
 # What one read may bring into the agent: the gateway caps a result at 128 KiB (ADR-0014); the
 # agent keeps at most this many bytes of the text, at a line end (the start of a file, the end
 # of a job log), so one read cannot crowd the planning and answer prompts.
-MAX_BYTES: Final = 64 * 1024
+MAX_BYTES: Final = limits.held("gitlab.max_read_bytes", 64 * 1024)
 
 GITLAB_OBSERVATION_MARKER: Final = observation_marker(GITLAB)
 OBS_BEGIN_PREFIX: Final = observation_begin(GITLAB)
@@ -127,8 +128,9 @@ def path_allowed(path: str) -> bool:
         return False
     return all(
         segment not in ("", ".", "..")
-        and len(segment.encode("utf-8")) <= _SEGMENT_MAX_BYTES
+        # First: half a surrogate pair has no byte length.
         and all(ch in _PATH_MARKS or unicodedata.category(ch)[0] in "LNM" for ch in segment)
+        and len(segment.encode("utf-8")) <= _SEGMENT_MAX_BYTES
         for segment in path.split("/")
     )
 
@@ -293,6 +295,19 @@ class GitLabObservation(SourceResult):
         )
         return neutralize_frames(shown)
 
+    @property
+    def lead(self) -> str:
+        return self.framed_target
+
+    @property
+    def keeps_end(self) -> bool:
+        return self.tool == READ_JOB_LOG
+
+    def own_line(self, number: int, line: str, start: int) -> bool:
+        first, end = self.text_span or (0, len(self.body))
+        return first <= start and start + len(line) <= end and not (
+            self.keeps_end and GATEWAY_LINE_RE.match(line))
+
     def _frame_facts(self) -> str:
         return f"tool={self.tool}"
 
@@ -343,7 +358,7 @@ class GitLabObservation(SourceResult):
             name = self.shown_target if shown else self.named
             return f"{GITLAB_OBSERVATION_MARKER} {name}: read from GitLab{when}, outcome: {outcome}.{cut}"
         return (f"GitLab read {self.ordinal} ({self.tool}) not used{when}, outcome: {outcome} "
-                f"({self.code}): {self._failure}.")
+                f"({self.code}): {self.failure}.")
 
     def fields(self, omitted_chars: int = 0) -> dict[str, Any]:
         """One entry of the response's `observations`: a read's, naming `shown_target` only."""

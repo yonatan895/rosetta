@@ -111,6 +111,7 @@ class _Doubles:
         self.search_calls: list[tuple[str, int]] = []
         self.overrun = 0
         self._slow: set[str] = set()
+        self._unsent: set[str] = set()
         self._found: dict[str, str] = {}
 
     async def chat(self, messages: list[ChatMessage], reasoning_effort: str | None = None,
@@ -134,7 +135,8 @@ class _Doubles:
                 self.clock.now += 10_000.0
             return ChatResult(content='{"done": true}', finish_reason="stop")
         _, items, late = reply
-        self._slow = {_target(item[1], item[2]) for item in items if item[0] == "read" and item[3]}
+        self._slow = {_target(item[1], item[2]) for item in items if item[0] == "read" and item[3] is True}
+        self._unsent = {_target(item[1], item[2]) for item in items if item[0] == "read" and item[3] == "unsent"}
         self._found = {}
         for item in items:
             if item[0] == "search":
@@ -155,7 +157,9 @@ class _Doubles:
         if target in self._slow:
             self.clock.now += 10_000.0
         if tool == REAL[G]:
-            return gitlab_tool.failed(tool, target, "not_found")
+            return gitlab_tool.failed(tool, target, "invalid_arguments" if target in self._unsent else "not_found")
+        if target in self._unsent:
+            return ZosObservation(target=target, outcome="denied", code="denied", acquired_at=_NOW)
         return ZosObservation(target=target, outcome="complete", code=None, acquired_at=_NOW,
                               body="PARM=1\n", byte_count=7)
 
@@ -180,12 +184,14 @@ def settings_for(cfg: model.Config, retrieved: int) -> Settings:
         "tool_research_plan_max_tokens": 512,
         "tool_research_max_steps": cfg.max_steps,
         "tool_research_max_zos_calls": cfg.most_zos,
+        "tool_research_max_source_calls": cfg.total,
         "tool_research_max_gitlab_calls": cfg.most_gitlab,
         "tool_research_max_searches": cfg.max_searches,
         "research_max_packed_excerpts": retrieved + cfg.room,
         "tool_research_reads_per_step": cfg.per_step,
         "tool_research_without_excerpts_enabled": cfg.unseeded_key,
         "tool_research_replan_enabled": cfg.replan,
+        "tool_research_guidance_enabled": bool(cfg.corrections),
         "answer_observation_evidence_enabled": cfg.unseeded_key,
         "embed_timeout_s": 5.0,
         "qdrant_timeout_s": 5,

@@ -3,6 +3,8 @@ only), vLLM dispatch, BM25 query/document encoders and request bounds."""
 
 import math
 
+import pytest
+
 from rosetta.config import HASH_EMBED_DIM, Settings
 from rosetta.ingest.embed import build_embedder, hash_dense_embed, hash_sparse_embed
 from rosetta.ports import Embedder
@@ -283,6 +285,28 @@ def test_dense_requests_stay_within_the_char_and_input_bounds_in_order():
         ["f" * 10, "g" * 10],
     ]
     assert vectors == [[float(len(t)), float(ord(t[0]))] for t in texts]
+
+
+@pytest.mark.parametrize("streams", [1, 2])
+@pytest.mark.parametrize("indexes", [[0, 0, 1], [0, 1], [0, 1, 2, 2], [1, 2, 3], []])
+def test_a_reply_without_one_vector_per_input_is_refused(indexes, streams):
+    """A repeated, missing, surplus or shifted index would store a vector under another text."""
+    from types import SimpleNamespace
+
+    from rosetta.ingest.embed import EmbedReplyMismatch, VllmEmbedder
+
+    class FakeHttp:
+        def post(self, url, json, **kwargs):
+            data = [{"index": i, "embedding": [0.5, 0.5]} for i in indexes]
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": data})
+
+    settings = Settings(
+        embed_mode="vllm", embed_base_url="http://mock:8000/v1", embed_model="mock-model",
+        dense_dim=2, embed_request_max_inputs=3, embed_request_streams=streams, _env_file=None,
+    )
+    with pytest.raises(EmbedReplyMismatch) as caught:
+        VllmEmbedder(settings, client=FakeHttp()).dense(["secret one", "two", "three"] * 2)
+    assert "secret" not in str(caught.value)
 
 
 def test_an_input_over_the_request_char_bound_is_sent_alone_and_whole():

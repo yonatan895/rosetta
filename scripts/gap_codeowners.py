@@ -41,6 +41,8 @@ GAP_GATES = (
     '.gitlab-ci.yml',
     TARGET,
     'scripts/check_junit_clean.py',
+    # The tag, kit and pytest-option refusals of every GitLab pipeline.
+    'scripts/gitlab_setup.sh',
     # Holds the named witnesses the agent-probes gate requires (check_junit_clean.py imports them).
     'scripts/acceptance_evidence.py',
     'scripts/gate_l1.py',
@@ -76,9 +78,12 @@ SIGNING_CLOSURE = (
     'licenses/inventory.json', 'locks/cp314-linux-x86_64.json',
     'pyproject.toml', 'requirements.build.lock.txt', 'requirements.dev.lock.txt', 'requirements.lock.txt',
     'scripts/__init__.py', 'scripts/airgap/bootstrap.sh', 'scripts/airgap/check_app_ownership.py',
+    'scripts/airgap/charts_image.py',
     'scripts/airgap/check_pod_images.py', 'scripts/airgap/check_route_exposure.py',
-    'scripts/airgap/collection-policy.env', 'scripts/airgap/common.sh', 'scripts/airgap/image_identity.sh',
+    'scripts/airgap/collection-policy.env', 'scripts/airgap/common.sh', 'scripts/airgap/env_file.py',
+    'scripts/airgap/image_identity.sh',
     'scripts/airgap/image_manifest.py', 'scripts/airgap/legacy_layout.py', 'scripts/airgap/load.sh',
+    'scripts/airgap/limits_file.py',
     'scripts/airgap/map_values.py', 'scripts/airgap/model_config.py', 'scripts/airgap/models.schema.json',
     'scripts/airgap/models_file.py', 'scripts/airgap/pack.sh',
     'scripts/airgap/reference-docs.json', 'scripts/airgap/reference_docs.py', 'scripts/airgap/release_facts.py',
@@ -95,14 +100,18 @@ SIGNING_CLOSURE = (
     'scripts/tools/install-helm.sh', 'scripts/tools/install-task.sh',
     'scripts/tools/oc-pin.txt', 'scripts/tools/oras-pin.txt', 'scripts/tools/oras-windows-pin.txt',
     'scripts/tools/task-artifact.sh', 'scripts/tools/task-pin.txt',
+    'src/rosetta/gateways/config_file.py', 'src/rosetta/gateways/smf_templates.json', 'src/rosetta/gateways/splunk_catalogue.py',
+    'src/rosetta/gateways/splunk_file.py',
+    'src/rosetta/levels.py', 'src/rosetta/limits.py', 'src/rosetta/site_map.py',
 )
 # Same-name package or module forms in the closure's sys.path dirs could load instead of the
 # reviewed code, so each is protected, present or not (derived by tests/helpers_signing_closure.py).
-SIGNING_IMPORT_DIRS = ('scripts', 'scripts/airgap', 'scripts/gap')
+SIGNING_IMPORT_DIRS = ('scripts', 'scripts/airgap', 'scripts/gap', 'src/rosetta', 'src/rosetta/gateways')
 SIGNING_IMPORT_NAMES = (
-    'allowlist', 'check_app_ownership', 'dependency_lock', 'devkit_key', 'image_inventory', 'image_layers',
+    'allowlist', 'charts_image', 'check_app_ownership', 'config_file', 'dependency_lock', 'devkit_key', 'image_inventory', 'image_layers',
     'image_manifest',
-    'license_inventory', 'model_config', 'release_facts', 'scripts', 'sign_vault', 'tunables',
+    'levels', 'license_inventory', 'limits', 'limits_file', 'model_config', 'models_file', 'release_facts', 'scripts', 'sign_vault',
+    'splunk_catalogue', 'splunk_file', 'tunables',
 )
 # Compiled Python runs without its source, even under python3 -I: never tracked in the fork.
 COMPILED = re.compile(r'(?:^|/)__pycache__/|\.(?:pyc|pyo|so|pyd)$', re.IGNORECASE)
@@ -228,6 +237,13 @@ def committed_text(root: Path, refusal: str) -> tuple[bytes, str]:
         raise Refused(refusal) from None
 
 
+# The check reads the file only: whether GitLab asks a code owner depends on its paid tier and one switch.
+NOT_ENFORCED = (
+    'NOTE: this does not prove that GitLab enforces it, which needs a paid tier. Look at Settings > Repository > Protected '
+    'branches: "Code owner approval" must be on. Without that switch, set there: allowed to merge = Maintainers, '
+    'allowed to push = No one.')
+
+
 def check(root: Path) -> None:
     for path in SHADOWING:
         if (root / path).exists() or (root / path).is_symlink():
@@ -274,6 +290,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             check(root)
             print('OK: .gitlab/CODEOWNERS equals the generator output.')
+            print(NOT_ENFORCED)
     except Refused as refusal:
         sys.stderr.write(str(refusal))
         return 1

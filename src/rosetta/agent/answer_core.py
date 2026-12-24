@@ -9,7 +9,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -24,16 +24,19 @@ from opentelemetry.trace import SpanKind, Status, StatusCode
 from rosetta.agent import (
     answer_expand,
     answer_front,
+    answer_near,
     answer_research,
     answer_select,
     answer_whole,
     chat_topic,
     identifier_lookups,
+    script_findings,
     turn_record,
 )
 from rosetta.agent.answer import (
     REASON_MALFORMED_FRAME,
     REASON_MISSING_FINISH,
+    EvidenceEntry,
     ParsedAnswer,
     PreparedPrompt,
     PromptBudgetExceeded,
@@ -56,6 +59,7 @@ from rosetta.agent.chat_turn import (
     chat_body_chars as chat_body_chars,  # noqa: PLC0414 — preserve the existing helper import
 )
 from rosetta.agent.chat_turn import is_unsearchable_query, prepare_chat_turn
+from rosetta.agent.code_follow_up import SAME_CODE_LINE, is_code_follow_up, repeats_previous_code
 from rosetta.agent.core_ports import (
     AnswerModel,
     IdentifierLookup,
@@ -68,12 +72,14 @@ from rosetta.agent.core_ports import (
 )
 from rosetta.agent.excerpt_numbers import ExcerptNumbers, PlainNumbers, as_written
 from rosetta.agent.images import TurnImages, image_count
+from rosetta.agent.investigate import Report
+from rosetta.agent.investigation_log import in_history as without_log
 from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.tokenizer import prompt_token_upper_bound as _prompt_token_upper_bound
 from rosetta.agent.user_message import derive_retrieval_query
 from rosetta.config import REASONING_EFFORTS, ReasoningEffort, Settings
 from rosetta.logs import error_type
-from rosetta.ports import ChatMessage, Tokenizer, TokenUsage
+from rosetta.ports import WORD_SEARCH_ONLY, ChatMessage, Tokenizer, TokenUsage
 from rosetta.retrieve.filters import parse_query
 from rosetta.retrieve.hebrew import marker_prefixes
 from rosetta.retrieve.query import SearchHit, window_slot
@@ -89,18 +95,33 @@ log = logging.getLogger(__name__)
 _EMPTY_ANSWER_MAX_TERMS = 5
 
 
-def empty_hits_answer(query: str) -> str:
+# Approved wording (2026-12-24), true when one or all of the turn's searches had no question vector
+# (docs/retrieval.md section 7g). Opens the answer, after the lines on what the turn read.
+WORD_SEARCH_ONLY_LINE: Final = (
+    "At least one search for this answer could use only the words of the question, "
+    "so relevant passages may be missing.")
+
+
+def empty_hits_answer(query: str, *, word_search_only: bool = False) -> str:
     """Message for the no-hits path; identifier queries name the missing codes (capped).
+    A turn with a search by words alone is no proof of absence, and its message says so (wording approved 2026-12-24).
 
     Not an unfiltered-serve fallback: that would serve the must_not sibling.
     """
     ids = parse_query(query)
     terms = ids.message_ids + ids.doc_ids + ids.members
+    if not terms and word_search_only:
+        return ("No manual excerpts were found for this question this time. The manuals may still cover it: "
+                "ask again in a few minutes, or use words the manuals use, such as an English term, "
+                "a message ID or a command name.")
     if not terms:
         return "No supporting manual excerpts were found for this question."
     shown = ", ".join(terms[:_EMPTY_ANSWER_MAX_TERMS])
     if len(terms) > _EMPTY_ANSWER_MAX_TERMS:
         shown += f", +{len(terms) - _EMPTY_ANSWER_MAX_TERMS} more"
+    if word_search_only:
+        return (f"No manual excerpts that carry {shown} were found this time. "
+                "The manuals may still cover it: ask again in a few minutes.")
     return f"No manual excerpts carry {shown}."
 
 
@@ -138,8 +159,12 @@ class AnswerCoreInput:
     read_whole: answer_whole.WholeOutcome | None = None
     # The summary of the chat's earlier part (agent/chat_compact.py).
     earlier_chat: str | None = None
+    # The age of each live reading the chat already holds (agent/reading_age.py); empty: it holds none.
+    earlier_readings: str = ""
     # Build the chat prompt as with auto-compact off: the endpoint refused a longer one.
     plain_chat: bool = False
+    # What answers a round of an investigation in place of a model's answer (agent/investigate.py).
+    report: Report | None = None
 
 
 class ComplexityClassifier(Protocol):
@@ -319,7 +344,10 @@ def _fuse_by_rank(
     timings = dict(literal.timings)
     for key, value in anchored.timings.items():
         timings[key] = timings.get(key, 0) + value
-    return RetrievalResult(hits[:limit], literal.kind, timings)
+    # One search on words alone leaves half a question to score by: none is kept.
+    vectors = ((*literal.question_vectors, *anchored.question_vectors)
+               if literal.question_vectors and anchored.question_vectors else ())
+    return RetrievalResult(hits[:limit], literal.kind, timings, question_vectors=vectors)
 
 
 async def _retrieve_legs(
@@ -384,8 +412,8 @@ async def retrieve_for_answer(
     deadline_left: Callable[[], float | None] | None = None,
 ) -> RetrievalResult:
     """The hits one answer turn is packed from: retrieval, candidate selection or research,
-    identifier lookups, neighbour expansion, the document front, then read whole, each behind its
-    flag. No failure of selection or of a stage after it fails the turn (a research follow-up search
+    identifier lookups, neighbour expansion, the near passages, the document front, then read
+    whole, each behind its flag. No failure of selection or of a stage after it fails the turn (a research follow-up search
     failure does); `parent_span` gets fixed labels and counts, never text. `on_step` (a chat
     stream) is handed to research mode's stage; `deadline_left` (the request's remaining
     seconds) bounds read whole."""
@@ -419,6 +447,19 @@ async def retrieve_for_answer(
         if parent_span is not None:
             parent_span.set_attributes(expanded.span_attributes())
         found = replace(found, hits=hits, window_added=expanded.window_added)
+    if deps.settings.answer_near_tokens:
+        with start_as_current_span(
+            tracer, "answer.near", kind=SpanKind.CLIENT, context=ctx,
+        ), turn_record.tool_call("near_passages") as call:
+            hits, near = await answer_near.add_near(
+                deps.neighbours, deps.settings, found.hits, found.question_vectors,
+                product=source.product, version=source.version,
+            )
+            call.set(outcome="fallback" if near.mode == "fallback" else "ok" if near.added else "empty",
+                     items=near.added, tokens=near.tokens)
+        if parent_span is not None:
+            parent_span.set_attributes(near.span_attributes())
+        found = replace(found, hits=hits, near_added=near.added)
     named = (answer_front.named_document((source.query, plan.query, plan.anchor))
              if deps.settings.answer_document_front_chunks else None)
     if named is not None:
@@ -461,7 +502,7 @@ async def _widen(
     }
     if "identifier_filled" in timings:
         timings["identifier_filled"] = found.timings.get("identifier_filled", 0)
-    return RetrievalResult(hits, found.kind, timings)
+    return replace(found, hits=hits, timings=timings)
 
 
 async def _retrieve_selected(
@@ -535,7 +576,8 @@ async def _retrieve_selected(
             {**found.timings, "select_identifier_calls": 1} if places and called else found.timings,
             select_offered=outcome.candidates - outcome.pinned if called else None,
             select_fallback=outcome.reason if outcome.mode == "fallback" else None,
-            select_needs=outcome.needs, select_needs_empty=outcome.needs_empty)
+            select_needs=outcome.needs, select_needs_empty=outcome.needs_empty,
+            question_vectors=found.question_vectors)
     if parent_span is not None:
         parent_span.set_attributes(outcome.span_attributes())
     return found, stage_deadline
@@ -589,12 +631,19 @@ class AnswerCoreOutput:
     # what chat auto-compact decides on.
     prompt_tokens: int | None = None
     turns_omitted: int = 0
+    # The part of that prompt that is this turn's live reads, which no later question sends again.
+    live_share: float = 0.0
     # Some of the chat's summary did not reach the prompt: the transports say so (SUMMARY_CUT_LINE).
     summary_cut: bool = False
     # With ANSWER_EXCERPT_NUMBERS_ENABLED: what each number shown in `answer` names, one line per
     # citation, and how many numbers named no supplied excerpt (docs/agent.md#excerpt-numbers).
     excerpt_numbers: tuple[str, ...] = ()
     excerpt_numbers_unsupplied: int = 0
+    # With ANSWER_SCRIPT_CHECK_ENABLED: the check of the scripts, whose section ends `answer`.
+    script_check: script_findings.ScriptFindings | None = None
+    # A change request answered with the previous answer's code (docs/agent.md#same-code): the
+    # transports say so above the answer (SAME_CODE_LINE). Never parsed or stored as text.
+    same_code: bool = False
 
 
 class CoreToken(TypedDict):
@@ -678,14 +727,16 @@ async def _build_prepared_prompt(
     """One prompt-build owner for the JSON and streaming executors."""
     prepared = await _prepare_prompt(
         input_data, deps, hits, complexity, effort, root_ctx, temperature, coding, spl)
-    # Reading-window and document-front chunks the prompt budget left out (docs/agent.md
-    # #reading-window, #document-front: the front's slots are the negative ones); each attribute
+    # Reading-window, near-passage and document-front chunks the prompt budget left out
+    # (docs/agent.md#reading-window, #near-passages, #document-front: the front's slots are the
+    # negative ones, and the window and the near passages are never both on); each attribute
     # exists only on a turn that offered such chunks to packing.
     slots = {i: slot for i, hit in enumerate(hits, 1) if (slot := window_slot(hit)) is not None}
     if slots and root_ctx is not None:
         supplied = {entry.prompt_index for entry in prepared.evidence.entries}
         for name, offered in (
-            ("rag.expand_window_token_cut", [i for i, slot in slots.items() if slot >= 0]),
+            ("rag.near_token_cut" if deps.settings.answer_near_tokens else "rag.expand_window_token_cut",
+             [i for i, slot in slots.items() if slot >= 0]),
             ("rag.document_front_token_cut", [i for i, slot in slots.items() if slot < 0]),
         ):
             if offered:
@@ -712,6 +763,10 @@ async def _prepare_prompt(
     if input_data.tool_ledger is not None:
         if input_data.tool_ledger.observations:
             mode_kw = {**mode_kw, "zos": input_data.tool_ledger.observations}
+        if input_data.tool_ledger.followed is not None:
+            mode_kw = {**mode_kw, "followed": input_data.tool_ledger.followed}
+        if input_data.tool_ledger.site is not None:
+            mode_kw = {**mode_kw, "site_note": input_data.tool_ledger.site.statement()}
     elif input_data.zos is not None:
         mode_kw = {**mode_kw, "zos": input_data.zos}
     max_context = (
@@ -743,6 +798,8 @@ async def _prepare_prompt(
             )
             if input_data.earlier_chat is not None:
                 extra["earlier_chat"] = input_data.earlier_chat
+            if input_data.earlier_readings:
+                extra["earlier_readings"] = input_data.earlier_readings
             if input_data.plain_chat:
                 extra["plain"] = True
             return await asyncio.to_thread(
@@ -870,6 +927,7 @@ def _finalize_answer(
         observations_only=observations_only,
         prompt_tokens=prepared.prompt_tokens,
         turns_omitted=prepared.turns_omitted,
+        live_share=prepared.live_share,
         summary_cut=prepared.summary_cut,
         # A decline cites nothing, so it lists nothing either.
         excerpt_numbers=() if numbers is None or parsed.abstained else numbers.lines(),
@@ -903,34 +961,40 @@ def _join_notice(first: str | None, second: str | None) -> str | None:
 
 
 def _lookup_line(
-    input_data: AnswerCoreInput, hits: list[SearchHit], prepared: PreparedPrompt | None
+    input_data: AnswerCoreInput, hits: list[SearchHit], entries: Sequence[EvidenceEntry]
 ) -> str | None:
     """The identifier-lookup line for the text of the excerpts the model was given (each
     entry's retained range, after selection, expansion and packing); None when no lookups ran."""
     outcome = input_data.identifier_lookups
     if outcome is None:
         return None
-    if prepared is None:
-        return outcome.line(())
     by_chunk = {hit.chunk_id: hit for hit in hits}
     return outcome.line([
         (by_chunk[e.chunk_id].text.strip()[e.start_char:e.included_chars], e.doc_id)
-        for e in prepared.evidence.entries
+        for e in entries
         if e.included_chars > 0 and e.chunk_id in by_chunk
     ])
+
+
+def _search_lines(
+    input_data: AnswerCoreInput, hits: list[SearchHit], entries: Sequence[EvidenceEntry]
+) -> str | None:
+    """The agent-written lines on the turn's searches of the manuals: the line on a search by words
+    alone, the identifier-lookup line, then the read-whole line."""
+    limited = WORD_SEARCH_ONLY_LINE if (input_data.timings or {}).get(WORD_SEARCH_ONLY) else None
+    whole = input_data.read_whole
+    return _join_notice(_join_notice(limited, _lookup_line(input_data, hits, entries)),
+                        None if whole is None else whole.line(entries))
 
 
 def _answer_notice(
     input_data: AnswerCoreInput, prepared: PreparedPrompt, hits: list[SearchHit]
 ) -> tuple[str | None, dict[str, Any] | None]:
-    """The agent-written lines opening this turn's answer: the read's notice, the
-    identifier-lookup line, then the read-whole line; and the observation facts (ADR-0012)."""
+    """The agent-written lines opening this turn's answer: the read's notice, then those on its
+    searches; and the observation facts (ADR-0012)."""
     notice, facts = _read_notice(input_data, prepared)
-    notice = _join_notice(notice, _lookup_line(input_data, hits, prepared))
-    whole = input_data.read_whole
-    return _join_notice(
-        notice, None if whole is None else whole.line(prepared.evidence.entries)
-    ), facts
+    # After the ledger, which readers of earlier turns take from an answer's first paragraph.
+    return _join_notice(notice, _search_lines(input_data, hits, prepared.evidence.entries)), facts
 
 
 def _read_notice(
@@ -943,6 +1007,8 @@ def _read_notice(
         # whose text reached the prompt, so a reader of that field never sees none.
         # A search's line counts its excerpts in the final packed prompt, not the hits appended.
         supplied = {e.chunk_id for e in prepared.evidence.entries if e.included_chars > 0}
+        if prepared.followed is not None:
+            ledger = replace(ledger, followed=prepared.followed)
         text = ledger.text(prepared.zos_omitted_each, supplied)
         facts = ledger.facts(prepared.zos_omitted_each)
         if input_data.answer_notice is not None and not any(
@@ -1012,7 +1078,7 @@ async def _retrieve_inputs(
         raise RetrievalError(exc) from exc
     return replace(
         source, search_query=plan.search_text, identifier_lookups=found.identifier_lookups,
-        read_whole=found.read_whole,
+        read_whole=found.read_whole, timings=found.timings,
     ), found
 
 
@@ -1029,11 +1095,17 @@ def _search_text(input_data: AnswerCoreInput, settings: Settings) -> str:
     return derive_retrieval_query(input_data.query, settings)
 
 
+def _without_excerpts(ledger: ToolLedger, settings: Settings) -> bool:
+    """Whether a turn may rest on its reads alone: with the site key on, and always for a round of an
+    investigation, whose reads are what the user asked for (ADR-0017 S51)."""
+    return settings.tool_research_without_excerpts_enabled or ledger.investigation is not None
+
+
 def _from_observations(
     input_data: AnswerCoreInput, settings: Settings, hits: list[SearchHit]
 ) -> bool:
     """Whether this turn is answered from its observations alone (ADR-0017 D1 as proposed
-    2026-12-16): the site key on, no usable excerpt held, and at least one observation of the
+    2026-12-16): `_without_excerpts`, no usable excerpt held, and at least one observation of the
     turn's tool research that brought text of its own (`brought_text`: a z/OS read or GitLab read
     whose own text holds a non-blank character, a listing with a member row, a Splunk search that
     answered, rows or none; what the agent, the bridge or a gateway adds is not the source's
@@ -1041,8 +1113,8 @@ def _from_observations(
     keeps today's outcome: the no-evidence terminal, or the evidence-budget refusal."""
     ledger = input_data.tool_ledger
     return (
-        settings.tool_research_without_excerpts_enabled
-        and ledger is not None
+        ledger is not None
+        and _without_excerpts(ledger, settings)
         and not any(hit.text.strip() for hit in hits)
         and any(observation.brought_text() for observation in ledger.observations)
     )
@@ -1061,21 +1133,22 @@ def _prompted_text(input_data: AnswerCoreInput, prepared: PreparedPrompt) -> boo
 
 
 def _with_ledger(output: AnswerCoreOutput, input_data: AnswerCoreInput, settings: Settings) -> AnswerCoreOutput:
-    """The no-evidence terminal of a turn whose tool research made a source call, with the site
-    key on: the agent-written ledger an answered turn opens with, in front of the unchanged
+    """The no-evidence terminal of a turn whose tool research made a source call, where it may rest on
+    its reads (`_without_excerpts`): the agent-written ledger an answered turn opens with, in front of the unchanged
     terminal text, so the reads the turn made (not found, denied, empty) are stated. A turn that
-    made no source call, and every turn with the key off, is returned as is."""
+    made no source call, and every other turn with the key off, is returned as is."""
     ledger = input_data.tool_ledger
-    if not settings.tool_research_without_excerpts_enabled or ledger is None or not ledger.observations:
+    if ledger is None or not _without_excerpts(ledger, settings) or not ledger.observations:
         return output
     text = ledger.text()
     return output if text is None else replace(output, answer=f"{text}\n\n{output.answer}")
 
 
 def _empty_output(query: str, kind: str, timings: dict[str, int], complexity: str) -> AnswerCoreOutput:
-    empty_text = empty_hits_answer(query)
+    limited = bool(timings.get(WORD_SEARCH_ONLY))
+    empty_text = empty_hits_answer(query, word_search_only=limited)
     return AnswerCoreOutput(
-        answer=empty_text,
+        answer=f"{WORD_SEARCH_ONLY_LINE}\n\n{empty_text}" if limited else empty_text,
         citations=[],
         citations_inferred=False,
         inferred_indices=[],
@@ -1096,6 +1169,31 @@ def _empty_output(query: str, kind: str, timings: dict[str, int], complexity: st
     )
 
 
+def _reported_text(input_data: AnswerCoreInput, report: Report, hits: list[SearchHit]) -> str:
+    """The report under the lines an ordinary answer opens with, but for the ledger, which stands in
+    the log. They follow the log, which the next round finds only where it opens the message."""
+    ledger = input_data.tool_ledger
+    read = ledger is not None and any(o.has_content for o in ledger.observations)
+    notice = _join_notice(None if read else input_data.answer_notice,
+                          _search_lines(input_data, hits, report.given))
+    return report.text if notice is None else f"{notice}\n\n{report.text}"
+
+
+def _reported_output(
+    input_data: AnswerCoreInput, report: Report, text: str, query: str, kind: str, timings: dict[str, int],
+    complexity: str
+) -> AnswerCoreOutput:
+    """The terminal of a round that ended with a report, shown as `text`: a live answer, unverified as
+    every one is, with the manual excerpts its statements name as its only citations."""
+    ledger, cites = input_data.tool_ledger, list(dict.fromkeys(hit.cite for hit in report.cited))
+    return replace(
+        _empty_output(query, kind, timings, complexity), answer=text, citations=cites,
+        verification_state="unverified_draft", hits=list(report.cited), usage=report.usage,
+        parsed=ParsedAnswer(answer=report.text, citations=cites, verification_state="unverified_draft"),
+        observations=ledger.facts() if ledger else None, tool_research=ledger.summary() if ledger else None,
+        observations_only=True)
+
+
 # The fixed line a transport appends after shown answer text when the answer ended on the length
 # limit; a blank line before it. A client's copy of it in history is dropped before any prompt.
 CUT_OFF_LINE: Final = "[The answer was cut off at the length limit before it finished.]"
@@ -1113,6 +1211,11 @@ SUMMARY_CUT_LINE: Final = (
 _CUT_OFF_IN_HISTORY: Final = re.compile(
     rf"(?:\r?\n){{0,2}}^[ \t]*(?:{re.escape(CUT_OFF_LINE)}|{re.escape(SUMMARY_CUT_LINE)})[ \t]*(?=\r?$)",
     re.MULTILINE)
+# The lines on a search by words alone and on code that did not change, with the line ends after
+# them: they stand before the answer.
+_BEFORE_ANSWER_IN_HISTORY: Final = re.compile(
+    rf"^[ \t]*(?:{re.escape(WORD_SEARCH_ONLY_LINE)}|{re.escape(SAME_CODE_LINE)})[ \t]*(?:(?:\r?\n){{1,2}}|\Z)",
+    re.MULTILINE)
 
 
 # The ledger's stop line of a loop a cut planning call ended (LLM_LENGTH_RETRY_ENABLED), and the
@@ -1126,18 +1229,32 @@ _PLAN_LENGTH_IN_HISTORY: Final = re.compile(
 def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
     """The messages a chat request sends, as every prompt is built from them. An assistant
     message loses each line that is exactly the agent's cut-off line (CUT_OFF_LINE) or its line on
-    a shortened summary (SUMMARY_CUT_LINE), with the line ends before it, and states the ledger's plan_length stop line as the malformed_reply
+    a shortened summary (SUMMARY_CUT_LINE), with the line ends before it, and its line on a search by
+    words alone (WORD_SEARCH_ONLY_LINE) or on code that did not change (SAME_CODE_LINE), which say
+    nothing of a later turn, and states the ledger's plan_length stop line as the malformed_reply
     one, so neither text of length recovery reaches a prompt: a prompt holds what it held before
     them. Its excerpt numbers go back to the form the model wrote, without the words and the list
     that code added (`as_written`): the next model may have the option off. An assistant
-    message left blank, one that held nothing but the cut-off line, is left out. Any other
+    message left blank, one that held nothing but the cut-off line, is left out. The section of a
+    script check becomes a short note of its findings (`script_findings.in_history`), and an
+    investigation's answer keeps its reads and its report without the log. Any other
     message is returned as it is."""
     kept: list[ChatMessage] = []
     for message in messages:
         content = message.content
         if message.role == "assistant":
+            if (outside := without_log(content)) != content:
+                content = outside
+                if not content.strip():
+                    continue
+            if script_findings.SECTION in content:
+                content = script_findings.in_history(content)
             if CUT_OFF_LINE in content or SUMMARY_CUT_LINE in content:
                 content = _CUT_OFF_IN_HISTORY.sub("", content)
+                if not content.strip():
+                    continue
+            if WORD_SEARCH_ONLY_LINE in content or SAME_CODE_LINE in content:
+                content = _BEFORE_ANSWER_IN_HISTORY.sub("", content)
                 if not content.strip():
                     continue
             if _PLAN_LENGTH_STOP in content:
@@ -1258,6 +1375,7 @@ async def execute_answer_core_stream(
     parent_span: trace.Span | None = None,
     *,
     on_answer: Callable[[], None] | None = None,
+    on_supplied: Callable[[tuple[SuppliedExcerpt, ...]], None] | None = None,
     deadline_left: Callable[[], float | None] | None = None,
     deadline_s: float | None = None,
     buffered: bool = False,
@@ -1268,7 +1386,7 @@ async def execute_answer_core_stream(
 
     `on_answer` is called once, where the answer begins: just before the model's stream call,
     after the prompt is built and a read's notice is yielded, or before the fixed text of a
-    turn with no excerpts."""
+    turn with no excerpts. `on_supplied` gets the manual excerpts of each prompt the model is sent."""
     settings = deps.settings
     input_data = _prepare_chat_input(input_data, settings)
     _base_url, llm_model = assert_reasoning_model(settings)
@@ -1280,20 +1398,36 @@ async def execute_answer_core_stream(
     search_text = _search_text(input_data, settings)
     mode_text = _coding_text(input_data)
     spl = spl_mode_applies(mode_text, settings)
-    coding = not spl and coding_mode_applies(mode_text, settings)
+    earlier = (input_data.messages or [])[:-1] if input_data.is_chat else []
+    changes_code = not spl and is_code_follow_up(input_data.query, earlier, settings)
+    coding = not spl and (changes_code or coding_mode_applies(mode_text, settings))
     complexity = "complex" if (spl or coding) else _query_complexity(deps, search_text)
+
+    if input_data.report is not None:
+        if on_answer is not None:
+            on_answer()
+        text = _reported_text(input_data, input_data.report, hits)
+        yield {"type": "token", "delta": text, "ttft_ms": None}
+        yield {"type": "final", "output": _reported_output(
+            input_data, input_data.report, text, search_text, kind, timings, complexity)}
+        return
 
     observed = _from_observations(input_data, settings, hits)
     if observed:
         # No hit holds text: none is packed or citable, so the answer rests on what was read.
         hits = []
+        assert input_data.tool_ledger is not None
+        if input_data.tool_ledger.investigation is not None:
+            # The prompt has to say so too (the Live Evidence Protocol), also with that site key off.
+            settings = settings.model_copy(update={"answer_observation_evidence_enabled": True})
+            deps = replace(deps, settings=settings)
     # Empty hits yield only the terminal record (/v1/answer's stream contract).
     if not hits and not observed:
         if on_answer is not None:
             on_answer()
         yield {"type": "final", "output": _with_notice(
             _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
-            _join_notice(input_data.answer_notice, _lookup_line(input_data, hits, None)), None,
+            _join_notice(input_data.answer_notice, _lookup_line(input_data, hits, ())), None,
         )}
         return
 
@@ -1314,7 +1448,7 @@ async def execute_answer_core_stream(
             on_answer()
         yield {"type": "final", "output": _with_notice(
             _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
-            _join_notice(input_data.answer_notice, _lookup_line(input_data, [], None)), None,
+            _join_notice(input_data.answer_notice, _lookup_line(input_data, [], ())), None,
         )}
         return
 
@@ -1329,6 +1463,8 @@ async def execute_answer_core_stream(
     call = _ModelCall()
     streamed = _excerpt_numbers(settings, prepared, input_data.is_chat)
 
+    if on_supplied is not None:
+        on_supplied(prepared.supplied)
     if on_answer is not None:
         on_answer()
     # Closed with the turn: a client that leaves closes the model's stream at once.
@@ -1343,6 +1479,8 @@ async def execute_answer_core_stream(
         if shorter is None:
             raise
         prepared = shorter
+        if on_supplied is not None:
+            on_supplied(prepared.supplied)
         cap = _output_cap(settings, complexity, prepared)
         call = _ModelCall()
         streamed = _excerpt_numbers(settings, prepared, input_data.is_chat)  # the numbers of this prompt
@@ -1410,12 +1548,30 @@ async def execute_answer_core_stream(
     )
     if retry or _cut_off(output):
         output = replace(output, length_retry=retry, cut_off=_cut_off(output))
+    if changes_code and output.finish_reason == "stop" and repeats_previous_code(call.text, earlier):
+        output = replace(output, same_code=True)
+    if (settings.answer_script_check_enabled and coding and output.script
+            and output.finish_reason == "stop" and not output.parsed.abstained
+            and (found := await _check_scripts(call.text)) is not None):
+        # The scripts stand as the model wrote them; the section comes after the whole text.
+        yield {"type": "token", "delta": f"\n\n{found.section}", "ttft_ms": None}
+        output = replace(output, answer=f"{output.answer}\n\n{found.section}".lstrip("\n"), script_check=found)
     if buffered:
         # Of the prompt that was answered; a stream has already shown its own.
         notice, zos_facts = _answer_notice(input_data, prepared, hits)
     yield {"type": "final", "output": _with_tools(
         _with_notice(output, notice, zos_facts), input_data, prepared
     )}
+
+
+async def _check_scripts(content: str) -> script_findings.ScriptFindings | None:
+    """The form check of an answer's scripts (docs/agent.md#script-check); None without a script. A
+    fault of the check leaves the answer as it is."""
+    try:
+        return await asyncio.to_thread(script_findings.check_answer, content)
+    except Exception as exc:  # noqa: BLE001 — only its type is logged: the text may hold a script
+        log.warning("script check failed (%s)", error_type(exc))
+        return None
 
 
 @dataclass

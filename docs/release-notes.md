@@ -3259,3 +3259,674 @@ number on the page.
 
 There is no key. To go back, follow [going back](install_and_ops.md#going-back): the alias first, then the release before.
 Nothing is removed from the extension surface.
+
+## 2026-12-22 Kept data claims tell Argo CD not to prune or delete them
+
+The claims the chart keeps across an uninstall (`rag-feedback-data`, `openobserve-data`,
+`rag-openwebui-data`, `rag-site-eval`) gain the annotations
+`argocd.argoproj.io/sync-options: Prune=false,Delete=false` and
+`argocd.argoproj.io/compare-options: IgnoreExtraneous`; `rag-site-eval` also gains
+`argocd.argoproj.io/ignore-healthcheck: "true"` ([deploy](deploy.md#deployment-policy)).
+The next deploy adds them to each existing claim in place: no pod restarts, and no claim's size, class,
+binding or data changes. Without Argo CD nothing reads them. There is nothing to set.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 The operator can own the Qdrant key Secret, off by default
+
+- `QDRANT_OPERATOR_SECRET_ENABLED` (operational, default false; `airgap.env` or the environment, not the task
+  command line): with `true` the Qdrant chart renders no Secret and generates no key, and Qdrant reads both keys
+  from the Secret `<release>-apikey` that you made. The name and the data keys are the same as before.
+- `scripts/airgap/qdrant_keys.sh` makes that Secret (`create`), keeps the one a running namespace already has
+  with the same keys (`adopt`), and replaces both keys (`rotate`). `create` and `rotate` print the restart order.
+  The Secret always holds the chart's own `local.yaml` too, so no pod restarts without a key.
+- To try it in a namespace that runs: `sh scripts/airgap/qdrant_keys.sh adopt`, set the key, `airgap:validate`,
+  `airgap:deploy`. Qdrant restarts once with the same keys. Without `adopt` both refuse before any change, because
+  Helm would delete the Secret.
+- With the key unset nothing changes: the same chart values and the same render.
+- With the key set or not, `airgap:smoke` (and so `airgap:pipeline` and `airgap:prove`) now asks every Qdrant pod
+  for its collections without a key. It fails with `E_QDRANT_OPEN` when a pod answers anything but 401, or no pod
+  answers, and prints one new line when they refuse.
+- Going back: remove the key and deploy; the keys stay ([deploy](deploy.md#qdrant-operator-secret)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-22 A development namespace can be deployed through the platform's Argo CD, off by default
+
+- `ARGOCD_PROJECT` (rollout, unset by default; `airgap.env` or the environment, not the task command line): with the
+  platform's project name, `airgap:deploy` hands both charts to Argo CD as the Application `rosetta` in place of the
+  two Helm upgrades. The command, its checks and its waits stay the same. A first version, for a new development
+  namespace only; it needs `QDRANT_OPERATOR_SECRET_ENABLED=true`.
+- Each bundle gains `charts-image.tar` (about 0.5 MB): the charts of that commit as one OCI artifact, in the signed
+  MANIFEST (`charts_digest`, `charts_config_digest`). `airgap:load` pushes it, to the new registry repository
+  `rosetta-charts`, only while the key is set.
+- With the key unset nothing changes: the same render, the same Helm commands, the same images loaded.
+- To try it, and the way back to Helm: [deploy](deploy.md#argo-cd).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 A form check of the scripts in an answer, off by default
+
+A script the model writes can have a fault of form that a reader only finds when the job fails: a missing comma, text past
+column 71, a DO without its END. A new key lets the agent point at such faults before you run the script.
+
+- **New key:** `ANSWER_SCRIPT_CHECK_ENABLED` (`false`). With it on, the JCL, REXX, HLASM and C blocks of a coding answer are checked
+  by fixed rules, and the answer ends with a section **Form check of the scripts**: what was checked, what was not and why, and each
+  finding with its line. There is no further model call.
+- **What it does not do:** it changes no script and does not say that one is right. Nothing is compiled, run or submitted, so review
+  every script as before. A rule that cannot be sure, for example because a macro is not in the answer, is left out and named.
+- **"Fix the script"** in the next message is an ordinary question: the prompt holds the findings as a short note, and the new
+  answer is checked again. The answer to a bare "fix this" is not checked.
+- To try it: set the key to `true` in a development deployment, deploy, and ask for scripts of the kind your team writes
+  ([deploy](deploy.md#script-check)). To go back, take the key out and deploy.
+- With the key off nothing changes in prompts and answers. The `settings_digest` of the log lines has a new value, because it
+  counts every setting that shapes an answer.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 The agent can say which jobs used a data set and which data sets a job used, by name
+
+- **Off until you name a field.** Add `system=<the field that holds the SMF system identifier>` to both
+  `TOOL_RESEARCH_SPLUNK_SMF14_15` and `TOOL_RESEARCH_SPLUNK_SMF62_64` and deploy, then restart the agent once the Splunk
+  gateway is Ready. With one of the two, validate says which key lacks it. Without either, every search is as before.
+- With it, `dataset-use` takes the place of `jobs-by-dataset`, and `job-datasets` is new
+  ([rows and limits](team-tools.md#splunk-data-set-use)). Both read SMF 14, 15 and 62 and no longer type 64.
+- Optional in `TOOL_RESEARCH_SPLUNK_SMF62_64`: `opened=`, the field that says whether a VSAM open succeeded, and
+  `opened_value=`, what it holds when it did (`1` when left out). Without `opened` each VSAM row reads `vsam_open_unconfirmed`.
+- **Turning it on changes the planning prompt: run the [tool qualification](eval.md#tool-research-qualification) again
+  for each model that has `splunk_search`.** Then ask for one data set and one job whose use you know.
+- Not tested on a real Splunk.
+
+To go back, take the new names out and deploy: do it before going back to an earlier release, which refuses them.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 The feedback store can keep live and failed turns, by key
+
+Until now the store kept finished answers from the manuals only. An answer that used z/OS, Splunk or GitLab, every later
+answer in that chat, and a question that ended in an error left nothing behind.
+
+- **Off by default.** `FEEDBACK_LIVE_AND_FAILED_ENABLED` (default false, needs `FEEDBACK_ENABLED=true`). While it is off, no
+  such turn is kept.
+- With `true` the store also keeps those answers, with the list of reads (source, name, result, time, size), and failed
+  questions with their error code. **The text a source returned is never stored**, but an answer is stored with
+  what it quotes. Not kept: temporary chats, a turn the user stopped, and the part of an answer that broke off.
+- These records are kept for 90 days, or `FEEDBACK_RETENTION_DAYS` when that is shorter.
+- The notice of the next entry then says that these are kept too. Answers that used a live source show their reference and can be
+  rated.
+- **Before turning it on**, check who may open a shell in the store's pod or read its volume: they can read these answers
+  ([deploy](deploy.md#feedback-live-and-failed)).
+- An export leaves these records out and says how many. For a backup add `--with-live-and-failed`. The report shows them in a
+  section of their own.
+- To try it: set the key, deploy, ask a question that reads a source, rate the answer, then export with the flag and make the report:
+  the section "Live and failed turns" counts it.
+- To go back, take the key out and deploy; the records expire by themselves. An earlier release opens the store and treats them as
+  ordinary records, so set `FEEDBACK_RETENTION_DAYS=90` or less while on it.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 Saved answers are screened for passwords, and users are told that they are saved
+
+For every site with `FEEDBACK_ENABLED=true`, from this deploy on. There is no key for either.
+
+- **Passwords:** each question, answer, script and rating comment is screened before it is stored, and what is recognised as a
+  password is replaced by a mark. A password that nothing announces, such as one alone on a line, is not found. Only the stored
+  copy changes, so an export can show a mark where the user saw a manual's own `PASSWORD(...)` example.
+- **Records stored before are not screened.** They expire with `FEEDBACK_RETENTION_DAYS`. To be rid of them sooner, lower it:
+  the purge deletes for good, ratings included.
+- A text that cannot be screened, or that would take so long that running answers wait for it, is not stored. It is counted in
+  `rag.feedback.records` as `failed`.
+- **A notice appears in Open WebUI:** questions, answers and ratings are saved and read by the project team, for how many days,
+  whether that includes answers that used z/OS, Splunk or GitLab, and not to paste passwords. Tell your users before the
+  deploy if they do not know that text is kept. A user can dismiss it; it goes when the store is switched off
+  ([deploy](deploy.md#feedback-notice)).
+- To go back, deploy the release before: it stores text unscreened and shows no notice. Nothing else has to be undone.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 An embedding reply that does not match its request is refused
+
+- The agent and ingest now check that the embedding endpoint returned exactly one vector for each text. Before, a reply with a
+  repeated or wrong number could store a vector under another text, without an error.
+- Such a reply now fails the ingest call or the question with `EmbedReplyMismatch` in the log. We have not seen one so
+  far. If one appears, look at the embedding endpoint or the gateway in front of it.
+- Stored vectors stay valid, and no key changes.
+
+## 2026-12-23 Tool research knows the site's own library names and recovers from a wrong request
+
+Asked for a parmlib member, the planner often read the library a manual names and could not recover when that was
+refused.
+
+- **Off by default.** `TOOL_RESEARCH_GUIDANCE_ENABLED` (measured, default false). While it is off, every prompt and
+  answer is as before.
+- With `true`, the planner sees the names of your two z/OS lists that fit the question. After a request that brought
+  nothing it is told what was wrong and which of your names are close. Up to three requests that were refused before
+  anything was sent cost no read.
+- An answer whose z/OS read failed says which of your names can be asked for.
+- What may be read does not change. Only users in `ZOS_TOOL_GROUPS` get the names.
+- To try it: set the key, deploy, and ask for a member of one of your own libraries by its kind, such as "prog00 from
+  parmlib". Run the tool-research qualification with it off and on first ([deploy](deploy.md#tool-research-guidance)).
+- To go back, take the line out and deploy.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 A site map tells tool research where your libraries are
+
+- **Off without a file.** `SITE_MAP_FILE` names a `site-map*.yaml` file beside `airgap.env`; it needs
+  `TOOL_RESEARCH_GUIDANCE_ENABLED=true`. Without it every prompt and answer is as before.
+- The file holds your systems with their symbols, your kinds of library in search order and the members with daily
+  command replies. Symbols are filled in before anything is asked for. It is meant for sites where the security
+  product alone decides, and it permits nothing.
+- With it, "prog00 from parmlib" is read from your first parmlib. A library name a model took from a manual is
+  replaced by yours, and the answer says so. A full name the user wrote is what is read. After a miss the model is
+  given your next library.
+- The answer says of which system the names are: the one in the question, the last one the user named in the chat, or
+  your default. A stored command reply comes with its age.
+- Answers that write JCL or advice in tool research are given your library names, as your convention.
+- To try it: copy `docs/site-map.example.yaml`, fill it in, run `airgap:validate`, deploy, and run the check command
+  ([deploy](deploy.md#site-map)). [Score the first read](eval.md#site-map-first-read) with it on and off.
+- To go back, take `SITE_MAP_FILE` out and deploy.
+- For the GitLab fork: `src/rosetta/site_map.py` runs on the bastion, so it is on the protected list
+  (`python3 -I scripts/gap_codeowners.py refresh` after the import).
+
+## 2026-12-23 Answers while the embedding endpoint is away
+
+A question needs the embedding endpoint for the search by meaning. While that endpoint was unavailable, every question failed
+and the agent's pod went out of service.
+
+- **Off by default.** `WORD_SEARCH_FALLBACK_ENABLED` (measured, default false). While it is off, nothing changes.
+- With `true`, such a question is answered from the word search alone. The answer opens with "At least one search for
+  this answer could use only the words of the question, so relevant passages may be missing.", every response carries `word_search_only: true`, and an
+  answer without excerpts does not say that the manuals lack the subject. The pod stays ready, with `embed: false` in
+  `/healthz`. The full search returns by itself, at most 40 s after the endpoint does.
+- An unknown host name, a refused certificate, a wrong key, a wrong vector dimension, too long a question and a Qdrant
+  failure are reported as before.
+- **A wrong port, or `http://` to a TLS port, looks like an endpoint that is away:** the new pod becomes ready and gives limited
+  answers. `airgap:deploy` accepts that; `airgap:smoke` refuses it, because it now also fails when `/healthz` shows
+  `embed: false`. With the key on, run it after each deploy
+  ([which wrong settings are told apart](retrieval.md#word-search-fallback)).
+- **What it costs:** with the key on, a question waits about 10 s for its vector while the endpoint is away, at worst about 31 s
+  (38 s with `HTTP_CONNECT_RETRIES=5`), not 60 s for each attempt. An endpoint that needs more than 10 s to begin its reply
+  gives a word search.
+- To see it: such requests have the outcome `word_search_only` on the panel "Turns that did not end well, by reason".
+- To try it: set the key to `true` and deploy. In a development namespace, make the embedding endpoint unreachable, ask a
+  question and look for the opening line; restore the endpoint, ask again after 40 s, and the line is gone.
+- To go back, take the key out and deploy.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 More of the text around a hit, chosen by the question
+
+The passage a search finds often stands beside the one that completes it: the steps after the overview, the note
+after the table.
+
+- **Off by default.** `ANSWER_NEAR_TOKENS` (measured, 0 to 32000, default 0; `evidence.near_tokens` for one model of a
+  models file). While it is 0, nothing changes.
+- Above 0, of the passages at most 8 places from a hit in the same manual, those closest in meaning to the question are
+  added to the prompt, best first, until that many tokens are used. The hits and their neighbours stay, and each added
+  passage has its own citation. No model call and no new embedding.
+- It cannot be on together with `ANSWER_WINDOW_ENABLED`: validate, deploy and the agent refuse the pair.
+- It needs a generation that stores the reading position; on an older one it adds nothing and says so once in the log.
+  While the embedding endpoint is away it adds nothing.
+- To see it: `near_added` in the response, and `near_passages` with its passages and tokens in the turn record.
+- To try it: set `ANSWER_NEAR_TOKENS=6000`, validate and deploy, and ask a question whose answer goes on past the passage
+  found. To compare it with a higher hit limit and the window on generated questions, name all three in
+  `SITE_EVAL_ARMS` ([deploy](deploy.md#near-passages)).
+- To go back, take the key out and deploy.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 One general Splunk search, over the sources your site opens
+
+The Splunk templates answer only what somebody foresaw. With this tool the model can ask Splunk other questions: the largest groups, a
+count over time, first and last seen, two periods compared, what happened round one moment.
+
+- **Off by default, and it sees nothing until you write a list.** It needs a **catalogue** (`backend.catalogue` in
+  `SPLUNK_GATEWAY_CONFIG_FILE`): the sources, their fields and what they mean. Every field is hidden until the file opens it. No new key.
+- The model never writes search text. The gateway composes each search from checked parts, and refuses one that would read
+  more than 2,000,000 events (`max_events` in the file), with what may pass. Where only a filter makes a search small enough, it asks the index for
+  the number first.
+- An answer says which time range was searched, how many events a filter could not test, and for no rows whether the systems
+  asked for had any event at all. A comparison leaves out a system that sent nothing in one of its periods, and names it.
+- When such a search is used, the answer model reads one rule for all Splunk results: no rows means only that the search found nothing, and it
+  says so when nothing can be concluded. With template searches only, its prompt is as before.
+- Numbers are compared as numbers: 12 finds `0012`. State a field's width with `digits` so that the index can answer.
+- **To try it:** in the gateway pod run `python -m rosetta.gateways.splunk --draft-catalogue` for the one source you ask about most, read and
+  correct the proposal, run `--check-catalogue FILE --run`, and deploy. Qualify with
+  `--tools splunk_search,splunk_explore`, then add `splunk_explore` to `TOOL_RESEARCH_TOOLS` (beside `splunk_search`), validate and deploy. Ask 20
+  past questions whose answers you know. Every step, and when to switch it off again: [team tools](team-tools.md#splunk-explore).
+- A wrong catalogue stops the Splunk gateway, templates included, so validate and deploy refuse it with the gateway's own check.
+- Where a planning step's prompt does not hold the tool's lines, that step shows field names only, or does not offer the tool; planning goes on. One log line a
+  turn, `tool_research_splunk_explore_does_not_fit`, says so.
+- To go back, take `splunk_explore` off `TOOL_RESEARCH_TOOLS` and deploy.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 A chat keeps its earlier scripts whole, and "fix it" is a request about the code
+
+**A default changes: `CHAT_MAX_PRIOR_TURN_CHARS` is 60000, not 4000.** It is how much of each earlier chat message the
+model is sent. At 4,000 characters a longer script reached the next question without its end, so the model could not correct it
+and often returned it unchanged.
+
+- **To keep the old behaviour** set `CHAT_MAX_PRIOR_TURN_CHARS=4000` in `airgap.env` (or `history.turn_chars: 4000` for one
+  model in `models.yaml`) and deploy. A site that sets the key already keeps its value. With `CHAT_COMPACT_AT_TOKENS` set the key
+  has no effect, as before.
+- No question is refused and no earlier message is left out because of it: when the window has no room, the longest messages are
+  cut first, around their code and with a mark, and never below the 4,000 characters sent before
+  ([the rule](agent.md#earlier-messages)). The request-size limit of 131,072 characters stays.
+- Long chats send longer prompts, so the first word can come later. On a window of 32k or 64k some questions need a few more
+  prompt counts. Search and tool planning are the same.
+
+Two more changes need no key:
+
+- After an answer or a message with a script or program, "fix it", "line 120 gives ASMA044E", "still the same error" or "add error
+  handling" now gets the coding instructions and the reasoning effort for code, as "fix the script" did
+  ([code follow-ups](agent.md#code-follow-ups)). A question about something else does not, and an operator command or a single
+  statement in an answer is no program. Hebrew messages are read this way only
+  with `QUERY_HEBREW_MARKERS_ENABLED=true`. `ANSWER_CODING_MODE_ENABLED=false` turns it off with the rest of coding mode.
+- When such a request is answered with exactly the code of the previous answer, the reader is told "The code below is the same as
+  in the previous answer." In Open WebUI it opens the status above the answer when the answer has ended; a buffered
+  `/v1/chat` response has it as its first line; both carry `same_code: true` ([rule](agent.md#same-code)).
+- To see it: paste a script of more than 4,000 characters, ask for a change near its end, then write "fix it".
+
+## 2026-12-23 A new ingest no longer deletes one that is still running
+
+`airgap:ingest` deleted `job/ingest` before it created its own, also when that Job was still working. A launcher
+that had stopped waiting reported a failure, and running the command again then cost the hours already spent.
+
+- **A Job that has not finished refuses the new run** before any change. The refusal names when the Job started, its last
+  log line, how to watch it, and the one command that replaces it:
+  `sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`. A Job that cannot be read refuses too. A Job that is
+  Complete or Failed is replaced as before. `airgap:pipeline` gets the same refusal from its ingest stage.
+- **The end of the wait is no longer reported as a failed Job.** The launcher says that it stopped waiting, that the Job
+  may still run until its own deadline, and what to do. It exits 124; a Job that failed still gives 1. `airgap:pipeline`
+  ends with the same code; through the task runner, `run-task.sh --exit-code` shows it. A Job that completes at that
+  moment counts as completed.
+- **Without `INGEST_TIMEOUT` the launcher now waits as long as the Job itself may run** (24 hours), not one hour. A value that
+  is set is still obeyed, with one line saying that the Job may run on afterwards. **Take the line `INGEST_TIMEOUT=3600` out of
+  your `airgap.env`:** the example file shipped it as an active setting, so a file copied from it still ends the wait after
+  one hour. The example no longer sets it. Run a long ingest in a session that survives a disconnect.
+- A value that is not a whole number of seconds is now refused before anything changes.
+- **Until this release is installed,** check `oc -n "$NAMESPACE" get job ingest` before you start an ingest again: the
+  releases before it delete the running Job without a word.
+- A script of your own that starts an ingest over a running one on purpose now needs the command above
+  ([replacement](deploy.md#ingest-job-replacement)).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 Ingest says which files it left out
+
+Ingest reads `.pdf`, `.md` and, when switched on, `.txt`. Files of any other type were left out without a word.
+
+- One line now counts them by type and names up to five: `"action": "files_left_out"`. A dry run prints it too.
+- To see it after an ingest: `oc -n "$NAMESPACE" logs job/ingest | grep files_left_out`. No line means that none was left out.
+  Word documents and other types become readable through the converters
+  ([adding documents](install_and_ops.md#adding-documents)).
+- The exit code, what is stored and the extraction rules are unchanged: no rebuild.
+
+## 2026-12-23 A lost connection no longer costs the question
+
+- When an agent pod ended before the first word of an answer, the user got "The documentation service could not be
+  reached". Now the question is asked once more by itself, under the status "The connection was lost. Asking once more."
+  It is not asked again after an error of the agent, after answer text, in the second half of the turn's time, or when a
+  z/OS read had begun ([rules](agent.md#asking-once-more)).
+- The Open WebUI pod now lets a running answer end before it stops. A restart or deploy can therefore take up to the longest
+  turn longer (300 s as shipped), and Open WebUI cannot be opened in that time
+  ([deploy](deploy.md#openwebui-shutdown)). The deploy that brings this in still cuts running answers.
+- No key: both follow `requestDeadlineSeconds` and `TOOL_RESEARCH_DEADLINE_S`.
+- The deploy says when it waits: "Open WebUI: waiting for the old pod to end, at most 300 s: it may be finishing answers. Nobody
+  can log in until the new pod is ready."
+- To see it, at a quiet time, because it cuts everybody's running answers: ask "Rosetta – thorough" a question that names
+  no data set and, before the first word of the answer, run
+  `oc -n "$NAMESPACE" delete pod -l app=rag-agent --grace-period=1`. The status "The connection was lost. Asking once more."
+  appears. All agent pods are gone then, so the second call usually ends with "The documentation service could not be
+  reached". With one pod deleted instead of all, the answer follows when that pod was the one answering, one time in three.
+  Without `--grace-period=1` a pod has time to finish and nothing is seen.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 A chat says how old its live readings are
+
+- In a chat that holds an earlier z/OS, Splunk or GitLab reading, the model is now told the time (UTC) and the age of each
+  such reading, and to state it. Before, it could give last week's member as today's.
+- The user sees one line after the answer's status, such as "This chat holds a z/OS reading made 3 days ago. It may have
+  changed." It appears from an age of one hour, and always when the age is not known
+  ([rules](agent.md#reading-age)).
+- A chat without such a reading is answered as before, byte for byte. No key.
+- With `TOOL_RESEARCH_EARLIER_READS_ENABLED` on, the planner's list of earlier reads carries the ages too: run its
+  [qualification](eval.md#tool-research-qualification) again.
+- For API clients: the final response has `earlier_readings` (counts and ages in seconds) for such a chat.
+- To see it: open a chat of yesterday that read a member and ask a follow-up question.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 Open WebUI's scheduled prompts and calendar are off
+
+- The chart sets `ENABLE_AUTOMATIONS=false` and `ENABLE_CALENDAR=false`, which Open WebUI v0.13.4 turns on by default. The
+  proxy already refused both; now the features themselves are off
+  ([why](deploy.md#openwebui-automations-off)). Users see no change, except that a Team model with Builtin Tools on
+  loses Open WebUI's calendar tools, and an admin its automation tools.
+- **Upgrade:** scheduled prompts that exist stop without a notice to their owner; nothing is deleted. Only an admin could
+  have made one, in a chat with a Team model whose Builtin Tools are on, and any user a calendar event there. A read-only
+  command shows how many there are and whose; a second one keeps the feature at a site that wants it, after each deploy
+  ([both](deploy.md#openwebui-automations-off)).
+- Fixed values, no key.
+
+## 2026-12-23 Live reads say what they left out, and jobs numbered above 99999 are found
+
+Some z/OS and Splunk results looked complete although a part was missing. No key is added.
+
+- **Job numbers.** z/OS writes a job's id as `JOB` and five digits or as `J` and seven: from 100000 on, and on some
+  systems for every job. Rosetta read only the first form, so such a job was "No matching jobs." and its id was refused.
+  Both forms are now found, accepted in a question and used for the log, and `JOB12345` finds a job listed as `J0012345`.
+- **Job lists.** A list opens with a counted line when the z/OS server stopped it at its own limit, when lines could not be
+  read as jobs, and when started tasks, TSO sessions or job groups were left out. The answer's list of reads then says that
+  only a part was used.
+- **Completion.** Text that is not a known code, such as `RC unknown`, is shown as z/OS lists it. It was dropped before,
+  and `CC 0012` was shown as `RC=CC`.
+- **Empty searches for job steps.** The check that the SMF feed is alive now uses all the time that is left (it stopped after
+  10 s). When it cannot be made, the result and the answer's list of searches say so.
+- **Longer z/OS reads.** `ZOWE_MCP_TIMEOUT_S` above 15 now also lengthens the waits inside the read: at 60 s a job log is read
+  for up to 32 s instead of 8 s. At the default nothing changes. A z/OS server that stops answering then also holds its
+  session longer ([deploy](deploy.md#zos-call-deadline)).
+- **A finished z/OS read is no longer lost at the end of its session.** When the z/OS server did not answer `QUIT`, the last
+  command, a complete read was replaced by "timed out" after the whole wait, at the default too. It is now answered
+  within about a second, and the bridge's log has the line `mcp bridge: FTP session closed without an answer to QUIT`.
+  The same holds for a job list, data set, file or member list cut at its size limit when the server does not answer
+  `ABOR`: the cut result is returned, marked as cut as before, and the line ends in `ABOR`.
+- **Site map.** When a question names more systems, or fits more kinds of library, than are shown, the text says how many.
+- The site probe's `zos.jes_spool_mapping` line names the form of the job id and of the completion on your system.
+- To see it: run the site probe with `--job-id`, then ask for the status of a job with a number above 99999.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 Answers survive a deploy, passages survive a failed model, and two wrong settings are refused
+
+- **A deploy lets running answers finish.** A stopped agent pod may now take the longest turn plus 30 s (300 s as shipped)
+  and refuses nothing in its first 5 s. **A deploy may therefore wait:** it ends when the old pods are gone, and says so.
+  In a full namespace quota each new pod starts after an old one, and the deploy goes on waiting while that
+  moves ([deploy](deploy.md#agent-shutdown)). The first deploy of this release still cuts answers after 30 s, because the
+  old pods keep their old limit.
+- **A slow endpoint no longer takes the agent out of service.** The readiness probe waits 12 s instead of 1 s, and
+  `/healthz` answers within 11 s (`503 health_timeout`). An endpoint that is away still makes the pods unready (an
+  embedding endpoint does not with `WORD_SEARCH_FALLBACK_ENABLED` on), and never restarts them
+  ([readiness time](agent.md#readiness-time)).
+- **When the model fails, the passages stay.** Under the unchanged error text the chat now shows "No answer was completed.
+  These passages were found for your question:", the citations and the passages as sources. Live readings are not in it.
+  An API client finds them as `supplied_evidence` in the same error frame
+  ([passages of a failed answer](agent.md#passages-of-a-failed-answer)).
+- **A window that its reserves fill is refused** by `airgap:validate`, the deploy and the agent's start, for every model
+  that is served, with the numbers. No setting that answers questions today is refused; a tight one gets a notice, and a
+  disabled model without room a warning ([window](deploy.md#window-reserves)).
+- **A misspelt key in `airgap.env` stops every command that changes or proves something** (validate, load, deploy, ingest,
+  generations, prove, smoke and the rest) with `E_UNKNOWN_KEY`, its name and the nearest known keys. Run `airgap:validate` before the upgrade: a line that has been misspelt for long shows up now.
+  It stops only for a name that is close to a key and that nothing can use. Any other unknown name is a notice, and
+  variables that skopeo, helm and similar tools read are not mentioned ([rules](deploy.md#unknown-keys)).
+- No key is added, and nothing is ingested again. To go back, deploy the release before from its own workspace: everything
+  above goes with it, and nothing stored has to be undone. That release does not wait for these pods, which may finish
+  answers for 5 minutes more: if its rollout, smoke test or `airgap:prove` fails in that time, run it again.
+
+
+## 2026-12-23 One request reads a job together with the members it uses
+
+- **Off by default.** `TOOL_RESEARCH_FOLLOW_ENABLED` (measured, default false). While it is off, nothing changes. It needs
+  tool research with `dataset_read` listed.
+- With `true`, a question about a job no longer takes one planning step for each member. The agent's code follows the names in
+  the JCL: procedures, INCLUDE and control members; also the members a LOADxx or IEASYSxx names, and REXX calls.
+- The answer shows one line, such as "Read PAYD010 and 8 members it uses, all in full. 1 not found: PROD.INCLUDE(PAYOLD).", and under it a list
+  that opens: each name, whether the model got it in full, in part or not at all, why not, and the member and line where it stands.
+- A name with a symbol that has no known value, or in a library that is not known, is listed and never guessed.
+- **What it costs z/OS:** at most 12 reads for each such call, one after another, once a question. With them counted, one question never
+  makes more than 20 z/OS reads and 30 live reads in all. Every read is checked and logged like any other. Set `ZOS_FTP_MAX_SESSIONS` with it, for example to 2.
+- Where the security product decides what may be read, list `member_list` too: a job whose procedures stand in a later library is then
+  followed, and of the members that are only missing at most one counts against the person.
+- To try it: set the key to `true`, deploy, and ask which control members a job uses
+  ([deploy](deploy.md#tool-research-follow)). It works better with a site map.
+
+## 2026-12-23 A chat's summary keeps what was found in live reads
+
+Only with `CHAT_COMPACT_AT_TOKENS` (or a model's `compact_at`) set. Unset, nothing changes.
+
+- **Findings stay.** An answer that used a live read of z/OS, Splunk or GitLab was in the summary by the name of the read
+  only. Now what it concluded is in the summary too, each line with the source and time of the read. Copied text stays
+  out: a code block, or three or more copied lines (JCL, a log, JSON, a script), is replaced by a count of lines; short
+  quotations and the answer's own lists and small tables stay.
+- That rule looks at the shape of lines. Text of a read that an answer repeats in sentences or as its own list goes into the summary.
+- When it is not certain which read a finding came from, it says so: "a live read, which one and when is not known". An
+  earlier finding that the model puts in other words loses its source and time in this way.
+- A conclusion that a later message corrected is not kept as a finding; the summary keeps the correction.
+- Follow-up answers are told that a finding is what was read then, not the present state and no evidence.
+- **The summary comes later in chats with live reads.** Their text no longer counts toward the threshold, because the next
+  question does not send it again. A chat about the manuals alone is summarised when it was before. When older messages
+  do not fit beside the reads, that answer is written without them, the reader is told so as before, and a summary follows at once.
+- **Turns with tools that all end late.** A tool-research turn started no summary with less than 30 s of its deadline left, so
+  a chat of such turns could lose more and more of its older messages. A turn that had to leave messages out is now followed
+  by the summary whatever time is left, for up to one more `REQUEST_DEADLINE_S`, as other questions are. The answer is
+  complete before that. The turn holds its request slot until the summary ends.
+- No configured value becomes invalid: `airgap:validate` refuses and accepts the same thresholds.
+- Summaries already stored in chats stay valid. The next summary of such a chat keeps findings from then on.
+- To try it: set a low threshold (32000) in a development deployment, ask several questions that read a member, wait for the
+  line about the summary, open it and look for "Findings". Then ask what was found earlier.
+- How well a model writes and uses findings is not measured.
+- To go back, take the key out and deploy.
+
+## 2026-12-23 More Splunk templates for the agent
+
+- **The number of templates marked `offer_to_agent` is the site's.** It stays 12 until you raise `splunk.max_templates`
+  in the limits file (1 to 200; `TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES` in the gateway and agent pods). Above it the gateway
+  does not start, as before, and validate now says so before a deploy.
+- With 12 or fewer that fit the model's window nothing changes in a prompt. With more, each planning step shows the twelve best matching templates whole and
+  every other by its name and the first sentence of its description. The model may call any of them; a call without the right
+  parameters brings the whole line back and makes no search ([how it works](team-tools.md#splunk-agent-templates)).
+- An `enum` of a marked template may hold 64 values (was 16), and a gateway file 256 templates (was 64).
+- **After adding templates, run the tool qualification again for each model.** It plays the repository's templates, not yours, so also ask
+  one question for each new template and read which one the answer names.
+- **validate and deploy now run the gateway's own check of `SPLUNK_GATEWAY_CONFIG_FILE`.** A file that would stop the gateway stops the deploy,
+  with the template's name and the failed check. A file that passed validate before and is refused now would not have started the gateway.
+  The Splunk server and the macros' definitions are still checked only when the gateway starts.
+- validate and `--check-templates` say how many templates are marked. validate also gives the least and the most tokens they can take of the
+  smallest model window, refuses what cannot fit, warns about what may not, and refuses a gateway file above 1,000,000 bytes.
+- When a planning step's prompt does not hold the templates, that step shows fewer whole lines (12 down to 4), then the others by name
+  only, and only then leaves out the last of the file, at the end all of them. Their length no longer stops planning; on a small window with a slow token counter it can still end earlier. One
+  log line a turn, `tool_research_splunk_templates_do_not_fit`, gives the numbers of the shortest list.
+- The agent's start-up line `tool_research_splunk_site_templates` now names the templates it leaves out and the check each failed. With
+  more than 12 templates it also warns when it asks for fewer rows than `max_rows` allows.
+- To try it: raise the number, mark a thirteenth template, run validate, deploy, restart the agent once the gateway is Ready, and ask a
+  question that only the new template answers.
+- To go back, unmark templates until 12 are left, cut enums to 16 values and the file to 64 templates, then take the number out.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 Tool research sees the lines that matter and keeps notes
+
+In tool research the model that plans the next read saw the first 4,000 characters of each read and nothing of its own
+earlier conclusions. The first long read of a turn could take the answer's room from the others.
+
+- **Off by default.** `TOOL_RESEARCH_NOTES_ENABLED` (measured, default false). While it is off, nothing changes.
+- With `true`, it sees the start of a long read and the lines that match the question, with their numbers and
+  how many are missing. It may keep short notes on lines it was shown and sees them in later steps. After a further
+  search it sees the new excerpts first.
+- The answer gives every read a fair share of the room when not all fit whole, and keeps the lines that match.
+- No read is added and no limit moves. The notes are not shown to the reader or the answer model, and are not logged or stored.
+- To try it: run the [qualification](eval.md#tool-research-qualification) with the key off and on, then ask about a member
+  whose deciding line stands near its end ([deploy](deploy.md#tool-research-notes)).
+- To go back, take the key out and deploy.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 The GitLab pipeline starts on OpenShift, and says what is missing
+
+Three faults of ours stopped the pipeline in the gap: Qdrant could not write its data as OpenShift's random user, the file
+named the service images by a digest that the bundle never brings, and the runner examples had no place for two files that
+the jobs need. Start with [the guide](runbooks/gitlab-pipeline.md): what you see, the cause, the fix.
+
+- **Two new first jobs.** `setup` checks variables, runner files, kit image, code owners and tag protection, and names every
+  fault at once with its fix. `setup-services` starts Qdrant and OpenObserve and asks them. If one fails, nothing else runs.
+- **Qdrant writes below `/tmp`** in every job. No setting is needed.
+- **Service images** are named by the digests that `airgap:load` pushes. After the load, run
+  `sh scripts/airgap/ci_service_images.sh <CI_APPROVED_REGISTRY>` on the bastion: it copies them to the CI path when that is
+  another one, and prints whether `CI_QDRANT_IMAGE` and `CI_OPENOBSERVE_IMAGE` must be set.
+- **Runner examples** mount one read-only volume, `mfr-runner-inputs`, and wait 900 seconds for a pod. The isolation proof
+  accepts exactly this volume.
+- `CI_TASK_ARCHIVE` and `CI_BM25_CACHE_DIR` are now needed by every pipeline, because `setup` checks both.
+- The refusals of an unprotected tag and of `CI_HELM_ARCHIVE` moved from `hygiene` to `setup`.
+
+**If you repaired the pipeline by hand, undo this after the import:**
+
+- Your edits in `.gitlab-ci.yml`: take the release's file whole. If an edit is listed in `gap/patches.md`, retire it there.
+- Your own Qdrant or OpenObserve digests: set the two variables above instead, only if the command prints them.
+- A copy of the images under the `images.txt` digest: no longer used.
+- `QDRANT__STORAGE__...` project variables: delete them, they never reached Qdrant. The same names in the runner's
+  `environment`: take the line out.
+- Your own volume or ConfigMap for the Task archive and the BM25 files: it may stay when it is read-only and the two variables
+  point into it, but the isolation proof accepts only `mfr-runner-inputs`.
+- Keep the pull Secret in the runner's namespace, the runner tags and your resource limits.
+
+Then run `python3 -I scripts/gap_codeowners.py refresh` and commit: `scripts/gitlab_setup.sh` is now a protected file.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 limits.yaml for limits without a key
+
+Some limits were constants of the release, so a site that reached one had to wait for the next release.
+
+- **Off until you write it.** One optional file, `limits.yaml` beside `airgap.env`, named by the new key `LIMITS_FILE`.
+  Without it, and for every limit it leaves out, nothing changes.
+- Copy `limits.yaml.example`, take the comment sign away from what you change, set `LIMITS_FILE=limits.yaml`, run
+  `airgap:validate` and `airgap:deploy`. [The table](deploy.md#limits-file) says for each limit what it is, its default
+  and range, what a user notices when it is reached, and which pods restart.
+- A wrong name, type or value, and a contradiction with another setting, are refused before anything is deployed, with
+  the line.
+- With the key set, the host's Python needs PyYAML.
+- To go back, take the limit out of the file, or remove the key and move the file away, and deploy. The one exception is
+  `openobserve.storage_size`: a volume that has grown never shrinks, so keep that line.
+- Longer lists of names and pages in the summary of a long chat (`chat.kept_names_chars`, `chat.kept_citations`) take only
+  room that is free in the prompt; `airgap:validate` says when CHAT_COMPACT_AT_TOKENS leaves too little.
+- `chat.message_max_chars` also sets the largest request that the proxy in front of Open WebUI takes, and
+  `deploy.rollout_wait_s` also how long Kubernetes lets a workload stand still before it calls it failed.
+- What it holds: how much of a live read, a manual excerpt, a chat message or a long chat the model sees; rows, bytes and
+  templates of Splunk; bytes of GitLab files, z/OS members and job logs; how long an ingest, its Job and the deploy
+  commands wait; the size and memory of OpenObserve; the part of requests that is traced. The two counts of refused z/OS
+  names can only be lowered.
+- For the GitLab fork: `scripts/airgap/limits_file.py` and `src/rosetta/limits.py` run on the bastion, so they are on the
+  protected list (`python3 -I scripts/gap_codeowners.py refresh` after the import). A `limits.yaml` is ignored by git.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-23 More live reads in one answer
+
+- The highest values of four keys go up and no default changes: `TOOL_RESEARCH_MAX_STEPS` to 30, `TOOL_RESEARCH_MAX_ZOS_CALLS`
+  to 20, `TOOL_RESEARCH_MAX_SPLUNK_CALLS` to 8, `TOOL_RESEARCH_MAX_GITLAB_CALLS` to 12.
+- New key `TOOL_RESEARCH_MAX_SOURCE_CALLS` (1 to 30, default 12): the reads of z/OS, Splunk and GitLab together, a fixed 12 so
+  far. For long investigations raise it together with the source's own key, the steps and
+  `TOOL_RESEARCH_STAGE_BUDGET_S`; `airgap:validate` says which of them still holds an answer back.
+- `INGEST_SWAP_INDEX_WAIT_S` now takes up to 172800 seconds. It must stay below the deadline of the ingest Job, 86400 seconds
+  unless `ingest.job_deadline_s` of `limits.yaml` says more.
+
+## 2026-12-24 An investigation of one problem, with its reads and causes shown
+
+Tool research answers one question from a few reads. It does not keep several possible causes side by side or say what would rule one out.
+
+- **Off by default.** `INVESTIGATION_READS` (measured, default 0). At 0 nothing changes. It needs a z/OS, Splunk or GitLab tool of tool research.
+- Above 0, a message at the answer level High that starts with the word investigate starts a round. The answer shows a log while it works: the
+  possible causes, each read, and the lines noted for or against a cause. Then comes a report: the cause with "Best supported by the checks",
+  "Likely" or "Not found", each statement with the line it stands on, the other causes, and what was not checked.
+- At Low and Medium such a message is answered as an ordinary question. A user who could start an investigation at High is told so in the status above the answer:
+  "This was answered as an ordinary question: an investigation needs Rosetta – High."
+- `more` or `continue` goes on from there, alone or with a colon and your own words (`more: look at the volume`). Any other message is an ordinary question.
+- Code copies every line and decides the word, from lines read in that round. It cannot tell a wrong cause whose lines fit, so read them before a change.
+- If a round comes to no report, the ordinary answer follows from the same reads.
+- No permission widens: every read is checked, limited and logged as before.
+- To try it: set 10 and a longer `TOOL_RESEARCH_DEADLINE_S`, deploy, and ask about a past problem whose cause is known
+  ([deploy](deploy.md#investigation)). To go back, take the key out and deploy.
+
+## 2026-12-23 The settings file is read as data
+
+Until now the scripts ran `airgap.env` as shell text. They now read it, and run nothing in it.
+
+- **A file of plain `KEY=value` lines works as before**, with the same quotes, comments, `export` and Windows line ends, and
+  what the shell sets still wins. Every example file of a former release reads the same, but the first, which used `${REGISTRY_INTERNAL}`.
+- **A line that is something else stops every stage before anything runs**: `$NAME`, `$(command)`, `;`, `~/`, `readonly`, a
+  backslash outside single quotes, a second command. The message names all such lines at once, with what to change, and no
+  value ([forms and changes](deploy.md#settings-file)). Run `airgap:validate` before the upgrade.
+- **Settings can live in git**, one folder for each namespace, with the release they belong to in a file `release`. A command from
+  another release's workspace then stops with `E_SETTINGS_RELEASE` ([settings in git](deploy.md#settings-folder)). In a file that git
+  tracks, `KC`, `SKOPEO_ARGS`, the two trust keys and `AIRGAP_BUNDLE_DIR` are refused: export them in the shell. An `airgap.env` that is
+  not in git keeps them, with a notice from `airgap:validate`.
+- A role list or z/OS name list in several quoted pieces (`'A','B'`) is now accepted: its value is exact.
+- No key is added. To go back, use the older release's workspace; it reads the same file.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 One command for a change, one change at a time, and a check for drift
+
+- **`sh scripts/airgap/apply.sh`** checks the settings, shows what a deploy would change, asks, deploys, proves and records the result.
+  `--show` only looks. Settings come from the file: a key that the shell exports is refused by name (`E_SETTINGS_SHELL`). The commands you use now, and their order, stay as they are ([one command](deploy.md#one-command)).
+- **deploy, ingest, the pipeline and `retire_legacy.sh --rollback` exclude each other now.** The second one stops with
+  `E_CHANGE_RUNNING` or `E_INGEST_RUNNING` before any change. **The login needs get, create and delete on ConfigMaps** of the
+  namespace. A command that was killed outright leaves its lock; the message has the line that removes it
+  ([one change at a time](deploy.md#change-lock)).
+- **Two more stops before a deploy:** another `EMBED_MODEL`, `EMBED_MODEL_REVISION` or `DENSE_DIM` than the live index was built with
+  (`E_EMBEDDING_CHANGED`; the pipeline builds the new index first), and a Helm record that a killed deploy left "pending"
+  (`E_HELM_PENDING`, with the remedy).
+- **`sh scripts/airgap/drift.sh`** compares the cluster with the last deploy and with the settings, and changes nothing. Exit 0 is the same, 1 is
+  different, 2 is not compared. It may run every night ([drift](deploy.md#drift-check)).
+- **`auto_deploy.sh` is off** and nothing starts it. A site can let it deploy merged settings to one development namespace
+  ([automatic deploy](deploy.md#automatic-deploy)); ADR-0009 is amended for it.
+- To try it: run `apply.sh --show` after an ordinary deploy. It must say "no change" for both parts.
+- No key is added. To go back, use the older release's workspace. It does not know the lock, so let no newer command run beside it.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 The model picker holds Low, Medium and High
+
+- Open WebUI lists three Rosetta models and no other, whatever is switched on: "Rosetta – Low" (the former "Rosetta – quick"),
+  "Rosetta – Medium" (the former "Rosetta") and "Rosetta – High" (the former "Rosetta – thorough"). The ids behind them are the
+  same, so grants and chats stay. The entries for research, tool research and State of play, and those of further models, are gone.
+- **After the deploy, once: an admin renames the three models by hand.** Until then users see the three levels under their earlier names,
+  and they work. Signed in to Open WebUI: your picture at the bottom left, **Settings**, under **Admin** and **AI** click **Models**. For
+  each of the three click the pencil, change the name, click the line **Description** and type the description, check the
+  group under **Access**, click **Save & Update**. The names, the descriptions and every click are in [the steps](deploy.md#owui-model-rows). The deploy prints a line that
+  points there. A new site has nothing to rename.
+- The rows of the entries that are gone are in nobody's picker. An admin can delete them (in the same list: **Available**, **Unavailable**, the
+  three dots, **Delete**) or leave them.
+- A user who was granted only an entry that is gone needs a grant on the three, or sees no Rosetta model. Tell users to load an
+  open browser tab again. A chat of an entry that is gone goes on at the user's default model.
+- **A grant no longer limits tools or models.** Until now only users with a grant on the tool-research entry, or on the entry of a further model, could use the
+  tools or that model. Now everyone with a grant on a level can: the groups in `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` and
+  `GITLAB_TOOL_GROUPS` decide who may use a tool, and the model keys of the department or the user decide about a model that the site put on a level. Check these before the deploy if a grant was
+  your limit.
+- Live tools need no entry: at every level the agent offers the sources that the user's groups permit (`ZOS_TOOL_GROUPS`,
+  `SPLUNK_TOOL_GROUPS`, `GITLAB_TOOL_GROUPS`) and answers everybody else from the manuals. The rules are in
+  [ADR-0017](adr/0017-tool-directed-research.md).
+- A data set that a question names is read as before at every level, also when `dataset_read` is not in `TOOL_RESEARCH_TOOLS`. While tool
+  research is on, that read is admitted by the mode's secret: revoking `ZOS_READ_PIPE_SECRET` alone does not stop it
+  ([what does](deploy.md#owui-tool-research)).
+- With `RESEARCH_MODE_ENABLED=true`, High makes the follow-up searches of the former research entry.
+- State of play, where it is switched on, is asked for with a message that says only `State of play`.
+- The models file takes an optional `levels` block: model, effort and planning steps of each level
+  ([deploy](deploy.md#answer-levels)). Without it nothing has to be changed. With several models served, `airgap:validate` names each
+  model that no level uses.
+- An answer that could have used a live tool and read nothing is now kept in the feedback store and can be rated.
+- The Open WebUI pod no longer has `RAG_RESEARCH_MODE` and `RAG_MODELS`; `RAG_LEVELS` is new and set by the chart.
+- To go back, deploy the earlier release. An entry whose row was deleted needs its grants again, and the names of the three are
+  changed back by hand.
+- For the GitLab fork: `src/rosetta/levels.py` runs on the bastion, so it is on the protected list
+  (`python3 -I scripts/gap_codeowners.py refresh` after the import).
+
+## 2026-12-23 OpenObserve 1.2.0, and what going back needs
+
+- The bundled OpenObserve moves from v1.1.2 to v1.2.0, for upstream security fixes. Traces, metrics and the dashboard stay:
+  the first start upgrades the volume `openobserve-data` by itself. You do nothing, and there is no key.
+- **That upgrade of the volume cannot be undone:** v1.1.2 does not start on it. To keep the traces and metrics when
+  you go back, [copy the volume](deploy.md#openobserve-copy) before this upgrade. If v1.2.0 does not start, see
+  [what to do](deploy.md#openobserve-does-not-start).
+- **Check the namespace quota before the deploy: OpenObserve's memory limit rises from 1Gi to 2Gi**, because v1.2.0 needs up to about
+  twice the memory. The namespace needs 1Gi more free in `limits.memory`; requests and CPU stay. The rollout needs no more than that: the
+  old pod stops before the new one starts (`Recreate`). If the quota is short, the old pod is gone, the new one is refused, and the deploy
+  stops at OpenObserve; the agent keeps answering.
+- To go back, follow [going back](install_and_ops.md#going-back), and before you deploy the release before, give OpenObserve
+  a volume that release can read ([steps](deploy.md#openobserve-going-back)). Otherwise that deploy fails at
+  OpenObserve, after the agent.
+
+Nothing is removed from the extension surface.

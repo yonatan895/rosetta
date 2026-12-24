@@ -30,7 +30,7 @@ from tests.helpers_airgap import (
 from tests.helpers_task_artifact import copy_task_tools, task_manifest, task_members
 
 SCRIPT = "scripts/gap/import_release.sh"
-SHIPPED = (SCRIPT, "scripts/airgap/common.sh", "scripts/airgap/release_facts.py",
+SHIPPED = (SCRIPT, "scripts/airgap/common.sh", "scripts/airgap/env_file.py", "scripts/airgap/release_facts.py",
            "scripts/airgap/collection-policy.env")
 TOOLS = ("git", "openssl", "sha256sum", "tar", "awk", "sed", "sh")
 PATH = os.pathsep.join(dict.fromkeys([*(str(Path(shutil.which(t) or "/usr/bin/x").parent) for t in TOOLS),
@@ -307,7 +307,7 @@ def test_clean_import_without_gap_patches(world):
     assert world.refs(world.bare) == bare  # The script never pushes.
 
 
-SERVICES_LINE = ("Job services: .gitlab-ci.yml has a services line the last import's did not; "
+SERVICES_LINE = ("Job services: .gitlab-ci.yml names a job service image the last import's did not; "
                  'do the "Job services" follow-up (ADR-0009 §4, step 1) before the push')
 NEXT_LINE = "Next: finish the follow-ups in ADR-0009 §4, then push with:"
 QDRANT_A = "${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:" + "a" * 64
@@ -358,7 +358,7 @@ def _merge_import(world: World, sha: str) -> None:
 def test_a_job_service_the_last_import_did_not_name_prints_one_follow_up_line(world):
     # ADR-0009 §4 step 1, "Job services": the operator mirrors a job service image before the
     # push. The import says so, in one fixed line that names no image, exactly when a services
-    # line of the release's .gitlab-ci.yml is not in the last import's.
+    # line of the release's .gitlab-ci.yml, or the default of its image variable, is not in the last import's.
     world.create_fork(world.r1)
     for number, (what, ci, due) in enumerate(JOB_SERVICE_RELEASES, start=2):
         sha = world.release({".gitlab-ci.yml": ci, "README.md": world.up_text("README.md") + f"release {number}\n"},

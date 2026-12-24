@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 from typing import ClassVar
 
+from tests.helpers_airgap import MODEL_CONFIG_FILES, copy_repo_files
 from tests.helpers_simulator import prepare_simulator
 
 REPO = Path(__file__).resolve().parents[1]
@@ -199,7 +200,8 @@ class TaskContractsTests(unittest.TestCase):
         """Real common.sh (precedence under test) + fixture airgap.env."""
         airgap = self.root / "scripts/airgap"
         airgap.mkdir(parents=True, exist_ok=True)
-        shutil.copy(REPO / "scripts/airgap/common.sh", airgap / "common.sh")
+        for name in ("common.sh", "env_file.py"):
+            shutil.copy(REPO / "scripts/airgap" / name, airgap / name)
         lines = [f"{k}={v}" for k, v in (file_env or {}).items()]
         (self.root / "airgap.env").write_text("\n".join(lines) + "\n" if lines else "",
                                               encoding="utf-8")
@@ -1362,8 +1364,7 @@ class TaskContractsTests(unittest.TestCase):
         from scripts.airgap.model_config import RETIRED_KEYS
 
         self.make_airgap_fixtures({})
-        for module in ("model_config.py", "tunables.py"):  # the second is the first's sibling import
-            shutil.copy(REPO / "scripts/airgap" / module, self.root / "scripts/airgap" / module)
+        copy_repo_files(self.root, *MODEL_CONFIG_FILES)
         self.recorder_env = {"RECORDER_LOG": str(self.log)}
         for script in self.AIRGAP_STAGES.values():
             (self.root / "scripts/airgap" / script).write_text(

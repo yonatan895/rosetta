@@ -20,7 +20,7 @@ from tests.helpers_airgap import (
     connected_checkout,
     make_bin_tree,
     system_path,
-    write_stub,
+    write_client_stub,
 )
 
 L, LC = "mainframe_manuals", "mainframe_manuals__completions"
@@ -81,7 +81,7 @@ def qdrant():
 def tree(tmp_path):
     make_bin_tree(tmp_path, ["common.sh", "retire_legacy.sh", "legacy_layout.py"])
     for name in ("kubectl", "oc", "helm"):
-        write_stub(tmp_path / "bin" / name, KUBECTL)
+        write_client_stub(tmp_path / "bin" / name, KUBECTL)
     return tmp_path
 
 

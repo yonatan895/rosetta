@@ -1,0 +1,4 @@
+# The operator's own Qdrant key Secret: the chart renders no Secret, and the Qdrant pod reads both
+# keys from the environment. The other sets render the chart's own form.
+QDRANT_OPERATOR_SECRET_ENABLED=true
+OPENWEBUI_ENABLED=false

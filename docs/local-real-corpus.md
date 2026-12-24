@@ -151,12 +151,13 @@ or declare readiness. Point `QDRANT_COLLECTION` at a new, unused name in the
 protected operator inputs; Qdrant must be ready before the first full build:
 
 ```sh
-INGEST_REINGEST=true INGEST_TIMEOUT=86400 \
+INGEST_REINGEST=true \
   sh scripts/tools/run-task.sh airgap:ingest
 ```
 
-These are deliberate first-build inputs, not new defaults. The Job has a 24-hour
-active deadline; choose a suitable operator wait within that boundary. Preserve
+This is a deliberate first-build input, not a new default. The Job has a 24-hour
+active deadline, and the launcher waits that long unless `INGEST_TIMEOUT` is set
+lower. Preserve
 logs and publication state on failure, inspect the actual Job before retrying,
 and resume through the same supported operation. Do not start overlapping writers.
 Verify the candidate's checkpoint behavior before claiming that a forced retry

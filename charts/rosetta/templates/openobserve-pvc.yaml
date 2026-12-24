@@ -7,6 +7,8 @@ metadata:
   namespace: {{ .Release.Namespace }}
   annotations:
     helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
   labels:
     app: openobserve
 spec:
@@ -15,5 +17,5 @@ spec:
   storageClassName: {{ .Values.storage.className }}
   resources:
     requests:
-      storage: {{ .Values.openobserve.storage.size }}
+      storage: {{ dig "openobserveVolume" "OPENOBSERVE_STORAGE_SIZE" .Values.openobserve.storage.size (.Values.limits | default dict) }}
 {{- end }}

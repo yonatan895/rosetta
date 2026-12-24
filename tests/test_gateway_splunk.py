@@ -25,7 +25,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from jwt.algorithms import RSAAlgorithm
 
-from rosetta.gateways import common, smf, splunk, splunk_check, splunk_probe
+from rosetta.gateways import common, smf, splunk, splunk_check, splunk_file, splunk_probe
 from tests.fake_splunk_mcp import (
     CANARY,
     EVENT_TEXT,
@@ -170,7 +170,7 @@ _REAL_BUILD = splunk.build_gateway
 
 
 def _backend(doc: dict[str, Any]) -> splunk.SplunkBackend:
-    return splunk.backend_from_config(common.config_from_document(doc, "splunk", require_auth=False))
+    return splunk_file.backend_from_config(common.config_from_document(doc, "splunk", require_auth=False))
 
 
 def _spl(body: str, *, rows: int, index: str = 'index="app_test"', earliest: str = "-1h",
@@ -190,7 +190,7 @@ def test_the_shipped_example_configuration_loads_and_names_only_synthetic_target
     path = Path(__file__).resolve().parents[1] / "deploy" / "gateways" / "splunk-gateway.example.json"
     text = path.read_text(encoding="utf-8")
     config = common.config_from_document(json.loads(text), "splunk")
-    backend = splunk.backend_from_config(config)
+    backend = splunk_file.backend_from_config(config)
     assert backend.templates and backend.allowed_indexes
     assert re.findall(r"https://[^\"/]+", text) and all(
         host.endswith((".example.test", ".example.test:8089"))
@@ -303,7 +303,7 @@ def test_template_definitions_are_checked_and_errors_name_keys_not_values(templa
     ({"extra_arguments": {"query": "x"}}, "backend.extra_arguments has an invalid argument name"),
     ({"extra_arguments": {"workload_pool": ["CANARY"]}}, "backend.extra_arguments.workload_pool must be a constant"),
     ({"result_source": "guess"}, "backend.result_source must be one of auto, structured, text_json, text"),
-    ({"templates": []}, "backend.templates must be a list of 1 to 64 templates"),
+    ({"templates": []}, "backend.templates must be a list of 1 to 256 templates"),
     ({"spl": "CANARY"}, "backend has unknown keys: spl"),
 ])
 def test_backend_configuration_fails_closed(backend: dict[str, Any], message: str):
@@ -1860,6 +1860,49 @@ def test_a_template_whose_sources_are_not_named_is_not_listed(tmp_path: Path):
         "smf_jobs_by_dataset"]
 
 
+_USE_NAMES: dict[str, Any] = {
+    "smf14_15": {**SMF_NAMES["smf14_15"], "job": "g.job", "system": "G_SYS"},
+    "smf62_64": {**SMF_NAMES["smf62_64"], "system": "H_SYS", "opened": "h.ok", "opened_value": "Y"},
+}
+_NAMED = ("| eval mfr_type=tonumber(mvindex(coalesce(G_RTY, H_RTY), 0)) | where mfr_type=14 OR mfr_type=15 OR mfr_type=62 "
+          "| eval mfr_job=upper(trim(mvindex(if(mfr_type=62, H_JOB, 'g.job'), 0))), "
+          "mfr_sys=upper(trim(mvindex(if(mfr_type=62, H_SYS, G_SYS), 0))), "
+          "mfr_name=upper(trim(mvindex(if(mfr_type=62, H_DSN, G_DSN), 0))) ")
+_SYSTEM = 'mfr_sys=if(isnull(mfr_sys) OR mfr_sys="", "unknown", mfr_sys) '
+_USED = ('| eval mfr_use=case(mfr_type=14, "input", mfr_type=15, "output", lower(trim(tostring(mvindex(\'h.ok\', 0))))=lower("Y"), '
+         '"vsam_open", true(), "vsam_open_unconfirmed") | stats count AS records, min(_time) AS first_seen, '
+         "max(_time) AS last_seen BY ")
+_FOLDED = 'replace(mfr_name, "\\.G\\d{4}V\\d{2}$", "")'
+
+
+def test_the_data_set_use_searches_count_a_missing_name_and_an_unconfirmed_open(tmp_path: Path):
+    """Kills: a record without a job, system or data set name dropped by the count; an open the record does
+    not show as successful, or a type 64 record, told as a use; a generation folded anywhere but at the end of
+    the name; the older data set search offered beside the one that takes its place; a field that a feed gives twice in
+    one event emptying the result."""
+    fake = FakeSplunkMcp()
+    gateway = splunk.build_gateway(_agent_env(tmp_path, names=_USE_NAMES), transport=fake.transport())
+    assert _listed(gateway.app, {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG}) == [
+        "smf_dataset_use", "smf_job_datasets"]
+    _agent_run(gateway, "smf_dataset_use", dataset="A.B$", days=1)
+    _agent_run(gateway, "smf_job_datasets", job="PAY#01", days=1)
+    by_name, by_job = (q.partition(" ```")[0].partition(" latest=now ")[2] for q in fake.queries)
+    old = '(sourcetype="st:b" (G_RTY="14" OR G_RTY="014" OR G_RTY="15" OR G_RTY="015") '
+    vsam = '(sourcetype="st:c" (H_RTY="62" OR H_RTY="062") '
+    assert by_name == (
+        f'({old}(G_DSN="A.B$" OR G_DSN="A.B$.G*V*")) OR {vsam}(H_DSN="A.B$" OR H_DSN="A.B$.G*V*"))) {_NAMED}'
+        f'| eval mfr_dsn={_FOLDED} | where mfr_dsn="A.B$" OR mfr_name="A.B$" '
+        f'| eval mfr_job=if(isnull(mfr_job) OR mfr_job="", "unknown", mfr_job), {_SYSTEM}{_USED}mfr_job, mfr_sys, mfr_use '
+        f"| sort 0 - last_seen {_SEEN} | rename mfr_job AS job, mfr_sys AS system, mfr_use AS use "
+        "| table job, system, use, records, first_seen, last_seen | head 100")
+    assert by_job == (
+        f'({old}g.job="PAY#01") OR {vsam}H_JOB="PAY#01")) {_NAMED}'
+        '| eval mfr_dsn=case(isnull(mfr_name) OR mfr_name="", "unknown", match(mfr_name, "^SYS\\d{5}\\.T\\d{6}\\."), '
+        f'"temporary", true(), {_FOLDED}), {_SYSTEM}{_USED}mfr_dsn, mfr_sys, mfr_use '
+        f"| sort 0 - last_seen {_SEEN} | rename mfr_dsn AS dataset, mfr_sys AS system, mfr_use AS use "
+        "| table dataset, system, use, records, first_seen, last_seen | head 100")
+
+
 def test_an_empty_window_and_a_row_cap_are_told_apart(tmp_path: Path):
     """Kills: a capped result read as complete, or an empty one as an error."""
     fake = FakeSplunkMcp()
@@ -1876,7 +1919,7 @@ def test_an_empty_window_and_a_row_cap_are_told_apart(tmp_path: Path):
         return text
 
     # No step end in the last day (not the call's window) is said, each time; one found is not, and is
-    # remembered; a search that gave no answer decides nothing.
+    # remembered; a search that gave no answer decides nothing, and that is said.
     assert failed().endswith("\n" + smf.STEP_ENDS_LINE) and failed().endswith(smf.STEP_ENDS_LINE)
     assert fake.queries[-1].startswith(
         'search index="smf_a" earliest=-1d latest=now (sourcetype="st:a" F_SUB="4") | head 1 ```')
@@ -1886,26 +1929,28 @@ def test_an_empty_window_and_a_row_cap_are_told_apart(tmp_path: Path):
     assert len(fake.queries) == asked + 3
     gateway = splunk.build_gateway(_agent_env(tmp_path), transport=fake.transport())
     fake.result = lambda query: {"content": [], "isError": "| head 1 " in query, "structuredContent": {"results": []}}
-    assert failed().endswith("</tool-output>")
+    assert failed().endswith("\n" + smf.STEP_ENDS_UNCHECKED_LINE)
 
 
 def test_a_search_known_to_be_empty_is_answered_in_the_callers_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Kills: the second search running past the caller's own time, so an empty result already known is
-    reported as a timeout; a second search begun with no time for its answer."""
+    reported as a timeout; a second search begun with no time for its answer, or given up while the caller
+    still waits; and an empty result that does not say that the feed was not checked."""
     monkeypatch.setattr(asyncio, "run", run_virtual)
     headers = {"Authorization": f"Bearer {AGENT_SECRET}", "X-Rag-Audit-Tag": TAG}
-    for left_ms, searches in ((4000, 2), (1900, 1)):
+    for left_ms, second_s, searches, checked in ((4000, 30.0, 2, False), (1900, 30.0, 1, False), (20000, 14.0, 2, True)):
         fake = FakeSplunkMcp()
 
-        def result(query: str, fake: FakeSplunkMcp = fake) -> dict[str, object]:
-            fake.call_delay = 30.0   # every later search is slow
+        def result(query: str, fake: FakeSplunkMcp = fake, second_s: float = second_s) -> dict[str, object]:
+            fake.call_delay = second_s   # every later search is slow
             return {"content": [], "isError": False, "structuredContent": {"results": []}}
 
         fake.result = result
-        gateway = splunk.build_gateway(_agent_env(tmp_path), transport=fake.transport())
+        gateway = splunk.build_gateway(_agent_env(tmp_path, timeout_s=50), transport=fake.transport())
         reply = _post(gateway.app, [_call("smf_failed_steps", days=1)], {**headers, "X-Rag-Time-Left-Ms": str(left_ms)})[0]
         got = reply.json()["result"]
-        assert got["isError"] is False and got["content"][0]["text"].endswith("</tool-output>"), got
+        said = smf.STEP_ENDS_LINE if checked else smf.STEP_ENDS_UNCHECKED_LINE
+        assert got["isError"] is False and got["content"][0]["text"].endswith("</tool-output>\n" + said), got
         assert sum(m["method"] == "tools/call" for m in fake.messages) == searches
 
 
@@ -2040,6 +2085,39 @@ def test_the_agents_searches_at_once_follow_the_sites_total(
         peaks.append(fake.peak)
         assert secret == BEARER or answered == 4 * agent
     assert peaks == [agent, team]
+
+
+def test_searches_of_an_investigation_leave_one_place_free(tmp_path: Path):
+    """The agent's own client marks its searches: of three at once under a total of three, two run. An
+    ordinary search gets the free place at once, a second one the next, before the marked one that
+    waited longer. Under a total of one a marked search is refused at once, and the mark of another
+    caller is not read."""
+    from rosetta.agent.splunk_gateway import SplunkGateway, SplunkToolError
+
+    async def searches(total: int, *asked: tuple[float, bool, str]) -> list[tuple[float, str]]:
+        fake = FakeSplunkMcp()
+        fake.call_delay = 4.0
+        gateway = splunk.build_gateway(_agent_env(tmp_path, limits={"max_concurrent_total": total}), transport=fake.transport())
+        transport = httpx2.ASGITransport(app=gateway.app)  # type: ignore[arg-type]
+        agent, clock = SplunkGateway("http://gw", AGENT_SECRET, transport=transport), asyncio.get_running_loop().time
+        began = clock()
+
+        async def one(at: float, marked: bool, turn: str) -> tuple[float, str]:
+            await asyncio.sleep(at)
+            try:
+                await agent.call("smf_failed_steps", {"days": 1}, turn * 64, 60.0, investigation=marked)
+            except SplunkToolError as exc:
+                return round(clock() - began, 3), exc.code
+            return round(clock() - began, 3), "ok"
+
+        return await asyncio.gather(*(one(*ask) for ask in asked))
+
+    assert run_virtual(searches(3, (0.0, True, "a"), (0.0, True, "b"), (0.0, True, "c"), (1.0, False, "d"), (1.0, False, "e"))) == [
+        (4.0, "ok"), (4.0, "ok"), (9.0, "ok"), (5.0, "ok"), (8.0, "ok")]
+    assert run_virtual(searches(1, (0.0, True, "a"), (0.0, False, "b"))) == [(0.0, "busy"), (4.0, "ok")]
+    gateway = splunk.build_gateway(_agent_env(tmp_path, limits={"max_concurrent_total": 1}), transport=FakeSplunkMcp().transport())
+    reply = _post(gateway.app, [_call("errors_by_host", host="h")], {"Authorization": f"Bearer {BEARER}", "X-Rag-Investigation": "1"})[0]
+    assert reply.json()["result"]["isError"] is False
 
 
 def test_a_search_the_agent_gave_up_keeps_its_slot_from_the_team_caller_until_it_ended(tmp_path: Path):
@@ -2182,9 +2260,9 @@ _SITE_MACRO_SEARCH = 'tran="{tran}" `app_errors({severity},{tran})` | stats coun
     (_marked(search=" ".join(f'p{i}="{{p{i}}}"' for i in range(7)), example={**{f"p{i}": "A" for i in range(7)}},
              params={f"p{i}": {"type": "identifier"} for i in range(7)}), [],
      "backend.templates[2] is offered to the agent: at most 6 parameters"),
-    (_marked(params={**SITE["params"], "severity": {"type": "enum", "values": [f"V{i}" for i in range(17)]}},
+    (_marked(params={**SITE["params"], "severity": {"type": "enum", "values": [f"V{i}" for i in range(65)]}},
              example={"tran": "QX01", "severity": "V1"}), [],
-     "backend.templates[2].params.severity is offered to the agent: at most 16 values"),
+     "backend.templates[2].params.severity is offered to the agent: at most 64 values"),
     (_marked(description="x" * 301), [], "backend.templates[2].description is offered to the agent"),
     (_marked(description="Rows [one per feed]."), [], "backend.templates[2].description is offered to the agent"),
     (_marked(description="Rows <one per feed>."), [], "backend.templates[2].description is offered to the agent"),
@@ -2218,6 +2296,32 @@ def test_a_marked_template_outside_the_bounds_stops_the_gateway(
                              transport=FakeSplunkMcp().transport())
     assert message in str(caught.value)
     assert "QX 01" not in str(caught.value) and "UNTRUSTED" not in str(caught.value)
+
+
+@pytest.mark.parametrize(("number", "marked", "message"), [
+    ("13", 13, None), ("13", 14, "backend.templates offers at most 13 templates to the agent"),
+    ("", 13, "backend.templates offers at most 12 templates to the agent"),
+    ("201", 1, "TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES must be an integer in [1, 200]"),
+    ("x", 1, "TOOL_RESEARCH_MAX_SPLUNK_TEMPLATES must be an integer in [1, 200]"),
+])
+def test_the_sites_number_bounds_the_marked_templates_at_the_start_and_in_the_check_command(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], number: str, marked: int,
+        message: str | None):
+    """Kills: a template marked past the number served or silently left out, and a check command that passes
+    a file the gateway then refuses."""
+    more = [_marked(name=f"site_{i}") for i in range(marked - 1)]
+    env = {**_site_env(tmp_path, *more), splunk_file.AGENT_TEMPLATES_ENV: number}
+    monkeypatch.setenv(splunk_file.AGENT_TEMPLATES_ENV, number)
+    rc, out = _check_command(tmp_path, capsys, [SITE, *more])
+    if message is None:
+        assert len(_listed(splunk.build_gateway(env, transport=FakeSplunkMcp().transport()).app, _AGENT)) == 4 + marked
+        assert rc == 0 and f"{marked} are marked for the agent; the site's number is {number}" in out
+        assert out.count("or, when it does not fit the question as well as others, only:") == marked
+        return
+    with pytest.raises(common.GatewayConfigError) as caught:
+        splunk.build_gateway(env, transport=FakeSplunkMcp().transport())
+    assert str(caught.value) == message
+    assert rc == (2 if "integer" in message else 1) and message in out
 
 
 def test_a_marked_template_calls_macros_only_when_the_start_up_check_reads_and_lints_them(tmp_path: Path):
@@ -2441,6 +2545,15 @@ def test_the_check_command_reports_every_templates_fault_at_its_place_and_shows_
         monkeypatch.setenv("SPLUNK_SMF_NAMES_FILE", str(tmp_path / "names.json"))
         rc, out = _check_command(tmp_path, capsys, SITE)
         assert (rc, said in out) == (0, told)
+    # So is one whose names turn on half of the data set use searches, or none of the open's outcome.
+    for names, told in ((SMF_NAMES, "It is missing in TOOL_RESEARCH_SPLUNK_SMF14_15 and TOOL_RESEARCH_SPLUNK_SMF62_64."),
+                        ({**_USE_NAMES, "smf62_64": SMF_NAMES["smf62_64"]}, "It is missing in TOOL_RESEARCH_SPLUNK_SMF62_64."),
+                        ({**_USE_NAMES, "smf62_64": {**SMF_NAMES["smf62_64"], "system": "S"}}, "add opened=<the field"),
+                        (_USE_NAMES, "")):
+        (tmp_path / "names.json").write_text(json.dumps(names))
+        rc, out = _check_command(tmp_path, capsys, SITE)
+        assert (rc, [s for s in ("not offered", "add opened=") if s in out]) == (
+            0, ["not offered"] if "missing" in told else ["add opened="] if told else []) and told in out
 
 
 @pytest.mark.parametrize(("fast", "rc", "said"), [

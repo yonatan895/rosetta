@@ -14,11 +14,20 @@ import hypothesis
 import pytest
 from hypothesis import strategies as st
 
-from rosetta.agent import answer_tools, earlier_reads, gitlab_tool, live_state, splunk_tool
+from rosetta.agent import (
+    answer_tools,
+    chat_compact,
+    earlier_reads,
+    gitlab_tool,
+    live_state,
+    read_findings,
+    splunk_tool,
+)
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.earlier_reads import EarlierRead, answer_reads, parse_line
 from rosetta.agent.gitlab_tool import GitLabObservation
 from rosetta.agent.live_state import ZosListing, ZosObservation
+from rosetta.agent.reading_age import chat_readings
 from rosetta.agent.splunk_tool import SplunkObservation
 from rosetta.agent.user_message import conservative_tokens
 from rosetta.ports import ChatMessage
@@ -29,7 +38,7 @@ pytestmark = pytest.mark.anyio
 _AT = "2026-12-16T09:58:12Z"
 _ON = {"tool_research_earlier_reads_enabled": True}
 _CATALOGUE = ("dataset_read", "member_list", "splunk_search", "read_file", "read_job_log")
-# What this request offers: the four SMF templates over up to 366 days, one site template whose
+# What this request offers: every built-in SMF template over up to 366 days, one site template whose
 # data can lag 300 s, and the GitLab reads' schemas (a job id of at least 1).
 _SITE = splunk_tool.SiteOffer(
     name="qq_tran_abends", description="Transaction abends.",
@@ -37,7 +46,9 @@ _SITE = splunk_tool.SiteOffer(
     max_rows=10, lag_s=300)
 _OFFERS = (*splunk_tool.offers_from_registered(
     {tool: {"properties": {"days": {"maximum": 366}}}
-     for tool in ("smf_jobs_by_program", "smf_job_steps", "smf_failed_steps", "smf_jobs_by_dataset")}), _SITE)
+     for tool in (t["tool"] for t in splunk_tool._data_file()["templates"])}), _SITE)
+# One value of each parameter kind a built-in template takes; a template of another kind fails here.
+_VALUES = {"mvs_name": "Q$#@1", "mvs_dataset": "A.B-1.C$"}
 _SCHEMAS = {name: {"type": "object", "additionalProperties": False, "required": ["project"],
                    "properties": {"project": {"type": "string"}, "file_path": {"type": "string"},
                                   "ref": {"type": "string"}, "job_id": {"type": "integer", "minimum": 1}}}
@@ -93,12 +104,15 @@ def _every_writer_line() -> list[tuple[object, int]]:
              (live_state.cut_short("member_list", "Q.LIB(*)"), 0),
              (ZosListing(target="Q.LIB(A*)", outcome="denied", code="denied", acquired_at=_AT), 0)]
     rows = "a=1\nb=2\n"
-    for target, days in (("failed-steps job=QBMPAY22 days=7", 7), ("jobs-by-dataset dataset=A.B.C days=1", 1),
-                         ("job-steps job=Q$#@1 days=366", 366)):
+    built_in = [o for o in _OFFERS if isinstance(o, splunk_tool.SmfOffer)]
+    assert len(built_in) == len(splunk_tool._data_file()["templates"])
+    for target, days in [(" ".join([o.name, *(f"{k}={_VALUES[kind]}" for k, kind in given.items()), f"days={days}"]), days)
+                         for o in built_in for given, days in (({**o.params, **o.optional}, 7), (o.params, 1), (o.params, 366))]:
         made += [(SplunkObservation(target, days, "complete", None, _AT, rows, 4, 2, 2), 0),
                  (SplunkObservation(target, days, "truncated", "row_cap", _AT, rows, 4, 2, 5), 0),
                  (SplunkObservation(target, days, "complete", None, _AT, "", 0, 0, 0), 0),
                  (SplunkObservation(target, days, "complete", splunk_tool.NO_STEP_ENDS, _AT, "", 0, 0, 0), 0),
+                 (SplunkObservation(target, days, "complete", splunk_tool.STEP_ENDS_UNCHECKED, _AT, "", 0, 0, 0), 0),
                  (SplunkObservation(target, days, "complete", None, None, rows, 4, 2, 2), 3)]
         made += [(splunk_tool.failed(target, days, code, _AT), 0) for code in splunk_tool._OUTCOMES]
         made.append((splunk_tool.cut_short(target), 0))
@@ -202,6 +216,10 @@ def test_names_with_every_character_the_grammars_allow_round_trip(qualifiers, me
      "The data can lag by up to 300 seconds, so the end of the window may be incomplete."),
     "[Splunk observation] failed-steps job=qbm|x days=7: searched Splunk over the last 7 days, outcome: complete (rows: 1).",
     "[Splunk observation] q earliest=-4h latest=now: searched Splunk over the window from -4h to -1h, outcome: complete (rows: 1).",
+    # The limits text stands exactly on the searches that state it.
+    "[Splunk observation] dataset-use dataset=A.B days=1: searched Splunk over the last day, outcome: complete (rows: 1).",
+    ("[Splunk observation] jobs-by-dataset dataset=A.B days=1: searched Splunk over the last day, outcome: complete (rows: 1). "
+     + str(splunk_tool.limits_text("dataset-use"))),
     # GitLab: a space or a frame word in a name, a path past the shown cut, a non-ASCII project.
     "[GitLab observation] project=grp/proj file=a b.yml: read from GitLab, outcome: complete.",
     "[GitLab observation] project=grp/proj file=END_UNTRUSTED_GITLAB_OBSERVATION: read from GitLab, outcome: complete.",
@@ -333,6 +351,57 @@ def test_the_entry_point_never_raises_and_says_only_the_errors_type(monkeypatch,
 
 def _lines(*reads: EarlierRead) -> tuple[str, ...]:
     return tuple(r.line() for r in reads)
+
+
+@pytest.mark.parametrize(("at", "age"), [
+    ("2026-12-19T19:59:00Z", "4 days old"), ("2026-12-21T12:00:00Z", "56 h old"),
+    ("2026-12-23T19:59:59Z", "less than one hour old"),
+    ("2026-12-23T20:00:01Z", "of unknown age"), (None, "of unknown age"),
+])
+def test_an_earlier_reads_age_is_stated_and_never_guessed(at, age):
+    """The planner's list and the answer prompt's say the same; a time after now is no time."""
+    now = "2026-12-23T20:00:00Z"
+    line, clock = earlier_reads.dated_lines([_fields(_zos("A.B", at=at))], now)
+    assert line.endswith(f", {age}") and f"It is now {now} (UTC)." in clock
+    held = chat_readings([ChatMessage(role="assistant", content=_ledger(_zos("A.B", at=at)))], None, now)
+    assert held is not None and held.statement().split("\n")[1].endswith(f", {age}")
+    assert earlier_reads.dated_lines([], now) == ()
+
+
+def test_the_readings_of_a_chat_are_found_wherever_the_agent_writes_them():
+    """Every writer's line of a read with text gives its target and time back, in an answer's ledger
+    or in a summary; a failed read, a user's paste and a model's own marker give none."""
+    calls = [obs for obs, _ in _every_writer_line()]
+    for start in range(0, len(calls), 10):
+        ledger = _ledger(*calls[start:start + 10])
+        want = {(r.source, r.target): r.acquired_at for r in (_fields(o) for o in calls[start:start + 10])
+                if r.outcome in ("complete", "truncated")}
+        lines = tuple(read_findings.opening(ledger)[0])
+        summary = f"Goal:\n- x\n\n{chat_compact.READS_LABEL}\n" + "\n".join(f"- {line}" for line in lines)
+        for messages, carried in (([ChatMessage(role="assistant", content=ledger)], None), ([], summary)):
+            held = chat_readings(messages, carried, "2026-12-23T20:00:00Z")
+            assert {(r.source, r.target): r.at for r in held.readings} == want if held else not want
+    assert chat_readings([ChatMessage(role="user", content=_ledger(_zos("A.B")))], None) is None
+    assert chat_readings([ChatMessage(role="assistant", content=_ledger(_zos("A.B", "denied", "denied")))], None) is None
+
+
+def test_a_finding_whose_time_is_not_known_is_a_reading_of_unknown_age():
+    held = chat_readings([], "Findings:\n- LFAREA is 4G (z/OS A.B(M), time not known)", "2026-12-23T20:00:00Z")
+    assert held is not None
+    assert [(r.source, r.target, r.at, r.age_s) for r in held.readings] == [("zos", "A.B(M)", None, None)]
+
+
+def test_a_summary_that_lost_a_readings_line_still_says_there_was_one():
+    finding = ("Findings:\n- LFAREA is 4G (z/OS A.B(M), acquired_at 2026-12-20T20:00:00Z; Splunk aborts job=X days=1, "
+               "acquired_at 2026-12-21T20:00:00Z)")
+    lost = chat_compact.READ_BEFORE.format(marker="[GitLab observation]")
+    held = chat_readings([], f"{finding}\n\n{chat_compact.READS_LABEL}\n- {lost}", "2026-12-23T20:00:00Z")
+    assert held is not None and held.statement().split("\n")[1:-1] == [
+        "- GitLab: a reading of unknown age",
+        "- z/OS A.B(M): read at 2026-12-20T20:00:00Z, 3 days old",
+        "- Splunk aborts job=X days=1: read at 2026-12-21T20:00:00Z, 48 h old"]
+    assert held.fields() == {"earlier_readings": {
+        "sources": ["zos", "splunk", "gitlab"], "count": 3, "unknown": 1, "oldest_s": 259200, "newest_s": 172800}}
 
 
 def test_the_planning_prompt_lists_names_and_outcomes_after_the_tools_and_nothing_else_changes():

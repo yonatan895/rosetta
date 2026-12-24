@@ -16,7 +16,8 @@ Steps and the code they stand for (src/rosetta/agent/answer_tools.py, `run_tool_
   order;
 - `ceiling`: `_ceiling`, the one rule for what is offered and what may be asked for;
 - `_plans_again`: `_planned_again` with the bounds of the loop's top that follow it (the
-  site key that plans once more after a step that made no call). A key is a field of
+  site key that plans once more after a step that made no call, and the one that gives a turn
+  a number of corrections instead). A key is a field of
   `Config`; every configuration without it is the loop with the key unset.
 
 What the model cannot express: any prompt, ledger or message byte; the grammar of a tool's
@@ -83,8 +84,13 @@ REPLANNED = frozenset({"malformed_reply", "unknown_tool", "invalid_arguments", "
 
 def _plans_again(cfg: Config, s: State, reasons: list[str]) -> bool:
     """Whether the loop goes on after a step (already counted in `s.steps`) that made no call."""
-    return (cfg.replan and not s.strike and s.steps < cfg.max_steps
-            and all(reason in REPLANNED for reason in reasons))
+    again = s.corrected < cfg.corrections if cfg.corrections else cfg.replan and not s.strike
+    return again and s.steps < cfg.max_steps and all(reason in REPLANNED for reason in reasons)
+
+
+def _struck(cfg: Config, s: State) -> State:
+    """The state after a step that made no call, when the loop goes on."""
+    return replace(s, corrected=s.corrected + 1) if cfg.corrections else replace(s, strike=True)
 
 
 # Endings this model never produces (see the header): their example tests stay.
@@ -108,6 +114,9 @@ class Config:
     fits: bool = True  # the planning prompt fits the model window
     clock: bool = False  # replies and reads that outlast the stage's time are in the alphabet
     replan: bool = False  # the site key: plan again once after a step that made no call
+    # The site key that takes its place: this many corrections a turn (0: off). A step that made no
+    # call, and a read its source refused before anything was sent, each take one.
+    corrections: int = 0
     failing: bool = False  # searches that fail are in the alphabet
     sensitivity: str = ""  # a guard left out on purpose (tests only)
 
@@ -128,6 +137,8 @@ class State:
     withdrawn: str | None = None  # why the search is over: it failed, or added nothing (unseeded turns)
     last: tuple[str, ...] = ()  # the tools the last step called
     late: bool = False  # the stage's time is spent
+    corrected: int = 0  # corrections taken
+    unsent: int = 0  # reads refused before anything was sent: the total counts them, no source does
     strike: bool = False  # the step before made no call and the loop planned again
     stop: str | None = None
 
@@ -158,7 +169,7 @@ def ceiling(cfg: Config, s: State, tool: str, ahead: dict[str, int] | None = Non
     reads_ahead = ahead.get("zos", 0) + ahead.get("gitlab", 0)
     if _calls(cfg, s, source) + ahead.get(source, 0) >= most:
         return "source_call_limit"
-    if s.zos + s.gitlab + reads_ahead >= cfg.total and cfg.sensitivity != "no-total":
+    if s.zos + s.gitlab + s.unsent + reads_ahead >= cfg.total and cfg.sensitivity != "no-total":
         return "source_call_limit"
     return None
 
@@ -223,7 +234,7 @@ def step(cfg: Config, s: State, reply: tuple) -> tuple[State, Effect]:
     s = replace(s, steps=s.steps + 1)
     kind = reply[0]
     if kind == "malformed" and _plans_again(cfg, s, ["malformed_reply"]):
-        return replace(s, strike=True), effect
+        return _struck(cfg, s), effect
     if kind in ("error", "timeout", "malformed", "done", "done-late"):
         stop = {"error": "plan_error", "timeout": "plan_timeout", "malformed": "malformed_reply"}.get(
             kind, "model_done")
@@ -242,10 +253,10 @@ def step(cfg: Config, s: State, reply: tuple) -> tuple[State, Effect]:
                 admitted.append(item)
                 continue
         refused.append(reason)
-    noted = tuple(refused) if cfg.per_step > 1 or cfg.replan else ()
+    noted = tuple(refused) if cfg.per_step > 1 or cfg.replan or cfg.corrections else ()
     if not admitted:
         if _plans_again(cfg, s, refused):
-            return replace(s, strike=True), replace(effect, refused=noted)
+            return _struck(cfg, s), replace(effect, refused=noted)
         return replace(s, stop=refused[0]), replace(effect, refused=noted)
     s = replace(s, strike=False)
     if late:
@@ -266,12 +277,15 @@ def step(cfg: Config, s: State, reply: tuple) -> tuple[State, Effect]:
                         withdrawn="search_failed" if failed else s.withdrawn)
             searches.append((item[1], new))
         else:
-            _, tool, target, slow = item
+            _, tool, target, how = item
+            free = how == "unsent" and s.corrected < cfg.corrections
+            if free:
+                s = replace(s, corrected=s.corrected + 1, unsent=s.unsent + 1)
             if tool == Z:
-                s = replace(s, zos=s.zos + 1, asked_z=max(s.asked_z, target))
+                s = replace(s, zos=s.zos + (not free), asked_z=max(s.asked_z, target))
             else:
-                s = replace(s, gitlab=s.gitlab + 1, asked_g=max(s.asked_g, target))
-            s = replace(s, late=s.late or slow)
+                s = replace(s, gitlab=s.gitlab + (not free), asked_g=max(s.asked_g, target))
+            s = replace(s, late=s.late or how is True)
             reads.append((tool, target))
     s = replace(s, last=tuple(S if item[0] == "search" else item[1] for item in admitted))
     effect = replace(effect, reads=tuple(reads), searches=tuple(searches), refused=noted)
@@ -305,6 +319,8 @@ def _items(cfg: Config, s: State, before: tuple = (), *, small: bool = False) ->
         yield ("read", tool, fresh, False)
         if cfg.clock and not before:
             yield ("read", tool, fresh, True)
+        if cfg.corrections:
+            yield ("read", tool, fresh, "unsent")
     if S in cfg.tools:
         fresh = s.searches + 1 + sum(1 for item in before if item[0] == "search" and item[1] > s.searches)
         yield ("search", 0, "fresh")  # the user's own query again
@@ -348,7 +364,7 @@ def runs(cfg: Config) -> Iterator[tuple[tuple[tuple, ...], Outcome]]:
     """Every turn of the configuration: its replies and the outcome the loop must have."""
     def walk(s: State, script: tuple, effects: tuple) -> Iterator[tuple[tuple[tuple, ...], Outcome]]:
         if s.stop is not None:
-            yield script, Outcome(s.stop, s.steps, effects, s.zos + s.gitlab, s.added)
+            yield script, Outcome(s.stop, s.steps, effects, s.zos + s.gitlab + s.unsent, s.added)
             return
         for reply in replies(cfg, s):
             target, effect = step(cfg, s, reply)
@@ -361,7 +377,8 @@ def runs(cfg: Config) -> Iterator[tuple[tuple[tuple, ...], Outcome]]:
 
 def _within_ceilings(cfg: Config, s: State) -> bool:
     return (s.zos <= max(cfg.most_zos, 1 if cfg.step0 else 0) and s.gitlab <= cfg.most_gitlab
-            and s.zos + s.gitlab <= max(cfg.total, 1 if cfg.step0 else 0)
+            and s.zos + s.gitlab + s.unsent <= max(cfg.total, 1 if cfg.step0 else 0)
+            and s.corrected <= cfg.corrections
             and s.searches <= cfg.max_searches and s.added <= cfg.room)
 
 
@@ -373,23 +390,25 @@ def _a_reply_that_ends_the_loop_calls_nothing(cfg: Config, s: State, move: Step[
     t = move.target
     if t.stop is None or STOPS[t.stop][0] not in ("call", "reply"):
         return True
-    return (t.zos, t.gitlab, t.searches, t.added) == (s.zos, s.gitlab, s.searches, s.added)
+    return (t.zos, t.gitlab, t.unsent, t.searches, t.added) == (s.zos, s.gitlab, s.unsent, s.searches, s.added)
 
 
 def _no_planning_call_with_nothing_to_offer(cfg: Config, s: State, move: Step[State]) -> bool:
     return bool(offered(cfg, s))
 
 
+def _made(s: State, t: State) -> bool:
+    return (t.zos, t.gitlab, t.unsent, t.searches) != (s.zos, s.gitlab, s.unsent, s.searches)
+
+
 def _no_two_steps_without_a_call_in_a_row(cfg: Config, s: State, move: Step[State]) -> bool:
     t = move.target
-    made = (t.zos, t.gitlab, t.searches) != (s.zos, s.gitlab, s.searches)
-    return not s.strike or made or t.stop is not None
+    return not s.strike or _made(s, t) or t.stop is not None
 
 
 def _a_step_without_a_call_never_ends_as_the_step_limit(cfg: Config, s: State, move: Step[State]) -> bool:
     t = move.target
-    made = (t.zos, t.gitlab, t.searches) != (s.zos, s.gitlab, s.searches)
-    return made or t.stop != "step_limit"
+    return _made(s, t) or t.stop != "step_limit"
 
 
 def spec(cfg: Config) -> Spec[State]:
@@ -455,6 +474,9 @@ CONFIGS: dict[str, Config] = {cfg.name: cfg for cfg in (
     Config("three-reads-in-one-reply", tools=(Z,), per_step=3, max_steps=1),
     Config("a-search-fails", tools=(S, Z), first="no_hits", unseeded_key=True, per_step=2, max_steps=2,
            max_searches=3, room=2, failing=True),
+    Config("corrected", tools=(Z, S), corrections=1, max_steps=3, most_zos=1, max_searches=1, room=2),
+    Config("corrected-to-the-total", tools=(Z,), corrections=2, max_steps=4, most_zos=2, total=2),
+    Config("corrected-batch", tools=(Z, G), corrections=1, per_step=2, max_steps=2, most_zos=1, total=2),
     Config("a-failed-search-is-asked-again", tools=(Z, S), replan=True, most_zos=1, room=1, failing=True),
 )}
 
@@ -487,5 +509,8 @@ WITNESSES: dict[str, tuple[str, ...]] = {
     "two-calls-reach-two-ceilings": ("search_limit", "source_call_limit", "step_limit"),
     "three-reads-in-one-reply": ("step_limit", "unknown_tool"),
     "a-search-fails": ("search_failed", "no_new_hits", "step_limit", "model_done"),
+    "corrected": ("unknown_tool", "malformed_reply", "screen_trap", "step_limit", "model_done"),
+    "corrected-to-the-total": ("source_call_limit", "invalid_arguments"),
+    "corrected-batch": ("unknown_tool", "source_call_limit", "step_limit"),
     "a-failed-search-is-asked-again": ("search_failed", "source_call_limit", "step_limit"),
 }

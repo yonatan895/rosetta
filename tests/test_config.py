@@ -152,7 +152,7 @@ def test_dense_reuse_takes_fresh_report_or_reuse_and_defaults_to_fresh(monkeypat
     ("INGEST_SEAL_READERS", 1, 1, 16),
     ("INGEST_COPY_STREAMS", 1, 1, 16),
     ("INGEST_CARRY_BATCH", 1, 1, 256),
-    ("INGEST_SWAP_INDEX_WAIT_S", 0, 0, 7200),
+    ("INGEST_SWAP_INDEX_WAIT_S", 0, 0, 172800),
 ])
 def test_publish_pass_keys_default_to_todays_run_and_refuse_out_of_range(monkeypatch, key, default, low, high):
     monkeypatch.delenv(key, raising=False)
@@ -228,7 +228,7 @@ def test_request_body_bounds_are_enforced():
     ("answer_hit_limit", 1, 100), ("retrieve_max_chunks_per_doc", 1, 100),
     ("answer_expand_budget", 0, 128), ("answer_expand_per_hit", 1, 16),
     ("answer_window_per_side", 1, 32), ("answer_window_budget", 0, 1024),
-    ("answer_window_hits", 1, 100), ("answer_document_front_chunks", 0, 128),
+    ("answer_window_hits", 1, 100), ("answer_near_tokens", 0, 32000), ("answer_document_front_chunks", 0, 128),
 ])
 def test_answer_depth_bounds_are_enforced(field, low, high):
     """The air-gap mapper and chart schema mirror these ranges; neighbour-expansion
@@ -326,6 +326,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "llm_model_reasoning": None,
     "llm_model_id": "",
     "llm_models": "",
+    "llm_levels": "",
     "llm_max_concurrent": 0,
     "llm_reasoning_effort_quick": "lowest",
     "llm_reasoning_effort_thorough": "highest",
@@ -357,6 +358,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "retrieve_name_phrase_enabled": False,
     "retrieve_identifier_fill_enabled": False,
     "retrieve_heading_entries_enabled": False,
+    "word_search_fallback_enabled": False,
     "retrieve_split_merge": "by_document",
     "retrieve_name_phrase_timeout_ms": 2000,
     "ingest_text_phrase_index_enabled": False,
@@ -389,8 +391,10 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_window_per_side": 8,
     "answer_window_budget": 256,
     "answer_window_hits": 8,
+    "answer_near_tokens": 0,
     "answer_document_front_chunks": 0,
     "answer_currency_line_enabled": False,
+    "answer_script_check_enabled": False,
     "answer_observation_evidence_enabled": False,
     "answer_excerpt_numbers_enabled": False,
     "identifier_lookups_enabled": False,
@@ -429,12 +433,14 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "department_keys_path": "",
     "tool_research_max_steps": 6,
     "tool_research_max_zos_calls": 2,
+    "tool_research_max_source_calls": 12,
     "tool_research_listing_rows": 50,
     "tool_research_max_searches": 2,
     "tool_research_without_excerpts_enabled": False,
     "tool_research_splunk_url": None,
     "tool_research_splunk_secret": None,
     "tool_research_max_splunk_calls": 2,
+    "tool_research_max_splunk_templates": 12,
     "tool_research_splunk_timeout_s": 60.0,
     "tool_research_splunk_paced_check": False,
     "tool_research_gitlab_url": None,
@@ -450,6 +456,13 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "tool_research_earlier_reads_max": 12,
     "tool_research_reads_per_step": 1,
     "tool_research_replan_enabled": False,
+    "tool_research_guidance_enabled": False,
+    "tool_research_notes_enabled": False,
+    "investigation_reads": 0,
+    "tool_research_listed_libraries": "",
+    "tool_research_listed_datasets": "",
+    "tool_research_site_map": "",
+    "tool_research_follow_enabled": False,
     "tool_research_zos_in_flight": 2,
     "tool_research_splunk_in_flight": 1,
     "tool_research_gitlab_in_flight": 1,
@@ -474,7 +487,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "chat_followup_topic_enabled": False,
     "chat_max_body_chars": 131072,
     "chat_max_turns": 10,
-    "chat_max_prior_turn_chars": 4000,
+    "chat_max_prior_turn_chars": 60_000,
     "chat_images_enabled": False,  # off until the site's --probe-image passes
     "chat_image_max_bytes": 5242880,
     "chat_image_max_count": 3,
@@ -485,6 +498,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "chat_image_read_timeout_s": 60.0,
     "llm_image_token_reserve": 6144,
     "feedback_enabled": False,
+    "feedback_live_and_failed_enabled": False,
     "feedback_url": None,
     "feedback_api_key": None,
     "feedback_queue_size": 256,
@@ -955,7 +969,7 @@ def test_every_setting_is_classed_as_shaping_answers_or_not():
         "contextual_embed_enabled"}
 
 
-def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers():
+def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers(monkeypatch):
     """The digest names values, not the order or the process that read them; a Setting classed
     out never moves it, and a default that changes does (it is a different configuration)."""
     plain = Settings(_env_file=None)
@@ -970,6 +984,9 @@ def test_the_settings_digest_follows_exactly_the_settings_that_shape_answers():
     moved = {name for name in Settings.model_fields
              if answer_settings_digest(plain.model_copy(update={name: "another value"})) != digest}
     assert moved == ANSWER_SETTINGS
+    # A changed limit that is no Setting makes another configuration too.
+    monkeypatch.setenv("LIMIT_READS_PLANNER_CHARS", "8000")
+    assert answer_settings_digest(plain) != digest
 
 
 @pytest.mark.parametrize("held", ["GROUP_STATEMENT_KEY", "PREVIOUS_GROUP_STATEMENT_KEY"])

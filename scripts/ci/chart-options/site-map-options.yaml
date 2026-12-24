@@ -1,0 +1,65 @@
+# The site map of the option set that names SITE_MAP_FILE; the shipped example.
+# The site map (docs/deploy.md#site-map). Copy to site-map.yaml beside airgap.env, write your own
+# names, and set SITE_MAP_FILE=site-map.yaml there. Every name in this example is invented.
+# Names stand as you write them in JCL, with system symbols: a period ends a symbol, so a symbol
+# that fills a qualifier is followed by two. Quote a name that starts with &.
+
+systems:
+  SYSA:
+    other_names: [PRODA]
+    symbols: {SYSNAME: SYSA, SYSR1: RESA01, ENV: PROD}
+  SYSB:
+    other_names: [PRODB]
+    symbols: {SYSNAME: SYSB, SYSR1: RESB01, ENV: PROD}
+  SYST:
+    other_names: [TESTT]
+    symbols: {SYSNAME: SYST, SYSR1: REST01, ENV: TEST}
+
+# Meant when a question names no system. Left out, the answer asks which one.
+default_system: SYSA
+
+# Kinds of library. The order is the search order: the first that holds a member is the one in use.
+# In `members` a lower-case x stands for one character. When a model asks for the library a manual
+# names, yours is read: SYS1.<KIND> always counts as such a name, others go into `manual_names`.
+roles:
+  parmlib:
+    other_names: [parameter library]
+    purpose: system parameters
+    members: [PROGxx, IEASYSxx, SMFPRMxx, COMMNDxx, LNKLSTxx, BPXPRMxx, CLOCKxx, IEASYMxx]
+    libraries:
+      - OPS.&SYSNAME..PARMLIB
+      - OPS.&ENV..PARMLIB
+      - SYS1.PARMLIB
+  proclib:
+    other_names: [procedure library]
+    purpose: started tasks and cataloged procedures
+    manual_names: [SYS1.IBM.PROCLIB]
+    libraries:
+      - OPS.&SYSNAME..PROCLIB
+      - OPS.SHARED.PROCLIB
+  linklib:
+    other_names: [linklist library]
+    purpose: load modules of the system programmers
+    libraries:
+      - OPS.&SYSR1..LINKLIB
+  jcllib:
+    other_names: [job library, JCL library]
+    purpose: production jobs
+    libraries:
+      - {name: BATCH.PROD.JCLLIB, systems: [SYSA, SYSB]}
+      - {name: BATCH.TEST.JCLLIB, systems: [SYST]}
+
+# Replies to commands that a site job writes, one member per command. The first line of each gives the
+# system, the command and the time with its offset from UTC, so that the answer can say how old it is:
+#   SYSA D IPLINFO 2026-12-23T06:00+02:00
+facts:
+  library: OPS.&SYSNAME..FACTS
+  old_after_hours: 36
+  members:
+    IPLINFO: "D IPLINFO: the last IPL, its LOADxx and the parmlib order"
+    SYMBOLS: "D SYMBOLS: the system symbols and their values"
+    IOS: "D IOS: input and output configuration and options"
+
+conventions:
+  - The second qualifier of an OPS library is the system or the environment.
+  - A change goes into the system's own library, never into SYS1.

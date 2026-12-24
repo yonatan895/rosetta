@@ -53,7 +53,7 @@ Rosetta is a citation-first retrieval-augmented generation engine designed for ~
 - **Host runner:** signed bundle bootstrap installs verified Task into `.tools/bin/task`; no Make, preinstalled Task, Go, application Python or internet is needed for bootstrap. Keep `git`, POSIX shell, `tar`, `sha256sum` and `openssl` available for its verification steps.
 - **OpenShift Client:** `oc` (v4.12+) or `kubectl`.
 - **Helm:** checksum-pinned **4.3.0**, as used by [the deployment workflow](../.github/workflows/e2e.yml); the launcher requires Helm 4. Transfer the verified client with the operator tools. Both `charts/rosetta` and `charts/qdrant-1.19.2.tgz` are local; do **not** run `helm repo add` in the air gap.
-- **Rendering:** host `python3` with its standard library and the `yaml` module (PyYAML) for release-value serialization, render and ownership checks. Bootstrap itself does not require Python; load and deployment do. With a [models file](deploy.md#models-file) every stage that reads the operator configuration needs both. No application packages or runtime dependency downloads are needed on the bastion.
+- **Rendering:** host `python3` with its standard library and the `yaml` module (PyYAML) for release-value serialization, render and ownership checks. Bootstrap itself does not require Python; load and deployment do. With a [models file](deploy.md#models-file), a site map or a [limits file](deploy.md#limits-file) every stage that reads the operator configuration needs both. No application packages or runtime dependency downloads are needed on the bastion.
 - **Image Tooling:** `skopeo` (for loading the bundle's `oci-archive` image members into the internal registry). skopeo ignores `TMPDIR` for `oci-archive` and uses `/var/tmp` unless `--tmpdir` is given: add `--tmpdir /work/tmp` to `SKOPEO_ARGS` when `/var/tmp` is not writable. `load.sh` checks that directory (exists, writable, room for the largest member) before the first push. Let a restrictive `--policy` file admit the `oci-archive` transport ([image format](deploy.md#bundle-image-format)).
 - **Cluster Permissions:** Access to create/manage workloads in the target namespace with `restricted-v2` SCC.
 
@@ -773,10 +773,11 @@ acceptance (a published generation whose search finds no hits reports tracing `S
 the credentials from the `openobserve-credentials` Secret at run time (never
 printed); `TRACE_QUERY_URL`, `TRACE_QUERY_USER` and `TRACE_QUERY_PASSWORD` override.
 
-**Bundle size.** Jaeger v2.20.0 leaves the bundle and OpenObserve v1.1.2
-plus otelcol-contrib 0.160.0 enter it. By registry layer sizes read with
-`skopeo inspect --raw` for linux/amd64 (compressed): Jaeger -50.2 MB,
-OpenObserve +161.8 MB, otelcol +110.8 MB, net +222.4 MB. The
+**Bundle size.** Jaeger v2.20.0 leaves the bundle and OpenObserve v1.2.0
+plus otelcol-contrib 0.160.0 enter it. By compressed layer sizes for
+linux/amd64 (read with `skopeo inspect --raw`; OpenObserve v1.2.0 from its pulled image's
+manifest): Jaeger -50.2 MB,
+OpenObserve +180.1 MB, otelcol +110.8 MB, net +240.7 MB. The
 bundle's `oci-archive` members keep those compressed registry blobs, so the
 bundle grows by about the same amount.
 
@@ -861,6 +862,7 @@ Rules, lifecycle and limits: [deploy.md](deploy.md#feedback-service).
    `airgap:validate` and `airgap:deploy`. Validation refuses a missing Secret
    name or key, a malformed size or retention, and `AGENT_NETWORK_POLICY=false`
    before anything changes. The deploy waits for `statefulset/rag-feedback`.
+   Open WebUI restarts with a [notice](deploy.md#feedback-notice) that text is saved and read.
 3. Check: `oc -n "$NAMESPACE" get statefulset,pvc,networkpolicy rag-feedback
    rag-feedback-data rag-feedback-ingress`; the pod is Ready; rate an answer in
    Open WebUI and confirm the next ordinary answer is recorded (rating it
@@ -893,6 +895,9 @@ upload it.
     > feedback-export.jsonl)
   ```
 
+  It leaves out the records of [live and failed turns](deploy.md#feedback-live-and-failed) and says how many. For a
+  backup, or the team's own analysis, add `--with-live-and-failed`; such a file never goes to the coding agents' machine
+  and is deleted within those records' 90 days.
   It reads one snapshot and closes the store before writing. Exporting at the
   instant the scheduled purge fires can add one `deferred` purge count; the
   retry ladder converges.
@@ -954,7 +959,7 @@ cannot say which one mattered (the report lists the releases and corpus builds i
 Alternate when you can, A, B, A, B over comparable days, because groups from different weeks
 differ in their questions too; answers under one digest from separate deploys add up in one
 group. Records follow `FEEDBACK_RETENTION_DAYS`, so export before A expires. Turns that read
-z/OS, Splunk or GitLab write no record and are not in the comparison. The report is
+z/OS, Splunk or GitLab, and turns that failed, are never in the comparison, kept or not. The report is
 monitoring, not a pass rate: use it to choose what to measure with the
 [evaluation](eval.md), which asks both configurations the same questions.
 
@@ -1048,15 +1053,30 @@ tar -C /work/corpus -cf - . | oc -n "$NAMESPACE" exec -i <pod> -- python3 -c \
 Once the manual PDF corpus PVC is provisioned and populated:
 
 ```bash
-# Launch one-shot ingest Job against corpus PVC. The launcher waits INGEST_TIMEOUT
-# (default 3600 s), then exits 1 while the Job runs on (deadline 86400 s): for a
-# corpus that takes longer, set INGEST_TIMEOUT=86400 in airgap.env first.
-# A new airgap:ingest (or airgap:pipeline with CORPUS_PVC) deletes a job/ingest
-# that is still running before it starts its own: after the launcher exits on its
-# wait, follow the Job below and launch again only once
-# `oc -n "$NAMESPACE" get job ingest` shows it Complete or Failed.
+# Launch one-shot ingest Job against corpus PVC. The launcher waits as long as the Job
+# itself may run (deadline 86400 s). Run it in a session that survives a disconnect.
+# An INGEST_TIMEOUT line in airgap.env (earlier examples shipped 3600) ends the wait
+# sooner, with exit 124 while the Job runs on: take the line out.
 sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=mainframe-manuals-pvc
 ```
+
+Files of a type that ingest does not read (`.docx`, `.markdown`, `.html`) are left out
+without an error. This line counts them, by type, with a few names
+([what it shows](ingest.md#files-left-out)); no line means that none was left out:
+```bash
+oc -n "$NAMESPACE" logs job/ingest | grep files_left_out
+```
+
+<a id="ingest-still-running"></a>
+**The launcher stopped, the Job did not.** `stopped waiting: job/ingest ... has not
+finished` means that only the launcher gave up; the Job works on. Follow it below and
+do not start another. A second `airgap:ingest` (or `airgap:pipeline` with
+`CORPUS_PVC`) is refused while the Job runs and says when it started, its last log
+line and how to watch it; once `oc -n "$NAMESPACE" get job ingest` shows it Complete
+or Failed, the next run replaces it as usual. To stop a running Job on purpose and
+start a new one, run the command the refusal prints
+(`sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`): the uid is that
+one Job's, so the same command from the shell history never stops a later one.
 
 Monitor ingest progress:
 ```bash
@@ -1856,7 +1876,7 @@ run again. Do this only after that refusal (`publish state records staging …
 for different inputs`): a rerun with unchanged inputs resumes the recorded build,
 and a held build is lost with its file ([upgrade](#upgrade-across-a-rules-change)).
 The file is on the `ingest-work` claim (the Job's `/work`), which is
-ReadWriteOnce: delete `job/ingest`, start a pod that mounts `ingest-work`,
+ReadWriteOnce: delete `job/ingest` (Complete or Failed, never a running one), start a pod that mounts `ingest-work`,
 remove `publish-<alias>.json` from that mount, delete the pod and run the
 ingest again. The abandoned staging collection stays: `generations.sh list`
 shows it as `NOT_MANAGED` (a reason such as `NO_RECEIPT`), no command of this release
@@ -2113,7 +2133,7 @@ checks is proven before the site run. Inputs and the AD FS client are described 
 | Own Route only (R3) | `oc -n "$NAMESPACE" get route` lists `rag-openwebui` as `reencrypt`, with the `OPENWEBUI_HOST` host. No other Route points at the `rag-openwebui` Service. Browser and CLI verify the certificate without bypass. |
 | AD FS sign-in, user and admin (R3) | A test account in the allowed-role group signs in and appears in the admin user list with role `user` (not `pending`). A test account in the admin group signs in and has role `admin`. A test account in no role group is refused (a redirect to `/auth?error=...`, no session). With the [LDAP-attribute-only rule form](deploy.md#adfs-ldap-only-rule-form) the role lists are domain-qualified group names, single-quoted in `airgap.env`. Record the claims check in role-list mode before the deploy: exit 0 for a docs-group account, and exit 0 with `--expect-refused` for an account in neither docs group. Record the ID token size of the test account with the most groups. Above 8000 bytes, show that sign-out of that account returns to the IdP without an error. |
 | Role revocation (R3) | Two tests. **User:** remove a test user from the role group and sign in again: expect a refusal (`/auth?error=...`, no session) when no role group is left, or demotion to `user` for an admin who stays in the user group. **Admin holding a Functions-API key:** (1) the test admin holds a key allowed on `/api/v1/functions`; show it works (for example a listing of Functions answers 200). (2) Remove that admin from the admins group and every role group. (3) Sign in again: expect a refusal (`/auth?error=...`, no session), while the stored role stays admin. (4) Show the key still works. This is the documented residual: the IdP change applies only at the next successful sign-in, and the chart restricts keys to admins and to `/api/v1/functions` and `/api/v1/prompts`, so a removed admin keeps Functions-API admin until demoted. (5) Demote or delete the account in the Open WebUI admin UI. (6) Show the key is now refused. (7) If that admin owned the installer's `admin-api-key`, rotate it (deploy.md, "Admin API key (installer)"). Record ids and status codes only. |
-| Docs model only (V2) | A signed-in user and an admin see only the Rosetta models, the docs Pipe's answer-depth entries. No other model, connection, tool or tool server is listed. Signup and password login are refused. |
+| Docs model only (V2) | A signed-in user and an admin see only the Rosetta models, the three answer levels of the docs Pipe. No other model, connection, tool or tool server is listed. Signup and password login are refused. |
 | Answer with citations (V3) | An ordinary user asks one corpus question. The answer streams to the end and shows source chips with documents. The agent's `/healthz` and a direct `/v1/chat` turn still answer afterwards. |
 | Egress probe from the pod (R2) | From inside the pod, bounded direct-IP TCP attempts, with the tool the image provides as under the Egress row above. Reachable: the agent Service, cluster DNS and the IdP addresses. Blocked: a public address, the API server, Qdrant, the gateway and a pod in another namespace. Record that no policy grants this pod egress beyond the chart's allow-list (agent, DNS, IdP): list the policies that select the pod (`oc -n "$NAMESPACE" get networkpolicy -o yaml`, names and egress rules only); a namespace default-deny that also selects it is expected and adds nothing. Namespace-admin can run the pod-side attempts and read the namespace policies. The API-server and other-namespace targets, and node-level flows, need platform evidence from the network team. |
 | Blocked endpoints at the router (E1) | With `$C` a signed-in user's session cookie and `$H` the Route host, run the POST loop from the "Allow-list proxy" paragraph of [deploy.md](deploy.md#docs-front-end) through the real router and Route (the paragraph's "Site acceptance" block, not a port-forward). Every path must return `403` (`400` for the null byte), and nothing may be stored. An ordinary chat must still answer through the Docs model. |
@@ -2141,6 +2161,9 @@ each before the next `airgap:validate`: create the groups in Open WebUI and the 
 `rag-group-statement`, set `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` or `GITLAB_TOOL_GROUPS`, and take out the
 retired keys that validate names ([procedure](deploy.md#tool-groups)). Without them, validate and deploy
 refuse before any change.
+
+A site whose model picker shows "Rosetta – quick", "Rosetta" and "Rosetta – thorough" after the deploy: an Open WebUI admin
+renames the three once by hand ([steps](deploy.md#owui-model-rows)).
 
 `airgap:pipeline` also ingests when `CORPUS_PVC` is set. For an upgrade that keeps its index, run
 `airgap:validate`, `airgap:load` and `airgap:deploy` one by one instead.
@@ -2269,7 +2292,9 @@ exists on `main` and points at it.
 
 The agent exposes `/healthz` for the OpenShift readiness probe and
 `/livez` for liveness (contract: `agent.md` §1 — `ok`/`degraded`/
-`503 qdrant_unready`, upstream bodies stay server-side). `/healthz` is a
+`503 qdrant_unready`/`503 health_timeout`, upstream bodies stay server-side). The probe waits
+12 s and `/healthz` answers within 11 s, so a slow dependency alone does not make a pod
+unready (`agent.md#readiness-time`). `/healthz` is a
 real readiness failure (HTTP 503) whenever the served generation is not
 validated compatible — including `reembed_required`, `legacy`, a `pending`
 migration, or unreadable metadata, or when `RERANK_ENABLED` is on and the
@@ -2587,8 +2612,8 @@ For a long re-embed, use two steps, so the switch happens while you are at the
 console:
 
 ```sh
-# B's workspace; in airgap.env: INGEST_REINGEST=true, CORPUS_PVC=<pvc>, INGEST_TIMEOUT=86400,
-# and INGEST_HOLD_BEFORE_SWITCH=true
+# B's workspace; in airgap.env: INGEST_REINGEST=true, CORPUS_PVC=<pvc>,
+# INGEST_HOLD_BEFORE_SWITCH=true, and no INGEST_TIMEOUT line (or at least 86400)
 sh scripts/tools/run-task.sh airgap:validate
 sh scripts/tools/run-task.sh airgap:pipeline   # the build: ends HELD, nothing deployed
 # later, at the console: remove INGEST_HOLD_BEFORE_SWITCH (keep INGEST_REINGEST=true)
@@ -2600,6 +2625,13 @@ sh scripts/tools/run-task.sh airgap:pipeline   # the short step: switch, then B'
   log; the pipeline prints `HELD before the switch` and deploys nothing). The
   alias, A's generation and A's answers are untouched, for as long as you like;
   rerunning it embeds nothing.
+- **Chat shares the embedding endpoint with the build.** Every question is embedded by the endpoint the build
+  keeps busy, also when the build runs in another namespace that uses the same endpoint. Run it in quiet hours.
+  Fewer requests at once keep chat quicker and the build longer: `INGEST_WORKERS=1` and a lower
+  `EMBED_REQUEST_STREAMS`. A release from before 2026-12-23 takes an agent pod out of service when its
+  readiness check waits longer than a second for that endpoint, so with such an A look at
+  `$KC -n "$NS" get pods -l app=rag-agent` in the first minutes. For a trial in another namespace, a folder of
+  20 to 30 manuals shows as much as the whole corpus.
 - **What the build copies.** The build does not copy A's points into B's generation
   first: every one of them would be replaced. It reads A's point payloads once (no text, no
   vector), logs `action: rebuild_copy` with `result: skipped`, and its `publish_stage` line
@@ -2766,8 +2798,8 @@ Both forms:
   `.md` files that are not documents ([what the re-embed means](#adding-documents)):
   a refused file fails the run after hours, and fixing the corpus then
   starts the build again.
-- **The operator's word:** without `INGEST_REINGEST=true`, `CORPUS_PVC` and an
-  `INGEST_TIMEOUT` of at least 86400 (the ingest Job's own deadline), or with
+- **The operator's word:** without `INGEST_REINGEST=true` and `CORPUS_PVC`, with an
+  `INGEST_TIMEOUT` below 86400 (the ingest Job's own deadline; unset follows it), or with
   `--skip-ingest`, the pipeline refuses before the ingest (`E_RULES_CHANGED`,
   naming what is missing) and A keeps answering. A shorter wait would let the
   launcher give up while the Job runs on (and, without the hold, switches with
@@ -2918,6 +2950,9 @@ sh scripts/airgap/prove.sh   # last line: "PROVED ..." under its receipt, or "NO
   - A rating: in the same browser session (no command).
   - The eval session: the commands of [the site eval](eval.md#at-a-site).
 
+- **Names in the model picker:** when the deploy prints a line that starts `Notice: Open WebUI keeps the model
+  names`, look at the picker as an ordinary user. If it does not show Rosetta – Low, Rosetta – Medium and Rosetta – High, an admin
+  [renames the three once by hand](deploy.md#owui-model-rows); until then they work under their earlier names.
 - **Docs Pipe mount lag:** the Open WebUI pod does not roll when the Pipe
   changes, and the kubelet refreshes the mounted Pipe about once a minute. A
   deploy that ends with `FAIL: docs Pipe provisioning refused: mounted docs Pipe
@@ -2945,7 +2980,7 @@ sh scripts/airgap/prove.sh   # last line: "PROVED ..." under its receipt, or "NO
   | Setting | New default | Keep the old behaviour |
   |---|---|---|
   | Follow-up anchoring: an identifier-free follow-up is also searched as the previous user message | on | `CHAT_FOLLOWUP_ANCHOR_ENABLED=false` |
-  | Characters kept of each prior chat message | 4000 | `CHAT_MAX_PRIOR_TURN_CHARS=1000` |
+  | Characters kept of each prior chat message, as far as the window has room | 60000 (was 4000, and 1000 before that; [deploy.md](deploy.md#default-change-earlier-messages)) | `CHAT_MAX_PRIOR_TURN_CHARS=4000` |
   | Prompt count source | `auto` | `LLM_TOKEN_COUNT_SOURCE=tokenize` |
   | Open WebUI ratings | on wherever the feedback store is on (`FEEDBACK_ENABLED=true`; the store stays opt-in) | `OPENWEBUI_RATINGS_ENABLED=false` |
   | Prompt window (`LLM_MAX_MODEL_LEN`) | 262144 (was 32768) | the served window, e.g. `LLM_MAX_MODEL_LEN=32768` |
@@ -3397,7 +3432,7 @@ earlier release refuses the state file with `unrecognized publish state`; a held
 candidate is past its index build and does not block it.
 
 **Recover after a refused run.** Remove the recorded build: delete
-`job/ingest`, start a pod that mounts the `ingest-work` claim, delete
+`job/ingest` (once it is Failed), start a pod that mounts the `ingest-work` claim, delete
 `publish-<alias>.json` from it, delete the pod
 ([adding documents](#adding-documents) has the same steps), then run again with
 the files and keys you want. The refused staging stays: Check G lists it as
@@ -3408,7 +3443,9 @@ that run read), and Path 5 removes it.
 #### Path 4: free the storage of old generations
 
 Each publish keeps the generation it replaced and a safety snapshot of it.
-Disposal deletes one named old build at a time.
+Disposal deletes one named old build at a time. It never waits for a running Job: while
+`job/ingest` or an earlier `job/generations` has not finished, `generations.sh`
+refuses before any change; run it again once that Job has ended.
 
 1. Check G. Pick a `RETAINED` build that the line does not mark
    `protected`. The newest retained build is always protected (`KEEP_N`,

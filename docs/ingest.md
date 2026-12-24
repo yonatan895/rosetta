@@ -42,6 +42,15 @@ suffix, path for path.
   readability probe alike. Turning a switch off does not retire the documents
   it stops walking: they are then missing from the walk, and publication
   refuses until they are retired (§9).
+- <a id="files-left-out"></a>**Files left out.** Files the walk passes over because of
+  their suffix are counted in one info line per walk, in the plan (a dry run's too) and in the
+  readability probe: `{"action": "files_left_out", "files": 4, "suffixes": {".docx": 3,
+  ".html": 1}, "names": [...]}`. It shows the ten most frequent suffixes (`(none)`: no
+  suffix, `(other)`: not a plain one, `(more)`: the rest) and up to five paths, one of each suffix
+  first, a path over 100 characters by its end. No line means that nothing was left
+  out. Hidden files, the skipped folders below and `access-labels.conf` are not
+  counted. The line changes neither the exit code nor what is stored
+  (`corpus_scan.py`, not a rule module).
 - Member libraries and Word documents are converted outside ingest
   ([adding documents](install_and_ops.md#adding-documents)).
 - Any path component starting with `.`, plus `__MACOSX` and `lost+found` at
@@ -1237,6 +1246,9 @@ encode documents; retrieval encodes queries only with `dense_query` and
   `inputs`, `chars`, HTTP `status` and `elapsed_ms`; one slower than half
   of `embed_timeout_s` logs `slow`; a call split into several requests logs
   one INFO `embed_requests` summary (`requests`, `max_request_ms`).
+  A reply that does not hold exactly one vector for each input fails with
+  `EmbedReplyMismatch` (counts only), in ingest and for a question: a vector
+  is never stored or searched under another text.
 - **Request streams:** `embed_request_streams` (1, operator key
   `EMBED_REQUEST_STREAMS`, 1..16, a site tunable of the ingest Job) is how
   many of one call's requests are in flight at once; at 1 they are sent one
@@ -2314,7 +2326,7 @@ thread pool.
   sanitised-away characters share a lock (over-serialization, never
   concurrent publication).
 - <a id="swap-index-wait"></a>**Index building before the switch** (site key
-  `INGEST_SWAP_INDEX_WAIT_S`, seconds 0–7200, default 0): the publish path otherwise
+  `INGEST_SWAP_INDEX_WAIT_S`, seconds 0–172800, default 0, below the Job's own deadline): the publish path otherwise
   does not wait for Qdrant to finish building the new data collection's indexes; the
   alias switches as soon as the gates pass, while the collection may still be `yellow`. With the key above 0, a run that is about to switch (not a dry
   run, not a held build) reads the staging data collection's status immediately before

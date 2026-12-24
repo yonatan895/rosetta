@@ -37,6 +37,11 @@
 - name: LLM_MODELS
   value: {{ toJson . | quote }}
 {{- end }}
+{{- /* What the answer levels low, medium and high mean (rosetta/levels.py). */}}
+{{- with .Values.models.reasoning.levels }}
+- name: LLM_LEVELS
+  value: {{ toJson . | quote }}
+{{- end }}
 {{- $reasoningEnv := dict "maxModelLen" "LLM_MAX_MODEL_LEN" "reservedOutputTokens" "LLM_RESERVED_OUTPUT_TOKENS" "thinkingReserveTokensSimple" "LLM_THINKING_RESERVE_TOKENS_SIMPLE" "thinkingReserveTokensComplex" "LLM_THINKING_RESERVE_TOKENS_COMPLEX" "reasoningEffortSimple" "LLM_REASONING_EFFORT_SIMPLE" "reasoningEffortComplex" "LLM_REASONING_EFFORT_COMPLEX" "reasoningEfforts" "LLM_REASONING_EFFORTS" "stream" "LLM_STREAM" "effortTransport" "LLM_EFFORT_TRANSPORT" "tokenCountSource" "LLM_TOKEN_COUNT_SOURCE" "codingModeEnabled" "ANSWER_CODING_MODE_ENABLED" "splModeEnabled" "ANSWER_SPL_MODE_ENABLED" "chatImagesEnabled" "CHAT_IMAGES_ENABLED" "imageTokenReserve" "LLM_IMAGE_TOKEN_RESERVE" }}
 {{- /* The window reaches 7 digits: a whole number goes through int64, or toString renders
        it in exponent form (1.048576e+06); strings and booleans render as before. */}}
@@ -196,6 +201,23 @@
 - name: TOOL_RESEARCH_TOOLS
   value: {{ join "," . | quote }}
 {{- end }}
+{{- if and .Values.zosRead.enabled (dig "agent" "TOOL_RESEARCH_GUIDANCE_ENABLED" false (.Values.tunables | default dict)) }}
+# The bridge's two lists, which the planner is shown the fitting names of. "$$" as
+# in the bridge's own: a name is never read as a variable reference.
+{{- with .Values.zosRead.libraryAllowlist }}
+- name: TOOL_RESEARCH_LISTED_LIBRARIES
+  value: {{ join "," . | replace "$" "$$" | quote }}
+{{- end }}
+{{- with .Values.zosRead.datasetAllowlist }}
+- name: TOOL_RESEARCH_LISTED_DATASETS
+  value: {{ join "," . | replace "$" "$$" | quote }}
+{{- end }}
+{{- with .Values.toolResearch.siteMap }}
+# The site map (docs/deploy.md#site-map), checked on the bastion by the agent's own rules.
+- name: TOOL_RESEARCH_SITE_MAP
+  value: {{ . | replace "$" "$$" | quote }}
+{{- end }}
+{{- end }}
 {{- with (.Values.toolResearch.pipeSecret | default dict).secretName }}
 # A tool-research request is taken only when its X-Zos-Pipe-Secret header
 # equals this value (the mode's secret, which the docs Pipe's entry sends
@@ -248,6 +270,9 @@
 - name: MALLOC_MMAP_THRESHOLD_
   value: "131072"
 {{- with include "rosetta.tunablesEnv" (dict "pod" "agent" "ctx" $) }}
+{{- trim . | nindent 0 }}
+{{- end }}
+{{- with include "rosetta.limitsEnv" (dict "pod" "agent" "ctx" $) }}
 {{- trim . | nindent 0 }}
 {{- end }}
 {{- end -}}

@@ -73,6 +73,26 @@ def write_stub(path: Path, content: str) -> Path:
     return path
 
 
+def write_client_stub(path: Path, content: str) -> Path:
+    """A stub cluster client that also answers for the namespace's change lock (change_lock.sh) as a
+    cluster does, so `content` need not. LOCK_HELD (command|who|host|pid|since) is another's lock.
+    The lock calls go to <path>.lock, every other call to `content`."""
+    write_stub(path.with_name(path.name + ".rest"), content)
+    return write_stub(path, r"""#!/bin/sh
+case "$*" in
+  *'create configmap rosetta-change-lock '*)
+    echo take >> "$0.lock"
+    [ -z "${LOCK_HELD:-}" ] || exit 1
+    printf lock-uid; exit 0 ;;
+  *'get configmap rosetta-change-lock '*'-o name') [ -z "${LOCK_HELD:-}" ] || echo configmap/rosetta-change-lock; exit 0 ;;
+  *'get configmap rosetta-change-lock '*data.command*) printf '%s' "${LOCK_HELD:-}"; exit 0 ;;
+  *'get configmap rosetta-change-lock '*) printf '%s' "${LOCK_UID:-lock-uid}"; exit 0 ;;
+  *'delete --raw '*'/configmaps/rosetta-change-lock '*) echo release >> "$0.lock"; exit 0 ;;
+esac
+exec "$0.rest" "$@"
+""")
+
+
 def copy_rule_modules(tree: Path) -> None:
     """src/rosetta's rules_version.py and its rule modules, as a release checkout has them."""
     from rosetta.ingest.rules_version import rule_module_paths
@@ -82,6 +102,19 @@ def copy_rule_modules(tree: Path) -> None:
         rel = Path(path).relative_to(pkg)
         (tree / "src" / "rosetta" / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(path, tree / "src" / "rosetta" / rel)
+
+
+# model_config.py with every module it imports: the least a tree holds whose scripts read the operator's
+# settings. A checkout has all of them; a test that builds only a part of one takes them from here.
+MODEL_CONFIG_FILES = ("scripts/airgap/model_config.py", "scripts/airgap/tunables.py", "scripts/airgap/limits_file.py",
+                      "scripts/airgap/models_file.py", "src/rosetta/levels.py", "src/rosetta/limits.py")
+
+
+def copy_repo_files(tree: Path, *paths: str) -> None:
+    """These files of the repository at the same places of `tree`."""
+    for path in paths:
+        (tree / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / path, tree / path)
 
 
 def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
@@ -99,14 +132,19 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
         # resolve_observability evaluates the values mapper's decisions;
         # validate.sh and config.sh invoke config_tool.py and operator_keys.py.
         # release_fact reads MANIFEST.txt and SHA256SUMS through release_facts.py.
-        scripts = [*scripts, "model_config.py", "map_values.py", "operator_keys.py", "config_tool.py",
-                   "site_eval_arms.py", "tunables.py", "release_facts.py", "models_file.py", "models.schema.json"]
+        copy_repo_files(tmp_path, *MODEL_CONFIG_FILES)
+        scripts = [*scripts, "map_values.py", "operator_keys.py", "config_tool.py", "site_eval_arms.py",
+                   "release_facts.py", "models.schema.json", "env_file.py"]
         # site_eval_arms.py loads the arms grammar and allow-list from the package, by path.
         (tmp_path / "src" / "rosetta" / "eval").mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / "src" / "rosetta" / "eval" / "site_arms.py",
                     tmp_path / "src" / "rosetta" / "eval" / "site_arms.py")
+        # model_config.py runs the Splunk gateway's own rules for its file and reads its site field-name rule.
+        (tmp_path / "src" / "rosetta" / "gateways").mkdir(parents=True, exist_ok=True)
+        for name in ("config_file.py", "splunk_file.py", "splunk_catalogue.py", "smf_templates.json"):
+            shutil.copy(REPO / "src" / "rosetta" / "gateways" / name, tmp_path / "src" / "rosetta" / "gateways" / name)
     if "pack.sh" in scripts:
-        scripts = [*scripts, "reference_docs.py"]
+        scripts = [*scripts, "reference_docs.py", "charts_image.py"]
     if any(name in scripts for name in ("pack.sh", "load.sh", "deploy.sh", "ingest.sh", "generations.sh")):
         scripts = [*scripts, "image_identity.sh", "image_manifest.py"]
     if any(name in scripts for name in ("deploy.sh", "ingest.sh", "generations.sh")):
@@ -115,11 +153,12 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
         scripts = [*scripts, "check_qdrant_render.py"]
     if "deploy.sh" in scripts or "validate.sh" in scripts:
         # The read-only release preflight deploy shares with validate.
-        scripts = [*scripts, "preflight.sh", "check_qdrant_volumes.py", "models_report.py", "served_window.py"]
+        scripts = [*scripts, "preflight.sh", "check_qdrant_volumes.py", "models_report.py", "served_window.py",
+                   "argocd_application.py"]
     if "ingest.sh" in scripts:
         scripts = [*scripts, "check_ingest_patch.py"]
-    if any(name in scripts for name in ("ingest.sh", "generations.sh")):
-        scripts = [*scripts, "one_shot_job.sh"]
+    if any(name in scripts for name in ("deploy.sh", "ingest.sh", "generations.sh", "retire_legacy.sh", "pipeline.sh")):
+        scripts = [*scripts, "one_shot_job.sh", "change_lock.sh"]
     for f in scripts:
         shutil.copy(REPO / "scripts" / "airgap" / f, tmp_path / "scripts" / "airgap" / f)
     return tmp_path
@@ -821,6 +860,8 @@ def copy_gap_tools(tree: Path) -> None:
     (tree / "scripts" / "gap").mkdir(parents=True, exist_ok=True)
     for name in GAP_TOOLS:
         shutil.copy(REPO / "scripts" / "gap" / name, tree / "scripts" / "gap" / name)
+    (tree / "scripts" / "airgap").mkdir(exist_ok=True)
+    shutil.copy(REPO / "scripts/airgap/charts_image.py", tree / "scripts/airgap/charts_image.py")  # release.py imports it
 
 
 def installed_workspace(root: Path, env_text: str, manifest_text: str = "") -> Path:
@@ -828,7 +869,8 @@ def installed_workspace(root: Path, env_text: str, manifest_text: str = "") -> P
     shipped common.sh, its own untracked airgap.env and its packed MANIFEST."""
     ws = root / "installed"
     (ws / "scripts" / "airgap").mkdir(parents=True, exist_ok=True)
-    shutil.copy(REPO / "scripts" / "airgap" / "common.sh", ws / "scripts" / "airgap" / "common.sh")
+    for name in ("common.sh", "env_file.py"):
+        shutil.copy(REPO / "scripts" / "airgap" / name, ws / "scripts" / "airgap" / name)
     (ws / "airgap.env").write_text(env_text)
     (ws / "dist").mkdir(exist_ok=True)
     (ws / "dist" / "MANIFEST.txt").write_text(manifest_text or "sha: " + "0" * 40 + "\n")

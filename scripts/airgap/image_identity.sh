@@ -52,16 +52,17 @@ image_identity_enforced() {
     [ -n "${MANIFEST:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]
 }
 
-# $1 = role (qdrant|agent|ingest|openobserve|otelcol|openwebui|openwebui_proxy). Prints the registry ref.
+# $1 = role (qdrant|agent|ingest|openobserve|otelcol|openwebui|openwebui_proxy|charts). Prints the registry ref.
 image_role_ref() {
     case "$1" in
         qdrant) echo "$INTERNAL_REGISTRY/qdrant/qdrant:${QDRANT_IMAGE_TAG}-unprivileged" ;;
         agent) echo "$INTERNAL_REGISTRY/rosetta-agent:$IMAGE_SHA" ;;
         ingest) echo "$INTERNAL_REGISTRY/rosetta-ingest:$IMAGE_SHA" ;;
-        openobserve) echo "$INTERNAL_REGISTRY/openobserve/openobserve:v1.1.2" ;;
+        openobserve) echo "$INTERNAL_REGISTRY/openobserve/openobserve:v1.2.0" ;;
         otelcol) echo "$INTERNAL_REGISTRY/otel/opentelemetry-collector-contrib:0.160.0" ;;
         openwebui) echo "$INTERNAL_REGISTRY/rosetta-openwebui:v0.13.4-slim" ;;
         openwebui_proxy) echo "$INTERNAL_REGISTRY/nginxinc/nginx-unprivileged:1.30.6-alpine" ;;
+        charts) echo "$INTERNAL_REGISTRY/rosetta-charts:$IMAGE_SHA" ;;
         *) die "unknown image role: $1" ;;
     esac
 }
@@ -87,6 +88,9 @@ verify_registry_role() {
         4) die "registry image $_vr_ref is not a single-image manifest — a tag must resolve to exactly the packed image" ;;
         *) die "registry image $_vr_ref is not the packed image (config digest differs from the signed MANIFEST) — the tag was swapped or never loaded; nothing was deployed" ;;
     esac
+    # Nothing compares the layer with the config when Argo CD reads the charts: the digest itself must hold.
+    [ "$_vr_role" != charts ] || [ "$_vr_digest" = "$(release_fact fact "$MANIFEST" charts_digest)" ] ||
+        die "registry artifact $_vr_ref is not the packed charts artifact (digest differs from the signed MANIFEST) — run airgap:load again; nothing was deployed"
     export "IMAGE_DIGEST_${_vr_upper}=$_vr_digest"
     echo "==> registry image verified: $_vr_ref@$_vr_digest"
 }
@@ -107,6 +111,7 @@ select_release_images() {
     [ "$OTEL_COLLECTOR" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES otelcol"
     [ "$OPENWEBUI_ENABLED" != "true" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openwebui openwebui_proxy"
     RUNNING_IMAGES=$DEPLOY_IMAGES
+    [ -z "${ARGOCD_PROJECT:-}" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES charts"
     [ "$FEEDBACK_ENABLED" != "true" ] || RUNNING_IMAGES="$RUNNING_IMAGES feedback"
     LATE_IMAGES=""
     [ "$SPLUNK_GATEWAY_ENABLED" != "true" ] || LATE_IMAGES="$LATE_IMAGES splunk_gateway"
@@ -125,7 +130,7 @@ release_runs() {
 # $@ = roles to verify before any cluster change.
 verify_registry_images() {
     # Digests only ever come from this verification, never from the caller's environment.
-    unset IMAGE_DIGEST_QDRANT IMAGE_DIGEST_AGENT IMAGE_DIGEST_INGEST IMAGE_DIGEST_OPENOBSERVE IMAGE_DIGEST_OTELCOL IMAGE_DIGEST_OPENWEBUI IMAGE_DIGEST_OPENWEBUI_PROXY
+    unset IMAGE_DIGEST_QDRANT IMAGE_DIGEST_AGENT IMAGE_DIGEST_INGEST IMAGE_DIGEST_OPENOBSERVE IMAGE_DIGEST_OTELCOL IMAGE_DIGEST_OPENWEBUI IMAGE_DIGEST_OPENWEBUI_PROXY IMAGE_DIGEST_CHARTS
     if ! image_identity_enforced; then
         echo "Notice: images are referenced by tag and not release-verified (dry-run or no packed MANIFEST)" >&2
         return 0

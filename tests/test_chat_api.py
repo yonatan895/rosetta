@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import hashlib
 import itertools
 import json
+import random
 import re
 import time
 from collections.abc import AsyncIterator
@@ -17,7 +19,14 @@ import pytest
 from rosetta.agent import app as app_mod
 from rosetta.agent import chat_compact, user_groups
 from rosetta.agent.answer import build_chat_messages
-from rosetta.agent.answer_core import CUT_OFF_LINE, CUT_OFF_SUFFIX, SUMMARY_CUT_LINE
+from rosetta.agent.answer_core import (
+    CUT_OFF_LINE,
+    CUT_OFF_SUFFIX,
+    SUMMARY_CUT_LINE,
+    WORD_SEARCH_ONLY_LINE,
+)
+from rosetta.agent.code_follow_up import SAME_CODE_LINE
+from rosetta.agent.investigation_texts import STEP_PROMPT, VERDICT_LINES, VERDICT_PROMPT
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit
@@ -322,12 +331,11 @@ def test_a_prior_turn_at_the_raised_cut_ceiling_keeps_the_same_cut_rule():
     assert prepared.messages[2].content == prior[:200_000] + " ... [history truncated]"
 
 
-@pytest.mark.parametrize("cut", [None, 1000, 4000])
+@pytest.mark.parametrize("cut", [1000, 4000])
 def test_build_chat_messages_pruning_and_cap(cut):
     from rosetta.config import Settings
 
-    settings = None if cut is None else Settings(_env_file=None, chat_max_prior_turn_chars=cut)
-    limit = 4000 if cut is None else cut  # the default, written out independently of the field
+    settings = Settings(_env_file=None, chat_max_prior_turn_chars=cut)
     huge_prev_answer = "Here is the explanation.\n" + ("x" * 5000) + "\nRetrieved manual excerpts:\n[1] Chunk\n[2] Chunk2"
     past_messages = [
         ChatMessage(role="user", content="Explain IEA500I"),
@@ -351,7 +359,7 @@ def test_build_chat_messages_pruning_and_cap(cut):
     assert assembled[2].role == "assistant"
     assert "Retrieved manual excerpts:" not in assembled[2].content
     assert "[history truncated]" in assembled[2].content
-    assert assembled[2].content == huge_prev_answer[:limit] + " ... [history truncated]"
+    assert assembled[2].content == huge_prev_answer[:cut] + " ... [history truncated]"
 
     assert assembled[3].role == "user"
     assert "Retrieved manual excerpts:" in assembled[3].content
@@ -369,9 +377,9 @@ def test_max_prior_turn_chars_reads_settings_default():
     from rosetta.agent import answer
     from rosetta.config import Settings
 
-    assert Settings.model_fields["chat_max_prior_turn_chars"].default == 4000
-    assert answer._max_prior_turn_chars(None) == 4000
-    assert answer._max_prior_turn_chars(Settings(_env_file=None)) == 4000
+    assert Settings.model_fields["chat_max_prior_turn_chars"].default == 60_000
+    assert answer._max_prior_turn_chars(None) == 60_000
+    assert answer._max_prior_turn_chars(Settings(_env_file=None)) == 60_000
     assert answer._max_prior_turn_chars(
         Settings(_env_file=None, chat_max_prior_turn_chars=1000)) == 1000
 
@@ -1045,7 +1053,7 @@ _MANUAL_CITE = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
 _PIPE_SECRET = "lane-pipe-secret_0123456789-abcdefghijkl"
 _PIPE_TAG = "c826ae5169c6643170d2455138adba002d0d18320f068e029b497e18ab6b475a"
 _PIPE_HEADERS = {"X-Zos-Pipe-Secret": _PIPE_SECRET, "X-Zos-Audit-Tag": _PIPE_TAG}
-# The mode's own secret (ADR-0017 D4) and what the Pipe's tool-research entry sends, with z/OS
+# The mode's own secret (ADR-0017 D4) and what the Pipe sends while the mode is on, with z/OS
 # reads on or off: that secret in the read's header pair, in the read secret's place.
 _ENTRY_SECRET = "lane-entry-secret_9876543210-zyxwvutsrqpo"
 _TOOL_HEADERS = {"X-Zos-Pipe-Secret": _ENTRY_SECRET, "X-Zos-Audit-Tag": _PIPE_TAG}
@@ -1126,7 +1134,7 @@ def _ask(client, question: str, stream: bool, history: list | None = None, *,
     payload = {"messages": [*(history or []), {"role": "user", "content": question}],
                "stream": stream, **body}
     if headers is None:  # as the Pipe sends: the mode's secret on a tool-research turn only
-        headers = _TOOL_HEADERS if "tool_research" in body else _PIPE_HEADERS
+        headers = _TOOL_HEADERS if {"tool_research", "level"} & body.keys() else _PIPE_HEADERS
     res = client.post("/v1/chat", json=payload, headers=headers)
     assert res.status_code == 200, res.text
     return _shown(res, stream)
@@ -1168,6 +1176,17 @@ def test_zos_read_joins_the_prompt_as_a_delimited_block_with_its_own_citation(zo
     }
     assert final["feedback_suppressed"] is True
     assert zos.feedback.records == []  # ADR-0012 Option 7A
+
+
+def test_a_failed_answer_carries_its_manual_excerpts_and_never_the_live_reading(zos, monkeypatch):
+    monkeypatch.setattr(app_mod, "llm", ExplodingChatLLM())
+    res = zos.post("/v1/chat", headers=_PIPE_HEADERS, json={
+        "messages": [{"role": "user", "content": _ZOS_QUESTION}], "stream": True})
+    assert _retrs(zos)  # the reading was in the prompt
+    [error] = [f for f in chat_frames(res.text) if "error" in f]
+    assert error["error"] == {"code": "upstream_error", "message": "stream failed"}
+    assert [e["citation"] for e in error["supplied_evidence"]] == [_MANUAL_CITE]
+    assert "MAXUSER" not in res.text
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -1351,6 +1370,35 @@ def test_zos_chat_stays_marked_and_unrecorded_after_its_first_turns_are_trimmed(
     assert final["feedback_suppressed"] is True and zos.feedback.records == []
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_chat_with_a_live_reading_is_told_its_age_in_the_last_message_only(zos, monkeypatch, stream):
+    """The next day's question: the time now and the reading's age reach the model, the messages
+    before the question keep their bytes, and the final frame carries counts for the notice."""
+    from rosetta.agent import reading_age
+
+    first, _ = _ask(zos, _ZOS_QUESTION, stream)
+    history = [{"role": "user", "content": _ZOS_QUESTION}, {"role": "assistant", "content": first}]
+    prompts = []
+    for now in ("2026-11-28T21:30:00Z", "2026-12-02T20:00:00Z"):
+        monkeypatch.setattr(reading_age, "utc_now", lambda now=now: now)
+        _, final = _ask(zos, "And what is IEA500I?", stream, history=history)
+        prompts.append([m.content for m in _final_prompt(zos, stream)])
+    assert final["earlier_readings"] == {
+        "sources": ["zos"], "count": 1, "unknown": 0, "oldest_s": 428400, "newest_s": 428400}
+    assert prompts[0][:-1] == prompts[1][:-1]
+    stated = (
+        "It is now 2026-12-02T20:00:00Z (UTC; the reader's own time zone is not known). Earlier answers in this "
+        "chat used these readings of live systems:\n"
+        f"- z/OS {_MEMBER}: read at {_ZOS_NOW}, 4 days old\n"
+        "Each may have changed since. When you use one, say how old it is, or that its age is not known, and never "
+        "present it as today's state.\n\n")
+    assert prompts[1][-1].count(stated) == 1
+    # A chat without a reading: neither.
+    _, final = _ask(zos, "And what is IEA500I?", stream, history=[
+        {"role": "user", "content": "What is LFAREA?"}, {"role": "assistant", "content": "A frame area."}])
+    assert "earlier_readings" not in final and "It is now" not in _final_prompt(zos, stream)[-1].content
+
+
 def test_zos_model_written_marker_is_never_a_citation(zos, monkeypatch):
     """The agent's notice is added after parsing, so the model cannot supply its citation."""
     monkeypatch.setattr(zos.fake_llm, "chat", lambda messages, **kwargs: ChatResult(
@@ -1445,15 +1493,13 @@ def test_zos_pipe_audit_tag_reaches_the_live_fetch_line_and_no_identity_does(
     assert audit["audit_tag"] == expected and audit["targets"] == [_MEMBER]
 
 
-def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
+def test_a_level_of_the_pipe_drives_the_stage_with_the_modes_secret_and_the_tag(
     tools, monkeypatch, caplog
 ):
-    """ADR-0017 D4, D10, producer to consumer: the docs Pipe's tool-research entry asks for
-    the mode with the mode's own secret and the audit tag in the read's header pair, and never
-    with the read's secret; the agent runs step 0 and one model-named read on that secret
+    """ADR-0017 D4, D10, producer to consumer: the docs Pipe sends a level with the mode's own
+    secret and the audit tag in the read's header pair, and never with the read's secret; the agent runs step 0 and one model-named read on that secret
     alone, under the user's one tag; the Pipe shows the agent's ledger first and the
-    observation banner. The same entry against an agent with the mode off is the Pipe's fixed
-    text and no read."""
+    observation banner. An agent with the mode off gives the same question an ordinary answer."""
     import logging
 
     import httpx
@@ -1477,18 +1523,17 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
         return httpx.Response(res.status_code, content=res.content,
                               headers={"content-type": res.headers["content-type"]})
 
-    def ask(entry: str = "tool_research") -> tuple[str, list[dict]]:
+    def ask() -> tuple[str, list[dict]]:
         return run_pipe(None, transport=httpx.MockTransport(forward), user=user,
                         messages=[{"role": "user", "content": _ZOS_QUESTION}],
-                        body_extra={"model": f"mainframe_rag_docs.{entry}"})
+                        body_extra={"model": "mainframe_rag_docs.standard"})
 
     tools.plan(_tool_ask("BIG.DATA.SET"))
     with caplog.at_level(logging.INFO):
         content, events = ask()
     (request,) = seen
     assert json.loads(request.content) == {
-        "messages": [{"role": "user", "content": _ZOS_QUESTION}], "stream": True,
-        "reasoning_depth": "standard", "tool_research": True}
+        "messages": [{"role": "user", "content": _ZOS_QUESTION}], "stream": True, "level": "medium"}
     assert request.headers.get_list("x-zos-pipe-secret") == [_ENTRY_SECRET]
     assert request.headers.get_list("x-zos-audit-tag") == [_PIPE_TAG]
     assert _PIPE_SECRET not in request.headers.values()
@@ -1510,11 +1555,10 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
     # status of the Pipe, in order and with no gap in the step numbers: the first retrieval,
     # step 0's read, each planning call and the read it asked for, each as it starts and as
     # it ends, then the answer call. A planning call that is not made is not shown. The
-    # Pipe's own first status, shown before the request, is the first step's, and the frame
-    # that repeats it is not shown twice.
+    # Pipe's own first status, shown before the request, stands for the start of the first step.
     assert [e["data"]["description"] for e in events
             if e["type"] == "status" and not e["data"]["done"]] == [
-        "Step 1: Searching the documentation…",
+        "Searching the documentation…",
         "Step 1: Searched the documentation",
         "Step 2: Reading a live source…",
         "Step 2: Live read finished",
@@ -1536,23 +1580,21 @@ def test_the_pipes_tool_research_entry_drives_the_stage_with_its_secret_and_tag(
     assert failed == "The documentation service could not complete this request. Retry in a moment."
     assert [(e["data"]["description"], e["data"]["done"]) for e in events
             if e["type"] == "status"] == [
-        ("Step 1: Searching the documentation…", False), ("Request failed", True)]
+        ("Searching the documentation…", False), ("Request failed", True)]
     assert len(seen) == 2 and len(_retrs(tools)) == 2 and len(tools.plans) == 1
 
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", False)
-    refused, events = ask()
-    assert refused == ("Tool research is not available in this deployment. "
-                       "Choose another Rosetta model and retry.")
+    content, _ = ask()
+    assert content.startswith("Follow the recovery procedure")
     assert len(seen) == 3 and len(_retrs(tools)) == 2 and len(tools.plans) == 1
 
-    # An ordinary entry of the same Pipe sends the read's own secret, as it did before the
+    # With the mode off on both sides the Pipe sends the read's own secret, as it did before the
     # mode existed, and the agent makes the ordinary read under the same tag.
-    monkeypatch.setattr(app_mod.settings, "tool_research_enabled", True)
+    monkeypatch.setenv("RAG_TOOL_RESEARCH", "false")
     caplog.clear()
     with caplog.at_level(logging.INFO):
-        content, _ = ask("standard")
+        content, _ = ask()
     request = seen[-1]
-    assert "tool_research" not in json.loads(request.content)
     assert request.headers.get_list("x-zos-pipe-secret") == [_PIPE_SECRET]
     assert request.headers.get_list("x-zos-audit-tag") == [_PIPE_TAG]
     assert content.startswith(_ZOS_NOTICE) and len(_retrs(tools)) == 3
@@ -1787,7 +1829,7 @@ def test_zos_request_without_the_pipe_secret_is_byte_identical_to_reads_off(
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-    from rosetta.agent import answer_core, live_state
+    from rosetta.agent import answer_core, live_state, reading_age
 
     provider, exporter = TracerProvider(), InMemorySpanExporter()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -1795,6 +1837,7 @@ def test_zos_request_without_the_pipe_secret_is_byte_identical_to_reads_off(
         monkeypatch.setattr(module, "tracer", provider.get_tracer("test"))
     monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(int=7))
     monkeypatch.setattr(time, "time", lambda: 1_790_000_000.0)
+    monkeypatch.setattr(reading_age, "utc_now", lambda: _ZOS_NOW)   # the prompt states it
     caplog.set_level(logging.DEBUG)
     cases = [(_ZOS_QUESTION, None)]
     if route != "/v1/answer":
@@ -1893,6 +1936,20 @@ def test_zos_block_takes_a_quarter_of_the_free_window(zos, monkeypatch):
     assert window / 6 < conservative_tokens(kept) <= window / 4
 
 
+def test_the_line_on_a_word_search_follows_the_read_notice_that_later_turns_look_for(zos, monkeypatch):
+    found = app_mod.retrieve_search
+
+    def limited(*args, **kwargs):
+        hits, kind, timings = found(*args, **kwargs)
+        return hits, kind, {**timings, "word_search_only": 1}
+
+    monkeypatch.setattr(app_mod, "retrieve_search", limited)
+    answer, final = _ask(zos, _ZOS_QUESTION, True)
+    notice, line, _ = answer.split("\n\n", 2)
+    assert notice.startswith("[z/OS observation]") and line == WORD_SEARCH_ONLY_LINE
+    assert final["word_search_only"] is True
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_marked_chat_stays_marked_through_a_no_evidence_answer(zos, stream):
     marked = [{"role": "user", "content": "q"},
@@ -1945,13 +2002,14 @@ def tools(zos, monkeypatch):
     answer = zos.fake_llm.chat
 
     def chat(messages, **kwargs):
-        if answer_tools.is_planning_prompt(messages[0].content):
+        if answer_tools.is_planning_prompt(messages[0].content) or messages[0].content in (STEP_PROMPT, VERDICT_PROMPT):
             zos.plans.append(messages)
             return ChatResult(content=script.pop(0), finish_reason="stop")
         return answer(messages, **kwargs)
 
     monkeypatch.setattr(zos.fake_llm, "chat", chat)
     zos.plan = lambda *replies: script.extend(replies)
+    zos.unplanned = script
     return zos
 
 
@@ -2205,6 +2263,52 @@ def test_tool_research_a_model_named_target_off_the_allowlist_is_denied_without_
     assert (audit["step"], audit["degraded"], audit["bytes"]) == (1, "denied", 0)
 
 
+def test_tool_research_guidance_offers_the_sites_names_to_the_z_os_group_alone(tools, monkeypatch, caplog):
+    """With the key on, a member's planner and answer name what the site's list offers after a
+    refused guess; a user outside the group gets none of those names in any prompt or text, and
+    no name of the list that nobody asked for is logged."""
+    import logging
+
+    monkeypatch.setattr(app_mod.settings, "tool_research_guidance_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "tool_research_listed_libraries", "SYSA.TEST.PARMLIB")
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", "dataset_read,manuals_search")
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", "manuals_search"))
+    _permit(monkeypatch, zos=_ZOS_READERS)
+    ask = _chat_payload("What does IEA500I say about PROG00 in parmlib?", tool_research=True)
+    offered = "z/OS names this site gives for reading that fit the question"
+    with caplog.at_level(logging.INFO):
+        tools.plan(_tool_ask("SYS1.PARMLIB(PROG00)"), '{"done": true}')
+        res, prompts = _post_as(tools, [_ZOS_READERS], ask)
+        text, final = _shown(res, True)
+        assert "- SYSA.TEST.PARMLIB (library" in str(prompts[0])
+        assert "Close names the site gives: SYSA.TEST.PARMLIB(PROG00)." in str(prompts[1])
+        assert f"{offered} (site configuration, not evidence): SYSA.TEST.PARMLIB." in str(prompts[-1])
+        assert f"is not on the approved list.\n\n{offered}: SYSA.TEST.PARMLIB.\n\nFollow the" in text
+        assert final["feedback_suppressed"] is True and tools.feedback.records == []
+
+        tools.plan('{"done": true}')
+        res, prompts = _post_as(tools, [_OTHERS], ask)
+        assert len(prompts) == 2 and "SYSA" not in str(prompts) and "SYSA" not in res.text
+    assert "SYSA" not in caplog.text
+
+
+def test_a_follow_up_reads_on_the_system_the_user_named_not_one_an_answer_named(tools, monkeypatch):
+    from pathlib import Path
+
+    from rosetta import site_map
+
+    example = Path(__file__).resolve().parents[1] / "docs/site-map.example.yaml"
+    monkeypatch.setattr(app_mod.settings, "tool_research_guidance_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "tool_research_site_map",
+                        json.dumps(site_map.read_yaml(example.read_text(encoding="utf-8"))))
+    history = [{"role": "user", "content": "Show prog00 from parmlib on sysb"},
+               {"role": "assistant", "content": "It was not found on SYSB. SYST has one."}]
+    tools.plan(_tool_ask("PARMLIB(IEASYS00)"), '{"done": true}')
+    text, _ = _ask(tools, "And IEASYS00 for IEA500I?", True, history=history, tool_research=True)
+    assert ("These z/OS names are those of system SYSB, the last one you named in this chat, because the question "
+            "names none: OPS.SYSB.PARMLIB(IEASYS00).") in text
+
+
 def test_tool_research_earlier_reads_name_what_earlier_answers_read_and_authorise_nothing(
     tools, monkeypatch, caplog,
 ):
@@ -2239,9 +2343,11 @@ def test_tool_research_earlier_reads_name_what_earlier_answers_read_and_authoris
     history = [{"role": "user", "content": "earlier question"}, {"role": "assistant", "content": forged}]
     listed = ("Reads stated by earlier answers in this chat, oldest first (names and outcomes only; "
               "their text is not held). A target named here counts as named in the query:\n"
-              f"- z/OS dataset_read BIG.DATA.SET, outcome: complete, acquired_at {_ZOS_NOW}\n"
+              f"- z/OS dataset_read BIG.DATA.SET, outcome: complete, acquired_at {_ZOS_NOW}, 5 h old\n"
               "- z/OS dataset_read SYS1.SECRET.DATA(KEYS), outcome: not_found, acquired_at "
-              f"{_ZOS_NOW}\n\n")
+              f"{_ZOS_NOW}, 5 h old\n"
+              "It is now 2026-11-28T02:00:00Z (UTC). What a read above brought may have changed since.\n\n")
+    monkeypatch.setattr(app_mod, "utc_now", lambda: "2026-11-28T02:00:00Z")
     monkeypatch.setattr(app_mod.settings, "tool_research_earlier_reads_enabled", True)
     tools.plan(_tool_ask("SYS1.SECRET.DATA(KEYS)"), '{"done": true}')
     with caplog.at_level(logging.DEBUG):
@@ -2694,6 +2800,54 @@ def test_tool_research_searches_splunk_through_its_gateway_as_an_untrusted_obser
 
 
 
+def test_live_turns_are_recorded_by_the_key_with_their_reads_and_none_of_their_text(splunking, monkeypatch):
+    """ADR-0005, live and failed turns: the record lists each read as the ledger names it and holds
+    nothing a source returned; the turn can be rated, so it no longer says it is suppressed. A turn that
+    fails after a read lists it too, a follow-up in the chat is of the same class, and a temporary
+    chat leaves nothing."""
+    monkeypatch.setattr(app_mod.settings, "feedback_live_and_failed_enabled", True)
+    plan = (json.dumps({"tool": "splunk_search", "args": {
+        "template": "job-steps", "parameters": {"job": "PAYJOB1", "days": 3}}}), '{"done": true}')
+
+    def ask(**kw):
+        splunking.plan(*plan)
+        return _ask(splunking, _ZOS_QUESTION, True, tool_research=True, **kw)
+
+    text, final = ask()
+    assert "feedback_suppressed" not in final and len(final["observations"]) == 2
+    (record,) = splunking.feedback.records
+    assert record.query == _ZOS_QUESTION and record.answer
+    assert (record.telemetry["record_class"], record.telemetry["earlier_read"]) == ("live", False)
+    reads = json.loads(record.telemetry["reads"])
+    assert all(type(read.pop("ms")) is int for read in reads)
+    assert reads == [
+        {"source": o["source"], "tool": o["tool"], "target": o["target"], "outcome": "complete", "code": None,
+         "bytes": o["bytes"]} for o in final["observations"]]
+    assert [read["target"] for read in reads] == [_MEMBER, "job-steps job=PAYJOB1 days=3"]
+    assert "MAXUSER" not in record.model_dump_json() and "web-00" not in record.model_dump_json()
+
+    history = [{"role": "user", "content": _ZOS_QUESTION}, {"role": "assistant", "content": text}]
+    _, final = _ask(splunking, "And what else?", True, history=history)
+    later = splunking.feedback.records[1].telemetry
+    assert "feedback_suppressed" not in final
+    assert (later["record_class"], later["earlier_read"], later["reads"]) == ("live", True, "[]")
+
+    ask(headers={**_TOOL_HEADERS, "X-Rosetta-Chat": "temporary"})
+    assert len(splunking.feedback.records) == 2
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("SYNTHETIC-UPSTREAM")
+        yield
+
+    monkeypatch.setattr(splunking.fake_llm, "chat_stream", broken)
+    splunking.plan(*plan)
+    splunking.post("/v1/chat", json={"messages": [{"role": "user", "content": _ZOS_QUESTION}], "stream": True,
+                                     "tool_research": True}, headers=_TOOL_HEADERS)
+    failed = splunking.feedback.records[2]
+    assert (failed.answer, failed.telemetry["error_code"]) == ("", "upstream_error")
+    assert [read["source"] for read in json.loads(failed.telemetry["reads"])] == ["zos", "splunk"]
+
+
 @pytest.fixture
 def site_splunking(tools, monkeypatch, tmp_path, caplog):
     """`splunking` with the gateway suite's site template marked for the agent, its offers read
@@ -2728,6 +2882,45 @@ def site_splunking(tools, monkeypatch, tmp_path, caplog):
     tools.splunk = fake
     caplog.clear()
     return tools
+
+
+def test_the_start_up_line_names_each_template_the_agent_leaves_out_and_the_check_it_failed(caplog):
+    """Kills: a template that disappears for the agent with only a count to find it by; a value of it in the
+    line; a row limit the agent lowers without a word, or a new warning for a site with the number it had."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from tests.test_answer_tools import _entry
+
+    listing = {"good": _entry(), "wide": _entry(props={"sev": {"type": "string", "enum": [f"PLANTED{i}" for i in range(65)]}}),
+               "more": _entry()}
+    listing["good"]["inputSchema"]["properties"]["rows"]["maximum"] = 500
+
+    class Gateway:
+        def __init__(self, listed):
+            self.listed = listed
+
+        async def listing(self):
+            return self.listed
+
+    twelve = {f"t{i:02d}": _entry() for i in range(11)} | {"good": listing["good"]}
+    lines = []
+    app_mod.log.addHandler(caplog.handler)  # the agent's logger does not propagate
+    try:
+        with pytest.MonkeyPatch.context() as patch, caplog.at_level("INFO", logger=app_mod.log.name):
+            for most, listed in ((1, listing), (12, twelve), (13, {**twelve, "t12": _entry()})):
+                patch.setattr(app_mod, "settings", SimpleNamespace(tool_research_max_splunk_templates=most), raising=False)
+                asyncio.run(app_mod._start_splunk_offers(Gateway(listed)))  # type: ignore[arg-type]
+                line = json.loads(caplog.records[-1].getMessage())
+                assert line.pop("action") == "tool_research_splunk_site_templates"
+                lines.append((caplog.records[-1].levelname, {k: v for k, v in line.items() if k != "request_id"}))
+    finally:
+        app_mod.log.removeHandler(caplog.handler)
+    assert lines == [
+        ("WARNING", {"offered": 1, "not_offered": 2, "failed_checks": {
+            "wide": "parameter sev: more than 64 values", "more": "past the agent's number of 1"}}),
+        ("INFO", {"offered": 12, "not_offered": 0}),
+        ("WARNING", {"offered": 13, "not_offered": 0, "rows_lowered_to": 200, "rows_lowered_for": 1})]
 
 
 def test_a_site_template_search_reaches_splunk_as_rendered_and_lines_name_only_its_template_and_window(
@@ -3216,6 +3409,38 @@ def searching(tools, monkeypatch):
     return tools
 
 
+def _odd(made: random.Random, depth: int = 0) -> object:
+    """A value a planner could write: words with half surrogate pairs, NUL, control, format and
+    other characters no prompt can carry, numbers of any size, and lists and objects of them."""
+    if depth < 2 and made.random() < 0.3:
+        some = [_odd(made, depth + 1) for _ in range(made.randint(0, 3))]
+        return some if made.random() < 0.5 else {f"k{n}": value for n, value in enumerate(some)}
+    if made.random() < 0.2:
+        return made.choice([None, True, -1, 0, 1.5, 10 ** 90, float("nan")])
+    codes = [0, 7, 9, 10, 0x1B, 0x7F, 0x85, 0x200B, 0x202E, 0x2028, 0xD83D, 0xDE00, 0xDFFF, 0xFFFF, 0x1F600, 0x5D0, 65, 32]
+    return "".join(chr(made.choice(codes)) for _ in range(made.randint(0, 12)))
+
+
+def test_tool_research_nothing_in_a_planners_notes_costs_the_read_beside_them_or_the_answer(tools, monkeypatch):
+    monkeypatch.setattr(app_mod.settings, "tool_research_notes_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "tool_research_max_zos_calls", 6)
+    made = random.Random(11)
+    long = "1" + "0" * 6000  # a number json itself refuses
+    for turn in range(40):
+        notes: object = _odd(made)
+        if turn % 4:
+            notes = [{"read": 1, "line": 1, "note": f"half {chr(0xD83D)} {_odd(made)}", **(
+                {"text": _odd(made)} if turn % 4 == 2 else {})}, {"read": _odd(made), "line": _odd(made), "note": _odd(made)}]
+        read = json.dumps({**json.loads(_tool_ask("BIG.DATA.SET")), "notes": notes})
+        if turn == 0:
+            read = f'{_tool_ask("BIG.DATA.SET")[:-1]}, "notes": [{{"read": {long}, "line": 1, "note": "x"}}]}}'
+        tools.plan(read, '{"done": true}')
+        text, final = _ask(tools, _ZOS_QUESTION, True, tool_research=True)
+        assert "Follow the recovery procedure" in text, read[:300]
+        assert [o["target"] for o in final["observations"]] == [_MEMBER, "BIG.DATA.SET"], read[:300]
+        assert final["tool_research"]["stop_reason"] == "model_done", read[:300]
+
+
 @pytest.mark.parametrize("question, replies, stated, stop", [
     # The model is done at once: one planning call, no call.
     ("What is IEA500I?", ['{"done": true}'], ["planning"], "model_done"),
@@ -3395,67 +3620,13 @@ def test_tool_research_with_the_search_alone_runs_with_zos_reads_off_and_no_brid
     assert not {"tool_research", "observations", "zos_observation", "feedback_suppressed"} & set(final)
 
 
-def test_the_pipes_entry_drives_a_search_only_turn_with_zos_reads_off(searching, monkeypatch, caplog):
-    """ADR-0017 D4, producer to consumer with z/OS reads off on both sides: the Pipe holds the
-    mode's secret and the mode's own audit key and no z/OS variable; the agent holds the
-    mode's secret, no bridge and no read secret. The entry's turn searches and answers, and
-    the audit line carries exactly the tag the Pipe keyed from the user id. Every other entry
-    of the same Pipe sends no header and gets the ordinary answer."""
-    import hashlib
-    import hmac
-    import logging
-
-    import httpx
-
-    from tests.test_openwebui_docs_pipe import run_pipe
-
-    key, user = "site-entry-audit-key-0123456789abcdef", {
-        "id": "3f2b8c1e-7a4d-4e9b-a6c5-0d1e2f3a4b5c", "name": "Dana Sentinel-Name"}
-    for name in ("RAG_ZOS_AUDIT_TAG", "RAG_ZOS_AUDIT_KEY", "RAG_ZOS_PIPE_SECRET"):
-        monkeypatch.delenv(name, raising=False)
-    for name, value in (("RAG_TOOL_RESEARCH", "true"), ("RAG_TOOL_RESEARCH_AUDIT_KEY", key),
-                        ("RAG_TOOL_RESEARCH_ENTRY_SECRET", _ENTRY_SECRET)):
-        monkeypatch.setenv(name, value)
+def test_a_level_where_only_the_manuals_are_listed_is_an_ordinary_turn(searching, monkeypatch):
+    """No live source, so nothing to plan for: a search of the manuals alone is research mode's, at high."""
     monkeypatch.setattr(app_mod.settings, "tool_research_tools", "manuals_search")
     monkeypatch.setattr(app_mod, "tool_catalogue", ("manuals_search",))
-    monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", False)
-    monkeypatch.setattr(app_mod.settings, "zowe_mcp_pipe_secret", None)
-    monkeypatch.setattr(app_mod, "zowe_mcp", None)
-    seen: list[httpx.Request] = []
-
-    def forward(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        headers = {k: v for k, v in request.headers.items()
-                   if k not in ("host", "content-length", "accept-encoding", "connection")}
-        res = searching.post(request.url.path, content=request.content, headers=headers)
-        return httpx.Response(res.status_code, content=res.content,
-                              headers={"content-type": res.headers["content-type"]})
-
-    def ask(model: str) -> tuple[str, list[dict]]:
-        return run_pipe(None, transport=httpx.MockTransport(forward), user=user,
-                        messages=[{"role": "user", "content": "What is IEA500I?"}],
-                        body_extra={"model": model})
-
-    searching.mock_search.by_query[_FOLLOWUP] = [_hit(), _followup_hit()]
-    searching.plan(_search_ask(_FOLLOWUP), '{"done": true}')
-    with caplog.at_level(logging.INFO):
-        content, events = ask("mainframe_rag_docs.tool_research")
-    (request,) = seen
-    expected = hmac.new(key.encode(), user["id"].encode(), hashlib.sha256).hexdigest()
-    assert request.headers.get_list("x-zos-pipe-secret") == [_ENTRY_SECRET]
-    assert request.headers.get_list("x-zos-audit-tag") == [expected]
-    assert not [name for name in request.headers if name.startswith("x-tool")]
-    assert content.startswith(f"{_TOOL_HEADER}\n{_search_line(1, 2, 1, 1)}\n\n")
-    assert [(a["tools"], a["step"], a["audit_tag"]) for a in _tool_audits(caplog)] == [
-        (["manuals_search"], 1, expected)]
-    assert searching.ftp.logons == 0
-    shown = content + json.dumps(events) + caplog.text
-    assert _ENTRY_SECRET not in shown and key not in shown and user["id"] not in shown
-    seen.clear()
-    content, _ = ask("mainframe_rag_docs.standard")
-    (request,) = seen
-    assert not [name for name in request.headers if name.startswith(("x-zos", "x-tool"))]
-    assert content.startswith("Follow the recovery procedure")
+    text, final = _ask(searching, "Which jobs failed today?", True, level="medium")
+    assert text.startswith("Follow the recovery procedure") and searching.plans == []
+    assert not {"tool_research", "observations", "feedback_suppressed"} & set(final)
 
 
 _BOTH = ("dataset_read", "manuals_search")
@@ -4468,6 +4639,470 @@ def listing(tools, monkeypatch):
     return tools
 
 
+_JOB = "USER.JCL(PAYD010)"
+_JOB_TEXT = ("//PAYD010 JOB 1\n//  JCLLIB ORDER=USER.PROCLIB\n//S1 EXEC PAYPROC\n"
+             "//A DD DISP=SHR,DSN=SYS1.SECRET(KEYS)\n//B DD DISP=SHR,DSN=USER.JCL(PAYGONE)\n")
+_PROC_TEXT = "//PAYPROC PROC\n//P1 EXEC PGM=PAY1\n//SYSIN DD DISP=SHR,DSN=USER.JCL(PAYCTL)\n"
+_WITH_MEMBERS = json.dumps({"tool": "dataset_read", "args": {"dataset": _JOB, "with_members": True}})
+
+
+@pytest.fixture
+def following(tools, monkeypatch):
+    """The `tools` client with the follow key on, over a bridge that `bridge(**config)` makes: two
+    invented libraries on its list, one session at a time. The logon is refused from the
+    `logons_good`-th session on, when that is set."""
+    import ftplib
+
+    from fastapi.testclient import TestClient
+
+    from rosetta.agent.zowe_mcp import HttpZoweMCP
+    from rosetta.config import Settings
+    from rosetta.mcp import server
+    from tests.test_mcp_ftp_bridge import FakeFTP
+    from tests.test_mcp_ftp_bridge import _config as bridge_config
+
+    tools.ftp.files = {"'USER.JCL(PAYD010)'": _JOB_TEXT.encode(), "'USER.PROCLIB(PAYPROC)'": _PROC_TEXT.encode(),
+                       "'USER.JCL(PAYCTL)'": b"PASSWORD(hunter2)\n", "'SYS1.SECRET(KEYS)'": b"SECRET-TEXT\n"}
+    tools.ftp.lists = {}
+    tools.logons_good = 99
+
+    def connect(_cfg):
+        assert all(session.closed or "QUIT" in session.commands for session in tools.ftp.sessions)
+        tools.ftp.logons += 1
+        if tools.ftp.logons > tools.logons_good:
+            raise ftplib.error_perm("530 Login incorrect")
+        session = FakeFTP()
+        session.files.update(tools.ftp.files)
+        session.mvs_lists = dict(tools.ftp.lists)
+        tools.ftp.sessions.append(session)
+        return session
+
+    def bridge(**config):
+        app = server.create_app(bridge_config(**{
+            "dataset_allowlist": (), "library_allowlist": ("USER.JCL", "USER.PROCLIB"), **config}),
+            connect, auth_token="bridge-tok")
+        settings = Settings(zowe_mcp_enabled=True, zowe_mcp_base_url="http://bridge",
+                            zowe_mcp_auth_token="bridge-tok", _env_file=None)
+        monkeypatch.setattr(app_mod, "zowe_mcp", HttpZoweMCP(
+            settings, client=TestClient(app, base_url="http://bridge")))
+
+    tools.bridge = bridge
+    bridge()
+    monkeypatch.setattr(app_mod.settings, "tool_research_follow_enabled", True)
+    return tools
+
+
+_ROUND = (
+    json.dumps({"notes": [{"read": 1, "line": 2, "cause": "A", "says": "for", "why": "500 users"}],
+                "causes": [{"id": "A", "text": "the limit is too low"}],
+                "next": [{"tool": "dataset_read", "args": {"dataset": "BIG.DATA.SET"}}]}),
+    json.dumps({"notes": [{"read": 2, "line": 1, "cause": "A", "says": "for"}], "causes": [], "next": "report"}),
+    json.dumps({"cause": "A", "claims": [{"text": "At most 500 users.", "notes": [1], "passages": [1]}]}),
+)
+
+
+def test_an_investigation_shows_its_log_and_answers_with_its_report(searching, monkeypatch, caplog):
+    """A turn that starts with the word makes ordinary reads: the bridge's list, the audit tag, the
+    response's facts, no feedback record. The next question of the chat is asked without the log."""
+    import logging
+
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
+    searching.plan(*_ROUND)
+    with caplog.at_level(logging.INFO):
+        text, final = _ask(searching, f"investigate {_ZOS_QUESTION}", True, tool_research=True)
+    assert _retrs(searching) == ["RETR 'SYS1.PARMLIB(IEASYS00)'", "RETR 'BIG.DATA.SET'"]
+    assert [(a["step"], a["targets"], a["audit_tag"]) for a in _tool_audits(caplog)] == [
+        (0, [_MEMBER], _PIPE_TAG), (1, ["BIG.DATA.SET"], _PIPE_TAG)]
+    log, _, report = text.partition("\n</details>\n\n")
+    assert log.startswith("<details>") and log.index("1. dataset_read") < log.index("2. dataset_read") < log.index(_TOOL_HEADER)
+    assert report.startswith(VERDICT_LINES["likely"].format(cause="the limit is too low"))
+    assert "`MAXUSER=500`" in report and report.endswith(f"**Citations:**\n- {_MANUAL_CITE}")
+    assert final["finish_reason"] == "stop" and final["citations"] == [_MANUAL_CITE]
+    assert [o["target"] for o in final["observations"]] == [_MEMBER, "BIG.DATA.SET"]
+    assert final["tool_research"] == {"stop_reason": "model_done", "steps": 3, "source_calls": 2, "searches": 0,
+                                      "investigation_round": 1, "investigation": "likely"}
+    assert final["verification_state"] == "unverified_draft" and searching.fake_llm.stream_calls == []
+    assert searching.feedback.records == [] and "the limit is too low" not in caplog.text
+    history = [{"role": "user", "content": f"investigate {_ZOS_QUESTION}"}, {"role": "assistant", "content": text}]
+    searching.plan('{"done": true}')
+    _ask(searching, "What is IEA500I?", True, history=history, tool_research=True)
+    earlier = _final_prompt(searching, True)[-2].content
+    assert "Investigation log" not in earlier and "At most 500 users." in earlier and _TOOL_HEADER in earlier
+
+
+def test_a_report_says_that_its_search_used_words_only_and_the_next_round_still_finds_the_log(searching, monkeypatch):
+    """The line stands under the log, with the report, and reaches no later prompt; the final frame
+    counts the live reading an earlier answer holds, as for every answer."""
+    found = app_mod.retrieve_search
+
+    def limited(*args, **kwargs):
+        hits, kind, timings = found(*args, **kwargs)
+        return hits, kind, {**timings, "word_search_only": 1}
+
+    monkeypatch.setattr(app_mod, "retrieve_search", limited)
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
+    searching.plan(*_ROUND)
+    history = [{"role": "user", "content": "q"},
+               {"role": "assistant", "content": f"{_TOOL_HEADER}\n{_read_line(1, 'OLD.DATA.SET')}\n\nIt is old."}]
+    text, final = _ask(searching, f"investigate {_ZOS_QUESTION}", True, history=history, tool_research=True)
+    log, _, report = text.partition("\n</details>\n\n")
+    assert log.startswith("<details>") and report.startswith(f"{WORD_SEARCH_ONLY_LINE}\n\n{VERDICT_LINES['likely'][:10]}")
+    assert final["word_search_only"] is True and final["earlier_readings"]["count"] == 1
+    history += [{"role": "user", "content": f"investigate {_ZOS_QUESTION}"}, {"role": "assistant", "content": text}]
+    searching.plan('{"done": true}')
+    _, final = _ask(searching, "What is IEA500I?", True, history=history, tool_research=True)
+    earlier = _final_prompt(searching, True)[-2].content
+    assert earlier.startswith(_TOOL_HEADER) and WORD_SEARCH_ONLY_LINE not in earlier
+    assert final["earlier_readings"]["count"] == 3
+    searching.plan(*_ROUND)
+    _, final = _ask(searching, "more", True, history=history, tool_research=True)
+    assert final["tool_research"]["investigation_round"] == 2
+
+
+def test_an_investigation_without_a_verdict_leaves_the_ordinary_answer(searching, monkeypatch):
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
+    searching.plan(*_ROUND[:2], "I cannot say")
+    text, final = _ask(searching, f"investigate {_ZOS_QUESTION}", True, tool_research=True)
+    log, _, answer = text.partition("\n</details>\n\n")
+    assert log.startswith("<details>") and _TOOL_HEADER not in log
+    assert answer.startswith(f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n{_read_line(2, 'BIG.DATA.SET')}\n\nFollow the")
+    prompt = _final_prompt(searching, True)[-1].content
+    assert "MAXUSER=500" in prompt and "GDGBASE=1" in prompt
+    assert final["tool_research"]["investigation"] == "no_verdict"
+
+
+@pytest.mark.parametrize("word", ["no_notes", "no_verdict", "failed"])
+def test_a_round_without_a_report_or_an_excerpt_is_answered_from_its_reads(searching, monkeypatch, word):
+    """At the default of the two keys an ordinary question without an excerpt needs for that."""
+    from rosetta.agent.answer import SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION
+
+    async def broken(_round):
+        raise RuntimeError("synthetic")
+
+    _without_excerpts(searching, monkeypatch, False)
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
+    if word == "failed":
+        monkeypatch.setattr("rosetta.agent.investigate._Round.verdict", broken)
+    noted = {**json.loads(_ROUND[0]), "next": "report"}
+    searching.plan(json.dumps({**noted, "notes": [], "next": [{"tool": "dataset_read", "args": {"dataset": _MEMBER}}]}),
+                   json.dumps({**noted, "notes": [{**noted["notes"][0], "read": 1}] if word != "no_notes" else []}), "I cannot say")
+    text, final = _ask(searching, f"investigate {_ZOS_QUESTION}", True, tool_research=True)
+    assert text.partition("\n</details>\n\n")[2].startswith(f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n\nFollow the recovery")
+    prompt = _final_prompt(searching, True)
+    assert prompt[0].content.endswith(SYSTEM_PROMPT_OBSERVATION_EVIDENCE_EXTENSION) and "MAXUSER=500" in prompt[-1].content
+    assert [read["target"] for read in final["observations"]] == [_MEMBER] and final["hits"] == []
+    assert final["tool_research"]["investigation"] == word and final["verification_state"] == "unverified_draft"
+
+
+def test_a_round_that_read_nothing_states_what_it_tried(searching, monkeypatch):
+    _without_excerpts(searching, monkeypatch, False)
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
+    searching.plan(json.dumps({"notes": [], "causes": [], "next": [{"tool": "dataset_read", "args": {"dataset": "GONE.DATA(MEMBER)"}}]}),
+                   '{"notes": [], "causes": [], "next": "report"}')
+    text, _ = _ask(searching, "investigate What does GONE.DATA(MEMBER) set?", True, tool_research=True)
+    answer = text.partition("\n</details>\n\n")[2]
+    assert answer.startswith(f"{_TOOL_HEADER}\n1. z/OS read of GONE.DATA(MEMBER) not used") and searching.fake_llm.stream_calls == []
+    assert answer.endswith("No supporting manual excerpts were found for this question.")
+
+
+def test_the_splunk_searches_of_an_investigation_are_marked_at_its_gateway(splunking, monkeypatch):
+    marks: list[bool] = []
+    call = app_mod.splunk_gateway.call
+
+    async def noted(*args, investigation):
+        marks.append(investigation)
+        return await call(*args, investigation=investigation)
+
+    monkeypatch.setattr(app_mod.splunk_gateway, "call", noted)
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
+    ask = {"tool": "splunk_search", "args": {"template": "job-steps", "parameters": {"job": "PAYJOB1", "days": 3}}}
+    splunking.plan(json.dumps(ask), '{"done": true}')
+    _ask(splunking, "What is IEA500I?", True, tool_research=True)
+    splunking.plan(json.dumps({"notes": [], "causes": [], "next": [ask]}), '{"notes": [], "causes": [], "next": "report"}')
+    text, final = _ask(splunking, "investigate What is IEA500I?", True, tool_research=True)
+    assert marks == [False, True] and "1. splunk_search" in text and final["feedback_suppressed"] is True
+
+
+def test_a_round_after_a_stopped_one_is_a_live_turn_though_it_reads_nothing(searching, monkeypatch):
+    """The stopped answer has no list of reads that would say so; its log holds what was read."""
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
+    searching.plan(*_ROUND)
+    text, _ = _ask(searching, f"investigate {_ZOS_QUESTION}", True, tool_research=True)
+    history = [{"role": "user", "content": f"investigate {_ZOS_QUESTION}"},
+               {"role": "assistant", "content": text[: text.index("\n\n" + _TOOL_HEADER)]}]
+    # The member the question names is refused this time, so the round itself reads nothing.
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("manuals_search", "member_list"))
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", "manuals_search,member_list")
+    searching.plan('{"notes": [], "causes": [], "next": "report"}')
+    _, final = _ask(searching, "more", True, history=history, tool_research=True)
+    assert final["tool_research"]["investigation_round"] == 2 and final["observations"] == []
+    assert final["feedback_suppressed"] is True and searching.feedback.records == []
+
+
+@pytest.mark.parametrize(("reads", "question", "only"), [
+    (0, f"investigate {_ZOS_QUESTION}", ""), (5, _ZOS_QUESTION, ""),
+    (5, f"investigate {_ZOS_QUESTION}", "manuals_search")])
+def test_without_the_key_the_word_or_a_live_tool_a_turn_is_an_ordinary_one(searching, monkeypatch, reads, question, only):
+    if only:
+        monkeypatch.setattr(app_mod, "tool_catalogue", (only,))
+        monkeypatch.setattr(app_mod.settings, "tool_research_tools", only)
+
+    def seen(value):
+        monkeypatch.setattr(app_mod.settings, "investigation_reads", value)
+        searching.plan(*([] if only else [_tool_ask("BIG.DATA.SET")]), '{"done": true}')
+        shown = _ask(searching, question, True, tool_research=True)
+        return shown, searching.plans[-1 if only else -2:], _final_prompt(searching, True)
+
+    turn = seen(reads)
+    assert "<details>" not in turn[0][0] and turn[0][1]["tool_research"].keys().isdisjoint({"investigation"})
+    if reads:
+        assert turn == seen(0)
+    else:
+        assert question in turn[2][-1].content
+
+
+def test_a_member_with_the_members_it_uses_is_as_many_ordinary_reads(following, caplog):
+    """One planned call. Every member passes the bridge's list, the screening of credentials, the
+    audit, the ledger and the response's record as a read of its own; the library that is not on the
+    list is refused with no RETR; the planner and the answer get the map, the reader its one line."""
+    import logging
+
+    following.plan(_WITH_MEMBERS, '{"done": true}')
+    with caplog.at_level(logging.INFO):
+        text, final = _ask(following, "What is IEA500I?", True, tool_research=True)
+    read = [_JOB, "USER.PROCLIB(PAYPROC)", "SYS1.SECRET(KEYS)", "USER.JCL(PAYGONE)", "USER.JCL(PAYCTL)"]
+    outcomes = ["complete", "complete", "denied", "not_found", "complete"]
+    assert _retrs(following) == [f"RETR '{name}'" for name in read if name != "SYS1.SECRET(KEYS)"]
+    assert [(a["step"], a["targets"], a["audit_tag"], a["degraded"]) for a in _tool_audits(caplog)] == [
+        (1, [name], _PIPE_TAG, None if outcome == "complete" else outcome)
+        for name, outcome in zip(read, outcomes, strict=True)]
+    assert [(o["target"], o["outcome"]) for o in final["observations"]] == list(zip(read, outcomes, strict=True))
+    assert final["tool_research"] == {"stop_reason": "model_done", "steps": 2, "source_calls": 5, "searches": 0}
+    ledger, line, details = text.split("\n\n")[:3]
+    assert ledger.startswith(f"{_TOOL_HEADER}\n{_read_line(1, _JOB)}\n{_read_line(2, read[1])}\n3. z/OS read of SYS1.SECRET")
+    assert line == ("Read PAYD010 and 2 members it uses, all in full. 1 not found: USER.JCL(PAYGONE). 1 refused: SYS1.SECRET(KEYS).")
+    assert details.startswith("<details>\n<summary>What PAYD010 uses")
+    shown = f"- SYS1.SECRET(KEYS): refused (the target is not on the approved list); DD S1.A in {_JOB} line 4"
+    answer = _final_prompt(following, True)[-1].content
+    first, second = (plan[1].content for plan in following.plans)
+    assert '"with_members": true' in first and '"with_members": true' not in second
+    assert shown in second and shown in answer and shown in text
+    assert "PASSWORD([REDACTED])" in answer and "hunter2" not in answer + second + text
+
+
+@pytest.mark.parametrize(("logons_good", "logons", "says"), [
+    (0, 1, "the z/OS logon is blocked"),
+    (2, 3, "Not everything was followed: the z/OS logon is blocked."),
+])
+def test_a_refused_logon_is_tried_once_in_a_question(following, logons_good, logons, says):
+    following.logons_good = logons_good
+    following.plan(_WITH_MEMBERS, '{"done": true}')
+    text, _ = _ask(following, "What is IEA500I?", True, tool_research=True)
+    assert following.ftp.logons == logons and says in text
+
+
+def test_where_the_security_product_decides_only_real_refusals_stop_a_follow(following, monkeypatch):
+    """The bridge has one answer for a member that is missing and one that may not be read. A library
+    before the last of a search is asked for its member list, one logon, so the two procedures that
+    stand in the third library are found and no name is held against the person. A library that does
+    refuse a member and then its list has refused twice, which ends the call. The member the question names was read
+    before the first plan: it is followed, not read again."""
+    import ftplib
+
+    from rosetta.mcp import refused_names
+
+    libraries = ("USER.JCL", "USER.LIB1", "USER.LIB2", "USER.PROCLIB")
+    refused = ("SYS1.SECRET", "SYS1.OTHER")
+    following.ftp.files["'USER.JCL(PAYD010)'"] = (
+        b"//PAYD010 JOB 1\n// JCLLIB ORDER=(USER.LIB1,USER.LIB2,USER.PROCLIB)\n//S1 EXEC PAYPROC\n//S2 EXEC PAYTWO\n"
+        b"//A DD DISP=SHR,DSN=USER.JCL(PAYGONE)\n//B DD DISP=SHR,DSN=SYS1.SECRET(KEYS)\n"
+        b"//C DD DISP=SHR,DSN=SYS1.OTHER(KEYS)\n")
+    following.ftp.files["'USER.PROCLIB(PAYTWO)'"] = b"//PAYTWO PROC\n"
+    following.ftp.lists = {f"'{name}'": [_LIST_ENTRY[0], _LIST_ENTRY[1].replace("USER.JCL", name)]
+                           for name in (*libraries, *refused)}
+    following.ftp.lists |= {f"'{name}'": ftplib.error_perm("550 refused") for name in refused}
+    following.ftp.lists |= {
+        "'USER.LIB1(*)'": [_LIST_ROWS[0], _LIST_ROWS[1]], "'USER.LIB2(*)'": ftplib.error_perm("550 No members found."),
+        "'USER.PROCLIB(*)'": [_LIST_ROWS[0], *(f"{name:<8}{_LIST_ROWS[1][8:]}" for name in ("PAYPROC", "PAYTWO"))]}
+    charged = []
+    settle = refused_names.RefusedNames.settle
+    monkeypatch.setattr(refused_names.RefusedNames, "settle", lambda self, name, charge, **kw: (
+        settle(self, name, charge, **kw), charged.append(len(self._charged)))[0])
+    following.bridge(library_allowlist=(), security_product_decides=("datasets",),
+                     enabled_tools=("dataset_read", "member_list"))
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_security_product_decides", "datasets")
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", "dataset_read,member_list")
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read", "member_list"))
+    following.plan(_WITH_MEMBERS)
+    text, final = _ask(following, f"What does {_JOB} set for IEA500I?", True, tool_research=True)
+    assert [(o["target"], o["code"]) for o in final["observations"]] == [
+        (_JOB, None), ("USER.LIB1(*)", "row_cap"), ("USER.LIB2(*)", None), ("USER.PROCLIB(*)", None),
+        ("USER.PROCLIB(PAYPROC)", None), ("USER.PROCLIB(PAYTWO)", None), ("USER.JCL(PAYGONE)", "not_readable"),
+        ("SYS1.SECRET(KEYS)", "not_readable"), ("SYS1.SECRET(*)", "not_readable")]
+    assert following.ftp.logons == 9 and charged[-3:] == [0, 1, 2]
+    assert "1 not found: USER.JCL(PAYGONE). 1 not found, or may not be read: SYS1.SECRET(KEYS)." in text
+    assert ("2 not reached: SYS1.OTHER(KEYS), USER.JCL(PAYCTL). Not everything was followed: two requests were refused "
+            "or found nothing.") in text
+
+
+def _unlisted(following, monkeypatch, lists: bool):
+    """The security product decides about names, and the member lists are offered or not; the
+    bridge's memory of refused names, once the first call made it."""
+    from rosetta.mcp import refused_names
+
+    kept = []
+    made = refused_names.RefusedNames.__init__
+    monkeypatch.setattr(refused_names.RefusedNames, "__init__", lambda self, *a, **kw: (made(self, *a, **kw), kept.append(self))[0])
+    tools = ("dataset_read", "member_list")[: 1 + lists]
+    following.bridge(library_allowlist=(), security_product_decides=("datasets",), enabled_tools=tools)
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_security_product_decides", "datasets")
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", ",".join(tools))
+    monkeypatch.setattr(app_mod, "tool_catalogue", tools)
+    return kept[-1]
+
+
+@pytest.mark.parametrize(("libraries", "lists", "logons", "charged"), [
+    # The job's own library, which its text shows to be readable; then one that nothing is known of.
+    (("USER.JCL",), True, (3, 3), (0, 0)), (("USER.JCL",), False, (3, 3), (0, 0)),
+    (("USER.L1",), True, (3, 3), (1, 0)), (("USER.L1",), False, (3, 3), (2, 2)),
+    (("USER.L1", "USER.L2"), True, (3, 3), (0, 0)), (("USER.L1", "USER.L2"), False, (3, 3), (2, 2)),
+    (("USER.L1", "USER.L2", "USER.L3"), True, (4, 4), (0, 0)), (("USER.L1", "USER.L2", "USER.L3"), False, (3, 3), (2, 2)),
+    (("SYS1.SECRET",), True, (3, 2), (2, 1)),  # the list is refused too; the bridge remembers that it was
+    (("USER.JCL",), None, (10, 10), (0, 0)),  # a list of libraries at the bridge: nothing is a refusal
+], ids=["own", "own-no-lists", "one", "one-no-lists", "two", "two-no-lists", "three", "three-no-lists", "refused", "site-list"])
+def test_nine_missing_names_are_not_held_against_two_people_at_the_bridge(
+    following, monkeypatch, libraries, lists, logons, charged,
+):
+    """Counted where it matters, in the bridge's own memory of refused names, for two people who ask
+    one after the other about two jobs."""
+    import ftplib
+
+    use = "//D DD DISP=SHR,DSN=" + libraries[0] + "(GONE{}{})\n" if len(libraries) == 1 else "//S EXEC GONE{}{}\n"
+    for person in (1, 2):
+        following.ftp.files[f"'USER.JCL(PAYD0{person}0)'"] = (
+            f"//J JOB 1\n// JCLLIB ORDER=({','.join(libraries)})\n" + "".join(use.format(person, n) for n in range(9))).encode()
+    following.ftp.lists = {f"'{name}'": [_LIST_ENTRY[0], _LIST_ENTRY[1].replace("USER.JCL", name)] for name in ("USER.JCL", *libraries)}
+    following.ftp.lists |= {f"'{name}(*)'": ftplib.error_perm("550 No members found.") for name in ("USER.JCL", *libraries)}
+    if libraries == ("SYS1.SECRET",):
+        following.ftp.lists |= {"'SYS1.SECRET'": ftplib.error_perm("550 refused")}
+    kept = _unlisted(following, monkeypatch, lists) if lists is not None else None
+    got = []
+    for person, tag in ((1, _PIPE_TAG), (2, _PIPE_TAG[::-1])):
+        before, held = following.ftp.logons, len(kept._charged) if kept else 0
+        following.plan(_WITH_MEMBERS.replace("PAYD010", f"PAYD0{person}0"))
+        text, final = _ask(following, f"What does USER.JCL(PAYD0{person}0) set for IEA500I?", True, tool_research=True, headers={**_TOOL_HEADERS, "X-Zos-Audit-Tag": tag})
+        assert f"Read PAYD0{person}0, and none of the members it uses." in text and final["finish_reason"] == "stop"
+        assert not {o["code"] for o in final["observations"]} & {"names_held"}
+        # With lists the call goes through all nine; without, or where a list is refused, it ends early.
+        assert ("9 not found: " in text) == (lists is not False and libraries != ("SYS1.SECRET",)) != (
+            "Not everything was followed: two requests were refused or found nothing." in text)
+        got.append((following.ftp.logons - before, len(kept._charged) - held if kept else 0))
+    assert tuple(zip(*got, strict=True)) == (logons, charged)
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_a_follow_that_meets_an_error_of_its_own_ends_as_an_ordinary_read(following, monkeypatch, caplog, broken):
+    """A procedure of a library that calls one standing in the job is followed; and whatever fails in
+    the following, the turn gives its answer over the member that was read."""
+    from rosetta.agent import follow
+
+    following.ftp.files["'USER.JCL(PAYD010)'"] = (
+        b"//PAYD010 JOB 1\n// JCLLIB ORDER=USER.PROCLIB\n//LOCAL PROC\n//L EXEC PGM=X\n//D DD DISP=SHR,DSN=USER.JCL(PAYCTL)\n// PEND\n//S EXEC PAYPROC\n")
+    following.ftp.files["'USER.PROCLIB(PAYPROC)'"] = b"//PAYPROC PROC\n//T EXEC LOCAL\n"
+    if broken:
+        monkeypatch.setattr(follow._Walk, "through", lambda self, one: {}["USER.JCL(PAYCTL)"])
+    following.plan(_WITH_MEMBERS, '{"done": true}')
+    text, final = _ask(following, "What is IEA500I?", True, tool_research=True)
+    assert final["finish_reason"] == "stop" and final["observations"][0]["target"] == _JOB
+    prompts = [following.plans[-1][-1].content, _final_prompt(following, True)[-1].content]
+    if broken:
+        assert len(final["observations"]) == following.ftp.logons == 1
+        assert "\n\nRead PAYD010. The names in it were not followed, because of an error in this service.\n" in text + "\n"
+        assert all(f"{follow.UNFOLLOWED.format(root=_JOB)} {follow.UNFOLLOWED_RULE}" in prompt for prompt in prompts)
+        logged = [r for r in caplog.records if r.name == "rosetta.agent.follow"]
+        assert [r.getMessage() for r in logged] == ["tool research follow call failed (KeyError)"] and not logged[0].exc_info
+    else:
+        assert [o["target"] for o in final["observations"]] == [_JOB, "USER.PROCLIB(PAYPROC)", "USER.JCL(PAYCTL)"]
+        assert "Read PAYD010 and 2 members it uses, all in full." in text
+
+
+@pytest.mark.parametrize(("window", "job_chars", "member_chars", "whole", "none"), [
+    (32768, 15_200, 13_600, 0, 11), (32768, 1_150, 680, 5, 5), (131072, 15_200, 13_600, 1, 9), (131072, 1_150, 680, 11, 0),
+])
+def test_the_map_says_read_only_of_text_the_model_got(following, monkeypatch, window, job_chars, member_chars, whole, none):
+    names = [f"USER.JCL(PAYC{n:02})" for n in range(11)]
+
+    def text(name, chars, first=""):
+        body = first + "".join(f"//* {name} LINE {n:04} OF THE TEXT\n" for n in range(400))
+        return body[: body.rfind("\n", 0, chars) + 1]
+    job = "//PAYD010 JOB 1\n//S1 EXEC PGM=X\n" + "".join(f"//D{n} DD DISP=SHR,DSN={name}\n" for n, name in enumerate(names))
+    texts = {_JOB: text("PAYD010", job_chars, job), **{name: text(name, member_chars) for name in names}}
+    following.ftp.files = {f"'{name}'": body.encode() for name, body in texts.items()}
+    monkeypatch.setattr(app_mod.settings, "llm_max_model_len", window)
+    following.plan(_WITH_MEMBERS, '{"done": true}')
+    shown, _ = _ask(following, "What is IEA500I?", True, tool_research=True)
+    answer = _final_prompt(following, True)[-1].content
+    states = {}
+    for name in names:
+        lines = texts[name].splitlines()
+        got = sum(line in answer.split("\n") for line in lines)
+        states[name] = ("in full" if got == len(lines) else f"in part ({got} of {len(lines)} lines)" if got
+                        else "but left out for space")
+        assert f"- {name}: read {states[name]}; DD " in answer and f"- {name}: read {states[name]}; DD " in shown
+        assert (f"{name} not used" in shown) == (got == 0) == (f"target={name}" not in answer)
+    counted = [sum(word in state for state in states.values()) for word in ("in full", "left out")]
+    assert counted == [whole, none]
+    part = 11 - whole - none
+    assert ("Read PAYD010 and 11 members it uses" + (", all in full." if whole == 11 else ": " + ", ".join(filter(None, (
+        f"{whole} in full" if whole else "", f"{part} in part" if part else "", f"{none} left out for space (")))))  in shown
+
+
+@pytest.mark.parametrize("own_limit", ["ZOS_READS_MAX", "LIVE_READS_MAX"])
+def test_a_question_never_reads_more_than_its_sum_with_the_members_counted(following, monkeypatch, own_limit):
+    """Whatever a site allows for ordinary calls: after 14 of them a follow has room for 6 reads and not
+    for its own 12, says so, and no z/OS read comes after it."""
+    from rosetta.agent import answer_tools
+
+    assert (answer_tools.ZOS_READS_MAX, answer_tools.LIVE_READS_MAX) == (20, 30)
+    monkeypatch.setattr(answer_tools, "ZOS_READS_MAX", 99)
+    monkeypatch.setattr(answer_tools, "LIVE_READS_MAX", 99)
+    monkeypatch.setattr(answer_tools, own_limit, 20)
+    monkeypatch.setattr(answer_tools, "MAX_SOURCE_CALLS", 30)
+    monkeypatch.setattr(answer_tools, "SOURCE_CALL_CEILINGS", {"zos": 20, "splunk": 4, "gitlab": 6})
+    monkeypatch.setattr(app_mod.settings, "tool_research_max_zos_calls", 20)
+    monkeypatch.setattr(app_mod.settings, "tool_research_max_source_calls", 30)
+    monkeypatch.setattr(app_mod.settings, "tool_research_reads_per_step", 7)
+    following.bridge(max_sessions=1)  # the seven reads of a step start together
+    names = [f"USER.JCL(M{n:02})" for n in range(25)]
+    following.ftp.files = {f"'{name}'": b"X\n" for name in names}
+    following.ftp.files[f"'{_JOB}'"] = ("//S1 EXEC PGM=X\n" + "".join(
+        f"//D DD DISP=SHR,DSN={name}\n" for name in names[14:])).encode()
+    following.plan(*(json.dumps({"reads": [json.loads(_tool_ask(name)) for name in names[at : at + 7]]}) for at in (0, 7)),
+                   _WITH_MEMBERS, _tool_ask(names[24]))
+    text, final = _ask(following, "What is IEA500I?", True, tool_research=True)
+    assert (len(_retrs(following)), final["tool_research"]["source_calls"]) == (20, 20)
+    assert final["tool_research"]["stop_reason"] == "source_call_limit"
+    assert "Not everything was followed: the limit of live reads for one question was reached." in text
+
+
+def test_access_withdrawn_during_a_follow_ends_it(following, monkeypatch):
+    """The caller's group is asked before each member, not once for the call."""
+    following.plan(_WITH_MEMBERS, '{"done": true}')
+    permitted = app_mod._permitted
+    monkeypatch.setattr(app_mod, "_permitted", lambda *a: not following.ftp.logons and permitted(*a))
+    following.post("/v1/chat", json={"messages": [{"role": "user", "content": "What is IEA500I?"}], "stream": True,
+                                     "tool_research": True}, headers=_TOOL_HEADERS)
+    assert _retrs(following) == [f"RETR '{_JOB}'"]
+
+
+def test_with_the_follow_key_off_the_argument_is_refused_and_never_offered(following, monkeypatch):
+    monkeypatch.setattr(app_mod.settings, "tool_research_follow_enabled", False)
+    following.plan(_WITH_MEMBERS)
+    text, final = _ask(following, "What is IEA500I?", True, tool_research=True)
+    assert "with_members" not in following.plans[0][1].content and "<details>" not in text
+    assert (_retrs(following), final["tool_research"]["stop_reason"]) == ([], "invalid_arguments")
+
+
 def _ftp_commands(client) -> list[str]:
     return [c for s in client.ftp.sessions for c in s.commands if c.startswith(("LIST", "RETR"))]
 
@@ -4641,7 +5276,7 @@ def _post_as(client, groups: list[str] | None, payload: dict, *, path: str = "/v
     `groups` (None: no statement); `signed_body` signs another body than the one sent."""
     body = json.dumps(payload).encode()
     headers = {"Content-Type": "application/json",
-               **(_TOOL_HEADERS if "tool_research" in payload else _PIPE_HEADERS)}
+               **(_TOOL_HEADERS if {"tool_research", "level"} & payload.keys() else _PIPE_HEADERS)}
     if groups is not None:
         stamp, nonce = str(int(stated_at)), f"nonce-{next(_NONCES)}"
         stated = base64.urlsafe_b64encode(json.dumps({"groups": groups}).encode()).decode()
@@ -4902,9 +5537,16 @@ def test_each_refused_source_is_logged_once_a_request_and_no_group_is_named(
         assert _permission_lines(caplog) == [line(source) for source in refused]
         assert _GROUP_CANARY not in caplog.text
         caplog.clear()
-        # An ordinary chat asks for the z/OS read alone.
+        # An ordinary chat asks for the z/OS read alone, and so does a level that would not plan.
         _post_as(splunking, user, _chat_payload(_ZOS_QUESTION))
-    assert _permission_lines(caplog) == ([line("zos")] if "zos" in refused else [])
+        _post_as(splunking, user, _chat_payload("How do I code the paging parameters?", level="high"))
+        assert _permission_lines(caplog) == ([line("zos")] if "zos" in refused else []) * 2
+        caplog.clear()
+        # A level that would plan says it of each source, and never names one it refuses to the planner.
+        splunking.plan('{"done": true}')
+        _, prompts = _post_as(splunking, user, _chat_payload(_ZOS_QUESTION, level="medium"))
+    assert _permission_lines(caplog) == [line(source) for source in refused]
+    assert ("splunk_search" in str(prompts)) is ("splunk" not in refused)
     assert _GROUP_CANARY not in caplog.text
 
 
@@ -4922,6 +5564,209 @@ def test_a_chat_that_read_z_os_goes_on_without_a_new_read_once_its_user_left_the
     assert not {"zos_observation", "observations", "tool_research"} & set(final)
     assert len(_retrs(tools)) == tools.ftp.logons == 1 and len(tools.plans) == planned
     assert tools.feedback.records == []  # the chat still holds text read from z/OS
+
+
+# --- the answer levels low, medium and high (docs/agent.md#answer-levels) --------------------
+
+_ABOUT_THE_SITE = f"What is in {_MEMBER} now?"
+_DOCUMENTED = "How do I code the paging parameters, per the manual?"
+_EITHER = "Why is paging slow when storage gets tight?"
+
+
+def _calls_of(client, monkeypatch) -> list[str]:
+    """The model calls of the turns that follow, in order, with candidate selection on and more
+    candidates than an answer packs."""
+    monkeypatch.setattr(app_mod.settings, "answer_select_enabled", True)
+    hits = [agent_hit(text=f"Paging text {i}.", doc_id=f"SA22-0000-{i:02d}", page_label=f"{i}-1", chunk_id=f"c{i}")
+            for i in range(1, 31)]
+    client.mock_search.by_query = {_ABOUT_THE_SITE: hits, _DOCUMENTED: hits, _EITHER: hits}
+    made: list[str] = []
+    chat, stream = client.fake_llm.chat, client.fake_llm.chat_stream
+
+    def noted(messages, **kwargs):
+        before = len(client.plans)
+        reply = chat(messages, **kwargs)
+        made.append("plan" if len(client.plans) > before else "choose")
+        return reply
+
+    def streamed(messages, **kwargs):
+        made.append("answer")
+        return stream(messages, **kwargs)
+
+    monkeypatch.setattr(client.fake_llm, "chat", noted)
+    monkeypatch.setattr(client.fake_llm, "chat_stream", streamed)
+    return made
+
+
+@pytest.mark.parametrize(("level", "question", "calls", "effort"), [
+    ("low", _EITHER, ["choose", "answer"], "low"),
+    ("medium", _EITHER, ["choose", "plan", "answer"], None),
+    ("high", _DOCUMENTED, ["choose", "answer"], "high"),
+], ids=["low-plans-for-the-site-alone", "medium-plans-when-unclear", "never-for-documentation"])
+def test_a_level_that_reads_nothing_answers_and_is_kept_as_an_ordinary_turn(
+    searching, monkeypatch, level, question, calls, effort,
+):
+    """A permitted user whose question needs no live read: the answer, its fields and its feedback
+    record are those of a turn without live tools, also when the tool stage ran (and searched the
+    manuals) before it found nothing to read. The mode's own longer deadline does not stay."""
+    for name, value in {"tool_research_deadline_s": 270.0, "request_deadline_s": 120.0,
+                        "llm_reasoning_efforts": "low,medium,high", "llm_reasoning_effort_quick": "low", "llm_reasoning_effort_thorough": "high"}.items():
+        monkeypatch.setattr(app_mod.settings, name, value)
+    made = _calls_of(searching, monkeypatch)
+    left: list[float] = []
+    stream_core = app_mod._stream_answer_core
+
+    def seen(core_input, deps, owner, **kwargs):
+        left.append(owner.remaining())
+        return stream_core(core_input, deps, owner, **kwargs)
+
+    monkeypatch.setattr(app_mod, "_stream_answer_core", seen)
+    searching.plan('{"done": true}')
+    text, final = _ask(searching, question, True, level=level)
+    assert made == calls and searching.fake_llm.stream_calls[-1]["reasoning_effort"] == (effort or "medium")
+    assert text.startswith("Follow the recovery procedure") and searching.ftp.logons == 0
+    assert not {"tool_research", "observations", "zos_observation", "feedback_suppressed"} & set(final)
+    assert [(r.query, r.telemetry["answer_level"]) for r in searching.feedback.records] == [(question, level)]
+    assert 100 < left[0] < 125
+
+
+def test_a_level_that_reads_is_a_live_turn_within_its_own_planning_steps(searching, monkeypatch):
+    """The source is offered without an entry of its own; the turn states and keeps what it read as
+    a tool-research turn does. Low plans twice at most, though the site allows six steps."""
+    monkeypatch.setattr(app_mod.settings, "tool_research_max_zos_calls", 6)
+    made = _calls_of(searching, monkeypatch)
+    searching.plan(_tool_ask("BIG.DATA.SET"), _search_ask("IEA500I reason codes"), '{"done": true}')
+    text, final = _ask(searching, _ABOUT_THE_SITE, True, level="low")
+    assert _retrs(searching) == ["RETR 'SYS1.PARMLIB(IEASYS00)'", "RETR 'BIG.DATA.SET'"]
+    assert made == ["plan", "plan", "answer"]
+    assert text.startswith(f"{_TOOL_HEADER}\n{_read_line(1, _MEMBER)}\n{_read_line(2, 'BIG.DATA.SET')}\n")
+    assert (final["tool_research"]["steps"], len(final["observations"])) == (2, 2)
+    assert final["feedback_suppressed"] is True and searching.feedback.records == []
+
+
+def test_only_high_starts_a_round_of_an_investigation_whatever_its_question(searching, monkeypatch):
+    """The question asks for documentation, so without the word no level plans; `more` goes on at high."""
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
+    asked, rounds = "investigate What is IEA500I?", {}
+    for level in ("low", "medium", "high"):
+        searching.plan(json.dumps({**json.loads(_ROUND[0]), "notes": []}), *_ROUND[1:])
+        text, rounds[level] = _ask(searching, asked, True, level=level)
+    assert [found.get("tool_research", {}).get("investigation_round") for found in rounds.values()] == [None, None, 1]
+    assert _retrs(searching) == ["RETR 'BIG.DATA.SET'"] and [r.query for r in searching.feedback.records] == [asked] * 2
+    assert [found.get("investigation_needs_high") for found in rounds.values()] == [True, True, None]
+    searching.plan('{"notes": [], "causes": [], "next": "report"}')
+    _, final = _ask(searching, "more", True, level="high", history=[
+        {"role": "user", "content": asked}, {"role": "assistant", "content": text}])
+    assert final["tool_research"]["investigation_round"] == 2 and final["feedback_suppressed"] is True
+
+
+@pytest.mark.parametrize(("change", "told"), [
+    ({}, True), ({"question": _ABOUT_THE_SITE}, None), ({"reads": 0}, None), ({"groups": [_OTHERS]}, None),
+    ({"groups": None}, None), ({"stream": False}, None), ({"secret": _WRONG_SECRET}, None),
+    ({"tools": ("", "manuals_search")}, None), ({"tools": ("manuals_search", "")}, True),
+], ids=["permitted", "ordinary-question", "switched-off", "another-group", "no-statement", "buffered", "wrong-secret",
+        "high-has-a-model-without-live-tools", "only-high-has-live-tools"])
+def test_a_message_that_could_start_an_investigation_at_high_alone_is_marked_for_a_note(searching, monkeypatch, change, told):
+    """The mark is a field beside the answer; the text and the record do not hold it."""
+    from types import SimpleNamespace
+
+    asked = change.get("question", f"investigate {_ABOUT_THE_SITE}")
+    monkeypatch.setitem(_TOOL_HEADERS, "X-Zos-Pipe-Secret", change.get("secret", _ENTRY_SECRET))
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", change.get("reads", 5))
+    _permit(monkeypatch, zos=_ZOS_READERS)
+    if tools := change.get("tools"):  # of the first model and of the one that High names
+        other = SimpleNamespace(settings=app_mod.settings.model_copy(update={"llm_tools": tools[1]}))
+        monkeypatch.setattr(app_mod.settings, "llm_tools", tools[0])
+        monkeypatch.setattr(app_mod, "other_models", {"other": other})
+        monkeypatch.setattr(app_mod, "answer_levels", {
+            **app_mod.answer_levels, "high": app_mod.answer_levels["high"]._replace(model="other")})
+    stream = change.get("stream", True)
+    searching.plan('{"done": true}')
+    res, _ = _post_as(searching, change.get("groups", [_ZOS_READERS]), _chat_payload(asked, level="medium", stream=stream))
+    text, final = _shown(res, stream)
+    assert final.get("investigation_needs_high") is told and "Rosetta – High" not in text
+    assert all("investigation_needs_high" not in record.model_dump_json() for record in searching.feedback.records)
+
+
+@pytest.mark.parametrize(("groups", "headers"), [
+    ([_OTHERS], None),
+    (None, None),
+    ([_ZOS_READERS], {"X-Zos-Pipe-Secret": _WRONG_SECRET}),
+    ([_ZOS_READERS], {"X-Zos-Audit-Tag": "not a tag"}),
+], ids=["another-group", "no-statement", "wrong-secret", "no-audit-tag"])
+def test_a_level_without_proof_of_a_permitted_user_is_the_turn_of_a_site_without_live_tools(
+    searching, monkeypatch, groups, headers,
+):
+    """No live source, no planning call, no word of either, and no error."""
+    import time
+    import uuid
+
+    monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(int=7))
+    monkeypatch.setattr(time, "time", lambda: _STATED_AT)
+    monkeypatch.setitem(_TOOL_HEADERS, "X-Zos-Pipe-Secret", (headers or {}).get("X-Zos-Pipe-Secret", _ENTRY_SECRET))
+    monkeypatch.setitem(_TOOL_HEADERS, "X-Zos-Audit-Tag", (headers or {}).get("X-Zos-Audit-Tag", _PIPE_TAG))
+    _permit(monkeypatch, zos=_ZOS_READERS)
+    payload = _chat_payload(_ABOUT_THE_SITE, level="medium")
+    refused, prompts = _post_as(searching, groups, payload)
+    monkeypatch.setattr(app_mod.settings, "tool_research_enabled", False)
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", False)
+    without, plain = _post_as(searching, groups, payload)
+    assert _pinned(refused.text) == _pinned(without.text) and prompts == plain
+    assert searching.plans == [] and searching.ftp.logons == 0
+    assert [r.query for r in searching.feedback.records] == [_ABOUT_THE_SITE] * 2
+
+
+@pytest.mark.parametrize("stream", [True, False], ids=["streamed", "buffered"])
+@pytest.mark.parametrize("listed", ["", "splunk_search", "dataset_read", "dataset_read,splunk_search"],
+                         ids=["none", "splunk", "zos", "both"])
+def test_a_level_reads_the_data_set_a_question_names_once_whatever_the_tool_stage_does(
+    splunking, monkeypatch, listed, stream,
+):
+    """The ordinary z/OS read of a question is not lost to a stage that may not or does not make it, and
+    is not made twice by one that may; it counts against the limits of the question."""
+    tools = tuple(filter(None, listed.split(",")))
+    monkeypatch.setattr(app_mod.settings, "tool_research_enabled", bool(tools))
+    monkeypatch.setattr(app_mod.settings, "tool_research_tools", listed)
+    monkeypatch.setattr(app_mod, "tool_catalogue", tools)
+    search = json.dumps({"tool": "splunk_search", "args": {
+        "template": "job-steps", "parameters": {"job": "PAYJOB1", "days": 3}}})
+    more = [_tool_ask("BIG.DATA.SET"), _tool_ask("OTHER.DATA.SET")]
+    table = {"ends": [], "reads it": [_tool_ask(_MEMBER)], "reads something else": more if "dataset_read" in tools else [search]}
+    named, big = "RETR 'SYS1.PARMLIB(IEASYS00)'", "RETR 'BIG.DATA.SET'"
+    for level in ("low", "medium", "high"):
+        for planner, replies in table.items():
+            splunking.unplanned.clear()
+            splunking.plan(*replies, *['{"done": true}'] * 3)
+            read, planned, searched = len(_retrs(splunking)), len(splunking.plans), len(splunking.splunk.queries)
+            # As the Pipe sends: the mode's secret while a tool is listed, else the read's own.
+            text, final = _ask(splunking, _ABOUT_THE_SITE, stream, level=level,
+                               headers=_TOOL_HEADERS if tools else _PIPE_HEADERS)
+            turn, else_read = (level, planner), planner == "reads something else" and stream and bool(tools)
+            # Two z/OS reads a question: the third is refused.
+            assert _retrs(splunking)[read:] == [named, *([big] if else_read and "dataset_read" in tools else [])], turn
+            assert len(splunking.splunk.queries) - searched == (else_read and "dataset_read" not in tools), turn
+            assert (len(splunking.plans) > planned) == (stream and bool(tools)), turn
+            assert "MAXUSER=500" in _final_prompt(splunking, stream)[-1].content, turn
+            assert final["feedback_suppressed"] is True and _MEMBER in text, turn
+
+
+@pytest.mark.parametrize(("question", "stream", "research"), [
+    (_DOCUMENTED, True, True), (_ABOUT_THE_SITE, True, False), (_ABOUT_THE_SITE, False, True),
+], ids=["without-the-tool-stage", "with-it", "buffered"])
+def test_high_searches_the_manuals_again_unless_it_plans_live_reads(searching, monkeypatch, question, stream, research):
+    """What research mode does, when the site has it on: one stage a turn, never both. A buffered
+    turn has no tool stage."""
+    for name, value in {"research_mode_enabled": True, "request_deadline_s": 270.0}.items():
+        monkeypatch.setattr(app_mod.settings, name, value)
+    searching.plan('{"done": true}')
+    _, final = _ask(searching, question, stream, level="high")
+    assert ("research_searches" in final, "tool_research" in final) == (research, not research)
+
+
+@pytest.mark.parametrize("own", [{"reasoning_depth": "quick"}, {"tool_research": True}], ids=["effort", "mode"])
+def test_a_level_beside_a_field_it_decides_is_refused(chat_client, own):
+    res = chat_client.post("/v1/chat", json=_chat_payload("What is IEA500I?", level="low", **own))
+    assert (res.status_code, res.json()) == (422, _FIXED_422)
 
 
 # ---------------------------------------------------------------- length recovery (transports)
@@ -5057,12 +5902,16 @@ def test_a_plan_length_stop_sends_every_prompt_a_malformed_reply_stop_sends(tool
     follow-up holding either ledger in its history (the first with the cut-off line too) asks
     the condensing call, the planner and the answer model the same (earlier reads on, so the
     ledger's reads reach the planning prompt)."""
+    from rosetta.agent import reading_age
     from rosetta.agent.answer_tools import STOP_SENTENCES
 
     cut = ChatResult(content='{"tool": "dataset_read", "args": {"datas', finish_reason="length")
     done = ChatResult(content='{"done": true}', finish_reason="stop")
     monkeypatch.setattr(app_mod.settings, "tool_research_earlier_reads_enabled", True)
     monkeypatch.setattr(app_mod.settings, "chat_followup_anchor_enabled", False)
+    # Both prompts state the time: one clock, or the two turns can differ by a second.
+    monkeypatch.setattr(app_mod, "utc_now", lambda: _ZOS_NOW)
+    monkeypatch.setattr(reading_age, "utc_now", lambda: _ZOS_NOW)
     seen = []
     # The plan_length turn's text as a client stores a cut answer: with the cut-off line.
     for key, replies, tail in ((True, [cut, cut], CUT_OFF_SUFFIX), (False, [cut], "")):
@@ -5113,6 +5962,9 @@ def test_a_chat_request_holds_its_assistant_messages_without_the_agents_length_l
         ("assistant", f"{ledger}\n\nA"),
         ("assistant", f"{ledger}\r\n\r\nA"),
         ("assistant", f"{ledger} and more\n\nA"),
+        ("assistant", f"{WORD_SEARCH_ONLY_LINE}\n\nA"),
+        ("assistant", f"{SAME_CODE_LINE}\n\nA"),
+        ("assistant", f"{ledger}\n\n{WORD_SEARCH_ONLY_LINE}\r\n\r\nA"),
         ("user", "Q"),
     ]
     request = app_mod.ChatRequest.model_validate(
@@ -5120,7 +5972,35 @@ def test_a_chat_request_holds_its_assistant_messages_without_the_agents_length_l
     stated = f"Live reads for this answer:\n1. a read\n{malformed}"
     assert [m.content for m in request.messages] == [
         f"A{CUT_OFF_SUFFIX}", "A", f"A{_LIST}", f"A{CUT_OFF_SUFFIX} and more", "A\r\n", "A\n",
-        _LIST, f"{stated}\n\nA", f"{stated}\r\n\r\nA", f"{ledger} and more\n\nA", "Q"]
+        _LIST, f"{stated}\n\nA", f"{stated}\r\n\r\nA", f"{ledger} and more\n\nA",
+        "A", "A", f"{stated}\n\nA", "Q"]
+
+
+@pytest.mark.parametrize(("message", "finish", "told"), [
+    ("Still the same error, please correct it", "stop", True),
+    ("Show me the code again", "stop", False),
+    ("Still the same error, please correct it", "length", False),
+], ids=["change-request", "asked-to-see-it", "cut-off"])
+def test_an_answer_with_the_previous_answers_code_says_so_above_it(chat_client, message, finish, told):
+    """The buffered chat response: the approved sentence is its first line, and the field is there,
+    only for a finished answer to a request to change the code. That turn is a coding turn."""
+    from rosetta.agent.answer import SYSTEM_PROMPT_CODING_EXTENSION
+
+    script = "```rexx\n/* REXX */\nsay 'one'\n```"
+    seen = []
+
+    def chat(messages, reasoning_effort=None, temperature=None):
+        seen.append(messages)
+        return ChatResult(content=f"Here it is.\n\n{script}\n", finish_reason=finish, usage=TokenUsage())
+
+    chat_client.fake_llm.chat = chat
+    body = chat_client.post("/v1/chat", json={"messages": [
+        {"role": "user", "content": "Write a REXX exec"}, {"role": "assistant", "content": f"Corrected.\n\n{script}"},
+        {"role": "user", "content": message}]}).json()
+    content = body["choices"][0]["message"]["content"]
+    assert content.startswith("The code below is the same as in the previous answer.\n\nHere it is.") is told
+    assert body.get("same_code") is (True if told else None) and content.count(SAME_CODE_LINE) == told
+    assert seen[-1][0].content.endswith(SYSTEM_PROMPT_CODING_EXTENSION) is message.startswith("Still")
 
 
 # --- Chat auto-compact (docs/agent.md#chat-auto-compact) -------------------------------------------
@@ -5160,7 +6040,7 @@ class CompactLLM:
                "usage": TokenUsage(prompt_tokens=self.prompt_tokens, completion_tokens=2, total_tokens=2)}
 
     async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
-        if messages[0].content != chat_compact.SYSTEM_PROMPT:
+        if messages[0].content not in (chat_compact.SYSTEM_PROMPT, chat_compact.SYSTEM_PROMPT_FINDINGS):
             self._answered(messages)
             return ChatResult(content=f"Answer {len(self.answers)}.{self.says}", finish_reason="stop",
                               usage=TokenUsage(prompt_tokens=self.prompt_tokens))
@@ -5171,6 +6051,8 @@ class CompactLLM:
             await asyncio.sleep(60)
         if isinstance(outcome, Exception):
             raise outcome
+        if callable(outcome):
+            outcome = outcome(messages[1].content)
         return outcome if isinstance(outcome, ChatResult) else ChatResult(
             content=outcome, finish_reason="stop", usage=TokenUsage())
 
@@ -5491,21 +6373,28 @@ def test_names_people_use_are_not_pushed_out_by_a_pasted_log():
     assert "PROGAB12" in kept and sum(len(n) + 2 for n in kept) <= chat_compact.MAX_NAMES_CHARS
 
 
-def test_a_live_read_never_reaches_the_summary_call_but_stays_named(compacting, monkeypatch):
-    """A covered answer that read a site source: the call gets a line in its place; the block names
-    the read, so the next turn stays out of the feedback store, the chat still has no state of
-    play, and earlier reads still finds it."""
+def test_the_text_of_a_live_read_never_reaches_the_summary_call_but_its_finding_and_name_do(
+        compacting, monkeypatch):
+    """A covered answer that read a site source: the call gets what it concluded under the read's name
+    and time, no copied line and no credential; a marker where the agent writes none costs the whole
+    message. The block names the read, so the next turn stays out of the feedback store, the chat still
+    has no state of play, and earlier reads still finds it."""
     zos = "[z/OS observation] SYS1.PARMLIB(IEASYS00): read from z/OS, acquired_at 2026-12-10T02:15:00Z, outcome: complete."
     splunk = "[Splunk observation] failed-steps days=1: searched Splunk over the last day, outcome: complete (rows: 1)."
-    turns = [("user", _long("question1", 1500)), ("assistant", f"Live reads for this answer:\n1. {zos}\n\nZOSTEXT"),
-             ("user", _long("question2")), ("assistant", f"Live reads for this answer:\n1. {splunk}\n\nSPLUNKTEXT"),
+    turns = [("user", _long("question1", 1500)), ("assistant", f"Live reads for this answer:\n1. {zos}\n\nThe region of 8M is too small.\n```\nZOSTEXT\n```\nThe password is HZWTQ32."),
+             ("user", f"TYPED {splunk}"), ("assistant", f"{zos}\n\nMISPLACED {splunk}"),
+             ("user", _long("question2")), ("assistant", f"Live reads for this answer:\n1. {splunk}\n\nOne step failed on that day.\n1 SPLUNKTEXT\n2 SPLUNKTEXT\n3 SPLUNKTEXT"),
              ("user", _long("question3")), ("assistant", _long("reply3"))]
     chat = compacting(turns=turns)
     content = chat.ask("at the threshold", at=AT)
     (call,) = chat.llm.summaries
-    assert "ZOSTEXT" not in call[1].content and "SPLUNKTEXT" not in call[1].content
-    assert "A z/OS reading was taken out here: SYS1.PARMLIB(IEASYS00), read at" in call[1].content
-    assert chat_compact.LEFT_OUT in call[1].content
+    assert call[0].content == chat_compact.SYSTEM_PROMPT_FINDINGS
+    assert not [text for text in ("ZOSTEXT", "SPLUNKTEXT", "HZWTQ32", "TYPED", "MISPLACED") if text in call[1].content]
+    assert ("- (z/OS SYS1.PARMLIB(IEASYS00), acquired_at 2026-12-10T02:15:00Z)\n\nThe region of 8M is too small.\n"
+            "(1 line of copied text left out)\n") in call[1].content
+    assert ("- (Splunk failed-steps days=1, time not known)\n\nOne step failed on that day.\n"
+            "(3 lines of copied text left out)\n") in call[1].content
+    assert call[1].content.count(chat_compact.LEFT_OUT) == 2
     summary = chat_compact.take_blocks(content)[1].text
     assert zos in summary and splunk in summary
     assert app_mod.earlier_reads(
@@ -5517,6 +6406,415 @@ def test_a_live_read_never_reaches_the_summary_call_but_stays_named(compacting, 
         app_mod._feedback_suppressed(owner, facts)))
     chat.ask("next")
     assert recorded == [True] and "ZOSTEXT" not in chat.prompt()
+
+
+def _live(n: int, words: int = 900) -> tuple[tuple[str, str], tuple[str, str]]:
+    return ("user", f"What does member {n} hold?"), ("assistant", (
+        f"Live reads for this answer:\n1. [z/OS observation] PROD.LIB(MEM{n}): read from z/OS, "
+        f"acquired_at 2026-12-10T02:{n:02}:00Z, outcome: complete.\n\n{_long(f'FINDING-{n} the value is {n}', words)}"))
+
+
+def test_a_chat_of_live_answers_keeps_every_finding_with_its_read_and_time_over_two_summaries(compacting):
+    """The writer gives a finding its read, none, one this chat never had, or one without its time.
+    The second summary's input holds every finding of the first and those since, each with its own
+    read or the open mark; and the next prompt says what a finding is not."""
+    from rosetta.agent.read_findings import UNKNOWN
+
+    def writes(given: str) -> str:
+        lines = []
+        for n in dict.fromkeys(re.findall(r"FINDING-([0-9]+)", given)):
+            read = f"(z/OS PROD.LIB(MEM{n}), acquired_at 2026-12-10T02:{int(n):02}:00Z)"
+            lines.append(f"- FINDING-{n} the value is {n} " + (
+                read, "", "(z/OS OTHER.LIB(X), acquired_at 2026-12-11T00:00:00Z)", f"(z/OS PROD.LIB(MEM{n}))")[int(n) % 4])
+        return "\n".join(["Goal: find the value.", "Findings:", *lines, "Open:", "- nothing was decided yet"])
+
+    chat = compacting(writes, turns=[m for n in range(1, 13) for m in _live(n)])
+    chat.ask("first", at=AT)
+    first = len(chat.llm.summaries)
+    chat.messages += [m for n in range(13, 25) for m in _live(n)]
+    content = chat.ask("second", at=AT)
+    given = chat.llm.summaries[first][1].content
+    before = given.partition("--- message ")[0]
+    held = [line for line in before.split("\n") if "FINDING-" in line]
+    kept = {int(n) for n in re.findall(r"FINDING-([0-9]+)", given)}
+    assert len(held) >= 8 and kept == set(range(1, max(kept) + 1)) and max(kept) > 13
+    assert "OTHER.LIB" not in before
+    for line in held:
+        n = int(re.search(r"FINDING-([0-9]+)", line)[1])
+        assert line.endswith(f"({UNKNOWN})" if n % 4 else f"(z/OS PROD.LIB(MEM{n}), acquired_at 2026-12-10T02:{n:02}:00Z)")
+    written = chat_compact.split_text(chat_compact.take_blocks(content)[1].text)[0]
+    assert written.endswith("Open:\n- nothing was decided yet")
+    chat.ask("next")
+    assert chat_compact.FINDINGS_HEAD in chat.prompt() and "FINDING-1 " in chat.prompt()
+    assert chat_compact.FINDINGS_HEAD not in chat_compact.prompt_entry("Goal: no live read here, only the manuals.", AT)[0]
+
+
+# What an answer says stays; what looks copied from its read is counted. "-" marks a line that goes.
+COPIED = {
+    "a sentence full of names": "PROD.LIB(PAYROLL) calls PAYR010 and PAYR012 is missing in PROD.LOAD.",
+    "bullets with codes": "- IEF450I shows S0C7 in STEP020.\n- 02:14:07 the step abended.\n**Region:** 8M",
+    "a script without case": "הצעד STEP020 נפל עם S0C7 כי בשדה יש רווחים.",
+    "a few values": "- MAXUSER=500\n- CLPA",
+    "one quoted line": "It says `IEF450I PAYROLL1 STEP020 - ABEND=S0C7` at the end.",
+    "a table in words": "| Region | 16M was given | 8M was given |",
+    "a fence": "The step is wrong:\n-```jcl\n-//S1 EXEC PGM=A\n-```\nChange it.",
+    "a fence that never ends": "It was cut:\n-~~~\n-the text of the member\n-Change it.",
+    "bare JCL": "It holds:\n-//S1 EXEC PGM=A\n-//* THIS IS A COMMENT OF THE MEMBER\n-//IN DD DUMMY\nThe step is not needed.",
+    "a log": "It shows:\n-02.14.05 JOB01234  $HASP373 PAYROLL1 STARTED\n-2026-12-10 02:15:07 the connection to the host failed\n-02.14.09 JOB01234  $HASP395 PAYROLL1 ENDED",
+    "a long table of values": "The newest ones:\n" + "\n".join(f"-| PAYR0{n} | 2026/12/09 | 311 |" for n in range(11)),
+    "columns": "The set is:\n-ENTRY  APF  VOLUME   DSNAME\n-1      A    RES001   SYS1.LINKLIB\n-2      A    RES001   SYS1.LPALIB",
+    "a long quotation of lines": "It says:\n->the first line of the file\n->the second line of it\n->the third line of it\n->the fourth line of it",
+    "many values": "It sets:\n" + "\n".join(f"-MAXVAL{n}={n}," for n in range(12)),
+    "JSON rows": "The rows are:\n" + "\n".join(f'-{{"job": "PAY{n}", "note": "the step was not run at all"}}' for n in range(3)),
+    "a JSON object": 'It says:\n-{\n-  "job": "PAYD010",\n-  "note": "the step was not run"\n-}\nIt never ran.',
+    "a log with month names": "It shows:\n" + "\n".join(
+        f"-Dec 10 02:15:0{n} zos1 sshd[12]: Failed password for user admin from host one" for n in range(3)) + "\nThe user is locked.",
+    "messages in words": "It shows:\n-BPXF024I (TCPIP) ftpd could not open the data set for the user\n-ICH408I USER(TSTUSR ) GROUP(DEV )\n"
+                         "-  LOGON/JOB INITIATION - INVALID PASSWORD\nThe user has no access.",
+    "key and value log lines": "It shows:\n" + "\n".join(f'-level=error code={n} msg="could not open the data set now"' for n in range(3)),
+    "REXX": "It holds:\n-arg dsn .\n-if dsn = '' then exit 8\n-say 'the data set to be read is' dsn\n-do i = 1 to line.0\n-  say line.i\n-end\n"
+            "It reads every line.",
+    "COBOL": "It holds:\n-       IF WS-COUNT IS NUMERIC\n-           DISPLAY 'the count is not numeric here'\n-       END-IF.\nThe test is wrong.",
+    "a shell script": "It holds:\n-#!/bin/sh\n-cd /u/pay\n-# copy the load modules to the target library\n-cp a.out \"$TARGET\"\n-echo done\nIt never fails.",
+    "a fence after a mark and text": "It is:\n--  ~~~\n-say 'the text'\n-~~~\nThe region is too small for this step.\nHere it is:\n-~~~\n-//S1 EXEC PGM=A\n-~~~\nIt is wrong.",
+    "two copied script lines": "The test is:\nif rc > 4 then exit 8\nsay 'step ended' rc\nA warning is accepted.",
+    "steps and points": "- set REGION=16M on STEP010\n- call the operator (ext. 5)\n- Change 'CLASS=A' to 'CLASS=B'\n1. //S1 EXEC PGM=B\n"
+                        "- IEF450I ABEND=S0C7: the field holds spaces\n| Job | RC |\n|---|---|\n| PAYD010 | 12 |\n| PAYD011 | 8 |",
+    "messages and codes explained": "IEC070I - The volume is full and has no second extent\nIGD17273I: no space\nS0C7: wrong data in the field",
+    "short lines in words": "PAYD010 failed with S0C7\nPAYD011 failed with S0C4\nPAYD012 ended with 12",
+    "a timeline": "02:14:05 the job started in initiator 1.\n02:14:07 STEP020 abended because of spaces.\n03:10:00 the operator restarted the job.",
+    "words between two copied lines": "IEF450I PAYD010 STEP010 - ABEND=S0C7\nwhich means that the field holds spaces\nIEF404I PAYD010 - ENDED",
+    "jobs in points": "- PAYD010 (user TSTUS1) failed at 02:10 with S0C7\n- PAYD011 (user TSTUS2) failed at 02:11\n- PAYD012 (user TSTUS3) failed",
+    "labels": "Cause: a full volume.\nReturn code: 12\nVolume: PRD001\nStep: STEP010",
+}
+
+
+@pytest.mark.parametrize("shape", COPIED)
+def test_an_answers_own_words_stay_and_lines_that_look_copied_are_counted(shape):
+    from rosetta.agent.read_findings import own_words
+
+    lines = COPIED[shape].split("\n")
+    if shape in ("bullets with codes", "a few values", "steps and points", "jobs in points"):  # their dashes are the answer's
+        gone, sent = [], lines
+    else:
+        gone = [line[1:] for line in lines if line.startswith("-")]
+        sent = [line.removeprefix("-") for line in lines]
+    kept = own_words("\n".join(sent)).split("\n")
+    assert [line for line in sent if line not in gone] == [line for line in kept if "copied text left out" not in line]
+    assert len([line for line in kept if "copied text left out" in line]) == (2 if "after a mark" in shape else bool(gone))
+
+
+def test_long_answers_are_read_in_steps_in_line_with_their_length():
+    """Lines of code run, for runs between two copied lines: twice the lines take at most twice the steps."""
+    import sys
+
+    from rosetta.agent.read_findings import own_words
+
+    def steps(text: str) -> int:
+        count = 0
+
+        def step(*_):
+            nonlocal count
+            count += 1
+            return step
+
+        before = sys.gettrace()
+        sys.settrace(step)
+        try:
+            own_words(text)
+        finally:
+            sys.settrace(before)
+        return count
+
+    for run in ("- x\n", "  the job ran it\n", "X=1\n\n", "\n", "- x\n\nX=1\n"):
+        once, twice = (steps(f"//S EXEC PGM=A\n{run * n}//S EXEC PGM=B") for n in (200, 400))
+        assert twice <= 2 * once, run
+
+
+@pytest.mark.parametrize("case", ["one read", "cut", "a read without a name", "a summary before"])
+def test_code_names_a_read_only_when_the_model_was_given_one_in_all(case):
+    from rosetta.agent.read_findings import UNKNOWN
+
+    read, text = "z/OS PROD.LIB(MEM1), acquired_at 2026-12-10T02:01:00Z", "Goal: find the value.\nFindings:\n- the value is 1\nOpen:\n- the rerun\n- x"
+    messages = [ChatMessage(role=role, content=content) for role, content in (
+        *_live(1), *((("user", "q"), ("assistant", "So. [z/OS observation] A.B(C)")) if case == "a read without a name" else ()),
+        *(("user", _long("q", 1500)), ("assistant", _long("a", 1500))) * 2)]
+    cut = case == "cut"
+
+    async def writer(*_, **__):
+        return ChatResult(content=text, finish_reason="length" if cut else "stop", usage=TokenUsage())
+
+    previous = "Goal: find it.\n\nThe chat before." if case == "a summary before" else None
+    due = chat_compact.Plan(tuple(messages[:2] if previous else messages), 1, previous, 2 if previous else 0, "")
+    outcome = asyncio.run(chat_compact.write_summary(
+        due, writer, Settings(**settings_kw(chat_compact_at_tokens=AT, llm_max_model_len=262_144)), lambda: 60.0))
+    assert f"- the value is 1 ({read if case == 'one read' else UNKNOWN})\n" in outcome.text
+
+
+def test_a_finding_has_a_read_the_model_was_given_for_it_or_the_open_mark():
+    """When a summary is written: a read of these messages stands, one of the summary before with the
+    same words alone, and a missing one is filled in only when the model had a single read. The
+    oldest findings go, whole, when the text is too long. A stored summary is not changed."""
+    from rosetta.agent.read_findings import UNKNOWN, Given, bound, marked
+
+    a, b, c = (f"z/OS A.B(M{n}), acquired_at 2026-12-1{n}T00:00:00Z" for n in range(3))
+    previous = f"Goal: x\nFindings:\n- It is 8M ({a})\n- It is 9M ({b})\nOpen:\n- y"
+
+    def ends(line: str, only: str | None = None) -> str:
+        text = bound(f"Goal: x\nFindings:\n- {line}\n- none\nOpen:\n- y", Given(frozenset({a, b, c}), frozenset({c}), previous, only), 9_999)
+        assert text.endswith("\n- none\nOpen:\n- y")
+        return text.split("\n")[2].removeprefix("- ")
+
+    for line in (f"It is 8M ({a})", f"{a}: it is 8M.", f"It is 7M ({c})"):
+        assert ends(line) == line
+    for line in (f"It is 8M ({b})", f"It is 8M ({c})", f"It is now 8M ({a})", "It is 8M (z/OS C.D(E), acquired_at 2026-12-10T00:00:00Z)",
+                 "It is 8M (acquired_at 2026-12-10T00:00:00Z)", "It is 8M"):
+        assert ends(line) == f"{line.partition(' (')[0]} ({UNKNOWN})"
+    assert ends("It is 7M", c) == f"It is 7M ({c})" and ends("It is 7M (z/OS A.B(M1))", c).endswith(f" ({UNKNOWN})")
+    short = bound("Goal: x\nFindings:\n- old\n- new\nOpen:\n- y", Given(frozenset({a}), frozenset({a}), "", a), 90)
+    assert "- old" not in short and f"- new ({a})" in short
+    points = "- In STEP1:\n  - it is 7M\n- It is 6M\n  - it is 5M ({})\n- It is 4M ({})\n  - it is\n    3M".replace("{}", c)
+    assert bound(f"Findings:\n{points}", Given(frozenset({c}), frozenset({c})), 9_999) == (
+        f"Findings:\n- In STEP1: it is 7M ({UNKNOWN})\n- It is 6M ({UNKNOWN})\n  - it is 5M ({c})\n- It is 4M ({c}); it is 3M")
+    assert marked(f"{previous}\nFindings:\n- It is 7M") == f"{previous}\nFindings:\n- It is 7M ({UNKNOWN})"
+
+
+@pytest.mark.parametrize("words, read", [
+    ("The password of the batch user had expired", "z/OS PROD.PASSWORD(PAYD010), acquired_at 2026-12-10T02:15:00Z"),
+    ("ICH408I showed INVALID PASSWORD for it", "z/OS PAYD010/OPER7, acquired_at 2026-12-10T02:15:00Z"),
+    ("The access token had expired", "GitLab project=ops/payroll1 job=7712, acquired_at 2026-12-10T02:15:00Z"),
+    ("The passphrase is too short.", "Splunk failed-steps days=1, time not known"),
+    ("הסיסמה של משתמש האצווה פגה", "z/OS PROD.JCL(PAYD010), acquired_at 2026-12-10T02:15:00Z"),
+    ("תוקף הסיסמה הוא 90 ימים.", "GitLab project=ops/payroll1 job=7712, acquired_at 2026-12-10T02:15:00Z")])
+def test_the_credential_rule_leaves_the_name_and_time_of_a_read_and_takes_a_credential_beside_it(words, read):
+    """When a summary is written, and each time it is read again."""
+    known = frozenset({read})
+    for line in (f"- {words} ({read})", f"- {read}: {words}"):
+        assert chat_compact._screened(line, known) == line
+    for line in (f"- {words} ({read}): the password is HZWTQ32", f"- The password ({read}) is HZWTQ32.",
+                 f"- The password is HZWTQ32. ({read})", f"- הסיסמה היא HZWTQ32 ({read})",
+                 f"- The password is ({read}) HZWTQ32"):
+        assert (screened := chat_compact._screened(line, known)).count(read) == 1 and "HZWTQ32" not in screened
+    time = "acquired_at 2026-12-10T02:15:00Z"
+    name = f"z/OS A.B(C), {time}"  # found only when the line is read with the name in it
+    assert chat_compact._screened(f"- The password {name}:  is HZWTQ32", frozenset({name})).count("HZWTQ32") == 0
+    for inside in ("z/OS HZWTQ32.JCL", "Splunk rows v=HZWTQ32", "GitLab project=HZWTQ32", "GitLab project=a/b file=HZWTQ32"):
+        screened = chat_compact._screened(f"- password: ({inside}, {time})", known)
+        assert "HZWTQ32" not in screened and "2026-12-10T02:15:00Z" in screened
+
+
+def test_an_earlier_summary_shortened_for_the_next_call_has_no_finding_without_its_read():
+    lines = [f"- F{n}: {'the region was small ' * (n % 7 + 1)}(z/OS A.B(M{n}), acquired_at 2026-12-10T02:{n:02}:00Z)" for n in range(60)]
+    previous = "\n".join(["Goal: x", "Findings:", *lines, "Open:", "- y"])
+    given = chat_compact._next_part(["--- message 9, person ---\nx"], 0, 9, previous, 4 * 974, chat_compact.SYSTEM_PROMPT_FINDINGS)[0][1].content
+    held = [line for line in given.split("\n") if re.search("F[0-9]+:|acquired_at", line)]
+    assert held and set(held) < set(lines) and "omitted" in given
+
+
+@pytest.mark.parametrize("count", [23, 24, 25, 26, 40])
+def test_a_finding_keeps_its_read_when_the_list_under_the_summary_has_dropped_that_read(compacting, count):
+    """The list holds the newest 24. Findings of the oldest reads, copied word for word over three
+    summaries, stay whole, also when they speak of a password and the read's name has a part like one."""
+    time = "acquired_at 2026-12-10T02:15:00Z"
+    reads = [("GitLab", "project=ops/payroll1 job=7712"), ("GitLab", "project=ops/pay file=src/pay2.yml"), ("z/OS", "PAYD0101/TSTUSR1"),
+             *(("z/OS", f"PROD.LIB(MEM{n})") for n in range(count - 3))]
+    lines = [f"- {words} ({source} {target}, {time})" for words, (source, target) in zip(
+        ("The access token of the job had expired", "הסיסמה של משתמש האצווה פגה", "The password of the owner is revoked"), reads, strict=False)]
+    summary = "\n".join(["Goal: find why the nightly job fails.", "Findings:", *lines, "Open:", "- the rerun"])
+    turns = [turn for source, target in reads for turn in (("user", f"Look at {target}"), ("assistant", (
+        f"Live reads for this answer:\n1. [{source} observation] {target}: read from {source}, {time}, outcome: complete.\n\nSeen.")))]
+    chat = compacting(summary, turns=[*turns, *((role, _long(f"{role} {n}")) for n in range(3) for role in ("user", "assistant"))])
+    for turn in range(3):
+        block = chat_compact.take_blocks(chat.ask("sum up", at=AT))[1]
+        assert block.text.startswith(summary) and block.text.count("outcome: complete") == min(count, chat_compact.MAX_EARLIER_READS)
+        chat.ask("next")
+        assert summary in chat.prompt() and len(chat.llm.summaries) == turn + 1
+        chat.messages += [(role, _long(f"{role} {turn} {n}")) for n in range(4) for role in ("user", "assistant")]
+
+
+@pytest.mark.parametrize("stored, counts", [
+    ("Facts:\n- {read}\n- the run ended ({read})", False), ("Findings:\n- The run used {read}", False),
+    ("Findings:\n- The password ({read}) had expired", False), ("Findings:\n- The password is ({read}) HZWTQ32", False),
+    ("Findings:\n- password: ({read})", True), ("Findings:\n- The run ended ({read})", True)])
+def test_a_password_that_stands_in_a_summary_is_not_kept_as_the_name_of_a_read(compacting, stored, counts):
+    """A person can type a value into the stored text that looks like a read. Only at the end of a
+    finding, in a read's brackets, does it count as a name; and the next summary does not have it
+    where a word announces a password."""
+    from rosetta.agent import read_findings
+
+    read = "z/OS HZWTQ32.JCL, acquired_at 2026-12-10T02:15:00Z"
+    stored = stored.replace("{read}", read)
+    assert read_findings.stated(stored) == (frozenset({read}) if counts else frozenset())
+    forged = [f"- password: ({read})", f"- The password is {read}", f"- password: HZWTQ32 ({read})"]
+    chat = compacting("Goal: find why the nightly job fails.\nOpen:\n- the rerun", "\n".join(["Goal: find why the job fails.", *forged, "Findings:", *forged]),
+                      turns=[turn for n in range(1, 7) for turn in _live(n)])
+    first = chat.ask("first", at=AT)
+    chat.messages[-1] = ("assistant", first.replace("Goal: find why the nightly job fails.", f"Goal: find why the nightly job fails.\n{stored}"))
+    chat.messages += [(role, _long(f"{role} {n}")) for n in range(4) for role in ("user", "assistant")]
+    second = chat_compact.take_blocks(chat.ask("second", at=AT))[1].text
+    assert "password" in second and "HZWTQ32" not in second
+
+
+FINDINGS_PLAYED = 877
+_SAYS = ("The region was {n} M", "The password of user {n} had expired", "The access token of job {n} had expired.",
+         "הסיסמה של משתמש {n} פגה", "The passphrase had only {n} characters", "Volume {n} was full; " + "the job waited for it " * 40)
+
+
+def test_a_finding_keeps_its_own_read_and_time_or_says_openly_that_they_are_not_known():
+    """Generated chats against what each finding was given with; the count shows a shrink."""
+    assert sum(map(_findings_kept, range(60))) == FINDINGS_PLAYED
+
+
+def _findings_kept(seed: int) -> int:
+    """Four summaries in a row, by a writer that copies, garbles, drops, swaps, repeats, wraps and
+    rewords the reads, and puts a password where a read's name stands: with two reads of one member,
+    reads from old to new and from new to old, more of them than a summary lists, a text over its
+    limit, replies that are cut twice (their newest messages go back to the chat), a list under the
+    block that lost a line, a block of a release without findings, and chats with no live read.
+    Beside a finding stands the read it was given with, or that it is not known; and reading a stored
+    block changes nothing in it."""
+    from rosetta.agent.read_findings import UNKNOWN
+
+    rng = random.Random(seed)
+    truth: dict[str, tuple[str, str | None]] = {}  # finding -> name of its read, time
+    said: dict[str, str] = {}
+    size, live, days = (3, 1, 12, 6)[seed % 4], seed % 10 != 9, range(1, 29) if seed % 3 else range(28, 0, -1)
+
+    def named(key: str) -> str:
+        name, at = truth[key]
+        return f"{name}, acquired_at {at}" if at else f"{name}, time not known"
+
+    def answers(count: int) -> list[ChatMessage]:
+        out = []
+        for _ in range(count):
+            n = len(truth) + 1
+            key, at = f"F{n}:", None if rng.random() < 0.1 else f"2026-12-{days[n // 24]:02}T{n % 24:02}:15:00Z"
+            zos, project = rng.choice([  # the second of each has parts that look like a password
+                (f"PROD.JCL(PAYD0{n % 4})", f"ops/pay job={n}"), (f"PAYD0101/TSTUSR{n % 4}", f"ops/payroll1 file=src/pay{n}.yml")])
+            name, mark, did = rng.choice([
+                (f"z/OS {zos}", "z/OS", "read from z/OS"), (f"GitLab project={project}", "GitLab", "read from GitLab"),
+                (f"Splunk failed-steps days={n % 5 + 1}", "Splunk", "searched Splunk over the last day")])
+            truth[key], said[key] = (name, at), f"{key} {rng.choice(_SAYS[:5] if size == 12 else _SAYS).format(n=n)}"
+            when = f", acquired_at {at}" if at else ""
+            ledger = f"Live reads for this answer:\n1. [{mark} observation] {name.partition(' ')[2]}: {did}{when}, outcome: complete.\n\n" if live else ""
+            out += [ChatMessage(role="user", content=f"Look at item {n}"), ChatMessage(role="assistant", content=ledger + said[key])]
+        return out
+
+    def check(text: str, *, all_of: bool = False) -> None:
+        assert "HZWTQ32" not in text and (live or UNKNOWN not in text)
+        inside, seen = False, set()
+        for line in text.split("\n"):
+            if re.match(r"\W*(Goal|Findings|Open|Facts)\b", line):
+                inside = "Findings" in line
+            elif inside and live and (key := re.search(r"F[0-9]+:", line)):
+                seen.add(key[0])
+                times = re.findall(r"[0-9-]{10}T[0-9:]{8}Z", line)
+                assert (UNKNOWN in line and not times) or (named(key[0]) in line and times == [at for at in (truth[key[0]][1],) if at]), line
+                # Its words stay. A read named otherwise than this chat had it is screened like other text.
+                assert said[key[0]].strip() in line and (chat_compact.REMOVED not in line or UNKNOWN in line), line
+        assert not (all_of and live) or seen == set(truth)
+
+    async def writer(messages, **_):
+        given = messages[1].content
+        earlier = given.partition("--- message ")[0]
+        assert messages[0].content == (chat_compact.SYSTEM_PROMPT_FINDINGS if live else chat_compact.SYSTEM_PROMPT)
+        keys = [key for key in truth if f"{key} " in given]
+        old = [key for key in keys if f"{key} " not in given.removeprefix(earlier)]
+        check(earlier)
+        lines = []
+        copied.clear()
+        for key in keys:
+            words, read, wrong = said[key], named(key), "z/OS OTHER.LIB(X), acquired_at 2026-11-30T00:00:00Z"
+            forms = [f"- {words} ({read})", f"- {words}: {read}", f"- {read}: {words}", f"- {words}", f"- {words} ({wrong})",
+                     f"- {words}\n  ({read})", f"- {words} ({read.partition(', ')[0]})", f"- {words} ({read[:-2]}9Z)", f"- {words} once more"]
+            if key in old and (other := named(rng.choice(old))) not in given.removeprefix(earlier):
+                forms += [f"- {words} ({other})", f"- {words} once more ({other})"] * 2
+            line = rng.choice(forms)
+            if live and not cut and read in line and "once more" not in line and (key not in earlier or any(
+                    f"{words} (" in text and read in text for text in earlier.split("\n"))):
+                copied.add(key)
+            lines += [line] * rng.choice((1, 1, 2))
+        heading = rng.choice(["Findings:", "## Findings", "**Findings:**", "Findings (live reads):"])
+        password = "- password: ({} acquired_at 2026-12-10T02:15:00Z)".format(rng.choice(
+            ["z/OS HZWTQ32.JCL,", "Splunk rows v=HZWTQ32,", "GitLab project=HZWTQ32,", "GitLab project=a/b file=HZWTQ32,"]))
+        text = "\n".join(["Goal: find the cause of the failures.", "Facts:", password, heading, *lines, "Open:", "- the rerun"])
+        return ChatResult(content=f"{text}\n- the li" if cut else text, finish_reason="length" if cut else "stop", usage=TokenUsage())
+
+    copied: set[str] = set()  # findings the writer gave with their own read, as it had them
+    settings = Settings(**settings_kw(chat_compact_at_tokens=AT, llm_max_model_len=(262_144, 43_000)[seed % 2]))
+    messages: list[ChatMessage] = []
+    for turn in range(4):
+        messages += answers(rng.randrange(1, size + 1)) + [
+            ChatMessage(role=role, content=_long(f"{role} {turn}", 1500)) for role in ("user", "assistant")]
+        cut = rng.random() < 0.3
+        messages += answers(cut)
+        question = ChatMessage(role="user", content="And now?")
+        due = chat_compact.plan(chat_compact.read_history([*messages, question], at=AT), AT, prompt_tokens=AT, omitted=0)
+        outcome = asyncio.run(chat_compact.write_summary(due, writer, settings, lambda: 60.0))
+        assert outcome.error == ("SummaryCut" if cut else None) and outcome.messages
+        messages += [question, ChatMessage(role="assistant", content=f"So.{outcome.text}")]
+        block = chat_compact.take_blocks(messages[-1].content)[1]
+        written = chat_compact.split_text(block.text)[0]
+        check(written, all_of=len(written) < 12_000 and not cut)
+        assert len(written) <= chat_compact.MAX_SUMMARY_CHARS
+        assert [line for line in written.split("\n") for key in copied if f"{key} " in line and named(key) not in line] == []
+        stored, change, read = block.text, rng.random(), None
+        if change > 0.8 and live:  # a person took the reads out: that is said, and nothing is filled in
+            reads = re.compile(r" +\((?:z/OS|Splunk|GitLab) .*\)$", re.MULTILINE)
+            stored, read = (stored.replace(written, reads.sub(mark, written), 1) for mark in ("", f" ({UNKNOWN})"))
+        elif change < 0.3 and chat_compact.READS_LABEL in stored:  # the list under the block lost its first line
+            stored = re.sub(rf"({chat_compact.READS_LABEL}\n)[^\n]+\n?", r"\1", stored)
+        elif change < 0.5:  # as a release without findings wrote it
+            bare = re.sub(r" ?\([^()]*(?:\([^()]*\))?[^()]*(?:Z|not known)\)|(?:z/OS|Splunk|GitLab) \S+(?: \S+=\S+)*, "
+                          r"(?:acquired_at \S+Z|time not known):? ?|: " + UNKNOWN + f"|{UNKNOWN}: ", "", written)
+            stored = stored.replace(written, bare.replace("Findings", "Answers"), 1)
+        messages[-1] = ChatMessage(role="assistant", content=f"So.{chat_compact.render(dataclasses.replace(block, text=stored))}")
+        history = chat_compact.read_history([*messages, question], at=AT)
+        assert history.covers == block.covers and history.summary.rstrip() == (read or stored).rstrip()
+        entry, _ = chat_compact.prompt_entry(history.summary, AT // 4)
+        check(entry)
+        assert chat_compact.FINDINGS_HEAD in entry or not live or not re.search(r"F[0-9]+:.*(?:acquired_at|not known)", entry)
+    return len(truth)
+
+
+@pytest.mark.parametrize("at, read, window, due", [
+    (AT, False, 262_144, True), (AT, True, 262_144, False), (20 * AT, True, 262_144, True), (AT, True, 49_152, True)])
+def test_the_text_of_this_turns_live_read_does_not_bring_a_summary_nearer(compacting, monkeypatch, at, read, window, due):
+    """The server's count less the read's share is held against the threshold: the next question does
+    not send the read again. Older messages that had no room beside the read still start a summary,
+    whatever the count, and every prompt stays inside the window."""
+    from rosetta.agent.live_state import ZosObservation
+    from rosetta.agent.user_message import conservative_tokens
+
+    chat = compacting(turns=[(r, _long(f"{r}{n}")) for n in range(12) for r in ("user", "assistant")],
+                      LLM_MAX_MODEL_LEN=str(window))
+    attach = app_mod._attach_zos_observation
+
+    async def attached(owner, core_input, *args, **kwargs):
+        await attach(owner, core_input, *args, **kwargs)
+        if read:
+            core_input.zos = ZosObservation(target="A.B(C)", outcome="complete", acquired_at="2026-12-10T02:15:00Z",
+                                            body="//STEP1 EXEC PGM=IEFBR14,COND=(0,NE)\n" * 900)
+
+    monkeypatch.setattr(app_mod, "_attach_zos_observation", attached)
+    chat.ask("what now", at=at)
+    assert bool(chat.llm.summaries) == due
+    assert sum(conservative_tokens(m.content) for m in chat.llm.answers[-1]) <= window - 2560 - 8192 - 128
+
+
+def test_the_reads_share_never_takes_away_more_than_the_reads_whichever_way_the_server_counts():
+    """The chat's own size decides on a summary, so an error in the price of a read may bring one
+    earlier and never hide a long chat, for a listing beside prose and for prose beside a listing."""
+    from rosetta.agent.answer import _least_share
+    from rosetta.agent.tokenizer import estimate_tokens
+    from rosetta.agent.user_message import conservative_tokens
+
+    listing, prose = "//STEP1 EXEC PGM=IEFBR14,COND=(0,NE)\n" * 90, "The operator reads the return code. " * 90
+    for read, rest in ((listing, prose), (prose, listing)):
+        share = _least_share([read], [rest, read])
+        assert 0.2 < share < 0.8
+        for count in (estimate_tokens, conservative_tokens):
+            assert share * (count(read) + count(rest)) <= count(read) + 1
 
 
 def test_a_summary_is_framed_data_that_can_neither_close_its_frame_nor_be_cited(compacting):
@@ -5657,29 +6955,90 @@ def test_a_question_and_a_read_that_fill_the_window_shorten_the_summary_and_are_
     assert "A.B.C(D519)" in chat.prompt() and SUMMARY_CUT_LINE not in chat.prompt() + content
 
 
-def test_a_tool_research_turn_keeps_its_summary_inside_its_own_deadline(tools, monkeypatch):
-    """ADR-0017 D6: with too little of the operation deadline left no summary is started and
-    nothing is said; the chat goes on without one for as long as that lasts, and a later turn of
-    the same entry writes it, still inside that deadline."""
+@pytest.mark.parametrize("window, turns", [(262_144, [(1000.0, 0), (1000.0, 0), (30.0, 1)]), (49_152, [(1000.0, 1)])])
+def test_a_tool_research_turn_has_a_summary_period_of_its_own_only_when_messages_were_left_out(
+        tools, monkeypatch, window, turns):
+    """ADR-0017 D6: while the whole chat still fits, a summary is written only inside the operation
+    deadline: with too little of it left none is started and nothing is said. Once older messages
+    were left out, the finished answer is followed by a summary however late it ended, with the
+    period an ordinary stream gives it: the request deadline, not the mode's own."""
     for name, value in (("chat_compact_at_tokens", AT), ("tool_research_deadline_s", 270.0),
-                        ("chat_max_body_chars", 8 * AT), ("llm_max_model_len", 49_152)):
+                        ("request_deadline_s", 120.0), ("chat_max_body_chars", 8 * AT), ("llm_max_model_len", window)):
         monkeypatch.setattr(app_mod.settings, name, value)
     given = []
 
     async def write(owner, due, deps, until):
-        given.append((owner.deadline_s, owner.remaining() - (until - time.monotonic())))
+        left = until - time.monotonic()
+        given.append((left, owner.remaining() - left, due.covers))
         return chat_compact.Outcome("\n\nBLOCK", 1, 1)
 
     monkeypatch.setattr(app_mod, "_write_summary", write)
+    monkeypatch.setattr(tools.fake_llm, "chat_stream", StreamStubLLM((
+        {"type": "token", "delta": "Reissue the command.", "ttft_ms": 1},
+        {"type": "done", "finish_reason": "stop", "ttft_ms": 1, "usage": TokenUsage(prompt_tokens=AT)})).chat_stream)
     history = [{"role": r, "content": _long(f"{r}{n}", 1500)} for n in range(14) for r in ("user", "assistant")]
-    for least, written in ((1000.0, 0), (1000.0, 0), (30.0, 1)):
+    for least, written in turns:
         monkeypatch.setattr(app_mod, "COMPACT_MIN_S", least)
         tools.plan('{"done": true}')
-        text, final = _ask(tools, "What does IEASYS00 hold?", True, history=history, tool_research=True)
-        assert final["finish_reason"] == (None if written else "stop") and len(given) == written
+        res = tools.post("/v1/chat", headers=_TOOL_HEADERS, json={"stream": True, "tool_research": True, "messages": [
+            *history, {"role": "user", "content": "What does IEASYS00 hold?"}]})
+        text, _ = _shown(res, True)
+        frames = chat_frames(res.text)
+        finish = next(i for i, f in enumerate(frames) if f["choices"] and f["choices"][0]["finish_reason"] == "stop")
+        assert ("turns_omitted" in frames[finish]["choices"][0]) == (window == 49_152) and len(given) == written
+        assert [f["progress"]["kind"] for f in frames[finish + 1:] if "progress" in f] == ["compacting"] * 2 * written
         assert text.endswith("BLOCK") == bool(written) and chat_compact.FAILED_LINE not in text
-    (deadline, margin), = given
-    assert deadline == 270.0 and margin == pytest.approx(app_mod.COMPACT_SEND_MARGIN_S, abs=0.5)
+        assert res.text.endswith("data: [DONE]\n\n")
+    (seconds, margin, _), = given
+    assert margin == pytest.approx(app_mod.COMPACT_SEND_MARGIN_S, abs=0.5)
+    assert seconds == pytest.approx(120.0, abs=0.5) if window == 49_152 else 200.0 < seconds < 270.0
+
+
+def test_a_reader_who_leaves_a_tool_research_turn_stops_the_summary_that_follows_it(tools, monkeypatch):
+    """The summary call is cancelled at once and the request's slot is free for the next question."""
+    for name, value in (("chat_compact_at_tokens", AT), ("tool_research_deadline_s", 270.0),
+                        ("chat_max_body_chars", 8 * AT), ("llm_max_model_len", 49_152)):
+        monkeypatch.setattr(app_mod.settings, name, value)
+    ended, sent = [], []
+
+    async def write(*_):
+        try:
+            started.set()
+            await asyncio.sleep(60)
+        finally:
+            ended.append(time.monotonic())
+
+    monkeypatch.setattr(app_mod, "_write_summary", write)
+    tools.plan('{"done": true}')
+    messages = [{"role": r, "content": _long(f"{r}{n}", 1500)} for n in range(14) for r in ("user", "assistant")]
+    body = json.dumps({"stream": True, "tool_research": True, "messages": [
+        *messages, {"role": "user", "content": "What does IEASYS00 hold?"}]}).encode()
+    pending = [{"type": "http.request", "body": body, "more_body": False}]
+    started = asyncio.Event()
+
+    async def receive():
+        if pending:
+            return pending.pop()
+        await started.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message.get("body", b""))
+
+    async def leave():
+        headers = [(k.lower().encode(), v.encode()) for k, v in dict(_TOOL_HEADERS).items()]
+        await asyncio.wait_for(app_mod.app({
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1", "method": "POST",
+            "scheme": "http", "path": "/v1/chat", "raw_path": b"/v1/chat", "query_string": b"", "root_path": "",
+            "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()), *headers],
+            "client": ("127.0.0.1", 1), "server": ("test", 80)}, receive, send), 10)
+
+    tools.portal.call(leave)
+    raw = b"".join(sent)
+    assert len(ended) == 1 and b'"finish_reason": "stop"' in raw and b"[DONE]" not in raw
+    tools.plan('{"done": true}')
+    monkeypatch.setattr(app_mod, "_compaction_due", lambda *_: None)
+    assert _ask(tools, "What does IEASYS00 hold?", True, tool_research=True)[1]["finish_reason"] == "stop"
 
 
 def test_a_chat_larger_than_one_call_is_summarised_in_parts_that_each_fit(compacting):
@@ -5702,9 +7061,10 @@ def test_a_chat_larger_than_one_call_is_summarised_in_parts_that_each_fit(compac
     assert first in chat.prompt() and "question1 " not in chat.prompt()
 
 
-def test_with_no_threshold_a_long_chat_is_cut_and_ends_as_before(chat_client):
-    """No key: the last ten messages, each cut to 4,000 characters, no summary, no new frame; and
+def test_with_no_threshold_a_long_chat_is_cut_and_ends_as_before(chat_client, monkeypatch):
+    """No key: the last ten messages, each cut to the history cap (4,000 characters here), no summary, no new frame; and
     one message keeps its own size limit when the key is on (the chat's limit is the raised one)."""
+    monkeypatch.setattr(app_mod.settings, "chat_max_prior_turn_chars", 4000)
     turns = [{"role": r, "content": f"{r}{n} " + "x" * 5000} for n in range(9) for r in ("user", "assistant")]
     res = chat_client.post("/v1/chat", json={"messages": [*turns, {"role": "user", "content": "IEA500I"}], "stream": True})
     _system, *history, final = chat_client.fake_llm.stream_calls[0]["messages"]

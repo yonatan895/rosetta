@@ -14,7 +14,7 @@ feedback store). Maintainer decisions of 2026-10-17 unless noted.
 | Tier | Signals and store | Content | Retention | Used for |
 |---|---|---|---|---|
 | 1. Operational telemetry | `/metrics` (Prometheus exposition); OTLP traces; sanitized JSON logs on stdout | **Never** question, answer or excerpt text | Traces and metrics in OpenObserve 14 days (`OPENOBSERVE_RETENTION_DAYS`, [retention](#openobserve-retention)); logs per the platform's Splunk policy | Latency, failures, root-cause analysis |
-| 2. Quality records | Answer-feedback store (SQLite, protected PVC) | **The only runtime home** of question and answer text, plus ratings and comments. Each record carries its own telemetry snapshot, so quality analysis outlives trace expiry | 180 days, explicit purge | Rated-answer analysis |
+| 2. Quality records | Answer-feedback store (SQLite, protected PVC) | **The only runtime home** of question and answer text, plus ratings and comments. Each record carries its own telemetry snapshot, so quality analysis outlives trace expiry | 180 days, explicit purge; [live and failed turns](agent.md#live-and-failed-turns), kept only by key, 90 days at most | Rated-answer analysis |
 | 3. Evaluation | Private golden sets and eval reports (outside git) | Manual-derived text | Manual | [Eval](eval.md) metrics; adjudicated `bad` ratings feed it |
 
 **Join key.** `request_id`, the agent's server-minted 12-hex id, is the only

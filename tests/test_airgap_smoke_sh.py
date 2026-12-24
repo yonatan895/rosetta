@@ -1,11 +1,12 @@
 """scripts/airgap/smoke.sh fail-close and operability tests.
 
 Hermetic: dry-run preview, empty-collection skip (exit 3), search success and
-failure, degraded /healthz, oc and KC selection, and trace arrival.
+failure, degraded /healthz, a Qdrant pod that answers without a key, oc and KC selection, and trace arrival.
 """
 
 import contextlib
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -117,10 +118,23 @@ def test_smoke_fails_on_search_error(smoke_tree):
     assert "search request failed" in r.stderr
 
 
-def test_smoke_fails_on_degraded_healthz(smoke_tree):
-    _setup_stub(smoke_tree, health_exit=1, search_exit=0)
+@pytest.mark.parametrize(("status", "body"), [
+    (503, {"status": "degraded", "embed": False}),
+    # Ready on the word search alone, which a wrong port of the embedding endpoint gives too.
+    (200, {"status": "ok", "embed": False}),
+], ids=["degraded", "ready-without-the-embedder"])
+def test_smoke_fails_on_degraded_healthz(smoke_tree, status, body):
+    # The probe itself runs, against a client that gives this reply.
+    (smoke_tree / "pod").mkdir()
+    (smoke_tree / "pod" / "httpx2.py").write_text(
+        "from types import SimpleNamespace\n"
+        f"def get(*_, **__): return SimpleNamespace(status_code={status}, json=lambda: {body})\n")
+    for name in ("kubectl", "oc"):
+        write_stub(smoke_tree / "bin" / name,
+                   f"#!/bin/sh\nPYTHONPATH={smoke_tree / 'pod'} exec {sys.executable} -\n")
     r = _run_smoke(smoke_tree)
     assert r.returncode == 1
+    assert f"healthz status={status}" in r.stderr
     assert "FAIL: /healthz probe did not report ok" in r.stderr
 
 
@@ -168,7 +182,8 @@ def test_smoke_empty_collection_reports_tracing_not_checked(smoke_tree):
 # The stub kubectl runs the real scripts/trace_arrival.py (shipped in the agent image)
 # against a loopback fake, so query, auth and exit mapping are real.
 import base64
-import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from tests.helpers_airgap import REPO, FakeHttpServer
 
@@ -285,3 +300,57 @@ def test_smoke_refuses_a_retired_key_before_any_cluster_call(smoke_tree):
     assert "JAEGER_QUERY_URL (retired in d7765dc)" in r.stderr
     assert "sentinel-" not in r.stdout + r.stderr
     assert "exec" not in r.stdout
+
+
+# The health step's in-pod script, run for real against one loopback address per Qdrant pod.
+IN_POD = """
+import socket, sys, types
+health = types.SimpleNamespace(status_code=200, json=lambda: {"status": "ok"})
+sys.modules["httpx2"] = types.SimpleNamespace(get=lambda *a, **k: health)
+def getaddrinfo(host, port, *args, real=socket.getaddrinfo, **kwargs):
+    if host != "qdrant-headless":
+        return real(host, port, *args, **kwargs)
+    return [(2, 1, 6, "", (address, port)) for address in ("127.0.0.2", "127.0.0.3")]
+socket.getaddrinfo = getaddrinfo
+"""
+
+
+@pytest.mark.parametrize(("answers", "code"), [
+    ({"127.0.0.2": 401, "127.0.0.3": 401}, 0),
+    ({"127.0.0.2": 401, "127.0.0.3": 200}, 1),  # the Service could have picked the other pod
+    ({}, 1),  # nobody answered: nothing is proved
+], ids=["all-refuse", "one-open", "none-answers"])
+def test_smoke_asks_every_qdrant_pod_without_a_key(smoke_tree, answers, code):
+    port, servers = 0, []
+    for address, status in answers.items():
+        class Handler(BaseHTTPRequestHandler):
+            reply = status
+
+            def do_GET(self):
+                self.send_response(self.reply if "api-key" not in self.headers else 403)
+                self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        servers.append(ThreadingHTTPServer((address, port), Handler))
+        port = servers[-1].server_port
+        threading.Thread(target=servers[-1].serve_forever, daemon=True).start()
+    (smoke_tree / "in_pod.py").write_text(IN_POD)
+    for name in ("kubectl", "oc"):
+        write_stub(smoke_tree / "bin" / name, f"""#!/bin/sh
+content=$(cat)
+case "$content" in
+    *healthz*) {{ cat {smoke_tree}/in_pod.py; printf '%s\\n' "$content"; }} |
+        QDRANT_URL=http://qdrant:{port or 9} exec {sys.executable} - ;;
+esac
+""")
+    try:
+        r = _run_smoke(smoke_tree, ("OTEL_EXPORTER_OTLP_ENDPOINT", "off"))
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+    assert r.returncode == code, r.stderr
+    assert ("FAIL: E_QDRANT_OPEN: " in r.stderr) == (code == 1)
+    assert ("refused by 2 of 2 pods" in r.stdout) == (code == 0)

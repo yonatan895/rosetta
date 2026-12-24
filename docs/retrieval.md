@@ -656,7 +656,8 @@ Anything else raises fail-closed. Rerank input passages are `product/version/doc
 a type-distinct body template (`Table:`/`Syntax:` label line for table/syntax
 bodies; message/narrative keep the bare prose shape), then text
 (not raw chunk text), and the query is the operator's question. Passages
-cap at `RERANK_PASSAGE_MAX_CHARS` (3000 chars, header-first: header, title,
+cap at `RERANK_PASSAGE_MAX_CHARS` (3000 chars, `rerank.passage_chars` of
+[limits.yaml](deploy.md#limits-file); header-first: header, title,
 heading, and template label stay whole, the body tail is cut). Measured with
 the bge-reranker-v2-m3 tokenizer over 226,917 real-corpus passages:
 worst case 1.18 chars/token, and 31 passages overflow a 2048-token
@@ -1083,6 +1084,49 @@ filters, depths, fusion weights, caps and rerank are the same, and no model is c
 Off, the requests are those of the sections above, byte for byte, and an entry changes no result.
 Pool capture follows the key and records it (`_meta.heading_entries`), so a replay compares the two from two captures. At a deployment it is an arm
 of the [scheduled evaluation](eval.md#scheduled-evaluation-at-a-site).
+
+<a id="word-search-fallback"></a>
+## 7g. The word search while the embedding endpoint is away (default off)
+
+Without the question's vector there is no dense request, and a search fails with `upstream_error`. With
+`WORD_SEARCH_FALLBACK_ENABLED=true` (`word_search_fallback_enabled`) the agent then sends the `bm25` requests
+alone and says so in every response ([answer line and field](agent.md#word-search-only)).
+
+- **Unavailable** is a connection refused, reset or dropped, any timeout, and HTTP 429, 502, 503 or 504, after the
+  connection retries (`HTTP_CONNECT_RETRIES`). Everything else fails as with the key off: a host name
+  that does not resolve, a TLS error, any other status, a malformed reply, a vector of
+  the wrong dimension, a question over `EMBED_MAX_INPUT_CHARS`, and any Qdrant failure.
+- **A wrong setting can look like an outage.** Still reported as errors, with the pod unready: a host name that does not
+  resolve, a certificate that is refused, `https://` to a port without TLS, and a wrong key, path or model name that the endpoint
+  answers with 401, 403, 404 or another status not listed above. Not told from an endpoint that is away: a wrong port, a
+  wrong host that resolves and refuses, does not answer or answers 503 (as a router does for a route it does not know), a
+  blocked network path, and `http://` to a TLS port that drops the connection. The pod then becomes ready with
+  `embed: false`, a rollout replaces pods that searched in full, and answers are limited until the setting is corrected.
+  `airgap:deploy` alone accepts that state; `airgap:smoke` refuses it, so run it after each deploy with the key on.
+- **The wait.** `health_embed_timeout_s` (10 s) takes the place of `embed_timeout_s` for a question. It is the limit of all
+  attempts to connect together, of their TLS handshakes together, and of the silence before the reply. The pauses
+  between the attempts come on top: 0.5 s at `HTTP_CONNECT_RETRIES` 2, 7.5 s at 5. An endpoint that accepts and stays silent
+  fails after 10 s, one that lets no connection through after 10.5 s (17.5 s at 5). The worst case is all
+  three in turn: 30.5 s (37.5 s at 5), or 20.5 s (27.5 s at 5) without TLS. This holds for an endpoint with one address that
+  resolves at once; a reply sent in pieces may take longer.
+- **The way back.** A failure that took a second or longer is
+  remembered for 30 s: searches in that time use the words at once, then one call asks the endpoint again. A call that was
+  sent before the endpoint came back can fail up to 10 s after it, so the full search is back at most 40 s after the endpoint. A
+  fast failure is not remembered. The first reply, to a question or to the `/healthz` probe, brings the full search back;
+  no restart is needed. Owner: `src/rosetta/agent/word_fallback.py`.
+- **One search is never mixed:** all paths of a split question share one embedding call. A turn of several searches
+  counts as limited when any of them was.
+- **Identifiers.** The word leg reads text, the filter reads stored fields. A limited search therefore adds a completion
+  code in its stored form to its words (`S0C4` is stored as `0C4`), and an identifier filter whose word search is
+  empty is read once without a query before it is relaxed (section 3).
+- **After the search** nothing changes. Fusion of one list keeps its order, and rerank, selection and the caps of section 8
+  use ranks, not a dense score.
+- **Limits.** A question in other words than the manual's finds less, and a Hebrew question finds little in English
+  manuals.
+- **Only the agent does this.** Ingest and the evaluation tools that search a collection directly build their own
+  embedder and fail as before.
+
+Off, requests, responses and `/healthz` are those of the other sections, byte for byte.
 
 <a id="tuning-keys"></a>
 ## 9. Site tuning keys (defaults unchanged)

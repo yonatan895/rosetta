@@ -647,8 +647,10 @@ class Acceptance:
         ask = f"{QUESTION[:-1]} and compare it with {{}}."
         # Before any authorized read (a fresh agent) and after them (no state left by the reads).
         self.add(checks.check_zos_bypass(self.zos_chat(ask.format(ZOS_TARGET), tag, markers, "none"), "none"))
-        self.add(checks.check_zos_read(self.zos_chat(ask.format(ZOS_TARGET), tag, markers), ZOS_TARGET, fixture_bytes))
-        self.add(checks.check_zos_denied(self.zos_chat(ask.format(ZOS_DENIED), tag, markers), ZOS_DENIED))
+        kept = checks.keeps_live_turns(env)
+        self.add(checks.check_zos_read(self.zos_chat(ask.format(ZOS_TARGET), tag, markers), ZOS_TARGET, fixture_bytes,
+                                       kept=kept))
+        self.add(checks.check_zos_denied(self.zos_chat(ask.format(ZOS_DENIED), tag, markers), ZOS_DENIED, kept=kept))
         self.add(checks.check_zos_ordinary(self.zos_chat(QUESTION, tag, markers)))
         self.add(checks.check_zos_bypass(self.zos_chat(ask.format(ZOS_TARGET), tag, markers, "wrong"), "wrong"))
         outside = self.zos_chat(ask.format(ZOS_TARGET), tag, markers, groups=ZOS_OUTSIDERS)
@@ -862,7 +864,7 @@ class Acceptance:
     def paced_tools(self) -> bool:
         """After acceptance.sh operator tools-prepare, the operator keys and airgap:deploy (tool
         research on as docs/deploy.md tells a site, the bridge in mock mode): the slow model
-        again, for a tool-research turn through Open WebUI and straight to the agent, and for
+        again, for a turn that reads a live source through Open WebUI and straight to the agent, and for
         an ordinary and a research-mode turn straight to the agent, all at once, so the phase
         takes one answer's time. Then the turn whose first retrieval the stand-in fails,
         both ways."""
@@ -880,7 +882,7 @@ class Acceptance:
         self.add(switched)
         if not switched.ok:
             return False
-        model = client.TOOL_RESEARCH_MODEL[0]
+        model = client.DOCS_MODEL  # a level: no entry of its own, the question names a data set
         marker, fault = state["paced_marker"], state["paced_fault_marker"]
         plain = f"{QUESTION} {marker}"
         reading = f"{QUESTION[:-1]} and compare it with {ZOS_TARGET}. {marker}"

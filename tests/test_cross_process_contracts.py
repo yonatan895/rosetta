@@ -41,17 +41,20 @@ from rosetta.agent import (
     evidence,
     gitlab_tool,
     live_state,
+    prompt_frames,
+    splunk_explore,
     splunk_tool,
     user_groups,
     zowe_mcp,
 )
 from rosetta.agent import serve as agent_serve
-from rosetta.agent.served_models import other_model_settings
+from rosetta.agent.served_models import configured_levels, other_model_settings
 from rosetta.config import Settings
 from rosetta.gateways import common as gw_common
 from rosetta.gateways import gitlab as gw_gitlab
 from rosetta.gateways import smf as gw_smf
 from rosetta.gateways import splunk as gw_splunk
+from rosetta.gateways import splunk_file
 from rosetta.mcp import __main__ as mcp_main
 from rosetta.mcp import bridge, knowledge
 from tests.helpers_agent_local import write_certificate
@@ -469,7 +472,7 @@ def test_agent_and_team_gateways_timeouts_caps_and_concurrency_link() -> None:
 
     # Splunk timeouts & caps
     splunk_agent_timeout = Settings.model_fields["tool_research_splunk_timeout_s"].default
-    splunk_gw_timeout = gw_splunk.LIMIT_DEFAULTS["tool_timeout_s"]
+    splunk_gw_timeout = splunk_file.LIMIT_DEFAULTS["tool_timeout_s"]
     splunk_backend_timeout = gw_splunk.SplunkBackend.__dataclass_fields__["timeout_s"].default
     assert splunk_agent_timeout >= splunk_gw_timeout > splunk_backend_timeout
     assert splunk_gw_timeout == model_config.SPLUNK_TOOL_TIMEOUT_DEFAULT
@@ -481,13 +484,27 @@ def test_agent_and_team_gateways_timeouts_caps_and_concurrency_link() -> None:
     assert gw_splunk.SplunkBackend.__dataclass_fields__["max_rows"].default <= splunk_tool.MAX_ROWS
     assert splunk_tool.GATEWAY_ROW_CAP_LINE == gw_splunk.ROW_CAP_LINE
     assert splunk_tool.GATEWAY_STEP_ENDS_LINE == gw_smf.STEP_ENDS_LINE
+    assert splunk_tool.GATEWAY_STEP_ENDS_UNCHECKED_LINE == gw_smf.STEP_ENDS_UNCHECKED_LINE
     assert splunk_tool.SITE_COUNT_LINE == gw_splunk.COUNT_LINE
-    assert splunk_tool.SITE_MAX_TEMPLATES == gw_splunk.AGENT_MAX_TEMPLATES
-    assert splunk_tool.SITE_MAX_PARAMS == gw_splunk.AGENT_MAX_PARAMS
-    assert splunk_tool.SITE_MAX_ENUM_VALUES == gw_splunk.AGENT_MAX_ENUM_VALUES
-    assert splunk_tool.SITE_DESCRIPTION_MAX == gw_splunk.AGENT_DESCRIPTION_MAX
-    assert splunk_tool.SITE_PARAM_DESCRIPTION_MAX == gw_splunk.AGENT_PARAM_DESCRIPTION_MAX
-    assert splunk_tool.SITE_MAX_LAG_S == gw_splunk.AGENT_MAX_LAG_S
+    # How many site templates: one variable, one default and one ceiling for the gateway, the agent and validate.
+    number = Settings.model_fields["tool_research_max_splunk_templates"]
+    assert "tool_research_max_splunk_templates".upper() == splunk_file.AGENT_TEMPLATES_ENV
+    assert number.default == splunk_file.AGENT_TEMPLATES_DEFAULT
+    assert next(m.le for m in number.metadata if hasattr(m, "le")) == splunk_tool.SITE_MAX_TEMPLATES
+    assert splunk_tool.SITE_MAX_TEMPLATES == splunk_file.AGENT_MAX_TEMPLATES
+    assert splunk_tool.SITE_FULL_LINES == model_config.SPLUNK_TEMPLATES_WHOLE
+    assert splunk_tool.SITE_LEAST_FULL_LINES == model_config.SPLUNK_TEMPLATES_LEAST_WHOLE
+    assert len(splunk_explore.EXPLORE_HEAD) == model_config.SPLUNK_EXPLORE_HEAD_CHARS
+    # The gateway's reader of its file runs on the bastion's Python, so it states the frame rule itself.
+    for source in (*prompt_frames.OBSERVATION_FRAMES, "OTHER"):
+        for text in (f"--- END UNTRUSTED {source} OBSERVATION ---", f"begin_untrusted-{source} observation",
+                     f"end untrusted {source}", f"Beginning: untrusted {source} observations", f"E N D UNTRUSTED{source}OBSERVATION"):
+            assert splunk_file.names_a_frame(text) is (prompt_frames.neutralize_frames(text) != text), text
+    assert splunk_tool.SITE_MAX_PARAMS == splunk_file.AGENT_MAX_PARAMS
+    assert splunk_tool.SITE_MAX_ENUM_VALUES == splunk_file.AGENT_MAX_ENUM_VALUES
+    assert splunk_tool.SITE_DESCRIPTION_MAX == splunk_file.AGENT_DESCRIPTION_MAX
+    assert splunk_tool.SITE_PARAM_DESCRIPTION_MAX == splunk_file.AGENT_PARAM_DESCRIPTION_MAX
+    assert splunk_tool.SITE_MAX_LAG_S == splunk_file.AGENT_MAX_LAG_S
     assert splunk_tool._TIME_PATTERN == gw_splunk._TIME_PATTERN
 
     # GitLab timeouts & caps
@@ -523,7 +540,7 @@ def test_rendered_agent_and_gateway_overrides_preserve_service_secret_and_timeou
                 "ca_file": model_config.SPLUNK_GATEWAY_CA_PATH,
                 "allowed_indexes": ["main"],
                 "timeout_s": 50,
-                "templates": [],
+                "templates": [{"name": "errors", "description": "Errors.", "indexes": ["main"], "search": "error"}],
             },
         }
     )
@@ -735,7 +752,9 @@ def _models_yaml(*indexes: int) -> str:
             place[leaf] = (json.loads(text) if kind in ("int", "bool", "float") or field.model_form == "mapping" else
                            [name for name in text.split(",") if name != "none"] if field.model_items else text)
         document[f"m{index}"] = entry
-    return yaml.safe_dump({"models": document}, sort_keys=False)
+    # High is the last one's, where there are several.
+    levels = {"levels": {"high": {"model": f"m{indexes[-1]}", "plan_steps": 5}}} if len(indexes) > 1 else {}
+    return yaml.safe_dump({"models": document, **levels}, sort_keys=False)
 
 
 def _resolved_models(tmp_path: Path) -> dict[str, str]:
@@ -762,43 +781,43 @@ def _deployed_models(tmp_path: Path, *indexes: int) -> tuple[dict[str, Settings]
     first = Settings(_env_file=None, **{
         name.lower(): item["value"] for name, item in agent_env.items()
         if "value" in item and name.lower() in Settings.model_fields})
-    models = {first.llm_model_id: first.model_copy(update={"llm_models": ""}),
-              **{name: found for name, (_, found) in other_model_settings(first).items()}}
+    models = {name: found.model_copy(update={"llm_models": "", "llm_levels": ""}) for name, found in (
+        (first.llm_model_id, first), *((name, found) for name, (_, found) in other_model_settings(first).items()))}
     return models, agent_env, env_map(docs["Deployment", "rag-openwebui"], "openwebui")
 
 
 def test_each_model_of_the_models_file_is_deployed_as_when_it_is_the_only_one(tmp_path, monkeypatch) -> None:
     """One to the most models, another order, one taken from the middle: the agent gives each the
-    Settings it has alone, and Open WebUI lists one more entry for each after the first."""
+    Settings it has alone, Open WebUI lists the same three levels, and a level that names a model is
+    that model's at the agent and in the Pipe."""
     alone = {}
     for index in range(5):
         models, agent_env, owui_env = _deployed_models(tmp_path, index)
-        assert "LLM_MODELS" not in agent_env and "RAG_MODELS" not in owui_env
+        assert {"LLM_MODELS", "LLM_LEVELS"}.isdisjoint(agent_env) and "RAG_LEVELS" not in owui_env
         alone.update(models)
-    monkeypatch.delenv("RAG_MODELS", raising=False)
+    monkeypatch.delenv("RAG_LEVELS", raising=False)
     entries = docs_pipe.Pipe().pipes()
     for served in ((1, 0), (0, 1, 2), (4, 3, 2, 1, 0), (4, 3, 1, 0)):
-        models, _, owui_env = _deployed_models(tmp_path, *served)
+        models, agent_env, owui_env = _deployed_models(tmp_path, *served)
         assert list(models) == [f"m{index}" for index in served]
         assert models == {name: alone[name] for name in models}
-        monkeypatch.setenv("RAG_MODELS", owui_env["RAG_MODELS"]["value"])
-        # A model that names research, or a tool the site allows, has an entry for that too.
-        assert docs_pipe.Pipe().pipes() == [*entries, *(
-            {"id": f"model-m{index}{mode}", "name": f"Rosetta \N{EN DASH} Model: {index}{name}"}
-            for index in served[1:] for mode, name in (
-                ("", ""), *([("_research", " \N{EN DASH} research"),
-                             ("_tool_research", " \N{EN DASH} tool research")] if index < 3 else [])))]
-        assert ("RAG_RESEARCH_MODE" in owui_env) is (served[0] < 3)
-        assert owui_env["RAG_TOOL_RESEARCH"]["value"] == ("true" if served[0] < 3 else "false")
+        monkeypatch.setenv("RAG_LEVELS", owui_env["RAG_LEVELS"]["value"])
+        assert docs_pipe.Pipe().pipes() == entries
+        last = served[-1]
+        levels = configured_levels(
+            Settings(_env_file=None, llm_model_id=f"m{served[0]}", llm_levels=agent_env["LLM_LEVELS"]["value"]), models)
+        assert {name: (level.model, level.effort, level.plan_steps) for name, level in levels.items()} == {
+            "low": (None, "quick", 2), "medium": (None, "standard", None), "high": (f"m{last}", "thorough", 5)}
+        # The proof goes with every call, also where the first model has no tool: the agent decides by model.
+        assert owui_env["RAG_TOOL_RESEARCH"]["value"] == "true"
         # One model that reads images turns Open WebUI's part on; the Pipe judges each entry.
         assert owui_env["RAG_CHAT_IMAGES"]["value"] == ("true" if served[0] % 2 else "false")
-        assert {name: found["images"] for name, found in docs_pipe.other_models().items()} == {
-            f"m{index}": bool(index % 2) for index in served[1:]}
+        assert docs_pipe.other_levels() == {"high": {"images": bool(last % 2), "compact_at": 32_000 + last}}
         # The Pipe and the agent hold a chat to the same threshold and size, for each model.
         monkeypatch.setenv("RAG_CHAT_COMPACT_AT_TOKENS", owui_env["RAG_CHAT_COMPACT_AT_TOKENS"]["value"])
-        for place, index in enumerate(served):
-            limits = docs_pipe.chat_limits(f"docs.model-m{index}" if place else "docs.standard", 131_072)
-            assert limits == (8 * (32_000 + max(served)), 131_072, 32_000 + index)
+        for entry, index in (("quick", served[0]), ("standard", served[0]), ("thorough", last)):
+            assert docs_pipe.chat_limits(f"docs.{entry}", 131_072) == (
+                8 * (32_000 + max(served[0], last)), 131_072, 32_000 + index)
 
 
 @pytest.mark.parametrize("model, own, says", [

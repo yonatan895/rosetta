@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 import sqlite3
 import ssl
 import subprocess
@@ -36,6 +37,7 @@ provision = _load("provision_pipe")
 purge = _load("purge_chats")
 ca_trust = _load("ca_trust")
 tool_grants = _load("tool_grants")
+wait_answers = _load("wait_answers")
 
 
 # ------------------------------------------------------------ Pipe installer
@@ -49,6 +51,9 @@ def _cert(tmp_path, name):
 
 
 USER_KEY = "sk-synthetic-user-key"
+# What an API key may call (ADR-0007), as the chart sets it: Open WebUI answers 403 to any other path.
+KEY_ENDPOINTS = re.findall(r"name: API_KEYS_ALLOWED_ENDPOINTS\n\s+value: (\S+)", (
+    FILES.parents[1] / "templates" / "openwebui-deployment.yaml").read_text(encoding="utf-8"))[0].split(",")
 
 
 class FakeOpenWebUI:
@@ -63,6 +68,7 @@ class FakeOpenWebUI:
         self.status_override: int | None = None
         self.absent_status = 401
         self.functions_disabled = False  # ENABLE_FUNCTIONS=false: both listings are []
+        self.beyond_the_key: list[str] = []  # calls that the chart's limit on API keys refuses
 
 
 def _server(state, key_file, cert_file):
@@ -83,6 +89,9 @@ def _server(state, key_file, cert_file):
             state.requests.append((method, self.path, auth))
             length = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(length)) if length else None
+            if not any(self.path == at or self.path.startswith(f"{at}/") for at in KEY_ENDPOINTS):
+                state.beyond_the_key.append(f"{method} {self.path}")
+                return self._reply(403, {"detail": "UPSTREAM-SECRET-TEXT"})
             if state.status_override:
                 return self._reply(state.status_override, {"detail": "UPSTREAM-SECRET-TEXT"})
             if auth not in (f"Bearer {KEY}", f"Bearer {USER_KEY}"):
@@ -154,6 +163,7 @@ def owui(tmp_path):
     yield state, client, tmp_path
     httpd.shutdown()
     httpd.server_close()
+    assert state.beyond_the_key == []  # whatever a test does, the installer stays inside its key's limit
 
 
 def _writes(state):
@@ -231,7 +241,8 @@ def test_installer_updates_drifted_stored_content(owui):
     state.functions["mainframe_rag_docs"]["content"] = "class Pipe: pass  # edited in the admin UI\n"
     state.requests.clear()
     lines = provision.provision(client, PIPE, PIPE_SHA)
-    assert lines[0].startswith("docs Pipe updated:")
+    # Only an update has names of an earlier release to change; a first install and a repeat say nothing.
+    assert lines[0].startswith("docs Pipe updated:") and lines[1:] == [provision.PICKER_NOTICE]
     assert _writes(state) == [("POST", "/api/v1/functions/id/mainframe_rag_docs/update")]
     assert state.functions["mainframe_rag_docs"]["content"] == PIPE
 
@@ -1394,3 +1405,56 @@ def test_tool_grants_check_compares_the_group_table_with_the_running_server(
     monkeypatch.setenv("TOOL_SERVER_CONNECTIONS", json.dumps(_connections()))  # the container's own, unfilled
     assert tool_grants.main(["--check"]) == code
     assert capsys.readouterr().out.splitlines() == lines
+
+
+# ------------------------------------------------------------ The stop of the pod
+
+_HEAD = "  sl  local_address rem_address   st tx_queue rx_queue\n"
+_TO_AGENT = "   0: 0A00800A:9C40 0B00800A:1F90 01 00000000:00000000\n"
+
+
+@pytest.mark.parametrize(("row", "holds"), [
+    pytest.param(_TO_AGENT, True, id="to-the-agent"),
+    pytest.param("   0: 0A00800A:20FB 0C00800A:C350 01 0:0\n", False, id="a-reader-at-the-proxy"),
+    pytest.param("   0: 0100007F:9C41 0100007F:1F90 01 0:0\n", False, id="the-proxy-to-open-webui"),
+    pytest.param("   0: 0A00800A:9C40 0B00800A:1F90 06 0:0\n", False, id="closed"),
+    pytest.param("   0: 0000000000000000FFFF00000A00800A:9C40 0000000000000000FFFF00000B00800A:1F90 01 0:0\n", True,
+                 id="to-the-agent-ipv6-socket"),
+    pytest.param("   0: 00000000000000000000000001000000:9C40 00000000000000000000000001000000:1F90 01 0:0\n", False,
+                 id="loopback-ipv6"),
+])
+def test_the_stop_waits_for_a_connection_the_pod_opened(row, holds):
+    assert bool(wait_answers.calls_out(_HEAD + row)) is holds
+
+
+def test_the_stop_ends_when_no_answer_is_written_and_never_after_its_limit(tmp_path, monkeypatch):
+    # A question between its two calls holds no connection (the docs Pipe's own pause).
+    assert wait_answers.QUIET_S > _load("docs_pipe").ASK_AGAIN_AFTER_S
+    table = tmp_path / "tcp"
+    monkeypatch.setattr(wait_answers, "TABLES", (table,))
+    clock = [0.0]
+    monkeypatch.setattr(wait_answers.time, "monotonic", lambda: clock[0])
+
+    def pause(seconds):
+        clock[0] += seconds
+        if clock[0] == 40.0:
+            table.write_text(_HEAD)
+
+    monkeypatch.setattr(wait_answers.time, "sleep", pause)
+    table.write_text(_HEAD + _TO_AGENT)
+    wait_answers.wait(300)
+    assert 40 < clock[0] <= 40 + wait_answers.QUIET_S
+    table.write_text(_HEAD + _TO_AGENT)
+    clock[0] = 100.0
+    wait_answers.wait(10)
+    assert clock[0] == 110
+
+
+def test_the_purge_ends_on_sigterm(tmp_path):
+    """The first process of a container ignores a SIGTERM it has no handler for, and would hold the
+    pod for the whole time a running answer may take."""
+    run = subprocess.Popen([sys.executable, str(FILES / "purge_chats.py"), "--days", "30", "--data-dir", str(tmp_path)],
+                           stdout=subprocess.PIPE)
+    assert run.stdout is not None and run.stdout.readline()
+    run.terminate()
+    assert run.wait(10) == 0

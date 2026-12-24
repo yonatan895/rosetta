@@ -103,13 +103,26 @@ class ByteRead:
 
 @dataclass(frozen=True, slots=True)
 class JobRecord:
-    """One z/OS batch job summary returned by a backend."""
+    """One row of the job list. `completion` is one of the known forms, or with
+    `completion_as_listed` what the row says there, in safe characters. `batch` is False for a
+    started task, a TSO session or a job group."""
 
     name: str
     job_id: str
     owner: str
     status: str
     completion: str | None = None
+    completion_as_listed: bool = False
+    batch: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class JobListing:
+    """What a job list left out beside its rows: the lines that could not be read as a job, and
+    whether the server said that its own limit cut the list."""
+
+    unread_lines: int = 0
+    server_limit: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +140,8 @@ class JobDetail:
 
     job: JobRecord
     spool_files: tuple[SpoolFileInfo, ...]
+    # The server said that its own limit cut this listing, so files may be missing.
+    server_limit: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,7 +189,7 @@ class ZosBackend(Protocol):
         owner: str | None = None,
         job_id: str | None = None,
         on_job: Callable[[JobRecord], bool],
-    ) -> None: ...
+    ) -> JobListing: ...
 
     def describe_job(self, job_id: str) -> JobDetail: ...
 

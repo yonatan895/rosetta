@@ -16,3 +16,5 @@ models:
     tools: [manuals_search]
     modes: [research]
     compact_at: 100000
+levels:
+  low: {model: small}

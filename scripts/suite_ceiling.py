@@ -46,17 +46,17 @@ AREAS = {
     'airgap': 'airgap chart_lifecycle check_live check_pod_images e2e image kube_forward '
               'local_gateway local_openobserve local_stack posix_shells run_local_vllm signing_closure '
               'sim_qdrant task_artifact',
-    'answer': 'agent answer budget chat earlier_reads evidence feedback groups live logging logs metric metrics '
-              'ops probe_gateway prompt redaction_props request_bounds sanitize served serving_gate state_of_play stream '
+    'answer': 'agent answer budget chat earlier_reads evidence feedback follow groups investigation live logging logs metric metrics '
+              'ops plan_memory probe_gateway prompt redaction_props request_bounds sanitize served serving_gate state_of_play stream '
               'telemetry_privacy timeouts tokenizer tracing turn_record vllm_server_contract',
     'ci': 'acceptance agent_context agent_doctor ci devtools failfast hazard_sensitivity hygiene local_selection '
           'local_verify parallel_guard review_tooling suite_ceiling taskfile_contracts tooling_local',
     'corpus': 'bm25_weights builder chunk classify code_entries contextual docx embed_budget generated_documents '
               'generic_pdf hash_embed identifiers ingest integration_sim name_sweep parser publication_lifecycle '
               'qdrant query representation rerank rewrite rules_version run_ingest screen sim_parallel simulator '
-              'split synthetic_png text_doc text_to_pdf',
+              'split synthetic_png text_doc text_to_pdf word_fallback',
     'deploy': 'adfs check_defaults_diff config cross_process dependency egress_gate extension_surface ha_cluster helm '
-              'license_inventory manifest map_values openshift_identities placement release tunables '
+              'license_inventory limits_file manifest map_values openshift_identities placement release tunables '
               'workspace_manifests',
     'devkit': 'advisor agents broker_load devkit isolation_proof opencode specs/agent specs/agents specs_agent',
     'eval': 'bench book_check capture_pool eval gold harness load loadtest miss_triage packing_diagnostic paraphrase '
@@ -64,7 +64,7 @@ AREAS = {
     'gap': 'gap',
     'shared': '__init__ conftest fakes fixtures',
     'specs': 'specs',
-    'tools': 'fake gateway mcp openwebui virtual_loop',
+    'tools': 'fake gateway mcp openwebui spl_model splunk_explore virtual_loop',
 }
 PREFIXES = {prefix: area for area, words in AREAS.items() for prefix in words.split()}
 assert len(PREFIXES) == sum(len(words.split()) for words in AREAS.values()), 'a prefix names two areas'

@@ -39,6 +39,19 @@ def _live_source_values() -> dict:
             "groupStatement": {"secretName": "rag-group-statement"}}
 
 
+@pytest.mark.parametrize(("values", "grace"), [
+    pytest.param({"requestDeadlineSeconds": 120}, 150, id="shorter-turn"),
+    pytest.param({"requestDeadlineSeconds": 0, "route": {"timeoutSeconds": 400}}, 430, id="no-deadline"),
+    pytest.param({"route": {"timeoutSeconds": 600}, "toolResearch": {"splunk": {"pacedCheck": True}},
+                  "tunables": {"agent": {"TOOL_RESEARCH_DEADLINE_S": 450.5}}}, 481, id="longer-tool-research"),
+])
+def test_agent_pod_outlives_its_longest_turn(values, grace):
+    spec = run_new_template(values)["Deployment", "rag-agent"]["spec"]
+    assert spec["template"]["spec"]["terminationGracePeriodSeconds"] == grace
+    # Where a quota lets a new pod start only after an old one, that wait is progress, not a failure.
+    assert spec["progressDeadlineSeconds"] == grace + 300
+
+
 def test_base_contract_with_independent_controls():
     """Agent defaults, types, probes and read-only credentials."""
     new = run_new_template({})
@@ -57,9 +70,14 @@ def test_base_contract_with_independent_controls():
     assert agent["livenessProbe"] == {
         "httpGet": {"path": "/livez", "port": "http"},
         "initialDelaySeconds": 5, "periodSeconds": 20, "timeoutSeconds": 3, "failureThreshold": 3}
+    # Decision of 2026-12-23: a slow dependency keeps the pod ready; no startupProbe (docs/agent.md#readiness-time).
     assert agent["readinessProbe"] == {
-        "httpGet": {"path": "/healthz", "port": "http"}, "initialDelaySeconds": 5, "periodSeconds": 10}
+        "httpGet": {"path": "/healthz", "port": "http"}, "initialDelaySeconds": 5, "periodSeconds": 10, "timeoutSeconds": 12}
     assert "startupProbe" not in agent
+    # A turn may take 270 s: a pod that is stopped finishes it (docs/deploy.md#agent-shutdown).
+    assert new_dep["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] == 300
+    assert new_dep["spec"]["progressDeadlineSeconds"] == 600
+    assert agent["lifecycle"] == {"preStop": {"exec": {"command": ["sleep", "5"]}}}
     assert agent["resources"]["requests"] == {"cpu": "250m", "memory": "512Mi"}
     assert agent["resources"]["limits"] == {"cpu": "2", "memory": "2Gi"}
     new_env = env_map(new_dep)
@@ -1303,7 +1321,8 @@ OWUI_ENV_NAMES = {
     "ANONYMIZED_TELEMETRY", "API_KEYS_ALLOWED_ENDPOINTS", "AUDIT_LOG_LEVEL",
     "BYPASS_EMBEDDING_AND_RETRIEVAL", "BYPASS_MODEL_ACCESS_CONTROL", "CORS_ALLOW_ORIGIN", "DATA_DIR",
     "DEFAULT_MODEL_METADATA", "DEFAULT_MODELS", "DO_NOT_TRACK", "ENABLE_ADMIN_CHAT_ACCESS", "ENABLE_ADMIN_EXPORT", "ENABLE_API_KEYS",
-    "ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS", "ENABLE_AUTOCOMPLETE_GENERATION", "ENABLE_CHANNELS",
+    "ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS", "ENABLE_AUTOCOMPLETE_GENERATION", "ENABLE_AUTOMATIONS",
+    "ENABLE_CALENDAR", "ENABLE_CHANNELS",
     "ENABLE_CODE_EXECUTION", "ENABLE_CODE_INTERPRETER", "ENABLE_COMMUNITY_SHARING",
     "ENABLE_COMMENTS", "ENABLE_EVALUATION_ARENA_MODELS",
     "ENABLE_FOLDERS", "ENABLE_FOLLOW_UP_GENERATION", "ENABLE_IMAGE_GENERATION",
@@ -1320,7 +1339,7 @@ OWUI_ENV_NAMES = {
     "JWT_EXPIRES_IN", "OAUTH_ADMIN_ROLES", "OAUTH_ALLOWED_ROLES", "OAUTH_CLIENT_ID", "OAUTH_CLIENT_SECRET",
     "OAUTH_EMAIL_CLAIM", "OAUTH_GROUP_CLAIM", "OAUTH_MERGE_ACCOUNTS_BY_EMAIL", "OAUTH_ROLES_CLAIM",
     "OAUTH_SCOPES", "OAUTH_USERNAME_CLAIM", "OFFLINE_MODE", "OLLAMA_BASE_URL", "OPENID_PROVIDER_URL",
-    "OPENID_REDIRECT_URI", "ORT_DISABLE_TELEMETRY", "RAG_EMBEDDING_MODEL_AUTO_UPDATE", "RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE",
+    "OPENID_REDIRECT_URI", "ORT_DISABLE_TELEMETRY", "RAG_TURN_SECONDS", "RAG_EMBEDDING_MODEL_AUTO_UPDATE", "RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE",
     "RAG_RERANKING_MODEL_AUTO_UPDATE", "RAG_RERANKING_MODEL_TRUST_REMOTE_CODE", "SCARF_NO_ANALYTICS",
     "SESSION_EXPIRES_IN",
     "TASK_MODEL", "USER_PERMISSIONS_CHAT_CALL", "USER_PERMISSIONS_CHAT_FILE_UPLOAD",
@@ -1573,6 +1592,8 @@ def test_openwebui_workload_is_single_replica_restricted_and_holds_no_model_key(
         "ENABLE_TOOL_PERMISSIONS_AUTO": "false", "ENABLE_TOOL_SEARCH": "false",
         "ENABLE_VIDEO_GENERATION": "false",
         "ENABLE_NOTIFICATIONS": "false", "ENABLE_COMMENTS": "false",
+        # No model call without a person asking; v0.13.4 defaults both to True.
+        "ENABLE_AUTOMATIONS": "false", "ENABLE_CALENDAR": "false",
         "BYPASS_MODEL_ACCESS_CONTROL": "false", "TASK_MODEL": "",
         # The docs Pipe's default answer depth: the model new chats and
         # chats whose stored model id is gone fall back to.
@@ -1663,6 +1684,24 @@ CA_TRUST_FILE = "/etc/rosetta/ca-trust/ca-bundle.crt"
 # REQUESTS_CA_BUNDLE. SSL_CERT_DIR or AIOHTTP_CLIENT_SESSION_SSL=<file> would
 # only add a second, partial owner of the same trust.
 CA_TRUST_ENV = {"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"}
+
+
+@pytest.mark.parametrize(("values", "turn"), [
+    pytest.param({}, 270, id="as-shipped"),
+    pytest.param({"requestDeadlineSeconds": 0, "route": {"timeoutSeconds": 400}}, 400, id="no-deadline"),
+    pytest.param({"route": {"timeoutSeconds": 600}, "toolResearch": {"splunk": {"pacedCheck": True}},
+                  "tunables": {"agent": {"TOOL_RESEARCH_DEADLINE_S": 450.5}}}, 451, id="longer-tool-research"),
+])
+def test_openwebui_pod_outlives_its_longest_turn(owui_chart, values, turn):
+    spec = _owui(owui_chart, values)["Deployment", "rag-openwebui"]["spec"]
+    pod = spec["template"]["spec"]
+    container = pod["containers"][0]
+    assert container["lifecycle"]["preStop"]["exec"]["command"] == [
+        "python3", "-I", "/opt/rosetta/openwebui/wait_answers.py", str(turn + 5)]
+    assert pod["terminationGracePeriodSeconds"] == turn + 30
+    # The new pod starts after the old one: that wait and a first start of 600 s are progress.
+    assert spec["progressDeadlineSeconds"] == turn + 690
+    assert {e["name"]: e.get("value") for e in container["env"]}["RAG_TURN_SECONDS"] == str(turn)
 
 
 def test_openwebui_idp_ca_bundle_is_optional_and_adds_only_its_trust(owui_chart):
@@ -1764,7 +1803,7 @@ def test_openwebui_claim_is_kept_rwo_on_the_block_class(owui_chart):
     docs = _owui(owui_chart, {"storage": {"className": "fast-block"},
                               "openwebui": {**OWUI_ON["openwebui"], "storageSize": "25Gi"}})
     pvc = docs["PersistentVolumeClaim", "rag-openwebui-data"]
-    assert pvc["metadata"]["annotations"] == {"helm.sh/resource-policy": "keep"}
+    assert pvc["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
     assert pvc["spec"] == {"accessModes": ["ReadWriteOnce"], "storageClassName": "fast-block",
                            "resources": {"requests": {"storage": "25Gi"}}}
     values = _owui_values()
@@ -1867,12 +1906,14 @@ def test_openwebui_pipe_configmap_carries_the_repository_files_and_their_hashes(
     purge = (CHART / "files" / "openwebui" / "purge_chats.py").read_text(encoding="utf-8")
     shared = (CHART / "files" / "openwebui" / "prompts.json").read_text(encoding="utf-8")
     prompts_installer = (CHART / "files" / "openwebui" / "provision_prompts.py").read_text(encoding="utf-8")
+    wait = (CHART / "files" / "openwebui" / "wait_answers.py").read_text(encoding="utf-8")
     assert cm['data'] == {'docs_pipe.py': OWUI_PIPE, 'provision_pipe.py': installer, 'purge_chats.py': purge,
-                          'prompts.json': shared, 'provision_prompts.py': prompts_installer}
+                          'wait_answers.py': wait, 'prompts.json': shared, 'provision_prompts.py': prompts_installer}
     assert cm["metadata"]["annotations"] == {
         "rosetta/docs-pipe-sha256": hashlib.sha256(OWUI_PIPE.encode()).hexdigest(),
         "rosetta/provision-pipe-sha256": hashlib.sha256(installer.encode()).hexdigest(),
         "rosetta/purge-chats-sha256": hashlib.sha256(purge.encode()).hexdigest(),
+        "rosetta/wait-answers-sha256": hashlib.sha256(wait.encode()).hexdigest(),
         "rosetta/shared-prompts-sha256": hashlib.sha256(shared.encode()).hexdigest(),
         "rosetta/provision-prompts-sha256": hashlib.sha256(prompts_installer.encode()).hexdigest(),
     }
@@ -1911,8 +1952,11 @@ def test_openwebui_ratings_follow_the_feedback_store_unless_set(owui_chart, extr
         assert docs == _owui(owui_chart, RATINGS_ON)
     if extra is not None and not shipped:
         # Explicit false beside the store renders the Open WebUI objects
-        # exactly as the docs-only front end does.
+        # exactly as the docs-only front end does, but for the notice that text is kept.
         docs_only = _owui(owui_chart)
+        env = next(c for c in docs["Deployment", "rag-openwebui"]["spec"]["template"]["spec"]["containers"]
+                   if c["name"] == "openwebui")["env"]
+        env.remove(next(e for e in env if e["name"] == "WEBUI_BANNERS"))
         for key in (("ConfigMap", "rag-openwebui-pipe"), ("ConfigMap", "rag-openwebui-proxy"),
                     ("Deployment", "rag-openwebui")):
             assert docs[key] == docs_only[key], key
@@ -1924,7 +1968,7 @@ def test_openwebui_ratings_are_off_without_the_feedback_store_and_change_nothing
     docs = _owui(owui_chart)
     # The shared prompt files ride the same ConfigMap unconditionally.
     assert set(docs["ConfigMap", "rag-openwebui-pipe"]["data"]) == {
-        "docs_pipe.py", "provision_pipe.py", "purge_chats.py",
+        "docs_pipe.py", "provision_pipe.py", "purge_chats.py", "wait_answers.py",
         "prompts.json", "provision_prompts.py"}
     env = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
     assert "RAG_ANSWER_REFERENCE" not in env
@@ -1945,7 +1989,7 @@ def test_openwebui_ratings_ship_the_repository_action_and_the_reference_switch(o
     # Open WebUI's own ratings and evaluations stay off: ratings live in the
     # agent's feedback store only (ADR-0005).
     assert env["ENABLE_MESSAGE_RATING"]["value"] == "false"
-    assert set(env) == OWUI_ENV_NAMES | {"RAG_ANSWER_REFERENCE"}
+    assert set(env) == OWUI_ENV_NAMES | {"RAG_ANSWER_REFERENCE", "WEBUI_BANNERS"}
 
 
 def test_openwebui_ratings_require_the_feedback_store():
@@ -2307,29 +2351,47 @@ def test_openwebui_chat_images_on_sets_the_caps_banner_and_pipe_switch(owui_char
     assert agent["CHAT_IMAGES_ENABLED"]["value"] == "true"
 
 
+@pytest.mark.parametrize(("days", "images", "live", "words"), [
+    (365, True, True, ": for 365 days, or 90 days when z/OS, Splunk or GitLab was used or an error came instead of an answer."),
+    (60, False, True, ", for 60 days. This includes answers that used z/OS, Splunk or GitLab, and questions that got an error."),
+    (1, False, False, ", for 1 day. This does not include answers that used z/OS, Splunk or GitLab, or questions that got an error."),
+])
+def test_users_are_told_what_the_feedback_store_keeps_while_it_is_on(owui_chart, days, images, live, words):
+    """ADR-0005: the notice stands beside the images one with the days the store purges by, and names
+    live and failed turns as the agent's own key has them. With the store off it is gone, and the pod
+    template with it, so the switch restarts Open WebUI."""
+    on_values = {"feedback": {"enabled": True, "secretName": "fb", "retentionDays": days},
+                 "networkPolicy": {"enabled": True}, **(IMAGES_ON if images else {})}
+    key = "FEEDBACK_LIVE_AND_FAILED_ENABLED"
+    on = _owui(owui_chart, {**on_values, "tunables": {"agent": {key: live}}})
+    assert env_map(on["Deployment", "rag-agent"])[key]["value"] == str(live).lower()
+    banners = json.loads(env_map(on["Deployment", "rag-openwebui"], "openwebui")["WEBUI_BANNERS"]["value"])
+    kept = f"rosetta-conversations-kept-{days}" + (f"-{min(days, 90)}" if live else "")
+    assert [b["id"] for b in banners] == [*(["rosetta-chat-images"] if images else []), kept]
+    notice = banners[-1]
+    assert set(notice) == {"id", "type", "content", "dismissible", "timestamp"} and type(notice["timestamp"]) is int
+    assert notice["content"] == (
+        "Your questions, the answers and your ratings are saved and read by the project team to improve the "
+        f"assistant{words} Temporary chats are not saved. Do not paste passwords.")
+    off = env_map(_owui(owui_chart, {**on_values, "feedback": {**on_values["feedback"], "enabled": False}})[
+        "Deployment", "rag-openwebui"], "openwebui")
+    left = json.loads(off["WEBUI_BANNERS"]["value"]) if images else []
+    assert [b["id"] for b in left] == (["rosetta-chat-images"] if images else [])
+    assert images or "WEBUI_BANNERS" not in off
+
+
 RESEARCH_ON = {"models": {"reasoning": {"researchModeEnabled": True}}}
 
 
-def test_openwebui_research_switch_follows_the_agents_switch(owui_chart):
-    """ADR-0013 D5 pt 13: one chart value sets the agent's switch and the Pipe's
-    RAG_RESEARCH_MODE. Off (unset or false) the Open WebUI objects render exactly as
-    before; the default entry stays the standard depth either way."""
-    default = _owui(owui_chart)
-    env = env_map(default["Deployment", "rag-openwebui"], "openwebui")
-    assert "RAG_RESEARCH_MODE" not in env
+def test_the_research_switch_is_the_agents_alone(owui_chart):
+    """ADR-0013 D5: follow-up searches belong to the high level, so Open WebUI renders the same."""
+    default, docs = _owui(owui_chart), _owui(owui_chart, RESEARCH_ON)
+    assert docs["Deployment", "rag-openwebui"] == default["Deployment", "rag-openwebui"]
     assert "RESEARCH_MODE_ENABLED" not in env_map(default["Deployment", "rag-agent"])
-    explicit = _owui(owui_chart, {"models": {"reasoning": {"researchModeEnabled": False}}})
-    for key in (("ConfigMap", "rag-openwebui-proxy"), ("Deployment", "rag-openwebui")):
-        assert explicit[key] == default[key], key
-    docs = _owui(owui_chart, RESEARCH_ON)
-    on = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
-    assert set(on) == set(env) | {"RAG_RESEARCH_MODE"}
-    assert on["RAG_RESEARCH_MODE"]["value"] == "true"
-    assert on["DEFAULT_MODELS"]["value"] == "mainframe_rag_docs.standard"
     assert env_map(docs["Deployment", "rag-agent"])["RESEARCH_MODE_ENABLED"]["value"] == "true"
 
 
-def test_openwebui_state_of_play_entry_follows_the_agents_tunable(owui_chart):
+def test_openwebui_state_of_play_follows_the_agents_tunable(owui_chart):
     """One site tunable sets the agent's STATE_OF_PLAY_ENABLED and the Pipe's
     RAG_STATE_OF_PLAY; unset or false, the Open WebUI objects render exactly as before."""
     default = _owui(owui_chart)
@@ -2479,17 +2541,18 @@ def test_openwebui_refuses_to_enable_without_the_repository_docs_pipe(tmp_path):
     assert r.returncode != 0 and "docs Pipe (#1072)" in r.stderr
 
 
-def test_openwebui_default_model_is_the_pipes_default_answer_depth(owui_chart):
-    """DEFAULT_MODELS names the docs Pipe's first entry as Open WebUI v0.13.4
-    ids it (`<Function id>.<entry id>`), so a renamed or reordered entry cannot leave
-    the default pointing at a model that does not exist."""
+def test_openwebui_default_model_is_the_medium_level(owui_chart):
+    """DEFAULT_MODELS names the docs Pipe's medium entry as Open WebUI v0.13.4 ids it
+    (`<Function id>.<entry id>`), so a renamed entry cannot leave the default pointing at a
+    model that does not exist. A chat whose model is gone goes on with it."""
     from tests.helpers_openwebui import docs_pipe
 
     provision = (CHART / "files" / "openwebui" / "provision_pipe.py").read_text(encoding="utf-8")
     (pipe_id,) = re.findall(r'^PIPE_ID = "([a-z_]+)"$', provision, flags=re.MULTILINE)
     dep = _owui(owui_chart)["Deployment", "rag-openwebui"]
     default = env_map(dep, "openwebui")["DEFAULT_MODELS"]["value"]
-    assert default == f"{pipe_id}.{docs_pipe.Pipe().pipes()[0]['id']}"
+    (medium,) = [entry.id for entry in docs_pipe.ENTRIES if entry.level == "medium"]
+    assert default == f"{pipe_id}.{medium}"
 
 
 def test_openwebui_chart_ships_the_one_copy_of_the_pipe_and_action_the_installer_binds():
@@ -2797,7 +2860,7 @@ def test_openobserve_backend_contract():
     pod = dep["spec"]["template"]["spec"]
     assert pod["securityContext"] == {"runAsNonRoot": True, "seccompProfile": {"type": "RuntimeDefault"}}
     c = pod["containers"][0]
-    assert c["image"] == "reg.internal/openobserve/openobserve:v1.1.2"
+    assert c["image"] == "reg.internal/openobserve/openobserve:v1.2.0"
     assert c["securityContext"] == {
         "allowPrivilegeEscalation": False,
         "readOnlyRootFilesystem": True,
@@ -2807,6 +2870,8 @@ def test_openobserve_backend_contract():
     for probe in ("readinessProbe", "livenessProbe"):
         assert c[probe]["httpGet"] == {"path": "/healthz", "port": "http"}
     assert c["livenessProbe"]["failureThreshold"] >= 3
+    # ADR-0006 G6: v1.2.0 reached 933 MiB at the former limit of 1 GiB.
+    assert c["resources"] == {"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"cpu": "1", "memory": "2Gi"}}
     env = {e["name"]: e for e in c["env"]}
     assert {n: e["value"] for n, e in env.items() if "value" in e} == {
         "ZO_LOCAL_MODE": "true",
@@ -4062,6 +4127,28 @@ def test_zos_security_product_word_renders_on_both_pods_only_when_set(zos_chart,
     assert settings.zos_names_unlisted("datasets") and settings.zos_names_unlisted("jobs")
 
 
+def test_the_agent_is_given_the_bridges_lists_only_with_the_guidance_key(zos_chart):
+    """The planner's names are the lists the bridge reads by, in their order, a "$" kept from
+    being read as a variable reference as in the bridge's own environment."""
+    from rosetta.agent import tool_guidance
+    from rosetta.config import Settings
+
+    lists = {"libraryAllowlist": ["SYSA.TEST.PARMLIB", "TEAM.A$B.JCL"], "datasetAllowlist": list(ZOS_ALLOWLIST)}
+    site_map = json.dumps({"systems": {"SYSA": {"symbols": {"S$": "A$"}}}, "roles": {"jcl": {"libraries": ["T.&S$..JCL"]}}})
+    names = ("TOOL_RESEARCH_LISTED_LIBRARIES", "TOOL_RESEARCH_LISTED_DATASETS")
+    for guided in (False, True):
+        values = _tools_values(None, lists)
+        values["tunables"]["agent"]["TOOL_RESEARCH_GUIDANCE_ENABLED"] = guided
+        values["toolResearch"]["siteMap"] = site_map
+        env = env_map(run_new_template(values, chart=zos_chart)["Deployment", "rag-agent"])
+        assert [name in env for name in (*names, "TOOL_RESEARCH_SITE_MAP")] == [guided] * 3
+    given = {name.lower(): env[name]["value"].replace("$$", "$") for name in names}
+    assert all("$(" not in env[name]["value"].replace("$$", "") for name in names)
+    assert [entry.name for entry in tool_guidance.listed_names(Settings(_env_file=None, **given))] == [
+        *lists["libraryAllowlist"], *ZOS_ALLOWLIST]
+    assert env["TOOL_RESEARCH_SITE_MAP"]["value"].replace("$$", "$") == site_map
+
+
 def test_zos_agent_wiring_references_only_the_bearer(zos_chart):
     docs = _zos(zos_chart)
     env = env_map(docs["Deployment", "rag-agent"])
@@ -4627,7 +4714,7 @@ TOOLS_OWUI_ENV = "RAG_TOOL_RESEARCH"
 TOOLS_NEEDS_MODE = ("toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10)")
 TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log, member_list, job_status, jes_spool_read (ADR-0017 D3); tool names are not shown")
+                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore (ADR-0017 D3); tool names are not shown")
 TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read, member_list, job_status or jes_spool_read without "
                    "zosRead.enabled=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
 TOOLS_NOT_REGISTERED = (
@@ -4956,7 +5043,9 @@ _SOURCE_RENDER_DECISIONS: dict[str, tuple[tuple[tuple[object, str], ...], object
                 (lambda tool: _splunk_tool_values(tools=(tool,), splunk_tool={
                     "secretName": "rag-tools-splunk", "smf": {"smf30": dict(SPLUNK_SMF30)}, "pacedCheck": False}),
                  "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds")),
-               lambda tool: _splunk_tool_values(tools=(tool,))),
+               # The general search is listed beside the fixed ones, over a catalogue.
+               lambda tool: _splunk_tool_values(tools=("splunk_search", tool), gateway={"config": _splunk_config(catalogue={})})
+               if tool == "splunk_explore" else _splunk_tool_values(tools=(tool,))),
     "gitlab": (((lambda tool: _tools_alone_values({"tools": [tool]}),
                  "toolResearch.tools names read_file or read_job_log without teamTools.gitlab.enabled=true"),),
                lambda tool: _gitlab_tool_values(tools=(tool,))),
@@ -5008,7 +5097,7 @@ def test_a_second_tool_of_a_source_the_chart_guards_by_name_fails_naming_the_cha
     chart = tmp_path / "rosetta"
     shutil.copytree(owui_chart, chart)
     helpers = chart / "templates" / "_helpers.tpl"
-    listed = '"read_job_log" "member_list" "job_status" "jes_spool_read" -}}'
+    listed = '"read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" -}}'
     before = helpers.read_text(encoding="utf-8")
     helpers.write_text(before.replace(listed, listed.replace(" -}}", ' "splunk_stub" -}}'), 1), encoding="utf-8")
     assert helpers.read_text(encoding="utf-8") != before
@@ -5084,6 +5173,10 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
 
     values = _splunk_tool_values()
     values["toolResearch"]["splunk"]["smf"]["smf30"] |= {"good_code": "0000", "job_number": "s.F8"}
+    use = {k: SPLUNK_SMF30[k] for k in ("index", "sourcetype", "retention_days", "job")} | {
+        "dataset": "D1", "record_type": "T1", "system": "s.SID"}
+    vsam = {**use, "opened": "s.OK", "opened_value": "OK"}
+    values["toolResearch"]["splunk"]["smf"] |= {"smf14_15": use, "smf62_64": vsam}
     on = run_new_template(values, chart=owui_chart)
     off = run_new_template(_splunk_tool_values(tools=("manuals_search",)), chart=owui_chart)
     assert set(on) == set(off)
@@ -5107,7 +5200,8 @@ def test_splunk_search_makes_the_agent_the_gateways_second_caller(owui_chart, mo
     assert {"name": "config", "mountPath": SPLUNK_MOUNT, "readOnly": True} in mounts
     data, data_off = on["ConfigMap", "rag-splunk-gateway"]["data"], off["ConfigMap", "rag-splunk-gateway"]["data"]
     names = json.loads(data.pop("smf.json"))
-    assert names == {"smf30": {**SPLUNK_SMF30, "good_code": "0000", "job_number": "s.F8"}} and data == data_off
+    assert names == {"smf30": {**SPLUNK_SMF30, "good_code": "0000", "job_number": "s.F8"}, "smf14_15": use,
+                     "smf62_64": vsam} and data == data_off
     assert env["SPLUNK_SMF_NAMES_FILE"]["value"].endswith("/smf.json") and smf.NAMES_FILE_ENV == "SPLUNK_SMF_NAMES_FILE"
     allowed = json.loads(data["config.json"])["backend"]["allowed_indexes"]
     assert smf.site_names_from_doc(names, smf.load_templates()[0], allowed) == names
@@ -5501,6 +5595,28 @@ def test_site_eval_on_adds_one_cronjob_and_one_claim_and_changes_nothing_else(zo
                 assert selector and any(pod_labels.get(k) != v for k, v in selector.items()), key
 
 
+def test_every_kept_claim_and_no_other_carries_the_argo_cd_guards(zos_chart):
+    """Argo CD does not read Helm's keep policy when it prunes (ADR-0016 D3): each claim the
+    chart keeps also carries the Argo CD guards, and a claim Helm may delete does not. The kept
+    claims are counted in the template sources, so one this render leaves out fails here. Only the
+    evaluation claim is out of the health check: it stays Pending until the first night mounts it."""
+    values = merge_values(_every_agent_env_values(enabled=True),
+                          {"ingest": {"enabled": True, "corpusPVC": "corpus-pvc"}})
+    notes = {name: doc["metadata"].get("annotations") or {}
+             for (kind, name), doc in run_new_template(values, chart=zos_chart).items()
+             if kind == "PersistentVolumeClaim"}
+    kept = {name for name, found in notes.items() if found.get("helm.sh/resource-policy") == "keep"}
+    sources = "".join(path.read_text() for path in (CHART / "templates").rglob("*.yaml"))
+    assert len(kept) == len(re.findall(r"helm\.sh/resource-policy['\"]?:", sources)) > 0
+    assert set(notes) - kept, "a claim without the policy is rendered too"
+    argo = "argocd.argoproj.io/"
+    guards = {f"{argo}sync-options": "Prune=false,Delete=false", f"{argo}compare-options": "IgnoreExtraneous"}
+    unmounted = {"rag-site-eval": {f"{argo}ignore-healthcheck": "true"}}
+    assert {name: {key: value for key, value in found.items() if key.startswith(argo)}
+            for name, found in notes.items()} == {
+        name: {**guards, **unmounted.get(name, {})} if name in kept else {} for name in notes}
+
+
 # The Secret references the evaluation pod may hold: the read-only Qdrant key and the gateway's
 # model keys, the ones its own agent process calls with. Any other is refused by name.
 SITE_EVAL_SECRET_ENV = {"QDRANT_API_KEY", "LLM_API_KEY", "EMBED_API_KEY", "RERANK_API_KEY"}
@@ -5781,7 +5897,7 @@ def test_site_eval_claim_is_kept_rwo_1gi_on_the_data_class():
     and keeps the claim: helm.sh/resource-policy keep, like the chart's other data claims."""
     on = run_new_template({"siteEval": {"enabled": True}, "storage": {"className": "block-rwo"}})
     claim = on["PersistentVolumeClaim", "rag-site-eval"]
-    assert claim["metadata"]["annotations"] == {"helm.sh/resource-policy": "keep"}
+    assert claim["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
     assert claim["metadata"]["labels"] == {"app": "rag-site-eval"}
     assert claim["spec"] == {"accessModes": ["ReadWriteOnce"], "storageClassName": "block-rwo",
                              "resources": {"requests": {"storage": "1Gi"}}}
@@ -5843,3 +5959,13 @@ def test_site_eval_objects_are_in_the_deploy_ownership_inventory():
              for d in docs.values()]
     assert {(i["kind"], i["metadata"]["name"]) for i in items} >= SITE_EVAL_OBJECTS
     check_app_ownership.check({"kind": "List", "items": items}, "ns")
+
+
+@pytest.mark.parametrize(("tools", "catalogue", "refusal"), [
+    (("manuals_search", "splunk_explore"), {"catalogue": {}}, "names splunk_explore without splunk_search"),
+    (("splunk_search", "splunk_explore"), {}, "names splunk_explore without a catalogue"),
+])
+def test_the_general_splunk_search_renders_only_beside_the_fixed_one_and_with_a_catalogue(owui_chart, tools, catalogue, refusal):
+    values = _splunk_tool_values(tools=tools, gateway={"config": _splunk_config(**catalogue)})
+    r = _helm_template_with_values(merge_values(base_values(), values), chart=owui_chart)
+    assert r.returncode != 0 and refusal in r.stderr

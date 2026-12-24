@@ -7,6 +7,8 @@ metadata:
     app: rag-agent
 spec:
   replicas: {{ .Values.replicaCount }}
+  # Where a namespace quota holds no further pod, a new pod waits for an old one to end.
+  progressDeadlineSeconds: {{ include "rosetta.progressDeadline" (dict "ctx" . "own" (add 300 (int (include "rosetta.agentGraceSeconds" .)))) }}
   selector:
     matchLabels:
       app: rag-agent
@@ -21,6 +23,8 @@ spec:
           type: RuntimeDefault
       # No API use in the agent: no ServiceAccount token.
       automountServiceAccountToken: false
+      # A running answer ends before the pod does (docs/deploy.md#agent-shutdown).
+      terminationGracePeriodSeconds: {{ include "rosetta.agentGraceSeconds" . }}
       {{- if .Values.pullSecret.name }}
       imagePullSecrets:
         - name: {{ .Values.pullSecret.name }}
@@ -50,12 +54,20 @@ spec:
             {{- end }}
           env:
             {{- include "rosetta.agentEnv" . | nindent 12 }}
+          lifecycle:
+            preStop:
+              # The server refuses new connections from its SIGTERM on, and the Service sends
+              # some for a moment longer.
+              exec:
+                command: [sleep, "5"]
           readinessProbe:
             httpGet:
               path: /healthz
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10
+            # Above the 11 s in which /healthz answers (docs/agent.md#readiness-time).
+            timeoutSeconds: 12
           livenessProbe:
             httpGet:
               path: /livez

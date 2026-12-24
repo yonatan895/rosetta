@@ -6,6 +6,7 @@ service, child-pipeline and auto-cancel behavior.
 """
 import ast
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -39,6 +40,11 @@ GITLAB = yaml.safe_load((ROOT / '.gitlab-ci.yml').read_text())
 GITHUB = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
 REQUIRED_JOBS = {'hygiene', 'lint', 'test', 'hazards', 'sim', 'gate-l1', 'load', 'agent-probes'}
 SELECTION_JOBS = {'select', 'lanes'}
+# GitLab only: the first jobs of every pipeline but a child, and their one command each. What they
+# check is a site's set-up, which GitHub's jobs do not have.
+SETUP_JOBS = {'setup': ['sh scripts/gitlab_setup.sh check'], 'setup-services': ['sh scripts/gitlab_setup.sh services']}
+# They stay short but may wait for the first pull of the kit image on a node.
+SETUP_TIMEOUT = 20
 UNIT_SHARDS = 4
 # The unit lane's only selection options. Plugin loading mirrors scripts/unit_evidence.py
 # run_shard: autoloading off, AnyIO and the shard plugin explicit, ambient options refused.
@@ -65,12 +71,17 @@ WORKFLOWS = {'ci.yml': GITHUB, **{name: yaml.safe_load((ROOT / '.github/workflow
 NOT_RUN = {'ha', 'packaging'}
 # Job keys a service entry may carry: the GitLab 17.0 audit in docs/deploy.md lists no other.
 SERVICE_KEYS = {'name', 'alias'}
-# Job services by alias, and the repository each comes from. A service is named by the images.txt
-# pin of its image, in digest form under the CI registry path: the site mirrors that digest by a
-# registry-to-registry copy, so a tag is never enough (docs/deploy.md, image roles).
+# Job services by alias, the repository each comes from and the variable that names its image: by
+# digest, never by tag. The default is the linux/amd64 image of the images.txt pin, which the bundle
+# carries; a site whose registry shows another digest sets the variable (docs/deploy.md, image roles).
 SERVICE_REPOSITORIES = {'qdrant': 'qdrant/qdrant', 'openobserve': 'openobserve/openobserve'}
-SERVICE_JOBS = {'sim': {'qdrant'}, 'gate-l1': {'qdrant'}, 'load': {'qdrant'},
-                'agent-probes': {'qdrant', 'openobserve'}}
+SERVICE_VARIABLES = {'qdrant': 'CI_QDRANT_IMAGE', 'openobserve': 'CI_OPENOBSERVE_IMAGE'}
+SERVICE_JOBS = {'setup-services': {'qdrant', 'openobserve'}, 'sim': {'qdrant'}, 'gate-l1': {'qdrant'},
+                'load': {'qdrant'}, 'agent-probes': {'qdrant', 'openobserve'}}
+# Qdrant's writable places, and the image's own default of each: a directory of user 1000, which the
+# random user of an OpenShift pod cannot write.
+QDRANT_WRITES = ('QDRANT__STORAGE__STORAGE_PATH', 'QDRANT__STORAGE__SNAPSHOTS_PATH', 'QDRANT__STORAGE__TEMP_PATH',
+                 'QDRANT_INIT_FILE_PATH')
 
 
 def image_pins(images_text=None):
@@ -83,14 +94,27 @@ def image_pins(images_text=None):
 IMAGE_PINS = image_pins()
 
 
-def service_reference(repository, pins=None):
-    """The only name a job may give the service image of `repository`."""
-    return '${CI_APPROVED_REGISTRY}/' + repository + '@' + (IMAGE_PINS if pins is None else pins)[repository]
+def service_default_problems(text, pins=None):
+    """Each service image default names one digest beside the images.txt pin it was taken from.
+
+    The list digest of the pin never reaches a site registry from the bundle, so the two differ."""
+    pins, found = IMAGE_PINS if pins is None else pins, []
+    for alias, repository in SERVICE_REPOSITORIES.items():
+        default = re.search(rf'(?m)^  # {re.escape(repository)} list (sha256:[0-9a-f]{{64}})\n'
+                            rf'  {SERVICE_VARIABLES[alias]}: "\$CI_APPROVED_REGISTRY/{re.escape(repository)}'
+                            r'@(sha256:[0-9a-f]{64})"$', text)
+        if not default:
+            found.append(f'{repository}: no default by digest below the images.txt pin it was taken from')
+        elif default.group(1) != pins[repository]:
+            found.append(f'{repository}: images.txt moved; record its pin and the digest of its linux/amd64 image '
+                         '(skopeo inspect --raw of the pin lists it)')
+        elif default.group(2) == default.group(1):
+            found.append(f'{repository}: the default is the multi-platform digest, which load.sh never pushes')
+    return found
 
 
 # The jobs whose pytest a project variable could narrow, and the step each refuses it before.
-# The condition is the one scripts/unit_evidence.py requires of GitHub's unit producer.
-AMBIENT_REFUSAL = 'if [ -n "${PYTEST_ADDOPTS:-}" ] || [ -n "${PYTEST_PLUGINS:-}" ]; then'
+AMBIENT_REFUSAL = 'sh scripts/gitlab_setup.sh pytest-options'
 AMBIENT_JOBS = {'test': 'python -m pytest ', 'load': 'export PYTEST_ADDOPTS=', 'agent-probes': 'python -m pytest '}
 # The five probes GitHub's acceptance requires by name; scripts/acceptance_evidence.py owns the list.
 PROBE_WITNESSES = (
@@ -303,7 +327,7 @@ def kit_violations(doc):
     """Python jobs use the kit's environment and tools, never a wheelhouse or an archive install."""
     found = []
     base = '\n'.join(lines(doc['.py-base'], 'before_script'))
-    if KIT_PYTHON not in base or '/opt/devkit/locks' not in base or 'unset BASH_ENV ENV' not in base \
+    if KIT_PYTHON not in base or 'unset BASH_ENV ENV' not in base \
             or 'export PATH="$CI_PROJECT_DIR/.venv/bin:$PATH"' not in base:
         found.append('.py-base: Python does not come from the kit (prepare_python.py --kit)')
     all_jobs = jobs(doc)
@@ -320,19 +344,33 @@ def kit_violations(doc):
                  or s.startswith(('pytest ', 'python -m pytest '))]
         if not users or body.index(KIT_TOOLS) > min(users):
             found.append(f'{name}: tools used before link-tools.sh verified them')
-    refusal = [s for s in lines(all_jobs['hygiene']) if 'CI_HELM_ARCHIVE' in s]
     for name, node in doc.items():
         if not isinstance(node, dict):
             continue
         for key in ('script', 'before_script', 'after_script'):
             for step in lines(node, key):
-                if step in refusal:
-                    continue
                 for retired in RETIRED_INPUTS:
                     if retired in step:
                         found.append(f'{name}: reads the retired {retired}')
-    if len(refusal) != 1 or 'exit 1' not in refusal[0]:
-        found.append('hygiene: the retired CI_HELM_ARCHIVE is not refused')
+    return found
+
+
+def setup_violations(doc):
+    """The set-up jobs run first, alone, in every pipeline but a branch pipeline's child."""
+    found = []
+    if doc['stages'][0] != 'setup' or {n for n in jobs(doc) if resolve(doc, n).get('stage') == 'setup'} != set(SETUP_JOBS):
+        found.append('the setup stage must come first and hold exactly the set-up jobs')
+    for name, script in SETUP_JOBS.items():
+        job = resolve(doc, name)
+        if lines(job) != script or 'before_script' in job or 'needs' in job:
+            found.append(f'{name}: must run exactly {script[0]}')
+    # "needs" would let a job start although the set-up failed; the child trigger waits for select, which does not.
+    for name in jobs(doc):
+        if 'needs' in resolve(doc, name) and name != 'lanes':
+            found.append(f'{name}: needs lets it start before the set-up jobs have passed')
+    # The list of faults must not hang on an image that cannot be pulled, and needs the default branch's history.
+    if 'services' in resolve(doc, 'setup') or resolve(doc, 'setup').get('variables', {}).get('GIT_DEPTH') != '0':
+        found.append('setup: must run without a service, on the whole history')
     return found
 
 
@@ -374,7 +412,7 @@ def pipeline_violations(doc):
         if run is None:
             found.append(f'{label} pipelines are not admitted')
             continue
-        if run['jobs'] != REQUIRED_JOBS:
+        if run['jobs'] != REQUIRED_JOBS | set(SETUP_JOBS):
             found.append(f'{label} pipelines must run every lane directly, ran {sorted(run["jobs"])}')
         if run['variables'].get('CI_RUNNER_TAG') != 'gate':
             found.append(f'{label} pipelines must run on the gate runner tag')
@@ -383,7 +421,7 @@ def pipeline_violations(doc):
         if run is None:
             found.append(f'{label} pipelines are not admitted')
             continue
-        if run['jobs'] != REQUIRED_JOBS:
+        if run['jobs'] != REQUIRED_JOBS | set(SETUP_JOBS):
             found.append(f'{label} pipelines must run every lane directly, ran {sorted(run["jobs"])}')
         if run['variables'].get('CI_RUNNER_TAG') != 'wip':
             found.append(f'{label} pipelines must run on the wip runner tag')
@@ -392,7 +430,7 @@ def pipeline_violations(doc):
         if run is None:
             found.append(f'{label} pipelines are not admitted')
             continue
-        if run['jobs'] != SELECTION_JOBS:
+        if run['jobs'] != SELECTION_JOBS | set(SETUP_JOBS):
             found.append(f'{label} pipelines must run only the lane selector, ran {sorted(run["jobs"])}')
         if run['variables'].get('CI_RUNNER_TAG') != 'wip':
             found.append(f'{label} pipelines must run on the wip runner tag')
@@ -427,7 +465,7 @@ def pipeline_violations(doc):
         if 'tags' in resolved:
             found.append(f'{name}: overrides the runner tag')
         if 'rules' in job:
-            found.append(f'{name}: rules must come from .gate-pipeline or .wip-pipeline')
+            found.append(f'{name}: rules must come from .gate-pipeline, .wip-pipeline or .setup-pipeline')
         if 'trigger' in resolved and resolved.get('interruptible') is not True:
             found.append(f'{name}: trigger job is not interruptible')
         if resolved.get('interruptible', True) is not True:
@@ -455,7 +493,7 @@ def violations(doc):
     problem = kit_image_problem(doc, KIT_PIN.read_text())
     if problem:
         found.append(problem)
-    for missing in sorted((REQUIRED_JOBS | SELECTION_JOBS) - set(all_jobs)):
+    for missing in sorted((REQUIRED_JOBS | SELECTION_JOBS | set(SETUP_JOBS)) - set(all_jobs)):
         found.append(f'missing job {missing}')
     if keys_anywhere(doc, 'allow_failure'):
         found.append('allow_failure can turn a failure green')
@@ -475,6 +513,7 @@ def violations(doc):
         return found
     found += pipeline_violations(doc)
     found += kit_violations(doc)
+    found += setup_violations(doc)
     if not doc['stages'].index('hygiene') < doc['stages'].index('test'):
         found.append('stage order')
     if all_jobs['lint'].get('stage') != 'hygiene':
@@ -483,8 +522,6 @@ def violations(doc):
     if lines(all_jobs['lint']) != expected:
         found.append('lint commands differ from the GitHub lint job')
     hygiene = '\n'.join(lines(all_jobs['hygiene']))
-    if not tag_guard(doc) or 'CI_COMMIT_REF_PROTECTED' not in tag_guard(doc):
-        found.append('hygiene: tag pipelines are not restricted to protected tags')
     pdf = re.search(r"grep -Ei '([^']+)'", github_step('unit', 'git ls-files')['run'])
     if 'scripts/check_agent_context.py' not in hygiene or not pdf or pdf.group(1) not in hygiene:
         found.append('hygiene lost the context check or the binary refusal')
@@ -537,7 +574,7 @@ def violations(doc):
         found.append('sim: selection must cover the GitHub sim selection')
     if not ignores(sim) - ignores('x ' + github_sim) <= DOCKER_ONLY_SIM_FILES:
         found.append('sim: unapproved extra exclusions')
-    if all_jobs['sim'].get('variables', {}).get('QDRANT_SIM_URL') is None:
+    if resolve(doc, 'sim').get('variables', {}).get('QDRANT_SIM_URL') is None:
         found.append('sim: no Qdrant service URL')
     if not any(s.startswith('python scripts/fetch_bm25_weights.py') and '--verify-only' in s
                for s in lines(all_jobs['sim'])):
@@ -578,8 +615,8 @@ def hash_opt_in_violations(doc):
     return found
 
 
-def service_violations(doc, pins=None):
-    """Every job service is the images.txt pin of its image, in digest form under the CI registry path."""
+def service_violations(doc):
+    """Every job service is named by its image variable, and that variable's default by digest."""
     found = []
     for name, job in jobs(doc).items():
         aliases = []
@@ -588,12 +625,19 @@ def service_violations(doc, pins=None):
             if not isinstance(service, dict) or set(service) != SERVICE_KEYS:
                 found.append(f'{name}: a service may carry only {sorted(SERVICE_KEYS)} (GitLab 17.0 audit)')
                 continue
-            repository = SERVICE_REPOSITORIES.get(service['alias'])
-            if repository is None or service['name'] != service_reference(repository, pins):
-                found.append(f'{name}: service {service["alias"]} is not the images.txt pin of its image in '
-                             'digest form under CI_APPROVED_REGISTRY (a tag is never enough)')
+            variable = SERVICE_VARIABLES.get(service['alias'])
+            if variable is None or service['name'] != f'${variable}':
+                found.append(f'{name}: service {service["alias"]} is not named by its image variable')
         if sorted(map(str, aliases)) != sorted(SERVICE_JOBS.get(name, ())):
             found.append(f'{name}: its services must be exactly {sorted(SERVICE_JOBS.get(name, ()))}')
+        # A service gets the job's YAML variables. All jobs share one definition of these paths.
+        variables = resolve(doc, name).get('variables', {})
+        if 'qdrant' in aliases and not all(str(variables.get(key, '')).startswith('/tmp/') for key in QDRANT_WRITES):
+            found.append(f'{name}: Qdrant writes outside /tmp, where a random user may not')
+    for alias, variable in SERVICE_VARIABLES.items():
+        if not re.fullmatch(r'\$CI_APPROVED_REGISTRY/' + re.escape(SERVICE_REPOSITORIES[alias]) + r'@sha256:[0-9a-f]{64}',
+                            str(doc.get('variables', {}).get(variable, ''))):
+            found.append(f'{variable}: its default is not the image by digest under CI_APPROVED_REGISTRY')
     return found
 
 
@@ -626,7 +670,7 @@ def load_violations(doc):
     if [body[i] for i in runs] != [command.group(1)]:
         found.append('load: must run exactly the GitHub load command')
         return found
-    exports = [i for i, s in enumerate(body) if 'PYTEST_ADDOPTS' in s and s.splitlines()[0] != AMBIENT_REFUSAL]
+    exports = [i for i, s in enumerate(body) if 'PYTEST_ADDOPTS' in s]
     report = re.fullmatch(r'export PYTEST_ADDOPTS="--junitxml=\$CI_PROJECT_DIR/(\S+)"', body[exports[0]]) \
         if len(exports) == 1 else None
     gate = [i for i, s in enumerate(body) if s.startswith('python scripts/check_junit_clean.py ')]
@@ -639,7 +683,7 @@ def load_violations(doc):
     elif report.group(1) not in job.get('artifacts', {}).get('paths', []) \
             or job.get('artifacts', {}).get('when') != 'always':
         found.append('load: report must be retained on failure')
-    if job.get('variables', {}).get('QDRANT_SIM_URL') is None:
+    if resolve(doc, 'load').get('variables', {}).get('QDRANT_SIM_URL') is None:
         found.append('load: no Qdrant service URL')
     # The tier reads its concurrency and duration knobs from the environment: GitHub sets none.
     if 'LOAD_' in yaml.safe_dump({k: v for k, v in resolve(doc, 'load').items() if k != 'artifacts'}):
@@ -655,7 +699,7 @@ def probe_container_settings():
 def probe_violations(doc):
     """The agent-probes job runs GitHub's probe commands against Qdrant and OpenObserve job services."""
     found = []
-    job = jobs(doc)['agent-probes']
+    job = resolve(doc, 'agent-probes')
     body = lines(job)
     variables = job.get('variables', {})
     github = WORKFLOWS['agent-probes.yml']['jobs']['agent-probes']['steps']
@@ -755,7 +799,10 @@ def timeout_violations(doc):
             continue
         value = str(resolved.get('timeout', ''))
         minutes = re.fullmatch(r'([1-9][0-9]*)m', value)
-        if name not in TIMEOUT_COUNTERPARTS:
+        if name in SETUP_JOBS:
+            if value != f'{SETUP_TIMEOUT}m':
+                found.append(f'{name}: timeout must be {SETUP_TIMEOUT}m')
+        elif name not in TIMEOUT_COUNTERPARTS:
             found.append(f'{name}: no GitHub counterpart bounds its timeout')
         elif not minutes:
             found.append(f'{name}: needs a timeout in whole minutes (for example 10m), has {value or "none"}')
@@ -779,10 +826,9 @@ def plugin_violations(doc):
         found.append(f'test: must load exactly {" ".join(UNIT_PLUGIN_ARGS)}, as GitHub\'s unit producer does')
     for name, guarded in AMBIENT_JOBS.items():
         steps = lines(jobs(doc)[name])
-        ambient = [i for i, s in enumerate(steps) if 'PYTEST_ADDOPTS' in s and 'PYTEST_PLUGINS' in s and 'exit 1' in s]
+        ambient = [i for i, s in enumerate(steps) if s == AMBIENT_REFUSAL]
         after = [i for i, s in enumerate(steps) if s.startswith(guarded)]
-        if len(ambient) != 1 or len(after) != 1 or ambient[0] > after[0] \
-                or steps[ambient[0]].splitlines()[0] != AMBIENT_REFUSAL:
+        if len(ambient) != 1 or len(after) != 1 or ambient[0] > after[0]:
             found.append(f'{name}: ambient PYTEST_ADDOPTS/PYTEST_PLUGINS not refused before pytest')
     scopes = {'every job': doc.get('variables', {}), **{n: resolve(doc, n).get('variables', {}) for n in jobs(doc)}}
     for scope, variables in scopes.items():
@@ -793,10 +839,6 @@ def plugin_violations(doc):
     if ('PYTEST_DISABLE_PLUGIN_AUTOLOAD' in github_sim) != ('PYTEST_DISABLE_PLUGIN_AUTOLOAD' in gitlab_sim):
         found.append('sim: plugin loading differs from the GitHub sim job')
     return found
-
-
-def tag_guard(doc):
-    return next((s for s in lines(jobs(doc)['hygiene']) if 'CI_COMMIT_TAG' in s), None)
 
 
 def mutated(mutator):
@@ -945,7 +987,7 @@ def set_unit_line(doc, line):
 # The tags scripts/airgap/load.sh pushes for the two service images: true names of the runtime
 # images, never of a job service.
 QDRANT_TAG = '${CI_APPROVED_REGISTRY}/qdrant/qdrant:v1.19.2-unprivileged'
-OPENOBSERVE_TAG = '${CI_APPROVED_REGISTRY}/openobserve/openobserve:v1.1.2'
+OPENOBSERVE_TAG = '${CI_APPROVED_REGISTRY}/openobserve/openobserve:v1.2.0'
 NEGATIVE_CONTROLS = {
     'allow_failure on unit lane': lambda d: d['test'].update(allow_failure=True),
     'allow_failure on the child trigger': lambda d: d['lanes'].update(allow_failure=True),
@@ -974,27 +1016,34 @@ NEGATIVE_CONTROLS = {
     'ruff scope shrunk': lambda d: d['lint']['script'].__setitem__(0, 'ruff check src tests'),
     'sim narrowed beyond docker-only': lambda d: extend(d['sim'], 'python -m pytest ',
                                                          ' --ignore=tests/test_mcp_sim.py'),
-    'sim service by latest': lambda d: d['sim']['services'][0].update(
-        name='${CI_APPROVED_REGISTRY}/qdrant/qdrant:latest'),
+    'Qdrant default by latest': lambda d: d['variables'].update(
+        CI_QDRANT_IMAGE='$CI_APPROVED_REGISTRY/qdrant/qdrant:latest'),
+    'Qdrant default by the tag the load pushes': lambda d: d['variables'].update(CI_QDRANT_IMAGE=QDRANT_TAG),
+    'Qdrant default by tag and digest': lambda d: d['variables'].update(
+        CI_QDRANT_IMAGE=QDRANT_TAG + '@' + IMAGE_PINS['qdrant/qdrant']),
+    'Qdrant default is another image': lambda d: d['variables'].update(
+        CI_QDRANT_IMAGE=d['variables']['CI_OPENOBSERVE_IMAGE']),
+    'Qdrant default removed': lambda d: d['variables'].pop('CI_QDRANT_IMAGE'),
     'sim service by the tag the load pushes': lambda d: d['sim']['services'][0].update(name=QDRANT_TAG),
-    'sim service by tag and digest': lambda d: d['sim']['services'][0].update(
-        name=QDRANT_TAG + '@' + IMAGE_PINS['qdrant/qdrant']),
-    'sim service by a digest images.txt does not pin': lambda d: d['sim']['services'][0].update(
-        name='${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:' + '0' * 64),
+    'sim service by a digest of its own': lambda d: d['sim']['services'][0].update(
+        name=d['variables']['CI_QDRANT_IMAGE']),
+    'Qdrant data in the directory of the image': lambda d: d['.qdrant-service']['variables'].pop(
+        'QDRANT__STORAGE__STORAGE_PATH'),
+    'Qdrant snapshots outside /tmp': lambda d: d['.qdrant-service']['variables'].update(
+        QDRANT__STORAGE__SNAPSHOTS_PATH='/qdrant/snapshots'),
+    'load service without the shared Qdrant settings': lambda d: d['load'].update(
+        extends=['.py-base', '.gate-pipeline'], variables={'QDRANT_SIM_URL': 'http://qdrant:6333'}),
     'gate-l1 service by the tag the load pushes': lambda d: d['gate-l1']['services'][0].update(name=QDRANT_TAG),
-    'gate-l1 service is the pin of another image': lambda d: d['gate-l1']['services'][0].update(
-        name=service_reference('openobserve/openobserve')),
-    'gate-l1 service under the pin of another image': lambda d: d['gate-l1']['services'][0].update(
-        name='${CI_APPROVED_REGISTRY}/qdrant/qdrant@' + IMAGE_PINS['openobserve/openobserve']),
+    'gate-l1 service is another image': lambda d: d['gate-l1']['services'][0].update(name='$CI_OPENOBSERVE_IMAGE'),
     'gate-l1 service removed': lambda d: d['gate-l1'].pop('services'),
     'sim with a second, unreviewed service': lambda d: d['sim']['services'].append(
-        {'name': service_reference('openobserve/openobserve'), 'alias': 'openobserve'}),
+        {'name': '$CI_OPENOBSERVE_IMAGE', 'alias': 'openobserve'}),
     'retry on the load job': lambda d: d['load'].update(retry=2),
     'retry on the agent-probes job, on failures only': lambda d: d['agent-probes'].update(
         retry={'max': 1, 'when': 'script_failure'}),
     'retry as a default for every job': lambda d: d['default'].update(retry=1),
-    'sim service from the GitLab registry': lambda d: d['sim']['services'][0].update(
-        name=d['sim']['services'][0]['name'].replace('CI_APPROVED_REGISTRY', 'CI_REGISTRY')),
+    'Qdrant default from the GitLab registry': lambda d: d['variables'].update(
+        CI_QDRANT_IMAGE=d['variables']['CI_QDRANT_IMAGE'].replace('CI_APPROVED_REGISTRY', 'CI_REGISTRY')),
     'job image from the GitLab registry': lambda d: d['variables'].update(
         CI_PYTHON_IMAGE='$CI_REGISTRY/ci/python:3.14'),
     'hardcoded registry host for the job image': lambda d: d['variables'].update(
@@ -1017,8 +1066,17 @@ NEGATIVE_CONTROLS = {
         d['hazards'], 'sh scripts/devkit/link-tools.sh', 'sh scripts/tools/install-task.sh --archive x'),
     'tools linked after the doctor': lambda d: d['sim']['script'].append(
         d['sim']['script'].pop(d['sim']['script'].index(KIT_TOOLS))),
-    'retired Helm archive accepted': lambda d: d['hygiene']['script'].remove(
-        next(s for s in d['hygiene']['script'] if 'CI_HELM_ARCHIVE' in s)),
+    'set-up job removed': lambda d: d.pop('setup'),
+    'set-up job checks nothing': lambda d: d['setup'].update(script=['true']),
+    'set-up job with a service that may not be pulled': lambda d: d['setup'].update(
+        services=[{'name': '$CI_QDRANT_IMAGE', 'alias': 'qdrant'}]),
+    'set-up job on a shallow clone': lambda d: d['setup'].pop('variables'),
+    'set-up after hygiene': lambda d: d.update(stages=['hygiene', 'setup', 'test']),
+    'set-up beside hygiene': lambda d: d['setup'].update(stage='hygiene'),
+    'a lane that does not wait for the set-up': lambda d: d['sim'].update(needs=[]),
+    'set-up jobs again in the child pipeline': lambda d: d['.setup-pipeline']['rules'].pop(0),
+    'set-up jobs only in merge requests': lambda d: d['.setup-pipeline']['rules'][-1].update(
+        {'if': '$CI_MERGE_REQUEST_IID'}),
     'tag pipelines not admitted': lambda d: d['workflow']['rules'].remove(
         workflow_rule(d, '$CI_COMMIT_TAG')),
     'branch pipelines not admitted': lambda d: d['workflow']['rules'].pop(),
@@ -1085,9 +1143,6 @@ NEGATIVE_CONTROLS = {
         forward={'yaml_variables': True}),
     'child configuration not from select': lambda d: d['lanes']['trigger'].update(
         include=[{'local': '.gitlab-ci.yml'}]),
-    'tag guard removed': lambda d: d['hygiene']['script'].remove(tag_guard(d)),
-    'tag guard ignores protection': lambda d: d['hygiene']['script'].__setitem__(
-        d['hygiene']['script'].index(tag_guard(d)), tag_guard(d).replace('CI_COMMIT_REF_PROTECTED', 'X')),
     'gate-l1 args changed': lambda d: d['gate-l1']['script'].__setitem__(
         0, d['gate-l1']['script'][0].replace('--delta eval-delta.md', '')),
     'hazards removed': lambda d: d.pop('hazards'),
@@ -1115,12 +1170,12 @@ NEGATIVE_CONTROLS = {
         '--witnesses=agent_probes load-junit.xml'),
     'load selection narrowed through PYTEST_ADDOPTS': lambda d: extend(
         d['load'], 'export PYTEST_ADDOPTS', ' && export PYTEST_ADDOPTS="$PYTEST_ADDOPTS -k search"'),
-    'load tier knob lowered': lambda d: d['load']['variables'].update(LOAD_SEARCH_DURATION_S='1'),
+    'load tier knob lowered': lambda d: d['load'].update(variables={'LOAD_SEARCH_DURATION_S': '1'}),
     'load tier knob lowered in the script': lambda d: d['load']['script'].insert(
         0, 'export LOAD_STREAMS=1'),
-    'load without the Qdrant service address': lambda d: d['load']['variables'].pop('QDRANT_SIM_URL'),
+    'no Qdrant service address': lambda d: d['.qdrant-service']['variables'].pop('QDRANT_SIM_URL'),
     'load service by the tag the load pushes': lambda d: d['load']['services'][0].update(name=QDRANT_TAG),
-    'load opts into hash mode for the job': lambda d: d['load']['variables'].update(ALLOW_HASH_MODE='true'),
+    'load opts into hash mode for the job': lambda d: d['load'].update(variables={'ALLOW_HASH_MODE': 'true'}),
     'load outside the kit environment': lambda d: d['load'].update(extends='.gate-pipeline'),
     'load tools not from the kit': lambda d: d['load']['script'].remove(KIT_TOOLS),
     'agent-probes job removed': lambda d: d.pop('agent-probes'),
@@ -1141,18 +1196,10 @@ NEGATIVE_CONTROLS = {
     'agent-probes without the OpenObserve service': lambda d: d['agent-probes']['services'].pop(),
     'agent-probes OpenObserve by the tag the load pushes': lambda d: d['agent-probes']['services'][1].update(
         name=OPENOBSERVE_TAG),
-    'agent-probes OpenObserve by tag and digest': lambda d: d['agent-probes']['services'][1].update(
-        name=OPENOBSERVE_TAG + '@' + IMAGE_PINS['openobserve/openobserve']),
-    'agent-probes OpenObserve by latest': lambda d: d['agent-probes']['services'][1].update(
-        name='${CI_APPROVED_REGISTRY}/openobserve/openobserve:latest'),
-    'agent-probes OpenObserve by a digest images.txt does not pin': lambda d: d['agent-probes']['services'][
-        1].update(name='${CI_APPROVED_REGISTRY}/openobserve/openobserve@sha256:' + '0' * 64),
-    'agent-probes OpenObserve from another repository path': lambda d: d['agent-probes']['services'][1].update(
-        name='${CI_APPROVED_REGISTRY}/library/openobserve@' + IMAGE_PINS['openobserve/openobserve']),
-    'agent-probes OpenObserve is the pin of another image': lambda d: d['agent-probes']['services'][1].update(
-        name=service_reference('otel/opentelemetry-collector-contrib')),
-    'agent-probes OpenObserve outside the approved registry': lambda d: d['agent-probes']['services'][1].update(
-        name='openobserve/openobserve@' + IMAGE_PINS['openobserve/openobserve']),
+    'OpenObserve default from another repository path': lambda d: d['variables'].update(
+        CI_OPENOBSERVE_IMAGE=d['variables']['CI_OPENOBSERVE_IMAGE'].replace('/openobserve/openobserve', '/library/openobserve')),
+    'OpenObserve default outside the approved registry': lambda d: d['variables'].update(
+        CI_OPENOBSERVE_IMAGE='openobserve/openobserve@' + IMAGE_PINS['openobserve/openobserve']),
     'agent-probes gate without the collection comparison': lambda d: replace(
         d['agent-probes'], 'python scripts/check_junit_clean.py',
         'python scripts/check_junit_clean.py --witnesses=agent_probes agent-probes-junit.xml'),
@@ -1168,20 +1215,17 @@ NEGATIVE_CONTROLS = {
         d['agent-probes'], 'python scripts/check_junit_clean.py',
         'python scripts/check_junit_clean.py --selection="-m integration tests/live_agent_probes.py" '
         'agent-probes-junit.xml'),
-    'agent-probes OpenObserve from the GitLab registry': lambda d: d['agent-probes']['services'][1].update(
-        name=d['agent-probes']['services'][1]['name'].replace('CI_APPROVED_REGISTRY', 'CI_REGISTRY')),
     'agent-probes Qdrant service by the tag the load pushes': lambda d: d['agent-probes']['services'][0].update(
         name=QDRANT_TAG),
-    'agent-probes not pointed at the OpenObserve service': lambda d: d['agent-probes']['variables'].pop(
+    'agent-probes not pointed at the OpenObserve service': lambda d: d['.openobserve-service']['variables'].pop(
         'OPENOBSERVE_PROBE_URL'),
-    'agent-probes not pointed at the Qdrant service': lambda d: d['agent-probes']['variables'].pop('QDRANT_SIM_URL'),
-    'agent-probes committed OpenObserve password': lambda d: d['agent-probes']['variables'].update(
+    'committed OpenObserve password': lambda d: d['.openobserve-service']['variables'].update(
         ZO_ROOT_USER_PASSWORD='Committed-pass-Aa1!'),
     'agent-probes OpenObserve password from a runner-expanded variable': lambda d: d['agent-probes'][
         'variables'].update(ZO_ROOT_USER_PASSWORD='Aa1!${CI_PIPELINE_ID}${CI_COMMIT_SHA}'),
     'agent-probes OpenObserve password from the job token': lambda d: d['agent-probes']['variables'].update(
         ZO_ROOT_USER_PASSWORD='Aa1!${CI_JOB_TOKEN}'),
-    'agent-probes OpenObserve telemetry left on': lambda d: d['agent-probes']['variables'].pop('ZO_TELEMETRY'),
+    'OpenObserve telemetry left on': lambda d: d['.openobserve-service']['variables'].pop('ZO_TELEMETRY'),
     'agent-probes OpenObserve given an unreviewed setting': lambda d: d['agent-probes']['variables'].update(
         ZO_AUTH_DISABLED='true'),
     'agent-probes without the hash-mode opt-in': lambda d: d['agent-probes']['variables'].pop('ALLOW_HASH_MODE'),
@@ -1221,26 +1265,19 @@ PLUGIN_CONTROLS = {
     'unit autoload disabled after pytest': lambda d: d['test']['script'].append(
         d['test']['script'].pop(d['test']['script'].index(AUTOLOAD_OFF))),
     'AnyIO plugin not loaded': lambda d: set_unit_line(d, UNIT_LINE.replace('-p anyio.pytest_plugin ', '')),
-    'ambient pytest options accepted': lambda d: d['test']['script'].remove(
-        next(s for s in d['test']['script'] if 'PYTEST_PLUGINS' in s)),
+    'ambient pytest options accepted': lambda d: d['test']['script'].remove(AMBIENT_REFUSAL),
     'sim plugin loading differs from GitHub': lambda d: d['sim']['variables'].update(
         PYTEST_DISABLE_PLUGIN_AUTOLOAD='1'),
-    'load takes ambient pytest options': lambda d: d['load']['script'].remove(
-        next(s for s in d['load']['script'] if 'PYTEST_PLUGINS' in s)),
+    'load takes ambient pytest options': lambda d: d['load']['script'].remove(AMBIENT_REFUSAL),
     'load refuses ambient pytest options only after setting its own': lambda d: d['load']['script'].append(
-        d['load']['script'].pop(next(i for i, s in enumerate(d['load']['script']) if 'PYTEST_PLUGINS' in s))),
-    'load refuses only one of the two ambient options': lambda d: replace(
-        d['load'], AMBIENT_REFUSAL, next(s for s in d['load']['script'] if 'PYTEST_PLUGINS' in s).replace(
-            ' || [ -n "${PYTEST_PLUGINS:-}" ]', '')),
-    'agent-probes takes ambient pytest options': lambda d: d['agent-probes']['script'].remove(
-        next(s for s in d['agent-probes']['script'] if 'PYTEST_PLUGINS' in s)),
+        d['load']['script'].pop(d['load']['script'].index(AMBIENT_REFUSAL))),
+    'agent-probes takes ambient pytest options': lambda d: d['agent-probes']['script'].remove(AMBIENT_REFUSAL),
     'agent-probes refuses ambient pytest options only after pytest': lambda d: d['agent-probes']['script'].append(
-        d['agent-probes']['script'].pop(
-            next(i for i, s in enumerate(d['agent-probes']['script']) if 'PYTEST_PLUGINS' in s))),
+        d['agent-probes']['script'].pop(d['agent-probes']['script'].index(AMBIENT_REFUSAL))),
     'a job variable narrows agent-probes': lambda d: d['agent-probes']['variables'].update(
         PYTEST_ADDOPTS='-k contract'),
     'a job variable narrows sim': lambda d: d['sim']['variables'].update(PYTEST_ADDOPTS='-k contract'),
-    'a job variable gives load a plugin': lambda d: d['load']['variables'].update(PYTEST_PLUGINS='other.plugin'),
+    'a job variable gives load a plugin': lambda d: d['load'].update(variables={'PYTEST_PLUGINS': 'other.plugin'}),
     'a global variable narrows every job': lambda d: d['variables'].update(PYTEST_ADDOPTS='-k contract'),
 }
 NEGATIVE_CONTROLS.update(TIMEOUT_CONTROLS)
@@ -1331,7 +1368,7 @@ def clean_report(job):
 
 def stage(tmp_path):
     for name in ('scripts/__init__.py', 'scripts/check_junit_clean.py', 'scripts/ci_evidence.py',
-                 'scripts/acceptance_evidence.py', 'scripts/unit_evidence.py'):
+                 'scripts/acceptance_evidence.py', 'scripts/unit_evidence.py', 'scripts/gitlab_setup.sh'):
         (tmp_path / name).parent.mkdir(exist_ok=True)
         shutil.copy(ROOT / name, tmp_path / name)
     for name, text in STAGED_TESTS.items():
@@ -1341,7 +1378,7 @@ def stage(tmp_path):
     tools.mkdir(exist_ok=True)
     (tmp_path / 'scripts/devkit').mkdir(exist_ok=True)
     (tmp_path / 'scripts/devkit/link-tools.sh').write_text(
-        'printf \'link-tools %s\\n\' "$*" >> "$STUB_LOG"\nexit "${LINK_STATUS:-0}"\n')
+        'printf \'link-tools %s\\n\' "$*" >> "$STUB_LOG"\n[ -n "$2" ] || exit 2\nexit "${LINK_STATUS:-0}"\n')
     # The Task launcher: the tier's pytest gets its report path from PYTEST_ADDOPTS alone.
     (tools / 'run-task.sh').write_text(
         'printf \'run-task %s addopts=%s\\n\' "$*" "${PYTEST_ADDOPTS-unset}" >> "$STUB_LOG"\n'
@@ -1516,7 +1553,7 @@ def test_load_job_runs_the_github_task_with_only_the_report_option(tmp_path, she
         assert ran == [f'run-task qa:load addopts=--junitxml={tmp_path}/load-junit.xml']
         assert log.splitlines()[0] == f'link-tools --task-archive {env["CI_TASK_ARCHIVE"]}'
     if refused:
-        assert 'PYTEST_ADDOPTS or PYTEST_PLUGINS is set; the load lane takes neither' in proc.stderr
+        assert 'PYTEST_ADDOPTS or PYTEST_PLUGINS is set' in proc.stderr
         assert all(env[key] not in proc.stderr for key in failing_env)
         assert not (tmp_path / 'elsewhere.xml').exists() and not (tmp_path / 'load-junit.xml').exists()
     assert ('load-junit.xml' in ''.join(l for l in log.splitlines() if 'check_junit_clean.py' in l)) is passes
@@ -1547,7 +1584,7 @@ def test_agent_probes_job_prerequisites_fail_before_pytest(tmp_path, shell, fail
         assert selection == ('pytest -m integration tests/live_agent_probes.py -v '
                              '--junitxml=agent-probes-junit.xml')
     if any(key in env for key in ('PYTEST_ADDOPTS', 'PYTEST_PLUGINS')):
-        assert 'PYTEST_ADDOPTS or PYTEST_PLUGINS is set; the agent-probes lane takes neither' in proc.stderr
+        assert 'PYTEST_ADDOPTS or PYTEST_PLUGINS is set' in proc.stderr
         assert all(env[key] not in proc.stderr for key in failing_env)
 
 
@@ -1714,7 +1751,7 @@ def test_sim_job_prerequisites_fail_before_pytest(tmp_path, shell, failing_env, 
     proc, log = run_job(tmp_path, 'sim', shell=shell, **env)
     assert (proc.returncode == 0) is passes, proc.stdout + proc.stderr
     assert ('pytest ' in log) is passes
-    if 'CI_TASK_ARCHIVE' in env:
+    if 'CI_TASK_ARCHIVE' in env:  # an unset one reaches link-tools empty, which refuses it
         assert f'link-tools --task-archive {env["CI_TASK_ARCHIVE"]}' in log.splitlines()
     if passes:
         selection = next(l for l in log.splitlines() if l.startswith('pytest '))
@@ -1775,7 +1812,7 @@ def test_junit_gate_uses_the_github_evidence_counting_rule():
 def test_merge_request_and_tag_pipelines_run_every_lane_directly_on_gate(label):
     run = pipeline(GITLAB, GATE_SCENARIOS[label])
     assert run is not None
-    assert run['jobs'] == REQUIRED_JOBS  # no selector, no child: the gate runs every lane
+    assert run['jobs'] == REQUIRED_JOBS | set(SETUP_JOBS)  # no selector, no child: the gate runs every lane
     assert run['variables'] == {'CI_RUNNER_TAG': 'gate'}
     assert GITLAB['default']['tags'] == ['$CI_RUNNER_TAG']
     assert resolve(GITLAB, 'test')['parallel'] == UNIT_SHARDS
@@ -1787,7 +1824,7 @@ def test_a_draft_merge_request_runs_every_lane_directly_on_wip(label):
     # may be the one a merge rests on: no selection, but off the gate slot.
     run = pipeline(GITLAB, DRAFT_SCENARIOS[label])
     assert run is not None
-    assert run['jobs'] == REQUIRED_JOBS and not run['jobs'] & SELECTION_JOBS
+    assert run['jobs'] == REQUIRED_JOBS | set(SETUP_JOBS) and not run['jobs'] & SELECTION_JOBS
     assert run['variables'] == {'CI_RUNNER_TAG': 'wip'}
     assert run['auto_cancel'] == {'on_new_commit': 'interruptible'}
     assert resolve(GITLAB, 'test')['parallel'] == UNIT_SHARDS
@@ -1802,7 +1839,7 @@ def test_only_a_draft_merge_request_leaves_the_gate():
             'CI_RUNNER_TAG': 'gate'}, title
     # A tag never matches a draft rule, even if draft variables leaked into its scope.
     tag = pipeline(GITLAB, {**TAG, 'CI_MERGE_REQUEST_DRAFT': 'true', 'CI_MERGE_REQUEST_TITLE': 'Draft: x'})
-    assert tag['variables'] == {'CI_RUNNER_TAG': 'gate'} and tag['jobs'] == REQUIRED_JOBS
+    assert tag['variables'] == {'CI_RUNNER_TAG': 'gate'} and tag['jobs'] == REQUIRED_JOBS | set(SETUP_JOBS)
     assert tag['auto_cancel'] == {'on_new_commit': 'none'}
 
 
@@ -1810,7 +1847,7 @@ def test_only_a_draft_merge_request_leaves_the_gate():
 def test_branch_pipelines_run_the_selector_and_its_child_on_wip(label):
     run = pipeline(GITLAB, WIP_SCENARIOS[label])
     assert run is not None
-    assert run['jobs'] == SELECTION_JOBS
+    assert run['jobs'] == SELECTION_JOBS | set(SETUP_JOBS)
     assert run['variables'] == {'CI_RUNNER_TAG': 'wip'}
     lanes = resolve(GITLAB, 'lanes')
     assert lanes['trigger']['include'] == [{'artifact': 'lanes.yml', 'job': 'select'}]
@@ -1991,7 +2028,7 @@ def test_each_parallel_job_runs_its_own_shard_of_four(tmp_path, shell, index):
 def unit_steps(line):
     """The test job's steps from its ambient-option refusal through pytest, with `line` as the pytest command."""
     body = lines(GITLAB['test'])
-    start = next(i for i, s in enumerate(body) if 'PYTEST_PLUGINS' in s)
+    start = body.index(AMBIENT_REFUSAL)
     return '\n'.join([*body[start:body.index(UNIT_LINE)], line])
 
 
@@ -2164,32 +2201,197 @@ def test_the_unit_job_refuses_ambient_pytest_options_and_keeps_autoload_off(tmp_
 
 # ---- release pipelines from immutable tags and approved-registry images --------
 
-@pytest.mark.parametrize('env, passes', [
-    ({}, True),                                                   # branch / MR pipeline
-    ({'CI_COMMIT_TAG': 'v1.2.3', 'CI_COMMIT_REF_PROTECTED': 'true'}, True),
-    ({'CI_COMMIT_TAG': 'v1.2.3', 'CI_COMMIT_REF_PROTECTED': 'false'}, False),
-    ({'CI_COMMIT_TAG': 'v1.2.3'}, False),                         # protection unknown
-])
-def test_hygiene_refuses_a_tag_pipeline_unless_the_tag_is_protected(tmp_path, shell, env, passes):
-    base = {k: v for k, v in os.environ.items() if not k.startswith('CI_')}
-    proc = shell_run(tmp_path, shell, tag_guard(GITLAB), {**base, **env}, tmp_path)
-    assert (proc.returncode == 0) is passes, proc.stderr
-    if not passes:
-        assert 'v1.2.3' in proc.stderr and 'protected' in proc.stderr
+def setup_tree(tmp_path):
+    """The set-up script beside stand-ins for the checkers it calls; each stand-in's status is a variable."""
+    archive = tmp_path / 'inputs/task archive.tgz'
+    (tmp_path / 'inputs/bm25').mkdir(parents=True)
+    archive.write_bytes(b'pinned archive')
+    kit = tmp_path / 'kit/locks'
+    kit.mkdir(parents=True)
+    tools = tmp_path / 'scripts/tools'
+    tools.mkdir(parents=True)
+    shutil.copy(ROOT / 'scripts/tools/task-artifact.sh', tools)
+    (tools / 'task-pin.txt').write_text(re.sub(
+        r'(?m)^sha256: .*$', 'sha256: ' + hashlib.sha256(b'pinned archive').hexdigest(),
+        (ROOT / 'scripts/tools/task-pin.txt').read_text()))
+    shutil.copy(ROOT / 'images.txt', tmp_path)
+    script = (ROOT / 'scripts/gitlab_setup.sh').read_text()
+    assert script.count('KIT_LOCKS=/opt/devkit/locks\n') == 1
+    (tmp_path / 'scripts/gitlab_setup.sh').write_text(
+        script.replace('KIT_LOCKS=/opt/devkit/locks\n', f'KIT_LOCKS={shlex.quote(str(kit))}\n'))
+    (tmp_path / '.gitlab').mkdir()
+    (tmp_path / '.gitlab/CODEOWNERS').write_text('')
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    (bin_dir / 'python3').write_text(
+        '#!/bin/sh\ncase "$*" in\n'
+        '  *gap_codeowners*) if [ "${OWNERS_STATUS:-0}" = 0 ]; then echo "owners checked"; exit 0; fi\n'
+        '    echo "FAIL: stale owners"; exit "$OWNERS_STATUS" ;;\n'
+        '  *fetch_bm25_weights*) exit "${BM25_STATUS:-0}" ;;\n'
+        '  "-I - "*) cat > /dev/null; echo "this dev kit image was built for another dev lock"; exit "${KIT_STATUS:-0}" ;;\n'
+        '  *) exit 99 ;;\nesac\n')
+    (bin_dir / 'git').write_text(
+        '#!/bin/sh\ncase "$1" in\n  fetch) exit "${FETCH_STATUS:-0}" ;;\n'
+        '  merge-base) exit "${BASE_STATUS:-0}" ;;\n  *) exit 99 ;;\nesac\n')
+    for path in bin_dir.iterdir():
+        path.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('CI_', 'PYTEST_'))}
+    return {**env, 'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'CI_APPROVED_REGISTRY': 'registry.example.invalid/ci',
+            'CI_QDRANT_IMAGE': 'registry.example.invalid/ci/qdrant/qdrant@sha256:' + 'a' * 64,
+            'CI_TASK_ARCHIVE': str(archive), 'CI_BM25_CACHE_DIR': str(tmp_path / 'inputs/bm25'),
+            'CI_COMMIT_BRANCH': 'feature', 'CI_DEFAULT_BRANCH': 'main', 'CI_COMMIT_SHA': 'b' * 40}
+
+
+# One fault each: the change to a complete set-up, and what the list must say about it and its fix.
+SETUP_FAULTS = {
+    'registry unset': ({'CI_APPROVED_REGISTRY': None}, 'CI_APPROVED_REGISTRY is not set', 'set the project variable'),
+    'registry with a scheme': ({'CI_APPROVED_REGISTRY': 'https://registry.example.invalid/ci'},
+                               'CI_APPROVED_REGISTRY is not a plain', 'without https://'),
+    'service image by tag': ({'CI_QDRANT_IMAGE': 'registry.example.invalid/ci/qdrant/qdrant:v1'},
+                             'CI_QDRANT_IMAGE does not name an image by digest', 'scripts/airgap/ci_service_images.sh'),
+    'service image by a short digest': ({'CI_OPENOBSERVE_IMAGE': 'r.invalid/o@sha256:abc'},
+                                        'CI_OPENOBSERVE_IMAGE does not name an image by digest', 'delete the project variable'),
+    'retired Helm archive': ({'CI_HELM_ARCHIVE': '/runner/helm archive.tgz'}, 'CI_HELM_ARCHIVE is retired',
+                             'delete the CI_HELM_ARCHIVE'),
+    'pytest options': ({'PYTEST_ADDOPTS': '-k one'}, 'PYTEST_ADDOPTS or PYTEST_PLUGINS is set', 'delete that project'),
+    'pytest plugins': ({'PYTEST_PLUGINS': 'other.plugin'}, 'PYTEST_ADDOPTS or PYTEST_PLUGINS is set', 'delete that project'),
+    'unprotected tag': ({'CI_COMMIT_TAG': 'v1.2.3', 'CI_COMMIT_REF_PROTECTED': 'false'},
+                        'tag v1.2.3 is not a protected tag', 'Protected tags'),
+    'tag of unknown protection': ({'CI_COMMIT_TAG': 'v1.2.3'}, 'tag v1.2.3 is not a protected tag', 'Protected tags'),
+    'not the kit': ('kit', 'the job image is not the dev kit image', 'delete the project variable CI_PYTHON_IMAGE'),
+    'the kit of another lock': ({'KIT_STATUS': '1'}, 'this dev kit image was built for another dev lock',
+                                'scripts/devkit/install.sh'),
+    'Task archive unset': ({'CI_TASK_ARCHIVE': None}, 'CI_TASK_ARCHIVE is not set', 'read-only volume'),
+    'Task archive missing': ({'CI_TASK_ARCHIVE': '/no such/file'}, 'CI_TASK_ARCHIVE names no readable file', 'read-only volume'),
+    'Task archive of another release': ('archive', 'is not the archive scripts/tools/task-pin.txt pins', 'copy task_linux_amd64'),
+    'BM25 cache unset': ({'CI_BM25_CACHE_DIR': ''}, 'CI_BM25_CACHE_DIR is not set', 'read-only volume'),
+    'BM25 cache missing': ({'CI_BM25_CACHE_DIR': '/no such/dir'}, 'CI_BM25_CACHE_DIR names no directory', 'read-only volume'),
+    'BM25 cache wrong': ({'BM25_STATUS': '1'}, 'is not the BM25 cache that bm25-weights.sha256 pins',
+                         'remove the old folder bm25'),
+    'no code owners': ('owners', '.gitlab/CODEOWNERS is missing', 'gap_codeowners.py write --group @GROUP --approver @USER'),
+    'stale code owners': ({'OWNERS_STATUS': '1'}, 'stale owners', 'gap_codeowners.py check'),
+    'default branch unreachable': ({'FETCH_STATUS': '1'}, 'the default branch cannot be fetched', 'Settings > Repository'),
+    'no common history': ({'BASE_STATUS': '1'}, 'shares no history with the default branch', 'scripts/gap/import_release.sh'),
+}
+
+
+def break_setup(tmp_path, env, change):
+    if change == 'kit':
+        (tmp_path / 'kit/locks').rmdir()
+    elif change == 'archive':
+        (tmp_path / 'inputs/task archive.tgz').write_bytes(b'another archive')
+    elif change == 'owners':
+        (tmp_path / '.gitlab/CODEOWNERS').unlink()
+        env['OWNERS_STATUS'] = '1'
+    else:
+        for key, value in change.items():
+            env.pop(key, None) if value is None else env.update({key: value})
+
+
+def run_setup(tmp_path, shell, env, command=None):
+    return shell_run(tmp_path, shell, command or '\n'.join(lines(GITLAB['setup'])), env, tmp_path)
+
+
+def test_the_guides_bm25_step_replaces_an_old_snapshot_and_can_be_repeated(tmp_path):
+    guide = (ROOT / 'docs/runbooks/gitlab-pipeline.md').read_text()
+    (step,) = re.findall(r"""(?m)^oc -n "\$CI" exec -i mfr-runner-inputs -- sh -c '(.*)' < bm25\.tar$""", guide)
+    volume = tmp_path / 'volume'
+    for name, text in {'volume/bm25/snapshots/old': 'old', 'volume/task.tar.gz': 'kept', 'image/snapshots/new': 'new'}.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    subprocess.run(['tar', '-cf', 'bm25.tar', '--transform', 's/^image/bm25/', 'image'], cwd=tmp_path, check=True)
+    for _ in range(2):
+        with (tmp_path / 'bm25.tar').open('rb') as stream:
+            subprocess.run(['sh', '-c', step.replace('/opt/mfr-inputs', str(volume))], stdin=stream, check=True)
+        assert {str(p.relative_to(volume)): p.read_text() for p in volume.rglob('*') if p.is_file()} == {
+            'bm25/snapshots/new': 'new', 'task.tar.gz': 'kept'}
+
+
+@pytest.mark.parametrize('name', [None, *SETUP_FAULTS])
+def test_the_set_up_job_names_the_fault_and_its_fix(tmp_path, shell, name):
+    env = setup_tree(tmp_path)
+    if name is None:  # a complete set-up passes, on a branch and on a protected tag
+        for extra in ({}, {'CI_COMMIT_TAG': 'v1.2.3', 'CI_COMMIT_REF_PROTECTED': 'true'}):
+            proc = run_setup(tmp_path, shell, {**env, **extra})
+            assert proc.returncode == 0 and 'nothing to fix' in proc.stdout, proc.stderr
+            assert 'owners checked' in proc.stdout  # with its note that GitLab may not enforce the file
+        return
+    change, fault, fix = SETUP_FAULTS[name]
+    break_setup(tmp_path, env, change)
+    proc = run_setup(tmp_path, shell, env)
+    assert proc.returncode == 1
+    entry = re.search(r'(?m)^1\. (.*)\n   Fix: (.*)$', proc.stderr)
+    assert entry and fault in entry.group(1) and fix in entry.group(2), proc.stderr
+    assert ': 1 to fix.' in proc.stderr
+    if isinstance(change, dict):  # a variable is named, its value never printed
+        assert not [v for k, v in change.items() if k != 'CI_COMMIT_TAG' and v and len(v) > 5 and v in proc.stderr]
+
+
+def test_the_set_up_job_names_every_fault_at_once(tmp_path, shell):
+    env = setup_tree(tmp_path)
+    names = ('registry unset', 'service image by tag', 'service image by a short digest', 'retired Helm archive',
+             'pytest options', 'unprotected tag', 'not the kit', 'Task archive unset', 'BM25 cache wrong',
+             'no code owners', 'no common history')
+    for name in names:
+        break_setup(tmp_path, env, SETUP_FAULTS[name][0])
+    proc = run_setup(tmp_path, shell, env)
+    assert proc.returncode == 1 and f': {len(names)} to fix.' in proc.stderr, proc.stderr
+    assert all(SETUP_FAULTS[name][1] in proc.stderr for name in names)
+    assert re.findall(r'(?m)^(\d+)\. ', proc.stderr) == [str(n) for n in range(1, len(names) + 1)]
+
+
+@pytest.mark.parametrize('broken, fault', [
+    (None, None), ('version', 'is not version'), ('create', 'cannot create a collection'),
+    ('ready', 'Qdrant does not answer'), ('healthz', 'OpenObserve does not answer')])
+def test_the_service_job_asks_the_running_containers(tmp_path, shell, broken, fault):
+    (version,) = re.findall(r'(?m)^docker\.io/qdrant/qdrant:v([\d.]+)-unprivileged ', (ROOT / 'images.txt').read_text())
+    asked = []
+
+    class Services(BaseHTTPRequestHandler):
+        def answer(self):
+            asked.append(f'{self.command} {self.path}')
+            wrong = {'ready': '/readyz', 'healthz': '/healthz', 'create': '/collections/mfr-setup-7'}.get(broken or '')
+            body = json.dumps({'title': 'qdrant', 'version': '0.0.1' if broken == 'version' else version},
+                              separators=(',', ':')).encode()
+            self.rfile.read(int(self.headers.get('Content-Length', 0)))
+            self.send_response(500 if self.path == wrong else 200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_PUT = do_DELETE = answer
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Services)
+    Thread(target=server.serve_forever, daemon=True).start()
+    origin = f'http://127.0.0.1:{server.server_port}'
+    # A site proxy in the job's environment must not be asked for the services.
+    env = {**setup_tree(tmp_path), 'QDRANT_SIM_URL': origin, 'OPENOBSERVE_PROBE_URL': origin, 'CI_JOB_ID': '7',
+           'MFR_SERVICE_WAIT': '0', 'http_proxy': 'http://127.0.0.1:9', 'no_proxy': ''}
+    try:
+        proc = run_setup(tmp_path, shell, env, '\n'.join(lines(GITLAB['setup-services'])))
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert (proc.returncode == 0) is (broken is None), proc.stdout + proc.stderr
+    assert broken is None or (fault in proc.stderr and ': 1 to fix.' in proc.stderr and 'Fix: ' in proc.stderr)
+    if broken != 'ready':  # the collection it creates is removed again
+        assert asked.index('PUT /collections/mfr-setup-7') < asked.index('DELETE /collections/mfr-setup-7')
 
 
 def test_job_and_service_images_come_only_from_the_operator_set_registry():
     references = image_references(GITLAB)
     assert references['default image'] == '$CI_PYTHON_IMAGE'
     assert references['CI_PYTHON_IMAGE'].startswith(KIT_REPOSITORY + '@sha256:')
-    services = {k: v for k, v in references.items() if 'service' in k}
-    assert set(services) == {'sim service 0', 'gate-l1 service 0', 'load service 0', 'agent-probes service 0',
-                             'agent-probes service 1'}
-    openobserve = services.pop('agent-probes service 1')
-    assert re.fullmatch(r'\$\{CI_APPROVED_REGISTRY\}/openobserve/openobserve@sha256:[0-9a-f]{64}', openobserve)
-    assert openobserve.rsplit('@', 1)[1] in (ROOT / 'images.txt').read_text()
-    for ref in services.values():
-        assert ref.startswith('${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:')
+    services = {k: v for k, v in references.items() if ' service ' in k}
+    assert set(services) == {f'{job} service {index}' for job, aliases in SERVICE_JOBS.items()
+                             for index in range(len(aliases))}
+    assert set(services.values()) == {'$CI_QDRANT_IMAGE', '$CI_OPENOBSERVE_IMAGE'}
+    for variable, repository in (('CI_QDRANT_IMAGE', 'qdrant/qdrant'),
+                                 ('CI_OPENOBSERVE_IMAGE', 'openobserve/openobserve')):
+        assert re.fullmatch(rf'\$CI_APPROVED_REGISTRY/{repository}@sha256:[0-9a-f]{{64}}', GITLAB['variables'][variable])
     text = (ROOT / '.gitlab-ci.yml').read_text()
     code = '\n'.join(l for l in text.splitlines() if not l.lstrip().startswith('#'))
     assert 'CI_REGISTRY' not in code
@@ -2197,56 +2399,36 @@ def test_job_and_service_images_come_only_from_the_operator_set_registry():
     assert not re.search(r'https?://(?!qdrant:6333|openobserve:5080)|\.(internal|local|corp)\b|glpat-', text)
 
 
-def test_every_job_service_is_the_images_txt_pin_in_digest_form():
-    # The image-role contract (docs/deploy.md): a job service is the images.txt manifest digest of
-    # its image, which the site mirrors registry to registry into the CI path. The load procedure
-    # pushes one platform image per tag and never that digest, so a tag names the runtime image
-    # and is refused as a service reference.
-    images = (ROOT / 'images.txt').read_text()
-    expected = {}
-    # A second reading of images.txt, by its lines, independent of image_pins.
-    for repository, tag in (('qdrant/qdrant', 'v1.19.2-unprivileged'), ('openobserve/openobserve', 'v1.1.2')):
-        (digest,) = re.findall(rf'(?m)^docker\.io/{re.escape(repository)}:{re.escape(tag)}\s+(sha256:[0-9a-f]{{64}})$',
-                               images)
-        expected[repository] = '${CI_APPROVED_REGISTRY}/' + repository + '@' + digest
-        assert service_reference(repository) == expected[repository]
-    named = {label: ref for label, ref in image_references(GITLAB).items() if 'service' in label}
-    assert named == {**{f'{job} service 0': expected['qdrant/qdrant'] for job in SERVICE_JOBS},
-                     'agent-probes service 1': expected['openobserve/openobserve']}
+def test_each_service_image_default_is_recorded_with_the_images_txt_pin_it_comes_from():
+    # images.txt names a list of platforms, whose digest the bundle never brings to a site registry. The
+    # default is the digest of the one image load.sh pushes, so it is recorded beside its pin.
+    text, images = (ROOT / '.gitlab-ci.yml').read_text(), (ROOT / 'images.txt').read_text()
+    assert service_default_problems(text) == []
     assert service_violations(GITLAB) == []
-    # images.txt owns the digest: when a pin moves, every reference to the old one is refused.
-    stale = 'sha256:' + 'f' * 64
-    moved = image_pins(images.replace(IMAGE_PINS['openobserve/openobserve'], stale))
-    assert [v.split(':')[0] for v in service_violations(GITLAB, moved)] == ['agent-probes']
-    moved = image_pins(images.replace(IMAGE_PINS['qdrant/qdrant'], stale))
-    assert sorted(v.split(':')[0] for v in service_violations(GITLAB, moved)) == sorted(SERVICE_JOBS)
-    # The load procedure pushes both images by tag, one platform image each, never by a digest.
+    # When a pin moves, its default is refused until both are recorded again; the other one stays.
+    for repository in SERVICE_REPOSITORIES.values():
+        moved = image_pins(images.replace(IMAGE_PINS[repository], 'sha256:' + 'f' * 64))
+        assert [p.split(':')[0] for p in service_default_problems(text, moved)] == [repository]
+        platform = re.search(rf'/{repository}@(sha256:[0-9a-f]{{64}})', text).group(1)
+        assert 'load.sh never pushes' in service_default_problems(text.replace(platform, IMAGE_PINS[repository]))[0]
+    # load.sh pushes both images by tag, one platform image each, never by a digest.
     load = (ROOT / 'scripts/airgap/load.sh').read_text()
     assert 'is not a single-image manifest' in load
-    for repository in expected:
-        assert re.search(rf'(?m)^\s*load \S+ "\$INTERNAL_REGISTRY/{re.escape(repository)}:[\w.-]+" \w+$', load)
-        assert f'{repository}@' not in load
-    # The owner document names both images in that form, their readers and the mirror step.
+    # The owner documents name the variables, the jobs and the one command.
     deploy = (ROOT / 'docs/deploy.md').read_text()
     row = next(line for line in deploy.splitlines() if line.startswith('| CI job services |'))
-    for repository in expected:
-        assert f'`{repository}@sha256:<images.txt digest>`' in row
+    for alias, repository in SERVICE_REPOSITORIES.items():
+        assert re.search(rf'(?m)^\s*load \S+ "\$INTERNAL_REGISTRY/{re.escape(repository)}:[\w.-]+" \w+$', load)
+        assert f'{repository}@' not in load
+        assert f'`{repository}@sha256:<registry digest>`' in row and f'`{SERVICE_VARIABLES[alias]}`' in row
     for job in SERVICE_JOBS:
         assert f'`{job}`' in row, job
-    assert 'so a tag is never enough' in row and 'registry-to-registry copy that preserves the digest' in row
-    step = ' '.join(deploy[deploy.index(row) + len(row):].split('\n\n')[1].split())
-    assert 'The load procedure does not put these digests in the registry; the CI services come from the mirror ' \
-           'step.' in step
-    for phrase in ('For each of the two images', '`skopeo inspect` against the `images.txt` digest',
-                   'CI pull-only robot', '`allowed_services`'):
-        assert phrase in step, phrase
-    # It links the release-import step that says when the mirror step is due, and that step is there.
-    assert '[ADR-0009 §4](adr/0009-gap-fork.md#4-release-import-procedure), step 1 ("Job services")' in step
     procedure = (ROOT / 'docs/adr/0009-gap-fork.md').read_text().split('\n## 4. Release import procedure\n')[1]
     job_services = ' '.join(procedure.split('\n## ')[0].split('**Job services.**')[1].split('\n2. ')[0].split())
     assert job_services.startswith('When the release adds or changes a job service image')
     assert '[deploy](../deploy.md#quay-image-roles)' in job_services and '<a id="quay-image-roles"></a>' in deploy
-    assert job_services.endswith('do not push the import branch until the `skopeo inspect` proof of that step passes.')
+    for text in (job_services, row):
+        assert '`sh scripts/airgap/ci_service_images.sh' in text
 
 
 def test_documented_quay_roles_match_the_image_paths_load_sh_pushes():
@@ -2283,44 +2465,16 @@ def test_the_default_job_image_is_exactly_the_kit_pin():
     assert '| `qdrant-pdf-rag-devkit:<kit key>` |' in (ROOT / 'docs/deploy.md').read_text()
 
 
-def py_base_script(tmp_path, kit_present):
-    """.py-base's kit step, with the image's lock directory relocated under tmp_path."""
-    locks = tmp_path / 'opt/devkit/locks'
-    if kit_present:
-        locks.mkdir(parents=True)
-    step = next(s for s in lines(GITLAB['.py-base'], 'before_script') if KIT_PYTHON in s)
-    return step.replace('/opt/devkit/locks', str(locks))
-
-
-@pytest.mark.parametrize('kit_present, prepare_status, passes', [
-    (True, 0, True), (True, 2, False), (False, 0, False)])
-def test_python_jobs_run_only_on_the_kit_environment(tmp_path, shell, kit_present, prepare_status, passes):
+def test_python_jobs_prepare_the_kit_environment_and_stop_when_it_is_refused(tmp_path, shell):
+    # prepare_python.py --kit itself refuses any other image; the set-up job names the fix beforehand.
+    (step,) = [s for s in lines(GITLAB['.py-base'], 'before_script') if 'prepare_python' in s]
     bin_dir = tmp_path / 'bin'
     bin_dir.mkdir()
-    (bin_dir / 'python3').write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$STUB_LOG"\nexit "$PREPARE_STATUS"\n')
+    (bin_dir / 'python3').write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" > "$STUB_LOG"\nexit "$PREPARE_STATUS"\n')
     (bin_dir / 'python3').chmod(0o755)
-    log = tmp_path / 'log'
-    log.write_text('')
-    env = {**{k: v for k, v in os.environ.items() if not k.startswith(('CI_', 'PIP_'))},
-           'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'STUB_LOG': str(log), 'CI_PROJECT_DIR': str(tmp_path),
-           'PREPARE_STATUS': str(prepare_status)}
-    proc = shell_run(tmp_path, shell, py_base_script(tmp_path, kit_present), env, tmp_path)
-    assert (proc.returncode == 0) is passes, proc.stderr
-    if kit_present:
-        assert log.read_text() == f'scripts/prepare_python.py --kit --venv {tmp_path}/.venv\n'
-    else:
-        assert log.read_text() == ''
-        assert 'not the dev kit image' in proc.stderr and 'CI_PYTHON_IMAGE unset' in proc.stderr
-
-
-@pytest.mark.parametrize('value, passes', [(None, True), ('', True), ('/runner/helm archive.tgz', False)])
-def test_hygiene_refuses_the_retired_helm_archive_variable(tmp_path, shell, value, passes):
-    step = next(s for s in lines(GITLAB['hygiene']) if 'CI_HELM_ARCHIVE' in s)
-    env = {k: v for k, v in os.environ.items() if not k.startswith('CI_')}
-    if value is not None:
-        env['CI_HELM_ARCHIVE'] = value
-    proc = shell_run(tmp_path, shell, step, env, tmp_path)
-    assert (proc.returncode == 0) is passes, proc.stderr
-    if not passes:
-        assert 'CI_HELM_ARCHIVE is retired' in proc.stderr and 'link-tools.sh' in proc.stderr
-        assert value not in proc.stderr
+    for status in (0, 2):
+        env = {**os.environ, 'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'STUB_LOG': str(tmp_path / 'log'),
+               'CI_PROJECT_DIR': str(tmp_path), 'PREPARE_STATUS': str(status)}
+        proc = shell_run(tmp_path, shell, step + '\necho reached', env, tmp_path)
+        assert (proc.returncode, proc.stdout) == (status, '' if status else 'reached\n')
+        assert (tmp_path / 'log').read_text() == f'scripts/prepare_python.py --kit --venv {tmp_path}/.venv\n'

@@ -65,7 +65,9 @@ def test_registry_and_config_tool_are_stdlib_only_under_python_I():
 
 # The operator's host runs these with its own python3, 3.9 or newer (pyproject.toml, the note
 # on bastion scripts); the documented bastion pod's 3.14 would hide a newer construct.
-HOST_PYTHON_SCRIPTS = sorted((REPO / "scripts" / "airgap").glob("*.py"))
+HOST_PYTHON_SCRIPTS = [*sorted((REPO / "scripts" / "airgap").glob("*.py")),
+                       # The Splunk gateway's rules for its file, which model_config runs (_splunk_file).
+                       *(REPO / "src" / "rosetta" / "gateways" / name for name in ("config_file.py", "splunk_file.py", "splunk_catalogue.py"))]
 # The registry, the tunables it reads and the scripts that import them: standard library only.
 HOST_PYTHON_IMPORT_CHAIN = ("tunables", "model_config", "operator_keys", "map_values", "config_tool")
 
@@ -119,7 +121,8 @@ def test_the_operator_scripts_run_on_the_hosts_python_39():
     if python39 is None:
         return
     program = ("import sys; sys.path.append(sys.argv[1]); "
-               + "; ".join(f"import {name}" for name in HOST_PYTHON_IMPORT_CHAIN))
+               + "; ".join(f"import {name}" for name in HOST_PYTHON_IMPORT_CHAIN)
+               + "; model_config._splunk_file().repository_tools()")
     r = subprocess.run([python39, "-I", "-c", program, str(REPO / "scripts" / "airgap")],
                        cwd=REPO, env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, check=False)
     assert r.returncode == 0, r.stderr
@@ -216,8 +219,8 @@ def test_every_operator_env_key_from_airgap_env_file_only_reaches_map_values_and
 
     make_bin_tree(tmp_path, ["common.sh"])
     write_stub(tmp_path / "bin" / "helm", "#!/bin/sh\necho v4.3.0+g0000000\n")
-    # The models file is a file to read, not a value to pass on (its own tests below).
-    keys = [key for key in operator_env_keys() if key != "LLM_MODELS_FILE"]
+    # The models file, the site map and the limits file are files to read, not values to pass on (their own tests below).
+    keys = [key for key in operator_env_keys() if key not in ("LLM_MODELS_FILE", "SITE_MAP_FILE", "LIMITS_FILE")]
 
     map_log = tmp_path / "map_env.json"
     mc_log = tmp_path / "mc_env.json"
@@ -456,11 +459,183 @@ def _validate_tree(tmp_path):
     install_rendering_helm(tmp_path)
 
 
-def test_validate_runs_config_check_as_non_fatal_warning(tmp_path):
-    """An unknown-key typo emits a WARNING with its suggestion without failing validate.sh."""
+# --- The settings file is data (docs/deploy.md#settings-file) ------------------
+
+
+def _settings_shell(tmp_path: Path, shell: str = "sh", *, env_file: Path | None = None,
+                    **env: str) -> subprocess.CompletedProcess[bytes]:
+    """common.sh loaded by `shell`; prints each variable that SHOW names, NUL-ended."""
+    probe = tmp_path / "scripts" / "airgap" / "show-probe.sh"
+    probe.write_text('. "$(dirname -- "$0")/common.sh"\nfor k in $SHOW; do eval "printf \'%s\\\\0\' \\"\\$$k\\""; done\n')
+    return subprocess.run([shell, str(probe)], cwd=tmp_path, capture_output=True, check=False, env={
+        "PATH": system_path(tmp_path / "bin"), "AIRGAP_ENV": str(env_file or tmp_path / "site.env"), **env})
+
+
+# Every form that an example, a guide or a former release's file shows, with the value it means.
+_FORMS = [
+    ("NAMESPACE=mainframe-rag", "mainframe-rag"),
+    ("QDRANT_RELEASE=qdrant                # helm release name", "qdrant"),
+    ("STORAGE_CLASS=                       # REQUIRED", ""),
+    ("  export PULL_SECRET=site-pull", "site-pull"),
+    ("GATEWAY_BASE_URL=https://gw.example/v1#frag", "https://gw.example/v1#frag"),
+    ("EMBED_MODEL_REVISION='rev 1 # not a comment'  # a comment", "rev 1 # not a comment"),
+    ("OPENWEBUI_OIDC_ADMIN_ROLES='DOMAIN\\docs-admins'", "DOMAIN\\docs-admins"),
+    ("ZOS_READ_LIBRARY_ALLOWLIST='TEAM.A$#B.LIB'", "TEAM.A$#B.LIB"),
+    ("ZOS_FTP_MEMBER_FORM=\"'{dsn}({member})'\"", "'{dsn}({member})'"),
+    ('LLM_EXTRA_BODY="{\\"top_k\\": 1, \\"cost\\": \\"\\$5\\"}"', '{"top_k": 1, "cost": "$5"}'),
+    ("SKOPEO_ARGS=\"--retry-times 3 \\\n --debug\"", "--retry-times 3  --debug"),
+    ("QDRANT_PEER_URLS='http://a:6333,\n\thttp://b:6333'", "http://a:6333,\n\thttp://b:6333"),
+    ("QUERY='it'\"'\"'s here'", "it's here"),  # what shlex.quote writes
+    ("QUERY_HEBREW_PREFIXES=ה,ב,ל", "ה,ב,ל"),
+    ("OPENWEBUI_OIDC_SCOPES=''", ""),
+]
+
+
+@pytest.mark.parametrize(("shell", "end"), [("dash", "\n"), ("bash", "\r\n")])
+def test_each_quoting_form_reaches_the_scripts_as_written(tmp_path, shell, end):
+    """Also with the line ends and the byte order mark of a Windows editor, in both shells."""
+    make_bin_tree(tmp_path, ["common.sh"])
+    text = "#!/bin/sh\n\n" + "".join(f"{line}\n" for line, _ in _FORMS)
+    mark = b"\xef\xbb\xbf" if end == "\r\n" else b""
+    (tmp_path / "site.env").write_bytes(mark + text.replace("\n", end).encode())
+    names = [re.match(r"\s*(?:export )?(\w+)=", line)[1] for line, _ in _FORMS]
+    done = _settings_shell(tmp_path, shell, SHOW=" ".join(names))
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.decode().split("\0")[:-1] == [value for _, value in _FORMS]
+    # The shell's own value wins, an empty one does not.
+    over = _settings_shell(tmp_path, shell, SHOW="NAMESPACE PULL_SECRET", NAMESPACE="from the shell", PULL_SECRET="")
+    assert over.stdout == b"from the shell\0site-pull\0"
+
+
+@pytest.mark.parametrize(("line", "said"), [
+    ("KC=$(touch ran)", 'line 2, KC: has a "$" that a shell would replace'),
+    ('KC="`touch ran`"', "line 2, KC: has a command in backquotes"),
+    ("NAMESPACE=${HOME}/canary", 'line 2, NAMESPACE: has a "$" that a shell would replace'),
+    ("NAMESPACE=canary; touch ran", "line 2, NAMESPACE: has one of ; & | < > ( ) outside quotes"),
+    ("NAMESPACE=canary touch ran", "line 2, NAMESPACE: has more text after the value"),
+    ("NAMESPACE= canary", "line 2, NAMESPACE: has more text after the value"),
+    ("NAMESPACE = canary", 'line 2, NAMESPACE: has a blank before "="'),
+    ("NAMESPACE+=canary", 'line 2, NAMESPACE: adds to a value with "+="'),
+    ("NAMESPACE=DOMAIN\\canary", "line 2, NAMESPACE: has a backslash outside single quotes"),
+    ('NAMESPACE="DOMAIN\\canary"', "line 2, NAMESPACE: has a backslash outside single quotes"),
+    ("NAMESPACE='canary'#x", 'line 2, NAMESPACE: has a "#" right after the closing quote'),
+    ("SNEAKERNET_TRUSTED_PUB=~/canary.pub", 'line 2, SNEAKERNET_TRUSTED_PUB: starts a path with "~"'),
+    ("NAMESPACE='canary", "line 2, NAMESPACE: opens a quote that is never closed"),
+    ("NAMESPACE=can\x07ary", "line 2, NAMESPACE: has a control character"),
+    ("readonly GAP_PROMOTE_IDENTITY=canary", 'line 2, GAP_PROMOTE_IDENTITY: is a shell "readonly" line'),
+    ("export NAMESPACE", 'line 2: is a shell "export" line'),
+    ("set -a", "line 2: sets a shell option"),
+    (". ./canary.env", "line 2: reads another file"),
+    ("f() { touch ran; }", "line 2: is not KEY=value"),
+    ("touch ran", "line 2: is not KEY=value"),
+    ("Y2FuYXJ5 =", 'line 2: has a blank before "="'),  # the end of a wrapped secret is no name to show
+    ("_AIRGAP_ENV_FILE=canary", "line 2, _AIRGAP_ENV_FILE: is a name that the shell or these scripts use"),
+])
+def test_a_line_that_is_no_plain_setting_is_refused_before_anything_runs(tmp_path, line, said):
+    """The refusal names the line and the key, never the value, and every such line at once."""
+    make_bin_tree(tmp_path, ["common.sh"])
+    (tmp_path / "site.env").write_text(f"NAMESPACE=ns\n{line}\nmore canary\n", encoding="utf-8")
+    done = _settings_shell(tmp_path, SHOW="NAMESPACE")
+    err = done.stderr.decode()
+    assert done.returncode == 1 and done.stdout == b""
+    assert f"  {said}" in err, err
+    assert ("line 3: is not KEY=value" in err) is ("never closed" not in said), err
+    assert "canary" not in err and "Y2Fu" not in err and not (tmp_path / "ran").exists()
+
+
+def test_the_reader_and_the_shells_agree_on_every_line_it_accepts(tmp_path):
+    """Generated lines, judged by dash and bash themselves: what is accepted runs nothing, says nothing
+    and gives the shell's own value."""
+    import random
+
+    from scripts.airgap import env_file
+
+    pieces = ["a", "Z", "_", "/", "=", ",", ":", "{", "}", "[", "*", "?", "!", "%", "-", ".", "#", " ", "\t", "'", '"', "\\", "$",
+              "`", "~", "\n", ";", "&", "|", "<", ">", "(", ")", "ש", "é", "'x y'", '"x y"', "$A", "$#", "\\\n", '\\"', "  # c"]
+    draw = random.Random(20261223)
+    accepted: list[bytes] = []
+    for number in range(4000):
+        path = tmp_path / f"{len(accepted)}.env"
+        value = "".join(draw.choice(pieces) for _ in range(draw.randint(0, 6)))
+        path.write_text(f"{draw.choice(('', 'export ', '  '))}K={value}\nL={number}\n", encoding="utf-8", newline="")
+        settings, problems = env_file.read(path)
+        if not problems:
+            values = {setting.name: setting.value for setting in settings}
+            accepted.append(f"{values['K']}\0{values.get('L', '')}\0".encode())
+    assert len(accepted) > 1000  # enough lines were judged
+    script = f'i=0; while [ $i -lt {len(accepted)} ]; do K=; L=; . "./$i.env"; printf "%s\\0%s\\0" "$K" "$L"; i=$((i+1)); done'
+    for shell in ("dash", "bash"):
+        done = subprocess.run([shutil.which(shell), "-c", script], cwd=tmp_path, capture_output=True, check=False,
+                              env={"PATH": "/nonexistent", "HOME": "/h", "LC_ALL": "C.UTF-8"})
+        assert (done.returncode, done.stderr) == (0, b"")
+        assert done.stdout == b"".join(accepted)
+
+
+def _git(folder: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                   check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("line", ["KC=./canary", "SKOPEO_ARGS=canary", "SNEAKERNET_TRUSTED_PUB=/canary.pub",
+                                  "SNEAKERNET_GAP_TRUSTED_PUB=/canary.pub", "AIRGAP_BUNDLE_DIR=/canary", "PATH=/canary"])
+def test_a_settings_file_in_git_names_no_program_and_no_trust_key(tmp_path, line):
+    """An untracked file of the workspace keeps them, and config check says what will change."""
+    make_bin_tree(tmp_path, ["common.sh", "config.sh"])
+    folder = tmp_path / "settings"
+    folder.mkdir()
+    site = folder / "site.env"
+    site.write_text(f"NAMESPACE=ns\n{line}\n")
+    name = line.partition("=")[0]
+    _git(tmp_path, "init", "-q")
+    own = _settings_shell(tmp_path, env_file=site, SHOW="NAMESPACE")
+    assert (own.returncode, own.stdout) == (0, b"ns\0"), own.stderr
+    check = _run_config_sh(tmp_path, {"PATH": system_path(tmp_path / "bin"), "AIRGAP_ENV": str(site)}, "check")
+    assert (f"{name} is read from this file as before" in check.stdout + check.stderr) is (name != "PATH")
+    _git(tmp_path, "add", "-f", "settings/site.env")
+    shared = _settings_shell(tmp_path, env_file=site, SHOW="NAMESPACE")
+    assert shared.returncode == 1 and shared.stdout == b""
+    assert f"line 2, {name}: comes only from the shell" in shared.stderr.decode() and b"canary" not in shared.stderr
+    # A typo is named as one: exported, as the other refusal says, it would still have no effect.
+    site.write_text(f"NAMESPACE=ns\n{line}\nINGEST_HOLD_BEFORE_SWICH=canary\n")
+    typo = _settings_shell(tmp_path, env_file=site, SHOW="NAMESPACE").stderr.decode()
+    assert typo.startswith("FAIL: E_UNKNOWN_KEY: unknown key INGEST_HOLD_BEFORE_SWICH (did you mean INGEST_HOLD_BEFORE_SWITCH?)")
+    assert "INGEST_HOLD_BEFORE_SWICH: comes" not in typo and "canary" not in typo
+    assert f"line 2, {name}: comes only from the shell" in typo
+
+
+# REQUEST_DEADLINE is one letter group away from REQUEST_DEADLINE_S, so only its use decides.
+_TYPO = "REQUEST_DEADLINE=canary"
+
+
+@pytest.mark.parametrize(("text", "outcome"), [
+    (_TYPO, "stops"),
+    (f'{_TYPO}\nLLM_EXTRA_BODY="{{\n INSIDE_A_VALUE=1\n}}"', "stops"),
+    ("SITE_ROOM=1", "notice"),  # like SITE_EVAL_ROWS, but not a slip of it
+    ("REQUEST_DEADLINE=", "notice"),
+    ("request_deadline_s=1", "notice"),
+    ("INGEST_JOB_DEADLINE_S=5", "notice"),  # the scripts' own variable
+    (f"export {_TYPO}", "notice"),
+    ("NAMESPACE_OLD=1", "notice"),  # a value put aside
+    ("OLD_NAMESPACE=1", "notice"),
+    ("EMBED_MODEL2=1", "notice"),
+    ("NAMESPACES=1", "stops"),
+    ("SPLUNK_TOKEN_SECRET=1", "notice"),  # in the first operator files only
+    ("export CONTAINERS_REGISTRIES_CONF=/x\nKUBECONFIG=/x\nhttps_proxy=x\nSSL_CERT_FILE=/x\nPYTHONPATH=/x", None),
+])
+def test_only_a_name_close_to_a_key_that_nothing_can_use_stops(text, outcome, tmp_path):
+    from scripts.airgap.config_tool import unknown_keys
+
+    env_file = tmp_path / "airgap.env"
+    env_file.write_text(f"NAMESPACE=ns\n{text}\n", encoding="utf-8")
+    unknown, noticed = unknown_keys(env_file)
+    assert (len(unknown), len(noticed)) == {"stops": (1, 0), "notice": (0, 1), None: (0, 0)}[outcome]
+
+
+@pytest.mark.parametrize(("line", "stops"), [("EMBED_MODLE=typo-value", True), ("SITE_ROOM=typo-value", False)])
+def test_validate_refuses_an_unknown_key_and_only_reports_one_that_may_stand(tmp_path, line, stops):
     _validate_tree(tmp_path)
     env_file = tmp_path / "typo.env"
-    env_file.write_text("EMBED_MODLE=typo-value\n", encoding="utf-8")
+    env_file.write_text(f"{line}\n", encoding="utf-8")
     env = {
         "PATH": system_path(tmp_path / "bin"),
         "AIRGAP_DRYRUN": "1",
@@ -480,12 +655,48 @@ def test_validate_runs_config_check_as_non_fatal_warning(tmp_path):
     }
     connected_checkout(env, set())
     r = run_sh(tmp_path / "scripts" / "airgap" / "validate.sh", env, tmp_path)
-    assert r.returncode == 0, r.stderr
     combined = r.stdout + r.stderr
-    assert "WARNING:" in combined
-    assert "EMBED_MODLE" in combined
-    assert "EMBED_MODEL" in combined
+    assert (r.returncode != 0) is stops, combined
+    assert ("E_UNKNOWN_KEY" in r.stderr) is stops and line.partition("=")[0] in combined
+    assert not stops or "EMBED_MODEL" in r.stderr
+    assert combined.count(line.partition("=")[0]) == 1, "said once"
     assert "typo-value" not in combined
+
+
+# Every other *.sh of the folder has to refuse a misspelt key, a new one too.
+_NO_UNKNOWN_KEY_CHECK = {
+    **dict.fromkeys(("common.sh", "preflight.sh", "compare.sh", "change_lock.sh", "image_identity.sh", "one_shot_job.sh"),
+                    "sourced by the others"),
+    "bootstrap.sh": "reads no settings file: there is no checkout yet",
+    "config.sh": "only reads: `check` reports the key among all its findings, `show` lists what counts",
+    "auto_deploy.sh": "stops at its marks first; its settings are in git, where no unknown name passes, and apply.sh does the work",
+}
+
+
+def test_every_script_refuses_a_misspelt_key_before_it_calls_anything(tmp_path):
+    names = {path.name for path in (REPO / "scripts/airgap").glob("*.sh")}
+    assert set(_NO_UNKNOWN_KEY_CHECK) < names
+    make_bin_tree(tmp_path, sorted(names))
+    shutil.copy(REPO / "charts/qdrant-openshift.values.yaml", tmp_path / "charts")
+    for tool in ("kubectl", "oc", "helm", "skopeo"):
+        write_stub(tmp_path / "bin" / tool, '#!/bin/sh\necho "$0 $*" >> "$CALLS"\nexit 1\n')
+    env_file, calls = tmp_path / "typo.env", tmp_path / "calls"
+    env_file.write_text("NAMESPACE=ns\nINGEST_HOLD_BEFORE_SWICH=canary\n", encoding="utf-8")
+    refusal = ("FAIL: E_UNKNOWN_KEY: unknown key INGEST_HOLD_BEFORE_SWICH (did you mean INGEST_HOLD_BEFORE_SWITCH?). It is "
+               "used nowhere in this file, so the setting would have no effect. Correct it or take it out.\n")
+    env = {"PATH": system_path(tmp_path / "bin"), "AIRGAP_ENV": str(env_file), "CALLS": str(calls)}
+    got = {}
+    for name in sorted(names - set(_NO_UNKNOWN_KEY_CHECK)):
+        # generations.sh reads its command first; the others take none.
+        args = ("list",) if name == "generations.sh" else ()
+        done = subprocess.run(["sh", str(tmp_path / "scripts/airgap" / name), *args], env=env, cwd=tmp_path,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+        got[name] = (done.returncode, done.stdout, done.stderr)
+    want = dict.fromkeys(got, (1, "", refusal))
+    want["prove.sh"] = (1, "", refusal + "NOT PROVED: stopped at the inputs (before any check)\n")
+    want["drift.sh"] = (2, "", refusal + "NOT COMPARED: stopped at the inputs\n")
+    assert got == want
+    assert not calls.exists()
 
 
 def test_validate_clean_env_emits_no_config_check_warning(tmp_path):
@@ -543,6 +754,8 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
         "charts/rosetta/values.schema.json",
         "scripts/airgap/models.schema.json",
         "models.yaml.example",
+        "scripts/airgap/limits.schema.json",
+        "limits.yaml.example",
         "docs/deploy.md",
     ):
         dst = tmp_path / rel
@@ -606,7 +819,8 @@ def test_check_sync_compares_schema_and_preflight_bounds(tmp_path, monkeypatch):
 
     for rel in ("scripts/airgap/common.sh", "taskfiles/airgap.yml", "airgap.env.example",
                 "tests/fixtures/extension-surface.json",
-                "scripts/airgap/models.schema.json", "models.yaml.example", "docs/deploy.md"):
+                "scripts/airgap/models.schema.json", "models.yaml.example",
+                "scripts/airgap/limits.schema.json", "limits.yaml.example", "docs/deploy.md"):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(REPO / rel, tmp_path / rel)
     schema_rel = "charts/rosetta/values.schema.json"
@@ -707,7 +921,9 @@ def test_config_check_mirrors_the_splunk_gateway_refusals(tmp_path):
 
     config = tmp_path / "splunk-gateway.json"
     config.write_text(json.dumps({"gateway": "splunk", "backend": {
-        "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test"}}))
+        "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test",
+        "allowed_indexes": ["main"], "templates": [
+            {"name": "errors", "description": "Errors.", "indexes": ["main"], "search": "error"}]}}))
     ca = tmp_path / "splunk-ca.pem"
     ca.write_text((REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text())
     enabled = {
@@ -766,7 +982,9 @@ def test_config_check_mirrors_the_gitlab_gateway_refusals(tmp_path):
         "allowed_groups": ["team-example"]}}))
     splunk_config = tmp_path / "splunk-gateway.json"
     splunk_config.write_text(json.dumps({"gateway": "splunk", "backend": {
-        "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test"}}))
+        "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test",
+        "allowed_indexes": ["main"], "templates": [
+            {"name": "errors", "description": "Errors.", "indexes": ["main"], "search": "error"}]}}))
     enabled = {
         "GITLAB_GATEWAY_ENABLED": "true", "GITLAB_GATEWAY_AUTH_MODE": "bearer", "GITLAB_GATEWAY_SECRET": "gitlab-gw",
         "GITLAB_GATEWAY_CONFIG_FILE": str(config), "GITLAB_GATEWAY_CA_FILE": str(ca),
@@ -932,6 +1150,9 @@ def test_config_check_refuses_an_arm_the_night_could_not_run_without_echoing_it(
         ("RESEARCH_SELECT_ENABLED:true", {},
          "SITE_EVAL_ARMS arm 1 sets a research-mode key while RESEARCH_MODE_ENABLED stays off"),
         ("ANSWER_WINDOW_PER_SIDE:33", {}, "SITE_EVAL_ARMS arm 1: ANSWER_WINDOW_PER_SIDE must be an integer from 1 to 32"),
+        ("ANSWER_NEAR_TOKENS:6000", {"ANSWER_WINDOW_ENABLED": "true"},
+         ("SITE_EVAL_ARMS arm 1 leaves ANSWER_NEAR_TOKENS and ANSWER_WINDOW_ENABLED both on, which the agent "
+          "refuses: set the other one off in the same arm")),
     ):
         errors = site_errors({"SITE_EVAL_ARMS": arms, **extra})
         assert errors == [rule], (arms, errors)
@@ -941,6 +1162,9 @@ def test_config_check_refuses_an_arm_the_night_could_not_run_without_echoing_it(
                                           "READ_WHOLE_ENABLED:true,"
                                           "ANSWER_WINDOW_ENABLED:true+ANSWER_WINDOW_BUDGET:512+"
                                           "ANSWER_WINDOW_HITS:16+ANSWER_WINDOW_PER_SIDE:4"}) == []
+    assert site_errors({"SITE_EVAL_ARMS": "ANSWER_NEAR_TOKENS:6000,ANSWER_HIT_LIMIT:32"}) == []
+    assert site_errors({"SITE_EVAL_ARMS": "ANSWER_NEAR_TOKENS:0+ANSWER_WINDOW_ENABLED:true",
+                        "ANSWER_NEAR_TOKENS": "6000"}) == []
     assert site_errors({"SITE_EVAL_ARMS": "RESEARCH_MODE_ENABLED:true+RESEARCH_SELECT_ENABLED:true",
                         "REQUEST_DEADLINE_S": "270"}) == []
     assert model_config.site_eval_config({"SITE_EVAL_ARMS": "ANSWER_HIT_LIMIT:032+ANSWER_EXPAND_ENABLED:false"}) == {
@@ -1336,7 +1560,9 @@ def test_a_models_file_that_is_not_plain_settings_is_refused(tmp_path, line, say
 @pytest.mark.parametrize(("text", "says"), [
     ("", "the file is empty"),
     ("models: {}\n", "line 1: models must map each model's id to its settings"),
-    ("models: {a: {model: m, window: 4096}}\nsite: {}\n", "line 1: the file must hold one field, models"),
+    ("models: {a: {model: m, window: 4096}}\nsite: {}\n", "line 1: the file must hold models and may hold levels, and nothing else"),
+    ("models: {a: {model: m, window: 4096}}\nlevels: {low: {model: b}}\n",
+     "line 2: levels.low.model must be the id of a served model of the models file"),
     ("models: {../a: {model: m, window: 4096}}\n", "line 1: a model's id must be 1 to 32 of a-z 0-9 and -"),
     ("models: {a: {model: m}}\n", "line 1: models.a must set window"),
     (b"models: \xff\n", "not UTF-8 text"),
@@ -1376,6 +1602,40 @@ def test_a_models_file_counts_only_by_its_key_and_only_beside_the_operator_file(
     form = "LLM_MODELS_FILE must be the name of a models*.yaml file beside the operator file, not a path"
     assert {"stray": stray, "broken link": stray, "path": form, "other name": form,
             }.get(case, "models.yaml is not a readable regular file beside the operator file") in done.stderr
+
+
+@pytest.mark.parametrize(("name", "text", "says"), [
+    ("site-map.yaml", None, ""),
+    ("site-map-new.yaml", "systems: {SYSA: }\nroles: {parmlib: {libraries: [A.&NONE..LIB, A.B]}}\n",
+     "WARN: SITE_MAP_FILE: roles.parmlib.libraries entry 1 on SYSA"),
+    ("site-map.yaml", "systems: {SYSA: }\nroles: {parmlib: {libraries: [A.PRIVATE.*]}}\n",
+     "FAIL: SITE_MAP_FILE: roles.parmlib.libraries entry 1 must be"),
+    ("site-map-gone.yaml", None, "FAIL: SITE_MAP_FILE: not a readable UTF-8 file"),
+    ("../site-map.yaml", None, "must be the name of a site-map*.yaml file"),
+    ("map.yaml", None, "must be the name of a site-map*.yaml file"),
+])
+def test_the_site_map_is_checked_on_the_bastion_and_handed_to_the_mapper(tmp_path, name, text, says):
+    make_bin_tree(tmp_path, ["common.sh"])
+    write_stub(tmp_path / "bin" / "helm", "#!/bin/sh\necho v4.3.0+g0000000\n")
+    seen, site = tmp_path / "seen.json", tmp_path / "site"
+    (tmp_path / "scripts" / "airgap" / "map_values.py").write_text(
+        f"import os\nopen({str(seen)!r}, 'w').write(os.environ['AIRGAP_SITE_MAP'])\n", encoding="utf-8")
+    (tmp_path / "src/rosetta").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / "src/rosetta/site_map.py", tmp_path / "src/rosetta/site_map.py")
+    site.mkdir()
+    example = (REPO / "docs/site-map.example.yaml").read_text(encoding="utf-8")
+    if "gone" not in name and "/" not in name:
+        (site / name).write_text(text or example, encoding="utf-8")
+    (site / "airgap.env").write_text(f"SITE_MAP_FILE={name}\n", encoding="utf-8")
+    harness = tmp_path / "scripts" / "airgap" / "probe.sh"
+    harness.write_text('#!/bin/sh\n. "$(dirname -- "$0")/common.sh"\nmap_app_values --without-ingest-job\n', encoding="utf-8")
+    done = run_sh(harness, {"PATH": system_path(tmp_path / "bin"), "AIRGAP_ENV": str(site / "airgap.env")}, tmp_path)
+    assert says in done.stderr and "PRIVATE" not in done.stderr
+    assert (done.returncode == 0) is (not says or says.startswith("WARN")) is seen.exists()
+    if seen.exists():
+        import yaml
+
+        assert json.loads(seen.read_text(encoding="utf-8")) == yaml.load(text or example, yaml.BaseLoader)
 
 
 def test_config_check_names_what_the_site_does_not_allow_the_first_model(tmp_path):
@@ -1427,7 +1687,7 @@ def test_every_field_of_the_models_file_is_one_model_setting(tmp_path):
     # to its default: the values and the types are the registry's.
     text = re.sub(r"(?m)^    # ", "    ", (REPO / "models.yaml.example").read_text(encoding="utf-8"))
     without = re.findall(r"(?m)^ +\w+:   # ([A-Z_]+)", text)
-    models = models_file.load(re.sub(r"(?m)^ +\w+:   # .*\n", "", text), schema)
+    models, levels = models_file.load(re.sub(r"(?m)^ +\w+:   # .*\n", "", text), schema)
     assert {name: model.settings.get("LLM_MAX_MODEL_LEN") for name, model in models.items()} == {
         "large": "1048576", "small": "262144"}
     for model in models.values():
@@ -1435,4 +1695,4 @@ def test_every_field_of_the_models_file_is_one_model_setting(tmp_path):
         assert {key: value for key, value in model.settings.items() if key != "LLM_MAX_MODEL_LEN"
                 and value != tunables.shown(OPERATOR_KEYS_BY_NAME[key].default)} == {
             "LLM_MODEL_REASONING": "model-name-in-the-gateway", "LLM_EXTRA_BODY": "{}"}
-    assert list(yaml.safe_load(text)["models"]) == ["large", "small"]
+    assert list(yaml.safe_load(text)["models"]) == ["large", "small"] and levels is None

@@ -34,7 +34,7 @@ if [ -z "$SUBCMD" ]; then
     exit 2
 fi
 
-# common.sh sources first, so a hard sourcing failure (e.g. a plaintext key)
+# common.sh sources first, so a settings file it refuses (e.g. a plaintext key)
 # aborts before the check. `check` also reads the raw env file (--env-file)
 # so file-only keys are reported too.
 . "$(dirname -- "$0")/common.sh"

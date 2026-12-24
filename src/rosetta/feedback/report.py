@@ -24,7 +24,14 @@ from typing import Any
 from rosetta.config import REASONING_EFFORTS
 from rosetta.feedback import exchange
 from rosetta.feedback.exchange import EXIT_REFUSED, Refused
-from rosetta.feedback.store import ENDPOINTS, RATINGS, REASONS
+from rosetta.feedback.store import (
+    ENDPOINTS,
+    RATINGS,
+    REASONS,
+    RECORD_CLASS_KEY,
+    RECORD_CLASSES,
+    is_live_or_failed,
+)
 
 REPORT_VERSION = 1
 LOW_N = 5  # a cell with fewer rated answers is flagged, never trusted
@@ -49,11 +56,15 @@ VERIFICATION_STATES = ("insufficient_evidence", "unverified_draft", "generation_
 QUERY_KINDS = ("identifier", "nl")
 COMPLEXITIES = ("simple", "complex")
 FINISH_REASONS = ("stop", "length", "content_filter", "tool_calls", "function_call")
+READ_SOURCES = ("zos", "splunk", "gitlab")
+READ_OUTCOMES = ("complete", "truncated", "not_found", "denied", "unavailable", "dry_run", "no_target")
 # Identity labels: 6-40 lowercase hex, and the id a model has in the operator's models file; served
 # model names are deliberately not reported.
 _MODEL_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 _HEX_RE = re.compile(r"[0-9a-f]{6,40}")
 _BUILD_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")  # a corpus build's UUID
+_CODE_RE = re.compile(r"[a-z][a-z_]{0,39}")  # a fixed error code of the agent
+MAX_ERROR_CODES = 20
 _UNKNOWN = "\0unknown"
 _NUMERIC_KEYS = ("elapsed_ms", "ttft_ms", "prompt_tokens", "completion_tokens", "total_tokens")
 _GROUP_NUMERIC_KEYS = ("elapsed_ms", "ttft_ms", "llm_ms", "qdrant_ms", "rerank_ms",
@@ -180,6 +191,9 @@ def _settings_group(label: str, answers: list[dict[str, Any]],
             # The record holds a null time when the rerank step did not run.
             "reranked": _outcome([_number(t["rerank_ms"]) is not None if "rerank_ms" in t else None
                                   for t in tele]),
+            # Only where a search had no question vector: other reports keep their shape.
+            **({"word_search_only": _outcome([bool(t.get("word_search_only")) for t in tele])}
+               if any(t.get("word_search_only") for t in tele) else {}),
         },
         "numeric": {key: _quantiles([v for t in tele if (v := _number(t.get(key))) is not None],
                                     GROUP_LOW_N) for key in _GROUP_NUMERIC_KEYS},
@@ -207,8 +221,49 @@ def _by_settings(answers: list[dict[str, Any]], ratings: list[dict[str, Any]]) -
             "groups": [_settings_group(label, groups[label], by_id) for label in ordered]}
 
 
+def _reads(telemetry: dict[str, Any]) -> list[dict[str, Any]]:
+    """The record's list of live reads; empty when it holds none or no list."""
+    try:
+        reads = json.loads(telemetry["reads"])
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return []
+    return [read for read in reads if isinstance(read, dict)] if isinstance(reads, list) else []
+
+
+def _live_and_failed(answers: list[dict[str, Any]], ratings: list[dict[str, Any]]) -> dict[str, Any]:
+    """The records of live and failed turns (ADR-0005), which no other figure holds: a failed
+    turn has no answer to compare, and a live one spends its time elsewhere. A read's target is
+    never read here."""
+    tele = [a["telemetry"] for a in answers]
+    reads: dict[str, list[float | None]] = {}
+    for t in tele:
+        for read in _reads(t):
+            label = f"{_label(read.get('source'), READ_SOURCES)}/{_label(read.get('outcome'), READ_OUTCOMES)}"
+            reads.setdefault(label, []).append(_number(read.get("ms")))
+    bad = sorted((r for r in ratings if r["rating"] == "bad"),
+                 key=lambda r: (-r["created_at"], r["request_id"]))
+    return {
+        "note": "Kept apart from every figure above.",
+        "records": _sorted(Counter(_label(t[RECORD_CLASS_KEY], RECORD_CLASSES) for t in tele)),
+        "rated": _cell([r["rating"] == "bad" for r in ratings]),
+        "failed_by_code": _identity_buckets(
+            Counter(_identity_raw(t.get("error_code")) for t in tele if t[RECORD_CLASS_KEY] == "failed"),
+            _CODE_RE, MAX_ERROR_CODES),
+        "reads": {label: {**_quantiles([ms for ms in times if ms is not None]), "n": len(times)}
+                  for label, times in sorted(reads.items())},
+        "bad": [{"request_id": r["request_id"], "date": _date(r["created_at"]),
+                 "reasons": sorted(_label(x, REASONS) for x in r["reasons"])}
+                for r in bad[:QUEUE_LIMIT]],
+    }
+
+
 def build_report(answers: list[dict[str, Any]], ratings: list[dict[str, Any]], *,
                  exported_at: float, retention_days: int, now: float) -> dict[str, Any]:
+    apart = {a["request_id"] for a in answers if is_live_or_failed(a["telemetry"])}
+    live_and_failed = _live_and_failed([a for a in answers if a["request_id"] in apart],
+                                       [r for r in ratings if r["request_id"] in apart])
+    answers = [a for a in answers if a["request_id"] not in apart]
+    ratings = [r for r in ratings if r["request_id"] not in apart]
     by_id = {a["request_id"]: a for a in answers}
     joined = [(r, by_id[r["request_id"]]) for r in ratings if r["request_id"] in by_id]
     tele = [(r, a["telemetry"]) for r, a in joined]
@@ -309,6 +364,8 @@ def build_report(answers: list[dict[str, Any]], ratings: list[dict[str, Any]], *
         "numeric_bad_vs_good": numeric,
         "review_queue": {"total_bad": len(bad), "listed": len(queue),
                          "truncated": len(bad) - len(queue), "items": queue},
+        # Only for an export made with them: other reports keep their shape.
+        **({"live_and_failed": live_and_failed} if apart else {}),
     }
 
 
@@ -340,6 +397,20 @@ def _md_by_settings(split: dict[str, Any]) -> list[str]:
             for key in ("release", "extraction_rules_version", "corpus_build", "model_id")
             for value, n in g.get(key, {}).items()]
     return [*out, ""]
+
+
+def _md_live_and_failed(part: dict[str, Any]) -> list[str]:
+    rated = part["rated"]
+    out = ["", "## Live and failed turns", "", f"_{part['note']}_", "",
+           f"rated: {rated['n']}, bad: {rated['bad']}, low n: {str(rated['low_n']).lower()}", "",
+           *_md_counts("records", part["records"]),
+           *_md_counts("failed turns by error code", part["failed_by_code"]),
+           "### live reads, milliseconds", "", "| source/outcome | n | median | p95 | low_n |",
+           "|---|---|---|---|---|"]
+    out += [f"| {k} | {q['n']} | {q['median']} | {q['p95']} | {str(q['low_n']).lower()} |"
+            for k, q in part["reads"].items()]
+    out += ["", "### bad ratings, newest first", "", "| request_id | date | reasons |", "|---|---|---|"]
+    return out + [f"| {i['request_id']} | {i['date']} | {','.join(i['reasons'])} |" for i in part["bad"]]
 
 
 def render_markdown(rep: dict[str, Any]) -> str:
@@ -380,6 +451,8 @@ def render_markdown(rep: dict[str, Any]) -> str:
     out += [f"| {i['request_id']} | {i['date']} | {','.join(i['reasons'])} | {i['endpoint']} | "
             f"{i['verification_state']} | {str(i['trace_expected']).lower()} |"
             for i in q["items"]]
+    if "live_and_failed" in rep:
+        out += _md_live_and_failed(rep["live_and_failed"])
     return "\n".join(out) + "\n"
 
 

@@ -40,6 +40,7 @@ from opentelemetry import trace
 from rosetta import call_parts
 from rosetta.config import TOOL_RESEARCH_TOOL_SOURCES
 from rosetta.logs import error_type, json_log
+from rosetta.ports import WORD_SEARCH_ONLY
 from rosetta.tracing import bind_module_tracer, start_span
 
 LOGGER_NAME: Final = "rosetta.turn_calls"
@@ -58,7 +59,7 @@ MODEL_KINDS: Final = frozenset({
 TOOL_NAMES: Final = frozenset({
     "retrieval", "manuals_search", "dataset_read", "member_list", "splunk_search", "read_file",
     "read_job_log", "job_status", "jes_spool_read", "identifier_lookups", "neighbour_expansion",
-    "document_front", "read_whole",
+    "near_passages", "document_front", "read_whole", "splunk_explore",
 })
 OUTCOMES: Final = frozenset({
     "ok", "empty", "refused", "unavailable", "timeout", "cancelled", "error", "fallback",
@@ -156,6 +157,7 @@ class TurnRecord:
         self.faulted = False
         self.stop: str | None = None
         self.refused: list[list[int | str]] = []
+        self.first_read: str | None = None
         # What the operator configured to answer the turn; empty until `note_model`.
         self.identity: dict[str, str | int] = {}
         self.model_attributes: dict[str, str | int] = {}
@@ -421,12 +423,12 @@ class ToolCall:
     def set(self, *, outcome: str | None = None, items: object = None, chars: object = None,
             byte_count: object = None, new_items: object = None,
             legs: Mapping[str, object] | None = None, would_skip: bool = False,
-            slot_ms: object = None) -> None:
+            slot_ms: object = None, tokens: object = None) -> None:
         try:
             if outcome is not None:
                 self.fields["outcome"] = _word(outcome, OUTCOMES, "error")
             for key, value in (("items", items), ("chars", chars), ("bytes", byte_count),
-                               ("new_items", new_items), ("slot_ms", slot_ms)):
+                               ("new_items", new_items), ("slot_ms", slot_ms), ("tokens", tokens)):
                 if _count(value) is not None:
                     self.fields[key] = value
             if would_skip:
@@ -485,6 +487,8 @@ class ToolCall:
                      new_items=new_items,
                      legs={name: value for name, value in timings.items() if name.endswith("_ms")}
                      if isinstance(timings, Mapping) else None)
+            if isinstance(timings, Mapping) and timings.get(WORD_SEARCH_ONLY):
+                self.fields[WORD_SEARCH_ONLY] = True
         except Exception as exc:  # noqa: BLE001
             _fault(self.record, exc)
 
@@ -606,11 +610,25 @@ def note_model(*, model_id: str, name: str | None, settings_digest: str | None,
                                "rag.context_window": context_window}
 
 
+def turn_id() -> str:
+    """The request id of the current turn, for a log line another module writes about it."""
+    record = _TURN.get()
+    return "unknown" if record is None else record.request_id
+
+
 def note_stop(stop: object) -> None:
     """The loop's stop reason (a closed word of the tool or research loop)."""
     record = _TURN.get()
     if record is not None and isinstance(stop, str) and stop.isascii() and len(stop) <= _WORD_MAX:
         record.stop = stop
+
+
+def note_first_read(word: str | None) -> None:
+    """With a site map: whether the first z/OS read the model chose brought content (`hit` or
+    `miss`), a closed word; None states nothing."""
+    record = _TURN.get()
+    if record is not None and word in ("hit", "miss"):
+        record.first_read = word
 
 
 def note_refused(step: object, reason: object) -> None:
@@ -702,7 +720,8 @@ def finish(record: TurnRecord | None, span: trace.Span | None, *, outcome: str,
             })
         log.info(json_log(record.request_id, "turn_calls", calls=calls,
                           totals={**sums, "outcome": end}, stop=stop, **record.identity,
-                          **({"refused": refused} if refused else {})))
+                          **({"refused": refused} if refused else {}),
+                          **({"first_read": record.first_read} if record.first_read else {})))
     except Exception as exc:  # noqa: BLE001
         _fault(record, exc)
 

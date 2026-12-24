@@ -227,7 +227,7 @@ def shown(value: Value) -> str:
 # The tools of tool research with scenarios in the site qualification command (ADR-0017 D8, D10):
 # model_config.py's copy of config.TOOL_RESEARCH_QUALIFIED_TOOLS (a test pins the two equal).
 QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log",
-                   "member_list", "job_status", "jes_spool_read")
+                   "member_list", "job_status", "jes_spool_read", "splunk_explore")
 _AGENT = ("agent",)
 _INGEST = ("ingest",)
 # The birth rule of the retrieval and rerank tuning keys: they exist to be measured.
@@ -394,6 +394,18 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="rollout",
             exit_evidence="the site night's ANSWER_WINDOW_ENABLED arm result (goes or stays with that key)",
             review_by="2027-02-01"),
+    # The near passages (docs/deploy.md#near-passages).
+    Tunable("ANSWER_NEAR_TOKENS", "int", 0, _AGENT, "measured",
+            "Tokens of further text one answer reads around its hits, chosen by the question: of the "
+            "passages within 8 places of a hit in the same manual, the ones closest in meaning to the "
+            "question are added, best first, until this many tokens are used. 0 is off; 6000 is a first "
+            "value to try. No model call and no new embedding. Not together with ANSWER_WINDOW_ENABLED. A "
+            "generation built before the reading position adds none (docs/deploy.md#near-passages).",
+            minimum=0, maximum=32000,
+            model_field="evidence.near_tokens", lifecycle="rollout",
+            exit_evidence="the site night's ANSWER_NEAR_TOKENS arm result beside its ANSWER_HIT_LIMIT and "
+            "ANSWER_WINDOW_ENABLED arms",
+            review_by="2027-02-01"),
     # The document front (docs/deploy.md#document-front).
     Tunable("ANSWER_DOCUMENT_FRONT_CHUNKS", "int", 0, _AGENT, "measured",
             "A question that names exactly one stored document and nothing inside it gets that "
@@ -473,6 +485,14 @@ TUNABLES: tuple[Tunable, ...] = (
             "such document: its version, owner and status (docs/deploy.md#currency-line).",
             lifecycle="rollout",
             exit_evidence="the maintainer's approval of the line text and site documents that carry the header",
+            review_by="2027-02-01"),
+    Tunable("ANSWER_SCRIPT_CHECK_ENABLED", "bool", False, _AGENT, "measured",
+            "The JCL, REXX, HLASM and C blocks of a coding answer are checked for their form by fixed "
+            "rules, and the answer ends with what was checked and what was found, by line. No script is "
+            "changed, compiled, run or sent (docs/deploy.md#script-check).",
+            lifecycle="rollout",
+            exit_evidence="no false finding in the site's own scripts, and the maintainer's approval of "
+                          "its texts",
             review_by="2027-02-01"),
     # Live observations as stated evidence in the answer prompt (docs/agent.md#live-evidence).
     Tunable("ANSWER_OBSERVATION_EVIDENCE_ENABLED", "bool", False, _AGENT, "measured",
@@ -602,11 +622,11 @@ TUNABLES: tuple[Tunable, ...] = (
             review_by="2027-02-01"),
     # Chat auto-compact (docs/agent.md#chat-auto-compact); the docs Pipe reads the same value.
     Tunable("CHAT_COMPACT_AT_TOKENS", "int", 0, _AGENT, "measured",
-            "A chat is sent whole until an answer's prompt (system text, chat, question, excerpts and live "
-            "reads) reaches this many tokens; the model then writes a summary of the older part after that "
-            "answer, and the newest messages stay word for word. While set, CHAT_MAX_TURNS and "
-            "CHAT_MAX_PRIOR_TURN_CHARS have no effect. The summary holds its request slot for up to one more "
-            "REQUEST_DEADLINE_S. With LLM_RESERVED_OUTPUT_TOKENS, the larger thinking "
+            "A chat is sent whole until an answer's prompt (system text, chat, question and excerpts, without "
+            "the text of its live reads, which is not sent again) reaches this many tokens; the model then "
+            "writes a summary of the older part after that answer, and the newest messages stay word for word. "
+            "While set, CHAT_MAX_TURNS and CHAT_MAX_PRIOR_TURN_CHARS have no effect. The summary holds its "
+            "request slot for up to one more REQUEST_DEADLINE_S. With LLM_RESERVED_OUTPUT_TOKENS, the larger thinking "
             "reserve and the 128-token margin it must fit LLM_MAX_MODEL_LEN (docs/agent.md#chat-auto-compact).",
             minimum=32000, maximum=1000000,
             unset_means="keeps the last CHAT_MAX_TURNS messages, each cut to CHAT_MAX_PRIOR_TURN_CHARS",
@@ -628,11 +648,11 @@ TUNABLES: tuple[Tunable, ...] = (
                   "lower-case letters, digits and hyphens",
             example="CORP\\storage-team=storage",
             lifecycle="site-fact"),
-    # State of play (docs/agent.md#state-of-play); the chart also lists the Open WebUI entry
+    # State of play (docs/agent.md#state-of-play); the chart also tells the docs Pipe
     # from the switch.
     Tunable("STATE_OF_PLAY_ENABLED", "bool", False, _AGENT, "operational",
-            "The docs Pipe lists the State of play entry, and the agent writes an unverified draft "
-            "of where the incident in one chat stands from that chat alone (one model call, no search).",
+            "A chat message that says only State of play asks for one: the agent writes an unverified "
+            "draft of where the incident stands from that chat alone (one model call, no search).",
             lifecycle="switch"),
     Tunable("STATE_OF_PLAY_MAX_TOKENS", "int", 900, _AGENT, "measured",
             "Output tokens of a state of play beyond the thinking reserve; it stops a runaway draft "
@@ -643,6 +663,15 @@ TUNABLES: tuple[Tunable, ...] = (
             "A chat that read from z/OS gets a state of play: each answer that read is replaced by a "
             "line naming what was read and when, and what later answers quoted stays. Premise: every "
             "reader of the site repository may read the allowlisted libraries (docs/deploy.md#state-of-play).",
+            lifecycle="switch"),
+    # What the feedback store also keeps (ADR-0005, live and failed turns); the notice the chart shows
+    # Open WebUI's users names it from the switch. model_config.feedback_config refuses it without the
+    # store.
+    Tunable("FEEDBACK_LIVE_AND_FAILED_ENABLED", "bool", False, _AGENT, "operational",
+            "The feedback store also keeps answers that used z/OS, Splunk or GitLab, with the list of "
+            "reads and never their text, and questions that ended in an error; both for at most 90 days. "
+            "Records are screened for passwords first, and Open WebUI tells its users. Needs "
+            "FEEDBACK_ENABLED=true (docs/deploy.md#feedback-live-and-failed).",
             lifecycle="switch"),
     # Tool-directed research (ADR-0017).
     Tunable("TOOL_RESEARCH_STAGE_BUDGET_S", "float", 20.0, _AGENT, "operational",
@@ -660,16 +689,23 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_STEPS", "int", 6, _AGENT, "measured",
             "Planning calls of a tool-research turn (ADR-0017 D2).",
-            minimum=1, maximum=12,
+            minimum=1, maximum=30,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_ZOS_CALLS", "int", 2, _AGENT, "measured",
-            "z/OS reads of a tool-research turn, step 0 included (ADR-0017 D2).",
-            minimum=1, maximum=6,
+            "z/OS reads of a tool-research turn, step 0 included (ADR-0017 D2). A read with "
+            "TOOL_RESEARCH_FOLLOW_ENABLED counts as one here; with its members counted, one question never makes "
+            "more than 20 z/OS reads and 30 live reads in all.",
+            minimum=1, maximum=20,
+            lifecycle="capacity"),
+    Tunable("TOOL_RESEARCH_MAX_SOURCE_CALLS", "int", 12, _AGENT, "measured",
+            "Reads of z/OS, Splunk and GitLab together of a tool-research turn, beside each "
+            "source's own key (ADR-0017 D2).",
+            minimum=1, maximum=30,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_SPLUNK_CALLS", "int", 2, _AGENT, "measured",
-            "Splunk searches of a tool-research turn; 3 or 4 needs a look at the shared Splunk "
+            "Splunk searches of a tool-research turn; 3 or more needs a look at the shared Splunk "
             "user's search quota first (docs/deploy.md#splunk-searches-per-turn).",
-            minimum=1, maximum=4,
+            minimum=1, maximum=8,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_SPLUNK_TIMEOUT_S", "float", 60.0, _AGENT, "operational",
             "Seconds the agent waits for one Splunk search of a tool-research turn.",
@@ -677,7 +713,7 @@ TUNABLES: tuple[Tunable, ...] = (
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_GITLAB_CALLS", "int", 2, _AGENT, "measured",
             "GitLab reads of a tool-research turn; the key can only lower the ceiling.",
-            minimum=1, maximum=6,
+            minimum=1, maximum=12,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_GITLAB_TIMEOUT_S", "float", 30.0, _AGENT, "operational",
             "Seconds the agent waits for one GitLab read of a tool-research turn.",
@@ -741,6 +777,56 @@ TUNABLES: tuple[Tunable, ...] = (
             "(docs/deploy.md#tool-research-replan).",
             lifecycle="rollout",
             exit_evidence="a tool-qualification run with it on and the maintainer's acceptance of the ADR-0017 stop-rule amendment text",
+            review_by="2027-02-01"),
+    Tunable("TOOL_RESEARCH_GUIDANCE_ENABLED", "bool", False, _AGENT, "measured",
+            "The tool-research planner is shown the names of ZOS_READ_LIBRARY_ALLOWLIST and "
+            "ZOS_READ_DATASET_ALLOWLIST that fit the question (users of ZOS_TOOL_GROUPS only), and for a "
+            "request that brought nothing what was wrong and the close names. Up to three requests of a "
+            "turn that were refused before anything was sent cost no read, and an answer whose z/OS read "
+            "failed names what the lists offer. No existing key does this: TOOL_RESEARCH_REPLAN_ENABLED only "
+            "plans once more, and has no effect while this is true (docs/deploy.md#tool-research-guidance).",
+            lifecycle="rollout",
+            exit_evidence="a tool-qualification run with it on and the maintainer's approval of its texts and of "
+                          "the ADR-0017 amendment",
+            review_by="2027-02-01"),
+    Tunable("TOOL_RESEARCH_FOLLOW_ENABLED", "bool", False, _AGENT, "measured",
+            "One dataset_read of a tool-research question may ask for a member together with the members it "
+            "uses: the agent's code follows the names in the text (procedures, INCLUDE and control members, "
+            "system parameter members, REXX calls), at most 12 members and 4 levels, one read at a time, "
+            "each checked like any other read. It counts as one call under TOOL_RESEARCH_MAX_ZOS_CALLS; with "
+            "its members counted, one question never makes more than 20 z/OS reads and 30 live reads in all, and "
+            "the call takes fewer members when less is left. It has no effect unless TOOL_RESEARCH_TOOLS lists dataset_read. Set ZOS_FTP_MAX_SESSIONS with it; "
+            "where the security product decides what may be read, list member_list too. "
+            "No existing key does this: a higher TOOL_RESEARCH_MAX_ZOS_CALLS lets the model make more single "
+            "reads, each a planning call (docs/deploy.md#tool-research-follow).",
+            lifecycle="rollout",
+            exit_evidence="a tool-qualification run with it on, a measured check at the site, and the maintainer's "
+                          "approval of its texts and of the ADR-0017 amendment",
+            review_by="2027-02-01"),
+    Tunable("TOOL_RESEARCH_NOTES_ENABLED", "bool", False, _AGENT, "measured",
+            "In tool research the planner sees the lines of a long read that match the question, the "
+            "newest excerpts first, and up to six short notes a step on lines it has seen, which the "
+            "agent copies; an answer that cannot hold every read whole gives each a fair share. It makes "
+            "no further read. No existing key does this: a larger share of a read would still be its "
+            "first characters (docs/deploy.md#tool-research-notes).",
+            lifecycle="rollout",
+            exit_evidence="a tool-qualification run with it on, ten questions whose deciding line stands after "
+                          "character 4,000 asked with it off and on, and the maintainer's approval of its texts "
+                          "and of the ADR-0017 amendment",
+            review_by="2027-02-01"),
+    Tunable("INVESTIGATION_READS", "int", 0, _AGENT, "measured",
+            "Reads of one round of an investigation: a question at the answer level High that starts with the word "
+            "investigate is read about step by step, with the possible causes and every read shown in the "
+            "chat, and ends with a report whose lines the agent copied. 0 switches it off. It needs a z/OS, "
+            "Splunk or GitLab tool in TOOL_RESEARCH_TOOLS; at most 20 of the reads are z/OS reads, and Splunk, "
+            "GitLab and the manuals keep their own limits. A round takes the time up to TOOL_RESEARCH_DEADLINE_S "
+            "less the answer reserve, so set that key with it. No existing key does this: the limits of tool "
+            "research size every ordinary question (docs/deploy.md#investigation).",
+            minimum=0, maximum=30,
+            lifecycle="rollout",
+            exit_evidence="a tool-qualification run with it on, five past problems of the site investigated and "
+                          "judged by the people who solved them, and the maintainer's approval of its texts and "
+                          "of the ADR-0017 amendment",
             review_by="2027-02-01"),
     Tunable("TOOL_RESEARCH_READS_PER_STEP", "int", 1, _AGENT, "measured",
             "Reads one tool-research planning reply may name. Above 1 the planning prompt offers a "
@@ -947,7 +1033,7 @@ TUNABLES: tuple[Tunable, ...] = (
             "collection to report green (index building done) on every Qdrant peer it reads; "
             "then it switches whether or not it is green, and logs which. 0 switches without "
             "waiting, as before (docs/ingest.md#swap-index-wait).",
-            minimum=0, maximum=7200,
+            minimum=0, maximum=172800,
             lifecycle="capacity"),
     # A staging's optimizers off while a run writes into it (docs/ingest.md#deferred-optimizers).
     Tunable("INGEST_DEFER_OPTIMIZERS", "bool", True, ("ingest",), "operational",
@@ -1109,6 +1195,16 @@ TUNABLES: tuple[Tunable, ...] = (
             "heading itself is never a hit. No existing key does this: the weights and boosts treat all words of a "
             "passage alike. False: the word search of before (docs/retrieval.md section 7f).",
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
+    Tunable("WORD_SEARCH_FALLBACK_ENABLED", "bool", False, _AGENT, "measured",
+            "When the embedding endpoint is unavailable (no connection, a timeout, HTTP 429, 502, 503 or 504), "
+            "search with the word search alone and say so in the answer. The pod then stays ready while the "
+            "endpoint is away. A question waits about 10 s for it, at worst about 31 s (38 s with "
+            "HTTP_CONNECT_RETRIES=5). No existing key does this. False: "
+            "such a question fails with an error, as before (docs/retrieval.md section 7g).",
+            lifecycle="rollout",
+            exit_evidence="an outage of the embedding endpoint at a deployment shows whether the limited answers "
+                          "help: graduate to the default or retire the key",
+            review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_CANDIDATES", "int", 50, _AGENT, "measured",
             "Fused candidates the cross-encoder scores when it runs, and the depth each leg then reads; one "
             "search sends ceil(this / RERANK_BATCH_SIZE) requests, one after another. Below the hits asked for, "
@@ -1220,7 +1316,9 @@ def describe(values: Mapping[str, str]) -> list[str]:
 MODELS_ENV = "AIRGAP_MODELS"
 
 # Operator keys other than tunables that the Task bridge does not carry.
-FILE_ONLY_KEYS: tuple[str, ...] = ("LLM_MODELS_FILE", "OPENOBSERVE_RETENTION_DAYS")
+FILE_ONLY_KEYS: tuple[str, ...] = (
+    "LLM_MODELS_FILE", "OPENOBSERVE_RETENTION_DAYS", "QDRANT_OPERATOR_SECRET_ENABLED", "ARGOCD_PROJECT",
+    "SITE_MAP_FILE", "LIMITS_FILE")
 
 
 def refuse_task_variables(names: str) -> None:

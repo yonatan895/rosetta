@@ -10,17 +10,18 @@ import asyncio
 import hmac
 import json
 import logging
-import math
 import os
 import re
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, MutableMapping
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, Final, Literal
 
 import httpx2
 import jwt
+
+from rosetta.gateways.config_file import KEY_TYPES, GatewayAuthConfig, TokenExchangeConfig
+from rosetta.gateways.config_file import string_set as _str_set
 
 AuthErrorCode = Literal["unauthenticated", "forbidden", "token_expired"]
 
@@ -34,19 +35,12 @@ _ERRORS: Final[dict[str, tuple[int, str]]] = {
     FORBIDDEN: (403, "the caller is not authorized for this tool"),
 }
 
-# Asymmetric algorithms only, with the JWK kty (and curve) each requires; HS* and
-# `none` are absent on purpose: a gateway only holds the IdP's public keys.
-_KEY_TYPES: Final[dict[str, tuple[str, str | None]]] = {
-    "RS256": ("RSA", None),
-    "ES256": ("EC", "P-256"),
-}
 _MIN_RSA_BITS: Final = 2048
 _MAX_JWKS_BYTES: Final = 256 * 1024
 _MAX_EXCHANGE_BYTES: Final = 64 * 1024
 _MAX_TOKEN_CHARS: Final = 32 * 1024
 _SCOPE_KEY: Final = "tool_auth.principal"
 _OPENWEBUI_PREFIX: Final = b"x-openwebui-"
-ACCESS_TOKEN_TYPE: Final = "urn:ietf:params:oauth:token-type:access_token"
 _EXCHANGE_GRANT: Final = "urn:ietf:params:oauth:grant-type:token-exchange"
 
 ASGIApp = Callable[
@@ -76,81 +70,6 @@ class Principal:
 
     sub: str
     groups: frozenset[str]
-
-
-def _str_set(name: str, value: object) -> frozenset[str]:
-    """Non-empty strings; a bare str is refused (it would split into characters)."""
-    if isinstance(value, (str, bytes)) or not isinstance(value, Iterable):
-        raise ValueError(f"{name} must be a set of strings, not a single string")  # noqa: TRY004 - config errors are ValueError
-    items = frozenset(value)
-    if any(not isinstance(item, str) or not item for item in items):
-        raise ValueError(f"{name} must hold non-empty strings")
-    return items
-
-
-def _seconds(name: str, value: object, *, low: float, high: float = math.inf, low_open: bool = False) -> None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise ValueError(f"{name} must be a finite number")
-    if value < low or (low_open and value == low) or value > high:
-        raise ValueError(f"{name} is out of range")
-
-
-def _https(name: str, value: object) -> None:
-    if not isinstance(value, str) or not value.startswith("https://"):
-        raise ValueError(f"{name} must be an https URL")
-
-
-@dataclass(frozen=True)
-class GatewayAuthConfig:
-    """Per-gateway verification policy: exactly one JWKS source (https `jwks_url` or
-    pinned `jwks_file`). Empty `allowed_groups` denies every caller; an `aud` naming
-    `audience` or any `accepted_audiences` passes, but `require_single_audience` refuses
-    an `aud` list of more than one entry."""
-
-    gateway: str
-    issuer: str
-    audience: str
-    jwks_url: str | None = None
-    jwks_file: Path | None = None
-    group_claim: str = "groups"
-    allowed_groups: frozenset[str] = field(default_factory=frozenset)
-    accepted_audiences: frozenset[str] | None = None
-    require_single_audience: bool = False
-    algorithms: tuple[str, ...] = ("RS256",)
-    leeway_s: float = 30.0
-    jwks_ttl_s: float = 300.0
-    jwks_min_refetch_s: float = 30.0
-    jwks_max_stale_s: float = 3600
-    jwks_timeout_s: float = 5.0
-
-    def __post_init__(self) -> None:
-        for name in ("gateway", "issuer", "audience", "group_claim"):
-            value = getattr(self, name)
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"{name} must be a non-empty string")
-        if (self.jwks_url is None) == (self.jwks_file is None):
-            raise ValueError("configure exactly one of jwks_url or jwks_file")
-        if self.jwks_url is not None:
-            _https("jwks_url", self.jwks_url)
-        algorithms = tuple(self.algorithms)
-        if not algorithms or any(alg not in _KEY_TYPES for alg in algorithms):
-            raise ValueError(f"algorithms must be a non-empty subset of {sorted(_KEY_TYPES)}")
-        object.__setattr__(self, "algorithms", algorithms)
-        object.__setattr__(self, "allowed_groups", _str_set("allowed_groups", self.allowed_groups))
-        if self.accepted_audiences is not None:
-            accepted = _str_set("accepted_audiences", self.accepted_audiences)
-            if not accepted:
-                raise ValueError("accepted_audiences must be non-empty when set")
-            object.__setattr__(self, "accepted_audiences", accepted)
-        _seconds("leeway_s", self.leeway_s, low=0, high=300)
-        _seconds("jwks_max_stale_s", self.jwks_max_stale_s, low=0)
-        for name in ("jwks_ttl_s", "jwks_min_refetch_s", "jwks_timeout_s"):
-            _seconds(name, getattr(self, name), low=0, low_open=True)
-
-    @property
-    def audiences(self) -> frozenset[str]:
-        """Every audience value that names this gateway."""
-        return frozenset({self.audience}) | (self.accepted_audiences or frozenset())
 
 
 async def _read_capped(response: httpx2.Response, cap: int) -> bytes | None:
@@ -186,7 +105,7 @@ def _parse_jwks(document: object) -> dict[str, dict[str, Any]]:
 def _bind_key(jwk: dict[str, Any], alg: str) -> Any:
     """The verification key for `alg`, or AuthError when the JWK's type,
     curve, declared alg or use disagree with it (alg-confusion guard)."""
-    kty, crv = _KEY_TYPES[alg]
+    kty, crv = KEY_TYPES[alg]
     if jwk.get("kty") != kty or (crv is not None and jwk.get("crv") != crv):
         raise AuthError(UNAUTHENTICATED)
     if "alg" in jwk and jwk["alg"] != alg:
@@ -306,29 +225,6 @@ class JwksCache:
         except (httpx2.HTTPError, ValueError, TypeError, RecursionError):
             # RecursionError: deeply nested JSON inside the size cap.
             return None
-
-
-@dataclass(frozen=True)
-class TokenExchangeConfig:
-    """RFC 8693 token exchange for one gateway. The client secret is read
-    from the environment variable `client_secret_env` (a Secret reference),
-    never stored in configuration."""
-
-    token_endpoint: str
-    client_id: str
-    client_secret_env: str
-    audience: str
-    subject_token_type: str = ACCESS_TOKEN_TYPE
-    requested_token_type: str = ACCESS_TOKEN_TYPE
-    timeout_s: float = 5.0
-
-    def __post_init__(self) -> None:
-        _https("token_endpoint", self.token_endpoint)
-        for name in ("client_id", "client_secret_env", "audience", "subject_token_type", "requested_token_type"):
-            value = getattr(self, name)
-            if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"{name} must be a non-empty string")
-        _seconds("timeout_s", self.timeout_s, low=0, low_open=True)
 
 
 class TokenExchanger:
@@ -627,6 +523,21 @@ def time_left_from_scope(scope: MutableMapping[str, Any]) -> float | None:
     return left if isinstance(left, float) else None
 
 
+# The agent's mark on a search of an investigation (ADR-0015 D10, amendment accepted 2026-12-24). It
+# can only lower what the call may take, so it needs no proof: any value counts.
+INVESTIGATION_HEADER: Final = b"x-rag-investigation"
+INVESTIGATION_SCOPE_KEY: Final = "tool_auth.investigation"
+
+
+def investigation_from_scope(scope: MutableMapping[str, Any]) -> bool:
+    """Whether `AgentCallerMiddleware` read the mark on this request; never for another caller."""
+    return scope.get(INVESTIGATION_SCOPE_KEY) is True
+
+
+# What only the agent says about a call: read here and forwarded to no app as a header.
+_AGENT_HEADERS: Final = frozenset({AUDIT_TAG_HEADER, TIME_LEFT_HEADER, INVESTIGATION_HEADER})
+
+
 class AgentCallerMiddleware:
     """The agent as a second caller service of a gateway (ADR-0017 D4): its own bearer secret,
     checked before the gateway's caller mode, which it never replaces. A request whose single
@@ -634,8 +545,9 @@ class AgentCallerMiddleware:
     `agent_app` (that caller's own tools). An audit tag (`X-Rag-Audit-Tag`, 64 lower-case hex)
     it carries must be exactly one well-formed value, else the request is refused here; the app
     reads it from the scope to attribute the call and refuses a tool call without one. The time
-    the agent still waits (`X-Rag-Time-Left-Ms`) goes to the scope too. Any other request goes to
-    `other_app` (the caller-mode middleware) with both headers removed, so a user token is
+    the agent still waits (`X-Rag-Time-Left-Ms`) and its mark on a search of an investigation
+    (`X-Rag-Investigation`) go to the scope too. Any other request goes to
+    `other_app` (the caller-mode middleware) with these headers removed, so a user token is
     never taken as the agent and the agent's secret is never offered to the caller mode as a
     user token. `X-OpenWebUI-*` headers are stripped on the agent path too."""
 
@@ -678,7 +590,7 @@ class AgentCallerMiddleware:
         if token is None or not hmac.compare_digest(token.encode("utf-8"), self._secret):
             if kind != "lifespan":
                 scope = {**scope, "headers": [(n, v) for n, v in headers
-                                              if n.lower() not in (AUDIT_TAG_HEADER, TIME_LEFT_HEADER)]}
+                                              if n.lower() not in _AGENT_HEADERS]}
             await self.other_app(scope, receive, send)
             return
         tags = [value for name, value in headers if name.lower() == AUDIT_TAG_HEADER]
@@ -690,13 +602,14 @@ class AgentCallerMiddleware:
         forwarded = [
             (n, v) for n, v in headers
             if not n.lower().startswith(_OPENWEBUI_PREFIX)
-            and n.lower() not in (AUDIT_TAG_HEADER, TIME_LEFT_HEADER)
+            and n.lower() not in _AGENT_HEADERS
         ]
         left = [value for name, value in headers if name.lower() == TIME_LEFT_HEADER]
         stated = len(left) == 1 and _TIME_LEFT_RE.fullmatch(left[0]) is not None
         await self.agent_app(
             {**scope, "headers": forwarded, _SCOPE_KEY: self.principal,
              AUDIT_TAG_SCOPE_KEY: tags[0].decode("ascii") if tags else None,
-             TIME_LEFT_SCOPE_KEY: int(left[0]) / 1000 if stated else None},
+             TIME_LEFT_SCOPE_KEY: int(left[0]) / 1000 if stated else None,
+             INVESTIGATION_SCOPE_KEY: any(name.lower() == INVESTIGATION_HEADER for name, _ in headers)},
             receive, send,
         )
