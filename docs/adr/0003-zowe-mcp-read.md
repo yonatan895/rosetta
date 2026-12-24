@@ -27,8 +27,8 @@
   ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-a-member-is-read-with-the-members-it-uses), S31 to S38).
   **Proposed amendment (2026-12-24, pending the maintainer):**
   [ADR-0027](0027-jobs-on-a-test-system.md) reverses "No submit, write" for a
-  service of its own with a z/OS user of its own; for everything else the
-  sentence stands.
+  job service on a route of its own, in a connector whose entry has a `jobs`
+  block; for everything else, the read tools included, the sentence stands.
   **Proposed amendment (pending the maintainer):** "Proposed amendment: the
   member listing as a fifth operation" at the end of this record; decisions 2
   and 6 stand as written until he accepts it.
