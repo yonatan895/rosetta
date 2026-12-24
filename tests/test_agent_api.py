@@ -2143,6 +2143,10 @@ CODING_REQUESTS = [
     "Would you mind building us a macro in assembler that sets up a save area?",
     "Extend this so that it also prints the total and ends with 4 if there is none:\n/* REXX */\nsay 1",
     "I need a REXX that reads DD INPUT and prints how often S0C7 and S0C4 occur, one argument for the job name",
+    # ... or when the code below says it.
+    "I need this in REXX\n//S1 EXEC PGM=IEFBR14",
+    "I need a REXX exec out of this job\n//S1 EXEC PGM=IEFBR14",
+    "Can you give me this in REXX?\n//S1 EXEC PGM=IEFBR14",
     "Fix this code:\n```\n         L     1,=A(PARM)\n```",
 ]
 NON_CODING_REQUESTS = [
@@ -2209,6 +2213,9 @@ NON_CODING_REQUESTS = [
     "REXX that reads DD INPUT leaves out the last line",
     "JCL: IF/THEN/ELSE when the step ends with RC 4",
     "I need a Python program that reads the output of a job",
+    "I need this in REXX",
+    "We need the job below in a REXX library\n//S1 EXEC PGM=IEFBR14",
+    "Is this in REXX too?\n//S1 EXEC PGM=IEFBR14",
     "I need a REXX that reads the job log. Which function gives the return code?",
     # A fenced console message is not code: the message-id rule holds.
     "Why do I get this?\n```\nIEF453I MYJOB - JOB FAILED - JCL ERROR\n```",

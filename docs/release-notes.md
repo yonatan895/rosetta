@@ -4150,7 +4150,8 @@ Nothing is removed from the extension surface.
   "how about a REXX that ...". Start with "Write a ..." then. A few remarks may be taken for an order, for example "we need a job that
   runs every night to be moved".
 - Where the first places of a request for a script are on: code of another language below the order no longer decides. "Write a REXX
-  exec that submits this job" gets the places for REXX, not for JCL.
+  exec that submits this job", "Write this in REXX" and "our job as a REXX exec" get the places for REXX, not for JCL. "Write
+  another step in this exec" is a change of the exec. With code below, "I need this in REXX" is a request for a script too.
 - Hebrew orders ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
 - There is no key for this alone. `ANSWER_CODING_MODE_ENABLED=false` in `airgap.env` and a deploy turn coding mode off as a whole,
   also for "Write a ...", and with it the script check.
@@ -4187,7 +4188,7 @@ Nothing is removed from the extension surface.
   syntax only.
 - An approved script is sent whole or not at all: at most 12,000 characters, which is 145 lines of 80 columns. Use comment
   lines instead of blank lines and leave no blanks at the end of a line: a script is sent only when its text is shown to be that of the
-  file you added ([why](deploy.md#script-places)). The agent's log says when a script was found and not sent, and what to do.
+  file you added ([why](deploy.md#script-places)). The agent's log says when a script was found and not sent, and names the known causes.
 - The four `scripts-` folders are new names with a meaning. If you keep other documents in folders of these names, move them before
   you turn the key on.
 - To try it: set the key, validate and deploy, and ask for a few scripts that your team wrote before. Begin with "Write a ..."

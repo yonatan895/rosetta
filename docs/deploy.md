@@ -4033,8 +4033,10 @@ variable: manifests, release values, the output of validate and deploy, and ever
   comment lines instead of blank lines, in all four languages, and leave no blanks at the end of a line: the index does not
   keep them, and a script is sent only when its text is shown to be that of the file you added. When a script
   that was found is not sent, the agent's log has one line,
-  `approved script not placed (not proven equal to its file: remove blank lines and blanks at line ends, and add it again); passage <id>`
-  for example. Correct the file and run an ordinary ingest. Scripts added before this release are checked in the same way.
+  `approved script not placed (its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text above the script, heading marks or repeated headings, no closed code block); passage <id>`
+  for example. The check cannot say which of these it is, and it may be another. Shorten the document to its title, one `##` heading
+  with other words than the title, and the script in a fenced block, then run an ordinary ingest. Scripts added before this release
+  are checked in the same way.
 - **Cost.** One more question to the embedding endpoint and one or two more requests to Qdrant. No model call.
 - **Trying it at a site.** Set `ANSWER_SCRIPT_PLACES_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask for five scripts that
   your team wrote before, with the key off and on, and compare the answers with the real ones. Begin with "Write a ...": other

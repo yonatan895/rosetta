@@ -59,6 +59,10 @@ SHELF_CLOSENESS: Final = 0.7
 # counted: with every line 80 characters long that is 145 lines.
 SHELF_MAX_CHARS: Final = 12_000
 _SHELF_READ: Final = 8
+# Why a script is not placed (proposed 2026-12-24): the digest says that a text differs, never where.
+NOT_ITS_FILE: Final = (
+    "its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text"
+    " above the script, heading marks or repeated headings, no closed code block")
 # The excerpts in the first places, by kind: in the terminal response and, as `rag.*`, on the turn's span.
 SCRIPT_COUNTS: Final = ("script_guidance", "script_shelf", "script_example")
 _KINDS: Final[tuple[ScriptPlace, ...]] = ("guidance", "shelf", "example")
@@ -202,8 +206,10 @@ async def _whole_script(
         return None
     text = joined and _proven(joined, passages, str((ordered[0].payload or {}).get("sha256")))
     if not text:
-        _not_placed("not proven equal to its file: remove blank lines and blanks at line ends, and add it again",
-                    str(point.id))
+        _not_placed(NOT_ITS_FILE, str(point.id))
+        return None
+    if len(text) > SHELF_MAX_CHARS:  # the heading marks count too
+        _not_placed("too long", str(point.id))
         return None
     first, last = ordered[0].payload or {}, ordered[-1].payload or {}
     hit = hit_from_payload(str(ordered[0].id), {
@@ -218,7 +224,8 @@ def _not_placed(reason: str, passage: str) -> None:
 def _joined(passages: list[SearchHit]) -> str | None:
     """The text that consecutive passages of a document were split from, without what the splitter
     repeats at a seam: that opening is computed as the splitter computes it. None when a passage does
-    not open with it. Most blank lines inside code are not stored, so they are not here either."""
+    not open with it. Most blank lines inside code are not stored, so they are not here either; some are here
+    that the file does not have."""
     text = passages[0].text
     for before, after in pairwise(passages):
         if before.heading != after.heading:
@@ -252,17 +259,40 @@ def _spans(hit: SearchHit) -> tuple[UnitSpan, ...]:
 
 
 def _proven(joined: str, passages: list[SearchHit], digest: str) -> str | None:
-    """The joined text of a document's passages when it is shown to be that of its file, else None. The index keeps
-    no heading marks, line ends or byte order mark, and it breaks some lines after a semicolon. These are put
-    back, and the digest of the file, stored with every passage, says whether the result is the file: a line
-    that is lost, moved or changed gives another digest."""
-    for text in (joined, _mended(joined)):
+    """The text of a document's file, from the joined text of its passages, or None when it is not shown to be that. The
+    index keeps no heading marks, line ends or byte order mark, it breaks some lines after a semicolon and it puts blank
+    lines around some blocks. These are put back or taken out, and the digest of the file, stored with every passage, says
+    whether the result is the file: a line that is lost, moved or changed gives another digest. At most four texts are
+    tried, each in eight forms; the text returned is the one whose digest matched, its lines ended by LF."""
+    for text in dict.fromkeys(form for spaced in _fewer_blank_lines(joined) for form in (spaced, _mended(spaced))):
         lines = _file_lines(text, passages)
         forms = (start + end.join(lines) + last for start in ("", "\N{ZERO WIDTH NO-BREAK SPACE}")
                  for end in ("\n", "\r\n") for last in ("", end))
         if lines and any(sha256(form.encode()).hexdigest() == digest for form in forms):
-            return text
+            return "\n".join(lines)
     return None
+
+
+def _fewer_blank_lines(text: str) -> list[str]:
+    """The text, and the text without the blank lines in its code blocks."""
+    lines = text.split("\n")
+    return [text, "\n".join(line for line, code in zip(lines, _in_code(lines), strict=True) if line or not code)]
+
+
+def _in_code(lines: list[str]) -> list[bool]:
+    """For each line whether it stands in a closed code block, the lines of the fence included."""
+    inside = [False] * len(lines)
+    fence, start = "", 0
+    for number, line in enumerate(lines):
+        mark = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        if mark is None:
+            continue
+        if not fence:
+            fence, start = mark.group(1), number
+        elif mark.group(1).startswith(fence) and not line[mark.end():].strip():
+            inside[start:number + 1] = [True] * (number + 1 - start)
+            fence = ""
+    return inside if not fence else [False] * len(lines)
 
 
 def _file_lines(text: str, passages: list[SearchHit]) -> list[str]:
@@ -275,20 +305,13 @@ def _file_lines(text: str, passages: list[SearchHit]) -> list[str]:
         same = next((n for n, (a, b) in enumerate(zip(above, path, strict=False)) if a != b), min(len(above), len(path)))
         marked += [("#" * (n + 2) + " ", path[n]) for n in range(same, len(path))]
         above = path
-    lines: list[str] = []
-    fence, blocks = "", 0
-    for line in text.split("\n"):
-        mark = re.match(r" {0,3}(`{3,}|~{3,})", line)
-        if fence:
-            if mark and mark.group(1).startswith(fence) and not line[mark.end():].strip():
-                fence = ""
-        elif mark:
-            fence, blocks = mark.group(1), blocks + 1
-        elif (at := next((n for n, (_, name) in enumerate(marked) if name == line), None)) is not None:
-            line = marked[at][0] + line
+    lines = text.split("\n")
+    code = _in_code(lines)
+    for number, line in enumerate(lines):
+        if not code[number] and (at := next((n for n, (_, name) in enumerate(marked) if name == line), None)) is not None:
+            lines[number] = marked[at][0] + line
             del marked[:at + 1]
-        lines.append(line)
-    return lines if blocks and not fence else []
+    return lines if any(code) else []
 
 
 def _mended(text: str) -> str:

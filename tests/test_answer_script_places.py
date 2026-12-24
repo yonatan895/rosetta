@@ -178,7 +178,8 @@ async def test_an_approved_script_of_several_passages_is_one_excerpt_as_it_was_w
     assert {hit.chunk_id for hit in found.hits}.isdisjoint({chunk.chunk_id for chunk in chunks[1:]})
 
 
-_UNPROVEN = "not proven equal to its file: remove blank lines and blanks at line ends, and add it again"
+_UNPROVEN = ("its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text above"
+             " the script, heading marks or repeated headings, no closed code block")
 _ENTRY = "COPYIT   CSECT\n         STM   14,12,12(13)\n         LR    12,15"
 
 
@@ -208,12 +209,16 @@ async def test_an_approved_script_that_is_not_shown_to_be_its_file_is_left_out_a
     ("hlasm", f"{_ENTRY}\n* Return\n         BR    14", "# Copies\n\n## Code\n\n{}\n", "\n"),
     ("c", "/* one\n * two */\nint main(void)\n{\n  int i; /* a; b */\n  for (i = 0; i < 3; i++) {\n    x(i); y(i);\n  }\n}",
      "# Copies\n\n## Code\n\n{}\n", "\n"),
-], ids=["crlf", "byte-order-mark-and-no-last-line-end", "header-and-sections", "comment-for-a-blank-line", "lines-the-index-broke"])
+    ("c", "// COPY: copies a file\n// first the input\nint main(void)\n{\n  // open it\n  // then read\n  return 0;\n}", "# Copies\n\n## Code\n\n{}\n", "\n"),
+    ("jcl", _JOB, "# Copies\n\n## The job\n\nIt copies.\n{}\n", "\n"),
+    ("jcl", _JOB, "# Copies\n## The job\n{}\n", "\n"),
+], ids=["crlf", "byte-order-mark-and-no-last-line-end", "header-and-sections", "comment-for-a-blank-line", "lines-the-index-broke",
+        "blank-lines-of-the-index", "one-above-the-code", "no-blank-line-in-the-file"])
 async def test_an_approved_script_shown_to_be_its_file_is_placed_with_the_lines_of_the_file(tmp_path, language, body, form, end):
     asked = _ASKS[language]
     found = await _turn([*_MANUALS, *_approved(tmp_path, body, language, form=form, end=end, asked=asked)[1]], asked=asked)
     script, = [hit for hit in found.hits if hit.placed_as() == "shelf"]
-    assert f"```{language}\n{body}\n```" in script.text
+    assert script.text == form.format(f"```{language}\n{body}\n```").strip("\N{ZERO WIDTH NO-BREAK SPACE}\n")
 
 
 @pytest.mark.anyio
@@ -422,6 +427,21 @@ def test_the_language_is_the_one_to_be_written(asked, language):
     (f"כתוב ג'וב שעושה את אותו הדבר\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
     (f"כתוב תוכנית בקובול שעושה את אותו הדבר\n{_PASTED_EXEC}", ScriptRequest("new", None)),
     (f"Create a REXX version of this JCL\n{_JOB}", ScriptRequest("new", "REXX")),
+    # What is there, wanted in another language, is a new script; in its own language it is a change.
+    (f"Write this in REXX\n{_JOB}", ScriptRequest("new", "REXX")),
+    (f"Can you write our job again, as a REXX exec?\n{_JOB}", ScriptRequest("new", "REXX")),
+    (f"Make this a C program\n{_PASTED_EXEC}", ScriptRequest("new", "C")),
+    (f"Write this job in COBOL\n{_JOB}", ScriptRequest("new", None)),
+    (f"Write this in JCL with a procedure\n{_JOB}", ScriptRequest("change", "JCL")),
+    (f"Write this job in class C\n{_JOB}", ScriptRequest("change", "JCL")),
+    (f"כתוב את זה ב-REXX\n{_JOB}", ScriptRequest("new", "REXX")),
+    (f"כתוב את זה מחדש ב-REXX\n{_PASTED_EXEC}", ScriptRequest("change", "REXX")),
+    # A part of the code that is there is a change of it; a part of other code is new.
+    (f"Write a proc in this REXX exec that trims the name\n{_PASTED_EXEC}", ScriptRequest("change", "REXX")),
+    ("Write a loop in this program\nCOPYIT   CSECT\n         BR    14", ScriptRequest("change", "HLASM")),
+    (f"Write one more step for the exec below\n{_PASTED_EXEC}", ScriptRequest("change", "REXX")),
+    (f"Write a step in our job that runs this exec\n{_PASTED_EXEC}", ScriptRequest("new", "JCL")),
+    (f"כתוב ג'וב בסקריפט הזה\n{_PASTED_EXEC}", ScriptRequest("change", "REXX")),
     # The words name none, or name one that is not ordered.
     (f"Rewrite this program so that it calls JCL\n{_PASTED_EXEC}", ScriptRequest("change", "REXX")),
     ("Rewrite this program so that it calls REXX\nCOPYIT   CSECT\n         BR    14", ScriptRequest("change", "HLASM")),

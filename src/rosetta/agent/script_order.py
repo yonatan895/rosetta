@@ -71,7 +71,7 @@ _THING: Final = (
 _THEN: Final = (
     r"(?= ?[:,(]| ?$"
     r"| (?i:to) (?!(?:(?:run|start|stop|end|move|wait|finish|complete)\b(?! (?:an?|the|my|our) )|(?:be|use|have|work|support)\b))"
-    r"| (?i:that|which|who|for|with|without|in|under|from|into|using|on|and|or|plus|as|like|instead|where|called|named|please|pls)\b"
+    r"| (?i:that|which|who|for|with|without|in|under|from|into|using|on|and|or|plus|as|like|instead|out of|where|called|named|please|pls)\b"
     r"| [A-Z][A-Z0-9$#@]{1,7}(?= ?$| ?[:,(]| (?i:that|which|to|for|in|with|please|pls)\b)"
     r"| (?:const |unsigned |struct )?(?:int|void|char|long|short|double|unsigned)\b"
     r"|(?<=example) of |(?<=examples) of |(?<=skeleton) of |(?<=version) of )")
@@ -108,6 +108,24 @@ _HEADED_RE: Final = re.compile(
 _ALONE_RE: Final = re.compile(
     _LEAD + r"(?i:in )?(?P<thing>" + _LANG + r"|" + _CARDS + r")(?: (?i:and|plus) (?:" + _INNER + r"{0,2}(?i:cards?|statements?)|" + _LANG
     + r"))?(?: (?i:please|pls))?$")
+# ---- what is there already ---------------------------------------------------------------------
+
+# "this", "it", "the same thing", "our exec", "the job below" is no new thing. Named with a language behind it,
+# it is to be written again in that language; a new thing "in this exec" is a part of the code that is there.
+_CODE_THING: Final = r"(?:" + _LANG + r"(?: " + _KIND + r"\b)?|" + _KIND + r"\b)"
+_WRITE: Final = (
+    _LEAD + r"(?:" + _WANT + r"|(?:" + _YOU + r")?(?i:please |kindly )?(?:(?i:(?:give|get|send) (?:me|us) )|" + _VERB + r"))")
+_BESIDE: Final = (  # a word between the thing and the language: none that opens a clause
+    r"(?:[ ,]+(?!(?i:so|that|which|who|and|or|but|because|when|if|to|with|without|for|where|while|until|unless)\b)[^\s,:]+)")
+_REMADE_RE: Final = re.compile(
+    _WRITE + r"(?P<source>(?i:this|that|these|it|the same|my|our|the)\b" + _BESIDE + r"{0,8}?)[ ,]+(?i:(?:in|as|to|into) (?:an? )?|an? )"
+    + _INNER + r"{0,3}?" + BEFORE + LANGUAGE + AFTER + r"(?: " + _KIND + r"\b)?"
+    r"(?= ?[:,(]| ?$| (?i:that|which|so|and|but|with|without|for|to|if|when|using|from|instead|again|this|please|pls)\b)")  # not "in the JCL library"
+_PART_RE: Final = re.compile(
+    _WRITE + r"(?P<part>(?:(?i:an?|one|two|three|some|another|the) )?(?:" + _INNER + r"{1,6}?(?i:in|into|inside|within|to)"
+    r"|" + _INNER + r"{0,3}?(?i:comments?|comment block|header|check|handler|label|loop|branch) for)"
+    r"|(?i:another|one more|an? (?:additional|further|extra)) " + _INNER + r"{1,4}?(?i:for)) "
+    r"(?:(?i:this|that|these|my|our|the) " + _INNER + r"{0,3}?(?P<whole>" + _CODE_THING + r")|(?i:this|it)(?= ?$| ?[,:]| (?i:that|which|to|after|before)\b))")
 # An imperative with its object: at the start of a sentence, or after the colon of a headline.
 _COMMAND_RE: Final = re.compile(
     r"(?:^|[:;] )(?i:(?!(?:" + _GRAMMAR + r")\b)" + _BARE + r" (?:an?|the|all|only|each|every|one|two|three|it|its|this|these)\b"
@@ -158,6 +176,7 @@ _LOOKS_UP_RE: Final = re.compile(
     r"(?i)\b(?:syntax|meaning|differences?|maximum|limits?|size of|documented|documentation|manual|explain|explained|whether|necessary|wrong)\b|\bor (?:not|is|can)\b")
 _FAILS_RE: Final = re.compile(
     r"(?i)\b(?:fails|failed|failing|hangs|abended|abends|crashes|crashed|loops|stopped|ended|got|gave|worked|(?:does ?n[o'’]t|not) work(?:ing)?)\b")
+_MORE_CODE_RE: Final = re.compile(r"(?im)^\s*#include\s*[<\"]|^\S*[ \t]+csect\b")
 _CODE_LINE_RE: Final = re.compile(r"(?m)^(?://|/\*).*$")
 _FENCED_RE: Final = re.compile(r"(?ms)^`{3}.*?(?:^`{3}|\Z)")
 _BLANKS_RE: Final = re.compile(r"[ \t]+")
@@ -178,12 +197,16 @@ _HE_LEAD: Final = r"\s*(?:(?:היי|שלום|אנא|בבקשה|נא)[ ,]+){0,2}"
 HE_IMPERATIVES: Final = (
     r"(?:כתוב(?!\s+(?:ש(?!גר)|ב(?!בקשה)|כי\s))|כתבי|כתבו|צור|צרי|צרו|הכן|הכיני|הכינו|בנה|המר|המירי|המירו|תרגם|תרגמי|תרגמו|שכתב|שכתבי)"
 )
-_HE_ASKED_RE: Final = re.compile(
+_HE_WRITE: Final = (
     _HE_LEAD + r"(?:(?:(?:אני|אנחנו|אנו) )?(?:גם )?(?:צריכ?(?:ך|ה|ים|ות)|רוצ(?:ה|ים|ות)|מחפש(?:ת|ים|ות)?)|דרוש(?:ה|ים|ות)?|נדרש(?:ת|ים|ות)?"
     r"|אשמח לקבל|אפשר(?: לקבל)?"
     r"|(?:(?:תוכלי?|אפשר|אתה יכול|את יכולה) ל(?!הריץ|הבין|הסביר|בדוק|ראות|מצוא|הפעיל|בטל|הגיש)[א-ת]{2,6}"
     r"|ת(?!וכנית|כנית|בנית|סביר|גיד|ראה|בדוק|מצא|שווה|ספר|פרט|ריץ|פעיל|בטל)[א-ת]{2,5}"
-    r"|" + HE_IMPERATIVES + r"|תן|תני|תנו|שלחי?)(?: לי| לנו)?) " + _HE_THING + _HE_THEN)
+    r"|" + HE_IMPERATIVES + r"|תן|תני|תנו|שלחי?)(?: לי| לנו)?) ")
+_HE_ASKED_RE: Final = re.compile(_HE_WRITE + _HE_THING + _HE_THEN)
+_HE_OURS: Final = r" (?:הזה|הזאת|הזו|שלי|שלנו|שלמטה|שלמעלה)(?!\w)"
+_HE_REMADE_RE: Final = re.compile(
+    _HE_WRITE + r"(?P<source>את(?: [^\s,:]+){1,6}?)[ ,]+[בכל][-־ ]?(?:(?:שפת|" + _HE_KIND + r") ){0,2}(?=" + LANGUAGE + AFTER + r"(?!" + _HE_OURS + r"))")
 _HE_HEADED_RE: Final = re.compile(_HE_LEAD + _HE_THING + r"(?= ?[:,]| בבקשה| ש[א-ת]{2,}| ל[א-ת]{3,})")
 _POLITE_RE: Final = re.compile(_LEAD + r"(?:" + _YOU + r"|(?i:would you mind) )")
 _GREETS_RE: Final = re.compile(r"(?i)(?:hi|hello|hey|good (?:morning|evening)|dear|thanks|היי|שלום)(?: \w{1,20}){0,2}[ ,.!]*")
@@ -199,8 +222,16 @@ class Ordered(NamedTuple):
     how: Literal["asked", "head", "alone"]
 
 
+class Existing(NamedTuple):
+    """Code that is there: the words that name it, and the language it is to be written in or, for a part of it,
+    the words of that part."""
+
+    words: str
+    other: str
+
+
 def holds_code(message: str) -> bool:
-    return _CODE_LINE_RE.search(message) is not None or _FENCED_RE.search(message) is not None
+    return any(form.search(message) is not None for form in (_CODE_LINE_RE, _FENCED_RE, _MORE_CODE_RE))
 
 
 def _prose(message: str) -> str:
@@ -234,6 +265,30 @@ def ordered_thing(message: str, hebrew: bool = False) -> Ordered | None:
     hebrew = hebrew and has_hebrew(message)
     return next((order for number, sentence in enumerate(_sentences(message, hebrew))
                  if (order := _ordered(sentence, number == 0, hebrew)) is not None), None)
+
+
+def _remade(sentence: str, hebrew: bool) -> Existing | None:
+    sentence = sentence.rstrip(".!?; ")
+    match = _REMADE_RE.match(sentence) or (_HE_REMADE_RE.match(sentence) if hebrew else None)
+    if match is None or not match.lastgroup:
+        return None
+    letter = match.lastgroup == "C" and _LETTER_AFTER_RE.search(sentence[max(0, match.start("C") - 24):match.start("C")])
+    return None if letter else Existing(match.group("source"), match.lastgroup)
+
+
+def remade(message: str, hebrew: bool = False) -> Existing | None:
+    """The code that is to be written again and the language for it: "write this in REXX", "our exec as a C program"."""
+    hebrew = hebrew and has_hebrew(message)
+    return next((found for sentence in _sentences(message, hebrew) if (found := _remade(sentence, hebrew)) is not None), None)
+
+
+def part_of_code(message: str) -> Existing | None:
+    """The code that is to get a new part, and that part: "another step in this exec". Hebrew needs no rule of its
+    own: "ג'וב בסקריפט הזה" is read as one thing."""
+    for sentence in (each.rstrip(".!?; ") for each in _sentences(message, False)):
+        if match := _PART_RE.match(sentence):
+            return Existing(match.group("whole") or "", match.group("part"))
+    return None
 
 
 def _asks(sentence: str, ordered: bool, hebrew: bool) -> bool:
@@ -270,18 +325,23 @@ def orders_a_script(message: str, hebrew: bool = False) -> bool:
     """Whether the message orders a script; False in doubt. 'hebrew': Hebrew words are read too."""
     hebrew = hebrew and has_hebrew(message)
     order: Ordered | None = None
+    again: Existing | None = None
     commanded = changes = False
     sentences = _sentences(message, hebrew)
     for number, sentence in enumerate(sentences):
         here = _ordered(sentence, number == 0, hebrew)
-        if _asks(sentence, here is not None, hebrew):
+        written = _remade(sentence, hebrew)
+        if _asks(sentence, here is not None or written is not None, hebrew):
             return False
-        order = order or here
+        order, again = order or here, again or written
         commanded = commanded or _COMMAND_RE.search(sentence) is not None
         changes = changes or _CHANGE_RE.match(sentence) is not None
     text = "\n".join(sentences)
     if not hebrew:
         text = HEBREW_WORD_RE.sub(" ", text)  # without the key no Hebrew word counts
+    if again is not None and again.other != "OTHER" and holds_code(message) and not (
+            find_message_ids(text) or find_system_codes(text)):
+        return True  # the code below says what it must do
     marks = sum(mark.search(text) is not None for mark in _MARKS) + commanded
     if order is None:
         # "Extend this exec so that it also ...", with the exec below.

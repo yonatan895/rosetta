@@ -1080,7 +1080,8 @@ the same day) needs none of these verbs. A message is one when three things hold
    orders.
 
 Beside a message identifier or a completion code three kinds of marks are needed: a few words are a report. With code in the message,
-an imperative about it with two kinds of marks is a request too ("Extend this exec so that it ends with 4 if there is no input"). The rule reads
+an imperative about it with two kinds of marks is a request too ("Extend this exec so that it ends with 4 if there is no input"), and so
+is a want or an imperative for that code in one of the four languages ("I need this in REXX"). The rule reads
 words, not meaning. It misses an order that never names the thing ("same idea, but run REPORT when UPDATE ends with 4")
 and takes a want about something that exists ("we need a job that runs every night to be moved") for an order. In other doubt
 the message is a lookup, which keeps the ordinary prompt and its decline rule; "Write a REXX that ..." is always recognised. The
@@ -1642,8 +1643,10 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
   is JCL; the word "job" elsewhere is not. For two languages without a target, and for one without a folder (COBOL, PL/I, CLIST),
   there is no approved script and no example, and of the guidance only what names no language.
 - *Code in the message* never replaces the language that the words order: "Write a REXX exec that submits this JCL" with a job
-  below it asks for a new REXX exec. The language of the code counts only when the order names none, and then for a change of that
-  code. An order in the language of the code itself is a change too.
+  below it asks for a new REXX exec. So does "Write this in REXX", "our job as a REXX exec" or "make this a REXX exec": what is
+  there, wanted in another language, is a new script. The language of the code counts only when the order names none, and then for
+  a change of that code. An order in the language of the code itself is a change too, and so is one for a part of that code
+  ("another step in this exec", "a proc in this REXX exec"). A part of other code ("a step in our job that runs this exec") is new.
 
 - *The search.* An identifier in the message is a word of it and filters nothing
   ([retrieval](retrieval.md#script-requests)). A message that names an identifier still makes no selection call, and its
@@ -1665,16 +1668,17 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
   document has more than 12,000 characters (`SHELF_MAX_CHARS`; 145 lines of 80 columns with its title), when it is not shown to be the
   text of its file, or when the excerpts or the prompt have no room for it. Then one warning says so:
   `approved script not placed (<reason>); passage <id>`, with the reason `too long`,
-  `not proven equal to its file: remove blank lines and blanks at line ends, and add it again`, `no room among the excerpts` or
-  `no room in the prompt`.
+  `its text in the index does not equal the file; possible causes: blank lines, blanks at line ends, a table or long text above the script, heading marks or repeated headings, no closed code block`
+  (proposed 2026-12-24), `no room among the excerpts` or `no room in the prompt`.
 - *Shown to be the text of its file.* Every passage has the SHA-256 of the file it was read from (`sha256`). The program puts back what
   the index is known to take away and compares the digest of the result with it. It tries only this: the `#` marks of the title and the
-  headings, line ends as LF or CRLF, a last line end or none, a byte order mark or none, and lines that the index broke after
-  a semicolon. If one of these gives the digest, every line of the script stands as it was approved. If none does, the script is
+  headings, line ends as LF or CRLF, a last line end or none, a byte order mark or none, lines that the index broke after
+  a semicolon, and blank lines that the index added in the code block. That is at most 32 digests. If one of these gives the digest, every line of the script stands as it was approved, and the model
+  gets that text, heading marks included, with LF line ends. If none does, the script is
   not placed, in all four languages: nothing is guessed. Ingest is unchanged, so this also holds for documents that were added earlier.
 - *Blank lines.* The index loses most blank lines in a script, the blanks before the line after them, and the blanks at the end of
   some lines. Such a script has another digest and is not placed. The digest cannot say which line
-  differs, so the reason names the usual causes. A document that is not Markdown with the script in a fenced block is never placed.
+  differs, so the reason names the known causes as possibilities. A document that is not Markdown with the script in a fenced block is never placed.
 - *What the model is told* (`answer.SCRIPT_PLACE_TEXTS`, both proposed 2026-12-24). Above the frame of each placed excerpt stands a
   block `label`: `Excerpt <n> is the site's own guidance:`, `Excerpt <n> is an approved script of the site:` or
   `Excerpt <n> is an example from a manual:`. The tail begins with one line for the kinds that the prompt holds, with all three:
