@@ -261,7 +261,10 @@ documentation.
     bearer caller keeps its 3 unless the site sets `max_concurrent_per_user`. A freed slot goes to the caller
     with fewer calls running, so a larger total does not let the agent keep Open WebUI's searches
     out of the slots. The rate can: the agent's 60 a minute is the whole default total, so
-    a site that raises the one raises `rate_per_minute_total` too.)*
+    a site that raises the one raises `rate_per_minute_total` too.)* *(Proposed 2026-12-23, pending
+    the maintainer: The agent marks the searches of an investigation. Marked searches take at most one place
+    less than the total of calls in flight, so that investigations alone never fill it. The mark can only
+    lower what a call may take, so it needs no proof.)*
 
 ## Shared credentials (amends ADR-0011's table)
 

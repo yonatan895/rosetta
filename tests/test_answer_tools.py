@@ -1277,7 +1277,9 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "follow",       # decides the names; its reads come back through the one read above
         "lanes[source.lane]",   # the read or the search, by the source's lane
         "lease.to_its_end",     # a read in a worker thread that holds a slot
-        "read", "search",
+        "read",         # in `read_once`, which an investigation reads through too...
+        "read_once",    # ...and this stage's one read
+        "search",
         "slot.acquire",  # a read's turn at its source's limit of reads in flight
         "tool_lines.choose"]  # the step's prompt, counted
     assert "deps.retrieve" not in path.read_text(encoding="utf-8")

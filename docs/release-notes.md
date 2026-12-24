@@ -3821,6 +3821,23 @@ Nothing is removed from the extension surface.
 - `INGEST_SWAP_INDEX_WAIT_S` now takes up to 172800 seconds. It must stay below the deadline of the ingest Job, 86400 seconds
   unless `ingest.job_deadline_s` of `limits.yaml` says more.
 
+## 2026-12-24 An investigation of one problem, with its reads and causes shown
+
+Tool research answers one question from a few reads. It does not keep several possible causes side by side or say what would rule one out.
+
+- **Off by default.** `INVESTIGATION_READS` (measured, default 0). At 0 nothing changes. It needs a z/OS, Splunk or GitLab tool of tool research.
+- Above 0, a message at the answer level High that starts with the word investigate starts a round. The answer shows a log while it works: the
+  possible causes, each read, and the lines noted for or against a cause. Then comes a report: the cause with "Best supported by the checks",
+  "Likely" or "Not found", each statement with the line it stands on, the other causes, and what was not checked.
+- `more`, with your own words if you like, goes on from there. Any other message is an ordinary question.
+- Code copies every line and decides the word, from lines read in that round. It cannot tell a wrong cause whose lines fit, so read them before a change.
+- If a round comes to no report, the ordinary answer follows from the same reads.
+- No permission widens: every read is checked, limited and logged as before.
+- To try it: set 10 and a longer `TOOL_RESEARCH_DEADLINE_S`, deploy, and ask about a past problem whose cause is known
+  ([deploy](deploy.md#investigation)). To go back, take the key out and deploy.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-24 The model picker holds Low, Medium and High
 
 - Open WebUI lists three Rosetta models and no other, whatever is switched on: "Rosetta – Low" (the former "Rosetta – quick"),

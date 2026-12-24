@@ -568,7 +568,7 @@ class ZosObservation(SourceResult):
             )
         return (
             f"z/OS read of {self.target} not used{self._when}, outcome: {outcome} ({self.code}): "
-            f"{self._failure}."
+            f"{self.failure}."
         )
 
     def notice(self, omitted_chars: int = 0) -> str:

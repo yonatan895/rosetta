@@ -393,6 +393,29 @@ def source_line(read: SourceResult, number: int) -> str | None:
     return line if read.own_line(number, line, start) else None
 
 
+# What the bridge and the gateways write for a secret. A private key of many lines is one of these.
+REDACTED: Final = "[REDACTED]"
+
+
+def source_place(read: SourceResult, number: int) -> tuple[int, bool]:
+    """Line `number` of a read's text counted among the lines its source gave, and whether something may
+    be missing before it. A bridge or gateway states how many bytes it left out, never how many lines,
+    so after a gap, in a text of which only the end was read and after a redaction the count is not the
+    line's number at the source."""
+    if number in read.records:
+        return number - read.records.start + 1, read.outcome != "complete"
+    count, start, missing = 0, 0, False
+    for at, line in enumerate(split_lines(read.body), 1):
+        own = read.own_line(at, line, start)
+        count += own
+        missing |= not own
+        if at == number:
+            break
+        missing |= REDACTED in line
+        start += len(line) + 1
+    return max(1, count), missing
+
+
 def fair_shares(needs: Sequence[int], total: int, floors: Sequence[int] | None = None) -> list[int]:
     """`total` divided over `needs`: every one gets the same share, one that needs less gives the
     rest to the others, and none gets less than its floor (0 when not given) or more than its need."""

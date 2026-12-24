@@ -816,7 +816,7 @@ class SplunkObservation(SourceResult):
             )
         return (
             f"Splunk search {self.target}: the search gave no answer{when}, outcome: {outcome} "
-            f"({self.code}): {self._failure}."
+            f"({self.code}): {self.failure}."
         )
 
     def fields(self, omitted_chars: int = 0) -> dict[str, Any]:

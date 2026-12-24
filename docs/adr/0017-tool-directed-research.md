@@ -189,6 +189,7 @@
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
+  - **An investigation** (`INVESTIGATION_READS`, 2026-12-24, S46 to S50): rounds of reads with the possible causes shown and a report written by code ([amendment](#proposed-amendment-2026-12-24-an-investigation)).
   - **A member read with the members it uses** (`TOOL_RESEARCH_FOLLOW_ENABLED`, 2026-12-23, S31 to S38): one z/OS call of a question may read up to 12 members ([amendment](#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
   - **D8 qualification thresholds** (proposed from rung 1, pending site calibration and maintainer approval) and **ADR-0020** batch-pod scope pointer.
 
@@ -2730,6 +2731,57 @@ notes live as long as one turn's loop.
 Following references by code, more reads in a turn, and any default change. A
 model that is to run with the key on needs its own qualification run (D8).
 
+## Proposed amendment (2026-12-24): an investigation
+
+- **Status:** PROPOSED, pending the maintainer, its texts with it (`agent/investigation_texts.py`). Built
+  behind `INVESTIGATION_READS` (default 0). At 0 every prompt, request, answer and record is as before.
+- **Why:** tool research reads for one answer and forgets what it thought. A problem with several possible
+  causes needs them held side by side, reads chosen to tell them apart, and an end that says what the
+  reads show and what they do not.
+
+### Sentences this amendment changes
+
+- **D1, D2, new:** "While `INVESTIGATION_READS` is above 0, a tool-research turn whose message starts with the word
+  investigate is a round of an investigation: a second stage of this repository's own code beside the loop of
+  D1, in one module, of fixed shape: steps of one planning call and up to three reads, one read at a time, then
+  checks in code and a report written by code. D1 to D5 and D7 hold for every read. In place of D2's numbers one
+  round has at most 30 source reads, 20 of them z/OS reads, and 20 model calls; the key can only lower the 30.
+  Splunk, GitLab and the manuals keep the limits of their own keys. A round starts only on a person's message."
+- **D6, "No hidden text", add:** "In an investigation the ledger is written as the reads happen, as answer text,
+  with the possible causes and the model's short remarks. This is model text derived from sources, shown before
+  it is checked; the block is named a log and the checked report stands apart. Progress frames still carry no
+  names."
+- **"Why this is not an orchestration framework":** "'One module and one loop' reads: one module and one loop
+  for each of the two stages. 'No memory across requests' stands: the agent keeps nothing. The log in the user's
+  chat is input like any other message; it gives no right, and what it says about a source is never evidence."
+
+### Decisions
+
+- **S46. The log is the state.** The answer opens with a folded log: the question, the causes, each read, each
+  note by read and line. `more` under it starts the next round from it. Prompts of ordinary questions get the
+  list of reads and the report, never the log's causes and remarks.
+- **S47. Only a line read in this round is evidence.** The model names a read and a line; code copies the line.
+  A line from an earlier round is a pointer to read again. A manuals search has a number in the log, is not
+  counted as a read, and no note can stand on it: a manual says how z/OS works and not what happened. A line is
+  named by its number at the source or, where something before it may be missing, as counted in the part read.
+- **S48. Code decides the verdict's word.** "Best supported by the checks" needs a line under every statement, no
+  line against the cause, a whole read that could have ruled it out, no other cause that fits, and a start that is not after
+  the failure. Else the word is "Likely", with what is missing, or "Not found". Code cannot tell a wrong cause
+  whose evidence is in good form, so the report is `unverified_draft` like every live answer.
+- **S49. The ends.** The reads, the time, the model calls or the window are used; z/OS refused the logon; z/OS
+  refused two names in libraries not read before; a source was busy or silent twice in a row; no source is left;
+  two steps brought no note; two replies in a row could not be used. The log or the report says which.
+- **S50. The answer is never lost.** The answer reserve of D2 stays. The verdict's call may use a quarter of it. A round
+  without a note, without a usable verdict, or ended by an error of its own closes its log, and the turn is
+  answered as tool research answers, from the reads made so far; also without a manual excerpt, whatever
+  `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` and `ANSWER_OBSERVATION_EVIDENCE_ENABLED` say.
+
+### Not part of this amendment
+
+A plan the person confirms first, one investigation at a time for each pod, orders in the user's words that code
+obeys, the reading again of earlier notes by code, and any default change. A model that is to run with the key
+on needs its own qualification run (D8).
+
 ## Proposed amendment (2026-12-24): live tools at every answer level, without an entry
 
 - **Status:** PROPOSED. The maintainer directed on 2026-12-24 that the model picker holds low, medium and high only, the same
@@ -2755,7 +2807,8 @@ model that is to run with the key on needs its own qualification run (D8).
 - **S52.** Missing proofs give no live source, an ordinary answer and no sentence about it. The agent's log says why.
 - **S53.** Code decides from the question's words whether the turn makes a planning call; no model is asked. The words never permit
   anything. A question that names a thing of the site or a time always plans; one that asks what documentation says never does;
-  any other plans above low, or in a chat that has read a live source.
+  any other plans above low, or in a chat that has read a live source. A message that starts a round of an
+  investigation (S46) always plans at high; at low and medium the word starts nothing.
 - **S54.** A level may lower the planning steps of a question and never raise them. The ceilings on reads are the site's, the
   same at every level.
 - **S55.** One stage a turn: the tool stage, or research mode's at high ([ADR-0013](0013-research-mode.md) D5 as proposed

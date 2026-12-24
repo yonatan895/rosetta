@@ -511,6 +511,8 @@ class ToolLedger:
     followed: Followed | None = None
     # With the notes key on: how many notes of the planner were kept and dropped (never a note).
     notes: tuple[int, int] | None = None
+    # Of an investigation (agent/investigate.py): its round and the verdict's word, or why there is none.
+    investigation: tuple[int, str] | None = None
 
     def in_answer(self, supplied: Collection[str]) -> list[int]:
         """For each search in order, how many of the hits it added are among `supplied`."""
@@ -571,6 +573,8 @@ class ToolLedger:
             "source_calls": len(self.observations),
             "searches": len(self.searches),
             **({"refused_reads": len(self.refused)} if self.refused else {}),
+            **({"investigation_round": self.investigation[0], "investigation": self.investigation[1]}
+               if self.investigation is not None else {}),
         }
 
     def span_attributes(self) -> dict[str, str | int]:
@@ -580,6 +584,8 @@ class ToolLedger:
             "rag.tool_research_searches": len(self.searches),
             "rag.tool_research_stop_reason": self.stop_reason,
             **({"rag.tool_research_refused": len(self.refused)} if self.refused else {}),
+            **({"rag.investigation_round": self.investigation[0], "rag.investigation": self.investigation[1]}
+               if self.investigation is not None else {}),
             **({"rag.tool_research_first_read": self.first_read} if self.first_read else {}),
             **({"rag.tool_research_notes": self.notes[0],
                 "rag.tool_research_notes_dropped": self.notes[1]} if self.notes is not None else {}),
@@ -1094,6 +1100,41 @@ async def _together[T](reads: Sequence[Awaitable[T]]) -> list[T]:
     return [task.result() for task in tasks]
 
 
+async def read_once(
+    read: Callable[[str, str, int, float], Awaitable[Observation]], one: _Read, step: int, settings: Settings,
+    deadline_left: Callable[[], float | None], in_flight: InFlight | None = None, slot_ms: int | None = None,
+    on_end: Callable[[], None] | None = None,
+) -> Observation:
+    """One validated read of a source, awaited no longer than its timeout and the answer reserve allow
+    (`read_bound`), recorded, and stated as cut short when that time ends it. Both stages of this
+    package read through it: tool research below and an investigation (`investigate`)."""
+    lane = SOURCES[one.source]
+    bound = read_bound(settings, deadline_left, one.source)
+    # A read that keeps its slot until it has ended is given its source's whole timeout:
+    # the step still waits `bound` and no longer, and the slot comes back when the source
+    # answered, not when a shortened request gave up on a source still at work.
+    own = bound if _LEASE.get() is None else lane.timeout_s(settings)
+    observation: Observation
+    with tool_call(one.tool, step=step) as recorded:
+        recorded.set(slot_ms=slot_ms)
+        if in_flight is not None and in_flight.would_skip(one.source):
+            recorded.set(would_skip=True)
+        try:
+            async with asyncio.timeout(bound):
+                observation = await read(one.tool, one.target, step, own)
+        except TimeoutError:
+            if lane.cut_short is None:
+                raise
+            observation = lane.cut_short(one.tool, one.target)
+        if on_end is not None:
+            on_end()
+        observation = lane.numbered(observation, one.number)
+        recorded.observed(observation)
+        if in_flight is not None:
+            in_flight.ended(one.source, observation.code)
+    return observation
+
+
 async def run_tool_research(
     *,
     searched: Sequence[str],
@@ -1357,33 +1398,10 @@ async def run_tool_research(
         return done
 
     async def _read_one(one: _Read, step: int, solo: bool, slot_ms: int | None) -> Observation:
-        lane = SOURCES[one.source]
-        bound = read_bound(settings, deadline_left, one.source)
-        # A read that keeps its slot until it has ended is given its source's whole timeout:
-        # the step still waits `bound` and no longer, and the slot comes back when the source
-        # answered, not when a shortened request gave up on a source still at work.
-        own = bound if _LEASE.get() is None else lane.timeout_s(settings)
         if solo:
             notes.started("read")
-        observation: Observation
-        with tool_call(one.tool, step=step) as recorded:
-            recorded.set(slot_ms=slot_ms)
-            if in_flight is not None and in_flight.would_skip(one.source):
-                recorded.set(would_skip=True)
-            try:
-                async with asyncio.timeout(bound):
-                    observation = await read(one.tool, one.target, step, own)
-            except TimeoutError:
-                if lane.cut_short is None:
-                    raise
-                observation = lane.cut_short(one.tool, one.target)
-            if solo:
-                notes.ended()
-            observation = lane.numbered(observation, one.number)
-            recorded.observed(observation)
-            if in_flight is not None:
-                in_flight.ended(one.source, observation.code)
-        return observation
+        return await read_once(read, one, step, settings, deadline_left, in_flight, slot_ms,
+                               on_end=notes.ended if solo else None)
 
     async def _follow(root: _Read, step: int) -> Followed:
         """The one read of a step that asks for the members too. Each member is one ordinary read

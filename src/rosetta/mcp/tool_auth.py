@@ -523,6 +523,21 @@ def time_left_from_scope(scope: MutableMapping[str, Any]) -> float | None:
     return left if isinstance(left, float) else None
 
 
+# The agent's mark on a search of an investigation (ADR-0015 D10, proposed amendment of 2026-12-23). It
+# can only lower what the call may take, so it needs no proof: any value counts.
+INVESTIGATION_HEADER: Final = b"x-rag-investigation"
+INVESTIGATION_SCOPE_KEY: Final = "tool_auth.investigation"
+
+
+def investigation_from_scope(scope: MutableMapping[str, Any]) -> bool:
+    """Whether `AgentCallerMiddleware` read the mark on this request; never for another caller."""
+    return scope.get(INVESTIGATION_SCOPE_KEY) is True
+
+
+# What only the agent says about a call: read here and forwarded to no app as a header.
+_AGENT_HEADERS: Final = frozenset({AUDIT_TAG_HEADER, TIME_LEFT_HEADER, INVESTIGATION_HEADER})
+
+
 class AgentCallerMiddleware:
     """The agent as a second caller service of a gateway (ADR-0017 D4): its own bearer secret,
     checked before the gateway's caller mode, which it never replaces. A request whose single
@@ -530,8 +545,9 @@ class AgentCallerMiddleware:
     `agent_app` (that caller's own tools). An audit tag (`X-Rag-Audit-Tag`, 64 lower-case hex)
     it carries must be exactly one well-formed value, else the request is refused here; the app
     reads it from the scope to attribute the call and refuses a tool call without one. The time
-    the agent still waits (`X-Rag-Time-Left-Ms`) goes to the scope too. Any other request goes to
-    `other_app` (the caller-mode middleware) with both headers removed, so a user token is
+    the agent still waits (`X-Rag-Time-Left-Ms`) and its mark on a search of an investigation
+    (`X-Rag-Investigation`) go to the scope too. Any other request goes to
+    `other_app` (the caller-mode middleware) with these headers removed, so a user token is
     never taken as the agent and the agent's secret is never offered to the caller mode as a
     user token. `X-OpenWebUI-*` headers are stripped on the agent path too."""
 
@@ -574,7 +590,7 @@ class AgentCallerMiddleware:
         if token is None or not hmac.compare_digest(token.encode("utf-8"), self._secret):
             if kind != "lifespan":
                 scope = {**scope, "headers": [(n, v) for n, v in headers
-                                              if n.lower() not in (AUDIT_TAG_HEADER, TIME_LEFT_HEADER)]}
+                                              if n.lower() not in _AGENT_HEADERS]}
             await self.other_app(scope, receive, send)
             return
         tags = [value for name, value in headers if name.lower() == AUDIT_TAG_HEADER]
@@ -586,13 +602,14 @@ class AgentCallerMiddleware:
         forwarded = [
             (n, v) for n, v in headers
             if not n.lower().startswith(_OPENWEBUI_PREFIX)
-            and n.lower() not in (AUDIT_TAG_HEADER, TIME_LEFT_HEADER)
+            and n.lower() not in _AGENT_HEADERS
         ]
         left = [value for name, value in headers if name.lower() == TIME_LEFT_HEADER]
         stated = len(left) == 1 and _TIME_LEFT_RE.fullmatch(left[0]) is not None
         await self.agent_app(
             {**scope, "headers": forwarded, _SCOPE_KEY: self.principal,
              AUDIT_TAG_SCOPE_KEY: tags[0].decode("ascii") if tags else None,
-             TIME_LEFT_SCOPE_KEY: int(left[0]) / 1000 if stated else None},
+             TIME_LEFT_SCOPE_KEY: int(left[0]) / 1000 if stated else None,
+             INVESTIGATION_SCOPE_KEY: any(name.lower() == INVESTIGATION_HEADER for name, _ in headers)},
             receive, send,
         )
