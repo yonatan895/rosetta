@@ -1420,7 +1420,7 @@ def test_a_question_whose_connection_was_lost_is_asked_once_more(monkeypatch, lo
     ([_step("job"), format_openai_done()], "x", 1),
     ([], "Please assemble this on SYST", 1),
     ([], "the log of that job", 1),
-    ([], "delete j1aa0001", 1),
+    ([], "delete **j1aa0001**", 1),
     (httpx.ReadTimeout(UPSTREAM_TEXT), "disassemble PAY01 of PAY.LOAD on SYST", 1),
     (httpx.ConnectError(UPSTREAM_TEXT), "disassemble PAY01 of PAY.LOAD on SYST", 2),
     ([], QUESTION, 2),

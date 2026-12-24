@@ -334,6 +334,14 @@ def describe(values: Mapping[str, str]) -> list[str]:
                 f"ON for groups {', '.join(jobs['groups'])}, who see each other's jobs; written under {jobs['prefix']}, job names "
                 f"{jobs['job_prefix']}*, results from {'the spool' if jobs['results'] == 'spool' else 'data sets'}, "
                 f"at most {jobs['max_kept']} kept" if jobs["enabled"] else "off (enabled: false)"))
+    # The file cannot show whether systems share disks, and on separate ones the same prefix is right.
+    under: dict[str, list[str]] = {}
+    for entry in connectors(values):
+        if (entry.get("jobs") or {}).get("enabled"):
+            under.setdefault(entry["jobs"]["prefix"], []).append(entry["jobs"]["system"])
+    lines += [f"  NOTE: jobs of {', '.join(names)} are all written under {prefix}. If two of these systems share disks or a catalog, each "
+              "lists, counts and deletes the jobs of the other: give each a prefix of its own"
+              for prefix, names in under.items() if len(names) > 1]
     return lines
 
 

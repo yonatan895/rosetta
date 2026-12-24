@@ -18,6 +18,7 @@ import threading
 import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -650,7 +651,8 @@ def test_a_refused_logon_stops_every_system_of_the_user_and_outlives_the_process
 
 def test_own_data_sets_older_than_a_day_go_and_nothing_else(zos, user):
     # The clock says 09:04. An id holds its two minutes: 7J ends at 09:04, 7L at 09:08.
-    kept = ["D26356.J7LAAAAA.SRC", "D26356.OTHER.SRC", "NOTES.TEXT"]
+    # What is left of a job whose deletion was not finished is in no list of jobs and takes no place.
+    kept = ["D26356.J7LAAAAA.SRC", "D26356.J7LABBBB.LIST", "D26356.OTHER.SRC", "NOTES.TEXT"]
     # Of an old job a part can be gone already, so nothing is told from the rest.
     zos.data[f"{PREFIX}.D26356.J7IAAAAA.SRC"] = ("WORK01", ["x"])
     assert service(zos, user).result("J7IAAAAA", within_s=5).reason is Reason.UNKNOWN_ID
@@ -791,6 +793,21 @@ def test_a_connector_runs_jobs_on_a_route_of_its_own_and_only_with_a_jobs_block(
     # A refused logon of a job stops the reads of the same user, and the other way round.
     assert client.get("/readyz").status_code == 503
     assert "sends no logon" in ask("assemble", source=SOURCE).json()["text"] and zos.logons == 5
+
+
+def test_a_call_that_gets_no_session_says_that_all_are_in_use(zos, tmp_path):
+    zos.run = never_ends
+    _, ask = connector(zos, tmp_path)  # one session, and a call waits 2 s for it
+    first = threading.Thread(target=ask, args=("assemble",), kwargs={"source": SOURCE, "within_s": 4})
+    first.start()
+    while not zos.jobs:
+        time.sleep(0.01)
+    calls = [("assemble", {"source": SOURCE}), ("result", {"id": "J00A0000"}), ("part", {"id": "J00A0001", "part": "log"}), ("jobs", {}),
+             ("delete", {"id": "J00A0002"})]
+    texts = [reply.json()["text"] for reply in at_once(*[partial(ask, action, **more) for action, more in calls])]
+    first.join()
+    assert texts == ["All sessions that this service may have with SYSA are in use, so nothing was sent. Try again in a moment."] * 5
+    assert (len(zos.jobs), zos.logons) == (1, 1)
 
 
 def test_the_operator_prints_the_jcl_and_runs_the_self_test_through_the_running_service(zos, tmp_path, monkeypatch, capsys):

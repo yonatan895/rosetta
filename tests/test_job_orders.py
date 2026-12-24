@@ -46,8 +46,9 @@ def asked(message, *before, systems=("SYST",)):
 
 @pytest.mark.parametrize("message, before, request_", [
     (f"Please assemble this on syst:\n{TICKS}\n{CODE}\n{TICKS}", (), {"action": "assemble", "source": CODE}),
-    (f"assemble this on SYST\n{CODE}", (), {"action": "assemble", "source": CODE}),
-    (f"{CODE}\ncan you assemble it on SYST?", (), {"action": "assemble", "source": CODE}),
+    (f"{chr(0x200F)}assemble it on SYST\n~~~~hlasm\n{TICKS}\n~~~\n~~~~", (), {"action": "assemble", "source": f"{TICKS}\n~~~"}),
+    ("assemble that on SYST", [("assistant", f"So:\n\n2. {TICKS}hlasm\n   B  CSECT\n\n         END\n   {TICKS}\n\nDone.")],
+     {"action": "assemble", "source": "B  CSECT\n\n      END"}),
     ("assemble that with macro libraries PAY.MAC and SYS1.MACLIB on SYST", [("assistant", PROGRAM)],
      {"action": "assemble", "source": CODE, "macro_libraries": ["PAY.MAC", "SYS1.MACLIB"]}),
     ("assemble block 2 on SYST.", [("assistant", f"{PROGRAM}\n- or\n  {TICKS}\n  B  CSECT\n     END\n  {TICKS}")],
@@ -73,7 +74,26 @@ def test_an_order_is_read_with_its_source_byte_for_byte(message, before, request
     ("assemble that on SYST", (), ["SYST"], "holds no code block"),
     ("assemble that on SYST", [("assistant", PROGRAM + PROGRAM)], ["SYST"], "The last answer holds 2 code blocks"),
     ("assemble that on SYST", [("assistant", PROGRAM), ("user", "x"), ("assistant", "No code.")], ["SYST"], "holds no code block"),
-    ("assemble that on SYST", [("assistant", PROGRAM.rpartition(TICKS)[0])], ["SYST"], "it may not be whole"),
+    # A block in a list item is one, and what stands between two is none.
+    ("assemble that on SYST", [("assistant", (f"1. {TICKS}hlasm\n   ONE      CSECT\n            END\n   {TICKS}\n\nThen the second:\n\n"
+                                              f"{TICKS}hlasm\nTWO      CSECT\n         END\n{TICKS}"))], ["SYST"], "The last answer holds 2 code blocks"),
+    *[("assemble that on SYST", [("assistant", text)], ["SYST"], "not certain where the code blocks in the last answer") for text in (
+        PROGRAM.rpartition(TICKS)[0],
+        f"> {TICKS}\n> A  CSECT\n> {TICKS}",
+        f"1. {TICKS}\nA  CSECT\n{TICKS}\n\nText\n\n{TICKS}\nB  CSECT\n{TICKS}",
+        f"{TICKS}\nA  CSECT{TICKS}\nText\n{TICKS}\nB  CSECT\n{TICKS}",
+        f"Under\n2. {TICKS}\n   A  CSECT\n   {TICKS}",
+        f"Text\n\n     {TICKS}\n     A  CSECT\n     {TICKS}")],
+    (f"assemble this on SYST\n> {TICKS}\n> A  CSECT\n> {TICKS}", (), ["SYST"], "not certain where the code blocks in your message"),
+    # No source without a code block, and nothing beside the order, a greeting neither.
+    (f"assemble this on SYST\n{CODE}", (), ["SYST"], "looks like an order"),
+    (f"assemble this on SYST\n{TICKS}\n{CODE}\n{TICKS}\nThanks, Dana", (), ["SYST"], "looks like an order"),
+    ("delete J1AA0001 on SYST\n\nThanks", (), ["SYST"], "looks like an order"),
+    *[(text, [("assistant", PROGRAM)], ["SYST"], "looks like an order") for text in (
+        "assemble that on SYST\n\n  Thanks, Dana",
+        "assemble that on SYST\n\n - with the payroll macros\n - and show the listing",
+        "What does Dana want here?\n\n    Hi, when the change is approved, please send:\n\nassemble this on SYST",
+        "Do not send this before the review is done:\n\n    it is only an example\n\nassemble that on SYST")],
     # What a job left is text of the system: a user pastes it, or it is not assembled.
     ("assemble that on SYST", [("assistant", f"{LEFT}\n\n{TICKS}text\n{CODE}\n{TICKS}")], ["SYST"], "shows what a job left on z/OS"),
     (f"assemble this on SYST and tell me the errors\n{TICKS}\n{CODE}\n{TICKS}", (), ["SYST"], "looks like an order"),
@@ -91,6 +111,7 @@ NO_ORDERS = [
     "My colleague wrote:\ndisassemble PAY01 of PAY.LOAD on SYSA\nWhat did they want?",
     "investigate why nobody can disassemble PAY01 of PAY.LOAD on SYSA",
     "jobs on SYSZ",
+    "log of J1AA0001 on SYSA page 2 on SYSB",
     "listing of that job",
 ]
 

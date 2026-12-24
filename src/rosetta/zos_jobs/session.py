@@ -34,6 +34,7 @@ from rosetta.zos_jobs.connection import (
     End,
     InUse,
     NoCatalog,
+    NoSession,
     NoSpace,
     NotOurs,
     NotSent,
@@ -109,6 +110,9 @@ class JobSession:
         try:
             if slot:
                 slot.take()
+        except TimeoutError as exc:
+            raise NoSession from exc
+        try:
             session = cls(system, connect(config, breaker=system.user.logons), config)
         except BaseException as exc:
             if slot:

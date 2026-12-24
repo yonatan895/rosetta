@@ -34,6 +34,7 @@ from rosetta.zos_jobs.connection import (
     InUse,
     JobConnection,
     NoCatalog,
+    NoSession,
     NoSpace,
     NotOurs,
     NotSent,
@@ -470,6 +471,8 @@ class JobService:
     def _open(self) -> JobConnection:
         try:
             return self._connect(self._system)
+        except NoSession as exc:
+            raise Refused(Reason.NO_SESSION) from exc
         except LogonFailed as exc:
             raise Refused(Reason.LOGON_REFUSED) from exc
         except _LogonBreakerOpen as exc:
@@ -667,7 +670,7 @@ class JobService:
                notes: tuple[str, ...]) -> tuple[_Kept, tuple[str, ...]]:
         """The source as a new data set that reads back the same, and what is to be said of its volume."""
         kept, _ = self._clean(session, self._kept(session), CLEAN_PER_CALL)
-        if len(kept) >= self._system.max_kept:
+        if sum("SRC" in entry.kinds for entry in kept) >= self._system.max_kept:  # those that `jobs` lists
             raise Refused(Reason.TOO_MANY_KEPT)
         now = self._now()
         job_id = _new_id(now, letter)
@@ -714,7 +717,8 @@ class JobService:
     def _wait(self, session: JobConnection, entry: _Kept, report: JobReport, deadline: CallDeadline,
               known: _Known) -> JobReport:
         """Look for the finished record until it is there or the call's time is over: on the session that submitted
-        while it can still read, then on one more, which reads and submits nothing."""
+        while it can still read, then on one more, which reads and submits nothing. The session is kept between looks: to give
+        it back would send the user's password again for each look, and one refusal in a bad moment stops the whole user."""
         for again in (False, True):
             if again:
                 session.close()
