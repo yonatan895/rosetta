@@ -1435,7 +1435,8 @@ feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
   return code's own value is left out before the pattern reads: `reason code X'008'`, `return code X'008'`,
   `RSN X'008'` or `RC X'008'`, with `is`, `=` or `:` between or nothing, and after `reason codes` or
   `return codes` the list that follows. One that `abend`,
-  `completion code` or `system completion` comes straight after stays a completion code. The
+  `completion code` or `system completion` comes straight after stays a completion code, and so does a
+  return code straight after such a word (`abended with return code X'0C4'`, `abend RC=X'0C4'`). The
   search therefore filters on neither, while the prompt's
   [resolved-code line](agent.md#resolved-system-code) still reads either as a completion code:
   changing that line awaits the maintainer's decision. The shared pattern is

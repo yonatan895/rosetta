@@ -153,8 +153,10 @@ def test_all_letter_codes_need_uppercase_and_adjacency() -> None:
     ("reason code 008 abend S0C4", ["008", "0C4"]),
     ("What is the reason code of 878 abend? And the reason codes of X'B37' abends?", ["878", "B37"]),
     ("reason codes X'004' and X'0C4' abend, RSN=X'222' system completion code", ["0C4", "222"]),
+    ("abended with return code X'0C4', abend RC=X'0C7', system completion code (RC X'0D1')", ["0C4", "0C7", "0D1"]),
+    ("abend 878 RC=X'010', abended with reason code X'014'", ["878"]),
 ], ids=["its own value", "RSN without a sign, and a return code", "a list", "the completion code beside it", "before an abend", "of an abend",
-        "a list that ends in an abend"])
+        "a list that ends in an abend", "a return code after an abend", "a code between, and a reason code"])
 def test_a_question_never_reads_a_reason_code_as_a_completion_code(query, codes) -> None:
     """Query side only: the shared pattern, which ingest reads too, is unchanged."""
     assert parse_query(query).system_codes == codes

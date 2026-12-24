@@ -4738,7 +4738,8 @@ trap queries stay on the manuals path.
     whole whitespace-delimited token (`live_state._docs_target`), less only
     the sentence punctuation around it: leading `( [ { "` or a backtick; trailing
     `. , ; : ? ! "` or a backtick, and a closing bracket the token never opened. Of a
-    token of a pasted DD statement it is the value of `DSN=` or `DSNAME=`. It is the
+    token of a pasted DD statement it is the value of `DSN=` or `DSNAME=`, whole up to its comma:
+    what follows a closing quote belongs to it. It is the
     target only when the whole of it is an ASCII dataset or member name
     (qualifiers `[A-Z#$@][A-Z0-9#$@-]{0,7}`, name at most 44 characters,
     member `[A-Z#$@][A-Z0-9#$@]{0,7}`): bare in upper case with three

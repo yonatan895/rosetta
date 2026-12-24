@@ -988,7 +988,14 @@ def test_a_token_that_is_not_wholly_an_exact_name_is_refused_without_a_call(type
     ("Explain `BIG.DATA.SET` (0)", "BIG.DATA.SET(0)"),
     ("//SYSUT1 DD DSN=BIG.DATA.SET(-1),DISP=SHR", "BIG.DATA.SET(-1)"),
     ("//SYSUT1 DD DISP=SHR,DSN=&HLQ..BIG.DATA.SET", "&HLQ..BIG.DATA.SET"),
-], ids=["apart", "quoted, another minus", "in backticks", "in a DD statement", "a DD name with a symbol"])
+    # Written after the closing quote or backtick: part of the name.
+    ("//SYSUT1 DD DSN='BIG.DATA.SET'(-1),DISP=SHR", "'BIG.DATA.SET'(-1)"),
+    ("//SYSUT1 DD DSN='BIG.DATA.SET'(MEMB)", "'BIG.DATA.SET'(MEMB)"),
+    ("Why does DSNAME='big.data.set'.OLD wait?", "'big.data.set'.OLD"),
+    ("//SYSUT1 DD DSN='BIG.DATA.SET'&X..Y,DISP=SHR", "'BIG.DATA.SET'&X..Y"),
+    ("Explain `BIG.DATA.SET`(-1)", "BIG.DATA.SET`(-1)"),
+], ids=["apart", "quoted, another minus", "in backticks", "in a DD statement", "a DD name with a symbol",
+        "after a quote", "a member after a quote", "a qualifier after a quote", "a symbol after a quote", "after a backtick"])
 def test_the_name_alone_is_never_read_for_a_generation_or_a_symbol(sentence, shown) -> None:
     fake = FakeZoweMCP({"dataset_read": "ANOTHER DATA SET"})
     obs = live_state.observe_docs_question(_settings(), fake, "req-1", sentence)

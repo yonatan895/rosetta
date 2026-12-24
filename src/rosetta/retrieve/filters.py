@@ -39,14 +39,18 @@ MEMBER_QUERY_RE = re.compile(WORD_START + r"([A-Za-z]{3,8}(?:[xX]{2}|\d{2}))" + 
 # A reason or return code is its own family (Appendix A of docs/retrieval.md), but the shared pattern
 # reads any X'hhh' as a completion code. The question side leaves out an X'hhh' written as the value of
 # one (after "reason codes", also the list that follows), unless an abend or completion phrase comes
-# straight after it. Here and not in regexes.py: ingest extraction and
-# extraction_rules_version stay. A bare code after "reason code" is read by neither side.
+# straight after it, or straight before a return code ("abended with return code X'0C4'"). Here and
+# not in regexes.py: ingest extraction and extraction_rules_version stay. A bare code after "reason
+# code" is read by neither side.
 _REASON_VALUE = (
     r"X'[0-9A-F]{3}'(?![0-9A-F])"
     r"(?![\s-]*(?:(?:codes?|error|status|value|hex)\s+)?(?:abend|(?:system\s+)?completion|system\s+code))"
 )
 _REASON_CODE_RE = re.compile(
     WORD_START
+    + r"(?P<abend>(?:abend\w*|(?:completion|system)\s+codes?)[\s(,:]+(?:with\s+(?:an?\s+|the\s+)?)?"
+    r"(?:return\s+codes?|RC)\s*(?:is\s+|[:=]\s*)?X'[0-9A-F]{3}')|"
+    + WORD_START
     + r"(?:(?:reason|return)\s+code(?P<many>s)?|RSN|RC)\s*(?:is\s+|[:=]\s*)?" + _REASON_VALUE
     + r"(?(many)(?:\s*(?:[,/]\s*(?:(?:and|or)\s+)?|(?:and|or)\s+)" + _REASON_VALUE + ")*)",
     re.IGNORECASE,
@@ -55,7 +59,7 @@ _REASON_CODE_RE = re.compile(
 
 def find_query_system_codes(text: str) -> list[str]:
     """Completion codes a question or a pasted message names, its reason and return codes left out."""
-    return find_system_codes(_REASON_CODE_RE.sub(" ; ", text))
+    return find_system_codes(_REASON_CODE_RE.sub(lambda m: m["abend"] or " ; ", text))
 
 
 # Names of the member shape that number something else, by what public z/OS naming calls them:

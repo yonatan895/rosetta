@@ -4108,3 +4108,11 @@ Nothing is removed from the extension surface.
 - The rule: [retrieval](retrieval.md#2-prefetch-and-filters).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 Data set names and codes in a question are read as they are written
+
+- With z/OS reads on, a data set name in backticks or in a pasted DD statement (`DSN=`) is now read; a name with a generation after it, `NAME (-1)`, is refused instead of reading `NAME`.
+- `RSN X'008'` and `return code X'008'` are no longer searched as completion code 008; `abended with return code X'0C4'` still is one.
+- A question with a four-digit abend, such as `abend 4038`, now gets the same choice of passages as a question without a code, because the search reads no code in it.
+
+Nothing is removed from the extension surface.

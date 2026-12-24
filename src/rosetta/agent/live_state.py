@@ -87,8 +87,9 @@ _SHAPED_QUOTED_RE = re.compile(rf"{_ANY_CASE_QUALIFIER}\.{_ANY_CASE_QUALIFIER}")
 _TOKEN_LEAD = '([{"`'
 _SENTENCE_END = '.,;:?!"`'
 _CLOSERS = {")": "(", "]": "[", "}": "{"}
-# The operand of a pasted DD statement that gives its data set name: up to its comma, or quoted.
-_DD_NAME_RE = re.compile(r"(?:.*,)?(?:DSN|DSNAME)=('[^']*'|[^,]*)", re.IGNORECASE)
+# The operand of a pasted DD statement that gives its data set name: whole, up to its comma, so nothing
+# written after a closing quote is dropped.
+_DD_NAME_RE = re.compile(r"(?:.*,)?(?:DSN|DSNAME)=([^,]*)", re.IGNORECASE)
 # A relative generation written apart from its name; a text may hold another character for the minus.
 _GENERATION_APART_RE = re.compile(
     r"\s*\(\s*(?:([-+\N{HYPHEN}\N{NON-BREAKING HYPHEN}\N{EN DASH}\N{MINUS SIGN}])\s*([0-9]+)|(0+)\s*\))")
