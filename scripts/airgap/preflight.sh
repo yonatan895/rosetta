@@ -147,8 +147,12 @@ refuse_stopped_logons() {
             echo "==> Notice: the running z/OS connectors could not be listed, so whether z/OS refused a logon could not be checked"
         return 0
     }
-    _sl_kept=$($KC -n "$NAMESPACE" get configmap "$ZOS_LOGON_STOPS" --ignore-not-found --request-timeout=30s -o json 2>/dev/null |
-        python3 -I scripts/airgap/logon_stops.py kept) || _sl_kept=""
+    if _sl_kept=$($KC -n "$NAMESPACE" get configmap "$ZOS_LOGON_STOPS" --ignore-not-found --request-timeout=30s -o json 2>/dev/null) &&
+        _sl_kept=$(printf '%s' "$_sl_kept" | python3 -I scripts/airgap/logon_stops.py kept); then :; else
+        _sl_kept=""
+        [ "${ZOS_READ_ENABLED:-false}" != "true" ] ||
+            echo "==> Notice: ConfigMap $ZOS_LOGON_STOPS could not be read, so whether z/OS refused a logon of a connector that is gone could not be checked"
+    fi
     _sl_good=" "
     while read -r _sl_pod _sl_secret _sl_started _sl_kind; do
         [ -n "$_sl_pod" ] || continue

@@ -239,6 +239,13 @@ def test_a_refused_password_is_still_known_when_its_pod_is_gone(tmp_path, off, b
     assert good.returncode == 0 and not (tmp_path / "kept.json").exists(), good.stderr
 
 
+def test_a_record_that_cannot_be_read_is_said_and_stays(tmp_path):
+    (tmp_path / "kept.json").write_text("no JSON", encoding="utf-8")
+    done = _preflight(tmp_path, "", check=_KEEP, pods={"items": []})
+    assert done.returncode == 0 and (tmp_path / "kept.json").exists(), done.stderr
+    assert "==> Notice: ConfigMap rag-zos-logon-stops could not be read, so whether z/OS refused a logon of a connector" in done.stdout
+
+
 def test_a_site_that_never_had_the_file_is_told_and_goes_on(tmp_path):
     env = _SINGLE.format("zos-user-test")
     done = _preflight(tmp_path, "True", pods=_pods(connector=""), env=env)
