@@ -1261,8 +1261,8 @@ that is still without its entry. The stored bytes and the rules version have no 
   and members do not limit the lookup: they say what else is asked, not where to look.
 - **What counts:** a number has an entry only if a chunk found opens with one of its forms, in a line of its text or in the last
   part of its heading path. Without one the result is that of the ordinary search, so `SHA256` or a job number changes nothing.
-- **Its place:** first and in turn come the chunks that open with a completion code or member the question names, those that open with
-  a number as asked and those of the lookup, together in at most half the places and within the caps (§8), as in section 7c.
+- **Its place:** first and in turn come the chunks that open with a number as asked and those of the lookup, together in at most half the
+  places and within the caps (§8), as in section 7c.
   The identifier fill (§7e) and `ANSWER_SELECT_IDENTIFIERS_ENABLED` count a chunk of the lookup as one that carries the number asked for.
 - **Failure:** the result without the lookup and one warning, `printed_form_fallback`, with the error's type only.
   **Reported:** `rag.printed_forms` on `retrieve.search`, the count of numbers found or in hand; the time is part of `qdrant_ms`.
