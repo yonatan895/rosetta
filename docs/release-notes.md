@@ -4103,5 +4103,7 @@ Nothing is removed from the extension surface.
   window gives the line `Served window: NOT verified` and stops nothing ([served window](deploy.md#served-window)).
 - **An evicted pod no longer stops a deploy, prove or a disposal.** A pod that has ended stays in the list, but runs nothing. Only
   pods that run or are to run are now compared with the release's images. A pod that waits with a wrong image is still refused.
+- **A changed chat purge script restarts Open WebUI.** Until now the old script ran on until something else restarted the pod.
+  **The Open WebUI pod restarts once with this upgrade,** also when nothing else about it changed.
 
 Nothing is removed from the extension surface.

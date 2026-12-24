@@ -35,6 +35,7 @@ spec:
         app: rag-openwebui
       annotations:
         checksum/proxy-config: {{ include "rosetta.openwebuiProxyConf" . | sha256sum | quote }}
+        checksum/purge-chats: {{ .Files.Get "files/openwebui/purge_chats.py" | sha256sum | quote }}
         {{- if $teamGateways }}
         checksum/tool-grants: {{ .Files.Get "files/openwebui/tool_grants.py" | sha256sum | quote }}
         {{- end }}

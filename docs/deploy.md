@@ -3679,7 +3679,7 @@ default **30 days**. An explicit null fails the render.
   lives on is left unshared: its link stops working and its share grants go), every row that
   references a deleted chat by `chat_id`, and file records with their uploads. Deletion runs with `secure_delete`;
   the sidecar then truncates the WAL and runs `VACUUM`, so the text is gone from the claim's
-  files. Users may also delete their own chats.
+  files. Users may also delete their own chats. A release with a changed purge script restarts the pod.
 - An unexpected table layout or a timestamp that is not epoch seconds refuses to delete
   anything. A busy database or a failed vacuum is a failed run. Each run logs one line of counts.
   Failures are retried after 5 minutes and counted in `rag-openwebui-data/.mainframe-rag-purge.json`
