@@ -1,0 +1,104 @@
+# ADR-0028: A program is written, run and corrected against agreed tests
+
+- **Status:** proposed (2026-12-24). The maintainer approved a first stage: REXX, one test system, tests that the user
+  confirms, off by default, the site's model key with a limit for each user. This record, the prompt and every text a person reads await his
+  acceptance. What exists is `src/rosetta/coding_loop/` and its tests: no service, chart, tool, setting or image entry point uses it.
+- **Context:** An answer with a program says that nothing was run. A model corrects a program well from a precise finding, and
+  only a run on z/OS gives one. [ADR-0027](0027-jobs-on-a-test-system.md) gives jobs on a test system for fixed templates.
+- **Decision:** A person agrees to tests. Then code, not the model, asks for a program, runs it once for each test, compares, returns the
+  finding and ends by counted limits. The model gives text and nothing else.
+
+## What changes of the earlier records
+
+| Sentence | From now on |
+|---|---|
+| ADR-0027: "Console, TSO, job control and an arbitrary command stay out" | Reversed for this loop: a program that the model wrote runs in a batch job, also in batch TSO/E, with every right of the job's user. Still no console, no TSO session, and no tool with which the model reaches any of it |
+| ADR-0027, decision 2: "source text and module names stay in a data set" | Followed. The JCL also gets the agreed argument, whose form is checked |
+
+## Decisions
+
+1. **The user's yes is bound to what was shown.** A task holds the request, the tests and the limits as one text. The yes names its
+   checksum. Triggers of the database refuse any later change of that text, of the owner, of a program, of what a run left and of the fact
+   that it was sent; the worker compares the checksum again at each step. Other tests are another task.
+2. **At least one test is held back.** The prompt says how many there are. Of a failed one it says only that it failed: no name,
+   input, output, return code or message. The agreed output of every test stays in this store and never stands on z/OS.
+3. **One prompt a round, no conversation:** the request, the shown tests, the last program, the last finding.
+4. **Code ends the loop.** 6 versions, 40 jobs, 8 model calls, 30 minutes; the same finding twice, the same program again, or two
+   versions no better than the best before; two answers in a row without a usable program. What the model says of its
+   own success is not read. The best version is the one with the most tests passed in the agreed order, then the one that came further in
+   the next test, then the earlier one.
+5. **An act is a row before it is done.** A model call counts before it is made. A run is marked as sent before the submit and is never
+   sent again. If no end of it is seen, the task ends as "not known", with the id and the job number to look for.
+6. **A finished run is known by what the job's other steps wrote,** each line with a random number of that run. The first
+   step makes a data set that must be new, so a job that the system starts again ends there. The program's return code comes from which
+   of the later steps ran. A record that is missing beside others, doubled or different makes the run "not known", never a pass.
+7. **Data sets or spool, as ADR-0027 has them.** On the spool a file counts only under the step that wrote it, and the program under
+   test runs in one step only, so it cannot write the record. It also cannot change a finished output, only delete it. The spool is therefore the safer
+   of the two; data sets need no further right.
+8. **`IRXJCL` runs a program, `IKJEFT1B` one that needs TSO/E.** Fixed code decides from the program's text: `ADDRESS TSO`, or a call of
+   an external function that exists only in TSO/E. The model influences this only by what it writes. A wrong choice fails a test and
+   gives no right, because both run as the same user.
+9. **The JOB statement is the site's text** as in ADR-0027. For JES3 it must hold `//*MAIN FAILURE=CANCEL`, or the
+   configuration is refused. JES2 has no such statement here, so the class decides; decision 6 holds under both.
+10. **One user is enough.** It reads what the site lets it read and writes under one path. The programs may run as another user
+    than the one that submits, if the JOB statement names one; nothing here needs or checks that.
+11. **A run's data sets stand under `<prefix>.<id>`,** and the program learns that name from a DD. Before the next run is written, everything
+    under the paths of earlier runs must be gone, or the task stops. Of a run whose end is not known only the program and the input are
+    deleted at first, so that a job that still waits finds nothing to run. Only paths of ids in the store are deleted.
+12. **No limit of ours on names, libraries or commands in a program.** The security product decides. A refused access is a finding
+    like any other. The prompt gives hints.
+13. **Compared are the return code and every record of OUT,** without blanks at its end. Columns that the user named as not compared are
+    blanked on both sides, and the test shows them. What is written with `SAY` is not compared. The return codes that a test can agree on are 0, 4, 8,
+    12, 16 and 20.
+14. **Every task has an owner,** and no call returns one without the owner's name. One worker holds the store. Its clock never goes
+    back. Tasks are deleted 30 days after their last act.
+
+## What is promised, and what is not
+
+Promised, whatever a program does:
+
+- no run is sent twice by this code;
+- the agreed tests and stored evidence are not on z/OS, so no program changes them;
+- "passes" means that for each agreed test an output with the agreed content was read from the data set or the spool file of that
+  test's own run.
+
+"Passes" does not say that a program is right, or that it did nothing else.
+
+**With one user for everything, a program under test has all the rights of the service.** This is given up:
+
+- It can change its own source, input or output. Changed source or input is seen and fails the test. The input is written new for each run.
+- It can delete or change what other runs, and other services with the same prefix, keep there. The next run stops or fails. A
+  prefix for this loop alone keeps the assembly service's sources out of its reach by accident, not by right.
+- It can submit jobs. They run on after the task, and this code neither counts nor ends them.
+- It can copy the input of a held-back test to a place that this code does not know. A later program that prints it in a shown test would
+  bring it to the model. The agreed output is not there to be copied.
+- Whoever has the random number can write a finished record. It stands in the job's own input, which a user may be able to read on the
+  spool. With results from data sets, a program or a second job of that user could so hide an abnormal end or a wrong
+  return code. It cannot hide a wrong output, because it does not know the agreed one. With results from the spool it cannot write the record at all.
+- A second job of that user could also write an output for a later run whose name it learns. That needs a job that waits for it.
+
+With another user for the programs, one that cannot write the service's data sets or read its spool output, most of these end. It costs
+the site a second user and a right to submit for it.
+
+## What rests on the site's profile alone
+
+Everything a program may read, write, delete, submit or command. ADR-0027 lists what to check. Added by this loop: the user's programs
+are not known beforehand, so the profile is the only fence. Processor time and output are limited for each step by the job; storage under
+the prefix, and what further jobs use, by the site.
+
+## What only a z/OS system can show
+
+The tests run the JCL in a stand-in that follows the JCL Reference. Not shown by them: that JES and SMS let a later step find a data set
+made earlier in the same job; the return code of `IKJEFT1B` after a syntax error; what `EXECIO` does at a full data set; the end of
+file of a data set that no step wrote; and the points that ADR-0027 names.
+
+## Rejected
+
+- **A tool with which the model submits.** It would decide what runs, how often and when it is done. Counting, and "never again after a
+  lost reply", would rest on its obedience.
+- **A list of forbidden commands.** REXX builds commands at run time, so a list stops nobody and refuses good programs. It would also
+  be a second place that decides beside the security product.
+- **A loop that only assembles or checks syntax.** It says that a program is well formed, not that it does what was asked.
+- **The model's own tests as proof.** It would agree with itself. It may propose tests; a person confirms them.
+- **Sending a lost run again.** The first one may have run.
+- **Files on the system as the task's memory.** The program under test could change them.

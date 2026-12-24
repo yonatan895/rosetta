@@ -1,0 +1,18 @@
+//@JOB@ JOB (ACCOUNT),'@ID@',CLASS=A,MSGCLASS=X,
+//             MSGLEVEL=(1,1),LINES=(20,CANCEL),SYSTEM=TESTSYS
+//*MAIN FAILURE=CANCEL
+//* For the jobs that run a program which a model wrote. The service
+//* puts the job's name in the first place and its id in the second.
+//* All other values are the site's. Recommended:
+//* FAILURE   under JES3 this line is required: JES3 must not start
+//*           such a job again after a system failure (JCL Reference,
+//*           //*MAIN statement). Under JES2 take the line out and use
+//*           a class that JES2 does not start again. Either way a job
+//*           that starts again ends at its first step, because the
+//*           data set made there exists already.
+//* CLASS     one of its own with one initiator and a short wait time,
+//*           so that a program which waits is ended (S522).
+//* LINES     in thousands: ends a program that fills the spool.
+//* SYSTEM    the test system by name, or another one can run the job.
+//* USER      only if the programs run as another user than the one
+//*           that submits. No password belongs here.

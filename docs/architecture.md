@@ -330,6 +330,7 @@ src/rosetta/
     name_forms.py     # Quoted FTP wire name forms and bounded auto discovery
     site_probe.py     # Read-only D8 FTP site probe
     mock.py           # MockFTPSession (FTP-wire tests), MockDirectory and typed MockZosBackend (test-only)
+  coding_loop/        # Write, run and correct a REXX program against agreed tests (ADR-0028, proposed): a library nothing uses yet
   zos_jobs/           # Assemble and disassemble on a test system (ADR-0027, proposed): a library nothing uses yet
     service.py        # One job's life, cleaning and limits, the self-test, the finished JCL without a submit
     reports.py        # The states, reasons and reports a call returns

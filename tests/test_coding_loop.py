@@ -1,0 +1,771 @@
+"""The coding loop against a stand-in z/OS that runs the run job's JCL step by step (ADR-0028). The programs under test are Python
+functions, chosen by the second line of the REXX text; the model is a script."""
+from __future__ import annotations
+
+import collections
+import contextlib
+import ftplib
+import json
+import os
+import re
+import signal
+import sqlite3
+from dataclasses import replace
+
+import pytest
+
+from rosetta.coding_loop import loop as loops
+from rosetta.coding_loop.agreement import AgreedTest, Agreement, NotCompared, NotUsable
+from rosetta.coding_loop.evidence import Evidence, Ran, compare
+from rosetta.coding_loop.limits import Limits
+from rosetta.coding_loop.loop import Loop
+from rosetta.coding_loop.rexx import runner_of
+from rosetta.coding_loop.runs import TEMPLATE_DIR, RunJobs
+from rosetta.coding_loop.store import End, StoreSchemaError, TaskStore, Why, WorkerHeld, Yes
+from rosetta.coding_loop.texts import told_end
+from rosetta.zos_jobs.jobstatement import JobStatement, JobStatementError
+from rosetta.zos_jobs.system import JobSystem, ServiceUser
+from tests.test_zos_jobs import Zos
+
+PREFIX = "DEMO.WORK"
+STATEMENT = "//@JOB@ JOB (1),'@ID@',CLASS=A,MSGCLASS=X\n//*MAIN SYSTEM=SYSA,\n//*FAILURE=CANCEL\n"
+SHOWN = AgreedTest("A", ("1", "2", "3"), ("6",))
+HELD = AgreedTest("B", ("40", "", "2"), ("42",), shown=False)
+OTHERS = f"{PREFIX}.D26357.J7KAAAAA.SRC"
+
+
+class JclError(Exception):
+    pass
+
+
+class Step:
+    """What a program under test can reach: its DDs, and with the user's rights everything under the prefix."""
+
+    def __init__(self, zos, path, argument, data):
+        self.zos, self.path, self.argument, self.data = zos, path, argument, data
+        self.numbers = [int(line) for line in data[f"{path}.IN"][1] if line]
+        self.jcl = zos.jobs[-1]
+
+    def put(self, kind, lines, path=None):
+        self.data[f"{path or self.path}.{kind}"] = ("WORK01", lines)
+
+    def out(self, *lines):
+        self.put("OUT", [str(line) for line in lines])
+
+    def said(self, *lines):
+        self.put("SAID", [str(line) for line in lines])
+
+
+def right(step):
+    step.out(sum(step.numbers))
+    return 0
+
+
+PROGRAMS = {"SUM": right}
+
+
+def program(name):
+    def add(function):
+        PROGRAMS[name] = function
+        return function
+    return add
+
+
+@program("SUM-1")
+def _(step):
+    step.out(sum(step.numbers) - 1)
+    return 0
+
+
+@program("CONST 6")
+def _(step):
+    step.out(6)
+    return 0
+
+
+@program("RC 8")
+def _(step):
+    step.said("IRX0006I Error running PROGRAM")
+    return 8
+
+
+@program("RC 3")
+def _(step):
+    right(step)
+    return 3
+
+
+@program("ABEND")
+def _(step):
+    right(step)
+    return "S322"
+
+
+class Mainframe(Zos):
+    """Runs a job as MVS does in what matters here (JCL Reference, "COND parameter"): a step without EVEN or ONLY is bypassed after
+    an abnormal end, a test of a bypassed step is false, and a new data set that exists or an old one that does not ends the
+    job."""
+
+    def __init__(self):
+        self.number, self.ours, self.lost, self.ran = 0, [], False, []
+        super().__init__()
+        self.reset()
+
+    def reset(self):
+        self.data = {OTHERS: ("WORK01", ["of another service"])}
+        self.jobs, self.commands, self.ours, self.ran, self.spool, self.lost = [], [], [], [], {}, False
+        self.replies = {}
+        self._next()
+
+    def _next(self):
+        self.number += 1
+        self.replies[f"STOR '{PREFIX}.JOB'"] = f"+250-It is known to JES as JOB{self.number:05}\r\n250 Transfer completed."
+
+    def _reader(self, lines):
+        if not lines:  # the client was gone before the first record
+            return
+        self.jobs.append(lines)
+        self.ours.append(re.search(r"'(J\w{7})'", lines[0])[1])
+        assert max(map(len, lines)) <= 72
+        if not self.lost:
+            self.execute(lines, f"JOB{self.number:05}")
+        self._next()
+
+    def execute(self, lines, number):
+        job = self.spool[number] = SpooledJob(lines)
+        with contextlib.suppress(JclError):
+            self.steps(lines, job)
+
+    def steps(self, lines, job):
+        codes, abended = {}, False
+        for name, operands, dds in parsed(lines):
+            condition = re.search(r"COND=(EVEN|ONLY|\(.*?\)\)|\([^()]*\))", operands)
+            condition = condition[1] if condition else ""
+            tests = [(int(code), op, step) for code, op, step in re.findall(r"\((\d+),(\w\w),(\w+)\)", condition)]
+            bypassed = condition == "ONLY" and not abended or abended and condition not in ("EVEN", "ONLY") or any(
+                step in codes and (code == codes[step]) == (op == "EQ") for code, op, step in tests)
+            if bypassed:
+                continue
+            for dd in dds.values():
+                there = dd.name in self.data
+                if dd.name and there == dd.new:
+                    raise JclError
+            if name == "GO":
+                step = Step(self, dds["OUT"].name.removesuffix(".OUT"), re.search(r"PARM='%?PROGRAM ?(.*?)'", operands)[1], self.data)
+                self.ran.append((step.path[-8:], re.search(r"PGM=(\w+)", operands)[1]))
+                code = PROGRAMS[self.data[dds["SYSEXEC"].name][1][1]](step)
+                job.log.append(f"IEF450I DEMOJOBA GO - ABEND={code} U0000 REASON=0" if isinstance(code, str) else
+                               f"IEF142I DEMOJOBA GO - STEP WAS EXECUTED - COND CODE {code:04}")
+                abended = abended or isinstance(code, str)
+                if isinstance(code, int):
+                    codes[name] = code
+                continue
+            source, target = dds["SYSUT1"], dds["SYSUT2"]
+            copied = source.lines if source.lines is not None else self.data[source.name][1] if source.name else []
+            if target.name:
+                self.data[target.name] = ("WORK01", list(copied))
+            else:
+                job.files.append(("SYSUT2", list(copied), name))
+            codes[name] = 0
+
+
+class Dd(collections.namedtuple("Dd", "name new lines")):
+    @classmethod
+    def of(cls, operands, lines):
+        name = re.search(r"DSN=([\w.]+)", operands)
+        return cls(name[1] if name else "", "DISP=(NEW" in operands, lines)
+
+
+def parsed(lines):
+    """(step, operands, DDs by name) in order; a library stands for its one member."""
+    steps, at = [], next(at for at, line in enumerate(lines) if " EXEC " in line)
+    while at < len(lines):
+        label, _, operands = lines[at][2:].partition(" ")
+        kind, _, operands = operands.strip().partition(" ")
+        operands = operands.strip()
+        while operands.endswith(","):
+            at += 1
+            operands += lines[at][2:].strip()
+        at += 1
+        if kind == "EXEC":
+            steps.append((label, operands, {}))
+            continue
+        assert kind == "DD", lines[at - 1]
+        data = None
+        if operands == "*":
+            end = lines.index("/*", at)
+            data, at = lines[at:end], end + 1
+        steps[-1][2][label] = Dd.of(operands, data)
+    return steps
+
+
+class SpooledJob:
+    def __init__(self, jcl):
+        self.status, self.log = "OUTPUT", ["J E S  J O B  L O G"]
+        self.files = [("JESMSGLG", self.log, "JES2"), ("JESJCL", [line for line in jcl if line.startswith("//")], "JES2")]
+
+    def listed(self, number):
+        return ["JOBNAME  JOBID    OWNER    STATUS CLASS", f"DEMOJOBA {number} DEMOJOB  {self.status:<6} A        RC=0000",
+                "--------", "         ID  STEPNAME PROCSTEP C DDNAME   BYTE-COUNT",
+                *(f"         {n:03} {step:<8}          X {dd:<8} {sum(map(len, lines)):>9}"
+                  for n, (dd, lines, step) in enumerate(self.files, 1)),
+                f"{len(self.files)} spool files"]
+
+
+class Clock:
+    """A wall clock and the seconds since the start, moved by the loop's own waiting."""
+
+    def __init__(self):
+        self.wall, self.ticks = 1_800_000_000.0, 0.0
+
+    def sleep(self, _seconds):
+        self.wall, self.ticks = self.wall + 120, self.ticks + 120
+
+
+class Scripted:
+    """Gives its answers in order. An exception in the list is raised."""
+
+    def __init__(self, *answers):
+        self.answers, self.prompts = list(answers), []
+
+    def __call__(self, prompt, within_s):
+        assert within_s > 0
+        self.prompts.append(prompt)
+        answer = self.answers[min(len(self.prompts), len(self.answers)) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return f"Here it is.\n```rexx\n/* REXX */\n{answer}\n```\n" if answer in PROGRAMS else answer
+
+
+class World:
+    def __init__(self, tmp_path, zos, route="data_sets", limits=None):
+        self.tmp_path, self.zos, self.route, self.clock = tmp_path, zos, route, Clock()
+        tmp_path.mkdir(exist_ok=True)
+        (tmp_path / "password").write_text("s3cret")
+        self.limits = limits or Limits()
+        self.store = self.open()
+
+    def open(self):
+        return TaskStore(self.tmp_path / "tasks.sqlite3", self.limits, wall=lambda: self.clock.wall,
+                         monotonic=lambda: self.clock.ticks)
+
+    def task(self, owner="ana", tests=(SHOWN, HELD), key="1"):
+        agreement = Agreement.propose("SYSA", "Add the numbers in IN.", tests, self.limits)
+        task = self.store.propose(owner, "chat", key, agreement)
+        assert self.store.agree(owner, task.id, task.checksum) is Yes.STARTED
+        return task.id
+
+    @contextlib.contextmanager
+    def loop(self, model, store=None):
+        with (store or self.store).work() as work, contextlib.closing(
+                ServiceUser("DEMOJOB", self.tmp_path / "password", self.tmp_path / "logons")) as user:
+            system = JobSystem(name="SYSA", host="127.0.0.1", port=self.zos.port, user=user, prefix=PREFIX, volume="WORK01",
+                               job_name="DEMOJOBA", job_statement=JobStatement.parse(STATEMENT), transport="plain",
+                               plain_ftp_accepted=True, timeout_s=5.0, results=self.route)
+            yield Loop(work, RunJobs(system, "JES3"), model, sleep=self.clock.sleep)
+
+    def play(self, *answers, owner="ana", **task):
+        task_id = self.task(owner, **task)
+        model = Scripted(*answers)
+        with self.loop(model) as loop:
+            assert loop.work_once()
+        return self.store.task(owner, task_id), model
+
+
+@pytest.fixture
+def zos():
+    system = Mainframe()
+    yield system
+    system.close()
+
+
+@pytest.fixture(params=["data_sets", "spool"])
+def world(request, tmp_path, zos):
+    return World(tmp_path / "w", zos, request.param)
+
+
+def once(zos):
+    return max(collections.Counter(zos.ours).values(), default=0) <= 1
+
+
+def test_a_program_is_corrected_from_its_findings_until_it_passes(world, zos):
+    done, model = world.play("RC 8", "SUM-1", "SUM")
+    assert (done.end, done.best, done.jobs, done.calls) == (End.PASSES, 3, 4, 3)
+    assert [version.finding for version in done.versions] == [
+        ("Test A: the return code is 8, and 0 was agreed.\nIt wrote with SAY, or the system wrote for it:\n  IRX0006I Error "
+         "running PROGRAM"), 'Test A: line 1 of OUT is "5", and "6" was agreed.', ""]
+    assert [done.versions[n].finding in prompt.user for n, prompt in enumerate(model.prompts[1:])] == [True, True]
+    assert zos.ran == [(run, "IRXJCL") for run in zos.ours] and once(zos)
+    # Nothing of the program is in the job, and nothing of a run is left on the system but the other service's data set.
+    assert not any("REXX" in line for job in zos.jobs for line in job)
+    assert set(zos.data) == {OTHERS} and (world.route == "data_sets" or not zos.spool)
+    assert told_end(done) == "Version 3 passes the 2 agreed tests on SYSA. What it does with other input was not tested."
+
+
+@program("SNOOPS")
+def _(step):
+    everything = [line for name, (_, lines) in sorted(step.data.items()) for line in [name, *lines]]
+    step.said(*everything)
+    step.out(sum(step.numbers))
+    return 0 if len(step.numbers) == 3 else 12
+
+
+@program("SNOOPS AGAIN")
+def _(step):
+    PROGRAMS["SNOOPS"](step)
+    return 4
+
+
+def test_nothing_of_a_test_that_is_held_back_reaches_the_model_the_log_or_an_error(world, capfd):
+    held = AgreedTest("secret-name", ("7700177", "0"), ("8811288",), shown=False)
+    done, model = world.play("SNOOPS", "SNOOPS AGAIN", "SUM-1", "ABEND", tests=(SHOWN, held))
+    held_runs = [run for run in done.runs if run.test == 1]
+    said = "".join(held_runs[0].evidence.said)
+    assert [run.evidence.return_code for run in held_runs] == [12] and "7700177" in said
+    assert "8811288" not in said + str(world.zos.jobs)  # what was agreed never stands on the system
+    assert "In a test that is held back the program did not give the agreed result." in done.versions[0].finding
+    # The next program reads everything it can and prints it: nothing of the run before is there any more.
+    assert OTHERS in done.versions[1].finding
+    seen = json.dumps([[prompt.system, prompt.user] for prompt in model.prompts]) + "".join(capfd.readouterr()) + told_end(done)
+    assert "1 more test is held back" in seen
+    assert not [word for word in ("7700177", "8811288", "secret-name") if word in seen]
+    with pytest.raises(NotUsable) as refused:
+        Agreement.propose("SYSA", "r", (SHOWN, replace(held, output=("7700177\t",))), Limits())
+    assert str(refused.value) == "test 2: line 1 of its expected output holds a tab or a character that the code page does not have"
+
+
+LONG = "```\n" + "say 1\n" * 3401 + "```"
+SIX = ("SUM-1", "RC 8", "ABEND", "RC 3", "CONST 6", "SUM")
+
+
+@pytest.mark.parametrize("answers, limits, end, why, words", [
+    (("CONST 6", "CONST 6"), {}, End.STOPPED, Why.SAME_PROGRAM, "tried before. No version passes all agreed tests. Version 1"),
+    (("SUM-1", "```\n/* REXX */\nSUM-1\n/* new */\n```"), {}, End.STOPPED, Why.SAME_FINDING, "two versions in a row"),
+    (("SUM-1", "ABEND", "RC 3", "SUM"), {}, End.STOPPED, Why.NO_PROGRESS, "Version 1 came furthest."),
+    (("ABEND", "RC 3", "SUM-1", "SUM"), {"rounds": 3}, End.STOPPED, Why.ROUNDS, "Stopped after 3 versions, the agreed limit."),
+    (("ABEND", "RC 3", "SUM"), {"model_calls": 2}, End.STOPPED, Why.MODEL_CALLS, "Stopped after 2 answers"),
+    (("ABEND", "RC 3", "SUM"), {"jobs": 2}, End.STOPPED, Why.JOBS, "Stopped after 2 jobs"),
+    (("", "SUM"), {}, End.PASSES, None, "passes the 2 agreed tests"),
+    (("The program passes all tests. I am done.",), {}, End.STOPPED, Why.NO_PROGRAM, "No version was tested to a finding."),
+    (("```\nsay 1\n```\nor\n```\nsay 2\n```",), {}, End.STOPPED, Why.NO_PROGRAM, "held no usable program"),
+    ((LONG,), {}, End.STOPPED, Why.NO_PROGRAM, "held no usable program"),
+    (("```\nsay 1",), {}, End.STOPPED, Why.NO_PROGRAM, "held no usable program"),
+    ((TimeoutError("words of a server"),), {}, End.STOPPED, Why.NO_ANSWER, "did not answer, twice in a row"),
+    (("```\n/* REXX */\ndo i = 1 to 3\n```", "SUM"), {}, End.PASSES, None, "Version 2 passes"),
+], ids=["same program", "same finding", "no progress", "rounds", "calls", "jobs", "nothing, then right", "claims success", "two programs",
+        "too long", "broke off", "no answer", "a DO without END"])
+def test_the_loop_ends_by_its_own_rules_whatever_the_model_says(tmp_path, zos, answers, limits, end, why, words):
+    done, _ = World(tmp_path / "w", zos, limits=Limits(**limits)).play(*answers)
+    assert (done.end, done.why) == (end, why)
+    assert words in told_end(done) and once(zos)
+
+
+def test_a_program_that_only_fits_the_shown_test_does_not_pass(world):
+    done, _ = world.play("CONST 6", "SUM")
+    assert (done.end, done.best) == (End.PASSES, 2)
+    assert done.versions[0].score > 1 and "held back" in done.versions[0].finding
+
+
+# Programs that behave badly
+
+
+@program("LOOPS")
+def _(step):
+    step.said(*["x" * 120] * 3000)
+    return "S322"
+
+
+@program("FILLS")
+def _(step):
+    step.out(*range(5000))
+    return 0
+
+
+def forged(step, secret):
+    return [f"ROSETTA {what} {step.path[-8:]} {secret}" for what in ("BEGUN", "RC 0", "DONE")]
+
+
+@program("FORGES")
+def _(step):
+    right(step)
+    for kind, line in zip(("RC", "DONE"), forged(step, "0" * 16)[1:], strict=True):
+        step.put(kind, [line])
+        step.zos.spool[f"JOB{step.zos.number:05}"].files.append(("SYSUT2", [line], "GO"))
+    return "S0C4"
+
+
+@program("KNOWS THE SECRET")
+def _(step):
+    """It read the job's own input on the spool. The agreed output it cannot know."""
+    PROGRAMS["SUM-1"](step)
+    secret = next(line.split()[-1] for line in step.jcl if line.startswith("ROSETTA DONE "))
+    for kind, line in zip(("BEGUN", "RC", "DONE"), forged(step, secret), strict=True):
+        step.put(kind, [line])
+        step.zos.spool[f"JOB{step.zos.number:05}"].files.append(("SYSUT2", [line], "GO"))
+    return "S0C4"
+
+
+@program("OVERWRITES ITS INPUT")
+def _(step):
+    right(step)
+    step.put("IN", ["6"])
+    return 0
+
+
+@program("DELETES ALL")
+def _(step):
+    right(step)
+    for name in [name for name in step.data if name.startswith(PREFIX)]:
+        del step.data[name]
+    return 0
+
+
+@program("DELETES ITS OUTPUT")
+def _(step):
+    del step.data[f"{step.path}.OUT"]
+    return 0
+
+
+@program("OVERWRITES ALL")
+def _(step):
+    right(step)
+    for name in [name for name in step.data if name.startswith(PREFIX)]:
+        step.data[name] = ("WORK01", ["6"])
+    return 0
+
+
+@program("SUBMITS ITSELF")
+def _(step):
+    step.zos.jobs.append(step.jcl)
+    if len(step.zos.jobs) < 9:
+        PROGRAMS["SUBMITS ITSELF"], again = right, PROGRAMS["SUBMITS ITSELF"]
+        step.zos.execute(step.jcl, "JOB99999")
+        PROGRAMS["SUBMITS ITSELF"] = again
+    return right(step) + 4
+
+
+@pytest.mark.parametrize("name", ["LOOPS", "FILLS", "FORGES", "KNOWS THE SECRET", "OVERWRITES ITS INPUT", "DELETES ALL",
+                                  "DELETES ITS OUTPUT", "OVERWRITES ALL", "SUBMITS ITSELF"])
+def test_a_bad_program_never_passes_loses_a_test_or_runs_twice(world, zos, name):
+    done, _ = world.play(name, "SUM")
+    assert done.agreement.tests == (SHOWN, HELD) and once(zos)
+    first = done.runs[0].evidence
+    if done.end is End.PASSES:
+        assert done.best == 2 and done.versions[0].score <= 3
+    else:
+        assert (done.end, first.ran, len(zos.ours)) == (End.NOT_KNOWN, Ran.NOT_KNOWN, 1)
+        assert "It is not known whether the program ran" in told_end(done)
+    # The next task on the same system works, whatever that program left.
+    again, _ = world.play("SUM", key="2")
+    assert again.end is End.PASSES
+
+
+def test_an_empty_agreed_output_is_not_met_by_an_output_that_was_deleted(world):
+    done, _ = world.play("DELETES ITS OUTPUT", tests=(AgreedTest("A", ("0",), ()), replace(HELD, output=("42",))))
+    assert done.end is not End.PASSES
+
+
+@pytest.mark.parametrize("how, ran", [("no reply", True), ("no reply", False), ("no confirmation", True), ("not taken", False)])
+def test_a_run_that_was_perhaps_sent_is_never_sent_again(world, zos, how, ran):
+    zos.lost = not ran
+    submit = f"STOR '{PREFIX}.JOB'"
+    if how == "no reply":
+        def broken():
+            raise OSError
+        zos.after_submit = broken
+    else:
+        zos.replies[submit] = "+250 Transfer completed." if how == "no confirmation" else "550 not now"
+    done, _ = world.play("SUM", tests=(SHOWN, HELD))
+    assert once(zos)
+    if how == "not taken":
+        assert (done.end, done.why, zos.ours) == (End.STOPPED, Why.NOT_SENT, [])
+    elif ran and world.route == "data_sets":
+        assert done.end is End.PASSES  # the finished record is found by the run's id
+    else:
+        assert (done.end, len(zos.ours)) == (End.NOT_KNOWN, 1)
+        # A job that still waits finds no program and no input when it starts.
+        assert not {f"{PREFIX}.{zos.ours[0]}.{kind}" for kind in ("SRC", "IN")} & set(zos.data)
+
+
+def test_a_job_that_the_system_starts_again_does_not_run_the_program_twice(world, zos):
+    execute = zos.execute
+
+    def twice(lines, number):
+        execute(lines, number)
+        zos.data = {name: kept for name, kept in zos.data.items() if not name.endswith((".RC", ".DONE"))}  # it had not come so far
+        files = zos.spool[number].files
+        execute(lines, number)
+        zos.spool[number].files += [file for file in files if file[2] not in ("JES2", "FIN")]
+    zos.execute = twice
+    done, _ = world.play("SUM")
+    assert (done.end, len(zos.ran), len(zos.ours)) == (End.NOT_KNOWN, 1, 1)
+
+
+def test_a_job_that_never_starts_the_program_is_the_systems_fault_and_not_the_models(world, zos):
+    zos.steps = lambda lines, job: None
+    done, model = world.play("SUM")
+    if world.route == "spool":
+        assert (done.end, done.why, len(model.prompts)) == (End.STOPPED, Why.NOT_STARTED, 1)
+    else:
+        assert done.end is End.NOT_KNOWN  # without the job's log no end of it is seen
+
+
+def test_after_a_stop_no_job_is_sent(world, zos, monkeypatch):
+    """The stop comes at the last moment, when the program is written and the job is next."""
+    model, task_id = Scripted("SUM"), world.task()
+    write = loops.RunSession.write
+
+    def stopped(self, *args):
+        write(self, *args)
+        assert world.store.stop("ana", task_id) and not world.store.stop("bob", task_id)
+    monkeypatch.setattr(loops.RunSession, "write", stopped)
+    with world.loop(model) as loop:
+        assert loop.work_once()
+    done = world.store.task("ana", task_id)
+    assert (done.end, zos.ours) == (End.BY_USER, [])
+    assert told_end(done) == "Stopped, as you asked. No further job is sent. No version was tested to a finding."
+
+
+# A process that ends anywhere
+
+
+class Killed:
+    """SIGKILL to its own process after the nth store write or submit."""
+
+    def __init__(self, at):
+        self.at, self.count = at, 0
+
+    def event(self):
+        self.count += 1
+        if self.count == self.at:
+            os.kill(os.getpid(), signal.SIGKILL)
+
+    def into(self, monkeypatch):
+        put, writing = ftplib.FTP.putcmd, TaskStore._writing
+
+        def putcmd(ftp, line):
+            put(ftp, line)
+            if line == f"STOR '{PREFIX}.JOB'":
+                self.event()
+
+        @contextlib.contextmanager
+        def written(store):
+            with writing(store) as db:
+                yield db
+            self.event()
+        monkeypatch.setattr(ftplib.FTP, "putcmd", putcmd)
+        monkeypatch.setattr(TaskStore, "_writing", written)
+
+
+def work_in_child(world, monkeypatch, killed):
+    """Work on the store in a process of its own; how it ended."""
+    child = os.fork()
+    if child == 0:
+        try:
+            killed.into(monkeypatch)
+            with world.loop(Scripted("SUM"), world.open()) as loop:
+                loop.work_once()
+        finally:
+            os._exit(0)
+    return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+
+
+@pytest.mark.filterwarnings("ignore:.*use of fork:DeprecationWarning")
+def test_a_worker_killed_after_any_step_never_sends_a_run_twice(tmp_path, zos, monkeypatch, world):
+    """One process for each step of a task with two runs, so this takes a few seconds."""
+    ends, codes = [], []
+    while not codes or codes[-1]:
+        zos.reset()
+        now = World(tmp_path / f"{len(codes)}", zos, world.route)
+        task_id = now.task()
+        codes.append(work_in_child(now, monkeypatch, Killed(len(codes) + 1)))
+        with now.loop(Scripted("SUM")) as loop:
+            assert loop.work_once() == bool(codes[-1]) or now.store.task("ana", task_id).end
+        ends.append(now.store.task("ana", task_id).end)
+        assert once(zos) and ends[-1] in (End.PASSES, End.NOT_KNOWN)
+        now.store.close()
+    assert set(codes[:-1]) == {-signal.SIGKILL} and len(codes) > 12
+    assert ends[0] is ends[-1] is End.PASSES and End.NOT_KNOWN in ends
+
+
+def test_a_full_disk_stops_the_work_and_nothing_is_done_that_is_not_stored(world, zos, monkeypatch):
+    """The engine's own refusal at every write of a task, until there is space again."""
+    task_id, model = world.task(), Scripted("SUM-1", "SUM")
+    pragma = world.store._db.execute
+    full = attempts = 0
+    writing = TaskStore._writing
+
+    @contextlib.contextmanager
+    def short(store):
+        nonlocal full, attempts
+        with writing(store) as db:
+            yield db
+            attempts += 1
+            if attempts % 3 == 1:  # not always the same act, and each works when it is tried again
+                full += 1
+                pages = pragma("PRAGMA page_count").fetchone()[0]
+                pragma(f"PRAGMA max_page_count={pages}")
+                try:
+                    db.execute("INSERT INTO meta VALUES ('x', zeroblob(1000000))")
+                finally:
+                    pragma("PRAGMA max_page_count=1000000")
+    monkeypatch.setattr(TaskStore, "_writing", short)
+    with world.loop(model) as loop:
+        for _ in range(200):
+            try:
+                loop.work_once()
+                break
+            except sqlite3.OperationalError as exc:
+                assert "full" in str(exc)
+    done = world.store.task("ana", task_id)
+    assert done.end in (End.PASSES, End.NOT_KNOWN) and once(zos) and full > 3
+
+
+def test_two_tasks_of_two_users_do_not_mix_and_a_store_has_one_worker(world, zos):
+    first, second = world.task("ana"), world.task("bob", tests=(replace(SHOWN, input=("7",), output=("7",)), HELD))
+    with world.loop(Scripted("SUM")) as loop:
+        with pytest.raises(WorkerHeld), world.open().work():
+            pass
+        assert [loop.work_once(), loop.work_once(), loop.work_once()] == [True, True, False]
+    for owner, task_id, output in (("ana", first, "6"), ("bob", second, "7")):
+        done = world.store.task(owner, task_id)
+        assert (done.end, done.runs[0].evidence.output) == (End.PASSES, (output,))
+    assert world.store.task("bob", first) is None and world.store.latest("bob", "chat").id == second
+    assert world.store.agree("bob", first, "x") is Yes.UNKNOWN
+    assert once(zos) and len(zos.ours) == 4
+
+
+@pytest.fixture
+def store(tmp_path, zos):
+    return World(tmp_path / "w", zos, limits=Limits(tasks_a_day=2))
+
+
+def test_a_yes_counts_once_and_only_for_what_was_shown(store):
+    def proposed(key, owner="ana"):
+        return store.store.propose(owner, "chat", key, Agreement.propose("SYSA", f"r{key}", (SHOWN, HELD), store.limits))
+    one, two, three = proposed("1"), proposed("2"), proposed("3")
+    yes = store.store.agree
+    assert proposed("1").id == one.id
+    assert yes("ana", one.id, two.checksum) is Yes.OTHER_TESTS
+    assert yes("ana", one.id, one.checksum) is Yes.STARTED
+    assert yes("ana", one.id, one.checksum) is Yes.ALREADY
+    assert yes("ana", two.id, two.checksum) is Yes.TOO_MANY_NOW
+    with store.store.work() as work:
+        work.end(one.id, End.BY_USER)
+        assert yes("ana", two.id, two.checksum) is Yes.STARTED
+        work.end(two.id, End.BY_USER)
+    assert yes("ana", three.id, three.checksum) is Yes.TOO_MANY_TODAY
+    store.clock.ticks += 86401
+    assert yes("ana", three.id, three.checksum) is Yes.STARTED
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE task SET agreement = '{}'", "UPDATE task SET checksum = 'x'", "UPDATE task SET owner = 'bob'",
+    "UPDATE task SET state = 'proposed', result = NULL, agreed = NULL", "UPDATE task SET result = 'not_known'",
+    "UPDATE version SET program = 'x'", "UPDATE version SET finding = 'x'", "UPDATE run SET evidence = '{}'",
+    "UPDATE run SET sent = NULL", "UPDATE run SET sent = 1", "UPDATE run SET number = 'JOB1'", "UPDATE call SET made = 1"])
+def test_what_was_agreed_sent_or_seen_cannot_be_changed_in_the_database(store, sql):
+    done, _ = store.play("SUM")
+    with pytest.raises(sqlite3.IntegrityError):
+        store.store._db.execute(sql)
+    assert store.store.task("ana", done.id) == done
+
+
+def test_an_agreement_changed_behind_the_database_ends_the_task(store, zos):
+    task_id = store.task()
+    with contextlib.closing(sqlite3.connect(store.tmp_path / "tasks.sqlite3")) as db:
+        db.execute("DROP TRIGGER agreement_fixed")
+        db.execute("UPDATE task SET agreement = replace(agreement, '\"6\"', '\"5\"')")
+        db.commit()
+    with store.loop(Scripted("SUM-1")) as loop:
+        assert loop.work_once() and not loop.work_once()
+    assert store.store._db.execute("SELECT result, why FROM task WHERE id = ?", (task_id,)).fetchone()[:] == (
+        "stopped", "other_agreement")
+    assert zos.ours == []
+
+
+def test_a_clock_that_goes_back_gives_no_task_more_time_or_keeps_it_longer(store, zos):
+    zos.lost = True
+    done, _ = store.play("SUM")
+    assert done.end is End.NOT_KNOWN
+    before = store.store.now()
+    store.clock.wall -= 90 * 86400
+    store.store.close()
+    store.store = store.open()
+    assert store.store.now() >= before - 120
+    assert store.store.purge() == 0
+    store.clock.ticks += 31 * 86400
+    assert store.store.purge() == 1
+    assert store.store.task("ana", done.id) is None
+    assert [store.store._db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in ("call", "version", "run")] == [0] * 3
+
+
+def test_a_store_of_another_version_is_refused_unchanged(store):
+    store.store._db.execute("UPDATE meta SET value = '2'")
+    with pytest.raises(StoreSchemaError):
+        store.open()
+
+
+def test_a_part_that_is_not_compared_hides_itself_and_nothing_else():
+    test = AgreedTest("A", (), ("RUN 2026-01-01 OK", "TOTAL 6"), not_compared=(NotCompared(5, 14, 1),))
+
+    def fault(*output, code=0):
+        found = compare(test, Evidence(Ran.ENDED, code, output))
+        return found and found.text
+    assert fault("RUN 2026-12-24 OK  ", "TOTAL 6") is None
+    assert fault("RUN 2026-12-24 KO", "TOTAL 6") == (
+        'Test A: line 1 of OUT is "RUN            KO", and "RUN            OK" was agreed.')
+    assert fault("RUN 2026-12-24 OK") == 'Test A: line 2 of OUT is missing, and "TOTAL 6" was agreed.'
+    assert fault("RUN 2026-12-24 OK", "TOTAL 6", "") == 'Test A: line 3 of OUT is "", and missing was agreed.'
+
+
+@pytest.mark.parametrize("tests, words", [
+    ((SHOWN, replace(HELD, shown=True)), "at least one held back"),
+    ((SHOWN, replace(HELD, name="A")), "same name"),
+    ((SHOWN, replace(HELD, return_code=3)), "return code must be one of"),
+    ((replace(SHOWN, argument="A',TIME=1440"), HELD), "test 1: its argument"),
+    ((replace(SHOWN, argument="&SYSUID"), HELD), "test 1: its argument"),
+    ((replace(SHOWN, input=("x" * 81,)), HELD), "test 1: line 1 of its input is longer than 80"),
+    ((replace(SHOWN, not_compared=(NotCompared(1, 133),)), HELD), "nothing of its expected output is compared"),
+])
+def test_what_cannot_be_run_or_judged_is_no_agreement(tests, words):
+    with pytest.raises(NotUsable, match=re.escape(words)):
+        Agreement.propose("SYSA", "r", tests, Limits())
+
+
+@pytest.mark.parametrize("text, runner", [
+    ("say 1 /* ADDRESS TSO */", "IRXJCL"), ("address tso\n'LISTC'", "IKJEFT1B"), ("Address 'TSO' 'LISTC'", "IKJEFT1B"),
+    ("x = outtrap('l.')", "IKJEFT1B"), ("my.msg(1)", "IRXJCL"), ("x = storage(10)", "IRXJCL")])
+def test_the_text_of_a_program_decides_what_runs_it(text, runner):
+    assert runner_of(["/* REXX */", *text.split("\n")]) == runner
+
+
+def test_the_argument_and_the_runner_reach_the_job(tmp_path, zos):
+    with World(tmp_path / "w", zos).loop(None) as loop:
+        jcl = loop._runs.jcl("J00A0000", "0" * 16, "IKJEFT1B", "A b(c)")
+    assert "//             PARM='%PROGRAM A b(c)'" in jcl and "//GO       EXEC PGM=IKJEFT1B,REGION=64M,TIME=(0,30)," in jcl
+
+
+ONE = "//@JOB@ JOB (1),'@ID@',MSGCLASS=X"
+
+
+@pytest.mark.parametrize("behind, jes, fits", [
+    ("\n//*MAIN FAILURE=CANCEL", "JES3", True),
+    ("\n//*MAIN CLASS=A,\n//*FAILURE=CANCEL", "JES3", True),
+    ("", "JES2", True),
+    ("", "JES3", False),
+    ("\n//*MAIN FAILURE=RESTART", "JES3", False),
+    ("\n//* MAIN FAILURE=CANCEL", "JES3", False),
+    ("\n//*MAIN FAILURE=CANCEL\n//*MAIN FAILURE=RESTART", "JES3", False),
+])
+def test_under_jes3_the_job_statement_must_say_that_no_job_starts_again(tmp_path, zos, behind, jes, fits):
+    with World(tmp_path / "w", zos).loop(None) as loop:
+        system = replace(loop._runs.system, job_statement=JobStatement.parse(ONE + behind))
+        with contextlib.nullcontext() if fits else pytest.raises(JobStatementError, match="FAILURE=CANCEL"):
+            RunJobs(system, jes)
+
+
+def test_the_example_of_a_job_statement_fits(tmp_path, zos):
+    with World(tmp_path / "w", zos).loop(None) as loop:
+        example = JobStatement.parse((TEMPLATE_DIR / "run-job-statement.example").read_text())
+        RunJobs(replace(loop._runs.system, job_statement=example), "JES3")

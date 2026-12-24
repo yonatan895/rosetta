@@ -1,0 +1,144 @@
+"""What a user says yes to: the request, the system, the limits and the tests with their expected results (ADR-0028).
+
+It has one text, and the checksum of that text is what a yes names. So a yes counts for exactly what was shown, as long as
+what is shown is made from this text and from nothing else.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from typing import Any
+
+from rosetta.coding_loop.limits import Limits
+from rosetta.zos_jobs.session import RECORD_CHARS, SOURCE_LINES_MAX
+
+OUTPUT_CHARS = 133
+OUTPUT_LINES_MAX = 2000
+TESTS_MAX = 10
+REQUEST_CHARS_MAX = 8000
+ARGUMENT_CHARS_MAX = 40
+# The return codes that the run job can tell apart (templates/rexx.jcl).
+RETURN_CODES = (0, 4, 8, 12, 16, 20)
+_AGREED_LIMITS = ("rounds", "jobs", "model_calls", "minutes")
+_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,39}")
+# It stands between apostrophes in JCL, where an ampersand starts a symbol.
+_ARGUMENT_RE = re.compile(rf"(?:[!-%(-~](?:[ -%(-~]{{0,{ARGUMENT_CHARS_MAX - 2}}}[!-%(-~])?)?")
+
+
+class NotUsable(ValueError):
+    """The proposal cannot be agreed to. The text names a test by its number and never holds its content."""
+
+
+@dataclass(frozen=True, slots=True)
+class NotCompared:
+    """Columns of the output that are not compared, such as a date: in one line, counted from 1, or in every line."""
+
+    first: int
+    last: int
+    line: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AgreedTest:
+    """One run of the program. `shown` is false for a test that is held back from the model."""
+
+    name: str
+    input: tuple[str, ...]
+    output: tuple[str, ...]
+    return_code: int = 0
+    shown: bool = True
+    argument: str = ""
+    not_compared: tuple[NotCompared, ...] = ()
+
+    def compared(self, line: str, number: int) -> str:
+        """The line as it is compared: without trailing blanks, and blank where it is not compared."""
+        chars = list(line)
+        for part in self.not_compared:
+            if part.line in (None, number):
+                chars[part.first - 1 : part.last] = " " * len(chars[part.first - 1 : part.last])
+        return "".join(chars).rstrip(" ")
+
+
+@dataclass(frozen=True, slots=True)
+class Agreement:
+    system: str
+    request: str
+    tests: tuple[AgreedTest, ...]
+    rounds: int
+    jobs: int
+    model_calls: int
+    minutes: int
+
+    @classmethod
+    def propose(cls, system: str, request: str, tests: Sequence[AgreedTest], limits: Limits) -> Agreement:
+        made = cls(system, request, tuple(tests), **{name: getattr(limits, name) for name in _AGREED_LIMITS})
+        made._check()
+        return made
+
+    @classmethod
+    def from_text(cls, text: str) -> Agreement:
+        data: dict[str, Any] = json.loads(text)
+        tests = tuple(AgreedTest(**{
+            **test, "input": tuple(test["input"]), "output": tuple(test["output"]),
+            "not_compared": tuple(NotCompared(**part) for part in test["not_compared"])}) for test in data.pop("tests"))
+        return cls(tests=tests, **data)
+
+    @property
+    def text(self) -> str:
+        return json.dumps(asdict(self), sort_keys=True, ensure_ascii=False)
+
+    @property
+    def checksum(self) -> str:
+        return checksum(self.text)
+
+    def in_order(self) -> list[tuple[int, AgreedTest]]:
+        """The tests with their place, the ones held back last: they run only once every shown one passed."""
+        return sorted(enumerate(self.tests), key=lambda item: not item[1].shown)
+
+    def _check(self) -> None:
+        if not self.request.strip() or len(self.request) > REQUEST_CHARS_MAX:
+            raise NotUsable(f"the request must have 1 to {REQUEST_CHARS_MAX} characters")
+        if not 2 <= len(self.tests) <= TESTS_MAX:
+            raise NotUsable(f"there must be 2 to {TESTS_MAX} tests")
+        if len({test.shown for test in self.tests}) != 2:
+            raise NotUsable("at least one test must be shown to the model and at least one held back")
+        if len({test.name for test in self.tests}) != len(self.tests):
+            raise NotUsable("two tests have the same name")
+        for number, test in enumerate(self.tests, 1):
+            _check_test(test, number)
+
+
+def checksum(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _check_test(test: AgreedTest, number: int) -> None:
+    def refuse(text: str) -> None:
+        raise NotUsable(f"test {number}: {text}")
+
+    if not _NAME_RE.fullmatch(test.name):
+        refuse("its name must be 1 to 40 letters, digits, blanks, hyphens or underscores")
+    if test.return_code not in RETURN_CODES:
+        refuse(f"its return code must be one of {', '.join(map(str, RETURN_CODES))}")
+    if not _ARGUMENT_RE.fullmatch(test.argument):
+        refuse(f"its argument must have at most {ARGUMENT_CHARS_MAX} characters, without an apostrophe or an ampersand")
+    for what, lines, width, most in (("input", test.input, RECORD_CHARS, SOURCE_LINES_MAX),
+                                     ("expected output", test.output, OUTPUT_CHARS, OUTPUT_LINES_MAX)):
+        if len(lines) > most:
+            refuse(f"its {what} has more than {most} lines")
+        for at, line in enumerate(lines, 1):
+            if len(line) > width:
+                refuse(f"line {at} of its {what} is longer than {width} characters")
+            if line != line.rstrip(" "):
+                refuse(f"line {at} of its {what} ends with a blank, which is not compared")
+            if any(not (" " <= char <= "~" or "\xa0" <= char <= "\xff") for char in line):
+                refuse(f"line {at} of its {what} holds a tab or a character that the code page does not have")
+    if any(not 1 <= part.first <= part.last <= OUTPUT_CHARS or part.line is not None and part.line < 1
+           for part in test.not_compared):
+        refuse(f"a part that is not compared must name columns from 1 to {OUTPUT_CHARS}, and a line from 1")
+    if any(test.output) and not any(test.compared(line, at) for at, line in enumerate(test.output, 1)):
+        refuse("nothing of its expected output is compared")

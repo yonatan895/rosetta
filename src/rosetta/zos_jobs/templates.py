@@ -22,6 +22,11 @@ _FORMS: dict[str, re.Pattern[str]] = {name: re.compile(form) for name, form in {
     "WORK": _DSN,
     "VOL": r"[A-Z0-9#$@]{1,6}",
     "LIBRARY": _DSN,
+    # Of a run of a program under test (rosetta.coding_loop): its argument stands between apostrophes, so it holds none, and no
+    # ampersand, which would start a symbol.
+    "RUNNER": r"IRXJCL|IKJEFT1B",
+    "PARM": r"%?PROGRAM(?: [ -%(-~]{1,40})?",
+    "NONCE": r"[0-9A-F]{16}",
 }.items()}
 _LISTS: dict[str, re.Pattern[str]] = {name: re.compile(_DSN) for name in ("MACLIBS", "STEPLIBS")}
 _PLACE_RE = re.compile(r"@([A-Z]+)@")

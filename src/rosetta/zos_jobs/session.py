@@ -15,7 +15,7 @@ import ssl
 import sys
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -102,6 +102,8 @@ class SpoolJob:
     status: str
     completion: str | None
     files: Mapping[str, int]
+    # The same files by the step that wrote them and the DD name. A step's program cannot write one that another step has.
+    by_step: Mapping[tuple[str, str], tuple[int, ...]] = field(default_factory=dict)
 
     @property
     def ended(self) -> bool:
@@ -264,6 +266,17 @@ class JobSession:
             raise UpstreamError("the list of kept jobs could not be read whole")
         return listing.rows
 
+    def under(self, prefix: str) -> tuple[tuple[str, ...], bool]:
+        """The data sets under `prefix`, and whether the list came to its end. After one that was cut the session is over."""
+        self._switch("SEQ")
+        try:
+            listing = self._reader.list_datasets(f"{prefix}.**")
+        except SourceNotFound:
+            return (), True
+        if listing.stopped:
+            self._mode = None
+        return tuple(row.name for row in listing.rows), not listing.stopped
+
     def read(self, name: str, max_bytes: int) -> list[str]:
         """The lines of a data set, at most `max_bytes` of it, without trailing blanks."""
         self._switch("SEQ")
@@ -324,16 +337,23 @@ class JobSession:
         if rows[0]["name"] != self._system.job_name:
             raise NotOurs
         files: dict[str, int] = {}
-        for found in filter(None, map(_parse_spool_table_line, lines)):
-            files[found[1]] = found[0]  # of two with one name, the later: a job that was started again has written both
-        return SpoolJob(number, rows[0]["status"], rows[0]["completion"], files)
+        by_step: dict[tuple[str, str], tuple[int, ...]] = {}
+        for line in lines:
+            if found := _parse_spool_table_line(line):
+                files[found[1]] = found[0]  # of two with one name, the later: a job that was started again has written both
+                step = (line.split()[1], found[1])
+                by_step[step] = (*by_step.get(step, ()), found[0])
+        return SpoolJob(number, rows[0]["status"], rows[0]["completion"], files, by_step)
 
     def each_spool_line(self, job: SpoolJob, ddname: str, on_line: Callable[[str], bool], max_bytes: int) -> End:
         """`each_line` of one output file of a job that `spool_job` found."""
+        return self.each_line_of_file(job, job.files[ddname], on_line, max_bytes)
+
+    def each_line_of_file(self, job: SpoolJob, file: int, on_line: Callable[[str], bool], max_bytes: int) -> End:
         self._switch("JES")
 
         def stream(on_chunk: Callable[[bytes], bool], deadline: float) -> bool:
-            return self._reader.stream_spool(job.number, str(job.files[ddname]), on_chunk, deadline=deadline,
+            return self._reader.stream_spool(job.number, str(file), on_chunk, deadline=deadline,
                                              timeout_s=self._system.timeout_s).complete
 
         return self._each(stream, on_line, max_bytes)

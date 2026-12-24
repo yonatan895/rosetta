@@ -65,7 +65,7 @@ AREAS = {
     'shared': '__init__ conftest fakes fixtures',
     'specs': 'specs',
     'tools': 'dataset_lines fake gateway mcp openwebui spl_model splunk_explore virtual_loop '
-             'zos_jobs',
+             'zos_jobs coding_loop',
 }
 PREFIXES = {prefix: area for area, words in AREAS.items() for prefix in words.split()}
 assert len(PREFIXES) == sum(len(words.split()) for words in AREAS.values()), 'a prefix names two areas'

@@ -1,0 +1,99 @@
+"""What one run left, as it is stored once and never changed (ADR-0028)."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass
+from enum import StrEnum
+
+from rosetta.coding_loop.agreement import OUTPUT_LINES_MAX, AgreedTest
+
+# One more line than an agreed output can have tells that there are more.
+OUTPUT_LINES_KEPT = OUTPUT_LINES_MAX + 1
+SAID_LINES_KEPT = 40
+ANOTHER_CODE = -1  # a return code that is none of `RETURN_CODES`
+
+
+class Ran(StrEnum):
+    ENDED = "ended"
+    ABNORMAL = "abnormal"
+    CHANGED = "changed"  # it ended, and the program or the test input on the system is not what was written there
+    NOT_SENT = "not_sent"  # the server took nothing of the job
+    NOT_STARTED = "not_started"  # the job ended, and there is no sign that the program started
+    NOT_KNOWN = "not_known"
+
+
+class Unknown(StrEnum):
+    """Why nothing is known of a run."""
+
+    NO_END = "no_end"  # no end of the job was seen in time
+    RECORDS = "records"  # what the job's own steps should have left is missing or says something else
+    NO_OUTPUT = "no_output"  # the job ended, and JES shows none of its output, or that of another job
+    NO_NUMBER = "no_number"  # the results are on the spool, and the submit was not confirmed
+    LOGON = "logon"  # the system takes no logon any more
+    STOPPED = "stopped"  # the user did not want to wait
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    ran: Ran
+    return_code: int | None = None
+    output: tuple[str, ...] = ()
+    said: tuple[str, ...] = ()
+    code: str | None = None  # of an abnormal end, where the job's log tells it
+    unknown: Unknown | None = None
+
+    @property
+    def text(self) -> str:
+        return json.dumps(asdict(self), ensure_ascii=False)
+
+    @classmethod
+    def from_text(cls, text: str) -> Evidence:
+        data = json.loads(text)
+        return cls(**{**data, "ran": Ran(data["ran"]), "output": tuple(data["output"]), "said": tuple(data["said"]),
+                      "unknown": Unknown(data["unknown"]) if data["unknown"] else None})
+
+
+@dataclass(frozen=True, slots=True)
+class Fault:
+    """Why a run does not pass. `reached` orders the faults of one test: 0 for an abnormal end, 1 for another return code,
+    2 for another output."""
+
+    text: str
+    reached: int
+
+
+def compare(test: AgreedTest, evidence: Evidence) -> Fault | None:
+    """The first difference between a run that ended and what was agreed, or None. The text of a test that is held back says only
+    that it failed and whether the program ended abnormally."""
+    fault = _fault(test, evidence)
+    if fault is None or test.shown:
+        return fault
+    how = "ended abnormally" if evidence.ran is Ran.ABNORMAL else "did not give the agreed result"
+    return Fault(f"All shown tests pass. In a test that is held back the program {how}. Read the request again: which input does "
+                 "the program not handle?", fault.reached)
+
+
+def _fault(test: AgreedTest, evidence: Evidence) -> Fault | None:
+    said = "".join(f"\n  {line}" for line in evidence.said)
+    said = f"\nIt wrote with SAY, or the system wrote for it:{said}" if said else ""
+    if evidence.ran is Ran.CHANGED:
+        return Fault(f"Test {test.name}: after the run the program or its input in the data sets of the run was not what it was "
+                     f"before. A program must not write there.{said}", 0)
+    if evidence.ran is Ran.ABNORMAL:
+        code = f", code {evidence.code}" if evidence.code else ""
+        return Fault(f"Test {test.name}: the program ended abnormally{code}.{said}", 0)
+    if evidence.return_code != test.return_code:
+        got = "is none of 0, 4, 8, 12, 16 and 20" if evidence.return_code == ANOTHER_CODE else f"is {evidence.return_code}"
+        return Fault(f"Test {test.name}: the return code {got}, and {test.return_code} was agreed.{said}", 1)
+    got_lines = [test.compared(line, at) for at, line in enumerate(evidence.output, 1)]
+    agreed = [test.compared(line, at) for at, line in enumerate(test.output, 1)]
+    if got_lines == agreed:
+        return None
+    at = next((at for at, (one, other) in enumerate(zip(got_lines, agreed, strict=False)) if one != other),
+              min(len(got_lines), len(agreed)))
+
+    def shown(lines: list[str]) -> str:
+        return f'"{lines[at]}"' if at < len(lines) else "missing"
+
+    return Fault(f"Test {test.name}: line {at + 1} of OUT is {shown(got_lines)}, and {shown(agreed)} was agreed.{said}", 2)
