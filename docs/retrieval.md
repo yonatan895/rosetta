@@ -127,8 +127,10 @@ so lexical and semantic candidates are scoped identically before any fusion.
   whose release ingest could not confirm has none and never matches a version:
   [release](ingest.md#document-release)), and
   `MatchAny` within each identifier field (`doc_id`, `message_ids`,
-  `members`, `system_codes`). Empty input yields no filter rather than a
-  match-nothing. Ingest reads `message_ids` and `members` from a chunk's
+  `members`, `system_codes`). One family is left out: beside a completion code, a
+  name of a member's shape is as often a job, step or data set (`abend S0C4 in STEP01`), so
+  `members` adds no clause and the name counts for the ranking only. Empty input yields no filter
+  rather than a match-nothing. Ingest reads `message_ids` and `members` from a chunk's
   text and from its own outline leaf (in a text document without one, its
   file name) when that names exactly one identifier, and gives a chunk that continues a message or
   completion-code entry that entry's identifier ([ingest §4](ingest.md#4-chunking-chunkpy)), so the part of
@@ -1110,7 +1112,7 @@ trap:
 2. **Then the documented form of a numbered member.** Manuals document `IEASYS00` as `IEASYSxx`.
    When a named member ends in two digits, one more prefetch per leg asks for its `xx` form in
    place of the name (the other identifiers and the scope unchanged, chunks that carry the name
-   left out).
+   left out). Not beside a completion code, where the filter holds no member (§2).
 3. **Then the relaxed fill:** the rest of the relaxed filter's hits when it answered the search,
    else one more prefetch per leg under that filter (`build_fallback_filter`, §2). A chunk
    annotated only with other message ids or completion codes is never admitted.

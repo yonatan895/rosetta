@@ -587,7 +587,8 @@ _NAMED_THINGS = {
     ("ABC450I PAYROLL STEP01 - ABEND=SB37", False, {"message", "code"}),
     # Beside one kind alone it makes no second one: as before.
     ("ABC450I PAYROLL STEP01", False, {"message", "chapter", "step sample", "other code"}),
-    ("abend SB37 in STEP01", False, {"code", "chapter", "step sample", "dollar message", "other message"}),
+    # Beside a completion code it narrows nothing, though a chunk carries both.
+    ("abend SB37 in STEP01", True, {"both", "code"}),
     # A chunk that carries both kinds answers alone, as before.
     ("ABC450I PAYROLL STEP1 - ABEND=SB37", True, {"both"}),
     # No chunk carries any of them: unannotated context, as before.
@@ -599,7 +600,7 @@ _NAMED_THINGS = {
 ])
 def test_identifiers_of_different_kinds_each_reach_their_own_entry(embedder, query, both, found):
     points = []
-    for name, carried in {**_NAMED_THINGS, **({"both": {"message_ids": ["ABC450I"], "system_codes": ["B37"]}} if both else {})}.items():
+    for name, carried in {**_NAMED_THINGS, **({"both": {"message_ids": ["ABC450I"], "system_codes": ["B37"], "members": ["STEP01"]}} if both else {})}.items():
         point = _point(name)
         point.payload.update({"doc_id": f"sample-{name}", "page_label": name, "message_ids": [], "system_codes": [], "members": [], **carried})
         points.append(point)
