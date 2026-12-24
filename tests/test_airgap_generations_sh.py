@@ -43,13 +43,36 @@ printf '%s\\n' "$*" >> "$KC_LOG"
 exit 0
 """
 
+# The namespace's change lock (change_lock.sh) as a cluster keeps it: created by one caller, removed by its uid.
+# Its calls are recorded in words of their own, not as the calls the tests count.
+FAKE_LOCK = r"""
+if 'rosetta-change-lock' in line:
+    lock, done = Path('change-lock'), ''
+    if 'create' in a and not lock.exists():
+        lock.write_text('|'.join(x.split('=', 2)[2] for x in a if x.startswith('--from-literal=')))
+        print('10c4', end='')
+        done = 'change lock taken'
+    elif 'create' in a:
+        sys.exit(1)
+    elif '--raw' in a:
+        assert '"10c4"' in Path(a[a.index('-f') + 1]).read_text()
+        lock.unlink()
+        done = 'change lock given back'
+    elif lock.exists():
+        print(lock.read_text(), end='')
+    if done:
+        with open('operations', 'a') as f:
+            f.write(done + '\n')
+    sys.exit(0)
+"""
+
 # A fake cluster: every call is recorded; behaviour comes from the environment.
 FAKE_KC = """#!/usr/bin/env python3
 import os, signal, sys, time
 from pathlib import Path
 a = sys.argv[1:]
 line = ' '.join(a)
-with open('operations', 'a') as f:
+""" + FAKE_LOCK + """with open('operations', 'a') as f:
     f.write(line + '\\n')
 env = os.environ.get
 def pid(name):
@@ -465,6 +488,7 @@ def test_after_a_finished_ingest_the_job_runs_and_its_listing_is_printed(gen_tre
     assert ops.index(delete[0]) < ops.index(gone[0]) < apply
     assert "logs job/generations" in "\n".join(ops[apply:])
     assert not any("logs -f" in line for line in ops)  # collect mode: no follower
+    assert not any("change lock" in line for line in ops)  # it changes nothing that a deploy could meet
 
 
 @pytest.mark.parametrize(("env", "needle"), [
@@ -498,6 +522,9 @@ def test_a_refusal_ends_the_wait_promptly_and_prints_the_module_output(gen_tree)
         child = int((gen_tree / name).read_text())
         assert not Path(f"/proc/{child}").exists(), f"{name} child survived"
     assert not (gen_tree / "dist" / "generations-failed").exists()
+    ops = _operations(gen_tree).splitlines()
+    assert _index(ops, "change lock taken") < _index(ops, "create -f")
+    assert "change lock given back" in ops
 
 
 def test_quota_refusal_uses_the_shared_fail_fast_and_bounded_removal(gen_tree):
@@ -624,7 +651,7 @@ import json, os, sys, time
 from pathlib import Path
 a = sys.argv[1:]
 line = ' '.join(a)
-with open('operations', 'a') as f:
+""" + FAKE_LOCK + r"""with open('operations', 'a') as f:
     f.write(line + '\n')
 env = os.environ.get
 if env('PARTITION_AFTER_CREATE') == 'true' and Path('applied').exists():
@@ -1122,6 +1149,9 @@ def test_execute_stops_readers_runs_the_job_and_restores_the_recorded_count(site
     # but the held-at-0 recheck sits between the stop and the apply.
     assert _index(ops, "delete --raw") < _index(ops, "patch deployment")
     assert _index(ops, "patch deployment", last=True) > order[-1]
+    # No other change can start before the agent is back.
+    assert _index(ops, "change lock taken") < _index(ops, "patch deployment")
+    assert _index(ops, "rollout status") < _index(ops, "change lock given back")
     assert "agent restored" in result.stdout and "agent ready" in result.stdout
 
 
@@ -1170,6 +1200,7 @@ def test_a_stopped_launcher_deletes_its_job_and_restores_the_agent(site, shell, 
         assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
         ops = _operations(tree).splitlines()
         assert _index(ops, "delete --raw", last=True) < _index(ops, "patch deployment", last=True)
+        assert (tree / "change-lock").exists() is read_only_dist, stderr
         for child in children:
             stat = Path(f"/proc/{child}/stat")
             state_char = stat.read_text().rsplit(")", 1)[-1].split()[0] if stat.exists() else "gone"
@@ -1252,6 +1283,14 @@ def test_a_killed_launcher_leaves_the_record_and_a_rerun_restores_it(site):
     assert (dep["replicas"], dep["annotations"]) == (0, {PRIOR: "2", RECORDED: agent})
     (tree / "operations").unlink()
 
+    # The killed run's lock is still there, and until it is removed nothing at all is changed.
+    locked = _dispose(tree)
+    assert locked.returncode == 1
+    assert "E_CHANGE_RUNNING: airgap:generations holds namespace test-ns" in locked.stderr
+    assert "airgap:generations changed nothing. That process is gone from this host" in locked.stderr
+    assert "patch" not in _operations(tree) and "change lock" not in _operations(tree)
+    (tree / "change-lock").unlink()
+
     held = _dispose(tree)
     assert held.returncode == 1
     assert "earlier job/generations" in held.stderr and "has not finished" in held.stderr
@@ -1286,6 +1325,20 @@ def test_a_rerun_that_refuses_after_a_kill_still_restores_the_agent(site):
     dep = _state(tree)["deployment"]
     assert (dep["replicas"], dep["annotations"]) == (3, {})
     assert "create -f" not in _operations(tree)
+
+
+def test_a_disposal_beside_another_change_changes_nothing_and_keeps_the_hold(site):
+    """The holder may be a disposal that has just stopped the agent: this run must not bring it back."""
+    tree, agent, digest = site
+    _cluster(tree, replicas=0, image=agent, annotations={PRIOR: "3", RECORDED: agent}, running=digest)
+    (tree / "change-lock").write_text("airgap:deploy|ann|other-host|7|2026-01-02T03:04:05Z")
+    result = _dispose(tree)
+    assert result.returncode == 1
+    assert ("E_CHANGE_RUNNING: airgap:deploy holds namespace test-ns since 2026-01-02T03:04:05Z (by ann on other-host, "
+            "process 7). airgap:generations changed nothing.") in result.stderr
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["annotations"]) == (0, {PRIOR: "3", RECORDED: agent})
+    assert (tree / "change-lock").exists()
 
 
 def test_a_record_whose_image_no_longer_matches_is_not_restored(site):

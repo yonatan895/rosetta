@@ -4110,5 +4110,9 @@ Nothing is removed from the extension surface.
   is running. You do nothing, and no new ingest is needed for it.
 - **The alert for the feedback purge.** The one suggested in two documents fired after every restart of the feedback service. If you
   copied it, replace it with the two in [purge metrics](observability.md#purge-alerts).
+- **A disposal and a deploy no longer run at the same time.** `generations.sh dispose` and `dispose-snapshots` with `--execute` now
+  take the [change lock](deploy.md#change-lock) that deploy and ingest use: the second one stops with `E_CHANGE_RUNNING` and changes
+  nothing. The login needs get, create and delete on ConfigMaps, as for a deploy. After a disposal that was killed outright,
+  remove its lock with the command in that message, then run the same disposal again: only then does the agent come back.
 
 Nothing is removed from the extension surface.

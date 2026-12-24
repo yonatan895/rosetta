@@ -3567,7 +3567,8 @@ Refusals (the Job log line starts `FAIL:` and ends `nothing changed`, or
 deleted build cannot come back from the cluster, and going back to it refuses
 with `E_REPOINT_TARGET: the build aliases of <collection> name another
 collection; nothing changed`. An interrupted disposal is finished by running
-the same `--execute` command again.
+the same `--execute` command again; after one that was killed outright, first remove its
+[change lock](deploy.md#change-lock) with the command that the refusal shows.
 
 **Not removed by this path:** the build's control collection (completion
 markers and the source catalog: document ids, titles, revisions, checksums,

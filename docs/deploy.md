@@ -192,11 +192,12 @@ before it) and starts no ingest. The first installation, and a release that need
   that release's workspace with that release's settings.
 
 <a id="change-lock"></a>
-**One change at a time.** deploy, ingest, `retire_legacy.sh --rollback`, the pipeline and `apply.sh` take one lock, ConfigMap
-`rosetta-change-lock`, and give it back when they end. A second command stops with `E_CHANGE_RUNNING`, who holds it, since when, and whether
+**One change at a time.** deploy, ingest, `retire_legacy.sh --rollback`, the pipeline, `apply.sh` and `generations.sh` with `--execute` take one
+lock, ConfigMap `rosetta-change-lock`, and give it back when they end. A second command stops with `E_CHANGE_RUNNING`, who holds it, since when, and whether
 that process still exists on this host. The scripts never remove another's lock: when a command was killed outright, the message has the one line that
 does. An ingest gives the lock back as soon as its Job exists; until that Job has ended, the others stop with `E_INGEST_RUNNING`. The login
-needs get, create, patch and delete on ConfigMaps (`patch` for `apply.sh` only). Not covered: `generations.sh`, `qdrant_keys.sh` and changes made with `oc`.
+needs get, create, patch and delete on ConfigMaps (`patch` for `apply.sh` only). Not covered: `qdrant_keys.sh`, changes made with `oc`, and the
+Job of a snapshot disposal that runs on after its launcher has stopped.
 
 A deploy that was killed can leave Helm's record "pending", and Helm then refuses every later one. validate and deploy now name that record and
 the command that removes it (`E_HELM_PENDING`). They also compare `EMBED_MODEL`, `EMBED_MODEL_REVISION` and `DENSE_DIM` with the live
@@ -2045,9 +2046,9 @@ cannot schedule on one node — proven).
     record leaves it (the record is stale); one that finds another image
     keeps the hold and the record. While a `job/generations` this run did
     not create (or could not confirm as its own) has not finished, the exit
-    leaves the agent held with its record and exits 1, as a rerun does: a
-    second launcher started beside a running one refuses its create, deletes
-    nothing and leaves the first run's hold in place. This
+    leaves the agent held with its record and exits 1, as a rerun does. The
+    [change lock](#change-lock) is held from before the first change until after the restore, so a
+    second launcher, a deploy or an ingest started beside a running one stops and changes nothing. This
     runs on success, on a refusal, on the 3600 s wait timing out, on any
     failure after the trap is armed and on INT, TERM, HUP or PIPE (a stdout
     reader that went away) of the script; a second Ctrl-C does not cut the
@@ -2058,8 +2059,9 @@ cannot schedule on one node — proven).
     unreadable), the agent stays at 0 with its record and the script exits 1
     with the delete command, as a rerun does while that Job is unfinished. A failed restore exits
     non-zero with the exact patch to run and keeps the record. A killed
-    script (`kill -9`, a lost bastion) leaves the agent at 0 and the record
-    in the cluster: a rerun of the same command refuses while that
+    script (`kill -9`, a lost bastion) leaves the agent at 0, and the record and the change lock
+    in the cluster: a rerun of the same command first stops with `E_CHANGE_RUNNING` until that lock is
+    removed as its message says, then refuses while that
     `job/generations` is unfinished and leaves the agent down (the Job may
     still delete), and after it has ended finishes the disposal and restores
     the recorded count; a recorded count is never overwritten by the 0 it
