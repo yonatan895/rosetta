@@ -177,6 +177,13 @@ module = [
     "rosetta.tools.docx_unify.numbering",
     "rosetta.tools.docx_unify.structure",
     "rosetta.tools.docx_unify.unified",
+    "rosetta.zos_jobs",
+    "rosetta.zos_jobs.messages",
+    "rosetta.zos_jobs.service",
+    "rosetta.zos_jobs.session",
+    "rosetta.zos_jobs.system",
+    "rosetta.zos_jobs.templates",
+    "rosetta.zos_jobs.texts",
 ]
 disallow_any_generics = true
 disallow_subclassing_any = true

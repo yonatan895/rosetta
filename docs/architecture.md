@@ -330,6 +330,13 @@ src/rosetta/
     name_forms.py     # Quoted FTP wire name forms and bounded auto discovery
     site_probe.py     # Read-only D8 FTP site probe
     mock.py           # MockFTPSession (FTP-wire tests), MockDirectory and typed MockZosBackend (test-only)
+  zos_jobs/           # Assemble and disassemble on a test system (ADR-0027, proposed): a library nothing uses yet
+    service.py        # One job's life, the report, cleaning and limits
+    session.py        # The user's FTP session: write, read back, submit once, read, delete (reads through mcp/ftp_backend.py)
+    system.py         # One system's parameter object; the z/OS user, held by one process with its count of refused logons
+    templates.py      # The fixed JCL in templates/ and the form of every value that goes into it
+    messages.py       # The assembler's diagnostics on the user's own line numbers
+    texts.py          # The sentence a person reads for each outcome
   config.py           # Pydantic Settings & environment validation
   logs.py             # One-JSON-object-per-line logging
   manifest.py         # Run manifests (unreachable Qdrant version is unknown, never the pin)
