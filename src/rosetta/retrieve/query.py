@@ -42,6 +42,7 @@ from rosetta.ports import (
     Reranker,
 )
 from rosetta.retrieve.filters import (
+    MessageNumber,
     QueryIdentifiers,
     build_alternative_filters,
     build_fallback_filter,
@@ -49,6 +50,7 @@ from rosetta.retrieve.filters import (
     build_scope_filter,
     carried_identifiers,
     documented_form_filter,
+    message_numbers,
     parse_query,
     query_kind,
 )
@@ -1394,6 +1396,88 @@ class _RerankFailed(Exception):
     """A scoring pass of a search that goes on without its reranker brought no usable scores."""
 
 
+def _opens_entry(payload: dict[str, Any] | None, forms: Sequence[str]) -> bool:
+    """Whether a stored chunk's own outline title or a line of its text begins with one of the forms."""
+    stored = payload or {}
+    leaf = str(stored.get("heading_path") or "").rpartition(" > ")[2]
+    return entry_headed(f"{leaf}\n{stored.get('text') or ''}", forms)
+
+
+def _printed_form_filters(
+    identifiers: QueryIdentifiers, product: str | None, version: str | None, prefetched: Sequence[_LegPool],
+) -> tuple[models.Filter | None, ...]:
+    """Where section 7h may look for a number's other forms, in this order: in the caller's scope and
+    the manual the question names, then without the manual if the question's own search let go of it.
+    A completion code or member says what else is asked, not where to look."""
+    scope = build_scope_filter(product=product, version=version)
+    if not identifiers.doc_ids:
+        return (scope,)
+    manual = build_filter(QueryIdentifiers(doc_ids=identifiers.doc_ids), product, version)
+    return (manual, scope) if all(pool.retries for pool in prefetched) else (manual,)
+
+
+def _prefetched_entries(
+    numbers: Sequence[MessageNumber], identifiers: QueryIdentifiers, prefetched: Sequence[_LegPool],
+) -> dict[str, list[SearchHit]]:
+    """The prefetched chunks that open with a number exactly as asked, type letter included, by the
+    number (section 7h). A message id needs none of it: fusion puts its entry first. Of a question that
+    names a manual, that manual's chunks only."""
+    entries: dict[str, list[SearchHit]] = {}
+    for number in numbers:
+        if number.asked in identifiers.message_ids or not number.asked[-1].isalpha():
+            continue
+        dense, sparse = (
+            [p for p in _in_turns(legs, lambda p: str(p.id)) if _opens_entry(p.payload, (number.asked,))
+             and (not identifiers.doc_ids or (p.payload or {}).get("doc_id") in identifiers.doc_ids)]
+            for legs in ([pool.dense for pool in prefetched], [pool.sparse for pool in prefetched])
+        )
+        if dense or sparse:
+            entries[number.asked] = rrf_fuse(dense, sparse, RRF_WEIGHTS_IDENTIFIER, limit=IDENTIFIER_LOOKUP_WINDOW)
+    return entries
+
+
+async def _printed_form_entries(
+    client: BatchReader,
+    embedder: Embedder,
+    collection: str,
+    numbers: Sequence[MessageNumber],
+    filters: Sequence[models.Filter | None],
+    dense_vec: list[float] | None,
+    dense_params: models.SearchParams | None,
+    payload_fields: Sequence[str],
+) -> dict[str, list[SearchHit]]:
+    """The entries of message numbers under any form a manual may print, by the number as asked
+    (docs/retrieval.md section 7h). One batch, two requests a number and filter: its forms as words,
+    and the chunks that store one of them. A number is in the result only when a chunk opens with one
+    of its forms, under the first filter that finds one; those chunks come first, then the others that
+    hold one. Any failure is one text-free warning and no entry."""
+    try:
+        words = await asyncio.to_thread(embedder.sparse_query, [" ".join(n.forms) for n in numbers])
+        requests: list[models.QueryRequest] = []
+        lookups = [(number, one, words_of) for number, words_of in zip(numbers, words, strict=True) for one in filters]
+        for number, flt, (indices, values) in lookups:
+            stored = models.FieldCondition(key="message_ids", match=models.MatchAny(any=list(number.forms)))
+            by_vector, by_words = _build_prefetch_requests(
+                dense_vec, indices, values, flt, IDENTIFIER_LOOKUP_WINDOW, dense_params, payload_fields)
+            by_vector.filter = models.Filter(must=[*([flt] if flt else []), stored])
+            if dense_vec is None:
+                by_vector.using = by_vector.params = None
+            requests += (by_vector, by_words)
+        found = [r.points for r in await client.query_batch_points(collection, requests=requests)]
+    except Exception as exc:  # noqa: BLE001 - any failure leaves the ordinary search
+        log.warning(json_log("retrieve", "printed_form_fallback", error=error_type(exc)))
+        return {}
+    entries: dict[str, list[SearchHit]] = {}
+    for (number, _, _), by_id, by_word in zip(lookups, found[0::2], found[1::2], strict=True):
+        if number.asked in entries:
+            continue
+        opening = {str(p.id) for p in (*by_id, *by_word) if _opens_entry(p.payload, number.forms)}
+        if opening:
+            hits = rrf_fuse(by_id, by_word, RRF_WEIGHTS_IDENTIFIER, limit=IDENTIFIER_LOOKUP_WINDOW * 2)
+            entries[number.asked] = sorted(hits, key=lambda hit: hit.chunk_id not in opening)
+    return entries
+
+
 async def async_search(
     client: AsyncQdrantReader,
     embedder: Embedder,
@@ -1433,6 +1517,9 @@ async def async_search(
         payload_fields = (*payload_fields, "members", "system_codes")  # read by carried_identifiers
     phrase_flt = name_phrase_filter(settings, query)
     reader = word_reader(client, settings)
+    numbers = message_numbers(query)
+    if numbers and screen_query(query, settings=settings) == "trap":
+        numbers = []
 
     active_reranker, rerank_active, bypass_reason = _resolve_active_reranker(
         settings, reranker, query, identifiers.has_identifiers
@@ -1554,6 +1641,16 @@ async def async_search(
             leg_dense_points = [pool.dense for pool in prefetched]
             leg_sparse_points = [pool.sparse for pool in prefetched]
             filter_fallback = any(pool.retries for pool in prefetched)
+            # Section 7h: the manual may print a message number in another form than the question.
+            payloads = [p.payload for pool in prefetched for p in (*pool.dense, *pool.sparse)] if numbers else []
+            sought = [left for n in numbers if (left := n.still_sought(
+                any(_opens_entry(payload, (n.asked,)) for payload in payloads), not filter_fallback)) is not None]
+            entries = await _printed_form_entries(
+                reader, embedder, collection, sought,
+                _printed_form_filters(identifiers, product, version, prefetched),
+                leg_vecs[0][0], _dense_search_params(settings), payload_fields,
+            ) if sought else {}
+            entries = _prefetched_entries(numbers, identifiers, prefetched) | entries
             timings["qdrant_ms"] = int((time.monotonic() - t0) * 1000)
 
         weights, k, max_per_page, max_per_doc = _ranking_params(settings, identifiers.has_identifiers)
@@ -1674,6 +1771,10 @@ async def async_search(
                 str(p.id): carried_identifiers(p.payload or {}, identifiers)
                 for dense, sparse in pools for p in (*dense, *sparse)
             }
+            # What the lookup of section 7h found carries the number the question asks for.
+            for asked, found in entries.items():
+                for hit in found:
+                    carried[hit.chunk_id] = carried.get(hit.chunk_id, frozenset()) | {asked}
 
         further_pools: dict[str, list[_LegPool]] = {}  # read once, also when the hits are ranked twice
 
@@ -1714,6 +1815,18 @@ async def async_search(
                 fused = _in_turns(by_kind, lambda hit: hit.chunk_id)
             else:
                 fused = await _ranked(leg_dense_points, leg_sparse_points)
+            if entries:
+                # The dotted-name rule's order: first and in turn, at most half the places, the entry of a
+                # completion code or member the question names, what opens with a number as asked, and these.
+                others = [*identifiers.system_codes, *(f"S{code}" for code in identifiers.system_codes), *identifiers.members]
+                own = [hit for hit in fused if _opens_entry({"heading_path": hit.heading, "text": hit.text}, others)]
+                as_asked = [n.asked for n in numbers]
+                opening = [hit for hit in fused if entry_headed(hit.text, as_asked)]
+                fused = _phrase_candidates(
+                    _in_turns([own, opening, *entries.values()], lambda hit: hit.chunk_id),
+                    fused, limit, max_per_page, max_per_doc,
+                )
+                span.set_attribute("rag.printed_forms", len(entries))
             if named_hits:
                 fused = _phrase_candidates(named_hits, fused, limit, max_per_page, max_per_doc)
             hits = _diversify_with_span(fused, limit, max_per_page, max_per_doc)

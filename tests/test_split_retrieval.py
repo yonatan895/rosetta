@@ -10,7 +10,7 @@ import pytest
 from qdrant_client import models
 
 from rosetta.config import Settings
-from rosetta.retrieve.query import max_split_hits, search
+from rosetta.retrieve.query import IDENTIFIER_LOOKUP_WINDOW, max_split_hits, search
 from tests.conftest import MockReranker, _point
 from tests.helpers_eval_local import hit as _shared_hit
 
@@ -150,7 +150,8 @@ def test_trap_and_exact_anchor_comparatives_stay_single():
         fake = SplitAwareFakeQdrant()
         emb = SplitAwareEmbedder()
         search(fake, emb, "coll", query, settings=_split_settings())
-        assert len(fake.batch_requests) == 2, query
+        # The lookup of a message number's other printed forms reads fewer chunks and is no path.
+        assert len([r for r in fake.batch_requests if r.limit > IDENTIFIER_LOOKUP_WINDOW]) == 2, query
         assert emb.dense_calls == 1, query
     fake = SplitAwareFakeQdrant()
     emb = SplitAwareEmbedder()

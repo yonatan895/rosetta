@@ -4081,3 +4081,17 @@ Nothing is removed from the extension surface.
 - To go back, remove the key and deploy.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 A message number is found with or without its type letter
+
+- A question may name a message as the console shows it or as the manual prints it: `QQZAB1234` now finds the entry that the manual
+  prints as `QQZAB1234I`, and the other way round. Until now such a question often got an answer without the message's own entry.
+- A long question that names a message exactly as printed no longer misses the entry that its search had already found. Beside a completion
+  code or a member, the message's entry comes with what the code or member finds.
+- A question that names a manual gets the entry of that manual; when the search finds nothing in the named manual and goes on without it, an entry of another manual can appear.
+- You do nothing: there is no key, and the index is not rebuilt.
+- A question whose message number the search does not find as written costs one more read of Qdrant. If that read fails, the
+  answer is the one of before, and the agent's log has one warning, `printed_form_fallback`.
+- The rule: [retrieval](retrieval.md#printed-forms).
+
+Nothing is removed from the extension surface.

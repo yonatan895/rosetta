@@ -19,6 +19,7 @@ from rosetta.agent.tokenizer import estimate_tokens
 from rosetta.config import Settings
 from rosetta.regexes import DOCNO_RE, MEMBER_RE, MSG_RE
 from rosetta.retrieve.filters import (
+    LETTERED_NUMBER_RE,
     find_members_folded,
     find_query_system_codes,
     member_text,
@@ -177,6 +178,12 @@ def _identifier_terms(message: str, prose: str) -> list[str]:
     return list(dict.fromkeys(terms))[:MAX_DERIVED_IDENTIFIERS]
 
 
+def _lettered_numbers(message: str) -> list[str]:
+    """Message numbers the shared pattern does not read (docs/retrieval.md section 7h), by first occurrence."""
+    return _first_seen("\n".join(line for line in message.splitlines() if not is_hex_line(line)).upper(),
+                       LETTERED_NUMBER_RE)
+
+
 def _cut_at_word(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
@@ -217,11 +224,19 @@ def derive_retrieval_query(message: str, settings: Settings) -> str:
         return message
     limit = retrieval_query_limit(settings)
     lines = [" ".join(line.split()) for line in message.splitlines() if is_prose_line(line)]
-    suffix = " ".join(_identifier_terms(message, " ".join(lines)))[:limit].rstrip()
+    terms = _identifier_terms(message, " ".join(lines))
+    suffix = " ".join(terms)[:limit].rstrip()
     if not lines and not suffix:
         lines = [" ".join(message.split())]
     room = limit - (len(suffix) + 1 if suffix else 0)
-    return " ".join(part for part in (_select_prose(lines, room), suffix) if part)
+    query = " ".join(part for part in (_select_prose(lines, room), suffix) if part)
+    # These set no filter: they take only the places and the characters the rest leaves.
+    lettered = [n for n in _lettered_numbers(message) if n not in query.upper()]
+    for number in lettered[: MAX_DERIVED_IDENTIFIERS - len(terms)]:
+        if len(query) + 1 + len(number) > limit:
+            break
+        query += f" {number}"
+    return query
 
 
 def _elide(message: str, keep: int) -> tuple[str, int]:
