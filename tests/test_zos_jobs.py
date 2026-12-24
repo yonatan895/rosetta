@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import itertools
+import json
 import re
 import socket
 import ssl
@@ -18,9 +19,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
-from rosetta.mcp.bridge import LogonBreaker
-from rosetta.mcp.ftp_backend import FTPSession
+from rosetta.mcp.bridge import DEFAULT_ENABLED_TOOLS, FTPConfig, LogonBreaker
+from rosetta.mcp.ftp_backend import FTPSession, connect_backend
+from rosetta.mcp.server import create_app
 from rosetta.zos_jobs import results
 from rosetta.zos_jobs import service as jobs
 from rosetta.zos_jobs.jobstatement import JobStatement, JobStatementError
@@ -299,17 +302,17 @@ def test_a_module_of_any_library_is_disassembled_and_read_in_parts(zos, user):
     zos.run = run
     system = service(zos, user)
     report = system.disassemble("other.team.load", "payx01", "MAIN", within_s=5)
-    assert (report.state, len(report.text), report.more) == (State.READ, 600, True)
+    assert (report.state, len(report.text), report.more) == (State.READ, 200, True)
     assert "//SYSLIB   DD DISP=SHR,DSN=OTHER.TEAM.LOAD" in zos.jobs[0]
     assert zos.data[f"{PREFIX}.D26357.{report.job_id}.SRC"][1] == ["PAYX01 MAIN"]
-    rest = system.part(report.job_id, "DSM", 2, within_s=5)
+    rest = system.part(report.job_id, "DSM", 4, within_s=5)
     assert (rest.lines[0], len(rest.lines), rest.more) == ("L600", 100, False)
     assert told(report) == "Disassembled on SYSA, job JOB04711."
     mark = f"{PREFIX}.D26357.{report.job_id}.OK"
     zos.data[mark] = ("WORK01", [])  # as a full disk can leave it
     for _ in range(2):
         cut = system.result(report.job_id, within_s=5)
-        assert (cut.state, cut.reason, len(cut.text)) == (State.READ, Reason.INCOMPLETE, 600)
+        assert (cut.state, cut.reason, len(cut.text)) == (State.READ, Reason.INCOMPLETE, 200)
         assert "so the source may be incomplete. The job's own log may say why. Ask: listing of" in told(cut)
         zos.data.pop(mark, None)
 
@@ -728,6 +731,62 @@ def test_the_read_only_bridge_never_loads_the_job_library():
         "import sys, rosetta.mcp.__main__, rosetta.mcp.server, rosetta.mcp.ftp_backend, rosetta.mcp.site_probe\n"
         "sys.exit(any(name.startswith('rosetta.zos_jobs') for name in sys.modules))")], check=False)
     assert done.returncode == 0
+
+
+BLOCK = {"system": "SYSA", "prefix": PREFIX, "volume": "WORK01", "job_prefix": "DEMO", "job_card": STATEMENT, "results": "data_sets",
+         "code_page": "IBM-1047", "macro_libraries": ["SYS1.MACLIB"], "step_libraries": [], "volume_hints": {}, "max_kept": 20}
+
+
+def connector(zos, tmp_path, jobs=BLOCK):
+    """The bridge of one system as its pod starts it, and a way to ask it for a job."""
+    config = FTPConfig(host="127.0.0.1", port=zos.port, user="demojob", password="s3cret", timeout_s=2.0, transport_mode="plain",
+                       plain_ftp_accepted=True, max_sessions=1, enabled_tools=DEFAULT_ENABLED_TOOLS, systems=("SYSA",),
+                       security_product_decides=frozenset({"datasets", "jobs"}))
+    client = TestClient(create_app(config, connect_backend, auth_token="t" * 32, breaker=LogonBreaker(state_file=tmp_path / "count"),
+                                   jobs=jobs and json.dumps(jobs)), headers={"Authorization": "Bearer " + "t" * 32})
+
+    def ask(action, **more):
+        return client.post("/jobs", json={"system": "SYSA", "action": action, "within_s": 5} | more)
+    return client, ask
+
+
+def test_a_connector_runs_jobs_on_a_route_of_its_own_and_only_with_a_jobs_block(zos, tmp_path):
+    client, ask = connector(zos, tmp_path)
+    plain, asks_plain = connector(zos, tmp_path, None)
+    listing_of_tools = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    assert client.post("/mcp", json=listing_of_tools).json() == plain.post("/mcp", json=listing_of_tools).json()
+    assert asks_plain("assemble", source=SOURCE).status_code == 404
+    assert client.post("/jobs", json={"system": "SYSA", "action": "jobs"}, headers={"Authorization": "Bearer no"}).status_code == 401
+    for wrong in ({"system": "SYSB"}, {"source": 5}, {"macro_libraries": "A.B"}, {"action": "submit"}, {"within_s": "soon"}):
+        assert ask(**{"action": "assemble", "source": SOURCE} | wrong).status_code in (400, 409)
+    assert zos.jobs == [] and zos.logons == 0
+    # One session at a time is all this connector may have, so each call gives its own back.
+    done = ask("assemble", source=SOURCE).json()
+    assert done["text"] == "Assembled on SYSA, job JOB04711: return code 8, 1 statement flagged."
+    assert done["lines"] == ["Line 2: ASMA044E Undefined symbol - SAVEARX"] and len(zos.jobs) == 1
+    page = ask("part", id=done["id"], part="listing").json()
+    assert (page["text"], page["lines"][-1]) == (f"The listing of {done['id']} on SYSA.", " Return Code 008")
+    assert ask("jobs").json()["lines"][0].startswith(f"{done['id']}: assembly, sent ")
+    assert ask("jcl", kind="disassemble").json()["lines"][0].startswith("//DEMO0000 JOB ") and len(zos.jobs) == 1
+    assert ask("delete", id=done["id"]).json()["text"].endswith("was deleted.") and zos.data == {}
+    zos.replies = {"PASS": "530 PASS command failed"}  # [UG 100]
+    assert "refused the logon" in ask("jobs").json()["text"]
+    zos.replies = {}
+    # A refused logon of a job stops the reads of the same user, and the other way round.
+    assert client.get("/readyz").status_code == 503
+    assert "sends no logon" in ask("assemble", source=SOURCE).json()["text"] and zos.logons == 5
+
+
+def test_a_long_source_says_how_to_go_on(zos, tmp_path):
+    def run(zos, job_id, work):
+        for kind, lines in (("DSM", [f"L{n}" for n in range(201)]), ("LIST", ["1"]), ("OK", [f"ROSETTA OK {job_id}"]),
+                            ("DONE", [f"ROSETTA DONE {job_id}"])):
+            zos.data[f"{work}.{job_id}.{kind}"] = ("WORK01", lines)
+    zos.run = run
+    _, ask = connector(zos, tmp_path)
+    done = ask("disassemble", library="A.LOAD", module="M").json()
+    assert done["text"] == f"Disassembled on SYSA, job JOB04711. This is its first page. For the next one ask: source of {done['id']} page 2."
+    assert (len(done["lines"]), ask("part", id=done["id"], part="source", page=2).json()["lines"]) == (200, ["L200"])
 
 
 ONE_LINE = "//@JOB@ JOB (1),'@ID@',MSGCLASS=X"

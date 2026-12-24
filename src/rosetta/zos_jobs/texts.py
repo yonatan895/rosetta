@@ -133,6 +133,26 @@ def _outcome(report: JobReport) -> str:
             return "There is no sign yet that the job {id} ended on {system}. It may not have started. Ask again: result of {id}."
 
 
+def shown(report: JobReport) -> list[str]:
+    """What stands under the sentence: the assembler's messages by the user's line, then the text that the job left. All of it
+    comes from the source or the system, so whoever shows it marks it as data."""
+    lines = []
+    for one in report.messages:
+        place = (f"Line {one.line}: " if one.line else f"{one.origin}, record {one.origin_record}: " if one.origin else "")
+        lines.append(f"{place}{one.code} {one.text}".rstrip())
+    text = report.text or (() if report.messages else report.terminal)
+    return [*lines, *([""] if lines and text else []), *text]
+
+
+def next_page(report: JobReport) -> str:
+    """How to go on where `shown` holds the first page only."""
+    if not report.more:
+        return ""
+    part = ("log" if report.reason in (Reason.CANCELLED, Reason.JCL_ERROR) else
+            "source" if report.kind == "disassemble" and report.reason in (None, Reason.INCOMPLETE) else "listing")
+    return f"This is its first page. For the next one ask: {part} of {report.job_id} page 2."
+
+
 def _abends(report: JobReport) -> str:
     return "".join(f" Step {step.name} ended abnormally, code {step.abend}." for step in report.steps if step.abend)
 

@@ -23,6 +23,8 @@ hand): no total deadline, since such a bridge cannot know its caller's wait. The
 one, or for none, is refused before a session. Unset: one unnamed system, and a call names none.
 `MCP_FTP_LOGON_STATE_FILE` keeps the count of logons without a success over a container restart, also one
 during a logon; the chart sets it. While it cannot be written no logon is sent.
+`MCP_JOBS` (HTTP transport): the jobs block of one system as JSON, which adds `POST /jobs` (ADR-0027,
+`rosetta/zos_jobs/endpoint.py`). Unset: the job library is not loaded, and no request reaches one.
 `--mock DIR` (or `MCP_MOCK_DIR`) serves a deterministic fixture tree instead
 of the wire: test-only, never in prod manifests (hygiene-gated).
 """
@@ -350,7 +352,14 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             tracing_mod.shutdown_tracing()
         return 0
-    serve_http(create_app(config, connect_fn, auth_token=auth_token, breaker=breaker), args.host, args.port)
+    # A jobs block is for the live wire: fixtures take no job.
+    jobs = None if mock_dir else os.environ.get("MCP_JOBS", "").strip() or None
+    try:
+        app = create_app(config, connect_fn, auth_token=auth_token, breaker=breaker, jobs=jobs)
+    except ValueError as exc:
+        print(f"mcp bridge: invalid configuration ({exc})", file=sys.stderr)
+        return 2
+    serve_http(app, args.host, args.port)
     return 0
 
 

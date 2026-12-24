@@ -21,7 +21,8 @@ from rosetta.zos_jobs.session import End, JobSession, SpoolJob
 # More than the 45 tracks a template gives the longest data set: a read cut at a cap costs the session.
 RESULT_MAX_MB = 8
 RESULT_MAX_BYTES = RESULT_MAX_MB * 1024 * 1024
-PART_LINES = 600
+# One page is one answer in a chat, whose later questions carry it along.
+PART_LINES = 200
 # What each kind of job makes for its caller, the part that tells its outcome first; and the step of its template that does.
 MADE: dict[Kind, tuple[Part, ...]] = {"assemble": ("LIST", "MSGS"), "disassemble": ("DSM", "LIST")}
 STEP: dict[Kind, str] = {"assemble": "ASM", "disassemble": "DASM"}

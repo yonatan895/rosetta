@@ -195,6 +195,10 @@ class JobService:
         for template in self._templates:
             self._jcl(template, "26001", "J00A0000", {"MACLIBS": (longest,), "LIBRARY": longest})
 
+    @property
+    def name(self) -> str:
+        return self._system.name
+
     def jcl(self, kind: Kind, *, library: str | None = None, macro_libraries: Sequence[str] | None = None) -> list[str]:
         """The finished job as it would be submitted now, with an example id. Nothing is sent. `ValueError` for a name
         that is none."""
