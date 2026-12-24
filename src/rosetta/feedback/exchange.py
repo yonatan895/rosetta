@@ -73,7 +73,7 @@ def _export_lines(reader: StoreReader, chosen: Sequence[Listed], *, with_replay:
     """The file line by line, one record in memory at a time. An answer that the purge takes meanwhile is
     left out with its rating."""
     version = REPLAY_VERSION if with_replay and any(a.replay for a in chosen) else VERSION
-    digest, ratings = hashlib.sha256(), 0
+    digest, answers, ratings = hashlib.sha256(), 0, 0
 
     def line(obj: dict[str, Any]) -> bytes:
         digest.update(raw := _line(obj))
@@ -81,16 +81,15 @@ def _export_lines(reader: StoreReader, chosen: Sequence[Listed], *, with_replay:
 
     yield line({"kind": "header", "format": FORMAT, "version": version, "store_schema": SCHEMA_VERSION,
                 "exported_at": exported_at, "retention_days": retention_days})
-    present: list[str] = []
     for item in chosen:
         if (answer := reader.answer(item.request_id, with_replay=with_replay)) is not None:
-            present.append(item.request_id)
+            answers += 1
             yield line({"kind": "answer", **answer})
-    for request_id in present:
-        if (rating := reader.rating(request_id)) is not None:
+    for item in chosen:  # a rating goes with its answer
+        if (rating := reader.rating(item.request_id)) is not None:
             ratings += 1
             yield line({"kind": "rating", **rating})
-    yield _line({"kind": "trailer", "answers": len(present), "ratings": ratings, "sha256": digest.hexdigest()})
+    yield _line({"kind": "trailer", "answers": answers, "ratings": ratings, "sha256": digest.hexdigest()})
 
 
 def _load(raw: bytes) -> dict[str, Any]:

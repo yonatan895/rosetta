@@ -309,13 +309,17 @@ def test_an_answer_that_may_not_be_built_on_leaves_its_chat_unproven(monkeypatch
     assert [r["replay"]["not_kept"] for r in _records(site)] == ["splunk_context", "origin_unknown"]
 
 
-def test_a_chat_whose_beginning_is_a_summary_is_not_kept(site):
-    """The summary's own text is not proven, so the agent makes no statement about the chat."""
-    chat = [ChatMessage(role="user", content="earlier"), ChatMessage(role="user", content="q")]
+@pytest.mark.parametrize(("summary", "reason"), [(None, None), ("SUMMARY", "origin_unknown")])
+def test_a_chat_whose_beginning_is_a_summary_is_not_kept(site, summary, reason):
+    """Its answers may all be own: the summary's text, which a person can edit, is not proven."""
+    first = [ChatMessage(role="user", content="earlier")]
+    chat = [*first, ChatMessage(role="assistant", content="a"), ChatMessage(role="user", content="q")]
     part = ReplayPart(history=[ReplayMessage(role="user", content="earlier")])
-    Recorder(site).submit(AnswerRecord(request_id="0" * 12, endpoint="chat", query="q", answer="a", replay=part,
-                                       chat_before=chat_origin(chat, "SUMMARY").before))
-    assert _records(site)[0]["replay"]["not_kept"] == "origin_unknown"
+    for n, origin in enumerate((chat_origin(first, None), chat_origin(chat, summary))):
+        Recorder(site).submit(AnswerRecord(
+            request_id=f"{n:012x}", endpoint="chat", query="q", answer="a", replay=part, chat_before=origin.before,
+            chat_after=origin.answered("a")))
+    assert [r["replay"]["not_kept"] for r in _records(site)] == [None, reason]
 
 
 def _output(**asked):
