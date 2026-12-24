@@ -4097,15 +4097,17 @@ Nothing is removed from the extension surface.
 
 ## 2026-12-24 The dashboard shows whether saved questions and answers are still deleted
 
-- **Who this is for:** sites with `FEEDBACK_ENABLED=true`, `METRICS_ENABLED=true` and the bundled OpenObserve. For all others nothing changes.
+- **Who this is for:** sites with `FEEDBACK_ENABLED=true`, `METRICS_ENABLED=true` and the bundled OpenObserve. For all others nothing changes, except that with
+  metrics on, the line about the feedback service in `airgap:validate` and `airgap:deploy` now also names platform monitoring, which could reach it before too.
 - The feedback service deletes saved questions and answers when their time is over. Until now a site that has only the bundled
   OpenObserve was not told when that stopped working. The collector now reads the service's own counts, and the dashboard "Model performance" has one
   more panel at the end, "Clean-up of saved questions and answers: hours since it last worked". Up to about 25 is normal. Above 48,
   old ones may still be stored: see `oc -n "$NAMESPACE" logs statefulset/rag-feedback`.
 - You do nothing, and there is no key. The deploy replaces the collector pod once. That pod now mounts the token of `FEEDBACK_SECRET`, and the
   policy `rag-feedback-ingress` admits it on port 8080 ([network](deploy.md#feedback-service)).
-- OpenObserve cannot send an alert. A site with platform monitoring can use the
-  [rules](observability.md#display-and-analysis).
+- OpenObserve cannot send an alert. A site with platform monitoring can set up
+  [three rules](observability.md#display-and-analysis) there; the panel's own query does not work on it. The rules do not find a
+  clean-up that keeps failing while the pod restarts more often than every two hours: only the panel shows that.
 - To go back, deploy the earlier release.
 
 Nothing is removed from the extension surface.

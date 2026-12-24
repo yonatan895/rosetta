@@ -37,23 +37,30 @@ would widen access to manual text beyond the protected feedback volume.
   (`truncated`, `deferred`, `error`), `rag_feedback_purge_last_success_timestamp_seconds`
   and `rag_feedback_purged_rows_total{kind}` (bearer-protected, 404 unless
   `METRICS_ENABLED`). Only `truncated` is success. The gauge is 0 until the first
-  success after a start, so guard the staleness alert and add a second rule
-  (platform-owned, not shipped):
-  `rag_feedback_purge_last_success_timestamp_seconds > 0 and time() - rag_feedback_purge_last_success_timestamp_seconds > 2 * 86400`
-  with `for: 1h`; and "no success since start":
-  `rag_feedback_purge_last_success_timestamp_seconds == 0 and time() - process_start_time_seconds > 2 * 86400`.
-  No text, ids or request labels.
+  success after a start. No text, ids or request labels.
   The chart ServiceMonitor `rag-feedback` (with `metrics.enabled`, same decision
   as the agent's) scrapes with the service bearer token from the operator Secret.
+- **Purge alerts on the platform's monitoring** (platform-owned, not shipped; they need that ServiceMonitor). Three
+  rules on current values only, so a short history is enough:
+  - The service cannot be read, with `for: 15m`: `absent(up{job="rag-feedback"} == 1)`. Add `namespace` to the
+    selector if the rule sees more than one.
+  - No purge has worked since the pod started:
+    `rag_feedback_purge_last_success_timestamp_seconds == 0 and time() - process_start_time_seconds > 2 * 3600`.
+    A failed first purge is tried again within 22 minutes and then every hour; the two hours leave room for one hourly try.
+  - The daily purge no longer works:
+    `rag_feedback_purge_last_success_timestamp_seconds > 0 and time() - rag_feedback_purge_last_success_timestamp_seconds > 26 * 3600`.
+
+  When a failing pod restarts every day, the second rule is quiet for two hours after each restart and then fires again. These rules
+  do not find a purge that keeps failing in a pod that restarts more often than every two hours: only the panel below shows that. The
+  first rule also fires when the service or its metrics are switched off on purpose: remove the rules then.
 - **Purge metrics in the bundled OpenObserve:** with the bundled collector on, it reads the same
   `/metrics` every 60 s, with that token from a mounted file, and the
-  [dashboard](#model-performance-dashboard) shows the hours since the last purge that worked. The two rules
-  above work there as written, but they miss a purge that fails while the pod restarts every
-  day or two, and a service that is down or cannot be read. This rule finds these too, and is the panel's line in seconds:
-  `time() - (max(max_over_time(rag_feedback_purge_last_success_timestamp_seconds[14d])) > 0 or min(min_over_time(process_start_time_seconds{service_name="rag-feedback"}[14d]))) > 2 * 86400`.
-  Keep `max` and `min` around it: OpenObserve stores the collector's version as a label, so after an upgrade of the
-  collector the older series would count on alone. OpenObserve cannot send an alert to anyone, because its
-  NetworkPolicy denies all egress: look at the panel, or alert from the platform's monitoring.
+  [dashboard](#model-performance-dashboard) shows the hours since the last purge that worked, also through restarts of the pod and
+  while a service that was read before is down. A service that was never read leaves the panel empty. OpenObserve cannot
+  send an alert to anyone, because its NetworkPolicy denies all egress: look at the panel, or use the rules above.
+  Do not use the panel's query as a rule on the platform's monitoring: it selects by `service_name`, a label that only OpenObserve
+  has, and looks back 14 days, which the platform need not keep. Its `max` and `min` are needed: OpenObserve
+  stores the collector's version as a label, so after an upgrade of the collector the older series would count on alone.
 - **Periodic analysis report**, from an export file of the
   feedback store (`feedback:report`; [agent.md](agent.md#answer-feedback)): counts, bounded
   labels, one group per [settings digest](agent.md#settings-digest), failure clusters and the
