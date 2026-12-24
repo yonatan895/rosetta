@@ -32,19 +32,35 @@ would widen access to manual text beyond the protected feedback volume.
   authority on rated answers) and `rag.feedback.records` (recorded, duplicate, dropped,
   failed, [unstated](agent.md#temporary-chats)) on the existing `/metrics`. Bounded labels only, never ids or text.
   Shown beside the request, latency and admission panels.
-- <a id="purge-alerts"></a>**Purge metrics (feedback service `/metrics`):** the service schedules
+- **Purge metrics (feedback service `/metrics`):** the service schedules
   its own retention purge and exports `rag_feedback_purge_total{outcome}`
   (`truncated`, `deferred`, `error`), `rag_feedback_purge_last_success_timestamp_seconds`
   and `rag_feedback_purged_rows_total{kind}` (bearer-protected, 404 unless
   `METRICS_ENABLED`). Only `truncated` is success. The gauge is 0 until the first
-  success after a start, so guard the staleness alert and add a second rule
-  (platform-owned, not shipped):
-  `rag_feedback_purge_last_success_timestamp_seconds > 0 and time() - rag_feedback_purge_last_success_timestamp_seconds > 2 * 86400`
-  with `for: 1h`; and "no success since start":
-  `rag_feedback_purge_last_success_timestamp_seconds == 0 and time() - process_start_time_seconds > 2 * 86400`.
-  No text, ids or request labels.
+  success after a start. No text, ids or request labels.
   The chart ServiceMonitor `rag-feedback` (with `metrics.enabled`, same decision
   as the agent's) scrapes with the service bearer token from the operator Secret.
+- <a id="purge-alerts"></a>**Purge alerts on the platform's monitoring** (platform-owned, not shipped; they need that ServiceMonitor). Three
+  rules on current values only, so a short history is enough:
+  - The service cannot be read, with `for: 15m`: `absent(up{job="rag-feedback"} == 1)`. Add `namespace` to the
+    selector if the rule sees more than one.
+  - No purge has worked since the pod started:
+    `rag_feedback_purge_last_success_timestamp_seconds == 0 and time() - process_start_time_seconds > 2 * 3600`.
+    A failed first purge is tried again within 22 minutes and then every hour; the two hours leave room for one hourly try.
+  - The daily purge no longer works:
+    `rag_feedback_purge_last_success_timestamp_seconds > 0 and time() - rag_feedback_purge_last_success_timestamp_seconds > 26 * 3600`.
+
+  When a failing pod restarts every day, the second rule is quiet for two hours after each restart and then fires again. These rules
+  do not find a purge that keeps failing in a pod that restarts more often than every two hours: only the panel below shows that. The
+  first rule also fires when the service or its metrics are switched off on purpose: remove the rules then.
+- **Purge metrics in the bundled OpenObserve:** with the bundled collector on, it reads the same
+  `/metrics` every 60 s, with that token from a mounted file, and the
+  [dashboard](#model-performance-dashboard) shows the hours since the last purge that worked, also through restarts of the pod and
+  while a service that was read before is down. A service that was never read leaves the panel empty. OpenObserve cannot
+  send an alert to anyone, because its NetworkPolicy denies all egress: look at the panel, or use the rules above.
+  Do not use the panel's query as a rule on the platform's monitoring: it selects by `service_name`, a label that only OpenObserve
+  has, and looks back 14 days, which the platform need not keep. Its `max` and `min` are needed: OpenObserve
+  stores the collector's version as a label, so after an upgrade of the collector the older series would count on alone.
 - **Periodic analysis report**, from an export file of the
   feedback store (`feedback:report`; [agent.md](agent.md#answer-feedback)): counts, bounded
   labels, one group per [settings digest](agent.md#settings-digest), failure clusters and the
@@ -61,8 +77,10 @@ With the bundled OpenObserve on, `airgap:deploy` loads one dashboard into it aft
 `scripts/dashboards/model_performance.json`, nine panels over the agent's spans. They show, per model,
 speed, failures, tokens and how full the window is; per model and
 [settings digest](agent.md#settings-digest), the citation check of the answers; the time and result of
-each tool; and the request ids of the failed and the slowest turns. It holds numbers, ids and closed words, as tier 1
-does. Reading: port-forward to OpenObserve, sign in, Dashboards, folder `default`, period 14 days.
+each tool; and the request ids of the failed and the slowest turns. With `FEEDBACK_ENABLED` and `METRICS_ENABLED` both `true`, one more
+panel at the end shows the hours since the clean-up of saved questions and answers last worked: up to about 25 is normal, above 48 old
+ones may still be stored. The reason is in `oc -n "$NAMESPACE" logs statefulset/rag-feedback`, lines with `feedback_purge`. The dashboard
+holds numbers, ids and closed words, as tier 1 does. Reading: port-forward to OpenObserve, sign in, Dashboards, folder `default`, period 14 days.
 
 - **Your edits to this dashboard do not last.** The next deploy replaces it with the release's file.
   Duplicate it under another title and change the copy: a deploy touches only the dashboard whose title

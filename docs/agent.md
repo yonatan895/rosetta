@@ -531,8 +531,7 @@ retention: [observability](observability.md#data-tiers).
   `rag_feedback_purge_last_success_timestamp_seconds` (set only on `truncated`;
   0 until the first success) and `rag_feedback_purged_rows_total{kind="answers|ratings"}`,
   from the service's own registry: no request- or content-derived labels.
-  The two suggested platform-owned alerts, which stay quiet after a restart:
-  [purge metrics](observability.md#purge-alerts).
+  Suggested platform-owned alerts: [purge alerts](observability.md#purge-alerts).
   Single replica, single uvicorn worker only (one SQLite writer, one
   scheduler, one per-process registry). The service entry point is
   `python -m uvicorn --factory rosetta.feedback.service:app_from_env`;
@@ -598,7 +597,7 @@ retention: [observability](observability.md#data-tiers).
   class, ratings, failed turns by error code, reads by source and outcome with their times, and the `request_id`s of the
   bad ratings; a read's target is never read.
   Deployment (the single-replica StatefulSet `rag-feedback`, the kept claim
-  `rag-feedback-data`, the operator Secret and the agent-only NetworkPolicy,
+  `rag-feedback-data`, the operator Secret and its own NetworkPolicy,
   default off) is in the chart: [deploy.md](deploy.md#feedback-service).
 
 ## 2. Error contract
