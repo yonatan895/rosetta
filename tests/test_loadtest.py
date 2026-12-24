@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 from scripts.loadtest import export_to_baseline
 
 from rosetta.eval.load import (
@@ -125,11 +126,15 @@ def test_export_to_baseline_refuses_faulty_run(tmp_path: Path):
         export_to_baseline(f, "search", {"missing_timings": 2})
 
 
-def test_run_load_tracks_missing_timings_on_header_absence(monkeypatch):
+@pytest.mark.parametrize(("body", "counted_as"), [({}, "missing_timings"), ({"rerank_failed": True}, "errors")])
+def test_run_load_tracks_missing_timings_and_answers_without_their_reranker(monkeypatch, body, counted_as):
     class FakeResponseNoTiming:
         def __init__(self):
             self.status_code = 200
             self.headers = {}
+
+        def json(self):
+            return body
 
     def fake_post(self, *a, **k):
         return FakeResponseNoTiming()
@@ -138,7 +143,7 @@ def test_run_load_tracks_missing_timings_on_header_absence(monkeypatch):
     monkeypatch.setattr(httpx2.Client, "post", fake_post)
     res = run_load("http://127.0.0.1:8080", "search", ["IEA500I"], concurrency=2, duration_s=0.1)
     assert res["requests"] > 0
-    assert res["missing_timings"] == res["requests"]
+    assert res[counted_as] == res["requests"] and res["errors"] + res["missing_timings"] == res["requests"]
     assert res["stages"] == {}
 
 
@@ -184,7 +189,7 @@ class Client:
         clock.now += 30.0
         if not url.startswith('http'):
             raise load.httpx2.UnsupportedProtocol('synthetic relative URL')
-        return SimpleNamespace(status_code=200, headers={'server-timing': 'embed;dur=2, qdrant;dur=3'})
+        return SimpleNamespace(status_code=200, headers={'server-timing': 'embed;dur=2, qdrant;dur=3'}, json=dict)
     def close(self): events.append(['close'])
 load.httpx2.Client = Client
 actual = cli.run_load

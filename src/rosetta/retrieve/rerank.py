@@ -11,7 +11,8 @@ import math
 import re
 import threading
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import httpx2
 
@@ -33,6 +34,38 @@ _TOKEN_RE = re.compile(r"[A-Za-z0-9]{2,}")
 RERANK_PASSAGE_MAX_CHARS = limits.held("rerank.passage_chars", 3000)
 
 RERANK_RETRY_PASSAGE_MAX_CHARS = RERANK_PASSAGE_MAX_CHARS * 2 // 3
+
+
+class RerankPrompt(NamedTuple):
+    """What a model family's card puts around the question and the passage. A server without a
+    chat template joins text_1 and text_2 as they are, so the two halves make the card's prompt."""
+
+    before_query: str
+    after_query: str
+    before_passage: str
+    after_passage: str
+
+
+# The words of the public model cards, byte for byte, with the card's own default instruction
+# (RERANK_PROMPT, docs/retrieval.md section 6). A family is listed only when its card states them.
+RERANK_PROMPTS: dict[str, RerankPrompt] = {
+    # Qwen/Qwen3-Reranker-0.6B, -4B, -8B
+    "qwen3_reranker": RerankPrompt(
+        "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the "
+        'Instruct provided. Note that the answer can only be "yes" or "no".<|im_end|>\n<|im_start|>user\n'
+        "<Instruct>: Given a web search query, retrieve relevant passages that answer the query\n<Query>: ",
+        "\n",
+        "<Document>: ",
+        "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+    ),
+    # zeroentropy/zerank-2, as the card of its vLLM conversion states it (polaria-tech/zerank-2-reranker-vllm)
+    "zerank2": RerankPrompt(
+        "<|im_start|>system\n",
+        "<|im_end|>\n",
+        "<|im_start|>user\n",
+        "<|im_end|>\n<|im_start|>assistant\n",
+    ),
+}
 
 
 def _rerank_body_label(chunk_type: str) -> str | None:
@@ -85,8 +118,8 @@ class HashReranker:
 
 # Set by an async search for the scoring it hands to a thread (the thread runs in a copy of the
 # caller's context, so it sees this event) and set when that search is cancelled, its deadline
-# included: no further batch is sent for a search no one waits for. Unset (a sync caller) sends
-# every batch; the batches sent are the same either way until the event is set.
+# included, or stops waiting for its scores: no further batch is sent for a search no one waits for.
+# Unset (a sync caller) sends every batch; the batches sent are the same either way until the event is set.
 RERANK_STOP: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar("rerank_stop", default=None)
 
 
@@ -112,6 +145,8 @@ class HttpReranker:
         self._model = settings.rerank_model
         self._batch_size = settings.rerank_batch_size
         self._timeout = settings.rerank_timeout_s
+        self._concurrency = settings.rerank_concurrency
+        self._prompt = RERANK_PROMPTS.get(settings.rerank_prompt)
         self._client = client
 
     def _http(self) -> httpx2.Client:
@@ -127,7 +162,6 @@ class HttpReranker:
 
         base = self._base_url.rstrip("/")
         headers = bearer_auth_headers(self._settings.rerank_api_key)
-        scores: list[float] = []
         client = self._http()
         if self._settings.rerank_endpoint_order == "rerank_first":
             legs: tuple[
@@ -138,14 +172,17 @@ class HttpReranker:
             legs = (self._score_batch, self._rerank_batch)
 
         stop = RERANK_STOP.get()
-        for i in range(0, len(texts), self._batch_size):
-            if stop is not None and stop.is_set():
+        failures: list[BaseException] = []  # another batch of this search failed: the rest are of no use
+
+        def check_wanted() -> None:
+            if failures or (stop is not None and stop.is_set()):
                 raise RerankStopped("rerank stopped: the search was cancelled")
-            batch_texts = texts[i : i + self._batch_size]
+
+        def score_batch(batch_texts: list[str]) -> list[float]:
             outcomes: list[bool] = []
             try:
                 batch_scores = self._run_legs(
-                    legs, client, base, headers, query, batch_texts, outcomes
+                    legs, client, base, headers, query, batch_texts, outcomes, check_wanted
                 )
             except (
                 httpx2.HTTPStatusError,
@@ -158,10 +195,41 @@ class HttpReranker:
                 if len(outcomes) != len(legs) or not all(outcomes):
                     raise
                 cut = [t[:RERANK_RETRY_PASSAGE_MAX_CHARS] for t in batch_texts]
-                batch_scores = self._run_legs(legs, client, base, headers, query, cut, [])
-            scores.extend(batch_scores)
+                batch_scores = self._run_legs(legs, client, base, headers, query, cut, [], check_wanted)
+            return batch_scores
 
-        return scores
+        batches = [texts[i : i + self._batch_size] for i in range(0, len(texts), self._batch_size)]
+        if self._concurrency == 1 or len(batches) == 1:
+            return [score for batch in batches for score in score_batch(batch)]
+        def score_one(batch_texts: list[str]) -> list[float]:
+            try:
+                return score_batch(batch_texts)
+            except BaseException as exc:
+                failures.append(exc)  # before this thread can take the next batch
+                raise
+
+        # At most rerank_concurrency requests in flight; after the first failure none is sent, and
+        # it is raised without waiting for those in flight, whose scores are dropped.
+        pool = ThreadPoolExecutor(min(self._concurrency, len(batches)), thread_name_prefix="rerank")
+        try:
+            sent = [pool.submit(contextvars.copy_context().run, score_one, batch) for batch in batches]
+            wait(sent, return_when=FIRST_EXCEPTION)
+            if failures:
+                raise failures[0]
+            return [score for future in sent for score in future.result()]
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+
+    def _question(self, query: str) -> str:
+        if self._prompt is None:
+            return query
+        return f"{self._prompt.before_query}{query}{self._prompt.after_query}"
+
+    def _passages(self, texts: list[str]) -> list[str]:
+        """Dressed after any cut, so a cut takes the passage's end and never the prompt's."""
+        if self._prompt is None:
+            return texts
+        return [f"{self._prompt.before_passage}{text}{self._prompt.after_passage}" for text in texts]
 
     def _run_legs(
         self,
@@ -172,14 +240,17 @@ class HttpReranker:
         query: str,
         batch_texts: list[str],
         outcomes: list[bool],
+        check_wanted: Callable[[], None],
     ) -> list[float]:
         """Score one batch through the ordered legs, failing closed when the last fails.
 
-        `outcomes` gets one entry per failed leg: True for an HTTP 4xx rejection."""
+        `outcomes` gets one entry per failed leg: True for an HTTP 4xx rejection.
+        `check_wanted` raises before a request whose scores no one waits for."""
         batch_scores: list[float] | None = None
         for index, leg in enumerate(legs):
             last = index == len(legs) - 1
             rejected: list[BaseException] = []
+            check_wanted()
             try:
                 if leg == self._score_batch:
                     batch_scores = self._score_batch(
@@ -226,8 +297,8 @@ class HttpReranker:
         url = f"{base}/score" if base.endswith("/v1") else f"{base}/v1/score"
         payload = {
             "model": self._model,
-            "text_1": query,
-            "text_2": batch_texts,
+            "text_1": self._question(query),
+            "text_2": self._passages(batch_texts),
         }
         batch_scores: list[float] | None = None
         try:
@@ -260,8 +331,8 @@ class HttpReranker:
         rerank_url = f"{base}/rerank" if base.endswith("/v1") else f"{base}/v1/rerank"
         rerank_payload = {
             "model": self._model,
-            "query": query,
-            "documents": batch_texts,
+            "query": self._question(query),
+            "documents": self._passages(batch_texts),
         }
         resp = client.post(rerank_url, json=rerank_payload, timeout=self._timeout, headers=headers)
         resp.raise_for_status()

@@ -57,9 +57,10 @@ Stage order:
 
 Output is `(hits, query_kind, timings)` where `query_kind` is `identifier`
 or `nl`, and timings carry `embed_ms`/`qdrant_ms` plus `rerank_ms` only when
-the rerank leg ran. Nothing in retrieval catches: embed, Qdrant, and rerank
-faults propagate, and the agent maps any retrieval fault to the same
-`502 upstream_error` on both endpoints.
+the rerank leg ran. Embed and Qdrant faults propagate, and the agent maps any
+retrieval fault to the same `502 upstream_error` on both endpoints. A rerank fault
+propagates to every caller but the agent, which answers from the fused order
+([when the reranker fails](#rerank-failure)).
 
 The order of the list is the ranking. `score` is not: it is the fusion value
 (§4; for a comparative question the merged position's `1/(k + position + 1)`), and
@@ -619,9 +620,12 @@ is a finite number; anything else (including NaN/Infinity, which would
 otherwise break strict JSON output) is a spent leg and follows the same
 fallback, never a partially zero-filled or re-ordered ranking. Batch size
 32 (`rerank_batch_size`) and a 5 s timeout per request (`rerank_timeout_s`):
-one search sends ceil(candidates / batch size) requests, one after another.
-Once an async search is cancelled (its deadline included) the scoring thread
-sends no further batch; the request in flight finishes or times out.
+one search sends ceil(candidates / batch size) requests, `RERANK_CONCURRENCY` (default 1:
+one after another) of them in flight at once. The scores are put together in the order of the
+batches, so the order of the hits does not depend on it. After the first failure, or once the
+search is cancelled (its deadline included) or stops waiting, no further request is sent; those
+in flight finish or time out and their scores are dropped. The bound is per search: the reranker
+may get it times the searches that run at once.
 How a reranked pool becomes the hit order (`rerank_pool`, shared by live search
 and pool replay):
 - **Scoring fewer candidates never returns fewer hits.** While
@@ -651,7 +655,41 @@ A search whose reranker ran reports it beside its times as counts:
 `rerank_passes`, `rerank_scored` (candidates scored over those passes) and
 `rerank_identifier_passes` (passes on an identifier question); a bypassed search
 has none.
-Anything else raises fail-closed. Rerank input passages are `product/version/doc_id` plus a
+
+<a id="rerank-failure"></a>
+**When the reranker fails.** A failure is a request that times out, is refused or cannot be sent on
+both endpoints, after the cut retry below where that applies; an answer with a wrong number of
+scores, wrong indexes or a score that is not a finite number; or scoring that takes longer in all
+than a quarter of `REQUEST_DEADLINE_S` (67.5 s at the chart's 270; no limit without a deadline).
+That limit holds for all passes of one search together, whatever `RERANK_TIMEOUT_S` says.
+- **The agent answers from the fused order.** It is all or nothing for each search: when one pass
+  fails, no pass keeps its reranked order, no hit has a `rerank_score`, and the rerank counts are
+  gone. The hits are those of the pool that was read for the reranker. The response, the log and the
+  records carry `rerank_failed` ([agent](agent.md#rerank-failed)).
+- **Every other caller gets the error**: the retrieval evaluations, the rank sweep, pool capture
+  and the query demo, none of which has the time limit. A measurement therefore never holds the
+  order without a reranker by accident. Only `AgentResources.retrieve` asks for the fused order
+  (`async_search`, `fused_when_rerank_fails`), and the evaluations that ask an agent count a marked
+  answer as an error row ([eval](eval.md)).
+- **Each search tries again.** The agent does not remember a failure, so while the endpoint hangs
+  every search first waits for up to two request timeouts, one for each endpoint.
+
+<a id="rerank-prompt"></a>
+**The model's prompt.** Some rerankers are trained with fixed words around the question and the
+passage and give wrong scores without them. `RERANK_PROMPT` adds the words of the model's public
+card, with the card's own default instruction: `qwen3_reranker` (Qwen3-Reranker 0.6B, 4B, 8B) or
+`zerank2` (zerank-2). `none`, the default, sends the bare texts. The texts are in `RERANK_PROMPTS`
+(`retrieve/rerank.py`); a family is there only when its card states them. The prompt goes around the
+passage after any cut, so its end is never cut by the product, and it takes room in the server's window
+for each passage: roughly 100 tokens for `qwen3_reranker`, 13 for `zerank2`.
+- **It must be there once.** vLLM joins question and passage as they are when it has no template:
+  then set the key. vLLM started with `--chat-template`, or a release that reads a template from the
+  model's files (its start-up log says so), adds the prompt: leave `none`.
+- **How to know:** `probe_gateway.py --probe-rerank` compares the server's scores with the example on
+  the model's card, with and without the prompt, and says which value to set
+  ([install](install_and_ops.md#rerank-probe)).
+
+Rerank input passages are `product/version/doc_id` plus a
 `[chunk_type]` tag and bare `message_ids` header, then title/heading, then
 a type-distinct body template (`Table:`/`Syntax:` label line for table/syntax
 bodies; message/narrative keep the bare prose shape), then text
@@ -666,12 +704,14 @@ static 2000 cut would shorten 62% of passages, so instead a batch rejected on
 both legs with HTTP 4xx (not 5xx, transport or shape errors) is re-scored
 once with each passage cut to `RERANK_RETRY_PASSAGE_MAX_CHARS` (2000; the
 tail of the formatted string, so the leading header lines stay); a failing
-retry raises as before (fail closed).
+retry is a failure of the search's scoring. A server that cuts a long prompt itself
+instead of refusing it gives no sign of it: it takes the end of the prompt away and the
+scores are wrong. The rerank probe shows that when the server reports token counts.
 
 The memoized reranker is keyed by `_reranker_config_key(settings)` —
-a tuple of 8 configuration values (`embed_mode`, `rerank_base_url`, `embed_base_url`,
+a tuple of 10 configuration values (`embed_mode`, `rerank_base_url`, `embed_base_url`,
 `rerank_model`, `rerank_batch_size`, `rerank_timeout_s`, `allow_hash_mode`,
-`http_connect_retries`) in `retrieve/query.py` consumed by `build_reranker()`
+`http_connect_retries`, `rerank_concurrency`, `rerank_prompt`) in `retrieve/query.py` consumed by `build_reranker()`
 and `HttpReranker`, resolving the GC address-reuse limitation of `id(settings)`.
 
 <a id="hebrew-prefix-variants"></a>
@@ -1137,7 +1177,7 @@ The retrieval and rerank values below are site tunables of the agent pod
 Each default is the value the release was evaluated with, and unset renders
 nothing, so a deployment without the keys sends the same Qdrant and rerank
 requests and returns the same hits. They exist so a deployment can measure a
-value without a release: lifecycle `rollout` (timeout and batch size:
+value without a release: lifecycle `rollout` (timeout, batch size and concurrency:
 `capacity`), review from 2027-02-01, when a paired retrieval measurement
 graduates the value to the default or retires the key. No gain is claimed for
 any of them: the verdicts above (sections 2, 4 and 6) are measurements with the
@@ -1156,10 +1196,12 @@ measured there.
 | `RETRIEVE_SPLIT_MERGE` (`by_document` / `by_evidence`, default `by_document`) | how a comparative question's two sides are merged (section 3b) |
 | `RETRIEVE_IDENTIFIER_FILL_ENABLED` (true/false, default false) | an identifier question's free places are filled, and a numbered member finds its `xx` form (section 7e): at most two more prefetches per path, one after another, and on the answer path a filled list adds one wider search and the selection call |
 | `RETRIEVE_HEADING_ENTRIES_ENABLED` (true/false, default false) | a heading without text of its own is found through the first passage below it (section 7f); no further request |
-| `RERANK_CANDIDATES` (10..300, default 50) | fused candidates the cross-encoder scores, and the points each dense and BM25 request reads per path while it runs. One search sends ceil(this / `RERANK_BATCH_SIZE`) rerank requests, one after another: at a batch of 32, 2 at 50, 4 at 100, 7 at 200 and 10 at 300. Below the hits asked for, the unscored rest follows in fused order (section 6) |
+| `RERANK_CANDIDATES` (10..300, default 50) | fused candidates the cross-encoder scores, and the points each dense and BM25 request reads per path while it runs. One search sends ceil(this / `RERANK_BATCH_SIZE`) rerank requests: at a batch of 32, 2 at 50, 4 at 100, 7 at 200 and 10 at 300. Below the hits asked for, the unscored rest follows in fused order (section 6) |
 | `RERANK_IDENTIFIERS_ENABLED` (true/false, default false) | with `RERANK_ENABLED=true`, an identifier question is reranked too (section 6): the requests and per-leg depth of the row above, on questions that otherwise send no rerank request |
 | `RERANK_FUSION_ALPHA` (0..1) | the cross-encoder's weight in the blend (section 6) |
 | `RERANK_TIMEOUT_S` (1..30), `RERANK_BATCH_SIZE` (8..128) | each rerank request's timeout, and passages per request. Neither is meant to move the order, but both can: a request that times out goes to the other endpoint, whose scores may differ, and a batch both endpoints refuse with 4xx is scored again with every passage of it cut to 2000 characters. At least 8 per batch, so a search sends at most 38 requests |
+| `RERANK_CONCURRENCY` (1..8, default 1) | rerank requests of one search in flight at once; the order does not depend on it (section 6) |
+| `RERANK_PROMPT` (`none` / `qwen3_reranker` / `zerank2`, default `none`) | the reranker model's own words around question and passage, for a server that does not add them ([the model's prompt](#rerank-prompt)) |
 
 A search's trace states what it ran with, never text from the query or the
 corpus. As bounded numbers and booleans: `rag.prefetch_limit`,
@@ -1190,7 +1232,7 @@ pool.
 replay can rerank ([eval](eval.md#61-record-replay-ab-tune-prod-ranking-from-local)).
 At a deployment, the scheduled evaluation compares depths on the site's own
 reranker with serving unchanged ([worked example](eval.md#rerank-depth-arms)).
-One search sends ceil(candidates / batch size) rerank requests one after another
+One search sends ceil(candidates / batch size) rerank requests, `RERANK_CONCURRENCY` at once
 (each may also try the second endpoint and one cut retry): 2 at the defaults, 10
 at 300 and 32, 38 at 300 and 8. A comparative question's paths are merged into
 one pool before scoring; a name-phrase search (section 7c) that runs scores a
@@ -1198,10 +1240,11 @@ second pool, and the identifier fill (section 7e) with `RERANK_IDENTIFIERS_ENABL
 two more, so up to four times that.
 Research mode's start-up rule counts `rerank_timeout_s` for each of them but
 one, at least one: one at the defaults, as before these keys, and every request
-the keys add. One request's timeout is not counted, nor the second endpoint or
-the cut retry, so the rule does not bound a search's rerank time. Without research
-mode no start-up rule applies: the request deadline, when set, ends a turn whose
-reranking runs past it. A pool is no larger than what the two legs return, so a
+the keys add. It counts them one after another also when `RERANK_CONCURRENCY` sends several at
+once. One request's timeout is not counted, nor the second endpoint or
+the cut retry, so the rule does not bound a search's rerank time. The limit of a quarter of
+the request deadline does ([when the reranker fails](#rerank-failure)); without a request
+deadline nothing does. A pool is no larger than what the two legs return, so a
 narrow filter scores fewer candidates than the key asks for.
 
 <a id="identifier-patterns"></a>

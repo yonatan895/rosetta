@@ -3930,3 +3930,24 @@ Nothing is removed from the extension surface.
   OpenObserve, after the agent.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 A reranker that fails no longer stops the answers, and can be checked
+
+For sites with `RERANK_ENABLED=true`, or that think about a reranker. With it off nothing changes.
+
+- **A question is answered when the reranker fails or is late.** Until now such a question ended with an error and the agent pods
+  became unready. Now the search keeps the order it has without the reranker, and the pods stay ready. Late means longer than a quarter of
+  `REQUEST_DEADLINE_S` for one search (67.5 s at 270).
+- **To see it:** such requests have the outcome `rerank_failed` on the panel "Turns that did not end well, by reason", every response carries
+  `rerank_failed: true`, and `/healthz` shows `rerank: false`. The reader of the answer is not told. An alert on unready pods no
+  longer covers the reranker: watch the outcome. `airgap:smoke` still refuses a deployment whose reranker is down, and an evaluation
+  counts such an answer as an error.
+- **`RERANK_CONCURRENCY`** (1 to 8, default 1): how many rerank requests of one search run at the same time. Raise it only as far as the platform
+  team agrees: the reranker may get this many times the searches that run at once.
+- **`RERANK_PROMPT`** (`none`, `qwen3_reranker`, `zerank2`, default `none`): the words that the model expects around question and passage. Some
+  rerankers give wrong scores without them, and also when they are there twice.
+- **One command says which value is right:** `probe_gateway.py --probe-rerank` in an agent pod, before `RERANK_ENABLED=true`
+  ([steps](install_and_ops.md#rerank-probe)).
+- A site that sets neither key sends the same requests as before and gets the same order from a reranker that answers in time.
+
+Nothing is removed from the extension surface.

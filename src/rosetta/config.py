@@ -975,10 +975,17 @@ class Settings(BaseSettings):
             raise ValueError("FEEDBACK_LIVE_AND_FAILED_ENABLED=true needs FEEDBACK_ENABLED=true")
         return self
 
+    def rerank_limit_s(self) -> float | None:
+        """Seconds the scoring of one search may take in all while the agent answers from the fused
+        order past it (docs/retrieval.md section 6): a quarter of the request deadline, None
+        without a deadline."""
+        return self.request_deadline_s / 4 if self.request_deadline_s > 0 else None
+
     def research_search_overrun_s(self) -> float:
         """Timeouts of one in-flight search the research start-up rule counts: embed + Qdrant, and
-        with rerank on rerank_timeout_s for each of the search's sequential rerank requests
-        (ceil(rerank_candidates / rerank_batch_size)) but one, at least one. The one request not
+        with rerank on rerank_timeout_s for each of the search's rerank requests
+        (ceil(rerank_candidates / rerank_batch_size)) but one, at least one, also when
+        rerank_concurrency sends several at once. The one request not
         counted is the rule's shortfall as it stood at the defaults (2 requests, 1 timeout counted);
         every request the rerank keys add is counted."""
         overrun = float(self.embed_timeout_s) + float(self.qdrant_timeout_s)
@@ -1265,6 +1272,11 @@ class Settings(BaseSettings):
     rerank_identifiers_enabled: bool = False
     rerank_batch_size: int = Field(default=32, ge=1, le=128)
     rerank_timeout_s: float = Field(default=5.0, ge=0.5, le=30.0)
+    # Requests of one search in flight at once; 1 sends them one after another.
+    rerank_concurrency: int = Field(default=1, ge=1, le=8)
+    # The model family's own words around question and passage (retrieve/rerank.py RERANK_PROMPTS);
+    # none sends the bare texts, for a model without a prompt or a server that adds it.
+    rerank_prompt: Literal["none", "qwen3_reranker", "zerank2"] = "none"
     # Blend of min-max-normalized CE and RRF scores: 1.0 = CE order, 0.0 = RRF order
     # (CE still scores, isolating its signal).
     rerank_fusion_alpha: float = Field(default=1.0, ge=0.0, le=1.0)

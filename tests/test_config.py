@@ -569,6 +569,8 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "rerank_identifiers_enabled": False,
     "rerank_batch_size": 32,
     "rerank_timeout_s": 5.0,
+    "rerank_concurrency": 1,
+    "rerank_prompt": "none",
     "rerank_fusion_alpha": 1.0,
     "zowe_mcp_enabled": False,
     "zowe_mcp_base_url": None,

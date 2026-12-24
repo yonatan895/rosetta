@@ -218,7 +218,7 @@ def test_figures_split_by_the_configuration_that_answered(tmp_path, monkeypatch)
                                 verification_state="generation_incomplete", finish_reason="length",
                                 cites_rejected_unmapped=2), None, []),
         ("000000000004", answer(b, elapsed_ms=900, rerank_ms=40, model_id="large"), "bad", ["too_slow"]),
-        ("000000000005", answer(b, elapsed_ms=700, rerank_ms=60, word_search_only=True), None, []),
+        ("000000000005", answer(b, elapsed_ms=700, rerank_ms=60, word_search_only=True, rerank_failed=True), None, []),
         ("000000000006", _tele(verification_state="accepted"), "good", []),
     ]
     export = _export(_make_db(tmp_path / "c.sqlite3", rows), tmp_path / "c.jsonl")
@@ -240,7 +240,8 @@ def test_figures_split_by_the_configuration_that_answered(tmp_path, monkeypatch)
     assert first["corpus_build"] == {build: 3} and first["release"] == {"abcdef123456": 3}
     # The model's id in the operator's file; a group recorded without one has no such row.
     assert second["model_id"] == {"unknown": 1, "large": 1} and "model_id" not in first
-    assert second["outcomes"]["reranked"] == {"count": 2, "n": 2, "share": 1.0}
+    # A failed reranker spent time and gave no order: never counted as reranked.
+    assert second["outcomes"]["reranked"] == second["outcomes"]["rerank_failed"] == {"count": 1, "n": 2, "share": 0.5}
     assert second["outcomes"]["word_search_only"] == {"count": 1, "n": 2, "share": 0.5}
     assert second["numeric"]["rerank_ms"] == {"n": 2, "median": 50.0, "p95": 60, "low_n": True}
     # An answer recorded before a field existed is not counted as one where nothing happened.

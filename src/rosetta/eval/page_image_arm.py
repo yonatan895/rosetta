@@ -206,6 +206,8 @@ class AgentSearch:
         if resp.status_code != 200:
             raise RuntimeError("search failed")
         data = resp.json()
+        if data.get("rerank_failed"):  # the order without the reranker is not the one being measured
+            raise RuntimeError("search failed")
         hits = []
         for raw in data["hits"]:
             hit = SearchHit.model_validate({k: v for k, v in raw.items() if k != "reference"})

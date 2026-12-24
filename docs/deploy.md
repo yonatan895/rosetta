@@ -41,10 +41,10 @@ ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#
   first install runs the pipeline with `CORPUS_PVC`.
 
 Standalone `sh scripts/tools/run-task.sh airgap:deploy` only waits for workload readiness. The agent
-`/healthz` check covers Qdrant and embedding connectivity, the served
-generation's representation contract, **and** the rerank leg when
-`RERANK_ENABLED=true` (HTTP 503 for any non-servable state; with `WORD_SEARCH_FALLBACK_ENABLED=true` an
-unavailable embedding endpoint is `embed: false` with HTTP 200, [agent](agent.md#word-search-only));
+`/healthz` check covers Qdrant and embedding connectivity and the served
+generation's representation contract (HTTP 503 for any non-servable state). With `RERANK_ENABLED=true` it also shows the
+rerank leg: `rerank: false` keeps HTTP 200, and the smoke stage fails on it ([agent](agent.md#rerank-failed)). With `WORD_SEARCH_FALLBACK_ENABLED=true` an
+unavailable embedding endpoint is `embed: false` with HTTP 200 ([agent](agent.md#word-search-only)).
 `/livez` is the process-only liveness probe. Kubelet probes reach the pod port
 directly. No Route reaches the agent (ADR-0018), so no anonymous external caller
 can trigger the `/healthz` Qdrant, embedding or serving-gate evaluation.
@@ -2721,7 +2721,7 @@ include actual runner CPU, RAM and disk capacity; cleanup runs even after failur
 | `kind-lifecycle-chart` | Three-worker Kind; [every chart option against the API server](testing.md#chart-options), then the first-party chart fresh/repeat/update/failure/rollback/redeploy sequence with PVC guards, then the next ordinary pipeline, all behind the egress boundary |
 | `kind-lifecycle` | Independent three-worker Kind; synthetic snapshot recovery, PVC identity, Qdrant/agent/OpenObserve replacement, old trace persistence and repeat pipeline |
 | `kind-shared-gateway` | Same live pipeline/probe/contracts/smoke but through the shared `GATEWAY_BASE_URL` fallback and the single `api-key` Secret data-key; explicit per-operation URLs stay unset so fallback is exercised |
-| `kind-rerank` | Same live pipeline behind the egress boundary with `RERANK_ENABLED=true` through the test gateway: the minted per-leg `rerank-api-key` reaches the pod through its Secret reference, the gateway refuses a wrong, absent or other-leg key on both rerank routes, one scoped search is one stand-in call, the score route being unavailable is served by the rerank route, a scoped search with rerank on differs from rerank off only by the stand-in's scores (gateway call count the causal check), and with every rerank route down non-identifier search fails closed with the fixed `retrieval failed` message while `/healthz` is 503 with the rerank leg unready, then recovers |
+| `kind-rerank` | Same live pipeline behind the egress boundary with `RERANK_ENABLED=true` through the test gateway: the minted per-leg `rerank-api-key` reaches the pod through its Secret reference, the gateway refuses a wrong, absent or other-leg key on both rerank routes, one scoped search is one stand-in call, the score route being unavailable is served by the rerank route, a scoped search with rerank on differs from rerank off only by the stand-in's scores (gateway call count the causal check), and with every rerank route down non-identifier search answers in its fused order, marked `rerank_failed`, while `/healthz` is 200 with `rerank: false`, then recovers |
 | `kind-gap-rehearsal` | Has run green on `main`; the workflow still lets it fail. A green run on the upstream commit that a gap release is based on is required before a gap release that replaces a layer is promoted (a gap commit never runs on GitHub). Same live pipeline, then a gap release of the same bundle with one visible `src/` change: packed, signed with a key generated in the job, verified, bootstrapped into a second workspace and rehearsed (`airgap:load`, `airgap:deploy`) in a second namespace while the first keeps serving; the change is read from the running agent; three refusals; then the same release is promoted into the first namespace from a third workspace, rolled back to the base release from the base's own workspace (base image ids, base version, `airgap:smoke`) and deployed again; and each layer-replaced image is compared with a factory build of the same commit. Steps, the meaning of "equal" and the limits: [gap release runbook](runbooks/gap-release.md#kind-rehearsal-lane-and-factory-differential) |
 | Manual release Kind lane | Both real models through the authenticated TLS gateway on the same signed bundle ([release gate](release-verification.md)); SCC, Service CA, Routes, node pulls and egress are verified on the site |
 
@@ -2747,16 +2747,14 @@ a score route that is unavailable is served by `/v1/rerank` with the same
 scores; a scoped `/v1/search` with rerank on is the exact reversal of the same
 search with rerank off (same candidates, fusion scores unchanged, stand-in call
 count 1 versus 0); with every rerank route unavailable, non-identifier search
-returns the fixed `502 upstream_error "retrieval failed"`, identifier lookups
-still serve (they bypass rerank), and `/healthz` is `503` with `rerank: false`;
+answers in its fused order with `rerank_failed: true` and no rerank score, identifier lookups
+carry no such mark (they bypass rerank), and `/healthz` is `200` with `rerank: false`;
 the leg and the next search recover when the routes return. Both endpoint
 orders and their fallbacks are pinned in `tests/test_rerank.py`.
 
 What stays site-only: the real rerank endpoint, its key and TLS, its model and
 latency, and ranking quality (golden-set evaluation owns that; the stand-in
-carries no relevance signal). Fail-closed on exhaustion is the current contract
-([serving contract](agent.md#serving-contract)); the lane asserts it and does not
-change it. The lane's assertions run only in a `workflow_dispatch` or `main`
+carries no relevance signal). The lane's assertions run only in a `workflow_dispatch` or `main`
 Kind run; the same scripts' logic is covered hermetically by
 `tests/test_ci_gateway.py`.
 
@@ -3768,7 +3766,7 @@ renders no variable; an explicit `false` renders it as `"false"`. The Open WebUI
   stage budget is the [site tunable](#site-tunables) `RESEARCH_STAGE_BUDGET_S` as the agent
   pod will hold it (30 s unset). One search's timeouts are the agent's own 60 s embed and
   30 s Qdrant timeouts, and with `RERANK_ENABLED` on the site tunable `RERANK_TIMEOUT_S`
-  (5 s unset) for each of its sequential rerank requests but one, at least one: there are
+  (5 s unset) for each of its rerank requests but one, at least one, also when `RERANK_CONCURRENCY` sends several at once: there are
   ceil(`RERANK_CANDIDATES` / `RERANK_BATCH_SIZE`) of them as the pod will hold the keys, 2
   unset and at most 38, so one timeout is counted unset (one request's timeout is not counted). Neither of
   the first two has a key for the agent pod (`EMBED_TIMEOUT_S` is the ingest Job's). So the default budget needs a

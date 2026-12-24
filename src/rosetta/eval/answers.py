@@ -1019,7 +1019,7 @@ def _fetch_pool(client: Any, query: str, limit: int = 8) -> list[dict[str, Any]]
         if resp.status_code != 200:
             return None
         body = resp.json()
-        hits = body.get("hits") if isinstance(body, dict) else None
+        hits = body.get("hits") if isinstance(body, dict) and not body.get("rerank_failed") else None
         if not isinstance(hits, list) or any(not isinstance(hit, dict) for hit in hits):
             return None
         return hits
@@ -1081,7 +1081,7 @@ def _chat_answer_data(
         key: terminal[key]
         for key in ("citations", "citations_inferred", "inferred_indices",
                     "verification_state", "script", "script_review_required",
-                    "word_search_only",
+                    "word_search_only", "rerank_failed",
                     # Read by `capture.evidence_capture` only.
                     "supplied_evidence", "evidence_omitted", "hits")
         if key in terminal
@@ -1265,6 +1265,10 @@ def _judge_response(
     if data.get("word_search_only"):
         # The embedding endpoint was away: not an answer of the configuration being measured.
         row.update(verdict="error", failures=[WORD_SEARCH_ONLY_LABEL], elapsed_ms=elapsed_ms)
+        return row
+    if data.get("rerank_failed"):
+        # Its excerpts stand in the order without the reranker, which is not what is measured.
+        row.update(verdict="error", failures=[RERANK_FAILED_LABEL], elapsed_ms=elapsed_ms)
         return row
     # The scorers read the model's own [n] form, as chat rows already do.
     answer = as_written(answer_value)
@@ -1629,8 +1633,10 @@ _ERROR_CODES = frozenset({
 })
 # Approved wording (2026-12-24): an answer searched by words alone is an error row, never a judged one.
 WORD_SEARCH_ONLY_LABEL = "word search only"
+# Wording proposed 2026-12-24: the same for an answer whose reranker failed.
+RERANK_FAILED_LABEL = "rerank failed"
 _FIXED_FAILURE_LABELS = frozenset({
-    WORD_SEARCH_ONLY_LABEL,
+    WORD_SEARCH_ONLY_LABEL, RERANK_FAILED_LABEL,
     "empty answer body", "explicit refusal on an answer-tier query",
     "zero validated citations", "only inferred citations …", "trap answered",
     "missing required substring", "forbidden substring present",

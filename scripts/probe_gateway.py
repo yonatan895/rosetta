@@ -3,7 +3,7 @@
 
 Exercises each configured model leg (embed, reasoning, rerank, tokenizer) with the agent's
 settings; exit 0 when every required leg answers, else 1. --probe-args/--probe-count/
---probe-image are discovery modes (docs/agent.md#http-model-contract). Rows carry counts,
+--probe-image/--probe-rerank are discovery modes (docs/agent.md#http-model-contract). Rows carry counts,
 timings, flags and fixed labels only: never prompt, reply, image, key or upstream error text.
 """
 
@@ -12,13 +12,14 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import math
 import os
 import re
 import secrets
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx2
 
@@ -28,6 +29,11 @@ from rosetta.agent.served_models import other_model_settings
 from rosetta.agent.tokenizer import _tokenize_count, count_request_body, usage_prompt_tokens
 from rosetta.config import Settings, bearer_auth_headers, load_settings
 from rosetta.model_args import chat_request_body, parse_body_fields
+from rosetta.retrieve.rerank import (
+    RERANK_PASSAGE_MAX_CHARS,
+    RERANK_RETRY_PASSAGE_MAX_CHARS,
+    HttpReranker,
+)
 from rosetta.synthetic_png import render_digits_png
 
 PROBE_TEXT = "gateway readiness probe"
@@ -763,12 +769,167 @@ def run_image_probe(settings: Settings, timeout: float, max_tokens: int) -> int:
     return 1
 
 
+class RerankCard(NamedTuple):
+    """The example of a reranker's public model card: one question, passages, and their scores
+    before the 0-1 form, which is sigmoid(score / scale)."""
+
+    question: str
+    passages: tuple[str, ...]
+    scores: tuple[float, ...]
+    prompt: str = "none"  # the RERANK_PROMPT value that holds the card's prompt
+    scale: float = 1.0
+
+
+_QWEN3_QUESTION = "What is the capital of China?"
+_QWEN3_PASSAGES = (
+    "The capital of China is Beijing.",
+    ("Gravity is a force that attracts two bodies towards each other. It gives weight to physical objects and is "
+     "responsible for the movement of planets around the sun."),
+)
+# Text and numbers of the public cards: Qwen/Qwen3-Reranker-*, polaria-tech/zerank-2-reranker-vllm,
+# BAAI/bge-reranker-v2-m3.
+RERANK_CARDS = {
+    "qwen3-reranker-0.6b": RerankCard(_QWEN3_QUESTION, _QWEN3_PASSAGES, (7.625, -11.375), "qwen3_reranker"),
+    "qwen3-reranker-4b": RerankCard(_QWEN3_QUESTION, _QWEN3_PASSAGES, (6.4375, -14.375), "qwen3_reranker"),
+    "qwen3-reranker-8b": RerankCard(_QWEN3_QUESTION, _QWEN3_PASSAGES, (5.0625, -14.25), "qwen3_reranker"),
+    "zerank-2": RerankCard("What is 2+2?", ("4", "The answer is definitely 1 million"), (5.40625, -4.5),
+                           "zerank2", 5.0),
+    "bge-reranker-v2-m3": RerankCard(
+        "what is panda?",
+        ("hi", ("The giant panda (Ailuropoda melanoleuca), sometimes called a panda bear or simply panda, is a "
+                "bear species endemic to China.")),
+        (-8.1875, 5.26171875)),
+}
+# The zerank-2 card gives up to 0.3 between number formats and about 10 for a wrong prompt.
+RERANK_CARD_NOISE = 0.3
+RERANK_CARD_TOLERANCE = 2.0
+
+
+class _RerankWatch:
+    """The product's own reranker with a note of each answer's status and token count."""
+
+    def __init__(self, settings: Settings, prompt: str) -> None:
+        self.statuses: list[int] = []
+        self.tokens: int | None = None
+        self.error: str | None = None
+        client = httpx2.Client(timeout=settings.rerank_timeout_s, event_hooks={"response": [self._note]})
+        self._reranker = HttpReranker(settings.model_copy(update={"rerank_prompt": prompt}), client)
+
+    def _note(self, response: httpx2.Response) -> None:
+        self.statuses.append(response.status_code)
+        response.read()
+        try:
+            usage = response.json().get("usage")
+        except (ValueError, AttributeError):
+            usage = None
+        self.tokens = _usage_int(usage, "prompt_tokens") or _usage_int(usage, "total_tokens")
+
+    def score(self, question: str, passages: list[str]) -> list[float] | None:
+        self.statuses, self.tokens, self.error = [], None, None
+        try:
+            return self._reranker.score(question, passages)
+        except Exception as exc:  # noqa: BLE001 - the type only: the message can hold upstream text
+            self.error = type(exc).__name__
+            return None
+
+
+def _card_scores(scores: list[float], scale: float) -> list[float]:
+    """Scores in the card's form: a server that answers 0 to 1 is turned back."""
+    if not all(0.0 <= s <= 1.0 for s in scores):
+        return scores
+    held = [min(max(s, 1e-12), 1 - 1e-12) for s in scores]
+    return [scale * math.log(s / (1 - s)) for s in held]
+
+
+def _long_passage(settings: Settings, prompt: str, question: str) -> dict[str, Any]:
+    """What the server does with the longest passage the product sends, in text of many tokens."""
+    passage = " ".join(f"{i * 2654435761 % 2**32:08X}" for i in range(RERANK_PASSAGE_MAX_CHARS))
+    watch = _RerankWatch(settings, prompt)
+    whole = watch.score(question, [passage[:RERANK_PASSAGE_MAX_CHARS]])
+    refused = sum(400 <= status < 500 for status in watch.statuses)
+    row: dict[str, Any] = {"characters": RERANK_PASSAGE_MAX_CHARS, "tokens": watch.tokens}
+    if whole is None:
+        return row | {"outcome": "refused" if refused else "failed", "error": watch.error}
+    if refused >= 2:  # both forms refused it whole, then took it cut (HttpReranker)
+        return row | {"outcome": "scored-when-cut", "characters": RERANK_RETRY_PASSAGE_MAX_CHARS}
+    tokens = watch.tokens
+    watch.score(question, [passage[:RERANK_RETRY_PASSAGE_MAX_CHARS]])
+    if tokens is None or watch.tokens is None:
+        return row | {"outcome": "scored-tokens-unknown"}
+    # Text of one kind: half as long again must count nearly half as many tokens again.
+    grew = tokens / watch.tokens >= 0.9 * RERANK_PASSAGE_MAX_CHARS / RERANK_RETRY_PASSAGE_MAX_CHARS
+    return row | {"outcome": "scored-whole" if grew else "cut-by-server"}
+
+
+def run_rerank_probe(settings: Settings, card_name: str | None) -> int:
+    """`--probe-rerank`: one JSON row of numbers and fixed words, then one verdict line."""
+    if not (settings.rerank_base_url or settings.embed_base_url):
+        print("FAIL not-configured: set RERANK_BASE_URL and RERANK_MODEL")
+        return 1
+    if card_name is None:
+        served = settings.rerank_model.lower()
+        card_name = next((name for name in RERANK_CARDS if name in served), None)
+    if card_name is None:
+        print("FAIL unknown-model: RERANK_MODEL names no model with a known card; pass --rerank-card "
+              + ", ".join(RERANK_CARDS))
+        return 1
+    card = RERANK_CARDS[card_name]
+    configured = settings.rerank_prompt
+    forms: dict[str, dict[str, Any]] = {}
+    for prompt in dict.fromkeys((configured, "none", card.prompt)):
+        watch = _RerankWatch(settings, prompt)
+        scores = watch.score(card.question, list(card.passages))
+        forms[prompt] = {"statuses": watch.statuses}
+        if scores is None:
+            forms[prompt]["error"] = watch.error
+            continue
+        found = _card_scores(scores, card.scale)
+        forms[prompt] |= {
+            "scores": [round(s, 2) for s in found],
+            "off_by": round(max(abs(a - b) for a, b in zip(found, card.scores, strict=True)), 2),
+        }
+    off = {prompt: form["off_by"] for prompt, form in forms.items() if "off_by" in form}
+    best = min(off, key=off.__getitem__, default=configured)
+    # Two forms as close as number formats are to each other do not refute the configured one.
+    if configured in off and off[configured] <= off[best] + RERANK_CARD_NOISE:
+        best = configured
+    row = {"card": card_name, "card_scores": list(card.scores), "configured": configured, "forms": forms}
+    fits = best in off and off[best] <= RERANK_CARD_TOLERANCE
+    long: dict[str, Any] = _long_passage(settings, best, card.question) if fits else {}
+    print(json.dumps(row | ({"long_passage": long} if fits else {}), sort_keys=True), flush=True)
+    if not off:
+        print("FAIL no-scores: the reranker gave no usable scores; check RERANK_BASE_URL, RERANK_MODEL, "
+              "RERANK_API_KEY and the statuses above")
+    elif not fits:
+        print("FAIL other-scores: no form of the prompt gives the scores of the model card; check which model is "
+              "served and the options it was started with")
+    elif best != configured:
+        why = ("the server does not add the prompt" if best != "none" else
+               "the model has no prompt" if card.prompt == "none" else "the server adds the prompt itself")
+        print(f"FAIL prompt: set RERANK_PROMPT={best}; {why}")
+    elif long["outcome"] == "cut-by-server":
+        print("FAIL long-passage: the server cuts long passages without saying so, and with them the end of the "
+              "prompt; start it without truncation, or lower rerank.passage_chars")
+    elif long["outcome"] in ("refused", "failed"):
+        print("FAIL long-passage: a search with passages this long loses its reranker; raise the server's window, "
+              "or lower rerank.passage_chars")
+    else:
+        note = {
+            "scored-when-cut": f"; the server refuses passages of {RERANK_PASSAGE_MAX_CHARS} characters in text of "
+                               f"many tokens and scores them cut to {RERANK_RETRY_PASSAGE_MAX_CHARS}",
+            "scored-tokens-unknown": "; not shown: whether the server cuts long passages (it reports no token count)",
+        }.get(long["outcome"], "")
+        print(f"PASS: RERANK_PROMPT={configured} gives the scores of the model card{note}")
+        return 0
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Probe gateway model legs before cutover.")
     parser.add_argument("--timeout", type=float, default=None,
                         help=f"per-request timeout in seconds (default {PROBE_TIMEOUT_S:g}; "
                              f"{ARG_PROBE_TIMEOUT_S:g} with --probe-args; LLM_TOKENIZE_TIMEOUT_S with --probe-count; "
-                             "CHAT_IMAGE_READ_TIMEOUT_S with --probe-image)")
+                             "CHAT_IMAGE_READ_TIMEOUT_S with --probe-image; RERANK_TIMEOUT_S with --probe-rerank)")
     parser.add_argument(
         "--max-tokens", type=completion_budget,
         default=None,
@@ -789,6 +950,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="count probe: usage.prompt_tokens of a 1-token completion, stable and growing")
     parser.add_argument("--probe-image", action="store_true",
                         help="image probe: the model reads a synthetic digit image back; image token cost")
+    parser.add_argument("--probe-rerank", action="store_true",
+                        help="rerank probe: do the server's scores fit the example of the model's public card, and "
+                             "does the model get its prompt once; RERANK_ENABLED may be off")
+    parser.add_argument("--rerank-card", default=None, choices=tuple(RERANK_CARDS),
+                        help="the served reranker, when RERANK_MODEL does not name it")
     parser.add_argument("--model-id", default=None, metavar="ID",
                         help="probe only this model of the models file (default: the first in every probe, "
                              "and the chat and token count of each)")
@@ -804,7 +970,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.probe_image and (args.probe_args or args.models or args.stream or args.require_reasoning
                              or args.require_tokenizer):
         parser.error("--probe-image cannot be combined with other probe modes or readiness requirements")
-    if args.max_tokens is None and not args.probe_args and not args.probe_count and not args.probe_image:
+    if args.probe_rerank and (args.probe_args or args.probe_count or args.probe_image or args.models or args.stream
+                              or args.require_reasoning or args.require_tokenizer or args.max_tokens is not None):
+        parser.error("--probe-rerank cannot be combined with other probe modes, readiness requirements"
+                     " or --max-tokens")
+    if args.rerank_card and not args.probe_rerank:
+        parser.error("--rerank-card requires --probe-rerank")
+    if args.max_tokens is None and not (args.probe_args or args.probe_count or args.probe_image or args.probe_rerank):
         # The readiness budget's environment default, validated like the flag.
         try:
             args.max_tokens = completion_budget(os.environ.get("GATEWAY_PROBE_MAX_TOKENS") or str(PROBE_MAX_TOKENS))
@@ -836,6 +1008,10 @@ def main(argv: list[str] | None = None) -> int:
         return run_image_probe(
             settings, args.timeout if args.timeout is not None else settings.chat_image_read_timeout_s,
             args.max_tokens if args.max_tokens is not None else IMAGE_PROBE_MAX_TOKENS)
+    if args.probe_rerank:
+        if args.timeout is not None:
+            settings = settings.model_copy(update={"rerank_timeout_s": args.timeout})
+        return run_rerank_probe(settings, args.rerank_card)
     if args.timeout is None:
         args.timeout = PROBE_TIMEOUT_S
     failures = 0
