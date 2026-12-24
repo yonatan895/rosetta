@@ -236,6 +236,7 @@ _MALFORMED_ANSWER_CASES = [
     ("abstain", {"citations": []}, "malformed answer response"),
     # The embedding endpoint was away: not an answer of the configuration being measured.
     ("answer", _answer_payload(word_search_only=True), "word search only"),
+    ("answer", _answer_payload(rerank_failed=True), "rerank failed"),
 ]
 
 

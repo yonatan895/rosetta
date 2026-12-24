@@ -452,9 +452,9 @@ def run_l2(
             def hits_for(query: str) -> list[dict[str, Any]]:
                 if query not in search_cache:
                     resp = client.post("/v1/search", json={"query": query, "limit": pool_depth})
-                    search_cache[query] = (
-                        list(resp.json().get("hits", [])) if resp.status_code == 200 else []
-                    )
+                    found = resp.json() if resp.status_code == 200 else {}
+                    # A pool whose reranker failed is not the one being measured.
+                    search_cache[query] = [] if found.get("rerank_failed") else list(found.get("hits", []))
                 return search_cache[query]
 
             for i, entry in enumerate(sample, 1):

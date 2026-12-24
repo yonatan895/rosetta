@@ -122,7 +122,9 @@ def test_smoke_fails_on_search_error(smoke_tree):
     (503, {"status": "degraded", "embed": False}),
     # Ready on the word search alone, which a wrong port of the embedding endpoint gives too.
     (200, {"status": "ok", "embed": False}),
-], ids=["degraded", "ready-without-the-embedder"])
+    # Ready on the fused order alone: a wrong rerank address gives that too.
+    (200, {"status": "ok", "embed": True, "rerank": False}),
+], ids=["degraded", "ready-without-the-embedder", "ready-without-the-reranker"])
 def test_smoke_fails_on_degraded_healthz(smoke_tree, status, body):
     # The probe itself runs, against a client that gives this reply.
     (smoke_tree / "pod").mkdir()

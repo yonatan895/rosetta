@@ -1219,7 +1219,7 @@ TUNABLES: tuple[Tunable, ...] = (
             review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_CANDIDATES", "int", 50, _AGENT, "measured",
             "Fused candidates the cross-encoder scores when it runs, and the depth each leg then reads; one "
-            "search sends ceil(this / RERANK_BATCH_SIZE) requests, one after another. Below the hits asked for, "
+            "search sends ceil(this / RERANK_BATCH_SIZE) requests. Below the hits asked for, "
             "the unscored rest follows in fused order. At most 300, the deepest pool capture and replay can "
             "rerank (docs/eval.md).",
             minimum=10, maximum=300,
@@ -1235,16 +1235,31 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=0, maximum=1,
             lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     Tunable("RERANK_TIMEOUT_S", "float", 5.0, _AGENT, "operational",
-            "Seconds each rerank HTTP request may take; one search sends one request per batch, one after "
-            "another, and a failed one fails the search closed. Research mode's start-up rule counts it "
-            "for every request of one search but one, at least one.",
+            "Seconds each rerank HTTP request may take; one search sends one request per batch. When one fails, "
+            "or the scoring of one search takes a quarter of REQUEST_DEADLINE_S, the search is answered in its "
+            "fused order and marked rerank_failed. Research mode's start-up rule counts this time for every "
+            "request of one search but one, at least one.",
             minimum=1, maximum=30,
             lifecycle="capacity"),
     Tunable("RERANK_BATCH_SIZE", "int", 32, _AGENT, "operational",
-            "Passages per rerank HTTP request: one search sends ceil(RERANK_CANDIDATES / this) requests, one "
-            "after another; at least 8, so a search sends at most 38.",
+            "Passages per rerank HTTP request: one search sends ceil(RERANK_CANDIDATES / this) requests; at "
+            "least 8, so a search sends at most 38.",
             minimum=8, maximum=128,
             lifecycle="capacity"),
+    Tunable("RERANK_CONCURRENCY", "int", 1, _AGENT, "operational",
+            "Rerank requests of one search in flight at once; 1 sends them one after another. Each agent pod "
+            "sends at most this many times the searches it is scoring; one that failed or was cancelled counts until "
+            "its last request has ended, and after a failure no new search is scored before that. The order does not "
+            "depend on it.",
+            minimum=1, maximum=8,
+            lifecycle="capacity"),
+    Tunable("RERANK_PROMPT", "enum", "none", _AGENT, "measured",
+            "The words the reranker model expects around question and passage, from its public model card: "
+            "qwen3_reranker (Qwen3-Reranker) or zerank2 (zerank-2). none sends the bare texts: for a model "
+            "without a prompt, or a model server that adds it (vLLM with --chat-template). Both at once spoil "
+            "the scores; probe_gateway.py --probe-rerank says which value fits.",
+            choices=("none", "qwen3_reranker", "zerank2"),
+            lifecycle="rollout", exit_evidence=_PAIRED_MEASUREMENT, review_by=_PAIRED_REVIEW_BY),
     # Where-used by exact name (docs/retrieval.md section 7d): a read-only agent route, no model.
     Tunable("NAME_SWEEP_ENABLED", "bool", False, _AGENT, "operational",
             "The agent serves POST /v1/where-used: every stored chunk whose text holds one exact name, "

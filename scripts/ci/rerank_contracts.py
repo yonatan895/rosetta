@@ -8,7 +8,7 @@ RERANK_* settings, the per-leg Secret key and the gateway CA. Modes:
     ready            /healthz is 200 with the rerank leg up
     discover-scope   print a product/version scope that exists in the corpus
     search           print a scoped /v1/search observation (needs --scope-json)
-    degraded         rerank routes down: fixed-message failure, bypass, unready
+    degraded         rerank routes down: fused order and its mark, bypass, still ready
     recovered        rerank routes back: ready again, then an ordinary search
     off              rerank disabled: /healthz rerank is null
 
@@ -69,7 +69,7 @@ def wait_for_health(client, ready):
         status, body = healthz(client)
         if ready and status == 200 and body.get('rerank') is True:
             return body
-        if not ready and status == 503 and body.get('rerank') is False:
+        if not ready and status == 200 and body.get('rerank') is False:
             return body
         if time.monotonic() >= deadline:
             raise Failed('healthz rerank state did not converge')
@@ -117,27 +117,27 @@ def run(mode, args):
             print(json.dumps(observation(search(client, QUERY, scope), scope)))
         elif mode == 'degraded':
             scope = json.loads(args.scope_json)
-            failed = search(client, QUERY, scope)
-            require(failed.status_code == 502, 'non-identifier search fails closed')
-            fixed = failed.json()
-            require(fixed.get('code') == 'upstream_error' and fixed.get('message') == 'retrieval failed',
-                    'search failure is the fixed message')
-            require('mock injected failure' not in failed.text, 'search failure echoes upstream text')
-            print('PASS: search fails closed with the fixed retrieval-failed message')
+            fused = search(client, QUERY, scope)
+            require(fused.status_code == 200 and fused.json()['hits'], 'non-identifier search still serves')
+            require(fused.json().get('rerank_failed') is True, 'search says that its reranker failed')
+            require(all(h.get('rerank_score') is None for h in fused.json()['hits']), 'no hit carries a rerank score')
+            require('mock injected failure' not in fused.text, 'search echoes upstream text')
+            print('PASS: search answers in its fused order and says that the reranker failed')
             lookup = search(client, IDENTIFIER_QUERY, scope)
             require(lookup.status_code == 200 and lookup.json()['hits'], 'identifier lookup still serves')
             require(all(h.get('rerank_score') is None for h in lookup.json()['hits']), 'identifier bypasses rerank')
+            require('rerank_failed' not in lookup.json(), 'a bypassed search carries no mark')
             print('PASS: identifier lookup still 200 (bypasses rerank)')
             body = wait_for_health(client, ready=False)
-            require(body['status'] == 'degraded' and body['rerank'] is False, 'healthz degraded body')
+            require(body['status'] == 'ok', 'healthz keeps the pod ready')
             require('mock injected failure' not in json.dumps(body), 'healthz echoes upstream text')
-            print('PASS: healthz is 503 degraded with the rerank leg unready')
+            print('PASS: healthz is 200 with the rerank leg down')
         elif mode == 'recovered':
             scope = json.loads(args.scope_json)
             wait_for_health(client, ready=True)
             hits = observation(search(client, QUERY, scope), scope)['hits']
             require(bool(hits) and all(h['rerank_score'] is not None for h in hits), 'reranked search after recovery')
-            print('PASS: healthz ready again and the next ordinary search is reranked')
+            print('PASS: the rerank leg is up again and the next ordinary search is reranked')
         elif mode == 'off':
             status, body = healthz(client)
             require(status == 200 and body['rerank'] is None, 'healthz rerank null when disabled')

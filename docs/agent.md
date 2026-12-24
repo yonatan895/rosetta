@@ -136,14 +136,13 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   and its outcome (up or down) is cached for `health_rerank_ttl_s`, so
   kubelet ticks do not become GPU requests; a timeout or any exception is
   `false`, logging only the error type. Recovery shows on the first probe
-  after the TTL. Rerank exhaustion fails non-identifier search closed, so
-  an enabled-but-down leg makes the pod unready even though identifier
-  lookups (which bypass rerank) would still serve: degraded means
-  unready by design. The reasoning leg is not probed: search never calls
+  after the TTL. A search whose reranker fails is answered from
+  its fused order ([rerank failed](#rerank-failed)), so a leg that is down shows
+  `rerank: false` and changes neither `status` nor the HTTP code: an unready pod would
+  answer nothing. The reasoning leg is not probed: search never calls
   an LLM, so it must not gate readiness.
   `status` is `ok` only when Qdrant is ok, embed is not `False` (but for the case above),
-  `representation` is `compatible`, `record_only_drift`, or `empty`, and
-  `rerank` is not `False`; anything else is `degraded` **and HTTP 503** (Kubernetes probes judge
+  and `representation` is `compatible`, `record_only_drift`, or `empty`; anything else is `degraded` **and HTTP 503** (Kubernetes probes judge
   only the status code, so the JSON label alone never made a pod unready).
   `empty` stays ready on purpose: the deploy -> ingest sequence waits for
   the agent before data exists (bootstrap must not deadlock); requests are
@@ -2060,7 +2059,7 @@ readers:
 | `feedback_queue_size` / `feedback_timeout_s` / `feedback_drain_timeout_s` | 256 / 2.0 / 2.0 | bounded record queue (full = dropped and counted); service call timeout; shutdown drain bound |
 | `feedback_store_path` / `feedback_service_token` / `feedback_retention_days` | `/data/feedback.sqlite3` / unset / 180 | feedback service process only (ADR-0005); the token is a Secret reference, never logged |
 | `feedback_purge_first_delay_s` / `feedback_purge_interval_s` | 30 / 86400 | feedback service only: first scheduled purge after start, then every interval (60 s to 7 days); the 60/300/900 s then hourly retry ladder is a code constant |
-| `rerank_enabled` / `rerank_model` / `rerank_base_url` / `rerank_api_key` / `rerank_endpoint_order` / `rerank_fusion_alpha` / `rerank_candidates` / `rerank_identifiers_enabled` / `rerank_batch_size` / `rerank_timeout_s` | false / `BAAI/bge-reranker-v2-m3` / gateway URL (unset when no gateway; the reranker then calls the embed URL) / unset (keyless) / `score_first` (see install §4.5 `probe_gateway.py`: `rerank_first` only when the score leg is unavailable) / 1.0 (0..1) / 50 (10..300) / false / 32 (operator key 8..128) / 5.0 (operator key 1..30) | rerank dispatch → retrieve (see `retrieval.md` §6). `rerank_fusion_alpha`, `rerank_candidates`, `rerank_identifiers_enabled` (measured), `rerank_batch_size` and `rerank_timeout_s` (operational) are [site tunables](deploy.md#site-tunables) of the agent with operator keys of their own names ([tuning keys](retrieval.md#tuning-keys)) |
+| `rerank_enabled` / `rerank_model` / `rerank_base_url` / `rerank_api_key` / `rerank_endpoint_order` / `rerank_fusion_alpha` / `rerank_candidates` / `rerank_identifiers_enabled` / `rerank_batch_size` / `rerank_timeout_s` / `rerank_concurrency` / `rerank_prompt` | false / `BAAI/bge-reranker-v2-m3` / gateway URL (unset when no gateway; the reranker then calls the embed URL) / unset (keyless) / `score_first` (see install §4.5 `probe_gateway.py`: `rerank_first` only when the score leg is unavailable) / 1.0 (0..1) / 50 (10..300) / false / 32 (operator key 8..128) / 5.0 (operator key 1..30) / 1 (1..8) / `none` (`qwen3_reranker`, `zerank2`) | rerank dispatch → retrieve (see `retrieval.md` §6). `rerank_fusion_alpha`, `rerank_candidates`, `rerank_identifiers_enabled`, `rerank_prompt` (measured), `rerank_batch_size`, `rerank_timeout_s` and `rerank_concurrency` (operational) are [site tunables](deploy.md#site-tunables) of the agent with operator keys of their own names ([tuning keys](retrieval.md#tuning-keys)) |
 | `rrf_k` / `rrf_weight_*` / `rrf_sparse_boost_syntax` / `rrf_sparse_boost_table` / `retrieve_max_chunks_per_page` / `retrieve_prefetch_limit` | 60 (1..100) / 1.0,1.0 – 1.0,3.0 (operator keys 1..10) / 1.0 / 1.0 (operator keys 1..10) / 1 (1..10) / 40 (24..100) | retrieve fusion, diversification and the per-leg prefetch depth without rerank (`retrieve/query.py` `PREFETCH_LIMIT`, 40, is the depth without settings). Measured [site tunables](deploy.md#site-tunables) of the agent, each with an operator key of its own name ([tuning keys](retrieval.md#tuning-keys)); `retrieve_max_chunks_per_doc` is the row above |
 | `dense_hnsw_ef` / `dense_quant_rescore` / `dense_quant_oversampling` | 128 (operator key 64..512) / `true` / 2.0 (operator key 1..4) (env sets values only; `None`, which omits the field for the server default, is reachable in code, not through env) | dense-leg `SearchParams` on every dense query (`retrieval.md` §2; measured in `records/2026-10-22-search-params.md`). Measured [site tunables](deploy.md#site-tunables) of the agent, each with an operator key of its own name |
 | `query_hebrew_prefix_variants_enabled` / `query_hebrew_prefixes` | `false` / the 20 measured prefixes | Hebrew prefix variants on the sparse query, at most 1024 added terms (`retrieval.md` §7b); the prefix list is also read by the Hebrew comparison and complexity words. Agent only; measured site tunables `QUERY_HEBREW_PREFIX_VARIANTS_ENABLED`, `QUERY_HEBREW_PREFIXES` |
@@ -2379,7 +2378,8 @@ bound, so concurrent turns never share one.
   `ok` beside the mark is an answer such a rule would have lost. A busy or rate answer and a
   timeout count neither way.
 - `word_search_only`, present and true only on a `retrieval` call that had no vector for the question
-  ([word search only](#word-search-only)).
+  ([word search only](#word-search-only)); `rerank_failed`, the same on one whose reranker failed
+  ([rerank failed](#rerank-failed)).
 - `outcome`: `ok`, `empty` (completed with nothing of the source's own), `refused` (a rule
   denied it), `unavailable`, `timeout` (its own timeout or the answer reserve), `cancelled`
   (the stage budget or the turn stopped it), `error`, `fallback`, and `unfinished` for a call
@@ -3173,6 +3173,27 @@ absence, so every response says what it was:
   each search it limits. A turn that fails later keeps its failure's outcome.
 - **Measurements:** the answer evaluation counts such an answer as an error row ([eval](eval.md)), never as a judged one.
 
+<a id="rerank-failed"></a>
+## Rerank failed
+
+With `RERANK_ENABLED=true`, a search whose reranker fails or is late is answered from its fused order
+([what counts as a failure](retrieval.md#rerank-failure)). That is close to the order with the reranker off, not exactly it: the
+pool was read at the reranker's depth, `RERANK_CANDIDATES`, so some of the hits can differ. The answer rests on the
+same manuals and claims nothing less, so it has no line for the reader; the operator sees it:
+
+- **Field:** `rerank_failed: true` on `/v1/search`, `/v1/answer`, both chat routes and every `final` frame, when it holds for
+  any search of the turn. It is absent otherwise.
+- **Records:** the RED outcome is `rerank_failed` in place of `ok` ([metrics](metric-contract.md)), or `word_search_only` when
+  that holds too; the search and answer log lines, the feedback record's telemetry, the span attribute `rag.rerank_failed` and
+  the turn record's `retrieval` call carry the field. `rerank_ms` is then the time lost. The feedback report counts such
+  answers per configuration when there are any, and not as reranked.
+- **Log:** the agent logs `action: rerank_failed` with the error type and the milliseconds for each search:
+  `TimeoutError` is the limit of the whole search, `ReadTimeout` one request, `HTTPStatusError` a refusal, `RuntimeError` scores
+  that could not be used, `RerankBusy` a search that was not scored because requests of a failed one were
+  still running ([requests in flight](retrieval.md#rerank-in-flight)).
+- **Readiness:** `/healthz` shows `rerank: false` and the pod stays ready. `airgap:smoke` and `check_live.py` do not accept a deployment so.
+- **Measurements:** the answer evaluation counts such an answer as an error row ([eval](eval.md)), never as a judged one.
+
 <a id="research-mode"></a>
 <a id="answer-levels"></a>
 ## Answer levels: low, medium, high
@@ -3812,7 +3833,8 @@ tokenizer share; a later named profile can carry its own instance.
   time. Rows never carry the prompt, the answer, reasoning text, a key or
   upstream error text. A refused candidate is a finding (its status); the mode
   fails only when `baseline` does not complete. The readiness chat of the plain
-  probe sends the configured arguments.
+  probe sends the configured arguments. `--probe-rerank` compares the reranker with
+  its model's public example ([install](install_and_ops.md#rerank-probe)).
 
 | Operation | Current permitted recovery / failure boundary |
 |---|---|
@@ -3824,7 +3846,7 @@ tokenizer share; a later named profile can carry its own instance.
 | Length recovery | Off by default (`LLM_LENGTH_RETRY_ENABLED`). On: a final answer call that ends on `length` before any model text was shown is asked once more, same messages and cap, at the lowest offered effort (none when that is the effort used or the effort is not sent), only above half the bound's time left, in its own time ending `LENGTH_RETRY_MARGIN_S` before the turn's deadline; a retry that fails or brings no answer text leaves the first call's cut answer; a planning reply that ends on `length` and does not parse is asked once more at twice its cap (at most 32768 and the window's room), inside the stage's time. Never more than one retry per call, never after text was shown ([length recovery](#length-recovery)) |
 | Tokenizer | Plan locally (bounding dense excerpts against `llm_max_model_len` via `conservative_tokens`), verify whole messages per trim round with the generation's template arguments, from the source `LLM_TOKEN_COUNT_SOURCE` selects ([token count sources](#token-count-sources)); proportional multi-excerpt overshoot trimming converges in O(1) rounds. No per-chunk RPCs; gateway may lack `/tokenize` (the generation then gets the full cap only when the prompt's byte upper bound plus that cap fits, otherwise no cap). Three downgrade outcomes, plus over-window 400 trimming on `CompletionUsageTokenizer`. An endpoint that is not served or gives no usable count (404/405/501, a 200 without a usable count) warns once and pins the estimator until restart. A transient failure (transport error, timeout, 408/429/5xx other than 501) warns and uses the estimator for `TOKENIZE_RETRY_AFTER_S` (60 s). On `CompletionUsageTokenizer`, an HTTP 400 whose error code/message classifies as over-window raises `PromptWindowExceededError` (fixed message, never upstream body text) without opening any cooldown so `_build_prompt` trims/drops trailing excerpts (or raises `422 prompt_budget_exceeded` if untrimmable) and subsequent ordinary requests stay verified. A large prompt's timeout opens that window for large prompts only ([large prompts](#large-prompt-budget)). Any other refusal (401/403, non-window 400, any other 4xx, an unexpected 3xx) warns once naming the status and uses the estimator for the long `TOKENIZE_REFUSED_RETRY_AFTER_S` (600 s) window, never pinning: one unusual payload or a rotated key must not disable remote counting for the life of the process. In either window the first count after it expires is the one probe, and a probe success (or over-window 400) clears the window. `budget_verified` reads the counting thread's own last count, so a probe on another thread never confirms an estimated prompt |
 | Embed/context/health pools | Bounded Settings connect-only retries, no generic POST replay policy. With `WORD_SEARCH_FALLBACK_ENABLED` on (off by default), a question's embedding call that finds the endpoint unavailable is answered by the word search alone, marked in every response; any other failure stays `upstream_error` ([word search only](#word-search-only)) |
-| Rerank | Configured score/rerank endpoint order plus alternate endpoint fallback; exhaustion fails closed; a batch rejected on both legs with HTTP 4xx (not 5xx/transport/shape) is re-scored once with passages cut to `RERANK_RETRY_PASSAGE_MAX_CHARS` (2000), and a failing retry fails closed; [retrieval](retrieval.md) owns dispatch |
+| Rerank | Configured score/rerank endpoint order plus alternate endpoint fallback; a batch rejected on both legs with HTTP 4xx (not 5xx/transport/shape) is re-scored once with passages cut to `RERANK_RETRY_PASSAGE_MAX_CHARS` (2000); any failure left, or scoring past a quarter of the request deadline, leaves the whole search in its fused order, marked `rerank_failed` ([rerank failed](#rerank-failed)); [retrieval](retrieval.md) owns dispatch |
 | Candidate selection | Optional reasoning call, one attempt; failure, timeout, an empty reply or one naming no supplied candidate packs the pinned hits and then the retrieval order, cut to `answer_hit_limit`, never a fabricated selection ([candidate selection](#candidate-selection)) |
 | Research planning | Optional reasoning call per round (`research_max_rounds <= 6`, `research_max_searches <= 7`), lowest offered effort, one attempt (one more for a reply cut by the length limit with `LLM_LENGTH_RETRY_ENABLED` on, [length recovery](#length-recovery)), bounded by `research_stage_budget_s` and `request_deadline_s`; transport error, timeout, stage-budget expiry, malformed reply or screened-out query ends the loop and answers with held evidence, never a fabricated query; failed follow-up search remains `upstream_error` (HTTP 502 buffered, the error frame of a stream; [research mode](#research-mode)) |
 | Identifier lookups | No model call. One filtered Qdrant read per identifier (a BM25 query, then one vector-less read when it returns nothing), one attempt, no retry, at most `identifier_lookups_concurrency` at a time; at `identifier_lookups_budget_s` the lookups still running are cancelled. A cancelled or failed lookup is counted as not checked and the turn answers from the hits held (200); no error text is kept, and only a failed ordinary retrieval is `upstream_error` ([long messages](#long-messages)) |

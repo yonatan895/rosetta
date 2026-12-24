@@ -501,7 +501,7 @@ unhealthy, non-servable, malformed or unreachable target exits 2, sends no
 scored requests, and retains every selected case as an error row in the
 report. Missing/null required answer or citation fields are malformed, including
 on abstention cases. An answer that carries `word_search_only` ([agent](agent.md#word-search-only)) is an error row too
-(`word search only`): it does not measure the configuration under test. Per-case HTTP, transport or malformed-response errors remain rows,
+(`word search only`), and so is one that carries `rerank_failed` (`rerank failed`): neither measures the configuration under test. Per-case HTTP, transport or malformed-response errors remain rows,
 later cases still run, and any error makes the final exit nonzero. Existing
 rates retain their judged-row meanings; `metrics.queries` counts all selected
 cases and `metrics.errors` exposes unsuccessful ones. The report also carries

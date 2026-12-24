@@ -1,6 +1,6 @@
 #!/bin/sh
 # Configured rerank leg through real LiteLLM from the application pod (agent deployed with
-# RERANK_ENABLED=true): wiring, refusal, order, fallback, call counts, fail-closed; never quality.
+# RERANK_ENABLED=true): wiring, refusal, order, fallback, call counts, failure; never quality.
 set -eu
 [ "$#" -eq 1 ] || { echo "usage: $0 <namespace>" >&2; exit 2; }
 NS="$1"
@@ -41,8 +41,8 @@ snapshot s5
 check delta "$WORK/s4.json" "$WORK/s5.json" score.search=1 rerank.search=1
 check same-order "$WORK/on.json" "$WORK/fallback.json"
 
-# 4. Every rerank route unavailable (docs/agent.md#serving-contract): non-identifier search fails
-#    closed, identifier lookups bypass rerank, /healthz 503. Then recovery.
+# 4. Every rerank route unavailable (docs/agent.md#rerank-failed): non-identifier search answers in
+#    its fused order and says so, identifier lookups bypass rerank, /healthz stays 200. Then recovery.
 set_fault unavailable
 in_agent degraded --scope-json "$SCOPE"
 set_fault healthy

@@ -32,7 +32,9 @@ Label vocabularies (bounded by construction; anything else never becomes a label
 - `query_class`: classifier output (`nl` observed); `unknown` when unclassified.
 - `outcome`: `ok` plus the fixed client/server outcome vocabulary (`invalid_request` observed). `word_search_only` is a
   request that was answered while the embedding endpoint was away ([word search only](agent.md#word-search-only)): HTTP 200, no
-  error on the span, and listed on the dashboard panel "Turns that did not end well, by reason".
+  error on the span, and listed on the dashboard panel "Turns that did not end well, by reason". `rerank_failed` is the same for a
+  request answered in the fused order because the reranker failed ([rerank failed](agent.md#rerank-failed)); a request that was both
+  counts as `word_search_only`, so the log field `rerank_failed` gives the full count.
 - `verification_state`: member of `VERIFICATION_STATES` when known, else the
   key is dropped to the unlabeled series (never emitted empty) — match
   on `= "accepted"`, never on label presence.

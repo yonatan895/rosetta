@@ -58,6 +58,9 @@ class DenseUnavailable(Exception):
 # The marker of such a search: its count in the retrieval timings (so a turn that sums them is marked
 # when any of its searches was), the response field, the log field and the recorded outcome.
 WORD_SEARCH_ONLY = "word_search_only"
+# The same for a search whose reranker failed or was late: its hits stand in their fused order and
+# none carries a rerank score (retrieve/query.py, docs/retrieval.md section 6).
+RERANK_FAILED = "rerank_failed"
 
 
 @runtime_checkable

@@ -438,12 +438,12 @@ def validate_health(raw: Any) -> dict[str, Any]:
 
 
 def _limited(raw: dict[str, Any]) -> dict[str, Any]:
-    """`word_search_only`, present only on a search or answer made without the question's vector."""
-    if "word_search_only" not in raw:
-        return {}
-    if raw["word_search_only"] is not True:
+    """`word_search_only`, present only on a search or answer made without the question's vector, and
+    `rerank_failed`, only on one whose reranker failed."""
+    marks: dict[str, Any] = {key: raw[key] for key in ("word_search_only", "rerank_failed") if key in raw}
+    if any(value is not True for value in marks.values()):
         raise CliError("malformed_response")
-    return {"word_search_only": True}
+    return marks
 
 
 def validate_search(raw: Any) -> dict[str, Any]:
@@ -623,8 +623,7 @@ def render_text(command: str, data: dict[str, Any]) -> str:
         lines.append(f"request_id: {_safe(data['request_id'])}")
         lines.append(f"query_kind: {_safe(data['query_kind'])}")
         lines.append(f"hits: {len(data['hits'])}")
-        if "word_search_only" in data:
-            lines.append("word_search_only: true")
+        lines.extend(f"{key}: true" for key in ("word_search_only", "rerank_failed") if key in data)
         for i, hit in enumerate(data["hits"], 1):
             lines.extend(_render_hit(i, hit))
     else:

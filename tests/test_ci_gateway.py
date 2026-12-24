@@ -676,16 +676,15 @@ class _RerankStack:
             return httpx2.Response(403 if auth == "Bearer " + self.LLM else 401, json=body)
         if path == "/healthz":
             if self.down:
-                return httpx2.Response(503, json={"status": "degraded", "rerank": False})
+                return httpx2.Response(200, json={"status": "ok", "rerank": False})
             return httpx2.Response(200, json={"status": "ok", "rerank": True})
         if path == "/v1/search":
             payload = json.loads(request.content)
-            if self.down and payload["query"].islower():
-                return httpx2.Response(502, json={"code": "upstream_error", "message": "retrieval failed"})
             scored = not payload["query"].isupper() and not self.down and "IEA500I" not in payload["query"]
             hits = [{"chunk_id": f"c{i}", "score": 1 - i / 10, "rerank_score": (i + 1) / 3 if scored else None,
                      "doc_id": "d", "page_label": str(i), "product": "z/OS", "version": "V9R9"} for i in range(3)]
-            return httpx2.Response(200, json={"query_kind": "nl", "hits": hits})
+            mark = {"rerank_failed": True} if self.down and payload["query"].islower() else {}
+            return httpx2.Response(200, json={"query_kind": "nl", "hits": hits, **mark})
         return httpx2.Response(404)
 
     def install(self, monkeypatch, module):
@@ -735,14 +734,14 @@ def test_rerank_contracts_refuses_a_placeholder_or_shared_rerank_key(monkeypatch
     assert "rerank key wiring" in capsys.readouterr().out
 
 
-def test_rerank_contracts_degraded_asserts_fixed_failure_bypass_and_unready(monkeypatch, capsys):
+def test_rerank_contracts_degraded_asserts_the_mark_bypass_and_ready(monkeypatch, capsys):
     module = _load_script("rerank_contracts")
     stack = _RerankStack()
     stack.install(monkeypatch, module)
     stack.down = True
     assert module.main(["degraded", "--scope-json", '{"product": "z/OS", "version": "V9R9"}']) == 0
     assert capsys.readouterr().out.count("PASS:") == 3
-    # A stack that kept serving 200 is not the degraded contract.
+    # A stack that does not say so is not the degraded contract.
     stack.down = False
     assert module.main(["degraded", "--scope-json", "{}"]) == 1
 

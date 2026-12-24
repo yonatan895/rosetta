@@ -3977,4 +3977,25 @@ Nothing is removed from the extension surface.
   "Not deployed yet, as planned". When a setting for that is missing, it stops with FAIL as before.
 - To go back to an earlier release, write the former name of the key again: that release does not know the new one.
 
+## 2026-12-24 A reranker that fails no longer stops the answers, and can be checked
+
+For sites with `RERANK_ENABLED=true`, or that think about a reranker. With it off nothing changes.
+
+- **A question is answered when the reranker fails or is late.** Until now such a question ended with an error and the agent pods
+  became unready. Now the search keeps its order from before the reranker, and the pods stay ready. That
+  order is close to the one with the reranker off, not exactly it, because more passages were read for the reranker. Late means longer than a quarter of
+  `REQUEST_DEADLINE_S` for one search (67.5 s at 270).
+- **To see it:** such requests have the outcome `rerank_failed` on the panel "Turns that did not end well, by reason", every response carries
+  `rerank_failed: true`, and `/healthz` shows `rerank: false`. The reader of the answer is not told. An alert on unready pods no
+  longer covers the reranker: watch the outcome. `airgap:smoke` and `check_live.py` still refuse a deployment whose reranker is down, and an evaluation
+  counts such an answer as an error.
+- **`RERANK_CONCURRENCY`** (1 to 8, default 1): how many rerank requests of one search run at the same time. Raise it only as far as the platform
+  team agrees: each agent pod sends at most this many times the searches it is scoring. While requests of a failed search still run, new
+  searches are not scored and are marked `rerank_failed` too ([the exact bound](retrieval.md#rerank-in-flight)).
+- **`RERANK_PROMPT`** (`none`, `qwen3_reranker`, `zerank2`, default `none`): the words that the model expects around question and passage. Some
+  rerankers give wrong scores without them, and also when they are there twice.
+- **One command says which value is right:** `probe_gateway.py --probe-rerank` in an agent pod, before `RERANK_ENABLED=true`
+  ([steps](install_and_ops.md#rerank-probe)).
+- A site that sets neither key sends the same requests as before and gets the same order from a reranker that answers in time.
+
 Nothing is removed from the extension surface.

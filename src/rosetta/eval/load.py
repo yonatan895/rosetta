@@ -129,6 +129,9 @@ def run_load(
                 except httpx2.HTTPError:
                     ok = False
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
+                # Answered without its reranker: a fault of the stack under load, not a sample of it.
+                if ok and resp.json().get("rerank_failed"):
+                    ok = False
                 timings = parse_server_timing(st_header) if ok else {}
                 with lock:
                     latencies.append(elapsed_ms)

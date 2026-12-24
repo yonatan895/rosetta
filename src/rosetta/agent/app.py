@@ -244,6 +244,7 @@ from rosetta.ingest.rules_version import extraction_rules_version
 from rosetta.levels import Level
 from rosetta.logs import configure_logging, error_type, json_log
 from rosetta.ports import (
+    RERANK_FAILED,
     WORD_SEARCH_ONLY,
     AsyncQdrantReader,
     ChatMessage,
@@ -1098,13 +1099,15 @@ def _timing_parts(
 
 def _limited_fields(timings: Mapping[str, int]) -> dict[str, bool]:
     """`word_search_only: true` when any search of the turn ran without the question's vector
-    (docs/retrieval.md section 7g); nothing otherwise, so every other body and line is unchanged."""
-    return {WORD_SEARCH_ONLY: True} if timings.get(WORD_SEARCH_ONLY) else {}
+    (docs/retrieval.md section 7g), `rerank_failed: true` when any kept its fused order because the
+    reranker failed (section 6); nothing otherwise, so every other body and line is unchanged."""
+    return {name: True for name in (WORD_SEARCH_ONLY, RERANK_FAILED) if timings.get(name)}
 
 
 def _answered_outcome(timings: Mapping[str, int]) -> str:
-    """The recorded outcome of a finished request: `ok`, or what limited its search."""
-    return WORD_SEARCH_ONLY if timings.get(WORD_SEARCH_ONLY) else "ok"
+    """The recorded outcome of a finished request: `ok`, or what limited its search (the words
+    alone before the failed reranker, when both did)."""
+    return next(iter(_limited_fields(timings)), "ok")
 
 
 def _answer_span_attrs(
@@ -2106,6 +2109,8 @@ class SearchResponse(BaseModel):
     hits: list[EvidenceSearchHit]
     # Present, and true, only when the question had no vector and its words alone were searched.
     word_search_only: bool = Field(default=False, exclude_if=lambda value: not value)
+    # Present, and true, only when the reranker failed and the hits stand in their fused order.
+    rerank_failed: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @field_validator("hits", mode="before")
     @classmethod
@@ -2224,6 +2229,7 @@ class AnswerResponse(BaseModel):
     message_omitted_chars: int = 0
     # As on SearchResponse, for any search of the turn.
     word_search_only: bool = Field(default=False, exclude_if=lambda value: not value)
+    rerank_failed: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class ChatRequest(BoundedRequestText):
@@ -2346,6 +2352,7 @@ class ChatCompletionsResponse(BaseModel):
     evidence_omitted: int = 0
     message_omitted_chars: int = 0
     word_search_only: bool = Field(default=False, exclude_if=lambda value: not value)
+    rerank_failed: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class HealthzResponse(BaseModel):
@@ -2355,7 +2362,7 @@ class HealthzResponse(BaseModel):
     # compatible | record_only_drift | empty read ok (empty is bootstrap: ready, not servable);
     # any other state is degraded (smoke.sh fails closed). Live per-scrape signal.
     representation: str | None = None
-    # None when rerank is disabled, else whether the 1x1 score probe answered; false degrades.
+    # None when rerank is disabled, else whether the 1x1 score probe answered; false never degrades.
     rerank: bool | None = None
     # Several models only: each one's state in the endpoint's model list (served_models.py).
     # A report; it never degrades.
@@ -2853,8 +2860,8 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     except Exception as exc:  # noqa: BLE001 — exotic doubles report unknown
         log.warning(json_log("healthz", "health", representation_error=type(exc).__name__))
 
-    # Rerank fails search closed on exhaustion, so an enabled-but-down leg makes the pod unready;
-    # disabled leaves readiness untouched.
+    # A search whose reranker fails is answered from its fused order, so a down leg is shown here
+    # and never takes the pod out of service (docs/retrieval.md section 6).
     rerank_ok: bool | None = None
     if settings.rerank_enabled and reranker is not None:
         rerank_ok = await probe_rerank_health()
@@ -2863,7 +2870,6 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     status = (
         "ok"
         if qdrant_ok and (embed_ok is not False or words_serve) and representation_ok
-        and rerank_ok is not False
         else "degraded"
     )
     return (

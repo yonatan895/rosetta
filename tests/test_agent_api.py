@@ -1363,76 +1363,75 @@ def test_healthz_rerank_outcome(client, rerank_leg, monkeypatch, caplog, mode):
     if mode in ("primary", "alternate"):
         assert resp.status_code == 200 and resp.json()["rerank"] is True
     elif mode == "down":
-        assert resp.status_code == 503
+        # Questions are answered from the fused order, so the pod stays in service and says so.
+        assert resp.status_code == 200
         body = resp.json()
-        assert body["status"] == "degraded" and body["rerank"] is False
-        assert body["qdrant"] is True
+        assert body["status"] == "ok" and body["rerank"] is False
         assert "secret-upstream-text" not in resp.text
         assert "rerank_error" in caplog.text and "secret-upstream-text" not in caplog.text
     elif mode == "disabled":
         assert resp.status_code == 200 and resp.json()["rerank"] is None
         assert upstream.calls == 0
     else:
-        assert resp.status_code == 503 and resp.json()["rerank"] is False
-    assert client.get("/livez").status_code == 200
+        assert resp.status_code == 200 and resp.json()["rerank"] is False
 
 
 def test_healthz_rerank_probe_is_ttl_cached(client, rerank_leg):
     """Kubelet ticks inside the TTL reuse one upstream probe (no GPU request per tick)."""
     upstream, clock = rerank_leg
-    assert client.get("/healthz").status_code == 200
-    assert client.get("/healthz").status_code == 200
+    assert client.get("/healthz").json()["rerank"] is True
+    assert client.get("/healthz").json()["rerank"] is True
     assert upstream.calls == 1
     upstream.score_ok = upstream.rerank_ok = False
-    assert client.get("/healthz").status_code == 200
+    assert client.get("/healthz").json()["rerank"] is True
     assert upstream.calls == 1
     clock.now += 16.0
-    assert client.get("/healthz").status_code == 503
+    assert client.get("/healthz").json()["rerank"] is False
     calls_after_failure = upstream.calls
     assert calls_after_failure > 1
-    assert client.get("/healthz").status_code == 503
+    assert client.get("/healthz").json()["rerank"] is False
     assert upstream.calls == calls_after_failure
 
 
-def test_rerank_recovery_restores_readiness_and_next_search(client, rerank_leg, monkeypatch):
-    """Search is a double that scores through the app's reranker, so it fails closed
-    (502) exactly while the leg is down."""
-    upstream, clock = rerank_leg
+@pytest.mark.parametrize("fault", ["down", "not-finite"])
+def test_a_failed_reranker_is_answered_from_the_fused_order_and_marked_until_it_recovers(
+    client, rerank_leg, monkeypatch, caplog, fault,
+):
+    upstream, _ = rerank_leg
+    upstream.score_ok = upstream.rerank_ok = fault != "down"
+    upstream.nan = fault == "not-finite"
+    from rosetta.ports import AsyncReaderAdapter
+    from rosetta.retrieve import query as query_mod
+    from tests.fakes import EmbedderFake, QdrantFake
+    from tests.helpers_eval_local import point
 
-    def search(qdrant, embedder, collection, query, *args, reranker=None, **kwargs):
-        reranker.score(query, ["passage"])
-        return [_hit()], "hybrid", {"embed_ms": 1, "qdrant_ms": 2}
+    points = [point(f"c{i}", f"D{i}") for i in range(3)]
+    outcomes = []
+
+    async def search(_qdrant, _embedder, collection, query, **kwargs):
+        return await query_mod.async_search(
+            AsyncReaderAdapter(QdrantFake(points, points)), EmbedderFake(), collection, query, **kwargs)
 
     monkeypatch.setattr(app_mod, "retrieve_search", search)
-    upstream.score_ok = upstream.rerank_ok = False
-    assert client.get("/healthz").status_code == 503
-    assert client.post("/v1/search", json={"query": "how to allocate"}).status_code == 502
+    monkeypatch.setattr(app_mod, "record_request", lambda _e, outcome, **_: outcomes.append(outcome))
+    question = "how to allocate"
+    chat = {"messages": [{"role": "user", "content": question}]}
+    found = client.post("/v1/search", json={"query": question})
+    body = found.json()
+    assert (found.status_code, body["rerank_failed"]) == (200, True)
+    assert [(h["chunk_id"], h["rerank_score"]) for h in body["hits"]] == [("c0", None), ("c1", None), ("c2", None)]
+    assert client.post("/v1/answer", json={"query": question}).json()["rerank_failed"] is True
+    frames = _parse_sse_events(client.post("/v1/answer", json={"query": question, "stream": True}).text)
+    assert frames[-1][1]["rerank_failed"] is True and "rerank_passes" not in frames[-1][1]
+    assert client.post("/v1/chat", json=chat).json()["rerank_failed"] is True
+    assert outcomes == ["rerank_failed"] * 4
+    assert "secret-upstream-text" not in found.text + caplog.text and '"action": "rerank_failed"' in caplog.text
 
     upstream.score_ok = upstream.rerank_ok = True
-    clock.now += 16.0
-    resp = client.get("/healthz")
-    assert resp.status_code == 200 and resp.json()["rerank"] is True
-    assert client.post("/v1/search", json={"query": "how to allocate"}).status_code == 200
-
-
-def test_non_finite_upstream_score_fails_closed_not_500(client, rerank_leg, monkeypatch):
-    upstream, _ = rerank_leg
-
-    def search(qdrant, embedder, collection, query, *args, reranker=None, **kwargs):
-        reranker.score(query, ["passage"])
-        return [_hit()], "hybrid", {"embed_ms": 1, "qdrant_ms": 2}
-
-    monkeypatch.setattr(app_mod, "retrieve_search", search)
-    upstream.nan = True
-    resp = client.post("/v1/search", json={"query": "how to allocate"})
-    assert resp.status_code == 502
-    assert "NaN" not in resp.text and "Infinity" not in resp.text
-    json.loads(resp.text, parse_constant=lambda c: pytest.fail(c))
-
     upstream.nan = False
-    ok = client.post("/v1/search", json={"query": "how to allocate"})
-    assert ok.status_code == 200
-    json.loads(ok.text, parse_constant=lambda c: pytest.fail(c))
+    body = client.post("/v1/search", json={"query": question}).json()
+    assert "rerank_failed" not in body and [h["rerank_score"] for h in body["hits"]] == [0.5] * 3
+    assert outcomes[-1] == "ok"
 
 
 def _strict(text: str):
