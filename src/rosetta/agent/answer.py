@@ -47,6 +47,7 @@ from rosetta.agent.prompt_frames import (
     neutralize_frames,
 )
 from rosetta.agent.read_parts import TurnReads
+from rosetta.agent.script_order import orders_a_script
 from rosetta.agent.source_result import SourceResult, nothing_read
 from rosetta.agent.splunk_explore import splunk_protocol
 from rosetta.agent.splunk_tool import SplunkObservation
@@ -577,49 +578,6 @@ _CODING_PRODUCE_RE = re.compile(
     + r"|\b(?:show|give|provide|send)\s+(?:me\s+|us\s+)?(?:(?:a|an|some)\s+)?"
     r"(?:sample|example|skeleton|template)s?\b",
 )
-# A script named as the thing wanted, with what it is for, and no verb of writing: asked for ("give me
-# a REXX that ..."), stated as the user's own want ("I need JCL to ...") or as the opening words ("JCL
-# to sort a file"). Only at the start of a sentence: "do I need JCL to ..." asks something else.
-_SCRIPT_LANGUAGE = r"(?:jcl|rexx|clist|hlasm|assembler|metal[\s-]?c)"
-_SCRIPT_KIND = r"(?:program|routine|subroutine|script|exec|job|proc)"
-_SCRIPT_SIZE = r"(?:(?:an?|some|another|small|short|simple|quick|complete|new|batch|reentrant)\s+){0,4}"
-_THAT_DOES = (  # not "JCL that was submitted", "a job that we run", "JCL that keeps failing"
-    r"\s+(?:that|which)\s+(?!\s|(?:is|was|were|has|had|have|did|does\s+not|doesn'?t|didn'?t|can|supports?|fails?|failed"
-    r"|abends?|abended|ends|ended|ran|came|gets|got|gives|gave|keeps|hangs|loops|i|we|you|they|he|she|the|my|our|someone)\b)"
-)
-_TO_DO = (  # not "JCL to COBOL", "REXX to use for", "I need a REXX to finish", "JCL for beginners"
-    r"(?:\s+to\s+(?!\s|(?:use|be|have|work|support|finish|complete|wait|jcl|rexx|clist|hlasm"
-    r"|assembler|c|cobol|pl/?i|python|java|proc|cics|db2|ims|jes[23]?|sdsf|ispf|uss|unix|z/?os)\b)"
-    r"|\s+for\s+(?!string)\w+ing\b)"
-)
-_SCRIPT_NAMED = (
-    r"(?:" + _SCRIPT_SIZE + r"(?:" + _SCRIPT_LANGUAGE + r"(?:\s+" + _SCRIPT_KIND + r")?|c\s+" + _SCRIPT_KIND + r")(?:"
-    + _THAT_DOES + r"|" + _TO_DO + r")|an?\s+" + _SCRIPT_SIZE + r"(?:job|exec|script|proc)" + _THAT_DOES + r")"
-)
-_GREETING = r"(?:(?:hi|hello|please|pls)\b[\s,]*)?"
-_SENTENCE_START = r"(?:^[ \t]*|[.!?]\s+)" + _GREETING
-_SCRIPT_ASKED_RE = re.compile(
-    _SENTENCE_START + r"(?:(?:can|could|would)\s+you\s+(?:please\s+)?)?"
-    r"(?:gimme|(?:give|get|send|make|build)\s+(?:me|us)|make|build|provide|prepare)\s+" + _SCRIPT_NAMED,
-    re.MULTILINE,
-)
-_SCRIPT_STATED_RE = re.compile(
-    _SENTENCE_START + r"(?:(?:i|we)\s+(?:need|want)|(?:i|we)(?:['’]d|\s+would)\s+like|need|(?:i['’]?m\s+)?looking\s+for)\s+"
-    + _SCRIPT_NAMED
-    # As opening words not "REXX that ..." or "C program to ...": so begins a report about one, too.
-    + r"|\A\s*" + _GREETING + r"(?:" + _SCRIPT_LANGUAGE + r"(?:" + _TO_DO + r"|\s+(?:please|pls)\s*[:,])"
-    + r"|(?:" + _SCRIPT_LANGUAGE + r"|c)\s+" + _SCRIPT_KIND
-    + r"\s*:\s*(?:copy|read|print|merge|sort|count|convert|list|delete|compare|split)\b)",
-    re.MULTILINE,
-)
-# A statement or opening words beside one of these is a question or a report: "..., is this true?",
-# "JCL to sort a file hangs".
-_NOT_A_WANT_RE = re.compile(
-    r"\?|[:;,.]\s*(?:what|which|where|why|how|is|are|does|should|right|correct)\b|\bor\s+(?:not|is|can)\b"
-    r"|\b(?:explain|explained|differences?|meaning|means|syntax|documented|documentation|whether|necessary)\b"
-    r"|\b(?:fail(?:s|ed|ing|ure)?|abend(?:s|ed|ing)?|ends|ended|gets|got|gives|gave|hangs?|loops?|stops|stopped|crash(?:es|ed)?"
-    r"|errors?|wrong|problem|worked|not\s+(?:work|working|found|run|running))\b",
-)
 _REPAIR_VERBS = ("fix", "debug")
 _REPAIR_VERBS_BEFORE_OBJECT = ("review", "correct")
 _CODING_REPAIR_RE = re.compile(
@@ -672,41 +630,6 @@ _HE_PRODUCE_VERBS = (
     "לשכתב", "תשכתב", "תשכתבי",
 )
 _HE_EXAMPLE = r"(?:דוגמ[האת]|דוגמאות|תבנית|שלד)(?!\w)"
-# The Hebrew counterparts of _SCRIPT_ASKED_RE, _SCRIPT_STATED_RE and _NOT_A_WANT_RE: "JCL", "תוכנית C",
-# "שגרה ב-HLASM", with what it is for: "שממיין ...", "להעתקת ...".
-_HE_SCRIPT_LANGUAGE = r"(?:jcl|rexx|clist|hlasm|assembler|metal[\s-]?c|אסמבלר|רקס|קליסט)"
-_HE_SCRIPT = (
-    r"(?:" + _HE_SCRIPT_LANGUAGE + r"|(?:תוכנית|תכנית|שגרה|שגרת|סקריפט|קוד|ג['׳]?וב)\s+(?:קטנה?\s+)?(?:ב[-־]?)?(?:"
-    + _HE_SCRIPT_LANGUAGE + r"|c))(?:\s+(?:קטן|קצר|פשוט|קטנה|קצרה|פשוטה|exec|job))?"
-)
-_HE_THAT_DOES = (  # "ש" opens what the script does; not "של", "שלי", "שרץ אתמול", "שנופל"
-    r"\s+ש(?!(?:ל|לי|לנו|לך|לא|רץ|רצה|היה|הייתה|יש|אין|הוא|היא|אני|אנחנו|כתבתי|קיבלתי|הרצתי|נפל|נופל|נכשל|נתקע|תקוע"
-    r"|מקבל|נותן|הסתיים|מסתיים)(?!\w))[א-ת]{2}"
-)
-_HE_TO_DO = (  # an action ("to copy", "for the copying of"), not any "for" ("JCL למתחילים")
-    r"\s+ל(?!הבדיל|הבין|השוו)(?:ה[א-ת]{3,}"
-    r"|(?:מחיק|פריק|דחיס|קריא|כתיב|טעינ|בדיק|יציר|בניי|שליח|ספיר)[תה]"
-    r"|מיון|מיזוג|גיבוי|שחזור|עדכון|ניקוי|איחוד|פיצול|חיפוש)(?!\w)"
-)
-_HE_SCRIPT_NAMED = (
-    r"(?:" + _HE_SCRIPT + r"(?:" + _HE_THAT_DOES + r"|" + _HE_TO_DO + r")|(?:ג['׳]?וב|סקריפט|exec|job)" + _HE_THAT_DOES + r")"
-)
-_HE_SCRIPT_ASKED_RE = re.compile(
-    _HE_REQUEST_START + r"(?:(?:(?:תוכל|תוכלי|אפשר)\s+)?(?:תן|תני|תנו|לתת|להביא|להכין|שלח|תשלח|תביא|תביאי|תעשה|תעשי"
-    r"|תרשום|תרשמי|תכין|תכיני|תבנה|תבני|תייצר)\s+(?:לי|לנו)|אפשר\s+לקבל)\s+" + _HE_SCRIPT_NAMED,
-    re.MULTILINE,
-)
-_HE_SCRIPT_STATED_RE = re.compile(
-    _HE_REQUEST_START + r"(?:(?:(?:אני|אנחנו|אנו)\s+)?(?:צריך|צריכה|צריכים|צריכות|רוצה|רוצים|רוצות|מחפש|מחפשת)\s+"
-    r"|אשמח\s+ל(?:קבל\s+|[-־])?)" + _HE_SCRIPT_NAMED
-    + r"|\A\s*(?:(?:היי|שלום|בבקשה|אנא)[\s,]+)?" + _HE_SCRIPT_LANGUAGE + r"(?:" + _HE_TO_DO + r"|\s+בבקשה\s*[:,])",
-    re.MULTILINE,
-)
-_HE_NOT_A_WANT_RE = re.compile(
-    r"(?<!\w)(?:מה|איך|כיצד|איפה|היכן|איזה|איזו|למה|מדוע|מתי|האם|ה?הבדל|ה?הסבר|תסביר|תסבירי|להסביר|ה?משמעות|או\s+ש\w*"
-    r"|נכון|חובה|הכרחי|נפל|נפלה|נופל|נופלת|נכשל|נכשלה|נכשלת|נתקע|נתקעת|תקוע|הסתיים|הסתיימה|מסתיים|מסתיימת|קיבל|קיבלתי|מקבל"
-    r"|נותן|ה?שגיאה|שגיאות|ה?בעיה|לא\s+(?:עובד|עובדת|רץ|רצה|מוצא|נמצא))(?!\w)",
-)
 _HE_CODING_PRODUCE_RE = re.compile(
     _HE_REQUEST_START + _HE_PRODUCE_IMPERATIVES + r"(?!\w)"
     r"|(?<!\w)(?<!מה )" + _HE_PRODUCE_IMPERATIVES + _HE_FOR_ME
@@ -761,17 +684,6 @@ def _hebrew_coding_words(text: str, prefixes: tuple[str, ...]) -> tuple[bool, bo
     return produce, repair, marker
 
 
-def _wants_a_script(query: str, text: str, hebrew: bool) -> bool:
-    """Whether the message names a script and what it is for as the thing wanted, without a verb of
-    writing. A message identifier or a completion code makes it a report: a lookup."""
-    if not (_SCRIPT_ASKED_RE.search(text) or (hebrew and _HE_SCRIPT_ASKED_RE.search(text))):
-        if not (_SCRIPT_STATED_RE.search(text) or (hebrew and _HE_SCRIPT_STATED_RE.search(text))):
-            return False
-        if _NOT_A_WANT_RE.search(text) or (hebrew and _HE_NOT_A_WANT_RE.search(text)):
-            return False
-    return not (find_message_ids(query) or find_system_codes(query))
-
-
 def is_coding_request(query: str, hebrew_prefixes: tuple[str, ...] = ()) -> bool:
     """True when the message asks to write, fix, review, convert or explain mainframe code. Pure.
     A message naming a message identifier stays a lookup unless it asks to produce code or pastes
@@ -785,7 +697,7 @@ def is_coding_request(query: str, hebrew_prefixes: tuple[str, ...] = ()) -> bool
     if hebrew:
         he_produce, he_repair, marker = _hebrew_coding_words(text, hebrew_prefixes)
         produce, repair = produce or he_produce, repair or he_repair
-    if _wants_a_script(query, text, hebrew):
+    if orders_a_script(query, hebrew):
         return True
     if _PASTED_CODE_RE.search(text) is not None:
         return (produce or repair or _PASTED_ASK_RE.search(text) is not None

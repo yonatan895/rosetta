@@ -2133,6 +2133,16 @@ CODING_REQUESTS = [
     "REXX for renaming members",
     "HLASM please: multiply two numbers",
     "C program: copy a sequential data set",
+    # ... whatever the verb, when the message says what the thing must do.
+    "Put together a job that unloads two tables. The second step runs only if the first ended with 0.",
+    "HLASM, reentrant: take the 4 bytes at the address in R1 and return them as 8 printable digits",
+    "Assembler function for our tools: it gets a halfword and returns its sign in R15",
+    "Metal C function int count(const char *text) that returns the number of blanks",
+    "The copy needs no header line. Return code 8 if the input is empty. REXX please.",
+    "DFSORT control cards: keep only records with an A in column 1",
+    "Would you mind building us a macro in assembler that sets up a save area?",
+    "Extend this so that it also prints the total and ends with 4 if there is none:\n/* REXX */\nsay 1",
+    "I need a REXX that reads DD INPUT and prints how often S0C7 and S0C4 occur, one argument for the job name",
     "Fix this code:\n```\n         L     1,=A(PARM)\n```",
 ]
 NON_CODING_REQUESTS = [
@@ -2192,6 +2202,14 @@ NON_CODING_REQUESTS = [
     "Do I need JCL to define a GDG base",
     "I need JCL to define a GDG base?",
     "I need JCL to define a GDG base, is this true",
+    # A script that is there, however much is said of it; a verb that operates or asks; a program in another language.
+    "Our REXX exec reads DD INPUT and returns 8 if a line is longer than 80 bytes",
+    "Submit a job that copies the library and ends with 4 if one member is missing",
+    "I need a job class for a job that reads 200 cylinders",
+    "REXX that reads DD INPUT leaves out the last line",
+    "JCL: IF/THEN/ELSE when the step ends with RC 4",
+    "I need a Python program that reads the output of a job",
+    "I need a REXX that reads the job log. Which function gives the return code?",
     # A fenced console message is not code: the message-id rule holds.
     "Why do I get this?\n```\nIEF453I MYJOB - JOB FAILED - JCL ERROR\n```",
 ]

@@ -381,6 +381,10 @@ def test_the_language_is_the_one_to_be_written(asked, language):
     (f"Change this step so that it runs last\n{_JOB}", ScriptRequest("change", "JCL")),
     ("Change this step so that it runs last", None),
     (f"Convert this JCL to REXX\n{_JOB}", ScriptRequest("new", "REXX")),
+    # Code of another language below it is what the new script works on.
+    (f"Write a REXX exec that submits this job\n{_JOB}", ScriptRequest("new", "REXX")),
+    ("Add a step to this exec that prints the date\n/* REXX */\nsay 1", ScriptRequest("change", "REXX")),
+    ("A small C program for batch: it reads DD INPUT and prints each line. Return code 8 if it is empty.", ScriptRequest("new", "C")),
 ])
 def test_a_message_asks_for_a_new_script_a_change_or_neither(asked, wanted):
     assert script_request.script_request(asked) == wanted

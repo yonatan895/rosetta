@@ -19,7 +19,8 @@ from typing import Final
 from qdrant_client import models
 
 from rosetta.agent.answer_expand import reading_order
-from rosetta.agent.script_request import ScriptLanguage, ScriptRequest, languages_of
+from rosetta.agent.script_order import ScriptLanguage, languages_of
+from rosetta.agent.script_request import ScriptRequest
 from rosetta.config import Settings
 from rosetta.ingest.chunk import (
     UNIT_ATOMIC,
