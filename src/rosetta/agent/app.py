@@ -2297,13 +2297,13 @@ class AnswerResponse(BaseModel):
 
 
 class LeftOut(BaseModel):
-    """What the docs Pipe says of the user's messages it left out of a chat that is too long, at a site with
-    several z/OS systems (docs/agent.md#several-zos-systems): of each, oldest first, the words that can name a
-    system, and whether that is all of them."""
+    """The user's messages that the docs Pipe left out of a chat that is too long, at a site with several z/OS
+    systems (docs/agent.md#several-zos-systems): as they are, oldest first, and whether that is all of them.
+    Read for the choice of the system alone: never in a prompt, a search, a record or a log."""
 
     model_config = ConfigDict(extra="forbid")
 
-    said: list[Annotated[str, Field(max_length=8000)]] = Field(max_length=8000)
+    said: list[Annotated[str, Field(max_length=8000)]] = Field(max_length=8000, repr=False)
     complete: StrictBool
 
 
@@ -2377,8 +2377,8 @@ class ChatRequest(BoundedRequestText):
 
     def said_before(self) -> tuple[str | None, ...]:
         """What is known of the user's messages that are no longer in `messages`, oldest first, for the choice
-        of a z/OS system (`zos_systems.choose`): the summary's own line, then the words of those the
-        docs Pipe left out. None stands for messages of which nothing is known."""
+        of a z/OS system (`zos_systems.choose`): the summary's own line, then those the docs
+        Pipe left out. None stands for messages of which nothing is known."""
         summary = self._history.summary
         return (*(() if summary is None else (from_summary(chat_compact.split_text(summary)[1].system),)),
                 *(() if self.left_out is None else (*(() if self.left_out.complete else (None,)), *self.left_out.said)))

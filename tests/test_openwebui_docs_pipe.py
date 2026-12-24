@@ -317,11 +317,9 @@ def test_long_history_is_trimmed_oldest_first_and_the_real_chat_request_accepts_
     assert TRIM_NOTE in [s["description"] for s in _statuses(events)]
 
 
-def test_a_shortened_chat_says_which_words_of_the_left_out_messages_can_name_a_system(chat_request, monkeypatch):
-    """docs/agent.md#several-zos-systems: the agent chooses from them as it would from the messages."""
-    from rosetta import zos_systems
-
-    said = ["Explain PAY.SYSB.JCL(NIGHT1) on SYST", "What is a DD?", "and QQ9:PAY.X.JCL?", "This one still fits"]
+def test_a_shortened_chat_sends_the_users_left_out_messages_as_they_are(chat_request, monkeypatch):
+    """docs/agent.md#several-zos-systems: what names a system in them is the agent's to say."""
+    said = ["Explain pay.sysb.jcl(night1)\n on SYST", "מה זה?", "and QQ9:PAY.X.JCL?", "This one still fits"]
     old = [turn for text in said for turn in (
         {"role": "user", "content": text}, {"role": "assistant", "content": "On SYSA. " + "x" * 24000})]
     messages = [*old, *_history(4, 24000), {"role": "user", "content": QUESTION}]
@@ -334,24 +332,13 @@ def test_a_shortened_chat_says_which_words_of_the_left_out_messages_can_name_a_s
     run_pipe(short, messages=messages[-3:])
     assert "left_out" not in short.bodies()[0]
     (body,) = fake.bodies()
-    left = body["left_out"]
-    assert left["complete"] is True and body["messages"] == plain.bodies()[0]["messages"]
-    assert left["said"] == ["Explain on SYST", "What is a DD", "and QQ9:X.X"]
-    assert "SYSB" not in json.dumps(left) and "SYSA" not in json.dumps(left)
-    assert chat_request.model_validate(body).said_before() == tuple(left["said"])
-    systems = zos_systems.load(json.dumps({"default": "SYSA", "connectors": [
-        {"id": "a", "url": "http://a", "systems": ["SYSA", "SYSB", "SYST"], "groups": ["g"], "hints": []}]}))
-    for upto, chosen in ((2, ("SYST",)), (3, ())):
-        whole = zos_systems.choose(systems, None, ["g"], (*said[:upto], "and then?"))
-        assert zos_systems.choose(systems, None, ["g"], (*left["said"][:upto], "and then?")).systems == whole.systems == chosen
-    # Nothing in them can name a system: as with no message left out, so nothing is sent.
-    fake = FakeAgent()
-    run_pipe(fake, messages=[*_history(8, 24000), messages[-1]])
-    assert len(fake.bodies()[0]["messages"]) < 9 and "left_out" not in fake.bodies()[0]
-    # More words than the bound: the oldest go, and the agent is told so.
-    many = [{"role": "user", "content": " ".join(f"W{n}{at:05d}" for at in range(700))} for n in range(3)]
-    cut = docs_pipe.left_out([*many, messages[-1]], [messages[-1]])
-    assert cut["complete"] is False and len(cut["said"]) == 1 and cut["said"][0].startswith("W200000")
+    assert body["left_out"] == {"said": said[:3], "complete": True} and body["messages"] == plain.bodies()[0]["messages"]
+    assert chat_request.model_validate(body).said_before() == tuple(said[:3])
+    # Over the bound the oldest go, each as a whole: a part of one could hide the system that it names.
+    many = [{"role": "user", "content": str(n) * size} for n, size in enumerate((10, 7000, 900, 100))]
+    assert docs_pipe.left_out([*many, messages[-1]], [messages[-1]]) == {
+        "said": [turn["content"] for turn in many[1:]], "complete": True} | {"complete": False}
+    assert docs_pipe.left_out(many[:2], many[1:2]) == {"said": ["0" * 10], "complete": True}
 
 
 def test_trim_keeps_as_many_recent_turns_as_fit():

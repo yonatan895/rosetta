@@ -990,35 +990,25 @@ def fit_chat(request: dict[str, Any], limits: ChatLimits) -> tuple[dict[str, Any
 
 
 # At a site with several z/OS systems (the chart sets this with the systems file) a turn that leaves older
-# messages out says which words in them can name a system (docs/agent.md#several-zos-systems): the agent
-# knows the systems, this Pipe does not. A data set name names none and is left out; behind a word and a colon it
-# stands as X.X, so the agent sees that a system was named there.
+# messages out sends the user's own beside the chat (docs/agent.md#several-zos-systems): the agent finds the
+# system named last in them. This Pipe judges no word of them.
 ZOS_SYSTEMS_ENV = "RAG_ZOS_SYSTEMS"
 LEFT_OUT_MAX_CHARS = 8000
-_LEFT_OUT_NAME = re.compile(
-    r"(?<![\w#$@.&-])(?P<typed>(?<=:)|(?<=:['\"`]))?[A-Z#$@][A-Z0-9#$@-]{0,7}(?:\.[A-Z#$@][A-Z0-9#$@-]{0,7})+"
-    r"(?:\([A-Z#$@][A-Z0-9#$@]{0,7}\))?(?![\w#$@-])", re.ASCII)
-_LEFT_OUT_WORD = re.compile(r"[\w#$@-]+:['\"`]?X\.X|(?<![A-Za-z0-9#$@])[A-Za-z0-9#$@]{1,8}(?![A-Za-z0-9#$@])", re.ASCII)
 
 
 def left_out(before: list[dict[str, Any]], sent: list[dict[str, Any]]) -> dict[str, Any]:
-    """The words of the user's messages in `before` that `fit_chat` did not send, for each message and oldest
-    first; a word that a newer one has too stands there only. Over the bound the oldest go, and `complete` says so."""
+    """The user's messages in `before` that `fit_chat` did not send, as they are and oldest first. Over the
+    bound the oldest go, each as a whole, and `complete` says so."""
     first = 1 if sent[0]["role"] == "assistant" else 0  # a leading summary block stays
     said: list[str] = []
-    seen: set[str] = set()
     room = LEFT_OUT_MAX_CHARS
     for turn in reversed(before[first:first + len(before) - len(sent)]):
         if turn["role"] != "user":
             continue
-        text = _LEFT_OUT_NAME.sub(lambda name: " " if name["typed"] is None else "X.X", turn["content"])
-        words = [word for word in dict.fromkeys(_LEFT_OUT_WORD.findall(text)) if word not in seen]
-        seen.update(words)
-        room -= len(line := " ".join(words))
+        room -= len(turn["content"])
         if room < 0:
             return {"said": said[::-1], "complete": False}
-        if line:
-            said.append(line)
+        said.append(turn["content"])
     return {"said": said[::-1], "complete": True}
 
 

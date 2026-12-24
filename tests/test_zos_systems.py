@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import re
 import threading
 import time
@@ -98,10 +99,15 @@ def _turn(*said, groups=("admins",), site=_SITE, config=_CONFIG):
     (("Show SYST:PAY.JCL(A)",), ("admins",), ("SYST",), "named"),
     (("Show SYST:PAY.JCL(A)",), ("staff",), (), "unclear"),
     (("Show QQ9:PAY.JCL(A)",), ("admins",), (), "unclear"),
+    # With a system named beside it or before it the unknown word is a label; with none it asks, also later.
+    (("Show VOL1:PAY.JCL(A) on SYST",), ("admins",), ("SYST",), "named"),
+    (("on SYST", "and VOL1:PAY.JCL(B)?"), ("admins",), ("SYST",), "earlier"),
+    (("on SYST", "and VOL1:PAY.JCL(B)?"), ("staff",), (), "unclear"),
+    (("Show VOL1:PAY.JCL(A)", "and PAY.JCL(B)?"), ("admins",), (), "unclear"),
     (("Show PAY.JCL(A)",), ("testers",), ("SYST",), "only"),
     (("Show PAY.JCL(A)",), ("others",), (), "unclear"),
 ], ids=["named", "two", "not-open", "one-of-two-not-open", "unknown", "library", "library-not-open", "follow-up", "default",
-        "gone-named", "gone-unknown", "gone-then-named", "inside-a-name", "typed", "typed-not-open", "typed-unknown", "only", "no-group"])
+        "gone-named", "gone-unknown", "gone-then-named", "inside-a-name", "typed", "typed-not-open", "typed-unknown", "label-named", "label-earlier", "label-not-open", "label-alone", "only", "no-group"])
 def test_code_chooses_the_system_from_the_users_words_and_groups(said, groups, systems, why):
     turn = _turn(*said, groups=groups)
     assert (turn.systems, turn.why) == (systems, why)
@@ -477,6 +483,7 @@ def _answered(zos, sides, monkeypatch, body):  # noqa: F811
     ("SYST:PAY.PROD.JCL(NIGHT2)", "[z/OS observation] SYST:PAY.PROD.JCL(NIGHT2)", 1),
     ("`syst:pay.prod.jcl(night2)`", "[z/OS observation] SYST:PAY.PROD.JCL(NIGHT2)", 1),
     ("QQ9:PAY.PROD.JCL(NIGHT2)", _WHICH.format("SYSA, SYSB, SYST"), 0),
+    ("VOL1:PAY.PROD.JCL(NIGHT2) on SYST", "[z/OS observation] SYST:PAY.PROD.JCL(NIGHT2)", 1),
 ])
 def test_an_ordinary_answer_reads_the_name_an_answer_shows(zos, sides, monkeypatch, typed, opens, test):  # noqa: F811
     text, on_prod, on_test = _answered(zos, sides, monkeypatch, _chat_payload(f"Explain {typed}"))
@@ -519,6 +526,59 @@ def test_a_follow_up_in_a_shortened_chat_keeps_the_system_or_asks(zos, sides, mo
     assert text.startswith(f"[z/OS observation] {reads}:" if reads else _WHICH.format("SYSA, SYSB, SYST"))
 
 
+# What a user writes where a system may be named, or only seems to be.
+_SPOKEN = (
+    "on SYSA", "on syst", "and SYST?", "SYSB, please.", "on SYSX", "What is a DD?", "מה עושה זה?", "ב-SYST", "thanks",
+    "Explain PAY.SYST.JCL", "explain pay.syst.jcl", "explain pay.syst.jcl(night1)", "'sysa.pay.data'", "`syst.x.y`", "Pay.Syst.Jcl",
+    "see https://syst.example.com/a.b", "http://a.example.com/syst/x.y", "/u/syst/run.sh", "C:\\syst\\a.txt", "C:SYSA.TXT",
+    "syst:pay.jcl(a)", "'SYSA:PAY.JCL'", "QQ9:PAY.PROD.JCL", "qq9:pay.prod.jcl(night2)", "VOL1:PAY.JCL(A)", "10:30.45", "SYSA.Then",
+    "BATCH.TEST.JCLLIB(PAY1)", "SYSA/SYST", "mail syst@example.com", "&SYST.PAY", "SYS1.PARMLIB(IEASYS00)", "x" * 8000)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_a_chat_cut_at_any_place_is_about_the_same_systems_as_the_whole_one(zos, seed):  # noqa: F811
+    """Through the docs Pipe's own list, JSON and the agent's request model. Where the Pipe could not send
+    every message that it left out, the answer may ask instead, and never reads elsewhere."""
+    rng, asked, changed = random.Random(seed), 0, set()
+    config = zos_systems.load(json.dumps({**_SYSTEMS, "default": "SYSA"}))
+    for _ in range(200):
+        said = [" ".join(rng.choices(_SPOKEN, k=rng.randint(1, 3))) for _ in range(rng.randint(2, 7))]
+        chat = [turn for text in said for turn in ({"role": "user", "content": text}, {"role": "assistant", "content": "On SYSB."})][:-1]
+        for groups in (("admins",), ("staff",), ("testers",)):
+            whole = _turn(*said, groups=groups, config=config)
+            changed.add(whole.systems)
+            for at in range(2, len(chat), 2):
+                left = docs_pipe.left_out(chat, chat[at:])
+                assert left == docs_pipe.left_out([chat[1], *chat], [chat[1], *chat[at:]])  # behind a summary's block
+                before = app_mod.ChatRequest.model_validate(json.loads(json.dumps({"messages": chat[at:], "left_out": left}))).said_before()
+                cut = _turn(*before, *said[at // 2:], groups=groups, config=config)
+                if left["complete"]:
+                    assert (cut.systems, cut.why) == (whole.systems, whole.why), (said, at)
+                    # A summary of the messages that were left out leads there too.
+                    stated = zos_systems.from_summary(zos_systems.named_last(config, _SITE, groups, before))
+                    assert _turn(stated, *said[at // 2:], groups=groups, config=config).systems == whole.systems, (said, at)
+                else:
+                    asked += cut.systems != whole.systems
+                    assert cut.systems in (whole.systems, ()), (said, at)
+    assert asked and len(changed) > 4
+
+
+def test_the_left_out_messages_choose_the_system_and_go_nowhere_else(zos, sides, monkeypatch, caplog):  # noqa: F811
+    caplog.set_level("DEBUG")
+    monkeypatch.setattr(app_mod, "zowe_mcp", _client(sides))
+    monkeypatch.setattr(app_mod.settings, "zos_systems", json.dumps(_SYSTEMS))
+    monkeypatch.setattr(app_mod.settings, "feedback_replay_enabled", True)
+    _permit(monkeypatch, zos="admins")
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_security_product_decides", "datasets")
+    left = {"said": ["LEFTWORD about IEA999I on SYST"], "complete": True}
+    shown, prompts = _post_as(zos, ["admins"], _chat_payload("What does IEA500I mean?", left_out=left))
+    asked, more = _post_as(zos, ["admins"], _chat_payload("Explain PAY.JCL(NIGHT1), what does IEA500I mean?", left_out=left))
+    searched, records = zos.mock_search.calls, zos.feedback.records
+    assert sides["test"].logons == 1 and searched and prompts and records and caplog.text
+    for text in (shown.text, asked.text, str(prompts), str(more), str(searched), str(records), caplog.text):
+        assert "LEFTWORD" not in text and "IEA999I" not in text
+
+
 @pytest.mark.parametrize(("said", "groups", "stated"), [
     (("on SYST", "What is a DD?"), ("admins",), "SYST"), (("SYSA and SYST",), ("admins",), "SYSA, SYST"),
     (("What is a DD?",), ("admins",), "none"), (("on SYST",), ("staff",), "not clear"), ((None, "q"), ("admins",), "not clear"),
@@ -552,6 +612,7 @@ async def test_the_summary_is_written_with_the_codes_own_line_whatever_the_model
 @pytest.mark.parametrize(("history", "left_out", "stated"), [
     (_FIRST, None, "SYST"), ([], None, "none"), ([], {"said": ["on SYST"], "complete": True}, "SYST"),
     ([], {"said": [], "complete": False}, "not clear"),
+    ([], {"said": ["LEFTWORD on SYST", "and pay.sysa.jcl"], "complete": True}, "SYST"),
 ])
 def test_an_answer_that_summarises_the_chat_states_the_system_and_the_next_question_keeps_it(
         zos, sides, monkeypatch, history, left_out, stated):  # noqa: F811
@@ -565,6 +626,7 @@ def test_an_answer_that_summarises_the_chat_states_the_system_and_the_next_quest
     _answered(zos, sides, monkeypatch, _chat_payload("What is a DD?", history=turns, stream=False) | more)
     content = zos.last.json()["choices"][0]["message"]["content"]
     assert f"\n\n{chat_compact.SYSTEM_LABEL} {stated}\n" in chat_compact.take_blocks(content)[1].text + "\n"
+    assert app_mod.llm.summaries and "LEFTWORD" not in content + str(app_mod.llm.summaries) + str(app_mod.llm.answers)
     turns += [{"role": "user", "content": "What is a DD?"}, {"role": "assistant", "content": content}]
     text, on_prod, on_test = _answered(zos, sides, monkeypatch, _chat_payload("What does PAY.PROD.JCL(NIGHT2) do?", history=turns))
     assert (on_prod, on_test) == {"SYST": (0, 1), "none": (1, 0), "not clear": (0, 0)}[stated], text
