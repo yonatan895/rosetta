@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "set_from": "e758df0458753368a7593034a518bf2edf5589f1",
+  "set_from": "c2877bec0bdceefceeec768456bc9429f66373d1",
   "areas": {
     "airgap": {"cases": 2344, "bytes": 1494909},
     "answer": {"cases": 5484, "bytes": 2757618},
     "ci": {"cases": 1151, "bytes": 1158554},
     "corpus": {"cases": 2879, "bytes": 2038162},
-    "deploy": {"cases": 3378, "bytes": 1340388},
+    "deploy": {"cases": 3378, "bytes": 1340529},
     "devkit": {"cases": 1149, "bytes": 1465379},
     "eval": {"cases": 1841, "bytes": 1225232},
     "gap": {"cases": 450, "bytes": 393012},
