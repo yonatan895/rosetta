@@ -1179,7 +1179,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "ZOS_READ_ENABLED_TOOLS", _SEC_ZOS, "str", "dataset_read",
-        "Bridge tools, a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7) and member_list (needs ZOS_READ_LIBRARY_ALLOWLIST).",
+        "Bridge tools, a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7), member_list (needs ZOS_READ_LIBRARY_ALLOWLIST) and dataset_list (finds data set names by a pattern whose first qualifier is written out).",
         _EX_MAP, helm_path="zosRead.enabledTools",
         lifecycle="interlock",
     ),
@@ -1317,7 +1317,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     OperatorKey(
         "TOOL_RESEARCH_TOOLS", _SEC_TOOL_RESEARCH, "str", "",
         "Comma-separated tool switches for the mode, a subset of dataset_read, manuals_search, splunk_search, read_file, "
-        "read_job_log, member_list, job_status, jes_spool_read, splunk_explore (ADR-0017 D10).",
+        "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list (ADR-0017 D10).",
         _EX_CHART, helm_path="toolResearch.tools", chart_env=("TOOL_RESEARCH_TOOLS",),
         lifecycle="switch",
     ),

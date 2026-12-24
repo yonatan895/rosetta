@@ -292,7 +292,7 @@
           "minimum": 1000,
           "maximum": 50000,
           "default": 10000,
-          "description": "Lines the z/OS bridge reads of one library's directory, one for each member."
+          "description": "Lines the z/OS bridge reads of one library's directory, one for each member, or of one data set list, one for each name."
         },
         "max_log_scan_bytes": {
           "type": "integer",

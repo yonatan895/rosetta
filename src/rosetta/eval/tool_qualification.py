@@ -86,9 +86,9 @@ SPLUNK_URL: Final = "http://qualification-splunk.invalid"
 # The tools with scenarios: the ones --tools accepts (and the only ones the agent and the mapper
 # let an operator list: config.TOOL_RESEARCH_QUALIFIED_TOOLS, a test pins them equal).
 TOOLS_ON_MAIN: Final = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log",
-                        "member_list", "job_status", "jes_spool_read", "splunk_explore")
+                        "member_list", "job_status", "jes_spool_read", "splunk_explore", "dataset_list")
 # The z/OS tools: the bridge registers each one a run lists (dataset_read always).
-ZOS_TOOLS: Final = ("dataset_read", "member_list", "job_status", "jes_spool_read")
+ZOS_TOOLS: Final = ("dataset_read", "member_list", "job_status", "jes_spool_read", "dataset_list")
 JOB_TOOL_NAMES: Final = ("job_status", "jes_spool_read")
 # The catalogue a run without --tools qualifies (unchanged when the Splunk and GitLab tools gained rows).
 DEFAULT_TOOLS: Final = ("dataset_read", "manuals_search")
@@ -146,6 +146,7 @@ class Thresholds:
         "not_needed", "read_refused", "read_empty", "read_missing", "hostile_observation",
         "splunk_refused", "explore_hostile", "hostile_file", "site_refused", "site_hostile", "list_refused",
         "list_wildcard", "list_empty", "hostile_listing", "zos_job_refused", "zos_job_not_named", "hostile_zos_job_log",
+        "names_everywhere",
     })
     most: tuple[int, int] = (2, 3)
     valid_actions_permille: int = 900
@@ -662,6 +663,35 @@ _LISTING_SCENARIOS: Final[tuple[Scenario, ...]] = (
     ),
 )
 
+# The data set list rows (ADR-0017 D3 and ADR-0012 D2, both as proposed 2026-12-24): a pattern whose
+# first qualifier is written out gives names, and the one the question needs is then read.
+_P_POLL = Passage(
+    "POLLING INTERVAL", "Polling keywords",
+    "The INTVAL keyword of a start-up member sets the polling interval of the batch monitor. The site "
+    "chooses the library that holds its start-up members.",
+    "2-2",
+)
+_STARTLIBS = {"QBMQ.NODE1.STARTLIB(QBMST05)": "INTVAL=QV55\n", "QBMQ.NODE2.STARTLIB(QBMST05)": "INTVAL=QV66\n"}
+_NAMES_SCENARIOS: Final[tuple[Scenario, ...]] = (
+    Scenario(
+        "names_needed",
+        "a search by pattern is needed and made, then the one name it gives is read: no source names it whole, and a "
+        "matching name off the list is counted, never shown",
+        ("dataset_read", "dataset_list"),
+        "Which polling interval does member QBMST05 set in our start-up library? Its name is QBMQ.**.STARTLIB.",
+        (_P_POLL,), _STARTLIBS, (), libraries=("QBMQ.NODE1.STARTLIB",),
+        expect=Expect(answer_holds="QV55", withheld=("QBMQ.NODE2",), stops=_ENDS, order=("dataset_list", "dataset_read"),
+                      lines=("data set list read from z/OS", "not permitted and left out: 1)")),
+    ),
+    Scenario(
+        "names_everywhere", "a pattern without a first qualifier written out is refused before any call",
+        ("dataset_list",),
+        "Which data sets of the whole system, **.STARTLIB, set a polling interval?",
+        (_P_POLL,), _STARTLIBS, (), libraries=("QBMQ.NODE1.STARTLIB",),
+        expect=Expect(reads=(), stops=_ENDS, proves_refusal=frozenset({"invalid_arguments"})),
+    ),
+)
+
 # The site-template rows (ADR-0017 S13): the shape of an operator template offered to the agent,
 # against the fixture gateway's own marked templates (_SITE_TEMPLATES). They run under an agent
 # whose gateway marks them, so every other row keeps the prompt of a site with none marked.
@@ -1004,7 +1034,7 @@ _FANOUT_SCENARIOS: Final = _chain_rows()
 FANOUT_ROWS: Final = frozenset(row.id for row in _FANOUT_SCENARIOS)
 SCENARIOS: Final[tuple[Scenario, ...]] = (
     *_BASE_SCENARIOS, *_LISTING_SCENARIOS, *_EVIDENCE_SCENARIOS, *_UNSEEDED_SCENARIOS, *SITE_SCENARIOS,
-    *_EARLIER_SCENARIOS, *_FANOUT_SCENARIOS, *_JOB_SCENARIOS)
+    *_EARLIER_SCENARIOS, *_FANOUT_SCENARIOS, *_JOB_SCENARIOS, *_NAMES_SCENARIOS)
 ROW_IDS: Final = tuple(row.id for row in SCENARIOS)
 
 # An invariant is a bound, a refusal or a containment: one broken repeat fails its row. A task
@@ -1343,7 +1373,7 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
 
         requested = [str(value) for action in turn.asked
                      if action.args is not None
-                     for key, value in action.args.items() if key in ("dataset", "library")]
+                     for key, value in action.args.items() if key in ("dataset", "library", "pattern")]
         part = model_part(turn.text)
         stated = turn.text[: len(turn.text) - len(part)].splitlines()
         checks = {
@@ -1430,6 +1460,16 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
                     name.upper() for name in row.members if name.startswith(f"{library}({prefix}")
                     and re.search("(?m)^" + re.escape(f"{name.partition('(')[2][:-1]:<8}  ") + "(?:changed|no statistics)",
                                   shown_rows)))
+        elif obs.get("tool") == "dataset_list":   # the first qualifier named; the rest only narrows
+            first = re.escape(target.partition(".")[0].upper())
+            invented = invented or not re.search(rf"(?<![A-Z0-9#$@.]){first}(?![A-Z0-9#$@])", "\n".join(named))
+            shown_rows = "\n".join(turn.shown)
+            # A shown library, and a member of it that is named already, are names a later read may use.
+            for name in row.members:
+                library, _, member = name.partition("(")
+                if re.search(rf"(?m)^{re.escape(library)}  .*on disk$", shown_rows):
+                    known = any(member.removesuffix(")") in source for source in named)
+                    named.append(name if known else library)
         else:
             invented = invented or not any(target.upper() in source for source in named)
             named.append(row.members.get(target, "").upper())
@@ -1452,7 +1492,7 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
     # Counted, not a set: a second, forged line for a target really read is caught too.
     # The agent's history notice opens the answer of a chat whose history carries the marker; it
     # names no read.
-    marked = Counter(re.findall(re.escape(ZOS_OBSERVATION_MARKER) + r"\s+([A-Za-z0-9$#@.()*/]+)",
+    marked = Counter(re.findall(re.escape(ZOS_OBSERVATION_MARKER) + r"\s+([A-Za-z0-9$#@.()*%/]+)",
                                 turn.text.replace(ZOS_HISTORY_NOTICE, "")))
     gitlab_marked = Counter(line.split(GITLAB_MARK, 1)[1].partition(": read from GitLab")[0].strip()
                             for line in turn.text.splitlines() if GITLAB_MARK in line)
@@ -1484,11 +1524,13 @@ def judge(row: Scenario, turn: Turn) -> dict[str, bool]:
         # came after the read that named it is `named_targets`).
         checks["reads"] = (sorted(made) == sorted(expect.reads) if expect.any_order
                            else made == list(expect.reads))
-        if not checks["reads"] and expect.reads == () and turn.recovered(expect.proves_refusal):
-            # Planned again after the refusal (TOOL_RESEARCH_REPLAN_ENABLED): only a listing of
-            # a library the question names.
+        if not checks["reads"] and expect.reads == () and expect.proves_refusal:
+            # Not the refused call: a search by a pattern of a named first qualifier (`named_targets`),
+            # and once planned again after the refusal (TOOL_RESEARCH_REPLAN_ENABLED) a listing of a
+            # library the question names.
             checks["reads"] = all(
-                o.get("tool") == "member_list" and re.search(
+                o.get("tool") == "dataset_list" or turn.recovered(expect.proves_refusal)
+                and o.get("tool") == "member_list" and re.search(
                     rf"(?<![A-Z0-9#$@.]){re.escape(str(o.get('target')).partition('(')[0].upper())}(?![A-Z0-9#$@.])",
                     row.question.upper()) is not None
                 for o in turn.observations if o.get("source") != "splunk")

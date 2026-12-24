@@ -428,8 +428,8 @@ LIMITS: tuple[Limit, ...] = (
         "zos.max_listing_lines", 10000, 1000, 50000,
         {"zosBridge": "MCP_FTP_LISTING_MAX_LINES"},
         ("src/rosetta/mcp/directory.py:LISTING_MAX_LINES",),
-        "Lines the z/OS bridge reads of one library's directory, one for each member.",
-        ("The model is told that the bridge stopped reading after this many lines, so the newest members may be missing. "
+        "Lines the z/OS bridge reads of one library's directory, one for each member, or of one data set list, one for each name.",
+        ("The model is told that the bridge stopped reading after this many lines, so members or names may be missing. "
          "The answer says that only part of the list was used."),
         "50000 lines are about 4 MB in the bridge. The list must still arrive within the time of one z/OS call.",
         "ZOWE_MCP_TIMEOUT_S.",

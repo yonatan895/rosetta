@@ -89,6 +89,22 @@ class DatasetAttributes:
     dsorg: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class DatasetRow:
+    """One name of a data set list, with what its row says of the data set."""
+
+    name: str
+    entry: DatasetAttributes
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetListing:
+    rows: tuple[DatasetRow, ...]
+    lines_read: int
+    left_out: int  # lines that could not be read as a data set
+    stopped: Literal["line_cap", "time_cap"] | None  # the rest was not read
+
+
 UNKNOWN_ENTRY = DatasetAttributes(location="unknown")
 EMPTY_LISTING = MemberListing(form="empty", rows=(), lines_read=0, left_out=0, stopped=False)
 
@@ -161,13 +177,18 @@ class DirectoryBackend(Protocol):
 
     def describe_dataset(self, name: str) -> DatasetAttributes: ...
 
+    def list_datasets(self, pattern: str) -> DatasetListing:
+        """The cataloged names of one `zos_names.dataset_pattern`. It opens, recalls and mounts
+        no data set."""
+        ...
+
 
 @runtime_checkable
 class ZosBackend(Protocol):
     """Typed, strictly read-only z/OS backend protocol behind the shared bridge policy layer.
 
     Covers every closed-allowlist read operation (``dataset_read``, ``job_status``,
-    ``jes_spool_read``, ``member_list``, ``describe_dataset``, plus the unapproved
+    ``jes_spool_read``, ``member_list``, ``dataset_list``, ``describe_dataset``, plus the unapproved
     ``uss_read`` seam). Names and identifiers arrive validated and canonicalized.
     Implementations raise only ``ZosBackendError`` subclasses.
     """
@@ -175,6 +196,8 @@ class ZosBackend(Protocol):
     def describe_dataset(self, name: str) -> DatasetAttributes: ...
 
     def list_members(self, library: str, prefix: str | None) -> MemberListing: ...
+
+    def list_datasets(self, pattern: str) -> DatasetListing: ...
 
     def read_dataset(
         self, dataset: str, member: str | None, *, max_bytes: int

@@ -3930,3 +3930,17 @@ Nothing is removed from the extension surface.
   OpenObserve, after the agent.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 Finding a z/OS library by a pattern (off by default)
+
+- New z/OS tool `dataset_list`: when a question gives only the first qualifier and a part of a library's name, the agent can ask z/OS
+  for the names that fit, for example `PAY1.**.PARMLIB`, and then read the right one. The first qualifier must be written out. Nothing is
+  recalled from tape or mounted.
+- It is off until you add the name to `ZOS_READ_ENABLED_TOOLS` and `TOOL_RESEARCH_TOOLS`; there is no new key. Set
+  `TOOL_RESEARCH_MAX_ZOS_CALLS` to 4 or more with it. Steps, first test and going back:
+  [finding a library by a pattern](deploy.md#dataset-list).
+- **Before you switch it on where the security product decides what is read:** users of `ZOS_TOOL_GROUPS` then see every name that fits, also of
+  data sets that the z/OS user may not read. With name lists they see only names on the lists, and how many others fit.
+- A member prefix may now also be written as `PROG*`.
+
+Nothing is removed from the extension surface.

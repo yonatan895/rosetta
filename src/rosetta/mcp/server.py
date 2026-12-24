@@ -106,6 +106,11 @@ def _extract_tool_args(name: str, args: dict) -> dict[str, Any]:
         if library is None or prefix is None or set(args) - {"library", "prefix"}:
             raise ValueError("library (required) and prefix (optional) are strings; nothing else")
         return {"library": library, "prefix": prefix or None}
+    if name == "dataset_list":
+        pattern = _str_arg(args, "pattern", required=True)
+        if pattern is None or set(args) - {"pattern"}:
+            raise ValueError("pattern (required) is a string; nothing else")
+        return {"pattern": pattern}
     raise KeyError(name)
 
 
@@ -296,6 +301,8 @@ def _read(name: str, parsed_args: dict[str, Any], config: bridge.FTPConfig, back
         )
     if name == "member_list":
         return bridge.member_list(backend, config, parsed_args["library"], parsed_args["prefix"])
+    if name == "dataset_list":
+        return bridge.dataset_list(backend, config, parsed_args["pattern"])
     raise KeyError(name)
 
 
@@ -366,6 +373,23 @@ TOOL_SCHEMAS: dict[str, dict] = {
                 },
             },
             "required": ["library"],
+            "additionalProperties": False,
+        },
+    },
+    "dataset_list": {
+        "description": "List the cataloged data set names that fit one pattern, by name, each with "
+        "whether it is on disk. The first qualifier is written out; no data set is opened or "
+        "recalled.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pattern": {
+                    "type": "string",
+                    "description": "FIRST.**.LAST: * for characters of one qualifier, % for one "
+                    "character, ** for any number of qualifiers; none in the first qualifier",
+                },
+            },
+            "required": ["pattern"],
             "additionalProperties": False,
         },
     },

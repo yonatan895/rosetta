@@ -57,11 +57,12 @@ from rosetta.agent.gitlab_tool import cut_short as gitlab_cut_short
 from rosetta.agent.gitlab_tool import validated_target as gitlab_target
 from rosetta.agent.live_state import (
     JOB_TOOLS,
+    LIST_TOOLS,
     ZosObservation,
     exact_dataset_name,
     job_names,
     job_target,
-    listing_target,
+    list_target,
 )
 from rosetta.agent.live_state import cut_short as zos_cut_short
 from rosetta.agent.plan_memory import NOTES_FORM, PlanMemory, PlanView
@@ -317,6 +318,16 @@ _TOOL_LINES: Final[Mapping[str, str]] = MappingProxyType({
         "Use it for a library named in the query, an excerpt or an observation when the exact "
         "member name is not known. A list shows which members exist and when they changed, not "
         "which one the system uses. No wildcards, quotes, members or names written with a symbol."
+    ),
+    # ADR-0017 D3, proposed amendment of 2026-12-24. PROPOSED BYTES, PENDING THE MAINTAINER: sent
+    # only while TOOL_RESEARCH_TOOLS lists the tool.
+    "dataset_list": (
+        "- dataset_list: finds z/OS data set names by a pattern whose first qualifier is written "
+        'out. Arguments: {"pattern": "<upper-case pattern, for example HLQ.**.NAME>"}. After the '
+        "first qualifier, * stands for any characters of one qualifier, % for one character, and "
+        "** alone between dots for any number of qualifiers. Use it when the query, an excerpt or "
+        "an observation gives the first qualifier but not the whole name; then read one exact "
+        "name of the list. A list shows names, not content, and not which one the system uses."
     ),
     # The job tools (ADR-0017 D3, proposed amendment of 2026-12-20). PROPOSED BYTES, PENDING THE
     # MAINTAINER: sent only while TOOL_RESEARCH_TOOLS lists the tool.
@@ -664,7 +675,8 @@ def validated_target(
     be exactly the tool's own one string, unchanged: a dataset name inside the ADR-0012
     grammar, or the query of a manuals search (ADR-0013 D2: a query and nothing else; the
     loop then applies the user-query screens); a member listing takes one exact library and an
-    optional member prefix, as its canonical target `LIB(PFX*)`."""
+    optional member prefix, as its canonical target `LIB(PFX*)`, and a data set list one pattern
+    whose first qualifier is written out."""
     tool, args = action.tool, action.args
     if tool is None or args is None or tool not in catalogue or tool not in SOURCE_TOOLS:
         return "unknown_tool"
@@ -689,13 +701,10 @@ def validated_target(
         # name was named before is the loop's check (`job_named`), against what it holds.
         target = job_target(tool, args)
         return "invalid_arguments" if target is None else (tool, target)
-    if tool == "member_list":
-        # One exact library and an optional member prefix (live_state.listing_target), nothing
-        # else; the bridge checks the library against its own list and writes the one wildcard.
-        if not {"library"} <= set(args.keys()) <= {"library", "prefix"} or (
-                "prefix" in args and not isinstance(args["prefix"], str)):
-            return "invalid_arguments"
-        listing = listing_target(args["library"], args.get("prefix"))
+    if tool in LIST_TOOLS:
+        # One exact library and an optional member prefix, or one pattern (live_state.list_target),
+        # nothing else; the bridge checks either against its own lists.
+        listing = list_target(tool, args)
         return "invalid_arguments" if listing is None else (tool, listing)
     search = SOURCE_TOOLS[tool] == "manuals"
     if set(args.keys()) != {"query" if search else "dataset"}:
@@ -801,9 +810,13 @@ def job_named(tool: str, target: str, held: Sequence[str]) -> bool:
 def dataset_named(target: str, held: Sequence[str]) -> bool:
     """Whether the data set or library of a target stands in `held` as a whole name, in any case.
     Asked only while the bridge has no list of data sets: a name the model wrote from nowhere would
-    be a guess against the site's security product. The member may be the model's own choice."""
-    name = re.escape(target.partition("(")[0])
-    pattern = rf"(?<![{_DATASET_EDGE}.]){name}(?!\.?[{_DATASET_EDGE}])"
+    be a guess against the site's security product. The member may be the model's own choice, and of a
+    pattern so may all but the first qualifier, which stands in `held` alone or begins a name there."""
+    name = target.partition("(")[0]
+    wild = "*" in name or "%" in name
+    after = "" if wild else r"\.?"
+    name = re.escape(name.partition(".")[0] if wild else name)
+    pattern = rf"(?<![{_DATASET_EDGE}.]){name}(?!{after}[{_DATASET_EDGE}])"
     return any(re.search(pattern, text, re.IGNORECASE | re.ASCII) for text in held)
 
 

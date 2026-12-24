@@ -286,7 +286,7 @@ def test_the_grammar_has_one_owner_and_the_agent_client_allowlist_is_not_the_cat
     assert live_state.exact_dataset_name("SYS1.PARMLIB(IEASYS00)")
     assert not live_state.exact_dataset_name("SYS1.PARMLIB(IEASYS00) ")
     zos_tools = {tool for tool, source in answer_tools.SOURCE_TOOLS.items() if source == "zos"}
-    assert zos_tools == {"dataset_read", "member_list", "job_status", "jes_spool_read"}
+    assert zos_tools == {"dataset_read", "member_list", "dataset_list", "job_status", "jes_spool_read"}
     assert zos_tools < set(zowe_mcp.ALLOWLIST)
     # The manuals search is the agent's own retrieval, never a bridge tool.
     assert "manuals_search" not in zowe_mcp.ALLOWLIST
@@ -347,7 +347,7 @@ def test_ceilings_are_constants_and_settings_can_only_lower_them():
     assert dict(answer_tools.SOURCE_TOOLS) == {
         "dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
         "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-        "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk"}
+        "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk", "dataset_list": "zos"}
     assert tuple(answer_tools.SOURCE_TOOLS) == config.TOOL_RESEARCH_TOOL_NAMES
     for table in (answer_tools.SOURCE_TOOLS, answer_tools.SOURCE_CALL_CEILINGS):
         assert isinstance(table, MappingProxyType)
@@ -3848,15 +3848,19 @@ def _bridge_listing(args: dict, rows: list[str], *, prefix_pattern: str = "*") -
     ({"library": "USER.JCL"}, "USER.JCL(*)", "LIST 'USER.JCL(*)'"),
     ({"library": "USER.JCL", "prefix": "IEASYS"}, "USER.JCL(IEASYS*)", "LIST 'USER.JCL(IEASYS*)'"),
     ({"library": "USER.JCL", "prefix": "#$@A0123"}, "USER.JCL(#$@A0123*)", "LIST 'USER.JCL(#$@A0123*)'"),
+    # The prefix written as the pattern it is.
+    ({"library": "USER.JCL", "prefix": "PROG*"}, "USER.JCL(PROG*)", "LIST 'USER.JCL(PROG*)'"),
+    ({"library": "USER.JCL", "prefix": "*"}, "USER.JCL(*)", "LIST 'USER.JCL(*)'"),
 ])
 def test_a_permitted_listing_is_its_canonical_target_and_reaches_the_bridge_exactly(
     args: dict, target: str, listed: str,
 ):
     """The model's arguments become one canonical target, and that target's arguments are the
-    model's again, key for key, which the real bridge turns into exactly one listing of them."""
+    model's again, a prefix without its closing wildcard, which the real bridge turns into exactly one listing of them."""
     checked = answer_tools.validated_target(_action("member_list", args), _LIST_CATALOGUE)
     assert checked == ("member_list", target)
-    assert live_state.listing_arguments(target) == args
+    assert live_state.listing_arguments(target) == {
+        key: value.removesuffix("*") for key, value in args.items() if value != "*"}
     pattern = target.partition("(")[2].removesuffix(")")
     result, commands = _bridge_listing(live_state.listing_arguments(target), [], prefix_pattern=pattern)
     assert commands == ["LIST 'USER.JCL'", listed, "QUIT"]
@@ -3869,8 +3873,8 @@ def test_a_permitted_listing_is_its_canonical_target_and_reaches_the_bridge_exac
     {"library": "USER.JCL()"}, {"library": "USER.*"}, {"library": "USER.JC%"}, {"library": "'USER.JCL'"},
     {"library": "&SYSNAME.JCL"}, {"library": "USER.JCL "}, {"library": " USER.JCL"}, {"library": "USER..JCL"},
     {"library": "USER.\u0408CL"}, {"library": 7}, {"library": None}, {"library": ["USER.JCL"]},
-    {"library": "USER.JCL", "prefix": ""}, {"library": "USER.JCL", "prefix": "*"},
-    {"library": "USER.JCL", "prefix": "IEA*"}, {"library": "USER.JCL", "prefix": "iea"},
+    {"library": "USER.JCL", "prefix": ""}, {"library": "USER.JCL", "prefix": "**"},
+    {"library": "USER.JCL", "prefix": "IEA**"}, {"library": "USER.JCL", "prefix": "I*A"}, {"library": "USER.JCL", "prefix": "iea"},
     {"library": "USER.JCL", "prefix": "ABCDEFGHI"}, {"library": "USER.JCL", "prefix": "1EA"},
     {"library": "USER.JCL", "prefix": "IE A"}, {"library": "USER.JCL", "prefix": "&SYS"},
     {"library": "USER.JCL", "prefix": " IEA"}, {"library": "USER.JCL", "prefix": None},
@@ -3996,6 +4000,81 @@ async def test_a_listing_is_one_zos_call_of_the_ceiling_and_a_repeated_one_ends_
     assert (repeated.stop_reason, [o.target for o in repeated.observations]) == ("repeated_action", ["USER.JCL(*)"])
 
 
+# --- the data set list (ADR-0017 D3 and ADR-0012 D2, both as proposed 2026-12-24) ----------------
+
+_NAMES_CATALOGUE = ("dataset_read", "member_list", "dataset_list")
+
+
+def _names_ask(pattern: object, **extra: object) -> str:
+    return json.dumps({"tool": "dataset_list", "args": {"pattern": pattern, **extra}})
+
+
+def _names_from_bridge(pattern: str, rows: list[str], *, max_rows: int = 50, **config: object) -> live_state.ZosDatasetList:
+    """What the agent holds after one list through the real bridge's request handler."""
+    from tests.test_mcp_ftp_bridge import DS_HEADER, _dl_call
+
+    checked = answer_tools.validated_target(_action("dataset_list", {"pattern": pattern}), _NAMES_CATALOGUE)
+    assert checked == ("dataset_list", pattern)
+    result, fakes = _dl_call(live_state.list_arguments(*checked)["pattern"], [DS_HEADER, *rows], **config)
+    assert f"LIST '{pattern}'" in fakes[0].commands
+    listing = live_state.listing_from_result(pattern, result, _NOW, max_bytes=262144, max_rows=max_rows, max_chars=4000,
+                                             kind=live_state.ZosDatasetList)
+    assert isinstance(listing, live_state.ZosDatasetList)
+    return listing
+
+
+@pytest.mark.parametrize(("tool", "args"), [
+    ("dataset_list", {"pattern": "**.PARMLIB"}), ("dataset_list", {"pattern": "qq1.**"}),
+    ("dataset_list", {"pattern": ["QQ1.**"]}), ("dataset_list", {}),
+    ("dataset_list", {"pattern": "QQ1.**", "prefix": "A"}), ("dataset_list", {"library": "QQ1.**"}),
+])
+def test_a_data_set_list_takes_one_exact_pattern_and_nothing_else(tool: str, args: dict):
+    assert answer_tools.validated_target(_action(tool, args), _NAMES_CATALOGUE) == "invalid_arguments"
+    assert answer_tools.validated_target(_action(tool, {"pattern": "QQ1.**"}), _LIST_CATALOGUE) == "unknown_tool"
+
+
+def test_a_data_set_list_keeps_the_bridges_rows_and_states_its_counts():
+    from rosetta.mcp import bridge
+    from tests.test_mcp_ftp_bridge import _ds_row
+
+    assert live_state.DATASETS_NOT_SHOWN_LINE == bridge.DATASETS_NOT_SHOWN_LINE
+    rows = [_ds_row("QQ1.A.PARMLIB"), _ds_row("QQ1.B.PARMLIB", "MIGRAT"), "V43525 Tape    QQ1.LONE.DATA", _ds_row("QQ1.HID.X")]
+    whole = _names_from_bridge("QQ1.**", rows)
+    assert (whole.outcome, whole.shown_rows(), whole.members, whole.not_permitted) == ("complete", 3, 3, 1)
+    head = f"[z/OS observation] QQ1.**: data set list read from z/OS, acquired_at {_NOW}, outcome: "
+    assert whole.ledger_line() == f"{head}complete (names: 3, not permitted and left out: 1)."
+    # The agent keeps the first rows, by name, and says how many it left out.
+    cut = _names_from_bridge("QQ1.**", [*rows, "nothing named here"], max_rows=2)
+    assert "QQ1.B.PARMLIB  library, not on disk\nNames not shown: 1. A narrower pattern shortens the list." in cut.body
+    assert cut.ledger_line() == (
+        f"{head}truncated (names shown: 2; more may exist, not permitted and left out: 1). Only part of the list was "
+        "used. Some lines of the list could not be read, so names may be missing.")
+    none = _names_from_bridge("QQ1.*.PARMLIB", [])
+    assert (none.has_content, none.brought_text(), none.ledger_line().rpartition(": ")[2]) == (True, False, "0).")
+
+
+async def test_a_pattern_is_listed_then_the_members_and_the_member_read_as_three_zos_calls():
+    from tests.test_mcp_ftp_bridge import _ds_row
+
+    question = "What is in PROG00 of our parmlib QQ1.**.PARMLIB?"
+    names = _names_from_bridge("QQ1.**.PARMLIB", [_ds_row("QQ1.A.PARMLIB")])
+    members = live_state.ZosListing(target="QQ1.A.PARMLIB(PROG*)", outcome="complete", acquired_at=_NOW,
+                                    body="PROG00  no statistics", members=1)
+    replies = (_names_ask("QQ1.**.PARMLIB"), _list_ask("QQ1.A.PARMLIB", prefix="PROG*"), _ask("QQ1.A.PARMLIB(PROG00)"))
+    calls = [("dataset_list", "QQ1.**.PARMLIB", 1), ("member_list", "QQ1.A.PARMLIB(PROG*)", 2),
+             ("dataset_read", "QQ1.A.PARMLIB(PROG00)", 3)]
+    for ceiling in (3, 2):
+        reads = Reads({names.target: names, members.target: members})
+        model = ScriptedModel(*replies, '{"done": true}')
+        ledger = await _run(model, reads, catalogue=_NAMES_CATALOGUE, searched=(question,), settings=_settings(
+            tool_research_tools=",".join(_NAMES_CATALOGUE), zowe_mcp_security_product_decides="datasets",
+            tool_research_max_zos_calls=ceiling))
+        assert reads.calls == calls[:ceiling]
+    prompt = _prompts(model)[1]
+    assert "QQ1.A.PARMLIB  library, on disk" in prompt and answer_tools._TOOL_LINES["dataset_list"] in prompt
+    assert ledger.stop_reason == "source_call_limit"
+
+
 # --- the job tools (ADR-0017 D3 as proposed 2026-12-20): job_status and jes_spool_read ---------
 
 _JOB_CATALOGUE = ("job_status", "jes_spool_read")
@@ -4114,6 +4193,8 @@ _NAMES_FROM_NOWHERE = {  # the question, what the model asks for, the read made 
     "a-library": ("Which LFAREA do we use?", _list_ask("SYS1.PARMLIB"), ("member_list", "SYS1.PARMLIB(*)")),
     "the-start-of-a-longer-name": ("What is in SYS1.PARMLIB.OLD and SYS1.PARMLIB-OLD?", _ask("SYS1.PARMLIB(IEASYS00)"),
                                    ("dataset_read", "SYS1.PARMLIB(IEASYS00)")),
+    "a-first-qualifier": ("What is in QQ11.PARMLIB and OLD.QQ1.PARMLIB?", _names_ask("QQ1.**"),
+                          ("dataset_list", "QQ1.**")),
     "the-end-of-a-longer-name": ("What is in TEST.SYS1.PARMLIB and MY-SYS1.PARMLIB?", _list_ask("SYS1.PARMLIB"),
                                  ("member_list", "SYS1.PARMLIB(*)")),
 }
@@ -4126,8 +4207,8 @@ async def test_a_data_set_named_nowhere_is_refused_only_while_the_security_produ
     security product; with one the bridge's own check answers it, as before."""
     question, reply, read = _NAMES_FROM_NOWHERE[case]
     reads = Reads()
-    ledger = await _run(ScriptedModel(reply, '{"done": true}'), reads, catalogue=_LIST_CATALOGUE, searched=(question,),
-                        settings=_settings(tool_research_tools="dataset_read,member_list",
+    ledger = await _run(ScriptedModel(reply, '{"done": true}'), reads, catalogue=_NAMES_CATALOGUE, searched=(question,),
+                        settings=_settings(tool_research_tools=",".join(_NAMES_CATALOGUE),
                                            zowe_mcp_security_product_decides=decides))
     if decides == "datasets":
         assert (reads.calls, ledger.stop_reason) == ([], "invalid_arguments")
@@ -4539,6 +4620,9 @@ _ADDED_TEXT = {
     ("rosetta.mcp.bridge", "LISTING_LEFT_OUT_LINE"): "member_list: not a member row",
     ("rosetta.mcp.bridge", "LISTING_NOT_SHOWN_LINE"): "member_list: not a member row",
     ("rosetta.mcp.bridge", "LISTING_LINE_CAP_LINE"): "member_list: not a member row",
+    **{("rosetta.mcp.bridge", f"DATASETS_{name}_LINE"): "dataset_list: not a row"
+       for name in ("ORDER", "NONE", "NOT_PERMITTED", "LEFT_OUT", "NOT_SHOWN", "LINE_CAP", "TIME_CAP")},
+    ("rosetta.agent.live_state", "DATASETS_NOT_SHOWN_LINE"): "dataset_list: not a row",
     ("rosetta.mcp.bridge", "JOBS_OTHER_KINDS_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_LEFT_OUT_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_SERVER_LIMIT_LINE"): "job_status only: a finding of the list, as no match is",
@@ -4592,8 +4676,9 @@ def test_every_line_added_to_a_reads_text_is_classified():
         assert gitlab_tool.GATEWAY_LINE_RE.match(line.format("about 1 KiB").rstrip("\n"))
     assert not gitlab_tool.GATEWAY_LINE_RE.match(gitlab_gw.NEUTRALIZED_MARKER)
     for module, name in _ADDED_TEXT:
-        if module == "rosetta.mcp.bridge" and name.startswith("LISTING_"):
-            assert not live_state._LISTING_ROW_RE.fullmatch(getattr(bridge, name).format(n=1)), name
+        for start, row in (("LISTING_", live_state._LISTING_ROW_RE), ("DATASETS_", live_state._DATASET_ROW_RE)):
+            if module == "rosetta.mcp.bridge" and name.startswith(start):
+                assert not row.fullmatch(getattr(bridge, name).format(n=1)), name
 
 
 # --- several reads per planning step (ADR-0017, proposed amendment of 2026-12-17) -----------
@@ -5245,7 +5330,8 @@ async def test_a_refused_guess_is_answered_with_the_sites_names_and_costs_no_rea
     (_ask("SYS1.PARMLIB(*)"), "wildcard"), (_ask("**.PARMLIB(PROG00)"), "wildcard"),
     (_ask("sys1.parmlib(prog00)"), "spelling"), (_ask("PARMLIB"), "grammar"), (_ask("A.GDG(+1)"), "generation"),
     ('{"tool": "dataset_read", "args": {"dataset": "A.B", "member": "C"}}', "dataset_read"),
-    (_list_ask("SYS1.PARMLIB(PROG00)"), "member_list"), ("I would read PROG00.", "malformed_reply"),
+    (_list_ask("SYS1.PARMLIB(PROG00)"), "member_list"), (_names_ask("**.PARMLIB"), "dataset_list"),
+    (_list_ask("SYSA.*"), "wildcard"), ("I would read PROG00.", "malformed_reply"),
     ('{"tool": "uss_read", "args": {}}', "unknown_tool"),
     ('{"tool": "job_status", "args": {"job_id": "PAYROLL"}}', "job_status"),
     ('{"tool": "job_status", "args": {"job_id": "JOB04711"}}', "unnamed_job"),
@@ -5253,17 +5339,18 @@ async def test_a_refused_guess_is_answered_with_the_sites_names_and_costs_no_rea
     (_search_ask("What is LFAREA?"), "duplicate_query"),
 ])
 async def test_a_request_the_agent_refuses_is_told_exactly_what_was_wrong_and_the_loop_goes_on(reply: str, text: str):
-    catalogue = ("dataset_read", "member_list", "job_status", "manuals_search")
+    catalogue = ("dataset_read", "member_list", "dataset_list", "job_status", "manuals_search")
     model, reads = ScriptedModel(reply, '{"done": true}'), Reads()
     ledger = await _run(model, reads, catalogue=catalogue, settings=_guided(tool_research_tools=",".join(catalogue)))
     assert (reads.calls, ledger.stop_reason, len(ledger.refused)) == ([], "model_done", text != "malformed_reply")
     expected = tool_guidance.REFUSAL_TEXTS[text]
     if text == "wildcard":
-        expected += " member_list shows which members a library holds."
+        expected += " member_list shows which members a library holds." if "dataset_read" in reply else ""
+        expected += " dataset_list finds data set names by a pattern."
     assert f"\n- step 1: {expected}\n" in _prompts(model)[1]
     # The names follow the library the request meant; nothing else of the reply is repeated.
     assert ("SYSA.TEST.PARMLIB" in _prompts(model)[1]) == ("PARMLIB" in reply.upper())
-    assert not any(word in _prompts(model)[1] for word in ("**", "uss_read", "PAYROLL", "I would"))
+    assert not any(word in _prompts(model)[1] for word in ("**.PARMLIB", "uss_read", "PAYROLL", "I would"))
 
 
 def test_a_refused_splunk_or_gitlab_request_is_told_what_the_tool_takes():
@@ -5405,7 +5492,7 @@ async def test_a_refusal_costs_no_read_only_when_the_bridge_gave_it_before_any_l
             if name in _JOB_CATALOGUE:
                 return live_state.read_named_job(settings, mcp, "r", name, target, tag, step=step)
             if name == "member_list":
-                return live_state.list_named_library(settings, mcp, "r", target, tag, step=step, max_rows=9, max_chars=999)
+                return live_state.list_named(settings, mcp, "r", "member_list", target, tag, step=step, max_rows=9, max_chars=999)
             return live_state.read_named_dataset(settings, mcp, "r", target, tag, step=step)
 
         for n in range(before):

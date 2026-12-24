@@ -19,7 +19,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final
 
 from rosetta import limits
-from rosetta.agent.live_state import exact_dataset_name
+from rosetta.agent.live_state import exact_dataset_name, member_prefix
 from rosetta.agent.source_result import age_text
 from rosetta.config import Settings
 from rosetta.site_map import Role, SiteMap, System, UnknownSymbol, resolve
@@ -29,7 +29,10 @@ if TYPE_CHECKING:
     from rosetta.agent.answer_tools import Action, Observation
     from rosetta.agent.splunk_tool import SplunkOffer
 
-DATASET_TOOLS: Final = ("dataset_read", "member_list")
+DATASET_TOOLS: Final = ("dataset_read", "member_list", "dataset_list")
+# The argument of each that names what is asked for.
+_NAME_ARGUMENT: Final[Mapping[str, str]] = MappingProxyType(
+    {"dataset_read": "dataset", "member_list": "library", "dataset_list": "pattern"})
 # Names one prompt shows, close names one line gives, corrections of one turn (a step that made no
 # call, or a request refused before anything was sent) and correction lines one prompt holds.
 NAMES_SHOWN_MAX: Final = 8
@@ -41,7 +44,7 @@ CORRECTION_LINES_MAX: Final = 8
 # job's name from z/OS, and GitLab the path of a project that was moved.
 _BEFORE_LOGON: Final = frozenset({"denied", "invalid_request", "names_held"})
 UNSENT: Final[Mapping[str, frozenset[str]]] = MappingProxyType({
-    "dataset_read": _BEFORE_LOGON, "member_list": _BEFORE_LOGON,
+    "dataset_read": _BEFORE_LOGON, "member_list": _BEFORE_LOGON, "dataset_list": _BEFORE_LOGON,
     "job_status": frozenset({"invalid_request"}),
     "jes_spool_read": frozenset({"invalid_request", "names_held"}),
     **dict.fromkeys(("splunk_search", "read_file", "read_job_log"), frozenset({"invalid_arguments"})),
@@ -148,6 +151,16 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
     "member_list": (
         'member_list takes "library", one exact library name without a member, and optionally '
         '"prefix", the first 1 to 8 upper-case characters of the member names, without a wildcard.'
+    ),
+    # Both proposed 2026-12-24, sent only while dataset_list is offered.
+    "dataset_list": (
+        'dataset_list takes exactly one argument, "pattern": upper case, the first qualifier written '
+        "out without a wildcard, and * or % in at least one later qualifier, for example HLQ.**.NAME."
+    ),
+    "wildcard_search": " dataset_list finds data set names by a pattern.",
+    "unnamed_pattern": (  # proposed 2026-12-24
+        "The first qualifier of that pattern stands in neither the query, an excerpt, an observation "
+        "nor a name the site gives, so it was not searched for."
     ),
     "wildcard": (
         "The name held a wildcard, and no read takes one. Name one exact data set, or one member "
@@ -371,25 +384,27 @@ def close_names(target: str, names: Sequence[SiteName], tried: Collection[str]) 
 
 def refusal_text(
     tool: str | None, args: Mapping[str, Any] | None, reason: str, *, unnamed: bool = False,
-    listing: bool = False, splunk_offers: Sequence[SplunkOffer] = (),
+    listing: bool = False, searching: bool = False, splunk_offers: Sequence[SplunkOffer] = (),
 ) -> str:
     """The fixed text of a request the agent refused before any call: what was wrong and what the
     tool takes. It repeats nothing the model wrote."""
     if reason != "invalid_arguments" or tool is None:
         return REFUSAL_TEXTS[reason]
     if unnamed:
-        return REFUSAL_TEXTS["unnamed_dataset" if tool in DATASET_TOOLS else "unnamed_job"]
+        return REFUSAL_TEXTS["unnamed_pattern" if tool == "dataset_list" else
+                             "unnamed_dataset" if tool in DATASET_TOOLS else "unnamed_job"]
     args = args or {}
     if tool == "splunk_search" and set(args) == {"template", "parameters"} and not any(
             offer.name == args["template"] for offer in splunk_offers):
         return REFUSAL_TEXTS["splunk_template"]
-    if tool in DATASET_TOOLS:
-        name = args.get("dataset" if tool == "dataset_read" else "library")
+    if tool in DATASET_TOOLS and tool != "dataset_list":
+        name = args.get(_NAME_ARGUMENT[tool])
         if not isinstance(name, str) or (tool == "dataset_read" and set(args) != {"dataset"}):
             return REFUSAL_TEXTS[tool]
         if "*" in name or "%" in name:
             return REFUSAL_TEXTS["wildcard"] + (
-                REFUSAL_TEXTS["wildcard_list"] if listing and tool == "dataset_read" else "")
+                REFUSAL_TEXTS["wildcard_list"] if listing and tool == "dataset_read" else "") + (
+                REFUSAL_TEXTS["wildcard_search"] if searching else "")
         if _GENERATION_RE.search(name):
             return REFUSAL_TEXTS["generation"]
         if exact_dataset_name(name):
@@ -400,10 +415,10 @@ def refusal_text(
 
 def _brought(target: str, observations: Sequence[Observation]) -> bool:
     """Whether a read of the turn brought what `target` was after: the same member, or for a
-    name without one a data set of the same last qualifier."""
+    name without one a data set of the same last qualifier. A list of names brought none of them."""
     last, member = _asked_for(target)
     return any(
-        obs.tool in DATASET_TOOLS and obs.has_content
+        obs.tool in DATASET_TOOLS and obs.tool != "dataset_list" and obs.has_content
         and (_asked_for(obs.target)[1] == member if member else _asked_for(obs.target)[0] == last)
         for obs in observations
     )
@@ -451,7 +466,7 @@ class Guidance:
         self.map: SiteMap | None = settings.site_map() if zos else None
         self._moved: dict[str, str] = {}  # the site's name asked for -> the name it stands for
         self._kinds: list[str] = []  # the kinds a request named
-        self._listing = "member_list" in catalogue
+        self._listing, self._searching = "member_list" in catalogue, "dataset_list" in catalogue
         self._searched, self._offers = tuple(searched), splunk_offers
         self._together = reads_per_step > 1
         self._corrections = 0
@@ -481,10 +496,10 @@ class Guidance:
         """Note one request the agent refused before any call; `key` names its text when the site
         map refused it (`placed`)."""
         text = REFUSAL_TEXTS[key] if key else refusal_text(
-            tool, args, reason, unnamed=unnamed, listing=self._listing, splunk_offers=self._offers)
+            tool, args, reason, unnamed=unnamed, listing=self._listing, searching=self._searching, splunk_offers=self._offers)
         self._refused.append((step, tool, text))
         if tool in DATASET_TOOLS and reason == "invalid_arguments":
-            name = (args or {}).get("dataset" if tool == "dataset_read" else "library")
+            name = (args or {}).get(_NAME_ARGUMENT[tool])
             if isinstance(name, str):
                 self._wanted.append(name)
 
@@ -682,7 +697,7 @@ class Guidance:
         if role is None:
             return action, ""
         self._kinds.append(role.name)
-        prefix = (action.args or {}).get("prefix", "")
+        prefix = member_prefix((action.args or {}).get("prefix")) or ""
 
         def target(one: str) -> str:
             return f"{one}({member})" if action.tool == "dataset_read" else f"{one}({prefix}*)"

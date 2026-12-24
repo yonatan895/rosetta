@@ -19,11 +19,14 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from typing import Literal
 
 from rosetta.mcp.backend import (
     EMPTY_LISTING,
     UNKNOWN_ENTRY,
     DatasetAttributes,
+    DatasetListing,
+    DatasetRow,
     DirectoryBackend,
     ListingForm,
     Location,
@@ -31,6 +34,7 @@ from rosetta.mcp.backend import (
     MemberRow,
     SourceNotFound,
 )
+from rosetta.zos_names import MVS_DSN_MAX, MVS_QUALIFIER
 
 __all__ = [
     "DESCRIBE_MAX_LINES",
@@ -38,6 +42,8 @@ __all__ = [
     "LISTING_MAX_LINES",
     "UNKNOWN_ENTRY",
     "DatasetAttributes",
+    "DatasetListing",
+    "DatasetRow",
     "DirectoryBackend",
     "ListingForm",
     "Location",
@@ -45,6 +51,7 @@ __all__ = [
     "MemberRow",
     "SourceNotFound",
     "parse_dataset_entry",
+    "parse_dataset_listing",
     "parse_member_listing",
 ]
 
@@ -53,6 +60,7 @@ LISTING_MAX_LINES = 10_000
 # A data set entry is one row; a longer answer is not the entry of one exact name.
 DESCRIBE_MAX_LINES = 64
 
+_DSN_RE = re.compile(rf"{MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+")
 _MEMBER_TOKEN_RE = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
 _DATE_RE = re.compile(r"\d{4}/\d{2}/\d{2}")
 _TIME_RE = re.compile(r"\d{2}:\d{2}")
@@ -189,3 +197,21 @@ def parse_dataset_entry(lines: Sequence[str], name: str) -> DatasetAttributes:
         blksize=_int_field(column["BLKSZ"]),
         dsorg=column["DSORG"],
     )
+
+
+def parse_dataset_listing(
+    lines: Sequence[str], *, stopped: Literal["line_cap", "time_cap"] | None = None
+) -> DatasetListing:
+    """The rows of a data set list: a known data set header, then one line for each name, which
+    stands last. Each is judged alone as ``parse_dataset_entry`` judges one entry, so a migrated
+    data set is "not_online" and one on tape, or in words nobody documented, is "unknown". Without
+    the header nothing is a row. A line whose last word is no data set name is left out."""
+    content = [line for line in lines if line.strip()]
+    rows: list[DatasetRow] = []
+    if content and _words(content[0]) in _DATASET_HEADERS:
+        for line in content[1:]:
+            name = line.split()[-1].strip("'").upper()
+            if len(name) <= MVS_DSN_MAX and _DSN_RE.fullmatch(name):
+                rows.append(DatasetRow(name, parse_dataset_entry([content[0], line], name)))
+        content = content[1:]
+    return DatasetListing(tuple(rows), len(lines), len(content) - len(rows), stopped)

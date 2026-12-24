@@ -26,7 +26,7 @@ from rosetta.agent import (
 from rosetta.agent.answer_core import AnswerCoreDeps
 from rosetta.agent.earlier_reads import EarlierRead, answer_reads, parse_line
 from rosetta.agent.gitlab_tool import GitLabObservation
-from rosetta.agent.live_state import ZosListing, ZosObservation
+from rosetta.agent.live_state import ZosDatasetList, ZosListing, ZosObservation
 from rosetta.agent.reading_age import chat_readings
 from rosetta.agent.splunk_tool import SplunkObservation
 from rosetta.agent.user_message import conservative_tokens
@@ -103,6 +103,10 @@ def _every_writer_line() -> list[tuple[object, int]]:
              (listing, 5), (replace(listing, held_back=True), 0), (replace(listing, held_back=True), 5),
              (live_state.cut_short("member_list", "Q.LIB(*)"), 0),
              (ZosListing(target="Q.LIB(A*)", outcome="denied", code="denied", acquired_at=_AT), 0)]
+    names = ZosDatasetList(target="QQ1.**.PARM%IB", outcome="complete", acquired_at=_AT,
+                           body="QQ1.A.PARMLIB  library, on disk\n", members=1)
+    made += [(one, cut) for one in (names, replace(names, not_permitted=4, held_back=True)) for cut in (0, 5)]
+    made += [(replace(names, outcome="denied", code="denied", body=""), 0)]
     rows = "a=1\nb=2\n"
     built_in = [o for o in _OFFERS if isinstance(o, splunk_tool.SmfOffer)]
     assert len(built_in) == len(splunk_tool._data_file()["templates"])

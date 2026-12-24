@@ -45,7 +45,14 @@ from rosetta.agent.investigation import (
 )
 from rosetta.agent.investigation_report import report_text
 from rosetta.agent.investigation_texts import REASONS, VERDICT_LINES
-from rosetta.agent.live_state import ZosJobLog, ZosJobStatus, ZosListing, ZosObservation
+from rosetta.agent.live_state import (
+    ZosDatasetList,
+    ZosJobLog,
+    ZosJobStatus,
+    ZosListing,
+    ZosObservation,
+    ZosRows,
+)
 from rosetta.agent.prompt_frames import EXCERPTS_DATA, NOTES_CLOSE, data_close
 from rosetta.agent.read_findings import UNKNOWN
 from rosetta.agent.read_parts import REDACTED, source_line
@@ -433,7 +440,7 @@ def test_a_read_line_no_writer_makes_is_passed_over():
     ) if log.read_log(head + line + "\n" + log.LOG_CLOSE).read_before}
     zos, splunk, gitlab = markers
     assert taken == {
-        *((tool, zos, "before") for tool in ("dataset_read", "member_list", "job_status", "jes_spool_read")),
+        *((tool, zos, "before") for tool in ("dataset_read", "member_list", "dataset_list", "job_status", "jes_spool_read")),
         *((tool, splunk, "before") for tool in ("splunk_search", "splunk_explore")), ("read_file", gitlab, "after"), ("read_job_log", gitlab, "after")}
 
 
@@ -684,6 +691,7 @@ async def test_a_source_with_a_lower_limit_ends_the_round_as_used_with_the_first
 
 _KINDS = {  # every kind of result a source module builds, so that a new one is noticed
     ZosObservation: {"target": _NIGHT}, ZosListing: {"target": "LAB1.JCL(*)"},
+    ZosDatasetList: {"target": "LAB1.**.JCL"},
     ZosJobStatus: {"target": "JOB00042"}, ZosJobLog: {"target": "JOB00042.JESMSGLG"},
     SplunkObservation: {"target": "failed-steps days=1", "days": 1},
     splunk_explore.ExploreObservation: {"target": "explore form=list source=batch", "days": 0},
@@ -692,7 +700,7 @@ _KINDS = {  # every kind of result a source module builds, so that a new one is 
 
 
 def _kinds(base=SourceResult):
-    return [one for kind in base.__subclasses__() for one in (kind, *_kinds(kind))]
+    return [one for kind in base.__subclasses__() for one in (kind, *_kinds(kind)) if one is not ZosRows]  # a shared base
 
 
 def _source(first, last):

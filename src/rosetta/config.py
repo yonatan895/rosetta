@@ -91,14 +91,14 @@ SplitMerge = Literal["by_document", "by_evidence"]
 TOOL_RESEARCH_TOOL_SOURCES: Mapping[str, str] = MappingProxyType(
     {"dataset_read": "zos", "manuals_search": "manuals", "splunk_search": "splunk",
      "read_file": "gitlab", "read_job_log": "gitlab", "member_list": "zos",
-     "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk"}
+     "job_status": "zos", "jes_spool_read": "zos", "splunk_explore": "splunk", "dataset_list": "zos"}
 )
 TOOL_RESEARCH_TOOL_NAMES: tuple[str, ...] = tuple(TOOL_RESEARCH_TOOL_SOURCES)
 # The tools the site qualification command has scenarios for (ADR-0017 D8, D10): only these may
 # be listed. Equal to the tools the command's rows name, and to the mapper's copy (test-pinned).
 TOOL_RESEARCH_QUALIFIED_TOOLS: tuple[str, ...] = (
     "dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log", "member_list",
-    "job_status", "jes_spool_read", "splunk_explore")
+    "job_status", "jes_spool_read", "splunk_explore", "dataset_list")
 # LLM_TOOLS: the names above, comma-separated, or none (the registry's pattern, test-pinned).
 MODEL_TOOLS_PATTERN = f"^(?:|none|(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)})(?:,(?:{'|'.join(TOOL_RESEARCH_QUALIFIED_TOOLS)}))*)$"
 # Exclusive ceiling of the mode's operation deadline (ADR-0017 D6, interim rule): it stays
@@ -552,7 +552,7 @@ class Settings(BaseSettings):
     tool_research_max_zos_calls: int = Field(default=2, ge=1, le=20)
     # Reads of every source of one answer together, step 0 included, beside each source's own ceiling.
     tool_research_max_source_calls: int = Field(default=12, ge=1, le=30)
-    # Member rows one member_list observation keeps, newest first; the planning prompt's head of
+    # Rows one member_list (newest first) or dataset_list (by name) observation keeps; the planning prompt's head of
     # an observation (answer_tools.PLAN_OBSERVATION_CHARS) bounds it too, whichever is smaller.
     tool_research_listing_rows: int = Field(default=50, ge=1, le=100)
     # Model-written manuals searches per answer, apart from the first retrieval.
@@ -1085,7 +1085,7 @@ class Settings(BaseSettings):
         # Each guard is its source's, so it holds for every tool of that source (ADR-0017 D3, D4).
         sources = {TOOL_RESEARCH_TOOL_SOURCES[name] for name in names}
         if "zos" in sources and not self.zowe_mcp_enabled:
-            raise ValueError("the dataset_read, member_list, job_status and jes_spool_read tools require ZOWE_MCP_ENABLED")
+            raise ValueError("the dataset_read, member_list, dataset_list, job_status and jes_spool_read tools require ZOWE_MCP_ENABLED")
         if "splunk" in sources and not (
             (self.tool_research_splunk_url or "").startswith(("http://", "https://"))
             and re.fullmatch(r"[A-Za-z0-9_-]{32,}", (self.tool_research_splunk_secret or "").strip())

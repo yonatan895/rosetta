@@ -31,6 +31,7 @@ from rosetta.mcp.backend import (
     UNKNOWN_ENTRY,
     ByteRead,
     DatasetAttributes,
+    DatasetListing,
     JesUnavailable,
     JobDetail,
     JobListing,
@@ -46,6 +47,7 @@ from rosetta.mcp.backend import (
     ZosBackendError,
 )
 from rosetta.mcp.bridge import (
+    SPOOL_STREAM_DEFAULT_S,
     TAIL_LOOKBEHIND_BYTES,
     FTPConfig,
     LogonBreaker,
@@ -58,6 +60,7 @@ from rosetta.mcp.directory import (
     DESCRIBE_MAX_LINES,
     LISTING_MAX_LINES,
     parse_dataset_entry,
+    parse_dataset_listing,
     parse_member_listing,
 )
 from rosetta.mcp.name_forms import FormRefused, NameForms, NameFormUse, transfer_opened
@@ -66,6 +69,11 @@ from rosetta.zos_names import batch_job_number, other_job_id, same_batch_job
 # SITE pins before every text read (one operand per SITE): strip fixed-record trailing
 # blanks, pin CRLF record ends (the spool window cuts on them). Unverified on site: D8.
 TEXT_FORMAT_SITES: tuple[str, ...] = ("NOTRAILINGBLANKS", "SBSENDEOL=CRLF")
+# SITE settings before a data set list (ADR-0012 D2 as proposed 2026-12-24): recall no migrated data
+# set, mount no volume, and list whole names, not the next qualifier only. All must be confirmed.
+DATASET_LIST_SITES: tuple[str, ...] = ("NOAUTORECALL", "NOAUTOMOUNT", "DATASETMODE")
+# Bytes a list may hold for each line it may have: a row is about 100 characters.
+LIST_LINE_BYTES = 256
 
 # Session setup stages in order (`tls` and `protected` in ftps mode only).
 SESSION_STAGES: tuple[str, ...] = ("connected", "tls", "logon", "protected", "passive")
@@ -227,8 +235,8 @@ class NameCommand:
 
 class FtpDirectory:
     """The FTP directory implementation: one ``LIST`` in the default (MVS) file type per read,
-    on an exact quoted name or on the library with the one pattern this class writes. No CWD,
-    no SITE, no other verb. On the member listing the exact "no members found" reply is an
+    on an exact quoted name or on the library with the one pattern this class writes; no CWD and no
+    other verb. Only ``list_datasets`` sends SITE settings before it. On the member listing the exact "no members found" reply is an
     empty listing; any other 550 is ``SourceNotFound``; other replies propagate. Names are
     written through ``forms`` (a fixed form: one LIST; ``auto``: see name_forms.py). The entry
     LIST learns a data set form only from a reply that names the exact data set; the member
@@ -236,9 +244,12 @@ class FtpDirectory:
     nothing and tries no other."""
 
     def __init__(self, ftp: Any, *, forms: NameForms, use: NameFormUse | None = None,
-                 max_lines: int = LISTING_MAX_LINES) -> None:
+                 max_lines: int = LISTING_MAX_LINES, max_s: float = SPOOL_STREAM_DEFAULT_S,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self._ftp = ftp
         self._max_lines = max_lines
+        self._max_s = max_s
+        self._clock = clock
         self._forms = forms
         self._use = use
 
@@ -283,6 +294,46 @@ class FtpDirectory:
             proves=lambda entry: entry.location != "unknown",
         )
 
+    def list_datasets(self, pattern: str) -> DatasetListing:
+        """One LIST of a validated pattern, read for at most ``max_s`` and ``max_lines``; the session
+        ends after a list cut at either. Cut before its first name it is a timeout."""
+        for operand in DATASET_LIST_SITES:
+            code, confirmed = site_reply(self._ftp, operand)
+            if not confirmed:
+                print(f"mcp bridge: SITE {operand} unconfirmed reply_code={code}; no data set list was sent",
+                      file=sys.stderr, flush=True)
+                raise UpstreamError("a setting of the data set list was not confirmed")
+        deadline = self._clock() + self._max_s
+
+        def send(name: str) -> DatasetListing:
+            command = f"LIST {name}"
+            text = bytearray()
+            ends = 0
+
+            def accept(chunk: bytes) -> bool:
+                nonlocal ends
+                text.extend(chunk)
+                ends += chunk.count(b"\n")
+                return ends <= self._max_lines and len(text) <= self._max_lines * LIST_LINE_BYTES
+
+            with NameCommand(self._ftp, command):
+                outcome = _receive_ascii(self._ftp, command, accept, deadline=deadline,
+                                         timeout_s=self._max_s, clock=self._clock)
+            *lines, last = text.decode("latin-1").split("\n")
+            if outcome == "complete":
+                self._ftp.voidresp()
+                return parse_dataset_listing([*lines, last] if last.strip() else lines)
+            with contextlib.suppress(Exception):  # the session ends here
+                self._ftp.close()
+            listing = parse_dataset_listing(  # the last line may be half a row
+                lines[: self._max_lines], stopped="line_cap" if outcome == "stopped" else "time_cap")
+            if outcome == "deadline" and not listing.rows:
+                raise Timeout("the data set list did not start in time")
+            return listing
+
+        return self._forms.dataset.send(
+            pattern, None, send, missing=name_missing, use=self._use, proves=lambda listing: bool(listing.rows))
+
     def _list(
         self,
         command: str,
@@ -324,9 +375,11 @@ class FtpDirectory:
         return lines, overflow
 
 
-def ftp_directory(ftp: Any, config: FTPConfig, use: NameFormUse | None = None) -> FtpDirectory:
+def ftp_directory(ftp: Any, config: FTPConfig, use: NameFormUse | None = None,
+                  clock: Callable[[], float] = time.monotonic) -> FtpDirectory:
     """The FTP directory backend writing names in the process's forms (``config.name_forms``)."""
-    return FtpDirectory(ftp, forms=config.name_forms, use=use, max_lines=config.listing_max_lines)
+    return FtpDirectory(ftp, forms=config.name_forms, use=use, max_lines=config.listing_max_lines,
+                        max_s=config.spool_stream_max_s, clock=clock)
 
 
 def build_verified_tls_context(ca_file: str | None = None) -> ssl.SSLContext:
@@ -850,6 +903,14 @@ class FTPSession:
             return ftp_directory(self.ftp, self.config, self.name_use).list_members(
                 library, prefix
             )
+        except ZosBackendError:
+            raise
+        except Exception as exc:
+            raise translate_ftp_error(exc) from exc
+
+    def list_datasets(self, pattern: str) -> DatasetListing:
+        try:
+            return ftp_directory(self.ftp, self.config, self.name_use, self.clock).list_datasets(pattern)
         except ZosBackendError:
             raise
         except Exception as exc:

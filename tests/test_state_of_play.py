@@ -5,6 +5,7 @@ citations are code-written. The model, the retriever and the feedback client are
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import logging
 import re
@@ -726,9 +727,10 @@ def test_a_member_listing_line_is_refused_with_the_strip_key_on_or_off():
     listing = live_state.ZosListing(
         target="SYS1.PROCLIB(IEA*)", outcome="complete", acquired_at="2026-12-10T02:15:00Z",
         body="IEASYS01  no statistics", byte_count=23, members=1, dated=0).ledger_line()
-    chat = [ChatMessage(role="user", content="q"),
-            ChatMessage(role="assistant", content=f"Live reads for this answer:\n1. {listing}\n\nSTEP2 failed.")]
-    for strip in (False, True):
+    names = live_state.ZosDatasetList(target="QQ1.**", outcome="complete", body="QQ1.A  on disk", members=1).ledger_line()
+    for strip, line in itertools.product((False, True), (listing, names)):
+        chat = [ChatMessage(role="user", content="q"),
+                ChatMessage(role="assistant", content=f"Live reads for this answer:\n1. {line}\n\nSTEP2 failed.")]
         with pytest.raises(state_of_play.ObservationChat):
             state_of_play.plan(chat, strip_zos=strip, room_tokens=10**6)
 
