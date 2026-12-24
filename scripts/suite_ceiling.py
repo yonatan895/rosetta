@@ -64,7 +64,7 @@ AREAS = {
     'gap': 'gap',
     'shared': '__init__ conftest fakes fixtures',
     'specs': 'specs',
-    'tools': 'dataset_lines fake gateway mcp openwebui spl_model splunk_explore virtual_loop '
+    'tools': 'dataset_lines fake gateway job_orders mcp openwebui spl_model splunk_explore virtual_loop '
              'zos_jobs zos_systems',
 }
 PREFIXES = {prefix: area for area, words in AREAS.items() for prefix in words.split()}
