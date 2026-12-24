@@ -2054,6 +2054,9 @@ def test_derived_retrieval_query_is_prose_plus_identifiers_and_bounded():
     # Hex words are message-id shaped by accident: a dump line adds no ids.
     hexdump = "\n".join(f"FFFF{i:03d}A EEEE{i:03d}B 0000{i:04X}" for i in range(400))
     assert derive_retrieval_query(f"{_PASTE_HEAD}\n{hexdump}", settings) == _PASTE_HEAD
+    # A long number with its type letter is kept; a member's or job's shape is not taken for one.
+    numbered = derive_retrieval_query(f"{message}\n12.00.01 JOB00001  +QQZAB1234I REGION ZQXREG02 STARTED", settings)
+    assert "QQZAB1234I" in numbered.split() and "JOB00001" not in numbered
     # A record number the prose holds is not added again.
     assert derive_retrieval_query(f"I looked at the SMF30 record of the job before asking.\n{message}", settings).count("SMF30") == 1
     # Prose-free pastes still search something bounded: identifiers, else the head.

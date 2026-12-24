@@ -40,7 +40,7 @@ Stage order:
    `QueryRequest`; the reader protocol and the pinned client always provide
    it); split legs prefetch concurrently while keeping exact leg order. Every
    leg shares the ORIGINAL filter: splitting changes ranking text only, never
-   the constraint allowlist.
+   the constraint allowlist. A message number of the question may then cost one more batch (§7h).
 7. `rrf_fuse` merges the legs per path (§4); paths merge when split —
    comparative peers by distinct document per side (`interleave_split_hits`:
    the sides take turns placing their next document not yet
@@ -162,7 +162,8 @@ so lexical and semantic candidates are scoped identically before any fusion.
   admitting a known wrong-code sibling after an empty exact lookup. Matching
   chunks may carry additional codes; metadata is not proof of answer relevance.
   Non-empty
-  filtered results never pay a further call, unless the identifier fill is on (§7e). The retry lands on the trace
+  filtered results never pay a further call, unless the identifier fill is on (§7e) or a message
+  number is looked up in its other printed forms (§7h). The retry lands on the trace
   as boolean `rag.filter_fallback` (bounded, never free text).
 - Every dense request (first attempt, empty-filtered retry, each split leg,
   pool capture) carries `SearchParams` from `_dense_search_params`:
@@ -234,7 +235,8 @@ model.
      the user's question out. The chosen lines keep their original order; a
      first choice longer than the room is cut at a word.
   2. *Identifiers* the prose does not already carry, taken from the rest of
-     the message with the shared patterns: message ids, then system codes
+     the message with the shared patterns: message ids, then the numbers with a longer prefix and a
+     type letter that §7h looks up (`LETTERED_NUMBER_RE`), then system codes
      (written back as `abend 0C4`, `U4038`, `wait state 064` so `parse_query`
      reads them), then members (the case-sensitive ingest pattern), then
      document numbers; first occurrence first, at most 12 in total. Lines
@@ -1128,6 +1130,37 @@ alone and says so in every response ([answer line and field](agent.md#word-searc
 
 Off, requests, responses and `/healthz` are those of the other sections, byte for byte.
 
+<a id="printed-forms"></a>
+## 7h. A message number in its other printed form
+
+A manual prints `QQZAB1234I` and a question asks for `QQZAB1234`, or the other way round. The word search
+matches whole words, and the filter (§2) matches the stored form only, so neither finds the entry.
+After the ordinary prefetch, `async_search` therefore looks up the forms of each message number
+that is still without its entry. The stored bytes and the rules version have no part in it, and there is no key.
+
+- **What is read as a number** (`message_numbers`, at most 8 a question): three to eight letters, three to five digits
+  and at most one letter behind them; or five to eight letters and two digits. That is wider than the shared
+  pattern (Appendix A), which skips a prefix of five letters or more with a type letter. Such a number is looked
+  up only: it is no identifier, sets no filter and does not change `query_kind`.
+- **Its forms:** with a letter, the number without it; without one, the number with each letter. Another letter is
+  never a form, because modules of one family differ in nothing else. A word of five letters or more and two digits is
+  shaped like a member (`IEASYS00`): it gets the usual type letters I, E, W, A, D, S and T, and is not looked up when a
+  chunk carries what the question names.
+- **When** (`MessageNumber.still_sought`): not when a chunk of the ordinary prefetch opens with the number as asked, letter
+  included. Without a letter, a line of prose may begin with the number, so the other forms are looked up all the same.
+  Never for a question the injection screen calls a trap (§5).
+- **The lookup** is one batch with two requests a number, eight chunks each, in the caller's product and version: the forms as
+  words, and the chunks whose stored `message_ids` hold one.
+- **What counts:** a number has an entry only if a chunk found opens with one of its forms, in a line of its text or in the last
+  part of its heading path. Without one the result is that of the ordinary search, so `SHA256` or a job number changes nothing.
+- **Its place:** the chunks that open with a number as asked and those of the lookup come first, in turn, in at most half the
+  places and within the caps (§8), as in section 7c. The identifier fill (§7e) and `ANSWER_SELECT_IDENTIFIERS_ENABLED` count a
+  chunk of the lookup as one that carries the number asked for.
+- **Failure:** the ordinary result and one warning, `printed_form_fallback`, with the error's type only.
+  **Reported:** `rag.printed_forms` on `retrieve.search`, the count of numbers found this way; the time is part of `qdrant_ms`.
+- **Limits.** A chunk that prints another form at the start of a line without being the entry also counts. The exact lookups
+  of a long message (§3c) ask for the stored form only. Pool capture records the ordinary pool, so replay never shows this rule.
+
 <a id="tuning-keys"></a>
 ## 9. Site tuning keys (defaults unchanged)
 
@@ -1211,6 +1244,8 @@ One shared pattern set (`regexes.py`) feeds both ingest payloads and query
 parsing: a token matches on both sides or neither — there is never an
 asymmetric false positive, only term matching. Tune before widening any of
 these; widening changes both corpus extraction and query parsing at once.
+A message number in a form these patterns do not read, or in another form than the manual's, is looked up
+beside them (§7h).
 
 Word boundaries of the message, member and code patterns (and of the query-side
 `MEMBER_QUERY_RE`) are Python's `\b`, except that a Hebrew letter (U+05D0 to

@@ -19,6 +19,7 @@ from rosetta.agent.tokenizer import estimate_tokens
 from rosetta.config import Settings
 from rosetta.regexes import DOCNO_RE, MEMBER_RE, MSG_RE
 from rosetta.retrieve.filters import (
+    LETTERED_NUMBER_RE,
     find_members_folded,
     find_query_system_codes,
     member_text,
@@ -170,6 +171,7 @@ def _identifier_terms(message: str, prose: str) -> list[str]:
     for message_id in _first_seen(upper, MSG_RE):
         if message_id not in known:
             terms.append(message_id)
+    terms.extend(n for n in _first_seen(upper, LETTERED_NUMBER_RE) if n not in prose.upper())
     terms.extend(_code_term(c) for c in find_query_system_codes(message) if c not in known)
     # Case-sensitive pattern: the folded one admits every `step01` token of a listing.
     terms.extend(m for m in _first_seen(message, MEMBER_RE) if m not in known)

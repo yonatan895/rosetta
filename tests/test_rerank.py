@@ -865,9 +865,11 @@ def test_rerank_gate_bypasses_traps_and_identifiers_but_not_answers(case):
     # A bypassed leg fetches the non-rerank limit (40), never the 50 candidates.
     want = spec.depths or {"retrieve_prefetch_limit": 40, "rerank_candidates": 50}
     depth = want["rerank_candidates" if spec.rerank else "retrieve_prefetch_limit"]
-    assert all(q["limit"] == depth for q in client.queries_made)
+    # The first batch; the lookup of the number's other printed forms may follow it.
+    prefetch = client.queries_made[:2]
+    assert [q["limit"] for q in prefetch] == [depth, depth]
     # The identifier filter is the question's own, reranked or not.
-    assert all(("DSN9022I" in str(q["filter"])) == (spec.kind == "identifier") for q in client.queries_made)
+    assert all(("DSN9022I" in str(q["filter"])) == (spec.kind == "identifier") for q in prefetch)
 
 
 def test_a_depth_below_the_hits_asked_for_keeps_the_rest_in_fused_order():
