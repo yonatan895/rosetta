@@ -3,7 +3,7 @@
   "set_from": "81f22d7056c87d751af6f3c8851f3fa66b27e4c1",
   "areas": {
     "airgap": {"cases": 2336, "bytes": 1487019},
-    "answer": {"cases": 5450, "bytes": 2754661},
+    "answer": {"cases": 5450, "bytes": 2754660},
     "ci": {"cases": 1151, "bytes": 1158554},
     "corpus": {"cases": 2871, "bytes": 2034073},
     "deploy": {"cases": 3342, "bytes": 1320483},
