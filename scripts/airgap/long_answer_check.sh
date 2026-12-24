@@ -22,7 +22,9 @@ case "$_route" in
 esac
 [ "$_route" -ge 1 ] && [ "$_route" -le 3600 ] || die "ROUTE_TIMEOUT_S must be an integer from 1 to 3600"
 [ "$_route" -ge 300 ] || _route=300
-_seconds=$(expr "$_route" + 30)  # decimal, as the mapper reads it; $(( )) takes 0600 as octal
+# Decimal, as the mapper reads it: $(( )) takes 0600 as octal.
+while [ "${_route#0}" != "$_route" ]; do _route=${_route#0}; done
+_seconds=$((_route + 30))
 
 trap - EXIT
 if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
