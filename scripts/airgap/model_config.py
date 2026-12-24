@@ -116,8 +116,8 @@ ROUTE_TIMEOUT_KEY = "ROUTE_TIMEOUT_S"
 ROUTE_TIMEOUT_RANGE = (1, 3600)
 # ADR-0017 D6's interim rule: a tool-research turn's operation deadline (its own deadline when
 # set, else the request deadline) stays below 300 s until the paced slow-model check over the
-# whole path; a raised route timeout alone does not lift it. TOOL_RESEARCH_SPLUNK_PACED_CHECK=true
-# (the operator's record of the check) lifts it, and the route timeout's bound is then the
+# whole path; a raised route timeout alone does not lift it. LONG_ANSWER_CHECK_PASSED=true
+# (the operator's record of the check, tunables.long_answers_allowed) lifts it, and the route timeout's bound is then the
 # deadline's (decided 2026-12-10).
 OPERATION_DEADLINE_INTERIM_S = 300
 REQUEST_INTEGER_FIELDS = {
@@ -156,7 +156,7 @@ OPERATOR_BOOL_KEYS = (
     "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED", "RESEARCH_MODE_ENABLED",
     "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "SPLUNK_GATEWAY_ENABLED", "GITLAB_GATEWAY_ENABLED",
     "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_FTP_PLAIN_ACCEPTED", "TOOL_RESEARCH_ENABLED",
-    "SITE_EVAL_ENABLED", "TOOL_RESEARCH_SPLUNK_PACED_CHECK", "ZOS_READ_DATASET_ATTRIBUTES",
+    "SITE_EVAL_ENABLED", tunables.LONG_ANSWER_KEY, tunables.LONG_ANSWER_FIRST_NAME, "ZOS_READ_DATASET_ATTRIBUTES",
 )
 
 # Agent ingress NetworkPolicy: default ON; the allow-list names
@@ -1455,6 +1455,16 @@ def smf_not_offered(values: Mapping[str, str]) -> str | None:
     return str(_smf_data("not_offered")).replace("{keys}", keys) if lacking else None
 
 
+def investigation_without_tool(values: Mapping[str, str]) -> str | None:
+    """What validate says when INVESTIGATION_READS has no effect; no refusal, because the agent starts with
+    it and answers as before. Call it after tool_research_config, which checks the list of tools."""
+    if not tunables.effective(values)["investigation_reads"] or any(
+            TOOL_RESEARCH_TOOL_SOURCES[tool] != "manuals" for tool in _zos_items(values.get("TOOL_RESEARCH_TOOLS", ""))):
+        return None
+    return ("INVESTIGATION_READS is above 0, but TOOL_RESEARCH_TOOLS lists no z/OS, Splunk or GitLab tool, so nobody can "
+            "start an investigation. List one, or take INVESTIGATION_READS out")
+
+
 # The operator's own Splunk templates offered to the agent (docs/team-tools.md#splunk-agent-templates).
 # What each may hold and how many there may be is the gateway's own rule, run here (_splunk_backend). A
 # planning prompt shows SPLUNK_TEMPLATES_WHOLE of them whole; one that does not hold that shows fewer, below
@@ -1634,11 +1644,10 @@ def splunk_explore_size(values: Mapping[str, str]) -> str | None:
                "give that model fewer tools" if most + templates > room else ""))
 
 
-TOOL_RESEARCH_SPLUNK_PACED_KEY = "TOOL_RESEARCH_SPLUNK_PACED_CHECK"
 TOOL_RESEARCH_SPLUNK_D6_REFUSAL = (
-    "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds: no Splunk tool is offered "
-    "before the paced check and an approved operation deadline (D10 step 5). It needs "
-    "TOOL_RESEARCH_SPLUNK_PACED_CHECK=true (the operator's record that the paced check passed) and an operation "
+    "TOOL_RESEARCH_TOOLS names splunk_search before ADR-0017 D6's precondition holds: a Splunk search needs an "
+    "answer that may take longer than 300 s (D10 step 5). It needs LONG_ANSWER_CHECK_PASSED=true (set it once "
+    "sh scripts/airgap/long_answer_check.sh has passed) and an operation "
     "deadline above 300 s and below ROUTE_TIMEOUT_S: set ROUTE_TIMEOUT_S to 302 or more and "
     "TOOL_RESEARCH_DEADLINE_S above 300 and below it, or remove splunk_search from TOOL_RESEARCH_TOOLS")
 
@@ -1824,8 +1833,7 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     # splunk_search's inputs are checked and written whenever set; the chart renders them only
     # while the tool is listed (and refuses the listing until ADR-0017 D6's precondition holds).
     splunk_secret = values.get("TOOL_RESEARCH_SPLUNK_SECRET", "")
-    paced_check = parse_strict_bool(TOOL_RESEARCH_SPLUNK_PACED_KEY, values.get(TOOL_RESEARCH_SPLUNK_PACED_KEY, ""),
-                                    False)
+    paced_check = tunables.long_answers_allowed(values)
     if splunk_secret and (len(splunk_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(splunk_secret) is None):
         raise ValueError("TOOL_RESEARCH_SPLUNK_SECRET must be a DNS-subdomain Secret name")
     gitlab_secret = values.get("TOOL_RESEARCH_GITLAB_SECRET", "")
@@ -1917,10 +1925,10 @@ def tool_research_config(values: Mapping[str, str]) -> dict[str, object] | None:
     if not paced_check and rule["tool_research_deadline_s"] <= 0 and deadline >= OPERATION_DEADLINE_INTERIM_S:
         raise ValueError(
             f"TOOL_RESEARCH_ENABLED=true needs an operation deadline below {OPERATION_DEADLINE_INTERIM_S}: with "
-            "TOOL_RESEARCH_DEADLINE_S unset a tool-research turn runs under REQUEST_DEADLINE_S, and an operation "
-            f"deadline of {OPERATION_DEADLINE_INTERIM_S} s or more waits for the paced slow-model check and its own "
-            "approval (ADR-0017 D6). Set TOOL_RESEARCH_DEADLINE_S, lower REQUEST_DEADLINE_S, or set "
-            "TOOL_RESEARCH_ENABLED=false")
+            "TOOL_RESEARCH_DEADLINE_S unset a tool-research turn runs under REQUEST_DEADLINE_S, and an answer may "
+            f"take {OPERATION_DEADLINE_INTERIM_S} s or more only where sh scripts/airgap/long_answer_check.sh has "
+            "passed (ADR-0017 D6). Then set LONG_ANSWER_CHECK_PASSED=true; else set TOOL_RESEARCH_DEADLINE_S, lower "
+            "REQUEST_DEADLINE_S, or set TOOL_RESEARCH_ENABLED=false")
     if not tool_research_starts(deadline, **rule):
         stage, reserve = rule["tool_research_stage_budget_s"], rule["tool_research_answer_reserve_s"]
         needed = tool_research_needed_s(**rule)
@@ -2405,8 +2413,7 @@ def route_timeout(values: Mapping[str, str]) -> int:
     check then). Errors name the keys, never the supplied text."""
     raw = values.get(ROUTE_TIMEOUT_KEY, "")
     # With the paced check recorded (ADR-0017 D6) the key's range passes 299, so unset is checked too.
-    if raw == "" and not parse_strict_bool(TOOL_RESEARCH_SPLUNK_PACED_KEY, values.get(TOOL_RESEARCH_SPLUNK_PACED_KEY, ""),
-                                           False):
+    if raw == "" and not tunables.long_answers_allowed(values):
         return ROUTE_TIMEOUT_SECONDS
     minimum, maximum = ROUTE_TIMEOUT_RANGE
     if raw and (not re.fullmatch(r"[0-9]{1,10}", raw) or not minimum <= int(raw) <= maximum):
@@ -2680,6 +2687,8 @@ def main(argv: list[str] | None = None) -> int:
         ingest_resources(os.environ)
         agent_resources(os.environ)
         if (said := smf_not_offered(os.environ)) is not None:
+            print(f"    Notice: {said}")
+        if (said := investigation_without_tool(os.environ)) is not None:
             print(f"    Notice: {said}")
         if (said := unreached_models(os.environ)) is not None:
             print(f"    Notice: {said}")

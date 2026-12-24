@@ -310,7 +310,7 @@ def test_one_parsing_rule_takes_the_plain_spelling_and_refuses_every_other_with_
               "enum": "one of " + ", ".join(entry.choices), "str": entry.shape,
               "float": f"a number from {tunables.shown(low)} to {tunables.shown(high)}"}
     # The one dependent range names the key that lifts it (ADR-0017 D6).
-    lifted = {"TOOL_RESEARCH_DEADLINE_S": " without TOOL_RESEARCH_SPLUNK_PACED_CHECK=true (1 to 3599 with it)"}
+    lifted = {"TOOL_RESEARCH_DEADLINE_S": " without LONG_ANSWER_CHECK_PASSED=true (1 to 3599 with it)"}
     assert entry.message() == f"{entry.name} must be {family[entry.kind]}{lifted.get(entry.name, '')}"
     assert SUPPLIED not in entry.message()
 
@@ -609,15 +609,15 @@ def test_a_lifted_range_holds_only_while_its_key_is_true():
     to the second below the route timeout's ceiling, at validate, in the mapper and in
     airgap:config check; without it the range and its message are the entry's own."""
     entry = tunables.BY_NAME["TOOL_RESEARCH_DEADLINE_S"]
-    assert (entry.lifted_by, entry.lifted_maximum) == ("TOOL_RESEARCH_SPLUNK_PACED_CHECK", 3599)
-    paced = {"TOOL_RESEARCH_SPLUNK_PACED_CHECK": "true", "ROUTE_TIMEOUT_S": "3600"}
+    assert (entry.lifted_by, entry.lifted_maximum) == ("LONG_ANSWER_CHECK_PASSED", 3599)
+    paced = {"LONG_ANSWER_CHECK_PASSED": "true", "ROUTE_TIMEOUT_S": "3600"}
     assert tunables.effective({**paced, entry.name: "3599"})["tool_research_deadline_s"] == 3599
-    lifted = f"{entry.name} must be a number from 1 to 3599 with TOOL_RESEARCH_SPLUNK_PACED_CHECK=true"
-    unlifted = (f"{entry.name} must be a number from 1 to 299 without TOOL_RESEARCH_SPLUNK_PACED_CHECK=true "
+    lifted = f"{entry.name} must be a number from 1 to 3599 with LONG_ANSWER_CHECK_PASSED=true"
+    unlifted = (f"{entry.name} must be a number from 1 to 299 without LONG_ANSWER_CHECK_PASSED=true "
                 "(1 to 3599 with it)")
     assert entry.message() == unlifted
     for values, message in [({entry.name: "300"}, unlifted),
-                            ({**paced, "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "TRUE", entry.name: "3600"}, lifted),
+                            ({**paced, "LONG_ANSWER_CHECK_PASSED": "TRUE", entry.name: "3600"}, lifted),
                             ({**paced, entry.name: "3599.5"}, lifted)]:
         with pytest.raises(ValueError) as caught:
             tunables.effective(values)
@@ -747,8 +747,10 @@ def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_pat
         done = _stage(tmp_path, stage, *args, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {entry.name}"})
         # The proof ends every refusal with its own fixed line naming where it stopped.
         closing = {"prove.sh": "NOT PROVED: stopped at the inputs (before any check)\n",
-                   "drift.sh": "NOT COMPARED: stopped at the inputs\n"}.get(stage, "")
-        code = 2 if stage == "drift.sh" else 1
+                   "drift.sh": "NOT COMPARED: stopped at the inputs\n",
+                   "long_answer_check.sh": "LONG ANSWER CHECK NOT DONE: stopped at the inputs. This says nothing about "
+                                           "long answers.\n"}.get(stage, "")
+        code = 2 if stage in ("drift.sh", "long_answer_check.sh") else 1
         assert (done.returncode, done.stdout, done.stderr) == (code, "", _not_carried(entry) + closing), stage
     # The same key from the environment or the operator file is honoured.
     entry = tunables.BY_NAME["HTTP_CONNECT_RETRIES"]

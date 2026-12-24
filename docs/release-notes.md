@@ -3771,9 +3771,12 @@ the jobs need. Start with [the guide](runbooks/gitlab-pipeline.md): what you see
 - `CI_TASK_ARCHIVE` and `CI_BM25_CACHE_DIR` are now needed by every pipeline, because `setup` checks both.
 - The refusals of an unprotected tag and of `CI_HELM_ARCHIVE` moved from `hygiene` to `setup`.
 
-**If you repaired the pipeline by hand, undo this after the import:**
+**If you repaired the pipeline by hand, undo one thing before the import:** your edits in `.gitlab-ci.yml`. Revert them on `main`
+through a merge request, so that the file is the one of the release you imported last. If an edit is listed in `gap/patches.md`,
+take its entry out in the same merge request. `scripts/gap/import_release.sh` stops on an edit that is not listed there.
 
-- Your edits in `.gitlab-ci.yml`: take the release's file whole. If an edit is listed in `gap/patches.md`, retire it there.
+**Undo the rest after the import:**
+
 - Your own Qdrant or OpenObserve digests: set the two variables above instead, only if the command prints them.
 - A copy of the images under the `images.txt` digest: no longer used.
 - `QDRANT__STORAGE__...` project variables: delete them, they never reached Qdrant. The same names in the runner's
@@ -3864,7 +3867,7 @@ Nothing is removed from the extension surface.
   `--show` only looks. Settings come from the file: a key that the shell exports is refused by name (`E_SETTINGS_SHELL`). The commands you use now, and their order, stay as they are ([one command](deploy.md#one-command)).
 - **deploy, ingest, the pipeline and `retire_legacy.sh --rollback` exclude each other now.** The second one stops with
   `E_CHANGE_RUNNING` or `E_INGEST_RUNNING` before any change. **The login needs get, create and delete on ConfigMaps** of the
-  namespace. A command that was killed outright leaves its lock; the message has the line that removes it
+  namespace, and for `apply.sh` also patch. A command that was killed outright leaves its lock; the message has the line that removes it
   ([one change at a time](deploy.md#change-lock)).
 - **Two more stops before a deploy:** another `EMBED_MODEL`, `EMBED_MODEL_REVISION` or `DENSE_DIM` than the live index was built with
   (`E_EMBEDDING_CHANGED`; the pipeline builds the new index first), and a Helm record that a killed deploy left "pending"
@@ -3928,5 +3931,19 @@ Nothing is removed from the extension surface.
 - To go back, follow [going back](install_and_ops.md#going-back), and before you deploy the release before, give OpenObserve
   a volume that release can read ([steps](deploy.md#openobserve-going-back)). Otherwise that deploy fails at
   OpenObserve, after the agent.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 A check for long answers, and clearer messages
+
+- **New command: `sh scripts/airgap/long_answer_check.sh`.** It shows whether the Route and the proxies before Open WebUI carry an answer longer
+  than 300 seconds. It holds one browser connection for 30 seconds longer than `ROUTE_TIMEOUT_S` and prints one verdict. No sign-in, no
+  question, no change ([long answer check](deploy.md#long-answer-check)).
+- **New key `LONG_ANSWER_CHECK_PASSED`**, the new name of `TOOL_RESEARCH_SPLUNK_PACED_CHECK`, because every long answer of tool research needs it, not
+  only one with Splunk. The former name still counts, and `airgap:config check` says that it is the former one. You need not change anything.
+- `airgap:validate` prints a notice when `INVESTIGATION_READS` is above 0 and no z/OS, Splunk or GitLab tool is listed.
+- A pipeline that builds the new index first, as planned, no longer prints a line with FAIL before it does so. It says
+  "Not deployed yet, as planned". When a setting for that is missing, it stops with FAIL as before.
+- To go back to an earlier release, write the former name of the key again: that release does not know the new one.
 
 Nothing is removed from the extension surface.

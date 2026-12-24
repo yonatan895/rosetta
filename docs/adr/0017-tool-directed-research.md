@@ -767,6 +767,12 @@
      **Decided 2026-12-10 (maintainer):** the operator's record of the paced
      check (`TOOL_RESEARCH_SPLUNK_PACED_CHECK=true`) lifts the interim bound,
      and the operation deadline's bound is then the route timeout's.
+     *As built (2026-12-24, not yet confirmed by the maintainer):* the key is
+     named `LONG_ANSWER_CHECK_PASSED`, since the bound holds for every long
+     tool-research answer; the first name still counts.
+     `scripts/airgap/long_answer_check.sh` is the site's part of the check:
+     the browser's WebSocket through the Route outlives the route timeout. It
+     does not time the way from the agent to Open WebUI.
    - *Progress.* Each stated step (the first retrieval, step 0's read, a
      planning call, the read or search it asked for, the answer call; each
      has its own number, so a planning call and the call it asked for, one
