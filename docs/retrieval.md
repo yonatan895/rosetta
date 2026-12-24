@@ -628,8 +628,8 @@ in flight finish or time out and their scores are dropped.
 
 <a id="rerank-in-flight"></a>
 **Requests in flight.** The bound is per search. An agent pod sends the reranker at most
-`RERANK_CONCURRENCY` times the searches it is scoring, and one more: the one-pair request of the
-readiness check. Several pods add up. A search that failed, came too late or was cancelled counts as
+`RERANK_CONCURRENCY` times the searches it is scoring, and beside them the one-pair request of the
+readiness check; while the endpoint hangs longer than the check waits, several of those can overlap. Several pods add up. A search that failed, came too late or was cancelled counts as
 being scored until its last request has ended. After a failure or a late search no new search is
 scored before that: it sends nothing, keeps its fused order and is marked like the failed one (the
 readiness check, should it ask then, shows `rerank: false`). Searches that were being scored go on,
