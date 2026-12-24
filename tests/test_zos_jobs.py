@@ -359,7 +359,7 @@ def test_a_job_without_a_confirmation_is_looked_for_and_never_sent_again(zos, us
 
 
 # The calls of the library's own functions after a job was sent, until the caller has its result.
-STEPS = {"data_sets": 101, "spool": 112}
+STEPS = {"data_sets": 101, "spool": 116}
 
 
 @pytest.mark.parametrize("route", STEPS)
@@ -691,9 +691,31 @@ ONE_LINE = "//@JOB@ JOB (1),'@ID@',MSGCLASS=X"
     (ONE_LINE + "\n// CLASS=A", 2, "does not end with a comma"),
     (ONE_LINE + ",USER='A\n// B'", 1, "apostrophes"),
     (ONE_LINE + "\n//@JOB@ JOB (1)", 2, "one JOB statement only"),
-    (ONE_LINE + "\n//STEP EXEC PGM=IEFBR14", 2, "no other statement"),
-    (ONE_LINE + "\n//", 2, "no other statement"),
-    (ONE_LINE + "\n//*MAIN CLASS=A", 2, "JES3 control statement"),
+    (ONE_LINE + "\n//STEP EXEC PGM=IEFBR14", 2, "steps come from the template"),
+    (ONE_LINE + "\n//JOBLIB DD DISP=SHR,DSN=A.B", 2, "steps come from the template"),
+    (ONE_LINE + "\n//P PROC", 2, "steps come from the template"),
+    (ONE_LINE + "\n//", 2, "steps come from the template"),
+    (ONE_LINE + ",\n//*MAIN ORG=A\n// CLASS=A", 2, "JES3 ignores its statements between"),
+    (ONE_LINE + "\n//*MAIN", 2, "//*MAIN has no parameter"),
+    (ONE_LINE + "\n//*MAIN ORG=@ID@", 2, "@ID@ stands there a second time"),
+    (ONE_LINE + "\n//*MAIN ORG=" + "A" * 61, 2, "past column 72"),
+    (ONE_LINE + "\n//*MAIN ORG=A " + "x" * 58, 2, "a comment goes past column 71"),
+    (ONE_LINE + "\n//*MAIN ORG=A,", 2, "no line continues it"),
+    (ONE_LINE + "\n//*MAIN ORG=A, why\n//*CLASS=B", 2, "without a comment"),
+    (ONE_LINE + "\n//*MAIN ORG=A,\n//* CLASS=B", 3, "in column 4"),
+    (ONE_LINE + "\n//*MAIN ORG=A,\n// CLASS=B", 3, "in column 4"),
+    (ONE_LINE + "\n//*MAIN ORG=A,\n//*FORMAT PR,DDNAME=", 3, "in column 4"),
+    (ONE_LINE + "\n//*MAIN SETUP=(A.B,\n//*A.C)", 2, "the list of SETUP cannot go on"),
+    (ONE_LINE + "\n//*NET NETID=A,DEVPOOL=(ANY,\n//*3390,1)", 2, "the list of DEVPOOL cannot go on"),
+    (ONE_LINE + "\n//*NETACCT ACCT=1,\n//*ROOM=2", 2, "write a second"),
+    (ONE_LINE + "\n//*DATASET DDNAME=ASM.SYSIN", 2, "//*DATASET does not belong here: it brings data"),
+    (ONE_LINE + "\n//*ENDDATASET", 2, "//*ENDDATASET does not belong here: it brings data"),
+    (ONE_LINE + "\n//*PROCESS OUTSERV", 2, "//*PROCESS does not belong here: it replaces"),
+    (ONE_LINE + "\n//*ENDPROCESS", 2, "//*ENDPROCESS does not belong here: it replaces"),
+    (ONE_LINE + "\n//*ROUTE XEQ NODE1", 2, "a second JOB statement"),
+    (ONE_LINE + "\n//**VARY,280,OFFLINE", 2, "operator command"),
+    (ONE_LINE + "\n//*MIAN CLASS=A", 2, "none of the JES3 statements known here"),
+    (ONE_LINE + "\n/*MAIN CLASS=A", 2, "JES3 statements start with //*"),
     (ONE_LINE + "\n/*JOBPARM S=ANY", 2, "JES2 control statement"),
     (ONE_LINE + "\nCLASS=A", 2, "must start with //"),
     (ONE_LINE + "\n//*\tx", 2, "outside ASCII"),
@@ -709,6 +731,21 @@ def test_the_example_of_a_job_statement_is_one():
     assert example.render("DEMOJOBA", "J7KAAAAA")[0] == "//DEMOJOBA JOB (ACCOUNT),'J7KAAAAA',CLASS=A,MSGCLASS=X,"
     # Values are the site's, a comment behind the parameters too.
     JobStatement.parse("//@JOB@ JOB (1),'IT''S @ID@',MSGCLASS=X, first\n// CLASS=NONE second")
+
+
+def test_the_jes3_statements_for_a_whole_job_pass_unchanged(zos, user):
+    """The forms are those of the JCL Reference, "JES3 control statements". A value of the JOB statement may stand there again."""
+    behind = [
+        "//*NETACCT PNAME='A B',ACCT=1", "//*NETACCT ROOM=2",
+        "//*NET NETID=N1,RELEASE=(JOB35,JOB27Z,", "//*WRITJB,JOBABC)",
+        "//*******", "//* a comment",
+        "//*MAIN SYSTEM=SY1,LINES=(5,C),SETUP=(ASM.SYSLIB),", "//*FAILURE=RESTART,CLASS=B a comment",
+        "//*MAIN ORG=" + "A" * 60,  # to column 72
+        "//*FORMAT PR,DDNAME=JESMSGLG,DEST=ANYLOCAL,", "//*COPIES=2",
+        "//*OPERATOR THIS, IS A TEXT" + " TO COLUMN 80" * 4]
+    statement = JobStatement.parse("\n".join([ONE_LINE + ",SYSTEM=SY2", *behind]))
+    jcl = service(zos, user, job_statement=statement).jcl("assemble")
+    assert jcl[1 : len(behind) + 1] == behind and jcl[len(behind) + 1].startswith("//CLEAN ")
 
 
 JOB = "JOB04711"
@@ -727,6 +764,62 @@ def spooled(files, log=("IEF142I DEMOJOBA ASM - STEP WAS EXECUTED - COND CODE 00
 
 LISTED = (("SYSPRINT", listing("")), ("SYSTERM", [" ASMA044E Undefined symbol - SAVEARX"]))
 SOURCE_BACK = (("SYSPUNCH", ["L1       CSECT", "         END"]), ("SYSPRINT", ["1 a listing"]))
+
+
+class Machine:
+    """Runs the JCL of a job step by step as MVS does in what matters here: a new data set that exists already ends the job with
+    a JCL error, and a job that the system starts again begins with its first step. What a run left stays; that the output of
+    both runs stands on the spool is [guess]."""
+
+    def __init__(self, zos, work, job_id):
+        self.zos, self.work, self.job_id = zos, work, job_id
+        self.files, self.log = [], []
+
+    def run(self, jcl, stops_in=None):
+        text = re.sub(r",\n// +", ",", "\n".join(jcl))
+        for step in re.split(r"\n(?=//\w+ +EXEC )", text)[1:]:
+            name, dds = step.split()[0][2:], re.findall(r"^//(\w+) +DD +(\S+)", step, re.MULTILINE)
+            named = {dd: found[1] for dd, rest in dds if (found := re.search(r"DSN=([^,]+)", rest))}
+            if any("DISP=(NEW," in rest and named[dd] in self.zos.data for dd, rest in dds):
+                self.log += [f"IEF272I DEMOJOBA {name} - STEP WAS NOT EXECUTED", "IEF453I DEMOJOBA - JOB FAILED - JCL ERROR"]
+                return
+            written = {"ASM": {"SYSPRINT": listing(f"{self.work}.{self.job_id}.SRC"), "SYSTERM": [" ASMA044E Undefined symbol"]},
+                       "DASM": {"SYSPUNCH": ["L1       CSECT", "         END"], "SYSPRINT": ["1 a listing"]}}.get(
+                           name, {"SYSUT2": re.findall(r"^ROSETTA .*", step, re.MULTILINE)})
+            for dd, rest in dds:
+                lines = written.get(dd, [])[: 1 if name == stops_in else None]
+                if "DISP=(NEW," in rest:
+                    self.zos.data[named[dd]] = ("WORK01", lines)
+                elif "SYSOUT=*" in rest:
+                    self.files.append((dd, lines))
+            if name == stops_in:
+                return
+            for dd, rest in dds:
+                if "DISP=(MOD,DELETE)" in rest:
+                    self.zos.data.pop(named[dd], None)
+            self.log.append(f"IEF142I DEMOJOBA {name} - STEP WAS EXECUTED - COND CODE {'0008' if name == 'ASM' else '0000'}")
+
+
+@pytest.mark.parametrize("route, kind, stops_in", [
+    ("data_sets", "assemble", "ASM"), ("data_sets", "assemble", "FIN"), ("data_sets", "disassemble", "DASM"),
+    ("data_sets", "disassemble", "OK"), ("spool", "assemble", "ASM"), ("spool", "assemble", "FIN"),
+    ("spool", "disassemble", "DASM")])
+def test_a_job_that_the_system_starts_again_ends_in_the_report_of_a_whole_run(zos, user, route, kind, stops_in):
+    def run(zos, job_id, work):
+        machine = Machine(zos, work, job_id)
+        for stop in (stops_in, None):
+            machine.run(zos.jobs[-1], stop)
+        spooled(machine.files, log=machine.log, done=False)(zos, job_id, work)
+    zos.run = run
+    system = service(zos, user, results=route)
+    if kind == "assemble":
+        report = system.assemble(SOURCE, within_s=1)
+        assert (report.state, report.reason, report.return_code) == (State.READ, None, 8)
+        assert [(m.code, m.line) for m in report.messages] == [("ASMA044E", 2)]
+    else:
+        report = system.disassemble("A.LOAD", "M", within_s=1)
+        assert (report.state, report.reason, report.text) == (State.READ, None, ("L1       CSECT", "         END"))
+    assert len(zos.jobs) == 1
 
 
 def in_jes_mode(commands):

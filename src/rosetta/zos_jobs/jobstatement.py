@@ -1,8 +1,9 @@
 """The JOB statement of a system's jobs: the site's own text, with a place for the job's name and one for its id (ADR-0027).
 
-Account, class, message class, system, limits: the site writes them and the security product judges them. Checked here is
-only that the text is one whole JOB statement, so that nothing but it and comments comes before a template's
-steps. The rules are those of MVS JCL Reference, "Format of statements" and "Comment statement".
+Behind it may stand the JES3 control statements that say something of the job as a whole. Account, class, message class,
+system, limits: the site writes them and the security product judges them. Checked here is only the form, so that
+nothing comes before a template's steps that is a step, data, a second job or a command. The rules are those of MVS JCL
+Reference, "Format of statements", "Comment statement" and "JES3 control statements".
 """
 
 from __future__ import annotations
@@ -16,7 +17,18 @@ JCL_LAST_COLUMN = 71
 _LONGEST = "X2345678"
 _FIRST_RE = re.compile(rf"//{JOB_PLACE} +JOB +(?=\S)")
 _NEXT_RE = re.compile(r"// {1,13}(?=\S)")  # a continued field starts in column 4 to 16
+# Only the JOB statement names the class of the job's own log: no JES3 statement has a parameter for it.
 _MSGCLASS_RE = re.compile(r"(?:^|,)MSGCLASS=[^,\s]")
+
+_JES3_RE = re.compile(r"//\*([A-Z]+)(?: +|$)")
+_JES3_NEXT_RE = re.compile(r"//\*(?=[^\s*])")
+_COMMAND_RE = re.compile(r"//\*\*(?!\*|$)")
+# The statements that JES3 takes between the JOB statement and the first step, and their last column.
+_JES3_COLUMNS = {"MAIN": 72, "FORMAT": 72, "NET": 72, "NETACCT": 72, "OPERATOR": 80}
+_DATA = "it brings data of its own, and no step here reads any"
+_PROCESS = "it replaces the standard processing of the job, which then may not run or may leave no output"
+_JES3_REFUSED = {"DATASET": _DATA, "ENDDATASET": _DATA, "PROCESS": _PROCESS, "ENDPROCESS": _PROCESS,
+                 "ROUTE": "it needs a second JOB statement behind it"}
 
 
 class JobStatementError(ValueError):
@@ -41,15 +53,27 @@ def _operands(line: str, start: int, number: int) -> str:
 
 
 def _comment(line: str) -> bool:
-    return line.startswith("//*") and not line[3:4].isalpha()
+    return line.startswith("//*") and not line[3:4].isalpha() and not _COMMAND_RE.match(line)
+
+
+def _last_column(line: str) -> int:
+    statement = _JES3_RE.match(line)
+    if statement:
+        return _JES3_COLUMNS.get(statement[1], JCL_LAST_COLUMN)
+    return 72 if _JES3_NEXT_RE.match(line) else JCL_LAST_COLUMN
 
 
 def _refuse_other(line: str, number: int) -> None:
-    """Name a line that is no part of a JOB statement by what it is."""
-    if line.startswith("//*"):
-        text = "'//*' with a letter behind it can be a JES3 control statement; for a comment put a blank there"
+    """Name a line that cannot stand here by what it is, and say why."""
+    statement = _JES3_RE.match(line)
+    if _COMMAND_RE.match(line):
+        text = "'//**' starts an operator command, which JES3 takes only before a JOB statement"
+    elif statement and statement[1] in _JES3_REFUSED:
+        text = f"//*{statement[1]} does not belong here: {_JES3_REFUSED[statement[1]]}"
+    elif line.startswith("//*"):
+        text = "'//*' with a letter behind it is none of the JES3 statements known here; for a comment put a blank there"
     elif line.startswith("/*"):
-        text = "a JES2 control statement or a delimiter does not belong here"
+        text = "a JES2 control statement or a delimiter does not belong here; JES3 statements start with //*"
     elif not line.startswith("//"):
         text = "a line must start with //"
     elif re.match(r"//\S* +JOB(?: |$)", line):
@@ -57,8 +81,44 @@ def _refuse_other(line: str, number: int) -> None:
     elif line[2:3] == " " and line.strip() != "//":
         text = "the line before does not end with a comma, so this one continues nothing"
     else:
-        text = "only the JOB statement and comments belong here, no other statement"
+        text = "the steps come from the template, so no other JCL statement belongs here"
     raise JobStatementError(number, text)
+
+
+class _Jes3Statement:
+    """One JES3 statement, which `add` reads line by line while it is `open`."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._text = ""
+        self.open = False
+
+    def add(self, line: str, start: int, number: int) -> None:
+        part = line[start:] if self._name == "OPERATOR" else _operands(line, start, number)
+        if not part:
+            raise JobStatementError(number, f"//*{self._name} has no parameter")
+        commented = start + len(part) < len(line)
+        if commented and len(line) > JCL_LAST_COLUMN:
+            raise JobStatementError(number, f"a comment goes past column {JCL_LAST_COLUMN}")
+        self._text += part
+        self.open = part.endswith(",")
+        if not self.open:
+            return
+        if self._name == "NETACCT":
+            raise JobStatementError(number, "//*NETACCT cannot be continued; write a second //*NETACCT")
+        if commented:
+            raise JobStatementError(number, "a JES3 statement that goes on must end with its comma, without a comment")
+        inside = self._inside()
+        if (self._name == "NET" and inside not in (None, "RELEASE", "RL")) or (
+                self._name == "MAIN" and inside in ("FETCH", "SETUP")):
+            raise JobStatementError(number, f"the list of {inside} cannot go on in the next line")
+
+    def _inside(self) -> str | None:
+        """The parameter whose parenthesis is open at the end of the text so far."""
+        text = re.sub(r"'[^']*'", "", self._text)
+        if text.count("(") <= text.count(")"):
+            return None
+        return re.findall(r"([A-Z]+)=/?\(", text)[-1] if "=" in text else ""
 
 
 class JobStatement:
@@ -74,27 +134,41 @@ class JobStatement:
             if not line.isascii() or not line.isprintable():
                 raise JobStatementError(number, "a tab or a character outside ASCII")
             longest = line.replace(JOB_PLACE, _LONGEST).replace(ID_PLACE, _LONGEST)
-            if len(longest) > JCL_LAST_COLUMN:
-                raise JobStatementError(number, f"text past column {JCL_LAST_COLUMN}, with a name of 8 characters in each place")
+            if len(longest) > (column := _last_column(line)):
+                raise JobStatementError(number, f"text past column {column}, with a name of 8 characters in each place")
         first = _FIRST_RE.match(lines[0])
         if first is None:
             raise JobStatementError(1, f"the first line must start with '//{JOB_PLACE} JOB ' and have a parameter")
         field = _operands(lines[0], first.end(), 1)
+        last = 1  # the last line of the JOB statement
+        jes3: _Jes3Statement | None = None
         for number, line in enumerate(lines[1:], 2):
-            if _comment(line):
+            if jes3 is not None and jes3.open:
+                following = _JES3_NEXT_RE.match(line)
+                begun = _JES3_RE.match(line)
+                if following is None or (begun and begun[1] in _JES3_COLUMNS):
+                    raise JobStatementError(number, "the line before ends with a comma, so this one must continue it: '//*', then "
+                                                    "the next parameter in column 4")
+                jes3.add(line, following.end(), number)
+            elif _comment(line):
                 continue
-            if not field.endswith(","):
-                _refuse_other(line, number)
-            following = _NEXT_RE.match(line)
-            if following is None:
-                if line[:3] == "// " and line.strip() != "//":
-                    raise JobStatementError(number, "a continued line must go on in column 4 to 16")
-                raise JobStatementError(number, "the line before ends with a comma, so this one must continue it: '//', a blank, "
-                                                "then the next parameter in column 4 to 16")
-            field += _operands(line, following.end(), number)
-        last = max(number for number, line in enumerate(lines, 1) if not _comment(line))
+            elif field.endswith(","):
+                if line.startswith("//*"):
+                    raise JobStatementError(number, "JES3 ignores its statements between the lines of the JOB statement; put them "
+                                                    "behind it")
+                field += cls._continued(line, number)
+                last = number
+            else:
+                statement = _JES3_RE.match(line)
+                if statement is None or statement[1] not in _JES3_COLUMNS:
+                    _refuse_other(line, number)
+                else:
+                    jes3 = _Jes3Statement(statement[1])
+                    jes3.add(line, statement.end(), number)
         if field.endswith(","):
             raise JobStatementError(last, "it ends with a comma, and no line continues it")
+        if jes3 is not None and jes3.open:
+            raise JobStatementError(len(lines), "it ends with a comma, and no line continues it")
         for place, inside in ((JOB_PLACE, lines[0][: first.end()]), (ID_PLACE, field)):
             places = [number for number, line in enumerate(lines, 1) for _ in range(line.count(place))]
             if len(places) > 1:
@@ -104,6 +178,16 @@ class JobStatement:
         if not _MSGCLASS_RE.search(re.sub(r"\([^()]*\)|'[^']*'", "", field)):
             raise JobStatementError(last, "MSGCLASS is missing; without it the system chooses the output class")
         return cls(lines)
+
+    @staticmethod
+    def _continued(line: str, number: int) -> str:
+        following = _NEXT_RE.match(line)
+        if following is not None:
+            return _operands(line, following.end(), number)
+        if line[:3] == "// " and line.strip() != "//":
+            raise JobStatementError(number, "a continued line must go on in column 4 to 16")
+        raise JobStatementError(number, "the line before ends with a comma, so this one must continue it: '//', a blank, "
+                                        "then the next parameter in column 4 to 16")
 
     def render(self, job_name: str, job_id: str) -> list[str]:
         if not re.fullmatch(MVS_MEMBER, job_name) or not re.fullmatch(r"[A-Z0-9]{8}", job_id):

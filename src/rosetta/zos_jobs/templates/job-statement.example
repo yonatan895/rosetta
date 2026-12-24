@@ -6,9 +6,21 @@
 //*           results are read from the spool, it holds them too: then
 //*           no held class under JES3, where FTP cannot select held
 //*           output (JCL Reference, DD statement, HOLD, note 3).
+//*           Only the JOB statement can name it.
 //* MSGLEVEL  (1,1), or the job log lacks the steps' return codes.
 //* LINES     in thousands; a job that writes more is cancelled. A long
 //*           listing has about 20 thousand lines. The service reads at
 //*           most 8 MB, about 60 thousand lines, so 50 leaves room for
 //*           the listing and still ends a job that runs away.
 //* SYSTEM    the test system by name, or another one can run the job.
+//*
+//* Under JES3 its statements MAIN, FORMAT, NET, NETACCT and OPERATOR
+//* may follow here. The other way to name the system is one of them:
+//*   //*MAIN SYSTEM=TESTSYS
+//* A value in both places (z/OS 2.2 JCL Reference): for SYSTEM and
+//* LINES the JOB statement wins (pages 676 and 428), for CLASS
+//* //*MAIN does (page 668).
+//* After a system failure JES3 starts a job again, cancels it or holds
+//* it, as FAILURE= of //*MAIN or else the job class says (page 670).
+//* These jobs may start again: each first deletes what an earlier run
+//* of it left.

@@ -325,7 +325,7 @@ class JobSession:
             raise NotOurs
         files: dict[str, int] = {}
         for found in filter(None, map(_parse_spool_table_line, lines)):
-            files.setdefault(found[1], found[0])
+            files[found[1]] = found[0]  # of two with one name, the later: a job that was started again has written both
         return SpoolJob(number, rows[0]["status"], rows[0]["completion"], files)
 
     def each_spool_line(self, job: SpoolJob, ddname: str, on_line: Callable[[str], bool], max_bytes: int) -> End:

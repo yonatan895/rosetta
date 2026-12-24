@@ -12,6 +12,6 @@
     "gap": {"cases": 450, "bytes": 393012},
     "shared": {"cases": 0, "bytes": 39420},
     "specs": {"cases": 245, "bytes": 334361},
-    "tools": {"cases": 2951, "bytes": 1424118}
+    "tools": {"cases": 2981, "bytes": 1430032}
   }
 }

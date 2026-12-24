@@ -1,3 +1,7 @@
+//CLEAN    EXEC PGM=IEFBR14,TIME=(0,5)
+//OLD1     DD DSN=@WORK@.@ID@.DONE,
+//             DISP=(MOD,DELETE),UNIT=3390,VOL=SER=@VOL@,
+//             SPACE=(TRK,1)
 //ASM      EXEC PGM=ASMA90,REGION=64M,TIME=(0,30),
 //             PARM=('LIST(133),TERM,NOOBJECT,NODECK',
 //             'XREF(SHORT),FLAG(RECORD)')

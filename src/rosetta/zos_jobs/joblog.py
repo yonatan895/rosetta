@@ -38,6 +38,7 @@ class JobLog:
 
 
 def read_log(lines: Iterable[str], job_name: str) -> JobLog:
+    """Of a step with several messages the last one counts: a job that was started again has them of each run."""
     steps: dict[str, Step] = {}
     jcl_error = False
     for line in lines:
@@ -46,7 +47,7 @@ def read_log(lines: Iterable[str], job_name: str) -> JobLog:
             found = form.search(line)
             if found is None or found["job"] != job_name:
                 continue
-            step = steps.setdefault(found["step"], Step(found["step"]))
+            step = Step(found["step"])
             if form is _CODE_RE:
                 step = replace(step, code=int(found["code"]))
             elif form is not _NOT_RUN_RE and (found["system"] or found["user"]):

@@ -4,7 +4,7 @@
   on a z/OS system. This record and every text a person reads await his acceptance. What exists is
   `src/rosetta/zos_jobs/` and its tests: no service, chart, tool, setting or image entry point uses it.
   Amended the same day, also proposed: the JOB statement is the site's text, results can be read from the spool, a
-  disassembled source needs a proof that it is whole (decisions 6 to 9).
+  disassembled source needs a proof that it is whole (decisions 6 to 10).
 - **Context:** An answer with a script says that nothing was assembled. The real messages of a site's own macros exist
   only on z/OS, and a load module can be read only after a disassembly there. Both need a job, and
   [ADR-0003](0003-zowe-mcp-read.md) forbids submitting one.
@@ -54,10 +54,11 @@
 5. **Several systems: open.** Each system has its own parameter object and they can share a user; how many users, services and
    prefixes a site with several test systems gets is not decided here.
 6. **The JOB statement is the site's own text,** one for each system, with a place for the job's name (`@JOB@`) and one for the id
-   (`@ID@`). Checked is only that it is exactly one JOB statement and comments, that both places are there once, that it names a
-   `MSGCLASS`, and that columns and continuation are right; an error names the line. Values are not judged. No JES control statement
-   is let in, because none is needed: `CLASS`, `LINES` and `SYSTEM` are parameters of the JOB statement itself. The model
-   neither sees nor sets any of it. `templates/job-statement.example` says what is recommended and why.
+   (`@ID@`). Behind it may stand the JES3 statements that say something of the job as a whole: `MAIN`, `FORMAT`, `NET`, `NETACCT`
+   and `OPERATOR`. Checked is only the form: one JOB statement, both places once and in it, a `MSGCLASS`, which no JES3 statement
+   can name, columns and continuation; an error names the line. Values are not judged, also not one that stands in both places.
+   Refused are steps and other JCL, JES2 statements, operator commands, and the JES3 statements that bring data (`DATASET`),
+   replace the job's processing (`PROCESS`) or need a second job (`ROUTE`). The model neither sees nor sets any of it. `templates/job-statement.example` says what is recommended and why.
 7. **Results come from data sets, or, chosen for a system, from the spool.** On the spool:
    - Every `SYSOUT` is `*`, so `MSGCLASS` of the JOB statement is the one place for the output class.
    - The job is asked for by the number of the submit's reply only. That number is kept as the last qualifier of a small data set, so
@@ -70,7 +71,9 @@
      for one that has not, the same command is a cancel. A refused delete is said once and stops nothing.
 8. **A disassembled source counts as whole only after return code 0 of the disassembler:** in data sets a step that runs only then
    leaves a mark, on the spool the log says it. Without it the report says that the source may be incomplete.
-9. **Two calls for the operator:** the finished JCL without sending anything, and a self-test that sends a job which copies one line and
+9. **A job that the system starts again after a failure ends as one that ran once.** Its data sets exist by then, so its first step
+   deletes them. Of two outputs with one name on the spool, and of two messages about one step, the later one counts.
+10. **Two calls for the operator:** the finished JCL without sending anything, and a self-test that sends a job which copies one line and
    reports logon, submit, job seen, output seen, output read and delete one by one.
 
 ## What rests on the site's profile alone
