@@ -742,6 +742,8 @@ elif 'get' in a and 'pods' in a and 'app=rag-agent' in a:
             s['pod_appears'] -= 1
         save()
     print(''.join(f'pod/rag-agent-{i}\n' for i in range(dep['pods'])), end='')
+    if s.get('evicted') and '--field-selector' not in line:
+        print('pod/rag-agent-evicted')
 elif 'wait' in a and '--for=delete' in a and 'pod' in a:
     if env('STOP_STUCK') != 'true' and dep['replicas'] == 0:
         dep['pods'] = 0
@@ -756,6 +758,10 @@ elif 'wait' in a and '--for=delete' in a and 'pod' in a:
         elif env('AFTER_STOP') == 'site-eval':  # a deploy turns the site evaluation on during the drain
             s['site_eval'] = {'cronjob': True}
         save()
+    if s.get('evicted') and '--field-selector' not in line:
+        # Nothing deletes an evicted pod, so this wait lasts to its end with the agent down.
+        Path('waited-for-evicted').touch()
+        sys.exit(1)
     sys.exit(0 if dep['pods'] == 0 else 1)
 elif 'rollout' in a and 'status' in a:
     dep['pods'] = dep['replicas']
@@ -779,6 +785,9 @@ elif a[:3] == ['-n', 'test-ns', 'get'] and 'deployments,statefulsets,replicasets
                       'spec': {'containers': [{'name': 'agent', 'image': image}]},
                       'status': {'phase': 'Running', 'containerStatuses': [
                           {'name': 'agent', 'imageID': repo + '@' + s['running_digest']}]}})
+    if s.get('evicted'):
+        items.append({**items[-1], 'metadata': {**items[-1]['metadata'], 'name': 'rag-agent-evicted'},
+                      'status': {'phase': 'Failed', 'reason': 'Evicted'}})
     print(json.dumps({'items': items}))
 elif a[:3] == ['-n', 'test-ns', 'get'] and 'job' in a and any('.metadata.uid' in x and 'conditions' in x for x in a):
     # One read: uid, deletion mark and conditions of the Job of that name.
@@ -1360,6 +1369,16 @@ def test_agent_pods_that_do_not_stop_refuse_the_job_and_restore(site):
     assert "create -f" not in _operations(tree)
     dep = _state(tree)["deployment"]
     assert (dep["replicas"], dep["annotations"]) == (2, {})
+
+
+def test_an_evicted_agent_pod_does_not_stop_a_disposal(site):
+    """No container of it runs and nothing removes it: it is neither a wrong image nor a reader."""
+    tree, _, _ = site
+    _set_state(tree, {**_state(tree), "evicted": True})
+    result = _dispose(tree)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _state(tree)["agent_at_start"] == [0, 0]
+    assert not (tree / "waited-for-evicted").exists()
 
 
 def test_a_failed_restore_exits_non_zero_with_the_exact_command_and_keeps_the_record(site):

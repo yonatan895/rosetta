@@ -887,6 +887,16 @@ def test_an_agent_rollout_that_is_not_complete_is_not_proved(site: Site, state, 
     assert site.run().returncode == 0
 
 
+def test_an_evicted_agent_pod_beside_a_complete_rollout_is_not_counted(site: Site) -> None:
+    items = site.deploy(("qdrant", "agent"))
+    evicted = site.pod("agent", 1)
+    evicted["status"] = {"phase": "Failed", "reason": "Evicted"}
+    site.listing([*items, evicted])
+    result = site.run()
+    assert result.returncode == 0, result.stderr
+    assert not any(" exec agent-1 " in call for call in site.calls())
+
+
 def test_an_agent_scaled_to_zero_is_not_proved(site: Site) -> None:
     """A complete rollout of no pod (an ingest holds the agent at 0): the API omits the zero counts.
     Deploy's check refuses it first; the rollout rule alone names no pod either."""

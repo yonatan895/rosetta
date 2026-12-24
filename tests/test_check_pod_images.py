@@ -75,8 +75,19 @@ def _terminating_old_replica(document):
     document["items"].append(old)
 
 
-@pytest.mark.parametrize("ignored", [_retained_running_diagnostic, _terminating_old_replica],
-                         ids=["retained-diagnostic-job", "terminating-old-replica"])
+def _ended_replica(phase):
+    """A pod of the current revision that is over: the API keeps it, and no container of it runs."""
+    def add(document):
+        ended = copy.deepcopy(document["items"][-1])
+        ended["metadata"]["name"] = "ended-replica"
+        ended["status"] = {"phase": phase}
+        document["items"].append(ended)
+    return add
+
+
+@pytest.mark.parametrize("ignored", [_retained_running_diagnostic, _terminating_old_replica,
+                                     _ended_replica("Failed"), _ended_replica("Succeeded")],
+                         ids=["retained-diagnostic-job", "terminating-old-replica", "evicted", "completed"])
 def test_pods_outside_the_current_rollout_do_not_invalidate_it(ignored):
     document = rollout()
     ignored(document)
@@ -117,6 +128,17 @@ def test_required_replica_without_status_fails_despite_healthy_replica():
     document = rollout("Deployment", replicas=2, name="rag-agent", container="agent")
     document["items"][-1]["status"]["containerStatuses"] = []
     assert "rag-agent-1 container agent runs an unknown digest" in " ".join(check(document, "agent"))
+
+
+def test_a_pending_replica_with_a_wrong_image_fails_beside_an_evicted_one():
+    document = rollout("Deployment", name="rag-agent", container="agent")
+    _ended_replica("Failed")(document)
+    pending = document["items"][2]
+    pending["status"] = {"phase": "Pending"}
+    pending["spec"]["containers"][0]["image"] = "reg.internal/wrong:tag"
+    problems = " ".join(check(document, "agent"))
+    assert "pod rag-agent-0 is not Running" in problems and "unexpected repository" in problems
+    assert "ended-replica" not in problems
 
 
 def test_missing_replica_cannot_be_supplied_by_unrelated_pod():

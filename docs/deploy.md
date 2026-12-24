@@ -2018,7 +2018,7 @@ cannot schedule on one node — proven).
     `mainframe-rag/disposal-agent-image` on `deployment/rag-agent` and
     scales it to 0, waits up to 600 s (longer where the pods' [own time to end](#agent-shutdown)
     needs it) until no `app=rag-agent` pod is left
-    (terminating ones included), renders the Job again with
+    (terminating ones included, evicted ones not: no container of them runs), renders the Job again with
     `--readers-stopped <UTC time of that observation>`, checks the agent is
     still held at 0 on the proven image, and creates the Job suspended
     (`spec.suspend: true`, so it has no pod). It then checks the Deployment
@@ -2926,8 +2926,8 @@ Implemented, as one chain bound to the signed MANIFEST:
    using controller UIDs, selectors, the current Deployment ReplicaSet revision
    or StatefulSet update revision. It requires every desired replica's regular
    and applicable init-container repository and `imageID`, including completed
-   init containers; unrelated Jobs and terminating old Pods cannot supply or
-   invalidate this evidence. The deployer needs namespace-scoped list access to
+   init containers; unrelated Jobs, terminating old Pods and Pods that have ended (evicted,
+   completed) cannot supply or invalidate this evidence. The deployer needs namespace-scoped list access to
    Deployments, StatefulSets, ReplicaSets and Pods. Missing workload/controller/status, a wrong
    repository, digest or replica count fails the deploy
    before the legacy-resource cleanup. Residual: between the read-back and the

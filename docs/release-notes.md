@@ -4101,5 +4101,7 @@ Nothing is removed from the extension surface.
 - **The context window is checked without a models file too.** `airgap:validate` and `airgap:deploy` ask the model server for
   its window and stop before any change when `LLM_MAX_MODEL_LEN` (unset: 262144) is larger. A server that does not state its
   window gives the line `Served window: NOT verified` and stops nothing ([served window](deploy.md#served-window)).
+- **An evicted pod no longer stops a deploy, prove or a disposal.** A pod that has ended stays in the list, but runs nothing. Only
+  pods that run or are to run are now compared with the release's images. A pod that waits with a wrong image is still refused.
 
 Nothing is removed from the extension surface.

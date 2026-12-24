@@ -43,6 +43,8 @@ GENERATIONS_USAGE="usage: generations.sh list [--keep N] [--format text|json] | 
 GENERATIONS_TIMEOUT=${GENERATIONS_TIMEOUT:-3600}  # generations.wait_s of limits.yaml
 AGENT_DEPLOYMENT=rag-agent
 AGENT_SELECTOR=app=rag-agent
+# Not a pod that has ended (evicted): it reads nothing, and it stays listed after the scale to 0.
+AGENT_NOT_ENDED=status.phase!=Succeeded,status.phase!=Failed
 PRIOR_KEY=mainframe-rag/disposal-prior-replicas
 IMAGE_KEY=mainframe-rag/disposal-agent-image
 AGENT_STOP_TIMEOUT=600
@@ -235,7 +237,7 @@ replicas_ok() {
 }
 
 agent_pods() {
-    $KC -n "$NAMESPACE" get pods -l "$AGENT_SELECTOR" -o name --request-timeout=30s
+    $KC -n "$NAMESPACE" get pods -l "$AGENT_SELECTOR" --field-selector="$AGENT_NOT_ENDED" -o name --request-timeout=30s
 }
 
 restore_command() {
@@ -616,7 +618,7 @@ if [ "$DISPOSE_EXECUTE" = true ]; then
             *) [ "$((_grace + 60))" -le "$AGENT_STOP_TIMEOUT" ] || AGENT_STOP_TIMEOUT=$((_grace + 60)) ;;
         esac
         unset _grace
-        $KC -n "$NAMESPACE" wait --for=delete pod -l "$AGENT_SELECTOR" --timeout="${AGENT_STOP_TIMEOUT}s" >/dev/null 2>&1 || true
+        $KC -n "$NAMESPACE" wait --for=delete pod -l "$AGENT_SELECTOR" --field-selector="$AGENT_NOT_ENDED" --timeout="${AGENT_STOP_TIMEOUT}s" >/dev/null 2>&1 || true
         _pods=$(agent_pods) || die "cannot list the agent pods"
     fi
     [ -z "$_pods" ] || die "agent pods are still present ${AGENT_STOP_TIMEOUT}s after the scale to 0; nothing deleted"
