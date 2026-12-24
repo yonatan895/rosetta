@@ -195,6 +195,10 @@ def _settings_group(label: str, answers: list[dict[str, Any]],
             # their shape.
             **{key: _outcome([bool(t.get(key)) for t in tele])
                for key in ("word_search_only", "rerank_failed") if any(t.get(key) for t in tele)},
+            # Of the answers whose question named an identifier that was looked up.
+            **({"not_filed": _outcome([_above_zero(t, "not_filed") for t in tele]),
+                "not_filed_lookup_failed": _outcome([_above_zero(t, "not_filed_failed") for t in tele])}
+               if any("not_filed" in t for t in tele) else {}),
         },
         "numeric": {key: _quantiles([v for t in tele if (v := _number(t.get(key))) is not None],
                                     GROUP_LOW_N) for key in _GROUP_NUMERIC_KEYS},

@@ -30,6 +30,7 @@ from rosetta.agent import (
     answer_whole,
     chat_topic,
     identifier_lookups,
+    not_filed,
     script_findings,
     turn_record,
 )
@@ -62,6 +63,7 @@ from rosetta.agent.chat_turn import is_unsearchable_query, prepare_chat_turn
 from rosetta.agent.code_follow_up import SAME_CODE_LINE, is_code_follow_up, repeats_previous_code
 from rosetta.agent.core_ports import (
     AnswerModel,
+    FiledReader,
     IdentifierLookup,
     ModelDone,
     ModelToken,
@@ -155,6 +157,10 @@ class AnswerCoreInput:
     tool_ledger: ToolLedger | None = None
     # The turn's identifier lookups (IDENTIFIER_LOOKUPS_ENABLED); None when none ran.
     identifier_lookups: identifier_lookups.LookupOutcome | None = None
+    # Which identifiers of the question no indexed text holds (ANSWER_NOT_FILED_ENABLED), and the
+    # text the model reads first about them; None and empty when nothing is proved absent.
+    not_filed: not_filed.NotFiled | None = None
+    refusal: str = ""
     # The turn's read-whole stage (READ_WHOLE_ENABLED); None when it did not run.
     read_whole: answer_whole.WholeOutcome | None = None
     # The summary of the chat's earlier part (agent/chat_compact.py).
@@ -186,6 +192,8 @@ class AnswerCoreDeps:
     neighbours: StoredChunkReader | None = None
     # Exact identifier lookups of a long message (IDENTIFIER_LOOKUPS_ENABLED); None: none run.
     lookup: IdentifierLookup | None = None
+    # Whether the index holds an identifier (ANSWER_NOT_FILED_ENABLED); None: nothing is claimed.
+    filed: FiledReader | None = None
 
 
 def _query_complexity(deps: AnswerCoreDeps, search_text: str) -> str:
@@ -412,8 +420,8 @@ async def retrieve_for_answer(
     deadline_left: Callable[[], float | None] | None = None,
 ) -> RetrievalResult:
     """The hits one answer turn is packed from: retrieval, candidate selection or research,
-    identifier lookups, neighbour expansion, the near passages, the document front, then read
-    whole, each behind its flag. No failure of selection or of a stage after it fails the turn (a research follow-up search
+    identifier lookups, the not-filed lookup, neighbour expansion, the near passages, the document
+    front, then read whole, each behind its flag. No failure of selection or of a stage after it fails the turn (a research follow-up search
     failure does); `parent_span` gets fixed labels and counts, never text. `on_step` (a chat
     stream) is handed to research mode's stage; `deadline_left` (the request's remaining
     seconds) bounds read whole."""
@@ -433,6 +441,8 @@ async def retrieve_for_answer(
                 source.query, found, lookup=deps.lookup, product=source.product,
                 version=source.version, settings=deps.settings, parent_span=parent_span,
             )
+    if deps.settings.answer_not_filed_enabled and deps.filed is not None:
+        found = await _look_up_filed(plan, source, deps.filed, deps.settings, found, parent_span)
     ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
     if deps.settings.answer_expand_enabled:
         with start_as_current_span(
@@ -486,6 +496,29 @@ async def retrieve_for_answer(
             parent_span.set_attributes(whole.span_attributes())
         found = replace(found, hits=hits, read_whole=whole)
     return found
+
+
+async def _look_up_filed(
+    plan: SearchPlan, source: AnswerCoreInput, read: FiledReader, settings: Settings,
+    found: RetrievalResult, parent_span: trace.Span | None,
+) -> RetrievalResult:
+    """`found` with which identifiers of the question the index does not hold. Only the user's own
+    words name one: an image's reading may be wrong. A turn with an image or telemetry asks about
+    more than the identifier."""
+    images = source.images
+    with turn_record.tool_call("not_filed") as call:
+        outcome = await not_filed.look_up(
+            source.query if images is None else images.typed, plan.anchor, read=read, settings=settings)
+        if outcome is None:
+            call.set(outcome="empty", items=0)
+            return found
+        call.set(outcome="error" if outcome.failed else "ok", items=len(outcome.names))
+    if images is not None or source.splunk_context:
+        outcome = replace(outcome, alone=False)
+    counts = outcome.counts()
+    if parent_span is not None:
+        parent_span.set_attributes({f"rag.{name}": count for name, count in counts.items()})
+    return replace(found, not_filed=outcome, timings={**found.timings, **counts})
 
 
 async def _widen(
@@ -769,6 +802,8 @@ async def _prepare_prompt(
             mode_kw = {**mode_kw, "site_note": input_data.tool_ledger.site.statement()}
     elif input_data.zos is not None:
         mode_kw = {**mode_kw, "zos": input_data.zos}
+    if input_data.refusal:
+        mode_kw = {**mode_kw, "refusal": input_data.refusal}
     max_context = (
         settings.prompt_max_context_chars_complex
         if complexity == "complex"
@@ -976,13 +1011,34 @@ def _lookup_line(
     ])
 
 
+def _not_filed_line(input_data: AnswerCoreInput) -> str | None:
+    return None if input_data.not_filed is None else input_data.not_filed.line()
+
+
+def _refused(
+    input_data: AnswerCoreInput, hits: list[SearchHit]
+) -> tuple[AnswerCoreInput, list[SearchHit]]:
+    """The turn's prompt input and excerpts once the text on absent identifiers is in it. A question
+    wholly about them is given titles for its excerpts, unless a live source was read for it."""
+    outcome = input_data.not_filed
+    if outcome is None or not outcome.names:
+        return input_data, hits
+    ledger = input_data.tool_ledger
+    live = input_data.zos is not None or (ledger is not None and bool(ledger.observations))
+    alone = outcome.alone and not live
+    titles = not_filed.titles_of(hits) if alone else []
+    return replace(input_data, refusal=outcome.refusal(titles, alone=alone)), [] if alone else hits
+
+
 def _search_lines(
     input_data: AnswerCoreInput, hits: list[SearchHit], entries: Sequence[EvidenceEntry]
 ) -> str | None:
-    """The agent-written lines on the turn's searches of the manuals: the line on a search by words
-    alone, the identifier-lookup line, then the read-whole line."""
+    """The agent-written lines on the turn's searches of the manuals: the line on identifiers that no
+    page documents, the line on a search by words alone, the identifier-lookup line, then the
+    read-whole line."""
     limited = WORD_SEARCH_ONLY_LINE if (input_data.timings or {}).get(WORD_SEARCH_ONLY) else None
     whole = input_data.read_whole
+    limited = _join_notice(_not_filed_line(input_data), limited)
     return _join_notice(_join_notice(limited, _lookup_line(input_data, hits, entries)),
                         None if whole is None else whole.line(entries))
 
@@ -1078,7 +1134,7 @@ async def _retrieve_inputs(
         raise RetrievalError(exc) from exc
     return replace(
         source, search_query=plan.search_text, identifier_lookups=found.identifier_lookups,
-        read_whole=found.read_whole, timings=found.timings,
+        not_filed=found.not_filed, read_whole=found.read_whole, timings=found.timings,
     ), found
 
 
@@ -1211,10 +1267,11 @@ SUMMARY_CUT_LINE: Final = (
 _CUT_OFF_IN_HISTORY: Final = re.compile(
     rf"(?:\r?\n){{0,2}}^[ \t]*(?:{re.escape(CUT_OFF_LINE)}|{re.escape(SUMMARY_CUT_LINE)})[ \t]*(?=\r?$)",
     re.MULTILINE)
-# The lines on a search by words alone and on code that did not change, with the line ends after
-# them: they stand before the answer.
+# The lines on a search by words alone, on code that did not change and on identifiers that are not
+# in the manuals, with the line ends after them: they stand before the answer.
 _BEFORE_ANSWER_IN_HISTORY: Final = re.compile(
-    rf"^[ \t]*(?:{re.escape(WORD_SEARCH_ONLY_LINE)}|{re.escape(SAME_CODE_LINE)})[ \t]*(?:(?:\r?\n){{1,2}}|\Z)",
+    rf"^[ \t]*(?:{re.escape(WORD_SEARCH_ONLY_LINE)}|{re.escape(SAME_CODE_LINE)}|{not_filed.LINE_PATTERN})"
+    r"[ \t]*(?:(?:\r?\n){1,2}|\Z)",
     re.MULTILINE)
 
 
@@ -1230,8 +1287,8 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
     """The messages a chat request sends, as every prompt is built from them. An assistant
     message loses each line that is exactly the agent's cut-off line (CUT_OFF_LINE) or its line on
     a shortened summary (SUMMARY_CUT_LINE), with the line ends before it, and its line on a search by
-    words alone (WORD_SEARCH_ONLY_LINE) or on code that did not change (SAME_CODE_LINE), which say
-    nothing of a later turn, and states the ledger's plan_length stop line as the malformed_reply
+    words alone (WORD_SEARCH_ONLY_LINE), on code that did not change (SAME_CODE_LINE) or on
+    identifiers that are not in the manuals (`not_filed.LINE_PATTERN`), which say nothing of a later turn, and states the ledger's plan_length stop line as the malformed_reply
     one, so neither text of length recovery reaches a prompt: a prompt holds what it held before
     them. Its excerpt numbers go back to the form the model wrote, without the words and the list
     that code added (`as_written`): the next model may have the option off. An assistant
@@ -1253,7 +1310,8 @@ def client_history(messages: list[ChatMessage]) -> list[ChatMessage]:
                 content = _CUT_OFF_IN_HISTORY.sub("", content)
                 if not content.strip():
                     continue
-            if WORD_SEARCH_ONLY_LINE in content or SAME_CODE_LINE in content:
+            if any(line in content for line in (
+                    WORD_SEARCH_ONLY_LINE, SAME_CODE_LINE, not_filed.LINE_START)):
                 content = _BEFORE_ANSWER_IN_HISTORY.sub("", content)
                 if not content.strip():
                     continue
@@ -1427,7 +1485,8 @@ async def execute_answer_core_stream(
             on_answer()
         yield {"type": "final", "output": _with_notice(
             _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
-            _join_notice(input_data.answer_notice, _lookup_line(input_data, hits, ())), None,
+            _join_notice(input_data.answer_notice, _join_notice(
+                _not_filed_line(input_data), _lookup_line(input_data, hits, ()))), None,
         )}
         return
 
@@ -1436,19 +1495,22 @@ async def execute_answer_core_stream(
     temperature = (
         input_data.temperature if input_data.temperature is not None else settings.llm_temperature
     )
+    input_data, prompted = _refused(input_data, hits)
     rebuilt = partial(
-        _build_prepared_prompt, deps=deps, hits=hits, complexity=complexity, effort=effort,
+        _build_prepared_prompt, deps=deps, hits=prompted, complexity=complexity, effort=effort,
         root_ctx=root_ctx, temperature=temperature, coding=coding, spl=spl)
     prepared = await rebuilt(input_data)
     if not observed:
-        _require_supplied_evidence(prepared, len(hits))
+        if prompted:  # else titles stand for the excerpts
+            _require_supplied_evidence(prepared, len(hits))
     elif not _prompted_text(input_data, prepared):
         # The window left the model none of the text the reads brought: no answer is asked for.
         if on_answer is not None:
             on_answer()
         yield {"type": "final", "output": _with_notice(
             _with_ledger(_empty_output(search_text, kind, timings, complexity), input_data, settings),
-            _join_notice(input_data.answer_notice, _lookup_line(input_data, [], ())), None,
+            _join_notice(input_data.answer_notice, _join_notice(
+                _not_filed_line(input_data), _lookup_line(input_data, [], ()))), None,
         )}
         return
 

@@ -2,7 +2,7 @@
 """Typed operations supplied to the answer use case, without storage/admin handles."""
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import UUID
@@ -10,6 +10,7 @@ from uuid import UUID
 from rosetta.agent.answer import PreparedPrompt
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ChatResult, Tokenizer, TokenUsage
+from rosetta.retrieve.filed import NamedIdentifier, Verdict
 from rosetta.retrieve.filters import QueryIdentifiers
 from rosetta.retrieve.query import SearchHit
 
@@ -18,6 +19,7 @@ if TYPE_CHECKING:
 
     from rosetta.agent.answer_whole import WholeOutcome
     from rosetta.agent.identifier_lookups import LookupOutcome
+    from rosetta.agent.not_filed import NotFiled
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,9 @@ class RetrievalResult:
     research_searches: int | None = None
     # The identifier lookups of a long message (IDENTIFIER_LOOKUPS_ENABLED); None when none ran.
     identifier_lookups: LookupOutcome | None = None
+    # Which identifiers of the question no indexed text holds (ANSWER_NOT_FILED_ENABLED); None when
+    # it is off or the question names none.
+    not_filed: NotFiled | None = None
     # The read-whole stage (READ_WHOLE_ENABLED); None when it did not run or had no hits.
     read_whole: WholeOutcome | None = None
     # Candidates offered to the selection call (pinned hits are not offered); None when no
@@ -72,6 +77,15 @@ class IdentifierLookup(Protocol):
     ) -> list[SearchHit]:
         """One exact lookup (`retrieve.query.identifier_lookup`): ranked hits that each carry
         the identifier, [] when the collection holds none in the scope. No model call."""
+        ...
+
+
+class FiledReader(Protocol):
+    async def __call__(
+        self, names: Sequence[NamedIdentifier], *, settings: Settings,
+    ) -> list[Verdict]:
+        """Whether the served index holds each identifier (`retrieve.filed.read_filed`), one verdict
+        for each in order. A failure is raised. No model call."""
         ...
 
 

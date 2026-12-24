@@ -170,6 +170,7 @@ from rosetta.agent.metrics import (
     set_settings_digests,
     setup_metrics,
 )
+from rosetta.agent.not_filed import NOT_FILED_COUNTS
 from rosetta.agent.prompt_frames import observation_markers
 from rosetta.agent.read_list import ReadList
 from rosetta.agent.reading_age import Readings, chat_readings
@@ -1171,6 +1172,7 @@ def _output_log_fields(
     if output.length_retry:
         fields["length_retry"] = True
     fields |= _limited_fields(timings)
+    fields |= {key: timings[key] for key in NOT_FILED_COUNTS if key in timings}
     if output.parsed.cites_repaired:
         fields["cites_repaired"] = output.parsed.cites_repaired
     if output.excerpt_numbers_unsupplied:
@@ -1610,7 +1612,7 @@ def _keep_stage_counts(owner: _RequestSpan, found: RetrievalResult) -> None:
         "read_whole_documents": None if found.read_whole is None else len(found.read_whole.units),
         **{key: found.timings.get(key)
            for key in ("rerank_passes", "rerank_scored", "rerank_identifier_passes", "identifier_filled",
-                       "select_identifier_calls")},
+                       "select_identifier_calls", *NOT_FILED_COUNTS)},
     }
 
 
@@ -3711,6 +3713,7 @@ async def _answer_response(
         query_kind=kind,
         timings=timings,
         identifier_lookups=found.identifier_lookups,
+        not_filed=found.not_filed,
         read_whole=found.read_whole,
     )
 
@@ -4115,6 +4118,7 @@ async def _prepare_chat_remote(
     core_input.timings = found.timings
     core_input.search_query = plan.search_text
     core_input.identifier_lookups = found.identifier_lookups
+    core_input.not_filed = found.not_filed
     core_input.read_whole = found.read_whole
     _keep_stage_counts(owner, found)
     owner.research_searches = found.research_searches

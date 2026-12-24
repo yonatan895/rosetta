@@ -217,7 +217,8 @@ def test_figures_split_by_the_configuration_that_answered(tmp_path, monkeypatch)
         ("000000000003", answer(a, elapsed_ms=200, completion_tokens=20,
                                 verification_state="generation_incomplete", finish_reason="length",
                                 cites_rejected_unmapped=2), None, []),
-        ("000000000004", answer(b, elapsed_ms=900, rerank_ms=40, model_id="large"), "bad", ["too_slow"]),
+        ("000000000004", answer(b, elapsed_ms=900, rerank_ms=40, model_id="large",
+                                not_filed=2, not_filed_failed=0), "bad", ["too_slow"]),
         ("000000000005", answer(b, elapsed_ms=700, rerank_ms=60, word_search_only=True, rerank_failed=True), None, []),
         ("000000000006", _tele(verification_state="accepted"), "good", []),
     ]
@@ -243,6 +244,9 @@ def test_figures_split_by_the_configuration_that_answered(tmp_path, monkeypatch)
     # A failed reranker spent time and gave no order: never counted as reranked.
     assert second["outcomes"]["reranked"] == second["outcomes"]["rerank_failed"] == {"count": 1, "n": 2, "share": 0.5}
     assert second["outcomes"]["word_search_only"] == {"count": 1, "n": 2, "share": 0.5}
+    # Of the answers whose question named an identifier that was looked up.
+    assert second["outcomes"]["not_filed"] == {"count": 1, "n": 1, "share": 1.0}
+    assert second["outcomes"]["not_filed_lookup_failed"] == {"count": 0, "n": 1, "share": 0.0}
     assert second["numeric"]["rerank_ms"] == {"n": 2, "median": 50.0, "p95": 60, "low_n": True}
     # An answer recorded before a field existed is not counted as one where nothing happened.
     assert before["corpus_build"] == {"unknown": 1}

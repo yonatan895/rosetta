@@ -2937,3 +2937,33 @@ The contract is [the limits file](../deploy.md#limits-file).
   `lines_needed`, `lines_absent` and `lines_refused` (every repeat of the last two must pass).
 - **Rejected:** *searching by the agent itself after a cut read* (the model decides what it needs next, and the answer must show it);
   *several data sets in one call* (each is a read of its own, with its own permission).
+
+## Proposed amendment (2026-12-24): an identifier that is not in the manuals
+
+- **Status:** proposed 2026-12-24, pending the maintainer; the sentence for the reader and the text for the model included.
+  Behind `ANSWER_NOT_FILED_ENABLED` (off). Off, every request, prompt and frame is byte for byte as before.
+- **Why:** a question about an identifier that no indexed page holds is searched again without it, so the model reads
+  passages about other things and may invent a meaning. An invented meaning of a message is the worst wrong answer.
+- **Code decides, not the model.** Code proves by exact lookup over the whole index that an identifier is absent, writes the
+  line that opens the answer, and tells the model first. The line joins the lines of D7 that the agent writes; it
+  stands after the ledger and is dropped from the history of later turns.
+- **Doubt is silence.** A lookup that failed, was late or was cut, a word that may be something else, and an identifier that a
+  printed range holds or a form with a fixed digit could stand for (`IEA49xx`, `IOAx022E`), claim nothing. A form without a fixed
+  digit (`IEFxxxI`) names a whole prefix and documents no message, so it does not keep an identifier from being called absent. A false
+  "not in the manuals" costs trust in a manual that answers; a missing line costs what is lost today.
+- **Excerpts give way only when nothing else is asked.** A question wholly about absent identifiers gets titles for its
+  excerpts. In every other turn, and always beside a live read, the excerpts stay under the refusal.
+- **The turn's own evidence speaks.** The model may repeat what the question, a pasted text, a forwarded record or a live read of
+  the turn states about the identifier, named as coming from there. It is asked to decline only when the question holds nothing
+  beside the identifier but plain question words and no live read, record or image came with it.
+- **What stays.** The four verification states and their rule (D7), citations from supplied excerpts only, and
+  [ADR-0005](0005-answer-feedback-data-boundary.md): the record's telemetry gains four counts and no identifier.
+- **Alternatives:** *a note above the passages* in every case: models follow the passages more than a note.
+  *Decline without a model call:* loses the place to look, and a wrong reading of the question would be final.
+  *Let a form without a fixed digit keep the line silent too:* then almost no message could be called absent, since many
+  manuals print the form of their messages.
+  *Match the line to the retrieval's own filter:* that filter is scoped to a product and version and knows fewer spellings, so it proves no absence.
+- **Changing this later.** When a site's record shows such lines and none false, the key becomes the default and is retired;
+  one that is false is a defect of the lookup and not a reason to soften the text.
+
+The contract is [not filed](../agent.md#not-filed).

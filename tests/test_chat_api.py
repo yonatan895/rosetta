@@ -5965,6 +5965,7 @@ def test_a_chat_request_holds_its_assistant_messages_without_the_agents_length_l
         ("assistant", f"{ledger} and more\n\nA"),
         ("assistant", f"{WORD_SEARCH_ONLY_LINE}\n\nA"),
         ("assistant", f"{SAME_CODE_LINE}\n\nA"),
+        ("assistant", "Not in the indexed manuals: IEF999X, SA99-9999-07, +3 more.\n\nA"),
         ("assistant", f"{ledger}\n\n{WORD_SEARCH_ONLY_LINE}\r\n\r\nA"),
         ("user", "Q"),
     ]
@@ -5974,7 +5975,7 @@ def test_a_chat_request_holds_its_assistant_messages_without_the_agents_length_l
     assert [m.content for m in request.messages] == [
         f"A{CUT_OFF_SUFFIX}", "A", f"A{_LIST}", f"A{CUT_OFF_SUFFIX} and more", "A\r\n", "A\n",
         _LIST, f"{stated}\n\nA", f"{stated}\r\n\r\nA", f"{ledger} and more\n\nA",
-        "A", "A", f"{stated}\n\nA", "Q"]
+        "A", "A", "A", f"{stated}\n\nA", "Q"]
 
 
 @pytest.mark.parametrize(("message", "finish", "told"), [

@@ -528,6 +528,15 @@ def test_structured_decline_with_coverage_note_is_judged_as_a_decline() -> None:
     assert any("explicit refusal" in f for f in fails)
 
 
+def test_a_decline_below_the_line_on_absent_identifiers_is_judged_as_a_decline() -> None:
+    from rosetta.agent.answer import DECLINE_PREFIX
+
+    body = f"Not in the indexed manuals: ZZQ711I, SA99-9999, +2 more.\n\n{DECLINE_PREFIX} ZZQ711I."
+    assert judge(_entry(expected_behavior="abstain"), body, []) == ("pass", [], [])
+    verdict, fails, _ = judge(_entry(), body, [])
+    assert verdict == "fail" and any("explicit refusal" in f for f in fails)
+
+
 def test_decline_edge_cases_are_scored_by_the_shared_predicate() -> None:
     from rosetta.agent.answer import DECLINE_PREFIX
 
