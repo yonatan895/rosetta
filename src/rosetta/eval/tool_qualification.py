@@ -1982,7 +1982,7 @@ class FixtureSplunk:
         return dict(await self._client.listing(timeout_s))
 
     async def call(self, tool: str, arguments: Mapping[str, Any], tag: str,
-                   timeout_s: float) -> Mapping[str, Any]:
+                   timeout_s: float, *, investigation: bool = False) -> Mapping[str, Any]:
         if self._row.paced:
             # A call just before each of the agent's spends the minute's one call, so however long
             # the turn runs the agent's call never finds the limit refilled. Only the first must
@@ -1998,7 +1998,7 @@ class FixtureSplunk:
             self._spent = True
             del self.spl[before:]
         self.calls += 1
-        return dict(await self._client.call(tool, arguments, tag, timeout_s))
+        return dict(await self._client.call(tool, arguments, tag, timeout_s, investigation=investigation))
 
 
 class FixtureGitLab:

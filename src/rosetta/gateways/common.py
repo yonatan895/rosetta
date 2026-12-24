@@ -54,6 +54,7 @@ from rosetta.mcp.tool_auth import (
     ServiceBearerMiddleware,
     TokenExchanger,
     audit_tag_from_scope,
+    investigation_from_scope,
     principal_from_scope,
     time_left_from_scope,
 )
@@ -625,6 +626,7 @@ class _Waiting:
     turn: str
     own: Limits
     granted: asyncio.Future[Slot | None]
+    spares_one: bool = False
 
 
 class Slot:
@@ -667,6 +669,7 @@ class UserLimiter:
         turn: str = "",
         wait_s: float = 0.0,
         gone: asyncio.Future[None] | None = None,
+        spares_one: bool = False,
     ) -> Slot:
         """One call's slot, waiting at most `wait_s` for one (then `busy`) and no longer than
         its caller stays (`gone` done: `_Disconnected`). `caller_limits` replaces the per-caller
@@ -677,14 +680,17 @@ class UserLimiter:
         full queue takes a call in the place of the newest waiting call of the turn that holds
         the most, running and waiting, while that is at least two more than the call's own
         turn holds: no caller and no turn that asks for many reads at once holds the others
-        out, and the call that gives up its place is `busy`."""
+        out, and the call that gives up its place is `busy`. A call that `spares_one` (a search of
+        an investigation) takes a slot only while another one stays free under the gateway-wide
+        cap; with a cap of one it is `busy` at once."""
         own = caller_limits or self._limits
         self._check_rates(sub, own)
-        if self._free(sub, own):
+        if self._free(sub, own, spares_one):
             return self._take(sub, turn)
-        if wait_s <= 0 or not self._place(sub, turn, own):
+        never = spares_one and self._limits.max_concurrent_total == 1
+        if wait_s <= 0 or never or not self._place(sub, turn, own):
             raise GatewayError("busy")
-        mine = _Waiting(sub, turn, own, asyncio.get_running_loop().create_future())
+        mine = _Waiting(sub, turn, own, asyncio.get_running_loop().create_future(), spares_one)
         self._waiting.append(mine)
         kept = False
         try:
@@ -759,10 +765,10 @@ class UserLimiter:
             self._total_calls.append(now)
         return True
 
-    def _free(self, sub: str, own: Limits) -> bool:
+    def _free(self, sub: str, own: Limits, spares_one: bool) -> bool:
         total = self._limits.max_concurrent_total
         return self._active.get(sub, 0) < own.max_concurrent_per_user and (
-            total is None or self._total_active < total
+            total is None or self._total_active < total - spares_one
         )
 
     def _take(self, sub: str, turn: str) -> Slot:
@@ -785,7 +791,7 @@ class UserLimiter:
             del self._turns[sub, turn]
         # Every slot a waiting call can take is given now, so none is free for a call that
         # arrives later while an earlier one could have had it.
-        while ready := [w for w in self._waiting if self._free(w.sub, w.own)]:
+        while ready := [w for w in self._waiting if self._free(w.sub, w.own, w.spares_one)]:
             first = min(ready, key=lambda w: (self._active.get(w.sub, 0), self._turns.get((w.sub, w.turn), 0)))
             self._waiting.remove(first)
             first.granted.set_result(self._take(first.sub, first.turn))
@@ -1349,13 +1355,14 @@ class GatewayApp:
                 await self._call(
                     principal_from_scope(scope), tool, params.get("arguments") or {},
                     audit_tag_from_scope(scope), time_left_from_scope(scope), gone,
+                    investigation_from_scope(scope),
                 ),
             )
         return _rpc_error(msg_id, METHOD_NOT_FOUND, "unsupported method")
 
     async def _run(
         self, principal: Principal, tool: Tool, args: dict[str, Any], ctx: ToolContext,
-        turn: str, wait_s: float, gone: asyncio.Future[None],
+        turn: str, wait_s: float, gone: asyncio.Future[None], spares_one: bool,
     ) -> ToolOutput:
         """The handler's result, in a slot, by `ctx.ends_at` (`upstream_timeout`) and while the
         caller stays (`_Disconnected`). The handler runs in its own task, which gives the slot
@@ -1363,7 +1370,7 @@ class GatewayApp:
         assert ctx.ends_at is not None
         clock = asyncio.get_running_loop().time
         slot = await self.limiter.acquire(
-            principal.sub, self.caller_limits, turn=turn, wait_s=wait_s, gone=gone
+            principal.sub, self.caller_limits, turn=turn, wait_s=wait_s, gone=gone, spares_one=spares_one
         )
         call_parts.enter("source")
         limit_s = self.limits.tool_timeout_s if self.finish_abandoned else ctx.ends_at - clock()
@@ -1401,7 +1408,7 @@ class GatewayApp:
 
     async def _call(
         self, principal: Principal, tool: Tool, arguments: object, tag: str | None,
-        time_left_s: float | None, gone: asyncio.Future[None],
+        time_left_s: float | None, gone: asyncio.Future[None], spares_one: bool,
     ) -> dict[str, object]:
         request_id = uuid.uuid4().hex
         # A call the agent made for a user is attributed by the tag it forwarded (ADR-0017 D4).
@@ -1424,7 +1431,7 @@ class GatewayApp:
                                   principal.sub, self.caller_limits or self.limits))
             with call_parts.measured(parts):
                 output = await self._run(principal, tool, args, ctx, caller_hash,
-                                         time_s * QUEUE_WAIT_SHARE, gone)
+                                         time_s * QUEUE_WAIT_SHARE, gone, spares_one)
             parts.enter(None)
             if not isinstance(output, ToolOutput):
                 raise TypeError("a handler returns a ToolOutput")

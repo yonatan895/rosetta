@@ -142,6 +142,7 @@ from rosetta.agent.images import (
     span_attributes,
     split_chat_images,
 )
+from rosetta.agent.investigate import Start, run_investigation, start_of
 from rosetta.agent.live_state import (
     JOB_TOOLS,
     ZOS_HISTORY_NOTICE,
@@ -1367,6 +1368,7 @@ async def _attach_zos_observation(
 async def _attach_tool_research(
     owner: _RequestSpan, core_input: AnswerCoreInput, facts: TurnFacts, deps: AnswerCoreDeps,
     on_step: Callable[[str, str], None] | None = None, summary: str | None = None,
+    start: Start | None = None, emit: Callable[[str], None] = lambda text: None,
 ) -> None:
     """The tool-research stage of an opted-in turn (ADR-0017), after retrieval and step 0,
     inside the response stream: the loop's reads join the turn's ledger, the hits of its
@@ -1374,7 +1376,10 @@ async def _attach_tool_research(
     any source call is a live one to the feedback store. Every count and check is the stage's own;
     `on_step` is told each planning call, read and search as it starts and as it ends. No wait
     in the stage outlasts the answer reserve. Cancelling it (the client left, or the turn
-    failed) cancels the call in flight and starts no further step."""
+    failed) cancels the call in flight and starts no further step.
+
+    With `start` the stage is a round of an investigation (agent/investigate.py) over the same reads,
+    whose log `emit` sends and whose report, when it comes to one, answers the turn."""
     request = owner.request
     settings = _settings_of(facts.model)
     tag, catalogue = facts.tools.tag, facts.tools.catalogue
@@ -1395,7 +1400,7 @@ async def _attach_tool_research(
 
     async def _call(tool: str, target: str, step: int, timeout_s: float) -> Observation:
         if SOURCE_TOOLS[tool] == "splunk":
-            return await _splunk_search(request, target, step, timeout_s, tag)
+            return await _splunk_search(request, target, step, timeout_s, tag, investigation=start is not None)
         if SOURCE_TOOLS[tool] == "gitlab":
             return await _gitlab_read(request, tool, target, step, timeout_s, tag)
         # A z/OS read runs in a worker thread that no cancellation reaches: a further read of a
@@ -1444,31 +1449,40 @@ async def _attach_tool_research(
         finally:
             audit_manuals_search(request.state.request_id, tag, step=step, degraded=degraded)
 
-    ledger = await run_tool_research(
-        searched=core_input.searched_texts,
-        hits=core_input.hits or [],
-        step0=core_input.zos,
-        catalogue=catalogue,
-        read=read,
-        search=search,
-        deps=deps,
-        parent_span=owner.span,
-        deadline_left=owner.remaining,
-        on_step=on_step,
-        splunk_offers=splunk_offers,
-        gitlab_schemas=gitlab_schemas,
-        in_flight=tool_reads_in_flight,
-        # The history's own reads, names only, once per turn; nothing with the key off. Only
-        # reads this request could name itself: its tools, offered templates and schemas
-        # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
-        earlier=dated_lines(earlier_reads(
-            [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
-            settings, catalogue,
-            splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
+    said = tuple(message.content for message in core_input.messages or [] if message.role == "user")
+    if start is not None:
+        ledger, core_input.report = await run_investigation(
+            start, emit=emit, searched=core_input.searched_texts, hits=core_input.hits or [],
+            step0=core_input.zos, catalogue=catalogue, read=read, search=search, deps=deps,
+            parent_span=owner.span, deadline_left=owner.remaining, on_step=on_step,
+            splunk_offers=splunk_offers, gitlab_schemas=gitlab_schemas, in_flight=tool_reads_in_flight, said=said,
+        )
+    else:
+        ledger = await run_tool_research(
+            searched=core_input.searched_texts,
+            hits=core_input.hits or [],
+            step0=core_input.zos,
+            catalogue=catalogue,
+            read=read,
+            search=search,
+            deps=deps,
+            parent_span=owner.span,
+            deadline_left=owner.remaining,
+            on_step=on_step,
+            splunk_offers=splunk_offers,
             gitlab_schemas=gitlab_schemas,
-        ), utc_now()),
-        said=tuple(message.content for message in core_input.messages or [] if message.role == "user"),
-    )
+            in_flight=tool_reads_in_flight,
+            # The history's own reads, names only, once per turn; nothing with the key off. Only
+            # reads this request could name itself: its tools, offered templates and schemas
+            # (agent/earlier_reads.py; ADR-0017 D1, proposed amendment of 2026-12-16).
+            earlier=dated_lines(earlier_reads(
+                [*chat_compact.ledger_messages(summary), *(core_input.messages or [])[:-1]],
+                settings, catalogue,
+                splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
+                gitlab_schemas=gitlab_schemas,
+            ), utc_now()),
+            said=said,
+        )
     core_input.tool_ledger = ledger
     core_input.zos = None
     if ledger.searches:
@@ -1483,7 +1497,7 @@ async def _attach_tool_research(
 
 
 async def _splunk_search(
-    request: Request, target: str, step: int, timeout_s: float, tag: str
+    request: Request, target: str, step: int, timeout_s: float, tag: str, *, investigation: bool = False,
 ) -> SplunkObservation:
     """One Splunk search of a tool-research turn (ADR-0017 D4): the canonical target's template
     and parameters through the gateway as the agent's own caller, with the turn's audit tag.
@@ -1491,7 +1505,8 @@ async def _splunk_search(
     outcome only; rows are never logged or kept."""
     observation: SplunkObservation | None = None
     try:
-        observation = await splunk_search(splunk_gateway, splunk_offers, target, tag, timeout_s)
+        observation = await splunk_search(splunk_gateway, splunk_offers, target, tag, timeout_s,
+                                          investigation=investigation)
         return observation
     finally:
         # A search the stage stopped waiting for is audited as the timeout it is stated as.
@@ -3870,6 +3885,15 @@ class _ChatLocal:
     deps: AnswerCoreDeps
     build: str | None
     llm_model: str
+    # The round of an investigation the turn is (agent/investigate.py); None on every other turn.
+    start: Start | None = None
+
+
+def _investigation_start(req: ChatRequest, tools: _ToolEntry, settings: Settings) -> Start | None:
+    """The round a tool-research turn asks for: with the key on, a live source it may read and no image."""
+    if not settings.investigation_reads or not tools.research or req.images or not _has_live_tool(tools.catalogue):
+        return None
+    return start_of(req.messages, req.history.messages)
 
 
 async def _prepare_chat_local(
@@ -4161,8 +4185,10 @@ async def _chat_stream(
                         step=0, timeout_s=read_bound(settings, owner.remaining), on_step=steps,
                         unseeded=without_excerpts(settings, facts.tools.catalogue),
                     )
-                await _attach_tool_research(owner, core_input, facts, deps, on_step=steps,
-                                            summary=req.history.summary)
+                await _attach_tool_research(
+                    owner, core_input, facts, deps, on_step=steps, summary=req.history.summary, start=local.start,
+                    emit=lambda text: frames.put_nowait(format_openai_chunk(chat_id, llm_model, delta_content=text)),
+                )
                 # A manuals search of the stage may have added hits and retrieval time.
                 owner.hits = len(core_input.hits or [])
             else:
@@ -4374,11 +4400,15 @@ async def _chat_response(
     if tools.research and settings.tool_research_deadline_s > 0:
         # The mode's own operation deadline (ADR-0017 D6) bounds the turn from here on.
         owner.rebound(settings.tool_research_deadline_s)
-    local = await _prepare_chat_local(owner, model, groups, req.messages, req.splunk_context)
+    start = _investigation_start(req, tools, settings)
+    local = replace(await _prepare_chat_local(
+        owner, model, groups, req.messages if start is None else start.messages, req.splunk_context), start=start)
+    # A log holds what earlier rounds read, also where the round was stopped before its list of reads.
+    earlier_round: Literal["other"] | None = "other" if start is not None and start.state.round > 1 else None
     facts = TurnFacts(
         model=model, groups=groups, key_class=caller_key.used(), build=local.build,
         question=local.turn.query, chat=_chat_mark(owner.request, req),
-        observed_before=_observed_before(req.messages, req.history.summary), tools=tools,
+        observed_before=_observed_before(req.messages, req.history.summary) or earlier_round, tools=tools,
     )
     owner.facts, owner.record_endpoint = facts, "chat_stream" if req.stream else "chat"
     if req.stream:

@@ -814,6 +814,20 @@ TUNABLES: tuple[Tunable, ...] = (
                           "character 4,000 asked with it off and on, and the maintainer's approval of its texts "
                           "and of the ADR-0017 amendment",
             review_by="2027-02-01"),
+    Tunable("INVESTIGATION_READS", "int", 0, _AGENT, "measured",
+            "Reads of one round of an investigation: a tool-research question that starts with the word "
+            "investigate is read about step by step, with the possible causes and every read shown in the "
+            "chat, and ends with a report whose lines the agent copied. 0 switches it off. It needs a z/OS, "
+            "Splunk or GitLab tool in TOOL_RESEARCH_TOOLS; at most 20 of the reads are z/OS reads, and Splunk, "
+            "GitLab and the manuals keep their own limits. A round takes the time up to TOOL_RESEARCH_DEADLINE_S "
+            "less the answer reserve, so set that key with it. No existing key does this: the limits of tool "
+            "research size every ordinary question (docs/deploy.md#investigation).",
+            minimum=0, maximum=30,
+            lifecycle="rollout",
+            exit_evidence="a tool-qualification run with it on, five past problems of the site investigated and "
+                          "judged by the people who solved them, and the maintainer's approval of its texts and "
+                          "of the ADR-0017 amendment",
+            review_by="2027-02-01"),
     Tunable("TOOL_RESEARCH_READS_PER_STEP", "int", 1, _AGENT, "measured",
             "Reads one tool-research planning reply may name. Above 1 the planning prompt offers a "
             "second reply form and the reads of a step run at the same time; 1 is one read per "

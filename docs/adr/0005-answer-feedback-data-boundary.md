@@ -156,6 +156,8 @@
   What a source returned, planning text, excerpt text and a user's identity are never
   stored; an answer is stored with what it quotes. Temporary chats, and chat turns whose
   caller does not state the chat, stay out, as above.
+  *Proposed 2026-12-24, pending the maintainer:* An investigation's record (ADR-0017) holds the question and the
+  report, with the source lines the report quotes. Its log is not recorded.
   *Window:* these records are kept 90 days, and never longer than
   `FEEDBACK_RETENTION_DAYS`. The service's purge applies it whether the key is on or off;
   copies expire with it.
