@@ -36,6 +36,7 @@ from rosetta.agent.images import (
     wire_messages,
 )
 from rosetta.agent.live_state import (
+    SYSTEM_PROMPT_SYSTEMS_EXTENSION,
     SYSTEM_PROMPT_ZOS_EXTENSION,
     ZOS_WINDOW_SHARE,
     ZosObservation,
@@ -88,6 +89,7 @@ from rosetta.retrieve.hebrew import (
     marker_prefixes,
 )
 from rosetta.retrieve.query import SearchHit, window_slot
+from rosetta.zos_names import split_system
 
 # A site-source read the answer prompt frames (ADR-0017 D5): z/OS, Splunk or GitLab.
 type SourceObservation = ZosObservation | SplunkObservation | GitLabObservation
@@ -2261,6 +2263,8 @@ def _build_prompt(
         # prompt (ADR-0017 D5, D7); a turn with z/OS reads only keeps its bytes.
         if any(observation.source == "zos" for observation in zos_blocks):
             system_content += SYSTEM_PROMPT_ZOS_EXTENSION
+            if any(read.source == "zos" and split_system(read.target)[0] for read in zos_blocks):
+                system_content += SYSTEM_PROMPT_SYSTEMS_EXTENSION
         if any(observation.source == "splunk" for observation in zos_blocks):
             system_content += splunk_protocol(zos_blocks)
         if any(observation.source == "gitlab" for observation in zos_blocks):

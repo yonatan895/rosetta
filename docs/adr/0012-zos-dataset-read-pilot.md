@@ -113,6 +113,7 @@
   - **Library member listing & dataset attributes (proposed 2026-12-12):** `member_list` fifth operation (off unless named in `ZOS_READ_ENABLED_TOOLS`) and `ZOS_READ_DATASET_ATTRIBUTES` (`MCP_DATASET_ATTRIBUTES`, default `false`).
   - **Data set names by a pattern (accepted 2026-12-24, built):** `dataset_list`, sixth operation, off unless named in `ZOS_READ_ENABLED_TOOLS`; the first qualifier is written out ([amendment](#amendment-proposed-2026-12-24-data-set-names-by-a-pattern)).
   - **Lines of a long data set (accepted 2026-12-24, built):** `dataset_lines`, off unless named in `ZOS_READ_ENABLED_TOOLS` ([amendment](#amendment-proposed-2026-12-24-the-lines-of-a-long-data-set)).
+  - **Several z/OS systems (proposed 2026-12-24, built, off by default):** one connector for each z/OS service user, from `ZOS_SYSTEMS_FILE` ([amendment](#amendment-proposed-2026-12-24-several-zos-systems)).
 
 ## Decision
 
@@ -192,6 +193,15 @@
      blank, so a word is the class only in the class column and when the rest of
      the row is understood with it; a word that the row does not settle is shown
      as class or completion.
+     *Proposed 2026-12-24, pending the maintainer:* z/OS refuses a job filter with
+     code 200 and keeps the old one. A filter is confirmed by the plain acceptance
+     of its `SITE` or by the reply to `LIST`, which names the filters in force and
+     decides when the two differ. Without all filters confirmed a job that was
+     listed and fits the request is shown, a list by name and owner says that it
+     may be incomplete, and no job is called absent: with none to show the call is
+     `jes_unavailable`. A refused job log counts as a refused name whatever the
+     filters said. The bridge keeps no list of
+     who may filter: the security product decides. No command and no logon is added.
      *Proposed 2026-12-20, pending the maintainer:* `jes_spool_read` may
      name `ddname` (`JESMSGLG` or `JESYSMSG`) instead of `spool_id`,
      exactly one of the two. The bridge then reads the lowest spool id its
@@ -531,6 +541,8 @@
      - `zos.dataset_read_ascii`: the read's bytes are translated text (no
        U+FFFD under `MCP_FTP_ENCODING`, no control bytes, at least 90%
        printable ASCII);
+     - `zos.jes_filters` (proposed 2026-12-24): whether the job filters were
+       confirmed; `settings` names the ones that were not;
      - `zos.jes_interface_level2`: the `LIST` header; `zos.jes_spool_mapping`:
        the listed `JESMSGLG` id returns a job log banner, not another DD's
        records (APAR PI98636); it names the form of the listed job id and of the
@@ -1057,3 +1069,51 @@ above with no open point remaining. The maintainer accepted this record on
   data set in the bridge between searches* (it would hold screened content beyond the call and could show an old state).
 - **Owners:** `src/rosetta/zos_lines.py` (arguments), `mcp/dataset_lines.py` (search, texts), `mcp/ftp_backend.py`
   (`stream_dataset`), `mcp/bridge.py` (policy); [deploy](../deploy.md#dataset-lines) (procedure).
+
+## Amendment (proposed 2026-12-24): several z/OS systems
+
+- **Status:** proposed, pending the maintainer. It amends D3, D4, D9 and E3. What is built is off: without `ZOS_SYSTEMS_FILE` the render, every
+  FTP command and every prompt are byte for byte as before.
+- **Context.** This record has one z/OS ID, one bridge and one address. A site with several systems has a user for each, and a name such as
+  `SYS1.PARMLIB` is another data set on each. An answer that does not say where it read is then wrong without looking so.
+- **Decision.**
+  1. **One connector for each z/OS service user:** the bridge of D4, rendered once for each entry of the systems file from one template, with its own `Deployment`,
+     `Service`, `NetworkPolicy`, z/OS Secret and bearer. No password is held by two processes, and one leaked bearer opens one connector.
+     The docs Pipe's secret and audit key stay one for the deployment: they prove the front end, not a system.
+  2. **Access on z/OS is decided only by the security product's profile of the service user, never by a list or limit of this product, so that the two cannot
+     conflict; a hint of the site changes what the model is told and refuses no call.** An entry takes no list of names, and the lists stay for sites with the single keys.
+     Ours remain: which user groups may use a connector, one process for each password, the stop after a refused logon, and the form of names, sizes, times and counts.
+  3. **One entry may name several systems** when they share a catalog and security database. A system stands in one entry. With a site map, its names are the only list of systems.
+  4. **The connector only reads.** That is the bridge's code (D1, G3) and no setting. An entry with `jobs` is refused.
+  5. **Every name carries its system** from the check of a request to the audit line, in one string (`SYSA:SYS1.PARMLIB(IEASYS00)`). A result
+     holds for that system; "not found" is said of that system only.
+  6. **The call names its system, and the connector checks it.** A call for a system that it does not speak for is refused before any logon.
+  7. **A refused logon stops its own connector only** (D9 as amended). Replacement stays `Recreate` with one replica, so an old and a new pod never hold one
+     password together, but for the moment in which an entry is renamed or a site moves between the single keys and the file. A new pod counts from zero, so validate and deploy
+     ask the running pods first, whatever settings made them, and refuse when one has stopped, its Secret was not written since, and a new pod would hold that password. What a deploy removes
+     while it is stopped is kept in a ConfigMap (Secret name and time). A connector that does not answer refuses nothing and is named.
+- **Guarantees and what establishes them.**
+
+  | Guarantee | Established by | Who can change it |
+  |---|---|---|
+  | An answer never reads on another system than the one it names | one string from `TurnSystems.take` on; the connector's own check | the operator, with a file in which an entry's host is not the system it names |
+  | A system that a user's groups do not permit is shown neither by name nor by content | `zos_systems.choose` cuts the site map and the systems to the user's | the operator, with a hint, which its groups all see |
+  | One password is in one process | Secret names differ (loader, chart); validate and deploy compare the values on a pipe | a Secret changed after the deploy |
+  | One system that is down or refused stops no other | an HTTP client, slots, count and pod for each connector | |
+
+- **Limits.** The product cannot prove that `ftp.host` is the system that the entry names: the operator does, with the site probe. A pod that the cluster moves, or
+  that somebody restarts by hand, may send a refused password once more. The pods share the label `app: rag-mcp-ftp`, so an `EgressIP` on that label is one address for all users.
+- **Sentences this amendment changes** (old, then new):
+
+  | Where | Today | Proposed |
+  |---|---|---|
+  | D3 | one dedicated READ-only ID | one for each connector, each in a Secret of its own |
+  | D4 | one standalone bridge, one stable egress address | one for each entry; each rule admits its own host only |
+  | D9, as amended 2026-12-22 | "After one refused logon the bridge sends none until an operator acts." | the same for each connector; it says nothing of another one |
+  | E3 | the one z/OS ID, read by every member of `ZOS_TOOL_GROUPS` | each ID, read by the members of its entry's groups |
+
+- **Rejected:** *one bridge with several passwords* (a fault or a leak would open all systems); *the model names the system freely* (a wrong guess reads the
+  wrong system and looks right); *a name without its system where only one is meant* (the next question of the chat may mean another); *a second list of names in the entry* (item 2);
+  *the count of refused logons on a volume* (one more thing to lose, and a corrected password would need a second step).
+- **Owners:** `scripts/airgap/systems_file.py` (file), `scripts/airgap/logon_stops.py` (check before a deploy), `src/rosetta/zos_systems.py` (choice),
+  `agent/zowe_mcp.py` (`SystemsZoweMCP`), `mcp/server.py` (the connector's check); [deploy](../deploy.md#systems-file) (procedure).

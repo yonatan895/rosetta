@@ -1,0 +1,135 @@
+"""What the job service needs from a connection to a z/OS system, and the errors it knows (ADR-0027).
+
+`service.py` and `results.py` talk to this protocol and to nothing below it. The rules that hold with every connection are theirs:
+one submit for an order, the kind and the id proven before output is shown or deleted, nothing told as finished without a proof,
+the counts and times, the site's own JOB statement. FTP (`session.py`) is the one connection there is. What it needs and another
+may not is marked "FTP" here; the service passes over it where a connection has nothing to do.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Protocol
+
+from rosetta.mcp.backend import DatasetRow, UpstreamError, ZosBackendError
+
+RECORD_CHARS = 80
+SOURCE_LINES_MAX = 3400
+
+# What ends a call on a connection besides the errors below; a refused logon and a failed TLS are `ZosBackendError` too. A reply
+# that is not text ends a session as a broken connection does.
+LINK_ERRORS = (ZosBackendError, OSError, EOFError, UnicodeDecodeError)
+
+
+def log(text: str) -> None:
+    """A line for the operator. One that cannot be written never costs the caller what it knows of a job."""
+    with contextlib.suppress(OSError, ValueError):
+        print(f"zos jobs: {text}", file=sys.stderr, flush=True)
+
+
+class End(StrEnum):
+    """How a read of a data set ended."""
+
+    WHOLE = "whole"  # the data set's own end came, and the server confirmed the transfer
+    CUT = "cut"  # by us: the reader wanted no more, or the size limit came
+    NOT_READ = "not_read"  # the time was over first
+
+
+class NotSent(Exception):
+    """Not one byte of a transfer went out: `reply` is the server's reply code, or None for a broken connection."""
+
+    def __init__(self, reply: str | None) -> None:
+        super().__init__("nothing was sent")
+        self.reply = reply
+
+
+class NoCatalog(NotSent):
+    """The server's refusal of a new data set speaks of a catalog. No manual at hand prints such a reply."""
+
+
+class NoSpace(Exception):
+    """The server stored no data set: no space."""
+
+
+class NotStored(UpstreamError):
+    """The server took the data and answered that it did not store them."""
+
+
+class ReplyLost(Exception):
+    """The job went out and its outcome is not known. `answered`: a final reply came that is no confirmation;
+    otherwise none did."""
+
+    def __init__(self, *, answered: bool) -> None:
+        super().__init__("the job was not confirmed")
+        self.answered = answered
+
+
+class NotOurs(Exception):
+    """The system lists a job of another name under the number."""
+
+
+class InUse(UpstreamError):
+    """The server answers for the moment only, as while a job holds the data set, and the session goes on."""
+
+
+@dataclass(frozen=True, slots=True)
+class SpoolJob:
+    """A job as JES lists it by its number: its status, how it ended as far as the connection knows, and its visible output files by
+    DD name. FTP states a return code for the job at most and none for a step, so `results.py` reads those in the job's log."""
+
+    number: str
+    status: str
+    completion: str | None
+    files: Mapping[str, int]
+    # The same files by the step that wrote them and the DD name: a program cannot write a file of another step.
+    by_step: Mapping[tuple[str, str], tuple[int, ...]] = field(default_factory=dict)
+
+    @property
+    def ended(self) -> bool:
+        return self.status == "OUTPUT"
+
+
+class JobConnection(Protocol):
+    """One session of the jobs' user. Besides what a method states, each may end in one of `LINK_ERRORS`."""
+
+    def write(self, name: str, lines: list[str]) -> None:
+        """Store a new data set. `NotSent`, `NoCatalog`, `NoSpace` or `NotStored` when it is not there."""
+
+    def read(self, name: str, max_bytes: int) -> list[str]: ...
+
+    def each_line(self, name: str, on_line: Callable[[str], bool], max_bytes: int) -> End:
+        """`InUse` while something else holds the data set."""
+
+    def volume_of(self, name: str) -> str | None: ...
+
+    def kept(self) -> Sequence[DatasetRow]:
+        """Every data set under the prefix, or an error: never a part of them."""
+
+    def under(self, path: str) -> tuple[Sequence[str], bool]:
+        """The data sets under a path, and whether these are all. After a part of them the session is over."""
+
+    def delete(self, name: str) -> bool: ...
+
+    def submit(self, lines: list[str]) -> str:
+        """Send one job, once, and return its number. `NotSent`: nothing of it is there. `ReplyLost`: it may be."""
+
+    def spool_job(self, number: str, name: str) -> SpoolJob | None:
+        """The user's own job under a number, or None where it is not visible. `NotOurs` when it has another name."""
+
+    def each_spool_line(self, job: SpoolJob, ddname: str, on_line: Callable[[str], bool], max_bytes: int) -> End: ...
+
+    def delete_output(self, job: SpoolJob) -> bool:
+        """Never for a job that has not ended."""
+
+    def back_to_data_sets(self) -> None:
+        """FTP: leave the mode in which every read of a data set would submit it."""
+
+    @property
+    def usable(self) -> bool:
+        """FTP: a session whose mode is not known reads nothing more."""
+
+    def close(self) -> None: ...

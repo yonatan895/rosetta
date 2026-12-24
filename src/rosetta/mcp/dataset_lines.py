@@ -371,5 +371,4 @@ def dataset_lines(
             raise Timeout("the data set did not start in time")
         return render(scan, wanted, bridge.canonical_dataset_name(dsn, member), config.spool_stream_max_bytes)
     except Exception as exc:  # noqa: BLE001 — mapped to stable codes
-        code, message = bridge._classify_error(exc)
-        return bridge._tool_error(code, message)
+        return bridge._failure(exc)

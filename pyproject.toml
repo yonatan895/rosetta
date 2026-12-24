@@ -186,6 +186,7 @@ module = [
     "rosetta.coding_loop.evidence",
     "rosetta.coding_loop.limits",
     "rosetta.coding_loop.loop",
+    "rosetta.coding_loop.marks",
     "rosetta.coding_loop.prompt",
     "rosetta.coding_loop.rexx",
     "rosetta.coding_loop.runs",

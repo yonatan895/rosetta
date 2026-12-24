@@ -148,8 +148,8 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
 COMPANIONS = {name: {"LLM_REASONING_EFFORTS": "low,medium,high,xhigh"} for name in (
     "TOOL_RESEARCH_PLAN_EFFORT", "LLM_REASONING_EFFORT_QUICK", "LLM_REASONING_EFFORT_THOROUGH")}
 COMPANIONS["CHAT_COMPACT_AT_TOKENS"] = {"LLM_MAX_MODEL_LEN": "1048576"}
-# The store the key adds to: the operator's keys, and what the chart then gives the agent.
-COMPANIONS["FEEDBACK_LIVE_AND_FAILED_ENABLED"] = {
+# The store the keys add to: the operator's keys, and what the chart then gives the agent.
+COMPANIONS["FEEDBACK_LIVE_AND_FAILED_ENABLED"] = COMPANIONS["FEEDBACK_REPLAY_ENABLED"] = {
     "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback", "FEEDBACK_URL": "http://rag-feedback:8080",
     "FEEDBACK_API_KEY": "synthetic"}
 # The Job of limits.yaml, which must outlive the longest wait (common.sh gives the file as this text).
@@ -849,7 +849,7 @@ UNKEYED: dict[tuple[str, str], tuple[str, ...]] = {
         "ingest_parse_tmp_dir", "bm25_cache_dir", "zowe_mcp_enabled", "zowe_mcp_base_url",
         "zowe_mcp_dry_run", "zowe_mcp_security_product_decides", "context_cache_path", "tool_research_splunk_url",
         "tool_research_listed_libraries", "tool_research_listed_datasets", "tool_research_site_map",
-        "tool_research_gitlab_url", "department_keys_path", "llm_model_id", "llm_models",
+        "tool_research_gitlab_url", "zos_systems", "department_keys_path", "llm_model_id", "llm_models",
         "llm_levels",
     ),
     ("wiring", "a secret: the chart wires a Secret reference, never a value"): (

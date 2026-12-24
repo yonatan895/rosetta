@@ -44,7 +44,7 @@ from rosetta.agent.follow import (
     READS_MAX,
     Followed,
     Limits,
-    follow,
+    follow_there,
     in_heads,
     site_of,
     taken,
@@ -70,6 +70,7 @@ from rosetta.agent.plan_memory import NOTES_FORM, PlanMemory, PlanView
 from rosetta.agent.prompt_frames import (
     DELIMITER_TEXT,
     EXCERPTS_DATA,
+    SITE_HINTS_DATA,
     ZOS,
     data_close,
     data_open,
@@ -111,6 +112,8 @@ from rosetta.retrieve.screen import screen_query
 from rosetta.tracing import bind_module_tracer, start_as_current_span
 from rosetta.zos_lines import NOT_IN_CODE_PAGE, data_set_of
 from rosetta.zos_lines import TOOL as LINES_TOOL
+from rosetta.zos_names import on_system, split_system
+from rosetta.zos_systems import HINTS_HEADING, TurnSystems
 
 if TYPE_CHECKING:
     from rosetta.agent.answer_core import AnswerCoreDeps
@@ -238,6 +241,7 @@ type ToolStopReason = Literal[
     "invalid_arguments",
     "path_with_space",
     "repeated_action",
+    "system_not_known",
     "search_limit",
     "packed_cap",
     "no_new_hits",
@@ -268,6 +272,7 @@ STOP_SENTENCES: Final[Mapping[str, str]] = MappingProxyType({
     "invalid_arguments": "the model asked for a read with arguments that are not permitted",
     "path_with_space": "the model asked for a GitLab file whose path holds a space, which is not read",
     "repeated_action": "the model asked for a read it had already made",
+    "system_not_known": "it is not known which z/OS system is meant",  # proposed 2026-12-24
     "search_limit": "the limit on follow-up searches of the manuals was reached",
     "packed_cap": (
         "the limit on excerpts that follow-up searches of the manuals can add was reached"
@@ -539,6 +544,10 @@ class ToolLedger:
     notes: tuple[int, int] | None = None
     # Of an investigation (agent/investigate.py): its round and the verdict's word, or why there is none.
     investigation: tuple[int, str] | None = None
+    # At a site with several z/OS systems (rosetta/zos_systems.py): the question the answer opens with
+    # when a read was wanted and no system is known, and what it says of the system after the reads.
+    opening: str = ""
+    closing: str = ""
 
     def in_answer(self, supplied: Collection[str]) -> list[int]:
         """For each search in order, how many of the hits it added are among `supplied`."""
@@ -555,7 +564,10 @@ class ToolLedger:
         state. `omitted` holds the prompt cut of each observation that brought text, in order;
         `supplied` the chunk ids of the excerpts packing put in the answer prompt, from which
         a search's line counts its own (none when it is not given). The site's names (`site`)
-        follow as a paragraph of their own."""
+        follow as a paragraph of their own. `opening` stands before all of it, `closing` after."""
+        return "\n\n".join(filter(None, (self.opening, self._reads_text(omitted, supplied), self.closing))) or None
+
+    def _reads_text(self, omitted: Sequence[int], supplied: Collection[str]) -> str | None:
         cuts = iter(omitted)
         packed = iter(self.in_answer(supplied))
         lines = [
@@ -854,6 +866,24 @@ def _neutralize(text: str) -> str:
     return neutralize_frames(_PLAN_DELIMITER_RE.sub(DELIMITER_TEXT, text))
 
 
+def systems_section(turn: TurnSystems | None) -> str:
+    """The planning prompt's lines on the z/OS systems a request may name, and the site's hints on them,
+    which stand in a data frame: the site wrote them for reading, not as instructions."""
+    if turn is None or not (section := turn.section()):
+        return ""
+    hints = turn.hints()
+    return "\n\n".join([section, *(["\n".join([
+        HINTS_HEADING, data_open(SITE_HINTS_DATA), *map(_neutralize, hints), data_close(SITE_HINTS_DATA)])] if hints else [])])
+
+
+def systems_said(turn: TurnSystems | None, observations: Sequence[Observation]) -> tuple[str, str]:
+    """A ledger's `opening` and `closing`."""
+    if turn is None:
+        return "", ""
+    return (turn.question() if turn.wanted and not turn.systems else "",
+            turn.closing([obs.target for obs in observations if isinstance(obs, ZosObservation)]))
+
+
 def _usable_hits(hits: Sequence[SearchHit]) -> list[SearchHit]:
     return [hit for hit in hits if hit.text.strip()]
 
@@ -973,14 +1003,17 @@ class InFlight:
     one read per step, whatever other turns do. Each further read of the step waits for a slot
     of its source, first come first served. Used only above one read per step; step 0 and the
     ordinary read are not counted. A slot comes back when the step stops waiting for its read
-    or, for a read no cancellation reaches (`Source.held_to_end`), when that read has ended."""
+    or, for a read no cancellation reaches (`Source.held_to_end`), when that read has ended. At a
+    site with several z/OS connectors each has the slots of a source of its own (`_Read.lane`)."""
 
     def __init__(self, settings: Settings) -> None:
         self._most = {source: lane.in_flight(settings) for source, lane in SOURCES.items()}
+        several = settings.several_systems()
+        self._most |= {f"zos/{one.id}": self._most["zos"] for one in (several.connectors if several else ())}
         self._slots = {source: asyncio.Semaphore(most) for source, most in self._most.items()}
-        self._outliving = dict.fromkeys(SOURCES, 0)
-        self._faults = dict.fromkeys(SOURCES, 0)
-        self._last_fault = dict.fromkeys(SOURCES, float("-inf"))
+        self._outliving = dict.fromkeys(self._most, 0)
+        self._faults = dict.fromkeys(self._most, 0)
+        self._last_fault = dict.fromkeys(self._most, float("-inf"))
 
     def would_skip(self, source: str) -> bool:
         """Whether a rule that skipped a dead source would have skipped a read of `source` now:
@@ -1089,12 +1122,19 @@ async def to_its_end[T](call: Callable[..., T], *args: object) -> T:
 @dataclass(frozen=True)
 class _Read:
     """One read of a step that passed every check: its tool, its one argument, its source and
-    its number among the turn's calls of that source."""
+    its number among the turn's calls of that source; `connector`, at a site with several z/OS ones, the
+    name of the one it goes to."""
 
     tool: str
     target: str
     source: str
     number: int
+    connector: str = ""
+
+    @property
+    def lane(self) -> str:
+        """What its slots in flight and its faults are counted under."""
+        return self.connector or self.source
 
 
 @dataclass
@@ -1148,7 +1188,7 @@ async def read_once(
     observation: Observation
     with tool_call(one.tool, step=step) as recorded:
         recorded.set(slot_ms=slot_ms)
-        if in_flight is not None and in_flight.would_skip(one.source):
+        if in_flight is not None and in_flight.would_skip(one.lane):
             recorded.set(would_skip=True)
         try:
             async with asyncio.timeout(bound):
@@ -1162,7 +1202,7 @@ async def read_once(
         observation = lane.numbered(observation, one.number)
         recorded.observed(observation)
         if in_flight is not None:
-            in_flight.ended(one.source, observation.code)
+            in_flight.ended(one.lane, observation.code)
     return observation
 
 
@@ -1188,6 +1228,7 @@ async def run_tool_research(
     observation_chars: int | None = None,
     max_excerpts: int | None = None,
     excerpt_chars: int | None = None,
+    systems: TurnSystems | None = None,
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
     target, step, timeout_s)` makes the one audited call of a validated action; this function
@@ -1239,6 +1280,9 @@ async def run_tool_research(
     `plan_memory`) each planning prompt shows the part of a long read that matches what is looked
     for, the newest search's excerpts first, and the notes the planner made on lines it was shown;
     a prompt that does not fit with them is asked as with the key off. No bound moves.
+    `systems` are the turn's z/OS systems at a site with several: the planner may name one of them, code
+    checks it, and each z/OS target carries it. While none is known the first z/OS read asked for is
+    refused, no z/OS tool is offered after it, and the answer opens with the question which one is meant.
     `observation_chars` is what a planning prompt shows of one read and `max_excerpts` and
     `excerpt_chars` how many excerpts it shows and how much of each (None: the PLAN_ constants)."""
     observation_chars = PLAN_OBSERVATION_CHARS if observation_chars is None else observation_chars
@@ -1262,7 +1306,7 @@ async def run_tool_research(
     guide: Guidance | None = None
     if settings.tool_research_guidance_enabled:
         guide = Guidance(settings, catalogue, searched, splunk_offers,
-                         min(MAX_READS_PER_STEP, settings.tool_research_reads_per_step), said)
+                         min(MAX_READS_PER_STEP, settings.tool_research_reads_per_step), said, systems)
 
     site_lines, explore_lines = SiteLines(splunk_offers), ExploreLines(splunk_offers)
     memory = PlanMemory(searched, _neutralize, read_chars=observation_chars, excerpts=max_excerpts,
@@ -1279,6 +1323,7 @@ async def run_tool_research(
                                  window=settings.llm_max_model_len, **shorter))
         first_read = guide.first_read(observations[0 if step0 is None else 1:]) if guide is not None else None
         note_first_read(first_read)
+        opening, closing = systems_said(systems, observations)
         ledger = ToolLedger(
             tuple(observations) if memory is None else cast(
                 tuple[Observation, ...], memory.turn_reads(observations, _in_call_order(observations, searches))),
@@ -1287,6 +1332,7 @@ async def run_tool_research(
             guide.note(observations) if guide is not None and stop_reason != "trap_query" else None,
             first_read, followed,
             notes=(len(memory.notes), memory.dropped) if memory is not None else None,
+            opening=opening, closing=closing,
         )
         if parent_span is not None:
             parent_span.set_attributes(ledger.span_attributes())
@@ -1318,6 +1364,7 @@ async def run_tool_research(
     no_call: list[tuple[int, ToolStopReason]] = []
     pending: ToolStopReason | None = None
     in_a_row = False
+    earlier_stops: set[ToolStopReason] = set()
     # Research mode's packed cap (ADR-0013 D4; the rule is `answer_research.packed_room`, on
     # research mode's own Setting): retrieved hits, the first round's and the searches', never
     # exceed it. That stage runs before neighbour expansion and this one after it, so the
@@ -1362,6 +1409,8 @@ async def run_tool_research(
             if len(searches) + ahead.get(source, 0) >= max_searches:
                 return "search_limit"
             return "packed_cap" if _room() <= 0 else None
+        if source == "zos" and systems is not None and systems.wanted and not systems.systems:
+            return "system_not_known"
         reads_ahead = sum(count for name, count in ahead.items() if SOURCES[name].lane == "read")
         if (calls[source] + ahead.get(source, 0) >= ceilings[source]
                 or sum(calls.values()) + unsent + reads_ahead >= most_calls
@@ -1438,12 +1487,14 @@ async def run_tool_research(
         """The one read of a step that asks for the members too. Each member is one ordinary read
         (`_read_one`), made alone and never past the stage's time."""
         async def one_read(tool: str, target: str) -> ZosObservation:
-            return cast(ZosObservation, await _read_one(_Read(tool, target, "zos", 0), step, False, None))
+            return cast(ZosObservation, await _read_one(
+                _Read(tool, target, "zos", 0, root.connector), step, False, None))
 
-        return await follow(
+        return await follow_there(
             root.target, one_read, held=[obs for obs in observations if isinstance(obs, ZosObservation)],
             more_time=lambda: _left() > 0,
-            site=lambda: site_of(*((guide.map, guide.systems()) if guide is not None else (None, ())), root.target),
+            site=lambda: site_of(*(guide.site_on(root.target) if guide is not None else (None, ())),
+                                 split_system(root.target)[1]),
             limits=Limits(min(READS_MAX, ZOS_READS_MAX - calls["zos"] - members_read,
                               LIVE_READS_MAX - sum(calls.values()) - unsent - members_read)),
             list_first=LISTING_TOOL in catalogue and settings.zos_names_unlisted("datasets"))
@@ -1462,7 +1513,7 @@ async def run_tool_research(
         source = SOURCES[one.source]
         lease = offered = slot_ms = None
         if limits is not None and further:
-            slot = limits.slot(one.source)
+            slot = limits.slot(one.lane)
             asked = time.monotonic()
             try:
                 # The limit is the process's: other turns' further reads may hold every slot
@@ -1472,7 +1523,7 @@ async def run_tool_research(
             except TimeoutError:
                 return None
             slot_ms = int((time.monotonic() - asked) * 1000)
-            lease = _Lease(limits, one.source, slot)
+            lease = _Lease(limits, one.lane, slot)
             if source.held_to_end:
                 offered = _LEASE.set(lease)
         try:
@@ -1571,6 +1622,8 @@ async def run_tool_research(
         )))
         if may_follow and followed is None and FOLLOW_TOOL in listed:
             site_section = "\n\n".join(filter(None, (FOLLOW_OFFER, site_section)))
+        if systems is not None and any(SOURCE_TOOLS[tool] == "zos" for tool in listed):
+            site_section = "\n\n".join(filter(None, (systems_section(systems), site_section)))
         if followed is not None:
             here = in_heads(followed, observations, observation_chars, _neutralize, view.whole if view else ())
             corrections = "\n\n".join(filter(None, (_neutralize(here.statement()), corrections)))
@@ -1711,14 +1764,23 @@ async def run_tool_research(
                 if may_follow and followed is None and len(named) == 1 and asked_for.tool == FOLLOW_TOOL:
                     args, with_members = taken(asked_for.args)
                     asked_for = replace(asked_for, args=args)
-                if guide is not None:
+                system, no_system = "", False
+                if systems is not None and SOURCE_TOOLS.get(asked_for.tool or "") == "zos" and asked_for.tool in catalogue:
+                    systems.wanted = True
+                    if (there := systems.take(asked_for.args)) is not None:
+                        asked_for, system = replace(asked_for, args=there[0]), there[1]
+                    no_system = there is None
+                    no_library = "system" if no_system and systems.systems else ""
+                if guide is not None and not no_system:
                     asked_for, no_library = guide.placed(
                         asked_for, {*asked, *((one.tool, one.target) for one in admitted)}, observations,
-                        written, [*written, *holding], dataset_named)
+                        written, [*written, *holding], dataset_named, system)
                 checked = validated_target(asked_for, catalogue, splunk_offers, gitlab_schemas)
                 refusal: ToolStopReason | None
                 unnamed = False
-                if no_library:
+                if no_system and systems is not None and not systems.systems:
+                    refusal = "system_not_known"
+                elif no_library:
                     refusal = "invalid_arguments"
                 elif isinstance(checked, str):
                     refusal = checked
@@ -1727,6 +1789,7 @@ async def run_tool_research(
                     source = SOURCE_TOOLS[tool]
                     unnamed = (tool in JOB_TOOLS and not job_named(tool, target, holding)) or (
                         unlisted and tool in DATASET_TOOLS and not dataset_named(target, naming))
+                    target = on_system(system, target)
                     if unnamed:
                         refusal = "invalid_arguments"
                     elif SOURCES[source].lane == "search":
@@ -1748,7 +1811,8 @@ async def run_tool_research(
                         refusal = _ceiling(tool, ahead)
                     if refusal is None:
                         ahead[source] = ahead.get(source, 0) + 1
-                        admitted.append(_Read(tool, target, source, calls.get(source, 0) + ahead[source]))
+                        admitted.append(_Read(tool, target, source, calls.get(source, 0) + ahead[source],
+                                              systems.lane(target) if systems is not None and system else ""))
                 if refusal is not None:
                     turned_down.append(refusal)
                     # A site template named by its short line: its full line is the next prompt's.
@@ -1771,7 +1835,10 @@ async def run_tool_research(
                 # Every read of the step was refused: the loop ends under the first one's reason,
                 # unless the replan key gives it one more planning call.
                 step_span.set_attribute("rag.tool_step_action", "refused")
-                if brought_back or _planned_again(step, turned_down):
+                # Once only: no z/OS tool is offered after it.
+                asks_which = "system_not_known" in turned_down and "system_not_known" not in earlier_stops
+                earlier_stops.update(turned_down)
+                if brought_back or asks_which or _planned_again(step, turned_down):
                     continue
                 return _finish(turned_down[0])
             in_a_row = False

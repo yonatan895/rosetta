@@ -1099,6 +1099,7 @@ def test_the_ledger_lists_every_call_in_order_and_states_an_early_stop():
         "invalid_arguments": "the model asked for a read with arguments that are not permitted",
         "path_with_space": "the model asked for a GitLab file whose path holds a space, which is not read",
         "repeated_action": "the model asked for a read it had already made",
+        "system_not_known": "it is not known which z/OS system is meant",
         "search_limit": "the limit on follow-up searches of the manuals was reached",
         "packed_cap": "the limit on excerpts that follow-up searches of the manuals can add was reached",
         "no_new_hits": "a follow-up search of the manuals found no new excerpts",
@@ -1243,6 +1244,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.config", "rosetta.logs", "rosetta.ports",
         "rosetta.retrieve.query", "rosetta.retrieve.screen", "rosetta.tracing",
         "rosetta.zos_lines",   # the grammar of the search inside a data set (no call of its own)
+        "rosetta.zos_names", "rosetta.zos_systems",   # a name with its system; the systems a turn may read (no call)
     }  # no bridge, gateway, HTTP client, importlib or entry-point loading
     loops = [n for n in ast.walk(tree) if isinstance(n, (ast.While, ast.AsyncFor))]
     assert len(loops) == 1
@@ -1275,7 +1277,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "asyncio.wait", "asyncio.wait",
         "asyncio.wait",        # the wait for a read's worker thread, which the step may stop
         "deps.llm.chat",
-        "follow",       # decides the names; its reads come back through the one read above
+        "follow_there",  # decides the names; its reads come back through the one read above
         "lanes[source.lane]",   # the read or the search, by the source's lane
         "lease.to_its_end",     # a read in a worker thread that holds a slot
         "read",         # in `read_once`, which an investigation reads through too...
@@ -4536,7 +4538,10 @@ def test_a_listing_brings_text_only_with_a_member_row():
     assert unread.brought_text() is False and (unread.outcome, unread.shortfall()) == ("complete", "held_back")
     assert unread.ledger_line().endswith(
         "with a changed date: 0). Some directory lines could not be read, so members may be missing.")
-    assert _listing_from_bridge((), stopped=True, lines_read=9).brought_text() is False
+    cut = _listing_from_bridge((), stopped=True, lines_read=9)
+    assert cut.brought_text() is False
+    assert all(bridge.LISTING_NONE_SHOWN_LINE in part.body and bridge.LISTING_EMPTY_LINE not in part.body
+               for part in (unread, cut))
     one = _listing_from_bridge((MemberRow("IEASYS03", "2026/12/01 10:15", 120),), left_out=2, lines_read=3)
     assert one.brought_text() is True and one.shown_rows() == 1
     assert one.prompt_block(80)[1] == 0 < one.prompt_block(60)[1]   # the closing line goes only with a row
@@ -4631,6 +4636,7 @@ _ADDED_TEXT = {
     ("rosetta.mcp.bridge", "LISTING_ORDER_LINE"): "member_list: not a member row",
     ("rosetta.mcp.bridge", "LISTING_NO_DATES_LINE"): "member_list: not a member row",
     ("rosetta.mcp.bridge", "LISTING_EMPTY_LINE"): "member_list: not a member row",
+    ("rosetta.mcp.bridge", "LISTING_NONE_SHOWN_LINE"): "member_list: not a member row",
     ("rosetta.mcp.bridge", "LISTING_LEFT_OUT_LINE"): "member_list: not a member row",
     ("rosetta.mcp.bridge", "LISTING_NOT_SHOWN_LINE"): "member_list: not a member row",
     ("rosetta.mcp.bridge", "LISTING_LINE_CAP_LINE"): "member_list: not a member row",
@@ -4639,6 +4645,7 @@ _ADDED_TEXT = {
     ("rosetta.agent.live_state", "DATASETS_NOT_SHOWN_LINE"): "dataset_list: not a row",
     ("rosetta.mcp.bridge", "JOBS_OTHER_KINDS_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_LEFT_OUT_LINE"): "job_status only: a finding of the list, as no match is",
+    ("rosetta.mcp.bridge", "JOBS_FILTERS_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_SERVER_LIMIT_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.agent.live_state", "TRUNCATION_SUFFIX"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "OBS_BEGIN_PREFIX"): "the bridge's, pinned equal",

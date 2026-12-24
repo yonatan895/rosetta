@@ -340,7 +340,7 @@ def test_settings_from_the_shell_are_refused_by_name_before_any_change(site: Sit
 
 def test_the_revision_counts_the_content_of_every_file_that_a_key_names(site: Site, tmp_path: Path, monkeypatch) -> None:
     keys = config_tool.file_keys()
-    assert {"SPLUNK_GATEWAY_CONFIG_FILE", "GITLAB_GATEWAY_CA_FILE", "LLM_MODELS_FILE", "LIMITS_FILE", "SITE_MAP_FILE",
+    assert {"SPLUNK_GATEWAY_CONFIG_FILE", "GITLAB_GATEWAY_CA_FILE", "LLM_MODELS_FILE", "LIMITS_FILE", "SITE_MAP_FILE", "ZOS_SYSTEMS_FILE",
             "ZOS_FTP_CA_FILE", "OPENWEBUI_IDP_CA_FILE", "QDRANT_EXTRA_VALUES"} <= set(keys)
     # A key of the registry that looks like a path is counted, or it is one that no deploy reads.
     paths = {entry.name for entry in operator_keys.OPERATOR_KEYS if entry.key_type == "path" or re.search(r"_FILES?(_|$)", entry.name)}

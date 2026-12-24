@@ -46,6 +46,8 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 # The tools/call `_meta` key that carries the agent's audit tag (agent/zowe_mcp.py sends it).
 CALLER_META = "rosetta/audit-tag"
+# And the one that carries the z/OS system a call is for, at a site with several.
+SYSTEM_META = "rosetta/system"
 
 
 def _error(id: Any, code: int, message: str) -> dict:
@@ -151,6 +153,7 @@ def _run_tool(
     session_call: bridge.SessionCall | None = None,
     deadline: float | None = None,
     caller: str | None = None,
+    system: object = None,
 ) -> dict:
     """Dispatch one tools/call: unknown tools and bad args raise KeyError/ValueError (-32602);
     policy denials and backend failures return isError tool results with stable codes.
@@ -164,9 +167,14 @@ def _run_tool(
     after the backend's close(), when its connection is closed. No slot by the deadline is the
     `timeout` a logon-slot wait answers. A name only the security product decides about is sent
     under `caller`'s limits (`bridge.send_unlisted`), so a bridge that leaves any kind of name to
-    the product refuses every call without a caller."""
+    the product refuses every call without a caller. A bridge that speaks for named systems
+    (`config.systems`) refuses a call for any other one, and a bridge without names a call that names
+    one, before a session is opened: a call sent to the wrong connector reads nothing."""
     if name not in config.enabled_tools:
         raise KeyError(name)
+    if (system not in config.systems) if config.systems else system is not None:
+        print("mcp bridge: a call for a system this bridge does not speak for was refused", file=sys.stderr, flush=True)
+        raise ValueError("not a system of this bridge")
     if caller is None and config.security_product_decides:
         print("mcp bridge: a call that named no caller was refused", file=sys.stderr, flush=True)
         raise ValueError("no caller named")
@@ -267,8 +275,7 @@ def _read_in_session(
             with breaker.logon_slot(wait_s=logon_wait_s), call_parts.during("session"):
                 backend = _open_backend(config, connect)
     except Exception as exc:  # noqa: BLE001 — mapped to stable error codes
-        code, message = bridge._classify_error(exc)
-        return bridge._tool_error(code, message)
+        return bridge._failure(exc)
 
     call_parts.enter("source")
     try:
@@ -436,6 +443,12 @@ def _caller(params: dict) -> str | None:
     return tag if isinstance(tag, str) and re.fullmatch(r"[0-9a-f]{64}", tag) else None
 
 
+def _system(params: dict) -> object:
+    """The z/OS system the call names (`_meta`), None when it names none."""
+    meta = params.get("_meta")
+    return meta.get(SYSTEM_META) if isinstance(meta, dict) else None
+
+
 def _result_bytes(result: dict) -> int:
     """Count text bytes across result content (ids/counts on spans, never
     dataset/spool text)."""
@@ -520,6 +533,7 @@ def handle_request(
                     result = _run_tool(
                         tool_name, arguments, config, connect, breaker=breaker,
                         session_call=session_call, deadline=deadline, caller=_caller(params),
+                        system=_system(params),
                     )
             except (KeyError, ValueError) as exc:
                 return _error(msg_id, INVALID_PARAMS, f"invalid tool call: {exc}")
@@ -604,11 +618,13 @@ def create_app(
     *,
     auth_token: str | None = None,
     breaker: LogonBreaker | None = None,
+    jobs: str | None = None,
 ) -> FastAPI:
     """Streamable-HTTP transport: unary JSON-RPC POSTs at /mcp, run in a worker thread.
     With `auth_token`, constant-time bearer auth on every path but `GET /healthz` and
     `GET /readyz`, which answers 503 while logons are stopped, so the pod shows it;
-    `POST /admin/reset-logon-breaker` lets logons start again."""
+    `POST /admin/reset-logon-breaker` lets logons start again. `jobs`, a system's jobs block, adds
+    the route of the job library (ADR-0027); without it that library is not even loaded."""
     expected_auth: bytes | None = None
     if auth_token is not None:
         if not auth_token.strip():
@@ -705,4 +721,10 @@ def create_app(
             return JSONResponse({}, status_code=202)
         return JSONResponse(reply)
 
+    if jobs is not None:
+        if expected_auth is None:
+            raise ValueError("jobs need the bearer token")
+        from rosetta.zos_jobs.endpoint import mount
+
+        mount(app, config, active_breaker, sessions, jobs)
     return app

@@ -14,7 +14,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from rosetta.coding_loop.limits import Limits
-from rosetta.zos_jobs.session import RECORD_CHARS, SOURCE_LINES_MAX
+from rosetta.zos_jobs.connection import RECORD_CHARS, SOURCE_LINES_MAX
 
 OUTPUT_CHARS = 133
 OUTPUT_LINES_MAX = 2000

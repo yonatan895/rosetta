@@ -56,7 +56,7 @@ AREAS = {
               'qdrant query representation rerank rewrite rules_version run_ingest screen sim_parallel simulator '
               'split synthetic_png text_doc text_to_pdf word_fallback',
     'deploy': 'adfs check_defaults_diff config cross_process dependency egress_gate extension_surface ha_cluster helm '
-              'license_inventory limits_file manifest map_values openshift_identities placement release tunables '
+              'license_inventory limits_file manifest map_values openshift_identities placement release systems_file tunables '
               'workspace_manifests',
     'devkit': 'advisor agents broker_load devkit isolation_proof opencode specs/agent specs/agents specs_agent',
     'eval': 'bench book_check capture_pool eval gold harness load loadtest miss_triage packing_diagnostic paraphrase '
@@ -65,7 +65,7 @@ AREAS = {
     'shared': '__init__ conftest fakes fixtures',
     'specs': 'specs',
     'tools': 'dataset_lines fake gateway mcp openwebui spl_model splunk_explore virtual_loop '
-             'zos_jobs coding_loop',
+             'zos_jobs zos_systems coding_loop',
 }
 PREFIXES = {prefix: area for area, words in AREAS.items() for prefix in words.split()}
 assert len(PREFIXES) == sum(len(words.split()) for words in AREAS.values()), 'a prefix names two areas'

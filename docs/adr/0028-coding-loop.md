@@ -32,13 +32,17 @@
 6. **A finished run is known by what the job's other steps wrote,** each line with a random number of that run. The first
    step makes a data set that must be new, so a job that the system starts again ends there. The program's return code comes from which
    of the later steps ran. A record that is missing beside others, doubled or different makes the run "not known", never a pass.
+   Decisions 6 and 7 are one kind of proof, for a connection that states no return code of a step. The loop, the store and the
+   comparison know neither them nor the connection: they get what a run left as one record. A connection that states return codes
+   gets its own proof and its own template without these steps.
 7. **Data sets or spool, as ADR-0027 has them.** On the spool a file counts only under the step that wrote it, and the program under
    test runs in one step only, so it cannot write the record. It also cannot change a finished output, only delete it. The spool is therefore the safer
    of the two; data sets need no further right.
 8. **`IRXJCL` runs a program, `IKJEFT1B` one that needs TSO/E.** Fixed code decides from the program's text: `ADDRESS TSO`, or a call of
    an external function that exists only in TSO/E. The model influences this only by what it writes. A wrong choice fails a test and
    gives no right, because both run as the same user.
-9. **The JOB statement is the site's text** as in ADR-0027. For JES3 it must hold `//*MAIN FAILURE=CANCEL`, or the
+9. **The JOB statement is the site's text** as in ADR-0027. `COND` on it is refused: a return code would end the job before the
+   result is written down. For JES3 it must hold `//*MAIN FAILURE=CANCEL`, or the
    configuration is refused. JES2 has no such statement here, so the class decides; decision 6 holds under both.
 10. **One user is enough.** It reads what the site lets it read and writes under one path. The programs may run as another user
     than the one that submits, if the JOB statement names one; nothing here needs or checks that.

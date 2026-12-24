@@ -44,10 +44,11 @@ CHECKS: tuple[str, ...] = (
     "zos.dataset_read_ascii",
     "zos.jes_site_notrailingblanks",
     "zos.jes_site_sbsendeol",
+    "zos.jes_filters",
     "zos.jes_interface_level2",
     "zos.jes_spool_mapping",
 )
-_JES_CHECKS: tuple[str, ...] = CHECKS[-4:]
+_JES_CHECKS: tuple[str, ...] = CHECKS[-5:]
 # Recorded after CHECKS only when the operator names a library (--library): the member
 # listing's forms on this server, by counts and closed values only.
 MEMBER_LIST_CHECK = "zos.member_list"
@@ -544,7 +545,7 @@ class _ZosRun:
                 self.put(check, "inconclusive", reason="no_job_named")
             return
         try:
-            ftp_backend._jes_mode(session)
+            filters = ftp_backend._jes_mode(session)
         except JesUnavailable as exc:
             code = _reply_code(exc)
             self.put("zos.jes_interface_level2", "fail", reason="jes_refused", reply_code=code)
@@ -558,7 +559,12 @@ class _ZosRun:
                 self.put(check, "inconclusive", reason="transient", reply_code=_reply_code(exc))
             return
         self.site_pins(session.ftp, "jes_site")
-        lines = self._list_job(session, jid)
+        lines = self._list_job(session, jid, filters)
+        # Every search by name and owner sets these filters, and is refused where one is not confirmed.
+        if filters.unconfirmed:
+            self.put("zos.jes_filters", "fail", reason="not_confirmed", settings="+".join(filters.unconfirmed))
+        else:
+            self.put("zos.jes_filters", "pass")
         if lines is None:
             return
         level2 = "zos.jes_interface_level2"
@@ -574,7 +580,7 @@ class _ZosRun:
             return
         self.spool_mapping(session, jid, lines)
 
-    def _list_job(self, session: FTPSession, jid: str) -> list[str] | None:
+    def _list_job(self, session: FTPSession, jid: str, filters: ftp_backend.JobFilters) -> list[str] | None:
         lines: list[str] = []
 
         def collect(line: str) -> None:
@@ -583,7 +589,7 @@ class _ZosRun:
             lines.append(line)
 
         try:
-            session.ftp.retrlines(f"LIST {jid}", collect)
+            ftp_backend._jes_list(session.ftp, filters, f"LIST {jid}", collect)
         except _ListCapExceeded:
             with contextlib.suppress(Exception):
                 session.ftp.abort()

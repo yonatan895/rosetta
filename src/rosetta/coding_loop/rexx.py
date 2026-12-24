@@ -8,9 +8,9 @@ from __future__ import annotations
 import re
 
 from rosetta.agent.script_check import check_script
+from rosetta.zos_jobs.connection import RECORD_CHARS, SOURCE_LINES_MAX
 from rosetta.zos_jobs.reports import Reason, Refused
 from rosetta.zos_jobs.service import check_source
-from rosetta.zos_jobs.session import RECORD_CHARS, SOURCE_LINES_MAX
 
 PLAIN, WITH_TSO = "IRXJCL", "IKJEFT1B"
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")

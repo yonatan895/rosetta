@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import re
 
-from rosetta.zos_names import MVS_MEMBER
-
+# As rosetta/zos_names.py has it, written again because the deploy loads this file alone; a test pins it.
+MVS_MEMBER = r"[A-Z#$@][A-Z0-9#$@]{0,7}"
 JOB_PLACE, ID_PLACE = "@JOB@", "@ID@"
 JCL_LAST_COLUMN = 71
 _LONGEST = "X2345678"
@@ -19,6 +19,7 @@ _FIRST_RE = re.compile(rf"//{JOB_PLACE} +JOB +(?=\S)")
 _NEXT_RE = re.compile(r"// {1,13}(?=\S)")  # a continued field starts in column 4 to 16
 # Only the JOB statement names the class of the job's own log: no JES3 statement has a parameter for it.
 _MSGCLASS_RE = re.compile(r"(?:^|,)MSGCLASS=[^,\s]")
+_COND_RE = re.compile(r"(?:^|,)COND=")
 
 _JES3_RE = re.compile(r"//\*([A-Z]+)(?: +|$)")
 _JES3_NEXT_RE = re.compile(r"//\*(?=[^\s*])")
@@ -122,10 +123,11 @@ class _Jes3Statement:
 
 
 class JobStatement:
-    """A checked JOB statement. `render` puts the job's name and id in."""
+    """A checked JOB statement. `render` puts the job's name and id in. `has_cond`: a return code can end its jobs early."""
 
-    def __init__(self, lines: tuple[str, ...]) -> None:
+    def __init__(self, lines: tuple[str, ...], has_cond: bool) -> None:
         self._lines = lines
+        self.has_cond = has_cond
 
     @classmethod
     def parse(cls, text: str) -> JobStatement:
@@ -146,7 +148,7 @@ class JobStatement:
             if jes3 is not None and jes3.open:
                 following = _JES3_NEXT_RE.match(line)
                 begun = _JES3_RE.match(line)
-                if following is None or (begun and begun[1] in _JES3_COLUMNS):
+                if following is None or (begun and begun[1] in {*_JES3_COLUMNS, *_JES3_REFUSED}):
                     raise JobStatementError(number, "the line before ends with a comma, so this one must continue it: '//*', then "
                                                     "the next parameter in column 4")
                 jes3.add(line, following.end(), number)
@@ -175,9 +177,10 @@ class JobStatement:
                 raise JobStatementError(places[1], f"{place} stands there a second time")
             if inside.count(place) != 1:
                 raise JobStatementError(places[0] if places else 1, f"{place} is missing from the parameters of the JOB statement")
-        if not _MSGCLASS_RE.search(re.sub(r"\([^()]*\)|'[^']*'", "", field)):
+        names = re.sub(r"\([^()]*\)|'[^']*'", "", field)
+        if not _MSGCLASS_RE.search(names):
             raise JobStatementError(last, "MSGCLASS is missing; without it the system chooses the output class")
-        return cls(lines)
+        return cls(lines, _COND_RE.search(names) is not None)
 
     @staticmethod
     def _continued(line: str, number: int) -> str:

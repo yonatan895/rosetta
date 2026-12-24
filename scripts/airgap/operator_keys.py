@@ -1130,6 +1130,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         lifecycle="interlock",
     ),
     OperatorKey(
+        "ZOS_SYSTEMS_FILE", _SEC_ZOS, "str", "",
+        "Name of the systems*.yaml file beside the operator file: several z/OS systems, one connector per service user (docs/deploy.md#systems-file).",
+        frozenset({"shell_snapshot", "example", "preflight"}),
+        lifecycle="site-fact",
+    ),
+    OperatorKey(
         "ZOS_READ_SECRET", _SEC_ZOS, "secret-ref", "",
         "Operator-created Secret name: ftp-user and ftp-password (the dedicated READ-only ID).",
         _EX_MAP, helm_path="zosRead.secretName",

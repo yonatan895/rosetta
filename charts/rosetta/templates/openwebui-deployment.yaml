@@ -339,6 +339,17 @@ spec:
               value: {{ . | toJson | quote }}
             {{- end }}
             {{- end }}
+            {{- if and (include "rosetta.zosReadEnabled" .) .Values.zosRead.connectors }}
+            # Several z/OS systems (docs/agent.md#several-zos-systems): for a chat it shortens, the docs Pipe
+            # tells the agent which words of the messages left out can name a system.
+            - name: RAG_ZOS_SYSTEMS
+              value: "true"
+            {{- if include "rosetta.zosJobs" . }}
+            # Jobs on a test system (ADR-0027): the docs Pipe never sends an order for one a second time.
+            - name: RAG_ZOS_JOBS
+              value: "true"
+            {{- end }}
+            {{- end }}
             {{- if eq (toString (dig "agent" "STATE_OF_PLAY_ENABLED" false (.Values.tunables | default dict))) "true" }}
             # State of play (docs/agent.md#state-of-play): a message "State of play" asks
             # the docs Pipe for the draft. The agent's STATE_OF_PLAY_ENABLED is the same site tunable.

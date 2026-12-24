@@ -66,7 +66,7 @@ ANSWER_SETTINGS: Final[frozenset[str]] = frozenset({
     "tool_research_max_splunk_calls", "tool_research_max_splunk_templates", "tool_research_max_gitlab_calls",
     "zowe_mcp_enabled", "zowe_mcp_max_bytes", "zowe_mcp_dry_run", "zowe_mcp_security_product_decides",
     # Whose turns may use a live source: they decide what such a turn read.
-    "zos_tool_groups", "splunk_tool_groups", "gitlab_tool_groups",
+    "zos_tool_groups", "splunk_tool_groups", "gitlab_tool_groups", "zos_systems",
     # Prompt, packing and the model call.
     "prompt_max_context_chars", "prompt_max_context_chars_complex", "prompt_max_chunk_chars",
     "prompt_max_chunk_chars_complex", "prompt_order", "splunk_context_max_chars",
@@ -134,8 +134,8 @@ OTHER_SETTINGS: Final[frozenset[str]] = frozenset({
     "health_rerank_ttl_s",
     # Logs, metrics, traces and the feedback record, written about an answer.
     "llm_model_id", "llm_models", "log_level", "metrics_enabled", "otel_sample_ratio", "otel_export_queue_size",
-    "otel_export_timeout_ms", "feedback_enabled", "feedback_live_and_failed_enabled", "feedback_queue_size",
-    "feedback_timeout_s",
+    "otel_export_timeout_ms", "feedback_enabled", "feedback_live_and_failed_enabled",
+    "feedback_replay_enabled", "feedback_queue_size", "feedback_timeout_s",
     "feedback_drain_timeout_s", "feedback_retention_days", "feedback_purge_first_delay_s",
     "feedback_purge_interval_s",
     # Read by the ingest process only: they shape a stored corpus, whose build an answer names apart.

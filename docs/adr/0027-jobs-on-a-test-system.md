@@ -46,7 +46,7 @@
      every system, until an operator acts.
    - Sizes, times and counts: 3400 lines, one job at a time for a system, 20 kept jobs, a day of keeping, 30 minutes until a job
      is called lost. Only data sets of this service's own name form are deleted.
-3. **No list of jobs is kept.** An id holds the time it was made, the data set names hold the day, and the job's last step writes a
+3. **No list of jobs is kept.** An id holds the time it was made and whether the job assembles or disassembles, the data set names hold the day, and the job's last step writes a
    finished record. An id alone finds a job after a restart. The age of a job, on which the deletion after a day and "lost" rest, is
    counted by this service's own clock, so a clock that is wrong deletes too early or too late.
 4. **A message names the user's line only when the assembler does,** by the record number of `ASMA435I`. A record of a macro is
@@ -66,10 +66,15 @@
      that an id finds it after a restart. Before anything is shown or deleted, the job's name must be the service's and the
      job's own JCL on the spool must name the id.
    - The job's log is read too: it gives each step's return code or abnormal end, a cancel, and a JCL error.
+   - What the job was for is known from its id and never read from its JCL there, which `MSGLEVEL` can cut to the JOB statement.
+   - An output that the job's kind makes and that is not there to read is told as not visible, never as a fault of the source or the
+     program. That it can have been printed or deleted is said only where the log shows the return code of the step that writes it.
    - A job that ended without visible output is told as exactly that, with the output class as the place to look. The
      finished record is still written as a data set, because it is what shows this.
-   - Output is deleted after one call gave the whole of what the job was for, or after a day, and only for a job that ended:
-     for one that has not, the same command is a cancel. A refused delete is said once and stops nothing.
+   - Output is deleted once its outcome was told without a reservation and every part that this kind of job makes was given to its
+     last line (listing and messages, or source and listing), or after a day. A missing part keeps all of it, and so does a restart
+     of the service, which no longer knows what was given. It is only ever deleted for a job that ended: for one that has not, the
+     same command is a cancel. A refused delete is said once and stops nothing.
 8. **A disassembled source counts as whole only after return code 0 of the disassembler:** in data sets a step that runs only then
    leaves a mark, on the spool the log says it. Without it the report says that the source may be incomplete.
 9. **A job that the system starts again after a failure ends as one that ran once.** Its data sets exist by then, so its first step
@@ -79,6 +84,8 @@
     is missing under the prefix shows before any job is sent. How the server refuses a name whose first qualifier has no catalog of
     its own is not in the manuals at hand; the test names that as a possible cause. Every data set that the service or its jobs create
     or delete lies under the prefix, which may have several qualifiers; one such path is all that the service's user needs to write to.
+    It also remarks on two values of the JOB statement that are the site's to choose and cost something here: a job log without return
+    codes, and `COND=`, which can end a job before its last step.
 
 ## What rests on the site's profile alone
 

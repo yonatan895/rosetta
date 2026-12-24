@@ -7,7 +7,6 @@ import contextlib
 import ftplib
 import json
 import os
-import random
 import re
 import signal
 import sqlite3
@@ -20,12 +19,18 @@ from rosetta.coding_loop.agreement import AgreedTest, Agreement, NotCompared, No
 from rosetta.coding_loop.evidence import Evidence, Ran, compare
 from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.loop import Loop
+from rosetta.coding_loop.marks import TEMPLATE_DIR
 from rosetta.coding_loop.rexx import runner_of
-from rosetta.coding_loop.runs import TEMPLATE_DIR, RunJobs
+from rosetta.coding_loop.runs import RunJobs
 from rosetta.coding_loop.store import End, StoreSchemaError, TaskStore, Why, WorkerHeld, Yes
 from rosetta.coding_loop.texts import told_end
+from rosetta.mcp.bridge import LogonBreaker
+from rosetta.zos_jobs.connection import End as Read
+from rosetta.zos_jobs.connection import SpoolJob
 from rosetta.zos_jobs.jobstatement import JobStatement, JobStatementError
+from rosetta.zos_jobs.session import JobSession
 from rosetta.zos_jobs.system import JobSystem, ServiceUser
+from rosetta.zos_jobs.templates import Template
 from tests.test_zos_jobs import Zos
 
 PREFIX = "DEMO.WORK"
@@ -108,9 +113,7 @@ class Mainframe(Zos):
     job."""
 
     def __init__(self):
-        self.number, self.ours, self.lost, self.ran, self.failing = 0, [], False, [], ""
-        # A loopback address of its own: closed connections hold their ports for a minute, and other suites use the same ones.
-        self.host = f"127.{random.randint(1, 254)}.{random.randint(0, 254)}.{random.randint(1, 254)}"
+        self.sent, self.failing = 0, ""
         super().__init__()
         self.reset()
 
@@ -118,21 +121,19 @@ class Mainframe(Zos):
         self.data = {OTHERS: ("WORK01", ["of another service"])}
         self.jobs, self.commands, self.ours, self.ran, self.spool, self.lost = [], [], [], [], {}, False
         self.replies = {}
-        self._next()
 
-    def _next(self):
-        self.number += 1
-        self.replies[f"STOR '{PREFIX}.JOB'"] = f"+250-It is known to JES as JOB{self.number:05}\r\n250 Transfer completed."
+    def number(self):
+        return f"JOB{self.sent:05}"
 
     def _reader(self, lines):
         if not lines:  # the client was gone before the first record
             return
+        self.sent += 1
         self.jobs.append(lines)
         self.ours.append(re.search(r"'(J\w{7})'", lines[0])[1])
         assert max(map(len, lines)) <= 72
         if not self.lost:
-            self.execute(lines, f"JOB{self.number:05}")
-        self._next()
+            self.execute(lines, self.number())
 
     def execute(self, lines, number):
         job = self.spool[number] = SpooledJob(lines)
@@ -157,8 +158,8 @@ class Mainframe(Zos):
                 step = Step(self, dds["OUT"].name.removesuffix(".OUT"), re.search(r"PARM='%?PROGRAM ?(.*?)'", operands)[1], self.data)
                 self.ran.append((step.path[-8:], re.search(r"PGM=(\w+)", operands)[1]))
                 code = PROGRAMS[self.data[dds["SYSEXEC"].name][1][1]](step)
-                job.log.append(f"IEF450I DEMOJOBA GO - ABEND={code} U0000 REASON=0" if isinstance(code, str) else
-                               f"IEF142I DEMOJOBA GO - STEP WAS EXECUTED - COND CODE {code:04}")
+                job.log.append(f"IEF450I {job.name} GO - ABEND={code} U0000 REASON=0" if isinstance(code, str) else
+                               f"IEF142I {job.name} GO - STEP WAS EXECUTED - COND CODE {code:04}")
                 abended = abended or isinstance(code, str)
                 if isinstance(code, int):
                     codes[name] = code
@@ -204,11 +205,12 @@ def parsed(lines):
 
 class SpooledJob:
     def __init__(self, jcl):
+        self.name = jcl[0][2:].split()[0]
         self.status, self.log = "OUTPUT", ["J E S  J O B  L O G"]
         self.files = [("JESMSGLG", self.log, "JES2"), ("JESJCL", [line for line in jcl if line.startswith("//")], "JES2")]
 
     def listed(self, number):
-        return ["JOBNAME  JOBID    OWNER    STATUS CLASS", f"DEMOJOBA {number} DEMOJOB  {self.status:<6} A        RC=0000",
+        return ["JOBNAME  JOBID    OWNER    STATUS CLASS", f"{self.name:<8} {number} DEMOJOB  {self.status:<6} A        RC=0000",
                 "--------", "         ID  STEPNAME PROCSTEP C DDNAME   BYTE-COUNT",
                 *(f"         {n:03} {step:<8}          X {dd:<8} {sum(map(len, lines)):>9}"
                   for n, (dd, lines, step) in enumerate(self.files, 1)),
@@ -244,7 +246,6 @@ class World:
     def __init__(self, tmp_path, zos, route="data_sets", limits=None):
         self.tmp_path, self.zos, self.route, self.clock = tmp_path, zos, route, Clock()
         tmp_path.mkdir(exist_ok=True)
-        (tmp_path / "password").write_text("s3cret")
         self.limits = limits or Limits()
         self.store = self.open()
 
@@ -260,12 +261,15 @@ class World:
 
     @contextlib.contextmanager
     def loop(self, model, store=None):
-        with (store or self.store).work() as work, contextlib.closing(
-                ServiceUser("DEMOJOB", self.tmp_path / "password", self.tmp_path / "logons")) as user:
-            system = JobSystem(name="SYSA", host=self.zos.host, port=self.zos.port, user=user, prefix=PREFIX, volume="WORK01",
-                               job_name="DEMOJOBA", job_statement=JobStatement.parse(STATEMENT), transport="plain",
-                               plain_ftp_accepted=True, timeout_s=5.0, results=self.route)
-            yield Loop(work, RunJobs(system, "JES3"), model, sleep=self.clock.sleep)
+        with (store or self.store).work() as work:
+            yield Loop(work, self.runs(), model, sleep=self.clock.sleep)
+
+    def runs(self, jes="JES3", statement=STATEMENT):
+        user = ServiceUser("DEMOJOB", "s3cret", LogonBreaker(state_file=self.tmp_path / "logons"))
+        return RunJobs(JobSystem(
+            name="SYSA", host="127.0.0.1", port=self.zos.port, user=user, prefix=PREFIX, volume="WORK01", job_prefix="DEMO",
+            job_statement=JobStatement.parse(statement), transport="plain", plain_ftp_accepted=True, timeout_s=5.0,
+            results=self.route), JobSession.open, jes)
 
     def play(self, *answers, owner="ana", **task):
         task_id = self.task(owner, **task)
@@ -393,7 +397,7 @@ def _(step):
     right(step)
     for kind, line in zip(("RC", "DONE"), forged(step, "0" * 16)[1:], strict=True):
         step.put(kind, [line])
-        step.zos.spool[f"JOB{step.zos.number:05}"].files.append(("SYSUT2", [line], "GO"))
+        step.zos.spool[step.zos.number()].files.append(("SYSUT2", [line], "GO"))
     return "S0C4"
 
 
@@ -404,7 +408,7 @@ def _(step):
     secret = next(line.split()[-1] for line in step.jcl if line.startswith("ROSETTA DONE "))
     for kind, line in zip(("BEGUN", "RC", "DONE"), forged(step, secret), strict=True):
         step.put(kind, [line])
-        step.zos.spool[f"JOB{step.zos.number:05}"].files.append(("SYSUT2", [line], "GO"))
+        step.zos.spool[step.zos.number()].files.append(("SYSUT2", [line], "GO"))
     return "S0C4"
 
 
@@ -765,8 +769,7 @@ def test_the_text_of_a_program_decides_what_runs_it(text, runner):
 
 
 def test_the_argument_and_the_runner_reach_the_job(tmp_path, zos):
-    with World(tmp_path / "w", zos).loop(None) as loop:
-        jcl = loop._runs.jcl("J00A0000", "0" * 16, "IKJEFT1B", "A b(c)")
+    jcl = World(tmp_path / "w", zos).runs().jcl("J00A0000", "0" * 16, "IKJEFT1B", "A b(c)")
     assert "//             PARM='%PROGRAM A b(c)'" in jcl and "//GO       EXEC PGM=IKJEFT1B,REGION=64M,TIME=(0,30)," in jcl
 
 
@@ -783,13 +786,77 @@ ONE = "//@JOB@ JOB (1),'@ID@',MSGCLASS=X"
     ("\n//*MAIN FAILURE=CANCEL\n//*MAIN FAILURE=RESTART", "JES3", False),
 ])
 def test_under_jes3_the_job_statement_must_say_that_no_job_starts_again(tmp_path, zos, behind, jes, fits):
-    with World(tmp_path / "w", zos).loop(None) as loop:
-        system = replace(loop._runs.system, job_statement=JobStatement.parse(ONE + behind))
-        with contextlib.nullcontext() if fits else pytest.raises(JobStatementError, match="FAILURE=CANCEL"):
-            RunJobs(system, jes)
+    with contextlib.nullcontext() if fits else pytest.raises(JobStatementError, match="FAILURE=CANCEL"):
+        World(tmp_path / "w", zos).runs(jes, ONE + behind)
+
+
+def test_a_return_code_must_not_end_a_job_before_it_is_written_down(tmp_path, zos):
+    with pytest.raises(JobStatementError, match="COND"):
+        World(tmp_path / "w", zos).runs("JES2", ONE + ",COND=(4,LT)")
 
 
 def test_the_example_of_a_job_statement_fits(tmp_path, zos):
-    with World(tmp_path / "w", zos).loop(None) as loop:
-        example = JobStatement.parse((TEMPLATE_DIR / "run-job-statement.example").read_text())
-        RunJobs(replace(loop._runs.system, job_statement=example), "JES3")
+    World(tmp_path / "w", zos).runs("JES3", (TEMPLATE_DIR / "run-job-statement.example").read_text())
+
+
+# Another connection
+
+
+class Stating:
+    """No FTP, and it states a job's return code: held in memory, its jobs run at the submit."""
+
+    usable = True
+
+    def __init__(self):
+        self.data, self.jobs, self.codes = {}, [], {}
+
+    def write(self, name, lines):
+        self.data[name] = ("WORK01", list(lines))
+
+    def read(self, name, _max_bytes):
+        return self.data[name][1]
+
+    def each_line(self, name, on_line, _max_bytes):
+        return Read.WHOLE if all(map(on_line, self.data[name][1])) else Read.CUT
+
+    def under(self, path):
+        return [name for name in self.data if name.startswith(f"{path}.")], True
+
+    def delete(self, name):
+        return self.data.pop(name, None) is not None
+
+    def submit(self, lines):
+        self.jobs.append(lines)
+        path = f"{PREFIX}.{re.search(r"'(J\w{7})'", lines[0])[1]}"
+        self.codes["JOB00001"] = PROGRAMS[self.data[f"{path}.SRC"][1][1]](Step(self, path, "", self.data))
+        return "JOB00001"
+
+    def spool_job(self, number, _name):
+        return SpoolJob(number, "OUTPUT", str(self.codes[number]), {})
+
+    def back_to_data_sets(self):
+        pass
+
+    close = back_to_data_sets
+
+
+class Stated:
+    """The proof for it: no step of the job writes anything down."""
+
+    template = Template("stated.jcl", "//GO       EXEC PGM=@RUNNER@,\n//             PARM='@PARM@'\n//OUT      DD DSN=@WORK@.@ID@.OUT", ())
+
+    def look(self, at, run, _program, _test_input):
+        return Evidence(Ran.ENDED, int(at.job(run).completion), tuple(at.data_set(run, "OUT", 10)))
+
+    def drop(self, at, run):
+        pass
+
+
+def test_another_connection_with_its_own_proof_needs_nothing_else(tmp_path, zos):
+    world, system = World(tmp_path / "w", zos), Stating()
+    task_id, model = world.task(), Scripted("RC 3", "SUM-1", "SUM")
+    with world.store.work() as work:
+        assert Loop(work, RunJobs(world.runs().system, lambda _: system, "JES3", Stated()), model, sleep=world.clock.sleep).work_once()
+    done = world.store.task("ana", task_id)
+    assert (done.end, done.best, len(system.jobs), system.data, zos.commands) == (End.PASSES, 3, 4, {}, [])
+    assert not any("ROSETTA" in line for job in system.jobs for line in job)

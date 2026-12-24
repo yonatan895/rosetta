@@ -7,10 +7,13 @@ EgressIP that address is normally the node's (ADR-0012's proposed node-address
 topology): MCP_NODE_IP (status.hostIP) lets the probes print it, and
 zosRead.nodeNames, when set, pins the pod to the named nodes with a required
 node affinity (nothing renders while it is empty). The NetworkPolicy always
-renders with the bridge; needs an enforcing CNI.
+renders with the bridge; needs an enforcing CNI. With zosRead.connectors one set
+of these objects renders for each z/OS user; the label zos-connector keeps their
+pods and policies apart, while app: rag-mcp-ftp still names all of them.
 */ -}}
 {{- if include "rosetta.zosReadEnabled" . }}
-{{- $z := .Values.zosRead }}
+{{- range $z := include "rosetta.zosConnectors" . | fromJsonArray }}
+{{- with $ }}
 {{- $f := $z.ftp }}
 {{- $ftps := eq $f.transportMode "ftps" }}
 {{- $caPath := include "rosetta.zosBridgeCaPath" . }}
@@ -19,10 +22,13 @@ renders with the bridge; needs an enforcing CNI.
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: rag-mcp-ftp
+  name: {{ $z.name }}
   namespace: {{ .Release.Namespace }}
   labels:
     app: rag-mcp-ftp
+    {{- with $z.id }}
+    zos-connector: {{ . | quote }}
+    {{- end }}
 data:
   ca-bundle.crt: {{ $f.caBundle | quote }}
 {{- end }}
@@ -30,10 +36,13 @@ data:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: rag-mcp-ftp
+  name: {{ $z.name }}
   namespace: {{ .Release.Namespace }}
   labels:
     app: rag-mcp-ftp
+    {{- with $z.id }}
+    zos-connector: {{ . | quote }}
+    {{- end }}
 spec:
   replicas: 1
   {{- with include "rosetta.progressDeadline" (dict "ctx" $ "own" 0) }}
@@ -44,10 +53,16 @@ spec:
   selector:
     matchLabels:
       app: rag-mcp-ftp
+      {{- with $z.id }}
+      zos-connector: {{ . | quote }}
+      {{- end }}
   template:
     metadata:
       labels:
         app: rag-mcp-ftp
+        {{- with $z.id }}
+        zos-connector: {{ . | quote }}
+        {{- end }}
       {{- if $ftps }}
       annotations:
         # The bridge reads the CA when it connects; a change rolls the pod.
@@ -137,6 +152,17 @@ spec:
             - name: MCP_SECURITY_PRODUCT_DECIDES
               value: {{ join "," . | quote }}
             {{- end }}
+            {{- with $z.systems }}
+            # The systems this connector speaks for: a call that names another is refused.
+            - name: MCP_SYSTEMS
+              value: {{ join "," . | replace "$" "$$" | quote }}
+            {{- end }}
+            {{- with $z.jobs }}
+            # Assemble and disassemble on one test system (ADR-0027), on POST /jobs beside the reads. The
+            # groups are the agent's to check.
+            - name: MCP_JOBS
+              value: {{ omit . "groups" | toJson | replace "$" "$$" | quote }}
+            {{- end }}
             - name: MCP_ENABLED_TOOLS
               value: {{ join "," $z.enabledTools | quote }}
             {{- if $z.datasetAttributes }}
@@ -198,7 +224,7 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 3
           resources:
-            {{- toYaml $z.resources | nindent 12 }}
+            {{- toYaml .Values.zosRead.resources | nindent 12 }}
           volumeMounts:
             {{- if $ftps }}
             - name: ca
@@ -212,7 +238,7 @@ spec:
         {{- if $ftps }}
         - name: ca
           configMap:
-            name: rag-mcp-ftp
+            name: {{ $z.name }}
         {{- end }}
         - name: tmp
           emptyDir: {}
@@ -220,15 +246,21 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: rag-mcp-ftp
+  name: {{ $z.name }}
   namespace: {{ .Release.Namespace }}
   labels:
     app: rag-mcp-ftp
+    {{- with $z.id }}
+    zos-connector: {{ . | quote }}
+    {{- end }}
 spec:
   type: ClusterIP
   publishNotReadyAddresses: true
   selector:
     app: rag-mcp-ftp
+    {{- with $z.id }}
+    zos-connector: {{ . | quote }}
+    {{- end }}
   ports:
     - name: http
       port: 8081
@@ -238,14 +270,20 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: rag-mcp-ftp
+  name: {{ $z.name }}
   namespace: {{ .Release.Namespace }}
   labels:
     app: rag-mcp-ftp
+    {{- with $z.id }}
+    zos-connector: {{ . | quote }}
+    {{- end }}
 spec:
   podSelector:
     matchLabels:
       app: rag-mcp-ftp
+      {{- with $z.id }}
+      zos-connector: {{ . | quote }}
+      {{- end }}
   policyTypes:
     - Ingress
     - Egress
@@ -282,4 +320,6 @@ spec:
         - protocol: TCP
           port: {{ $f.passivePorts.first | int }}
           endPort: {{ $f.passivePorts.last | int }}
+{{- end }}
+{{- end }}
 {{- end }}

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from rosetta.coding_loop.agreement import OUTPUT_CHARS, AgreedTest
 from rosetta.coding_loop.store import Task
-from rosetta.zos_jobs.session import RECORD_CHARS
+from rosetta.zos_jobs.connection import RECORD_CHARS
 
 NO_ANSWER = "no answer came"  # the fault of a model call that gave none; the next prompt does not mention it
 

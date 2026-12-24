@@ -1,34 +1,41 @@
 """What an ended job left behind, and what that says (ADR-0027).
 
 A job leaves its listing and messages in data sets, or on the spool. Both are read by one rule: only an output that was read
-to its own end, or a job log that was, leads to a statement about the program.
+to its own end, or a job log that was, leads to a statement about the program. An output that is not there to read is told as
+that: it can be gone, or never written, and nothing here saw which.
 """
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Protocol
 
 from rosetta.mcp.backend import SourceNotFound
+from rosetta.zos_jobs.connection import End, JobConnection, SpoolJob
 from rosetta.zos_jobs.joblog import CANCELLED, JobLog, read_log
 from rosetta.zos_jobs.messages import ListingScan, scan
 from rosetta.zos_jobs.reports import JobReport, Kind, Part, Reason, Refused, State
-from rosetta.zos_jobs.session import End, JobSession, SpoolJob
 
 # More than the 45 tracks a template gives the longest data set: a read cut at a cap costs the session.
 RESULT_MAX_MB = 8
 RESULT_MAX_BYTES = RESULT_MAX_MB * 1024 * 1024
-PART_LINES = 600
-# The step of the disassembler in its templates.
-_DISASSEMBLY = "DASM"
+# One page is one answer in a chat, whose later questions carry it along.
+PART_LINES = 200
+# What each kind of job makes for its caller, the part that tells its outcome first; and the step of its template that does.
+MADE: dict[Kind, tuple[Part, ...]] = {"assemble": ("LIST", "MSGS"), "disassemble": ("DSM", "LIST")}
+STEP: dict[Kind, str] = {"assemble": "ASM", "disassemble": "DASM"}
+
+
+class PartGone(Refused):
+    """An output that JES had listed is not given."""
 
 
 class Output(Protocol):
     """The output of one ended job. `each` raises `Refused` when the server does not give an output."""
 
     source: str  # the name of the source, as a listing states it
-    kind: Kind
 
     def has(self, part: Part) -> bool: ...
 
@@ -42,20 +49,19 @@ class Output(Protocol):
 
 
 class DataSetOutput:
-    def __init__(self, session: JobSession, name: Callable[[str], str], job_id: str, kinds: Sequence[str]) -> None:
+    def __init__(self, session: JobConnection, name: Callable[[str], str], job_id: str, kinds: Sequence[str]) -> None:
         self._session = session
         self._name = name
         self._id = job_id
         self._kinds = kinds
         self.source = name("SRC")
-        self.kind: Kind = "assemble" if "MSGS" in kinds else "disassemble"
 
     def has(self, part: Part) -> bool:
         return part in self._kinds
 
     def each(self, part: Part, on_line: Callable[[str], bool]) -> End:
-        """"Not found" is no answer here: the job made each of its data sets, and the same reply stands for one that is in use
-        or not permitted."""
+        """"Not found" is no answer here: the data set was listed, or its job has just ended, and the same reply stands for one
+        that is in use or not permitted."""
         try:
             return self._session.each_line(self._name(part), on_line, RESULT_MAX_BYTES)
         except SourceNotFound as exc:
@@ -80,10 +86,11 @@ _FILES: dict[Part, tuple[str, ...]] = {
 class SpoolOutput:
     """The output files of a job on the spool, once its own JCL there names the id this service gave it."""
 
-    def __init__(self, session: JobSession, job: SpoolJob, source: str, job_id: str, job_name: str) -> None:
+    def __init__(self, session: JobConnection, job: SpoolJob, source: str, job_id: str, job_name: str) -> None:
         self._session = session
         self._job = job
         self._job_name = job_name
+        self._files = set(job.files)
         self._log: JobLog | None = None
         self.source = source
         jcl: list[str] = []
@@ -92,34 +99,34 @@ class SpoolOutput:
         whole(lambda on_line: self._each("JESJCL", on_line), jcl.append)
         if not any(job_id in line for line in jcl):
             raise Refused(Reason.NOT_OURS)
-        self.kind: Kind = "disassemble" if any("//SYSPUNCH " in line for line in jcl) else "assemble"
 
     def has(self, part: Part) -> bool:
-        return any(name in self._job.files for name in _FILES[part])
+        return any(name in self._files for name in _FILES[part])
 
     def _each(self, ddname: str, on_line: Callable[[str], bool]) -> End:
         try:
             return self._session.each_spool_line(self._job, ddname, on_line, RESULT_MAX_BYTES)
         except SourceNotFound as exc:
-            raise Refused(Reason.NO_OUTPUT) from exc
+            self._files.discard(ddname)
+            raise PartGone(Reason.NO_OUTPUT if ddname == "JESJCL" else Reason.MISSING) from exc
 
     def each(self, part: Part, on_line: Callable[[str], bool]) -> End:
-        """An output without a line can be missing from the list, so one that is not there has none."""
         for ddname in _FILES[part]:
-            if ddname in self._job.files and (end := self._each(ddname, on_line)) is not End.WHOLE:
+            if ddname in self._files and (end := self._each(ddname, on_line)) is not End.WHOLE:
                 return end
         return End.WHOLE
 
     def log(self) -> JobLog | None:
-        if self._log is None:
+        while self._log is None:
             lines: list[str] = []
-            whole(lambda on_line: self.each("LOG", on_line), lines.append)
-            self._log = read_log(lines, self._job_name)
+            with contextlib.suppress(PartGone):  # then without the file that is gone
+                whole(lambda on_line: self.each("LOG", on_line), lines.append)
+                self._log = read_log(lines, self._job_name)
         return self._log
 
     def ended_with_0(self) -> bool:
         log = self.log()
-        return log is not None and log.ended_with(_DISASSEMBLY, 0)
+        return log is not None and log.ended_with(STEP["disassemble"], 0)
 
 
 def whole(read: Callable[[Callable[[str], bool]], End], on_line: Callable[[str], None]) -> None:
@@ -157,21 +164,34 @@ def page(output: Output, part: Part, number: int) -> tuple[tuple[str, ...], bool
     return tuple(lines), more
 
 
-def outcome(output: Output, report: JobReport) -> JobReport:
+def outcome(output: Output, kind: Kind, report: JobReport) -> JobReport:
     """What the job wrote says of the program; `whole` lets no piece of an output come this far."""
+    while True:
+        with contextlib.suppress(PartGone):  # then without it, so this ends
+            return _outcome(output, kind, report)
+
+
+def _outcome(output: Output, kind: Kind, report: JobReport) -> JobReport:
     log = output.log()
-    report = replace(report, state=State.READ, reason=None, steps=log.steps if log else ())
+    missing = tuple(part for part in MADE[kind] if not output.has(part))
+    report = replace(report, state=State.READ, reason=None, kind=kind, missing=missing, log_read=log is not None,
+                     steps=log.steps if log else ())
     if log and any(step.abend in CANCELLED for step in log.steps):
         return _with_text(output, "LOG", report, Reason.CANCELLED)
     if log and log.jcl_error and not any(step.abend for step in log.steps):
         return _with_text(output, "LOG", report, Reason.JCL_ERROR)
-    if output.kind == "disassemble":
+    if kind == "disassemble":
+        if "DSM" in missing:
+            return _with_text(output, "LIST", report, Reason.MISSING)
         found = _with_text(output, "DSM", report, None)
         if found.text:
             return found if output.ended_with_0() else replace(found, reason=Reason.INCOMPLETE)
         return _with_text(output, "LIST", report, Reason.NO_SOURCE)
     terminal: list[str] = []
-    whole(lambda on_line: output.each("MSGS", on_line), terminal.append)
+    if "MSGS" not in missing:
+        whole(lambda on_line: output.each("MSGS", on_line), terminal.append)
+    if "LIST" in missing:
+        return replace(report, reason=Reason.MISSING, terminal=tuple(terminal), messages=scan(terminal, output.source).messages())
     listing = ListingScan(output.source)
     first = _FirstPage()
 
@@ -209,5 +229,6 @@ class _FirstPage:
 
 def _with_text(output: Output, part: Part, report: JobReport, reason: Reason | None) -> JobReport:
     first = _FirstPage()
-    whole(lambda on_line: output.each(part, on_line), first.add)
+    if output.has(part):
+        whole(lambda on_line: output.each(part, on_line), first.add)
     return replace(report, reason=reason, text=first.lines, more=first.more)

@@ -37,6 +37,8 @@ from rosetta.retrieve.screen import HEBREW_TRAPS_DEFAULT
 from rosetta.site_map import SiteMap
 from rosetta.site_map import load_json as load_site_map
 from rosetta.zos_names import MVS_DSN_MAX, MVS_NAME_RE
+from rosetta.zos_systems import ZosSystems
+from rosetta.zos_systems import load as load_zos_systems
 
 # Fixed hash-embedder dimension so CI never depends on the site's DENSE_DIM.
 HASH_EMBED_DIM = 256
@@ -247,6 +249,11 @@ TOOL_GROUPS_PATTERN = rf"^(?:|{_GROUP_NAME}(?:,{_GROUP_NAME}){{0,7}})$"
 @functools.lru_cache(maxsize=4)
 def _site_map_of(text: str) -> SiteMap:
     return load_site_map(text)
+
+
+@functools.lru_cache(maxsize=4)
+def _systems_of(text: str) -> ZosSystems:
+    return load_zos_systems(text)
 
 
 class Settings(BaseSettings):
@@ -751,6 +758,8 @@ class Settings(BaseSettings):
     # Also keep answers that used a live source and turns that failed, marked, screened for
     # passwords and for at most 90 days (feedback/store.py).
     feedback_live_and_failed_enabled: bool = False
+    # What a replay of a rated answer needs, kept with its record (agent/replay_part.py).
+    feedback_replay_enabled: bool = False
     feedback_url: str | None = None
     feedback_api_key: str | None = None
     feedback_queue_size: int = Field(default=256, ge=1, le=10000)
@@ -977,6 +986,8 @@ class Settings(BaseSettings):
             raise ValueError("FEEDBACK_ENABLED requires FEEDBACK_URL and FEEDBACK_API_KEY")
         if self.feedback_live_and_failed_enabled and not self.feedback_enabled:
             raise ValueError("FEEDBACK_LIVE_AND_FAILED_ENABLED=true needs FEEDBACK_ENABLED=true")
+        if self.feedback_replay_enabled and not self.feedback_enabled:
+            raise ValueError("FEEDBACK_REPLAY_ENABLED=true needs FEEDBACK_ENABLED=true")
         return self
 
     def rerank_limit_s(self) -> float | None:
@@ -1224,6 +1235,20 @@ class Settings(BaseSettings):
         """The site map (rosetta/site_map.py), None without one."""
         return _site_map_of(self.tool_research_site_map) if self.tool_research_site_map else None
 
+    def several_systems(self) -> ZosSystems | None:
+        """The site's z/OS systems and their connectors, None with one bridge."""
+        return _systems_of(self.zos_systems) if self.zos_systems else None
+
+    @field_validator("zos_systems")
+    @classmethod
+    def _zos_systems(cls, value: str) -> str:
+        if value:
+            try:
+                load_zos_systems(value)
+            except (ValueError, RecursionError):
+                raise ValueError("ZOS_SYSTEMS is not the list the deployment renders") from None
+        return value
+
     @field_validator("tool_research_site_map")
     @classmethod
     def _site_map(cls, value: str) -> str:
@@ -1298,6 +1323,10 @@ class Settings(BaseSettings):
     # The kinds of name the bridge has no list for, as the chart gives them to both (datasets, jobs):
     # the site's security product alone decides, so the bridge counts refused names per audit tag.
     zowe_mcp_security_product_decides: str = ""
+    # Several z/OS systems (rosetta/zos_systems.py), as the chart renders the site's systems file: one
+    # connector for each z/OS service user, which takes the place of the one base URL and token above.
+    # Each token is in a variable of its own (Connector.token_variable). Empty: one system. Never logged.
+    zos_systems: str = ""
 
     # One whole chunk per read, never a prefix (larger is 413); deadline bounds the read.
     evidence_max_bytes: int = Field(default=65536, ge=1024, le=1048576)

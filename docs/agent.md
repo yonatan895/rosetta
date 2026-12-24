@@ -252,7 +252,9 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   `422 state_of_play_disabled` while `STATE_OF_PLAY_ENABLED` is off; `false` is then an ordinary turn, and `true` writes an unverified draft of the chat
   (streaming only, one model call, no retrieval). `temporary_chat` is an optional boolean on the same
   two routes: `true` keeps the turn out of the feedback store ([temporary chats](#temporary-chats)) and
-  changes nothing else; `false` and `null` are as absent. `/v1/answer` declares no such field and
+  changes nothing else; `false` and `null` are as absent. `left_out` is an optional object on the same two
+  routes, `{said: [text], complete: boolean}`: what can name a z/OS system in older user messages that the caller did not send
+  ([several z/OS systems](#several-zos-systems)); at any other site it has no effect. `/v1/answer` declares no such field and
   ignores it, as it ignores any field it does not declare. The response is
   `ChatCompletionsResponse{id: "chatcmpl-<request_id>", created, model,
   choices[], usage, citations, citations_inferred, inferred_indices, hits,
@@ -449,6 +451,25 @@ retention: [observability](observability.md#data-tiers).
   - *Window:* the service purges marked records after 90 days, or after `FEEDBACK_RETENTION_DAYS` when that is shorter, whatever the
     key says now. Schema and export format are unchanged.
   - The rules on temporary and unstated chats below hold for both. State-of-play turns are never recorded.
+<a id="replay-part"></a>
+- **What a replay needs** (ADR-0005, proposed). With `FEEDBACK_REPLAY_ENABLED` on, a record also has `replay`
+  (`ReplayPart` in `feedback/store.py`, built by `agent/replay_part.py` from what the answer core used): the earlier messages
+  as they stood in the prompt, the supplied excerpts by chunk id, digest of the chunk's text and range, and what the
+  request asked for. Off, the default, record, request to the service and store are as without the key.
+  - A part is whole or holds only `not_kept`: `live_source` (whatever `FEEDBACK_LIVE_AND_FAILED_ENABLED` says), `image`,
+    `splunk_context` (the caller's own telemetry text), `origin_unknown` (next point), `too_long` (over 64,000 characters or
+    1,000 excerpts) or `not_screened`. A failed turn has none.
+  - **Origin.** The text of an earlier answer does not say who wrote it, so the agent sends two digests with the part
+    (`ChatOrigin` in `agent/replay_part.py`): `chat_before` of the chat before the question, and `chat_after` of the chat with the
+    answer as the docs Pipe shows it. The service keeps the part only when `chat_before` is `""` (a first question) or the `chat_after` of an
+    answer it holds (`_proven` in `feedback/store.py`); otherwise it stores `origin_unknown` and no digest, so every later turn of that chat is
+    unproven too. Line ends and blanks do not count. The agent sends no `chat_after` for a turn with a live source, an image
+    or `splunk_context`, and no `chat_before` when a [summary](#chat-auto-compact) stands for earlier messages.
+    An answer the Pipe shows otherwise than the agent expects (a "Citations:" line inside a code block) fails closed. A streaming caller that does not
+    take out the model's own citation list, as the Pipe does, gets the same.
+  - The service stores it in the table `replays`, made with the first part and emptied by the purge through its foreign key. The
+    schema number stays 1: the release before opens the store and ignores the table.
+  - An older service drops the field and keeps the rest of the record.
 <a id="temporary-chats"></a>
 - **Temporary chats are not recorded** (ADR-0005). A `/v1/chat*` turn is recorded only when it
   carries exactly one header `X-Rosetta-Chat: ordinary` and no `temporary_chat: true`. The docs Pipe
@@ -531,8 +552,7 @@ retention: [observability](observability.md#data-tiers).
   `rag_feedback_purge_last_success_timestamp_seconds` (set only on `truncated`;
   0 until the first success) and `rag_feedback_purged_rows_total{kind="answers|ratings"}`,
   from the service's own registry: no request- or content-derived labels.
-  The two suggested platform-owned alerts, which stay quiet after a restart:
-  [purge metrics](observability.md#purge-alerts).
+  Suggested platform-owned alerts: [purge alerts](observability.md#purge-alerts).
   Single replica, single uvicorn worker only (one SQLite writer, one
   scheduler, one per-process registry). The service entry point is
   `python -m uvicorn --factory rosetta.feedback.service:app_from_env`;
@@ -545,9 +565,12 @@ retention: [observability](observability.md#data-tiers).
   (sorted keys, ASCII-escaped; ratings carry no local id), and a `trailer` with
   the counts and the sha256 of every preceding byte (integrity, not
   authenticity). Export opens the store read-only (`mode=ro`: it never writes
-  the live file or takes the write lock), reads one consistent snapshot into
-  memory and closes it before any output is written, so it cannot pin the WAL
-  and defer the purge. The output is created `O_EXCL` with mode 0600, refused
+  the live file or takes the write lock) and lists the ids of the answers it will write; then it reads and writes
+  one record at a time (`StoreReader`), so its memory does not grow with the texts, and it holds no
+  read snapshot while it writes, so a slow reader cannot pin the WAL and defer the purge. A recorded
+  answer never changes, so each is as it was when listed, or is left out with its rating when a purge took it
+  meanwhile; an answer recorded meanwhile is not in the file, and a rating is that of the moment it is read. An export that fails
+  midway removes its `--out` file; on stdout the trailer is missing (`no_trailer` at import). The output is created `O_EXCL` with mode 0600, refused
   inside a git work tree or on a terminal; with `--out -` a redirected regular
   file must be private (no group/other bits) and outside a git work tree, while
   a pipe cannot be inspected (the runbook's `umask 077` covers the receiving
@@ -569,7 +592,11 @@ retention: [observability](observability.md#data-tiers).
   (`inserted`, `duplicate`, `conflict`, `superseded`, `expired`; `expired` rows
   are removed by the next purge). Tests: `tests/test_feedback_exchange.py`. An export leaves out the records of [live and failed turns](#live-and-failed-turns) and their
   ratings and prints how many on stderr; `--with-live-and-failed` includes them, for a backup or the team's own analysis, never for the coding
-  agents' machine. Local tasks: `feedback:export DB= OUT=`, `feedback:import IN= DB= [MERGE=1] [KEEP_EXISTING=1]`.
+  agents' machine. It also leaves out every [replay part](#replay-part) and prints for how many answers; `--with-replay` includes them, for a
+  backup or a replay, never for that machine. Such a file is format version 2, which a release from before the part refuses
+  (`unsupported_version`); every other file is version 1 as before. `--rated good|neutral|bad` and `--request-id ID` export only those answers.
+  An answer that is there already, once with and once without its part, is a duplicate and keeps the part.
+  Local tasks: `feedback:export DB= OUT=`, `feedback:import IN= DB= [MERGE=1] [KEEP_EXISTING=1]`.
   **Report** (`python -m rosetta.feedback.report --in FILE|- [--out FILE|-] [--format md|json]`,
   task `feedback:report IN= [OUT=] [FORMAT=]`, D5): reads an export file only, never the live store, through
   the same `parse_export` as import (so it refuses what import refuses, same codes, plus `dangling_rating`
@@ -597,8 +624,26 @@ retention: [observability](observability.md#data-tiers).
   An export made with live and failed turns adds one section, "Live and failed turns", and changes no other figure: records by
   class, ratings, failed turns by error code, reads by source and outcome with their times, and the `request_id`s of the
   bad ratings; a read's target is never read.
+  <a id="replay"></a>
+  **Asking rated questions again** (`python -m rosetta.feedback.replay --in FILE|- [--limit N] [--answers]`, ADR-0005, proposed; runbook:
+  [install_and_ops.md](install_and_ops.md#replay-rated-answers)): reads an export and answers each case twice, one after the
+  other, through the answer core of an agent started in its own process, with the configuration of its environment. The feedback, metrics,
+  trace-export, z/OS, tool-research, group and caller-key settings are taken out first, so nothing is recorded and no live source is read.
+  - `same excerpts`: the chunks of then, fetched by id in their order. An id that is gone, or a chunk whose text has another digest,
+    ends this way for the case with a note. The prompt is built by the build of now, so its instructions and its cut of a chunk can
+    differ; a note says so. Not noted: a change of the text around the excerpts in the user message.
+  - `own search`: the question with its earlier messages, searched as an ordinary turn. A record without a part is asked this
+    way alone, without its chat, and says so; so is one with `origin_unknown`. Any other part that was not kept is not asked again: the reason is shown.
+  - *Model key:* the agent's own, the site's (`LLM_API_KEY` or that of the model in the models file), never a user's or a department's.
+  - *Model:* that of the record's answer level, or of its `model_id`; one that is not served any more gives way to the first model, with a note.
+  - *The report* holds no text: per way the sources supplied, how many of them were supplied then (by citation), sources cited, length,
+    stop reason, seconds, and where the document that the rating's comment names stands: `cited`, `supplied, not cited`, `not supplied`, or `-` when
+    the comment names none. A document is recognised by its stored id, or by an IBM form number also without its edition; not by its title.
+  - `--answers` writes the question, the comment and the old and new answers to stdout, and the report to stderr. Stdout must be a
+    terminal, a pipe or a private file outside a git work tree.
+  - No model judges, and nothing goes into `evals/`. Exit codes: 0 every way was asked, 1 a call failed, 2 refused. Tests: `tests/test_feedback_replay.py`.
   Deployment (the single-replica StatefulSet `rag-feedback`, the kept claim
-  `rag-feedback-data`, the operator Secret and the agent-only NetworkPolicy,
+  `rag-feedback-data`, the operator Secret and its own NetworkPolicy,
   default off) is in the chart: [deploy.md](deploy.md#feedback-service).
 
 ## 2. Error contract
@@ -2039,6 +2084,7 @@ readers:
 | `tool_research_notes_enabled` | `false` | [tool-directed research](#tool-directed-research), ADR-0017 as amended 2026-12-24: the planner sees the relevant part of a long read, the newest excerpts first and its own notes, and the answer shares its room for reads fairly (the tool-research table's Notes row); operator key `TOOL_RESEARCH_NOTES_ENABLED`, a measured [site tunable](deploy.md#tool-research-notes) |
 | `investigation_reads` | 0, off (0..30) | [An investigation](#investigation), ADR-0017 as amended 2026-12-24: the most reads of one round, which a tool-research message starting with the word investigate asks for. Without a z/OS, Splunk or GitLab tool in `tool_research_tools` it does nothing |
 | `tool_research_site_map` | empty | [tool-directed research](#tool-directed-research), ADR-0017 as amended 2026-12-23 (S25 to S30): the site map as one line of JSON, which the chart fills from the file `SITE_MAP_FILE` names ([deploy](deploy.md#site-map)) while guidance is on. A value `site_map.load` refuses stops the start. Never logged |
+| `zos_systems` | empty | [several z/OS systems](#several-zos-systems), ADR-0012 as proposed 2026-12-24: the connectors, their systems, groups and hints as one line of JSON, which the chart fills from the file `ZOS_SYSTEMS_FILE` names ([deploy](deploy.md#systems-file)). It takes the place of `zowe_mcp_base_url` and `zowe_mcp_auth_token`; each connector's token is in `ZOWE_MCP_AUTH_TOKEN_<NAME>`. A value `zos_systems.load` refuses stops the start. Empty: one system, every byte as before. Never logged |
 | `tool_research_follow_enabled` | `false` | [A member with the members it uses](#members-together), ADR-0017 as amended 2026-12-24: one `dataset_read` of a question may ask for the member together with the members it uses. Without `dataset_read` in the turn's catalogue it does nothing. Operator key `TOOL_RESEARCH_FOLLOW_ENABLED`, a measured [site tunable](deploy.md#tool-research-follow) |
 | `tool_research_splunk_url` / `tool_research_splunk_secret` / `tool_research_max_splunk_calls` / `tool_research_max_splunk_templates` / `tool_research_splunk_timeout_s` / `tool_research_splunk_paced_check` | unset / unset / 2 (1..4) / 12 (1..200) / 60.0 (5..120) / false | The [Splunk search](#tool-directed-research) (ADR-0017 D4): the Splunk gateway's URL and the agent's own bearer secret for it (never Open WebUI's; at least 32 of A-Z a-z 0-9 _ -; never logged), required only while `splunk_search` is listed; no client is built otherwise. Operator key `TOOL_RESEARCH_SPLUNK_SECRET` (a Secret name), the chart renders the URL; the call ceiling and timeout are [site tunables](deploy.md#site-tunables). `tool_research_splunk_paced_check` (operator key `LONG_ANSWER_CHECK_PASSED`) is the operator's record of ADR-0017 D6's paced check; with `splunk_search` listed start-up also needs an operation deadline above 300 s, and the record lifts D6's interim bound on `tool_research_deadline_s` ([paced lift](#tool-research-paced-lift)) |
 | `tool_research_gitlab_url` / `tool_research_gitlab_secret` / `tool_research_max_gitlab_calls` / `tool_research_gitlab_timeout_s` | unset / unset / 2 (1..6) / 30.0 (5..120) | The [GitLab reads](#tool-directed-research) (ADR-0017 D4): the GitLab gateway's URL and the agent's own bearer secret for it (never Open WebUI's; at least 32 of A-Z a-z 0-9 _ -; never logged), required only while `read_file` or `read_job_log` is listed; no client is built otherwise. Operator key `TOOL_RESEARCH_GITLAB_SECRET` (a Secret name), the chart renders the URL; the call ceiling and timeout are [site tunables](deploy.md#site-tunables) |
@@ -2080,6 +2126,7 @@ readers:
 | `metrics_enabled` | `false` = /metrics 404s | Prometheus exposition for UWM scrapes |
 | `feedback_enabled` / `feedback_url` / `feedback_api_key` | `false` / unset / unset (enabled requires both) | answer records and ratings; the key is a Secret reference, never logged |
 | `feedback_live_and_failed_enabled` | `false` (true requires `feedback_enabled`) | the store also keeps [live and failed turns](#live-and-failed-turns) |
+| `feedback_replay_enabled` | `false` (true requires `feedback_enabled`) | records also hold [what a replay needs](#replay-part) |
 | `feedback_queue_size` / `feedback_timeout_s` / `feedback_drain_timeout_s` | 256 / 2.0 / 2.0 | bounded record queue (full = dropped and counted); service call timeout; shutdown drain bound |
 | `feedback_store_path` / `feedback_service_token` / `feedback_retention_days` | `/data/feedback.sqlite3` / unset / 180 | feedback service process only (ADR-0005); the token is a Secret reference, never logged |
 | `feedback_purge_first_delay_s` / `feedback_purge_interval_s` | 30 / 86400 | feedback service only: first scheduled purge after start, then every interval (60 s to 7 days); the 60/300/900 s then hourly retry ladder is a code constant |
@@ -3647,7 +3694,7 @@ release without the key.
 | What stays word for word | The question, its answer and the newest whole exchanges before them that together price under an eighth of the threshold. The rest is covered; under an eighth to cover, nothing is done. The next prompt is therefore at most about three eighths of the threshold (the summary at most a quarter), plus the last question and answer and the excerpts |
 | The calls | A chat without a live read is asked with the prompt it always had; one with a read with that prompt and a heading for findings (`SYSTEM_PROMPT_FINDINGS`). Reasoning model at the lowest effort `LLM_REASONING_EFFORTS` offers (`reasoning_depth_effort`), temperature 0, no tools, cap 4,096 tokens for the text plus the larger thinking reserve. A covered part larger than the window less that cap is sent oldest first in several calls, each with the summary so far. The [turn record](#turn-record) kind is `chat_compact` |
 | A reply cut by the length limit | It lacks its last headings, so it is never taken as complete. It is asked for once more with twice the cap, as far as the window has room, when more time is left than the first call took. A reply still cut is used up to its last full line, no further part is asked for, and the newest messages it was given stay word for word instead of being covered: the last exchange and those before it under an eighth of the threshold. The log line then has `error: SummaryCut` |
-| What code adds | Under the model's text, carried from summary to summary: manual pages that earlier answers cited (40, newest kept), live reads by name (24, newest kept), and up to 2,000 characters of identifiers and data set names. Those names help the model and guarantee nothing: they are the ones people and answers used in their own sentences or in a message of up to three lines, used in most messages first, then the newest; a name that stands only in a pasted log is not in the list, nor is one that no pattern reads. A name that stands as a password is left out everywhere, one in a logon position is not counted there (`chat_compact._names`); a password that the chat repeats without saying so can still pass. In the model's own text a password is replaced by `(credential removed)` and its line stays, before the summary is stored and again whenever a stored one is read (`without_credentials`; the exact name of a live read of this chat stays, as does a time, and what stands as a password around it goes; a name that is no read of the messages sent or of the carried list, nor, while the next summary is written, one that a finding of the stored summary ends with in brackets, is screened like any other word): the value of a password operand, the second half of a user and password pair on a logon line (`LOGON user/password`, `DATA('user/password')`), and in a sentence about a password or in a logon block a value that looks like one. Operands that ordinary statements have too count only when the value or the line shows a credential: `KEY=` and `TOKEN=` with the shape of a key or token, `PS=` on a sign-on line. One that nothing before it announces, or a plain word in the middle of a sentence, stays. The search anchor of a follow-up reads the kept messages; [earlier reads](#tool-directed-research) also reads the carried names |
+| What code adds | Under the model's text, carried from summary to summary: manual pages that earlier answers cited (40, newest kept), live reads by name (24, newest kept), and up to 2,000 characters of identifiers and data set names; at a site with several z/OS systems, before these, the system that the covered user messages named last ([several z/OS systems](#several-zos-systems)). Those names help the model and guarantee nothing: they are the ones people and answers used in their own sentences or in a message of up to three lines, used in most messages first, then the newest; a name that stands only in a pasted log is not in the list, nor is one that no pattern reads. A name that stands as a password is left out everywhere, one in a logon position is not counted there (`chat_compact._names`); a password that the chat repeats without saying so can still pass. In the model's own text a password is replaced by `(credential removed)` and its line stays, before the summary is stored and again whenever a stored one is read (`without_credentials`; the exact name of a live read of this chat stays, as does a time, and what stands as a password around it goes; a name that is no read of the messages sent or of the carried list, nor, while the next summary is written, one that a finding of the stored summary ends with in brackets, is screened like any other word): the value of a password operand, the second half of a user and password pair on a logon line (`LOGON user/password`, `DATA('user/password')`), and in a sentence about a password or in a logon block a value that looks like one. Operands that ordinary statements have too count only when the value or the line shows a credential: `KEY=` and `TOKEN=` with the shape of a key or token, `PS=` on a sign-on line. One that nothing before it announces, or a plain word in the middle of a sentence, stays. The search anchor of a follow-up reads the kept messages; [earlier reads](#tool-directed-research) also reads the carried names |
 | Where it lives | In the chat: the block ends the answer, folded under one line, after the answer reference. The agent stores nothing. Its last line holds how many messages it covers, a digest of them and the threshold it was written for. The Pipe checks the digest, sends the block and the messages after it, and sends the whole chat when it does not fit (an earlier message was edited, or the block was). A regenerated answer or a branch uses the newest block that fits its own messages. A client that sends whole chats gets the same check from the agent |
 | Trust | The block is client text. It enters the prompt as framed data in the user message, at most a quarter of the threshold, never as an excerpt or a citation source: a citation only it names does not validate |
 | Findings of live reads | An answer that opens with the agent's own list of reads reaches the summary call as what it concluded, under each read's name and time. Not with it (`read_findings.own_words`): its citations list, every fenced block (to the end when one is not closed), and more than two lines in a row (or 300 characters) that look copied, which become a count of lines with the message ids and abend codes in them. JCL, log and script lines, JSON and `key=value` rows, columns and messages with their id first look copied. The answer's own lists stay: a line that begins with a list mark, a number or bold text, a table row, a name or message id with an explanation, a short line in words; more than 10 such lines in a row that are no sentences are counted too. An inline quotation over 120 characters is replaced by its length, and a password that a word on its line announces by a mark. Losing a conclusion is worse than letting a copied line through, so the rule passes much: one or two copied lines, copied lines that the answer wrote as points or as a table of up to 10 rows, and text of a read repeated in sentences (a comment, a README, a log line in words). It limits size, age and instructions hidden in a read and is no secrecy boundary; the reader and the model hold the whole answer already. Where a marker stands in any other place the whole message is replaced by a fixed line |
@@ -4170,7 +4217,8 @@ The Pipe is one admin-installed Open WebUI Function that shows the docs corpus
 as three models, one per [answer level](#answer-levels) (a manifold). It is a stateless translator over the streaming
 `POST /v1/chat` (§1, §3); the only agent field it adds is the entry's
 `level`, plus `state_of_play: true` for the message that asks for one and
-`temporary_chat: true` in a [temporary chat](#temporary-chats) only. The target version is
+`temporary_chat: true` in a [temporary chat](#temporary-chats) only, and `left_out` for a chat that it shortened at
+a site with [several z/OS systems](#several-zos-systems). The target version is
 pinned: Open WebUI **v0.13.4**, in `OPEN_WEBUI_VERSION` and the
 `required_open_webui_version` frontmatter, kept equal by a test. The file
 imports only the standard library, `httpx` and `pydantic`, and its
@@ -4185,6 +4233,7 @@ only; the PR lints and types this file directly.
 | Answer level | `pipes()` returns the three `ENTRIES`, in this order, whatever is switched on and however many models are served: `quick` "Rosetta – Low", `standard` "Rosetta – Medium" and `thorough` "Rosetta – High". The ids are those of the earlier depth entries, because chats and grants store them. Open WebUI v0.13.4 shows each as the model `mainframe_rag_docs.<id>` under the entry's name and passes that id as `body["model"]`; it shows a description only from the model's own row in its database, and a name in that row wins over the entry's. An admin writes both by hand ([deploy](deploy.md#owui-model-rows)): the installer's API key may not touch a row. Each entry sends its level and nothing else of it: the agent holds what a level means. Medium is the default (chart `DEFAULT_MODELS`). An id that is not listed any more: `research` is High and every other one Medium. v0.13.4 refuses an unlisted id before the Pipe, and its browser page moves such a chat to the user's default or `DEFAULT_MODELS` when it is opened, so the rule is a second line of defence ([upgrade](deploy.md#owui-answer-levels)). No per-level timeout exists: every level shares `TIMEOUT_S` and the agent's deadlines ([§6a](#6a-request-admission-total-deadline-and-embed-input-bound)). Names and descriptions are pending maintainer approval |
 | Follow-up searches (ADR-0013 D5) | No entry and no field: with `RESEARCH_MODE_ENABLED` the agent uses research mode at High. When the final frame's `research_searches` is 2 to 7 the final status adds "Searched the documentation N times"; no follow-up query text is ever shown (D8 pt 7) |
 | Live tools (ADR-0017 D10) | No entry and no field: the agent decides ([levels](#answer-levels)). While the Open WebUI pod has `RAG_TOOL_RESEARCH=true` (exactly `true`; the chart sets it from `toolResearch` together with the agent's switch, only when a tool is listed) every call carries the mode's secret and the audit tag in the z/OS read's header pair: `X-Zos-Pipe-Secret` holds the value of `RAG_TOOL_RESEARCH_ENTRY_SECRET` (a reference to the operator Secret the agent also reads, data key `pipe-secret`, under the read secret's shape rule), in the read secret's place and never beside it. There is no valve for it and no state. The tag is the z/OS audit tag below whenever that switch is on, so a user has one tag on every audit line; with it off the same construction is keyed with `RAG_TOOL_RESEARCH_AUDIT_KEY` (its own Secret reference, rendered only while z/OS reads are off; at least 32 bytes). With an unusable secret or no tag to send, the call goes out as with tool research off, and the answer is an ordinary one. On every stream a [progress frame](#3-streaming-sse) becomes one `status` event with a fixed text, "Step N: " plus the text of its `kind`/`state` pair in `PROGRESS_TEXTS` (a test pins the table to `sse.PROGRESS_KINDS` × `sse.PROGRESS_STATES`; `step` must be an integer 1..99); a frame outside the vocabulary is skipped, and no frame field reaches the message content. The first status, shown before the request, has no number, because the Pipe does not know yet whether the turn has steps. Status wording is pending maintainer approval |
+| Words of messages left out | While the Open WebUI pod has `RAG_ZOS_SYSTEMS=true` (the chart sets it with a [systems file](deploy.md#systems-file)), a request whose oldest turns were left out has `left_out`: [several z/OS systems](#several-zos-systems). Left out when those turns hold no such word. An agent from before this field answers it with 422: [while a deploy runs](deploy.md#systems-file) |
 | State of play | Not in the model picker. While the Open WebUI pod has `RAG_STATE_OF_PLAY=true` (exactly `true`; the chart sets it when the site tunable `STATE_OF_PLAY_ENABLED` is true, the agent's same switch), a last message that says only "State of play" (in any case, with or without a full stop) sends `state_of_play: true` with every turn of the chat, at the chat's level, and is never trimmed: a chat over `MAX_BODY_CHARS` (counted as for the trim) gets the fixed line "This chat is longer than a state of play can read (<limit> characters), so none was written." and no agent call, so a z/OS observation in an early message cannot be dropped before the agent's check. No working status is shown before the draft. The label, the coverage line and the carried-over block pass the citations filter unchanged; the draft's final frame carries `feedback_suppressed`, so no answer reference is added. With the switch off the message is an ordinary question. The agent's `state_of_play_disabled` and `state_of_play_observation_chat` map to fixed lines (below) |
 | Answer text | Prose deltas stream through in order. The model's own citations section (answer prompt rule 7) is unvalidated, so the Pipe hides it: a header alone on its line, as `cites.py` recognizes it (`Citations:`, or the `Sources:`/`References:` aliases), starts a section; a `Citations:` section takes citation and bullet lines, an alias section only citation lines; a blank line after a citation, or any other line, ends it and the text is prose again (an alias header followed by prose is kept). A citation here is any line with a `, ` gap before a `, p. ` tail, a superset of the agent's shape test, which needs the supplied doc ids, so such a line right after a `Citations:` header is hidden even where `cites.py` keeps it as prose. Fenced code is never touched, so a raw section inside a prose fence still shows (the agent unwraps those). Both divergences are accepted. Only the undecided current line is held: at most 64 characters outside a section, where a line that cannot be a header streams at once, and 2048 inside one, past which it is prose; each delta is also held until the next frame. When the terminal frame carries a validated `**Citations:**` list the Pipe shows that list, spelled exactly as `_chat_final_frames` spells it for that frame's `citations`, and it follows the prose unchanged: a held last delta equal to that list is used as the list, not shown as model text, and any other last delta stays model text while the list is rendered from the terminal frame's `citations`; with no validated list none is shown. The header and list-marker patterns are copies of `cites.py`'s, pinned equal by a test. Each delta is yielded as an OpenAI chunk dict, never a raw string, because Open WebUI forwards a yielded string that starts with `data:` as an SSE frame and emits its `event`: model text cannot forge a banner, source or replace event. A non-streaming call gets one string. Tokens are provisional ([answer states](#answer-contract)): the banner arrives only after the terminal frame |
 | Completion | Complete only with a non-null `finish_reason` frame **and** `[DONE]`. A missing finish, a missing `[DONE]` or a malformed frame appends the fixed "stream ended before it completed" text with the incomplete banner |
@@ -4385,6 +4434,56 @@ value: a returning user whose claim is missing or empty signs in and keeps the s
 condition, its proof with a test account and the way to cut access at once are in
 [deploy](deploy.md#user-group-names).
 
+<a id="several-zos-systems"></a>
+### Several z/OS systems
+
+**Status:** built, proposed ([ADR-0012](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-several-zos-systems),
+[ADR-0017](adr/0017-tool-directed-research.md#proposed-amendment-2026-12-24-the-system-of-a-zos-read)). Off while
+`zos_systems` is empty: then nothing of this section applies and every byte is as before.
+**Decision owner:** `src/rosetta/zos_systems.py` (`choose`, `TurnSystems`). **Procedure:** [deploy](deploy.md#systems-file).
+**Evidence:** [the systems suite](../tests/test_zos_systems.py).
+
+One connector (a z/OS bridge) for each z/OS service user, each for one or more systems that share a catalog.
+
+**Which systems a turn may read** is decided by code, once, from the user's own messages, the user's proven
+[groups](#tool-groups) and the site map, in this order:
+1. the systems the question names, by any of their names (a qualifier of a data set name is none);
+2. the one system whose site list holds a library that the question names;
+3. those of the user's last message that names any (so a follow-up question goes on with its system);
+4. the default: the site map's, or `default_system` of the systems file without a map;
+5. the only one open to the user.
+
+When a system so named is not open to the user or has no connector, there is none, and **no other is read in its place**. An
+answer, an excerpt or a read text never decides. A word that looks like a mistyped system also gives none, and so does an unknown word in the place of
+the system, as in `QQ9:PAY.PROD.JCL` (a name in lower case counts there only in single quotes or with a member). With none, no z/OS call is made and the answer opens with one question that
+lists the user's own systems only; a reply that is a system's name alone goes on with the question before it.
+
+- **The form `SYSTEM:NAME`** that answers show can be typed or pasted, in any case and in quotes or backticks: the name is read on that system, under the same
+  checks. The planner may copy it as well.
+- **A chat that was shortened** keeps the system. Code states the one that the summarised messages named last in a line of the
+  [summary](#chat-auto-compact) (`none` when they named none, `not clear` when one is not open to the user), and the docs Pipe sends, for messages it leaves out, the
+  words that can name a system (`left_out`, 8,000 characters at most, no data set name). They count as those messages did. When nothing is known, as with a summary of an
+  earlier release, whose words are the model's, or with more words than fit, the default is not taken: the answer asks. Neither the line nor the field
+  changes the digests of a [kept chat](#replay-part), and no record holds them; a replay reads no live source, so it never asks which system.
+- **The planner** picks among the turn's systems with the argument `system` (or the form `SYSTEM:NAME` that every read shows).
+  Code refuses any other value; with one system it may be left out. A z/OS read asked for while no system is known is refused
+  (`system_not_known`), and the z/OS tools are not offered again in that turn. The site map's text is cut to the user's systems.
+- **One string carries the system.** From the check of a request on, the target is `SYSTEM:NAME`: in the prompt, the ledger, the notice, the citation
+  line, `observations`, earlier reads, an investigation's log and a chat summary. The audit line has `system` too. No z/OS name holds a colon.
+- **Not found** ends with "This holds for system SYSTEM only.", and the answer model is told that it says nothing of another system.
+- **Members, libraries, lists, lines and jobs** stay on the system of the request: a member is followed there with that system's symbols and search
+  order, and reads of another system do not count for it.
+- **An ordinary answer** makes its one read only when exactly one system is meant; with several or none it asks.
+- **What the answer says of the choice.** Unless the question named the system, it says which one was read and why. A site's hint on a name that was read follows.
+- **Bounds.** Calls per turn count over all systems. Reads in flight, faults, and in an investigation the end after a refused logon, count per connector.
+  Each connector has an HTTP client, token and timeout of its own, so one that hangs delays no other. A turn that itself asked for the
+  hanging system waits for that read's timeout (`zowe_mcp_timeout_s`), as with one system.
+- **Start.** All connectors are asked for their tools at the same time, 5 s at most. One that does not answer is logged (`zos_connector_unreachable`, with its name) and used as soon as it answers.
+  A tool counts as registered when every connector that answered has it.
+- **The connector checks again:** it refuses a call for a system that it does not speak for, before any logon. That holds when the agent's list is wrong.
+- **Access.** Which data sets may be read is the security product's to say. A hint is the site's text, shown to the planner in a data frame, and refuses nothing.
+- **Metric:** `rag.zos.calls` ([labels](metric-contract.md)).
+
 <a id="caller-model-keys"></a>
 ## The caller's model key
 
@@ -4573,7 +4672,14 @@ trap queries stay on the manuals path.
   log whose DD is missing from a file list the server cut is `upstream_error`,
   not `not_found`. Both JES tools require the JESINTERFACELEVEL=2
   `LIST` header and otherwise fail closed with `jes_unavailable` before any
-  `RETR`.
+  `RETR`. <a id="zos-job-filters"></a>The filters (proposed 2026-12-24): z/OS answers a `SITE JESOWNER`,
+  `JESJOBNAME` or `JESSTATUS` that its security product refuses with code 200 and keeps the old
+  filter. A filter counts as set when the whole reply is `200 SITE command was accepted`, or when
+  the reply to `LIST` names all three as asked (`JESOWNER=`, `JESJOBNAME=`, `JESSTATUS=`); one that names
+  another value takes it back. A listed job that fits the request is shown in any case; a list by name and owner then has a
+  line that names the filters, and `truncated` with `filters_not_set`. With no such job the call is `jes_unavailable`, with a
+  message of its own, and never "not found". A job log refused then still counts as one refused name. `250 No tasks found`, or
+  a 250 that names the three filters, with no line listed is "No matching jobs.", also when it is the only reply.
 - **Member listing and data set attributes (proposed amendment of ADR-0012
   D2, ADR-0003 decision 2 and ADR-0017 D3, pending the maintainer; off):**
   `member_list` is registered only when `MCP_ENABLED_TOOLS` names it

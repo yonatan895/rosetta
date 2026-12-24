@@ -1,4 +1,4 @@
-"""One FTP session of the jobs' user: write, read back, submit, read, delete (ADR-0027).
+"""One FTP session of the jobs' user, the one `JobConnection` there is: write, read back, submit, read, delete (ADR-0027).
 
 It logs on through the bridge's `ftp_backend.connect` and reads through its `FTPSession`; what writes is here and
 nowhere in `rosetta.mcp`. In FILETYPE=JES a RETR of a data set can submit that data set as a job, and a STOR always
@@ -12,15 +12,12 @@ import contextlib
 import ftplib
 import re
 import ssl
-import sys
 import time
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
-from enum import StrEnum
+from collections.abc import Callable, Iterator
 from typing import Any, Literal
 
 from rosetta.mcp.backend import DatasetRow, SourceNotFound, UpstreamError, ZosBackendError
-from rosetta.mcp.bridge import FTPConfig, current_call_deadline
+from rosetta.mcp.bridge import FTPConfig, SessionCall, current_call_deadline
 from rosetta.mcp.directory import parse_dataset_entry
 from rosetta.mcp.ftp_backend import (
     FTPSession,
@@ -32,13 +29,24 @@ from rosetta.mcp.ftp_backend import (
     site_reply,
     translate_ftp_error,
 )
+from rosetta.zos_jobs.connection import (
+    RECORD_CHARS,
+    End,
+    InUse,
+    NoCatalog,
+    NoSpace,
+    NotOurs,
+    NotSent,
+    NotStored,
+    ReplyLost,
+    SpoolJob,
+    log,
+)
 from rosetta.zos_jobs.system import NETWORK_CODE_PAGE, JobSystem
 from rosetta.zos_names import batch_job_number, listed_job_id, same_batch_job
 
-RECORD_CHARS = 80
-# Five tracks hold 3,490 records of 80 in blocks of 27,920.
+# Five tracks hold 3,490 records of 80 in blocks of 27,920, more than SOURCE_LINES_MAX.
 SOURCE_TRACKS = 5
-SOURCE_LINES_MAX = 3400
 
 # Without every one of these the text could be cut, wrapped or changed on its way.
 _WRITE_SITES = ("RECFM=FB", f"LRECL={RECORD_CHARS}", "NOTRUNCATE", "NOWRAPRECORD", "NOSBSUB", "CONDDISP=DELETE")
@@ -54,67 +62,8 @@ _NO_CATALOG_RE = re.compile(r"\bcatalog", re.IGNORECASE)
 _LINK_ERRORS = (ftplib.Error, OSError, EOFError, UnicodeDecodeError)
 
 
-def log(text: str) -> None:
-    """A line for the operator. One that cannot be written never costs the caller what it knows of a job."""
-    with contextlib.suppress(OSError, ValueError):
-        print(f"zos jobs: {text}", file=sys.stderr, flush=True)
-
-
-class End(StrEnum):
-    """How a read of a data set ended."""
-
-    WHOLE = "whole"  # the data set's own end came, and the server confirmed the transfer
-    CUT = "cut"  # by us: the reader wanted no more, or the size limit came
-    NOT_READ = "not_read"  # the time was over first
-
-
-class NotSent(Exception):
-    """Not one byte of a transfer went out: `reply` is the server's reply code, or None for a broken connection."""
-
-    def __init__(self, reply: str | None) -> None:
-        super().__init__("nothing was sent")
-        self.reply = reply
-
-
-class NoSpace(Exception):
-    """The server stored no data set: no space."""
-
-
-class ReplyLost(Exception):
-    """The job went out and its outcome is not known. `answered`: a final reply came that is no confirmation;
-    otherwise none did."""
-
-    def __init__(self, *, answered: bool) -> None:
-        super().__init__("the job was not confirmed")
-        self.answered = answered
-
-
-class NoCatalog(NotSent):
-    """The server's refusal of a new data set speaks of a catalog. No manual at hand prints such a reply."""
-
-
-class NotOurs(Exception):
-    """JES lists a job of another name under the number."""
-
-
 class _OnlyReply(Exception):
     """A LIST was answered at once, without a data connection."""
-
-
-@dataclass(frozen=True, slots=True)
-class SpoolJob:
-    """A job as JES lists it by its number: its status, how it ended, and its visible output files by DD name."""
-
-    number: str
-    status: str
-    completion: str | None
-    files: Mapping[str, int]
-    # The same files by the step that wrote them and the DD name. A step's program cannot write one that another step has.
-    by_step: Mapping[tuple[str, str], tuple[int, ...]] = field(default_factory=dict)
-
-    @property
-    def ended(self) -> bool:
-        return self.status == "OUTPUT"
 
 
 def _reply_code(exc: BaseException) -> str | None:
@@ -122,9 +71,17 @@ def _reply_code(exc: BaseException) -> str | None:
     return text if isinstance(exc, ftplib.Error) and text.isdigit() else None
 
 
-def in_use(exc: BaseException) -> bool:
-    """The server answers for the moment only, as while a job holds the data set, and the session goes on."""
+def _in_use(exc: BaseException) -> bool:
     return isinstance(exc.__cause__, ftplib.error_temp) and _reply_code(exc.__cause__) != "421"
+
+
+@contextlib.contextmanager
+def _own_errors() -> Iterator[None]:
+    """No error of `ftplib` leaves this module: the service knows those of `connection.py` only."""
+    try:
+        yield
+    except ftplib.Error as exc:
+        raise UpstreamError("the FTP server did not do a step") from exc
 
 
 def _quoted(name: str) -> str:
@@ -138,18 +95,28 @@ class JobSession:
         self._reader = FTPSession(ftp, config)
         self._mode: Literal["SEQ", "JES"] | None = None  # as the server confirmed it last; None: not known
         self._filtered = False
+        self._slot: SessionCall | None = None
 
     @classmethod
     def open(cls, system: JobSystem) -> JobSession:
         """Log on, counted by the user's own `LogonBreaker`, and set data sets and the code page."""
         config = FTPConfig(
-            host=system.host, port=system.port, user=system.user.name, password=system.user.password(),
+            host=system.host, port=system.port, user=system.user.name, password=system.user.password,
             timeout_s=system.timeout_s, transport_mode=system.transport,
             plain_ftp_accepted=system.plain_ftp_accepted, ca_file=system.ca_file)
+        call = current_call_deadline()
+        slot = system.sessions.arrive(None if call is None else call.remaining()) if system.sessions else None
         try:
+            if slot:
+                slot.take()
             session = cls(system, connect(config, breaker=system.user.logons), config)
-        except _LINK_ERRORS as exc:
-            raise exc if isinstance(exc, ZosBackendError) else translate_ftp_error(exc) from exc
+        except BaseException as exc:
+            if slot:
+                slot.give_back()
+            if isinstance(exc, ZosBackendError) or not isinstance(exc, _LINK_ERRORS):
+                raise
+            raise translate_ftp_error(exc) from exc
+        session._slot = slot
         try:
             session._require("FILETYPE=SEQ", f"SBDATACONN=({system.code_page},{NETWORK_CODE_PAGE})")
             session._mode = "SEQ"
@@ -161,6 +128,8 @@ class JobSession:
     def close(self) -> None:
         with contextlib.suppress(Exception):  # nothing that was read or sent depends on it
             self._reader.close()
+        if self._slot:
+            self._slot.give_back()
 
     def _require(self, *operands: str) -> None:
         for operand in operands:
@@ -181,11 +150,11 @@ class JobSession:
         self._require(f"FILETYPE={mode}")
         self._mode = mode
         # JES lists the user's own jobs, and of those the ones whose name starts with the user's. Asked only where that
-        # leaves the job out: it can need a right of its own. A refusal shows as a job that is not listed.
-        if mode == "JES" and not self._filtered and not self._system.job_name.startswith(self._system.user.name):
+        # leaves the jobs out: it can need a right of its own. A refusal shows as a job that is not listed.
+        if mode == "JES" and not self._filtered and not self._system.job_prefix.startswith(self._system.user.name):
             self._filtered = True
             with contextlib.suppress(ftplib.Error):
-                site_reply(self._ftp, f"JESJOBNAME={self._system.job_name}")
+                site_reply(self._ftp, f"JESJOBNAME={self._system.job_prefix}*")
 
     def _store(self, target: str, lines: list[str]) -> str:
         """Send `lines` and return the final reply. `NotSent` when the transfer did not open, so that the server
@@ -219,8 +188,11 @@ class JobSession:
                 raise NoSpace from exc
             if _NO_CATALOG_RE.search(told):
                 raise NoCatalog(exc.reply if isinstance(exc, NotSent) else _reply_code(exc)) from exc
-            raise
+            if isinstance(exc, NotSent):
+                raise
+            raise NotStored("the FTP server did not store a data set") from exc
 
+    @_own_errors()
     def volume_of(self, name: str) -> str | None:
         """The volume the server's listing shows for `name`; None when no row says so."""
         self._switch("SEQ")
@@ -276,11 +248,11 @@ class JobSession:
             raise UpstreamError("the list of kept jobs could not be read whole")
         return listing.rows
 
-    def under(self, prefix: str) -> tuple[tuple[str, ...], bool]:
-        """The data sets under `prefix`, and whether the list came to its end. After one that was cut the session is over."""
+    def under(self, path: str) -> tuple[tuple[str, ...], bool]:
+        """The data sets under `path`, and whether the list came to its end. After one that was cut the session is over."""
         self._switch("SEQ")
         try:
-            listing = self._reader.list_datasets(f"{prefix}.**")
+            listing = self._reader.list_datasets(f"{path}.**")
         except SourceNotFound:
             return (), True
         if listing.stopped:
@@ -302,7 +274,12 @@ class JobSession:
             return self._reader.stream_dataset(name, None, on_chunk, deadline=deadline,
                                                timeout_s=self._system.timeout_s) == "complete"
 
-        return self._each(stream, on_line, max_bytes)
+        try:
+            return self._each(stream, on_line, max_bytes)
+        except UpstreamError as exc:
+            if _in_use(exc):
+                raise InUse(str(exc)) from exc
+            raise
 
     def _each(self, stream: Callable[[Callable[[bytes], bool], float], bool], on_line: Callable[[str], bool],
               max_bytes: int) -> End:
@@ -326,9 +303,10 @@ class JobSession:
             on_line(rest.decode("latin-1").rstrip("\r "))
         return End.WHOLE
 
-    def spool_job(self, number: str) -> SpoolJob | None:
+    @_own_errors()
+    def spool_job(self, number: str, name: str) -> SpoolJob | None:
         """The job JES lists under `number`, or None: it is not there, or not for this user to see, which the server
-        does not always tell apart. `NotOurs` when its name is not the one this service submits under."""
+        does not always tell apart. `NotOurs` when its name is not `name`, the one it was sent with."""
         self._switch("JES")
         lines: list[str] = []
         try:
@@ -344,7 +322,7 @@ class JobSession:
             return None
         if not any(map(_is_level2_header, lines)):
             raise UpstreamError("the list of jobs has no heading, so its columns are not known")
-        if rows[0]["name"] != self._system.job_name:
+        if rows[0]["name"] != name:
             raise NotOurs
         files: dict[str, int] = {}
         by_step: dict[tuple[str, str], tuple[int, ...]] = {}
@@ -357,13 +335,10 @@ class JobSession:
 
     def each_spool_line(self, job: SpoolJob, ddname: str, on_line: Callable[[str], bool], max_bytes: int) -> End:
         """`each_line` of one output file of a job that `spool_job` found."""
-        return self.each_line_of_file(job, job.files[ddname], on_line, max_bytes)
-
-    def each_line_of_file(self, job: SpoolJob, file: int, on_line: Callable[[str], bool], max_bytes: int) -> End:
         self._switch("JES")
 
         def stream(on_chunk: Callable[[bytes], bool], deadline: float) -> bool:
-            return self._reader.stream_spool(job.number, str(file), on_chunk, deadline=deadline,
+            return self._reader.stream_spool(job.number, str(job.files[ddname]), on_chunk, deadline=deadline,
                                              timeout_s=self._system.timeout_s).complete
 
         return self._each(stream, on_line, max_bytes)
@@ -379,6 +354,7 @@ class JobSession:
             return False
         return True
 
+    @_own_errors()
     def delete(self, name: str) -> bool:
         self._switch("SEQ")
         try:

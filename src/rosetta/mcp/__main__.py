@@ -19,8 +19,12 @@ Stdio serves one call at a time, and the probes are processes of their own: none
 waits inside it: the chart always sets it to the agent's ZOWE_MCP_TIMEOUT_S (15 s by default), so
 the bridge stops when the agent has stopped waiting, answering `timeout`. Unset (a bridge started by
 hand): no total deadline, since such a bridge cannot know its caller's wait. The probes have none.
+`MCP_SYSTEMS` names the z/OS systems this bridge speaks for, at a site with several: a call for another
+one, or for none, is refused before a session. Unset: one unnamed system, and a call names none.
 `MCP_FTP_LOGON_STATE_FILE` keeps the count of logons without a success over a container restart, also one
 during a logon; the chart sets it. While it cannot be written no logon is sent.
+`MCP_JOBS` (HTTP transport): the jobs block of one system as JSON, which adds `POST /jobs` (ADR-0027,
+`rosetta/zos_jobs/endpoint.py`). Unset: the job library is not loaded, and no request reaches one.
 `--mock DIR` (or `MCP_MOCK_DIR`) serves a deterministic fixture tree instead
 of the wire: test-only, never in prod manifests (hygiene-gated).
 """
@@ -31,6 +35,7 @@ import argparse
 import ipaddress
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Literal, cast
@@ -60,10 +65,18 @@ from rosetta.mcp.name_forms import (
 from rosetta.mcp.server import ConnectFn, create_app, sample_ratio_from_env, serve_stdio
 from rosetta.mcp.site_probe import name_form_lines, run_zos_probe, validate_targets
 from rosetta.probe_receipt import write_receipt
+from rosetta.zos_names import ZOS_SYSTEM
 
 
 def _env_bool(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
+
+
+def _systems(raw: str) -> tuple[str, ...]:
+    names = tuple(raw.split(",")) if raw else ()
+    if any(re.fullmatch(ZOS_SYSTEM, name) is None for name in names):
+        raise ValueError("MCP_SYSTEMS must be system names of 1 to 8 upper-case characters, comma-separated")
+    return names
 
 
 def _config_from_env() -> FTPConfig:
@@ -122,6 +135,7 @@ def _config_from_env() -> FTPConfig:
         jes_jobname_prefixes=parse_jes_prefixes(os.environ.get("MCP_JES_JOBNAME_PREFIXES", "")),
         jes_owner_prefixes=parse_jes_prefixes(os.environ.get("MCP_JES_OWNER_PREFIXES", "")),
         security_product_decides=parse_open_kinds(os.environ.get("MCP_SECURITY_PRODUCT_DECIDES", "")),
+        systems=_systems(os.environ.get("MCP_SYSTEMS", "")),
         spool_stream_max_bytes=_int("MCP_FTP_SPOOL_STREAM_MAX_BYTES", 16 * 1024 * 1024),
         spool_stream_max_s=_float("MCP_FTP_SPOOL_STREAM_MAX_S", spool_stream_s),
         max_sessions=_int("MCP_FTP_MAX_SESSIONS", 0),
@@ -338,7 +352,14 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             tracing_mod.shutdown_tracing()
         return 0
-    serve_http(create_app(config, connect_fn, auth_token=auth_token, breaker=breaker), args.host, args.port)
+    # A jobs block is for the live wire: fixtures take no job.
+    jobs = None if mock_dir else os.environ.get("MCP_JOBS", "").strip() or None
+    try:
+        app = create_app(config, connect_fn, auth_token=auth_token, breaker=breaker, jobs=jobs)
+    except ValueError as exc:
+        print(f"mcp bridge: invalid configuration ({exc})", file=sys.stderr)
+        return 2
+    serve_http(app, args.host, args.port)
     return 0
 
 

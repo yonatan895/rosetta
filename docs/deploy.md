@@ -305,7 +305,7 @@ What worked while `sh` ran the file and is now refused, with the change to make:
 | `readonly A=x`, `set -a`, `. other.env`, a function or a command | `A=x`; copy the other file's lines; take the rest out |
 
 <a id="settings-folder"></a>**Settings in git.** A namespace's settings can live in the site's own GitLab project, one folder each:
-`gap/config/<namespace>/` with `airgap.env`, the `models*.yaml`, `limits*.yaml` and `site-map*.yaml` files it names (they are read beside it), and
+`gap/config/<namespace>/` with `airgap.env`, the `models*.yaml`, `limits*.yaml`, `site-map*.yaml` and `systems*.yaml` files it names (they are read beside it), and
 `release`, a file with one line: the release commit (the `sha:` line of `MANIFEST.txt`; `#` comments are allowed). Run the
 commands from the release's workspace, with `AIRGAP_ENV` naming the file in a separate checkout of that project. Nobody has to
 use this: an `airgap.env` in the workspace works as before.
@@ -817,7 +817,8 @@ Compatibility and lifecycle decisions:
     chart value; the chart renders no Secret). `validate.sh` and `deploy.sh` check
     that the key exists, without reading it, before any mutation. Rotation:
     replace the Secret value, then restart the StatefulSet and the agent
-    Deployment; a mismatch shows as agent `feedback_record status=401` warnings
+    Deployment (the bundled collector reads the new value by itself within a few minutes); a
+    mismatch shows as agent `feedback_record status=401` warnings
     and `rag.feedback.records{outcome="failed"}`, never as an answer failure.
   - **Network.** Policies are additive and a pod selected by none is open to the
     namespace network, so the content store has its own policy. Data peer: pods
@@ -826,7 +827,9 @@ Compatibility and lifecycle decisions:
     `METRICS_ENABLED=true` the monitoring namespaces (same two selectors as the
     agent policy) may also reach 8080; `/metrics` and every data route still
     require the bearer token, and the chart ServiceMonitor `rag-feedback`
-    (same decision as the agent's) scrapes with that token. Because the bearer
+    (same decision as the agent's) scrapes with that token. With the bundled
+    [metrics collector](#trace-backend) on, its pod (`app: otelcol`) may reach 8080 too and
+    holds the token as a mounted file. Because the bearer
     token would otherwise be the only control, `FEEDBACK_ENABLED=true` with
     `AGENT_NETWORK_POLICY=false` is refused before any mutation (and by the chart
     at render). Egress is untouched: a site that default-denies egress must allow
@@ -835,13 +838,15 @@ Compatibility and lifecycle decisions:
     (`FEEDBACK_RETENTION_DAYS`, default 180, 1..3650): 30 s after start, then
     every 24 h, with `wal_truncated: false` and errors retried at 60/300/900 s
     then hourly ([agent.md](agent.md#answer-feedback)). Outcomes are on the
-    bearer-protected `/metrics`; the two suggested alerts
-    ([purge metrics](observability.md#purge-alerts)) are platform-owned and not shipped.
+    bearer-protected `/metrics`; the [suggested alerts](observability.md#purge-alerts)
+    are platform-owned and not shipped. With the bundled OpenObserve and `METRICS_ENABLED=true`,
+    a panel of the [dashboard](observability.md#model-performance-dashboard) shows the hours since the last purge that worked.
     <a id="feedback-notice"></a>
   - **Users are told.** While the store is on, Open WebUI shows a notice that questions, answers and ratings are saved and
     read by the project team, for how long, and not to paste passwords (`rosetta.conversationNotice`, one more entry of
-    `WEBUI_BANNERS`). It says whether [live and failed turns](#feedback-live-and-failed) are kept. A user can dismiss it; it returns
-    when a number of days or that key changes. Switching the store off and deploying restarts Open WebUI without it; an open page
+    `WEBUI_BANNERS`). It says whether [live and failed turns](#feedback-live-and-failed) are kept, and the
+    [earlier messages of a chat](#feedback-replay) while they are. A user can dismiss it; it returns
+    when a number of days or one of those keys changes. Switching the store off and deploying restarts Open WebUI without it; an open page
     shows it until it is reloaded. Every record and comment is also
     [screened for passwords](agent.md#saved-text-screening) before it is stored; there is no key for either.
     <a id="feedback-live-and-failed"></a>
@@ -858,6 +863,22 @@ Compatibility and lifecycle decisions:
     - *Going back to a release without the key:* it opens the store and treats these records as ordinary ones, kept for the general
       window, exported and counted. Set `FEEDBACK_RETENTION_DAYS=90` or less while on it, and give
       nobody outside the team an export made there.
+    <a id="feedback-replay"></a>
+  - **Asking rated questions again (default off).** `FEEDBACK_REPLAY_ENABLED=true` in `airgap.env`, a
+    [site tunable](#site-tunables) of the agent, also keeps with each answer the earlier messages of its chat and which excerpts the
+    model was given ([what is stored](agent.md#replay-part)). Without `FEEDBACK_ENABLED=true` it is refused by validate, the mapper and the
+    agent's start-up (`FEEDBACK_REPLAY_ENABLED=true needs FEEDBACK_ENABLED=true`).
+    - *What it is for:* after a change, `scripts/airgap/replay_rated.sh` asks the badly rated questions again and shows
+      what differs ([runbook](install_and_ops.md#replay-rated-answers)). Answers recorded before the key was on can be asked again too, without their chat.
+    - *Space:* up to 64,000 characters of chat for each answer, usually far less. A long chat is stored again with every answer in it.
+    - *Kept only when proven harmless:* a chat whose earlier answers are all Rosetta's own and used no z/OS, Splunk or GitLab. After an answer
+      of another Open WebUI model, an edited answer, an image, an error or a summary, or once the chat is so long that its oldest messages are
+      not sent, the record says `origin_unknown` and holds no chat. So do chats that began before the key was on.
+    - *Users are told:* with the key on, the [notice](#feedback-notice) has one more sentence.
+    - *Cost:* the command uses the agent's own model key, never a user's or a department's.
+    - *Memory:* the command starts a second agent process in an agent pod while it runs. Run it at a quiet time.
+    - *Going back to a release without the key:* take the key out of `airgap.env`. That release opens the store, does not show the kept
+      chats, and removes them with their answers. Its exports do not hold them and do not say so.
   - **Lifecycle.** The pod runs the same image as the agent, so every release
     restarts it; records sent meanwhile are dropped and counted and ratings
     return `feedback_unavailable` (ADR-0005). The deploy waits for
@@ -3076,7 +3097,10 @@ stateless `otelcol-contrib` Deployment (no PVC, nothing listens, same hardening)
 `/metrics` on port 8080 of every agent pod every 15s and forwards over OTLP/HTTP to
 `http://openobserve:5080/api/default` with `Authorization` from `metrics-auth`.
 It finds the pods with a name lookup every 15 s: the headless `Service/rag-agent-pods` answers with the
-address of each one, so the collector has no token and no right on the Kubernetes API.
+address of each one, so the collector needs no right on the Kubernetes API.
+- **The feedback service** ([when it is on](#feedback-service)) is read too, every 60 s, for its purge counts (`service_instance_id="rag-feedback:8080"`). The
+  collector's pod mounts key `service-token` of `FEEDBACK_SECRET` as a file and reads it at every scrape; the ConfigMap
+  names only the path. A wrong token shows as `401 Unauthorized` in the collector's log.
 - **One instance per pod.** Every series carries `service_instance_id="<pod address>:8080"`. Sum over it
   after `rate()`, never before: `sum by (outcome) (rate(rag_requests_total[5m]))`. Series stored by a release
   that scraped through `Service/rag-agent` carry `rag-agent:8080` and mix the pods; do not compare across that upgrade.
@@ -3089,7 +3113,7 @@ address of each one, so the collector has no token and no right on the Kubernete
   refused before a deploy.
 - The collector pod carries a checksum of its configuration, so a deploy that changes it replaces the pod.
 
-`NetworkPolicy/otelcol-egress` allows only OpenObserve 5080, the agent 8080 and cluster DNS
+`NetworkPolicy/otelcol-egress` allows only OpenObserve 5080, the agent 8080, the feedback service 8080 when it is on, and cluster DNS
 (`openshift-dns`, `kube-system`), never the internet. `metrics.collector.enabled=false` skips it
 (platform forwarding); `true` without metrics and the bundled backend fails the render.
 
@@ -4504,7 +4528,10 @@ release value or script output changes, whatever the keys below hold.
   server's reply code (the other JES checks `inconclusive`), and every job call of a turn reads
   `unavailable`, stated in the answer's read list as "the z/OS JES interface is unavailable":
   take the tools off `TOOL_RESEARCH_TOOLS` until the z/OS team enables the JES interface for the
-  id. `zos.jes_spool_mapping` reports whether the id the listing gives `JESMSGLG` holds the job
+  id. When `zos.jes_filters` reads `fail` (`not_confirmed`; proposed 2026-12-24), the read-only id may not
+  change the filters in `settings`: a question by name and owner then shows only the jobs that z/OS still lists, as a list that
+  may be incomplete, or reads `unavailable`; ask by the job id. The security product decides that (RACF: READ to `ISFCMD.FILTER.OWNER`, `ISFCMD.FILTER.PREFIX`
+  and `ISFCMD.DSP.*` in class `SDSF`). `zos.jes_spool_mapping` reports whether the id the listing gives `JESMSGLG` holds the job
   log on this server; when it does not, keep `jes_spool_read` off. Its `job_id_form` (`JOB+5`,
   `J+7`) and `completion_form` (`code`, `text`, `none`, `not_understood`) say how this server writes that
   job's row. [What a job list leaves out](agent.md#zos-job-list) is said in it. The server's own limit on
@@ -5209,7 +5236,7 @@ groups whose members may use the source. It is the only place that says so.
 
 | Source, when it is on | Key |
 |---|---|
-| `ZOS_READ_ENABLED=true` | `ZOS_TOOL_GROUPS` |
+| `ZOS_READ_ENABLED=true` | `ZOS_TOOL_GROUPS`, or `groups` of each entry of the [systems file](#systems-file) |
 | `SPLUNK_GATEWAY_ENABLED=true` | `SPLUNK_TOOL_GROUPS` |
 | `GITLAB_GATEWAY_ENABLED=true` | `GITLAB_TOOL_GROUPS` |
 
@@ -6211,6 +6238,21 @@ What this release sends without a good logon in between must stay fewer than tha
 | `POST /admin/reset-logon-breaker` (503 `not_reset`: a logon is under way or the count cannot be written; nothing changed) | As a new pod |
 | `--probe`, start-up, validate, deploy, the tool qualification, the other name forms of one read | 0 |
 
+With a [systems file](#systems-file) each connector has its own user, count and stop (`rag-mcp-ftp-NAME`), and one stopped connector stops no other. A pod
+is replaced, never run beside its successor (`Recreate`, 1 replica). Only while an entry gets another name, or a site moves between the
+single keys and the file, do an old and a new pod hold one password for a moment.
+
+*The check before a deploy* (proposed 2026-12-24). Before any change `airgap:validate` and `airgap:deploy` ask each running pod with the label `app: rag-mcp-ftp`,
+whatever settings made it: from file to file, from the file to the single keys and back, with an older operator file or release that has this check. They refuse (`E_ZOS_LOGON_STOPPED`) when
+one has stopped its logons, its Secret was not written since that pod started, and a new pod would hold that password, also under another Secret's name.
+- *A pod that goes away* (reads off, `enabled: false`, an entry taken out): the deploy keeps the Secret's name and the time in the ConfigMap `rag-zos-logon-stops`,
+  so the refusal still comes when the entry or the reads come back. Writing the Secret clears it. If the password was right and the security team resumed
+  the user, delete that ConfigMap.
+- *What refuses nothing:* a connector that does not answer, or a list or Secret that cannot be read. Each is named. A site that only uses the single keys gets a notice and
+  the deploy goes on as before.
+- *What the check does not see:* a pod that the cluster moves or that you restart by hand (a moved pod may try a refused password once more), and the
+  scripts of a release from before the check. Before you go back to one, correct the password first.
+
 A second release that uses the same z/OS user counts for itself. If the pod can move to another node by itself
 while the limit is that low, set `ZOS_READ_ENABLED=false` until the password is corrected.
 
@@ -6289,6 +6331,50 @@ the [name forms](#zos-name-forms) are `auto` (which may send up to four commands
 form), set the lists, or set both name forms, before you use this mode.
 After the security team corrects a permission, clear the 10-minute memory with
 `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`.
+
+<a id="systems-file"></a>
+**Several z/OS systems: one connector for each z/OS user** (proposed 2026-12-24,
+[ADR-0012's amendment](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-several-zos-systems)).
+Off without the file; a site that sets only the `ZOS_*` keys above renders and answers as before.
+
+1. Copy `docs/systems.example.yaml` to `systems.yaml` beside `airgap.env` and write one entry for each z/OS service user.
+   Systems that share their catalog and their security database can stand in one entry; each system stands in one entry only.
+2. Create two Secrets for each entry, as in [the bridge's list](#zos-read-deploy): the z/OS user (`ftp-user`, `ftp-password`) and
+   the connector's own token (`bridge-token`). The file holds their names, never a value. The docs Pipe's secret and audit
+   key stay one for the deployment.
+3. In `airgap.env` set `ZOS_SYSTEMS_FILE=systems.yaml` and remove the keys that the file replaces: `ZOS_READ_SECRET`,
+   `ZOS_BRIDGE_TOKEN_SECRET`, `ZOS_TOOL_GROUPS`, the four name lists and the `ZOS_FTP_*` keys of the table. Both together are refused.
+4. Run `airgap:validate`, then `airgap:deploy`. Both print the file's name, its SHA-256 and one line for each connector.
+5. Run the [site probe](#zos-read-deploy) once in each connector's pod (`deploy/rag-mcp-ftp-prod` and so on).
+
+| Field of an entry | Rule of | |
+|---|---|---|
+| `systems` | | 1 to 16 names of 1 to 8 characters, as users write them |
+| `groups` | `ZOS_TOOL_GROUPS` | 1 to 8 Open WebUI groups that may use this connector; every admin role must be in every entry. All entries together name at most 8 different groups |
+| `user_secret`, `token_secret` | `ZOS_READ_SECRET`, `ZOS_BRIDGE_TOKEN_SECRET` | a Secret of its own each; one that stands twice, or two that hold one password or one token, are refused |
+| `ftp.host`, `host_ip`, `port`, `passive_ports`, `transport`, `plain_accepted`, `ca_file`, `encoding`, `dataset_form`, `member_form`, `max_sessions` | the `ZOS_FTP_*` key of that name | as for a site with one system |
+| `hints` | | up to 12, each a `name` (44 characters) and what the site `says` of it (160) |
+| `enabled` | | `false` leaves the connector out of the next deploy and touches no other |
+
+- **What is read is decided on z/OS alone.** No entry takes a list of names, libraries or jobs: each connector works as with
+  [`security-product`](#zos-no-lists), so read there first what each z/OS user needs and must not have. A hint tells the model what
+  to prefer and may be repeated in the answer. It refuses nothing, and **everybody in the entry's groups can see it**.
+- **One list of systems.** With a [site map](#site-map) the names here must be names of the map, and the map states the
+  default system; other names, symbols and libraries stay there. Without a map `default_system` may stand here.
+- **What users see.** A user is offered only the systems of connectors that permit one of the user's groups. Every name in an answer carries its
+  system (`SYSA:OPS.PROCLIB(PAY)`), and a name that was not found was not found on that system. Without a system in the question the
+  [agent decides or asks](agent.md#several-zos-systems).
+- **What each entry renders:** `Deployment`, `Service` and `NetworkPolicy` `rag-mcp-ftp-NAME` (and the CA's `ConfigMap`). The rule admits
+  that connector to DNS and its own `host_ip` only. All pods keep the label `app: rag-mcp-ftp`, so one `EgressIP` on it gives them all one source address;
+  for an address of its own use the label `zos-connector: NAME` as well.
+- **One that is down stops no other.** The agent starts without it, and deploy, which waits for each, names those that are not Ready and leaves the rest running.
+- **Moving between the single keys and the file,** in either direction, starts new pods. The [check](#zos-logon-stop) refuses it while a logon is stopped.
+- **Long chats.** The summary of a long chat, and the docs Pipe when it leaves old messages out (`RAG_ZOS_SYSTEMS=true` on the Open WebUI pod, set by the chart), carry the system that the user named last.
+  A summary from before this release, or from before the file, does not: the next question that names no system is asked back once.
+- **While a deploy runs** (proposed 2026-12-24) agent and docs Pipe can be of two releases, and only chats so long that old messages are left out notice it. *Upgrade:* the Pipe is installed last.
+  Until then such a chat is read on the default system when the messages still sent name none; the answer says which system it read. *Going back* to a release from before the file: until the Open WebUI
+  pod is replaced, such a chat can get "The request was refused as invalid. Shorten or rephrase the question and retry."; the same question works after the deploy. Without the file the field is never sent.
+- **Running jobs** is no part of a connector. An entry with `jobs` is refused by this release.
 
 **Refused combinations.** Both layers refuse before any cluster change, with a
 fixed message that names keys and never values (roles, dataset names,

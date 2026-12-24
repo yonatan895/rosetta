@@ -317,6 +317,43 @@ def test_long_history_is_trimmed_oldest_first_and_the_real_chat_request_accepts_
     assert TRIM_NOTE in [s["description"] for s in _statuses(events)]
 
 
+def test_a_shortened_chat_says_which_words_of_the_left_out_messages_can_name_a_system(chat_request, monkeypatch):
+    """docs/agent.md#several-zos-systems: the agent chooses from them as it would from the messages."""
+    from rosetta import zos_systems
+
+    said = ["Explain PAY.SYSB.JCL(NIGHT1) on SYST", "What is a DD?", "and QQ9:PAY.X.JCL?", "This one still fits"]
+    old = [turn for text in said for turn in (
+        {"role": "user", "content": text}, {"role": "assistant", "content": "On SYSA. " + "x" * 24000})]
+    messages = [*old, *_history(4, 24000), {"role": "user", "content": QUESTION}]
+    plain = FakeAgent()
+    run_pipe(plain, messages=messages)
+    assert "left_out" not in plain.bodies()[0]
+    monkeypatch.setenv(docs_pipe.ZOS_SYSTEMS_ENV, "true")
+    fake, short = FakeAgent(), FakeAgent()
+    run_pipe(fake, messages=messages)
+    run_pipe(short, messages=messages[-3:])
+    assert "left_out" not in short.bodies()[0]
+    (body,) = fake.bodies()
+    left = body["left_out"]
+    assert left["complete"] is True and body["messages"] == plain.bodies()[0]["messages"]
+    assert left["said"] == ["Explain on SYST", "What is a DD", "and QQ9:X.X"]
+    assert "SYSB" not in json.dumps(left) and "SYSA" not in json.dumps(left)
+    assert chat_request.model_validate(body).said_before() == tuple(left["said"])
+    systems = zos_systems.load(json.dumps({"default": "SYSA", "connectors": [
+        {"id": "a", "url": "http://a", "systems": ["SYSA", "SYSB", "SYST"], "groups": ["g"], "hints": []}]}))
+    for upto, chosen in ((2, ("SYST",)), (3, ())):
+        whole = zos_systems.choose(systems, None, ["g"], (*said[:upto], "and then?"))
+        assert zos_systems.choose(systems, None, ["g"], (*left["said"][:upto], "and then?")).systems == whole.systems == chosen
+    # Nothing in them can name a system: as with no message left out, so nothing is sent.
+    fake = FakeAgent()
+    run_pipe(fake, messages=[*_history(8, 24000), messages[-1]])
+    assert len(fake.bodies()[0]["messages"]) < 9 and "left_out" not in fake.bodies()[0]
+    # More words than the bound: the oldest go, and the agent is told so.
+    many = [{"role": "user", "content": " ".join(f"W{n}{at:05d}" for at in range(700))} for n in range(3)]
+    cut = docs_pipe.left_out([*many, messages[-1]], [messages[-1]])
+    assert cut["complete"] is False and len(cut["said"]) == 1 and cut["said"][0].startswith("W200000")
+
+
 def test_trim_keeps_as_many_recent_turns_as_fit():
     fake = FakeAgent()
     run_pipe(fake, messages=[*_history(8, 24000), {"role": "user", "content": QUESTION}],
@@ -1391,6 +1428,28 @@ def test_a_question_whose_connection_was_lost_is_asked_once_more(monkeypatch, lo
         assert _final_status(events) == SOURCE_MATCHED
 
 
+@pytest.mark.parametrize(("lost", "question", "calls"), [
+    ([_step("job")], "What is a job?", 1),
+    ([_step("job"), format_openai_done()], "x", 1),
+    ([], "Please assemble this on SYST", 1),
+    ([], "the log of that job", 1),
+    ([], "delete j1aa0001", 1),
+    (httpx.ReadTimeout(UPSTREAM_TEXT), "disassemble PAY01 of PAY.LOAD on SYST", 1),
+    (httpx.ConnectError(UPSTREAM_TEXT), "disassemble PAY01 of PAY.LOAD on SYST", 2),
+    ([], QUESTION, 2),
+    ([_step("search")], "How do I assemble a program?", 2),
+], ids=["step-stated", "stream-without-an-end", "no-step-seen", "reading-a-job", "deleting-a-job", "silence", "never-connected", "no-order",
+        "a-search-began"])
+def test_an_order_for_a_job_is_never_sent_twice_when_the_agent_dies(monkeypatch, lost, question, calls):
+    """Only a connection that was never made leaves the agent without the order. The text then says that a job may have been sent."""
+    monkeypatch.setenv(docs_pipe.ZOS_JOBS_ENV, "true")
+    agent = Losing(lost, _frames("Answer."))
+    content, events = run_pipe(None, transport=httpx.MockTransport(agent), messages=_messages(("user", question)))
+    assert len(agent.requests) == calls
+    assert content.startswith("Answer.") if calls == 2 else content == docs_pipe.JOB_LOST
+    assert UPSTREAM_TEXT not in content + json.dumps(events)
+
+
 def test_a_question_is_asked_twice_at_most_and_only_while_time_is_left(monkeypatch):
     agent = Losing([])
     content, events = run_pipe(None, transport=httpx.MockTransport(agent))
@@ -1492,7 +1551,7 @@ def test_open_webui_pin_and_install_header():
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
         "LEVELS_ENV", "REFERENCE_ENV", "IMAGES_ENV", "TOOL_RESEARCH_ENV", "ZOS_AUDIT_ENV",
         "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV", "TOOL_RESEARCH_SECRET_ENV",
-        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
+        "TOOL_RESEARCH_AUDIT_KEY_ENV", "STATE_OF_PLAY_ENV", "ZOS_SYSTEMS_ENV", "ZOS_JOBS_ENV", "GROUP_KEY_ENV", "AGENT_TLS_URL_ENV",
         "VALVE_ENCRYPTION_ENV", "COMPACT_ENV", "MAX_BODY_CHARS_ENV", "TURN_ENV"}
     assert not re.findall(r"os\.environ(?!\.get\([A-Z_]+[,)])", source)  # by constant name only
 

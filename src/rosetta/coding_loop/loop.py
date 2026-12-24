@@ -14,9 +14,9 @@ from collections.abc import Callable
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown, compare
 from rosetta.coding_loop.prompt import NO_ANSWER, Prompt, for_round
 from rosetta.coding_loop.rexx import NoProgram, form_fault, program_of, records, runner_of
-from rosetta.coding_loop.runs import LINK_ERRORS, NotReady, RunJobs, RunSession
+from rosetta.coding_loop.runs import NotReady, RunJobs, RunSession
 from rosetta.coding_loop.store import Damaged, End, Run, Task, Version, Why, Work
-from rosetta.zos_jobs.session import NotSent, log
+from rosetta.zos_jobs.connection import LINK_ERRORS, NotSent, log
 
 # Asked with a prompt and the seconds that the task has left. Any exception is an answer that did not come.
 type Model = Callable[[Prompt, float], str]
@@ -203,7 +203,7 @@ class Loop:
             with self._runs.session(60.0) as at:
                 at.clear(*self._work.left())
                 if found.ran is not Ran.NOT_KNOWN:
-                    at.drop_output(run)
+                    at.drop(run)
         except (NotReady, *LINK_ERRORS) as exc:
             log(f"coding run={run.id} not cleaned: error={type(exc).__name__}")
 

@@ -46,6 +46,7 @@ from rosetta.agent.investigation import (
 from rosetta.agent.live_state import exact_dataset_name
 from rosetta.agent.prompt_frames import OBSERVATION_MARKERS
 from rosetta.agent.source_result import Outcome, SourceResult
+from rosetta.zos_names import split_system
 
 LOG_CLOSE: Final = "\n</details>\n"
 _CLOSE_LINE: Final = "</details>"
@@ -277,7 +278,7 @@ def read_log(message: str) -> Investigation | None:
             place = _PLACE_READ.fullmatch(m["place"])
             found_in = _plain(m["place"], NAME_CHARS) if place is None else (
                 reads[int(place["read"])].name if int(place["read"]) in reads else "")
-            if found_in and exact_dataset_name(m["name"]):
+            if found_in and exact_dataset_name(split_system(m["name"])[1]):
                 unread.setdefault(m["name"], Unread(m["name"], found_in, _at(m["at"])))
         elif not question and (m := _QUESTION.fullmatch(line)):
             question = _plain(m["text"], QUESTION_CHARS)

@@ -25,7 +25,8 @@ from rosetta.config import Settings
 from rosetta.site_map import Role, SiteMap, System, UnknownSymbol, resolve
 from rosetta.zos_lines import NOT_IN_CODE_PAGE, data_set_of
 from rosetta.zos_lines import TOOL as LINES_TOOL
-from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER
+from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER, on_system, split_system
+from rosetta.zos_systems import TurnSystems
 
 if TYPE_CHECKING:
     from rosetta.agent.answer_tools import Action, Observation
@@ -209,6 +210,9 @@ REFUSAL_TEXTS: Final[Mapping[str, str]] = MappingProxyType({
         'jes_spool_read takes "job_id" (JOB and 5 to 7 digits, or J and 7 digits) and "ddname", '
         "which is JESMSGLG or JESYSMSG."
     ),
+    "system": (  # proposed 2026-12-24, only at a site with several z/OS systems
+        'That request named no system, or one that is not listed above. Give "system", exactly one of those listed.'
+    ),
     "unnamed_job": (
         "That job is named in neither the query, an excerpt nor an observation, so it was not "
         "asked for."
@@ -356,7 +360,7 @@ def listed_names(settings: Settings) -> tuple[SiteName, ...]:
 def _asked_for(target: str) -> tuple[str, str]:
     """(the last qualifier, the member) of a target as the model wrote it, each empty when it is no
     whole one: what a wildcard or a misspelt name still says of what was meant."""
-    dataset, _, rest = target.upper().strip("' ").partition("(")
+    dataset, _, rest = split_system(target.upper().strip("' "))[1].partition("(")
     last, member = dataset.rpartition(".")[2], rest.rstrip(") ")
     return (last if _QUALIFIER_RE.fullmatch(last) else "",
             member if _MEMBER_RE.fullmatch(member) else "")
@@ -434,6 +438,11 @@ def refusal_text(
     return REFUSAL_TEXTS[tool]
 
 
+def _library(target: str) -> str:
+    """The library or data set of a target, without its member and its system."""
+    return split_system(target)[1].partition("(")[0]
+
+
 def _brought(target: str, observations: Sequence[Observation]) -> bool:
     """Whether a read of the turn brought what `target` was after: the same member, or for a
     name without one a data set of the same last qualifier. A list of names brought none of them."""
@@ -481,6 +490,7 @@ class Guidance:
     def __init__(
         self, settings: Settings, catalogue: Sequence[str], searched: Sequence[str],
         splunk_offers: Sequence[SplunkOffer] = (), reads_per_step: int = 1, said: Sequence[str] = (),
+        turn: TurnSystems | None = None,
     ) -> None:
         zos = any(tool in DATASET_TOOLS for tool in catalogue)
         self.names = listed_names(settings) if zos else ()
@@ -498,7 +508,16 @@ class Guidance:
         self._refused: list[tuple[int, str | None, str]] = []  # (step, tool, text)
         self._wanted: list[str] = []  # the data set names of refused requests, as written
         said = said or ("\n".join(searched),)
-        meant, self._why = self._meant(self.map, said) if self.map else ((), "unclear")
+        # At a site with several connectors the turn's systems are chosen already (rosetta/zos_systems.py), and
+        # the map is cut to those the user may ask about: no text here can name another one.
+        self._several = turn is not None
+        self._why: str = "unclear"
+        if self.map and turn is not None:
+            self.map = turn.site
+            meant: tuple[System, ...] = tuple(one for one in turn.site.systems if one.name in turn.systems)
+            self._why = "named" if turn.why in ("library", "only") else turn.why
+        else:
+            meant, self._why = self._meant(self.map, said) if self.map else ((), "unclear")
         self._systems, self._more_systems = meant[:SYSTEMS_SHOWN_MAX], len(meant[SYSTEMS_SHOWN_MAX:])
         # The full names of the question: (library, member or empty).
         self._full = [(library, member) for library, member in _FULL_RE.findall(said[-1].upper())
@@ -546,6 +565,21 @@ class Guidance:
     def systems(self) -> tuple[System, ...]:
         return self._systems
 
+    def site_on(self, target: str) -> tuple[SiteMap | None, tuple[System, ...]]:
+        """What `follow.site_of` takes for a target: at a site with several connectors nothing of another
+        system, whose library of the same name has symbols and an order of its own."""
+        there = self._there(target)
+        return (self.map, self._systems) if self.map is None or not self._several else (
+            replace(self.map, systems=there), there)
+
+    def _there(self, target: str) -> tuple[System, ...]:
+        """The map's systems a target can be of: the one it names, else all."""
+        system = split_system(target)[0]
+        return tuple(one for one in self.map.systems if system in ("", one.name)) if self.map else ()
+
+    def _on(self, system: System, name: str) -> str:
+        return on_system(system.name, name) if self._several else name
+
     def _own(self, role: Role, member: str) -> list[str]:
         """The libraries of a kind the question itself names in full, for this member or for any."""
         assert self.map is not None
@@ -555,7 +589,7 @@ class Guidance:
     def _fitting_kinds(self, observations: Sequence[Observation]) -> list[Role]:
         assert self.map is not None
         tried = {role.name for target in (*self._attempted(observations), *self._moved.values())
-                 if (role := self.map.role_of(target.partition("(")[0]))}
+                 if (role := self.map.role_of(_library(target)))}
         return [role for role in self.map.roles
                 if role.name in tried or role.name in self._kinds or role.fits(self._searched)]
 
@@ -614,10 +648,11 @@ class Guidance:
         for obs in observations:
             if obs.tool != "dataset_read" or not obs.has_content:
                 continue
-            library = obs.target.partition("(")[0]
+            library = _library(obs.target)
             of = [one for one in self.map.systems
                   if any(library in self.map.libraries(role, one) for role in self.map.roles)]
             of = of if len(of) == 1 else list(self.systems())
+            of = list(self._there(obs.target)) if self._several else of
             # What JCL sets itself (SET, PROC, EXEC) is not the system's symbol of that name.
             local = {name for line in obs.body.splitlines() if line.startswith("//") for name in _SET_RE.findall(line)}
             for name in _SYMBOLIC_RE.findall(obs.body) if len(of) == 1 else ():
@@ -660,13 +695,14 @@ class Guidance:
 
     def _stored(self) -> set[str]:
         """The members with stored command replies, of every system of the map."""
-        return {name for system in (self.map.systems if self.map else ())
+        return {self._on(system, name) for system in (self.map.systems if self.map else ())
                 for name, _ in (self.map.facts_names(system) if self.map else ())}
 
     def _asked_of(self, observations: Sequence[Observation]) -> tuple[str, ...]:
         """One sentence per system whose names were asked for through the map, less the names the
-        question gives itself; it says why that system when the question names none."""
-        if self.map is None:
+        question gives itself; it says why that system when the question names none. None at a site
+        with several connectors: each read names its system, and `TurnSystems.closing` says why that one."""
+        if self.map is None or self._several:
             return ()
         asked: dict[tuple[str, ...], list[str]] = {}
         meant = tuple(one.name for one in self._systems)
@@ -700,7 +736,7 @@ class Guidance:
             obs.code in _MISSES or (obs.tool == "member_list" and obs.has_content and not obs.brought_text()))}
 
     def placed(self, action: Action, asked: Collection[tuple[str, str]], made: Sequence[Observation], written: Sequence[str],
-               excerpts: Sequence[str], named: Callable[[str, Sequence[str]], bool]) -> tuple[Action, str]:
+               excerpts: Sequence[str], named: Callable[[str, Sequence[str]], bool], system: str = "") -> tuple[Action, str]:
         """The action with the library the site map means, and the refusal text's key when it means
         none (empty otherwise). A full name the question gives is what is read for its member, also
         when the request names the kind or another library, until it was tried (`asked`); a kind never
@@ -711,7 +747,8 @@ class Guidance:
         earlier one of its order was not tried and none held the member (`made`). Every other request
         is returned as it came. With the search inside a data set offered, one name keeps the first
         place it was given for the whole turn, whichever tool asks, until a call showed that it is not
-        there (`_missed`); a query to the manuals gives no place."""
+        there (`_missed`); a query to the manuals gives no place. `system` is the one the request goes to, at a
+        site with several connectors: only its libraries and what was tried there count."""
         content = action.tool in _CONTENT_TOOLS
         key = _NAME_ARGUMENT[action.tool or ""] if content or action.tool == "member_list" else None
         name = (action.args or {}).get(key or "")
@@ -735,13 +772,20 @@ class Guidance:
         self._kinds.append(role.name)
         prefix = member_prefix((action.args or {}).get("prefix")) or ""
 
-        def target(one: str) -> str:
+        def called(one: str) -> str:
             return f"{one}({member})" if content else f"{one}({prefix}*)"
+
+        def target(one: str) -> str:
+            return on_system(system, called(one))
+
+        here = tuple(one for one in self.map.systems if one.name == system) if system else self.map.systems
+        meant = here if system else self.systems()
+        asked_as = on_system(system, name)
 
         tried = ({data_set_of(one) for tool, one in asked if tool in DATASET_TOOLS} if self._one_place
                  else {one for _, one in asked})
         gone = self._missed(made) if self._one_place else tried
-        kept = name in self._given
+        kept = asked_as in self._given
         own = self._own(role, member)
         if library in own:
             return action, ""
@@ -749,16 +793,16 @@ class Guidance:
         if left or (own and match):
             mine = (left or own)[0]
             if self._one_place and not match:
-                self._given.add(name)
+                self._given.add(asked_as)
             return replace(action, args={
-                **(action.args or {}), key: target(mine) if content else mine}), ""
-        ours = any(library in self.map.libraries(role, system) for system in self.map.systems)
+                **(action.args or {}), key: called(mine) if content else mine}), ""
+        ours = any(library in self.map.libraries(role, one) for one in here)
         if not match and not kept and (
                 not (ours or role.example(library)) or named(library, written)
                 or (named(library, excerpts) and not role.example(library))
                 or any(entry.name.partition("(")[0] == library for entry in self.names)):
             return action, ""
-        orders = [self.map.libraries(role, system) for system in self.systems()]
+        orders = [self.map.libraries(role, one) for one in meant]
         if ours and orders:
             orders = [one for one in orders if library in one]
             found = {obs.target for obs in made if obs.has_content}
@@ -772,23 +816,23 @@ class Guidance:
         if not order:
             return action, "kind_not_there"
         placed = next((one for one in order if target(one) not in gone), order[-1])
-        value = target(placed) if content else placed
+        value = called(placed) if content else placed
         if not match and placed != library:
             self._moved[target(placed)] = name
             if self._one_place:
-                self._given.add(name)
+                self._given.add(asked_as)
         return replace(action, args={**(action.args or {}), key: value}), ""
 
     def _next(self, obs: Observation, tried: Collection[str]) -> str:
         """After a miss in a library of the map: the next one of its kind. One name only: where the
         security product decides, each further miss counts against the person."""
-        library, _, rest = obs.target.partition("(")
+        library, _, rest = split_system(obs.target)[1].partition("(")
         role = self.map.role_of(library) if self.map else None
         if self.map is None or role is None or obs.tool not in _CONTENT_TOOLS:
             return ""
-        for system in self.systems():
+        for system in self._there(obs.target) if self._several else self.systems():
             order = self.map.libraries(role, system)
-            left = [f"{one}({rest}" for one in order if f"{one}({rest}" not in tried]
+            left = [f"{one}({rest}" for one in order if self._on(system, f"{one}({rest}") not in tried]
             if left and (library in order or library in self._own(role, rest.rstrip(")"))):
                 return MAP_NEXT.format(names=left[0]) + (MAP_LIST_FIRST if self._listing else "")
         return ""
@@ -861,7 +905,8 @@ class Guidance:
         missed = any(not _brought(target, observations) for target in failed)
         if self.map is not None and (
                 section := self.map_section(observations, planning=False)):
-            names = dict.fromkeys(name for system in self.systems() for role in self._fitting_kinds(observations)
+            names = dict.fromkeys(self._on(system, name) for system in self.systems()
+                                  for role in self._fitting_kinds(observations)
                                   for name in self.map.libraries(role, system))
             return SiteNote(
                 tuple(names)[:NAMES_SHOWN_MAX], max(0, len(names) - NAMES_SHOWN_MAX), failed=missed,

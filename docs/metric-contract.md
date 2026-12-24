@@ -23,9 +23,12 @@ are exporter artifacts (constant per process), not query dimensions.
 | `rag.retrieval.hits` | `rag_retrieval_hits_{bucket,count,sum}` | histogram | `1` | `endpoint`, `query_class` only (no outcome) |
 | `rag.llm.ttft` | `rag_llm_ttft_milliseconds_{bucket,count,sum}` | histogram | `ms` | `model` only |
 | `rag.settings.info` | `rag_settings_info` | gauge, always 1 | none | `settings_digest` only |
+| `rag.zos.calls` | `rag_zos_calls_total` | counter | `1` | `connector`, `outcome`; only with a [systems file](deploy.md#systems-file) |
 
 Label vocabularies (bounded by construction; anything else never becomes a label):
 
+- `connector`: the name of an entry of the systems file, 16 at most, never a system, a data set or a user. Its `outcome` is `complete` or the
+  code that a z/OS call ends with. Not in the capture above.
 - `endpoint`: `search`, `answer`, `chat` (anything else is not counted). No
   series carries `console` since the operator console was removed (ADR-0018):
   a dashboard that filters on it shows an empty series.
