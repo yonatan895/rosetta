@@ -3716,7 +3716,7 @@ def test_tool_research_entry_and_read_matrix(searching, monkeypatch, caplog, cel
     status, step0, named, searched = _matrix_rule(*cell)
     if not zos_on and "dataset_read" in listed:
         # Not a deployment that starts: the agent refuses the z/OS tool without z/OS reads.
-        with pytest.raises(ValueError, match="dataset_read, member_list, job_status and jes_spool_read tools require ZOWE_MCP_ENABLED"):
+        with pytest.raises(ValueError, match="dataset_read, member_list, dataset_list, job_status and jes_spool_read tools require ZOWE_MCP_ENABLED"):
             Settings(_env_file=None, tool_research_enabled=True, tool_research_tools=",".join(listed),
                      zowe_mcp_enabled=False, request_deadline_s=270.0)
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", mode != "off")
@@ -5178,7 +5178,7 @@ def test_tool_research_a_name_a_listing_gave_is_read_only_through_the_bridges_ch
     (_list_ask("SYS1.PROCLIB"), "model_done",
      ("1. z/OS read of SYS1.PROCLIB(*) not used, acquired_at 2026-11-27T21:00:00Z, outcome: denied (denied): "
       "the target is not on the approved list.")),
-    (_list_ask("USER.JCL", prefix="IEA*"), "invalid_arguments",
+    (_list_ask("USER.JCL", prefix="IEA%"), "invalid_arguments",
      "The investigation ended early: the model asked for a read with arguments that are not permitted."),
 ])
 def test_tool_research_a_refused_listing_sends_no_ftp_command(listing, reply, stop, line):
@@ -5391,8 +5391,9 @@ def test_only_the_exact_name_of_a_group_permits(zos, monkeypatch, key, user, rea
 @pytest.mark.parametrize(("tool", "reply"), [
     ("dataset_read", _tool_ask("BIG.DATA.SET")),
     ("member_list", _list_ask("USER.JCL")),
+    ("dataset_list", json.dumps({"tool": "dataset_list", "args": {"pattern": "USER.**"}})),
     ("job_status", json.dumps({"tool": "job_status", "args": {"job_id": "JOB00123"}})),
-], ids=["read", "listing", "job"])
+], ids=["read", "listing", "search", "job"])
 def test_tool_research_of_a_user_outside_the_group_is_a_documentation_answer_that_says_so(
     tools, monkeypatch, tool, reply,
 ):

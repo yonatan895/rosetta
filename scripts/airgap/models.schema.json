@@ -370,7 +370,8 @@
         "member_list",
         "job_status",
         "jes_spool_read",
-        "splunk_explore"
+        "splunk_explore",
+        "dataset_list"
        ]
       }
      },

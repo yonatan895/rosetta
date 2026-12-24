@@ -56,6 +56,9 @@
   library on the library list, and a data set's attributes on a read; see
   "Amendment (proposed 2026-12-12)" at the end. D1, D2, D7, G1, decided point 3
   and follow-up 3 stand as written until the maintainer accepts it.
+  **Amendment PROPOSED 2026-12-24, not accepted:** a search for data set names by a pattern whose
+  first qualifier is written out; see "Amendment (proposed 2026-12-24)" at the end. D1, D2, D7
+  and G1 stand as written until the maintainer accepts it.
   *Wording only, 2026-12-11, no decision changed:* where this record
   describes what the site does, it names the site's security product
   generically (RACF, ACF2 or Top Secret); RACF names (`JESSPOOL`, `JESJOBS`,
@@ -106,6 +109,7 @@
   - **Worker-node egress topology (proposed 2026-12-11):** worker-node addresses as a second topology beside `EgressIP` (`ZOS_BRIDGE_NODES` node affinity, empty by default).
   - **Spool read by DD name (proposed 2026-12-20):** `jes_spool_read` takes `ddname` (`JESMSGLG` or `JESYSMSG`) in place of `spool_id`; same scope (ADR-0017's job tools).
   - **Library member listing & dataset attributes (proposed 2026-12-12):** `member_list` fifth operation (off unless named in `ZOS_READ_ENABLED_TOOLS`) and `ZOS_READ_DATASET_ATTRIBUTES` (`MCP_DATASET_ATTRIBUTES`, default `false`).
+  - **Data set names by a pattern (proposed 2026-12-24, built):** `dataset_list`, sixth operation, off unless named in `ZOS_READ_ENABLED_TOOLS`; the first qualifier is written out ([amendment](#amendment-proposed-2026-12-24-data-set-names-by-a-pattern)).
 
 ## Decision
 
@@ -928,3 +932,75 @@ above with no open point remaining. The maintainer accepted this record on
 - **Rejected:** *a longer cool-down* (it only spreads the refusals); *one automatic second attempt* (it can only succeed
   if someone acted, and that person can start the logons); *a digest of the password in the file, so that a new
   password starts the logons by itself* (a short password can be found from its digest).
+
+## Amendment (proposed 2026-12-24): data set names by a pattern
+
+- **Status:** PROPOSED. Not accepted; the maintainer accepts or rejects it at the pull request. D1, D2, D7
+  and G1 stand as written until he does. What is built is off: `dataset_list` is registered only when
+  `ZOS_READ_ENABLED_TOOLS` names it, and the tool-research stage offers it only while `TOOL_RESEARCH_TOOLS` lists it
+  ([ADR-0017](0017-tool-directed-research.md#proposed-amendment-2026-12-24-data-set-names-by-a-pattern-in-the-zos-catalogue)).
+  With neither, the other operations send the same FTP commands and every prompt is byte for byte as before.
+- **Context.** A site names its libraries by a rule: the first qualifier is fixed, the last says what the library holds,
+  and those between differ by system. A user who asks for a member of "our PARMLIB" gives no whole name, and the
+  names in the manuals are not the site's. The [site map](../deploy.md#site-map) helps where the names are in a file.
+- **Decision (proposed).**
+  1. **`dataset_list`, a sixth bridge operation.** One argument, `pattern`: the first qualifier written out in full, then
+     qualifiers in which `*` stands for any characters of one qualifier and `%` for one, and `**` alone between dots
+     for any number of qualifiers (as a last qualifier `*` does too, as on the server). At least one wildcard, at most 44
+     characters. A wildcard in the first qualifier, a member, a quote or a symbol is `invalid_params` before any FTP
+     command, so a search over every catalog cannot be asked for.
+  2. **It recalls and mounts nothing.** Before the list the bridge sends `SITE NOAUTORECALL`, `SITE NOAUTOMOUNT` and
+     `SITE DATASETMODE`, one at a time. If the server does not confirm each, no list is sent (`upstream_error`, and
+     the bridge's log names the setting). Then one `LIST` of the quoted pattern: no `NLST`, no `CWD`, no `RETR`. No data
+     set is opened. The settings end with the session.
+  3. **Rows are read, not passed through.** The bridge keeps a row only when its name is in the data set grammar and
+     fits the pattern by the bridge's own rule, writes name, kind and whether it is on disk, sorts by name, and counts
+     the lines that it could not read. A migrated data set is listed as "not on disk", one that the entry
+     does not show on a disk volume as "not confirmed on disk"; a read of either is a decision of its own.
+  4. **Bounds.** `zos.max_listing_lines` lines (10,000 by default) of 256 bytes on average, the bridge's reading share of the
+     call's time (8 s of 15 by default), and `zos.max_read_bytes` of result, cut at a row end. A list cut by any of them
+     says so and is `truncated`. One cut by lines or time closes the connection, which ends our side; whether the
+     server also stops searching at once is not documented.
+  5. **No second logon.** A list uses the one session that its call opens, as every call of this bridge does.
+- **What a list costs z/OS.** A search of the catalog that the first qualifier leads to and, for each name found, the reading of
+  its volume's entry for the columns that the list shows. A first qualifier that owns many thousands of data sets is
+  therefore a long list; a narrower pattern is the remedy, and the fixed lines say so.
+- **Who sees which names.**
+
+  | Mode | Names shown | What else is learned |
+  |---|---|---|
+  | Lists | only names that a read could be permitted for: a library on the library list, or the data set of an entry of the data set list. A pattern that fits none of them is `denied` before any call | how many other names fit the pattern, as a number without names. A user who tries patterns around a listed name can thus learn that some other name exists |
+  | The security product decides | every cataloged name that fits, **also of libraries that the z/OS user may not read** | that such a library exists, its name, its kind and whether it is on disk; never its members or content. Each read is still decided on its own afterwards |
+
+  In the second mode a name can itself say something (a project, a customer, a product). A site that does not want its
+  permitted groups to see such names keeps the lists, or leaves `dataset_list` off. Whether the z/OS user may list a
+  catalog at all is the security product's rule for that catalog.
+- **Which refusals count toward suspending the service user** (second mode, `mcp/refused_names.py`). A list that z/OS answers
+  with 550 counts as one refused name, because the one reply can stand for "nothing fits" and for "not permitted": the
+  same pattern is not sent again for 10 minutes, and it takes one of the 4 per person and 12 for all. Once a list
+  under a first qualifier brought names, further patterns under it are not counted until three in a row are refused. Names
+  that a list shows cost nothing and do not count as readable: the first read of each is a new name. A pattern refused before
+  the logon counts nowhere.
+- **Sentences this amendment changes** (old, then new; "today" includes the amendments of 2026-12-12 and 2026-12-22):
+
+  | Where | Today | Proposed |
+  |---|---|---|
+  | D1 | "Three read-only operations, and the member listing `member_list` (D2), are approved for this pilot only" | "Three read-only operations, the member listing `member_list` and the data set list `dataset_list` (D2), are approved for this pilot only" |
+  | D2, `dataset_read` | wildcards are refused before any FTP command | unchanged for every read and for `member_list`; only `dataset_list` takes a wildcard, never in the first qualifier |
+  | D7 | "a subset of the closed four and `member_list`" | "a subset of the closed four, `member_list` and `dataset_list`" |
+  | D7 | "within the approved pilot subset and `member_list`, which is refused without a library list" | adds "and `dataset_list`, which needs no list of its own: it shows only what the lists admit" |
+  | G1 | "Only allowlisted exact targets … are read" | unchanged: a list reads no target. Added evidence: with lists, a name off them is never shown, and a pattern that fits none sends no command |
+  | 2026-12-12, item 1 | "No new FTP verb, no `CWD`, no `SITE` change." | unchanged for `member_list`; `dataset_list` sends the three settings of item 2 |
+  | 2026-12-22, "What stays" | "no wildcard" | "no wildcard in a read" |
+
+- **Site inputs that the first use confirms** (the Communications Server guide shows none of these): the reply when nothing fits; the
+  rows of migrated, tape and multi-volume data sets (a shape that the parser does not know is counted as a line left
+  out, never shown); that the server confirms the three settings; how long a list of the site's own patterns takes. The site
+  probe has no check for them.
+- **Rejected:** *a wildcard in `dataset_read`* (one read could mean many data sets); *`NLST`* (names only, and one more verb);
+  *listing with recall on* (a list must not start tape work); *hiding the number left out* (the model would take a short
+  list for all there is); *a key of its own for the bounds* (the limits file has them).
+- **Changing this later.** If names themselves turn out to be confidential for a permitted group, the second mode needs a list
+  of first qualifiers; nothing here prevents one.
+- **Owners:** `src/rosetta/zos_names.py` (pattern), `mcp/ftp_backend.py` (`list_datasets`), `mcp/directory.py` (rows),
+  `mcp/bridge.py` (policy, rendering, codes); [deploy](../deploy.md#dataset-list) (procedure).

@@ -57,6 +57,8 @@
   **Amendment (accepted 2026-12-24):** "Amendment: the
   planner sees and remembers" at the end of this record (S41 to S45); D1's and D2's
   "fixed-length heads" and D2's split "in acquisition order" would no longer hold with its key on.
+  **Amendment proposed 2026-12-24, not accepted:** "data set names by a pattern in the z/OS catalogue" at the end of
+  this record, off unless the operator lists `dataset_list`.
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -190,6 +192,7 @@
   - **S46 the general Splunk search:** `splunk_explore`, over the site's catalogue ([amendment](#proposed-amendment-the-general-splunk-search)).
   - **`member_list` in z/OS catalogue** (2026-12-12, paired with ADR-0012 proposed amendment; `TOOL_RESEARCH_LISTING_ROWS`).
   - **`job_status` and `jes_spool_read` in z/OS catalogue** (2026-12-20, paired with ADR-0012 proposed amendment; no new key; new tool-line prompt bytes).
+  - **`dataset_list` in z/OS catalogue** (2026-12-24, built, paired with ADR-0012's proposed amendment; no new key; new tool-line prompt bytes; [amendment](#proposed-amendment-2026-12-24-data-set-names-by-a-pattern-in-the-zos-catalogue)).
   - **Several reads per planning step** (`TOOL_RESEARCH_READS_PER_STEP`, default 1, up to 8; per-source in-flight keys, 2026-12-17).
   - **An investigation** (`INVESTIGATION_READS`, 2026-12-24, S47 to S51): rounds of reads with the possible causes shown and a report written by code ([amendment](#proposed-amendment-2026-12-24-an-investigation)).
   - **A member read with the members it uses** (`TOOL_RESEARCH_FOLLOW_ENABLED`, 2026-12-23, S31 to S38): one z/OS call of a question may read up to 12 members ([amendment](#proposed-amendment-a-member-is-read-with-the-members-it-uses)).
@@ -2878,3 +2881,32 @@ plans. When the users' own tokens reach the sources, S52's secret goes with G12'
   `airgap.env`. The ceilings of D2 stay in code, and D2's share of the window is one of the file's limits.
 
 The contract is [the limits file](../deploy.md#limits-file).
+
+## Proposed amendment (2026-12-24): data set names by a pattern in the z/OS catalogue
+
+- **Status:** proposed, pending the maintainer; decided with
+  [ADR-0012](0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-data-set-names-by-a-pattern), which owns what the
+  bridge sends, bounds and shows. Built and off: the stage offers it only while `TOOL_RESEARCH_TOOLS` lists
+  `dataset_list` (default empty). No new key. Unlisted, every prompt is byte for byte as before.
+- **Why:** every name with a wildcard was refused, so the planner could only guess whole names. Now it can find the
+  library by a pattern, find the member by a prefix (`member_list`, already there), and read the right one.
+- **Declared for this stage (proposed).** `dataset_list` is a z/OS tool of D3's table, with the groups of every other z/OS
+  read. Arguments exactly `{"pattern": <pattern>}`; anything else is `invalid_arguments` with no call, and nothing is
+  repaired. Its target is the pattern itself. The agent keeps the first `TOOL_RESEARCH_LISTING_ROWS` names and states a cut
+  list as `truncated`. A name of the list is data: it is read only by an ordinary read, checked as any other.
+- **Where the first qualifier may come from.** While the security product decides, it must stand in the query, an excerpt,
+  an observation or a name the site gives (`answer_tools.dataset_named`); the rest of the pattern may be the model's. A first
+  qualifier that only a manual's example gives passes this check; the bridge's limits on refused names bound what that can cost.
+- **The turn's budget, one rule:** one list is one z/OS call of D2's ceilings, as one member list or one read is. Finding a
+  library, then a member, then reading it are three calls, and `TOOL_RESEARCH_MAX_ZOS_CALLS` stays 2 by default: a site
+  that lists the tool sets 4 or more ([deploy](../deploy.md#dataset-list)). The default is not changed here.
+- **Member prefix.** The agent accepts one `*` at the end of `member_list`'s `prefix` and drops it, so `PROG*` is `PROG` and
+  `*` is no prefix. The bridge's rule is unchanged: it gets the prefix without it and writes the one `*` itself.
+- **New bytes that a model reads,** only while the tool is listed: its tool line; with the guidance key on, the texts for a malformed
+  pattern and for one whose first qualifier nothing named, and one sentence that points from a refused wildcard to this tool.
+  **D8 rows:** `names_needed`, and `names_everywhere` (a search with no first qualifier; every repeat must pass).
+- **Sentence of the 2026-12-12 amendment that this changes:** "optionally `"prefix"` (1 to 8 member characters)" becomes
+  "optionally `"prefix"` (1 to 8 member characters, and one `*` may follow them or stand alone)".
+- **Rejected:** *a list that costs no call* (each is a session on z/OS); *the bridge doing list, member list and read in one call*
+  (the choice between several names is the planner's, and the answer must show it); *raising the default of 2* (a separate
+  decision, on measurements).

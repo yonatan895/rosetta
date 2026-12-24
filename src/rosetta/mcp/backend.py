@@ -22,6 +22,10 @@ ZOS_BACKEND_ENV: Final = "MCP_ZOS_BACKEND"
 DEFAULT_ZOS_BACKEND: Final = "ftp"
 SUPPORTED_ZOS_BACKENDS: Final[tuple[str, ...]] = ("ftp",)
 
+# Why a list was not read to its end, and every word a cut list can state: its reader (the agent's
+# `source_result`) knows each, and one word more fails there first (tests/test_cross_process_contracts.py).
+type StopWord = Literal["line_cap", "time_cap"]
+type CutWord = Literal["line_cap", "time_cap", "byte_cap"]
 ListingForm = Literal["statistics", "load", "names", "unrecognized", "empty"]
 Location = Literal["online", "not_online", "unknown"]
 
@@ -87,6 +91,22 @@ class DatasetAttributes:
     lrecl: int | None = None
     blksize: int | None = None
     dsorg: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetRow:
+    """One name of a data set list, with what its row says of the data set."""
+
+    name: str
+    entry: DatasetAttributes
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetListing:
+    rows: tuple[DatasetRow, ...]
+    lines_read: int
+    left_out: int  # lines that could not be read as a data set
+    stopped: StopWord | None  # the rest was not read
 
 
 UNKNOWN_ENTRY = DatasetAttributes(location="unknown")
@@ -163,13 +183,18 @@ class DirectoryBackend(Protocol):
 
     def describe_dataset(self, name: str) -> DatasetAttributes: ...
 
+    def list_datasets(self, pattern: str) -> DatasetListing:
+        """The cataloged names of one `zos_names.dataset_pattern`. It opens, recalls and mounts
+        no data set."""
+        ...
+
 
 @runtime_checkable
 class ZosBackend(Protocol):
     """Typed, strictly read-only z/OS backend protocol behind the shared bridge policy layer.
 
     Covers every closed-allowlist read operation (``dataset_read``, ``job_status``,
-    ``jes_spool_read``, ``member_list``, ``describe_dataset``, plus the unapproved
+    ``jes_spool_read``, ``member_list``, ``dataset_list``, ``describe_dataset``, plus the unapproved
     ``uss_read`` seam). Names and identifiers arrive validated and canonicalized.
     Implementations raise only ``ZosBackendError`` subclasses.
     """
@@ -177,6 +202,8 @@ class ZosBackend(Protocol):
     def describe_dataset(self, name: str) -> DatasetAttributes: ...
 
     def list_members(self, library: str, prefix: str | None) -> MemberListing: ...
+
+    def list_datasets(self, pattern: str) -> DatasetListing: ...
 
     def read_dataset(
         self, dataset: str, member: str | None, *, max_bytes: int

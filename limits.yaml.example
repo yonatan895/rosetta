@@ -245,11 +245,12 @@
 #   sample_ratio: 1
 
 # zos:
-#   # Lines the z/OS bridge reads of one library's directory, one for each member.
+#   # Lines the z/OS bridge reads of one library's directory, one for each member, or of one data
+#   #   set list, one for each name.
 #   # Range: 1000 to 50000. 50000 lines are about 4 MB in the bridge. The list must still arrive
 #   #   within the time of one z/OS call. The highest value is not measured.
-#   # When reached: The model is told that the bridge stopped reading after this many lines, so the
-#   #   newest members may be missing. The answer says that only part of the list was used.
+#   # When reached: The model is told that the bridge stopped reading after this many lines, so
+#   #   members or names may be missing. The answer says that only part of the list was used.
 #   # Moves with: ZOWE_MCP_TIMEOUT_S.
 #   max_listing_lines: 10000
 #   # Bytes of one job log that the z/OS bridge reads through to find its end.

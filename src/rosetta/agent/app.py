@@ -146,6 +146,7 @@ from rosetta.agent.investigate import Start, run_investigation, start_of
 from rosetta.agent.live_question import asks
 from rosetta.agent.live_state import (
     JOB_TOOLS,
+    LIST_TOOLS,
     ZOS_HISTORY_NOTICE,
     ZOS_OBSERVATION_MARKER,
     audit_gitlab_read,
@@ -154,7 +155,7 @@ from rosetta.agent.live_state import (
     cut_short_read,
     docs_question_target,
     entry_tag,
-    list_named_library,
+    list_named,
     observe_docs_question,
     read_named_dataset,
     read_named_job,
@@ -1435,13 +1436,13 @@ async def _attach_tool_research(
                     partial(read_named_job, step=step, timeout_s=timeout_s),
                     settings, zowe_mcp, request.state.request_id, tool, target, tag,
                 )
-        if tool == "member_list":
+        if tool in LIST_TOOLS:
             with use_span(owner.span, end_on_exit=False):
                 return await to_its_end(
-                    partial(list_named_library, step=step, timeout_s=timeout_s,
+                    partial(list_named, step=step, timeout_s=timeout_s,
                             max_rows=settings.tool_research_listing_rows,
                             max_chars=PLAN_OBSERVATION_CHARS),
-                    settings, zowe_mcp, request.state.request_id, target, tag,
+                    settings, zowe_mcp, request.state.request_id, tool, target, tag,
                 )
         with use_span(owner.span, end_on_exit=False):
             return await to_its_end(

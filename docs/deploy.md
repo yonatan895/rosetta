@@ -4268,7 +4268,7 @@ release values, the output of validate and deploy, and every answer are unchange
 `airgap.env` keys: `TOOL_RESEARCH_ENABLED=true` (chart `toolResearch.enabled`) is the mode
 switch, and `TOOL_RESEARCH_TOOLS` (chart `toolResearch.tools`) holds one name per tool switched
 on, comma-separated. The catalogue is the agent's: `dataset_read`, `manuals_search`,
-`splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status`, `jes_spool_read` and `splunk_explore` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
+`splunk_search`, `read_file`, `read_job_log`, `member_list`, `job_status`, `jes_spool_read`, `splunk_explore` and `dataset_list` (`config.TOOL_RESEARCH_TOOL_NAMES`; the
 operator scripts and the chart each keep a copy, and tests fail when the three differ). A tool
 with no scenarios in the site qualification command (ADR-0017 D8, D10;
 `config.TOOL_RESEARCH_QUALIFIED_TOOLS`, copied in the operator scripts) cannot be listed:
@@ -4297,7 +4297,7 @@ release value or script output changes, whatever the keys below hold.
   ordinary read of a data set that a question names, whether `dataset_read` is on the tool list or not. So changing or
   deleting the value of `ZOS_READ_PIPE_SECRET` stops no read of the docs Pipe's users. Three things do, each followed by
   `airgap:deploy`: taking a group out of `ZOS_TOOL_GROUPS`, for its users;
-  `ZOS_READ_ENABLED=false`, for everybody (validate accepts it only once `dataset_read`, `member_list`, `job_status` and
+  `ZOS_READ_ENABLED=false`, for everybody (validate accepts it only once `dataset_read`, `member_list`, `dataset_list`, `job_status` and
   `jes_spool_read` are off `TOOL_RESEARCH_TOOLS`); and revoking the mode's own secret, which stops every live read of the docs Pipe's users, and no answer. Taking
   `dataset_read` off the tool list only stops the reads that the model names.
 - **The audit-tag key.** Every tool call's audit line carries one tag. With z/OS reads on the
@@ -4423,7 +4423,7 @@ release value or script output changes, whatever the keys below hold.
   tool-research turn is refused until it restarts. Rotation: change the Secret, then restart the agent and the gateway.
 - **Refused by validate, deploy and the chart render**, with fixed messages and before any change:
   a tool without the mode switch; a name outside the catalogue (also while the mode is off);
-  a z/OS tool (`dataset_read`, `member_list`, `job_status`, `jes_spool_read`) without
+  a z/OS tool (`dataset_read`, `member_list`, `dataset_list`, `job_status`, `jes_spool_read`) without
   `ZOS_READ_ENABLED=true`; a z/OS tool that the
   bridge's `ZOS_READ_ENABLED_TOOLS` (`dataset_read` when unset) does not name, which would leave the
   agent nothing to offer: add the tool to that list or remove it from `TOOL_RESEARCH_TOOLS`; a
@@ -4483,6 +4483,28 @@ release value or script output changes, whatever the keys below hold.
   `J+7`) and `completion_form` (`code`, `text`, `none`, `not_understood`) say how this server writes that
   job's row. [What a job list leaves out](agent.md#zos-job-list) is said in it. The server's own limit on
   one list (`JESENTRYLIMIT`, 200 entries unless the z/OS team changed it) is theirs to raise.
+- <a id="dataset-list"></a>**Finding a library by a pattern** (`dataset_list`; ADR-0012 and ADR-0017 amendments proposed 2026-12-24,
+  pending the maintainer). Off unless listed; no key of its own. The planner may then ask for the names that fit a pattern such as
+  `PAY1.**.PARMLIB`, list the members of one of them, and read one.
+  - *To turn it on:* add `dataset_list` to `ZOS_READ_ENABLED_TOOLS` and to `TOOL_RESEARCH_TOOLS` (best together with
+    `member_list` and `dataset_read`), and set `TOOL_RESEARCH_MAX_ZOS_CALLS` to 4 or more: each list and each read is one call, and
+    the default of 2 ends before the read. Run `sh scripts/airgap/qualify_tools.sh --tools
+    dataset_read,member_list,dataset_list`, then `airgap:deploy`.
+  - *What a user can ask:* the first qualifier must be written out. A pattern such as `*.PARMLIB` is refused before any call.
+  - *What a user sees:* with [lists](#zos-read-deploy), only names that the lists permit, and how many others fit, without their names.
+    Where [the security product decides](#zos-no-lists), **every cataloged name that fits, also of data sets that the z/OS user may not
+    read**; reading one is still decided by the security product. If names say too much at your site, leave the tool off or keep the lists.
+  - *What z/OS does:* it searches the catalog and reads the volume entry of each name found. Nothing is recalled or mounted: the bridge switches both off for the
+    session first, and sends no list if z/OS does not confirm it. The answer then says that the read was not used, and the bridge's log has
+    `mcp bridge: SITE <setting> unconfirmed`: ask the z/OS team why the FTP server refuses that setting.
+  - *Bounds:* `zos.max_listing_lines` and `zos.max_read_bytes` of [limits.yaml](#limits-file), and 8 of the 15 seconds of a call. A list
+    that was cut says so. If that happens often, ask with a narrower pattern.
+  - *Refused lists:* where the security product decides, z/OS gives one reply for "nothing fits" and "not permitted", so a list that brings nothing counts as one
+    [refused name](#zos-no-lists).
+  - *First test:* ask "which data sets fit <first qualifier>.**.PARMLIB?" with a first qualifier of yours, and compare the names with
+    ISPF option 3.4 for the same pattern. A line "Lines left out" means that the server writes a row in a form the bridge does not know: send the
+    number and the kind of data set, not the names.
+  - *To turn it off:* remove the name from both keys and re-run `airgap:deploy`.
 - **Before turning it on.** Each tool is switched on only after its qualification receipt
   (ADR-0017 D8), and a change of `TOOL_RESEARCH_PLAN_EFFORT` needs a new one
   ([planning effort](#tool-research-plan-effort)): `sh scripts/airgap/qualify_tools.sh --tools <the tools to be listed>` (Task entry:
@@ -4518,8 +4540,8 @@ release value or script output changes, whatever the keys below hold.
   names that key.
   The rule is ADR-0017 D2's, decided 2026-12-08.
 - **Manuals and z/OS ceilings.** Measured [site tunables](#site-tunables) of the agent:
-  - `TOOL_RESEARCH_MAX_ZOS_CALLS` (1 to 20, default 2): z/OS calls of a turn, dataset reads
-    and member listings alike, step 0's included.
+  - `TOOL_RESEARCH_MAX_ZOS_CALLS` (1 to 20, default 2): z/OS calls of a turn, dataset reads,
+    member lists and data set lists alike, step 0's included.
   - `TOOL_RESEARCH_MAX_SOURCE_CALLS` (1 to 30, default 12): the reads of z/OS, Splunk and GitLab
     together, step 0's included. For a turn of many reads raise this key, the source's own,
     `TOOL_RESEARCH_MAX_STEPS` and `TOOL_RESEARCH_STAGE_BUDGET_S` together: the budget ends a turn
@@ -4528,9 +4550,8 @@ release value or script output changes, whatever the keys below hold.
     (`zos.max_refused_names` of [limits.yaml](#limits-file)).
   - `TOOL_RESEARCH_MAX_SEARCHES` (1 to 4, default 2): model-written manuals searches of a
     turn, apart from the first retrieval.
-  - `TOOL_RESEARCH_LISTING_ROWS` (1 to 100, default 50): member rows kept of one
-    `member_list` result, newest changed first; later planning calls and the answer see
-    the same rows.
+  - `TOOL_RESEARCH_LISTING_ROWS` (1 to 100, default 50): rows kept of one `member_list` result, newest changed
+    first, or of one `dataset_list` result, by name; later planning calls and the answer see the same rows.
 - **How long a turn investigates.** No tool timeout is counted at start-up, because a call
   still running when the answer's reserved time begins is no longer awaited: the answer
   lists it as not finished and is written from what is held. The investigation therefore has
@@ -4619,12 +4640,12 @@ mapper and the agent's start-up refuse it true without that key
 (`TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED=true needs ANSWER_OBSERVATION_EVIDENCE_ENABLED=true`),
 since only that key's wording lets an answer rest on what was read alone. Unset renders no
 variable, and every turn, prompt, call and client text is unchanged. With it on and a source
-tool (`dataset_read`, `member_list`, `job_status`, `jes_spool_read`, `splunk_search`, `read_file`, `read_job_log`) in
+tool (`dataset_read`, `member_list`, `dataset_list`, `job_status`, `jes_spool_read`, `splunk_search`, `read_file`, `read_job_log`) in
 `TOOL_RESEARCH_TOOLS`, a tool-research turn whose first retrieval finds no usable excerpt still
 makes step 0 and plans, a model-written manuals search that adds nothing no longer ends the
 loop while a source can still be called (the search is then not offered again in that turn),
 and a turn that read text is answered from it, with no citation (an empty z/OS member, GitLab
-file or job log, or a listing that matched no member, is no text, whatever cap lines the
+file or job log, or a list that matched nothing, is no text, whatever cap lines the
 bridge, the gateway or the agent added; a Splunk search with no row is a finding). A turn whose reads brought
 no text ends with the same no-evidence text as with the key off, opened by the list of the
 reads it made ([agent contract](agent.md#tool-directed-research)). With `manuals_search` the only tool
@@ -6187,7 +6208,7 @@ read:
 
 An empty or missing list never means this: validate, deploy, the chart and the bridge refuse it, so losing
 a line in `airgap.env` widens nothing. Validate and deploy print which case is in force for each kind.
-Every other bound stays: read verbs only, no job submission, no wildcard, one exact validated name for each
+Every other bound stays: read verbs only, no job submission, no wildcard in a read, one exact validated name for each
 read, the size, rate, session and logon limits, and the pinned egress.
 
 *What the z/OS user needs, and must not have.* Everybody in `ZOS_TOOL_GROUPS` reads with this one user, so ask the
@@ -6275,7 +6296,7 @@ addresses and paths are never shown):
   without a `ZOS_FTP_CA_FILE` that holds only loadable PEM certificates.
 - D2 and D7: a dataset name that is not exact (wildcard, quote, relative
   generation), a library entry that names a member, `ZOS_READ_ENABLED_TOOLS`
-  outside `dataset_read`, `job_status`, `jes_spool_read` and `member_list`
+  outside `dataset_read`, `job_status`, `jes_spool_read`, `member_list` and `dataset_list`
   (`uss_read` stays unapproved), JES tools without a jobname or owner prefix,
   and `member_list` without `ZOS_READ_LIBRARY_ALLOWLIST`. The word [`security-product`](#zos-no-lists)
   satisfies the last two as well: in `ZOS_READ_JES_JOBNAME_PREFIXES` for the JES tools, in
@@ -6399,7 +6420,7 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    most (named `RETR` and `LIST` commands, counted from transcripts, before a
    form is learned / after): a data set read 2 / 1, or 3 / 2 with
    `ZOS_READ_DATASET_ATTRIBUTES` on; a member read 4 / 1, or 6 / 2 with it on;
-   `member_list` 6 / 2; one site probe run under `auto` (entry, read and
+   `member_list` 6 / 2; `dataset_list` 2 / 1; one site probe run under `auto` (entry, read and
    member-list checks) 11. The learned form is
    held by the bridge process and is learned again after a restart. Under
    `auto` the bridge log adds one line per call, `mcp bridge: name forms
@@ -6446,7 +6467,7 @@ recorded, as with reads off. The order does not matter; keep the gap short.
 adds its `MCP_NODE_IP` variable (the node address the probes print), whether
 `ZOS_BRIDGE_NODES` is set or not; with reads off nothing about the bridge renders.
 
-**Rollback.** With tool research on, first remove the z/OS tools (`dataset_read`, `member_list`, `job_status`, `jes_spool_read`) from
+**Rollback.** With tool research on, first remove the z/OS tools (`dataset_read`, `member_list`, `dataset_list`, `job_status`, `jes_spool_read`) from
 `TOOL_RESEARCH_TOOLS`, or validate refuses; a tool left on the list then needs
 `TOOL_RESEARCH_AUDIT_SECRET` while Open WebUI is on ([tool-directed research](#owui-tool-research)). Then
 `ZOS_READ_ENABLED=false` and `airgap:deploy`: the release
@@ -6864,7 +6885,7 @@ the example, `scripts/airgap/limits.schema.json` for an editor, the chart's sche
 | `splunk.max_rows` | 200 | 50 to 1000 | Rows of one Splunk result that the agent keeps. | The answer says that rows were left out. | The Splunk gateway takes at most 1000 rows. A search that counts gives a better answer than more rows. | backend.max_rows and limits.max_rows of the Splunk gateway file; splunk.max_result_bytes. | rag-agent |
 | `splunk.max_templates` | 12 | 1 to 200 | Search templates of the Splunk gateway file that may be offered to the agent. | The Splunk gateway refuses its file and does not start. | Every planning call names every offered template: those that fit the question best in whole, the others shortened. With many similar templates the model chooses the wrong one more often. The highest value is not measured. | LLM_MAX_MODEL_LEN. | rag-agent and rag-splunk-gateway |
 | `tracing.sample_ratio` | 1 | 0 to 1, can only be lowered | Part of the requests of which a trace is stored; 1 is all, 0 none. | A question whose trace you look for was not stored. | 1 is all of them. Lower it only when the volume of OpenObserve fills; logs and metrics stay complete. | openobserve.storage_size and OPENOBSERVE_RETENTION_DAYS. | rag-agent and rag-splunk-gateway and rag-gitlab-gateway and rag-mcp-ftp and the next ingest Job |
-| `zos.max_listing_lines` | 10000 | 1000 to 50000 | Lines the z/OS bridge reads of one library's directory, one for each member. | The model is told that the bridge stopped reading after this many lines, so the newest members may be missing. The answer says that only part of the list was used. | 50000 lines are about 4 MB in the bridge. The list must still arrive within the time of one z/OS call. The highest value is not measured. | ZOWE_MCP_TIMEOUT_S. | rag-mcp-ftp |
+| `zos.max_listing_lines` | 10000 | 1000 to 50000 | Lines the z/OS bridge reads of one library's directory, one for each member, or of one data set list, one for each name. | The model is told that the bridge stopped reading after this many lines, so members or names may be missing. The answer says that only part of the list was used. | 50000 lines are about 4 MB in the bridge. The list must still arrive within the time of one z/OS call. The highest value is not measured. | ZOWE_MCP_TIMEOUT_S. | rag-mcp-ftp |
 | `zos.max_log_scan_bytes` | 16777216 | 1048576 to 67108864 | Bytes of one job log that the z/OS bridge reads through to find its end. | Of a longer log only the start is shown, and the answer says so. | The bridge reads for a part of ZOWE_MCP_TIMEOUT_S (8 seconds at its default), so on most lines a higher value alone changes nothing. Every byte is read from z/OS each time. | `ZOWE_MCP_TIMEOUT_S`: the bridge reads for a part of that time. | rag-mcp-ftp |
 | `zos.max_read_bytes` | 262144 | 65536 to 950000 | Bytes of one z/OS member, data set or job log that is read. | The answer says that only part of the text was read; the rest cannot be asked for. | The agent takes at most 1000000 bytes with the frame around the text. Without a large model window a higher value changes nothing. | reads.window_share. | rag-agent and rag-mcp-ftp |
 | `zos.max_refused_names` | 12 | 1 to 12, can only be lowered | Names that z/OS may refuse for all users together in 15 minutes, where the security product decides what may be read. | "too many names were refused": z/OS reads stop for up to 15 minutes, for everybody. | It protects the shared z/OS user from being suspended, so it can only be lowered. Keep it below the number of violations at which your security product acts. | zos.max_refused_names_per_person must not be higher. | rag-mcp-ftp |
@@ -7001,7 +7022,7 @@ name the model by its id in the file (`model_id`), never by its served name.
 | `images.enabled` | `CHAT_IMAGES_ENABLED` | true, false | false |
 | `images.token_reserve` | `LLM_IMAGE_TOKEN_RESERVE` | 256 to 65536 | 6144 |
 | `max_concurrent` | `LLM_MAX_CONCURRENT` | 1 to 1000 | unset leaves only the total |
-| `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore | unset gives the model every tool the site allows |
+| `tools` | `LLM_TOOLS` | list of dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list | unset gives the model every tool the site allows |
 | `modes` | `LLM_MODES` | list of research, coding | unset gives the model every mode the site has on |
 | `temperature` | `LLM_TEMPERATURE` | 0 to 2 | 0.2 |
 | `planning.research_excerpts` | `RESEARCH_PLAN_MAX_EXCERPTS` | 1 to 64 | 16 |

@@ -239,7 +239,7 @@ def shown(value: Value) -> str:
 # The tools of tool research with scenarios in the site qualification command (ADR-0017 D8, D10):
 # model_config.py's copy of config.TOOL_RESEARCH_QUALIFIED_TOOLS (a test pins the two equal).
 QUALIFIED_TOOLS = ("dataset_read", "manuals_search", "splunk_search", "read_file", "read_job_log",
-                   "member_list", "job_status", "jes_spool_read", "splunk_explore")
+                   "member_list", "job_status", "jes_spool_read", "splunk_explore", "dataset_list")
 _AGENT = ("agent",)
 _INGEST = ("ingest",)
 # The birth rule of the retrieval and rerank tuning keys: they exist to be measured.
@@ -747,7 +747,8 @@ TUNABLES: tuple[Tunable, ...] = (
             exit_evidence="a tool-qualification run with it on, after ANSWER_OBSERVATION_EVIDENCE_ENABLED graduates",
             review_by="2027-02-01"),
     Tunable("TOOL_RESEARCH_LISTING_ROWS", "int", 50, _AGENT, "measured",
-            "Member rows of one member_list result a tool-research planning call sees, newest changed first.",
+            "Rows of one member_list result (newest changed first) or dataset_list result (by name) a tool-research "
+            "planning call sees.",
             minimum=1, maximum=100,
             lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_PLAN_MAX_TOKENS", "int", 8192, _AGENT, "measured",

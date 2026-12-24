@@ -998,7 +998,7 @@ they need a release whose docs Pipe carries the audit tag. The procedure, the pr
 Operator keys add one Docs-chat entry whose answers may read from the listed
 tools, within fixed bounds, showing each call. `TOOL_RESEARCH_ENABLED=true` is
 the mode switch. `TOOL_RESEARCH_TOOLS` holds one name per tool switched on,
-comma-separated; the catalogue is `dataset_read` and `member_list`, which need
+comma-separated; the catalogue is `dataset_read`, `member_list` and `dataset_list`, which need
 `ZOS_READ_ENABLED=true` (§4.4.4) and inherit its approvals and refusals,
 `splunk_search`, `read_file` and `read_job_log`, which need their gateway
 ([deploy: tool-directed research](deploy.md#owui-tool-research)), and
@@ -1008,10 +1008,10 @@ of its own: `TOOL_RESEARCH_PIPE_SECRET` names an operator-created Secret (data
 key `pipe-secret`), required with any tool listed; with z/OS reads off,
 `TOOL_RESEARCH_AUDIT_SECRET` names the Secret of the audit-tag key. That secret
 admits the turn and a z/OS read made in it: revoking the z/OS Pipe secret does
-not stop a tool-research read; `ZOS_READ_ENABLED=false`, or `dataset_read` and `member_list` off
+not stop a tool-research read; `ZOS_READ_ENABLED=false`, or all of them off
 `TOOL_RESEARCH_TOOLS`, does. Validate and
 deploy refuse a tool without the mode, a name outside the catalogue, a tool
-without the entry's Secret or without an audit-tag key, `dataset_read` or `member_list` without
+without the entry's Secret or without an audit-tag key, one of these three without
 z/OS reads or without its name in `ZOS_READ_ENABLED_TOOLS`, and a selection the agent would not start with. With the mode off,
 nothing changes. The Secrets' creation and rotation, the entry's listing rule,
 the checks after switching on, the model grant and the switch-off are in

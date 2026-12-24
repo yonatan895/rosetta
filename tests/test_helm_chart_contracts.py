@@ -4725,11 +4725,11 @@ TOOLS_OWUI_ENV = "RAG_TOOL_RESEARCH"
 TOOLS_NEEDS_MODE = ("toolResearch.tools is set while toolResearch.enabled=false: a tool switch needs the mode "
                     "switch (ADR-0017 D10)")
 TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore (ADR-0017 D3); tool names are not shown")
-TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read, member_list, job_status or jes_spool_read without "
+                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list (ADR-0017 D3); tool names are not shown")
+TOOLS_NEEDS_ZOS = ("toolResearch.tools names dataset_read, member_list, dataset_list, job_status or jes_spool_read without "
                    "zosRead.enabled=true: the tools' render guards are the z/OS read's (ADR-0017 D4, D10; ADR-0012 D3)")
 TOOLS_NOT_REGISTERED = (
-    "toolResearch.tools names dataset_read, member_list, job_status or jes_spool_read that zosRead.enabledTools "
+    "toolResearch.tools names dataset_read, member_list, dataset_list, job_status or jes_spool_read that zosRead.enabledTools "
     "does not name: the agent "
     "offers the whole list only when the bridge registers every z/OS tool on it, else no tool, and refuses every "
     "tool-research turn (ADR-0017 D3); tool names are not shown. Add the tool to zosRead.enabledTools "
@@ -5047,7 +5047,7 @@ def test_tool_research_chart_catalogue_is_the_agents():
 _METRICS_ON = {"metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}}
 _SOURCE_RENDER_DECISIONS: dict[str, tuple[tuple[tuple[object, str], ...], object]] = {
     "zos": (((lambda tool: _tools_alone_values({"tools": [tool]}),
-              "toolResearch.tools names dataset_read, member_list, job_status or jes_spool_read without zosRead"),), None),
+              "toolResearch.tools names dataset_read, member_list, dataset_list, job_status or jes_spool_read without zosRead"),), None),
     "manuals": ((), None),
     "splunk": (((lambda tool: _tools_alone_values({"tools": [tool]}),
                  "toolResearch.tools names splunk_search without teamTools.splunk.enabled=true"),
@@ -5108,7 +5108,7 @@ def test_a_second_tool_of_a_source_the_chart_guards_by_name_fails_naming_the_cha
     chart = tmp_path / "rosetta"
     shutil.copytree(owui_chart, chart)
     helpers = chart / "templates" / "_helpers.tpl"
-    listed = '"read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" -}}'
+    listed = '"read_job_log" "member_list" "job_status" "jes_spool_read" "splunk_explore" "dataset_list" -}}'
     before = helpers.read_text(encoding="utf-8")
     helpers.write_text(before.replace(listed, listed.replace(" -}}", ' "splunk_stub" -}}'), 1), encoding="utf-8")
     assert helpers.read_text(encoding="utf-8") != before
