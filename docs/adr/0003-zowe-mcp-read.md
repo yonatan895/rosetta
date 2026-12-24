@@ -19,7 +19,7 @@
   **Amended 2026-12-10 (maintainer):** "1. I approve both", answering "Approve the 900-second time-budget ceilings, and the ADR-0003 amendment for six z/OS reads in tool research?": decision 7
   allows six reads per request in tool-directed research only; the ordinary
   read path keeps two.
-  **Proposed 2026-12-23 (pending the maintainer):** in that stage the maximum becomes 20 z/OS reads per request
+  **Amended 2026-12-23 (maintainer):** in that stage the maximum becomes 20 z/OS reads per request
   ([ADR-0017](0017-tool-directed-research.md), D2 and C6); the default stays 2 and the ordinary read path keeps two.
   Everywhere else the model still never chooses a read.
   **Proposed amendment (pending the maintainer, 2026-12-23):** in ADR-0017's stage, behind a key that is
