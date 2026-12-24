@@ -4736,8 +4736,9 @@ trap queries stay on the manuals path.
     history, Splunk context, the condensed or image-read search text, or
     excerpts), and only when retrieval returned excerpts. The candidate is a
     whole whitespace-delimited token (`live_state._docs_target`), less only
-    the sentence punctuation around it: leading `( [ { "`; trailing
-    `. , ; : ? ! "` and a closing bracket the token never opened. It is the
+    the sentence punctuation around it: leading `( [ { "` or a backtick; trailing
+    `. , ; : ? ! "` or a backtick, and a closing bracket the token never opened. Of a
+    token of a pasted DD statement it is the value of `DSN=` or `DSNAME=`. It is the
     target only when the whole of it is an ASCII dataset or member name
     (qualifiers `[A-Z#$@][A-Z0-9#$@-]{0,7}`, name at most 44 characters,
     member `[A-Z#$@][A-Z0-9#$@]{0,7}`): bare in upper case with three
@@ -4746,8 +4747,11 @@ trap queries stay on the manuals path.
     argument, the citation line, `zos_observation.target` and the audit line
     carry that exact string. A token that carries such a name but is not one
     (a relative GDG or wildcard form, `%`, an over-long member or qualifier,
-    a stray quote or bracket, any non-ASCII character) makes no call: the
-    turn reads `denied` (`invalid_request`) and the stem is never read. The
+    a stray quote or bracket, a JCL symbol, any non-ASCII character) makes no call: the
+    turn reads `denied` (`invalid_request`) and the stem is never read. So does a name
+    with its relative generation written apart (`NAME (-1)`, `NAME (0)`), shown as
+    `NAME(-1)`; a generation told in words ("the previous generation of NAME") is not
+    recognised, and the read names the data set it read. The
     first name or refused token in the text decides. No such token, a trap
     query or no excerpts: no call, no notice, an ordinary manuals turn. Job
     ids and USS paths plan nothing. The bridge owns the allowlist; the agent

@@ -982,6 +982,20 @@ def test_a_token_that_is_not_wholly_an_exact_name_is_refused_without_a_call(type
     assert obs.target == shown and "STEM" not in obs.notice()
 
 
+@pytest.mark.parametrize(("sentence", "shown"), [
+    ("What is in BIG.DATA.SET (-1)?", "BIG.DATA.SET(-1)"),
+    (f"Compare 'big.data.set'  ( {chr(0x2212)} 1 ) with today's", "BIG.DATA.SET(-1)"),
+    ("Explain `BIG.DATA.SET` (0)", "BIG.DATA.SET(0)"),
+    ("//SYSUT1 DD DSN=BIG.DATA.SET(-1),DISP=SHR", "BIG.DATA.SET(-1)"),
+    ("//SYSUT1 DD DISP=SHR,DSN=&HLQ..BIG.DATA.SET", "&HLQ..BIG.DATA.SET"),
+], ids=["apart", "quoted, another minus", "in backticks", "in a DD statement", "a DD name with a symbol"])
+def test_the_name_alone_is_never_read_for_a_generation_or_a_symbol(sentence, shown) -> None:
+    fake = FakeZoweMCP({"dataset_read": "ANOTHER DATA SET"})
+    obs = live_state.observe_docs_question(_settings(), fake, "req-1", sentence)
+    assert fake.calls == []
+    assert obs is not None and (obs.target, obs.code, obs.body) == (shown, "invalid_request", "")
+
+
 @pytest.mark.parametrize("typed", ["BIG.DATA.SET-OLD", "$BIG.DATA.SET", "MY-BIG.DATA.SET"])
 def test_a_longer_valid_name_is_sent_whole_never_as_its_stem(typed) -> None:
     # Hyphens and national characters are part of an MVS qualifier: these are other names.
@@ -1004,6 +1018,9 @@ def test_a_longer_valid_name_is_sent_whole_never_as_its_stem(typed) -> None:
         ("Explain 'big.data.set'.", "BIG.DATA.SET"),
         ("Explain 'A.B'?", "A.B"),
         ("What does 'IEA500I' in SYS1.PARMLIB(IEASYS00) mean?", "SYS1.PARMLIB(IEASYS00)"),
+        ("Why is `BIG.DATA.SET` (0 records) empty?", "BIG.DATA.SET"),
+        ("//SYSUT1 DD DISP=SHR,DSN=SYS1.PARMLIB(IEASYS00)", "SYS1.PARMLIB(IEASYS00)"),
+        ("Why does DSNAME='big.data.set',DISP=OLD wait?", "BIG.DATA.SET"),
     ],
 )
 def test_only_sentence_punctuation_around_a_complete_name_is_stripped(sentence, target) -> None:
