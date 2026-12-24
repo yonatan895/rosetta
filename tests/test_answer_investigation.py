@@ -17,11 +17,19 @@ from hypothesis import strategies as st
 
 from rosetta.agent import chat_compact, gitlab_tool, investigate, splunk_explore, splunk_tool
 from rosetta.agent import investigation_log as log
-from rosetta.agent.answer_core import AnswerCoreDeps, client_history
+from rosetta.agent.answer_core import (
+    WORD_SEARCH_ONLY_LINE,
+    AnswerCoreDeps,
+    AnswerCoreInput,
+    client_history,
+    execute_answer_core_stream,
+)
 from rosetta.agent.answer_tools import SOURCE_TOOLS, ToolLedger, validated_target
+from rosetta.agent.answer_whole import WholeOutcome
 from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.earlier_reads import earlier_reads
 from rosetta.agent.gitlab_tool import GitLabObservation, failed
+from rosetta.agent.identifier_lookups import LookupOutcome
 from rosetta.agent.investigate import MODEL_CALLS_MAX, Report, run_investigation, start_of
 from rosetta.agent.investigation import (
     Cause,
@@ -44,6 +52,8 @@ from rosetta.agent.read_parts import REDACTED, source_line
 from rosetta.agent.reading_age import chat_readings
 from rosetta.agent.source_result import SourceResult
 from rosetta.agent.splunk_tool import SplunkObservation, shown_target
+from rosetta.agent.tool_groups import NOT_PERMITTED_NOTICE
+from rosetta.agent.user_message import PastedIdentifier
 from rosetta.config import Settings
 from rosetta.gateways import common as gateway_common
 from rosetta.gateways.gitlab import JOB_LOG_OMITTED
@@ -514,6 +524,35 @@ async def test_a_round_ends_with_a_report_of_lines_that_were_read():
     assert history == f"{ran.ledger.text()}\n\n{report}"
 
 
+_WHOLE_READ = "Documents read whole: {} of 2; too long: {}; not read in time: 0; not found or incomplete: 0."
+
+
+@pytest.mark.parametrize(("given", "content", "above"), [
+    ({}, "REGION sets it.", ""),
+    ({"timings": {"word_search_only": 1}}, "REGION sets it.", WORD_SEARCH_ONLY_LINE),
+    ({"identifier_lookups": LookupOutcome(3, (PastedIdentifier("message_id", "IEF450I"), PastedIdentifier("message_id", "IEF451I")), 1, 0, 1)},
+     "IEF451I the step ended.",
+     "No supplied excerpt has an entry for: IEF450I. Not checked (too many identifiers or out of time): 1."),
+    ({"read_whole": WholeOutcome("read", found=2, units=(("given",),), too_long=1)}, "REGION sets it.", _WHOLE_READ.format(1, 1)),
+    ({"read_whole": WholeOutcome("read", found=2, units=(("given",),), too_long=1)}, "REGION  sets it. " * 200, _WHOLE_READ.format(0, 2)),
+    ({"answer_notice": NOT_PERMITTED_NOTICE}, "REGION sets it.", ""),
+    ({"answer_notice": NOT_PERMITTED_NOTICE, "tool_ledger": ToolLedger((), "model_done", 1), "timings": {"word_search_only": 1}},
+     "REGION sets it.", f"{NOT_PERMITTED_NOTICE}\n\n{WORD_SEARCH_ONLY_LINE}"),
+], ids=["nothing to say", "words only", "identifiers", "read whole", "a document cut", "a notice beside reads", "a notice without a read"])
+@pytest.mark.anyio
+async def test_a_report_stands_under_the_lines_an_ordinary_answer_opens_with(given, content, above):
+    hits = [_passage("given", content)]
+    ran = await _investigate(_FIRST, _SECOND, _THIRD, _ANSWER, hits=hits)
+    assert ran.report is not None
+    asked = AnswerCoreInput(**{
+        "query": "Why?", "messages": [ChatMessage(role="user", content="Why?")], "is_chat": True, "hits": hits,
+        "tool_ledger": ran.ledger, "report": ran.report, **given})
+    settings = Settings(_env_file=None, llm_base_url="http://llm.test/v1", llm_model_reasoning="reasoning-test")
+    events = [event async for event in execute_answer_core_stream(asked, AnswerCoreDeps(settings, llm=None, retrieve=None))]
+    assert [event["type"] for event in events] == ["token", "final"]
+    assert events[0]["delta"] == events[1]["output"].answer == "\n\n".join(filter(None, (above, ran.report.text)))
+
+
 @pytest.mark.parametrize(("replies", "options", "reads", "end"), [
     ([_reply(causes=_CAUSES, reads=[_read(f"LAB1.JCL(X{n})") for n in range(3)])], {"investigation_reads": 2}, 2,
      "Stopped after 2 of 2 reads: the reads are used."),
@@ -562,6 +601,8 @@ async def test_a_manuals_search_has_a_number_and_is_no_evidence():
     # A statement that names a passage alone has no line, and the report says so.
     assert ran.report is not None and "a statement has no line that was read" in ran.report.text
     assert "From the manuals: SA23-1380-00 Synthetic Reference, found1, p. 1" in ran.report.text
+    # The list of reads counts the excerpt that the verdict was given.
+    assert "outcome: complete (excerpts found: 1, added: 1, in the answer: 1)." in ran.log
     # The note on the search's number was refused, in the prompt after it.
     assert "About your last reply:" in ran.prompts[2]
     failed_search = await _investigate(_reply(causes=_CAUSES, reads=[ask, _read(_NIGHT)]), _THIRD, _ANSWER,
