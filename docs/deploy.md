@@ -3426,10 +3426,7 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
 
 <a id="owui-answer-depth"></a><a id="owui-answer-levels"></a>
 **Answer levels.** The model picker of Open WebUI holds three Rosetta entries, whatever is switched on and however many
-models are served:
-
-Rosetta – Low, Rosetta – Medium and Rosetta – High, with the ids and descriptions [below](#owui-model-rows).
-
+models are served: Rosetta – Low, Rosetta – Medium and Rosetta – High ([ids and descriptions](#owui-model-rows)).
 What a level means is the site's setting ([the `levels` block](#answer-levels)); what the agent does with it, live tools
 included, is in the [agent contract](agent.md#answer-levels). The ids are those of the earlier depth entries, so grants and chats stay.
 `DEFAULT_MODELS` (chart, fixed) selects Medium for new chats. Names and descriptions are pending maintainer approval.
@@ -3440,7 +3437,7 @@ included, is in the [agent contract](agent.md#answer-levels). The ids are those 
 - **Names.** A new site sees these names at once. A site that comes from an earlier release changes them
   [once by hand](#owui-model-rows); until then the three levels work under their earlier names.
 - **Chats of an entry that is gone.** Opened in the browser, such a chat selects the user's own default model or
-  `DEFAULT_MODELS`, and the next message is answered there (seen in v0.13.4, with the row of the entry kept and deleted alike). "Continue response" on an old answer looks up that answer's own model, finds none and does nothing: send a
+  `DEFAULT_MODELS` (seen in v0.13.4, with the row of the entry kept and deleted alike), and the next message goes there. "Continue response" on an old answer looks up that answer's own model, finds none and does nothing: send a
   new message. A browser tab that was open during the upgrade says "Model not selected" or "Model not found" until it is
   loaded again. API callers must use one of the three ids.
 - **Hiding or removing further entries.** Team models ([ADR-0010](adr/0010-openwebui-team-tools-mcp.md)) are made by hand,
@@ -3481,8 +3478,7 @@ The steps are those of the pinned Open WebUI v0.13.4 in English.
 7. Do steps 2 to 6 for the other two models.
 8. Optional: delete the rows of the entries that are gone. In the list, click **Available** (right of the search field)
    and choose **Unavailable**. In the row of each of these click the three dots (**More Options**), **Delete**, and **Delete** again: "Rosetta – research",
-   "Rosetta – tool research", "State of play", and "Rosetta – " with the name of a further model. Delete nothing else there: a Team
-   model whose connection is down is in this list too.
+   "Rosetta – tool research", "State of play", and "Rosetta – " with the name of a further model. Delete nothing else there.
 9. Sign in as an ordinary user of the group, or load the page again. The picker shows exactly Rosetta – Low, Rosetta – Medium and Rosetta – High.
 
 **If step 8 is not done,** nothing is wrong: a row whose entry the Pipe no longer lists is in nobody's picker, and is seen only by an admin under
