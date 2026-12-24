@@ -435,3 +435,19 @@ metadata:
         '  Secret/planted (rosetta/templates/marked.yaml; option set 3-one-gateway) changes with the marks in',
         '  _planted.tpl:1:1 {{- if .Values.x }}',
         '  planted.yaml:1:1 {{- with include "text" . }}', '  rosetta/templates/planted.yaml']
+
+
+def test_option_sets_give_a_volume_claim_one_size(tmp_path):
+    for name in ('charts', 'scripts'):
+        shutil.copytree(ROOT / name, tmp_path / name)
+    for name in ('deploy', 'src', 'images.txt'):
+        (tmp_path / name).symlink_to(ROOT / name)
+    limits = tmp_path / 'scripts/ci/chart-options/limits-options.yaml'
+    before = limits.read_text()
+    limits.write_text(before.replace('openobserve:\n', 'openobserve:\n  storage_size: 20Gi\n'))
+    assert limits.read_text() != before
+    result = subprocess.run([sys.executable, str(tmp_path / 'scripts/ci/chart_options.py'), 'coverage'],
+                            text=True, stderr=subprocess.PIPE, check=False)
+    assert result.returncode == 1
+    assert result.stderr.splitlines() == [
+        'chart-options: FAIL: a volume claim needs one size in all option sets:', '  openobserve-data: 10Gi, 20Gi']
