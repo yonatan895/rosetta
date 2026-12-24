@@ -267,8 +267,7 @@ def _read_in_session(
             with breaker.logon_slot(wait_s=logon_wait_s), call_parts.during("session"):
                 backend = _open_backend(config, connect)
     except Exception as exc:  # noqa: BLE001 — mapped to stable error codes
-        code, message = bridge._classify_error(exc)
-        return bridge._tool_error(code, message)
+        return bridge._failure(exc)
 
     call_parts.enter("source")
     try:

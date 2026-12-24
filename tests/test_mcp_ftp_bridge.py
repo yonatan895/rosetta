@@ -1223,9 +1223,10 @@ def _jobs_on_wire(args: dict, *, replies: dict[str, bytes], rows: list[str], fir
     (_BY_NAME, [_refused_filter("JESOWNER", "BRIDGE")], [_JES_HEAD, _ONE_JOB.format(owner="BRIDGE")],
      _LIST_STARTED.format(name="PAYROLL", owner="BRIDGE")),
     (_BY_NAME, [_refused_filter("JESJOBNAME", "BRIDGE*")], [_JES_HEAD], _LIST_STARTED.format(name="BRIDGE*", owner="READER")),
-    # Rows that fit do not make a list of finished jobs a list of all.
-    (_BY_NAME, [_refused_filter("JESSTATUS", "OUTPUT")], [_JES_HEAD, _ONE_JOB.format(owner="READER")],
+    (_BY_NAME, [_refused_filter("JESSTATUS", "OUTPUT")], [_JES_HEAD],
      _LIST_STARTED.format(name="PAYROLL", owner="READER").replace("=ALL", "=OUTPUT")),
+    # Every SITE was accepted, and the list was still made with another filter.
+    (_BY_NAME, [], [_JES_HEAD], _LIST_STARTED.format(name="PAYROLL", owner="BRIDGE")),
     # A text nobody knows, and a list that does not name its filters.
     (_BY_NAME, [("SITE JESOWNER=READER", b"200 JESOWNER bleibt BRIDGE\r\n")], [_JES_HEAD], "125 List started OK"),
     (_BY_NAME, [("SITE JESOWNER=READER", b"200-Unrecognized parameter\r\n200 SITE command was accepted\r\n")], [_JES_HEAD],
@@ -1242,7 +1243,7 @@ def _jobs_on_wire(args: dict, *, replies: dict[str, bytes], rows: list[str], fir
         ("LIST JOB00123", b"550 JOB00123 not found\r\n")], [], ""),
     ({"job_id": "JOB00123", "ddname": "JESMSGLG"}, [
         ("SITE JESOWNER=*", b"200 User BRIDGE is not authorized to filter on JESOWNER\r\n")], [_JES_HEAD], "125 List started OK"),
-], ids=["owner", "name", "status", "unknown-text", "unrecognized", "no-tasks", "id-empty", "id-550", "log-550", "log-empty"])
+], ids=["owner", "name", "status", "accepted-but-other", "unknown-text", "unrecognized", "no-tasks", "id-empty", "id-550", "log-550", "log-empty"])
 def test_a_job_filter_that_was_not_set_ends_in_a_refusal_and_in_no_list(
     args: dict, replies: list, rows: list[str], first: str, capsys,
 ) -> None:
@@ -1253,6 +1254,43 @@ def test_a_job_filter_that_was_not_set_ends_in_a_refusal_and_in_no_list(
     assert "BRIDGE" not in logged and "PAYROLL" not in logged
 
 
+def test_a_listed_job_that_fits_is_shown_as_part_of_a_list_whose_filter_was_not_set() -> None:
+    """The bridge's own check of name and owner proves the row; the other user's job is no part of it."""
+    name, reply = _refused_filter("JESSTATUS", "OUTPUT")
+    with _MiniFTPSServer(replies={name: reply}, text="".join(f"{row}\r\n" for row in (
+            _JES_HEAD, _ONE_JOB.format(owner="READER"), _ONE_JOB.format(owner="BRIDGE"))).encode()) as srv:
+        cfg = _jes_config(host="127.0.0.1", port=srv.port, timeout_s=1.0, call_timeout_s=1.0, spool_stream_max_s=0.1)
+        call = {**_READ_CALL, "params": {"name": "job_status", "arguments": _BY_NAME}}
+        result = server.handle_request(call, cfg, ftp_backend.connect_backend)["result"]
+    assert result["isError"] is False
+    assert result["content"][0]["text"].split("\n")[1:-1] == [
+        bridge.JOBS_FILTERS_LINE.format(names="JESSTATUS"), "PAYROLL JOB00123 OUTPUT RC=0000"]
+    assert result["structuredContent"] == {"truncated": True, "filters_not_set": 1}
+
+
+@pytest.mark.parametrize("answer", [b"550 RETR fails: NODE.OTHER.PAY.JOB. User not authorized.\r\n",
+                                    b"250 No tasks found\r\n"], ids=["550", "no-tasks"])
+@pytest.mark.parametrize("refused", [None, "JESOWNER", "JESJOBNAME", "JESSTATUS"])
+def test_refused_job_logs_count_as_refused_names_whatever_the_filters_said(refused: str | None, answer: bytes) -> None:
+    """The security product may suspend the shared user, so the fifth new job of one person is not sent."""
+    jobs = [f"JOB0012{n}" for n in range(8)]
+    replies = {f"LIST {job}": answer for job in jobs}
+    if refused:
+        replies[f"SITE {refused}={'ALL' if refused == 'JESSTATUS' else '*'}"] = _refused_filter(refused, "BRIDGE")[1]
+    with _MiniFTPSServer(replies=replies) as srv:
+        cfg = _jes_config(host="127.0.0.1", port=srv.port, timeout_s=1.0, call_timeout_s=1.0, spool_stream_max_s=0.1,
+                          jes_jobname_prefixes=(), jes_owner_prefixes=(), security_product_decides=("jobs",))
+
+        def ask(job: str) -> str:
+            call = {**_READ_CALL, "params": {"name": "jes_spool_read", "_meta": {server.CALLER_META: "a" * 64},
+                                             "arguments": {"job_id": job, "ddname": "JESMSGLG"}}}
+            return server.handle_request(call, cfg, ftp_backend.connect_backend)["result"]["content"][0]["text"]
+
+        texts = [ask(job) for job in jobs]
+        assert texts == [f"jes_unavailable: {bridge.JOB_FILTERS_MESSAGE}" if refused else REFUSED] * 4 + [HELD] * 4
+        assert [c for c in srv.received_commands if c.startswith("LIST")] == [f"LIST {job}" for job in jobs[:4]]
+
+
 @pytest.mark.parametrize(("args", "replies", "first"), [
     # The job itself is the proof when it is asked for by its number.
     ({"job_id": "JOB00123"}, [("SITE JESOWNER=*", b"200 User BRIDGE is not authorized to filter on JESOWNER\r\n")],
@@ -1260,10 +1298,11 @@ def test_a_job_filter_that_was_not_set_ends_in_a_refusal_and_in_no_list(
     # The list names the filters it was made with: the ones asked for, whatever the SITE replies said.
     (_BY_NAME, [_refused_filter("JESOWNER", "READER")], _LIST_STARTED.format(name="PAYROLL", owner="READER")),
     (_BY_NAME, [("SITE JESOWNER=READER", b"200 Angenommen\r\n")], "125 Liste JESOWNER=READER, JESJOBNAME=PAYROLL, JESSTATUS=ALL."),
-], ids=["id", "own-jobs", "unknown-text"])
+    (_BY_NAME, [], _LIST_STARTED.format(name="PAYROLL", owner="READ")),  # a reply cut short contradicts nothing
+], ids=["id", "own-jobs", "unknown-text", "cut-short"])
 def test_a_job_is_shown_when_its_number_or_the_list_itself_proves_the_filters(args: dict, replies: list, first: str) -> None:
     text, failed, sent = _jobs_on_wire(args, replies=dict(replies), rows=[_JES_HEAD, _ONE_JOB.format(owner="READER")], first=first)
-    assert "PAYROLL JOB00123 OUTPUT RC=0000" in text and failed is False
+    assert text.split("\n")[1:-1] == ["PAYROLL JOB00123 OUTPUT RC=0000"] and failed is False
     assert sent.count("LIST" if args is _BY_NAME else "LIST JOB00123") == 1
 
 

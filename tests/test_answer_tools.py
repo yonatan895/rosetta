@@ -4643,6 +4643,7 @@ _ADDED_TEXT = {
     ("rosetta.agent.live_state", "DATASETS_NOT_SHOWN_LINE"): "dataset_list: not a row",
     ("rosetta.mcp.bridge", "JOBS_OTHER_KINDS_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_LEFT_OUT_LINE"): "job_status only: a finding of the list, as no match is",
+    ("rosetta.mcp.bridge", "JOBS_FILTERS_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.mcp.bridge", "JOBS_SERVER_LIMIT_LINE"): "job_status only: a finding of the list, as no match is",
     ("rosetta.agent.live_state", "TRUNCATION_SUFFIX"): "the bridge's, pinned equal",
     ("rosetta.agent.live_state", "OBS_BEGIN_PREFIX"): "the bridge's, pinned equal",

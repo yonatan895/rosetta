@@ -193,11 +193,13 @@
      the row is understood with it; a word that the row does not settle is shown
      as class or completion.
      *Proposed 2026-12-24, pending the maintainer:* z/OS refuses a job filter with
-     code 200 and keeps the old one, so a list by name and owner is used only when
-     every filter is confirmed, by the plain acceptance of its `SITE` or by the
-     reply to `LIST`, which names the filters in force; else it is
-     `jes_unavailable`. A job asked for by its id is shown when it is listed, and
-     without confirmed filters never called absent. The bridge keeps no list of
+     code 200 and keeps the old one. A filter is confirmed by the plain acceptance
+     of its `SITE` or by the reply to `LIST`, which names the filters in force and
+     decides when the two differ. Without all filters confirmed a job that was
+     listed and fits the request is shown, a list by name and owner says that it
+     may be incomplete, and no job is called absent: with none to show the call is
+     `jes_unavailable`. A refused job log counts as a refused name whatever the
+     filters said. The bridge keeps no list of
      who may filter: the security product decides. No command and no logon is added.
      *Proposed 2026-12-20, pending the maintainer:* `jes_spool_read` may
      name `ddname` (`JESMSGLG` or `JESYSMSG`) instead of `spool_id`,

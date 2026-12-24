@@ -775,23 +775,31 @@ def retr_name(ftp: Any, name: str, max_bytes: int) -> tuple[bytes, bool]:
 
 @dataclass(slots=True)
 class JobFilters:
-    """The filters asked for, and the settings whose SITE reply did not confirm them. Only the
+    """The filters asked for, and the settings that no reply confirmed or one contradicted. Only the
     server's security product decides who may filter; this only reads what it answered."""
 
     asked: dict[str, str]
     unconfirmed: tuple[str, ...]
 
     def read(self, reply: str) -> None:
-        """A reply to LIST that names the filters asked for confirms them, whatever SITE answered."""
-        if _filters_named(reply) == self.asked:
+        """The filters a reply to LIST names are the ones in force, whatever SITE answered. A value cut
+        short contradicts nothing."""
+        named = _filters_named(reply)
+        if other := tuple(name for name, value in named.items() if not self.asked[name].startswith(value)):
+            self.unconfirmed = other
+        elif named == self.asked:
             self.unconfirmed = ()
 
-    def require(self) -> None:
-        """Refuse what an unconfirmed filter leaves open: a list, and that a job is not there."""
+    def report(self) -> None:
         if self.unconfirmed:
-            print(f"mcp bridge: job filters not confirmed: {', '.join(self.unconfirmed)}; the job list was not used",
-                  file=sys.stderr, flush=True)
-            raise JobFiltersNotSet("the job filters were not confirmed")
+            print(f"mcp bridge: job filters not confirmed: {', '.join(self.unconfirmed)}", file=sys.stderr, flush=True)
+
+    def require(self, missing: ZosBackendError) -> None:
+        """Refuse to call a job absent while a filter is not confirmed. `missing` is the error the
+        reply is with confirmed filters: whether z/OS refused the name does not depend on them."""
+        if self.unconfirmed:
+            self.report()
+            raise JobFiltersNotSet("the job filters were not confirmed", name_refused=missing.name_refused)
 
 
 def _filters_named(reply: str) -> dict[str, str]:
@@ -1055,15 +1063,15 @@ class FTPSession:
         """Stream JESINTERFACELEVEL=2 job records until EOF or ``on_job`` returns False. A list by
         id also holds the job's files, so there only a line with a job id can be an unread row. A
         line before the heading is no row, its columns being unknown, and counts like the others.
-        With a filter not confirmed only the job asked for by its id, once listed, is an answer."""
+        `filters_not_set` names the filters that were not confirmed."""
         try:
             filters = _jes_mode(self, owner or "*", job_name or "*")
-            saw_header = server_limit = found = False
+            saw_header = server_limit = False
             unread = 0
             reply = ""
 
             def _collect(line: str) -> None:
-                nonlocal saw_header, server_limit, found, unread
+                nonlocal saw_header, server_limit, unread
                 if not saw_header and _is_level2_header(line):
                     saw_header = True
                     return
@@ -1074,7 +1082,6 @@ class FTPSession:
                     elif _names_a_job(line) if job_id else not _is_job_list_furniture(line):
                         unread += 1
                     return
-                found = found or (job_id is not None and same_batch_job(parsed["job_id"], job_id))
                 if not on_job(_job_record(parsed)):
                     raise _StopListing
 
@@ -1082,14 +1089,17 @@ class FTPSession:
                 reply = _jes_list(self.ftp, filters, f"LIST {job_id}" if job_id else "LIST", _collect)
             except _StopListing:
                 _abort(self.ftp)
-            except ftplib.error_perm:
-                filters.require()
+            except ftplib.error_perm as exc:
+                filters.require(translate_ftp_error(exc))
                 raise
-            if not found:
-                filters.require()
             if not saw_header and (unread or not _nothing_matched(reply)):
-                raise JesUnavailable("LIST lacks the JESINTERFACELEVEL=2 header")
-            return JobListing(unread, server_limit or _SERVER_LIMIT_RE.search(reply) is not None)
+                no_header = JesUnavailable("LIST lacks the JESINTERFACELEVEL=2 header")
+                filters.require(no_header)
+                raise no_header
+            filters.report()
+            return JobListing(
+                unread, server_limit or _SERVER_LIMIT_RE.search(reply) is not None,
+                tuple(name for name in filters.unconfirmed if name in filters.asked))  # a JES list proves FILETYPE
         except ZosBackendError:
             raise
         except Exception as exc:
@@ -1102,8 +1112,8 @@ class FTPSession:
             lines: list[str] = []
             try:
                 reply = _jes_list(self.ftp, filters, f"LIST {job_id}", lines.append)
-            except ftplib.error_perm:
-                filters.require()
+            except ftplib.error_perm as exc:
+                filters.require(translate_ftp_error(exc))
                 raise
             if not any(_is_level2_header(line) for line in lines) and (lines or not _nothing_matched(reply)):
                 raise JesUnavailable("LIST lacks the JESINTERFACELEVEL=2 header")
@@ -1120,10 +1130,10 @@ class FTPSession:
                     spool_dds[spool_num] = (ddname, byte_count)
             limited = any(_SERVER_LIMIT_RE.search(line) for line in (*lines, reply))
             if job_info is None:
-                filters.require()
-                if limited or any(_names_a_job(line) and _parse_job_line(line) is None for line in lines):
-                    raise UpstreamError("the job's row could not be read")
-                raise SourceNotFound("no such job")
+                unread = limited or any(_names_a_job(line) and _parse_job_line(line) is None for line in lines)
+                missing = UpstreamError("the job's row could not be read") if unread else SourceNotFound("no such job")
+                filters.require(missing)
+                raise missing
             spool_files = tuple(
                 SpoolFileInfo(spool_id=sid, ddname=dd, byte_count=bc)
                 for sid, (dd, bc) in spool_dds.items()

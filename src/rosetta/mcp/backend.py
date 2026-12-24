@@ -33,9 +33,15 @@ Location = Literal["online", "not_online", "unknown"]
 class ZosBackendError(Exception):
     """Base error raised by a read-only ``ZosBackend`` implementation."""
 
+    # The source refused the name that was asked for, or has none of it: one reply says both. Counted
+    # by `bridge.send_unlisted`, whatever code and text the caller gets.
+    name_refused: bool = False
+
 
 class SourceNotFound(ZosBackendError):
     """The source answered that the name, job, or spool file does not exist or may not be read."""
+
+    name_refused = True
 
 
 class LogonFailed(ZosBackendError):
@@ -51,7 +57,11 @@ class JesUnavailable(ZosBackendError):
 
 
 class JobFiltersNotSet(JesUnavailable):
-    """The job list was not made with the filters that were asked for, so it proves nothing."""
+    """The job list was not made with the filters that were asked for, so it proves no absence."""
+
+    def __init__(self, message: str, *, name_refused: bool = False) -> None:
+        super().__init__(message)
+        self.name_refused = name_refused
 
 
 # A note on the exception of a logon that ended with a reply that is not text, or with none after its
@@ -145,10 +155,12 @@ class JobRecord:
 @dataclass(frozen=True, slots=True)
 class JobListing:
     """What a job list left out beside its rows: the lines that could not be read as a job, and
-    whether the server said that its own limit cut the list."""
+    whether the server said that its own limit cut the list. With `filters_not_set` (JESOWNER, ...) a
+    row that fits is a job, and a missing row is no absence."""
 
     unread_lines: int = 0
     server_limit: bool = False
+    filters_not_set: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
