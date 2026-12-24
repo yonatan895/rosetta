@@ -210,7 +210,7 @@ def test_purged_and_replaced_text_does_not_survive_on_disk(tmp_path):
     store = FeedbackStore(path, clock=lambda: now[0])
     old = AnswerRecord(request_id="aaaaaaaaaaaa", endpoint="answer", query="PURGED-QUERY-CANARY",
                        answer="PURGED-ANSWER-CANARY", finalized_at=now[0] - 200 * 86400,
-                       replay=ReplayPart(history=[ReplayMessage(role="user", content="PURGED-CHAT-CANARY")]))
+                       replay=ReplayPart(history=[ReplayMessage(role="user", content="PURGED-CHAT-CANARY")]), chat_before="")
     keep = AnswerRecord(request_id="bbbbbbbbbbbb", endpoint="answer", query="q", answer="a")
     assert store.record_answer(old) and store.record_answer(keep)
     store.add_rating(Rating(request_id="aaaaaaaaaaaa", rating="bad", comment="PURGED-COMMENT-CANARY"))

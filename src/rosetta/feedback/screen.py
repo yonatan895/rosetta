@@ -49,7 +49,7 @@ def screened(text: str) -> str:
 
 
 def screened_replay(part: ReplayPart) -> ReplayPart:
-    """The part with the chat's messages and summary screened. They are many texts and share one limit
+    """The part with the chat's messages screened. They are many texts and share one limit
     of processor time. A part that cannot be screened, or that the marks made too long, says so in place
     of its content; the record itself is kept."""
     started = time.thread_time()
@@ -65,7 +65,7 @@ def screened_replay(part: ReplayPart) -> ReplayPart:
     try:
         done = part.model_copy(update={
             "history": [m.model_copy(update={"content": own(m.content)}) for m in part.history],
-            "summary": own(part.summary), "product": own(part.product), "version": own(part.version)})
+            "product": own(part.product), "version": own(part.version)})
     except Exception:  # noqa: BLE001 — whatever stopped the screen, the text is not sent
         return ReplayPart(not_kept="not_screened")
     return done if done.chars() <= REPLAY_MAX_CHARS else ReplayPart(not_kept="too_long")

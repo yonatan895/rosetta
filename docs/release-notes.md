@@ -4178,7 +4178,10 @@ Nothing is removed from the extension surface.
 - **Off by default.** `FEEDBACK_REPLAY_ENABLED` (default false, needs `FEEDBACK_ENABLED=true`) keeps with each answer the earlier messages of
   its chat and which excerpts the model was given. While it is off, records, prompts and the rendered manifests are as before; the command works,
   but asks each question without its chat and only with a new search.
-- **Never kept:** anything of a chat that used z/OS, Splunk or GitLab, and temporary chats.
+- **Never kept:** temporary chats, and any chat whose earlier answers are not all proven to be Rosetta's own and without z/OS, Splunk or
+  GitLab. The command says so for such a case and asks the question alone.
+- **Exports of a large store** no longer need memory in proportion to it: records are read and written one by one beside the
+  running service, and the scheduled purge is not held up. An export that ends early has no last line, and an import refuses it.
 - **Users are told:** with the key on, the notice in Open WebUI has one more sentence.
 - To see it: turn the key on, deploy, ask a question and a follow-up, rate the second answer Bad, then run the command.
 - **Exports:** an ordinary export leaves the chat messages out and says so; add `--with-replay` for a backup.

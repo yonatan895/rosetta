@@ -174,7 +174,7 @@ from rosetta.agent.not_filed import NOT_FILED_COUNTS
 from rosetta.agent.prompt_frames import observation_markers
 from rosetta.agent.read_list import ReadList
 from rosetta.agent.reading_age import Readings, chat_readings
-from rosetta.agent.replay_part import replay_part
+from rosetta.agent.replay_part import ChatOrigin, chat_origin, replay_part, shown_answer
 from rosetta.agent.request_text import BoundedRequestText
 from rosetta.agent.resources import AgentResources
 from rosetta.agent.served_models import (
@@ -411,6 +411,9 @@ class TurnFacts:
     question: str = field(repr=False)
     # What the caller stated of the chat (_chat_mark); None on /v1/answer, which has no chat.
     chat: ChatMark | None
+    # The digests of the chat as sent (agent/replay_part.py), for the feedback record alone; None without
+    # a chat and with FEEDBACK_REPLAY_ENABLED off.
+    origin: ChatOrigin | None = field(repr=False)
     # The source whose observation the chat carries from an earlier turn (_observed_before).
     observed_before: Literal["zos", "other"] | None
     tools: _ToolEntry
@@ -1747,10 +1750,12 @@ def _record_failed_turn(owner: _RequestSpan, outcome: str | None) -> None:
 
 
 def _record_feedback(
-    owner: _RequestSpan, facts: TurnFacts, endpoint: FeedbackEndpoint, output: AnswerCoreOutput, fields: dict
+    owner: _RequestSpan, facts: TurnFacts, endpoint: FeedbackEndpoint, output: AnswerCoreOutput, fields: dict,
+    shown: Callable[[], str] | None = None,
 ) -> None:
     """Hand one finalized answer to the feedback client; best-effort, never slows or fails it. An
-    answer that used a live source is kept only by the key, as a record of its own class."""
+    answer that used a live source is kept only by the key, as a record of its own class. `shown`: a
+    chat's answer as its client will send it back."""
     client = feedback
     owner.answered = True
     if client is None:
@@ -1770,13 +1775,18 @@ def _record_feedback(
         if live:
             telemetry |= {RECORD_CLASS_KEY: "live", "earlier_read": facts.observed_before is not None,
                           "reads": owner.reads.text()}
+        part = (replay_part(output, live=live, at_level=facts.level is not None)
+                if settings.feedback_replay_enabled else None)
+        origin = facts.origin
+        # A later turn may build on this answer unless it used what is never kept.
+        clean = part is not None and part.not_kept in (None, "too_long")
         client.submit(AnswerRecord(
             request_id=request_id, endpoint=endpoint, query=facts.question, answer=output.answer,
             script=output.script, citations=list(output.citations),
             supplied=[excerpt.citation for excerpt in output.supplied],
             telemetry=telemetry, finalized_at=time.time(),
-            replay=(replay_part(output, live=live, at_level=facts.level is not None)
-                    if settings.feedback_replay_enabled else None),
+            replay=part, chat_before="" if origin is None else origin.before,
+            chat_after=origin.answered(shown()) if clean and origin is not None and shown is not None else None,
         ))
     except Exception as exc:  # noqa: BLE001 — best-effort by contract
         log.warning(json_log(request_id, "feedback_record", error=error_type(exc)))
@@ -2282,6 +2292,7 @@ class ChatRequest(BoundedRequestText):
     _images: tuple[TurnImage, ...] = PrivateAttr(default=())
     # The chat with its summary applied (docs/agent.md#chat-auto-compact).
     _history: chat_compact.History = PrivateAttr(default=chat_compact.History([]))
+    _origin: ChatOrigin | None = PrivateAttr(default=None)
 
     @field_validator("state_of_play", mode="before")
     @classmethod
@@ -2307,6 +2318,10 @@ class ChatRequest(BoundedRequestText):
     def history(self) -> chat_compact.History:
         return self._history
 
+    @property
+    def origin(self) -> ChatOrigin | None:
+        return self._origin
+
     @model_validator(mode="after")
     def _one_effort_selector(self) -> ChatRequest:
         if self.reasoning_depth is not None and self.reasoning_effort is not None:
@@ -2324,6 +2339,8 @@ class ChatRequest(BoundedRequestText):
         # a state of play reads the whole chat, so it keeps the messages a summary covers.
         at = 0 if self.state_of_play else named_settings(self.model_id, self.level).chat_compact_at_tokens
         self._history = chat_compact.read_history(self.messages, at=at)
+        if settings.feedback_replay_enabled:
+            self._origin = chat_origin(self.messages, self._history.summary)
         self.messages = client_history(self._history.messages)
         return self
 
@@ -3683,7 +3700,7 @@ async def _answer_response(
     bound, build = await serving_settings(model)
     facts = TurnFacts(
         model=model, groups=groups, key_class=caller_key.used(), build=build, question=req.query,
-        chat=None, observed_before=None, tools=_NO_TOOLS, level=None, research_mode=False,
+        chat=None, origin=None, observed_before=None, tools=_NO_TOOLS, level=None, research_mode=False,
     )
     owner.facts, owner.record_endpoint = facts, "answer_stream" if is_stream else "answer"
     llm_model = bound.require_reasoning_model()
@@ -3922,9 +3939,10 @@ def _chat_final_frames(
     llm_model: str,
     output: AnswerCoreOutput,
     images: TurnImages | None = None,
+    streamed: str = "",
 ) -> Iterator[str]:
     """The terminal OpenAI chunks of a chat stream (citations, finish with metadata, [DONE]),
-    with their side effects in fixed order."""
+    with their side effects in fixed order. `streamed`: the answer's text sent before them."""
     root_span = owner.span
     request_id = owner.request.state.request_id
     # An answer written from observations alone streamed its text already: it ends as an answer.
@@ -3940,20 +3958,25 @@ def _chat_final_frames(
         log.info(json_log(request_id, "chat", query_kind=kind, hits=0, stream=True,
                           **_limited_fields(timings), **_identity_fields(facts)))
         _record_feedback(owner, facts, "chat_stream", output, _with_image_fields(
-            _output_log_fields(facts, output, kind, timings, owner.started, stream=True), images))
+            _output_log_fields(facts, output, kind, timings, owner.started, stream=True), images),
+            lambda: shown_answer(streamed + output.answer, ""))
         yield format_openai_chunk(chat_id, llm_model, finish_reason="stop", extra=extra_meta)
         yield format_openai_done()
         return
 
     if cut_off := _cut_off_text(output):
         # After the model's text and before the citations, so the last delta stays the list.
+        streamed += cut_off
         yield format_openai_chunk(chat_id, llm_model, delta_content=cut_off)
     if output.excerpt_numbers:
+        streamed += numbers_text(output.excerpt_numbers)
         yield format_openai_chunk(chat_id, llm_model, delta_content=numbers_text(output.excerpt_numbers))
+    cites_delta = ""
     if output.citations:
         if settings.answer_currency_line_enabled and (
                 lines := currency_lines(output.citations, output.hits)):
             # its own delta before the list, so a client still reads the last delta as that list
+            streamed += currency_text(lines)
             yield format_openai_chunk(chat_id, llm_model, delta_content=currency_text(lines))
         cites_delta = "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in output.citations)
         yield format_openai_chunk(chat_id, llm_model, delta_content=cites_delta)
@@ -3970,7 +3993,7 @@ def _chat_final_frames(
     fields = _with_image_fields(
         _output_log_fields(facts, output, kind, timings, owner.started, stream=True), images)
     log.info(json_log(request_id, "chat", **fields))
-    _record_feedback(owner, facts, "chat_stream", output, fields)
+    _record_feedback(owner, facts, "chat_stream", output, fields, lambda: shown_answer(streamed, cites_delta))
     yield format_openai_chunk(
         chat_id, llm_model, finish_reason=output.finish_reason, extra=extra_meta
     )
@@ -4372,10 +4395,16 @@ async def _chat_stream(
     kind, timings = core_input.query_kind or "unknown", core_input.timings or {}
     images = core_input.images
     answered: list[AnswerCoreOutput] = []
+    streamed: list[str] = []
+
+    def token_frame(delta: str) -> str:
+        streamed.append(delta)
+        return format_openai_chunk(chat_id, llm_model, delta_content=delta)
 
     def final_frames(output: AnswerCoreOutput) -> Iterator[str]:
         answered.append(output)
-        return _chat_final_frames(owner, facts, chat_id, kind, timings, llm_model, output, images)
+        return _chat_final_frames(
+            owner, facts, chat_id, kind, timings, llm_model, output, images, "".join(streamed))
 
     done = format_openai_done()
     answer = _stream_answer_core(
@@ -4386,7 +4415,7 @@ async def _chat_stream(
         action="chat_stream",
         kind=kind,
         hit_count=len(core_input.hits or []),
-        token_frame=lambda delta: format_openai_chunk(chat_id, llm_model, delta_content=delta),
+        token_frame=token_frame,
         final_frames=final_frames,
         error_frames=lambda code, message: (
             format_openai_error(code, message, owner.supplied), format_openai_done()
@@ -4522,7 +4551,7 @@ async def _chat_response(
     earlier_round: Literal["other"] | None = "other" if start is not None and start.state.round > 1 else None
     facts = TurnFacts(
         model=model, groups=groups, key_class=caller_key.used(), build=local.build,
-        question=local.turn.query, chat=_chat_mark(owner.request, req),
+        question=local.turn.query, chat=_chat_mark(owner.request, req), origin=req.origin,
         observed_before=observed or earlier_round, tools=tools, level=level,
         # High without the tool stage has research mode's: a turn never runs both.
         research_mode=bool(req.research_mode) if level is None else (
@@ -4572,7 +4601,7 @@ async def _chat_response(
             log.info(json_log(request_id, "chat", query_kind=kind, hits=0,
                               **_limited_fields(timings), **_identity_fields(facts)))
         _record_feedback(owner, facts, "chat", output, _with_image_fields(
-            _output_log_fields(facts, output, kind, timings, started, stream=False), images))
+            _output_log_fields(facts, output, kind, timings, started, stream=False), images), lambda: output.answer)
         return _chat_json(images, ChatCompletionsResponse(
             id=f"chatcmpl-{request_id}",
             created=int(time.time()),
@@ -4608,7 +4637,7 @@ async def _chat_response(
         fields = _with_image_fields(
             _output_log_fields(facts, output, kind, timings, started, stream=False), images)
         log.info(json_log(request_id, "chat", **fields))
-        _record_feedback(owner, facts, "chat", output, fields)
+        _record_feedback(owner, facts, "chat", output, fields, lambda: content)
     _record_answered(owner, "chat", kind, output, llm_model)
     if ((due := _compaction_due(req, output, deps.settings)) is not None
             and (seconds := _summary_seconds(owner, own_period=False)) is not None):

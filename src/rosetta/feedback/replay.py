@@ -54,6 +54,8 @@ NOT_KEPT = {
 }
 NO_PART = ("recorded without FEEDBACK_REPLAY_ENABLED: earlier messages and excerpts are unknown, so the question "
            "is asked alone and only with its own search")
+ORIGIN_UNKNOWN = ("the chat is not stored, because nothing shows that all its earlier answers are Rosetta's own and without "
+                  "z/OS, Splunk or GitLab: the question is asked alone and only with its own search")
 NO_EXCERPTS = "same excerpts: not asked, the answer had no excerpts"
 INDEX_CHANGED = ("same excerpts: not asked, the index no longer holds {lost} of the {total} excerpts as they were "
                  "({gone} gone, {changed} changed)")
@@ -192,11 +194,11 @@ async def replay_case(app: Any, case: Mapping[str, Any], rating: Mapping[str, An
         elapsed / 1000 if isinstance(elapsed, int | float) else None,
         document=_document(named, case["supplied"], case["citations"])))
     done.answers.append(("then", _shown_answer(case["answer"], case["script"], case["citations"])))
-    if part is not None and part.not_kept is not None:
+    if part is not None and part.not_kept in NOT_KEPT:
         done.notes.append(NOT_KEPT[part.not_kept])
         return done
-    if part is None:
-        done.notes.append(NO_PART)
+    if alone := part is None or part.not_kept is not None:
+        done.notes.append(NO_PART if part is None else ORIGIN_UNKNOWN)
         part = ReplayPart()
     if part.tool_research:
         done.notes.append(TOOLS_THEN)
@@ -213,7 +215,7 @@ async def replay_case(app: Any, case: Mapping[str, Any], rating: Mapping[str, An
         messages=[*(ChatMessage(role=m.role, content=m.content) for m in part.history),
                   ChatMessage(role="user", content=case["query"])],
         product=part.product, version=part.version, temperature=part.temperature, is_chat=True,
-        reasoning_effort=effort, earlier_chat=part.summary,
+        reasoning_effort=effort,
         research_mode=part.research_mode and settings.offers_mode("research"))
 
     async def ask(way: str, asked: AnswerCoreInput) -> Any:
@@ -249,7 +251,7 @@ async def replay_case(app: Any, case: Mapping[str, Any], rating: Mapping[str, An
                 held = sum((e.id, e.start, e.end) in now for e in part.excerpts)
                 if held < len(part.excerpts):
                     done.notes.append(CUT_OTHERWISE.format(held=held, total=len(part.excerpts)))
-    elif "replay" in case:
+    elif not alone:
         done.notes.append(NO_EXCERPTS)
     outputs.append(await ask(SEARCHED, question))
     if part.prompt_sha256 is not None and any(

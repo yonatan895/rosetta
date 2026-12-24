@@ -2,13 +2,21 @@
 """What a feedback record keeps so that its answer can be asked for again (ADR-0005, replay of rated
 answers; docs/agent.md#replay-part): the chat as it stood in the prompt, and the supplied excerpts by
 id, digest and range, never their text. Built only with FEEDBACK_REPLAY_ENABLED. `feedback/screen.py`
-screens it with the rest of the record, and `feedback/replay.py` reads it."""
+screens it with the rest of the record, and `feedback/replay.py` reads it.
+
+A client sends the earlier answers back as text, and nothing in that text says who wrote it. So the
+record also carries two digests: of the chat before the question, and of the chat with the answer. The
+store keeps a chat only when the first is the second of an answer it holds (`feedback/store.py`)."""
 
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
+from typing import NamedTuple
 
+from rosetta.agent import chat_compact
 from rosetta.agent.answer_core import AnswerCoreOutput
+from rosetta.agent.cites import extract_body_and_citations
 from rosetta.feedback.store import (
     REPLAY_MAX_CHARS,
     REPLAY_MAX_EXCERPTS,
@@ -16,10 +24,44 @@ from rosetta.feedback.store import (
     ReplayMessage,
     ReplayPart,
 )
+from rosetta.ports import ChatMessage
 
 
 def text_digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _with(chat: str, role: str, text: str) -> str:
+    """The digest of a chat after one more message. Its line ends and blanks do not count: Open WebUI
+    trims them. Nor does what the agent adds after an answer about a summary."""
+    if role == "assistant":
+        text = chat_compact.take_blocks(text)[0].replace(chat_compact.FAILED_LINE, "")
+    return text_digest(f"{chat}\n{role}\n{' '.join(text.split())}")
+
+
+class ChatOrigin(NamedTuple):
+    """The digests of a chat as the client sent it: `before` the question ("" when that is the first
+    message, None when a summary stands for the messages before), and with it (`asked`)."""
+
+    before: str | None
+    asked: str
+
+    def answered(self, shown: str) -> str:
+        """The digest that the next turn's `before` must be."""
+        return _with(self.asked, "assistant", shown)
+
+
+def chat_origin(messages: Sequence[ChatMessage], summary: str | None) -> ChatOrigin:
+    before = ""
+    for message in messages[:-1]:
+        before = _with(before, message.role, message.content)
+    return ChatOrigin(before if summary is None else None, _with(before, messages[-1].role, messages[-1].content))
+
+
+def shown_answer(streamed: str, citations: str) -> str:
+    """A streamed answer as the docs Pipe shows it and sends it back: the text without the model's own
+    citation lists, then the agent's."""
+    return extract_body_and_citations(streamed)[0] + citations
 
 
 def replay_part(output: AnswerCoreOutput, *, live: bool, at_level: bool) -> ReplayPart | None:
@@ -37,16 +79,14 @@ def replay_part(output: AnswerCoreOutput, *, live: bool, at_level: bool) -> Repl
         return ReplayPart(not_kept="splunk_context")
     # Between the system prompt and the question; without a prompt, what the turn had.
     earlier = prompt.messages[1:-1] if prompt is not None else (asked.messages or [])[:-1]
-    summary = asked.earlier_chat if prompt is None or prompt.summary_sent else None
     entries = () if prompt is None else prompt.evidence.entries
     chars = sum(len(text) for text in (
-        *(m.content for m in earlier), summary or "", asked.product or "", asked.version or ""))
+        *(m.content for m in earlier), asked.product or "", asked.version or ""))
     if chars > REPLAY_MAX_CHARS or len(entries) > REPLAY_MAX_EXCERPTS:
         return ReplayPart(not_kept="too_long")
     texts = {hit.chunk_id: hit.text for hit in output.hits}
     return ReplayPart(
         history=[ReplayMessage(role=m.role, content=m.content) for m in earlier if m.role != "system"],
-        summary=summary,
         excerpts=[ReplayExcerpt(id=e.chunk_id, sha256=text_digest(texts[e.chunk_id]),
                                 start=e.start_char, end=e.included_chars) for e in entries],
         product=asked.product, version=asked.version,

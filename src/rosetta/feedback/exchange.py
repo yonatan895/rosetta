@@ -8,6 +8,7 @@ git work tree or on a terminal. Refusals are fixed codes on stderr, exit 2.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import hmac
 import json
@@ -17,9 +18,9 @@ import sqlite3
 import stat
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from pydantic import BaseModel, ValidationError
 
@@ -29,13 +30,12 @@ from rosetta.feedback.store import (
     AnswerRecord,
     FeedbackStore,
     ImportConflictError,
+    Listed,
     Rating,
+    StoreReader,
     StoreSchemaError,
     UnknownAnswerError,
-    is_live_or_failed,
-    read_snapshot,
     store_in_use,
-    without_replay,
 )
 
 FORMAT = "feedback-export"
@@ -68,17 +68,29 @@ def _line(obj: dict[str, Any]) -> bytes:
                       separators=(",", ":")).encode("ascii") + b"\n"
 
 
-def build_export(answers: list[dict[str, Any]], ratings: list[dict[str, Any]], *,
-                 exported_at: float, retention_days: int) -> bytes:
-    version = REPLAY_VERSION if any("replay" in a for a in answers) else VERSION
-    body = _line({"kind": "header", "format": FORMAT, "version": version,
-                  "store_schema": SCHEMA_VERSION, "exported_at": exported_at,
-                  "retention_days": retention_days})
-    body += b"".join(_line({"kind": "answer", **a}) for a in answers)
-    body += b"".join(_line({"kind": "rating", **r}) for r in ratings)
-    trailer = {"kind": "trailer", "answers": len(answers), "ratings": len(ratings),
-               "sha256": hashlib.sha256(body).hexdigest()}
-    return body + _line(trailer)
+def _export_lines(reader: StoreReader, chosen: Sequence[Listed], *, with_replay: bool,
+                  exported_at: float, retention_days: int) -> Iterator[bytes]:
+    """The file line by line, one record in memory at a time. An answer that the purge takes meanwhile is
+    left out with its rating."""
+    version = REPLAY_VERSION if with_replay and any(a.replay for a in chosen) else VERSION
+    digest, ratings = hashlib.sha256(), 0
+
+    def line(obj: dict[str, Any]) -> bytes:
+        digest.update(raw := _line(obj))
+        return raw
+
+    yield line({"kind": "header", "format": FORMAT, "version": version, "store_schema": SCHEMA_VERSION,
+                "exported_at": exported_at, "retention_days": retention_days})
+    present: list[str] = []
+    for item in chosen:
+        if (answer := reader.answer(item.request_id, with_replay=with_replay)) is not None:
+            present.append(item.request_id)
+            yield line({"kind": "answer", **answer})
+    for request_id in present:
+        if (rating := reader.rating(request_id)) is not None:
+            ratings += 1
+            yield line({"kind": "rating", **rating})
+    yield _line({"kind": "trailer", "answers": len(present), "ratings": ratings, "sha256": digest.hexdigest()})
 
 
 def _load(raw: bytes) -> dict[str, Any]:
@@ -186,7 +198,9 @@ def _inside_git_worktree(path: Path) -> bool:
     return any((p / ".git").exists() for p in (path.parent.resolve(), *path.parent.resolve().parents))
 
 
-def _write_private(path: Path, data: bytes) -> None:
+@contextlib.contextmanager
+def _private_file(path: Path) -> Iterator[BinaryIO]:
+    """A new file of mode 0600 outside a git work tree, removed again when writing it fails."""
     if _inside_git_worktree(path):
         raise Refused("output_in_git_worktree")
     try:
@@ -198,12 +212,17 @@ def _write_private(path: Path, data: bytes) -> None:
     try:
         os.fchmod(fd, 0o600)  # a permissive umask cannot widen it; a strict one is kept
         with os.fdopen(fd, "wb") as f:
-            f.write(data)
+            yield f
             f.flush()
             os.fsync(f.fileno())
     except BaseException:
         path.unlink(missing_ok=True)
         raise
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    with _private_file(path) as f:
+        f.write(data)
 
 
 def _read_input(source: str) -> bytes:
@@ -246,38 +265,30 @@ def run_export(db: Path, out: str, *, retention_days: int, clock: Callable[[], f
                request_id: str | None = None) -> tuple[int, int, int]:
     """Write the export: every answer, those `rated` so, or the one of `request_id`. The records of
     live and failed turns, their ratings, and every replay part are left out unless asked for (ADR-0005);
-    returns how many of each were."""
+    returns how many of each were. Read and written record by record, beside the running service: nothing
+    of the store is held between two records, and a file that ends early has no trailer."""
     if out == "-":
         _check_stdout()
     if out != "-" and _inside_git_worktree(Path(out)):
         raise Refused("output_in_git_worktree")
     try:
-        answers, ratings = read_snapshot(db)
+        with contextlib.closing(StoreReader(db)) as reader:
+            found = reader.listed(rated=rated, request_id=request_id)
+            chosen = [a for a in found if with_live_and_failed or not a.live_or_failed]
+            lines = _export_lines(reader, chosen, with_replay=with_replay, exported_at=clock(),
+                                  retention_days=retention_days)
+            if out == "-":
+                sys.stdout.buffer.writelines(lines)
+                sys.stdout.buffer.flush()
+            else:
+                with _private_file(Path(out)) as f:
+                    f.writelines(lines)
     except StoreSchemaError:
         raise Refused("schema_mismatch") from None
-    except (sqlite3.Error, OSError):
+    except sqlite3.Error:
         raise Refused("store_unreadable") from None
-    # The store is released here; only now is output written.
-    if rated is not None or request_id is not None:
-        wanted = {r["request_id"] for r in ratings if r["rating"] == rated} if rated else {request_id}
-        answers = [a for a in answers if a["request_id"] in wanted]
-        ratings = [r for r in ratings if r["request_id"] in wanted]
-    held_back: set[str] = set() if with_live_and_failed else {
-        a["request_id"] for a in answers if is_live_or_failed(a["telemetry"])}
-    kept_ratings = [r for r in ratings if r["request_id"] not in held_back]
-    answers = [a for a in answers if a["request_id"] not in held_back]
-    parts = 0 if with_replay else sum("replay" in a for a in answers)
-    left_out = (len(held_back), len(ratings) - len(kept_ratings), parts)
-    if parts:
-        answers = [without_replay(a) for a in answers]
-    ratings = kept_ratings
-    data = build_export(answers, ratings, exported_at=clock(), retention_days=retention_days)
-    if out == "-":
-        sys.stdout.buffer.write(data)
-        sys.stdout.buffer.flush()
-    else:
-        _write_private(Path(out), data)
-    return left_out
+    return (len(found) - len(chosen), sum(a.rated for a in found) - sum(a.rated for a in chosen),
+            0 if with_replay else sum(a.replay for a in chosen))
 
 
 def run_import(src: str, db: Path, *, merge: bool, keep_existing: bool, retention_days: int,
@@ -317,7 +328,7 @@ def main(argv: list[str] | None = None, *, clock: Callable[[], float] = time.tim
     parser = argparse.ArgumentParser(prog="python -m rosetta.feedback.exchange",
                                      description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    exp = sub.add_parser("export", help="write the store as a canonical JSONL snapshot")
+    exp = sub.add_parser("export", help="write the store as canonical JSONL")
     exp.add_argument("--db", help="store file (default FEEDBACK_STORE_PATH)")
     exp.add_argument("--out", required=True, help="new file (mode 0600) or - for stdout")
     exp.add_argument("--retention-days", type=int,

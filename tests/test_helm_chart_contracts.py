@@ -2387,8 +2387,8 @@ def test_openwebui_chat_images_on_sets_the_caps_banner_and_pipe_switch(owui_char
 
 @pytest.mark.parametrize(("days", "images", "live", "replay", "words"), [
     (365, True, True, False, ": for 365 days, or 90 days when z/OS, Splunk or GitLab was used or an error came instead of an answer."),
-    (60, False, True, True, ", for 60 days. This includes answers that used z/OS, Splunk or GitLab, and questions that got an error."
-     " The earlier messages of a chat are saved again with each new question in it."),
+    (60, False, True, True, (", for 60 days. This includes answers that used z/OS, Splunk or GitLab, and questions that got an error."
+                             " The earlier messages of a chat are saved again with each new question in it.")),
     (1, False, False, False, ", for 1 day. This does not include answers that used z/OS, Splunk or GitLab, or questions that got an error."),
 ])
 def test_users_are_told_what_the_feedback_store_keeps_while_it_is_on(owui_chart, days, images, live, replay, words):

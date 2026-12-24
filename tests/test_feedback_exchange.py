@@ -1,5 +1,5 @@
 """Feedback export/import (ADR-0005): a canonical hashed JSONL
-snapshot taken read-only, restored into an unserved store. All text is
+file read beside the service, restored into an unserved store. All text is
 generated here; the records come through the real service."""
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import os
 import sqlite3
 import subprocess
 import sys
-import threading
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -25,7 +25,7 @@ from rosetta.feedback.store import (
     ReplayExcerpt,
     ReplayMessage,
     ReplayPart,
-    read_snapshot,
+    StoreReader,
     store_in_use,
 )
 from tests.helpers_eval_local import lines_of as _lines
@@ -84,6 +84,17 @@ def _export(db, out, *, clock=lambda: NOW, retention=180):
 def _import(src, db, *flags, clock=lambda: NOW):
     return exchange.main(["import", "--in", str(src), "--db", str(db), "--retention-days", "180",
                           *flags], clock=clock)
+
+
+def _stored(db):
+    """Every answer, with its replay part, and every rating."""
+    reader = StoreReader(db)
+    try:
+        ids = [a.request_id for a in reader.listed()]
+        return ([reader.answer(i, with_replay=True) for i in ids],
+                [r for i in ids if (r := reader.rating(i)) is not None])
+    finally:
+        reader.close()
 
 
 def test_round_trip_is_byte_identical_and_preserves_records(source, tmp_path, capsys):
@@ -245,7 +256,7 @@ def test_live_and_failed_turns_leave_the_store_only_when_asked_for(tmp_path, cap
     restored = tmp_path / "d.sqlite3"
     assert _import(whole, restored) == 0
     assert json.loads(capsys.readouterr().out)["expired"] == 2  # by their own window, not the general one
-    assert read_snapshot(restored) == read_snapshot(db)
+    assert _stored(restored) == _stored(db)
 
 
 def test_replay_parts_leave_the_store_only_when_asked_for_and_come_back_whole(tmp_path, capsys):
@@ -253,10 +264,10 @@ def test_replay_parts_leave_the_store_only_when_asked_for_and_come_back_whole(tm
     before the part existed. One with parts is of the next version and restores them, also beside
     the same answer that came without."""
     db, source = tmp_path / "s.sqlite3", FeedbackStore(tmp_path / "s.sqlite3", clock=lambda: NOW)
-    part = ReplayPart(history=[ReplayMessage(role="user", content=NASTY)], summary=NASTY,
+    part = ReplayPart(history=[ReplayMessage(role="user", content=NASTY)],
                       excerpts=[ReplayExcerpt(id="a-b", sha256="0" * 64, start=0, end=7)])
     source.record_answer(AnswerRecord(request_id="000000000001", endpoint="chat", query="q", answer="a",
-                                      finalized_at=NOW, replay=part))
+                                      finalized_at=NOW, replay=part, chat_before=""))
     source.close()
     plain, whole, target = tmp_path / "plain.jsonl", tmp_path / "whole.jsonl", tmp_path / "d.sqlite3"
     argv = ["export", "--db", str(db), "--retention-days", "180", "--out"]
@@ -268,7 +279,7 @@ def test_replay_parts_leave_the_store_only_when_asked_for_and_come_back_whole(tm
     assert "replay" not in json.loads(_lines(plain)[1]) and SENTINEL.encode() not in plain.read_bytes()
     assert _import(plain, target) == 0 and _import(whole, target, "--merge") == 0
     assert _import(plain, target, "--merge") == 0
-    assert read_snapshot(target) == read_snapshot(db) and read_snapshot(db)[0][0]["replay"] == part.model_dump()
+    assert _stored(target) == _stored(db) and _stored(db)[0][0]["replay"] == part.model_dump()
 
 
 def _tampered(source, tmp_path):
@@ -373,78 +384,60 @@ def test_export_to_stdout_matches_file_export(source, tmp_path):
     assert cp.stdout.split(b"\n")[1:-2] == body.split(b"\n")[1:-2]
 
 
-# --- read-only snapshot, released before output ------------------------------------------
+# --- read record by record beside the service --------------------------------------------
 
 
-class _Spy:
-    """Connection proxy: records the URI, runs a hook at the first read."""
+def test_an_export_reads_beside_the_service_and_never_pins_the_wal(source, tmp_path, monkeypatch, capsys):
+    """Record by record: between two reads the service writes and purges as if no export ran. An answer the
+    purge takes meanwhile is left out with its rating, one recorded meanwhile too, and the file is whole."""
+    real, during = StoreReader.answer, []
 
-    def __init__(self, real, hook):
-        self.real, self.hook, self.closed = real, hook, False
+    def answer(self, request_id, **kwargs):
+        if not during:
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                self._db.execute("DELETE FROM answers")
+            service = FeedbackStore(source, clock=lambda: 1_000_005.0 + 180 * 86400)
+            service.record_answer(AnswerRecord(request_id="0000000000bb", endpoint="chat", query="q", answer="a"))
+            during.append(service.purge(retention_days=180))
+            service.close()
+        return real(self, request_id, **kwargs)
 
-    def execute(self, sql, *a):
-        if "FROM answers" in sql and self.hook:
-            hook, self.hook = self.hook, None
-            hook(self.real)
-        return self.real.execute(sql, *a)
-
-    def close(self):
-        self.closed = True
-        self.real.close()
-
-
-def test_snapshot_is_read_only_consistent_and_does_not_block_a_writer(source):
-    seen: dict = {}
-
-    def connect(target, **kw):
-        seen["uri"] = target
-        return _Spy(sqlite3.connect(target, **kw), seen.get("hook"))
-
-    def hook(real):
-        with pytest.raises(sqlite3.OperationalError, match="readonly"):
-            real.execute("DELETE FROM answers")  # writes fail on this connection
-        writer = FeedbackStore(source)
-        done = threading.Event()
-
-        def write():
-            writer.record_answer(AnswerRecord(request_id="0000000000bb", endpoint="chat",
-                                              query="q", answer="a"))
-            done.set()
-
-        threading.Thread(target=write, daemon=True).start()
-        seen["writer_not_blocked"] = done.wait(timeout=3)  # snapshot open, writer proceeds
-        writer.close()
-
-    seen["hook"] = hook
-    answers, _ratings = read_snapshot(source, connect=connect)
-    assert "mode=ro" in seen["uri"] and seen["uri"].startswith("file:")
-    assert seen["writer_not_blocked"] is True
-    assert {a["request_id"] for a in answers} == {"000000000001", "000000000002", "000000000003"}
+    monkeypatch.setattr(StoreReader, "answer", answer)
+    out = tmp_path / "a.jsonl"
+    assert _export(source, out) == 0
+    assert during == [{"answers": 1, "ratings": 1, "wal_truncated": True}]
+    assert [json.loads(line).get("request_id") for line in _lines(out)[1:-1]] == [
+        "000000000002", "000000000003", "000000000003"]
+    assert _import(out, tmp_path / "d.sqlite3") == 0 and '"inserted": 3' in capsys.readouterr().out
 
 
-def test_export_releases_the_store_before_writing_and_never_pins_the_wal(source, tmp_path,
-                                                                         monkeypatch):
-    holder: dict = {}
-    real_connect = sqlite3.connect
+@pytest.mark.parametrize("flags", [(), ("--with-replay",)])
+def test_an_export_needs_no_memory_for_the_store_it_reads(tmp_path, flags):
+    """The export runs in the service's pod, beside it and within its limit."""
+    db, text = tmp_path / "s.sqlite3", "x" * 50_000
+    store = FeedbackStore(db)
+    for n in range(200):
+        store.record_answer(AnswerRecord(
+            request_id=f"{n:012x}", endpoint="chat", query="q", answer=text, chat_before="",
+            replay=ReplayPart(history=[ReplayMessage(role="user", content=text)])))
+    store.close()
+    tracemalloc.start()
+    try:
+        assert exchange.main(["export", "--db", str(db), "--out", str(tmp_path / "a.jsonl"), "--retention-days", "180",
+                              *flags]) == 0
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 2_000_000 < (tmp_path / "a.jsonl").stat().st_size / 4
 
-    def connect(target, **kw):
-        holder["conn"] = _Spy(real_connect(target, **kw), None)
-        return holder["conn"]
 
-    real_write = exchange._write_private
+def test_an_export_that_fails_midway_leaves_no_file(source, tmp_path, monkeypatch, capsys):
+    def fails(self, request_id):
+        raise sqlite3.DatabaseError
 
-    def write(path, data):
-        holder["closed_before_output"] = holder["conn"].closed
-        real_write(path, data)
-
-    monkeypatch.setattr("rosetta.feedback.store.sqlite3.connect", connect)
-    monkeypatch.setattr(exchange, "_write_private", write)
-    assert _export(source, tmp_path / "a.jsonl") == 0
-    assert holder["closed_before_output"] is True
-    monkeypatch.undo()
-    s = FeedbackStore(source, clock=lambda: NOW)
-    assert s.purge(retention_days=180)["wal_truncated"] is True  # no snapshot left behind
-    s.close()
+    monkeypatch.setattr(StoreReader, "rating", fails)
+    assert _export(source, tmp_path / "a.jsonl") == 2
+    assert "store_unreadable" in capsys.readouterr().err and not (tmp_path / "a.jsonl").exists()
 
 
 def test_export_does_not_modify_the_store_file(source, tmp_path):

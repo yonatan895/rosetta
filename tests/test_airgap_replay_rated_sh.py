@@ -19,7 +19,10 @@ with open(os.environ["FAKE_KC_LOG"], "a") as f:
 if "rag-feedback-0" in sys.argv:
     print("the cases")
 else:
-    print("answers of", sys.stdin.read().strip())
+    cases = sys.stdin.read().strip()
+    if os.environ.get("NO_CASE"):
+        sys.exit(2)
+    print("answers of", cases)
     print("the report", file=sys.stderr)
     sys.exit(1)
 '''
@@ -53,6 +56,9 @@ def test_one_case_goes_from_store_to_agent_and_its_texts_into_a_private_file(tre
          "/data/feedback.sqlite3", "--out", "-", "--with-replay", "--request-id", "0123456789ab"]]
     assert (done.returncode, done.stdout, done.stderr) == (1, "", "the report\n")
     assert out.read_text() == "answers of the cases\n" and out.stat().st_mode & 0o777 == 0o600
+    # A run that gave no text leaves no file in the way of the next one.
+    done, _ = _run(tree, ANSWERS=str(tree / "none.txt"), NO_CASE="1")
+    assert done.returncode == 2 and not (tree / "none.txt").exists()
 
 
 @pytest.mark.parametrize("env", [

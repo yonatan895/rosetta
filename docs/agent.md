@@ -452,11 +452,19 @@ retention: [observability](observability.md#data-tiers).
 <a id="replay-part"></a>
 - **What a replay needs** (ADR-0005, proposed). With `FEEDBACK_REPLAY_ENABLED` on, a record also has `replay`
   (`ReplayPart` in `feedback/store.py`, built by `agent/replay_part.py` from what the answer core used): the earlier messages
-  and the chat summary as they stood in the prompt, the supplied excerpts by chunk id, digest of the chunk's text and range, and what the
+  as they stood in the prompt, the supplied excerpts by chunk id, digest of the chunk's text and range, and what the
   request asked for. Off, the default, record, request to the service and store are as without the key.
   - A part is whole or holds only `not_kept`: `live_source` (whatever `FEEDBACK_LIVE_AND_FAILED_ENABLED` says), `image`,
-    `splunk_context` (the caller's own telemetry text), `too_long` (over 64,000 characters or 1,000 excerpts) or `not_screened`.
-    A failed turn has none.
+    `splunk_context` (the caller's own telemetry text), `origin_unknown` (next point), `too_long` (over 64,000 characters or
+    1,000 excerpts) or `not_screened`. A failed turn has none.
+  - **Origin.** The text of an earlier answer does not say who wrote it, so the agent sends two digests with the part
+    (`ChatOrigin` in `agent/replay_part.py`): `chat_before` of the chat before the question, and `chat_after` of the chat with the
+    answer as the docs Pipe shows it. The service keeps the part only when `chat_before` is `""` (a first question) or the `chat_after` of an
+    answer it holds (`_proven` in `feedback/store.py`); otherwise it stores `origin_unknown` and no digest, so every later turn of that chat is
+    unproven too. Line ends and blanks do not count. The agent sends no `chat_after` for a turn with a live source, an image
+    or `splunk_context`, and no `chat_before` when a [summary](#chat-auto-compact) stands for earlier messages.
+    An answer the Pipe shows otherwise than the agent expects (a "Citations:" line inside a code block) fails closed. A streaming caller that does not
+    take out the model's own citation list, as the Pipe does, gets the same.
   - The service stores it in the table `replays`, made with the first part and emptied by the purge through its foreign key. The
     schema number stays 1: the release before opens the store and ignores the table.
   - An older service drops the field and keeps the rest of the record.
@@ -555,9 +563,12 @@ retention: [observability](observability.md#data-tiers).
   (sorted keys, ASCII-escaped; ratings carry no local id), and a `trailer` with
   the counts and the sha256 of every preceding byte (integrity, not
   authenticity). Export opens the store read-only (`mode=ro`: it never writes
-  the live file or takes the write lock), reads one consistent snapshot into
-  memory and closes it before any output is written, so it cannot pin the WAL
-  and defer the purge. The output is created `O_EXCL` with mode 0600, refused
+  the live file or takes the write lock) and lists the ids of the answers it will write; then it reads and writes
+  one record at a time (`StoreReader`), so its memory does not grow with the texts, and it holds no
+  read snapshot while it writes, so a slow reader cannot pin the WAL and defer the purge. A recorded
+  answer never changes, so each is as it was when listed, or is left out with its rating when a purge took it
+  meanwhile; an answer recorded meanwhile is not in the file, and a rating is that of the moment it is read. An export that fails
+  midway removes its `--out` file; on stdout the trailer is missing (`no_trailer` at import). The output is created `O_EXCL` with mode 0600, refused
   inside a git work tree or on a terminal; with `--out -` a redirected regular
   file must be private (no group/other bits) and outside a git work tree, while
   a pipe cannot be inspected (the runbook's `umask 077` covers the receiving
@@ -618,9 +629,10 @@ retention: [observability](observability.md#data-tiers).
   trace-export, z/OS, tool-research, group and caller-key settings are taken out first, so nothing is recorded and no live source is read.
   - `same excerpts`: the chunks of then, fetched by id in their order. An id that is gone, or a chunk whose text has another digest,
     ends this way for the case with a note. The prompt is built by the build of now, so its instructions and its cut of a chunk can
-    differ; a note says so.
+    differ; a note says so. Not noted: a change of the text around the excerpts in the user message.
   - `own search`: the question with its earlier messages, searched as an ordinary turn. A record without a part is asked this
-    way alone, without its chat, and says so. A part that was not kept is not asked again: the reason is shown.
+    way alone, without its chat, and says so; so is one with `origin_unknown`. Any other part that was not kept is not asked again: the reason is shown.
+  - *Model key:* the agent's own, the site's (`LLM_API_KEY` or that of the model in the models file), never a user's or a department's.
   - *Model:* that of the record's answer level, or of its `model_id`; one that is not served any more gives way to the first model, with a note.
   - *The report* holds no text: per way the sources supplied, how many of them were supplied then (by citation), sources cited, length,
     stop reason, seconds, and where the document that the rating's comment names stands: `cited`, `supplied, not cited`, `not supplied`, or `-` when

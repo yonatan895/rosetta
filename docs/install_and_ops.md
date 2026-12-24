@@ -903,9 +903,11 @@ upload it.
   It leaves out the records of [live and failed turns](deploy.md#feedback-live-and-failed) and says how many. For a
   backup, or the team's own analysis, add `--with-live-and-failed`; such a file never goes to the coding agents' machine
   and is deleted within those records' 90 days.
-  It reads one snapshot and closes the store before writing. Exporting at the
-  instant the scheduled purge fires can add one `deferred` purge count; the
-  retry ladder converges.
+  It reads and writes one record at a time, so its memory does not grow with the
+  store. It holds the answers recorded when it started, less any that the purge
+  removes meanwhile, with their ratings of that moment. A file without its last
+  line, the trailer, is incomplete (import refuses it with `no_trailer`): export again. While it lists the
+  answers, a purge that fires can add one `deferred` count; the retry ladder converges.
 - **Import into an empty store** (a new claim or a Postgres-move rehearsal): the
   target must not be served. Copy the file into a pod that mounts the claim
   with the service stopped, then run `... exchange import --in FILE --db
@@ -930,7 +932,8 @@ upload it.
 #### Asking badly rated questions again (ADR-0005)
 
 After a change of model, settings, release or index, this shows whether the answers that people rated bad are different now.
-It needs `exec` on the namespace and up to two model answers for each case. Each case is asked with the excerpts of then, which tests
+It needs `exec` on the namespace and at least two model answers for each case, more with a research level, candidate selection or
+an answer that is asked again for its length. They are paid with the agent's own model key. Each case is asked with the excerpts of then, which tests
 the model and its instructions alone, and with its own search. To have the chat and the excerpts of then, set
 [`FEEDBACK_REPLAY_ENABLED=true`](deploy.md#feedback-replay) before people rate.
 

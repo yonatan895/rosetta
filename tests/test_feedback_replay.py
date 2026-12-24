@@ -4,23 +4,33 @@ what it was made from, leaves the store by an export, and is asked again on the 
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import get_args
 
+import httpx
 import pytest
 
 from rosetta.agent import app as app_mod
 from rosetta.agent.answer_core import AnswerCoreInput
-from rosetta.agent.replay_part import replay_part
+from rosetta.agent.replay_part import chat_origin, replay_part
 from rosetta.agent.tokenizer import FallbackTokenizer
 from rosetta.feedback import exchange, replay
 from rosetta.feedback.screen import screened_record
-from rosetta.feedback.store import AnswerRecord, FeedbackStore, Rating, ReplayPart
+from rosetta.feedback.store import (
+    AnswerRecord,
+    FeedbackStore,
+    NotKept,
+    Rating,
+    ReplayMessage,
+    ReplayPart,
+)
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import hit_from_payload
 from tests.helpers_agent_local import agent_client
+from tests.helpers_openwebui import docs_pipe
+from tests.test_openwebui_docs_pipe import run_pipe
 
 ORDINARY = {"X-Rosetta-Chat": "ordinary"}
-EARLIER = [{"role": "user", "content": "EARLIER-QUESTION about IOS"},
-           {"role": "assistant", "content": "EARLIER-ANSWER about IOS"}]
+EARLIER = "EARLIER-QUESTION about IOS"
 QUESTION = "FOLLOW-UP what does IEA500I mean?"
 COMMENT = "WRONG-COMMENT: SA22-0000-01 is the right one."
 
@@ -39,7 +49,7 @@ class Site:
         self.index = {"chunk-a": _payload("SA22-0000-00", "IEA500I FIRST-EXCERPT command rejected"),
                       "chunk-b": _payload("SA22-0000-01", "IEA500I SECOND-EXCERPT reissue the command")}
         self.found = ["chunk-a"]
-        self.answer = "OLD-ANSWER reissue it.\n\nCitations:\n- [1]\n"
+        self.answer = "EARLIER-ANSWER see IOS.\n\nCitations:\n- [1]\n"
         self.prompts = []
 
     def search(self, *_args, **_kwargs):
@@ -85,6 +95,12 @@ class Model:
         return ChatResult(content=self.site.answer, finish_reason="stop",
                           usage=TokenUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15))
 
+    async def chat_stream(self, messages, *args, **kwargs):
+        text = self.chat(messages).content
+        for at in range(0, len(text), 7):
+            yield {"type": "token", "delta": text[at:at + 7]}
+        yield {"type": "done", "finish_reason": "stop", "usage": TokenUsage()}
+
     async def aclose(self):
         pass
 
@@ -118,15 +134,33 @@ def site(monkeypatch, tmp_path, servable_representation_gate):
     return site
 
 
-def _ask_and_rate(monkeypatch, site, *, key="true"):
-    env = {"FEEDBACK_ENABLED": "true", "FEEDBACK_URL": "http://feedback.internal",
-           "FEEDBACK_API_KEY": "feedback-test-token", "FEEDBACK_REPLAY_ENABLED": key}
-    with agent_client(monkeypatch, tokenizer=None, env=env) as client:
-        done = client.post("/v1/chat", headers=ORDINARY, json={
-            "messages": [*EARLIER, {"role": "user", "content": QUESTION}]})
-    assert done.status_code == 200
+def _agent(monkeypatch, *, key="true"):
+    return agent_client(monkeypatch, tokenizer=None, env={
+        "FEEDBACK_ENABLED": "true", "FEEDBACK_URL": "http://feedback.internal",
+        "FEEDBACK_API_KEY": "feedback-test-token", "FEEDBACK_REPLAY_ENABLED": key})
+
+
+def _records(site):
+    """Every stored answer, the oldest first."""
     store = FeedbackStore(site.db)
-    [(rid,)] = store._db.execute("SELECT request_id FROM answers").fetchall()
+    ids = store._db.execute("SELECT request_id FROM answers ORDER BY rowid").fetchall()
+    found = [store.answer(rid) for (rid,) in ids]
+    store.close()
+    return found
+
+
+def _ask_and_rate(monkeypatch, site, *, key="true"):
+    chat = [{"role": "user", "content": EARLIER}]
+    with _agent(monkeypatch, key=key) as client:
+        first = client.post("/v1/chat", headers=ORDINARY, json={"messages": chat}).json()
+        chat += [{"role": "assistant", "content": first["choices"][0]["message"]["content"]},
+                 {"role": "user", "content": QUESTION}]
+        site.answer = "OLD-ANSWER reissue it.\n\nCitations:\n- [1]\n"
+        done = client.post("/v1/chat", headers=ORDINARY, json={"messages": chat})
+    assert done.status_code == 200
+    site.prompts.pop(0)
+    rid = _records(site)[-1]["request_id"]
+    store = FeedbackStore(site.db)
     store.add_rating(Rating(request_id=rid, rating="bad", reasons=["wrong"], comment=COMMENT))
     store.close()
     return rid
@@ -150,7 +184,7 @@ def test_a_bad_answer_is_asked_again_from_its_excerpts_and_by_its_own_search(mon
     assert replay.main(["--in", str(cases), "--answers"]) == 0
     shown = capsys.readouterr()
     fixed, searched = site.prompts[1:]
-    assert fixed == then and ("user", EARLIER[0]["content"]) in then
+    assert fixed == then and ("user", EARLIER) in then and "EARLIER-ANSWER" in str(then)
     assert "SECOND-EXCERPT" in searched[-1][1] and searched[:-1] == then[:-1]
     rows = _rows(shown.err)
     assert rows["then"][:2] == ["1", "-"] and rows["then"][-1] == "not supplied"
@@ -162,7 +196,7 @@ def test_a_bad_answer_is_asked_again_from_its_excerpts_and_by_its_own_search(mon
     for text in (QUESTION, COMMENT, "OLD-ANSWER", "NEW-ANSWER"):
         assert text in shown.out
     # Asking again leaves no record of its own.
-    assert [a["request_id"] for a in exchange.read_snapshot(site.db)[0]] == [rid]
+    assert len(_records(site)) == 2
 
 
 @pytest.mark.parametrize(("rebuild", "lost"), [
@@ -182,7 +216,7 @@ def test_after_an_index_rebuild_only_the_own_search_is_asked(monkeypatch, site, 
 def test_a_record_without_a_part_is_asked_alone_and_says_so(monkeypatch, site, capsys):
     """An answer recorded before the part existed, or with the key off."""
     _ask_and_rate(monkeypatch, site, key="false")
-    assert "replay" not in exchange.read_snapshot(site.db)[0][0]
+    assert not any("replay" in record for record in _records(site))
     assert replay.main(["--in", str(site.case())]) == 0
     report = capsys.readouterr().out
     assert replay.NO_PART in report and set(_rows(report)) == {"then", "own search"}
@@ -201,6 +235,89 @@ def test_an_index_that_fails_ends_the_case_and_not_the_run_and_shows_no_text(mon
     assert "note: this case: failed (RuntimeError)" in shown.out and "WRONG-COMMENT" not in shown.out + shown.err
 
 
+FOREIGN = "FOREIGN-ANSWER with rows of a Splunk search"
+
+
+def _elsewhere(chat):
+    """The second answer came from another model of Open WebUI; nothing in its text says so."""
+    chat[3]["content"] = FOREIGN
+
+
+def _edited(chat):
+    chat[1]["content"] = chat[1]["content"].replace("EARLIER-ANSWER", "EARLIER-ANSWER, JOB04711 ended S0C7,")
+
+
+@pytest.mark.parametrize(("change", "limit", "kept"), [
+    pytest.param(None, None, True, id="own-answers-only"),
+    pytest.param(_elsewhere, None, False, id="an-answer-of-another-model"),
+    pytest.param(_edited, None, False, id="an-edited-answer"),
+    pytest.param(None, 1000, False, id="cut-by-the-pipe"),
+])
+def test_a_chat_is_kept_only_when_all_its_earlier_answers_are_proven_own(monkeypatch, site, change, limit, kept):
+    """Through the docs Pipe, as Open WebUI has it: the text of an earlier answer does not say who wrote it,
+    or that the Pipe dropped the turn it quotes. What is not proven stays unproven for the rest of the chat."""
+    pipe = docs_pipe.Pipe()
+    if limit:
+        pipe.valves.MAX_BODY_CHARS = limit
+    monkeypatch.setenv("RAG_ANSWER_REFERENCE", "true")
+    chat = []
+    with _agent(monkeypatch) as client:
+        def agent(request):
+            done = client.post(request.url.path, content=request.content, headers=dict(request.headers))
+            return httpx.Response(done.status_code, content=done.content, headers=dict(done.headers))
+
+        for n, question in enumerate((EARLIER, "and  IEA500I?\n", QUESTION, "thanks, and then?")):
+            if change is not None and n == 2:
+                change(chat)
+            chat.append({"role": "user", "content": question + ("x" * 300 if limit else "")})
+            site.answer = f"ANSWER-{n} reissue it [1].\n\nCitations:\n- [1]\n\nSee also *IOS*.\n" if n else site.answer
+            shown, _events = run_pipe(None, pipe=pipe, messages=chat, transport=httpx.MockTransport(agent))
+            assert "Answer reference: " in shown and "Citations:" in shown
+            chat.append({"role": "assistant", "content": shown.rstrip()})
+    parts = [record["replay"] for record in _records(site)]
+    assert len(parts) == 4
+    assert [part["not_kept"] for part in parts] == [None, None, *([None] * 2 if kept else ["origin_unknown"] * 2)]
+    assert [len(part["history"]) for part in parts] == [0, 2, *((4, 6) if kept else (0, 0))]
+    assert kept or not any(part["excerpts"] for part in parts[2:])
+    assert "FOREIGN-ANSWER" not in str(parts) and "JOB04711" not in str(parts)
+
+
+def test_a_case_of_unknown_origin_is_asked_alone_and_says_so(monkeypatch, site, capsys):
+    with _agent(monkeypatch) as client:
+        client.post("/v1/chat", headers=ORDINARY, json={"messages": [
+            {"role": "user", "content": EARLIER}, {"role": "assistant", "content": FOREIGN},
+            {"role": "user", "content": QUESTION}]})
+    store = FeedbackStore(site.db)
+    store.add_rating(Rating(request_id=_records(site)[0]["request_id"], rating="bad"))
+    store.close()
+    assert replay.main(["--in", str(site.case())]) == 0
+    report = capsys.readouterr().out
+    assert replay.ORIGIN_UNKNOWN in report and set(_rows(report)) == {"then", "own search"}
+    assert [role for role, _ in site.prompts[1]] == ["system", "user"] and "FOREIGN" not in str(site.prompts[1])
+    assert set(get_args(NotKept)) == {*replay.NOT_KEPT, "origin_unknown"}
+
+
+def test_an_answer_that_may_not_be_built_on_leaves_its_chat_unproven(monkeypatch, site):
+    """A turn with a caller's telemetry text: the next one can quote it, as it can a live read."""
+    chat = [{"role": "user", "content": EARLIER}]
+    with _agent(monkeypatch) as client:
+        first = client.post("/v1/chat", headers=ORDINARY, json={
+            "messages": chat, "splunk_context": "SITE-TELEMETRY rows"}).json()
+        client.post("/v1/chat", headers=ORDINARY, json={"messages": [
+            *chat, {"role": "assistant", "content": first["choices"][0]["message"]["content"]},
+            {"role": "user", "content": QUESTION}]})
+    assert [r["replay"]["not_kept"] for r in _records(site)] == ["splunk_context", "origin_unknown"]
+
+
+def test_a_chat_whose_beginning_is_a_summary_is_not_kept(site):
+    """The summary's own text is not proven, so the agent makes no statement about the chat."""
+    chat = [ChatMessage(role="user", content="earlier"), ChatMessage(role="user", content="q")]
+    part = ReplayPart(history=[ReplayMessage(role="user", content="earlier")])
+    Recorder(site).submit(AnswerRecord(request_id="0" * 12, endpoint="chat", query="q", answer="a", replay=part,
+                                       chat_before=chat_origin(chat, "SUMMARY").before))
+    assert _records(site)[0]["replay"]["not_kept"] == "origin_unknown"
+
+
 def _output(**asked):
     messages = [ChatMessage(role="user", content="earlier"), ChatMessage(role="user", content="q")]
     return SimpleNamespace(asked=AnswerCoreInput(query="q", messages=messages, is_chat=True, **asked),
@@ -211,7 +328,7 @@ def _output(**asked):
     ({}, True, "live_source"),
     ({"images": object()}, False, "image"),
     ({"splunk_context": "SITE-TELEMETRY"}, False, "splunk_context"),
-    ({"earlier_chat": "s" * 64_001}, False, "too_long"),
+    ({"product": "s" * 64_001}, False, "too_long"),
 ])
 def test_what_may_not_or_cannot_be_kept_leaves_only_its_reason(asked, live, reason):
     assert replay_part(_output(**asked), live=live, at_level=False) == ReplayPart(not_kept=reason)

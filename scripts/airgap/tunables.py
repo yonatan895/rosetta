@@ -697,8 +697,8 @@ TUNABLES: tuple[Tunable, ...] = (
     Tunable("FEEDBACK_REPLAY_ENABLED", "bool", False, _AGENT, "operational",
             "The feedback store also keeps, with each answer, the earlier messages of its chat and which "
             "excerpts the model was given, so that a badly rated question can be asked again after a "
-            "change. Not kept for answers that used z/OS, Splunk or GitLab. Open WebUI tells its users. "
-            "Needs FEEDBACK_ENABLED=true (docs/deploy.md#feedback-replay).",
+            "change. Kept only when all earlier answers of the chat are proven to be Rosetta's own and without "
+            "z/OS, Splunk or GitLab. Open WebUI tells its users. Needs FEEDBACK_ENABLED=true (docs/deploy.md#feedback-replay).",
             lifecycle="switch"),
     # Tool-directed research (ADR-0017).
     Tunable("TOOL_RESEARCH_STAGE_BUDGET_S", "float", 20.0, _AGENT, "operational",

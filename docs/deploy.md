@@ -871,8 +871,11 @@ Compatibility and lifecycle decisions:
     - *What it is for:* after a change, `scripts/airgap/replay_rated.sh` asks the badly rated questions again and shows
       what differs ([runbook](install_and_ops.md#replay-rated-answers)). Answers recorded before the key was on can be asked again too, without their chat.
     - *Space:* up to 64,000 characters of chat for each answer, usually far less. A long chat is stored again with every answer in it.
-    - *Never kept:* anything of a chat that used z/OS, Splunk or GitLab.
+    - *Kept only when proven harmless:* a chat whose earlier answers are all Rosetta's own and used no z/OS, Splunk or GitLab. After an answer
+      of another Open WebUI model, an edited answer, an image, an error or a summary, or once the chat is so long that its oldest messages are
+      not sent, the record says `origin_unknown` and holds no chat. So do chats that began before the key was on.
     - *Users are told:* with the key on, the [notice](#feedback-notice) has one more sentence.
+    - *Cost:* the command uses the agent's own model key, never a user's or a department's.
     - *Memory:* the command starts a second agent process in an agent pod while it runs. Run it at a quiet time.
     - *Going back to a release without the key:* take the key out of `airgap.env`. That release opens the store, does not show the kept
       chats, and removes them with their answers. Its exports do not hold them and do not say so.

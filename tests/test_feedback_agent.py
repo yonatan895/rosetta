@@ -128,7 +128,8 @@ def test_every_finalized_answer_is_recorded_exactly_once(feedback_client, monkey
     assert telemetry["settings_digest"] == answer_settings_digest(app_mod.settings)
     assert telemetry["corpus_build"] == BUILD_ID
     assert "model_id" not in telemetry  # no models file: the record is as before
-    assert "replay" not in record.sent()  # FEEDBACK_REPLAY_ENABLED is off: so is what is sent
+    # FEEDBACK_REPLAY_ENABLED is off: so is what is sent.
+    assert not {"replay", "chat_before", "chat_after"} & set(record.sent())
     if endpoint == "answer":
         assert record.request_id == response.json()["request_id"]
     if endpoint == "answer_stream":
@@ -371,7 +372,7 @@ async def test_every_text_is_screened_for_passwords_before_it_leaves(monkeypatch
     record = AnswerRecord(request_id=RID, endpoint="chat", query=_PASTED, answer=_PASTED, script=_PASTED,
                           citations=[_CITE], telemetry={"n": 1, "reads": json.dumps(
                               [{"source": "gitlab", "target": "file=password=Zq7xSECRET5"}, {"target": None}])},
-                          replay=ReplayPart(history=[ReplayMessage(role="user", content=_PASTED)], summary=_PASTED))
+                          replay=ReplayPart(history=[ReplayMessage(role="user", content=_PASTED)]), chat_before="")
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
         client = FeedbackClient(_settings(), client=http)
         client.start()
@@ -391,7 +392,7 @@ async def test_every_text_is_screened_for_passwords_before_it_leaves(monkeypatch
         assert outcomes == ["failed", "recorded", "recorded"]
         assert sent[0]["script"] == "//STEP1 EXEC PGM=IEFBR14\n" * 4000
         assert sent[0]["replay"] == ReplayPart(not_kept="not_screened").model_dump()
-        assert sent[1]["replay"]["summary"] == sent[1]["replay"]["history"][0]["content"] == sent[1]["query"]
+        assert sent[1]["replay"]["history"][0]["content"] == sent[1]["query"]
         assert await client.rate(Rating(request_id=RID, rating="bad", comment=_PASTED)) == "ok"
         assert "SECRET" not in json.dumps(sent)
         assert [read["target"] is None for read in json.loads(sent[1]["telemetry"]["reads"])] == [False, True]

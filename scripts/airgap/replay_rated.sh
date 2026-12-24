@@ -8,7 +8,7 @@
 # store's pod to the agent's pod through this shell and are kept in neither. In the agent's pod
 # `python3 -m rosetta.feedback.replay` answers each twice with the pod's own configuration: from the
 # excerpts of then, and with its own search. It stores nothing and reads no live source. It needs exec
-# on the namespace, and costs up to two answers of the model for each case.
+# on the namespace, and costs at least two answers of the model for each case, on the agent's own key.
 #
 # The report holds no text. ANSWERS also gives the question, the comment and the old and new answers,
 # for one person to read: "screen" on this terminal only, a path in a new file of mode 0600 outside
@@ -77,6 +77,10 @@ case "$ANSWERS" in
     *)
         umask 077
         set -C
-        export_cases "$@" | replay --answers > "$ANSWERS"
+        : > "$ANSWERS"
+        rc=0
+        export_cases "$@" | replay --answers >> "$ANSWERS" || rc=$?
+        [ -s "$ANSWERS" ] || rm -f -- "$ANSWERS"
+        exit "$rc"
         ;;
 esac
