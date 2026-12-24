@@ -305,7 +305,7 @@ What worked while `sh` ran the file and is now refused, with the change to make:
 | `readonly A=x`, `set -a`, `. other.env`, a function or a command | `A=x`; copy the other file's lines; take the rest out |
 
 <a id="settings-folder"></a>**Settings in git.** A namespace's settings can live in the site's own GitLab project, one folder each:
-`gap/config/<namespace>/` with `airgap.env`, the `models*.yaml`, `limits*.yaml` and `site-map*.yaml` files it names (they are read beside it), and
+`gap/config/<namespace>/` with `airgap.env`, the `models*.yaml`, `limits*.yaml`, `site-map*.yaml` and `systems*.yaml` files it names (they are read beside it), and
 `release`, a file with one line: the release commit (the `sha:` line of `MANIFEST.txt`; `#` comments are allowed). Run the
 commands from the release's workspace, with `AIRGAP_ENV` naming the file in a separate checkout of that project. Nobody has to
 use this: an `airgap.env` in the workspace works as before.
@@ -5209,7 +5209,7 @@ groups whose members may use the source. It is the only place that says so.
 
 | Source, when it is on | Key |
 |---|---|
-| `ZOS_READ_ENABLED=true` | `ZOS_TOOL_GROUPS` |
+| `ZOS_READ_ENABLED=true` | `ZOS_TOOL_GROUPS`, or `groups` of each entry of the [systems file](#systems-file) |
 | `SPLUNK_GATEWAY_ENABLED=true` | `SPLUNK_TOOL_GROUPS` |
 | `GITLAB_GATEWAY_ENABLED=true` | `GITLAB_TOOL_GROUPS` |
 
@@ -6211,6 +6211,12 @@ What this release sends without a good logon in between must stay fewer than tha
 | `POST /admin/reset-logon-breaker` (503 `not_reset`: a logon is under way or the count cannot be written; nothing changed) | As a new pod |
 | `--probe`, start-up, validate, deploy, the tool qualification, the other name forms of one read | 0 |
 
+With a [systems file](#systems-file) each connector has its own user, count and stop (`rag-mcp-ftp-NAME`), and one stopped connector stops no other. A pod
+is replaced, never run beside its successor (`Recreate`, 1 replica), so two pods never hold one password at the same time. Before any change
+`airgap:validate` and `airgap:deploy` then ask each running connector. They refuse (`E_ZOS_LOGON_STOPPED`) when one has stopped its logons and its
+Secret was not written since that pod started; a connector that does not answer is named and refuses nothing. That check
+does not see a pod that the cluster moves or that you restart by hand: a moved pod may try a refused password once more.
+
 A second release that uses the same z/OS user counts for itself. If the pod can move to another node by itself
 while the limit is that low, set `ZOS_READ_ENABLED=false` until the password is corrected.
 
@@ -6289,6 +6295,45 @@ the [name forms](#zos-name-forms) are `auto` (which may send up to four commands
 form), set the lists, or set both name forms, before you use this mode.
 After the security team corrects a permission, clear the 10-minute memory with
 `oc -n "$NAMESPACE" rollout restart deploy/rag-mcp-ftp`.
+
+<a id="systems-file"></a>
+**Several z/OS systems: one connector for each z/OS user** (proposed 2026-12-24,
+[ADR-0012's amendment](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-several-zos-systems)).
+Off without the file; a site that sets only the `ZOS_*` keys above renders and answers as before.
+
+1. Copy `docs/systems.example.yaml` to `systems.yaml` beside `airgap.env` and write one entry for each z/OS service user.
+   Systems that share their catalog and their security database can stand in one entry; each system stands in one entry only.
+2. Create two Secrets for each entry, as in [the bridge's list](#zos-read-deploy): the z/OS user (`ftp-user`, `ftp-password`) and
+   the connector's own token (`bridge-token`). The file holds their names, never a value. The docs Pipe's secret and audit
+   key stay one for the deployment.
+3. In `airgap.env` set `ZOS_SYSTEMS_FILE=systems.yaml` and remove the keys that the file replaces: `ZOS_READ_SECRET`,
+   `ZOS_BRIDGE_TOKEN_SECRET`, `ZOS_TOOL_GROUPS`, the four name lists and the `ZOS_FTP_*` keys of the table. Both together are refused.
+4. Run `airgap:validate`, then `airgap:deploy`. Both print the file's name, its SHA-256 and one line for each connector.
+5. Run the [site probe](#zos-read-deploy) once in each connector's pod (`deploy/rag-mcp-ftp-prod` and so on).
+
+| Field of an entry | Rule of | |
+|---|---|---|
+| `systems` | | 1 to 16 names of 1 to 8 characters, as users write them |
+| `groups` | `ZOS_TOOL_GROUPS` | 1 to 8 Open WebUI groups that may use this connector; every admin role must be in every entry. All entries together name at most 8 different groups |
+| `user_secret`, `token_secret` | `ZOS_READ_SECRET`, `ZOS_BRIDGE_TOKEN_SECRET` | a Secret of its own each; one that stands twice, or two that hold one password or one token, are refused |
+| `ftp.host`, `host_ip`, `port`, `passive_ports`, `transport`, `plain_accepted`, `ca_file`, `encoding`, `dataset_form`, `member_form`, `max_sessions` | the `ZOS_FTP_*` key of that name | as for a site with one system |
+| `hints` | | up to 12, each a `name` (44 characters) and what the site `says` of it (160) |
+| `enabled` | | `false` leaves the connector out of the next deploy and touches no other |
+
+- **What is read is decided on z/OS alone.** No entry takes a list of names, libraries or jobs: each connector works as with
+  [`security-product`](#zos-no-lists), so read there first what each z/OS user needs and must not have. A hint tells the model what
+  to prefer and may be repeated in the answer. It refuses nothing, and **everybody in the entry's groups can see it**.
+- **One list of systems.** With a [site map](#site-map) the names here must be names of the map, and the map states the
+  default system; other names, symbols and libraries stay there. Without a map `default_system` may stand here.
+- **What users see.** A user is offered only the systems of connectors that permit one of the user's groups. Every name in an answer carries its
+  system (`SYSA:OPS.PROCLIB(PAY)`), and a name that was not found was not found on that system. Without a system in the question the
+  [agent decides or asks](agent.md#several-zos-systems).
+- **What each entry renders:** `Deployment`, `Service` and `NetworkPolicy` `rag-mcp-ftp-NAME` (and the CA's `ConfigMap`). The rule admits
+  that connector to DNS and its own `host_ip` only. All pods keep the label `app: rag-mcp-ftp`, so one `EgressIP` on it gives them all one source address;
+  for an address of its own use the label `zos-connector: NAME` as well.
+- **One that is down stops no other.** The agent starts without it, and deploy, which waits for each, names those that are not Ready and leaves the rest running.
+- **Moving a site from the single keys to the file** removes `rag-mcp-ftp` and starts new pods: correct a stopped logon first.
+- **Running jobs** is no part of a connector. An entry with `jobs` is refused by this release.
 
 **Refused combinations.** Both layers refuse before any cluster change, with a
 fixed message that names keys and never values (roles, dataset names,

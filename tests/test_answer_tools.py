@@ -1099,6 +1099,7 @@ def test_the_ledger_lists_every_call_in_order_and_states_an_early_stop():
         "invalid_arguments": "the model asked for a read with arguments that are not permitted",
         "path_with_space": "the model asked for a GitLab file whose path holds a space, which is not read",
         "repeated_action": "the model asked for a read it had already made",
+        "system_not_known": "it is not known which z/OS system is meant",
         "search_limit": "the limit on follow-up searches of the manuals was reached",
         "packed_cap": "the limit on excerpts that follow-up searches of the manuals can add was reached",
         "no_new_hits": "a follow-up search of the manuals found no new excerpts",
@@ -1243,6 +1244,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "rosetta.config", "rosetta.logs", "rosetta.ports",
         "rosetta.retrieve.query", "rosetta.retrieve.screen", "rosetta.tracing",
         "rosetta.zos_lines",   # the grammar of the search inside a data set (no call of its own)
+        "rosetta.zos_names", "rosetta.zos_systems",   # a name with its system; the systems a turn may read (no call)
     }  # no bridge, gateway, HTTP client, importlib or entry-point loading
     loops = [n for n in ast.walk(tree) if isinstance(n, (ast.While, ast.AsyncFor))]
     assert len(loops) == 1
@@ -1275,7 +1277,7 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
         "asyncio.wait", "asyncio.wait",
         "asyncio.wait",        # the wait for a read's worker thread, which the step may stop
         "deps.llm.chat",
-        "follow",       # decides the names; its reads come back through the one read above
+        "follow_there",  # decides the names; its reads come back through the one read above
         "lanes[source.lane]",   # the read or the search, by the source's lane
         "lease.to_its_end",     # a read in a worker thread that holds a slot
         "read",         # in `read_once`, which an investigation reads through too...

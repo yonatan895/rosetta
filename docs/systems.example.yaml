@@ -18,7 +18,7 @@ connectors:
       passive_ports: 50000-50100
       transport: ftps                 # or plain, with plain_accepted: true
       ca_file: zos-ca.pem
-    hints:                            # told to the planner and the reader; a hint never refuses a read
+    hints:                            # for the model, and seen by everybody in these groups; refuses no read
       - {name: OPS.SHARED.PROCLIB, says: "shared with SYST, prefer the libraries of SYSA"}
   test:
     systems: [SYST]

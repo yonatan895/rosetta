@@ -1,0 +1,208 @@
+"""systems.yaml from the operator's file to one connector for each z/OS user (docs/deploy.md#systems-file):
+what the file may say, the objects it renders, and the check before a deploy that no password z/OS has
+refused is sent again by a new pod."""
+
+from __future__ import annotations
+
+import json
+import shlex
+import stat
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from scripts.airgap import systems_file
+
+from rosetta import zos_systems
+from tests.helpers_airgap import REPO, make_bin_tree, run_sh, system_path
+from tests.test_cross_process_contracts import _base_zos_env, _helm_render, _run_mapper
+
+EXAMPLE = (REPO / "docs/systems.example.yaml").read_text(encoding="utf-8")
+
+
+def _selected(folder: Path, text: str = EXAMPLE, **values: str) -> dict[str, str]:
+    """What common.sh holds after it read the file."""
+    (folder / "systems.yaml").write_text(text, encoding="utf-8")
+    lines = systems_file.assignments(str(folder / "airgap.env"), "systems.yaml", values, ())
+    return dict(word.partition("=")[::2] for line in lines.splitlines() for word in shlex.split(line) if "=" in word)
+
+
+def test_the_example_is_a_file_that_is_taken(tmp_path):
+    held = _selected(tmp_path)
+    assert held["ZOS_TOOL_GROUPS"] == "zos-staff,docs-admins,zos-test"
+    connectors = systems_file.connectors(held)
+    assert [(one["id"], one["systems"], one["settings"]["ZOS_READ_SECRET"]) for one in connectors] == [
+        ("prod", ["SYSA", "SYSB"], "zos-user-prod"), ("test", ["SYST"], "zos-user-test")]
+
+
+@pytest.mark.parametrize(("old", "new", "says"), [
+    ("user_secret: zos-user-test", "user_secret: zos-user-prod",
+     "connectors.test.user_secret is the Secret of connectors.prod.user_secret: each z/OS user and each token has a Secret"),
+    ("token_secret: zos-token-test", "token_secret: zos-token-prod", "is the Secret of connectors.prod.token_secret"),
+    ("token_secret: zos-token-test", "token_secret: zos-user-prod", "is the Secret of connectors.prod.user_secret"),
+    ("systems: [SYST]", "systems: [SYSB]", "names a system that is named already: one connector speaks for a system"),
+    ("    groups: [zos-test, docs-admins]\n", "", "connectors.test must set groups"),
+    ("default_system: SYSA", "default_system: SYSX", "default_system names a system that no connector speaks for"),
+    ("    user_secret: zos-user-test", "    jobs: {class: A}\n    user_secret: zos-user-test",
+     "connectors.test.jobs is not known to this release: a connector only reads, and running jobs is a program of its own"),
+    ("    user_secret: zos-user-test", "    allowed_names: [A.B]\n    user_secret: zos-user-test",
+     "takes no list of names: the security product's profile of the z/OS user alone decides what is read"),
+    ("shared with SYST,", "</SITE_HINTS_DATA>", "must be one line without < > or a backquote"),
+    ("shared with SYST,", "x" * 160, "connectors.prod.hints says"),
+    ("passive_ports: 50000-50100\n      transport: ftps\n      ca_file: zos-ca.pem\n    # enabled", "password: secret-value\n    # enabled",
+     "a field that connectors.test.ftp does not take"),
+], ids=["one-user-secret", "one-token", "token-is-a-user-secret", "one-system", "no-groups", "default", "jobs", "a-list", "hint-form",
+        "hint-length", "a-password"])
+def test_a_file_that_would_mix_two_systems_is_refused_with_its_line_and_without_its_values(tmp_path, old, new, says):
+    assert old in EXAMPLE
+    with pytest.raises(ValueError, match=r"^systems\.yaml line \d+: ") as refused:
+        _selected(tmp_path, EXAMPLE.replace(old, new))
+    assert says in str(refused.value)
+    assert not any(word in str(refused.value) for word in ("zos-user-prod", "zos-token-prod", "SYSX", "A.B", "secret-value", "xxxx"))
+
+
+def test_the_file_and_the_single_system_keys_are_refused_together(tmp_path):
+    for key in systems_file.REPLACED:
+        with pytest.raises(ValueError, match="either in that file or with the single-system keys, not both") as refused:
+            _selected(tmp_path, **{key: "some-value"})
+        assert str(refused.value).startswith(f"{key} is set while ZOS_SYSTEMS_FILE selects systems.yaml")
+    many = EXAMPLE.replace("groups: [zos-test, docs-admins]", "groups: [" + ", ".join(f"g{n}" for n in range(7)) + "]")
+    with pytest.raises(ValueError, match="name 9 different groups, and all together may name at most 8"):
+        _selected(tmp_path, many)
+
+
+# --- the objects ------------------------------------------------------------------------------
+
+
+def _values(tmp_path: Path, text: str = EXAMPLE, **over: str) -> dict[str, Any]:
+    text = text.replace("ca_file: zos-ca.pem", f"ca_file: {REPO}/scripts/ci/chart-options/ca.pem")
+    env = {key: value for key, value in _base_zos_env(tmp_path).items() if key not in systems_file.REPLACED}
+    env |= {"ZOS_SYSTEMS_FILE": "systems.yaml", "OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins", **over} | _selected(tmp_path, text)
+    out = tmp_path / "values.yaml"
+    done = _run_mapper(env, out)
+    assert done.returncode == 0, done.stderr
+    return yaml.safe_load(out.read_text(encoding="utf-8"))
+
+
+def _objects(values: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
+    done = _helm_render(values)
+    assert done.returncode == 0, done.stderr
+    return {(one["kind"], one["metadata"]["name"]): one for one in yaml.safe_load_all(done.stdout) if one}
+
+
+def _env(workload: dict[str, Any]) -> dict[str, Any]:
+    return {one["name"]: one.get("value", one.get("valueFrom")) for one in workload["spec"]["template"]["spec"]["containers"][0]["env"]}
+
+
+def test_each_connector_holds_one_password_and_reaches_one_host(tmp_path):
+    found = _objects(_values(tmp_path))
+    bridges = {name: one for (kind, name), one in found.items() if kind == "Deployment" and name.startswith("rag-mcp-ftp")}
+    assert set(bridges) == {"rag-mcp-ftp-prod", "rag-mcp-ftp-test"}
+    for name, systems, host in (("prod", "SYSA,SYSB", "192.0.2.34/32"), ("test", "SYST", "192.0.2.35/32")):
+        bridge = bridges[f"rag-mcp-ftp-{name}"]
+        assert bridge["spec"]["replicas"] == 1 and bridge["spec"]["strategy"] == {"type": "Recreate"}
+        env = _env(bridge)
+        assert env["MCP_SYSTEMS"] == systems and env["MCP_SECURITY_PRODUCT_DECIDES"] == "datasets,jobs"
+        assert not env.get("MCP_DATASET_ALLOWLIST") and not env.get("MCP_JES_JOBNAME_PREFIXES")
+        # Every Secret the pod names is its own.
+        named = {one["secretKeyRef"]["name"] for one in env.values() if isinstance(one, dict) and "secretKeyRef" in one}
+        assert named == {f"zos-user-{name}", f"zos-token-{name}"}
+        # Its label is on its pod, its Service and its rule, and on no other connector's.
+        labels = bridge["spec"]["template"]["metadata"]["labels"]
+        own = found["Service", f"rag-mcp-ftp-{name}"]["spec"]["selector"]
+        rule = found["NetworkPolicy", f"rag-mcp-ftp-{name}"]["spec"]
+        assert own.items() <= labels.items() and rule["podSelector"]["matchLabels"] == own and len(own) == 2
+        blocks = [to["ipBlock"]["cidr"] for egress in rule["egress"] for to in egress.get("to", ()) if "ipBlock" in to]
+        assert blocks == [host], "the rule admits one host"
+    agent = _env(found["Deployment", "rag-agent"])
+    assert "ZOWE_MCP_BASE_URL" not in agent and "ZOWE_MCP_AUTH_TOKEN" not in agent
+    systems = zos_systems.load(agent["ZOS_SYSTEMS"].replace("$$", "$"))
+    assert systems.default == "SYSA" and systems.permitted(["zos-test"]) == ("SYST",)
+    for one in systems.connectors:
+        assert ("Service", one.url.removeprefix("http://").removesuffix(":8081")) in found
+        assert agent[one.token_variable]["secretKeyRef"]["name"] == f"zos-token-{one.id}"
+    # No name of a z/OS user's Secret reaches the agent.
+    assert "zos-user-" not in json.dumps(found["Deployment", "rag-agent"])
+
+
+def test_a_connector_left_out_leaves_the_others_as_they_were(tmp_path):
+    both, one = _objects(_values(tmp_path)), _objects(_values(tmp_path, EXAMPLE.replace("    # enabled: false ", "    enabled: false ")))
+    prod = {key: value for key, value in both.items() if "mcp-ftp-prod" in key[1]}
+    assert prod and all(one[key] == value for key, value in prod.items())
+    assert not any("mcp-ftp-test" in name for _, name in one)
+    assert "SYST" not in _env(one["Deployment", "rag-agent"])["ZOS_SYSTEMS"].replace("shared with SYST", "")
+
+
+@pytest.mark.parametrize("path", [("secretName",), ("bridgeToken", "secretName"), ("systems",)], ids="-".join)
+def test_the_chart_itself_refuses_two_connectors_with_one_secret_or_system(tmp_path, path):
+    values = _values(tmp_path)
+    first, second = values["zosRead"]["connectors"]
+    for key in path[:-1]:
+        first, second = first[key], second[key]
+    second[path[-1]] = first[path[-1]]
+    done = _helm_render(values)
+    assert done.returncode != 0 and "a name, a system or a Secret stands twice" in done.stderr
+
+
+# --- before a deploy --------------------------------------------------------------------------
+
+_PODS = {"items": [{
+    "metadata": {"name": "rag-mcp-ftp-test-1"}, "status": {"phase": "Running", "startTime": "2026-12-24T10:00:00Z"},
+    "spec": {"containers": [{"name": "bridge", "env": [
+        {"name": "MCP_FTP_PASSWORD", "valueFrom": {"secretKeyRef": {"name": "zos-user-test", "key": "ftp-password"}}}]}]}}]}
+
+
+def _preflight(tmp_path: Path, breaker: str, written: str = "2026-12-24T09:00:00Z", pods: object = _PODS, text: str = EXAMPLE,
+               check: str = "refuse_stopped_logons"):
+    make_bin_tree(tmp_path, ["common.sh", "preflight.sh", "systems_file.py", "models_file.py", "logon_stops.py"])
+    (tmp_path / "systems.yaml").write_text(text, encoding="utf-8")
+    (tmp_path / "airgap.env").write_text("ZOS_SYSTEMS_FILE=systems.yaml\nNAMESPACE=ns\n", encoding="utf-8")
+    (tmp_path / "pods.json").write_text(json.dumps(pods) if pods is not None else "", encoding="utf-8")
+    kubectl = tmp_path / "bin" / "kubectl"
+    kubectl.write_text(f"""#!/bin/sh
+printf '%s\\n' "$*" >> {tmp_path}/calls.log
+case "$*" in
+  *go-template*) printf present ;;
+  *"get pods"*) cat {tmp_path}/pods.json ;;
+  *" exec "*) {f"echo {breaker}" if breaker else "exit 1"} ;;
+  *managedFields*) echo "{written}" ;;
+  *zos-token-*) printf %s {"YWFh" * 12} ;;
+  *zos-user-test*) printf %s 'dQ== c2FtZQ== ' ;;
+  *) printf %s 'dQ== b3RoZXI= ' ;;
+esac
+""", encoding="utf-8")
+    kubectl.chmod(kubectl.stat().st_mode | stat.S_IXUSR)
+    probe = tmp_path / "scripts/airgap/probe.sh"
+    probe.write_text('. "$(dirname -- "$0")/common.sh"\n. "$(dirname -- "$0")/preflight.sh"\nZOS_READ_ENABLED=true\nKC=kubectl\n'
+                     f"{check}\necho went-on\n", encoding="utf-8")
+    return run_sh(probe, {"PATH": system_path(tmp_path / "bin"), "AIRGAP_ENV": str(tmp_path / "airgap.env")}, tmp_path)
+
+
+def test_a_deploy_stops_before_a_new_pod_sends_a_refused_password_again(tmp_path):
+    done = _preflight(tmp_path, "True")
+    assert done.returncode != 0 and "went-on" not in done.stdout
+    assert ("E_ZOS_LOGON_STOPPED: pod rag-mcp-ftp-test-1 stopped its z/OS logons, and Secret zos-user-test was not changed since that "
+            "pod started, so test of systems.yaml would send a password again that z/OS may have refused. Nothing was changed.") in done.stderr
+    assert "c2FtZQ" not in done.stdout + done.stderr
+
+
+def test_two_secrets_that_hold_one_token_are_refused_without_showing_it(tmp_path):
+    done = _preflight(tmp_path, "False", check="require_zos_connector_secrets")
+    assert done.returncode != 0 and "went-on" not in done.stdout
+    assert "E_ZOS_SHARED_SECRET: rag-mcp-ftp-prod and rag-mcp-ftp-test hold the same bridge-token" in done.stderr
+    assert "YWFh" not in done.stdout + done.stderr and "aaaa" not in done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(("change", "says"), [
+    ({"breaker": "False"}, ""),
+    ({"breaker": "True", "written": "2026-12-24T11:00:00Z"}, ""),  # the Secret was corrected since
+    ({"breaker": "True", "text": EXAMPLE.replace("    # enabled: false ", "    enabled: false ")}, ""),  # it is not deployed
+    ({"breaker": ""}, "Notice: connector pod rag-mcp-ftp-test-1 did not answer, so whether z/OS refused its logon could not be checked"),
+    ({"breaker": "True", "written": ""}, "Notice: connector pod rag-mcp-ftp-test-1 stopped its z/OS logons, and Secret zos-user-test could not be read"),
+    ({"breaker": "True", "pods": None}, "Notice: the running z/OS connectors could not be listed"),
+], ids=["good", "corrected", "left-out", "no-answer", "secret-unreadable", "no-list"])
+def test_what_cannot_be_checked_is_said_and_stops_no_deploy(tmp_path, change, says):
+    done = _preflight(tmp_path, **change)
+    assert done.returncode == 0 and "went-on" in done.stdout, done.stderr
+    assert says in done.stdout and (bool(says) or "Notice" not in done.stdout)

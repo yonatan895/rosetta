@@ -3,7 +3,7 @@
 (docs/deploy.md#systems-file, ADR-0012).
 
   systems_file.py ENV_FILE NAME CLI_KEYS   print the shell assignments common.sh evaluates
-  systems_file.py --connectors             print "ID USER_SECRET TOKEN_SECRET" for each connector
+  systems_file.py --connectors             print "DEPLOYMENT USER_SECRET TOKEN_SECRET" for each connector
   systems_file.py --describe PREFIX        print what validate and deploy show
 
 ZOS_SYSTEMS_FILE names the file; common.sh runs this right after the operator file. Each entry is held
@@ -37,6 +37,7 @@ SELECT_KEY = "ZOS_SYSTEMS_FILE"
 RESOLVED_ENV = "AIRGAP_SYSTEMS"
 GROUPS_KEY = "ZOS_TOOL_GROUPS"
 CONNECTORS_MAX, SYSTEMS_MAX, HINTS_MAX, HINT_NAME_MAX, HINT_MAX = 16, 16, 12, 44, 160
+GROUPS_MAX = 8  # different groups of all connectors together, as the agent's ZOS_TOOL_GROUPS holds
 
 _PORT = {"type": "integer", "minimum": 1, "maximum": 65535}
 _TEXT = {"type": "string"}
@@ -107,7 +108,7 @@ def _connector(node: models_file.Node, where: str) -> dict[str, Any]:
         if key.text == "systems":
             found["systems"] = [_system(one, f"each entry of {place}") for one in _entries(value, place, SYSTEMS_MAX)]
         elif key.text == "groups":
-            groups = [_line(one, f"each entry of {place}", 256) for one in _entries(value, place, 8)]
+            groups = [_line(one, f"each entry of {place}", 256) for one in _entries(value, place, GROUPS_MAX)]
             if any("," in one for one in groups):
                 raise models_file.Refused(value.line, f"each entry of {place} must be one group name, without a comma")
             settings[GROUPS_KEY] = ",".join(groups)
@@ -190,6 +191,9 @@ def assignments(env_file: str, name: str, values: Mapping[str, str], cli_keys: S
         raise ValueError(f"{name}{f' line {exc.line}' if exc.line else ''}: {exc}") from None
     union = dict.fromkeys(group for entry in held["connectors"] if entry["enabled"]
                           for group in entry["settings"][GROUPS_KEY].split(","))
+    if len(union) > GROUPS_MAX:
+        raise ValueError(f"{name}: the connectors name {len(union)} different groups, and all together may name at "
+                         f"most {GROUPS_MAX}")
     groups = ",".join(union)
     # A stage started by a stage inherits exactly the derived groups.
     both = [key for key in REPLACED if values.get(key)
@@ -256,7 +260,7 @@ def main(argv: list[str]) -> int:
         return 0
     if argv[:1] == ["--connectors"]:
         for entry in connectors(os.environ):
-            print(entry["id"], entry["settings"]["ZOS_READ_SECRET"], entry["settings"]["ZOS_BRIDGE_TOKEN_SECRET"])
+            print(f"rag-mcp-ftp-{entry['id']}", entry["settings"]["ZOS_READ_SECRET"], entry["settings"]["ZOS_BRIDGE_TOKEN_SECRET"])
         return 0
     try:
         import yaml  # noqa: F401

@@ -220,7 +220,8 @@ def test_every_operator_env_key_from_airgap_env_file_only_reaches_map_values_and
     make_bin_tree(tmp_path, ["common.sh"])
     write_stub(tmp_path / "bin" / "helm", "#!/bin/sh\necho v4.3.0+g0000000\n")
     # The models file, the site map and the limits file are files to read, not values to pass on (their own tests below).
-    keys = [key for key in operator_env_keys() if key not in ("LLM_MODELS_FILE", "SITE_MAP_FILE", "LIMITS_FILE")]
+    keys = [key for key in operator_env_keys() if key not in ("LLM_MODELS_FILE", "SITE_MAP_FILE", "LIMITS_FILE",
+                                                                     "ZOS_SYSTEMS_FILE")]
 
     map_log = tmp_path / "map_env.json"
     mc_log = tmp_path / "mc_env.json"

@@ -2039,6 +2039,7 @@ readers:
 | `tool_research_notes_enabled` | `false` | [tool-directed research](#tool-directed-research), ADR-0017 as amended 2026-12-24: the planner sees the relevant part of a long read, the newest excerpts first and its own notes, and the answer shares its room for reads fairly (the tool-research table's Notes row); operator key `TOOL_RESEARCH_NOTES_ENABLED`, a measured [site tunable](deploy.md#tool-research-notes) |
 | `investigation_reads` | 0, off (0..30) | [An investigation](#investigation), ADR-0017 as amended 2026-12-24: the most reads of one round, which a tool-research message starting with the word investigate asks for. Without a z/OS, Splunk or GitLab tool in `tool_research_tools` it does nothing |
 | `tool_research_site_map` | empty | [tool-directed research](#tool-directed-research), ADR-0017 as amended 2026-12-23 (S25 to S30): the site map as one line of JSON, which the chart fills from the file `SITE_MAP_FILE` names ([deploy](deploy.md#site-map)) while guidance is on. A value `site_map.load` refuses stops the start. Never logged |
+| `zos_systems` | empty | [several z/OS systems](#several-zos-systems), ADR-0012 as proposed 2026-12-24: the connectors, their systems, groups and hints as one line of JSON, which the chart fills from the file `ZOS_SYSTEMS_FILE` names ([deploy](deploy.md#systems-file)). It takes the place of `zowe_mcp_base_url` and `zowe_mcp_auth_token`; each connector's token is in `ZOWE_MCP_AUTH_TOKEN_<NAME>`. A value `zos_systems.load` refuses stops the start. Empty: one system, every byte as before. Never logged |
 | `tool_research_follow_enabled` | `false` | [A member with the members it uses](#members-together), ADR-0017 as amended 2026-12-24: one `dataset_read` of a question may ask for the member together with the members it uses. Without `dataset_read` in the turn's catalogue it does nothing. Operator key `TOOL_RESEARCH_FOLLOW_ENABLED`, a measured [site tunable](deploy.md#tool-research-follow) |
 | `tool_research_splunk_url` / `tool_research_splunk_secret` / `tool_research_max_splunk_calls` / `tool_research_max_splunk_templates` / `tool_research_splunk_timeout_s` / `tool_research_splunk_paced_check` | unset / unset / 2 (1..4) / 12 (1..200) / 60.0 (5..120) / false | The [Splunk search](#tool-directed-research) (ADR-0017 D4): the Splunk gateway's URL and the agent's own bearer secret for it (never Open WebUI's; at least 32 of A-Z a-z 0-9 _ -; never logged), required only while `splunk_search` is listed; no client is built otherwise. Operator key `TOOL_RESEARCH_SPLUNK_SECRET` (a Secret name), the chart renders the URL; the call ceiling and timeout are [site tunables](deploy.md#site-tunables). `tool_research_splunk_paced_check` (operator key `LONG_ANSWER_CHECK_PASSED`) is the operator's record of ADR-0017 D6's paced check; with `splunk_search` listed start-up also needs an operation deadline above 300 s, and the record lifts D6's interim bound on `tool_research_deadline_s` ([paced lift](#tool-research-paced-lift)) |
 | `tool_research_gitlab_url` / `tool_research_gitlab_secret` / `tool_research_max_gitlab_calls` / `tool_research_gitlab_timeout_s` | unset / unset / 2 (1..6) / 30.0 (5..120) | The [GitLab reads](#tool-directed-research) (ADR-0017 D4): the GitLab gateway's URL and the agent's own bearer secret for it (never Open WebUI's; at least 32 of A-Z a-z 0-9 _ -; never logged), required only while `read_file` or `read_job_log` is listed; no client is built otherwise. Operator key `TOOL_RESEARCH_GITLAB_SECRET` (a Secret name), the chart renders the URL; the call ceiling and timeout are [site tunables](deploy.md#site-tunables) |
@@ -4384,6 +4385,48 @@ a change at the identity provider applies at the next sign-in; an open session l
 value: a returning user whose claim is missing or empty signs in and keeps the stored groups. The
 condition, its proof with a test account and the way to cut access at once are in
 [deploy](deploy.md#user-group-names).
+
+<a id="several-zos-systems"></a>
+### Several z/OS systems
+
+**Status:** built, proposed ([ADR-0012](adr/0012-zos-dataset-read-pilot.md#amendment-proposed-2026-12-24-several-zos-systems),
+[ADR-0017](adr/0017-tool-directed-research.md#proposed-amendment-2026-12-24-the-system-of-a-zos-read)). Off while
+`zos_systems` is empty: then nothing of this section applies and every byte is as before.
+**Decision owner:** `src/rosetta/zos_systems.py` (`choose`, `TurnSystems`). **Procedure:** [deploy](deploy.md#systems-file).
+**Evidence:** [the systems suite](../tests/test_zos_systems.py).
+
+One connector (a z/OS bridge) for each z/OS service user, each for one or more systems that share a catalog.
+
+**Which systems a turn may read** is decided by code, once, from the user's own messages, the user's proven
+[groups](#tool-groups) and the site map, in this order:
+1. the systems the question names, by any of their names;
+2. the one system whose site list holds a library that the question names;
+3. those of the user's last message that names any (so a follow-up question goes on with its system);
+4. the default: the site map's, or `default_system` of the systems file without a map;
+5. the only one open to the user.
+
+When a system so named is not open to the user or has no connector, there is none, and **no other is read in its place**. An
+answer, an excerpt or a read text never decides. A word that looks like a mistyped system also gives none. With none, no z/OS call is made and the answer opens with one question that
+lists the user's own systems only; a reply that is a system's name alone goes on with the question before it.
+
+- **The planner** picks among the turn's systems with the argument `system` (or the form `SYSTEM:NAME` that every read shows).
+  Code refuses any other value; with one system it may be left out. A z/OS read asked for while no system is known is refused
+  (`system_not_known`), and the z/OS tools are not offered again in that turn. The site map's text is cut to the user's systems.
+- **One string carries the system.** From the check of a request on, the target is `SYSTEM:NAME`: in the prompt, the ledger, the notice, the citation
+  line, `observations`, earlier reads, an investigation's log and a chat summary. The audit line has `system` too. No z/OS name holds a colon.
+- **Not found** ends with "This holds for system SYSTEM only.", and the answer model is told that it says nothing of another system.
+- **Members, libraries, lists, lines and jobs** stay on the system of the request: a member is followed there with that system's symbols and search
+  order, and reads of another system do not count for it.
+- **An ordinary answer** makes its one read only when exactly one system is meant; with several or none it asks.
+- **What the answer says of the choice.** Unless the question named the system, it says which one was read and why. A site's hint on a name that was read follows.
+- **Bounds.** Calls per turn count over all systems. Reads in flight, faults, and in an investigation the end after a refused logon, count per connector.
+  Each connector has an HTTP client, token and timeout of its own, so one that hangs delays no other. A turn that itself asked for the
+  hanging system waits for that read's timeout (`zowe_mcp_timeout_s`), as with one system.
+- **Start.** All connectors are asked for their tools at the same time, 5 s at most. One that does not answer is logged (`zos_connector_unreachable`, with its name) and used as soon as it answers.
+  A tool counts as registered when every connector that answered has it.
+- **The connector checks again:** it refuses a call for a system that it does not speak for, before any logon. That holds when the agent's list is wrong.
+- **Access.** Which data sets may be read is the security product's to say. A hint is the site's text, shown to the planner in a data frame, and refuses nothing.
+- **Metric:** `rag.zos.calls` ([labels](metric-contract.md)).
 
 <a id="caller-model-keys"></a>
 ## The caller's model key

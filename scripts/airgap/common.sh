@@ -1517,7 +1517,10 @@ EOF
 import sys
 seen = {}
 for line in sys.stdin:
-    name, user, password, token = line.split()
+    fields = line.split()
+    if len(fields) != 4:
+        sys.exit(1)
+    name, user, password, token = fields
     for what, value in (("z/OS user with the same password", (user, password)), ("bridge-token", token)):
         first = seen.setdefault((what, value), name)
         if first != name:

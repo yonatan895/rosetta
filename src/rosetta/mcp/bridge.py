@@ -459,6 +459,8 @@ class FTPConfig:
     # The kinds of name with no list here on purpose: what the z/OS user may read is then the
     # security product's to say. An empty list alone still denies, so a lost value never widens.
     security_product_decides: tuple[str, ...] = ()
+    # The z/OS systems this bridge speaks for (MCP_SYSTEMS), at a site with several; empty: one unnamed.
+    systems: tuple[str, ...] = ()
     # Stream ceilings of jes_spool_read and dataset_lines: past either, the read stops where it is.
     spool_stream_max_bytes: int = 16 * 1024 * 1024
     spool_stream_max_s: float = SPOOL_STREAM_DEFAULT_S

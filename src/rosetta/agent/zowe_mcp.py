@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import itertools
 import logging
+import os
 import threading
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 import httpx2
@@ -16,7 +19,8 @@ from opentelemetry import propagate
 
 from rosetta.agent.turn_record import note_parts
 from rosetta.config import new_http_client
-from rosetta.logs import error_type
+from rosetta.logs import error_type, json_log
+from rosetta.zos_systems import ZosSystems
 
 if TYPE_CHECKING:
     from rosetta.config import Settings
@@ -31,6 +35,8 @@ log = logging.getLogger("agent")
 ALLOWLIST = ("dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines")
 
 _MCP_PATH = "/mcp"
+# How long the start waits for the tool lists of several connectors, asked at the same time.
+START_TIMEOUT_S = 5.0
 
 _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "not_found": ("not_found", "requested z/OS target was not found"),
@@ -123,10 +129,10 @@ class HttpZoweMCP:
             raise ZoweMCPError("upstream_error", "live state request failed")
         return data["result"]
 
-    def list_tools(self) -> list[str]:
+    def list_tools(self, timeout_s: float | None = None) -> list[str]:
         """Server-registered tool names (startup allowlist assertion input)."""
         result = self._post(
-            {"jsonrpc": "2.0", "id": next(self._ids), "method": "tools/list", "params": {}}
+            {"jsonrpc": "2.0", "id": next(self._ids), "method": "tools/list", "params": {}}, timeout_s
         )
         tools = result.get("tools")
         if not isinstance(tools, list):
@@ -136,16 +142,18 @@ class HttpZoweMCP:
 
     def call_tool(
         self, name: str, arguments: dict[str, str], timeout_s: float | None = None,
-        *, caller: str | None = None,
+        *, caller: str | None = None, system: str | None = None,
     ) -> dict:
         """One allowlisted tool call; isError and transport failures raise ZoweMCPError.
         `timeout_s` can only shorten the configured timeout. `caller` is the audit tag the
-        bridge counts refused names by, sent only while it has no list of names of its own."""
+        bridge counts refused names by, sent only while it has no list of names of its own;
+        `system` the one the call is for, which the bridge refuses when it does not speak for it."""
         if name not in ALLOWLIST:
             raise ZoweMCPError("invalid_request", "tool is not allowlisted")
         params: dict[str, object] = {"name": name, "arguments": arguments}
-        if caller is not None:
-            params["_meta"] = {"rosetta/audit-tag": caller}
+        meta = {key: value for key, value in (("rosetta/audit-tag", caller), ("rosetta/system", system)) if value}
+        if meta:
+            params["_meta"] = meta
         result = self._post(
             {"jsonrpc": "2.0", "id": next(self._ids), "method": "tools/call", "params": params},
             timeout_s,
@@ -163,10 +171,80 @@ class HttpZoweMCP:
             self._client.close()
 
 
-def build_zowe_mcp(settings: Settings, client: httpx2.Client | None = None) -> HttpZoweMCP | None:
-    """Single dispatch point for zowe flags: off -> None; on without a base URL raises."""
+class SystemsZoweMCP:
+    """The clients of several connectors as one: the system a call is for says which connector gets it.
+    Each connector has its own HTTP client, token and timeout, so one that hangs or refuses holds up no
+    call to another."""
+
+    def __init__(self, systems: ZosSystems, clients: Mapping[str, HttpZoweMCP],
+                 count: Callable[[str, str], None] = lambda connector, outcome: None) -> None:
+        self._systems, self._clients, self._count = systems, clients, count
+        self._listed: list[str] | None = None
+
+    def list_tools(self) -> list[str]:
+        """The tools that every connector which answers registers, asked once for the life of the
+        process and of all at the same time. One that gives no answer is logged by its id and left out:
+        it is read again as soon as it answers a call. None that answers raises the last fault."""
+        if self._listed is not None:
+            return self._listed
+        fault: ZoweMCPError | None = None
+        found: list[list[str]] = []
+        with ThreadPoolExecutor(len(self._clients)) as pool:
+            asked = {name: pool.submit(client.list_tools, START_TIMEOUT_S) for name, client in self._clients.items()}
+        for name, answer in asked.items():
+            try:
+                found.append(answer.result())
+            except ZoweMCPError as exc:
+                fault = exc
+                log.warning(json_log("lifespan", "zos_connector_unreachable", connector=name, error=exc.code))
+        if not found:
+            raise fault or ZoweMCPError("upstream_error", "live state request failed")
+        self._listed = [tool for tool in found[0] if all(tool in tools for tools in found)]
+        return self._listed
+
+    def call_tool(
+        self, name: str, arguments: dict[str, str], timeout_s: float | None = None,
+        *, caller: str | None = None, system: str | None = None,
+    ) -> dict:
+        connector = self._systems.connector_of(system or "")
+        if connector is None:
+            raise ZoweMCPError("invalid_request", "no z/OS connector speaks for this system")
+        outcome = "upstream_error"
+        try:
+            result = self._clients[connector.id].call_tool(name, arguments, timeout_s, caller=caller, system=system)
+            outcome = "complete"
+            return result
+        except ZoweMCPError as exc:
+            outcome = exc.code
+            raise
+        finally:
+            self._count(connector.id, outcome)
+
+    def close(self) -> None:
+        for client in self._clients.values():
+            client.close()
+
+
+def build_zowe_mcp(
+    settings: Settings, client: httpx2.Client | None = None,
+) -> HttpZoweMCP | SystemsZoweMCP | None:
+    """Single dispatch point for zowe flags: off -> None; on without a base URL raises. With several
+    systems (ZOS_SYSTEMS) each connector gets a client and a token of its own."""
     if not settings.zowe_mcp_enabled:
         return None
+    systems = settings.several_systems()
+    if systems is not None:
+        # Here: metrics imports the answer path, which imports this module.
+        from rosetta.agent.metrics import record_zos_call
+
+        clients = {}
+        for one in systems.connectors:
+            token = os.environ.get(one.token_variable, "").strip()
+            if not token:
+                raise RuntimeError(f"ZOS_SYSTEMS names the connector {one.id}, and {one.token_variable} is unset")
+            clients[one.id] = HttpZoweMCP(settings.model_copy(update={
+                "zowe_mcp_base_url": one.url, "zowe_mcp_auth_token": token}), client)
+        return SystemsZoweMCP(systems, clients, record_zos_call)
     if not settings.zowe_mcp_base_url:
         raise RuntimeError(
             "ZOWE_MCP_ENABLED is true but ZOWE_MCP_BASE_URL is unset. "
@@ -175,7 +253,7 @@ def build_zowe_mcp(settings: Settings, client: httpx2.Client | None = None) -> H
     return HttpZoweMCP(settings, client)
 
 
-def probe_zowe_mcp(zowe_mcp: HttpZoweMCP) -> str | None:
+def probe_zowe_mcp(zowe_mcp: HttpZoweMCP | SystemsZoweMCP) -> str | None:
     """Startup tools/list check: None when tools exist and all are allowlisted, else a warning.
     Warn-only: live state is opt-in, so a bad bridge must not stop the agent listening."""
     try:

@@ -276,6 +276,9 @@ from rosetta.tracing import (
 )
 from rosetta.zos_lines import TOOL as LINES_TOOL
 from rosetta.zos_lines import data_set_of
+from rosetta.zos_names import on_system
+from rosetta.zos_systems import TurnSystems, read_question
+from rosetta.zos_systems import choose as choose_systems
 
 log = logging.getLogger("agent")
 
@@ -465,6 +468,8 @@ class _RequestSpan:
         self.sources_refused: tuple[str, ...] = ()
         self.research_searches: int | None = None
         self.earlier_readings: Readings | None = None
+        # The z/OS systems the turn may read, at a site with several (_turn_systems).
+        self.zos_systems: TurnSystems | None = None
         self.stage_counts: dict[str, object] = {}
 
     def remaining(self) -> float | None:
@@ -1334,6 +1339,22 @@ def _has_live_tool(names: Sequence[str]) -> bool:
     return any(SOURCE_TOOLS[name] in LIVE_SOURCES for name in names)
 
 
+def _turn_systems(
+    owner: _RequestSpan, core_input: AnswerCoreInput, facts: TurnFacts, question: str,
+) -> tuple[TurnSystems | None, str]:
+    """The z/OS systems this turn may read, None at a site with one, and the user's text that names what to
+    read (rosetta/zos_systems.py). They are chosen once a turn from the user's own messages, the user's proven
+    groups and the site map."""
+    config = settings.several_systems()
+    if config is None:
+        return None, question
+    said = tuple(m.content for m in core_input.messages or [] if m.role == "user") or (question,)
+    site = settings.site_map()
+    if owner.zos_systems is None:
+        owner.zos_systems = choose_systems(config, site, facts.groups, said)
+    return owner.zos_systems, read_question(config, site, said)
+
+
 async def _attach_zos_observation(
     owner: _RequestSpan, core_input: AnswerCoreInput, facts: TurnFacts, question: str, *,
     step: int | None = None, timeout_s: float | None = None,
@@ -1347,7 +1368,10 @@ async def _attach_zos_observation(
     `timeout_s` (tool-research turns only) ends the wait for the read, which is then recorded
     as `unavailable`; at zero or less no read is made. `on_step` (a stream) is told when a
     read of a named dataset starts and when it ends, and nothing when no read is made. The turn's
-    gate decided whether the caller may ask (`_ToolEntry.tag`); the user's groups are asked here."""
+    gate decided whether the caller may ask (`_ToolEntry.tag`); the user's groups are asked here. At a site
+    with several z/OS systems the read goes to the one system the turn is about; with several or none it is
+    not made: an ordinary answer then opens with the question which system is meant, and a tool-research
+    turn leaves the choice among several to its planner."""
     settings, tag = _settings_of(facts.model), facts.tools.tag
     if tag is None or not _permitted(owner, facts.groups, "zos", tag):
         return
@@ -1359,7 +1383,16 @@ async def _attach_zos_observation(
     if (core_input.hits or unseeded) and (timeout_s is None or timeout_s > 0):
         # The target runs the trap screen over the whole message (seconds at the body limit with
         # the Hebrew shapes on): once per read, in a worker thread like the read itself.
+        systems, question = await asyncio.to_thread(_turn_systems, owner, core_input, facts, question)
         target = await asyncio.to_thread(docs_question_target, question, settings=settings)
+        if systems is not None and not systems.only:
+            if target is not None:
+                systems.wanted = True
+                if step is None:
+                    core_input.answer_notice = "\n\n".join(filter(None, (core_input.answer_notice, systems.question())))
+            return
+        system = systems.only if systems is not None else ""
+        target = target and on_system(system, target)
         say = on_step if target is not None else None
         if say is not None:
             say("read", "started")
@@ -1370,6 +1403,7 @@ async def _attach_zos_observation(
             # An ordinary turn makes the call exactly as before tool research existed.
             observe = observe_docs_question if step is None and timeout_s is None else partial(
                 observe_docs_question, step=step, timeout_s=timeout_s)
+            observe = partial(observe, system=system) if system else observe
             reading = asyncio.to_thread(
                 observe, settings, zowe_mcp, owner.request.state.request_id, question, tag,
             )
@@ -1389,6 +1423,8 @@ async def _attach_zos_observation(
         if observation is not None:
             owner.live_read = True
             core_input.zos = observation
+            if systems is not None:
+                core_input.system_note = systems.closing([observation.target])
 
 
 async def _attach_tool_research(
@@ -1411,6 +1447,8 @@ async def _attach_tool_research(
     tag, catalogue = facts.tools.tag, facts.tools.catalogue
     if tag is None:  # unreachable past require_tool_research; a call is never untagged
         return
+    systems, _ = await asyncio.to_thread(_turn_systems, owner, core_input, facts, core_input.query) \
+        if any(SOURCE_TOOLS[name] == "zos" for name in catalogue) else (None, "")
     if facts.level is not None and facts.level.plan_steps is not None:
         deps = replace(deps, settings=deps.settings.model_copy(update={
             "tool_research_max_steps": min(facts.level.plan_steps, deps.settings.tool_research_max_steps)}))
@@ -1485,6 +1523,7 @@ async def _attach_tool_research(
             step0=core_input.zos, catalogue=catalogue, read=read, search=search, deps=deps,
             parent_span=owner.span, deadline_left=owner.remaining, on_step=on_step,
             splunk_offers=splunk_offers, gitlab_schemas=gitlab_schemas, in_flight=tool_reads_in_flight, said=said,
+            systems=systems,
         )
     else:
         ledger = await run_tool_research(
@@ -1509,12 +1548,15 @@ async def _attach_tool_research(
                 settings, catalogue,
                 splunk_offers=splunk_offers if "splunk_search" in catalogue else (),
                 gitlab_schemas=gitlab_schemas,
+                systems=("",) if systems is None else systems.systems,
             ), utc_now()),
             said=said,
+            systems=systems,
         )
     # At an answer level nobody asked for the stage: one that read nothing leaves an ordinary turn,
     # which keeps the excerpts its searches found and says nothing of them. A round was asked for.
-    if facts.level is None or ledger.observations or ledger.site is not None or ledger.investigation is not None:
+    if (facts.level is None or ledger.observations or ledger.site is not None or ledger.opening
+            or ledger.investigation is not None):
         core_input.tool_ledger = ledger
     core_input.zos = None
     if ledger.searches:

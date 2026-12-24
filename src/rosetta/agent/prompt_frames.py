@@ -71,7 +71,9 @@ EXCERPT_CLOSE: Final = "</retrieved-excerpt>"
 
 # The planning prompts' data frames: `<<<NAME>>>` ... `<<<END_NAME>>>`.
 EXCERPTS_DATA: Final = "EXCERPTS_DATA"
-DATA_FRAMES: Final = (EXCERPTS_DATA,)
+# What a site with several z/OS systems says of some names there (rosetta/zos_systems.py).
+SITE_HINTS_DATA: Final = "SITE_HINTS_DATA"
+DATA_FRAMES: Final = (EXCERPTS_DATA, SITE_HINTS_DATA)
 
 # The observation frames, one per site source: the name its delimiters spell, and the marker that
 # opens each line its source writes about a read in an answer (the read notice, the ledger line).

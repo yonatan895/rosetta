@@ -4153,3 +4153,19 @@ Nothing is removed from the extension surface.
 - The rule: [agent](agent.md#script-wanted).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 Several z/OS systems, off by default
+
+- **New: `ZOS_SYSTEMS_FILE`.** A site that reads more than one z/OS system names them in one file, with one entry for each z/OS service
+  user. Each entry gets a connector of its own: its own password, token, network rule, groups and stop after a refused logon. One that
+  is down or refused does not stop the others. Start with `docs/systems.example.yaml` and the [procedure](deploy.md#systems-file).
+- **You do nothing if you read one system.** Without the key the rendered objects, the prompts and the answers are the same as before.
+- **What users see with the file.** Every z/OS name carries its system, as in `SYSA:OPS.PROCLIB(PAY)`. If the question names no system, the answer says which one was
+  read and why, or asks which one is meant. Users see only the systems open to their groups.
+- **What may be read is decided by the security product alone.** The file takes no lists of names. A hint tells the model what to prefer and
+  never refuses a read.
+- **Deploy checks for a stopped logon first**, only with the file: a new pod would send a password again that z/OS has refused. A moved pod may still try
+  it once more ([logon stop](deploy.md#zos-logon-stop)).
+- To turn it off: remove `ZOS_SYSTEMS_FILE`, set the single-system keys again, move the file away, and deploy.
+
+Nothing is removed from the extension surface.
