@@ -70,7 +70,7 @@ ENDS: Final[Mapping[End, str]] = MappingProxyType({
     "unusable": "Stopped after {n} of {max} reads: the model's replies could not be used.",
     "steps": "Stopped after {n} of {max} reads: the model calls of one round are used.",
     "window": "Stopped after {n} of {max} reads: the texts no longer fit the model's window.",
-    "source_off": "Stopped after {n} of {max} reads: {source} is switched off or may not be used now.",
+    "source_off": "Stopped after {n} of {max} reads: {source} takes no new read now: it is switched off, its calls are used, or too many names were refused before.",
 })
 SOURCE_NAMES: Final[Mapping[str, str]] = MappingProxyType({"zos": "z/OS", "splunk": "Splunk", "gitlab": "GitLab"})
 NOTHING_NEW_TWICE: Final = "Two rounds brought nothing new. More reads of this kind will probably not help."

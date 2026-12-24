@@ -344,7 +344,8 @@ def read_history(messages: Sequence[ChatMessage], *, at: int) -> History:
         return History(shown, tuple(live))
     # An older answer's block may hold what the model copied, or what a person typed into it.
     written, carried = split_text(used.text)
-    of_chat = (line for m in messages if m.role == "assistant" for line in read_findings.opening(m.content)[0])
+    of_chat = (line for m in client_history([m for m in messages if m.role == "assistant"])
+               for line in read_findings.opening(m.content)[0])
     names = read_findings.names([*carried.reads, *of_chat])
     summary = _screened(written, names)
     if names or carried.reads:
@@ -387,6 +388,14 @@ def _without_failure(message: ChatMessage) -> ChatMessage:
         return message
     return message.model_copy(update={
         "content": message.content.replace(f"\n\n{FAILED_LINE}", "").replace(FAILED_LINE, "")})
+
+
+def _in_history(message: ChatMessage) -> ChatMessage:
+    """A covered message as every prompt of the chat held it: without the agent's fixed lines, and an
+    investigation as its reads and its report, not the log that stands before them. One that no prompt
+    held, such as a round that was stopped, keeps its place without text."""
+    message = _without_failure(message)
+    return next(iter(client_history([message])), message.model_copy(update={"content": ""}))
 
 
 def prompt_entry(summary: str, budget: int) -> tuple[str, bool]:
@@ -723,7 +732,7 @@ def _newest(items: Iterable[str], most: int, most_chars: int | None = None) -> t
 
 
 def carry(previous: Carried, covered: Sequence[ChatMessage], shown: Sequence[str]) -> Carried:
-    """The previous lines with those of the newly covered messages, each list bounded."""
+    """The previous lines with those of the newly covered messages (`_in_history`), each list bounded."""
     answers = [m for m in covered if m.role == "assistant"]
     cited, _ = state_of_play._carried_citations(answers)
     lines = [read_findings.opening(m.content)[0] if m.role == "assistant" else [] for m in covered]
@@ -893,9 +902,8 @@ async def write_summary(
     room = settings.llm_max_model_len - cap - settings.llm_token_safety_margin
     room -= int(room * UNCOUNTED_MARGIN)
     previous, carried = split_text(due.summary) if due.summary is not None else (None, Carried())
-    found = await asyncio.to_thread(
-        lambda: [_shown(m) for sent in map(_without_failure, due.covered)
-                 for m in (client_history([sent]) or [sent])])
+    sent = await asyncio.to_thread(lambda: [_in_history(m) for m in due.covered])
+    found = await asyncio.to_thread(lambda: [_shown(m) for m in sent])
     shown = [text for text, _ in found]
     names = read_findings.names(carried.reads).union(read.named() for _, reads in found for read in reads)
     live = bool(names or carried.reads)
@@ -952,7 +960,7 @@ async def write_summary(
     if not at or previous is None:
         return Outcome(f"\n\n{FAILED_LINE}", parts, 0, error)
     covered = due.covered[:at]
-    carried = await asyncio.to_thread(carry, carried, [_without_failure(m) for m in covered], shown[:at])
+    carried = await asyncio.to_thread(carry, carried, sent[:at], shown[:at])
     check = due.check
     for message in covered:
         check = chain(check, message)

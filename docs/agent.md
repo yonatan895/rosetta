@@ -3434,7 +3434,7 @@ step's span gets `rag.tool_step_members` and `rag.tool_step_follow_stop`.
 <a id="investigation"></a>
 ### An investigation
 
-ADR-0017 S46 to S50, proposed 2026-12-24. While `investigation_reads` is above 0, a tool-research turn with a live
+ADR-0017 S47 to S51, proposed 2026-12-24. While `investigation_reads` is above 0, a tool-research turn with a live
 source and no image is a round when its message starts with the word `investigate` and a question, or with `more` or
 `continue` right under an answer that opens with a log. Of the [answer levels](#answer-levels) only high makes rounds, whatever the
 question's words are; at low and medium the word is one of the question's. Any other turn is as before. `agent/investigate.py` runs the
@@ -3465,7 +3465,8 @@ text of which only the end was read and after a redaction it is not known, becau
 **The verdict** is code's (`Investigation.finding`): it counts only lines copied in this round. A text the prompt held in part
 could not have ruled a cause out. A manuals search has a number in the log and is neither a read nor evidence; a statement may cite its excerpt.
 
-**What is sent.** Content deltas: the log in a `<details>` block as it happens, then the ledger inside it, then the report.
+**What is sent.** Content deltas: the log in a `<details>` block as it happens, then the ledger inside it, then the report. Its fixed lines on the
+turn's searches (words only, identifiers without an entry, documents read whole) stand between the log and the report, for the excerpts of the verdict's prompt.
 The final frame has `observations`, `tool_research` with `investigation_round` and `investigation`
 (`supported` | `likely` | `not_found`, or `no_notes` | `no_verdict` | `failed`), `verification_state` `unverified_draft`, and
 as citations only the excerpts that a statement names. `usage` is the verdict call's.
@@ -3475,7 +3476,7 @@ is, from the same ledger. With no manual excerpt it is answered from its reads a
 `tool_research_without_excerpts_enabled` and `answer_observation_evidence_enabled` say; one that brought no text states its reads above the no-evidence text. An error leaves its type in the log line `investigation failed`.
 
 **In history** the log's lines are dropped from every prompt (`investigation_log.in_history`); the reads and the report stay. A
-stopped round alone is left out. The next round reads the log as untrusted text: it restores the question, causes, reads and pointers, never evidence.
+stopped round alone is left out. A [chat summary](#chat-auto-compact) reads a covered round the same way, so its reads stay in the list under the summary. The next round reads the log as untrusted text: it restores the question, causes, reads and pointers, never evidence.
 
 <a id="state-of-play"></a>
 ## State of play

@@ -4729,6 +4729,35 @@ def test_an_investigation_shows_its_log_and_answers_with_its_report(searching, m
     assert "Investigation log" not in earlier and "At most 500 users." in earlier and _TOOL_HEADER in earlier
 
 
+def test_a_report_says_that_its_search_used_words_only_and_the_next_round_still_finds_the_log(searching, monkeypatch):
+    """The line stands under the log, with the report, and reaches no later prompt; the final frame
+    counts the live reading an earlier answer holds, as for every answer."""
+    found = app_mod.retrieve_search
+
+    def limited(*args, **kwargs):
+        hits, kind, timings = found(*args, **kwargs)
+        return hits, kind, {**timings, "word_search_only": 1}
+
+    monkeypatch.setattr(app_mod, "retrieve_search", limited)
+    monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
+    searching.plan(*_ROUND)
+    history = [{"role": "user", "content": "q"},
+               {"role": "assistant", "content": f"{_TOOL_HEADER}\n{_read_line(1, 'OLD.DATA.SET')}\n\nIt is old."}]
+    text, final = _ask(searching, f"investigate {_ZOS_QUESTION}", True, history=history, tool_research=True)
+    log, _, report = text.partition("\n</details>\n\n")
+    assert log.startswith("<details>") and report.startswith(f"{WORD_SEARCH_ONLY_LINE}\n\n{VERDICT_LINES['likely'][:10]}")
+    assert final["word_search_only"] is True and final["earlier_readings"]["count"] == 1
+    history += [{"role": "user", "content": f"investigate {_ZOS_QUESTION}"}, {"role": "assistant", "content": text}]
+    searching.plan('{"done": true}')
+    _, final = _ask(searching, "What is IEA500I?", True, history=history, tool_research=True)
+    earlier = _final_prompt(searching, True)[-2].content
+    assert earlier.startswith(_TOOL_HEADER) and WORD_SEARCH_ONLY_LINE not in earlier
+    assert final["earlier_readings"]["count"] == 3
+    searching.plan(*_ROUND)
+    _, final = _ask(searching, "more", True, history=history, tool_research=True)
+    assert final["tool_research"]["investigation_round"] == 2
+
+
 def test_an_investigation_without_a_verdict_leaves_the_ordinary_answer(searching, monkeypatch):
     monkeypatch.setattr(app_mod.settings, "investigation_reads", 5)
     searching.plan(*_ROUND[:2], "I cannot say")
