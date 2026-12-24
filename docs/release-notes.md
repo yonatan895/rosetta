@@ -4094,3 +4094,20 @@ Nothing is removed from the extension surface.
 - The rule: [retrieval](retrieval.md#printed-forms).
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 A request for a script starts from your own rules and examples (off by default)
+
+- **New key:** `ANSWER_SCRIPT_PLACES_ENABLED` (`false`, measured). With it on, a message that asks for JCL, REXX, HLASM or C is no
+  longer searched like a question: a step name or an abend code in it does not narrow the search.
+- The first excerpts are then up to two sections of your guidance (`house/guidance/<date>/`), one of your approved scripts
+  (`site/scripts-jcl/<date>/` and the same for `rexx`, `hlasm` and `c`) and one whole example from a manual. They replace the last
+  excerpts. Without these folders only the manual example is placed.
+- The four `scripts-` folders are new names with a meaning. If you keep other documents in folders of these names, move them before
+  you turn the key on.
+- To try it: set the key, validate and deploy, and ask for a few scripts that your team wrote before. Begin with "Write a ..."
+  ([steps](deploy.md#script-places)). The index is not rebuilt; approved scripts need an ordinary ingest.
+- With the key off nothing changes in prompts and answers. The `settings_digest` of the log lines has a new value, because it
+  counts every setting that shapes an answer.
+- To go back, remove the key and deploy.
+
+Nothing is removed from the extension surface.

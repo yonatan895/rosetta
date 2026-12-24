@@ -217,7 +217,8 @@ class AgentSearch:
         return RetrievalResult(hits, str(data.get("query_kind") or "unknown"), {})
 
     async def __call__(self, query: str, *, product: str | None, version: str | None,
-                       settings: Any, limit: int | None = None) -> Any:
+                       settings: Any, limit: int | None = None, names_in_text: bool = False) -> Any:
+        # /v1/search has no such search: a name filters here also in a request for a script.
         return await asyncio.to_thread(
             self._search, query, product, version,
             settings.answer_hit_limit if limit is None else limit)

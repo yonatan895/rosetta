@@ -430,6 +430,33 @@ def test_an_identifier_that_is_not_filed_reaches_the_answer_its_log_line_and_its
     assert '"not_filed":1' in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("path,payload,final", [_EXPAND_ROUTES[0], _EXPAND_ROUTES[2]])
+def test_a_request_for_a_script_is_planned_as_one_on_both_handlers(
+    monkeypatch, servable_representation_gate, path, payload, final
+):
+    from types import SimpleNamespace
+
+    class Index:
+        async def query_batch_points(self, _collection, *, requests):
+            return [SimpleNamespace(points=[]) for _ in requests]
+
+    asked, request = [], "Write a JCL job that copies TEST.INPUT"
+    sent = {**payload} | ({"query": request} if "query" in payload else {
+        "messages": [{"role": "user", "content": request}]})
+
+    def search(_client, _embedder, _collection, query, **kwargs):
+        asked.append((query, kwargs.get("names_in_text")))
+        return [_hit()], "nl", {}
+
+    with agent_client(monkeypatch, llm=FakeLLM(), search=search,
+                      env={"ANSWER_SCRIPT_PLACES_ENABLED": "true", "ANSWER_EXPAND_ENABLED": "false"}) as c:
+        monkeypatch.setattr(app_mod, "qdrant", Index())
+        body = final(c.post(path, json=sent))
+    assert asked == [(f"{request} JCL example", True)]
+    assert {k: v for k, v in body.items() if k.startswith("script_") and isinstance(v, int) and v is not True} == {
+        "script_guidance": 0, "script_shelf": 0, "script_example": 0}
+
+
 def test_answer_surfaces_inferred_citation_provenance(client, monkeypatch):
     monkeypatch.setattr(app_mod, "llm", ChatStub("Reissue the command after initialization completes [1]."))
     resp = client.post("/v1/answer", json={"query": "IEA500I"})

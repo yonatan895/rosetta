@@ -1267,6 +1267,19 @@ that is still without its entry. The stored bytes and the rules version have no 
 - **Limits.** A chunk that prints another form at the start of a line without being the entry also counts. The exact lookups
   of a long message (§3c) ask for the stored form only. Pool capture records the ordinary pool, so replay never shows this rule.
 
+<a id="script-requests"></a>
+## 7i. A request for a script (default off)
+
+(proposed 2026-12-24) With `ANSWER_SCRIPT_PLACES_ENABLED` the [answer path](agent.md#script-places) passes `names_in_text` to `async_search`
+for a request for a script. "Copy it as in STEP01, the last run ended with S0C4" names what the script works with, not a page
+to look up. So the identifiers set no filter, the weights are those of a sentence (§4), no chunk is preferred because it carries one, and
+`query_kind` is `nl`. The words stay in both legs, a caller's product and version still filter, and a message number's own
+entry is still looked up (§7h). `/v1/search` never passes it.
+
+The places are a second read (`agent/script_places.read_places`): one batch with a dense and a BM25 request for the guidance and for the
+manual example, each pair fused as in §4, and one dense request with a score threshold for the approved script. The labels are
+the stored `product` ([ingest](ingest.md#1-discovery-and-vendor-inference-walkpy)); nothing is written, and the rules version has no part in it.
+
 <a id="tuning-keys"></a>
 ## 9. Site tuning keys (defaults unchanged)
 

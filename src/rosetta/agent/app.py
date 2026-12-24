@@ -84,7 +84,6 @@ from rosetta.agent.answer_core import (
     AnswerCoreInput,
     AnswerCoreOutput,
     LLMChatError,
-    SearchPlan,
     client_history,
     execute_answer_core,
     execute_answer_core_stream,
@@ -176,6 +175,7 @@ from rosetta.agent.read_list import ReadList
 from rosetta.agent.reading_age import Readings, chat_readings
 from rosetta.agent.request_text import BoundedRequestText
 from rosetta.agent.resources import AgentResources
+from rosetta.agent.script_places import SCRIPT_COUNTS
 from rosetta.agent.served_models import (
     ModelDiscovery,
     ServedModel,
@@ -1612,7 +1612,7 @@ def _keep_stage_counts(owner: _RequestSpan, found: RetrievalResult) -> None:
         "read_whole_documents": None if found.read_whole is None else len(found.read_whole.units),
         **{key: found.timings.get(key)
            for key in ("rerank_passes", "rerank_scored", "rerank_identifier_passes", "identifier_filled",
-                       "select_identifier_calls", *NOT_FILED_COUNTS)},
+                       "select_identifier_calls", *NOT_FILED_COUNTS, *SCRIPT_COUNTS)},
     }
 
 
@@ -3692,10 +3692,9 @@ async def _answer_response(
         # not created as current: the SSE generator outlives this block).
         with use_span(root_span, end_on_exit=False):
             # One literal search of the derived query, then the answer-path stage owner.
+            search_input = AnswerCoreInput(query=req.query, product=req.product, version=req.version)
             found = await retrieve_for_answer(
-                SearchPlan("literal", derive_retrieval_query(req.query, bound)),
-                AnswerCoreInput(query=req.query, product=req.product, version=req.version),
-                deps, root_span, deadline_left=owner.remaining,
+                await plan_search(search_input, deps), search_input, deps, root_span, deadline_left=owner.remaining,
             )
             hits, kind, timings = found.hits, found.kind, found.timings
     except Exception as exc:

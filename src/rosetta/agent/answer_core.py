@@ -32,6 +32,7 @@ from rosetta.agent import (
     identifier_lookups,
     not_filed,
     script_findings,
+    script_places,
     turn_record,
 )
 from rosetta.agent.answer import (
@@ -70,6 +71,7 @@ from rosetta.agent.core_ports import (
     PromptBuilder,
     RetrievalResult,
     Retriever,
+    ScriptPlaces,
     StoredChunkReader,
 )
 from rosetta.agent.excerpt_numbers import ExcerptNumbers, PlainNumbers, as_written
@@ -194,6 +196,8 @@ class AnswerCoreDeps:
     lookup: IdentifierLookup | None = None
     # Whether the index holds an identifier (ANSWER_NOT_FILED_ENABLED); None: nothing is claimed.
     filed: FiledReader | None = None
+    # The first places of a request for a script (ANSWER_SCRIPT_PLACES_ENABLED); None: none are kept.
+    script_places: ScriptPlaces | None = None
 
 
 def _query_complexity(deps: AnswerCoreDeps, search_text: str) -> str:
@@ -252,11 +256,14 @@ type FollowUpMode = Literal["literal", "anchored"]
 @dataclass(frozen=True)
 class SearchPlan:
     """What one turn searches: `query` always, `anchor` (an earlier user message) in
-    `anchored` mode; `mode` is the text-free span label."""
+    `anchored` mode; `mode` is the text-free span label. `script`: the message asks for a script
+    (ANSWER_SCRIPT_PLACES_ENABLED), so both are searched as text, with an example in the `language`."""
 
     mode: FollowUpMode
     query: str
     anchor: str | None = None
+    script: bool = False
+    language: script_places.ScriptLanguage | None = None
 
     @property
     def search_text(self) -> str:
@@ -333,6 +340,10 @@ async def plan_search(
     mode: FollowUpMode = "anchored" if anchor is not None else "literal"
     if parent_span is not None and input_data.is_chat and len(input_data.messages or []) > 1:
         parent_span.set_attribute("rag.followup_mode", mode)
+    message = _coding_text(input_data)
+    if (deps.settings.answer_script_places_enabled and coding_mode_applies(message, deps.settings)
+            and not spl_mode_applies(message, deps.settings)):
+        return SearchPlan(mode, query, anchor, script=True, language=script_places.named_language(message))
     return SearchPlan(mode, query, anchor)
 
 
@@ -362,17 +373,17 @@ async def _retrieve_legs(
     plan: SearchPlan, source: AnswerCoreInput, deps: AnswerCoreDeps, limit: int | None,
 ) -> tuple[RetrievalResult, RetrievalResult | None]:
     """A plan's searches, unfused, run concurrently; either leg failing fails the turn."""
+    # Optional keywords are passed only when they apply, so other calls keep their exact set.
+    extra: dict[str, Any] = {} if limit is None else {"limit": limit}
+    if plan.script:
+        extra["names_in_text"] = True
+
     async def _run_leg(query: str) -> RetrievalResult:
         with turn_record.tool_call("retrieval") as call:
-            if limit is None:
-                found = await deps.retrieve(
-                    query, product=source.product, version=source.version, settings=deps.settings,
-                )
-            else:
-                found = await deps.retrieve(
-                    query, product=source.product, version=source.version, settings=deps.settings,
-                    limit=limit,
-                )
+            found = await deps.retrieve(
+                script_places.search_text(query, plan.language), product=source.product,
+                version=source.version, settings=deps.settings, **extra,
+            )
             call.found(found)
             return found
 
@@ -457,6 +468,8 @@ async def retrieve_for_answer(
         if parent_span is not None:
             parent_span.set_attributes(expanded.span_attributes())
         found = replace(found, hits=hits, window_added=expanded.window_added)
+    if plan.script and deps.script_places is not None:
+        found = await _keep_script_places(plan, source, deps.script_places, deps.settings, found, parent_span)
     if deps.settings.answer_near_tokens:
         with start_as_current_span(
             tracer, "answer.near", kind=SpanKind.CLIENT, context=ctx,
@@ -496,6 +509,29 @@ async def retrieve_for_answer(
             parent_span.set_attributes(whole.span_attributes())
         found = replace(found, hits=hits, read_whole=whole)
     return found
+
+
+async def _keep_script_places(
+    plan: SearchPlan, source: AnswerCoreInput, read: ScriptPlaces, settings: Settings,
+    found: RetrievalResult, parent_span: trace.Span | None,
+) -> RetrievalResult:
+    """`found` with the first places of a request for a script in place of its last excerpts. A failed
+    read leaves the excerpts as they are."""
+    with turn_record.tool_call("script_places") as call:
+        try:
+            async with asyncio.timeout(settings.evidence_timeout_s):
+                places, counts = await read(
+                    script_places.search_text(plan.search_text, plan.language), language=plan.language,
+                    product=source.product, version=source.version, settings=settings)
+        except Exception as exc:  # noqa: BLE001 — an optional stage must not fail the answer
+            log.warning("script places failed (%s); packing the excerpts unchanged", error_type(exc))
+            call.set(outcome="fallback", items=0)
+            return found
+        call.set(outcome="ok" if places else "empty", items=len(places))
+    if parent_span is not None:
+        parent_span.set_attributes({f"rag.{name}": count for name, count in counts.items()})
+    return replace(found, hits=script_places.in_first_places(places, found.hits),
+                   timings={**found.timings, **counts})
 
 
 async def _look_up_filed(

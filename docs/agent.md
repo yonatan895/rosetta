@@ -92,7 +92,8 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   after those that carry a named identifier, [retrieval](retrieval.md#identifier-fill)) and
   `select_identifier_calls` (1 when `ANSWER_SELECT_IDENTIFIERS_ENABLED` let the turn make its
   selection call) and `not_filed_checked`, `not_filed`, `not_filed_alone` and `not_filed_failed`
-  ([not filed](#not-filed)), each only on a turn where its stage ran: integers, never text. A turn whose selection call
+  ([not filed](#not-filed)) and `script_guidance`, `script_shelf` and `script_example`
+  ([a request for a script](#script-places)), each only on a turn where its stage ran: integers, never text. A turn whose selection call
   fell back also adds `select_fallback`, the fallback's fixed reason label (`timeout`,
   `model_error`, `invalid_output`, `stage_budget` or `prompt_budget`, as
   `rag.select_reason`; with `prompt_budget` the prompt did not fit and no call was made); no other
@@ -1593,6 +1594,40 @@ agent's validated list and shows the lines as answer text. `/v1/answer` is
 unchanged. With the key off, the Qdrant requests, every response, stream frame
 and log line are what they were.
 
+<a id="script-places"></a>
+**The first places of a request for a script** (proposed 2026-12-24; off by default;
+`answer_script_places_enabled`, a [site tunable](deploy.md#script-places)). A question looks something up; a request for a
+script needs a rule to follow and an example to start from. With the key on, a turn whose message is a coding request by the
+rules above and not an SPL request is searched differently (`answer_core.plan_search` decides it,
+`agent/script_places.py` reads the places). A follow-up that only changes the code already in the chat is searched as before.
+
+- *The search.* An identifier in the message is a word of it and filters nothing
+  ([retrieval](retrieval.md#script-requests)). When the message names JCL, REXX, HLASM or C (a job that is asked for is JCL),
+  the searched text ends with `<language> example`. The prompt and the selection call still get the message without those
+  words. A message that names an identifier still makes no selection call, and its neighbours must still carry the identifier.
+- *The places*, in this order, after neighbour expansion:
+
+  | Place | Known by | At most |
+  |---|---|---|
+  | the site's guidance | product label `guidance` | 2 passages; those whose title or heading names the language come first, and those that name only another one are left out |
+  | an approved script | product label `scripts-jcl`, `scripts-rexx`, `scripts-hlasm` or `scripts-c` | 1 script of at most 4 passages, whole, and only when its closeness to the request (cosine) is 0.7 or more |
+  | an example from a manual | the form of its text (`is_whole_example`) | 1 passage: the first of a search 100 deep that holds a script from its opening to its end, its lines as they were written |
+
+  They take the place of as many of the last excerpts, neighbours first, so the list gets no longer. A site without such
+  folders gets the example alone, and a message without a language gets the guidance alone. The request's product and
+  version bound the places like every search.
+- *Cost.* One question vector, one batch of up to five requests, and one read for an approved script; no model call.
+- *Failure.* The read has `evidence_timeout_s`. When it fails, the excerpts stay as they are, and one warning has the error's type.
+  While the embedding endpoint is away ([word search](retrieval.md#7g-the-word-search-while-the-embedding-endpoint-is-away-default-off))
+  no approved script is sent, because its closeness is unknown.
+- *Counts.* `script_guidance`, `script_shelf` and `script_example`, the passages of each place, are in the terminal response and, as
+  `rag.script_*`, on the root span. The turn's record has the tool entry `script_places`.
+- *Limits.* The prompt does not say which excerpts are the site's own. An example whose lines the PDF reading tore apart is not
+  taken, and most HLASM and much JCL in an index can be torn, so such a request may get none. The form
+  says that an example is whole, not that it fits.
+
+**Evidence:** `tests/test_answer_script_places.py`.
+
 <a id="script-check"></a>
 **The form check of scripts** (off by default; `answer_script_check_enabled`, a
 [site tunable](deploy.md#script-check)). With it on, the fenced JCL, REXX, HLASM and C blocks of a
@@ -1994,6 +2029,7 @@ readers:
 | `answer_observation_evidence_enabled` | `false` | [live evidence](#live-evidence): an answer prompt holding a live observation states the excerpts and the observations together as its evidence (system prompt, instruction line, closing line). Default off (byte-identical when off, and when on with no observation in the prompt). [Site tunable](deploy.md#live-evidence) |
 | `answer_excerpt_numbers_enabled` | `false` | [excerpt numbers](#excerpt-numbers): the answer prompt asks for the excerpt's number after each statement, and code decides how each number is shown. Default off (byte-identical when off). [Site tunable](deploy.md#excerpt-numbers) |
 | `answer_script_check_enabled` | `false` | [the form check of scripts](#script-check): the JCL, REXX, HLASM and C blocks of a coding answer are checked for their form by fixed rules, and the answer ends with what was found. Default off. [Site tunable](deploy.md#script-check) |
+| `answer_script_places_enabled` | `false` | [the first places of a request for a script](#script-places): a name in it filters nothing, and the site's guidance, an approved script and a whole manual example take the places of the last excerpts. Default off. [Site tunable](deploy.md#script-places) |
 | `answer_currency_line_enabled` | `false` | [the currency line](#the-currency-line): a chat answer citing a document with a stored header ends with one code-written line per such document (version, owner, status). Default off (byte-identical when off). [Site tunable](deploy.md#currency-line) |
 | `identifier_lookups_enabled` / `identifier_lookups_max` / `identifier_lookups_concurrency` / `identifier_lookups_budget_s` / `identifier_lookups_packed_excerpts` | `false` / 24 (1..64) / 4 (1..16) / 10.0 (0..60) / 32 (1..64) | [long messages](#long-messages): one exact lookup per distinct identifier of a long pasted message, appended hits under their own packed cap, and the fixed line naming the looked-up identifiers no supplied excerpt has an entry for and counting those not checked. No start-up rule compares the budget with `request_deadline_s`. Default off (byte-identical when off). [Site tunables](deploy.md#identifier-lookups), each with an operator key of its own name |
 | `zos_tool_groups` / `splunk_tool_groups` / `gitlab_tool_groups` / `zowe_mcp_security_product_decides` | empty / empty / empty / empty | who may use a live source, and whether the bridge has a list of its own ([which live tools](#tool-groups)); the first three are `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS` in `airgap.env` |
@@ -2357,7 +2393,7 @@ bound, so concurrent turns never share one.
   searches one tool-research step ran together it is set once all have ended, in the order
   named).
   `identifier_lookups`, `neighbour_expansion`, `near_passages` (with the added `tokens`), `document_front` and `read_whole` carry their
-  outcome only; `not_filed` adds `items`, the identifiers proved absent.
+  outcome only; `not_filed` adds `items`, the identifiers proved absent, and `script_places` the passages placed first.
   `dataset_read` (the docs-path read: no `step` in an ordinary turn, `step` 0 in tool
   research), `member_list`, `dataset_list`, `dataset_lines`, `splunk_search`, `read_file` and `read_job_log` add `items` (rows,
   members, names, or 1 for a text), `chars` of the text held, `bytes` read when the source states

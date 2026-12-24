@@ -515,6 +515,15 @@ TUNABLES: tuple[Tunable, ...] = (
             exit_evidence="no false finding in the site's own scripts, and the maintainer's approval of "
                           "its texts",
             review_by="2027-02-01"),
+    Tunable("ANSWER_SCRIPT_PLACES_ENABLED", "bool", False, _AGENT, "measured",
+            "In a request for a script, a name (a step, an abend code) no longer narrows the search, and "
+            "the first excerpts are kept for up to two sections of the site's guidance, one script from its "
+            "shelf of approved scripts and one whole example from a manual, in place of the last ones. No "
+            "model call and no new ingest (docs/deploy.md#script-places).",
+            lifecycle="rollout",
+            exit_evidence="a comparison of coding answers with and without it on the site's own requests, with "
+                          "guidance and approved scripts ingested: graduate to the default or retire the key",
+            review_by=_PAIRED_REVIEW_BY),
     # Live observations as stated evidence in the answer prompt (docs/agent.md#live-evidence).
     Tunable("ANSWER_OBSERVATION_EVIDENCE_ENABLED", "bool", False, _AGENT, "measured",
             "An answer prompt holding a live observation (z/OS, Splunk, GitLab) states the excerpts and "

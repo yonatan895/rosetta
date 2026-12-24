@@ -3999,6 +3999,28 @@ line is only as good as the header: run the book check before ingest
 ([install and ops](install_and_ops.md), "The site book check"). Going back:
 remove the line and re-run `airgap:deploy`.
 
+<a id="script-places"></a>
+**The first places of a request for a script** (proposed 2026-12-24). Off by default. One optional `airgap.env` key, a
+[site tunable](#site-tunables) of the agent: `ANSWER_SCRIPT_PLACES_ENABLED` (`true`/`false`, default `false`). Unset renders no
+variable: manifests, release values, the output of validate and deploy, and every answer are unchanged.
+- **What it does.** Only for a message that asks for code, such as "Write a JCL job that ...". A name in the message (a step, a
+  member, an abend code) no longer narrows the search. The first excerpts are kept for up to two sections of your own guidance,
+  one of your approved scripts and one whole example from a manual. They replace the last excerpts, so the prompt gets no
+  longer than that of any other question ([agent contract](agent.md#script-places)).
+- **Where it looks.** In two kinds of folders of the corpus: `house/guidance/<date>/` for guidance, and
+  `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` and `site/scripts-c/<date>/` for approved
+  scripts, one script a document ([how to write one](install_and_ops.md#approved-scripts)). Without these folders only the manual
+  example gets a place. New documents need an ordinary ingest; the index is not rebuilt.
+- **An approved script is copied.** The model follows the script that it is shown. Put only scripts on the shelf that a
+  reviewer accepts as they are. One is sent only when it is close to the request, and only whole.
+- **Cost.** One more question to the embedding endpoint and one or two more requests to Qdrant. No model call.
+- **Trying it at a site.** Set `ANSWER_SCRIPT_PLACES_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask for five scripts that
+  your team wrote before, with the key off and on, and compare the answers with the real ones. Begin with "Write a ...": other
+  wordings may not be read as a request for code, and then nothing changes. `script_guidance`, `script_shelf` and
+  `script_example` in the response show how many passages were placed.
+- **What is not measured.** The answers of a model. Measured is only what stands among the excerpts.
+- **Going back.** Remove the line and re-run `airgap:deploy`.
+
 <a id="script-check"></a>
 **The form check of scripts.** Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables)
 of the agent: `ANSWER_SCRIPT_CHECK_ENABLED` (`true`/`false`). Unset renders no variable: manifests,

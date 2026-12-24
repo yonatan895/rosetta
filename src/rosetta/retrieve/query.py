@@ -1151,6 +1151,10 @@ def _query_filters(
     return flt, ((alternatives, (fallback_flt,)) if alternatives else ((fallback_flt,),))
 
 
+def _no_identifiers(query: str) -> QueryIdentifiers:
+    return QueryIdentifiers()
+
+
 def _fills_identifier_places(
     settings: Settings | None, query: str, identifiers: QueryIdentifiers
 ) -> bool:
@@ -1490,8 +1494,13 @@ async def async_search(
     reranker: Reranker | None = None,
     question_vectors: list[list[float]] | None = None,
     fused_when_rerank_fails: bool = False,
+    names_in_text: bool = False,
 ) -> tuple[list[SearchHit], str, dict[str, int]]:
     """Async: returns (hits, query_kind, timing_ms). Filters applied inside prefetch.
+
+    With `names_in_text` (a request for a script, section 7i) the identifiers the query names are
+    words of it: no filter, weight or order comes from them. A message number's own entry is still
+    looked up (section 7h).
 
     A caller that scores further passages against the same question passes a list as
     `question_vectors` and finds in it each leg's dense vector, or nothing when the search ran
@@ -1505,7 +1514,8 @@ async def async_search(
     Dense and sparse prefetch queries execute concurrently in a single HTTP
     batch call via query_batch_points.
     When reranking is enabled, fused candidates (`rerank_candidates` of them) are scored by the cross-encoder."""
-    identifiers = parse_query(query)
+    parse = _no_identifiers if names_in_text else parse_query
+    identifiers = parse(query)
     fill_identifiers = _fills_identifier_places(settings, query, identifiers)
     flt, retry_flts = _query_filters(identifiers, product, version)
     payload_fields = retrieve_payload_fields(settings)
@@ -1660,14 +1670,14 @@ async def async_search(
         else:
             # Per-leg ranking text, shared constraint filter.
             leg_weights = [
-                _ranking_params(settings, parse_query(sub).has_identifiers)[0]
+                _ranking_params(settings, parse(sub).has_identifiers)[0]
                 for sub in sub_queries
             ]
         # Entry-headed ranking follows each leg's own ranking text, like the weights.
         leg_entry_ids = (
             [identifiers.message_ids]
             if split_mode == "single"
-            else [parse_query(sub).message_ids for sub in sub_queries]
+            else [parse(sub).message_ids for sub in sub_queries]
         )
 
         scorer = active_reranker if rerank_active else None
