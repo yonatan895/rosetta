@@ -4095,6 +4095,80 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-24 A completion code is found beside a step, job or member name
+
+- A question such as `abend S0C4 in STEP01` now gets the passages that explain the code first. Until now the search
+  looked for passages that fit the code and the name together, and the explanation of the code was often missing.
+- This replaces the sentence of 2026-12-22 that a question with a member beside a code is searched as before.
+- The other places are filled as before. `abend S0C4 after a change of IEASYSxx` gets the explanation of the code and the
+  passages on the member; the code takes at most half the places.
+- You do nothing: there is no key, and the index is not rebuilt.
+- Only a question that names a completion code beside such a name, and no message, costs one more read of Qdrant. If that
+  read fails, the answer is the one of before, and the agent's log has one warning, `code_entry_fallback`.
+- The rule: [retrieval](retrieval.md#2-prefetch-and-filters).
+
+Nothing is removed from the extension surface.
+
+## 2026-12-24 Data set names and codes in a question are read as they are written
+
+- With z/OS reads on, a data set name in backticks or in a pasted DD statement (`DSN=`) is now read; a name with a generation after it, `NAME (-1)`, is refused instead of reading `NAME`.
+- `RSN X'008'` and `return code X'008'` are no longer searched as completion code 008; `abended with return code X'0C4'` still is one.
+- A question with a four-digit abend, such as `abend 4038`, now gets the same choice of passages as a question without a code, because the search reads no code in it.
+
+## 2026-12-24 Small traps for operators removed
+
+- **The context window is checked without a models file too.** `airgap:validate` and `airgap:deploy` ask the model server for
+  its window and stop before any change when `LLM_MAX_MODEL_LEN` (unset: 262144) is larger. A server that does not state its
+  window gives the line `Served window: NOT verified` and stops nothing ([served window](deploy.md#served-window)).
+- **An evicted pod no longer stops a deploy, prove or a disposal.** A pod that has ended stays in the list, but runs nothing. Only
+  pods that run or are to run are now compared with the release's images. A pod that waits with a wrong image is still refused.
+- **A changed chat purge script restarts Open WebUI.** Until now the old script ran on until something else restarted the pod.
+  **The Open WebUI pod restarts once with this upgrade,** also when nothing else about it changed.
+- **A killed ingest no longer leaves copies of manuals behind for good.** They stayed on the `ingest-work` volume. The next ingest
+  removes them and writes `parse_leftovers_removed` with their number to the Job log; it never touches those of an ingest that
+  is running. You do nothing, and no new ingest is needed for it.
+- **The alert for the feedback purge.** The one suggested in two documents fired after every restart of the feedback service. If you
+  copied it, replace it with the three in [purge alerts](observability.md#purge-alerts).
+- **A disposal and a deploy no longer run at the same time.** `generations.sh dispose` and `dispose-snapshots` with `--execute` now
+  take the [change lock](deploy.md#change-lock) that deploy and ingest use: the second one stops with `E_CHANGE_RUNNING` and changes
+  nothing. The login needs get, create and delete on ConfigMaps, as for a deploy. After a disposal that was killed outright,
+  remove its lock with the command in that message, then run the same disposal again: only then does the agent come back.
+  A Job that runs on after its command has stopped holds no lock: wait until it has ended before you deploy.
+
+## 2026-12-24 More wordings are read as a request for a script
+
+- "Write a REXX exec ..." was read as a request for code, but "I need JCL that copies a VSAM file", "Give me a REXX that ...",
+  "JCL to sort a file" and "C program: ..." were not. They are now, in the chat and in `/v1/answer`.
+- What changes for such a message: it gets the instructions for code, as "Write a ..." does, so the answer has another style. The
+  settings for hard questions apply to it too (`LLM_REASONING_EFFORT_COMPLEX` and the like); by default they are the same as for any
+  other question. Where the script check is on, it checks these answers too. No instruction text changed.
+- A question stays a question: "Do I need JCL to define a GDG base?", "JCL to COBOL symbol passing". So does a report: "JCL to sort a
+  file ends with ICE046A". Beside a message identifier or a completion code the new wordings do not count; "Write a ..." does.
+- Many wordings are still not recognised, for example "help me with JCL that ...", "do you have a REXX that ..." and "REXX that ..." as the
+  first words. Start with "Write a ..." then.
+- Hebrew requests ("תן לי REXX שקורא קובץ", "JCL להעתקת ספרייה") are read this way only with `QUERY_HEBREW_MARKERS_ENABLED=true`.
+- There is no key for this alone. `ANSWER_CODING_MODE_ENABLED=false` in `airgap.env` and a deploy turn coding mode off as a whole,
+  also for "Write a ...", and with it the script check.
+- To see it: ask "JCL to copy a data set". It is now handled as "Write JCL to copy a data set" is.
+- The rule: [agent](agent.md#script-wanted).
+
+## 2026-12-24 The dashboard shows whether saved questions and answers are still deleted
+
+- **Who this is for:** sites with `FEEDBACK_ENABLED=true`, `METRICS_ENABLED=true` and the bundled OpenObserve. For all others nothing changes, except that with
+  metrics on, the line about the feedback service in `airgap:validate` and `airgap:deploy` now also names platform monitoring, which could reach it before too.
+- The feedback service deletes saved questions and answers when their time is over. Until now a site that has only the bundled
+  OpenObserve was not told when that stopped working. The collector now reads the service's own counts, and the dashboard "Model performance" has one
+  more panel at the end, "Clean-up of saved questions and answers: hours since it last worked". Up to about 25 is normal. Above 48,
+  old ones may still be stored: see `oc -n "$NAMESPACE" logs statefulset/rag-feedback`.
+- You do nothing, and there is no key. The deploy replaces the collector pod once. That pod now mounts the token of `FEEDBACK_SECRET`, and the
+  policy `rag-feedback-ingress` admits it on port 8080 ([network](deploy.md#feedback-service)).
+- OpenObserve cannot send an alert. A site with platform monitoring can set up
+  [three rules](observability.md#display-and-analysis) there; the panel's own query does not work on it. The rules do not find a
+  clean-up that keeps failing while the pod restarts more often than every two hours: only the panel shows that.
+- To go back, deploy the earlier release.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-24 A request for a script starts from your own rules and examples (off by default)
 
 - **New key:** `ANSWER_SCRIPT_PLACES_ENABLED` (`false`, measured). With it on, a message that asks for JCL, REXX, HLASM or C is no

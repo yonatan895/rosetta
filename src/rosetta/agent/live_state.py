@@ -84,9 +84,15 @@ _SHAPED_BARE_RE = re.compile(rf"{_MVS_QUALIFIER}\.{_MVS_QUALIFIER}(?:\.{_MVS_QUA
 _ANY_CASE_QUALIFIER = r"[A-Za-z#$@][A-Za-z0-9#$@-]{0,7}"
 _SHAPED_QUOTED_RE = re.compile(rf"{_ANY_CASE_QUALIFIER}\.{_ANY_CASE_QUALIFIER}")
 # The only characters allowed around a complete name in a sentence.
-_TOKEN_LEAD = '([{"'
-_SENTENCE_END = '.,;:?!"'
+_TOKEN_LEAD = '([{"`'
+_SENTENCE_END = '.,;:?!"`'
 _CLOSERS = {")": "(", "]": "[", "}": "{"}
+# The operand of a pasted DD statement that gives its data set name: whole, up to its comma, so nothing
+# written after a closing quote is dropped.
+_DD_NAME_RE = re.compile(r"(?:.*,)?(?:DSN|DSNAME)=([^,]*)", re.IGNORECASE)
+# A relative generation written apart from its name; a text may hold another character for the minus.
+_GENERATION_APART_RE = re.compile(
+    r"\s*\(\s*(?:([-+\N{HYPHEN}\N{NON-BREAKING HYPHEN}\N{EN DASH}\N{MINUS SIGN}])\s*([0-9]+)|(0+)\s*\))")
 _REFUSED_SHOWN_MAX = 64
 
 # Agent-written citation for observations (ADR-0012 D6); marks a chat as observation-bearing.
@@ -769,10 +775,14 @@ def _docs_target(question: str) -> tuple[str | None, str | None]:
     """(target, None), (None, refused token) or (None, None).
 
     A target is a whole token that is exactly an ASCII name (bare upper case:
-    three qualifiers or a member; quoted: two). A token carrying one otherwise is refused.
+    three qualifiers or a member; quoted: two), or the name a pasted DD statement gives.
+    A token carrying one otherwise is refused, and so is a name with a relative generation
+    after it: the name alone is another data set.
     """
-    for raw in question.split():
-        token = raw.lstrip(_TOKEN_LEAD)
+    for word in re.finditer(r"\S+", question):
+        token = word.group().lstrip(_TOKEN_LEAD)
+        if (operand := _DD_NAME_RE.match(token)) is not None:
+            token = operand.group(1)
         while token and (
             token[-1] in _SENTENCE_END
             or (token[-1] in _CLOSERS and token.count(token[-1]) > token.count(_CLOSERS[token[-1]]))
@@ -789,6 +799,10 @@ def _docs_target(question: str) -> tuple[str | None, str | None]:
                 match = None  # bare A.B: too weak a signal, and not refused either
             shaped = _SHAPED_BARE_RE.search(token)
         if match is not None and len(match.group(1)) <= _MVS_DSN_MAX:
+            apart = _GENERATION_APART_RE.match(question, word.end())
+            if apart and match.group(2) is None and word.group().rstrip("'\"`)]}").endswith(token.strip("'")):
+                sign = "" if apart[1] is None else "+" if apart[1] == "+" else "-"
+                return None, f"{match.group(0)}({sign}{apart[2] or apart[3]})"
             return match.group(0), None
         if shaped is not None:
             return None, token

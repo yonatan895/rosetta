@@ -8,7 +8,8 @@
 #   created (from its create call); without it the uid is read by name. Returns 0 on
 #   completion, exits non-zero otherwise: when the wait ends and the Job has not, mode
 #   follow exits OSJ_STILL_OPEN_RC, any other end is 1. Cleanup never touches the cluster Job, except a
-#   refused one, and that only by a delete conditional on its uid.
+#   refused one, and that only by a delete conditional on its uid. The watch takes the caller's
+#   exit trap: OSJ_AT_EXIT names a function to run at the exit instead.
 #
 # Stops are recorded before they are signalled (one_shot_stop_requested below). Known
 # limit: a TERM sent to the whole process group reaches an observer's own just-started
@@ -216,6 +217,7 @@ reap_owned_child() {
 # `:` would end it) or the exit code (a failed removal under set -e would).
 # Named only by one_shot_stop_init, never taken from the environment.
 OSJ_STOP_RECORD=""
+OSJ_AT_EXIT=:
 one_shot_stop_requested() {
     [ -e "$OSJ_STOP_RECORD" ]
 }
@@ -292,7 +294,7 @@ watch_one_shot_job() {
     }
     trap 'cancelled=143; interrupt_job_observers' TERM
     trap 'cancelled=130; interrupt_job_observers' INT
-    trap stop_job_observers 0
+    trap 'stop_job_observers; "$OSJ_AT_EXIT"' 0
     exit_if_cancelled
     # Follow each pod once, including a replacement after a Job retry. The
     # Job wait remains authoritative; this is only a log overlay. A short

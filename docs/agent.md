@@ -532,8 +532,7 @@ retention: [observability](observability.md#data-tiers).
   `rag_feedback_purge_last_success_timestamp_seconds` (set only on `truncated`;
   0 until the first success) and `rag_feedback_purged_rows_total{kind="answers|ratings"}`,
   from the service's own registry: no request- or content-derived labels.
-  Suggested platform-owned alert:
-  `time() - rag_feedback_purge_last_success_timestamp_seconds > 2 * 86400`.
+  Suggested platform-owned alerts: [purge alerts](observability.md#purge-alerts).
   Single replica, single uvicorn worker only (one SQLite writer, one
   scheduler, one per-process registry). The service entry point is
   `python -m uvicorn --factory rosetta.feedback.service:app_from_env`;
@@ -599,7 +598,7 @@ retention: [observability](observability.md#data-tiers).
   class, ratings, failed turns by error code, reads by source and outcome with their times, and the `request_id`s of the
   bad ratings; a read's target is never read.
   Deployment (the single-replica StatefulSet `rag-feedback`, the kept claim
-  `rag-feedback-data`, the operator Secret and the agent-only NetworkPolicy,
+  `rag-feedback-data`, the operator Secret and its own NetworkPolicy,
   default off) is in the chart: [deploy.md](deploy.md#feedback-service).
 
 ## 2. Error contract
@@ -1064,6 +1063,24 @@ message identifier stays a lookup unless it asks to produce code or pastes
 code-shaped lines ("How do I fix IEFC452I ... JCL ERROR?" keeps the message-id rule;
 "Write a REXX exec that replies to IEA500I" is coding).
 
+<a id="script-wanted"></a>**A script named as the thing wanted** (accepted 2026-12-24) needs no such verb. It counts at the start of a
+sentence, with what it is for ("that copies ...", "to copy ...", "for copying ..."):
+
+- asked for: "give me", "send me", "make me" or "build", also after "can you", then "a REXX that ..." or "a job that ...";
+- stated as the user's own want: "I need", "we want", "I'd like" or "looking for", then the same;
+- as the opening words of the message, only "JCL to sort a file", "REXX for renaming ...", "HLASM please: ..." and
+  "C program: copy ...".
+
+Beside a message identifier or a completion code none of these counts: the message is a lookup unless an intent of the
+paragraph above makes it a request ("Write a REXX that replies to IEA500I"). A stated want and opening words are a lookup
+also beside a question mark, a question word after a comma or colon, or a word of explaining or failing ("JCL to sort a
+file hangs", "I need JCL to ..., is this true").
+"Do I need JCL to ..." and "the manual says I need JCL to ..." do not start with the want, "the JCL ..." and "JCL that was ..." exist
+already, and "REXX that ..." or "C program to ..." as opening words may as well begin a report, so none of them counts. The rule
+reads words, not meaning: a report without a word of failing ("JCL to copy the tapes skips the last one") is still taken for a
+request. In other doubt it is a lookup, which keeps the ordinary prompt and its decline rule; "Write a REXX that ..." is always
+recognised.
+
 Hebrew requests (default off, `QUERY_HEBREW_MARKERS_ENABLED`): for a message holding a
 Hebrew letter the same rules also read Hebrew intents, beside the English ones. Producing:
 `לכתוב`, `ליצור`, `לבנות`, `להמיר`, `לתרגם`, `לשכתב` and their second-person forms
@@ -1074,7 +1091,11 @@ a `דוגמה`, `תבנית` or `שלד`. Repairing and reading: `לתקן`, `ל
 `תסביר ... הזה`, `מה עושה ... הזה`, `מה לא בסדר ב...`, `למה ... שלי`. The markers are the
 Latin ones above, also when a Hebrew prefix is written straight onto them (`בJCL`), and
 `מאקרו`, `ב-C`, `שפת C`, `הקוד הזה`, `קטע קוד`, and `סקריפט` as the object of a verb;
-`תוכנית` alone is not one, since it also means a plan. The prompt text is the existing one,
+`תוכנית` alone is not one, since it also means a plan. Accepted 2026-12-24:
+[a script named as the thing wanted](#script-wanted) is read in Hebrew by the same rules: `תן לי`,
+`תוכל להכין לי`, `אפשר לקבל`; `אני צריך`, `רוצה`, `מחפש`, `אשמח לקבל`; or a language and an action as
+the opening words (`JCL להעתקת ...`). What it is for is `ש...` ("that sorts") or an action (`למיון`).
+The prompt text is the existing one,
 and `metrics.coding` of the evaluator keeps counting the English rule. A coding turn:
 
 - is `complex` (effort, context, thinking reserve, output cap), overriding the
@@ -2905,9 +2926,9 @@ attribute. On, `/v1/answer` and `/v1/chat*` (never
 
 | Step | Rule |
 |---|---|
-| Bypass before retrieval | The turn's own query names an identifier or abend code (`names_identifier`; reason `identifier`; two keys lift it, next rows), or a searched text (the query or an anchored antecedent) screens as a trap, or `answer_select_candidates <= answer_hit_limit`: the usual retrieval at `answer_hit_limit`, no model call |
+| Bypass before retrieval | The search extracts an identifier from the turn's own query (`names_identifier`; reason `identifier`; two keys lift it, next rows; "abend 4038", from which it extracts none, is selected from as any other question), or a searched text (the query or an anchored antecedent) screens as a trap, or `answer_select_candidates <= answer_hit_limit`: the usual retrieval at `answer_hit_limit`, no model call |
 | A filled identifier list | With `RETRIEVE_IDENTIFIER_FILL_ENABLED=true` (off by default), when that usual retrieval holds hits in places the question's identifiers left free ([retrieval](retrieval.md#identifier-fill)) and `answer_select_candidates > answer_hit_limit`, the stage runs instead of bypassing: a second retrieval at `answer_select_candidates` adds further candidates after the first list, the first group of that section (the hits that carry a named identifier) is pinned, and the model chooses among the rest. A failed call packs the first list |
-| A full identifier list | With `ANSWER_SELECT_IDENTIFIERS_ENABLED=true` (off by default), when the usual retrieval fills all `answer_hit_limit` places, none of them by the row above, and `answer_select_candidates > answer_hit_limit`, the stage runs too: a second retrieval at `answer_select_candidates` adds candidates after the first list, and each place goes to a hit that carries the same named identifiers as the hit that held it, the model's picks first, then retrieval order (`fill_places`). So a hit that carries a named identifier never gives its place to one that does not, of two named identifiers each keeps as many hits as without the key, and a failed call packs the first list. Only candidates that could take a place are offered; no more of them than places means no call (`few_candidates`). Nothing is pinned. The bypass stays for a trap question, an anchored follow-up, and a code retrieval cannot match to a stored field ("abend 4038"). A list shorter than `answer_hit_limit` is all the search has: bypassed |
+| A full identifier list | With `ANSWER_SELECT_IDENTIFIERS_ENABLED=true` (off by default), when the usual retrieval fills all `answer_hit_limit` places, none of them by the row above, and `answer_select_candidates > answer_hit_limit`, the stage runs too: a second retrieval at `answer_select_candidates` adds candidates after the first list, and each place goes to a hit that carries the same named identifiers as the hit that held it, the model's picks first, then retrieval order (`fill_places`). So a hit that carries a named identifier never gives its place to one that does not, of two named identifiers each keeps as many hits as without the key, and a failed call packs the first list. Only candidates that could take a place are offered; no more of them than places means no call (`few_candidates`). Nothing is pinned. The bypass stays for a trap question and an anchored follow-up. A list shorter than `answer_hit_limit` is all the search has: bypassed |
 | Candidates | One retrieval at `answer_select_candidates` (each leg of an anchored follow-up, fused literal-first and cut to that count) |
 | Pinned | A filled identifier list pins its own hits (row above). Otherwise only on an anchored follow-up whose antecedent names an identifier (its own query does not): selection runs, but the antecedent leg's hits that the fused list places within `answer_hit_limit` (what the turn packs from that leg with the stage off) are pinned, in the leg's rank order, at most `answer_hit_limit // 2` (`pinned_hits`). A pinned hit is always packed, on every path below, and is never offered to the model; a chunk both legs found is pinned once and is not also a candidate. A plain antecedent pins nothing. The pinned set is read from the wider legs; that it equals the stage-off turn's hits from that leg is not asserted |
 | Nothing to choose | The model chooses `answer_hit_limit` minus the pinned count from the unpinned candidates. No slot left, or no more unpinned candidates than slots: pinned hits, then the rest in retrieval order, no model call (reason `few_candidates`) |
@@ -3008,7 +3029,7 @@ instead.
 | Fail closed, per direction | A missing ordinal, a page whose sections are not orderable by the rule above (including any section there with a repeated or unmatched ordinal), or a neighbour outside the scope stops the walk in that direction for that hit. A truncated scroll, a stored point without the identity fields, or a hit whose own point is gone expands nothing for that hit |
 | Scope | A neighbour shares its hit's `source_rev` (the scroll filter), carries its hit's `product` and `version`, and meets the request's scope conditions (`build_scope_filter`) |
 | Per hit | Up to `answer_expand_per_hit` neighbours, nearest first, the one after the hit before the one before it |
-| Identifier rule | One function, `answer_expand.named_identifiers`. In force when a searched text (the turn's retrieval query, or an anchored antecedent's) names an identifier, by `names_identifier`, the predicate the selection bypass and the condensation bypass use. A neighbour is then packed only if its stored `message_ids`, `members` or `system_codes` contain at least one identifier those texts name, parsed by retrieval's own `parse_query` (case folding and canonical code forms included) and compared field by field. Any other neighbour is skipped: the walk does not stop, it takes no budget slot, and it still counts toward the per-hit cap. The neighbours of a hit a research follow-up search added are held to that follow-up query's own identifiers instead (none named: no rule for them). Document numbers are not compared (a neighbour shares its hit's document), so a turn naming only a document number, or a code the parser does not extract, packs no neighbour. Ingest fills `message_ids` and `members` from each chunk's own text and from its outline leaf (in a text document without one, its file name) when that names exactly one identifier, and `system_codes` from its text alone ([ingest §4](ingest.md#4-chunking-chunkpy)): a continuation chunk under the entry's own heading carries the entry's id and is packed; a chunk under a range heading, or under another heading, whose text does not name the identifier is skipped. A turn naming no identifier is unchanged |
+| Identifier rule | One function, `answer_expand.named_identifiers`. In force when a searched text (the turn's retrieval query, or an anchored antecedent's) names an identifier, by `names_identifier`, the predicate the selection bypass uses. A neighbour is then packed only if its stored `message_ids`, `members` or `system_codes` contain at least one identifier those texts name, parsed by retrieval's own `parse_query` (case folding and canonical code forms included) and compared field by field. Any other neighbour is skipped: the walk does not stop, it takes no budget slot, and it still counts toward the per-hit cap. The neighbours of a hit a research follow-up search added are held to that follow-up query's own identifiers instead (none named: no rule for them). Document numbers are not compared (a neighbour shares its hit's document), so a turn naming only a document number packs no neighbour. Ingest fills `message_ids` and `members` from each chunk's own text and from its outline leaf (in a text document without one, its file name) when that names exactly one identifier, and `system_codes` from its text alone ([ingest §4](ingest.md#4-chunking-chunkpy)): a continuation chunk under the entry's own heading carries the entry's id and is packed; a chunk under a range heading, or under another heading, whose text does not name the identifier is skipped. A turn naming no identifier is unchanged |
 | Budget | `answer_expand_budget` chunks per turn. Slots go by distance first and the hit's rank second (every hit's nearest neighbour, then every hit's second nearest), so a full budget drops the farthest neighbours of the lowest-ranked hits first |
 | De-duplication | A chunk is packed once: a neighbour that is already a retrieved hit or another hit's neighbour is skipped and takes no slot (it still counts toward the per-hit cap) |
 | Placement | Appended after the retrieved hits, by parent rank and then reading order. Retrieved hits keep their prompt labels; packing cuts the list tail first, so a window trim removes neighbours before any retrieved hit |
@@ -3133,7 +3154,7 @@ prompt, and its response says `front_added: 0`.
 
 | Step | Rule |
 |---|---|
-| Question | Read from the user's message and the turn's searched texts (an anchored antecedent included). Together they name one document number, with or without its edition, and no message id, member, or system or abend code (`names_identifier` on the text without the number). Every other name-shaped word (`chat_topic.name_words`: mostly capitals or digits, as `MAXUSER`) must be a word of the document's stored title, product, version or vendor; otherwise the question is about something the document describes, and nothing is added. Not recognised as names: a parameter or data set name typed in lower or mixed case, a return, reason or sense code given as a plain number ("return code 8"), and a page or chapter number; a question with one of these still gets the front chunks. A document named by title alone, or by a file name that is not a document number, does not qualify |
+| Question | Read from the user's message and the turn's searched texts (an anchored antecedent included). Together they name one document number, with or without its edition, and no message id, member, or system or abend code (`names_subject` on the text without the number). Every other name-shaped word (`chat_topic.name_words`: mostly capitals or digits, as `MAXUSER`) must be a word of the document's stored title, product, version or vendor; otherwise the question is about something the document describes, and nothing is added. Not recognised as names: a parameter or data set name typed in lower or mixed case, a return, reason or sense code given as a plain number ("return code 8"), and a page or chapter number; a question with one of these still gets the front chunks. A document named by title alone, or by a file name that is not a document number, does not qualify |
 | Document | One of the turn's retrieved hits must be from the named document, else no read is made. Exactly one stored document revision may match the number within the request's scope: two stored editions of a number given without its edition add nothing |
 | Lookup | One `scroll` on the request's bound physical collection, filtered on the indexed `doc_id` and the scope conditions, and on `reading_position` below N or empty; limit N+1 (N = the setting), under `evidence_timeout_s`. No search and no model call |
 | No reading positions | A document with a chunk that stores no [`reading_position`](ingest.md#reading-position) (a generation built before the field) adds nothing; order is never guessed. Nor does a document whose first positions are not unbroken from 0 |
@@ -4781,8 +4802,10 @@ trap queries stay on the manuals path.
     history, Splunk context, the condensed or image-read search text, or
     excerpts), and only when retrieval returned excerpts. The candidate is a
     whole whitespace-delimited token (`live_state._docs_target`), less only
-    the sentence punctuation around it: leading `( [ { "`; trailing
-    `. , ; : ? ! "` and a closing bracket the token never opened. It is the
+    the sentence punctuation around it: leading `( [ { "` or a backtick; trailing
+    `. , ; : ? ! "` or a backtick, and a closing bracket the token never opened. Of a
+    token of a pasted DD statement it is the value of `DSN=` or `DSNAME=`, whole up to its comma:
+    what follows a closing quote belongs to it. It is the
     target only when the whole of it is an ASCII dataset or member name
     (qualifiers `[A-Z#$@][A-Z0-9#$@-]{0,7}`, name at most 44 characters,
     member `[A-Z#$@][A-Z0-9#$@]{0,7}`): bare in upper case with three
@@ -4791,8 +4814,11 @@ trap queries stay on the manuals path.
     argument, the citation line, `zos_observation.target` and the audit line
     carry that exact string. A token that carries such a name but is not one
     (a relative GDG or wildcard form, `%`, an over-long member or qualifier,
-    a stray quote or bracket, any non-ASCII character) makes no call: the
-    turn reads `denied` (`invalid_request`) and the stem is never read. The
+    a stray quote or bracket, a JCL symbol, any non-ASCII character) makes no call: the
+    turn reads `denied` (`invalid_request`) and the stem is never read. So does a name
+    with its relative generation written apart (`NAME (-1)`, `NAME (0)`), shown as
+    `NAME(-1)`; a generation told in words ("the previous generation of NAME") is not
+    recognised, and the read names the data set it read. The
     first name or refused token in the text decides. No such token, a trap
     query or no excerpts: no call, no notice, an ordinary manuals turn. Job
     ids and USS paths plan nothing. The bridge owns the allowlist; the agent

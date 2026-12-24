@@ -937,6 +937,52 @@
       "h": 15,
       "i": 8
      }
+    },
+    {
+     "id": "mp_11",
+     "type": "line",
+     "title": "Clean-up of saved questions and answers: hours since it last worked",
+     "description": "It runs once a day, so up to about 25 is normal. Above 48, saved questions and answers past their time may still be stored: see the log of rag-feedback-0. The line also rises while that service is down or cannot be read.",
+     "config": {
+      "show_legends": false,
+      "legends_position": null,
+      "unit": "numbers",
+      "decimals": 0,
+      "drilldown": [],
+      "axis_border_show": false,
+      "connect_nulls": false
+     },
+     "queryType": "promql",
+     "queries": [
+      {
+       "query": "(time() - (max(max_over_time(rag_feedback_purge_last_success_timestamp_seconds[14d])) > 0 or min(min_over_time(process_start_time_seconds{service_name=\"rag-feedback\"}[14d])))) / 3600",
+       "vrlFunctionQuery": "",
+       "customQuery": true,
+       "fields": {
+        "stream": "rag_feedback_purge_last_success_timestamp_seconds",
+        "stream_type": "metrics",
+        "x": [],
+        "y": [],
+        "z": [],
+        "breakdown": [],
+        "filter": {
+         "filterType": "group",
+         "logicalOperator": "AND",
+         "conditions": []
+        }
+       },
+       "config": {
+        "promql_legend": "hours"
+       }
+      }
+     ],
+     "layout": {
+      "x": 0,
+      "y": 75,
+      "w": 192,
+      "h": 10,
+      "i": 11
+     }
     }
    ]
   }

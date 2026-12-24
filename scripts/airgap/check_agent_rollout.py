@@ -6,7 +6,7 @@ pod template is the one Helm recorded.
       Prints "<pod> <uid>" for each pod of rag-agent's current ReplicaSet, sorted. Refuses unless the
       rollout is complete: the Deployment's generation is observed, its desired, updated, ready and
       total replica counts are equal, and every pod its selector matches belongs to the current
-      ReplicaSet, is not being deleted and is Ready.
+      ReplicaSet, is not being deleted and is Ready. A pod that has ended (evicted) is not counted.
   python3 -I check_agent_rollout.py revision              stdin: helm get metadata RELEASE -o json
       Prints the revision when Helm's latest revision of the release is deployed.
   python3 -I check_agent_rollout.py template NAMESPACE MANIFEST     stdin: the same workload listing
@@ -120,7 +120,8 @@ def serving_pods(document: object, namespace: str) -> tuple[list[tuple[str, str]
     if not observed or any(count != desired for count in counts.values()):
         problems.append(NOT_COMPLETE.format(desired=desired, observed="yes" if observed else "no", **counts))
     pods = [item for item in items if item.get("kind") == "Pod"
-            and all((item["metadata"].get("labels") or {}).get(key) == value for key, value in labels.items())]
+            and all((item["metadata"].get("labels") or {}).get(key) == value for key, value in labels.items())
+            and (item.get("status") or {}).get("phase") not in ("Succeeded", "Failed")]
     leaving = [pod for pod in pods if pod["metadata"].get("deletionTimestamp")]
     staying = [pod for pod in pods if not pod["metadata"].get("deletionTimestamp")]
     mine = [pod for pod in staying if controlled_by(pod, "ReplicaSet", current[0]["metadata"]["uid"])]

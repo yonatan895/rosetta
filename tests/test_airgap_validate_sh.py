@@ -1919,7 +1919,12 @@ def test_validate_reports_the_feedback_selection(tree):
     on = _run(tree, {'FEEDBACK_ENABLED': 'true', 'FEEDBACK_SECRET': 'fb', 'FEEDBACK_RETENTION_DAYS': '90'})
     assert on.returncode == 0, on.stderr
     assert "Feedback service:  on: StatefulSet rag-feedback (1 replica)" in on.stdout
-    assert "retention 90 days, token from Secret fb (key service-token)" in on.stdout
+    assert "retention 90 days, token from Secret fb (key service-token), reached by agent pods only (" in on.stdout
+    scraped = _run(tree, {'FEEDBACK_ENABLED': 'true', 'FEEDBACK_SECRET': 'fb', 'METRICS_ENABLED': 'true'})
+    assert "reached by agent pods, the metrics collector and platform monitoring only (rag-feedback-ingress)" in scraped.stdout
+    no_collector = _run(tree, {'FEEDBACK_ENABLED': 'true', 'FEEDBACK_SECRET': 'fb', 'METRICS_ENABLED': 'true',
+                               'OTEL_EXPORTER_OTLP_ENDPOINT': 'off'})
+    assert "reached by agent pods and platform monitoring only (rag-feedback-ingress)" in no_collector.stdout
 
 
 # ----------------------------------------- optional Open WebUI image

@@ -40,7 +40,8 @@ Stage order:
    `QueryRequest`; the reader protocol and the pinned client always provide
    it); split legs prefetch concurrently while keeping exact leg order. Every
    leg shares the ORIGINAL filter: splitting changes ranking text only, never
-   the constraint allowlist. A message number of the question may then cost one more batch (§7h).
+   the constraint allowlist. A message number of the question may then cost one more batch (§7h),
+   and so may a completion code beside a name of a member's shape (§2).
 7. `rrf_fuse` merges the legs per path (§4); paths merge when split —
    comparative peers by distinct document per side (`interleave_split_hits`:
    the sides take turns placing their next document not yet
@@ -127,8 +128,8 @@ so lexical and semantic candidates are scoped identically before any fusion.
   whose release ingest could not confirm has none and never matches a version:
   [release](ingest.md#document-release)), and
   `MatchAny` within each identifier field (`doc_id`, `message_ids`,
-  `members`, `system_codes`). Empty input yields no filter rather than a
-  match-nothing. Ingest reads `message_ids` and `members` from a chunk's
+  `members`, `system_codes`). Empty input yields no filter
+  rather than a match-nothing. Ingest reads `message_ids` and `members` from a chunk's
   text and from its own outline leaf (in a text document without one, its
   file name) when that names exactly one identifier, and gives a chunk that continues a message or
   completion-code entry that entry's identifier ([ingest §4](ingest.md#4-chunking-chunkpy)), so the part of
@@ -144,6 +145,13 @@ so lexical and semantic candidates are scoped identically before any fusion.
   empty-filtered retry. Over-long compound tails (`SA22-7592-05-03`) stay
   dropped — they map to no `doc_id`. `DOCNO_RE` is untouched, so
   `rules_version` and ingest are unaffected.
+- **A completion code beside a name of a member's shape.** The name is as often a job, step or data set
+  (`abend S0C4 in STEP01`), and passages that must match both leave out the code's entry. The question is searched as
+  any other, and one more batch per leg, at the same depth, asks for the code without the name (caller scope and a named manual
+  stay). Its hits come first, at most half the places and within the diversification caps, several codes in turn; the
+  others follow in their order. So the code's entry and the member's passages are both found. A question that also
+  names a message id has no such batch: the recovery below serves it. If the batch fails, the result is
+  the one without it, with one warning, `code_entry_fallback`, that holds the error's type only.
  - Empty-filtered recovery: when a filter was applied and both prefetch legs
   return zero points (multi-identifier AND with no co-carrying chunk, or a
   filter with no match in this corpus), the retrieval path retries at the
@@ -1263,7 +1271,7 @@ that is still without its entry. The stored bytes and the rules version have no 
   places and within the caps (§8), as in section 7c.
   The identifier fill (§7e) and `ANSWER_SELECT_IDENTIFIERS_ENABLED` count a chunk of the lookup as one that carries the number asked for.
 - **Failure:** the result without the lookup and one warning, `printed_form_fallback`, with the error's type only.
-  **Reported:** `rag.printed_forms` on `retrieve.search`, the count of numbers found or in hand; the time is part of `qdrant_ms`.
+  **Reported:** `rag.printed_forms` on `retrieve.search`, the count of numbers found or in hand and of completion codes found beside a member (§2); the time is part of `qdrant_ms`.
 - **Limits.** A chunk that prints another form at the start of a line without being the entry also counts. The exact lookups
   of a long message (§3c) ask for the stored form only. Pool capture records the ordinary pool, so replay never shows this rule.
 
@@ -1436,12 +1444,14 @@ feed doc ids. A revision list written `IEASYS01/02/03` yields `IEASYS01` only.
   words of slack. `reason code` is deliberately **not** a phrase here: reason
   codes are a different family, and admitting it routed DYNALLOC's into the
   system-codes filter. On the question side (`filters.find_query_system_codes`, used by
-  `parse_query` and by the derived query of a long message) an `X'hhh'` written as a reason code's
-  own value is left out before the pattern reads: `reason code X'008'`, with `is`, `=` or `:`
-  between, `RSN=X'008'`, and after `reason codes` the list that follows. One that `abend`,
-  `completion code` or `system completion` comes straight after stays a completion code. The
-  search therefore no longer filters on a reason code, while the prompt's
-  [resolved-code line](agent.md#resolved-system-code) still reads it as a completion code:
+  `parse_query` and by the derived query of a long message) an `X'hhh'` written as a reason or
+  return code's own value is left out before the pattern reads: `reason code X'008'`, `return code X'008'`,
+  `RSN X'008'` or `RC X'008'`, with `is`, `=` or `:` between or nothing, and after `reason codes` or
+  `return codes` the list that follows. One that `abend`,
+  `completion code` or `system completion` comes straight after stays a completion code, and so does a
+  return code straight after such a word (`abended with return code X'0C4'`, `abend RC=X'0C4'`). The
+  search therefore filters on neither, while the prompt's
+  [resolved-code line](agent.md#resolved-system-code) still reads either as a completion code:
   changing that line awaits the maintainer's decision. The shared pattern is
   unchanged, so ingest and `rules_version` are too. Model numbers sharing the S+3-hex shape (`S370`, `S390`)
   are excluded by name; form numbers by a lookahead for the `-dddd` tail, since

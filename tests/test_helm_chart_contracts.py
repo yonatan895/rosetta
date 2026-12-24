@@ -1230,6 +1230,8 @@ def test_feedback_policy_admits_agent_pods_only_and_monitoring_only_with_metrics
     assert docs[POLICY_KEY]["spec"]["podSelector"] == {"matchLabels": {"app": "rag-agent"}}
     with_metrics = run_new_template({**FEEDBACK_ON, "metrics": {"enabled": True}})[FEEDBACK_POLICY]
     assert with_metrics["spec"]["ingress"][1:] == [
+        {"from": [{"podSelector": {"matchLabels": {"app": "otelcol"}}}],
+         "ports": [{"protocol": "TCP", "port": 8080}]},
         {"from": [{"namespaceSelector": {"matchLabels": MONITORING_LABEL}},
                   {"namespaceSelector": {"matchLabels": UWM_NAME}}],
          "ports": [{"protocol": "TCP", "port": 8080}]}]
@@ -1277,6 +1279,35 @@ def test_feedback_servicemonitor_follows_the_agent_decision_and_authenticates():
     assert key not in run_new_template({"metrics": {"enabled": True}})
     # The agent's own contract is untouched by the feedback monitor.
     assert ("ServiceMonitor", "rag-agent") in docs
+
+
+def test_the_collector_reads_the_purge_counts_only_where_both_are_deployed():
+    docs = run_new_template({**METRICS_ON, **FEEDBACK_ON})
+    text = docs["ConfigMap", "otelcol-config"]["data"]["config.yaml"]
+    agent_job, job = yaml.safe_load(text)["receivers"]["prometheus"]["config"]["scrape_configs"]
+    assert [agent_job] == yaml.safe_load(run_new_template(METRICS_ON)["ConfigMap", "otelcol-config"]["data"][
+        "config.yaml"])["receivers"]["prometheus"]["config"]["scrape_configs"]
+    service = docs["Service", "rag-feedback"]
+    assert job["static_configs"] == [{"targets": [f"rag-feedback:{service['spec']['ports'][0]['port']}"]}]
+    # The token is the service's own, as a file: the pod names the Secret, the ConfigMap only the path.
+    pod = docs["Deployment", "otelcol"]["spec"]["template"]["spec"]
+    (volume,) = [v for v in pod["volumes"] if "secret" in v]
+    (mount,) = [m for m in pod["containers"][0]["volumeMounts"] if m["name"] == volume["name"]]
+    (item,) = volume["secret"]["items"]
+    assert mount["readOnly"] is True and "subPath" not in mount  # a subPath would keep the old token
+    assert job["authorization"] == {"type": "Bearer", "credentials_file": f"{mount['mountPath']}/{item['path']}"}
+    assert {"name": volume["secret"]["secretName"], "key": item["key"]} == env_map(
+        docs["StatefulSet", "rag-feedback"], "feedback")["FEEDBACK_SERVICE_TOKEN"]["valueFrom"]["secretKeyRef"]
+    assert "fb-secret" not in text
+    # Both policies carry the scrape, and only from the collector of this namespace.
+    here, collector = {"kubernetes.io/metadata.name": "ns"}, {"app": "otelcol"}
+    assert {"to": [{"podSelector": {"matchLabels": {"app": "rag-feedback"}}}],
+            "ports": [{"protocol": "TCP", "port": 8080}]} in docs["NetworkPolicy", "otelcol-egress"]["spec"]["egress"]
+    assert policy_allows(docs[FEEDBACK_POLICY], "ns", here, 8080, collector)
+    assert not policy_allows(docs[FEEDBACK_POLICY], "other", {"kubernetes.io/metadata.name": "other"}, 8080, collector)
+    # Without the collector the feedback service admits none, whoever scrapes instead.
+    off = run_new_template({"metrics": {"enabled": True, "collector": {"enabled": False}}, **FEEDBACK_ON})
+    assert not policy_allows(off[FEEDBACK_POLICY], "ns", here, 8080, collector)
 
 
 @pytest.mark.parametrize("mutate", [
@@ -1666,6 +1697,9 @@ def test_openwebui_workload_is_single_replica_restricted_and_holds_no_model_key(
     # window, a read-only root and no credential of any kind.
     assert purge["image"] == container["image"]
     assert purge["command"] == ["python3", "/opt/rosetta/openwebui/purge_chats.py"]
+    # The running script was read at the pod's start: only a new pod runs a changed one.
+    assert dep["spec"]["template"]["metadata"]["annotations"]["checksum/purge-chats"] == hashlib.sha256(
+        (CHART / "files" / "openwebui" / "purge_chats.py").read_bytes()).hexdigest()
     assert purge["args"] == ["--days", "45", "--data-dir", "/app/backend/data"]
     assert purge["securityContext"]["readOnlyRootFilesystem"] is True
     assert "env" not in purge and "ports" not in purge

@@ -119,8 +119,12 @@ publication prewalk; `walk.py` is unchanged) enforces three rules:
   document's `error` record: `error_type` `ParseScratchError`, fixed message
   `parse_scratch_failed: ...` (no errno text or path); other documents
   continue and the run exits non-zero. A failure reading the source keeps
-  its own type (e.g. `PermissionError`). SIGKILL/OOM leftovers die with the pod
-  (no startup sweep yet).
+  its own type (e.g. `PermissionError`). A killed run or worker (SIGKILL,
+  OOM) leaves its copies there, and the ingest Job's volume outlives the pod. The next
+  run that uses the directory removes them before it parses (`parse_leftovers_removed` with
+  their number in the log), unless another run is alive: each run holds a lock on the directory.
+  Until then they are private copies of manuals on `ingest-work`. In the default temp
+  dir nothing is removed.
 - **Residual:** hardlinks to files outside the root have no path to detect
   and are out of scope; only symlinks are confined.
 

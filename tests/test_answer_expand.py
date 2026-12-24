@@ -1210,6 +1210,8 @@ async def test_a_question_naming_one_document_gets_its_first_chunks_in_reading_o
     pytest.param(None, PLAIN_Q, [], {}, None, 0, None, id="no-document-named"),
     pytest.param("What does IEA500I in SC99-0001 mean?", _ABOUT_Q, [], {}, None, 0, None,
                  id="a-message-id-beside-it-in-the-users-message-alone"),
+    pytest.param(None, "What does abend 4038 in SC99-0001 mean?", [], {}, None, 0, None,
+                 id="a-code-the-search-does-not-extract-beside-it"),
     pytest.param(_ABOUT_Q, "Does SC99-0001 or SC99-0002 cover it?", [], {}, None, 0, None,
                  id="two-documents-named-in-the-searched-text-alone"),
     pytest.param(None, "What does MAXDIAL do in SC99-0001?", [], {}, None, 1, 0, id="a-parameter-beside-it"),

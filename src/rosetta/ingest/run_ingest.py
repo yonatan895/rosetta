@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import fcntl
 import json
 import logging
 import multiprocessing as mp
@@ -690,13 +691,45 @@ def _look_at(
         doc.close()
 
 
+_PARSE_TMP_PREFIX = "rosetta-parse-"
+
+
+@contextmanager
+def _parse_tmp_in_use(base: str) -> Iterator[None]:
+    """Hold `base` (INGEST_PARSE_TMP_DIR) shared for the run. A run that finds it held by nobody
+    first removes the private copies that killed runs left there: the kernel drops a dead run's lock.
+    An empty `base` is the default temp dir, which other programs use: nothing is held or removed.
+    A directory that cannot be made or locked stays as it is; the parse worker reports the first."""
+    held = -1
+    if base:
+        with suppress(OSError):
+            os.makedirs(base, mode=0o700, exist_ok=True)
+            held = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                log.info(json.dumps({"action": "parse_leftovers_kept", "reason": "another_run"}))
+            else:
+                left = list(Path(base).glob(_PARSE_TMP_PREFIX + "*"))
+                for path in left:
+                    shutil.rmtree(path, ignore_errors=True)
+                if left:
+                    log.info(json.dumps({"action": "parse_leftovers_removed", "directories": len(left)}))
+            fcntl.flock(held, fcntl.LOCK_SH)
+    try:
+        yield
+    finally:
+        if held >= 0:
+            os.close(held)
+
+
 def _make_parse_tmp(base: str) -> str:
     """A new 0700 per-call directory under `base` (created 0700 if missing),
     or under the default temp dir when `base` is empty."""
     if not base:
-        return tempfile.mkdtemp(prefix="rosetta-parse-")
+        return tempfile.mkdtemp(prefix=_PARSE_TMP_PREFIX)
     os.makedirs(base, mode=0o700, exist_ok=True)
-    return tempfile.mkdtemp(prefix="rosetta-parse-", dir=base)
+    return tempfile.mkdtemp(prefix=_PARSE_TMP_PREFIX, dir=base)
 
 
 def _parse_one(args: ParseTask) -> tuple[Any, ...]:
@@ -1400,20 +1433,21 @@ def _dispatch(
         # Explicit removals are a publication operation; a dry run mutates
         # nothing.
         raise RuntimeError("--retire-doc requires a real run, not --dry-run.")
-    return _run_impl(
-        src,
-        progress,
-        workers,
-        limit,
-        dry_run,
-        settings,
-        tracer,
-        root,
-        vendor=vendor,
-        product=product,
-        version=version,
-        force_reingest=force_reingest,
-    )
+    with _parse_tmp_in_use(settings.ingest_parse_tmp_dir):
+        return _run_impl(
+            src,
+            progress,
+            workers,
+            limit,
+            dry_run,
+            settings,
+            tracer,
+            root,
+            vendor=vendor,
+            product=product,
+            version=version,
+            force_reingest=force_reingest,
+        )
 
 
 def _gate_planned_entries(src: Path, walk_entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -2855,23 +2889,25 @@ def _run_publish(
     # can never plan on stale inventory (issue #409 review).
     target_lock = acquire_publish_lock(progress, settings.qdrant_collection)
     try:
-        return _run_publish_locked(
-            src,
-            progress,
-            workers,
-            settings,
-            tracer,
-            root,
-            vendor=vendor,
-            product=product,
-            version=version,
-            force_reingest=force_reingest,
-            prewalked=prewalked,
-            retire_docs=retire_docs,
-            rules_v=rules_v,
-            access=labels,
-            authorize_from_catalog=authorize_from_catalog,
-        )
+        # Under the target lock: no other publisher of this alias is alive, of any release.
+        with _parse_tmp_in_use(settings.ingest_parse_tmp_dir):
+            return _run_publish_locked(
+                src,
+                progress,
+                workers,
+                settings,
+                tracer,
+                root,
+                vendor=vendor,
+                product=product,
+                version=version,
+                force_reingest=force_reingest,
+                prewalked=prewalked,
+                retire_docs=retire_docs,
+                rules_v=rules_v,
+                access=labels,
+                authorize_from_catalog=authorize_from_catalog,
+            )
     finally:
         release_run_lock(target_lock)
 

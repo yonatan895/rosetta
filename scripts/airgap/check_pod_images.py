@@ -27,6 +27,8 @@ ROLE_TARGETS = {
     "zos_bridge": ("Deployment", "rag-mcp-ftp", "bridge"),
 }
 REVISION = "deployment.kubernetes.io/revision"
+# A pod that has ended (evicted, completed) stays listed and runs nothing; its controller starts another.
+ENDED = ("Succeeded", "Failed")
 
 
 def repository(image: str) -> str:
@@ -105,7 +107,8 @@ def check(document: dict, expected: dict[str, tuple[str, str]], namespace: str,
                 continue
         pods = [item for item in items if item.get("kind") == "Pod"
                 and controlled_by(item, pod_kind, pod_uid)
-                and not item["metadata"].get("deletionTimestamp")]
+                and not item["metadata"].get("deletionTimestamp")
+                and item.get("status", {}).get("phase") not in ENDED]
         current = []
         for pod in pods:
             pod_labels = pod["metadata"].get("labels", {})

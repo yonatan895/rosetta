@@ -587,7 +587,9 @@ _NAMED_THINGS = {
     ("ABC450I PAYROLL STEP01 - ABEND=SB37", False, {"message", "code"}),
     # Beside one kind alone it makes no second one: as before.
     ("ABC450I PAYROLL STEP01", False, {"message", "chapter", "step sample", "other code"}),
+    # Beside a completion code the search is as before, and the code's entry joins it.
     ("abend SB37 in STEP01", False, {"code", "chapter", "step sample", "dollar message", "other message"}),
+    ("abend SB37 in STEP01", True, {"both", "code"}),
     # A chunk that carries both kinds answers alone, as before.
     ("ABC450I PAYROLL STEP1 - ABEND=SB37", True, {"both"}),
     # No chunk carries any of them: unannotated context, as before.
@@ -599,7 +601,7 @@ _NAMED_THINGS = {
 ])
 def test_identifiers_of_different_kinds_each_reach_their_own_entry(embedder, query, both, found):
     points = []
-    for name, carried in {**_NAMED_THINGS, **({"both": {"message_ids": ["ABC450I"], "system_codes": ["B37"]}} if both else {})}.items():
+    for name, carried in {**_NAMED_THINGS, **({"both": {"message_ids": ["ABC450I"], "system_codes": ["B37"], "members": ["STEP01"]}} if both else {})}.items():
         point = _point(name)
         point.payload.update({"doc_id": f"sample-{name}", "page_label": name, "message_ids": [], "system_codes": [], "members": [], **carried})
         points.append(point)
@@ -1803,6 +1805,42 @@ def test_an_entry_in_its_other_form_joins_what_a_named_code_or_member_finds(name
     question = f"What does QQZAC1234 mean, and what does the operator do {named}?"
     hits, _, _ = search(client, embedder, "c", question, limit=4, settings=_settings())
     assert hits[0].chunk_id == "3" and len(hits) == 4
+
+
+@pytest.mark.parametrize(("question", "reads", "fails"), [
+    # Both together, then without them, then the code.
+    ("What do I check for abend S0C4 after a change of ZZQPRMxx?", 3, False),
+    ("What do I check for abend S0C4 after a change of ZZQPRMxx?", 3, True),
+    ("What do I check for abend S0C4?", 1, False), ("What do I check after a change of ZZQPRMxx?", 1, False),
+], ids=["code and member", "the code's read fails", "code alone", "member alone"])
+def test_a_completion_code_beside_a_member_brings_its_entry_and_the_members_passages(question, reads, fails, caplog):
+    texts = {1: "0C4 Explanation: a protection exception", 2: "0C4 Programmer response: correct the address"}
+    texts |= {10 + n: f"What to check for an abend after a change of ZZQPRMxx, part {n}" for n in range(12)}
+    client, embedder = _coded_collection(texts)
+    client.set_payload("c", payload={"system_codes": ["0C4"]}, points=[1, 2])
+    batches = 0
+
+    class ThirdRead(AsyncReaderAdapter):
+        async def query_batch_points(self, _name, *, requests):
+            nonlocal batches
+            batches += 1
+            if fails and batches == 3:
+                raise ConnectionError("connection reset")
+            return client.query_batch_points("c", requests=requests)
+
+    from rosetta.retrieve.query import async_search
+
+    with caplog.at_level(logging.WARNING, logger="retrieve"):
+        hits, _, _ = asyncio.run(async_search(ThirdRead(client), embedder, "c", question, limit=8, settings=_settings()))
+    ids = [int(h.chunk_id) for h in hits]
+    records = [r.getMessage() for r in caplog.records]
+    assert batches == reads
+    if reads == 1:
+        assert not records and ({*ids} == {1, 2} if "S0C4" in question else min(ids) >= 10)
+    elif fails:
+        assert min(ids) >= 10 and len(ids) == 8 and len(records) == 1 and "0C4" not in records[0]
+    else:
+        assert {*ids[:2]} == {1, 2} and min(ids[2:]) >= 10 and len(ids) == 8 and not records
 
 
 def test_a_line_that_begins_with_a_named_member_costs_no_better_passage_of_its_page():

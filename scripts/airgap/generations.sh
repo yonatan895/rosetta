@@ -34,15 +34,21 @@
 # refuses while cronjob/rag-site-eval exists or a Job or pod labelled
 # app=rag-site-eval has not ended, before the first change and again at the
 # held-at-0 recheck (refuse_while_site_eval).
+#
+# With --execute the namespace's change lock is held until the run ends, the restore
+# included (change_lock.sh): no deploy or ingest starts beside a disposal.
 
 . "$(dirname -- "$0")/common.sh"
 . "$(dirname -- "$0")/image_identity.sh"
 . "$(dirname -- "$0")/one_shot_job.sh"
+. "$(dirname -- "$0")/change_lock.sh"
 
 GENERATIONS_USAGE="usage: generations.sh list [--keep N] [--format text|json] | dispose-snapshots --build-id UUID... [--keep N] [--allow-below-keep] [--execute] [--recovery-ref REF] | dispose --build-id UUID [--keep N] [--allow-below-keep] [--execute --plan-digest DIGEST --recovery-ref REF]"
 GENERATIONS_TIMEOUT=${GENERATIONS_TIMEOUT:-3600}  # generations.wait_s of limits.yaml
 AGENT_DEPLOYMENT=rag-agent
 AGENT_SELECTOR=app=rag-agent
+# Not a pod that has ended (evicted): it reads nothing, and it stays listed after the scale to 0.
+AGENT_NOT_ENDED=status.phase!=Succeeded,status.phase!=Failed
 PRIOR_KEY=mainframe-rag/disposal-prior-replicas
 IMAGE_KEY=mainframe-rag/disposal-agent-image
 AGENT_STOP_TIMEOUT=600
@@ -235,7 +241,7 @@ replicas_ok() {
 }
 
 agent_pods() {
-    $KC -n "$NAMESPACE" get pods -l "$AGENT_SELECTOR" -o name --request-timeout=30s
+    $KC -n "$NAMESPACE" get pods -l "$AGENT_SELECTOR" --field-selector="$AGENT_NOT_ENDED" -o name --request-timeout=30s
 }
 
 restore_command() {
@@ -365,10 +371,10 @@ dispose_finish() {
         # The start patch was sent and not confirmed: the Job may run. Nothing
         # is deleted and the agent is not restored.
         echo "::error::the patch that starts job/generations (spec.suspend false, conditional on this run's uid) was refused or could not be confirmed, so a job/generations may be running: nothing was deleted and this run does not restore the agent (it last left deployment/$AGENT_DEPLOYMENT held at 0 with its recorded count). Check the Job with: $KC -n $NAMESPACE get job generations -o jsonpath='{.metadata.uid} {.spec.suspend}'; once it has ended, or after deleting it while it is still suspended ($KC -n $NAMESPACE delete job generations), rerun this command, which restores the agent" >&2
-        exit 1
+        return 1
     fi
     if [ -n "$OWN_JOB_UID" ]; then
-        stop_own_job || exit 1
+        stop_own_job || return 1
     fi
     # Any other job/generations (an earlier or a concurrent run's, or one
     # whose creation this run could not confirm) that has not finished may
@@ -379,18 +385,23 @@ dispose_finish() {
             finished) ;;
             unfinished)
                 echo "::error::a job/generations that this run did not create (or could not confirm as its own) has not finished: the agent stays as it is while that Job may still delete (a recorded replica count stays on deployment/$AGENT_DEPLOYMENT). Wait for it to end, then rerun this command, which restores the agent" >&2
-                exit 1 ;;
+                return 1 ;;
             *)
                 echo "::error::cannot read job/generations, so the agent is left as it is. When no disposal Job is running, rerun this command: it restores an agent held at 0 by an interrupted disposal ($PRIOR_KEY on deployment/$AGENT_DEPLOYMENT)" >&2
-                exit 1 ;;
+                return 1 ;;
         esac
     fi
     restore_agent || _df_rc=1
-    exit "$_df_rc"
+    return "$_df_rc"
 }
 
+# Before the exit trap is armed: a run refused here must not bring back an agent that the
+# holder of the lock may have stopped.
+if [ "$gen_execute" = true ]; then
+    take_change_lock airgap:generations
+fi
 if [ "$DISPOSE_EXECUTE" = true ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
-    trap 'dispose_finish $?' 0
+    trap 'dispose_finish $? && _df_rc=0 || _df_rc=$?; release_change_lock; exit "$_df_rc"' 0
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
@@ -616,7 +627,7 @@ if [ "$DISPOSE_EXECUTE" = true ]; then
             *) [ "$((_grace + 60))" -le "$AGENT_STOP_TIMEOUT" ] || AGENT_STOP_TIMEOUT=$((_grace + 60)) ;;
         esac
         unset _grace
-        $KC -n "$NAMESPACE" wait --for=delete pod -l "$AGENT_SELECTOR" --timeout="${AGENT_STOP_TIMEOUT}s" >/dev/null 2>&1 || true
+        $KC -n "$NAMESPACE" wait --for=delete pod -l "$AGENT_SELECTOR" --field-selector="$AGENT_NOT_ENDED" --timeout="${AGENT_STOP_TIMEOUT}s" >/dev/null 2>&1 || true
         _pods=$(agent_pods) || die "cannot list the agent pods"
     fi
     [ -z "$_pods" ] || die "agent pods are still present ${AGENT_STOP_TIMEOUT}s after the scale to 0; nothing deleted"
@@ -640,6 +651,7 @@ fi
 _create_refused="could not create job/generations: a job/generations exists in namespace $NAMESPACE (another run of this command?), or the request was refused; nothing was deleted"
 if [ "$DISPOSE_EXECUTE" = false ]; then
     _uid=$($KC create -f dist/generations-rendered.yaml -o 'jsonpath={.metadata.uid}' 2>/dev/null) || die "$_create_refused"
+    OSJ_AT_EXIT=release_change_lock  # nothing to give back for a listing or a plan
     watch_one_shot_job generations "$GENERATIONS_TIMEOUT" "sh scripts/airgap/generations.sh" collect "$_uid"
     exit 0
 fi

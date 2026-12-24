@@ -13,6 +13,7 @@ import argparse
 import base64
 import http.client
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -21,6 +22,9 @@ import urllib.request
 from pathlib import Path
 
 DASHBOARD = Path(__file__).resolve().parent / "dashboards" / "model_performance.json"
+# The panel on the feedback service's clean-up, and the settings of the agent pod with which that
+# service runs and the bundled collector reads it. Without them the panel would stay empty.
+PURGE_PANEL, PURGE_PANEL_NEEDS = "mp_11", ("FEEDBACK_ENABLED", "METRICS_ENABLED")
 API = "/api/default/dashboards"
 TIMEOUT_S = 10
 # The Service can take a moment to reach a pod that has just become ready.
@@ -64,6 +68,15 @@ class OpenObserve:
         return answer
 
 
+def shipped() -> dict:
+    """The release's dashboard, as far as this deployment has data for it."""
+    document = json.loads(DASHBOARD.read_text(encoding="utf-8"))
+    if not all(os.environ.get(key) == "true" for key in PURGE_PANEL_NEEDS):
+        for tab in document["tabs"]:
+            tab["panels"] = [panel for panel in tab["panels"] if panel["id"] != PURGE_PANEL]
+    return document
+
+
 def existing(server: OpenObserve, title: str) -> list[dict]:
     """The dashboards of exactly this title. The title filter is what makes OpenObserve look in
     every folder (without it, only in "default"); it matches substrings, so compare here."""
@@ -105,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     login = sys.stdin.readline().rstrip("\n")
     try:
-        print(load(OpenObserve(args.url, login), json.loads(DASHBOARD.read_text(encoding="utf-8"))))
+        print(load(OpenObserve(args.url, login), shipped()))
     except LoadError as exc:
         print(exc)
         return 1
