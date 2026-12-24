@@ -52,7 +52,7 @@ _merging=$(sed -n 's/^merging=//p' "${_AIRGAP_ENV_FILE%/*}/auto-deploy" 2>/dev/n
 [ -z "$_merging" ] || echo "==> Marked for automatic deploy. Merging into main, as the site wrote it: $_merging"
 
 FOUND=0
-DRIFT_AT="Helm's record"
+DRIFT_AT="the images, the charts or Helm's record"
 compare_prepare dist/drift
 DRIFT_AT="the live objects"
 echo "==> Changed by hand: the cluster against the last deploy (! differs; an addition is not seen, prove.sh finds it for the agent)"

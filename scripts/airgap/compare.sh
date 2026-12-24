@@ -9,6 +9,10 @@ compare_prepare() {
     CP_DIR=$1
     rm -rf "$CP_DIR"
     mkdir -p "$CP_DIR"
+    # deploy.sh renders the digests that this read-back of the registry gives, so a comparison needs it too.
+    select_release_images
+    # shellcheck disable=SC2086
+    verify_registry_images $DEPLOY_IMAGES > "$CP_DIR/images.log"
     if [ "$OPENWEBUI_ENABLED" = "true" ]; then
         ROUTE_DESTINATION_CA_FILE=$CP_DIR/namespace-service-ca.crt
         fetch_route_destination_ca "$ROUTE_DESTINATION_CA_FILE"

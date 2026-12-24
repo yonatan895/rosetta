@@ -210,7 +210,8 @@ compares the live objects with the last deploy, the last deploy with the setting
 
 - Only fields that the deploy declared are compared, so what the platform fills in is not reported; amounts are compared as amounts
   (`1024Mi` is `1Gi`). It therefore does not see what was only added, such as a variable: `prove.sh` finds that for the agent.
-- It asks no model and logs on to no live source. It does not look at running image digests or at the served code: that is `prove.sh`.
+- It asks no model and logs on to no live source. Like deploy it reads the image digests back from the registry, so it needs `skopeo`
+  and a login that may pull; when an image is missing there or is another one, the end is exit 2. It does not look at running image digests or at the served code: that is `prove.sh`.
 - It reads Helm's records, which are Secrets, so its login can read every Secret of the namespace.
 - **Every night:** let cron on the bastion run it, with a login that lasts, and keep the output:
   `15 5 * * * cd <workspace> && AIRGAP_ENV=<settings>/airgap.env KUBECONFIG=<file> sh scripts/airgap/drift.sh > <log> 2>&1`. Nothing sends a

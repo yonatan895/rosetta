@@ -16,12 +16,15 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests import test_airgap_deploy_sh as packed
 from tests.helpers_airgap import (
     REPO,
     connected_checkout,
     copy_chart,
     install_rendering_helm,
     make_bin_tree,
+    release_anchor,
+    sha256_bytes,
     system_path,
     write_client_stub,
     write_stub,
@@ -80,9 +83,13 @@ elif "get" in args and "-f" in args:
     docs = [doc for doc in docs if doc["kind"] + "/" + doc["metadata"]["name"] != os.environ.get("GONE")]
     for doc in docs:
         doc["status"] = {"observed": 1}
+        if doc["kind"] == "Deployment" and os.environ.get("AGENT_IMAGE"):
+            doc["spec"]["template"]["spec"]["containers"][0]["image"] = os.environ["AGENT_IMAGE"]
         if doc["kind"] == "StatefulSet" and doc["metadata"]["name"] == "qdrant" and os.environ.get("QDRANT_MEMORY"):
             doc["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"] = os.environ["QDRANT_MEMORY"]
     print(json.dumps({"kind": "List", "items": docs}, default=str))
+elif os.path.exists(sys.argv[0] + ".release"):
+    os.execv(sys.argv[0] + ".release", [sys.argv[0], *args])
 '''
 HELM_READS = '''#!/bin/sh
 case "$1 $2" in
@@ -295,7 +302,7 @@ def test_a_run_that_did_not_end_with_a_proof_is_named_by_the_next_one(site: Site
     ({"LAYOUT": "LIVE gen1 0123456789abcdef\nLAYOUT rules_changed"}, "", 1, "built under other extraction rules"),
     ({"LAYOUT": ""}, "", 2, "NOT COMPARED: stopped at the index"),
     ({"CLIENT_FAILS": "get -f"}, "", 2, "NOT COMPARED: stopped at the live objects"),
-    ({"CLIENT_FAILS": "owner=helm"}, "", 2, "NOT COMPARED: stopped at Helm's record"),
+    ({"CLIENT_FAILS": "owner=helm"}, "", 2, "NOT COMPARED: stopped at the images, the charts or Helm's record"),
     ({"CLIENT_FAILS": "rosetta-change-record"}, "", 2, "NOT COMPARED: stopped at the last proof"),
     ({"LOCK_HELD": "airgap:deploy since now"}, "", 2, "NOT COMPARED: stopped at a running change"),
     ({}, "$(id)", 2, "NOT COMPARED: stopped at the inputs"),
@@ -333,6 +340,59 @@ def test_the_revision_of_settings_outside_git_covers_the_files_beside_them(site:
     limits.write_text("deploy:\n  rollout_wait_s: 900\n")
     same = site.run("apply.sh", "--confirm", revision, AIRGAP_ENV=str(own / "airgap.env"))
     assert same.returncode == 0 and "deploy" in site.stages(), same.stderr
+
+
+# Helm keeps what an upgrade renders, as the record that a later comparison reads.
+HELM_RECORDS = HELM_READS.replace('exec "$0.render"', '''case "$1" in upgrade)
+  shift 2; name=$1; chart=$2; shift 2
+  exec "$0.render" template "$name" "$chart" "$@" > "$STATE/$name.yaml" ;;
+esac
+exec "$0.render"''')
+
+
+def test_after_the_deploy_of_a_packed_release_nothing_is_left_to_change(site: Site) -> None:
+    """The real deploy.sh, a signed MANIFEST and a loaded registry: the record holds image digests, and the
+    comparisons look for the same ones. One real change of each kind is still found."""
+    tree = (site.root, site.state / "client.log")
+    chart = next((site.root / "charts").glob("qdrant-*.tgz"))
+    packed._manifest(tree, sha256_bytes(chart.read_bytes()), sha=SHA)
+    digests = {role: packed._put_registry(tree, role, packed._image_manifest(role)) for role in packed.ROLE_REFS}
+    (site.root / "registry" / f"reg.internal_rosetta-agent_{packed.IMAGE_SHA}.raw").rename(
+        site.root / "registry" / f"reg.internal_rosetta-agent_{SHA}.raw")
+    packed._write_pods(tree, digests)
+    write_stub(site.root / "bin/skopeo", packed.STUB_SKOPEO)
+    write_stub(site.root / "bin/helm", HELM_RECORDS)
+    # What a real deploy reads besides, answered as in its own suite.
+    for name in ("kubectl", "oc"):
+        write_stub(site.root / f"bin/{name}.rest.release", packed.STUB_BIN.format())
+    (site.root / "scripts/airgap/deploy.sh").write_bytes((REPO / "scripts/airgap/deploy.sh").read_bytes())
+    release = {"SKOPEO_REGISTRY": str(site.root / "registry"), "HELM_LOG": str(site.state / "helm.log"),
+               "SNEAKERNET_TRUSTED_PUB": str(release_anchor()), "PODS_FILE": str(site.root / "pods.json")}
+
+    def look(script: str, *args: str, **env: str):
+        return site.run(script, *args, **release, **env)
+
+    done = look("apply.sh", "--confirm", site.revision)
+    assert done.returncode == 0, done.stdout + done.stderr
+    image = f"reg.internal/rosetta-agent@{digests['agent']}"
+    assert image in (site.state / "mainframe-rag.yaml").read_text()
+    shown = look("apply.sh", "--show")
+    assert shown.returncode == 0, shown.stderr
+    assert "agent: no change" in shown.stdout and "qdrant: no change" in shown.stdout
+    same = look("drift.sh")
+    assert same.returncode == 0, same.stdout + same.stderr
+    for env, said in (({"AGENT_IMAGE": f"reg.internal/rosetta-agent:{SHA}"}, f"image: recorded {image[:80]}"),
+                      ({"QDRANT_MEMORY": "64Gi"}, "resources.limits.memory: recorded 32Gi, live 64Gi"),
+                      ({"GONE": "Service/rag-agent"}, "! Service/rag-agent is missing")):
+        by_hand = look("drift.sh", **env)
+        assert by_hand.returncode == 1 and said in by_hand.stdout, by_hand.stdout + by_hand.stderr
+    site.set("RRF_K=61")
+    setting = look("drift.sh")
+    assert setting.returncode == 1 and "env[RRF_K].value: " in setting.stdout and ".image: " not in setting.stdout
+    # Another image under the release's tag is no comparison at all.
+    (site.root / "registry" / f"reg.internal_rosetta-agent_{SHA}.raw").write_bytes(packed._image_manifest("agent", config="sha256:" + "0" * 64))
+    swapped = look("drift.sh")
+    assert swapped.returncode == 2 and "is not the packed image" in swapped.stderr
 
 
 def _automatic(site: Site, **mark: str) -> None:
