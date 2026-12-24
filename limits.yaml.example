@@ -248,8 +248,9 @@
 #   # Moves with: ZOWE_MCP_TIMEOUT_S.
 #   max_listing_lines: 10000
 #   # Bytes of one job log that the z/OS bridge reads through to find its end.
-#   # Range: 1048576 to 67108864. The bridge reads for at most 8 seconds, so on most lines a higher
-#   #   value changes nothing. Every byte is read from z/OS each time.
+#   # Range: 1048576 to 67108864. The bridge reads for a part of ZOWE_MCP_TIMEOUT_S (8 seconds at
+#   #   its default), so on most lines a higher value alone changes nothing. Every byte is read from
+#   #   z/OS each time.
 #   # When reached: Of a longer log only the start is shown, and the answer says so.
 #   # Moves with: Nothing.
 #   max_log_scan_bytes: 16777216
