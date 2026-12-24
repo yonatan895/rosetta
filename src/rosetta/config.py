@@ -758,6 +758,8 @@ class Settings(BaseSettings):
     # Also keep answers that used a live source and turns that failed, marked, screened for
     # passwords and for at most 90 days (feedback/store.py).
     feedback_live_and_failed_enabled: bool = False
+    # What a replay of a rated answer needs, kept with its record (agent/replay_part.py).
+    feedback_replay_enabled: bool = False
     feedback_url: str | None = None
     feedback_api_key: str | None = None
     feedback_queue_size: int = Field(default=256, ge=1, le=10000)
@@ -984,6 +986,8 @@ class Settings(BaseSettings):
             raise ValueError("FEEDBACK_ENABLED requires FEEDBACK_URL and FEEDBACK_API_KEY")
         if self.feedback_live_and_failed_enabled and not self.feedback_enabled:
             raise ValueError("FEEDBACK_LIVE_AND_FAILED_ENABLED=true needs FEEDBACK_ENABLED=true")
+        if self.feedback_replay_enabled and not self.feedback_enabled:
+            raise ValueError("FEEDBACK_REPLAY_ENABLED=true needs FEEDBACK_ENABLED=true")
         return self
 
     def rerank_limit_s(self) -> float | None:

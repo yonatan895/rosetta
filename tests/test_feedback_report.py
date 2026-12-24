@@ -296,7 +296,7 @@ def _mut(lines, idx, **changes):
 
 
 @pytest.mark.parametrize("case,code", [
-    ("flipped_byte", "bad_hash"), ("truncated", "no_trailer"), ("version_2", "unsupported_version"),
+    ("flipped_byte", "bad_hash"), ("truncated", "no_trailer"), ("version_3", "unsupported_version"),
     ("unknown_field", "invalid_answer_line_2"), ("bad_enum", "invalid_answer_line_2"),
     ("count_mismatch", "count_mismatch"), ("dangling_rating", "dangling_rating"),
     ("future_timestamp", "invalid_answer_line_2")])
@@ -306,7 +306,7 @@ def test_hostile_inputs_are_refused_with_import_codes(export_file, tmp_path, cap
     data = {
         "flipped_byte": export_file.read_bytes().replace(b"qwen", b"qwez"),
         "truncated": export_file.read_bytes()[:-40],
-        "version_2": _rehash(_mut(lines, 0, version=2)),
+        "version_3": _rehash(_mut(lines, 0, version=3)),
         "unknown_field": _rehash(_mut(lines, 1, extra=SENTINEL)),
         "bad_enum": _rehash(_mut(lines, 1, endpoint=SENTINEL)),
         "count_mismatch": _rehash(_mut(lines, -1, answers=99)),

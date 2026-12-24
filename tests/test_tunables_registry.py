@@ -148,8 +148,8 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
 COMPANIONS = {name: {"LLM_REASONING_EFFORTS": "low,medium,high,xhigh"} for name in (
     "TOOL_RESEARCH_PLAN_EFFORT", "LLM_REASONING_EFFORT_QUICK", "LLM_REASONING_EFFORT_THOROUGH")}
 COMPANIONS["CHAT_COMPACT_AT_TOKENS"] = {"LLM_MAX_MODEL_LEN": "1048576"}
-# The store the key adds to: the operator's keys, and what the chart then gives the agent.
-COMPANIONS["FEEDBACK_LIVE_AND_FAILED_ENABLED"] = {
+# The store the keys add to: the operator's keys, and what the chart then gives the agent.
+COMPANIONS["FEEDBACK_LIVE_AND_FAILED_ENABLED"] = COMPANIONS["FEEDBACK_REPLAY_ENABLED"] = {
     "FEEDBACK_ENABLED": "true", "FEEDBACK_SECRET": "feedback", "FEEDBACK_URL": "http://rag-feedback:8080",
     "FEEDBACK_API_KEY": "synthetic"}
 # The Job of limits.yaml, which must outlive the longest wait (common.sh gives the file as this text).

@@ -2385,22 +2385,24 @@ def test_openwebui_chat_images_on_sets_the_caps_banner_and_pipe_switch(owui_char
     assert agent["CHAT_IMAGES_ENABLED"]["value"] == "true"
 
 
-@pytest.mark.parametrize(("days", "images", "live", "words"), [
-    (365, True, True, ": for 365 days, or 90 days when z/OS, Splunk or GitLab was used or an error came instead of an answer."),
-    (60, False, True, ", for 60 days. This includes answers that used z/OS, Splunk or GitLab, and questions that got an error."),
-    (1, False, False, ", for 1 day. This does not include answers that used z/OS, Splunk or GitLab, or questions that got an error."),
+@pytest.mark.parametrize(("days", "images", "live", "replay", "words"), [
+    (365, True, True, False, ": for 365 days, or 90 days when z/OS, Splunk or GitLab was used or an error came instead of an answer."),
+    (60, False, True, True, (", for 60 days. This includes answers that used z/OS, Splunk or GitLab, and questions that got an error."
+                             " The earlier messages of a chat are saved again with each new question in it.")),
+    (1, False, False, False, ", for 1 day. This does not include answers that used z/OS, Splunk or GitLab, or questions that got an error."),
 ])
-def test_users_are_told_what_the_feedback_store_keeps_while_it_is_on(owui_chart, days, images, live, words):
+def test_users_are_told_what_the_feedback_store_keeps_while_it_is_on(owui_chart, days, images, live, replay, words):
     """ADR-0005: the notice stands beside the images one with the days the store purges by, and names
-    live and failed turns as the agent's own key has them. With the store off it is gone, and the pod
+    live and failed turns and the chat's earlier messages as the agent's own keys have them. With the store off it is gone, and the pod
     template with it, so the switch restarts Open WebUI."""
     on_values = {"feedback": {"enabled": True, "secretName": "fb", "retentionDays": days},
                  "networkPolicy": {"enabled": True}, **(IMAGES_ON if images else {})}
     key = "FEEDBACK_LIVE_AND_FAILED_ENABLED"
-    on = _owui(owui_chart, {**on_values, "tunables": {"agent": {key: live}}})
+    on = _owui(owui_chart, {**on_values, "tunables": {"agent": {key: live, "FEEDBACK_REPLAY_ENABLED": replay}}})
     assert env_map(on["Deployment", "rag-agent"])[key]["value"] == str(live).lower()
     banners = json.loads(env_map(on["Deployment", "rag-openwebui"], "openwebui")["WEBUI_BANNERS"]["value"])
-    kept = f"rosetta-conversations-kept-{days}" + (f"-{min(days, 90)}" if live else "")
+    kept = f"rosetta-conversations-kept-{days}" + (f"-{min(days, 90)}" if live else "") + (
+        "-chat" if replay else "")
     assert [b["id"] for b in banners] == [*(["rosetta-chat-images"] if images else []), kept]
     notice = banners[-1]
     assert set(notice) == {"id", "type", "content", "dismissible", "timestamp"} and type(notice["timestamp"]) is int

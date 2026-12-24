@@ -28,6 +28,7 @@ from rosetta.agent.answer_core import (
 from rosetta.agent.code_follow_up import SAME_CODE_LINE
 from rosetta.agent.investigation_texts import STEP_PROMPT, VERDICT_LINES, VERDICT_PROMPT
 from rosetta.config import Settings
+from rosetta.feedback.store import ReplayPart
 from rosetta.ports import ChatMessage, ChatResult, TokenUsage
 from rosetta.retrieve.query import SearchHit
 from tests.fakes import settings_kw
@@ -2804,8 +2805,9 @@ def test_live_turns_are_recorded_by_the_key_with_their_reads_and_none_of_their_t
     """ADR-0005, live and failed turns: the record lists each read as the ledger names it and holds
     nothing a source returned; the turn can be rated, so it no longer says it is suppressed. A turn that
     fails after a read lists it too, a follow-up in the chat is of the same class, and a temporary
-    chat leaves nothing."""
+    chat leaves nothing. What a replay needs is never kept for either: the chat quotes what was read."""
     monkeypatch.setattr(app_mod.settings, "feedback_live_and_failed_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "feedback_replay_enabled", True)
     plan = (json.dumps({"tool": "splunk_search", "args": {
         "template": "job-steps", "parameters": {"job": "PAYJOB1", "days": 3}}}), '{"done": true}')
 
@@ -2831,6 +2833,7 @@ def test_live_turns_are_recorded_by_the_key_with_their_reads_and_none_of_their_t
     later = splunking.feedback.records[1].telemetry
     assert "feedback_suppressed" not in final
     assert (later["record_class"], later["earlier_read"], later["reads"]) == ("live", True, "[]")
+    assert [r.replay for r in splunking.feedback.records] == [ReplayPart(not_kept="live_source")] * 2
 
     ask(headers={**_TOOL_HEADERS, "X-Rosetta-Chat": "temporary"})
     assert len(splunking.feedback.records) == 2
