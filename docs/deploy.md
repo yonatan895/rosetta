@@ -6371,6 +6371,9 @@ Off without the file; a site that sets only the `ZOS_*` keys above renders and a
 - **Moving between the single keys and the file,** in either direction, starts new pods. The [check](#zos-logon-stop) refuses it while a logon is stopped.
 - **Long chats.** The summary of a long chat, and the docs Pipe when it leaves old messages out (`RAG_ZOS_SYSTEMS=true` on the Open WebUI pod, set by the chart), carry the system that the user named last.
   A summary from before this release, or from before the file, does not: the next question that names no system is asked back once.
+- **While a deploy runs** (proposed 2026-12-24) agent and docs Pipe can be of two releases, and only chats so long that old messages are left out notice it. *Upgrade:* the Pipe is installed last.
+  Until then such a chat is read on the default system when the messages still sent name none; the answer says which system it read. *Going back* to a release from before the file: until the Open WebUI
+  pod is replaced, such a chat can get "The request was refused as invalid. Shorten or rephrase the question and retry."; the same question works after the deploy. Without the file the field is never sent.
 - **Running jobs** is no part of a connector. An entry with `jobs` is refused by this release.
 
 **Refused combinations.** Both layers refuse before any cluster change, with a

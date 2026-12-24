@@ -11,6 +11,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+import httpx
 import httpx2
 import pytest
 from scripts.airgap import systems_file
@@ -23,13 +24,19 @@ from rosetta.agent.answer_core import AnswerCoreDeps, client_history
 from rosetta.agent.earlier_reads import earlier_reads
 from rosetta.agent.investigate import run_investigation, start_of
 from rosetta.agent.live_state import ZoweMCPError
+from rosetta.agent.replay_part import chat_origin
 from rosetta.agent.zowe_mcp import SystemsZoweMCP, build_zowe_mcp
+from rosetta.feedback import replay
+from rosetta.feedback.store import FeedbackStore, Rating
 from rosetta.mcp import ftp_backend, server
 from rosetta.ports import ChatMessage, ChatResult
+from tests.helpers_groups import GROUP, permit_live_sources
+from tests.helpers_openwebui import docs_pipe
 from tests.test_answer_tools import _hit
 from tests.test_chat_api import (  # noqa: F401  (fixtures)
     _LIST_ENTRY,
     _MEMBER,
+    _PIPE_SECRET,
     _ZOS_QUESTION,
     CompactLLM,
     _chat_payload,
@@ -40,6 +47,8 @@ from tests.test_chat_api import (  # noqa: F401  (fixtures)
     chat_client,
     zos,
 )
+from tests.test_feedback_replay import _agent, _records
+from tests.test_feedback_replay import site as kept_site  # noqa: F401  (fixture)
 from tests.test_mcp_ftp_bridge import (
     _JES_HEAD,
     _ONE_JOB,
@@ -49,6 +58,7 @@ from tests.test_mcp_ftp_bridge import (
     _refused_filter,
 )
 from tests.test_mcp_ftp_bridge import _config as _bridge_config
+from tests.test_openwebui_docs_pipe import run_pipe
 from tests.test_site_map import EXAMPLE, _settings
 
 _SYSTEMS = {"default": "", "connectors": [
@@ -558,6 +568,94 @@ def test_an_answer_that_summarises_the_chat_states_the_system_and_the_next_quest
     turns += [{"role": "user", "content": "What is a DD?"}, {"role": "assistant", "content": content}]
     text, on_prod, on_test = _answered(zos, sides, monkeypatch, _chat_payload("What does PAY.PROD.JCL(NIGHT2) do?", history=turns))
     assert (on_prod, on_test) == {"SYST": (0, 1), "none": (1, 0), "not clear": (0, 0)}[stated], text
+
+
+# --- the chat that a feedback record keeps ---------------------------------------------------
+
+
+_READ = "What does PAY.PROD.JCL(NIGHT2) do?"
+
+
+@pytest.mark.parametrize(("questions", "shorten", "default", "kept", "logons"), [
+    (("I ask about SYST: IEA500I", "and then IEA500I?", _READ, "and IEA500I?"), None, "SYSA", [None, None, *["live_source"] * 2], (0, 1)),
+    (("I ask about SYST: IEA500I", "and then IEA500I?", "and IEA501I?", _READ), 9000, "SYSA",
+     [None, None, "origin_unknown", "live_source"], (0, 1)),
+    # Nothing but the question is sent: its record says what the model was given, no chat.
+    (("I ask about SYST: IEA500I", _READ, "and IEA500I?"), 5000, "SYSA", [None, "live_source", None], (0, 1)),
+    (("I ask about SYST: IEA500I", "and then IEA500I?", _READ, "and IEA500I?"), "summary", "SYSA",
+     [None, None, "live_source", "live_source"], (0, 1)),
+    (("I ask about SYST: IEA500I", "and then IEA500I?", "and IEA501I?", _READ), "summary", "SYSA",
+     [None, None, "origin_unknown", "live_source"], (0, 1)),
+    # The question back is the agent's own text: no system was read, and the chain goes on behind it.
+    ((_READ, "What does IEA500I mean?"), None, "", [None, None], (0, 0)),
+], ids=["whole", "trimmed", "trimmed-to-the-question", "summarised", "after-a-summary", "asked-back"])
+def test_a_kept_chat_holds_no_reading_and_a_replay_asks_for_no_system(
+        kept_site, sides, monkeypatch, capsys, questions, shorten, default, kept, logons):  # noqa: F811
+    """Through the docs Pipe, with the feedback record of each answer (docs/agent.md#replay-part)."""
+    config = {"default": default, "connectors": [{**one, "groups": [GROUP]} for one in _SYSTEMS["connectors"]]}
+    for side in sides.values():
+        side.files["PAY.PROD.JCL(NIGHT2)"] = "LIVE-TEXT"
+    pipe = docs_pipe.Pipe()
+    trims = isinstance(shorten, int)
+    if trims:
+        pipe.valves.MAX_BODY_CHARS = shorten
+    for name, value in {docs_pipe.ZOS_SYSTEMS_ENV: "true", docs_pipe.ZOS_AUDIT_ENV: "true", docs_pipe.ZOS_AUDIT_KEY_ENV: "a" * 40,
+                        docs_pipe.ZOS_PIPE_SECRET_ENV: _PIPE_SECRET, "RAG_ANSWER_REFERENCE": "true",
+                        **({docs_pipe.COMPACT_ENV: "32000"} if shorten == "summary" else {})}.items():
+        monkeypatch.setenv(name, value)
+    chat, bodies, texts = [], [], []
+    with _agent(monkeypatch) as client:
+        for name, value in {"zos_systems": json.dumps(config), "zowe_mcp_security_product_decides": "datasets", "zowe_mcp_enabled": True,
+                            "zowe_mcp_pipe_secret": _PIPE_SECRET, "chat_compact_at_tokens": 32000 if shorten == "summary" else 0}.items():
+            monkeypatch.setattr(app_mod.settings, name, value)
+        monkeypatch.setattr(app_mod, "zowe_mcp", _client(sides, config))
+        permit_live_sources(monkeypatch, "zos")
+        if shorten == "summary":
+            monkeypatch.setattr(app_mod, "llm", CompactLLM("Goal: understand the message IEA500I and what to do about it."))
+
+        def agent(request):
+            bodies.append(json.loads(request.content))
+            done = client.post(request.url.path, content=request.content, headers=dict(request.headers))
+            return httpx.Response(done.status_code, content=done.content, headers=dict(done.headers))
+
+        for n, question in enumerate(questions):
+            if shorten == "summary":
+                app_mod.llm.prompt_tokens = 40_000 if n == 1 else 10
+                app_mod.llm.says = " " + _long("reply", 3000)
+            chat.append({"role": "user", "content": question})
+            kept_site.answer = f"ANSWER-{n} " + ("the job ran " * 600 if shorten else "") + "\n\nCitations:\n- [1]\n"
+            texts.append(run_pipe(None, pipe=pipe, messages=chat, transport=httpx.MockTransport(agent))[0])
+            chat.append({"role": "assistant", "content": texts[-1].rstrip()})
+    assert (sides["prod"].logons, sides["test"].logons) == logons, texts
+    assert any("left_out" in body for body in bodies) == trims
+    assert any(chat_compact.SYSTEM_LABEL in text for text in texts) == (shorten == "summary")
+    records = _records(kept_site)
+    parts = [record["replay"] for record in records if "replay" in record]
+    # An answer that read, or follows one that did, has no record at all.
+    assert [part["not_kept"] for part in parts] == [one for one in kept if one != "live_source"]
+    assert "LIVE-TEXT" not in str(records) and "left_out" not in str(records) and chat_compact.SYSTEM_LABEL not in str(parts)
+    asked_back = "Which z/OS system do you mean?"
+    assert [asked_back in text for text in texts] == [not default and question == _READ for question in questions]
+
+    store = FeedbackStore(kept_site.db)
+    for record in records:
+        store.add_rating(Rating(request_id=record["request_id"], rating="bad"))
+    store.close()
+    monkeypatch.setenv("ZOS_SYSTEMS", json.dumps(config))
+    cases = kept_site.case()
+    capsys.readouterr()
+    assert replay.main(["--in", str(cases), "--answers"]) == 0
+    again = capsys.readouterr().out
+    assert again.count(asked_back) == sum(asked_back in str(part) for part in [record["answer"] for record in records])
+    assert (sides["prod"].logons, sides["test"].logons) == logons
+
+
+def test_the_codes_line_in_a_summary_leaves_the_digests_of_a_chat_as_they_are():
+    question, shown = ChatMessage(role="user", content="q"), "The answer."
+    made = chat_compact.render(chat_compact.Block("Goal: x\n\n" + chat_compact.Carried(system="SYST").lines(), 2, 2, "0" * 64, 32000))
+    follow = [question, ChatMessage(role="assistant", content=shown + made), ChatMessage(role="user", content="and?")]
+    assert chat_compact.SYSTEM_LABEL in made
+    assert chat_origin(follow, None).before == chat_origin([question], None).answered(shown)
 
 
 # --- a job list and refused names ------------------------------------------------------------

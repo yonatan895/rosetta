@@ -1482,7 +1482,9 @@ class Pipe:
             if request is None:
                 return TOO_LONG.format(limit=limits.last)
             if trimmed and os.environ.get(ZOS_SYSTEMS_ENV) == "true":
-                request["left_out"] = left_out(whole, request["messages"])
+                left = left_out(whole, request["messages"])
+                if left["said"] or not left["complete"]:
+                    request["left_out"] = left
         audit = _audit_headers(__user__)
         if audit is None:
             return AUDIT_UNAVAILABLE

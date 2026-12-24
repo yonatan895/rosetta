@@ -344,6 +344,10 @@ def test_a_shortened_chat_says_which_words_of_the_left_out_messages_can_name_a_s
     for upto, chosen in ((2, ("SYST",)), (3, ())):
         whole = zos_systems.choose(systems, None, ["g"], (*said[:upto], "and then?"))
         assert zos_systems.choose(systems, None, ["g"], (*left["said"][:upto], "and then?")).systems == whole.systems == chosen
+    # Nothing in them can name a system: as with no message left out, so nothing is sent.
+    fake = FakeAgent()
+    run_pipe(fake, messages=[*_history(8, 24000), messages[-1]])
+    assert len(fake.bodies()[0]["messages"]) < 9 and "left_out" not in fake.bodies()[0]
     # More words than the bound: the oldest go, and the agent is told so.
     many = [{"role": "user", "content": " ".join(f"W{n}{at:05d}" for at in range(700))} for n in range(3)]
     cut = docs_pipe.left_out([*many, messages[-1]], [messages[-1]])
