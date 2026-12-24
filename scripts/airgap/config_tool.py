@@ -12,6 +12,7 @@ import difflib
 import hashlib
 import os
 import re
+import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -109,8 +110,8 @@ def unknown_keys(path: Path) -> tuple[dict[str, str], dict[str, str]]:
     return unknown, noticed
 
 
-# Keys with a path that no deploy reads: they are for pack.sh, bootstrap.sh and the task runner.
-NO_DEPLOY_PATHS = frozenset({"SNEAKERNET_SIGNING_KEY", "AIRGAP_TASK_ARCHIVE", "AIRGAP_WORKSPACE"})
+# Keys with a path that no deploy reads: they are for pack.sh, bootstrap.sh, the task runner and ingest.sh.
+NO_DEPLOY_PATHS = frozenset({"SNEAKERNET_SIGNING_KEY", "AIRGAP_TASK_ARCHIVE", "AIRGAP_WORKSPACE", "INGEST_EXTRA_PATCH"})
 
 
 def file_keys() -> tuple[str, ...]:
@@ -133,6 +134,29 @@ def named_files(folder: Path, values: Mapping[str, str]) -> str:
                 held = "none"
             lines.append(f"{key} {held}\n")
     return hashlib.sha256("".join(lines).encode()).hexdigest()[:16] if lines else ""
+
+
+def unmerged_files(folder: Path, values: Mapping[str, str]) -> list[str]:
+    """The keys whose file can change without a merge: one of the files that named_files counts is not, byte
+    for byte, a file of HEAD in the settings folder, or is a link, or there is none."""
+    root = folder.resolve()
+
+    def merged(path: Path) -> bool:
+        real = path.parent.resolve() / path.name
+        if real.is_symlink() or root not in real.parents:
+            return False
+        env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+        held = subprocess.run(["git", "-c", "core.fsmonitor=", "-C", str(root), "show", f"HEAD:./{real.relative_to(root).as_posix()}"],
+                              env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+        return held.returncode == 0 and held.stdout == real.read_bytes()
+
+    found = []
+    for key in file_keys():
+        if values.get(key):
+            paths = [path for path in (folder / values[key], Path(values[key])) if os.path.lexists(path)]
+            if not paths or not all(path.is_file() and merged(path) for path in paths):
+                found.append(key)
+    return found
 
 
 def _single_line(value: str) -> str:
@@ -626,6 +650,9 @@ def main(argv: list[str] | None = None) -> int:
     p_files = sub.add_parser("named-files", help="Print one hash of the files that the settings name.")
     p_files.add_argument("--env-file", required=True, help="Selected airgap.env path.")
 
+    p_unmerged = sub.add_parser("unmerged-files", help="Print the keys whose file is not committed in the settings folder.")
+    p_unmerged.add_argument("--env-file", required=True, help="Selected airgap.env path.")
+
     p_among = sub.add_parser("settings-among", help="Of these keys, print the ones that are settings of a deploy.")
     p_among.add_argument("keys", help="Space-separated keys.")
 
@@ -650,6 +677,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "named-files":
         print(named_files(Path(args.env_file).parent, os.environ))
+        return 0
+
+    if args.command == "unmerged-files":
+        print(" ".join(unmerged_files(Path(args.env_file).parent, os.environ)))
         return 0
 
     if args.command == "unknown-keys":

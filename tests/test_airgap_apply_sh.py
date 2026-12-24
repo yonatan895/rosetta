@@ -483,6 +483,40 @@ def test_the_automatic_deploy_takes_merged_settings_once_and_stops_at_the_first_
     assert site.stages() == before and before.count("deploy") == 1
 
 
+def test_the_automatic_deploy_takes_a_named_file_only_from_the_merged_folder(site: Site) -> None:
+    outside = site.root / "extra.yaml"
+    outside.write_text("# one\n")
+    _automatic(site)
+    site.set(f"QDRANT_EXTRA_VALUES={outside}", root=site.project)
+    _git(site.settings, "pull", "-q", "--ff-only")
+    site.deployed()
+    shown = site.run("apply.sh", "--show")
+    assert site.run("apply.sh", "--confirm", shown.stdout.rsplit("--confirm ", 1)[1].strip()).returncode == 0
+    (site.state / "stages").unlink()
+
+    def stops() -> None:
+        (site.state / "client.log").unlink(missing_ok=True)
+        result = site.run("auto_deploy.sh", AUTO_DEPLOY_NAMESPACE="ns")
+        assert result.returncode != 0 and "E_AUTO_FILES: a file named by QDRANT_EXTRA_VALUES is not" in result.stderr, result.stderr
+        assert "secret-word" not in result.stdout + result.stderr
+        assert site.stages() == [] and not (site.state / "client.log").exists()
+
+    outside.write_text("# secret-word\n")
+    stops()
+    # A link in the folder that leads out of it, merged as it is.
+    link = site.project / "gap/config/ns/extra.yaml"
+    link.symlink_to(outside)
+    site.set(f"QDRANT_EXTRA_VALUES={site.folder}/extra.yaml", root=site.project)
+    stops()
+    # The same content as a file of the folder, merged.
+    link.unlink()
+    link.write_bytes(outside.read_bytes())
+    site.commit(site.project)
+    merged = site.run("auto_deploy.sh", AUTO_DEPLOY_NAMESPACE="ns")
+    assert merged.returncode == 0, merged.stderr
+    assert site.stages() == ["validate", "deploy", "prove"]
+
+
 @pytest.mark.parametrize(("other", "env", "said"), [
     ("proof", {}, "E_UNATTENDED_RELEASE: the last proof here is not for release"),
     ("images", {}, "E_UNATTENDED_RELEASE: the namespace was last deployed with other images"),

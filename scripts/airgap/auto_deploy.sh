@@ -39,6 +39,11 @@ _mark() { sed -n "s/^$1=//p" "$_folder/auto-deploy" 2>/dev/null | tr -d '\r' | h
 . "$(dirname -- "$0")/compare.sh"
 
 refuse_shell_settings
+# Nothing but a merge may start a deploy here, so each file that a key names has to come from one too.
+_unmerged=$(export_operator_env; python3 -I -B scripts/airgap/config_tool.py unmerged-files --env-file "$_AIRGAP_ENV_FILE") ||
+    die "E_AUTO_FILES: the files that the settings name could not be checked. Nothing was changed"
+[ -z "$_unmerged" ] ||
+    die "E_AUTO_FILES: a file named by $_unmerged is not a committed, unchanged file of the settings folder (a link does not count), so it can change without a merge. Nothing was changed. Put it into $_folder, name it there (with its full path when the key takes a path) and merge that, or let a person run sh scripts/airgap/apply.sh"
 resolve_deploy_inputs
 [ "$NAMESPACE" = "$AUTO_DEPLOY_NAMESPACE" ] ||
     die "E_AUTO_OFF: the settings are for namespace $NAMESPACE, not for $AUTO_DEPLOY_NAMESPACE"
