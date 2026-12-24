@@ -4511,7 +4511,10 @@ release value or script output changes, whatever the keys below hold.
   server's reply code (the other JES checks `inconclusive`), and every job call of a turn reads
   `unavailable`, stated in the answer's read list as "the z/OS JES interface is unavailable":
   take the tools off `TOOL_RESEARCH_TOOLS` until the z/OS team enables the JES interface for the
-  id. `zos.jes_spool_mapping` reports whether the id the listing gives `JESMSGLG` holds the job
+  id. When `zos.jes_filters` reads `fail` (`not_confirmed`; proposed 2026-12-24), the read-only id may not
+  change the filters in `settings`: a question by name and owner then shows only the jobs that z/OS still lists, as a list that
+  may be incomplete, or reads `unavailable`; ask by the job id. The security product decides that (RACF: READ to `ISFCMD.FILTER.OWNER`, `ISFCMD.FILTER.PREFIX`
+  and `ISFCMD.DSP.*` in class `SDSF`). `zos.jes_spool_mapping` reports whether the id the listing gives `JESMSGLG` holds the job
   log on this server; when it does not, keep `jes_spool_read` off. Its `job_id_form` (`JOB+5`,
   `J+7`) and `completion_form` (`code`, `text`, `none`, `not_understood`) say how this server writes that
   job's row. [What a job list leaves out](agent.md#zos-job-list) is said in it. The server's own limit on

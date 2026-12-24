@@ -4168,3 +4168,21 @@ Nothing is removed from the extension surface.
 - To go back, deploy the earlier release.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-24 A z/OS job is not called absent when the search for it was refused (proposed 2026-12-24)
+
+For sites with `job_status` or `jes_spool_read` in `ZOS_READ_ENABLED_TOOLS`, and for `member_list`. No key is added.
+
+- **Refused filters.** When the read-only z/OS user may not search by owner, job name or status, z/OS keeps its old filter and
+  still answers with the code for success. Rosetta then searched only that user's own jobs and could answer "No matching jobs."
+  about a job that exists. Jobs that z/OS lists and that fit the question are now shown, under the line "This list may be
+  incomplete, because z/OS did not confirm the filter: JESOWNER.". With no such job the question ends as `jes_unavailable`; in the
+  chat, "the z/OS JES interface is unavailable". A job asked for by its number is still found where the user may see it. The
+  bridge's log has the line `mcp bridge: job filters not confirmed: JESOWNER`, with the names of the filters.
+- **No job matches.** When z/OS says so, the answer is "No matching jobs.". It was a failure or a timeout before.
+- **Member lists.** When lines of a library's directory could not be read and no member can be shown, the list says "No matching
+  member is shown." and how many lines were left out. It said "No member matches." before.
+- To see it: run the site probe with `--job-id`. Its new line `zos.jes_filters` reads `fail` when the user may not search; the
+  z/OS team decides whether it should ([deploy](deploy.md#tool-research-job-tools)).
+
+Nothing is removed from the extension surface.

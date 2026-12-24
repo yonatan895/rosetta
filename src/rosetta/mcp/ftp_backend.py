@@ -34,6 +34,7 @@ from rosetta.mcp.backend import (
     DatasetListing,
     JesUnavailable,
     JobDetail,
+    JobFiltersNotSet,
     JobListing,
     JobRecord,
     LogonFailed,
@@ -103,6 +104,13 @@ _UNSAFE_COMPLETION_RE = re.compile(r"[^A-Z0-9 =.,:()/+*_#$@-]")
 COMPLETION_MAX = 40
 # The server's own limit on the entries of one list, said beside the rows or in the final reply.
 _SERVER_LIMIT_RE = re.compile(r"\bJESENTRYLIMIT\s+of\s+[0-9]+\s+reached\b", re.IGNORECASE)
+# The whole reply to a SITE command that was carried out. z/OS refuses a job filter with code 200
+# too ("User x is not authorized to filter on JESOWNER, JESOWNER remains x"), so any other text, in
+# any language, confirms nothing (IP User's Guide, "JES security").
+_SITE_ACCEPTED_RE = re.compile(r"200 site command was accepted\.?", re.IGNORECASE)
+# The filters a list was made with, as the replies to LIST name them: "125 List started OK for
+# JESJOBNAME=x, JESSTATUS=x and JESOWNER=x", "250 No tasks found for JESJOBName=x, ...".
+_JOB_FILTER_RE = re.compile(r"\b(JESOWNER|JESJOBNAME|JESSTATUS)\s*=\s*([^\s,]+)", re.IGNORECASE)
 _LEVEL2_HEADER = ("JOBNAME", "JOBID", "OWNER", "STATUS", "CLASS")
 
 # The server's reply when no member matches the pattern. Read only on the member listing,
@@ -123,6 +131,10 @@ class _NoMembers(Exception):
 
 class _StopListing(Exception):
     pass
+
+
+class _NothingListed(Exception):
+    """The one reply to a LIST that opened no data connection."""
 
 
 def _is_530_error(exc: Exception) -> bool:
@@ -761,16 +773,84 @@ def retr_name(ftp: Any, name: str, max_bytes: int) -> tuple[bytes, bool]:
         return _capped_retr(ftp, command, max_bytes)
 
 
-def _jes_mode(session: FTPSession, owner: str = "*", job_name: str = "*") -> None:
+@dataclass(slots=True)
+class JobFilters:
+    """The filters asked for, and the settings that no reply confirmed or one contradicted. Only the
+    server's security product decides who may filter; this only reads what it answered."""
+
+    asked: dict[str, str]
+    unconfirmed: tuple[str, ...]
+
+    def read(self, reply: str) -> None:
+        """The filters a reply to LIST names are the ones in force, whatever SITE answered. A value cut
+        short contradicts nothing."""
+        named = _filters_named(reply)
+        if other := tuple(name for name, value in named.items() if not self.asked[name].startswith(value)):
+            self.unconfirmed = other
+        elif named == self.asked:
+            self.unconfirmed = ()
+
+    def report(self) -> None:
+        if self.unconfirmed:
+            print(f"mcp bridge: job filters not confirmed: {', '.join(self.unconfirmed)}", file=sys.stderr, flush=True)
+
+    def require(self, missing: ZosBackendError) -> None:
+        """Refuse to call a job absent while a filter is not confirmed. `missing` is the error the
+        reply is with confirmed filters: whether z/OS refused the name does not depend on them."""
+        if self.unconfirmed:
+            self.report()
+            raise JobFiltersNotSet("the job filters were not confirmed", name_refused=missing.name_refused)
+
+
+def _filters_named(reply: str) -> dict[str, str]:
+    return {name.upper(): value.rstrip(".").upper() for name, value in _JOB_FILTER_RE.findall(reply)}
+
+
+def _nothing_matched(reply: str) -> bool:
+    """The final reply of a list that no job fits: it says so, or, in other words, names the filters."""
+    return reply.startswith("250") and ("no tasks found" in reply.lower() or len(_filters_named(reply)) == 3)
+
+
+def _jes_mode(session: FTPSession, owner: str = "*", job_name: str = "*") -> JobFilters:
+    asked = {"JESOWNER": owner or "*", "JESJOBNAME": job_name or "*", "JESSTATUS": "ALL"}
     try:
-        session.ftp.sendcmd("SITE FILETYPE=JES")
-        session.ftp.sendcmd(f"SITE JESOWNER={owner or '*'}")
-        session.ftp.sendcmd(f"SITE JESJOBNAME={job_name or '*'}")
-        session.ftp.sendcmd("SITE JESSTATUS=ALL")
+        unconfirmed = tuple(
+            name for name, value in {"FILETYPE": "JES", **asked}.items()
+            if not _SITE_ACCEPTED_RE.fullmatch(session.ftp.sendcmd(f"SITE {name}={value}").strip())
+        )
     except ftplib.error_perm as exc:
         # A 550 here means the JES interface refused — not a missing job
         # (RETR 550s still map to SourceNotFound / NOT_FOUND).
         raise JesUnavailable(str(exc)) from exc
+    return JobFilters(asked, unconfirmed)
+
+
+def _jes_list(ftp: Any, filters: JobFilters, command: str, collect: Callable[[str], Any]) -> str:
+    """One LIST in JES mode; its final reply. The first reply names the filters in force. Where no job
+    fits it can be the only one, with no data connection, and ftplib would wait for another."""
+    instance = vars(ftp)
+    before, send = instance.get("sendcmd", _ABSENT), ftp.sendcmd
+
+    def watched(cmd: str) -> str:
+        reply: str = send(cmd)
+        if cmd == command:
+            filters.read(reply)
+            if _nothing_matched(reply):
+                raise _NothingListed(reply)
+        return reply
+
+    instance["sendcmd"] = watched
+    try:
+        reply = ftp.retrlines(command, collect) or ""
+    except _NothingListed as only:
+        return str(only)
+    finally:
+        if before is _ABSENT:
+            instance.pop("sendcmd", None)
+        else:
+            instance["sendcmd"] = before
+    filters.read(reply)
+    return reply
 
 
 def _known_completion(text: str) -> tuple[bool, str | None]:
@@ -982,9 +1062,10 @@ class FTPSession:
     ) -> JobListing:
         """Stream JESINTERFACELEVEL=2 job records until EOF or ``on_job`` returns False. A list by
         id also holds the job's files, so there only a line with a job id can be an unread row. A
-        line before the heading is no row, its columns being unknown, and counts like the others."""
+        line before the heading is no row, its columns being unknown, and counts like the others.
+        `filters_not_set` names the filters that were not confirmed."""
         try:
-            _jes_mode(self, owner or "*", job_name or "*")
+            filters = _jes_mode(self, owner or "*", job_name or "*")
             saw_header = server_limit = False
             unread = 0
             reply = ""
@@ -1005,12 +1086,20 @@ class FTPSession:
                     raise _StopListing
 
             try:
-                reply = self.ftp.retrlines(f"LIST {job_id}" if job_id else "LIST", _collect)
+                reply = _jes_list(self.ftp, filters, f"LIST {job_id}" if job_id else "LIST", _collect)
             except _StopListing:
                 _abort(self.ftp)
-            if not saw_header:
-                raise JesUnavailable("LIST lacks the JESINTERFACELEVEL=2 header")
-            return JobListing(unread, server_limit or _SERVER_LIMIT_RE.search(reply or "") is not None)
+            except ftplib.error_perm as exc:
+                filters.require(translate_ftp_error(exc))
+                raise
+            if not saw_header and (unread or not _nothing_matched(reply)):
+                no_header = JesUnavailable("LIST lacks the JESINTERFACELEVEL=2 header")
+                filters.require(no_header)
+                raise no_header
+            filters.report()
+            return JobListing(
+                unread, server_limit or _SERVER_LIMIT_RE.search(reply) is not None,
+                tuple(name for name in filters.unconfirmed if name in filters.asked))  # a JES list proves FILETYPE
         except ZosBackendError:
             raise
         except Exception as exc:
@@ -1019,10 +1108,14 @@ class FTPSession:
     def describe_job(self, job_id: str) -> JobDetail:
         """Read one job's JESINTERFACELEVEL=2 identity and spool DD table via ``LIST <job_id>``."""
         try:
-            _jes_mode(self)
+            filters = _jes_mode(self)
             lines: list[str] = []
-            reply = self.ftp.retrlines(f"LIST {job_id}", lines.append)
-            if not any(_is_level2_header(line) for line in lines):
+            try:
+                reply = _jes_list(self.ftp, filters, f"LIST {job_id}", lines.append)
+            except ftplib.error_perm as exc:
+                filters.require(translate_ftp_error(exc))
+                raise
+            if not any(_is_level2_header(line) for line in lines) and (lines or not _nothing_matched(reply)):
                 raise JesUnavailable("LIST lacks the JESINTERFACELEVEL=2 header")
             job_info: JobRecord | None = None
             spool_dds: dict[int, tuple[str, int | None]] = {}
@@ -1035,11 +1128,12 @@ class FTPSession:
                 if parsed_spool is not None:
                     spool_num, ddname, byte_count = parsed_spool
                     spool_dds[spool_num] = (ddname, byte_count)
-            limited = any(_SERVER_LIMIT_RE.search(line) for line in (*lines, reply or ""))
+            limited = any(_SERVER_LIMIT_RE.search(line) for line in (*lines, reply))
             if job_info is None:
-                if limited or any(_names_a_job(line) and _parse_job_line(line) is None for line in lines):
-                    raise UpstreamError("the job's row could not be read")
-                raise SourceNotFound("no such job")
+                unread = limited or any(_names_a_job(line) and _parse_job_line(line) is None for line in lines)
+                missing = UpstreamError("the job's row could not be read") if unread else SourceNotFound("no such job")
+                filters.require(missing)
+                raise missing
             spool_files = tuple(
                 SpoolFileInfo(spool_id=sid, ddname=dd, byte_count=bc)
                 for sid, (dd, bc) in spool_dds.items()

@@ -4572,7 +4572,14 @@ trap queries stay on the manuals path.
   log whose DD is missing from a file list the server cut is `upstream_error`,
   not `not_found`. Both JES tools require the JESINTERFACELEVEL=2
   `LIST` header and otherwise fail closed with `jes_unavailable` before any
-  `RETR`.
+  `RETR`. <a id="zos-job-filters"></a>The filters (proposed 2026-12-24): z/OS answers a `SITE JESOWNER`,
+  `JESJOBNAME` or `JESSTATUS` that its security product refuses with code 200 and keeps the old
+  filter. A filter counts as set when the whole reply is `200 SITE command was accepted`, or when
+  the reply to `LIST` names all three as asked (`JESOWNER=`, `JESJOBNAME=`, `JESSTATUS=`); one that names
+  another value takes it back. A listed job that fits the request is shown in any case; a list by name and owner then has a
+  line that names the filters, and `truncated` with `filters_not_set`. With no such job the call is `jes_unavailable`, with a
+  message of its own, and never "not found". A job log refused then still counts as one refused name. `250 No tasks found`, or
+  a 250 that names the three filters, with no line listed is "No matching jobs.", also when it is the only reply.
 - **Member listing and data set attributes (proposed amendment of ADR-0012
   D2, ADR-0003 decision 2 and ADR-0017 D3, pending the maintainer; off):**
   `member_list` is registered only when `MCP_ENABLED_TOOLS` names it

@@ -98,10 +98,10 @@ class MockFTPSession:
         value = value.strip()
         if key == "FILETYPE" and value.upper() == "JES":
             self._jes_mode = True
-            return "200 JES mode"
+            return "200 SITE command was accepted"
         if key in ("JESOWNER", "JESJOBNAME", "JESSTATUS"):
             self._filters[key] = value.strip()
-            return "200 filter set"
+            return "200 SITE command was accepted"
         if key.startswith("JES"):
             raise _ftp_perm("550 JES interface not available")
         return "200 ok"
