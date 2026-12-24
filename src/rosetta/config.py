@@ -466,6 +466,10 @@ class Settings(BaseSettings):
     # line per such document: its version, owner and status (docs/agent.md#the-currency-line).
     # Off: no header field is read and nothing changes.
     answer_currency_line_enabled: bool = False
+    # An exact identifier of the question that a lookup over the whole index proves absent is named
+    # to the model as not to be explained, and to the reader (docs/agent.md#not-filed). Off: no
+    # lookup is made and nothing changes.
+    answer_not_filed_enabled: bool = False
     # A coding answer's JCL, REXX, HLASM and C blocks are checked for their form by fixed rules, and
     # the answer ends with what was found (docs/agent.md#script-check).
     answer_script_check_enabled: bool = False

@@ -7,7 +7,7 @@ and carries no Qdrant write/admin surface.
 """
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 from rosetta.agent.answer_core import AnswerCoreDeps
@@ -24,6 +24,7 @@ from rosetta.ports import (
     Tokenizer,
     maybe_await,
 )
+from rosetta.retrieve.filed import NamedIdentifier, Verdict, read_filed
 from rosetta.retrieve.filters import QueryIdentifiers
 from rosetta.retrieve.query import SearchHit, identifier_lookup, retrieve_payload_fields
 
@@ -77,6 +78,13 @@ class AgentResources:
             product=product, version=version,
         )
 
+    async def filed(
+        self, names: Sequence[NamedIdentifier], *, settings: Settings,
+    ) -> list[Verdict]:
+        """Whether the validated physical collection (`settings`) holds each identifier, whatever
+        its product."""
+        return await read_filed(self.qdrant, self.embedder, settings.qdrant_collection, names)
+
     def core_deps(self, settings: Settings | None = None) -> AnswerCoreDeps:
         """Answer-use-case dependencies over THIS view; the model adapter
         borrows `llm` and never closes it."""
@@ -88,4 +96,5 @@ class AgentResources:
                        else with_credential(self.tokenizer, self.credential)),
             neighbours=self.qdrant,
             lookup=self.lookup,
+            filed=self.filed,
         )

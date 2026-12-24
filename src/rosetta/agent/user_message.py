@@ -97,7 +97,7 @@ def _mostly_words(tokens: list[str], word: re.Pattern[str]) -> bool:
     return words >= PROSE_WORD_FRACTION * len(tokens)
 
 
-def _is_hex_line(line: str) -> bool:
+def is_hex_line(line: str) -> bool:
     tokens = line.split()
     hex_words = sum(1 for t in tokens if _HEX_WORD.fullmatch(t))
     return bool(tokens) and hex_words >= HEX_LINE_FRACTION * len(tokens)
@@ -135,7 +135,7 @@ def pasted_identifiers(message: str) -> list[PastedIdentifier]:
     folds into ASCII (a ligature), never makes an identifier here."""
     seen: dict[PastedIdentifier, None] = {}
     for line in message.splitlines():
-        if _is_hex_line(line):
+        if is_hex_line(line):
             continue
         found = (
             *(PastedIdentifier("message_id", v)
@@ -161,7 +161,7 @@ def _code_term(code: str) -> str:
 
 def _identifier_terms(message: str, prose: str) -> list[str]:
     """Identifiers the prose lacks, by family and first occurrence, capped."""
-    message = "\n".join(line for line in message.splitlines() if not _is_hex_line(line))
+    message = "\n".join(line for line in message.splitlines() if not is_hex_line(line))
     have = parse_query(prose)
     # Every member-shaped name, a record type's too: one the prose holds is not added again.
     known = {*have.message_ids, *have.system_codes, *find_members_folded(prose), *have.doc_ids}

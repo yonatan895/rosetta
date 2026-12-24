@@ -266,6 +266,15 @@ TUNABLES: tuple[Tunable, ...] = (
             exit_evidence="the site night's ANSWER_SELECT_IDENTIFIERS_ENABLED arm result: graduate to the "
                           "default or retire the key",
             review_by="2027-02-01"),
+    Tunable("ANSWER_NOT_FILED_ENABLED", "bool", False, _AGENT, "measured",
+            "Each message identifier, completion code and manual number of a question is looked up in the "
+            "whole index. One that no page documents is named in a line above the answer, and the model is told "
+            "not to explain it; a question about nothing else gets page titles instead of excerpts. At most two "
+            "more index reads, within 2 s. False looks up nothing (docs/agent.md#not-filed).",
+            lifecycle="rollout",
+            exit_evidence="the share of answers with not_filed in the feedback report, each such line checked "
+                          "against the manuals: graduate to the default or retire the key",
+            review_by=_PAIRED_REVIEW_BY),
     Tunable("ANSWER_SELECT_BY_NEED_ENABLED", "bool", False, _AGENT, "measured",
             "With ANSWER_SELECT_ENABLED on, the candidate-selection call lists what the question needs and "
             "the excerpts for each need. Every need gets its best excerpt before any gets its second. When two "

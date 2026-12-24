@@ -4162,6 +4162,28 @@ deploy, and every answer are unchanged.
   questions that name a manual.
 - **Going back.** Remove the line and re-run `airgap:deploy`.
 
+<a id="not-filed"></a>
+**Not filed** (proposed 2026-12-24). Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables) of the
+agent: `ANSWER_NOT_FILED_ENABLED` (`true`/`false`, default `false`). Unset renders no variable: manifests, release values, the
+output of validate and deploy, and every answer are unchanged.
+- **What it does.** Each message identifier, completion code and manual number of a question is looked up in the whole
+  index. One that no page documents is named in a line before the answer, `Not in the indexed manuals: IEF999X.`, and the
+  model is told not to explain it. A question about nothing else gets the titles of the nearest pages instead of excerpts
+  ([agent contract](agent.md#not-filed)).
+- **When it says nothing.** The identifier is mentioned anywhere in the index in any spelling, a lookup failed or took more than 2 s, or the
+  word may be a job, volume or member name.
+- **What the line means.** The manuals that this site ingested do not hold it. The message may exist: a newer release, a
+  product whose manual is not ingested, or an application of the site.
+- **Cost.** At most two more requests to Qdrant before the answer, only for a question that names an identifier. No model
+  call and no new ingest.
+- **Trying it at a site.** Set `ANSWER_NOT_FILED_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask about a
+  message that exists, then about the same one with a number that does not.
+- **What to watch.** The feedback report counts the answers with such a line (`not_filed`) and with a lookup that failed
+  (`not_filed_lookup_failed`). Look up some of the named identifiers in the manuals by hand: one that is there
+  is a defect; report it.
+- **What is not measured.** Answers of the site's own model, and the time of the lookups on the site's index.
+- **Going back.** Remove the line and re-run `airgap:deploy`.
+
 <a id="near-passages"></a>
 **Near passages.** Off by default. One optional `airgap.env` key, a [site tunable](#site-tunables)
 of the agent: `ANSWER_NEAR_TOKENS` (0 to 32000, default 0, off); in a models file

@@ -148,6 +148,14 @@ def _content(read: _Words) -> set[str]:
             if not _forms(w) & (_FUNCTION_WORDS | _DEPENDENT_WORDS) and len(w) > 1}
 
 
+def subject_words(text: str, beside: frozenset[str] = frozenset()) -> frozenset[str]:
+    """The words of a text that say what it is about: its names, and its plain words that are
+    neither function words, nor general request words, nor listed in `beside`."""
+    read = _read(text)
+    return frozenset(w for w in _content(read) | {read.words[i] for i in read.names}
+                     if not _forms(w) & beside)
+
+
 def _empty_it(read: _Words, at: int) -> bool:
     return at + 1 < len(read.words) and read.words[at + 1] in _AFTER_EMPTY_IT
 

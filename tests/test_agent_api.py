@@ -397,6 +397,39 @@ def test_near_passages_reach_the_terminal_response_with_their_count(
     assert (call["outcome"], call["items"]) == ("ok", 2) and 0 < call["tokens"] <= 130
 
 
+@pytest.mark.parametrize("path,payload,final", [_EXPAND_ROUTES[0], _EXPAND_ROUTES[2]])
+def test_an_identifier_that_is_not_filed_reaches_the_answer_its_log_line_and_its_count(
+    monkeypatch, capsys, servable_representation_gate, path, payload, final
+):
+    """The operator's key, both handlers: the whole physical collection is asked, without the turn's
+    product or version, and the counts are in the response and in the answer's log line."""
+    from types import SimpleNamespace
+
+    asked = []
+
+    class Index:
+        async def query_batch_points(self, collection, *, requests):
+            asked.append((collection, [r.filter for r in requests if r.filter is not None]))
+            return [SimpleNamespace(points=[]) for _ in requests]
+
+    question = "What does message ZZQ711I mean?"
+    scoped = {**payload, "product": "z/OS", "version": "3.1"}
+    scoped |= {"query": question} if "query" in payload else {"messages": [{"role": "user", "content": question}]}
+    with agent_client(monkeypatch, llm=FakeLLM(), search=lambda *_a, **_k: ([_hit()], "identifier", {}),
+                      env={"ANSWER_NOT_FILED_ENABLED": "true", "ANSWER_EXPAND_ENABLED": "false"}) as c:
+        monkeypatch.setattr(app_mod, "qdrant", Index())
+        monkeypatch.setattr(app_mod, "bound_settings", lambda _generation, settings: settings.model_copy(
+            update={"qdrant_collection": "physical"}))
+        resp = c.post(path, json=scoped)
+        body = final(resp)
+    assert "Not in the indexed manuals: ZZQ711I." in resp.text
+    counts = {"not_filed_checked": 1, "not_filed": 1, "not_filed_alone": 1, "not_filed_failed": 0}
+    assert {key: body[key] for key in counts} == counts and body["supplied_evidence"] == []
+    assert [(name, [c.key for f in filters for c in f.must]) for name, filters in asked] == [
+        ("physical", ["message_ids"]), ("physical", [])]
+    assert '"not_filed":1' in capsys.readouterr().err
+
+
 def test_answer_surfaces_inferred_citation_provenance(client, monkeypatch):
     monkeypatch.setattr(app_mod, "llm", ChatStub("Reissue the command after initialization completes [1]."))
     resp = client.post("/v1/answer", json={"query": "IEA500I"})

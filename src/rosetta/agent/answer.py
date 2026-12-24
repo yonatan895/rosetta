@@ -1906,6 +1906,7 @@ def build_messages(
     spl: bool = False,
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
     site_note: str = "",
+    refusal: str = "",
     followed: Followed | None = None,
 ) -> PreparedPrompt:
     return _build_prompt(
@@ -1929,6 +1930,7 @@ def build_messages(
         spl=spl,
         zos=zos,
         site_note=site_note,
+        refusal=refusal,
         followed=followed,
     )
 
@@ -2064,6 +2066,7 @@ def _build_prompt(
     images: TurnImages | None = None,
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
     site_note: str = "",
+    refusal: str = "",
     earlier_readings: str = "",
     followed: Followed | None = None,
     compacted: CompactedChat | None = None,
@@ -2099,7 +2102,8 @@ def _build_prompt(
         complexity = classify_query_complexity(search_text, marker_prefixes(settings))
 
     parts: list[str] = []
-    context_entries: list[str] = []
+    # Before anything else: the identifiers no indexed page documents (agent/not_filed.py).
+    context_entries: list[str] = [neutralize_frames(refusal)] if refusal else []
     splunk_entry: str | None = None
     context_bits = []
     if product:
@@ -3462,6 +3466,7 @@ def build_chat_messages(
     images: TurnImages | None = None,
     zos: ZosObservation | Sequence[SourceObservation] | None = None,
     site_note: str = "",
+    refusal: str = "",
     earlier_readings: str = "",
     followed: Followed | None = None,
     earlier_chat: str | None = None,
@@ -3528,6 +3533,7 @@ def build_chat_messages(
             images=images,
             zos=zos,
             site_note=site_note,
+            refusal=refusal,
             earlier_readings=earlier_readings,
             followed=followed,
             compacted=compacted,

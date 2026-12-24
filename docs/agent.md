@@ -91,7 +91,8 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   [retrieval](retrieval.md#rerank-dispatch)) and `identifier_filled` (hits placed
   after those that carry a named identifier, [retrieval](retrieval.md#identifier-fill)) and
   `select_identifier_calls` (1 when `ANSWER_SELECT_IDENTIFIERS_ENABLED` let the turn make its
-  selection call), each only on a turn where its stage ran: integers, never text. A turn whose selection call
+  selection call) and `not_filed_checked`, `not_filed`, `not_filed_alone` and `not_filed_failed`
+  ([not filed](#not-filed)), each only on a turn where its stage ran: integers, never text. A turn whose selection call
   fell back also adds `select_fallback`, the fallback's fixed reason label (`timeout`,
   `model_error`, `invalid_output`, `stage_budget` or `prompt_budget`, as
   `rag.select_reason`; with `prompt_budget` the prompt did not fit and no call was made); no other
@@ -2006,6 +2007,7 @@ readers:
 | `answer_expand_enabled` / `answer_expand_budget` / `answer_expand_per_hit` | `true` / 16 (0..128) / 4 (1..16) | [neighbour expansion](#neighbour-expansion): after retrieval and selection, a hit's reading-order neighbours within two pages are appended as separate hits, at most `answer_expand_per_hit` per hit and `answer_expand_budget` per turn (0 adds none). Off is byte-identical to a deployment without expansion. On by default. Operator key `ANSWER_EXPAND_ENABLED` (chart `models.reasoning.answerExpandEnabled`; unset renders no variable); `ANSWER_EXPAND_BUDGET` (operator range 1..128; 0 is reachable only through the environment, the switch turns expansion off) and `ANSWER_EXPAND_PER_HIT` are measured [site tunables](deploy.md#site-tunables) of their own names |
 | `answer_window_enabled` / `answer_window_per_side` / `answer_window_budget` / `answer_window_hits` | `false` / 8 (1..32) / 256 (0..1024) / 8 (1..100) | [reading window](#reading-window): with neighbour expansion on, one of the first `answer_window_hits` hits whose document stores `reading_position` on every point gets the chunks within `answer_window_per_side` positions either side instead of the two-page walk, at most `answer_window_budget` per turn (0 adds none); packing plans them after every other entry and drops the farthest first. Default off (byte-identical when off). [Site tunables](deploy.md#reading-window), each with an operator key of its own name |
 | `answer_near_tokens` | 0, off (0..32000) | [near passages](#near-passages): of the passages within 8 reading positions of a retrieved hit, those whose stored vector is nearest the question's own join the prompt, best first, until this many tokens are used, in the room the other entries leave. Refused at start together with `answer_window_enabled`. Off is byte-identical. A [site tunable](deploy.md#near-passages) of its own name, `ANSWER_NEAR_TOKENS` |
+| `answer_not_filed_enabled` | `false` | [not filed](#not-filed): an identifier of the question that no indexed page documents is named in a line before the answer, and the model is told not to explain it. At most two more reads of the index, within 2 s. Off is byte-identical. A [site tunable](deploy.md#not-filed) of its own name, `ANSWER_NOT_FILED_ENABLED` |
 | `answer_document_front_chunks` | 0, off (0..128) | [document front](#document-front): a question that names exactly one stored document and nothing inside it gets that document's first this-many chunks in reading order beside its hits, in the prompt room those leave. Off is byte-identical. A [site tunable](deploy.md#document-front) of its own name, `ANSWER_DOCUMENT_FRONT_CHUNKS` |
 | `research_mode_enabled` / `research_max_rounds` / `research_max_searches` / `research_stage_budget_s` / `research_max_packed_excerpts` / `research_plan_max_excerpts` / `research_plan_excerpt_chars` / `research_plan_max_tokens` | `false` / 2 (1..6) / 3 (1..7) / 30.0 (0..900) / 24 (1..256) / 16 (1..64) / 2000 (100..4000) / 8192 (32..32768) | [research mode](#research-mode) (ADR-0013): bounded model-directed follow-up search stage on opted-in `/v1/chat*` turns. Default off (byte-identical when off or not requested). Ceilings ([what each protects](#answer-path-ceilings)): `research_max_rounds <= 6`, `research_max_searches <= 7` (first retrieval included; a round makes at most one search). Enabling refuses startup unless `request_deadline_s > 0` and `research_stage_budget_s + embed_timeout_s + qdrant_timeout_s (+ rerank_timeout_s * max(1, requests - 1) if rerank_enabled, requests = ceil(rerank_candidates / rerank_batch_size), the search's sequential rerank requests) < request_deadline_s`; one rerank request's timeout is not counted (2 requests and 1 timeout counted at the defaults, as before the rerank keys), every request the keys add is. Operator key `RESEARCH_MODE_ENABLED`, chart `models.reasoning.researchModeEnabled`, which also adds it to the [answer level](#answer-levels) high ([deploy](deploy.md#owui-research-mode)). `research_select_enabled` (`false`) lets a research turn keep [candidate selection](#candidate-selection) while `answer_select_enabled` is on (off: selection bypasses on research turns, byte-identical to a deployment without it). The other research Settings are [site tunables](deploy.md#site-tunables): each has an operator key of its own name, set in the operator file or the environment (the packed cap: [deploy](deploy.md#research-packed-cap)). `research_max_packed_excerpts` also bounds the hits the manuals searches of a [tool-research](#tool-directed-research) turn add, whether or not research mode is on |
 | `chat_stream_progress_enabled` | `false` | [stream progress](#3-streaming-sse) (ADR-0017 D6): progress frames on streaming `/v1/chat*` turns that are not tool research (an ordinary turn's search, read and answer call; a research-mode turn's planning calls and follow-up searches too). Default off: such a stream carries no progress frame, and the switch changes nothing else of it. The keepalive comment and the stream-first response do not depend on it. A tool-research stream states its steps by its own mode switch (`tool_research_enabled`), whatever this one says. Operator key `CHAT_STREAM_PROGRESS_ENABLED`, a [site tunable](deploy.md#site-tunables); the docs Pipe shows progress frames on its tool-research entry only |
@@ -2356,7 +2358,7 @@ bound, so concurrent turns never share one.
   searches one tool-research step ran together it is set once all have ended, in the order
   named).
   `identifier_lookups`, `neighbour_expansion`, `near_passages` (with the added `tokens`), `document_front` and `read_whole` carry their
-  outcome only.
+  outcome only; `not_filed` adds `items`, the identifiers proved absent.
   `dataset_read` (the docs-path read: no `step` in an ordinary turn, `step` 0 in tool
   research), `member_list`, `splunk_search`, `read_file` and `read_job_log` add `items` (rows,
   members, or 1 for a text), `chars` of the text held, `bytes` read when the source states
@@ -3172,6 +3174,54 @@ absence, so every response says what it was:
   are any. The agent logs `action: word_search_only` with the error type for
   each search it limits. A turn that fails later keeps its failure's outcome.
 - **Measurements:** the answer evaluation counts such an answer as an error row ([eval](eval.md)), never as a judged one.
+
+<a id="not-filed"></a>
+## Not filed
+
+**Status: implemented, default off** (`answer_not_filed_enabled`; operator key `ANSWER_NOT_FILED_ENABLED`, a
+[site tunable](deploy.md#not-filed)); the texts are proposed 2026-12-24. **Decision owners:**
+`retrieve/filed.py` (is it in the index: [the proof](retrieval.md#is-it-filed)), `agent/not_filed.py` (which words are
+identifiers, the texts) and `answer_core` (what the prompt then holds).
+
+When no chunk carries an identifier the question names, the search repeats without it (§2 of [retrieval](retrieval.md)) and the
+model reads passages about other things. With the key on, `/v1/answer` and `/v1/chat*` (never `/v1/search` or MCP
+search) look up each message id, completion code and document number of the question in the whole index. For
+those proved absent:
+
+- **The model** reads a refusal before anything else of the turn: they are not in the indexed manuals, and it must not say what they
+  mean, from memory, from the prefix or from an excerpt about another identifier (`not_filed.REFUSAL`).
+- **The reader** gets one line before the answer, written by code: `Not in the indexed manuals: IEF999X.` (at most 8, then
+  `, +N more`). It stands after a live-read notice or ledger. `client_history` drops it from assistant messages.
+- **The excerpts** give way to the titles of the 5 nearest pages only when the whole question is about absent
+  identifiers: every one it names is absent, and what is left are words that ask ("what does message … mean").
+
+Nothing is said of an identifier that is filed in any spelling, whose lookup failed, was cut at its limit or passed 2 s, or
+that may be something else: a job, volume or member name, part of a data set name or path, `KEY=value`, a hex dump
+line, a return or reason code. An unmarked word ("IEF999X" without "message") counts only when the index holds three other
+messages of its prefix, so an application's own messages are not claimed absent.
+
+| Turn | What happens |
+|---|---|
+| Question that also names a filed identifier, or asks something else | refusal and line for the absent one; the excerpts stay |
+| Follow-up | the identifiers of the message and of the earlier message it is anchored to; the excerpts stay |
+| Pasted log | the first 24 identifiers are looked up; the line names 8; the excerpts stay. A line that is mostly hex is skipped |
+| Hebrew question | the same rule: Hebrew words for message, code, manual and the asking words are known |
+| Live read or tool research | the read's text and the excerpts stay; the line follows the ledger |
+| Image | only the typed text is looked up, since the reading of an image may be wrong; the excerpts stay |
+| No hits at all | the line, then the fixed no-hits text; no model call, as before |
+| Lookup failed or late | nothing is said; `not_filed_failed` is 1; the turn goes on |
+
+**What it cannot see.** An identifier that the index mentions but does not explain counts as filed. A
+user completion code is almost never claimed absent, because broad libraries state ranges of them.
+
+**Counts.** `not_filed_checked` (identifiers looked up), `not_filed` (proved absent), `not_filed_alone` (1 when titles
+replaced the excerpts of a question without a live read) and `not_filed_failed` are in the terminal response, the
+answer log line, the feedback record and, as `rag.not_filed*`, on the root span, only on a turn that looked something
+up. The feedback report gives the share of such answers with an absent identifier (`not_filed`) and with a failed lookup
+(`not_filed_lookup_failed`). Identifiers stay out of logs and spans.
+
+Off: no lookup, and requests, prompts, responses and logs are those of a release without the key.
+**Evidence:** `tests/test_answer_not_filed.py`.
 
 <a id="research-mode"></a>
 <a id="answer-levels"></a>

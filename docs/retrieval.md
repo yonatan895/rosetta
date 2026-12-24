@@ -270,6 +270,33 @@ model.
   call: lookups fire on identifiers present in the message, never on a score. The derived
   query and the ordinary retrieval are unchanged.
 
+<a id="is-it-filed"></a>
+## 3d. Whether an identifier is filed (default off)
+
+`retrieve/filed.read_filed` answers for each identifier `filed`, `absent` or `unknown`; only the
+[answer path](agent.md#not-filed) asks, with `ANSWER_NOT_FILED_ENABLED`. It reads the request's bound
+physical collection whole: no product, version or other filter of the turn. The proof rests on the `bm25` leg:
+it holds every word of every chunk, and a sparse search returns exactly the points that share a word with it, so an
+empty result means that no text has the word.
+
+1. **One batch:** the stored field (`message_ids`, `system_codes`, `doc_id`) and the word search, both with every
+   spelling below. Any hit: `filed`.
+2. **One more batch for the rest:** the texts (at most 128) that hold a word a covering range or a spelling in several
+   words would contain. A text that covers the identifier: `filed`. A full page: `unknown`, since there may be more. For an identifier no
+   word calls a message or a manual, the index itself must know the family: fewer than three other stored ids of its prefix, or no text
+   with the manual's form letters, is `unknown`.
+   Otherwise `absent`.
+
+| Family | Spellings and forms that count as filed |
+|---|---|
+| Message id | any letter case; every zero padding of two to five digits; any type suffix letter or none; the number and suffix alone; family forms with `x` or `n` (`IEA49xx`); a stated range (`IEE012A - IEE195I`, "through") |
+| Completion code | with and without `S`, `U` or `W` and leading zeros; families (`x37`, `U1nnn`); a bare number, family or range in a text that speaks of abends or of completion, system or user codes |
+| Document number | joined, spaced or hyphened, with any edition: another edition is filed |
+
+A range over nine tenths of all numbers of its width names a volume, not its members, and covers nothing. An error, a batch
+answered in part or a query the word encoder reads as empty is raised, and the caller claims nothing.
+A generation without the `bm25` leg therefore never yields `absent`.
+
 <a id="multi-path"></a>
 ## 3b. Multi-path splitting
 
