@@ -96,6 +96,8 @@ OBS_END_MARKER = observation_end(ZOS)
 TRUNCATION_SUFFIX = "\n[... truncated: output exceeded the byte cap ...]"
 # The line the agent appends to a read it capped (`_truncate`).
 LIVE_CAP_MARKER = "\n[... truncated: live byte cap ...]"
+# The line the bridge puts between the two ends of a long job log starts so.
+SPOOL_GAP_START = "[... z/OS bridge omitted about "
 # What the bridge writes after a read's own text: its byte-cap line, then the frame's end.
 _BRIDGE_TAILS = (TRUNCATION_SUFFIX + "\n" + OBS_END_MARKER, "\n" + OBS_END_MARKER, OBS_END_MARKER)
 
@@ -541,6 +543,10 @@ class ZosObservation(SourceResult):
         end = len(self.body) if self.source_end is None else self.source_end
         return bool(self.body[: min(end, len(self.body) - max(0, omitted_chars))].strip())
 
+    def own_line(self, number: int, line: str, start: int) -> bool:
+        end = len(self.body) if self.source_end is None else self.source_end
+        return start + len(line) <= end and not line.startswith(SPOOL_GAP_START)
+
     def _header(self, omitted_chars: int) -> str:
         return (
             f"z/OS observation (untrusted text read from the site's z/OS; target: {self.target}; "
@@ -628,6 +634,16 @@ class ZosListing(ZosObservation):
         cut of `omitted_chars`."""
         kept = self.body[: len(self.body) - omitted_chars] if omitted_chars > 0 else self.body
         return sum(1 for line in kept.split("\n") if _LISTING_ROW_RE.fullmatch(line))
+
+    @property
+    def records(self) -> range:
+        # The rows stand together after the bridge's head line (`listing_from_result`).
+        lines = self.body.split("\n")
+        first = next((n for n, line in enumerate(lines, 1) if _LISTING_ROW_RE.fullmatch(line)), 1)
+        return range(first, first + self.shown_rows())
+
+    def own_line(self, number: int, line: str, start: int) -> bool:
+        return _LISTING_ROW_RE.fullmatch(line) is not None
 
     def brought_text(self, omitted_chars: int = 0) -> bool:
         """A listing's own text is its member rows: every other line is the bridge's or the

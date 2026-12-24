@@ -52,6 +52,9 @@
   **Proposed amendment (pending the maintainer, 2026-12-23):** "Proposed amendment: a member
   is read with the members it uses" at the end of this record (S31 to S38), behind a key that
   is off by default. D1, D2 and ADR-0003 decision 7 stand as written until he accepts it.
+  **Proposed amendment 2026-12-23 (pending the maintainer):** "Amendment: the
+  planner sees and remembers" at the end of this record (S41 to S45); D1's and D2's
+  "fixed-length heads" and D2's split "in acquisition order" would no longer hold with its key on.
   **Pointer added (ADR-0020, proposed):** the stage limits under "Why this
   is not an orchestration framework" are stated to bind the stage only. No
   decision of this record changes.
@@ -176,7 +179,7 @@
   - **A step that made no call is planned again (D1, D2 amendment of 2026-12-19, accepted in principle by the maintainer):** behind `TOOL_RESEARCH_REPLAN_ENABLED` (off by default); once in a row, inside every bound; the planner is told each such step by the ledger's fixed sentence.
   - **An incomplete read is no proof (amended 2026-12-23, S19):** the answer model is told of every read that brought nothing, and the models that a cut or failed read supports no "none", "all" or count.
 - **Still proposed (off by default; not yet accepted by the maintainer):**
-  - **No entry of its own** (2026-12-24, S47 to S51, built): every answer level may use the tools ([amendment](#proposed-amendment-2026-12-24-live-tools-at-every-answer-level-without-an-entry)).
+  - **No entry of its own** (2026-12-24, S51 to S55, built): every answer level may use the tools ([amendment](#proposed-amendment-2026-12-24-live-tools-at-every-answer-level-without-an-entry)).
   - **Live tools are permitted by group** (2026-12-22, built): `ZOS_TOOL_GROUPS`, `SPLUNK_TOOL_GROUPS` and `GITLAB_TOOL_GROUPS` replace D4's approved-role rule and the role tiers above ([amendment](#proposed-amendment-live-tools-are-permitted-by-group)).
   - `TOOL_RESEARCH_WITHOUT_EXCERPTS_ENABLED` + `ANSWER_OBSERVATION_EVIDENCE_ENABLED` (2026-12-16): explore and answer from live observations without manual excerpts (D1, D2, D7).
   - `TOOL_RESEARCH_EARLIER_READS_ENABLED` / `TOOL_RESEARCH_EARLIER_READS_MAX` (2026-12-16): show closed-grammar earlier ledger reads to the planner (D1).
@@ -2645,6 +2648,88 @@ reads, a question spends its steps on names that code can read off the text.
   fitted by this count. How long the summary of a tool-research turn may take is
   D6's, with the sentence proposed there on 2026-12-23.
 
+## Amendment (proposed 2026-12-23, pending the maintainer): the planner sees and remembers
+
+- **Status:** PROPOSED. Built behind `TOOL_RESEARCH_NOTES_ENABLED` (default
+  false). Unset or false, nothing of this section applies: every prompt,
+  request, answer, stop and record is byte for byte as before.
+- **Why:** a planning call sees the first characters of a read, so the line that
+  names the next member is lost when it stands further on; it does not see what an
+  earlier call concluded; a later search's excerpts have no place once the first
+  search filled them; and the first long read of a turn takes the answer's room
+  from the reads after it.
+
+### Sentences this amendment changes
+
+With the key on, and no others:
+
+- D1, "fixed-length heads of the excerpts and observations", and D2, "The
+  planning prompt shows a fixed-length head of each observation and excerpt": of
+  the same length, the part that matters (S41, S43).
+- D2, the observations' share "split in acquisition order": split fairly (S44).
+- D1's strict reply: an optional `notes` list beside the action (S42).
+
+"No memory across requests" and ADR-0003's rule that no read is cached stand:
+notes live as long as one turn's loop.
+
+### Decisions
+
+- **S41. The part of a read that matters.** A read or excerpt longer than its
+  place in the planning prompt is shown as its start and the lines that hold a
+  name, number, code or time of the question, the call, a note or another read,
+  with the lines around them. Each line of a read has its number, and the text
+  says how many lines are not shown and where. A row of a search or a listing is cut only
+  when it does not fit alone, and a row not there whole is not counted as shown: a result
+  reads `complete` only when every row is there whole. A CI job log keeps its end. Code
+  chooses, without a model call, and the same input gives the same part. A read that fits
+  is shown whole, its lines numbered too, so the model never counts; the numbers count in
+  its length. The answer prompt has no numbers.
+- **S42. Notes.** A planning reply may add up to six short remarks, each on a line
+  or up to five lines of a read. Code keeps one only when the prompt showed that
+  line and the source wrote it, and copies the line itself. A bad note is
+  dropped and counted; the call beside it is judged as if the note were not
+  there. Characters of a remark that no prompt can carry are taken out. Later
+  planning prompts of the turn show the notes as data, in a frame no other text can
+  open or close, at most 4,000 characters, oldest left out first and that said.
+- **S43. New excerpts first.** When the excerpts held are more than the places, the
+  latest search's stand first. One line says how many are not shown. What the
+  answer may cite does not change.
+- **S44. A fair share.** When the answer prompt cannot hold every read whole, the
+  room the reads have today is divided again: each read gets the same share,
+  and one that needs less leaves the rest to the others. A cut read is chosen as in S41,
+  its noted lines first, of a long line the part with the noted words. The reads never
+  get more room than today, and in room so small that a read shown today would show no
+  line, or that more members of a followed job would be left out for space, they stay as today. A prompt that would be refused with the room shared, or would hold
+  no excerpt, is built once more with the reads as today, so no question is refused because of this key.
+- **S45. The answer model gets no note.** Neither the remark nor the copied line
+  reaches it: a remark is a model's words and could be read as fact. Only the
+  places of the noted lines are used (S44). No note is in the ledger, a
+  citation, the feedback store, a log or a span; the root span counts them.
+
+### Guarantees
+
+- No read, search or logon is added, and no bound of D2 moves. A note permits
+  nothing: every call passes D3's checks as before. A name that stands in a line or excerpt the
+  planner is now shown counts as named, as one in a head did.
+- A note copies only text the read brought to this turn, so a line a gateway
+  removed or a read the caller's groups refuse cannot come back through one.
+- A planning prompt that does not fit is built as with the key off before the
+  loop ends for its size.
+
+### Alternatives
+
+- **A larger head.** Rejected: it costs tokens in every call and still loses a
+  line that stands later.
+- **A summary by a model.** Rejected: a call per read, and a model's words in the
+  place of the source's.
+- **Notes in the answer prompt.** Left out until a measurement shows that the
+  chosen parts are not enough.
+
+### Not part of this amendment
+
+Following references by code, more reads in a turn, and any default change. A
+model that is to run with the key on needs its own qualification run (D8).
+
 ## Proposed amendment (2026-12-24): live tools at every answer level, without an entry
 
 - **Status:** PROPOSED. The maintainer directed on 2026-12-24 that the model picker holds low, medium and high only, the same
@@ -2665,15 +2750,15 @@ reads, a question spends its steps on names that code can read off the text.
 
 ### Decisions (proposed)
 
-- **S47.** The proofs are those of the entry, on every call: the mode's own secret with one audit tag, a stream, and a proven
+- **S51.** The proofs are those of the entry, on every call: the mode's own secret with one audit tag, a stream, and a proven
   group for each source, asked again before each read.
-- **S48.** Missing proofs give no live source, an ordinary answer and no sentence about it. The agent's log says why.
-- **S49.** Code decides from the question's words whether the turn makes a planning call; no model is asked. The words never permit
+- **S52.** Missing proofs give no live source, an ordinary answer and no sentence about it. The agent's log says why.
+- **S53.** Code decides from the question's words whether the turn makes a planning call; no model is asked. The words never permit
   anything. A question that names a thing of the site or a time always plans; one that asks what documentation says never does;
   any other plans above low, or in a chat that has read a live source.
-- **S50.** A level may lower the planning steps of a question and never raise them. The ceilings on reads are the site's, the
+- **S54.** A level may lower the planning steps of a question and never raise them. The ceilings on reads are the site's, the
   same at every level.
-- **S51.** One stage a turn: the tool stage, or research mode's at high ([ADR-0013](0013-research-mode.md) D5 as proposed
+- **S55.** One stage a turn: the tool stage, or research mode's at high ([ADR-0013](0013-research-mode.md) D5 as proposed
   2026-12-24), never both.
 
 ### What the entry protected, and what does now
@@ -2702,5 +2787,5 @@ reads, a question spends its steps on names that code can read off the text.
 
 ### Changing this later
 
-When most questions of a site need a live source, or the planning call becomes cheap, S49's words can go and every turn
-plans. When the users' own tokens reach the sources, S47's secret goes with G12's keys.
+When most questions of a site need a live source, or the planning call becomes cheap, S53's words can go and every turn
+plans. When the users' own tokens reach the sources, S51's secret goes with G12's keys.

@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers_airgap import MODEL_CONFIG_FILES, copy_repo_files
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/ci/chart_lifecycle.sh'
 
@@ -350,10 +352,8 @@ def test_published_bundle_entry_uses_resolved_operator_values(tmp_path):
     root = tmp_path / 'verified source'
     for relative in ('scripts/ci', 'scripts/airgap'):
         (root / relative).mkdir(parents=True)
-    for relative in ('scripts/ci/rehearse_chart.sh', 'scripts/airgap/common.sh',
-                     'scripts/airgap/map_values.py', 'scripts/airgap/model_config.py',
-                     'scripts/airgap/tunables.py'):
-        shutil.copyfile(ROOT / relative, root / relative)
+    copy_repo_files(root, 'scripts/ci/rehearse_chart.sh', 'scripts/airgap/common.sh', 'scripts/airgap/map_values.py',
+                    *MODEL_CONFIG_FILES)
     (root / 'airgap.env').write_text(
         'INTERNAL_REGISTRY=registry.test/team\nNAMESPACE=file-namespace\n'
         'IMAGE_SHA=' + 'a' * 40 + '\n'

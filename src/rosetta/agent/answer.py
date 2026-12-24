@@ -11,10 +11,11 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
+from functools import wraps
 from typing import Any, Final, Literal
 
 import anyio
@@ -45,7 +46,8 @@ from rosetta.agent.prompt_frames import (
     neutralize_before,
     neutralize_frames,
 )
-from rosetta.agent.source_result import nothing_read
+from rosetta.agent.read_parts import TurnReads
+from rosetta.agent.source_result import SourceResult, nothing_read
 from rosetta.agent.splunk_tool import SYSTEM_PROMPT_SPLUNK_EXTENSION, SplunkObservation
 from rosetta.agent.tokenizer import PromptWindowExceededError, estimate_tokens, proven_count
 from rosetta.agent.user_message import (
@@ -1851,6 +1853,36 @@ def _assemble_blocks(
     return blocks
 
 
+def _blocks_kept(followed: Followed, reads: Sequence[SourceResult], blocks: Sequence[tuple[str, int]]) -> int:
+    """How many of the reads' `blocks` a prompt keeps beside the map of a member and its members."""
+    return len(fit(followed, reads, [block for block, _ in blocks], [omitted for _, omitted in blocks])[1])
+
+
+def _refuses_no_shared_read[**P](build: Callable[P, PreparedPrompt]) -> Callable[P, PreparedPrompt]:
+    """`build` for reads that share their room (the notes key). They fill what a cut at a line end
+    leaves of it, so their prompt can be refused where the one without the key is not. When it is, or
+    holds no excerpt, the prompt is built once more with the same reads as without the key."""
+
+    @wraps(build)
+    def built(*args: P.args, **kwargs: P.kwargs) -> PreparedPrompt:
+        zos = kwargs.get("zos")
+        if not isinstance(zos, TurnReads):
+            return build(*args, **kwargs)
+        try:
+            prepared = build(*args, **kwargs)
+            entries, left_out = prepared.evidence.entries, prepared.evidence.omitted_indices
+            if any(entry.included_chars > 0 for entry in entries) or not (entries or left_out):
+                return prepared
+        except PromptBudgetExceeded:
+            pass
+        log.info("answer prompt does not fit with the reads' room shared; built as with the notes key off")
+        kwargs["zos"] = tuple(zos)
+        return build(*args, **kwargs)
+
+    return built
+
+
+@_refuses_no_shared_read
 def build_messages(
     query: str,
     hits: list[SearchHit],
@@ -2162,13 +2194,22 @@ def _build_prompt(
         else:
             room = max_context_chars // 4
         # One share for all blocks, spent in acquisition order (ADR-0017 D2).
-        share = int(max(0, room) * ZOS_WINDOW_SHARE)
+        share = shared_room = int(max(0, room) * ZOS_WINDOW_SHARE)
         for observation in zos_blocks:
             zos_block, omitted = observation.prompt_block(share)
             share = max(0, share - conservative_tokens(zos_block))
             context_entries.append(zos_block)
             live_texts.append(zos_block)
             zos_omitted_each.append(omitted)
+        if isinstance(zos, TurnReads) and any(zos_omitted_each):
+            # The notes key (agent/read_parts.py): the same room, never more, shared by every read.
+            at = len(context_entries) - len(zos_blocks)
+            today = list(zip(context_entries[at:], zos_omitted_each, strict=True))
+            shared = zos.blocks(today, (query, search_text), shared_room)
+            if followed is not None and _blocks_kept(followed, zos_blocks, shared) < _blocks_kept(followed, zos_blocks, today):
+                shared = today  # shares too small for a member are left out below: today's hold more of them
+            context_entries[at:] = live_texts = [block for block, _ in shared]
+            zos_omitted_each = [omitted for _, omitted in shared]
         if followed is not None:
             at = len(context_entries) - len(zos_blocks)
             followed, context_entries[at:], zos_omitted_each = fit(
@@ -3396,6 +3437,7 @@ def names_subject(text: str) -> bool:
     return names_identifier(text) or names_a_number(text)
 
 
+@_refuses_no_shared_read
 def build_chat_messages(
     messages: list[ChatMessage],
     hits: list[SearchHit],
