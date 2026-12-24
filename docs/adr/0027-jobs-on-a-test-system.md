@@ -32,8 +32,12 @@
      source text and module names stay in a data set. `COPYRIGHTOK` is refused in a template.
    - A source is sent whole or not at all: 80 characters a line, only characters of the code page, read back and
      compared before the submit.
-   - One submit for an id. After a lost reply the job is looked for and never sent again, and the report says that it is not
-     known whether it ran.
+   - One submit for an id. Without a confirmation the job is looked for and never sent again, and the report says that it is
+     not known whether it ran. From the submit on, every way out of the call gives the caller the id.
+   - Only the finished record says that a job ended: a cancelled job can leave a listing. Only a data set read to its own end
+     says something of the program; a read that ended early, for whatever reason, is told as a result not read. A listing
+     that stops before its return code, with empty messages, is never told as "no statement flagged".
+   - A sentence a person reads states what was seen, and a cause only where it was seen too.
    - The session reads and stores data sets only while the server has confirmed `FILETYPE=SEQ`: in `FILETYPE=JES` a
      read of a data set can submit it.
    - One process holds one user. A refused logon, or two in a row without an answer, stops every logon of that user, on
@@ -41,7 +45,8 @@
    - Sizes, times and counts: 3400 lines, one job at a time for a system, 20 kept jobs, a day of keeping, 30 minutes until a job
      is called lost. Only data sets of this service's own name form are deleted.
 3. **No list of jobs is kept.** An id holds the time it was made, the data set names hold the day, and the job's last step writes a
-   finished record. An id alone finds a job after a restart.
+   finished record. An id alone finds a job after a restart. The age of a job, on which the deletion after a day and "lost" rest, is
+   counted by this service's own clock, so a clock that is wrong deletes too early or too late.
 4. **A message names the user's line only when the assembler does,** by the record number of `ASMA435I`. A record of a macro is
    named as the macro's.
 5. **Several systems: open.** Each system has its own parameter object and they can share a user; how many users, services and

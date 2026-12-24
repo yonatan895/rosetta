@@ -12,12 +12,15 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
-_DIAGNOSTIC_RE = re.compile(r"\b(ASMA[0-9]{3}[A-Z])\s+(.*)")
+# The assembler's own lines start at the line's start, after the print control character. Words of the user's source
+# stand after a statement number, and in a comment after an asterisk.
+_START = r"^(?:[01+-](?![0-9]))?\s*"
+_DIAGNOSTIC_RE = re.compile(_START + r"(?:\*\*\s+)?(ASMA[0-9]{3}[A-Z])\s+(.*)")
 _RECORD_RE = re.compile(r"^Record\s+([0-9]+)\s+in\s+(\S+)")
 # The line of a generated or written MNOTE: its statement number, then severity and text.
 _MNOTE_RE = re.compile(r"^.?\s*[0-9]+\+?\s+(?:[0-9]{1,3}|\*)?,(.*?)(?:\s{2,}[0-9]{2}-\S+)?\s*$")
-_RETURN_CODE_RE = re.compile(r"^.?\s*Return Code\s+([0-9]{1,3})\s*$", re.IGNORECASE)
-_FLAGGED_RE = re.compile(r"\b(No|[0-9]+)\s+Statements?\s+Flagged\s+in\s+this\s+Assembly\b", re.IGNORECASE)
+_RETURN_CODE_RE = re.compile(_START + r"Return Code\s+([0-9]{1,3})\s*$", re.IGNORECASE)
+_FLAGGED_RE = re.compile(_START + r"(No|[0-9]+)\s+Statements?\s+Flagged\s+in\s+this\s+Assembly\b", re.IGNORECASE)
 _HEADING_END_RE = re.compile(r"\bLoc\s+Object\s+Code\b", re.IGNORECASE)
 _HEADING_LINES = 6
 MESSAGES_MAX = 500

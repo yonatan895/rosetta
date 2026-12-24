@@ -9,10 +9,14 @@ import ssl
 import subprocess
 import sys
 import threading
+import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
+from rosetta.mcp.ftp_backend import FTPSession
 from rosetta.zos_jobs import service as jobs
 from rosetta.zos_jobs.messages import scan
 from rosetta.zos_jobs.service import JobService, Reason, State
@@ -128,12 +132,12 @@ class Zos:
                         if over_tls(data):
                             data.unwrap()
                     lines = [part.rstrip() for part in got.decode("latin-1").split("\r\n")[:-1]]
-                    if reply:
-                        reply = reply[1:]
-                    elif filetype == "JES":
+                    if filetype == "JES":
                         self._reader(lines)
                         self.after_submit()
-                        reply = "250-It is known to JES as JOB04711\r\n250 Transfer completed successfully."
+                        reply = reply[1:] or "250-It is known to JES as JOB04711\r\n250 Transfer completed successfully."
+                    elif reply:
+                        reply = reply[1:]
                     else:
                         self.data[name] = (self.volume, lines)
                         reply = "250 Transfer completed successfully."
@@ -157,12 +161,12 @@ class Zos:
                             data.sendall(sent[: len(sent) // 2] if at == "during" else sent)
                             if over_tls(data):
                                 data.unwrap()
-                        reply = "250 done"
+                        reply = reply[1:] or "250 done"
                 else:
                     reply = {"USER": "331 password", "PASS": "230 on", "QUIT": "221 bye"}.get(verb, "200 ok")
                 if at:
                     return
-                conn.sendall(f"{reply}\r\n".encode())
+                conn.sendall(f"{reply}\r\n".encode(errors="surrogateescape"))
 
 
 class Clock:
@@ -214,6 +218,7 @@ def test_a_source_is_assembled_and_its_messages_name_the_users_lines(zos, user):
     assert jcl[at + 1] == "//         DD DISP=SHR,DSN=SYS1.MACLIB"
     assert max(map(len, jcl)) <= 71 and not any("STEPLIB" in line for line in jcl)
     assert told(report) == "Assembled on SYSA, job JOB04711: return code 8, 1 statement flagged."
+    assert told(replace(report, flagged=None)) == "Assembled on SYSA, job JOB04711: return code 8."
 
 
 def test_over_ftps_the_source_and_the_job_arrive_whole(user, tmp_path):
@@ -272,18 +277,72 @@ def test_a_connection_broken_at_any_point_never_sends_a_job_twice_or_hides_one(z
     assert (calls, played) == (CALLS, 1 + 3 * CALLS)
 
 
+@pytest.mark.parametrize("reply, reason, sentence", [
+    (None, Reason.REPLY_LOST, "The job was being sent to SYSA, and no confirmation came."),
+    ("+550 not accepted", Reason.NOT_CONFIRMED, "The job was sent to SYSA, and the answer was no confirmation."),
+    ("+250 Transfer completed successfully.", Reason.NOT_CONFIRMED,
+     "The job was sent to SYSA, and the answer was no confirmation."),
+], ids=["no reply", "an error", "no job number"])
 @pytest.mark.parametrize("ran", [True, False], ids=["the job ran", "nothing of it is seen"])
-def test_after_a_lost_reply_the_job_is_looked_for_and_never_sent_again(zos, user, ran):
+def test_a_job_without_a_confirmation_is_looked_for_and_never_sent_again(zos, user, ran, reply, reason, sentence):
+    submit = f"STOR '{PREFIX}.JOB'"
+
     def broken():
         raise OSError  # the server has the whole job, and its reply never comes
-    zos.run, zos.after_submit = assembled if ran else never_ends, broken
+    zos.run = assembled if ran else never_ends
+    if reply:
+        zos.replies = {submit: reply}
+    else:
+        zos.after_submit = broken
     report = service(zos, user).assemble(SOURCE, within_s=5 if ran else 0.6)
     assert len(zos.jobs) == 1
     if ran:
         assert (report.state, report.submitted, report.return_code) == (State.READ, "yes", 8)
     else:
-        assert (report.state, report.submitted, report.reason) == (State.LATE, "unknown", Reason.REPLY_LOST)
-        assert "It is not known whether the job ran. It was not sent again." in told(report)
+        assert (report.state, report.submitted, report.reason) == (State.LATE, "unknown", reason)
+        assert told(report) == (f"{sentence} It is not known whether the job ran. It was not sent again. "
+                                f"Ask: result of {report.job_id}.")
+
+
+STEPS = 98  # the calls of the library's own functions after a job was sent, until the caller has its result
+
+
+def test_whatever_fails_after_the_submit_the_caller_gets_the_id(zos, user):
+    """Every call of a function of the library after the job was sent raises once."""
+    system = service(zos, user)
+    library = str(Path(jobs.__file__).parent)
+
+    def play(at):
+        zos.data, zos.jobs, called = {}, [], []
+
+        def trace(frame, _event, _arg):
+            if zos.jobs and frame.f_code.co_filename.startswith(library) and frame.f_code.co_name != "log":
+                called.append(frame.f_code.co_name)
+                if len(called) == at:
+                    raise RuntimeError("planted")
+        before = sys.gettrace()
+        sys.settrace(trace)
+        try:
+            return system.assemble(SOURCE, within_s=5), called
+        finally:
+            sys.settrace(before)
+
+    report, called = play(0)
+    assert (report.state, len(called)) == (State.READ, STEPS), called
+    assert {"back_to_data_sets", "_wait", "_read", "_outcome", "close"} <= set(called)
+    for at in range(1, len(called) + 1):
+        report, _ = play(at)
+        [source] = [name for name in zos.data if name.endswith(".SRC")]
+        assert source.split(".")[-2] == report.job_id, (at, called[at - 1])
+        assert (report.submitted, report.job, len(zos.jobs)) == ("yes", "JOB04711", 1), (at, called[at - 1])
+
+
+def test_a_log_that_cannot_be_written_costs_nothing(zos, user, monkeypatch):
+    class Full:
+        def write(self, _text):
+            raise OSError(28, "No space left on device")
+    monkeypatch.setattr(sys, "stderr", Full())
+    assert service(zos, user).assemble(SOURCE, within_s=5).state is State.READ
 
 
 def test_a_job_that_never_ends_is_late_then_lost_also_after_a_restart(zos, user):
@@ -316,13 +375,16 @@ def test_what_the_server_does_not_do_is_said_and_nothing_runs(zos, user, replies
     assert (report.state, report.reason, report.submitted, zos.jobs) == (state, reason, "no", [])
 
 
-def test_a_session_left_in_jes_mode_reads_nothing(zos, user):
+@pytest.mark.parametrize("reply", [UNKNOWN_SETTING, "200 r" + chr(0xDCE9)], ids=["not set", "a reply that is not text"])
+def test_a_session_left_in_jes_mode_reads_nothing(zos, user, reply):
     """There a RETR of a data set submits it, so the result is read on a new session."""
     def jes_stays():
-        zos.replies["SITE FILETYPE=SEQ"] = UNKNOWN_SETTING
+        zos.replies["SITE FILETYPE=SEQ"] = reply
     zos.after_submit = jes_stays
     report = service(zos, user).assemble(SOURCE, within_s=0.5)
     assert (report.state, report.submitted, len(zos.jobs), zos.logons) == (State.ACCEPTED, "yes", 1, 2)
+    assert told(report) == ("The job was sent to SYSA, job JOB04711. This request could not see whether it ended. "
+                            f"Ask: result of {report.job_id}.")
 
 
 def test_a_source_that_arrives_changed_is_deleted_and_not_submitted(zos, user):
@@ -344,15 +406,83 @@ def test_another_volume_and_a_program_call_are_said_and_the_job_runs(zos, user):
         "Volume SHR001: shared with another system."))
 
 
-def test_a_listing_without_a_return_code_is_told_as_that(zos, user):
-    def abend(zos, job_id, work):
+@pytest.mark.parametrize("messages, reason, codes, sentence", [
+    ([" ASMA044E Undefined symbol - SAVEARX"], Reason.NO_RETURN_CODE, ["ASMA044E"],
+     "but its listing stops before the assembler's return code. More may be flagged than its messages say."),
+    ([], Reason.NO_MESSAGES, [],
+     "but its listing stops before the assembler's return code and its messages are missing, so what was flagged is not known."),
+], ids=["with messages", "messages empty too"])
+def test_a_listing_that_stops_early_is_told_as_that(zos, user, messages, reason, codes, sentence):
+    def no_more_space(zos, job_id, work):
         assembled(zos, job_id, work)
         zos.data[f"{work}.{job_id}.LIST"] = ("WORK01", listing("")[:3])
-    zos.run = abend
+        zos.data[f"{work}.{job_id}.MSGS"] = ("WORK01", messages)
+    zos.run = no_more_space
     report = service(zos, user).assemble(SOURCE, within_s=5)
-    assert (report.state, report.reason, report.return_code, len(report.text)) == (
-        State.READ, Reason.NO_RETURN_CODE, None, 3)
-    assert [m.code for m in report.messages] == ["ASMA044E"]  # the terminal output still has it
+    assert (report.state, report.reason, report.return_code, len(report.text)) == (State.READ, reason, None, 3)
+    assert [m.code for m in report.messages] == codes
+    assert told(report) == (f"The job {report.job_id} ended on SYSA, job JOB04711, {sentence} "
+                            f"Ask: listing of {report.job_id}. The job's own log may say why.")
+
+
+def test_a_disassembly_without_a_source_offers_its_listing(zos, user):
+    def nothing(zos, job_id, work):
+        for kind, lines in (("DSM", []), ("LIST", ["1 no such module"]), ("DONE", [f"ROSETTA DONE {job_id}"])):
+            zos.data[f"{work}.{job_id}.{kind}"] = ("WORK01", lines)
+    zos.run = nothing
+    system = service(zos, user)
+    report = system.disassemble("A.LOAD", "M", within_s=5)
+    for seen in (report, system.result(report.job_id, within_s=5)):
+        assert (seen.state, seen.reason, seen.text) == (State.READ, Reason.NO_SOURCE, ("1 no such module",))
+        assert "ended on SYSA" in told(seen) and "and left no disassembled source. Ask: listing of" in told(seen)
+    del zos.data[f"{PREFIX}.D26357.{report.job_id}.DSM"]  # as in a list made before the job ran: its kind is not known
+    unknown = system.result(report.job_id, within_s=5)
+    assert (unknown.state, unknown.reason) == (State.FINISHED, Reason.NOT_READ)
+
+
+@pytest.mark.parametrize("kind, ending, state, reason", [
+    ("LIST", "the time is over", State.FINISHED, Reason.NOT_READ),
+    ("LIST", "+451 aborted", State.FINISHED, Reason.FTP_FAILED),
+    ("LIST", "550 in use", State.FINISHED, Reason.NOT_READ),
+    ("LIST", "longer than the limit", State.FINISHED, Reason.TOO_LONG),
+    ("MSGS", "425 no data connection", State.FINISHED, Reason.FTP_FAILED),
+    ("DSM", "the time is over", State.FINISHED, Reason.NOT_READ),
+    ("DSM", "+550 failed", State.FINISHED, Reason.NOT_READ),
+    # Without the finished record it is open whether the job ended; "550" also stands for one that is not there yet.
+    ("DONE", "the time is over", State.ACCEPTED, None),
+    ("DONE", "425 no data connection", State.ACCEPTED, None),
+    ("DONE", "+550 failed", State.ACCEPTED, None),
+    ("DONE", "550 not there", State.LATE, None),
+])
+def test_a_result_that_is_not_read_to_its_end_says_nothing_of_the_program(zos, user, monkeypatch, kind, ending, state, reason):
+    """Whatever ends a read early. The next look, without the fault, has the whole result."""
+    def run(zos, job_id, work):
+        assembled(zos, job_id, work)
+        if kind == "DSM":
+            del zos.data[f"{work}.{job_id}.MSGS"]
+            zos.data[f"{work}.{job_id}.DSM"] = ("WORK01", ["L1       CSECT", "         DC    A(0)", "         END"])
+        if ending[0] in "+45":
+            zos.replies[f"RETR '{work}.{job_id}.{kind}'"] = ending
+    zos.run = run
+    system = service(zos, user)
+    begin = system.disassemble if kind == "DSM" else system.assemble
+    real = FTPSession.stream_dataset
+    with monkeypatch.context() as patched:
+        if ending == "the time is over":
+            patched.setattr(FTPSession, "stream_dataset", lambda self, name, member, on_chunk, *, deadline, timeout_s: real(
+                self, name, member, on_chunk, deadline=time.monotonic() if name.endswith(kind) else deadline,
+                timeout_s=timeout_s))
+        if ending == "longer than the limit":
+            patched.setattr(jobs, "RESULT_MAX_BYTES", 30)
+        report = begin(*(("A.LOAD", "M") if kind == "DSM" else (SOURCE,)), within_s=0.4)
+        part = system.part(report.job_id, "LIST" if kind == "DONE" else kind, 1, within_s=2)
+    assert (report.state, report.reason, report.submitted) == (state, reason, "yes")
+    assert (report.return_code, report.messages, report.text) == (None, (), ())
+    if reason:
+        assert (part.lines, part.reason) == ((), reason)
+    zos.replies = {}
+    whole = system.result(report.job_id, within_s=5)
+    assert (whole.state, whole.reason, whole.return_code) == (State.READ, None, None if kind == "DSM" else 8)
 
 
 def test_of_two_callers_one_sends_and_the_other_is_told_to_try_again(zos, user, monkeypatch):
@@ -372,8 +502,10 @@ def test_of_two_callers_one_sends_and_the_other_is_told_to_try_again(zos, user, 
 def test_a_refused_logon_stops_every_system_of_the_user_and_outlives_the_process(zos, user, tmp_path):
     zos.replies["PASS"] = "530 not accepted"
     with contextlib.closing(Zos()) as other:
-        assert service(zos, user).assemble(SOURCE, within_s=2).reason is Reason.LOGON_STOPPED
-        assert service(other, user, name="SYSB").assemble(SOURCE, within_s=2).reason is Reason.LOGON_STOPPED
+        assert service(zos, user).assemble(SOURCE, within_s=2).reason is Reason.LOGON_REFUSED
+        stopped = service(other, user, name="SYSB").assemble(SOURCE, within_s=2)
+        assert told(stopped) == ("This service sends no logon to SYSB until an operator acts. Its log says why. "
+                                 "This request sent no job.")
         with pytest.raises(UserHeld):
             ServiceUser("DEMOJOB", tmp_path / "password", tmp_path / "logons")
         user.close()
@@ -449,6 +581,15 @@ def test_a_record_of_another_data_set_is_never_given_as_the_users_line():
         ("ASMA029E", "Incorrect register - 25", None, "DEMO.MACLIB(LOADREG)", 10),
         ("ASMA254I", "*** OPERAND MISSING", None, None, None),
         ("ASMA045W", "Register not used - 11", 26, None, None)]
+
+
+def test_words_of_the_users_own_source_are_no_message():
+    found = scan(["0  Loc  Object Code  Stmt  Source Statement",
+                  "                              1 * ASMA044E Undefined symbol was here",
+                  "                              2 * 7 Statements Flagged in this Assembly",
+                  "* ASMA044E Undefined symbol was here",
+                  "0    10 Statements Flagged in this Assembly", " Return Code 000"], "DEMO.SRC")
+    assert (found.messages(), found.flagged, found.return_code) == ((), 10, 0)
 
 
 def test_the_read_only_bridge_never_loads_the_job_library():

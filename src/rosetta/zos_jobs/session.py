@@ -14,6 +14,7 @@ import ssl
 import sys
 import time
 from collections.abc import Callable
+from enum import StrEnum
 from typing import Any
 
 from rosetta.mcp.backend import DatasetRow, SourceNotFound, UpstreamError, ZosBackendError
@@ -35,6 +36,24 @@ _KNOWN_AS_RE = re.compile(r"known to JES as\s+([A-Z0-9]+)", re.IGNORECASE)
 _NO_SPACE_RE = re.compile(r"^[45]52|\b[BDE]37\b|\b(?:no|out of|insufficient)\b.{0,20}\bspace\b", re.IGNORECASE)
 
 
+# A reply that is not text ends a session as a broken connection does.
+_LINK_ERRORS = (ftplib.Error, OSError, EOFError, UnicodeDecodeError)
+
+
+def log(text: str) -> None:
+    """A line for the operator. One that cannot be written never costs the caller what it knows of a job."""
+    with contextlib.suppress(OSError, ValueError):
+        print(f"zos jobs: {text}", file=sys.stderr, flush=True)
+
+
+class End(StrEnum):
+    """How a read of a data set ended."""
+
+    WHOLE = "whole"  # the data set's own end came, and the server confirmed the transfer
+    CUT = "cut"  # by us: the reader wanted no more, or the size limit came
+    NOT_READ = "not_read"  # the time was over first
+
+
 class NotSent(Exception):
     """Not one byte of a transfer went out: `reply` is the server's reply code, or None for a broken connection."""
 
@@ -48,12 +67,22 @@ class NoSpace(Exception):
 
 
 class ReplyLost(Exception):
-    """The job went out and its outcome is not known: no final reply came, or one that is no confirmation."""
+    """The job went out and its outcome is not known. `answered`: a final reply came that is no confirmation;
+    otherwise none did."""
+
+    def __init__(self, *, answered: bool) -> None:
+        super().__init__("the job was not confirmed")
+        self.answered = answered
 
 
 def _reply_code(exc: BaseException) -> str | None:
     text = str(exc)[:3]
     return text if isinstance(exc, ftplib.Error) and text.isdigit() else None
+
+
+def in_use(exc: BaseException) -> bool:
+    """The server answers for the moment only, as while a job holds the data set, and the session goes on."""
+    return isinstance(exc.__cause__, ftplib.error_temp) and _reply_code(exc.__cause__) != "421"
 
 
 def _quoted(name: str) -> str:
@@ -76,7 +105,7 @@ class JobSession:
             plain_ftp_accepted=system.plain_ftp_accepted, ca_file=system.ca_file)
         try:
             session = cls(system, connect(config, breaker=system.user.logons), config)
-        except (ftplib.Error, OSError, EOFError) as exc:
+        except _LINK_ERRORS as exc:
             raise exc if isinstance(exc, ZosBackendError) else translate_ftp_error(exc) from exc
         try:
             session._require("FILETYPE=SEQ", f"SBDATACONN=({system.code_page},{NETWORK_CODE_PAGE})")
@@ -87,16 +116,17 @@ class JobSession:
         return session
 
     def close(self) -> None:
-        self._reader.close()
+        with contextlib.suppress(Exception):  # nothing that was read or sent depends on it
+            self._reader.close()
 
     def _require(self, *operands: str) -> None:
         for operand in operands:
             try:
                 code, confirmed = site_reply(self._ftp, operand)
-            except (ftplib.Error, OSError, EOFError) as exc:
+            except _LINK_ERRORS as exc:
                 raise translate_ftp_error(exc) from exc
             if not confirmed:
-                print(f"zos jobs: SITE {operand} unconfirmed reply_code={code}", file=sys.stderr, flush=True)
+                log(f"SITE {operand} unconfirmed reply_code={code}")
                 raise UpstreamError("a setting of the FTP session was not confirmed")
 
     def _data_sets_only(self) -> None:
@@ -109,7 +139,7 @@ class JobSession:
         try:
             self._ftp.voidcmd("TYPE A")
             conn = self._ftp.transfercmd(f"STOR {target}")
-        except (ftplib.Error, OSError, EOFError) as exc:
+        except _LINK_ERRORS as exc:
             raise NotSent(_reply_code(exc)) from exc
         with conn:
             conn.sendall("".join(f"{line}\r\n" for line in lines).encode("latin-1"))
@@ -148,7 +178,7 @@ class JobSession:
 
     def submit(self, lines: list[str]) -> str:
         """Send one job, once, and return its number. `NotSent`: the server has nothing of it. `ReplyLost`: it may
-        have the job."""
+        have the job. The session reads nothing after it until `back_to_data_sets`."""
         self._data_sets = False
         try:
             self._require("FILETYPE=JES")
@@ -160,17 +190,19 @@ class JobSession:
             raise
         except Exception as exc:
             # Whatever ended it, some of the job may be there. A refusal after the text went out is no proof that none of it reached the internal reader.
-            print(f"zos jobs: the reply to a submit was lost or was no confirmation reply_code={_reply_code(exc)}",
-                  file=sys.stderr, flush=True)
-            raise ReplyLost from exc
+            log(f"the reply to a submit was lost or was no confirmation reply_code={_reply_code(exc)}")
+            raise ReplyLost(answered=_reply_code(exc) is not None) from exc
         known = _KNOWN_AS_RE.search(reply)
         if known is None or batch_job_number(known[1].upper()) is None:
-            print("zos jobs: the reply to a submit names no job", file=sys.stderr, flush=True)
-            raise ReplyLost
+            log("the reply to a submit names no job")
+            raise ReplyLost(answered=True)
+        return listed_job_id(known[1].upper())
+
+    def back_to_data_sets(self) -> None:
+        """After a submit. Not confirmed, the session reads nothing more, and `reads_data_sets` says so."""
         with contextlib.suppress(ZosBackendError):
             self._require("FILETYPE=SEQ")
             self._data_sets = True
-        return listed_job_id(known[1].upper())
 
     @property
     def reads_data_sets(self) -> bool:
@@ -192,20 +224,10 @@ class JobSession:
         self._data_sets_only()
         return _lines(self._reader.read_dataset(name, None, max_bytes=max_bytes).data)
 
-    def try_read(self, name: str, max_bytes: int) -> list[str] | None:
-        """`read`, or None while the server answers that the data set is not there or not to be had now."""
-        try:
-            return self.read(name, max_bytes)
-        except SourceNotFound:
-            return None
-        except UpstreamError as exc:
-            if isinstance(exc.__cause__, ftplib.error_temp) and _reply_code(exc.__cause__) != "421":
-                return None  # held by the job that writes it
-            raise
-
-    def each_line(self, name: str, on_line: Callable[[str], bool], max_bytes: int) -> None:
+    def each_line(self, name: str, on_line: Callable[[str], bool], max_bytes: int) -> End:
         """Every line of a data set to `on_line` until it returns False, `max_bytes` came or the running call's time is
-        over. After any end but the data set's own the session is over."""
+        over. After any end but `WHOLE` the session is over, and an error means as little as `NOT_READ`: what
+        `on_line` got until then is a piece."""
         self._data_sets_only()
         call = current_call_deadline()
         left = self._system.timeout_s if call is None else call.remaining()
@@ -222,8 +244,10 @@ class JobSession:
                                           timeout_s=self._system.timeout_s)
         if end != "complete":
             self._data_sets = False
-        elif rest:
+            return End.CUT if end == "stopped" else End.NOT_READ
+        if rest:
             on_line(rest.decode("latin-1").rstrip("\r "))
+        return End.WHOLE
 
     def delete(self, name: str) -> bool:
         self._data_sets_only()

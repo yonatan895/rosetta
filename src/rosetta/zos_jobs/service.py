@@ -13,7 +13,6 @@ import ftplib
 import re
 import secrets
 import string
-import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -22,16 +21,25 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Literal
 
-from rosetta.mcp.backend import LogonFailed, SourceNotFound, TlsError, ZosBackendError
+from rosetta.mcp.backend import (
+    LogonFailed,
+    SourceNotFound,
+    TlsError,
+    UpstreamError,
+    ZosBackendError,
+)
 from rosetta.mcp.bridge import CallDeadline, _LogonBreakerOpen
 from rosetta.zos_jobs.messages import AssemblerMessage, ListingScan, scan
 from rosetta.zos_jobs.session import (
     RECORD_CHARS,
     SOURCE_LINES_MAX,
+    End,
     JobSession,
     NoSpace,
     NotSent,
     ReplyLost,
+    in_use,
+    log,
 )
 from rosetta.zos_jobs.system import JobSystem, PasswordUnreadable, library_name, module_name
 from rosetta.zos_jobs.templates import TEMPLATE_DIR, Template
@@ -47,15 +55,17 @@ LOST_AFTER = timedelta(minutes=30)
 KEEP_FOR = timedelta(days=1)
 # Data sets a call for a job deletes before its own work; `clean` has no such limit.
 CLEAN_PER_CALL = 25
-# More than the five tracks the template gives the messages: a read cut at a cap costs the session.
-MESSAGES_MAX_BYTES = 512 * 1024
-LISTING_MAX_BYTES = 8 * 1024 * 1024
+# More than the 45 tracks a template gives the longest data set: a read cut at a cap costs the session.
+RESULT_MAX_MB = 8
+RESULT_MAX_BYTES = RESULT_MAX_MB * 1024 * 1024
 PART_LINES = 600
 MACRO_LIBRARIES_MAX = 20
 
 _BASE36 = string.digits + string.ascii_uppercase
 _SLOT = timedelta(minutes=2)
 _ID_RE = re.compile(r"J([0-9A-Z]{2})[A-Z][0-9A-Z]{4}")
+# The data sets each template makes, besides the finished record.
+_MADE: dict[Kind, tuple[str, ...]] = {"assemble": ("SRC", "LIST", "MSGS"), "disassemble": ("SRC", "LIST", "DSM")}
 _KEPT_RE = re.compile(rf"\.D([0-9]{{5}})\.({_ID_RE.pattern})\.(SRC|LIST|MSGS|DSM|DONE)")
 # SETAF and SETCF call a program while the source is assembled.
 _CALLS_PROGRAM_RE = re.compile(r"(?!\.?\*)\S*\s+(SETAF|SETCF)(?:\s|\Z)", re.IGNORECASE)
@@ -67,10 +77,10 @@ _LINK_ERRORS = (ZosBackendError, ftplib.Error, OSError, EOFError, UnicodeDecodeE
 class State(StrEnum):
     REFUSED = "refused"  # nothing was submitted; at most a source is left, which the cleaning takes
     WRITTEN = "written"  # the source is on z/OS and reads back the same; the job was not submitted
-    ACCEPTED = "accepted"  # sent; the caller's time was over before the first look for its end
-    FINISHED = "finished"  # the finished record is there; the result was not read whole
+    ACCEPTED = "accepted"  # sent, or perhaps sent; this call could not see whether it ended
+    FINISHED = "finished"  # the finished record is there; the result was not read to its end, so nothing is said of it
     READ = "read"
-    LATE = "late"  # sent, or perhaps sent, and not finished
+    LATE = "late"  # sent, or perhaps sent; the system was asked and has no finished record
     LOST = "lost"  # no finished record half an hour after the id was made
 
 
@@ -83,7 +93,8 @@ class Reason(StrEnum):
     BUSY = "busy"
     TOO_MANY_KEPT = "too_many_kept"
     UNKNOWN_ID = "unknown_id"
-    LOGON_STOPPED = "logon_stopped"
+    LOGON_REFUSED = "logon_refused"
+    LOGON_STOPPED = "logon_stopped"  # no logon was sent; the bridge's breaker logs which of its reasons it was
     NO_PASSWORD = "no_password"
     TLS = "tls"
     NO_ANSWER = "no_answer"
@@ -93,13 +104,18 @@ class Reason(StrEnum):
     READ_BACK_DIFFERS = "read_back_differs"
     SUBMIT_REFUSED = "submit_refused"
     REPLY_LOST = "reply_lost"
+    NOT_CONFIRMED = "not_confirmed"  # the submit was answered, with an error or without a job's number
+    NOT_READ = "not_read"
+    TOO_LONG = "too_long"
     NO_RETURN_CODE = "no_return_code"
+    NO_MESSAGES = "no_messages"  # neither a return code nor messages
+    NO_SOURCE = "no_source"
 
 
 @dataclass(frozen=True, slots=True)
 class JobReport:
-    """What is known of one job when the call ends. `submitted` is "unknown" after a lost reply until the job's
-    finished record is seen."""
+    """What is known of one job when the call ends. `submitted` is "unknown" after a submit without a confirmation
+    until the job's finished record is seen."""
 
     state: State
     system: str
@@ -113,13 +129,15 @@ class JobReport:
     flagged: int | None = None
     messages: tuple[AssemblerMessage, ...] = ()
     terminal: tuple[str, ...] = ()  # the job's short output, as it stands
-    text: tuple[str, ...] = ()  # a disassembly's source, or a listing without a return code: its first part
+    text: tuple[str, ...] = ()  # a disassembly's source, or a listing that tells no outcome: its first part
     more: bool = False  # `part` has more of `text`
     looked_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class PartReport:
+    """`lines` with `more` false are the last ones. A piece of a page is never given: then `reason` is set."""
+
     lines: tuple[str, ...]
     more: bool
     reason: Reason | None = None
@@ -176,8 +194,11 @@ def _new_id(now: datetime) -> str:
     return f"J{_BASE36[slot // 36]}{_BASE36[slot % 36]}{letter}{''.join(secrets.choice(_BASE36) for _ in range(4))}"
 
 
-def _log(text: str) -> None:
-    print(f"zos jobs: {text}", file=sys.stderr, flush=True)
+@dataclass(slots=True)
+class _Known:
+    """What is known of the job a call sends, kept where an exception does not take it away."""
+
+    report: JobReport | None = None
 
 
 class JobService:
@@ -225,7 +246,7 @@ class JobService:
         try:
             with self._call(within_s), self._session() as session:
                 kept = self._find(session, job_id)
-                return self._read(session, kept, JobReport(State.LATE, self._system.name, "unknown", kept.job_id))
+                return self._read(session, kept, JobReport(State.ACCEPTED, self._system.name, "unknown", kept.job_id))
         except _Refused as refusal:
             return self._refusal(refusal)
         except _LINK_ERRORS as exc:
@@ -238,8 +259,7 @@ class JobService:
                 kept = self._find(session, job_id)
                 if kind not in kept.kinds or number < 1:
                     raise _Refused(Reason.UNKNOWN_ID)
-                lines, more = _part(session, self._name(kept, kind), number)
-                return PartReport(lines, more)
+                return PartReport(*_part(session, self._name(kept, kind), number))
         except _Refused as refusal:
             return PartReport((), False, refusal.reason)
         except _LINK_ERRORS as exc:
@@ -272,10 +292,12 @@ class JobService:
     def _open(self) -> JobSession:
         try:
             return JobSession.open(self._system)
-        except (_LogonBreakerOpen, LogonFailed) as exc:
+        except LogonFailed as exc:
+            raise _Refused(Reason.LOGON_REFUSED) from exc
+        except _LogonBreakerOpen as exc:
             raise _Refused(Reason.LOGON_STOPPED) from exc
         except PasswordUnreadable as exc:
-            _log(f"the password file of user {self._system.user.name} cannot be read; no logon was sent")
+            log(f"the password file of user {self._system.user.name} cannot be read; no logon was sent")
             raise _Refused(Reason.NO_PASSWORD) from exc
 
     def _refusal(self, refusal: _Refused) -> JobReport:
@@ -333,26 +355,34 @@ class JobService:
             if stay:
                 left.append(replace(entry, kinds=tuple(stay)))
         if deleted:
-            _log(f"system={self._system.name} deleted {deleted} data sets older than a day")
+            log(f"system={self._system.name} deleted {deleted} data sets older than a day")
         return left, deleted
 
     # One job
 
     def _run(self, kind: Kind, lines: list[str], names: dict[str, str | tuple[str, ...]], notes: tuple[str, ...],
              within_s: float) -> JobReport:
-        with self._call(within_s) as deadline:
-            if not self._one_job.acquire(timeout=max(0.0, min(BUSY_WAIT_S, deadline.remaining()))):
-                return self._refusal(_Refused(Reason.BUSY))
-            try:
-                report = self._job(kind, lines, names, notes, deadline)
-            finally:
-                self._one_job.release()
-        _log(f"system={self._system.name} id={report.job_id} job={report.job} state={report.state} "
-             f"submitted={report.submitted} reason={report.reason}")
+        known = _Known()
+        try:
+            with self._call(within_s) as deadline:
+                if not self._one_job.acquire(timeout=max(0.0, min(BUSY_WAIT_S, deadline.remaining()))):
+                    return self._refusal(_Refused(Reason.BUSY))
+                try:
+                    known.report = self._job(kind, lines, names, notes, deadline, known)
+                finally:
+                    self._one_job.release()
+        except Exception as exc:
+            if known.report is None:
+                raise
+            # The job may be running, so whatever failed here, the caller gets its id.
+            log(f"system={self._system.name} id={known.report.job_id} error={type(exc).__name__}")
+        report = known.report
+        log(f"system={self._system.name} id={report.job_id} job={report.job} state={report.state} "
+            f"submitted={report.submitted} reason={report.reason}")
         return report
 
     def _job(self, kind: Kind, lines: list[str], names: dict[str, str | tuple[str, ...]], notes: tuple[str, ...],
-             deadline: CallDeadline) -> JobReport:
+             deadline: CallDeadline, known: _Known) -> JobReport:
         session: JobSession | None = None
         try:
             try:
@@ -362,17 +392,21 @@ class JobService:
                 return self._refusal(refusal)
             except (NotSent, *_LINK_ERRORS) as exc:
                 return self._refusal(_Refused(_why(exc)))
-            report = JobReport(State.WRITTEN, self._system.name, job_id=entry.job_id, notes=notes)
+            written = JobReport(State.WRITTEN, self._system.name, job_id=entry.job_id, notes=notes)
             jcl = self._templates[kind].render(self._values(entry.day, entry.job_id) | names)
+            # From here on the job may be there, until something says otherwise.
+            sent = replace(written, state=State.ACCEPTED, submitted="unknown", reason=Reason.REPLY_LOST)
+            known.report = sent
             try:
                 job = session.submit(jcl)
             except NotSent as exc:
-                return replace(report, reason=Reason.SUBMIT_REFUSED if exc.reply else _why(exc))
-            except ReplyLost:
-                report = replace(report, state=State.ACCEPTED, submitted="unknown", reason=Reason.REPLY_LOST)
+                return replace(written, reason=Reason.SUBMIT_REFUSED if exc.reply else _why(exc))
+            except ReplyLost as exc:
+                known.report = replace(sent, reason=Reason.NOT_CONFIRMED if exc.answered else Reason.REPLY_LOST)
             else:
-                report = replace(report, state=State.ACCEPTED, submitted="yes", job=job)
-            return self._wait(session, entry, report, deadline)
+                known.report = replace(sent, submitted="yes", job=job, reason=None)
+                session.back_to_data_sets()
+            return self._wait(session, replace(entry, kinds=_MADE[kind]), known.report, deadline, known)
         finally:
             if session is not None:
                 session.close()
@@ -414,7 +448,8 @@ class JobService:
             notes.append(f"Volume {volume}: {hint}.")
         return tuple(notes)
 
-    def _wait(self, session: JobSession, entry: _Kept, report: JobReport, deadline: CallDeadline) -> JobReport:
+    def _wait(self, session: JobSession, entry: _Kept, report: JobReport, deadline: CallDeadline,
+              known: _Known) -> JobReport:
         """Look for the finished record until it is there or the call's time is over: on the session that submitted
         while it can still read, then on one more, which reads and submits nothing."""
         for again in (False, True):
@@ -425,63 +460,96 @@ class JobService:
             try:
                 with self._session() if again else contextlib.nullcontext(session) as current:
                     while current.reads_data_sets and deadline.remaining() > _WAIT_RESERVE_S:
-                        report = self._read(current, entry, report)
-                        if report.state is State.READ:
+                        known.report = report = self._read(current, entry, report)
+                        if report.state is State.READ or report.reason is Reason.TOO_LONG:
                             return report
-                        if report.state is State.FINISHED:
-                            break  # the connection ended in the middle of the result
                         time.sleep(max(0.0, min(POLL_S, deadline.remaining() - _WAIT_RESERVE_S)))
             except (_Refused, *_LINK_ERRORS):
                 continue
         return report
 
     def _read(self, session: JobSession, kept: _Kept, report: JobReport) -> JobReport:
-        """One look: the finished record, then what the job wrote."""
-        now = self._now()
-        report = replace(report, looked_at=now)
-        record = session.try_read(self._name(kept, "DONE"), 1024)
-        if record is None or record[:1] != [f"ROSETTA DONE {kept.job_id}"]:
+        """One look: the finished record, then what the job wrote. Without an answer about the record, what was known
+        stays. Only the record says that a job ended: a job that was cancelled can leave a listing too."""
+        record: list[str] = []
+        try:
+            end = _each(session, self._name(kept, "DONE"), record.append)
+        except SourceNotFound:
+            end = End.NOT_READ if record else End.WHOLE
+        except UpstreamError as exc:
+            if not in_use(exc):
+                raise
+            end = End.NOT_READ
+        if end is not End.WHOLE:
+            return report
+        report = replace(report, looked_at=self._now())
+        if record[:1] != [f"ROSETTA DONE {kept.job_id}"]:
             return replace(report, state=State.LOST if self._age(kept) >= LOST_AFTER else State.LATE)
         report = replace(report, state=State.FINISHED, submitted="yes")
         try:
             return self._outcome(session, kept, report)
+        except _Refused as refusal:
+            return replace(report, reason=refusal.reason)
         except _LINK_ERRORS as exc:
             return replace(report, reason=_why(exc))
 
     def _outcome(self, session: JobSession, kept: _Kept, report: JobReport) -> JobReport:
-        terminal = session.try_read(self._name(kept, "MSGS"), MESSAGES_MAX_BYTES)
-        if terminal is None:  # a disassembly: its source, or without one what the listing says
-            text, more = _part(session, self._name(kept, "DSM"), 1)
-            if text:
-                return replace(report, state=State.READ, reason=None, text=text, more=more)
-            text, more = _part(session, self._name(kept, "LIST"), 1)
-            return replace(report, state=State.READ, reason=Reason.NO_RETURN_CODE, text=text, more=more)
+        """What the job wrote says of the program, from data sets that were read to their own end; `_whole` lets no
+        other read come this far."""
+        report = replace(report, state=State.READ, reason=None)
         source = self._name(kept, "SRC")
         listing = ListingScan(source)
-        head: list[str] = []
-        lines = 0
+        terminal: list[str] = []
+        lines: list[str] = []
 
-        def on_line(line: str) -> bool:
-            nonlocal lines
-            lines += 1
-            if lines <= PART_LINES:
-                head.append(line)
+        def first_page(line: str) -> None:
+            if len(lines) <= PART_LINES:  # one more than a page tells that another follows
+                lines.append(line)
+
+        def of_listing(line: str) -> None:
             listing.add(line)
-            return True
+            first_page(line)
 
-        with contextlib.suppress(SourceNotFound):
-            session.each_line(self._name(kept, "LIST"), on_line, LISTING_MAX_BYTES)
-        report = replace(report, state=State.READ, reason=None, terminal=tuple(terminal), messages=listing.messages(),
+        if "MSGS" in kept.kinds:
+            _whole(session, self._name(kept, "MSGS"), terminal.append)
+        else:
+            _whole(session, self._name(kept, "DSM"), first_page)
+            if lines:
+                return replace(report, text=tuple(lines[:PART_LINES]), more=len(lines) > PART_LINES)
+        _whole(session, self._name(kept, "LIST"), of_listing)
+        report = replace(report, terminal=tuple(terminal), messages=listing.messages(),
                          return_code=listing.return_code, flagged=listing.flagged)
-        if report.return_code is None:
-            # The step ended before its summary, or its listing found no more space: the terminal output may say more.
-            said = scan(terminal, source).messages()
-            return replace(report, reason=Reason.NO_RETURN_CODE, text=tuple(head), more=lines > len(head),
-                           messages=max(report.messages, said, key=len))
-        return report
+        if report.return_code is not None:
+            return report
+        # The step ended before its summary, or its listing found no more space: the terminal output may say more,
+        # and can be empty for the same reason.
+        reason = (Reason.NO_SOURCE if "MSGS" not in kept.kinds
+                  else Reason.NO_RETURN_CODE if any(terminal) else Reason.NO_MESSAGES)
+        return replace(report, reason=reason, text=tuple(lines[:PART_LINES]), more=len(lines) > PART_LINES,
+                       messages=max(report.messages, scan(terminal, source).messages(), key=len))
+
+
+def _each(session: JobSession, name: str, on_line: Callable[[str], None]) -> End:
+    def every(line: str) -> bool:
+        on_line(line)
+        return True
+
+    return session.each_line(name, every, RESULT_MAX_BYTES)
+
+
+def _whole(session: JobSession, name: str, on_line: Callable[[str], None]) -> None:
+    """Every line of one of a finished job's data sets, or a refusal: a piece of one says nothing of the program. Nor
+    does "not found": the job made each of them, and the same reply stands for one that is in use or not permitted."""
+    try:
+        end = _each(session, name, on_line)
+    except SourceNotFound as exc:
+        raise _Refused(Reason.NOT_READ) from exc
+    if end is not End.WHOLE:
+        raise _Refused(Reason.TOO_LONG if end is End.CUT else Reason.NOT_READ)
 
 
 def _part(session: JobSession, name: str, number: int) -> tuple[tuple[str, ...], bool]:
+    """One page, whole, and whether another follows."""
     first = (number - 1) * PART_LINES
     lines: list[str] = []
     at = 0
@@ -498,8 +566,12 @@ def _part(session: JobSession, name: str, number: int) -> tuple[tuple[str, ...],
         lines.append(line)
         return True
 
-    with contextlib.suppress(SourceNotFound):
-        session.each_line(name, on_line, LISTING_MAX_BYTES)
+    try:
+        end = session.each_line(name, on_line, RESULT_MAX_BYTES)
+    except SourceNotFound as exc:
+        raise _Refused(Reason.NOT_READ) from exc
+    if end is not End.WHOLE and not more:
+        raise _Refused(Reason.TOO_LONG if end is End.CUT else Reason.NOT_READ)
     return tuple(lines), more
 
 
