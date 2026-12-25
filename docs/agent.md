@@ -31,9 +31,20 @@ inside the cluster ([NetworkPolicy](deploy.md#agent-networkpolicy)), and no Rout
 - `GET /livez` — liveness: always 200 while the process runs, so that a broken dependency never restarts the agent.
 - `GET /metrics` — Prometheus text, only with `METRICS_ENABLED`, else 404.
 
-`python -m rosetta.mcp.knowledge` offers search, evidence and sources as MCP tools (`knowledge_search`, `evidence_read`,
-`sources_list`) over these routes. It holds at most `KNOWLEDGE_MCP_MAX_SESSIONS` (128) sessions, ends an idle one after
-`KNOWLEDGE_MCP_SESSION_TTL_S` (1800), and never passes on a caller's credentials.
+**What the reading routes return,** with `request_id`:
+
+| Object | Fields |
+|---|---|
+| a hit, in `hits` of a search, a chat or a stream | `chunk_id`, `score`, `rerank_score`, `cite`, `heading`, `text`, `doc_id`, `title`, `product`, `version`, `chunk_type`, `message_ids`, `units`, `page_label`, `page_start`, `page_end`; only in a search `reference` |
+| `/v1/evidence` | `reference`, `digest`, `completeness` (`complete`), `build_id`, `chunk_id`, `generation_fingerprint`, `source_revision`, `source_sha256`, `doc_id`, `title`, `product`, `version`, `heading`, `chunk_type`, `text`, `text_bytes`, `atomic_spans`, `location` (`physical_page_start`, `physical_page_end`, `printed_label`) |
+| `/v1/sources` | `build_id`, `next_cursor` and `sources`, each with `source_revision`, `source_sha256`, `doc_id`, `title`, `product`, `version`, `chunk_count`, `physical_pages` and `page_labels` (`first`, `last`), `indexed_pages` |
+| `/v1/where-used` | `name`, `coverage` (a sentence), `complete`, `cut`, `chunks`, `groups_count`, `documents` and `groups`, each with `doc_id`, `title`, `heading`, `chunks`, `mentions` and `hits` (`chunk_id`, `page_label`, `page_start`, `page_end`, `chunk_type`, `mentions`) |
+
+`page_start` and `page_end` count the pages of the PDF from 0, `physical_page_…` and `physical_pages` from 1.
+
+`python -m rosetta.mcp.knowledge` offers search, evidence and sources as [MCP tools](evidence-contract.md) (`knowledge_search`,
+`evidence_read`, `sources_list`) over these routes. It holds at most `KNOWLEDGE_MCP_MAX_SESSIONS` (128) sessions and ends an idle one after
+`KNOWLEDGE_MCP_SESSION_TTL_S` (1800). It passes on `traceparent` and `tracestate`, never a caller's credentials.
 
 **The index check.** Before any embedding or model call, every route that searches checks that the served index was built for the agent's
 settings. The turn then stays with that index. A check is reused for 5 seconds, so a switch of the index shows after that. An index
@@ -884,6 +895,7 @@ action `turn_calls` at its end, however it ended (`agent/turn_record.py`). It is
 | `outcome` | `ok`, `empty` (worked, found nothing), `refused` (by a rule), `unavailable`, `timeout`, `cancelled` (its budget or the turn ended), `error`, `fallback` (this attempt failed, the next entry is another), `unfinished` (still running at the end) |
 | `kind` of a model call | `answer`, `tool_planning`, `research_planning`, `candidate_selection`, `image_read`, `state_of_play`, `chat_compact`, `prompt_count`, `other` |
 | `attempt`, `cap`, `effort`, `finish` | which HTTP request of the call this is; the `max_tokens` and the effort that were sent; why the model stopped |
+| `ttft_ms` | streams only: from the start of the call to the first text that a user sees, with all reasoning before it |
 | `prompt_tokens` and the other tokens | what the endpoint reported; missing when it reported nothing |
 | `tool` | `retrieval`, `manuals_search`, an optional stage (`identifier_lookups`, `neighbour_expansion`, `near_passages`, `document_front`, `read_whole`, `not_filed`, `script_places`) or a live tool by its name |
 | `step`, `items`, `new_items`, `chars`, `bytes`, `tokens`, `kept_chars` | step of tool research; hits, rows or names; those new to the turn; size; what the source read; tokens added; how much of a reading the prompt kept |
@@ -1668,7 +1680,8 @@ that is covered by the summary.
 - The Pipe compares the digest with the messages of the chat and sends the block in their place. After an edit of a covered
   message or of the block it sends the whole chat. A client that sends whole chats gets the same check from the agent.
 - Below the model's text, code adds the manual pages that earlier answers cited (40), the names of live reads (24) and up to
-  2,000 characters of identifiers and data set names. [limits.yaml](deploy.md#limits-file) can raise the first and the last.
+  2,000 characters of identifiers and data set names. [limits.yaml](deploy.md#limits-file) can raise the first and the last. At a site
+  with [several z/OS systems](#several-zos-systems) it also adds the system that the user named last.
 - Passwords that a word on their line announces become `(credential removed)`. One that nothing announces can stay.
 - The block is text from the client. It enters the prompt as data, at most a quarter of the threshold long, and never as an
   excerpt: a page that only the summary names cannot be cited.
@@ -2041,6 +2054,8 @@ It is off until the chart value `groupStatement.secretName` names a Secret with 
 - *Header.* `X-Rosetta-Groups: v1.<unix seconds>.<nonce>.<statement>.<HMAC-SHA256>`. The statement is base64url JSON, `{"groups": [...]}`
   or `{"cause": "..."}`. The signature covers version, time, nonce, route, audit tag (`X-Zos-Audit-Tag`), the SHA-256 of the body and
   the statement, one per line. So it holds for this one call. The user is not named.
+- *A new key without an outage:* move the old value to `statement-key-previous`, set the new one, restart the agent, then Open WebUI, then
+  remove the old one.
 - *Rule: no proof, no group.* In every case below the turn goes on as one of a user without groups. The log has `user_groups` with
   `refused` and the cause, never a name.
 
@@ -2053,7 +2068,7 @@ It is off until the chart value `groupStatement.secretName` names a Secret with 
 | `used` | this statement was used before |
 | `store_full` | 20,000 statements are remembered; new ones are refused until the oldest expire, at most 11 minutes |
 | `lookup_failed` | the Pipe could not read the table |
-| `ambiguous_name` | two groups in Open WebUI have the same name |
+| `ambiguous_name` | another group in Open WebUI has the name of one of the user's groups |
 | `too_long` | the header would be over 8,192 characters |
 
 <a id="tool-groups"></a>
