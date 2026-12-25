@@ -221,8 +221,8 @@ def told_try(run: Run, seen: Evidence, sysname: str, left: Sequence[str]) -> str
         return (f"its job {_named(run)} came to the system {seen.system}, and `sysname` says {sysname}, so it did not start the program. If "
                 f"{seen.system} is the right one, set `sysname` to it. If not, let `job_card` name {sysname}")
     if seen.ran is Ran.NOT_KNOWN:
-        needed = ". Let `job_card` say MSGLEVEL=(1,1)" if seen.unknown is Unknown.NO_CODES else ""
-        return f"its job {_named(run)} was sent, and {_UNKNOWN[seen.unknown]}{needed}"
+        why = ". The JOB statement asks for them, so something on that system leaves them out" if seen.unknown is Unknown.NO_CODES else ""
+        return f"its job {_named(run)} was sent, and {_UNKNOWN[seen.unknown]}{why}"
     if left:
         return f"its job {_named(run)} ran on {sysname}, and these data sets could not be deleted: {', '.join(left)}"
     return f"its job {_named(run)} ended without the copy that its program should make. Its log may say why"

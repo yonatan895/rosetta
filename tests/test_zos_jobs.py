@@ -398,7 +398,7 @@ def test_a_job_without_a_confirmation_is_looked_for_and_never_sent_again(zos, us
 
 
 # The calls of the library's own functions after a job was sent, until the caller has its result.
-STEPS = {"data_sets": 107, "spool": 106}
+STEPS = {"data_sets": 107, "spool": 107}
 
 
 @pytest.mark.parametrize("route", STEPS)

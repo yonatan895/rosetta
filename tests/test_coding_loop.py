@@ -74,7 +74,7 @@ from tests.test_zos_jobs import Zos
 PREFIX = "DEMO.WORK"
 JOBS_PREFIX = "DEMO.JOBS"  # of the other jobs on this system: nothing of a run stands there
 STOR_JOB = f"STOR '{JOBS_PREFIX}.JOB'"
-STATEMENT = "//@JOB@ JOB (1),'@ID@',CLASS=A,MSGCLASS=X\n//*MAIN SYSTEM=SYSA,\n//*FAILURE=CANCEL\n"
+STATEMENT = "//@JOB@ JOB (1),'@ID@',CLASS=A,MSGCLASS=X,MSGLEVEL=(1,1)\n//*MAIN SYSTEM=SYSA,\n//*FAILURE=CANCEL\n"
 SHOWN = AgreedTest("A", ("1", "2", "3"), ("6",))
 HELD = AgreedTest("B", ("40", "", "2"), ("42",), shown=False)
 OTHERS = f"{PREFIX}.D26357.J7KAAAAA.SRC"
@@ -101,8 +101,9 @@ MADE = Language(
     refused=lambda left: [line for line in left.data_set("NOTES") if "ERROR" in line], how="- As a stand-in runs it.",
     wrote="It wrote to SYSPRINT", copies=("*", "COPIES"),
     ended=lambda left, code: [f"{code} IN {left.program[1]}", *(f"{step.name}: {step.abend or step.code}" for step in left.steps)] if code != 0 else [])
-# One whose programs are steps themselves. A step names a program of these tests in its PARM, or calls the procedure CALLS.
-STEPS = replace(MADE, name="steps", title="STEPS", tag="steps", makes={}, steps="@BEGUN@\n//*PROGRAM\n",
+# One whose programs are steps themselves. A step names a program of these tests in its PARM, or calls a procedure whose one step calls
+# another procedure: that step has the name of the first one, and a program of these tests RUNS in the second.
+STEPS = replace(MADE, name="steps", title="STEPS", tag="steps", makes={}, steps="@BEGUN@\n//* @PARM@\n//*PROGRAM\n",
                 refused=lambda left: [line.partition(" - ")[2] for line in left.log("JESYSMSG") if "NOT FOUND" in line],
                 ended=lambda left, code: [f"{step.name}: {step.abend or step.code}" for step in left.steps],
                 copies=("//ONLY     EXEC PGM=PROGRAM,PARM='COPIES'",))
@@ -184,13 +185,21 @@ def _(step):
     raise AssertionError("a program that its language refuses is not started")
 
 
+def as_the_system(name, code):
+    """The system's messages on steps of the job `name`."""
+    return [f"IEF142I {name} {step} - STEP WAS EXECUTED - COND CODE {code:04}" for step in ("BEGUN", "GO", "CALLED GO", "GONE", "OUTC", "SAIDC")]
+
+
 def says(code, step):
-    """It writes the messages of the system on steps of its job, on the console and into an output file with the name of the log."""
+    """It writes the messages of the system on steps of its job. The job log shows a sign before a program's message, or the number of the
+    message when it goes on, and the file of the system's messages shows neither. Its output files have the names of others too."""
     right(step)
     job = step.zos.spool[step.zos.number()]
-    lines = [f"IEF142I {job.name} {name} - STEP WAS EXECUTED - COND CODE {code:04}" for name in ("GO", "CALLED GO", "GONE", "OUTC", "SAIDC")]
-    job.console += [f"{sign}{line}" for sign in "+@" for line in lines]
-    job.files += [("JESYSMSG", lines, "GO"), ("JESJCL", ["//NOTHING"], "GO")]
+    lines = as_the_system(job.name, code)
+    before = (" 13.05.11 JOB00001  +", " 13.05.11 JOB00001 @", " 13.05.11 JOB00001  +DONE ", "   583             ", "13:05:117 +")
+    job.console += [f"{sign}{line}" for sign in before for line in lines]
+    job.log += lines
+    job.files += [("JESYSMSG", lines, step.name), ("JESJCL", ["//NOTHING"], step.name), ("SYSUT2", ["7"], step.name)]
 
 
 @program("SAYS 0, ENDS 8")
@@ -254,8 +263,9 @@ class Mainframe(Zos):
     """Runs a job as MVS does in what matters here (JCL Reference, "COND parameter"): a step without EVEN or ONLY is bypassed after
     an abnormal end, a test of a bypassed step is false, and a new data set that exists or an old one that does not ends the
     job. So does an operator's cancel, and the end of the time that the whole job has. `system` is the one that runs the jobs; one that
-    does not share its disks with ours knows none of our data sets. `tells` is false where the JOB statement asks for no messages on the
-    steps: then they come after an abnormal end only. `ends` are return codes of steps of the frame: one from 8 on copies nothing."""
+    does not share its disks with ours knows none of our data sets. `tells` is false for a system that shows no messages on the steps
+    though the JOB statement asks for them: then they come after an abnormal end only. `ends` are return codes of steps of the frame:
+    one from 8 on copies nothing."""
 
     def __init__(self):
         self.sent, self.ends, self.tells = 0, {}, True
@@ -285,7 +295,7 @@ class Mainframe(Zos):
         try:
             self.steps(lines, job)
         except JclError:
-            job.console.append(f"IEF453I {job.name} - JOB FAILED - JCL ERROR - TIME=13.05.11")
+            job.console.append(f"13:05:117 IEF453I {job.name} - JOB FAILED - JCL ERROR - TIME=13.05.11")
         if not self.tells and not any("ABEND" in line for line in job.console):
             job.log.clear()
         for name in [name for name in self.data if name.startswith("&&")]:  # a temporary data set ends with its job
@@ -316,18 +326,18 @@ class Mainframe(Zos):
                 step in codes and {"EQ": code == codes[step], "NE": code != codes[step], "LT": code < codes[step]}[op]
                 for code, op, step in tests)
             if bypassed or over:
-                job.log.append(f"IEF272I {job.name} {name} - STEP WAS NOT EXECUTED.")
+                job.over("IEF272I", name, "STEP WAS NOT EXECUTED.")
                 continue
             for ddname, dd in dds.items():
                 if dd.name and (dd.name in data or dd.name.startswith("SYS1.")) == dd.new:
                     job.log.append(f"IEF253I {job.name} {name} {ddname} - DUPLICATE NAME" if dd.new else f"IEF212I {job.name} {name} {ddname} - DATA SET NOT FOUND")
                     raise JclError
-            own = re.match(r"PGM=PROGRAM,PARM='(.*?)'|CALLS$", operands)  # a step of a program that is steps itself
+            own = re.match(r"(?:PGM=PROGRAM,PARM|(\w+),RUNS)='(.*?)'", operands)  # a step of a program that is steps itself
             if own or name == "GO":
-                # A step of a procedure that CALLS calls. The system names it with the step that calls it: one of CALLS, not of the job's text.
-                known, tested = ("LINK OUTC", "RC 3") if operands == "CALLS" else (name, own[1] if own else data[(dds.get("SYSEXEC") or dds["STEPLIB"]).name][1][1])
+                # The system names a step of a procedure with the step that calls it, and that one need not stand in the job's text.
+                known, tested = (f"LINK {own[1]}" if own[1] else name, own[2]) if own else (name, data[(dds.get("SYSEXEC") or dds["STEPLIB"]).name][1][1])
                 path, argument = f"{PREFIX}.{re.search(r"'(J\w{7})'", lines[0])[1]}", re.search(r"PARM='(?:%?PROGRAM ?)?(.*?)'|$", operands)[1]
-                step = Step(self, path, argument, data, known.split()[-1])
+                step = Step(self, path, argument, data, " ".join(reversed(known.split())))
                 self.ran.append((step.path[-8:], re.search(r"PGM=(\w+)|$", operands)[1]))
                 code = PROGRAMS[tested](step)
                 if isinstance(code, int):
@@ -338,8 +348,8 @@ class Mainframe(Zos):
                     abended, over = True, over or bool(job_too)
                     if "SYSUDUMP" in dds:
                         data[dds["SYSUDUMP"].name] = ("WORK01", step.dump)
-                    job.console.append(f"IEF450I {job.name} {known} - ABEND={code} U0000 REASON=0")
-                    job.log.append(f"IEF472I {job.name} {known} - COMPLETION CODE - SYSTEM={code[1:]} USER=0000")
+                    job.console.append(f" 13.05.11 JOB00001  IEF450I {job.name} {known} - ABEND={code} U0000 REASON=0")
+                    job.over("IEF472I", known, f"COMPLETION CODE - SYSTEM={code[1:]} USER=0000")
                 continue
             codes[name] = self.ends.get(name, 0)
             if ways := MAKERS.get(re.search(r"PGM=(\w+)", operands)[1]):
@@ -386,6 +396,9 @@ def parsed(lines):
     """(step, operands, DDs by name) in order; a library stands for its one member."""
     steps, at = [], next(at for at, line in enumerate(lines) if " EXEC " in line)
     while at < len(lines):
+        if lines[at].startswith("//*"):
+            at += 1
+            continue
         label, _, operands = lines[at][2:].partition(" ")
         kind, _, operands = operands.strip().partition(" ")
         operands = operands.strip()
@@ -406,7 +419,8 @@ def parsed(lines):
 
 
 class SpooledJob:
-    """The output of a job. `console` is what the operator sees of it, `log` the system's messages on its steps."""
+    """The output of a job. `console` is what the operator sees of it, in the form of JES2 or of JES3, `log` the system's messages on its
+    steps, and `files` are all, each with the step that wrote it and the step of its procedure."""
 
     def __init__(self, jcl):
         self.name = jcl[0][2:].split()[0]
@@ -414,13 +428,17 @@ class SpooledJob:
         self.files = [("JESMSGLG", self.console, "JES2"), ("JESJCL", [line for line in jcl if line.startswith("//")], "JES2"),
                       ("JESYSMSG", self.log, "JES2")]
 
+    def over(self, number, step, text):
+        """The system's message on the end of a step, and the one by which the step is over. A step need not have a name."""
+        self.log += [f"{' '.join(filter(None, (number, self.name, step)))} - {text}", f"IEF373I STEP/{(step.split() or [''])[0]:<8}/START 2026359.1305"]
+
     def tell(self, step, code):
-        self.log.append(f"IEF142I {self.name} {step} - STEP WAS EXECUTED - COND CODE {code:04}")
+        self.over("IEF142I", step, f"STEP WAS EXECUTED - COND CODE {code:04}")
 
     def listed(self, number):
         return ["JOBNAME  JOBID    OWNER    STATUS CLASS", f"{self.name:<8} {number} DEMOJOB  {self.status:<6} A        RC=0000",
                 "--------", "         ID  STEPNAME PROCSTEP C DDNAME   BYTE-COUNT",
-                *(f"         {n:03} {step:<8}          X {dd:<8} {sum(map(len, lines)):>9}"
+                *(f"         {n:03} {''.join(f'{name:<9}' for name in step.split()):<18}X {dd:<8} {sum(map(len, lines)):>9}"
                   for n, (dd, lines, step) in enumerate(self.files, 1)),
                 f"{len(self.files)} spool files"]
 
@@ -1268,18 +1286,21 @@ def test_the_argument_and_how_a_program_is_started_reach_the_job(tmp_path, zos):
 ONE = "//@JOB@ JOB (1),'@ID@',MSGCLASS=X"
 
 
-@pytest.mark.parametrize("behind, line, words", [
-    ("\n//*MAIN FAILURE=CANCEL", None, None),
-    ("\n//*MAIN CLASS=A,\n//*FAILURE=CANCEL", None, None),
-    ("", 1, "FAILURE=CANCEL"),
-    ("\n//*MAIN FAILURE=RESTART", 2, "FAILURE=CANCEL"),
-    ("\n//* MAIN FAILURE=CANCEL", 2, "FAILURE=CANCEL"),
-    ("\n//*MAIN FAILURE=CANCEL\n//*MAIN FAILURE=RESTART", 3, "FAILURE=CANCEL"),
-    (",\n//             COND=(4,LT)\n//*MAIN FAILURE=CANCEL", 2, "COND"),
+@pytest.mark.parametrize("route, behind, line, words", [
+    ("data_sets", "\n//*MAIN FAILURE=CANCEL", None, None),
+    ("data_sets", "\n//*MAIN CLASS=A,\n//*FAILURE=CANCEL", None, None),
+    ("data_sets", "", 1, "FAILURE=CANCEL"),
+    ("data_sets", "\n//*MAIN FAILURE=RESTART", 2, "FAILURE=CANCEL"),
+    ("data_sets", "\n//* MAIN FAILURE=CANCEL", 2, "FAILURE=CANCEL"),
+    ("data_sets", "\n//*MAIN FAILURE=CANCEL\n//*MAIN FAILURE=RESTART", 3, "FAILURE=CANCEL"),
+    ("data_sets", ",\n//             COND=(4,LT)\n//*MAIN FAILURE=CANCEL", 2, "COND"),
+    ("spool", "\n//* MSGLEVEL=(1,1)\n//*MAIN FAILURE=CANCEL", 1, "MSGLEVEL"),
+    ("spool", ",\n//             MSGLEVEL=(1,0)\n//*MAIN FAILURE=CANCEL", 2, "MSGLEVEL"),
+    ("spool", ",\n//             MSGLEVEL=(1,1)\n//*MAIN FAILURE=CANCEL", None, None),
 ])
-def test_no_job_statement_may_start_a_program_twice_or_lose_its_result(tmp_path, zos, behind, line, words):
+def test_no_job_statement_may_start_a_program_twice_or_lose_its_result(tmp_path, zos, route, behind, line, words):
     with pytest.raises(JobStatementError, match=words) if words else contextlib.nullcontext() as refused:
-        World(tmp_path / "w", zos).runs(ONE + behind)
+        World(tmp_path / "w", zos, route).runs(ONE + behind)
     assert line is None or refused.value.line == line
 
 
@@ -1446,7 +1467,14 @@ MISSING = "//NONE     DD DISP=SHR,DSN=DEMO.NONE"
 
 
 @pytest.mark.parametrize("steps, ends, ran, code, lines, said", [
-    (("//FIRST    EXEC CALLS", SECOND.format("SUM")), {}, Ran.ENDED, 3, 1, ("OUTC: 3", "SECOND: 0")),
+    (("//FIRST    EXEC OUTC,RUNS='RC 3'", "//SECOND   EXEC OUTC,RUNS='SUM'"), {}, Ran.ENDED, 3, 1, ("OUTC: 3", "OUTC: 0")),
+    ((FIRST.format("RC 3"), FIRST.format("SUM")), {}, Ran.ENDED, 3, 1, ("FIRST: 3", "FIRST: 0")),
+    ((FIRST.format("ABEND"), FIRST.format("SUM") + ",COND=EVEN"), {}, Ran.ABNORMAL, None, 1, ("FIRST: S322", "FIRST: 0")),
+    (("//         EXEC PGM=PROGRAM,PARM='RC 3'", SECOND.format("SUM")), {}, Ran.ENDED, 3, 1, (": 3", "SECOND: 0")),
+    (("//SAIDC    EXEC PGM=PROGRAM,PARM='RC 3'", SECOND.format("SUM")), {}, Ran.NOT_KNOWN, None, 0, ()),
+    (("//FIRST    EXEC OUTC,RUNS='SUM'",), {"OUTC": 12}, Ran.NOT_KNOWN, None, 0, ()),
+    (("//FIRST    EXEC INNER,RUNS='SAYS 0, ENDS 8'", "//SECOND   EXEC OUTC,RUNS='SAYS 0, ENDS 8'"), {}, Ran.ENDED, 8, 1,
+     ("INNER: 8", "OUTC: 8", "INNER LINK JESYSMSG:", *as_the_system("DEMOAAAA", 0), "INNER LINK JESJCL:", "//NOTHING", "INNER LINK SYSUT2:", "7")),
     ((FIRST.format("SUM") + ",COND=(0,EQ,BEGUN)", SECOND.format("SUM") + ",COND=ONLY"), {}, Ran.ENDED, 0, 0, ("FIRST: None", "SECOND: None")),
     ((FIRST.format("PRINTS, ENDS 0"), SECOND.format("PRINTS, ENDS 12")), {}, Ran.ENDED, 12, 0,
      ("FIRST: 0", "SECOND: 12", "SECOND SYSPRINT:", *map(str, range(18)), "FIRST SYSPRINT:", *map(str, range(18)))),
@@ -1457,7 +1485,9 @@ MISSING = "//NONE     DD DISP=SHR,DSN=DEMO.NONE"
     ((FIRST.format("SUM") + ",COND=(0,NE,BEGUN)",), {"BEGUN": 4}, Ran.NOT_KNOWN, None, 0, ()),
     ((FIRST.format("SUM"),), {"OUTC": 12}, Ran.NOT_KNOWN, None, 0, ()),
     ((FIRST.format("SUM"),), {"SAIDC": 12}, Ran.NOT_KNOWN, None, 0, ()),
-], ids=["a step of a procedure that a procedure calls", "none ran, by their own conditions", "the one that failed is told first", "refused at a later step",
+], ids=["a procedure that a procedure calls, twice", "two steps of one name", "one of them ended abnormally", "a step without a name",
+        "a step with a name of the frame", "a step in a procedure with a name of the frame", "files with the names of others",
+        "none ran, by their own conditions", "the one that failed is told first", "refused at a later step",
         "an abnormal end before that", "the job's time was over", "cancelled", "the frame did not start it", "its output was not copied",
         "what it wrote was not copied"])
 def test_the_end_of_a_program_of_several_steps_is_told_from_all_of_them(tmp_path, zos, made, steps, ends, ran, code, lines, said):
@@ -1476,7 +1506,7 @@ def test_what_a_program_writes_is_never_read_as_the_systems_word_on_its_end(tmp_
     assert (first.ran, first.return_code, first.unknown) == (ran, code, unknown)
     if unknown:
         assert "was sent to SYSA, and its log shows no return code of a step. It is not known whether" in told_end(done)
-        assert "Let `job_card` say MSGLEVEL=(1,1)" in told_try(done.runs[0], first, "SYSA", ())
+        assert told_try(done.runs[0], first, "SYSA", ()).endswith("The JOB statement asks for them, so something on that system leaves them out")
 
 
 # The languages
@@ -1509,7 +1539,7 @@ def test_a_language_is_refused_where_the_end_of_its_programs_cannot_be_proven(mo
 
 
 def test_a_program_that_is_steps_itself_stands_unchanged_in_its_place(tmp_path, zos):
-    own = replace(MADE, makes={}, steps="@BEGUN@\n//         SET IN=@WORK@.@ID@.IN\n//*PROGRAM\n")
+    own = replace(MADE, makes={}, steps="@BEGUN@\n//         SET ARG='@PARM@'\n//         SET IN=@WORK@.@ID@.IN\n//*PROGRAM\n")
     program = ("//STEP1    EXEC PGM=IEFBR14", "//A@WORK@  DD DUMMY")
     jcl = RunJobs(World(tmp_path / "w", zos).runs().system, None, PREFIX, "SYSA", [own]).jcl("J00A0000", "0" * 16, Trial(own, program, ""))
     at = jcl.index("//         SET IN=DEMO.WORK.J00A0000.IN")
@@ -1519,8 +1549,8 @@ def test_a_program_that_is_steps_itself_stands_unchanged_in_its_place(tmp_path, 
 
 @pytest.mark.parametrize("wrong", [
     {"makes": {"COPY": 0}}, {"steps": MADE.steps.replace("COPY ", "WHERE"), "makes": {"WHERE": 0, "CHECK": 4}}, {"steps": "@GO@\n", "makes": {}},
-    {"steps": "//MORE     EXEC PGM=IEFBR14\n" + MADE.steps, "makes": {"MORE": 0, **MADE.makes}},
-], ids=["another step", "a name of the frame", "no beginning", "more steps than a condition can name"])
+    {"steps": "//MORE     EXEC PGM=IEFBR14\n" + MADE.steps, "makes": {"MORE": 0, **MADE.makes}}, {"call": lambda start, argument: ("PROGRAM", "")},
+], ids=["another step", "a name of the frame", "no beginning", "more steps than a condition can name", "an agreed argument would be lost"])
 def test_the_steps_of_a_language_that_do_not_fit_are_an_error_at_the_start(tmp_path, zos, wrong):
     system = World(tmp_path / "w", zos).runs().system
     with pytest.raises(TemplateError):

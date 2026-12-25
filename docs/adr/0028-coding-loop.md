@@ -46,9 +46,10 @@
    steps make a data set that must be new, so a job that the system starts again ends before the program. A record that is missing beside
    others, doubled or different makes the run "not known", never a pass. With data sets the program's return code comes from which of the
    later steps ran. On the spool it is the one in the job's log, and of a program of several steps the highest, those of its procedures
-   included. A program can write such a line there too, but MVS puts a sign before it, and the system's own line comes after it. A log
-   without codes (`MSGLEVEL`) makes the run "not known", and the self-test names that. So does an operator's cancel. A program that
-   used up the time of the whole job ended abnormally.
+   included, also when two of them have one name or one has none. A program can write such a line there too. In the job log MVS puts a sign
+   before it, and in the file of the system's messages the system's own line comes after it. So the system must write its own (decision 9).
+   If there are no codes all the same, the run is "not known", and the self-test says so. The same holds after an operator's cancel. A
+   program that used up the time of the whole job ended abnormally.
    Decisions 6 and 7 are two proofs, for a connection that states no return code of a step. The loop, the store and the
    comparison know neither them nor the connection: they get what a run left as one record. A connection that states return codes
    gets its own proof and its own steps around the program. Each proof owes five things: the job's end was seen, the job is this
@@ -61,7 +62,7 @@
    what is wrong with a text for certain, what the system said against a program that it refused, what a job left that says where and why a
    program ended, and what the model is told. The loop, the job around the program, the proofs, the limits and the texts name no language,
    so what is corrected there is right for all. Another language is one module, its steps and one row in a table, which says from which
-   results its end can be proven.
+   results its end can be proven. Each takes the argument of a test, or it is refused at the start.
    The site names the languages of each system, and a release adds none by itself. An order names one too, and it is a part of what the
    user agrees to. A program that the system refuses, because it does not assemble for example, is a finding with the system's messages.
    It costs a version, as any other does.
@@ -73,8 +74,8 @@
    known; for one inside a macro that is the line that called it. After an abnormal end the system's dump is a data set of the run, with
    results on the spool too. From its head come the code, which nothing else tells with data sets, and the statement that failed.
 9. **The JOB statement is the site's text** as in ADR-0027, and the same one. `COND` on it is refused: a return code would end the
-   job before the result is written down. It must hold `//*MAIN FAILURE=CANCEL`, or the configuration is refused. JES3 obeys that
-   line. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.
+   job before the result is written down. It must hold `//*MAIN FAILURE=CANCEL`, and with results on the spool `MSGLEVEL=(1,1)`, or the
+   configuration is refused. JES3 obeys the first. JES2 takes it for a comment, and the job's class decides there; decision 6 holds under both.
    A statement that names no system is not refused, but the deployment says so, and the job finds out for itself where it is: before
    anything else a small exec of ours compares the system's own name with `sysname`. That setting is required, because the name of an entry in
    the systems file is the site's word and need not be the system's own. On another system the program is not started. The job writes there the

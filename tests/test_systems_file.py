@@ -142,6 +142,12 @@ def test_programs_are_refused_where_they_could_run_twice_or_keep_all_others_out(
         _selected(tmp_path, text.replace("        enabled: true", "        enabled: false"))
 
 
+def test_programs_whose_results_are_on_the_spool_need_the_return_codes_in_the_log(tmp_path):
+    text = PROGRAMS.replace("results: data_sets ", "results: spool ")
+    _selected(tmp_path, text)
+    _refused_at(tmp_path, text, "jobs:", "MSGLEVEL=(1,1)", "MSGLEVEL=(1,0)", "// MSGLEVEL", "jobs.job_card: job statement, line 2: ")
+
+
 # --- the objects ------------------------------------------------------------------------------
 
 

@@ -2702,7 +2702,7 @@ them, or a limit ends the work. What users write and read is in [the agent's con
    write and delete under it, is better: a program that leaves very many data sets there then holds up no order for a job.
 4. **Add the line `//*MAIN FAILURE=CANCEL` to `job_card`,** if it is not there. No program may run twice, and JES3 starts a job without it again after a system failure. JES2 takes the
    line for a comment: choose a job class there that is not restarted. Let `job_card` name the system too ([how](../src/rosetta/zos_jobs/templates/job-statement.example)): a job that comes to another one than `sysname` starts no program.
-   With `results: spool` it must say `MSGLEVEL=(1,1)`: the return codes are read from the job's log.
+   With `results: spool` it must say `MSGLEVEL=(1,1)`, or the deployment refuses it: the return codes are read from the job's log.
 5. **Create the Secret for `key_secret`** with the key `llm-api-key`: a key of the model gateway for this work alone, so that the gateway can count and limit it.
 6. **Add the block** as `docs/systems.example.yaml` shows, run `airgap:validate`, then `airgap:deploy`.
 7. **Look at the job of one run; nothing is sent:** `CONNECTOR=test KIND=program CHECK=jcl sh scripts/airgap/zos_jobs.sh`. Then run the self-test again: with programs on

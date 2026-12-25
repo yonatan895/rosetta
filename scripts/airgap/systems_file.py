@@ -236,7 +236,7 @@ def _jobs(node: models_file.Node, where: str, systems: Sequence[str], host: str)
     try:
         statement = jobstatement.JobStatement.parse(held["job_card"])
         if programs is not None and held["programs"]["enabled"]:
-            statement.require_one_run()
+            statement.require_one_run(spool=held["results"] == "spool")
     except jobstatement.JobStatementError as exc:
         # The first line of a block text stands under its field.
         raise models_file.Refused(lines["job_card"] + exc.line, f"{where}.job_card: {exc}") from None
