@@ -431,7 +431,7 @@ LIMITS: tuple[Limit, ...] = (
         "Lines the z/OS bridge reads of one library's directory, one for each member, or of one data set list, one for each name.",
         ("The model is told that the bridge stopped reading after this many lines, so members or names may be missing. "
          "The answer says that only part of the list was used."),
-        "50000 lines are about 4 MB in the bridge. The list must still arrive within the time of one z/OS call.",
+        "50000 lines are about 4 MB in the bridge, about 50 MB over z/OSMF. The list must still arrive within the time of one z/OS call.",
         "ZOWE_MCP_TIMEOUT_S.",
         needs=_ZOS,
     ),
