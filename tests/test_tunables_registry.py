@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,7 @@ import annotated_types
 import pytest
 import yaml
 from pydantic import ValidationError
-from scripts.airgap import config_tool, operator_keys, tunables
+from scripts.airgap import config_tool, model_config, operator_keys, tunables
 
 from rosetta import limits
 from rosetta.config import Settings
@@ -452,15 +453,16 @@ _MODEL = {"LLM_MODEL_REASONING": "m", "LLM_BASE_URL": "http://vllm:8000/v1"}
 
 
 @pytest.mark.parametrize(("env", "outcome"), [
-    ({"LLM_MAX_MODEL_LEN": "10880"}, "refused"),  # 2560 + 8192 + 128
-    ({"LLM_MAX_MODEL_LEN": "10881"}, "leaves 1 tokens for the question"),
+    ({"LLM_MAX_MODEL_LEN": "11279"}, "refused"),  # 2560 + 8192 + 128 + 399
+    ({"LLM_MAX_MODEL_LEN": "11280"}, "leaves 400 tokens for the question"),
     ({"LLM_MAX_MODEL_LEN": "17880"}, None),
     ({"LLM_MAX_MODEL_LEN": "16384", "LLM_THINKING_RESERVE_TOKENS_COMPLEX": "16384"},
      "leaves no room for a complex question"),
     ({"LLM_MAX_MODEL_LEN": "4096", "LLM_MODEL_REASONING": ""}, None),  # no model: nothing to answer with
 ])
 def test_a_window_its_reserves_fill_stops_validate_the_mapper_config_check_and_the_start(env, outcome, tmp_path):
-    """One token of room is let through with a notice: a window that answers today is never refused."""
+    """From 400 tokens of room on there is a notice only: a window that answers is never refused
+    (test_served_models.py holds the 400 below the agent's shortest prompt)."""
     from scripts.airgap.config_tool import check_config
 
     from rosetta.agent.served_models import require_answer_window
@@ -472,10 +474,11 @@ def test_a_window_its_reserves_fill_stops_validate_the_mapper_config_check_and_t
     mapped = run_tool("map_values.py", "--without-ingest-job", "--out", str(out), env=env)
     errors = check_config({"OPENWEBUI_ENABLED": "false", **env})[0]
     if outcome == "refused":
-        numbers = ("LLM_MAX_MODEL_LEN is 10880, and the reserves leave no room in it for a question: "
-                   "LLM_RESERVED_OUTPUT_TOKENS 2560, LLM_THINKING_RESERVE_TOKENS_SIMPLE 8192, "
-                   "LLM_THINKING_RESERVE_TOKENS_COMPLEX 8192 and a margin of 128. Set LLM_MAX_MODEL_LEN to the "
-                   "window the model is served with, or lower the reserves")
+        numbers = ("LLM_MAX_MODEL_LEN is 11279, and the reserves leave no room in it for a question, whose "
+                   "instructions take at least 400 tokens: LLM_RESERVED_OUTPUT_TOKENS 2560, "
+                   "LLM_THINKING_RESERVE_TOKENS_SIMPLE 8192, LLM_THINKING_RESERVE_TOKENS_COMPLEX 8192 and a "
+                   "margin of 128. Set LLM_MAX_MODEL_LEN to the window the model is served with, or lower the "
+                   "reserves")
         assert checked.stderr == mapped.stderr == f"FAIL: {numbers}\n" and not out.exists()
         assert numbers in errors
         with pytest.raises(RuntimeError) as refused:
@@ -907,3 +910,58 @@ def test_every_settings_field_is_an_operator_key_a_tunable_or_listed_with_a_clas
     assert not declared & set(listed), sorted(declared & set(listed))
     assert not limited & (keyed | declared | set(listed)), sorted(limited & (keyed | declared | set(listed)))
     assert fields == keyed | declared | limited | set(listed), sorted(fields - keyed - declared - limited - set(listed))
+
+
+# Keys under a switch, by their name, section or description, that no line has to name while the switch is off,
+# and why. A new key that has neither a condition for its switch (acts_with) nor a place here fails below.
+NEEDS_NO_LINE = {
+    **dict.fromkeys(("CONTEXT_LLM_BASE_URL", "RERANK_BASE_URL"),
+                    "validate and deploy fill it in from GATEWAY_BASE_URL, so the operator may not have set it"),
+    "CONTEXT_LLM_MODEL": "part of what the index is built with, on or off: a change asks for a re-embed",
+    "LONG_ANSWER_CHECK_PASSED": "lifts a refusal",
+    "TOOL_RESEARCH_SPLUNK_PACED_CHECK": "the same key by its first name",
+    **dict.fromkeys(("RETRIEVE_NAME_PHRASE_ENABLED", "NAME_SWEEP_ENABLED"),
+                    "need what an ingest run left in the index, which no setting shows"),
+    **dict.fromkeys(("TOOL_RESEARCH_GUIDANCE_ENABLED", "TOOL_RESEARCH_MAX_ZOS_CALLS"),
+                    "act with that other switch on or off"),
+    **dict.fromkeys(("AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES", "ANSWER_NEAR_TOKENS", "FEEDBACK_ENABLED",
+                     "FEEDBACK_LIVE_AND_FAILED_ENABLED", "FEEDBACK_REPLAY_ENABLED", "GITLAB_GATEWAY_ENABLED", "LLM_MODES",
+                     "LLM_TOOLS", "OPENWEBUI_RATINGS_ENABLED", "SERVICEMONITOR_ENABLED", "SITE_MAP_FILE",
+                     "SPLUNK_GATEWAY_ENABLED", "TOOL_RESEARCH_PLAN_EFFORT"), "refused, not idle"),
+}
+
+
+def test_every_key_under_a_switch_has_the_condition_it_acts_with_or_a_reason_for_none():
+    keys = operator_keys.OPERATOR_KEYS_BY_NAME
+    asks = {name: {entry.needs for entry in tunables.TUNABLES if entry.name == name} - {""} for name in keys}
+    switches = {name for name, key in keys.items() if key.key_type == "bool"}
+    for name, key in keys.items():
+        for form in operator_keys.acts_with(key).replace("|", " ").split():
+            needed, _, words, above = operator_keys.FORM.fullmatch(form).groups()
+            asks[name] |= {needed, *(part for part in (above or "").split("+") if part and not part.isdigit())}
+            assert asks[name] <= {*keys}, name
+            may_be = {"true", *keys[needed].allowed_values, *re.findall(r"\w+", keys[needed].description)}
+            assert {*(words or "true").split("/")} <= may_be, f"{name}: {form}"
+            switches |= set() if above else {needed}  # a list or a word that some key waits for
+    unexplained = set()
+    for name, key in keys.items():
+        over = {switch for switch in switches if re.match(re.sub("S?(_MODE)?_ENABLED$", "", switch) + "S?_", name)}
+        over |= switches & {*re.findall(r"\w+", f"{operator_keys.SECTION_ACTS_WITH.get(key.section)} {key.description}")}
+        if over - asks[name] - {name}:
+            unexplained.add(name)
+    new = sorted(unexplained - {*NEEDS_NO_LINE})
+    assert not new, f"say in acts_with what they wait for, or in NEEDS_NO_LINE why no line has to name them: {new}"
+    assert {*NEEDS_NO_LINE} == unexplained
+
+
+def test_each_tool_makes_the_keys_of_its_source_act():
+    """Kills: a new tool of a source, and the keys of that source said to have no effect beside it."""
+    counts = {"zos": "TOOL_RESEARCH_MAX_ZOS_CALLS", "splunk": "TOOL_RESEARCH_MAX_SPLUNK_CALLS",
+              "gitlab": "TOOL_RESEARCH_MAX_GITLAB_CALLS", "manuals": "TOOL_RESEARCH_MAX_SEARCHES"}
+    for tool, source in model_config.TOOL_RESEARCH_TOOL_SOURCES.items():
+        listed = "splunk_search,splunk_explore" if tool == "splunk_explore" else tool  # refused alone
+        values = {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": listed, "INVESTIGATION_READS": "5",
+                  **dict.fromkeys(counts.values(), "1")}
+        idle = {line.split()[0] for line in operator_keys.keys_without_effect(values)}
+        live = {"INVESTIGATION_READS"} if source == "manuals" else set()
+        assert idle == {*counts.values()} - {counts[source]} | live, tool

@@ -512,10 +512,12 @@ use this: an `airgap.env` in the workspace works as before.
   4096..33554432) follow that same precedence/export path into
   `models.reasoning` and the rendered agent pod.
   <a id="window-reserves"></a>**A window its reserves fill.** A question's prompt gets `LLM_MAX_MODEL_LEN` less
-  `LLM_RESERVED_OUTPUT_TOKENS`, its own thinking reserve and 128 tokens. When that leaves nothing for a
-  simple question and nothing for a complex one, the model refuses every question. Validate, the
+  `LLM_RESERVED_OUTPUT_TOKENS`, its own thinking reserve and 128 tokens. When that leaves fewer than 400 tokens
+  for a simple question and for a complex one, the model refuses every question: the instructions of the
+  shortest prompt take more. Validate, the
   values step of a deploy, `airgap:config check` and the agent's start then stop with the numbers, for every
-  model of the [models file](#models-file). A window that still answers is never refused; validate
+  model of the [models file](#models-file). A window that may still answer is never refused: how many tokens
+  a prompt takes depends on the model, so one with little more than 400 answers few questions or none. Validate
   gives a notice when one of the two kinds has no room, or fewer than 7,000 tokens are left. A
   disabled model without room is a warning of validate and deploy, and stops nothing.
   <a id="answer-cut-off-by-length"></a>**Answers cut off by length.** The answer
@@ -574,7 +576,7 @@ use this: an `airgap.env` in the workspace works as before.
 - **Maintenance rule:** `scripts/airgap/operator_keys.py` (stdlib-only,
   `python3 -I`-safe) is the single key registry for all operator keys. Every
   key entry declares its name, section, type, default, bounds/allowed values,
-  one-line description, and surfaces. `OPERATOR_ENV_KEYS` in
+  one-line description, what it acts with ([no effect](#no-effect)), and surfaces. `OPERATOR_ENV_KEYS` in
   `scripts/airgap/common.sh`, the `TASK_OP_KEYS`/`TASK_*` bridge in
   `taskfiles/airgap.yml`, `airgap.env.example` key lines/sections, and
   `tests/fixtures/extension-surface.json` are sync-tested against the registry
@@ -605,11 +607,21 @@ use this: an `airgap.env` in the workspace works as before.
     generations, load, prove, smoke and the rest, as validate and deploy), before any
     change: the line would leave its key at the default without a word. The message has the name and the
     nearest known keys, never the value. It stops only where both hold: the name is close to a known key,
-    and nothing can use it. So every other
-    unknown name is a notice of validate and deploy, and the command goes on: a name like no key, one without a value or not in capitals,
+    and nothing can use it. So all other
+    unknown names are one notice of validate and deploy, and the command goes on: a name like no key, one without a value or not in capitals,
     one that has a key's whole name in it (`NAMESPACE_OLD`, a value put aside), one that the file exports, and one that these
     scripts use (`ROUTE_DESTINATION_CA_FILE`). Variables that skopeo, helm, kubectl, Python, proxies and TLS libraries read
     (`CONTAINERS_REGISTRIES_CONF`, `KUBECONFIG`, `HTTPS_PROXY`) get no notice either.
+  - <a id="no-effect"></a>**A key that is set and changes nothing** gets one line of validate, deploy and `airgap:config -- check` with the
+    reason: another key switches its feature off, its number is not above the one it has to exceed, or a list does not name
+    the tool it belongs to. For example: `RERANK_CANDIDATES has no effect on the service: RERANK_ENABLED is off`.
+    Nothing is refused for it and no exit code changes.
+    - The line speaks of the service that users reach. A check that a person starts for a feature that is still off
+      (`airgap:qualify-tools`, `airgap:read-whole-probe`, the rank sweep) and an arm of the site evaluation switch the feature on for
+      themselves and use its keys.
+    - A key of one model is judged for that model; a key of the site is named only when no model uses it.
+    - What an ingest run left in the index is not known here, so no line says that a key waits for it
+      (`NAME_SWEEP_ENABLED`, `RETRIEVE_NAME_PHRASE_ENABLED`): the log of the ingest run says it.
   - **Another release's file.** A retired key left empty passes. With a value it is refused with its
     migration by every stage, as before. Every key that a former release had is known, retired or a
     notice, so an older `airgap.env` is never stopped as unknown. A key of a newer release is unknown here, and
@@ -6965,9 +6977,10 @@ else follows from the entry.
   second line follows:
   `Measured site tunables away from their default: KEY, ... (not the configuration the release was evaluated with)`.
   With none set, nothing is printed. A set key is listed whether or not the current
-  configuration reads it (a research-mode key while the mode is off, for one).
+  configuration reads it (a research-mode key while the mode is off, for one); a line of its own then says that it
+  [has no effect](#no-effect), and why.
 - **Adding one.** Add one `Tunable` entry in `scripts/airgap/tunables.py`, with its
-  [birth fields](#key-birth-rule), then run
+  [birth fields](#key-birth-rule) and, when it waits for another key, `acts_with`, read from the code that uses it. Then run
   `python3 -I scripts/airgap/operator_keys.py --write`, which regenerates the
   `OPERATOR_ENV_KEYS` line, the example block and the chart schema's `tunables` subtree
   (`--check` fails when any of them drifts; the generated regions are never edited by hand),

@@ -233,9 +233,9 @@ def ci_only_example_keys(root: Path) -> tuple[str, ...]:
     return tuple(sorted(set(re.findall(r"(?m)^#[ \t]{2,}(CI_[A-Z0-9_]+)=", example.read_text(encoding="utf-8")))))
 
 
-def unknown_keys(path: Path, known: Iterable[str], retired: Iterable[str]) -> tuple[dict[str, str], dict[str, str]]:
-    """Names this release has no key for, each with its message: (those that stop every command, those
-    that get a notice). It stops only for a name that is close to a known key and that nothing can use:
+def unknown_keys(path: Path, known: Iterable[str], retired: Iterable[str]) -> tuple[dict[str, str], str]:
+    """Names this release has no key for: (each that stops every command, with its message; one notice of all
+    others, empty without any). It stops only for a name that is close to a known key and that nothing can use:
     a file that works is never refused for a variable of its own. Never a value."""
     here = Path(__file__).resolve().parent
     known = sorted(known)
@@ -245,7 +245,7 @@ def unknown_keys(path: Path, known: Iterable[str], retired: Iterable[str]) -> tu
     non_empty = {setting.name for setting in settings if setting.value}
     scripts = ""
     unknown: dict[str, str] = {}
-    noticed: dict[str, str] = {}
+    others: list[str] = []
     for name in sorted({setting.name for setting in settings}):
         if name in named or _TOOL_VARIABLES.fullmatch(name):
             continue
@@ -260,8 +260,11 @@ def unknown_keys(path: Path, known: Iterable[str], retired: Iterable[str]) -> tu
             unknown[name] = (f"unknown key {name} (did you mean {' or '.join(near)}?). It is used nowhere in this file, "
                              "so the setting would have no effect. Correct it or take it out.")
         else:
-            noticed[name] = f"{name} is no key of this release; ignored unless something else reads it."
-    return unknown, noticed
+            others.append(name)
+    if len(others) > 1:
+        return unknown, (f"{', '.join(others[:-1])} and {others[-1]} are no keys of this release; ignored unless "
+                         "something else reads them.")
+    return unknown, "".join(f"{name} is no key of this release; ignored unless something else reads it." for name in others)
 
 
 def refusal(path: str, problems: list[Problem]) -> str:
@@ -288,13 +291,13 @@ def _refuse_unknown(unknown: dict[str, str]) -> int:
 
 def main(argv: list[str]) -> int:
     """env_file.py FILE "KEY..." "RETIRED KEY...": the file as shell assignments; the keys are this release's.
-    env_file.py --unknown FILE "KEY..." "RETIRED KEY...": refuses a misspelt key, notices for other unknown names."""
+    env_file.py --unknown FILE "KEY..." "RETIRED KEY...": refuses a misspelt key, one notice of the other unknown names."""
     only_unknown = argv[1] == "--unknown"
     path, known, retired = argv[2 if only_unknown else 1:]
     if only_unknown:
-        unknown, noticed = unknown_keys(Path(path), known.split(), retired.split())
-        for msg in noticed.values():
-            print(f"    Notice: {msg}")
+        unknown, notice = unknown_keys(Path(path), known.split(), retired.split())
+        if notice:
+            print(f"    Notice: {notice}")
         return _refuse_unknown(unknown)
     try:
         settings, problems = read(Path(path))

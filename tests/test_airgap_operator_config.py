@@ -628,15 +628,15 @@ def test_only_a_name_close_to_a_key_that_nothing_can_use_stops(text, outcome, tm
 
     env_file = tmp_path / "airgap.env"
     env_file.write_text(f"NAMESPACE=ns\n{text}\n", encoding="utf-8")
-    unknown, noticed = unknown_keys(env_file)
-    assert (len(unknown), len(noticed)) == {"stops": (1, 0), "notice": (0, 1), None: (0, 0)}[outcome]
+    unknown, notice = unknown_keys(env_file)
+    assert (len(unknown), bool(notice)) == {"stops": (1, False), "notice": (0, True), None: (0, False)}[outcome]
 
 
-@pytest.mark.parametrize(("line", "stops"), [("EMBED_MODLE=typo-value", True), ("SITE_ROOM=typo-value", False)])
-def test_validate_refuses_an_unknown_key_and_only_reports_one_that_may_stand(tmp_path, line, stops):
+@pytest.mark.parametrize(("names", "stops"), [(["EMBED_MODLE"], True), (["NAMESPACE_OLD", "SITE_FLOOR", "SITE_ROOM"], False)])
+def test_validate_refuses_an_unknown_key_and_only_reports_those_that_may_stand(tmp_path, names, stops):
     _validate_tree(tmp_path)
     env_file = tmp_path / "typo.env"
-    env_file.write_text(f"{line}\n", encoding="utf-8")
+    env_file.write_text("".join(f"{name}=typo-value\n" for name in names), encoding="utf-8")
     env = {
         "PATH": system_path(tmp_path / "bin"),
         "AIRGAP_DRYRUN": "1",
@@ -658,9 +658,11 @@ def test_validate_refuses_an_unknown_key_and_only_reports_one_that_may_stand(tmp
     r = run_sh(tmp_path / "scripts" / "airgap" / "validate.sh", env, tmp_path)
     combined = r.stdout + r.stderr
     assert (r.returncode != 0) is stops, combined
-    assert ("E_UNKNOWN_KEY" in r.stderr) is stops and line.partition("=")[0] in combined
-    assert not stops or "EMBED_MODEL" in r.stderr
-    assert combined.count(line.partition("=")[0]) == 1, "said once"
+    assert ("E_UNKNOWN_KEY" in r.stderr) is stops
+    assert ("EMBED_MODEL" in r.stderr) if stops else (
+        "    Notice: NAMESPACE_OLD, SITE_FLOOR and SITE_ROOM are no keys of this release; ignored unless something else "
+        "reads them.\n" in r.stdout)
+    assert [combined.count(name) for name in names] == [1] * len(names), "said once"
     assert "typo-value" not in combined
 
 
@@ -729,6 +731,53 @@ def test_validate_clean_env_emits_no_config_check_warning(tmp_path):
     r = run_sh(tmp_path / "scripts" / "airgap" / "validate.sh", env, tmp_path)
     assert r.returncode == 0, r.stderr
     assert "WARNING: config check:" not in r.stdout + r.stderr
+
+
+_CEILING = ("LLM_ANSWER_OUTPUT_CEILING (10752) is not above LLM_RESERVED_OUTPUT_TOKENS (2560) + "
+            "LLM_THINKING_RESERVE_TOKENS_{} (8192)")
+
+
+@pytest.mark.parametrize(("site", "models", "said"), [
+    ({"ANSWER_HIT_LIMIT": "48", "RERANK_MODEL": "m", "RERANK_CANDIDATES": "100", "RESEARCH_SELECT_ENABLED": "true",
+      "ANSWER_EXPAND_ENABLED": "false", "ANSWER_WINDOW_ENABLED": "true", "CHAT_FOLLOWUP_ANCHOR_ENABLED": "false",
+      "CHAT_FOLLOWUP_TOPIC_ENABLED": "true", "LLM_ANSWER_OUTPUT_CEILING": "10752", "LLM_EFFORT_TRANSPORT": "none",
+      "LLM_REASONING_EFFORT_COMPLEX": "high", "ZOS_READ_ENABLED": "true", "ZOS_FTP_CA_FILE": "ca.pem",
+      "TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "manuals_search,dataset_read",
+      "TOOL_RESEARCH_MAX_SEARCHES": "2", "TOOL_RESEARCH_LISTING_ROWS": "50", "TOOL_RESEARCH_GUIDANCE_ENABLED": "true",
+      "TOOL_RESEARCH_REPLAN_ENABLED": "true", "OTEL_EXPORTER_OTLP_ENDPOINT": "off", "OTEL_SERVICE_NAME": "docs"}, [], {
+        # On by default, and stopped by the deeper hit limit alone.
+        "ANSWER_SELECT_ENABLED": "ANSWER_SELECT_CANDIDATES (40) is not above ANSWER_HIT_LIMIT (48)",
+        "RERANK_MODEL": "RERANK_ENABLED is off",
+        "RERANK_CANDIDATES": "RERANK_ENABLED is off",
+        "RESEARCH_SELECT_ENABLED": "RESEARCH_MODE_ENABLED is off",
+        "ANSWER_WINDOW_ENABLED": "ANSWER_EXPAND_ENABLED is off",
+        "CHAT_FOLLOWUP_TOPIC_ENABLED": "CHAT_FOLLOWUP_ANCHOR_ENABLED is off",
+        "LLM_ANSWER_OUTPUT_CEILING": f"{_CEILING.format('SIMPLE')} and {_CEILING.format('COMPLEX')}",
+        "LLM_REASONING_EFFORT_COMPLEX": "LLM_EFFORT_TRANSPORT is none",
+        "ZOS_FTP_CA_FILE": "ZOS_FTP_TRANSPORT_MODE is not set",
+        "TOOL_RESEARCH_LISTING_ROWS": "TOOL_RESEARCH_TOOLS does not name member_list or dataset_list",
+        "TOOL_RESEARCH_REPLAN_ENABLED": "TOOL_RESEARCH_GUIDANCE_ENABLED is on",
+        "OTEL_SERVICE_NAME": "OTEL_EXPORTER_OTLP_ENDPOINT is off",
+    }),
+    # Above one of the two sums is enough; 0 is off; of a value that its owner refuses nothing more is said.
+    ({"LLM_ANSWER_OUTPUT_CEILING": "10752", "LLM_THINKING_RESERVE_TOKENS_SIMPLE": "8191", "INVESTIGATION_READS": "0",
+      "RERANK_ENABLED": "perhaps", "RERANK_CANDIDATES": "100", "OTEL_SERVICE_NAME": "docs"}, [], {}),
+    # A key of the site (the selection) acts while one model uses it; a key of a model is judged for that model.
+    ({}, [{"ANSWER_HIT_LIMIT": "48", "LLM_REASONING_EFFORT_COMPLEX": "high"},
+          {"LLM_EFFORT_TRANSPORT": "none", "LLM_REASONING_EFFORT_COMPLEX": "high"}],
+     {"models.b: LLM_REASONING_EFFORT_COMPLEX": "LLM_EFFORT_TRANSPORT is none"}),
+], ids=["reasons", "nothing-to-say", "models"])
+def test_config_check_names_each_key_that_is_set_and_changes_nothing(site, models, said):
+    """The conditions are those of the code that uses the key; the lines are warnings, never errors."""
+    from scripts.airgap import config_tool, tunables
+
+    if models:
+        site = {**site, **models[0], tunables.MODELS_ENV: json.dumps({
+            "keys": sorted({key for own in models for key in own}),
+            "models": [{"id": name, "label": name, "settings": own} for name, own in zip("ab", models, strict=True)]})}
+    warnings = config_tool.check_config({"OPENWEBUI_ENABLED": "false", **site})[1]
+    between = " has no effect on the service: "
+    assert dict(line.split(between) for line in warnings if between in line) == said
 
 
 def test_registry_chart_env_declarations_exist_in_chart_templates():

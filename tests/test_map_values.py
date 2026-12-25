@@ -4191,16 +4191,6 @@ def test_validate_says_which_key_lacks_the_name_the_data_set_use_searches_need()
     assert smf_not_offered({"TOOL_RESEARCH_SPLUNK_SMF30": SMF30_RAW}) is None
 
 
-@pytest.mark.parametrize(("reads", "tools", "noticed"), [
-    ("10", "manuals_search", True), ("10", "", True), ("10", "manuals_search,job_status", False), ("", "manuals_search", False)])
-def test_validate_says_when_no_listed_tool_can_serve_an_investigation(reads, tools, noticed):
-    """Kills: INVESTIGATION_READS set where nobody can start an investigation, with nothing said."""
-    from scripts.airgap.model_config import investigation_without_tool
-
-    said = investigation_without_tool({"INVESTIGATION_READS": reads, "TOOL_RESEARCH_TOOLS": tools})
-    assert (said is not None and "lists no z/OS, Splunk or GitLab tool" in said) is noticed
-
-
 @pytest.mark.parametrize(("raw", "want"), [
     pytest.param(SMF30_RAW + "host=F9", "TOOL_RESEARCH_SPLUNK_SMF30 may name only index, sourcetype, retention_days, "
                  "job, step, procstep, program, completion, abend, subtype, and optionally subtype_value, good_code, job_number; "

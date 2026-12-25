@@ -1470,6 +1470,8 @@ describe_tool_research() {
 describe_tunables() {
     export_operator_env
     python3 -I scripts/airgap/tunables.py --describe "$1" || exit 1
+    # Each operator key that is set and changes nothing (docs/deploy.md#no-effect): said, never a reason to stop.
+    python3 -I scripts/airgap/operator_keys.py --no-effect "$1Notice: " || true
     [ -z "${AIRGAP_LIMITS:-}" ] || python3 -I -B scripts/airgap/limits_file.py --describe "$1" || exit 1
     [ -z "${AIRGAP_SYSTEMS:-}" ] || python3 -I -B scripts/airgap/systems_file.py --describe "$1" || exit 1
 }

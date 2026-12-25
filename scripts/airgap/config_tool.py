@@ -69,7 +69,7 @@ def scan_env_file(path: Path) -> dict[str, bool]:
     return found
 
 
-def unknown_keys(path: Path) -> tuple[dict[str, str], dict[str, str]]:
+def unknown_keys(path: Path) -> tuple[dict[str, str], str]:
     """env_file.unknown_keys with this release's keys, which common.sh gives it from its own two lists."""
     return settings_file.unknown_keys(path, [*operator_keys.OPERATOR_KEYS_BY_NAME], [*operator_keys.retired_key_names()])
 
@@ -259,7 +259,7 @@ def check_config(
     # 1. Inspect raw env file for unknown keys, forbidden keys, process-env-only keys
     if env_file is not None and env_file.is_file():
         file_assignments = scan_env_file(env_file)
-        unknown, noticed = unknown_keys(env_file)
+        unknown, notice = unknown_keys(env_file)
         for key, non_empty in sorted(file_assignments.items()):
             if key in forbidden_names:
                 if non_empty:
@@ -287,14 +287,14 @@ def check_config(
                 continue
             if key in unknown:
                 _add_unique(errors, unknown[key])
-            elif key in noticed:
-                _add_unique(warnings, noticed[key])
             if key in settings_file.SHELL_ONLY_KEYS and non_empty:
                 _add_unique(
                     warnings,
                     f"{key} is read from this file as before. Before the file is kept in git, move it to the shell "
                     "(export): there it is refused (docs/deploy.md#settings-folder)",
                 )
+        if notice:
+            warnings.append(notice)
 
     effective = _effective_with_aliases(values)
 
@@ -427,6 +427,9 @@ def check_config(
 
     # 6. Cross-key & mutually exclusive validators (reusing model_config owners)
     _check_cross_key_rules(effective, errors)
+
+    # 7. Keys that are set and change nothing (docs/deploy.md#no-effect)
+    warnings += operator_keys.keys_without_effect(values)
 
     return errors, warnings
 
@@ -648,8 +651,9 @@ def main(argv: list[str] | None = None) -> int:
 
     errors, warnings = check_config(os.environ, env_file=env_file)
     if args.warn_only:
-        # validate.sh reports these once, by refuse_unknown_keys (common.sh).
-        own = {msg for found in (unknown_keys(env_file) if env_file else ()) for msg in found.values()}
+        # validate.sh reports these once, by refuse_unknown_keys and describe_tunables (common.sh).
+        unknown, notice = unknown_keys(env_file) if env_file else ({}, "")
+        own = {*unknown.values(), notice, *operator_keys.keys_without_effect(os.environ)}
         errors, warnings = ([msg for msg in found if msg not in own] for found in (errors, warnings))
         for msg in errors:
             print(f"WARNING: config check: {msg}", file=sys.stderr)
