@@ -735,8 +735,7 @@ Compatibility and lifecycle decisions:
   label on the monitoring namespaces, denial from another namespace
   (service and pod IP), and coexistence with site policies. NetworkPolicies
   are additive, so a site allow-all or broad allow policy that also selects the
-  agent pods voids the restriction; a site default-deny is not satisfied by
-  this policy for OpenObserve.
+  agent pods voids the restriction.
 
 <a id="qdrant-networkpolicy"></a>
 - Qdrant ingress NetworkPolicy (**default on**, with the agent's:
@@ -3068,7 +3067,8 @@ OpenObserve OSS is the only bundled backend; Jaeger is gone from the chart (an a
 default change). With `tracing.enabled=true` and an empty `tracing.endpoint` the chart
 renders a single-node Deployment (local mode, replicas 1, `Recreate`, RWO PVC
 `openobserve-data`, `openobserve.storage.size` default 10Gi, kept on uninstall), a ClusterIP
-Service on 5080 (no Route or Ingress) and an egress-deny NetworkPolicy. The pod is restricted-v2
+Service on 5080 (no Route or Ingress) and a NetworkPolicy: no egress, and calls from this
+namespace only (`AGENT_NETWORK_POLICY=false` lifts the second). The pod is restricted-v2
 (non-root, no fixed IDs, drop ALL, seccomp RuntimeDefault, read-only root) and sets
 `ZO_TELEMETRY=false`, `ZO_MODEL_PRICING_ENABLED=false`, `ZO_MMDB_DISABLE_DOWNLOAD=true`.
 Egress is denied (DNS included) by the policy as well as by those settings; the policy needs an

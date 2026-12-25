@@ -795,7 +795,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     OperatorKey(
         "AGENT_NETWORK_POLICY", _SEC_NETPOL, "bool", True,
         "Render the rag-agent-ingress (agent HTTP 8080 from approved namespaces) and rag-qdrant-ingress "
-        "(Qdrant ports from their clients and peers) NetworkPolicies.",
+        "(Qdrant ports from their clients and peers) NetworkPolicies, and admit to OpenObserve only this namespace.",
         _EX_MAP, helm_path="networkPolicy.enabled",
         lifecycle="interlock",
     ),

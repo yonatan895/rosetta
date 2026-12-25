@@ -4335,3 +4335,9 @@ Port 6335 between the Qdrant pods now refuses every call without the writer key;
 `airgap:deploy` restarts Qdrant once, pod by pod. Let no ingest run during a
 [key rotation](deploy.md#qdrant-operator-secret): until the last Qdrant pod has restarted, a write can fail or reach only
 some copies. [Going back](install_and_ops.md#going-back) as usual.
+
+## 2026-12-25 OpenObserve is open to its own namespace only (proposed 2026-12-25)
+
+Pods of other namespaces no longer reach OpenObserve on port 5080. Traces, metrics, the dashboard and the console through
+`port-forward` work as before, and no pod restarts. For a sender in another namespace, add a policy of your own: policies add
+up. `AGENT_NETWORK_POLICY=false` lifts the rule. [Going back](install_and_ops.md#going-back) as usual.
