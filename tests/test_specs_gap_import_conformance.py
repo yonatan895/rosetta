@@ -15,7 +15,6 @@ import pytest
 
 import tests.test_gap_import_release as harness
 from tests.helpers_airgap import gen_sign_keypair
-from tests.helpers_task_artifact import small_task
 from tests.specs.gap_import import APPLIES, CONFLICTS, EMPTY, ON_RELEASE, OWN_CONFLICT, Config
 from tests.specs.gap_import_conformance import Conformance, Disagreement, Patch, Projector, Recorder
 from tests.test_gap_import_release import World, with_line
@@ -30,21 +29,22 @@ EDIT = "docs/release-notes.md"  # the file the operator edits
 CRASH_POINTS = 23
 STASH = "R: stash the unfinished import's changes"
 ABORT = "R: abort the pick"
-# The script's own state left by a crash right after a step, the first step of the rerun, and one
-# it must not take: a conflicted pick and a staged ledger are stashed (the stash also ends the
-# pick); an empty pick leaves nothing to stash and is aborted.
-LEFT_BY_A_CRASH: tuple[tuple[str, str, str | None], ...] = (
-    ("R: stage the ledger cut to its title", STASH, None),
-    ("R: cherry-pick patch 0 stops (conflicts)", STASH, ABORT),
-    ("R: cherry-pick patch 2 stops (empty)", ABORT, None),
-    ("R: stage the re-applied sections", STASH, None),
-)
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _small_task():
-    with small_task(harness):
-        yield
+# Partition the 23 crash points by script phase so unit shards execute them in
+# parallel: (first_n, last_n, ((crash_label, first_rerun_step, forbidden_step), ...)).
+CRASH_SLICES: dict[str, tuple[int, int, tuple[tuple[str, str, str | None], ...]]] = {
+    "reset-and-branch": (1, 5, ()),
+    "set-aside": (6, 9, (("R: stage the ledger cut to its title", STASH, None),)),
+    "merge": (10, 12, ()),
+    "pick-conflict-and-apply": (13, 16, (("R: cherry-pick patch 0 stops (conflicts)", STASH, ABORT),)),
+    "pick-empty-and-ledger": (
+        17,
+        20,
+        (("R: cherry-pick patch 2 stops (empty)", ABORT, None),
+         ("R: stage the re-applied sections", STASH, None)),
+    ),
+    "proof-and-marker": (21, CRASH_POINTS, ()),
+}
+assert [n for start, stop, _ in CRASH_SLICES.values() for n in range(start, stop + 1)] == list(range(1, CRASH_POINTS + 1))
 
 
 @pytest.fixture(scope="module")
@@ -60,6 +60,17 @@ def keys(tmp_path_factory):
 @pytest.fixture(scope="module")
 def base_world(tmp_path_factory, keys):
     return Recorded(tmp_path_factory.mktemp("base"), keys)
+
+
+@pytest.fixture(scope="module")
+def ready_world(tmp_path_factory, base_world):
+    """One IMPORT READY world with `$R` removed, cloned by each crash slice."""
+    r = base_world.clone(tmp_path_factory.mktemp("ready"))
+    assert last(r.run()) == f"IMPORT READY {r.sha}"
+    assert r.c.converged()
+    shutil.rmtree(r.w.releases / r.sha)
+    r.rec.environment("the operator removes $R")
+    return r
 
 
 class Recorded:
@@ -123,11 +134,9 @@ class Recorded:
         assert out.c.proj(raw) == out.c.last
         return out
 
-    def launch(self, prefix: str, extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
-        return self.w.run(self.sha, path_prefix=prefix, extra={**extra})
-
     def run(self, crash_at: int | None = None, crash_on: str = "") -> subprocess.CompletedProcess[str]:
-        return self.rec.run(self.launch, crash_at, crash_on)
+        return self.rec.run(lambda prefix, extra: self.w.run(self.sha, path_prefix=prefix, extra={**extra}),
+                            crash_at, crash_on)
 
     def labels(self) -> str:
         return "\n".join(self.c.trace)
@@ -160,30 +169,36 @@ def test_an_import_with_every_fate_conforms(tmp_path, base_world):
     assert r.c.converged()
 
 
-def test_a_crash_after_every_write_then_an_ordinary_rerun_conforms(tmp_path, base_world):
-    """A full rebuild (from IMPORT READY with `$R` removed) runs once, the disk kept after each
-    of its writes; from each of these disks, what a kill there leaves, an ordinary rerun must
-    reach IMPORT READY. One test, because the rebuild costs as much as many reruns. It exceeds
-    5 s on CI: every rerun is the real script with the signed bundle bootstrap."""
-    r = base_world.clone(tmp_path)
-    assert last(r.run()) == f"IMPORT READY {r.sha}"
-    assert r.c.converged()
-    shutil.rmtree(r.w.releases / r.sha)
-    r.rec.environment("the operator removes $R")
-    kept = tmp_path / "kept"
-    kept.mkdir()
-    crashes = r.rec.crashes(r.launch, kept)
-    assert len(crashes) == CRASH_POINTS  # no write follows the last one
-    trace = []
-    for n, r.c in enumerate(crashes, 1):
-        r.rec.back_to(kept / str(n), r.c)
+@pytest.mark.parametrize("phase", CRASH_SLICES)
+def test_a_crash_after_every_write_then_an_ordinary_rerun_conforms(tmp_path, ready_world, phase):
+    """From IMPORT READY with `$R` removed (a full rebuild), each write in this
+    phase is killed right after it lands, then an ordinary rerun must reach
+    IMPORT READY; the final phase also confirms no write follows CRASH_POINTS.
+    Each slice exceeds 5 s on CI because every crash point runs the real import
+    script and signed bundle bootstrap twice (killed run plus ordinary rerun)."""
+    start, stop, checks = CRASH_SLICES[phase]
+    r = ready_world.clone(tmp_path)
+    for n in range(start, stop + 1):
+        if n > start:
+            shutil.rmtree(r.w.releases / r.sha)
+            r.rec.environment("the operator removes $R")
+        assert r.run(crash_at=n).returncode < 0, r.labels()
         assert r.c.trace[-1] == "R crash"
-        assert last(r.run()) == f"IMPORT READY {r.sha}", r.labels()
+        assert last(r.run()) == f"IMPORT READY {r.sha}"
         assert r.c.converged(), r.labels()
-        trace += r.c.trace
-    for label, first, forbidden in LEFT_BY_A_CRASH:
-        steps = next_run(trace, label)
-        assert steps[0] == first and forbidden not in steps
+    if stop == CRASH_POINTS:
+        shutil.rmtree(r.w.releases / r.sha)
+        r.rec.environment("the operator removes $R")
+        done = r.run(crash_at=CRASH_POINTS + 1)
+        assert done.returncode == 0 and last(done) == f"IMPORT READY {r.sha}" and r.c.converged(), r.labels()
+    # The script's own state left by a crash: a conflicted pick and a staged
+    # ledger are stashed on the rerun (the stash also ends the pick); an empty
+    # pick leaves nothing to stash and is aborted.
+    for label, first, forbidden in checks:
+        steps = next_run(r.c.trace, label)
+        assert steps[0] == first
+        if forbidden is not None:
+            assert forbidden not in steps
 
 
 def next_run(trace: list[str], label: str) -> list[str]:
