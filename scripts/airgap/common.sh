@@ -1848,19 +1848,6 @@ describe_tool_research() {
     printf '%s' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; every answer level may use a listed tool that its source registers, for the users its source permits"
 }
 
-# Site tunables (scripts/airgap/tunables.py): the set keys as KEY=value and the measured
-# ones away from their default, then the changed limits and the settings preset, each line after prefix $1. Prints
-# nothing while none is set, so an unset key changes no script output; a refused value is printed nowhere.
-describe_tunables() {
-    export_operator_env
-    python3 -I scripts/airgap/tunables.py --describe "$1" || exit 1
-    # Each operator key that is set and changes nothing (docs/deploy.md#no-effect): said, never a reason to stop.
-    python3 -I scripts/airgap/operator_keys.py --no-effect "$1Notice: " || true
-    [ -z "${AIRGAP_LIMITS:-}" ] || python3 -I -B scripts/airgap/limits_file.py --describe "$1" || exit 1
-    [ -z "${AIRGAP_SYSTEMS:-}" ] || python3 -I -B scripts/airgap/systems_file.py --describe "$1" || exit 1
-    [ -z "${SETTINGS_PRESET:-}" ] || python3 -I -B scripts/airgap/presets.py --describe "$1" || exit 1
-}
-
 # The Secret of department model keys (docs/agent.md#caller-model-keys), before mutation: every
 # entry DEPARTMENT_KEY_GROUPS names is present and not empty. The agent pod cannot start without
 # the Secret. No group name or value is printed.

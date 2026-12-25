@@ -1790,12 +1790,12 @@ def test_a_misspelt_preset_stops_with_the_list_of_names(tmp_path):
 ], ids=["none", "two", "one model"])
 def test_a_stage_that_a_stage_started_holds_the_preset_and_says_what_is_overridden(tmp_path, operator, models, says):
     """validate and deploy print the line through this function, by themselves and below pipeline or apply."""
-    make_bin_tree(tmp_path, ["common.sh"])
+    make_bin_tree(tmp_path, ["common.sh", "preflight.sh"])
     (tmp_path / "airgap.env").write_text(f"SETTINGS_PRESET=recommended\n{operator}", encoding="utf-8")
     if models:
         (tmp_path / "models.yaml").write_text(models, encoding="utf-8")
     stage = tmp_path / "scripts" / "airgap" / "probe.sh"
-    stage.write_text('#!/bin/sh\n. "$(dirname -- "$0")/common.sh"\nexport_operator_env\n'
+    stage.write_text('#!/bin/sh\n. "$(dirname -- "$0")/common.sh"\n. "$(dirname -- "$0")/preflight.sh"\nexport_operator_env\n'
                      '[ -z "${OUTER:-}" ] || OUTER="" exec sh scripts/airgap/probe.sh\ndescribe_tunables "==> "\n',
                      encoding="utf-8")
     done = run_sh(stage, {"PATH": system_path(tmp_path / "bin"), "OUTER": "1"}, tmp_path)
