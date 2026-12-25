@@ -1758,7 +1758,9 @@ sh scripts/airgap/rank_sweep.sh --questions /work/private/q.jsonl --state /work/
 - **Resume.** Run the same command again: finished pairs are not scored again. The state belongs
   to one release, corpus build, embedder, reranker and retrieval configuration, and is refused under
   another (use a new `--state` file; on the claim each has its own). An early stop prints no
-  recommendation. A generation that changes during a sweep voids its summary.
+  recommendation, and neither does a run in which a request for some question failed. A question that fails again
+  in the next run is left out and counted above the summary, which then covers the others (serving would answer it
+  from the order without the reranker); a later run asks for it again. A generation that changes during a sweep voids its summary.
 - **Privacy.** The state (on the claim, or the `--state` file, mode 0600) holds digests
   and numbers. The summary holds counts, setting ids and rates, and may be shared.
 
