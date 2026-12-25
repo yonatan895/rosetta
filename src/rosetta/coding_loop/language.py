@@ -79,3 +79,5 @@ class Language:
     refused_part: Callable[[Left], Sequence[str]] = lambda left: ()
     errs: tuple[str, ...] = ()  # with `refused_part`: a program of which the system does not take a part, for the self-test
     use: str = ""  # what a user is told behind the program: how it runs outside of this service, where that is not plain
+    # The checksum of a description that is the site's own. Nothing is agreed to, written or run in it before its self-test has passed with that.
+    own: str = ""

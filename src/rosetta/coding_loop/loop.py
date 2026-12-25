@@ -126,9 +126,14 @@ class Loop:
         started = task.started if task.started is not None else self._work.now()
         return started + task.agreement.minutes * 60 - self._work.now()
 
+    def _speaks(self, task: Task) -> bool:
+        """Whether this system has the language of the task, and one of the site's own as its self-test has passed with it."""
+        spoken = self._runs.languages.get(task.agreement.language)
+        return spoken is not None and spoken.own in ("", self._work.proven(spoken.name))
+
     def _step(self, task: Task) -> None:
         if (run := task.open_run) is not None:
-            if task.agreement.language not in self._runs.languages:  # what its job leaves can be read in its language only
+            if not self._speaks(task):  # what its job leaves can be read in its language only
                 return self._work.abandon(task.id, Why.OTHER_AGREEMENT)
             return self._await(task, run)
         # What the stored runs tell comes before a stop, a limit or another reason to end.
@@ -147,7 +152,7 @@ class Loop:
             return self._work.end(task.id, End.STOPPED, _NOT_RUN[evidence.ran])
         if task.started is None:
             return self._work.start(task.id)
-        if task.agreement.system != self._runs.system.name or task.agreement.language not in self._runs.languages:
+        if task.agreement.system != self._runs.system.name or not self._speaks(task):
             return self._work.end(task.id, End.STOPPED, Why.OTHER_AGREEMENT)
         if last and found and found.place is not None:
             if (fault := language(task.agreement.language).fault(last.program.split("\n"))) is not None:

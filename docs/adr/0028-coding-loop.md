@@ -80,10 +80,10 @@
    so what is corrected there is right for all.
 
    A record comes from a module (HLASM and JCL need code of their own) or from a file (REXX, CLIST, COBOL; proposed 2026-12-26). A site
-   describes a language of its own, or what differs in one of ours, in its systems file, which is trusted as before. It cannot reach the proofs, the held-back test, the limits or the steps around the program. A mistake is refused with
-   its line. No program is proposed or agreed to in the site's language before its self-test has passed with exactly that description,
-   whose checksum the store keeps. No step may call a procedure, and at most seven make a program ready. Each language takes the
-   argument of a test.
+   describes a language of its own, or what differs in one of ours, in its systems file, which is trusted as before. It cannot reach the
+   proofs, the held-back test, the limits or the steps around the program. A mistake is refused with its line. Nothing is agreed to,
+   written or run in the site's language before its self-test has passed with exactly that description, whose checksum the store keeps. No
+   step may call a procedure, and at most seven make a program ready. Each language takes the argument of a test.
 
    The site names the languages of each system, and a release adds none by itself. An order names one too, and it is a part of what the
    user agrees to. A program that the system refuses, because it does not assemble for example, is a finding with the system's messages.

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -515,7 +516,7 @@ SITE4 = yaml.safe_load(LANGUAGE)["languages"]["site4"]
 
 
 @pytest.mark.parametrize("chat", [{"languages": ["site4"], "described": {"site4": SITE4}, "own": ["site4"]}], indirect=True)
-def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_works_like_ours(chat, gateway, monkeypatch, tmp_path):
+def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_works_like_ours(chat, gateway, monkeypatch):
     form, closed = MINE.replace("rexx", "site4"), texts.NOT_TRIED.format(title="Site/4", system="SYSA")
     for says, good, seen in (("WHAT IS THIS?", False, "so leave the language out of `languages`. It wrote: WHAT IS THIS?"),
                              ("ST4012E LINE 2 - WHAT?", True, (
@@ -526,10 +527,9 @@ def test_a_language_that_the_site_describes_opens_with_its_self_test_and_then_wo
         told = chat.site.bridge.post("/jobs", json={"system": "SYSA", "action": "self-test", "within_s": 20}).json()
         assert told["ok"] is good and told["text"].endswith(seen)
     agree = program_orders._OFFERED.search(chat.says(form))[1]
-    # With another description, in the same store, what waits for a yes waits for the self-test again.
-    other = block(tmp_path, languages=["site4"], described={"site4": SITE4 | {"title": "Site/5"}}, own=["site4"])
-    order = {"action": "program-agree", "owner": "a" * 64, "id": agree.split()[1]}
-    assert closed.replace("Site/4", "Site/5") in connector(chat.site.system, tmp_path, other)[1](**order).text
+    with monkeypatch.context() as anew:  # described in other words, so what waits for a yes waits for the self-test again
+        anew.setitem(KNOWN, "site4", replace(KNOWN["site4"], own="another"))
+        assert chat.says(agree) == closed
     gateway.programs = ["for the self-tests"] * 2 + ["MISTAKE", "SUM"]
     chat.says(agree)
     done = chat.until("passes the 2 agreed tests")

@@ -73,8 +73,9 @@ steps: |
 # out, so what would run is not what one reads.
 good: {COB: 4, BIND: 4}
 
-# What the last step starts: `pgm`, if not the member PROGRAM, and its `parm` with @ARGUMENT@, the argument of a test. A slash beside that is
-# written only where the argument has one: the part of a PARM behind its last slash is for Language Environment. rexx.yaml has two ways to start.
+# What the last step starts: `pgm`, if not the member PROGRAM, and its `parm`, if not the argument of a test alone, @ARGUMENT@. The steps can
+# hold @ARGUMENT@ instead, as in clist.yaml. A slash beside it is written only where the argument has one: the part of a PARM behind its last
+# slash is for Language Environment. rexx.yaml has two ways to start.
 start: {parm: "@ARGUMENT@/"}
 
 # How a comment begins, and in which column it does (`any`). It goes to the end of its line, and one with /* to its */.

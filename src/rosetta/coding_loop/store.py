@@ -510,6 +510,9 @@ class Work:
     def now(self) -> float:
         return self._store.now()
 
+    def proven(self, language: str) -> str | None:
+        return self._store.proven(language)
+
     def next(self) -> str | None:
         """The task at work that was agreed to first."""
         with self._store._lock:

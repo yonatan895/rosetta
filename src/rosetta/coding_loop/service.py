@@ -73,12 +73,11 @@ def _proposal(agreement: Agreement) -> Answer:
 
 
 class Programs:
-    """The programs that are written on one test system. Thread-safe; `start` begins the work. `own` are the languages that the site describes
-    itself, each with the checksum of its description: nothing is written in one before its self-test has passed with exactly that."""
+    """The programs that are written on one test system. Thread-safe; `start` begins the work."""
 
-    def __init__(self, runs: RunJobs, model: Model, path: Path, limits: Limits, own: Mapping[str, str] | None = None) -> None:
+    def __init__(self, runs: RunJobs, model: Model, path: Path, limits: Limits) -> None:
         self.system = runs.system.name
-        self._runs, self._model, self._path, self._limits, self._own = runs, model, path, limits, own or {}
+        self._runs, self._model, self._path, self._limits = runs, model, path, limits
         self._store: TaskStore | None = None
         self._opening = threading.Lock()
         self._agreed = threading.Event()
@@ -124,9 +123,8 @@ class Programs:
             return _say(texts.NO_STORE.format(system=self.system))
 
     def _closed(self, store: TaskStore, name: str) -> Answer | None:
-        if name not in self._own or store.proven(name) == self._own[name]:
-            return None
-        return _say(texts.NOT_TRIED.format(title=language(name).title, system=self.system))
+        spoken = language(name)
+        return None if spoken.own in ("", store.proven(name)) else _say(texts.NOT_TRIED.format(title=spoken.title, system=self.system))
 
     def _propose(self, store: TaskStore, owner: str, name: str, text: str) -> Answer:
         if closed := self._closed(store, name):
@@ -229,7 +227,7 @@ class Programs:
         second left, or when it could meet something of the one before."""
         until, lines, good, free = time.monotonic() + within_s, [], True, True
         with self._trying:
-            for one in sorted(self._runs.languages.values(), key=lambda one: one.name not in self._own):  # first those that wait for it
+            for one in sorted(self._runs.languages.values(), key=lambda one: not one.own):  # first those that wait for it
                 passed = True
                 for what, trial, ends in _tries(one):
                     told, fine = "not tried", False
@@ -237,9 +235,9 @@ class Programs:
                         told, fine, free = self._tried(trial, ends, until)
                     lines.append(f"{what}: {told}")
                     passed = passed and fine
-                if passed and one.name in self._own:
+                if passed and one.own:
                     try:
-                        self._opened().prove(one.name, self._own[one.name])
+                        self._opened().prove(one.name, one.own)
                     except Exception as exc:  # noqa: BLE001 - as in `check`
                         lines.append(f"what is kept of the self-test of {one.title}: failed: {what_failed(exc)}")
                         passed = False
@@ -327,7 +325,7 @@ def programs_of(system: JobSystem, held: Mapping[str, Any], connect: Callable[[J
     """The programs of a jobs block that has them. `KeyError`, `TypeError` or `ValueError` for a block that cannot be used."""
     check_programs(prefix=held["prefix"], sysname=held["sysname"], languages=held["languages"], results=system.results,
                    tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"], described=held["described"])
-    KNOWN.update({name: described(name, one) for name, one in held["described"].items()})
+    for name, one in held["described"].items():
+        KNOWN[name] = replace(described(name, one), own=checksum(json.dumps(one, sort_keys=True)) if name in held["own"] else "")
     runs = RunJobs(system, connect, held["prefix"], held["sysname"], [KNOWN[name] for name in held["languages"]])
-    return Programs(runs, GatewayModel(Settings()), Path(held["path"]), Limits(tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"]),
-                    {name: checksum(json.dumps(held["described"][name], sort_keys=True)) for name in held["own"]})
+    return Programs(runs, GatewayModel(Settings()), Path(held["path"]), Limits(tasks_a_day=held["tasks_a_day"], keep_days=held["keep_days"]))

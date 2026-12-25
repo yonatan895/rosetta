@@ -50,7 +50,7 @@ _WHY: dict[Why, str] = {
                    "start the program. Ask the operators of this service to send its jobs to {system} only.",
     Why.NOT_STARTED: "Stopped: the job {run} ended, and there is no sign that the program started. The job's own log may say why.",
     Why.OTHER_AGREEMENT: "Stopped: this service no longer runs what was agreed to. It is for another system, its language is not set for this "
-                         "one any more, or what is stored of it was changed. Propose it again.",
+                         "one any more or was described anew, or what is stored of it was changed. Propose it again.",
     Why.FAULT: "Stopped: an error of this service ended the task. Its log has the place for an operator.",
 }
 _UNKNOWN: dict[Unknown | None, str] = {

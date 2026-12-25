@@ -1748,17 +1748,23 @@ def test_the_loop_works_in_a_language_that_it_knows_from_its_record_alone(tmp_pa
     assert "```made\n/* REXX */\nREFUSED\n```" in model.prompts[1].user and proposal.write(done.agreement)[0] == "new made program on SYSA"
 
 
-@pytest.mark.parametrize("end, jobs", [(End.STOPPED, 0), (End.NOT_KNOWN, 1)], ids=["before a run", "while its job runs"])
-def test_a_task_whose_language_is_not_set_any_more_ends(tmp_path, zos, made, end, jobs):
+@pytest.mark.parametrize("end, jobs, own", [(End.STOPPED, 0, ""), (End.NOT_KNOWN, 1, ""), (End.STOPPED, 0, "another"), (End.NOT_KNOWN, 1, "another")],
+                         ids=["before a run", "while its job runs", "before a run, described anew", "while its job runs, described anew"])
+def test_a_task_whose_language_is_not_set_any_more_ends(tmp_path, zos, made, monkeypatch, end, jobs, own):
     """What a job leaves can be read in its language only, so nothing is told of one that was still running."""
     world = World(tmp_path / "w", zos, language="made")
+    monkeypatch.setitem(KNOWN, "made", replace(MADE, own="proven"))
+    world.store.prove("made", "proven")
     task_id = world.task()
     if jobs:
         zos.execute, world.clock.sleep = zos.start, lambda _: signal.raise_signal(signal.SIGINT)
         with pytest.raises(KeyboardInterrupt), world.loop(Scripted("SUM")) as loop:
             loop.work_once()
         del world.clock.sleep
-    world.language = "rexx"
+    if own:
+        monkeypatch.setitem(KNOWN, "made", replace(MADE, own=own))
+    else:
+        world.language = "rexx"
     with world.loop(Scripted("SUM")) as loop:
         assert loop.work_once()
     done = world.read(task_id)
@@ -1825,6 +1831,9 @@ def test_what_the_rules_of_a_description_know_of_the_job_around_it_is_so(tmp_pat
                                      "STEPLIBS": form.MVS_DSN_MAX, "MACLIBS": form.MVS_DSN_MAX}
     with pytest.raises(language_form.Mistake, match=f"start.parm: must be at most {language_form.PARM_MAX} characters"):
         described("made", {**held, "start": {"parm": f"1234567890{language_form.ARGUMENT}"}})
+    # Where the steps give a program its argument, there is no PARM.
+    asked = described("made", {**rexx, "start": {"pgm": "PROGRAM8"}, "steps": f"{rexx['steps']}//ASKED DD *\n{language_form.ARGUMENT}\n"})
+    assert asked.call(asked.start(("",)), "A") == ("PROGRAM8", "")
 
 
 def test_nothing_but_the_modules_of_the_languages_and_their_table_names_one():

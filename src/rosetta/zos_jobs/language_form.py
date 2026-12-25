@@ -100,8 +100,9 @@ def _cond(tests: Sequence[str], after: str) -> list[str]:
 
 
 def starts(held: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The ways to start a program, each with its `pgm` and `parm`, and all but the last with `has`."""
-    return [{"pgm": "PROGRAM", "parm": ARGUMENT, **one} for one in _many(held.get("start", {}))]
+    """The ways to start a program, each with its `pgm` and `parm`, and all but the last with `has`. The argument is the PARM, if the steps do
+    not have it."""
+    return [{"pgm": "PROGRAM", "parm": "" if ARGUMENT in held["steps"] else ARGUMENT, **one} for one in _many(held.get("start", {}))]
 
 
 def before(held: Mapping[str, Any], kind: str) -> bool:
@@ -340,9 +341,11 @@ def _check_start(held: Mapping[str, Any]) -> None:
         _fields(place, one, _START)
         if ("has" in one) is (number == len(_many(given))):
             raise Mistake(place, "every way to start needs has, but the last one, which is for all other programs, has none")
-        if re.fullmatch(r"[A-Z#$@][A-Z0-9#$@]{0,7}", one.get("pgm", "PROGRAM")) is None:
+    for number, one in enumerate(starts(held), 1):
+        place = ("start", number) if isinstance(given, list) else ("start",)
+        if re.fullmatch(r"[A-Z#$@][A-Z0-9#$@]{0,7}", one["pgm"]) is None:
             raise Mistake((*place, "pgm"), "must be the name of a program, in capitals")
-        parm = one.get("parm", ARGUMENT)
+        parm = one["parm"]
         if re.fullmatch("[ -%(-~]*", parm) is None or len(parm.replace(ARGUMENT, "X" * LONGEST["ARGUMENT"])) > PARM_MAX:
             raise Mistake((*place, "parm"), f"must be at most {PARM_MAX} characters with an argument of {LONGEST['ARGUMENT']}, without ' and &")
         if ARGUMENT not in parm + held["steps"]:
