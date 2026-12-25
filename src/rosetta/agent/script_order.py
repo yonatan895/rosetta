@@ -42,6 +42,17 @@ def named(text: str) -> list[str]:
             if match.group() != "C" or not _LETTER_AFTER_RE.search(text[max(0, match.start() - 24):match.start()])]
 
 
+# Each name wherever no other letter and no digit touches it, in any case and the plural: "REXX/ISPF", "(rexx)", "in c", "our JCLs".
+# This never picks a language, it only leaves one open, so it counts too much rather than too little: "class C" is one here.
+_MENTIONED_RE: Final = re.compile(
+    r"(?i)(?<![a-z0-9])(?:" + LANGUAGE + r"|assembly|asm|אסמבלי)(?:(?<=[a-z]{3})e?s)?(?![a-z0-9])")
+
+
+def mentioned(text: str) -> set[str]:
+    """Every language that a text may name; OTHER for one without a shelf."""
+    return {match.lastgroup or "HLASM" for match in _MENTIONED_RE.finditer(text)}
+
+
 def known(name: str) -> ScriptLanguage | None:
     return name if name in ("JCL", "REXX", "HLASM", "C") else None  # type: ignore[return-value]
 
