@@ -737,13 +737,13 @@ def test_the_read_only_bridge_never_loads_the_job_library():
     assert done.returncode == 0
 
 
-def test_the_rules_of_a_job_know_no_ftp():
-    """So that another connection to z/OS needs one more `JobConnection` and no other rule."""
+def test_the_rules_of_a_job_know_no_connection():
+    """So that each connection to z/OS is one `JobConnection` and no other rule."""
     imported = {name: {node.module if isinstance(node, ast.ImportFrom) else alias.name
                        for node in ast.walk(ast.parse((Path(jobs.__file__).parent / f"{name}.py").read_text()))
                        if isinstance(node, ast.Import | ast.ImportFrom) for alias in node.names}
                 for name in ("connection", "service", "results", "reports", "texts")}
-    below = {"ftplib", "rosetta.mcp.ftp_backend", "rosetta.zos_jobs.session"}
+    below = {"ftplib", "rosetta.mcp.ftp_backend", "rosetta.zos_jobs.session", "rosetta.mcp.zosmf_backend", "rosetta.zos_jobs.zosmf_session"}
     assert not {name: found & below for name, found in imported.items() if found & below}
 
 

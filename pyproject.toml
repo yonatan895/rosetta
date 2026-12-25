@@ -191,6 +191,7 @@ module = [
     "rosetta.zos_jobs.system",
     "rosetta.zos_jobs.templates",
     "rosetta.zos_jobs.texts",
+    "rosetta.zos_jobs.zosmf_session",
 ]
 disallow_any_generics = true
 disallow_subclassing_any = true

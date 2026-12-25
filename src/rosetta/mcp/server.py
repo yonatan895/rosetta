@@ -17,7 +17,7 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -29,6 +29,9 @@ from rosetta.mcp import bridge
 from rosetta.mcp.backend import ZOSMF, ZosBackend, ZosBackendError
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.mcp.dataset_lines import dataset_lines
+
+if TYPE_CHECKING:
+    from rosetta.mcp.zosmf_backend import ZosmfService
 
 ConnectFn = Callable[[FTPConfig], Any]
 
@@ -621,12 +624,13 @@ def create_app(
     auth_token: str | None = None,
     breaker: LogonBreaker | None = None,
     jobs: str | None = None,
+    zosmf: ZosmfService | None = None,
 ) -> FastAPI:
     """Streamable-HTTP transport: unary JSON-RPC POSTs at /mcp, run in a worker thread.
     With `auth_token`, constant-time bearer auth on every path but `GET /healthz` and
     `GET /readyz`, which answers 503 while logons are stopped, so the pod shows it;
     `POST /admin/reset-logon-breaker` lets logons start again. `jobs`, a system's jobs block, adds
-    the route of the job library (ADR-0027); without it that library is not even loaded."""
+    the route of the job library (ADR-0027), over z/OSMF with the reads' `zosmf`; without it that library is not even loaded."""
     expected_auth: bytes | None = None
     if auth_token is not None:
         if not auth_token.strip():
@@ -728,5 +732,5 @@ def create_app(
             raise ValueError("jobs need the bearer token")
         from rosetta.zos_jobs.endpoint import mount
 
-        mount(app, config, active_breaker, sessions, jobs)
+        mount(app, config, active_breaker, sessions, jobs, zosmf)
     return app

@@ -1,4 +1,4 @@
-"""One FTP session of the jobs' user, the one `JobConnection` there is: write, read back, submit, read, delete (ADR-0027).
+"""One FTP session of the jobs' user, a `JobConnection`: write, read back, submit, read, delete (ADR-0027).
 
 It logs on through the bridge's `ftp_backend.connect` and reads through its `FTPSession`; what writes is here and
 nowhere in `rosetta.mcp`. In FILETYPE=JES a RETR of a data set can submit that data set as a job, and a STOR always
@@ -230,6 +230,10 @@ class JobSession:
             log("the reply to a submit names no job")
             raise ReplyLost(answered=True)
         return listed_job_id(known[1].upper())
+
+    def find(self, name: str, job_id: str) -> str | None:
+        """Not known: over FTP a job is asked for by its number only."""
+        return None
 
     def back_to_data_sets(self) -> None:
         """After a submit. Not confirmed, the session reads nothing more, and `usable` says so."""

@@ -1,4 +1,5 @@
-"""What a person is told of a job, one fixed sentence for each outcome (ADR-0027; every text proposed 2026-12-24).
+"""What a person is told of a job, one fixed sentence for each outcome (ADR-0027; every text proposed 2026-12-24, those that
+only z/OSMF leads to 2026-12-25 and marked so).
 
 No text holds a server's reply. A sentence says what was seen, and a cause only where it was seen too. A job whose
 submit was not confirmed is never told as one that did not run.
@@ -167,6 +168,8 @@ def _step(report: JobReport) -> str:
     step = next((step for step in report.steps if step.name == name), None)
     if step is None:
         return f"{_abends(report)} The job's log does not show how step {name} ended."
+    if step.code is not None and step.listed:
+        return f"{_abends(report)} Step {name} ended with return code {step.code}."  # proposed 2026-12-25
     if step.code is not None:
         return f"{_abends(report)} The job's log shows return code {step.code} for step {name}."
     return _abends(report) + ("" if step.abend else f" Step {name} was not run.")
@@ -247,6 +250,9 @@ def told_delete(report: DeleteReport) -> str:
             text = "There is no sign yet that the job {id} ended on {system}, so nothing was deleted. After 30 minutes it can be."
         case Reason.NOT_DELETED if not report.begun:
             text = "{system} refused to delete what the job {id} left. Nothing was deleted."
+        case Reason.DELETION_ASKED:  # proposed 2026-12-25
+            text = ("The deletion of {id} on {system} was asked for, and its output was still there when this request ended. "
+                    "Ask again: delete {id}.")
         case _ if report.begun:
             text = "The deletion of {id} on {system} was not finished. Ask again: delete {id}."
         case _:
@@ -286,6 +292,7 @@ _FAILED: dict[Reason, str] = {
     Reason.READ_BACK_DIFFERS: "what came back is not what was sent",
     Reason.NO_RECORD: "the output is right, but the job's last step did not write its record under the prefix",
     Reason.NOT_DELETED: "the server did not delete everything; this user may lack the right to delete",
+    Reason.DELETION_ASKED: "the deletion was asked for, and the output was still there when the test ended",  # proposed 2026-12-25
     Reason.NO_SPACE: "there is no space for it",
     Reason.WRITE_FAILED: "the server refused to create a data set under the prefix; this user may lack the right, or the first part of "
                          "the name has no catalog of its own",
