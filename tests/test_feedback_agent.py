@@ -25,6 +25,7 @@ from rosetta.ports import ChatResult, TokenUsage
 from tests.fakes import ServingGateFake
 from tests.fakes import parse_sse_events as _parse_sse_events
 from tests.helpers_agent_local import agent_client, agent_hit
+from tests.helpers_eval_local import free_port
 from tests.helpers_groups import turn_facts
 
 QUERY = "IEA500I"
@@ -713,7 +714,6 @@ async def test_shutdown_counts_every_undelivered_record_as_dropped(monkeypatch):
 @pytest.mark.anyio
 async def test_client_and_service_agree_over_real_http(tmp_path, monkeypatch):
     """Proven by the stored content; a wrong token is a counted failure."""
-    import socket
     import threading
     import time
 
@@ -722,9 +722,7 @@ async def test_client_and_service_agree_over_real_http(tmp_path, monkeypatch):
     from rosetta.feedback.service import create_app
     from rosetta.feedback.store import FeedbackStore
 
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = free_port()
     store = FeedbackStore(tmp_path / "feedback.sqlite3")
     # The service strips Secret whitespace exactly as the agent's header does.
     server = uvicorn.Server(uvicorn.Config(create_app(store, "feedback-test-token\n"),
