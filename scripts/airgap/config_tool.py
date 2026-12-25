@@ -410,9 +410,11 @@ def check_config(
     if rev and not rev.strip():
         _add_unique(errors, "EMBED_MODEL_REVISION must be a non-blank immutable revision")
     for url_key in _BASE_URL_KEYS:
-        val = values.get(url_key, "")
-        if val and not val.startswith(("http://", "https://")):
-            _add_unique(errors, f"{url_key} must begin with http:// or https://")
+        if val := values.get(url_key, ""):
+            try:
+                model_config.require_plain_address(url_key, val)
+            except ValueError as exc:
+                _add_unique(errors, str(exc))
     otel = values.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
     if otel and otel.lower() not in ("off", "none", "false", "0") and not otel.startswith(("http://", "https://")):
         _add_unique(errors, "OTEL_EXPORTER_OTLP_ENDPOINT must be http(s)://... or off/none/false/0")

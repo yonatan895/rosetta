@@ -919,6 +919,7 @@ def test_config_check_catches_remaining_cross_key_and_plaintext_rules(tmp_path):
             "REQUEST_QUEUE_WAIT_S": "0",
             "LLM_MODEL_REASONING": "reasoner",
             "CONTEXTUAL_EMBED_ENABLED": "true",
+            "EMBED_BASE_URL": "https://team:sk-secret-must-not-leak@gw.example/v1",
         },
         env_file=env_file,
     )
@@ -933,6 +934,7 @@ def test_config_check_catches_remaining_cross_key_and_plaintext_rules(tmp_path):
     assert "REQUEST_QUEUE_WAIT_S must be greater than 0" in joined_errors
     assert "LLM_BASE_URL is required when LLM_MODEL_REASONING is set" in joined_errors
     assert "CONTEXT_LLM_MODEL is required when CONTEXTUAL_EMBED_ENABLED is set" in joined_errors
+    assert "EMBED_BASE_URL must not hold a user name or a password" in joined_errors
     assert any("CI_APPROVED_REGISTRY" in w for w in warnings)
 
 

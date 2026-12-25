@@ -2664,6 +2664,15 @@ def require_model_modes_on(values: Mapping[str, str]) -> None:
                              "there, or take it out of the model's list")
 
 
+def require_plain_address(name: str, value: str) -> None:
+    """A model's address stands in plain text in the rendered manifests, so it may not carry a sign-in."""
+    if not value.startswith(("http://", "https://")):
+        raise ValueError(f"{name} must begin with http:// or https://")
+    if "@" in re.split(r"[/?#]", value.split("//", 1)[1], maxsplit=1)[0]:
+        raise ValueError(f"{name} must not hold a user name or a password; store gateway keys in the cluster "
+                         "Secret named by GATEWAY_API_KEY_SECRET")
+
+
 def validate_model_config(values: Mapping[str, str]) -> None:
     require_model_tools_allowed(values)
     require_model_modes_on(values)
@@ -2672,10 +2681,8 @@ def validate_model_config(values: Mapping[str, str]) -> None:
     ingest_overrides(values)
     embedding_overrides(values)
     for name in MODEL_CONFIG_KEYS:
-        if name.endswith("BASE_URL"):
-            value = values.get(name, "")
-            if value and not value.startswith(("http://", "https://")):
-                raise ValueError(f"{name} must begin with http:// or https://")
+        if name.endswith("BASE_URL") and values.get(name):
+            require_plain_address(name, values[name])
     for name in ("EMBED_MODEL", "EMBED_BASE_URL"):
         if not values.get(name):
             raise ValueError(f"{name} is required for deploy/ingest (see airgap.env.example)")
