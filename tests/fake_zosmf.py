@@ -31,19 +31,19 @@ HEBREW = "\N{HEBREW LETTER SHIN}\N{HEBREW LETTER LAMED}\N{HEBREW LETTER VAV}\N{H
 
 # IBM-1047 from Python's cp037: the six characters that differ, and the two line controls as z/OS UNIX has them.
 _SWAPS = {0xBA: chr(0xDD), 0xBB: chr(0xA8), 0xAD: "[", 0xBD: "]", 0x5F: "^", 0xB0: chr(0xAC), 0x15: chr(10), 0x25: chr(0x85)}
-_TO_TEXT = [_SWAPS.get(i, bytes([i]).decode("cp037")) for i in range(256)]
-_FROM_TEXT = {char: i for i, char in enumerate(_TO_TEXT)}
+_TO_TEXT = "".join(_SWAPS.get(i, bytes([i]).decode("cp037")) for i in range(256))
+_FROM_TEXT = codecs.charmap_build(_TO_TEXT)
 
 
 def from_ebcdic(raw: bytes, page: str = "IBM-1047") -> str:
     if page == "IBM-1047":
-        return "".join(_TO_TEXT[b] for b in raw)
+        return codecs.charmap_decode(raw, "strict", _TO_TEXT)[0]
     # GUESS: SUB for what the page lacks.
     return codecs.decode(raw, page.replace("IBM-", "cp"), "replace").replace("\N{REPLACEMENT CHARACTER}", chr(0x1A))
 
 
 def ebcdic(text: str, page: str = "IBM-1047") -> bytes:
-    return bytes(_FROM_TEXT[c] for c in text) if page == "IBM-1047" else text.encode(page.replace("IBM-", "cp"))
+    return codecs.charmap_encode(text, "strict", _FROM_TEXT)[0] if page == "IBM-1047" else text.encode(page.replace("IBM-", "cp"))
 
 
 @dataclass
@@ -72,7 +72,7 @@ class SpoolFile:
     id: int
     ddname: str
     records: list[bytes]
-    step: str = "JES2"
+    step: str = "JES2"  # and behind it the step of its procedure, where it has one
 
 
 @dataclass
@@ -495,8 +495,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                                      "program-name": "PGM", "completion": how} for n, (name, how) in enumerate(job.steps, 1)]
             return self._json(200, {**row, "retcode": job.ended or "null"})  # BOOK: the word, in an example
         if len(parts) == 3:
-            return self._json(200, [{"id": f.id, "ddname": f.ddname, "stepname": f.step, "byte-count": sum(map(len, f.records)),
-                                     "record-count": len(f.records)} for f in job.files])
+            return self._json(200, [{"id": f.id, "ddname": f.ddname, "stepname": f.step.partition(" ")[0], "procstep": f.step.partition(" ")[2] or None,
+                                     "byte-count": sum(map(len, f.records)), "record-count": len(f.records)} for f in job.files])
         if parts[3] == "JCL":
             return self._content(variable(job.jcl), asked.get("fileEncoding", "IBM-1047"), fixed=True, chunked=True)
         file = next((f for f in job.files if str(f.id) == parts[3]), None)

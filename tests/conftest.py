@@ -9,6 +9,8 @@ from pathlib import Path
 
 # Before qdrant_client, which loads onnxruntime: no test process writes or sends its usage events.
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+# After a commit or a push git tidies the repository in the background, and a test that copies it meanwhile fails.
+os.environ["GIT_CONFIG_SYSTEM"] = str(Path(__file__).parent / "fixtures/git-without-maintenance.conf")
 # A stand-in server lets five callers wait; the next one tries again after a second, or fails under load.
 socketserver.TCPServer.request_queue_size = 128
 
@@ -63,7 +65,11 @@ def _let_no_commit_wait_for_the_disk() -> None:
             super().execute("PRAGMA synchronous=OFF")  # `journal_mode=WAL` of a new file waits too, and comes first
 
         def execute(self, sql, *parameters):
-            return super().execute("PRAGMA synchronous=OFF" if sql.startswith("PRAGMA synchronous=") else sql, *parameters)
+            if sql.startswith(("PRAGMA journal_mode=", "PRAGMA synchronous=")):  # a change of the journal waits too
+                done = super().execute("PRAGMA synchronous=OFF")
+                if "synchronous" in sql:
+                    return done
+            return super().execute(sql, *parameters)
 
     real = sqlite3.connect
     sqlite3.connect = lambda *args, **kwargs: real(*args, **{"factory": Connection} | kwargs)

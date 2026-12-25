@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 
 from rosetta.coding_loop.agreement import ARGUMENT_CHARS_MAX, OUTPUT_CHARS
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown
-from rosetta.coding_loop.frame import OWN_STEPS, steps_of
+from rosetta.coding_loop.frame import OWN_STEPS
 from rosetta.coding_loop.language import Language
 from rosetta.coding_loop.marks import DataSetMarks, Proof, SpoolMarks
 from rosetta.coding_loop.store import Run, Why
@@ -40,6 +40,7 @@ from rosetta.zos_jobs.connection import (
 )
 from rosetta.zos_jobs.reports import Reason, Refused
 from rosetta.zos_jobs.system import JobSystem
+from rosetta.zos_jobs.templates import TemplateError
 
 _READ_MAX_BYTES = 2 * 1024 * 1024  # more than the tracks that a template gives OUT
 _CLEAR_PASSES = 20
@@ -84,9 +85,11 @@ class RunJobs:
         self.sysname = sysname
         self.languages = {one.name: one for one in languages}
         self.proof: Proof = proof or (SpoolMarks() if system.results == "spool" else DataSetMarks())
-        system.job_statement.require_one_run()
-        for one in languages:  # a configured value that does not fit is an error now
-            self.jcl("J00A0000", "0" * 16, Trial(one, one.copies, one.start(one.copies), argument="X" * ARGUMENT_CHARS_MAX))
+        system.job_statement.require_one_run(spool=system.results == "spool")
+        for one in languages:  # a configured value that does not fit is an error now, and so is a language that would drop what was agreed
+            argument = "X" * ARGUMENT_CHARS_MAX
+            if not any(argument in line for line in self.jcl("J00A0000", "0" * 16, Trial(one, one.copies, one.start(one.copies), argument=argument))):
+                raise TemplateError(f"the job of {one.name} does not hold the argument of a test")
 
     def jcl(self, run_id: str, secret: str, trial: Trial) -> list[str]:
         """The finished job. Nothing is sent."""
@@ -214,10 +217,6 @@ class RunSession:
 
     def job_name(self, run: Run) -> str:
         return self._system.job_name(run.id)
-
-    def steps(self, run: Run, trial: Trial) -> frozenset[str]:
-        """The names of all steps of the run's job."""
-        return frozenset(steps_of("\n".join(self._jobs.jcl(run.id, run.secret, trial))))
 
     def kinds(self, run: Run) -> set[str]:
         """The last parts of the names of the data sets under the run's path."""

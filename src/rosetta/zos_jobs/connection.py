@@ -97,8 +97,9 @@ class SpoolJob:
     completion: str | None
     files: Mapping[str, int]
     told: JobLog | None = None
-    # The same files by the step that wrote them and the DD name: a program cannot write a file of another step.
-    by_step: Mapping[tuple[str, str], tuple[int, ...]] = field(default_factory=dict)
+    # The same files by the step that wrote them, the step of its procedure ("" for none) and the DD name: a program cannot write a file of
+    # another step.
+    by_step: Mapping[tuple[str, str, str], tuple[int, ...]] = field(default_factory=dict)
 
     @property
     def ended(self) -> bool:

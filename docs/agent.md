@@ -1480,7 +1480,9 @@ A `manuals_search` passes the checks of a user's question and keeps the request'
 
 Keys, defaults and ranges are in [deploy](deploy.md#owui-tool-research). They work together like this:
 
-- Every call to a source counts: step 0, lists, refused and failed calls. Searches of the manuals count apart.
+- Every call to a source counts: step 0, lists, refused and failed calls. Two refusals count only in the total: one that the correction
+  of [ADR-0017 S22](adr/0017-tool-directed-research.md) makes good, and a search whose text the bridge cannot send. Searches of the manuals
+  count apart.
 - A tool that reached a limit is no longer offered. A model that still asks for it ends the loop under that limit's name.
 - One stage budget covers all steps after step 0. It is checked before each planning call and each read; a read that is running is finished.
 - No wait goes into the time reserved for the answer, so a slow read shortens the research and not the answer. A read cut there is stated as `unavailable (timeout)` and counts.
@@ -1524,7 +1526,7 @@ Each is off by default; the link leads to its key, cost and check.
 
 - <a id="tool-research-without-excerpts"></a>**Without excerpts** (proposed; [key](deploy.md#tool-research-without-excerpts)). A question for which the manuals have nothing is researched live all the same. If a read brings text, the answer rests on it: `hits` and `citations` are empty and the state is `unverified_draft`, or `insufficient_evidence` when the model declines. If none does, the user gets the usual no-evidence text below the list of reads. A search that finds nothing is then not offered again, and the loop goes on.
 - **Text that counts** for this is the source's own. An empty member or list, or only a line that the agent, the bridge or a gateway added, does not count. A completed Splunk or line search without a result does, because that is its finding.
-- **Earlier reads** (proposed; [key](deploy.md#earlier-reads)). The planner sees which reads earlier answers of the chat state: source, tool, target, outcome and age, never their text. Only a line exactly as the agent writes it, whose target passes this request's checks, is listed. The list permits nothing. Not in it: searches of the manuals, job reads, general Splunk searches and failed GitLab reads. On an error the list is empty and the log says `earlier reads not listed (<type>)`.
+- **Earlier reads** (proposed; [key](deploy.md#earlier-reads)). The planner sees which reads earlier answers of the chat state: source, tool, target, outcome and age, never their text. Only a line exactly as the agent writes it, whose target passes this request's checks, is listed. The list permits nothing. Not in it: searches of the manuals, job reads, general Splunk searches, GitLab's searches and lists, and failed GitLab reads. On an error the list is empty and the log says `earlier reads not listed (<type>)`.
 - **Several reads per step** (proposed; [key](deploy.md#reads-per-step)). The model may also reply `{"reads": [{"tool": …, "args": …}, …]}`, and these reads run at the same time. A refused one is dropped and counted in `refused_reads`; the loop ends only when all are refused. For the whole agent process each source has a limit on the reads beside the first. A z/OS read keeps its place until the bridge has answered, even when nobody waits for it any more.
 - **Replan** ([key](deploy.md#tool-research-replan)). After a step that made no call (no valid action, or every read refused) the planner is told why and asked once more, but not twice in a row. Not after a trap, a failed planning call or a limit on steps or time.
 - **Guidance** ([key](deploy.md#tool-research-guidance)). The planner sees up to 8 names of the site that fit the question, and after a call that brought nothing what was wrong, with up to 3 close names. Up to 3 such corrections a turn keep the loop going, in place of Replan. When a data set could not be read, the answer names those that fit. The bridge still decides each read.
@@ -2110,7 +2112,7 @@ byte is as before. **Decision owners:** `agent/program_orders.py` (what is an or
 
 | A user writes | What happens |
 |---|---|
-| `new rexx program on SYST`, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
+| `new rexx program on SYST` or `new hlasm program on SYST`, and under it what the program is to do | a proposal: request, tests and limits as they would be agreed, and a code. Tests can be added in the form that the answer shows; without them the chat's model writes some |
 | `agree CODE on SYST` | the work begins |
 | `status of my programs`, `programs on SYST`, `status of program CODE` | what waits, is at work or has ended, and how far it is: the user's own, or everybody's |
 | `result of program CODE` | the program that came furthest, what "passes" means, what was found, what was read of each run |

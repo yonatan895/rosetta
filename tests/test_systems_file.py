@@ -21,6 +21,7 @@ from rosetta.coding_loop.prompt import Prompt
 from rosetta.config import Settings
 from rosetta.mcp import __main__ as mcp_main
 from tests.helpers_airgap import REPO, make_bin_tree, run_sh, system_path
+from tests.helpers_helm import parsed
 from tests.test_cross_process_contracts import _base_zos_env, _helm_render, _run_mapper
 
 EXAMPLE = (REPO / "docs/systems.example.yaml").read_text(encoding="utf-8")
@@ -139,6 +140,12 @@ def test_programs_are_refused_where_they_could_run_twice_or_keep_all_others_out(
         _selected(tmp_path, text.replace("        enabled: true", "        enabled: false"))
 
 
+def test_programs_whose_results_are_on_the_spool_need_the_return_codes_in_the_log(tmp_path):
+    text = PROGRAMS.replace("results: data_sets ", "results: spool ")
+    _selected(tmp_path, text)
+    _refused_at(tmp_path, text, "jobs:", "MSGLEVEL=(1,1)", "MSGLEVEL=(1,0)", "// MSGLEVEL", "jobs.job_card: job statement, line 2: ")
+
+
 # --- the objects ------------------------------------------------------------------------------
 
 
@@ -155,7 +162,7 @@ def _values(tmp_path: Path, text: str = EXAMPLE, **over: str) -> dict[str, Any]:
 def _objects(values: dict[str, Any]) -> dict[tuple[str, str], dict[str, Any]]:
     done = _helm_render(values)
     assert done.returncode == 0, done.stderr
-    return {(one["kind"], one["metadata"]["name"]): one for one in yaml.safe_load_all(done.stdout) if one}
+    return parsed(done.stdout)
 
 
 def _env(workload: dict[str, Any]) -> dict[str, Any]:

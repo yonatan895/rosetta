@@ -60,8 +60,9 @@ from rosetta.zos_names import batch_job_number, listed_job_id, same_batch_job
 
 # Five tracks hold 3,490 records of 80 in blocks of 27,920, more than SOURCE_LINES_MAX.
 _SOURCE: Final = {"dsorg": "PS", "alcunit": "TRK", "primary": 5, "secondary": 0, "recfm": "FB", "lrecl": RECORD_CHARS, "blksize": RECORD_CHARS * 349, "unit": "3390"}
-# With these numbers z/OSMF says that the internal reader got no job: it is none, or a header of ours does not fit the system's JES.
-_NOTHING_SUBMITTED: Final = frozenset({(6, 4, 13), (6, 4, 16), (6, 4, 17), (6, 4, 31)})
+# With these numbers z/OSMF says that the internal reader got no job: it is none, a header of ours does not fit the system's JES, or the user
+# may not submit (6, 12, 2).
+_NOTHING_SUBMITTED: Final = frozenset({(6, 4, 13), (6, 4, 16), (6, 4, 17), (6, 4, 31), (6, 12, 2)})
 # Every status there is. The book writes null for one that "cannot be determined", and that is no sign that a job still runs.
 _STATUSES: Final = frozenset({"INPUT", "ACTIVE", "OUTPUT"})
 _JCL_MAX_BYTES: Final = 64 * 1024
@@ -329,10 +330,10 @@ class ZosmfJobSession(ZosmfSession):
         except SourceNotFound:
             return None
         files.sort(key=lambda file: file["id"])  # of two with one name, the later: a job that was started again has written both
-        by_step: dict[tuple[str, str], tuple[int, ...]] = {}
+        by_step: dict[tuple[str, str, str], tuple[int, ...]] = {}
         for file in files:
-            step = (_text(file, "stepname"), _text(file, "ddname"))
-            by_step[step] = (*by_step.get(step, ()), file["id"])
+            key = (_text(file, "stepname"), _text(file, "procstep"), _text(file, "ddname"))
+            by_step[key] = (*by_step.get(key, ()), file["id"])
         ended = _text(row, "retcode")
         return _ListedJob(number, status, ended if ended not in ("", "NULL") else None, {_text(file, "ddname"): file["id"] for file in files},
                           told=_told(row), by_step=by_step, path=path, records={file["id"]: file.get("record-count") for file in files})

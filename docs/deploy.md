@@ -485,7 +485,8 @@ Qdrant has two keys in the Secret `<release>-apikey`: `api-key` may change data 
 
 **New keys,** whoever made the old ones: in a maintenance window run
 `sh scripts/airgap/qdrant_keys.sh rotate --confirm <release>-apikey`, then the steps it prints: restart Qdrant,
-restart the agent, smoke. Searches fail between the two restarts; the data stays.
+restart the agent, smoke. Searches fail between the two restarts; the data stays. Then probe an old key: it must get
+401.
 
 Never apply the output of `helm template`: without the cluster it makes new keys each time. Never create this Secret
 by hand without its third key, `local.yaml`: Qdrant then starts without any password.
@@ -499,7 +500,6 @@ makes no key. Once set, leave it set: it belongs to the namespace. The Secret al
 |---|---|
 | A new namespace, or a lost Secret | `sh scripts/airgap/qdrant_keys.sh create`; where Qdrant runs already, the restarts it prints; then set the line in `airgap.env` and deploy |
 | To keep the keys of a running namespace | `sh scripts/airgap/qdrant_keys.sh adopt`, set the line, `airgap:validate`, `airgap:deploy`. Qdrant restarts once |
-
 | Another tool to write the Secret | It must keep the name, the three keys and the annotation `helm.sh/resource-policy: keep` |
 
 `airgap:smoke` asks every Qdrant pod without a key and fails with `E_QDRANT_OPEN` when one answers anything but 401,
@@ -2484,7 +2484,7 @@ While reads are on, the platform's metrics scrape of the agent is off; the bundl
 
 1. *Approvals.* Everybody in `ZOS_TOOL_GROUPS` reads with this one z/OS user. So the source owner and the security owner
    approve in writing the transport, and that everybody in these groups may read all that the user can read. Review
-   it again when the groups, the name lists or the user's permissions change.
+   it again when the groups, the people in them, the name lists or the user's permissions change.
 2. *Address.* Choose how z/OS recognizes the bridge ([source address](#zos-source-address)) and have the firewall admit it
    to the z/OS system on port 21 and the passive ports.
 3. *Secrets*, never written into `airgap.env` or git:
@@ -2702,7 +2702,7 @@ them, or a limit ends the work. What users write and read is in [the agent's con
    write and delete under it, is better: a program that leaves very many data sets there then holds up no order for a job.
 4. **Add the line `//*MAIN FAILURE=CANCEL` to `job_card`,** if it is not there. No program may run twice, and JES3 starts a job without it again after a system failure. JES2 takes the
    line for a comment: choose a job class there that is not restarted. Let `job_card` name the system too ([how](../src/rosetta/zos_jobs/templates/job-statement.example)): a job that comes to another one than `sysname` starts no program.
-   With `results: spool` it must say `MSGLEVEL=(1,1)`: the return codes are read from the job's log.
+   With `results: spool` it must say `MSGLEVEL=(1,1)`, or the deployment refuses it: the return codes are read from the job's log.
 5. **Create the Secret for `key_secret`** with the key `llm-api-key`: a key of the model gateway for this work alone, so that the gateway can count and limit it.
 6. **Add the block** as `docs/systems.example.yaml` shows, run `airgap:validate`, then `airgap:deploy`.
 7. **Look at the job of one run; nothing is sent:** `CONNECTOR=test KIND=program CHECK=jcl sh scripts/airgap/zos_jobs.sh`. Then run the self-test again: with programs on
@@ -2711,7 +2711,7 @@ them, or a limit ends the work. What users write and read is in [the agent's con
 | Field of `programs` | Default | |
 |---|---|---|
 | `enabled` | none, must be set | `false` keeps the checked block and runs nothing |
-| `languages` | none, must be set | in which programs may be written on this system: `[rexx]`. A release that knows another one does not add it |
+| `languages` | none, must be set | in which programs may be written on this system: `[rexx]`, `[hlasm]` or `[rexx, hlasm]`. `hlasm` uses the `macro_libraries` and `step_libraries` of the jobs. A release that knows another language does not add it |
 | `key_secret` | none, must be set | the Secret of step 5 |
 | `sysname` | none, must be set | the system's own name, as `D SYMBOLS` shows it in `&SYSNAME.`. If it is another one, the self-test says which |
 | `gateway_ip` | the address in `LLM_BASE_URL` | must be set if that URL has a host name: the address that a pod gets for it, or a list of at most 4. The connector may then reach these too, on the URL's port |
