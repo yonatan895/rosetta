@@ -3915,14 +3915,9 @@ tokenizer share; a later named profile can carry its own instance.
   `chat_template_kwargs`) or `none` (not sent). A thinking switch is a static
   template argument and goes into `LLM_EXTRA_BODY`, for example
   `{"chat_template_kwargs": {"enable_thinking": false}}`.
-- **Not through the local/CI gateway:** the LiteLLM gateway that
-  `run_local_gateway.sh` renders answers every chat request carrying
-  `chat_template_kwargs` with HTTP 500 from its adapter, before the model sees
-  it, while its `/tokenize` passthrough accepts the
-  same arguments. So `LLM_EXTRA_BODY` with template arguments and
-  `LLM_EFFORT_TRANSPORT=chat_template` end as `502 upstream_error` on that
-  gateway; the defaults send no template arguments and are unaffected. Check
-  a site gateway with `probe_gateway.py --probe-args` before setting either.
+- **Check the gateway first** with `probe_gateway.py --probe-args`: a gateway may
+  refuse such a field. The local/CI gateway passes template arguments on as sent, to
+  chat and to `/tokenize`.
 - **Refused at startup, never per request** (`Settings` validation; messages
   name the field, not the supplied text): a value that is not one JSON object
   with unique, nonempty keys and finite numbers, or is longer than 4096
