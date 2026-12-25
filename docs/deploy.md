@@ -6467,7 +6467,7 @@ What users can write and what they read is in [the agent's contract](agent.md#zo
    `CONNECTOR=test CHECK=jcl sh scripts/airgap/zos_jobs.sh` (and with `KIND=disassemble`). `CONNECTOR` is the entry's name in the file. Show it to the z/OS team.
 7. **Run the self-test:** `CONNECTOR=test CHECK=self-test sh scripts/airgap/zos_jobs.sh`. It creates, reads and deletes one data set, sends one job that copies a
    line, reads its output and deletes it. Each stage is one line, and the first that failed says what to look at. Exit code 0 means that all passed. It takes up to 2 minutes.
-8. **Order one assembly in the chat** as a member of the group, then ask as a colleague for "result of" its id, and as somebody outside the group, who must be told that jobs are not open.
+8. **Order one assembly in the chat** as a member of the group, then ask as a colleague for "result of" its id. Somebody outside the group who orders one must be told that jobs are not open.
 
 | Field of `jobs` | Default | |
 |---|---|---|
