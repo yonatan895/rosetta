@@ -5143,6 +5143,9 @@ def test_parse_answer_is_linear_in_a_hyphen_led_line():
     for line in (
         "- Spindle-wide x, y, p. 1 (" + "z, p. 1 " * 8000,
         "- Spindle-wide x, y, p. 1 (" + "z, p. 1 " * 8000 + "(GC99-1111-02, p. 41).",
+        # A list on one line, no page in it.
+        "SYS1.SPINDLIB holds " + "A1, " * 12_000 + "A2",
+        "GC99-1111-02 holds " + "A1, " * 12_000 + "A2",
     ):
         started = time.process_time()  # CPU time: linear-time is the property, not the runner's load
         parse_answer(f"Release the lock.\n{line}\n\nCitations:\n- {_SPINDLE_CITE}\n", evidence)
