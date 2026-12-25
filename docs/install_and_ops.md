@@ -706,7 +706,7 @@ and one verdict, and exits 0 only on `PASS`. It knows Qwen3-Reranker 0.6B, 4B an
 | `FAIL unknown-model`, `FAIL not-configured` | Add `--rerank-card`; set the two keys |
 
 **What it cannot see.** A pass says that the model gets its input in the right form, not that it ranks your questions well.
-The probe's question is short, so a window that is a little too small still passes: ask the platform team for the window. A
+The probe's question is short, so a window that is a little too small can still pass: ask the platform team for the window. A
 strongly quantized model can fail although its prompt is right; `off_by` in the row says by how much (a wrong prompt moves a
 score by about 10).
 
