@@ -662,791 +662,293 @@ installed with `scripts/tools/install-oras.sh --archive`.
 
 ## 5. Sizing and security
 
-Model servers (reasoning, dense embed, reranker) live in a
-platform-team-owned pool with its own resources — this repo neither
-deploys nor sizes them, so model VRAM/RAM/CPU is out of scope here.
-Everything below sizes this repo's workloads only (Qdrant, agent,
-ingest, OpenObserve, otelcol). Where this guide says prod has ≥10× local, that means
-CPU/RAM/disk for those workloads, not model GPU/VRAM.
+Use this section to fit the release into your quota and disks, to set up an ingest run and to remove old
+index data. The platform team sizes the model servers; they are not counted here.
 
-Prod values assume a real OpenShift cluster; the single-node Kind path
-shrinks them via overrides that must never reach prod (a 3×16Gi Qdrant
-cannot schedule on one node — proven).
+### Site sizing keys
 
-- Prod Qdrant: 3 replicas, 500Gi data + 500Gi snapshots on RWO block,
-  4 CPU/16Gi requests, 8 CPU/32Gi limits, project-assigned UID/GID and
-  volume group from `restricted-v2`. Project-range
-  admission and volume writes must pass site OpenShift acceptance; fix demonstrated
-  incompatibilities in this production configuration, never by granting
-  `anyuid` or hiding security changes in a local sizing override.
-  `readOnlyApiKey`, PDB maxUnavailable 1,
-  hostname spread. Inter-node gossip is plaintext on the CNI
-  (`enable_tls: false`) — mounting no cert avoids startup crashloops.
-  No public Route, ever.
-- Qdrant RAM estimate. The per-component formulas are kept here because the vendored
-  `qdrant-sizing` skill dropped them at pin `e80a4d52`. Let `n` be points × replication
-  factor on a node.
-  - Resident in RAM:
-    - the quantized dense copy, `n × DENSE_DIM × 1 B` for INT8 and `n × DENSE_DIM × 0.5 B`
-      for TurboQuant 4-bit ([dense quantization](#dense-quantization));
-    - HNSW links, about `n × m × 2 × 4 B × 1.2` (`m` = 16);
-    - the ID tracker, about `n × 52 B`;
-    - payload indexes, roughly twice the bytes of the indexed fields.
-  - On disk, read through the page cache:
-    - the float32 originals, `n × DENSE_DIM × 4 B`, which rescoring reads;
-    - sparse vectors plus their inverted index, about 1.5× the stored non-zeros, for each of the
-      two word vectors a passage stores ([ingest](ingest.md#heading-entries));
-    - payload, about 1.5× its raw size.
-  - Add about 50% for point metadata and the optimizer's temporary segments, and leave page cache
-    for the rescore reads. These are estimates; the real figures come from
-    `GET /collections/{name}/memory`.
-  - <a id="publish-memory"></a>During a publish a peer holds the serving generation and
-    the new one. While a collection's optimizers run, the peer's heap also grows with every
-    point written into one shard and is given back only after the writes stop; that
-    growth, not the two generations, is what a memory limit met first in a lab (a publish
-    over 102,000 points in one shard was killed at 2.81 GiB under a 3000 MiB limit). With
-    [`INGEST_DEFER_OPTIMIZERS`](#deferred-optimizers) on (the default) the same publish
-    peaked at 1.67 and 1.75 GiB in two runs, and the peak of the index build that follows
-    the writes stayed within about 0.4 GiB of the built generation's own resident size
-    (1.37 GiB against 0.99 GiB at 200,000 points in one shard, and as close with six
-    shards built side by side on one peer). Size a peer's memory limit for
-    both generations by the formulas above. That margin is a lab figure and was not measured
-    at a production size, so it is not a sizing rule; the lab figures and what was not
-    measured are in [ingest](ingest.md#deferred-optimizers-measured).
-    They were taken with one word index. The second one ([ingest](ingest.md#heading-entries)) is held in
-    memory too while segments are written, with deferred optimizers for the whole new generation until its
-    index build. By estimate, not measured: 12 bytes for each different word of a passage, up to twice
-    that as the lists grow, so 1.2 to 2.4 GB for a million passages of 100 words on each replica.
+Set these keys in `airgap.env`; an unset key keeps the shipped value. CPU is in cores (`2`, `0.5`) or
+millicores (`500m`). Memory and disk sizes need a unit: `Ki`, `Mi`, `Gi` or `Ti`. A limit below its request
+is refused.
+
+| Pod | Pods | Requests: CPU, memory | Limits: CPU, memory | Keys |
+|---|---|---|---|---|
+| Qdrant | 3 | 4, 16Gi | 8, 32Gi | `QDRANT_CPU_REQUEST`, `QDRANT_MEMORY_REQUEST`, `QDRANT_CPU_LIMIT`, `QDRANT_MEMORY_LIMIT` |
+| Agent | 3 | 250m, 512Mi | 2, 2Gi | `AGENT_CPU_REQUEST`, `AGENT_MEMORY_REQUEST`, `AGENT_CPU_LIMIT`, `AGENT_MEMORY_LIMIT` |
+| Ingest Job, and the `generations` Job | 1 while it runs | 4, 8Gi | 16, 32Gi | `INGEST_CPU_REQUEST`, `INGEST_MEMORY_REQUEST`, `INGEST_CPU_LIMIT`, `INGEST_MEMORY_LIMIT` |
+| Open WebUI, all three containers | 1 | 270m, 576Mi | 1700m, 2304Mi | none |
+| OpenObserve | 1 | 100m, 256Mi | 1, 2Gi | `openobserve.memory_limit` in [limits.yaml](#limits-file) |
+| Collector `otelcol`, with `METRICS_ENABLED=true` | 1 | 50m, 128Mi | 500m, 256Mi | none |
+| Feedback service, when on | 1 | 50m, 64Mi | 250m, 256Mi | none |
+| Splunk gateway, when on | 1 | 50m, 128Mi | 500m, 512Mi | `SPLUNK_GATEWAY_CPU_REQUEST`, `SPLUNK_GATEWAY_MEMORY_REQUEST`, `SPLUNK_GATEWAY_CPU_LIMIT`, `SPLUNK_GATEWAY_MEMORY_LIMIT` |
+| GitLab gateway, when on | 1 | 50m, 128Mi | 500m, 512Mi | `GITLAB_GATEWAY_CPU_REQUEST`, `GITLAB_GATEWAY_MEMORY_REQUEST`, `GITLAB_GATEWAY_CPU_LIMIT`, `GITLAB_GATEWAY_MEMORY_LIMIT` |
+| z/OS bridge, when on | 1 for each connector | 50m, 128Mi | 500m, 512Mi | `ZOS_BRIDGE_CPU_REQUEST`, `ZOS_BRIDGE_MEMORY_REQUEST`, `ZOS_BRIDGE_CPU_LIMIT`, `ZOS_BRIDGE_MEMORY_LIMIT` |
+
+**Quota.** The quota must hold every pod above plus one more agent pod, because a deploy starts a new agent pod
+before it stops an old one: at the shipped sizes the agent needs 8Gi of memory limits and 2Gi of requests. The
+ingest pod comes on top while it runs. An agent pod holds about 45 MiB for each open chat with images, and
+512Mi was too little for 16 of them.
+
+| Volume | Key | Shipped size |
+|---|---|---|
+| Qdrant data, one for each Qdrant pod | `QDRANT_DATA_SIZE` | 500Gi |
+| Qdrant snapshots, one for each Qdrant pod | `QDRANT_SNAPSHOT_SIZE` | 500Gi |
+| Working files of the ingest, `ingest-work` | `INGEST_WORK_SIZE` | 100Gi |
+| Feedback service | `FEEDBACK_STORAGE_SIZE` | 10Gi |
+| Open WebUI | `OPENWEBUI_STORAGE_SIZE` | 10Gi |
+| OpenObserve | `openobserve.storage_size` in [limits.yaml](#limits-file) | 10Gi |
+
+All volumes are block storage for one node (RWO) from `STORAGE_CLASS`; Qdrant's snapshots can have their own class
+(`SNAPSHOT_STORAGE_CLASS`). NFS is refused, because a database on NFS can be damaged. A Qdrant size cannot change
+after the first deploy, and `airgap:deploy` refuses another value: keep the old value in the file and grow each volume
+with `oc patch pvc`. `INGEST_WORK_SIZE` counts only when `ingest-work` is created.
+
+### Qdrant memory and disk
+
+Use these estimates to choose the Qdrant memory limit and the data size. `n` is the number of points one Qdrant
+pod holds: all points × replication factor ÷ number of pods.
+
+| Part | Bytes | Held in |
+|---|---|---|
+| Compressed vectors | n × `DENSE_DIM` × 1, or × 0.5 with [4 bits](#dense-quantization) | memory |
+| Search graph | n × 154 | memory |
+| Point ids | n × 52 | memory |
+| Indexes of the filter fields | 2 × the size of those fields | memory |
+| Full vectors | n × `DENSE_DIM` × 4 | disk, read for the final ranking |
+| Two word vectors and their index | 1.5 × the stored values | disk |
+| Stored text and fields | 1.5 × their size | disk |
+
+Add half again for Qdrant's own records and temporary files, and leave free memory for the disk cache. Read the
+real figures from `GET /collections/{name}/memory`.
+
+<a id="publish-memory"></a>
+**During an ingest** a Qdrant pod holds the serving index and the new one: size its memory limit for both. With
+[`INGEST_DEFER_OPTIMIZERS`](#deferred-optimizers) on, the word indexes of the new one also stay in memory until
+the index build at the end. The second word index alone is estimated at 1.2 to 2.4 GB for a million passages of
+100 words, on each pod.
+
+### Settings of an ingest run
+
+These keys change how fast an ingest runs and what it costs. They count from the next `airgap:ingest`; a deploy
+is not needed. To go back, remove the line. Try a value in a test namespace first, and compare the time and the log
+of two runs. [ingest](ingest.md) explains each step.
+
+| Key | Default, range | Change it when |
+|---|---|---|
+| `INGEST_WORKERS` | 4, from 1 | The CPU limit leaves room, or the embedding endpoint is overloaded: fewer |
+| `EMBED_REQUEST_STREAMS` | 1, 1 to 16 | The endpoint has room: more. It sees `INGEST_WORKERS` × this many requests at once. Many `embed_wait` lines in the log mean too many |
+| `EMBED_REQUEST_MAX_INPUTS` | 16, 1 to 256 | The gateway cuts embedding requests (HTTP 504): lower it |
+| `EMBED_REQUEST_MAX_CHARS` | 48000, 1000 to 1000000 | The same |
+| `EMBED_TIMEOUT_S` | 60, 10 to 600 | A slow endpoint needs more seconds for one request |
+| `QDRANT_INGEST_TIMEOUT_S` | 120, 30 to 600 | A slow Qdrant needs more seconds for one request; also for the `generations` Job |
+
+The next keys speed up the publish: the part after the documents are read, which copies the serving index, adds what
+changed and switches. A *seal* is a check value over every stored point; the run computes it to prove that a copy is
+complete.
+
+| Key | Default, values | What it does and what it costs |
+|---|---|---|
+| <a id="page-workers"></a>`INGEST_SEAL_READERS`, `INGEST_COPY_STREAMS` | 1, 1 to 16 | That many processes read for the seals, or copy the serving index. Each needs memory and CPU in the ingest pod and is one more reader or writer for Qdrant |
+| <a id="seal-schema"></a>`INGEST_SEAL_SCHEMA` | 1, 1 or 2 | 2 needs less CPU for a seal, from the second publish on. Before you go back to a release without this key, set 1 and [publish once](ingest.md#seal-schema-going-back), or its agent answers 503 |
+| <a id="copy-passthrough"></a>`INGEST_COPY_PASSTHROUGH` | `false` | `true` copies points as Qdrant sends them: less CPU in the ingest pod. A line `copy_passthrough` in the log says when it could not |
+| <a id="direct-writes"></a>`INGEST_DIRECT_WRITES` | `false` | `true` skips a search through every vector before each write: less CPU, not measured yet. A line `direct_writes` says when it could not |
+| <a id="uncompressed-reads"></a>`INGEST_UNCOMPRESSED_READS` | `false` | `true` saves CPU on both sides, not measured yet, but moves about 2.3 times the bytes. Leave it off on a slow network |
+| <a id="carry-batch"></a>`INGEST_CARRY_BATCH` | 1, 1 to 256 | Unchanged documents that are recorded with one request. A higher value helps when few of many documents changed |
+| <a id="swap-index-wait"></a>`INGEST_SWAP_INDEX_WAIT_S` | 0, 0 to 172800 | Seconds to wait before the switch until the new index is ready; then it switches either way. The line `swap_index_wait` says `ready` true or false. Keep it below `ingest.job_deadline_s` |
+
+<a id="deferred-optimizers"></a>
+**`INGEST_DEFER_OPTIMIZERS`** (default `true`): Qdrant builds the new index once, after the last write, and so needs
+much less memory during an ingest. The run waits for that build, at most two hours (`ingest.index_build_wait_s` in
+[limits.yaml](#limits-file)). After `the new generation's indexes were not built in time` nothing that serves has
+changed: run the ingest again. Finish such a build before you go back to an earlier release. `false` lets Qdrant build
+while the run writes.
+
+<a id="interrupted-copy"></a>
+**`INGEST_FINISH_INTERRUPTED_COPY`** (default `true`): after an ingest that died while it copied the serving
+index, run the ingest again; it finishes the copy and embeds only what changed. With `false`, or when the log says
+`interrupted_copy` with `result: kept`, that run embeds every document. If it stops with `live target no longer
+matches the recorded build predecessor`, somebody moved the alias by hand:
+[remove the unfinished build](install_and_ops.md#remove-an-unpublished-build), then run again.
+
+<a id="server-side-copy"></a>
+**`INGEST_COPY_SERVER_SIDE`** (default `false`): with `true` the Qdrant pods copy the serving index among
+themselves, and the run proves the copy on every pod before it uses it. It needs two or more plain HTTP addresses in
+`QDRANT_PEER_URLS`, a full copy of the data on every pod, and pods that can reach their own address. Otherwise the
+run copies as usual, and a `server_copy` line gives the reason. After three failed attempts it stops, as does every
+later ingest until the copy succeeds: remove the cause and run it again.
+
+To give such a copy up instead, wait until the log of every Qdrant pod shows its last `snapshots/recover` request
+answered. Remove `INGEST_COPY_SERVER_SIDE` if the pods cannot reach their own address. Then
+[remove the unfinished build](install_and_ops.md#remove-an-unpublished-build) and run the ingest again. Never go back
+to a release without this key before that.
 
 <a id="dense-quantization"></a>
-- Dense quantization (site tunable `DENSE_QUANTIZATION`, ingest Job, class measured).
-  `scalar_int8` is the default and creates exactly today's INT8 scalar quantization
-  (`quantile=0.99`, `always_ram`). `turboquant_bits4` creates Qdrant's TurboQuant
-  quantization at 4 bits (`always_ram`) and halves the quantized copy. Cosine distance,
-  the embedding model, chunk identity, the stored float32 originals and the search
-  parameters (`hnsw_ef` 128, rescore, oversampling 2.0) are the same for both. The key is
-  not part of the representation manifest: changing it costs no model time.
-  - Measured locally on a retired 234,723-point, 4096-dimension corpus with 1,000 synthetic
-    queries made from corpus vectors (not real questions), against exact float32 search,
-    re-quantizing one collection in place on the pinned server: blend recall@8 0.9925
-    (INT8) and 0.9930 (4-bit) at the serving search parameters, 0.965 and 0.971 without
-    rescore; quantized copy 962 MB and 483 MB. Fresh builds on a newer server differed by
-    less than INT8's own spread between builds. Not measured: real questions, fused or
-    reranked results, rescore reads from a cold disk.
-  - Before any serving namespace sets the key, a generation built with it in a test
-    namespace is compared with a `scalar_int8` one on real questions (never the holdout).
-  - What a change costs. Every change of the key, setting it back included, builds one more
-    full-size data generation, a copy of live; a change made while a candidate is held costs
-    two (the held candidate switches in its own form, then the next run builds the key's).
-    Each stays in Qdrant until it is disposed of (`generations.sh dispose`), so check the
-    data claim has room for one more full copy before changing the key. With the key unset
-    a publish run reads the collection configuration up to three more times than before the
-    key existed (once on a recheck, twice on a fresh publish, three times on a publish that
-    clones): reads only, plus one or two `dense_quantization` log lines.
-  - What a run does. The key is read only when a data generation is created: a first
-    build, and the clone that starts every distinct staging generation. A live generation
-    is never re-quantized in place. Every publish run logs
-    `action: dense_quantization` with the live generation's form as the server reports
-    it (`scalar_int8`, `turboquant_bits4` or `unknown`) and the selected one, and again
-    after a cutover with the form of the generation it published. When the corpus is
-    unchanged but the live form is known and differs from the key, the run builds a
-    distinct generation in the selected form: a clone of live that carries every
-    unchanged document, then the ordinary verification and cutover. That costs no model
-    calls only when carry applies (a sealed live whose clone matches its seal, the same
-    contract, no `--reingest` attempt; see
-    [ingest](ingest.md#9-orchestration-run_ingestpy-inventorypy)); when it does not, the
-    build the key starts re-embeds every document, so check the `carry` line of a
-    test-namespace run first. An `unknown` live form never starts a build. A build
-    already recorded when the key changes finishes in the form it was created with; the
-    next run then builds the selected form. Going back is the same: set the key back and
-    run once more. A hand re-point of the alias to a retained generation of the other
-    form does not change the key: set `DENSE_QUANTIZATION` to that generation's form
-    before the next ingest run of the same release, or that run builds and publishes the
-    key's form again (`generations.sh list` shows each generation's form). With
-    `INGEST_REINGEST` still set after its re-embed published, a key change builds by clone
-    and carry and embeds nothing; a held candidate of the other form switches in its own
-    form and the next run builds the key's ([what a publish run builds](ingest.md#what-a-publish-run-builds)). Control collections (`__completions`) stay INT8 whatever the key.
-    `generations.sh list` prints each generation's form (`DENSE_QUANTIZATION` line,
-    `dense_quantization` in JSON).
-  - Server support: TurboQuant quantization arrived in Qdrant 1.18.0; the pinned
-    1.19.2 server's API schema lists it with `bits4` as a collection's quantization, and
-    the pinned client has the matching models. An older server would refuse the create
-    request, which is the first write of a staging build, before any point is copied or
-    embedded. TurboQuant at 8 bits and the `turbo8`/`turbo16` datatypes need Qdrant 1.20
-    on both server and client (absent from the pinned 1.19.2 schema and client 1.19.0
-    models), so an 8-bit value arrives with a later Qdrant pin.
-- <a id="dense-reuse"></a>Dense reuse (site tunable `INGEST_DENSE_REUSE`, ingest Job,
-  class operational). `fresh` (the default) is today's behaviour: a `--reingest` build
-  across an extraction-rules change embeds every chunk and reads nothing more. `report`
-  embeds and stores every chunk exactly as `fresh` does and, in a `--reingest` attempt,
-  also measures what taking live's stored dense vectors would save: it checks that live is
-  eligible, samples live to check that the embedding endpoint still reproduces its stored
-  vectors, looks each written chunk up in live by point id and input digest, and logs the
-  hit rate and figures (`action: dense_reuse`, `dense_reuse_doc` and `dense_reuse_done`;
-  [ingest](ingest.md#dense-reuse) holds the rules and fields). It costs one scan of live and
-  up to 200 inputs embedded per attempt, and one read of live per document;
-  a failed read is logged and changes nothing else. `reuse` takes live's stored dense vector
-  for each chunk whose point id and input digest match, embeds only the rest and recomputes
-  every sparse vector, under three conditions checked at each attempt's start (live's
-  declared embedder and settings equal this build's, and the endpoint reproduces a sample of
-  200 stored inputs); when one fails the whole run embeds, with one logged reason. The
-  publication receipt of a generation built with it carries a `dense_reuse` object with the
-  counts ([ADR-0023](adr/0023-dense-reuse-across-rules-change.md), proposed). Use it in a
-  test namespace or the lab first. The key is not part of the manifest, the rules version or
-  the generation's name, so setting or unsetting it never starts a build. Set back to `fresh`,
-  it reaches a build not yet sealed, whose next attempt embeds every document; a build already
-  sealed and held keeps the vectors it was built with and switches as built when the hold key
-  is removed, whatever the key says. To drop such a build,
-  [remove it](install_and_ops.md#remove-an-unpublished-build), then run the `--reingest` build
-  again with `fresh`, which embeds every document.
-- <a id="page-workers"></a>Page workers (site tunables `INGEST_SEAL_READERS` and
-  `INGEST_COPY_STREAMS`, ingest Job, class operational, integers 1–16, default 1). At 1
-  a publish run reads each content seal and copies the staging data in the ingest process,
-  as before. Above 1 that many worker processes read the seal's pages and copy the staging
-  data's pages; the seal, its checks, the receipts and the copy's exact id-set check are
-  unchanged ([ingest](ingest.md#page-workers)). A `--reingest` across an extraction-rules
-  change copies no point of the serving generation ([ingest](ingest.md#rebuild-copy)), so
-  on that run `INGEST_COPY_STREAMS` starts no copy worker. The Qdrant server sees up to that many
-  reads or writes at once, and each worker holds up to a page of points: size the ingest
-  pod's CPU and memory for it and try a value in a test namespace first. Setting or
-  unsetting them never starts a build.
-- <a id="seal-schema"></a>Seal schema (site tunable `INGEST_SEAL_SCHEMA`, ingest Job, class
-  operational, 1 or 2, default 1). The schema a publish run writes a NEW content seal in.
-  At 1 a seal hashes every stored vector as JSON text, as before. At 2 it hashes the same
-  content with each vector as its 32-bit values, which costs the ingest process less CPU
-  in the seal passes; nothing is rounded, and a vector whose values are not exactly what
-  Qdrant serves for stored 32-bit values is hashed as text and counted in the stage line's
-  `text_vectors`. Every check of a stored seal computes in that seal's own schema, so
-  generations sealed at either value keep verifying, carrying and being carried from at
-  either value; setting or unsetting the key never starts a build. The first publish after
-  a change still reads the serving generation in its own schema, so the saving on both
-  seal passes starts with the second publish. Going back: a release from before this key
-  refuses a generation sealed at 2 (the agent answers 503
-  `the retrieval generation is not available`, every ingest run stops with
-  `invalid or unsupported build control record`). Before going back to one, set the key
-  to 1 and publish once with a run that builds a generation (a changed document or
-  `--reingest`) ([ingest](ingest.md#seal-schema-going-back)).
-- <a id="copy-passthrough"></a>Copy passthrough (site tunable `INGEST_COPY_PASSTHROUGH`,
-  ingest Job, class operational, `true`/`false`, default `false`). On, the copy of the serving
-  generation at the start of a publish run (its data, its control records and the finishing step
-  of an interrupted copy) moves each page of points as the bytes Qdrant sent, through the same
-  client and credentials, instead of building a client object per point; what it was not proven
-  on is copied the decoded way, with one `action: copy_passthrough` line naming the reason.
-  The copy, its id-set check and the carry seal are unchanged ([ingest](ingest.md#copy-passthrough)).
-  A `--reingest` across an extraction-rules change copies no point of the serving generation
-  ([ingest](ingest.md#rebuild-copy)): on that run the key applies to the control records only.
-  Try it in a test namespace first; to go back, remove the line and re-run `airgap:deploy`;
-  setting or unsetting it never starts a build.
-- <a id="direct-writes"></a>Direct writes (site tunable `INGEST_DIRECT_WRITES`, ingest Job, class
-  operational, `true`/`false`, default `false`). On, every point write of an ingest run (new
-  documents, the decoded staging copy, completion markers, receipt, manifest, catalog) sends the
-  request the Qdrant client's upsert sends, through the same client and credentials, without the
-  client's walk over every vector value looking for documents to embed locally; a client it
-  cannot do this through writes as before, with one `action: direct_writes` line. Stored
-  points are the same ([ingest](ingest.md#direct-writes)). Its intended effect is less client CPU
-  in the Job, which has not been measured on a run yet: time a publish with the key off and with
-  it on, in a test namespace first, before keeping it on; to go back, remove the line and re-run `airgap:deploy`; setting or unsetting it never starts a
-  build.
-- <a id="uncompressed-reads"></a>Uncompressed reads (site tunable `INGEST_UNCOMPRESSED_READS`,
-  ingest Job, class operational, `true`/`false`, default `false`). On, the ingest Job's
-  Qdrant clients (its own and its copy and seal workers') ask Qdrant for uncompressed answers,
-  as the agent's client always does, so neither the Job nor Qdrant compresses them; the intended
-  effect, less CPU on both sides, has not been measured on a run yet.
-  **Network cost:** reads with vectors move about 2.3 times the bytes (about 55 kB per point
-  against 24 kB for 4096-dimension vectors, lab measurement), mostly in the staging copy and the
-  seal passes. Time a publish with the key off and with it on before keeping it on: on a slow or
-  metered path between the ingest Job and Qdrant the extra bytes can make a publish slower, so
-  leave it off there ([ingest](ingest.md#uncompressed-reads)). Content read is the same; setting or unsetting it
-  never starts a build.
-- <a id="server-side-copy"></a>Server-side copy (site tunable `INGEST_COPY_SERVER_SIDE`,
-  ingest Job, class operational, `true`/`false`, default `false`). On, the copy of the serving
-  generation's data at the start of a publish run is made by the Qdrant peers: each peer
-  recovers each shard of the new generation from its own stream of the serving shard, so no
-  point passes through the ingest Job. The writer key travels in the body of each of those
-  requests, to the same peer that already receives it as a header; it is never logged. The run
-  proves the copy on every peer (every replica Active, every local shard count and the id set
-  equal to the serving generation's) before it uses it; the control records, the carry seal
-  and the gates are unchanged. It runs only on the layout it was proven on (two or more
-  endpoints in `QDRANT_PEER_URLS`, plain HTTP, every peer holding every shard, the new
-  generation configured as the serving one); otherwise the copy goes through the points API
-  as before, with one `action: server_copy` line naming the reason and
-  `server_copy_fallbacks: 1` in the copy stage line. Each peer must be able to fetch its own
-  URL as `QDRANT_PEER_URLS` writes it: try the key in a test namespace first.
-  **A run that was stopped** during the copy needs nothing by hand: the publish state file
-  carries a mark, and the next run, with the key on or removed, repeats the copy and proves
-  it before anything else. **A copy that cannot be completed** (a peer down, a peer that
-  cannot fetch its own URL) is tried three times; then the run stops with
-  `the server-side staging copy could not be completed; nothing was deleted: run the ingest again`
-  and deletes nothing. Until the copy is completed or given up, every later publish of that
-  alias ends the same way, with the key on or removed: the mark is still on record, the
-  unfinished generation exists with empty shards, and the serving generation is untouched.
-  Once the cause is gone, run the ingest again. To give the build up instead, first wait
-  until every peer's log shows its last `snapshots/recover` request answered (a call outlives
-  the run that sent it), then delete the unfinished generation, its `__completions` control
-  collection when it exists, and the publish state file on `ingest-work` together, and run
-  again. That run follows the key: with it still on, it takes the server-side copy again. So
-  for a cause that does not go away (the one the run cannot read in advance: peers that
-  cannot fetch their own URL as `QDRANT_PEER_URLS` writes it) remove
-  `INGEST_COPY_SERVER_SIDE` and re-run `airgap:deploy` FIRST, then follow the procedure;
-  only then does that run's copy go through the points API. Do not go back to a release from before
-  this key while a stopped copy is on record: that release does not know the mark
-  ([ingest](ingest.md#server-side-copy)). A `--reingest` across an extraction-rules change
-  copies no point of the serving generation ([ingest](ingest.md#rebuild-copy)): with the key
-  on, that run sends no recover call and leaves no mark. To go back on the key, remove the line and re-run
-  `airgap:deploy`; setting or unsetting it never starts a build.
-- <a id="carry-batch"></a>Carry batch (site tunable `INGEST_CARRY_BATCH`, ingest Job,
-  class operational, integers 1–256, default 1). An incremental publish gives every
-  document it carries from live its own marker in the new generation's control
-  collection; at 1 that costs four Qdrant calls per carried document, two of them waited
-  writes, so the step grows with the corpus, not with what changed. Above 1 the run
-  writes the markers of up to that many carried documents in one waited upsert, then
-  reads and sweeps that chunk in one read and one waited delete: about three calls per
-  chunk. A chunk is also cut when its estimated request size reaches
-  `ingest_copy_request_bytes` (24 MiB by default; about 240 markers at 4096 dimensions).
-  The markers, the published generation and its seal are the same at every value. Cost:
-  larger request bodies (each marker carries a dense-size dummy vector) and, after a crash
-  inside a chunk, up to one inert ancestor marker per document of that chunk until the
-  next carry removes it ([ingest](ingest.md#carry-batch)). To go back, remove the line and
-  re-run `airgap:deploy`; setting or unsetting it never starts a build.
-- <a id="swap-index-wait"></a>Index wait before the switch (site tunable
-  `INGEST_SWAP_INDEX_WAIT_S`, ingest Job, class operational, seconds 0–172800, default 0, below `ingest.job_deadline_s`).
-  The publish path otherwise does not wait for Qdrant to finish building the new
-  generation's indexes. Above 0 a run waits, just before the alias switch, until the new
-  data collection reports green on every peer it reads, at most that long, then switches
-  either way and logs `action: swap_index_wait` with `ready` true or false
-  ([ingest](ingest.md#swap-index-wait)).
-- <a id="deferred-optimizers"></a>Optimizers off while a run writes a new generation (site
-  tunable `INGEST_DEFER_OPTIMIZERS`, ingest Job, class operational, `true`/`false`,
-  default `true`; a rollout key, reviewed from 2027-02-01). A publish run turns the Qdrant
-  optimizers of the new generation's data collection off before it writes its first point
-  into it (the copy of the serving generation, a full build, new documents), turns them
-  back on when its writes are over and waits in its `index_build` stage, at most two hours,
-  until every peer it reads reports the collection green; only then does it certify, seal,
-  hold or switch. The serving generation and the control collections are never changed.
-  What it is for, measured in a lab: [the peer's memory during a publish](#publish-memory).
-  A run stopped in between needs nothing by hand: run the ingest again with the publish
-  state file in place, and the rerun restores the optimizers whatever the key says by then.
-  A run that reports `the new generation's indexes were not built in time` changed nothing
-  that serves: run it again, it waits again and embeds nothing again. Do not go back to an
-  earlier release over a stopped build of this one: that release refuses its publish state
-  file (`unrecognized publish state`); finish the build first. To take the key back, set
-  `INGEST_DEFER_OPTIMIZERS=false` and re-run `airgap:deploy`: every Qdrant request of a
-  publish is then the same as before this key existed. Setting or unsetting it never starts a
-  build ([ingest](ingest.md#deferred-optimizers)).
-- <a id="interrupted-copy"></a>A rerun after an interrupted copy (site tunable
-  `INGEST_FINISH_INTERRUPTED_COPY`, ingest Job, class operational, `true`/`false`, default
-  `true`). A publish run that died while it copied the serving generation into the new one
-  (the Job, or a copy stream) needs nothing by hand: run the ingest again, with the publish
-  state file left in place. The rerun finishes the copy, logs `action: interrupted_copy` with
-  `result: finished`, carries every unchanged document and embeds only new or changed ones.
-  When it cannot show the leftover is that unfinished copy (a forced build, a build write in
-  it, a point the serving generation does not hold) it logs `result: kept` with a `reason`
-  and re-embeds every document, as before. An error while it proves or finishes the copy
-  (Qdrant, a timeout, a lost copy stream) stops the run with `result: failed` and the fixed
-  message `the interrupted staging copy could not be finished; nothing was deleted: run the ingest again`; nothing is deleted, and running the ingest again finishes the copy. Hands are still needed after a hand
-  re-point of the serving alias between the crash and the rerun (the run refuses with
-  `live target no longer matches the recorded build predecessor`): delete the unfinished
-  generation, its `__completions` control collection and the publish state file on
-  `ingest-work` together, then run again ([ingest](ingest.md#interrupted-copy)). `false`
-  restores the earlier behaviour; setting or unsetting it never starts a build.
-- The agent runs 3 replicas (production patch changes only replica
-  count, env, and pull secrets — FastAPI needs no GPU). The ingest Job is
-  one-shot with a 24h deadline: caller corpus PVC read-only plus an
-  auto-created `ingest-work` RWO scratch PVC (sized by `INGEST_WORK_SIZE`,
-  default 100Gi, never deleted). Parse workers also put their private
-  per-document PDF copies under `/work/parse-tmp` (`INGEST_PARSE_TMP_DIR`; what a killed
-  ingest leaves there, the next one removes):
-  size `INGEST_WORK_SIZE` for the existing scratch plus about
-  `ingest.workers` x the largest PDF at peak (`ingest_max_pdf_bytes` defaults
-  to 0, unbounded). A full volume fails only the affected document with
-  `ParseScratchError`. <a id="ingest-job-replacement"></a>Jobs are immutable, so a
-  finished earlier `job/ingest` (`Complete` or `Failed`) is deleted first, by a delete
-  conditional on the uid of the Job that was judged finished. A Job that has not
-  finished, or cannot be read, refuses the run before any change, naming its start, its
-  last log line and the one way to replace it:
-  `sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`. The other launchers
-  never delete a running Job: `generations.sh` refuses (below), `site_eval.sh` and
-  `rank_sweep.sh` create Jobs under new names. Completion waits up to
-  `INGEST_TIMEOUT` while a background tailer streams pod logs; unset, it is the Job's own
-  deadline (`INGEST_JOB_DEADLINE_S` in `common.sh`, the one value the launchers read), and
-  a lower value is obeyed with one line that says the Job may run on. When the wait ends first, the launcher
-  prints logs and events, says that it stopped waiting and that the Job may still run
-  until its own deadline, and exits 124 (a failed Job: 1); `pipeline.sh` ends with the
-  same code. The task runner reports every failure as 201; `run-task.sh --exit-code` passes
-  the script's own code on. A Job that has failed for good (its retry spent or its
-  deadline passed: the `Failed` condition) ends the wait at once with exit 1,
-  so `airgap:ingest && airgap:deploy` skips the deploy.
-  <a id="ingest-quota-refusal"></a>While it waits, `airgap:ingest` also
-  reads the new Job's `FailedCreate` events, selected by the Job's
-  UID because the Job name is reused and older events outlive a deleted Job.
-  When the namespace ResourceQuota refused the pod (`exceeded quota`, or
-  `failed quota` for a resource the Job does not set) and the Job has never
-  had a pod (none listed for its UID and none counted in its status), it stops the wait and exits 1 with a fixed
-  message naming the refused resources (CPU or memory, requests or limits)
-  and the `INGEST_*` keys to lower, or a quota resource those keys do not
-  set. The event text, with its quota name and figures, is never echoed;
-  `oc get events --field-selector involvedObject.kind=Job,involvedObject.name=ingest`
-  shows it to the operator (the events outlive the Job). It then deletes the
-  refused Job (foreground cascade, by a delete conditional on that UID, so
-  another Job of the same name is never removed), because a Job
-  left behind could start by itself when quota frees and ingest and publish
-  with nobody watching; a pod created after the check goes with it, and the
-  run still exits 1. Each delete request is bounded (`--request-timeout`)
-  and Ctrl-C or TERM still ends the run; if the delete fails or is
-  interrupted, a fixed line names the `delete job ingest` command to run. When the UID or the events cannot be
-  read, the check stays off and the wait alone decides, as before. A quota
-  refusal of a retry pod, after a first pod failed, is not caught: that run
-  waits for the Job's own failure or `INGEST_TIMEOUT`.
-- <a id="generations-job"></a>**Retained generations at the site:**
-  `sh scripts/airgap/generations.sh list [--keep N] [--format text|json]`
-  prints every publication generation with each peer's snapshots and sizes;
-  `sh scripts/airgap/generations.sh dispose-snapshots --build-id <uuid>...
-  [--keep N] [--allow-below-keep] [--execute] [--recovery-ref <ticket>]`
-  deletes the data-collection snapshots of named retained builds (a
-  dry-run plan unless `--execute`; control-collection snapshots are
-  listed as retained and never deleted; rules in
-  [retained generations](ingest.md#retained-generations));
-  `sh scripts/airgap/generations.sh dispose-unpublished --collection <name>
-  [--execute --plan-digest <digest> [--recovery-ref <ticket>]]` removes one build that was never
-  published, with its publish state (proposed 2026-12-24;
-  [rules](ingest.md#unpublished-build), [steps](install_and_ops.md#remove-an-unpublished-build));
-  `sh scripts/airgap/generations.sh dispose --build-id <uuid> [--keep N]
-  [--allow-below-keep] [--execute --plan-digest <digest> --recovery-ref <ticket>]`
-  disposes of one superseded build's data ([data disposal](ingest.md#data-disposal);
-  without `--execute` the module's dry run, which prints the plan and its
-  `PLAN DIGEST`; with `--execute` a short serving outage,
-  [below](#data-disposal-launcher)).
-  It runs the ingest Job's template as Job `generations` (chart value
-  `ingest.generations.args`, rendered by `map_values.py --generations-arg`):
-  the same packed image by digest, Qdrant writer key by Secret reference,
-  `QDRANT_PEER_URLS` and collection policy, pod hardening, and the
-  `ingest-work` volume with `--progress /work/inventory.jsonl` fixed; no
-  corpus volume and `backoffLimit: 0`. The read-only `list` runs with the
-  writer key too: every command is one Job shape, the ingest Job's, and
-  there is no read-only variant of it. Each value is checked whole against
-  a fixed character set before anything renders and reaches the Job as one
-  argument; a value with a newline or any other character outside its set
-  refuses the run. Before applying, it refuses while
-  `job/ingest` has not finished (no `Complete` or `Failed` condition) or an
-  ingest pod is still running or terminating, while an earlier
-  `job/generations` has not finished, when `ingest-work` does not exist (it
-  never creates it), and on any read failure; a finished earlier
-  `job/generations` is deleted with bounded requests first, by a delete
-  conditional on the uid of the Job that read judged finished (a Job
-  another run created since keeps running and this run refuses). The Job is
-  created with a create-only call (`kubectl create`), which is refused while
-  any `job/generations` exists: a launcher never adopts, replaces or deletes
-  another run's Job, and deletes only the Job whose uid its own create
-  returned. It waits with the
-  ingest launcher's watcher (`scripts/airgap/one_shot_job.sh`: the quota
-  fail-fast and the bounded, interruptible removal of a refused Job above,
-  with `sh scripts/airgap/generations.sh` as the rerun command in the
-  messages), ends the wait as soon as the
-  Job fails (a refusal is a normal outcome), and prints the Job's log, which
-  is the listing or plan, once at the end. With `--execute` it passes the
-  bastion login name as `--operator` for the audit record; a login name
-  with a control character refuses the run, any other unusable name is left
-  out with a warning and the record names the pod's uid. Only `dispose` needs a
-  reader stop: snapshots and a build that was never published are never served.
-  `AIRGAP_DRYRUN=1` only renders and prints the cluster calls; without it,
-  the module's own dry run still runs as a Job. The Job requests the ingest
-  Job's `INGEST_*` resources. There is no task entry for it; run the
-  script. The chart template and `map_values.py` accept only these four
-  commands as the first argument.
-  - <a id="data-disposal-launcher"></a>**Data disposal (`dispose --execute`)
-    is the reader-stop path.** `dispose` takes exactly one `--build-id`;
-    `--execute` needs `--plan-digest` (the dry run's `PLAN DIGEST`) and
-    `--recovery-ref`, each once, also when it resumes an interrupted
-    disposal; `--readers-stopped` and `--progress` are never the
-    operator's. It refuses while the scheduled site evaluation's CronJob
-    exists or one of its pods has not ended
-    ([scheduled site evaluation](#site-eval-disposal)). Before anything changes it needs this release's packed
-    MANIFEST (without one it refuses: nothing would be proven), verifies the
-    ingest and agent images in the registry, and refuses unless the agent
-    container of `deployment/rag-agent` is exactly
-    `<registry>/rosetta-agent@<the verified digest>`, the Deployment is
-    not paused and, when it has replicas, every current replica runs that
-    digest (`check_pod_images.py`). That digest is the agent of the same
-    signed release as the Job's image, whose module refuses `--execute`
-    unless its readers refuse a tombstoned build, so the agent that comes
-    back refuses a `retiring` build if the disposal stops half-way. The
-    launcher must therefore come from the release the agent runs: an agent of
-    any other release, older or newer, refuses (run the disposal with the
-    deployed release's launcher; never downgrade the agent for it). Then,
-    in one patch conditional on the version that read returned, it records the replica
-    count and the proven image as the annotations
-    `mainframe-rag/disposal-prior-replicas` and
-    `mainframe-rag/disposal-agent-image` on `deployment/rag-agent` and
-    scales it to 0, waits up to 600 s (longer where the pods' [own time to end](#agent-shutdown)
-    needs it) until no `app=rag-agent` pod is left
-    (terminating ones included, evicted ones not: no container of them runs), renders the Job again with
-    `--readers-stopped <UTC time of that observation>`, checks the agent is
-    still held at 0 on the proven image, and creates the Job suspended
-    (`spec.suspend: true`, so it has no pod). It then checks the Deployment
-    once more: an agent scaled or changed since the recheck ends the run, and
-    the Job it created is deleted before it ever started. Only after that
-    final check does it start the Job, with a merge patch `spec.suspend: false`
-    that carries the Job's uid (the server refuses it for any other Job of
-    that name). When the start patch is refused or not confirmed, the Job
-    may run: nothing is deleted, the agent stays held with its record and
-    the script exits 1 naming the check to make; a Job left suspended makes
-    the next run refuse and name it until it is deleted. A suspended Job of
-    this run whose delete fails never started, so the restore still runs,
-    with a warning. Afterwards it
-    always deletes the Job this run created if it has not finished (by a
-    delete conditional on its uid; bounded; the next run resumes from the
-    tombstone) and then puts the recorded count back and removes the record
-    in one patch, waits for the rollout and checks the running digest. Every
-    stop and restore patch carries the `resourceVersion` of the read it was
-    decided on, so a hand scale or a template edit made after that read is
-    never overwritten: a refused patch reads again and repeats every check
-    (the proof before the stop; the record, held at 0 and the recorded image
-    before the restore), at most 3 attempts in all, because a status write
-    also changes the version. A restore that finds a live count beside the
-    record leaves it (the record is stale); one that finds another image
-    keeps the hold and the record. While a `job/generations` this run did
-    not create (or could not confirm as its own) has not finished, the exit
-    leaves the agent held with its record and exits 1, as a rerun does. The
-    [change lock](#change-lock) is held from before the first change until after the restore, so a
-    second launcher, a deploy or an ingest started beside a running one stops and changes nothing. This
-    runs on success, on a refusal, on the 3600 s wait timing out, on any
-    failure after the trap is armed and on INT, TERM, HUP or PIPE (a stdout
-    reader that went away) of the script; a second Ctrl-C does not cut the
-    restore short. When that delete is accepted (the Job is gone or marked
-    for deletion) but its pod is not seen to stop within the bound, the agent
-    is restored with a warning: it is the proven reader-aware image. When the
-    delete request itself fails (the Job is still present and unmarked, or
-    unreadable), the agent stays at 0 with its record and the script exits 1
-    with the delete command, as a rerun does while that Job is unfinished. A failed restore exits
-    non-zero with the exact patch to run and keeps the record. A killed
-    script (`kill -9`, a lost bastion) leaves the agent at 0, and the record and the change lock
-    in the cluster: a rerun of the same command first stops with `E_CHANGE_RUNNING` until that lock is
-    removed as its message says, then refuses while that
-    `job/generations` is unfinished and leaves the agent down (the Job may
-    still delete), and after it has ended finishes the disposal and restores
-    the recorded count; a recorded count is never overwritten by the 0 it
-    finds. A rerun that refuses for another reason (an ingest running, a
-    registry read failing) restores the agent when its template is still
-    the recorded image; a changed template is not restored by the script
-    (rerun the disposal with the launcher of the release now deployed, which
-    proves it again). The record is honoured only while the agent is held at
-    0: next to a live replica count it is stale and never applied (a run
-    that refuses leaves the live count; the next stop records the live count
-    over it). The dry run warns when the agent is held by an interrupted
-    disposal. **Expected outage:** the agent serves nothing from the scale
-    to 0 until the restored replicas are ready again, so schedule
-    `dispose --execute` as a short serving outage. In the Kind
-    release-verification lane (three agent replicas, a kept build of a few
-    points) a run was about 18 s from the scale to 0 to every replica ready,
-    mostly the restored agent's readiness; the Job itself took a few
-    seconds, and a run the Job refused held the agent down as long. That is a lane observation, not a site figure: at the site the
-    outage also covers draining the agent pods, the Job pod start, the seal
-    check of each kept build (one full scan with vectors, which grows with
-    its points), the deletes and the rollout at the site's replica count.
-    Known limits: something else that scales the agent during the
-    Job (a deploy, a GitOps controller with self-heal) is not prevented,
-    only detected before the Job starts. A scale after the final check, which
-    the start patch follows at once, is the same case: a scale during the
-    Job (no Kubernetes write binds the Job to the Deployment's version). Two overlapping launchers are not
-    excluded, even after the first run's Job has ended: a run still in its exit
-    restore, deciding on a read taken after the second run's stop, can put the
-    agent back between the second run's final held-at-0 check and its start
-    patch, so the second run's Job runs beside readers. Run one disposal at a
-    time: start the next only after the previous run has exited. Only the launcher's own restore is
-    bound to the proven image: `deploy.sh` does not check the record or an
-    unfinished `job/generations`, so a deploy of another release during the
-    Job brings back whatever agent it deploys, at its own replica count. An older agent (before the
-    reader-aware release) keeps serving a build that is being retired and
-    reports a retired one as 503, which is why the launcher refuses it.
-- First-party pods (agent, the ingest Job, OpenObserve, otelcol)
-  declare their own hardening so it does not depend on `restricted-v2`
-  alone: pod `runAsNonRoot: true` and
-  `seccompProfile: RuntimeDefault`; every container
-  `allowPrivilegeEscalation: false` and `capabilities.drop: [ALL]`. The chart
-  never sets `runAsUser`, `runAsGroup` or `fsGroup`; OpenShift assigns them.
-  The agent and ingest images declare numeric `USER 1000`.
-  Agent and ingest containers additionally set `readOnlyRootFilesystem: true`.
-  Each mounts a disk-backed `emptyDir` at `/tmp`; ingest reuses its existing
-  `/work` PVC for inventory, writer locks, publication state and the default
-  contextual cache. Image `PYTHONDONTWRITEBYTECODE=1` prevents import cache
-  writes. Baked `/opt/bm25` and `HF_HOME=/opt/bm25/hf` remain read-only: the
-  pinned `Qdrant/bm25` implementation reads its existing snapshot and uses
-  text stopwords/stemming, without an ONNX model/session. No writable source,
-  weight or home overlay is provided. The snapshot-maintenance Job inherits
-  ingest's security settings and has its own `/tmp` emptyDir, without corpus
-  or work PVC attachments. Render tests check these declarations;
-  current-candidate image/pipeline/lifecycle execution must establish write-path
-  coverage.
-- OpenObserve is the bundled trace backend (see [Trace and metrics backend](#trace-backend)):
-  1 replica, project-assigned UID and volume group from `restricted-v2`, 10Gi RWO volume, OTLP/HTTP
-  on 5080 only, UI on port-forward only. Tracing off disables it.
-- Validate is read-only pre-flight: required keys, non-blank
-  `EMBED_MODEL_REVISION` (the vllm attestation ingest/serving refuse when
-  blank), `DENSE_DIM` positive
-  integer, `http(s)` vLLM URL, `http(s)` scheme on any set optional model
-  URL (`EMBED/LLM/RERANK/CONTEXT_LLM_BASE_URL`), `RERANK_ENDPOINT_ORDER`
-  limited to `score_first`/`rerank_first`, `GATEWAY_API_KEY_SECRET`
-  charset gate, plaintext `*_API_KEY` refusal in the env file (pack, load,
-  deploy, ingest, and validate — not smoke), `IMAGE_SHA` not empty/`HEAD`, tool presence
-  (even for dry-run), manifest cross-check (missing manifest is a notice,
-  not a failure), storage-class existence, gateway key Secret existence,
-  and OpenShift-detected SCC advice. It then runs `airgap:deploy`'s read-only
-  preflight through deploy's own `preflight.sh` functions, so it refuses
-  what deploy would refuse before its first change, with the same message:
-  exactly one vendored chart (and its packed `chart_sha256`), Helm input
-  syntax, the release values (`map_values.py`: full 40-hex `IMAGE_SHA`,
-  `OPENWEBUI_IDP_CA_FILE` PEM, every selection rule), `helm lint` and the
-  render checks, every referenced Secret key (gateway legs, `PULL_SECRET`,
-  `OPENWEBUI_SECRET`, feedback, Splunk, z/OS), the retired console cookie Secret, the
-  `openobserve-credentials` keys and root-password rule, the namespace service
-  CA when Open WebUI is on, object ownership (rendered and
-  disabled inventories), Route exposure, the stored Qdrant layout and the
-  Qdrant volume sizes. A missing namespace is refused wherever validate reads a
-  Secret there, since deploy reads those Secrets before it creates anything. The preflight writes only to a
-  temporary directory removed on exit, never `dist/`. Dry-run runs the static
-  part and renders a selected Route with `ROUTE_DESTINATION_CA_FILE` or the
-  dry-run stand-in `charts/rosetta/ci/openwebui-route-ca.pem`.
-  Deploy-only checks, which validate does not run: the registry image read-back
-  (`airgap:load` runs after validate), the gap release stage guard (writing
-  stages only), and deploy's `IMAGE_SHA`/MANIFEST check (validate runs its own,
-  stricter comparison, in dry-run too). It probes no inference
-  endpoint — a bad vLLM URL passes validation and fails later.
-  The validator's OpenShift advice is to keep `restricted-v2` admission and
-  never grant `anyuid`: the owning production values remove fixed IDs and
-  actual `restricted-v2` admission is required.
-- Smoke needs only a namespace: it execs into the agent pod (no Route or
-  port-forward required), fails closed on degraded `/healthz` and on `embed: false`, treats empty
-  search results as SKIP (infrastructure ready, corpus not ingested) rather
-  than failure, and never touches `/v1/answer` (needs a reasoning model).
-  With tracing on (the default) it also fails closed unless a `v1.search`
-  span lands in OpenObserve (`TRACE_QUERY_URL`, default the in-cluster service; credentials from the
-  `openobserve-credentials` Secret or `TRACE_QUERY_USER`/`TRACE_QUERY_PASSWORD`) within `TRACE_TIMEOUT` (default 60s); the `off`
-  sentinel skips that assertion. With an external `OTEL_EXPORTER_OTLP_ENDPOINT` there is no bundled
-  OpenObserve: `TRACE_QUERY_URL` (and user/password) must be given explicitly, otherwise smoke
-  refuses with a fixed message.
+**`DENSE_QUANTIZATION`** (default `scalar_int8`): `turboquant_bits4` halves the compressed vectors in memory. In
+our measurement with made-up questions the search found as much; compare both on real questions in a test namespace
+first. The next ingest after a change, also a change back, builds one more full copy of the index, so check the free
+disk. It needs no embedding when its log says that it carries the documents. `generations.sh list` shows the form of
+each generation; after you point the alias back by hand, set the key to that generation's form.
 
-<a id="collection-policy"></a>
-### Capacity arithmetic
+<a id="dense-reuse"></a>
+**`INGEST_DENSE_REUSE`** (default `fresh`): for a rebuild with `INGEST_REINGEST=true` after a release changed how text
+is extracted. `fresh` embeds every passage. `report` does too, and logs how many vectors could have been kept
+(`dense_reuse_done`). `reuse` keeps the vector of each unchanged passage if the embedding endpoint reproduces a
+sample of 200; otherwise it embeds everything and logs why. A build that is already sealed keeps its vectors when you
+set `fresh`: [remove it](install_and_ops.md#remove-an-unpublished-build) and build again.
 
-Provisioned claims by default (`charts/qdrant-openshift.values.yaml`, chart
-values; the three Qdrant peers each get their own claims):
+### How the ingest Job runs
 
-| Claim | Per unit | Units | Total |
-|---|---|---|---|
-| Qdrant data (RWO block) | 500Gi | 3 peers | 1500Gi |
-| Qdrant snapshots (RWO block, node-local) | 500Gi | 3 peers | 1500Gi |
-| Ingest scratch `ingest-work` (`INGEST_WORK_SIZE`) | 100Gi | 1 | 100Gi |
-| OpenObserve data (when tracing is on) | 10Gi | 1 | 10Gi |
-| Open WebUI data `rag-openwebui-data` (`OPENWEBUI_STORAGE_SIZE`, Open WebUI is on by default) | 10Gi | 1 | 10Gi |
-| **Provisioned PVC capacity** | | | **3120Gi = 3.05TiB** |
+`airgap:ingest` starts one Job, `job/ingest`, follows its log and waits for its end.
 
-The optional feedback claim (`FEEDBACK_STORAGE_SIZE`, default 10Gi, unmeasured,
-only with `FEEDBACK_ENABLED`) is not in this total.
+- The corpus claim `CORPUS_PVC` is mounted read-only. The claim `ingest-work` holds the record of what is published;
+  it is created when absent and never deleted.
+- Each worker puts a copy of its PDF on `ingest-work`: allow `INGEST_WORKERS` × the largest PDF. When the volume is
+  full, only that document fails, with `ParseScratchError`.
+- The Job may run 24 hours and is tried twice (`ingest.job_deadline_s` and `ingest.job_retries` in
+  [limits.yaml](#limits-file)). `INGEST_TIMEOUT` in seconds ends only the waiting.
 
-Qdrant alone is `3 * (500Gi + 500Gi) = 3000Gi = 2.93TiB`, not 500Gi. The
-read-only corpus PVC is caller-owned and not counted. This is provisioned
-capacity, not usable logical capacity:
+| Exit code | Meaning |
+|---|---|
+| 0 | The ingest is done |
+| 1 | The Job failed, or was refused |
+| 124 | The command stopped waiting; the Job may still run |
 
-- With 6 shards, replication factor 3 on 3 peers, every peer stores one copy of
-  every shard. The logical corpus (corpus plus `__completions` collection) is
-  therefore bounded by **one** peer's data claim (500Gi), not by 1500Gi.
-  Let `S` be one generation's on-disk size on a single peer.
-- Alias publication keeps the retired generation until the operator removes it,
-  so a refresh peaks at `S_old + S_new` plus WAL and optimizer scratch on the
-  same claim: the data claim must hold at least `2 * S` with headroom, i.e. `S`
-  stays well below 250Gi at the default size.
-- Each node-local snapshot of a generation is about `S` on that peer's snapshot
-  claim: the retained snapshots (pre-change, pre-upgrade, safety) satisfy
-  `retained * S` below 500Gi. Off-cluster copies do not free the claim until the
-  snapshot is deleted. `python -m rosetta.ingest.generations list` shows
-  every peer's snapshots with exact sizes; snapshots of retained generations
-  are deleted only by its guarded snapshot-only disposal
-  ([retained generations](ingest.md#retained-generations)), which frees the
-  snapshot claim and never the data claim.
-- Sizing math, not measurement: measured per-point footprint, headroom, RPO/RTO
-  and replica policy are site decisions. Do not provision at exactly the
-  estimate (`.agents/skills/qdrant-sizing`).
-- Claim expansion needs a StorageClass with `allowVolumeExpansion: true`. The
-  StatefulSet's `volumeClaimTemplates` are immutable, so a larger value in the
-  chart does not resize existing claims; the procedure is in the
-  [upgrade and recovery runbook](install_and_ops.md#upgrade-and-recovery-runbook).
+The task runner turns every failure into 201; `run-task.sh --exit-code` passes the code on. After a failure
+`airgap:ingest && airgap:deploy` does not deploy.
 
-### Collection distribution and placement
+<a id="ingest-job-replacement"></a>
+**A Job that still runs is never replaced silently.** The command stops and prints the start of that Job, its last log
+line and the one way to replace it: `sh scripts/airgap/ingest.sh --replace-running --confirm <uid>`. A finished Job
+is replaced without a question.
 
-**Production default (checked in, non-secret):** 6 logical shards,
-replication factor 3, write consistency 2, across the three Qdrant peers,
-applied to both the corpus collection and its paired completion/control
-collection. `scripts/airgap/collection-policy.env` carries the tuple;
-`scripts/airgap/common.sh` loads it with explicit caller > operator file >
-preset precedence, and `airgap.env.example` documents concrete values. This
-is the **production default**, distinct from the verifier's stricter
-`--production` claim. The loader validates the complete *effective* tuple
-after merging: all three keys present, positive integers, W <= RF. It does
-not force every caller to exactly 6/3/2 — a partial override inherits the
-remaining preset values, and local, CI and one-node lanes select 1/1/1
-explicitly (the explicit operator environment in `.github/workflows/e2e.yml`) as
-a deliberate non-HA profile, never inferred from the available node count.
-Generic `QDRANT_*` Settings stay optional for local compatibility, but
-unset values cannot qualify the production path.
+<a id="ingest-quota-refusal"></a>
+**When the quota refuses the ingest pod,** the command stops early, deletes the Job, so that it cannot start later
+unwatched, and names the `INGEST_*` keys to lower. The figures are in
+`oc get events --field-selector involvedObject.kind=Job,involvedObject.name=ingest`. The refusal of a second try is not
+noticed: that run waits until the Job fails or `INGEST_TIMEOUT` ends.
 
-**Failure contract:** one unavailable peer at a time (planned or
-unplanned). RF=3/W=2 keeps acknowledged writes available with one peer
-gone; two surviving copies are *degraded*, not healthy, and a new
-generation must not cut over until every shard has three ACTIVE copies
-again. Do not change RF/W automatically during failure. RF=3 is not
-tolerance of simultaneous failures, shared-storage loss, or loss of the
-platform model/gateway tier. Capacity follows: RF=3 stores three physical
-copies of the logical generation plus snapshots and staging, so a peer is
-never sized as one third of the corpus.
+<a id="generations-job"></a>
+### Old index generations
 
-The deploy launcher refuses a missing or unreadable
-`charts/qdrant-openshift.values.yaml` before running Helm or cluster commands.
-
-**Placement is a hard requirement:** `charts/qdrant-openshift.values.yaml` sets
-required pod anti-affinity across `kubernetes.io/hostname`. A capacity
-squeeze leaves a peer Pending with a diagnostic instead of silently
-colocating. The PDB (`maxUnavailable: 1`) limits voluntary disruption only
-and is not a copy count; maintenance waits for full shard recovery before
-the next eviction/restart. The chart's selector is release-independent
-(`app.kubernetes.io/name: qdrant`), so **one Qdrant Helm release per
-namespace** is the architecture: generations are collections inside that
-one release, never a second release deployed as a "repair generation". A
-release rename or blue/green release replacement needs a deliberate
-maintenance plan; it does not behave like a rolling StatefulSet update.
-Hostname separation is not yet proof of independent hypervisor/rack/storage.
-
-**Verified state:** `scripts/verify_placement.py` is read-only and checks
-actual placement for every durable collection of the active generation —
-the alias-resolved physical corpus collection plus its paired control
-collection — not pod count or configured values. `QDRANT_URL` is the
-**entry endpoint** (often a load-balanced Service): it supplies inventory,
-the alias binding and configured-policy reads, and is never counted as a
-peer identity. Every `--peer-url` is an authoritative **direct peer**
-endpoint; each one must report its own peer id, the same cluster
-membership and a working consensus thread, and only those endpoints'
-local-shard reports count as copies. The entry endpoint's own cluster view
-must agree with the peers as well, so a Service routed to a different
-cluster cannot certify it. An alternating Service therefore cannot become
-an extra replica, and three addresses that all reach one peer cannot
-satisfy RF3. The alias -> physical-generation binding is captured
-with the inventory and re-read across every reachable endpoint after
-observation; a generation that moves mid-inspection is retried and then
-refused, never certified stale.
+Each ingest that changes something builds a new index generation and keeps the one before it. `generations.sh` lists what
+is kept and removes what you name ([rules](ingest.md#retained-generations)).
 
 ```sh
-# Production qualification: owner decision, every expected peer direct.
-QDRANT_URL=http://qdrant:6333 QDRANT_SHARD_NUMBER=6 \
-QDRANT_REPLICATION_FACTOR=3 QDRANT_WRITE_CONSISTENCY_FACTOR=2 \
-python3 scripts/verify_placement.py --production \
-    --peer-url http://qdrant-0.qdrant-headless:6333 \
-    --peer-url http://qdrant-1.qdrant-headless:6333 \
-    --peer-url http://qdrant-2.qdrant-headless:6333
-
-# Explicit single-node profile (1/1/1, labeled non-HA).
-QDRANT_URL=http://127.0.0.1:6333 \
-python3 scripts/verify_placement.py --expect-single-node
+sh scripts/airgap/generations.sh list [--keep N] [--format text|json]
+# Snapshots of old generations; searches go on:
+sh scripts/airgap/generations.sh dispose-snapshots --build-id <uuid>... [--keep N] [--allow-below-keep] [--execute] [--recovery-ref <ticket>]
+# A build that was never published; searches go on:
+sh scripts/airgap/generations.sh dispose-unpublished --collection <name> [--execute --plan-digest <digest> [--recovery-ref <ticket>]]
+# The data of one old generation; an outage, see below:
+sh scripts/airgap/generations.sh dispose --build-id <uuid> [--keep N] [--allow-below-keep] [--execute --plan-digest <digest> --recovery-ref <ticket>]
 ```
 
-Run it from the cluster network, in a pod labelled `app: ingest` (the
-[Qdrant policy](#qdrant-networkpolicy) refuses the bastion pod). In the ingest image the script ships at
-`/app/scripts/verify_placement.py` while the image entrypoint runs
-ingestion, so a read-only diagnostic Job must override the command
-explicitly (run that image's `python3 /app/scripts/verify_placement.py
---production --peer-url ...` with the same `QDRANT_*` environment instead
-of the ingest entrypoint); do not assume the agent image or a bastion has
-the same script/dependency layout. The operator runbook for inspection,
-mutation, abort, retry, and recovery ownership is
-[install and operations](install_and_ops.md#5-day-2-operations--maintenance).
+Without `--execute` each command only prints its plan; take the `PLAN DIGEST` from it. The commands run as Job
+`generations` with the ingest Job's sizes, need the claim `ingest-work` and refuse while an ingest runs.
+`AIRGAP_DRYRUN=1` prints the cluster calls and starts nothing. The command waits an hour
+(`generations.wait_s` in [limits.yaml](#limits-file)), and the audit record holds your login name. Steps:
+[an unpublished build](install_and_ops.md#remove-an-unpublished-build).
 
-It examines cluster membership/consensus on every direct peer, the
-configured S/RF/W per required collection on every reachable peer, every
-logical shard's distinct ACTIVE copies, transfers/recovery states, and
-refuses to count a replica merely because another peer reports it.
-Observations deduplicate by `(collection, shard_id, peer_id)`; observed
-peer ids outside the reported member set, contradictory identities and
-shard ids outside the declared shard set are refusals, not ignored data.
-Unknown/unreadable metadata is unverifiable, never green. Outcomes:
-healthy, degraded (a positively established loss of exactly one known
-member), recovering, unverifiable, unservable, and the explicit non-HA
-profile. Exit 0 verifies healthy or the declared non-HA profile; exit 1
-refuses everything else. `--allow-degraded` (never combined with
-`--production`) turns only that single-member-loss state into exit 0 for
-operational continuation; missing membership, stopped/unknown consensus,
-duplicate/anonymous identities, missing collections and incomplete
-observations stay nonzero. The verifier observes placement only — it
-performs no read or write request, so `healthy` is not read availability,
-write acknowledgement, or RPO/RTO evidence. Exit 2 is a usage or
-contradictory/incomplete claim. The final `VERDICT:` line is the
-machine-readable outcome. Moving replicas is the later migration slice;
-this command never mutates. Publication eligibility is enforced in process
-as well as by this command: the cutover gate requires RF ACTIVE copies per
-shard on the staging pair through direct peer endpoints (`QDRANT_PEER_URLS`,
-[publication contract](ingest.md#publication-contract)) and refuses while
-degraded. `QDRANT_PEER_URLS` flows operator -> mapper -> chart
-`ingest.peerUrls` -> ingest Job environment.
+<a id="data-disposal-launcher"></a>
+**`dispose --execute` is a short outage: no search and no answer works while it runs.** Plan it. The command
+stops the agent, deletes the data, starts the agent with its old number of pods and waits until they are ready. The
+stop alone may take 10 minutes, or longer while answers finish ([agent shutdown](#agent-shutdown)). Every kept
+generation is read once in full, so the time grows with the index.
 
-**Peer endpoints are set with the policy:** any policy other than 1/1/1,
-the 6/3/2 preset included, needs `QDRANT_PEER_URLS` (every peer's direct
-REST URL, comma-separated; `airgap.env.example` shows the form for the
-vendored chart's headless Service) in the same `airgap.env` that selects
-it, on a first install as on every later one. With the list empty or
-holding only blanks, `airgap:validate` and `airgap:ingest` refuse with one
-fixed message before any render or cluster change, and the ingest refuses
-on the same condition before it walks the corpus, parses or embeds
-anything ([publication contract](ingest.md#publication-contract)); without
-that refusal the run would embed the whole corpus and then refuse at the
-placement gate. A one-node install selects 1/1/1 and needs no list.
+- Run it from the release that the agent runs, with its packed MANIFEST. It refuses any other agent; never install an
+  older agent for it.
+- Turn the [scheduled site evaluation](#site-eval-disposal) off first; the command refuses while it is on.
+- It holds the [change lock](#change-lock) to the end, so no deploy or ingest can start. Do not scale the agent by hand
+  meanwhile.
+- If it was killed, the agent stays stopped. Remove the lock as its message says, then run the same command again: it
+  finishes the disposal and starts the agent.
+- If it reports that the Job may still run, the agent stays stopped until that Job has ended or you delete it; then
+  run the command again.
+- If the agent could not be started again, the command prints the exact patch to run.
 
-**Disposable local proof:** `scripts/qdrant_cluster.py` starts the pinned
-image as three loopback peers and `tests/test_ha_cluster.py`
-(`sh scripts/tools/run-task.sh qa:ha`) asserts real 6/3/2 placement, a
-false-HA (RF1) corpus+control refusal, degraded reads and healthy rejoin
-after stopping one peer, exact corpus **and seeded control-record**
-ids/payloads through survivors and again on every peer after rejoin, and
-the publication cutover gate over real staging pairs (healthy 6/3/2
-passes; RF1 and control-only-mismatched staging refused) and the in-process
-ACTIVE-copy gate (refuses while one peer is down, passes again after
-rejoin). Each
-scenario creates its own corpus+control pair, so it runs alone or in any
-order. Rejoin requires ACTIVE placement on three distinct peers, then exact
-corpus/control reads within the existing 60-second convergence waits before
-re-qualifying; ACTIVE placement alone is not data catch-up. Three
-containers on one host prove distributed software behavior, not
-independent-worker or site tolerance. Existing one-node Kind lanes and
-the three-worker lifecycle lane are not distributed acceptance. The lane
-further demonstrates W=2 acknowledged writes under one-peer loss (exact
-corpus/control read-back via survivors and on every peer after rejoin),
-identical-ID retry convergence, and 2+1 partition behavior (minority writes
-never acknowledge; majority writes stay exact; healed peers converge to one
-exact state, so retries must reuse identical IDs and identical content).
+### Security of the pods
+
+The pods fit OpenShift's `restricted-v2` rules. Each of ours runs as a normal user that OpenShift assigns, with
+`RuntimeDefault` seccomp, without extra rights or capabilities; the agent and the ingest cannot write to their own
+image. The Qdrant pods talk to each other in plain text (`enable_tls: false`) inside the cluster network; the [network
+policy](#qdrant-networkpolicy) limits who reaches them.
+
+### What validate and smoke tell you
+
+- **`airgap:validate`** changes nothing. It checks the settings, the tools, the storage classes, the Secrets and the
+  whole rendered release, and refuses what `airgap:deploy` would refuse. It does not call a model endpoint, so a wrong
+  URL passes here and fails later. Images in the registry are checked by `airgap:deploy`.
+- **`airgap:smoke`** works inside an agent pod: health, one real search and, with tracing on, the trace of that
+  search. `INFRASTRUCTURE READY (Corpus not yet ingested)` means that the search found nothing; that is a pass before
+  the first ingest only. It asks for no answer, so check one in the chat yourself.
+- Smoke waits `TRACE_TIMEOUT` seconds (60) for the trace. With your own collector in
+  `OTEL_EXPORTER_OTLP_ENDPOINT` it needs `TRACE_QUERY_URL`, `TRACE_QUERY_USER` and `TRACE_QUERY_PASSWORD`.
+
+<a id="sizing-note"></a>
+### Capacity arithmetic
+
+Use this to see whether the index fits its volumes. Their sizes are [settings](#site-sizing-keys).
+
+- **Every Qdrant pod holds the whole index,** so the volume of one pod is the limit, not the sum of the three. Let `S`
+  be the size of one index generation on a pod.
+- **Data volume (500Gi).** An ingest builds the new generation beside the serving one, and old ones stay until you
+  remove them. The volume must hold `S` for each, at least `2 * S`, and free room for temporary files. Check the free
+  space before a rebuild.
+- **Snapshot volume (500Gi).** Each snapshot takes about `S`: `retained * S` must fit the 500Gi claim. A copy
+  elsewhere frees nothing until you delete the snapshot. [`generations.sh list`](#generations-job) shows each with its
+  size.
+- **In all,** the shipped volumes take 3120Gi, without the corpus and the optional parts.
+- **To grow a volume,** its StorageClass needs `allowVolumeExpansion: true`
+  ([steps](install_and_ops.md#upgrade-and-recovery-runbook)).
+
+<a id="collection-policy"></a>
+### Collection distribution and placement
+
+These keys decide how many copies of the index exist, and so whether searches survive the loss of a Qdrant pod. Set
+them together and before the first ingest: an ingest refuses an index that has other values.
+
+| Key | Shipped | Meaning |
+|---|---|---|
+| `QDRANT_SHARD_NUMBER` | 6 | Parts of the index. Three pods would do with one; six can spread over up to six pods later |
+| `QDRANT_REPLICATION_FACTOR` | 3 | Copies of each part, each on another pod |
+| `QDRANT_WRITE_CONSISTENCY_FACTOR` | 2 | Copies that must confirm a write; never more than there are |
+| `QDRANT_PEER_URLS` | none | The direct address of every Qdrant pod; `airgap.env.example` shows the form. Validate and ingest refuse to go on without it, except with 1, 1, 1 |
+
+- **One Qdrant pod,** for development, needs the values 1, 1, 1. Nothing chooses them for you.
+- **One pod may fail.** Searches and writes go on with two copies, but no ingest switches to a new index until all
+  three are back. The loss of two pods, of shared storage or of the model gateway is not covered.
+- **Placement is a hard requirement.** Each Qdrant pod runs on a node of its own or stays `Pending`, and its events
+  say why. During node maintenance wait for all copies before the next node. Two nodes can still share one host or
+  disk: ask the platform team.
+- **One Qdrant release for each namespace.** A second one would mix with the first, because the chart does not tell
+  them apart. Index generations live side by side in the one Qdrant.
+
+**To see where the copies are,** run `verify_placement.py`
+([commands](install_and_ops.md#54-qdrant-632-topology-operations-issue-360)). It only reads, and asks each pod
+directly. With one Qdrant pod:
+`QDRANT_URL=http://127.0.0.1:6333 python3 scripts/verify_placement.py --expect-single-node`.
+
+| `VERDICT:` in the last line | Exit code | Meaning |
+|---|---|---|
+| `healthy` | 0 | every part has all its copies |
+| `non-ha` | 0 | one pod, as `--expect-single-node` said |
+| `degraded` | 1, or 0 with `--allow-degraded` | exactly one known pod is gone |
+| `recovering`, `unservable`, `unverifiable` | 1 | copies are being made; a part is missing; not everything could be read |
+
+Exit code 2 means a wrong call. No result shows that searches work: `airgap:smoke` does that.
 
 <a id="distributed-recovery"></a>
 #### Distributed recovery boundary
 
-Qdrant collection snapshots are node-specific and do not carry aliases, so
-a snapshot recipe cannot prove that every shard of a 6/3/2 collection was
-captured or restored. Update publications therefore never use collection
-snapshots to prepare staging: `qdrant_io.clone_collection` copies every point (id, named
-vectors, payload) and completion marker through the points API into a new
-collection created with the selected policy, and refuses unless the copy
-holds exactly the source's point ids; the cutover gates then verify the
-staging pair's distribution and placement. The one exception is the
-[server-side copy](#server-side-copy) key (off by default): each peer then
-recovers each staging shard from its own stream of the serving shard, shard by
-shard and peer by peer, never a collection snapshot, and the run proves the
-copy on every peer before it uses it. A physical collection squatting
-on the alias name (the pre-publication layout) is unsupported and refused,
-never migrated; deploy and validate refuse it before any change. Its
-migration stages are retired ([ADR-0021](adr/0021-retire-flat-collection-migration.md)):
-the refusal names 5bdf0ece as the last release with them, and a direct upgrade
-is supported from release 2cd8f67d or later
-([install and operations](install_and_ops.md#upgrade-from-a-legacy-flat-collection)). Supported recovery from lost distributed storage is
-still a fresh complete generation rebuilt from the protected originals
-(accepted downtime). Node-addressed restore, replacement-peer
-join and replica repair stay unqualified until site evidence exists. The
-safety snapshot taken at alias swap is node-local on a distributed source:
-it is not a restore point; the retained superseded physical collection is
-the rollback.
+A Qdrant snapshot holds the part of one pod only, and not the alias that names the serving index. So no snapshot is a
+restore point here, also not the safety snapshot that an ingest takes at the switch.
+
+- **To go back,** point the alias to the generation before ([steps](install_and_ops.md#going-back)).
+- **When the storage is lost,** build the index anew from the documents. There is no search until it is done.
+- **Not proven, so not to be tried on live data:** restoring one pod from a snapshot, a new pod in place of a lost
+  one, repairing copies by hand.
+- **An index without an alias,** as very old releases made it, is refused by validate and deploy and never converted
+  ([steps](install_and_ops.md#upgrade-from-a-legacy-flat-collection)).
 
 <a id="site-qualification"></a>
 #### Site qualification procedure (external, not run by CI)
@@ -1474,54 +976,6 @@ claim; do not lower RF/W, colocate peers, or relabel a one-node setup to pass.
 
 Steps 6-9 are destructive-adjacent and need explicit site authorization; this
 repository performs none of them.
-
-<a id="sizing-note"></a>
-#### Sizing note and HA-scope decision
-
-Measured input: the 2026-10-02 full re-ingest (`manuals_b5c1756`, 452 docs)
-holds 190,440 points of 1024-d dense vectors. The dense vector is
-190,440 x 1024 x 4 B = 0.78 GB float32 (0.73 GiB) and about 0.20 GB as int8
-scalar quantization (the collection's configured quantization). Dense and
-sparse vectors are `on_disk`. Payload text, the BM25 sparse vector and the
-HNSW graph are **not yet measured**: record the real per-peer
-`data` usage from step 2 above before relying on any total.
-
-| Quantity | Value |
-|---|---|
-| Logical dense vectors, float32 / int8 | 0.78 GB / 0.20 GB |
-| Points per shard at 6 shards | about 31,700 |
-| Copies at RF3 on 3 peers | every peer stores every shard: one full copy per peer; cluster total 3 x logical (dense 2.3 GB float32) |
-| During an update publication | live plus staging coexist (about 2 x per peer) plus retained superseded generations until the operator removes them |
-| Configured per peer | 500 Gi data, 500 Gi snapshots, 16 Gi RAM request / 32 Gi limit |
-
-Even with 3 retained generations the dense vectors are a few GB per peer,
-under 1 % of the configured data volume and well under the RAM request, so
-the current 6/3/2 topology is not capacity constrained; the sizing margin is
-large and a smaller request/limit is possible but is a site capacity decision
-after real per-peer usage is measured, not a change made here.
-
-**Maintainer decision requested (HA scope; no change is made in code).**
-Replicas buy availability; shards buy scale. With 3 peers and RF3, every
-peer already holds every shard, so the 6 shards add no availability and no
-storage spreading today: they only fix the maximum spread for a future
-peer-count increase (shards can move to up to 6 distinct peers) and give
-about 31,700-point units for transfer/recovery. At the measured size one
-shard per peer would suffice. Options:
-
-1. Keep 6/3/2 (current decision). Shard-count headroom is kept; a later
-   change from any other shard count needs a rebuilt generation.
-2. Move to fewer shards (for example 3/3/2) at the next full rebuild: smaller
-   per-collection overhead and fewer recovery units, loses headroom beyond
-   3 peers. A shard-layout change is a distinct physical generation, never an
-   in-place edit, and never an embedding-model change.
-3. Keep availability scope explicit: RF3/W2 tolerates one peer at a time;
-   it does not tolerate simultaneous failures, shared-storage loss or loss of the
-   platform model/gateway tier.
-
-Recommendation: option 1 unless the corpus is expected to stay near its
-present size for the lifetime of the deployment and the maintainer prefers
-fewer recovery units; either way site steps 1-9 apply unchanged. No
-topology default changes until the maintainer records the decision.
 
 ## 6. Images and pins
 
