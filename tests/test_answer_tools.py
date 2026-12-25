@@ -4445,6 +4445,7 @@ def test_a_permitted_job_call_is_its_canonical_target_and_reaches_the_bridge_exa
     ("job_status", {"job_id": "JOB00123*"}), ("job_status", {"job_id": "JOB００123"}),
     ("job_status", {"job_id": "JOB00123", "owner": "READER"}),
     ("job_status", {"job_name": "PAY*", "owner": "READER"}), ("job_status", {"job_name": "PAYROLL"}),
+    ("job_status", {}),  # would list every job
     ("jes_spool_read", {"job_id": "JOB00123"}), ("jes_spool_read", {"job_id": "JOB00123", "ddname": "JESJCL"}),
     ("jes_spool_read", {"job_id": "JOB00123", "ddname": "jesmsglg"}),
     ("jes_spool_read", {"job_id": "JOB00123", "spool_id": "2"}),

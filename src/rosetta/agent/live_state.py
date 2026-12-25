@@ -73,7 +73,6 @@ _BARE_DATASET_RE = re.compile(
     r"|\b[A-Z$#@][A-Z0-9$#@]*\.[A-Z0-9$#@]+" + _BARE_MEMBER
 )
 _USS_PATH_RE = re.compile(r"(?<![\w/])(/[\w.][\w./-]{1,120})")
-_SPOOL_ID_RE = re.compile(r"\bspool(?:\s+file)?\s+(\d{1,3})\b|\bfile\s+(\d{1,3})\b", re.IGNORECASE)
 _LIVE_NOUNS = (
     "spool", "abend", "job failed", "job ended", "job failure",
     "last night", "this morning", "still running", "return code was",
@@ -186,7 +185,7 @@ ZOS_HISTORY_NOTICE = (
 
 
 def names_job_or_dataset(query: str) -> bool:
-    """Whether the text holds a job id or a dataset name, by the shapes a read is planned from."""
+    """Whether the text holds a job id or a dataset name, by the shapes that route a question."""
     query = names_apart(query)
     return any(shape.search(query) for shape in (_JOB_ID_RE, _DATASET_RE, _BARE_DATASET_RE))
 
@@ -230,7 +229,6 @@ class LiveResult:
     truncated: bool = False
     degraded: str | None = None
     tools_used: tuple[str, ...] = ()
-    notes: tuple[str, ...] = field(default_factory=tuple)
     # Planned targets and the reply time (ADR-0003 decision 5); None without a call.
     targets: tuple[str, ...] = ()
     acquired_at: str | None = None
@@ -251,39 +249,6 @@ def _truncate(text: str, max_bytes: int) -> tuple[str, bool]:
         return text, False
     cut = raw[:max_bytes].decode("utf-8", errors="ignore")
     return cut + LIVE_CAP_MARKER, True
-
-
-def _plan_calls(query: str) -> list[SourceRead]:
-    """Tool plan, max 2 (status, spool, dataset, USS). Any job id without a spool id
-    reads spool file 2 (the job log); noted unless "spool" or a spool id was typed."""
-    plan: list[SourceRead] = []
-    query = names_apart(query)
-    job_match = _JOB_ID_RE.search(query)
-    dataset_match = _DATASET_RE.search(query)
-    if dataset_match is not None:
-        dataset_name: str | None = dataset_match.group(1).upper()
-    else:
-        bare_match = _BARE_DATASET_RE.search(query)
-        dataset_name = bare_match.group(0).upper() if bare_match is not None else None
-    uss_match = _USS_PATH_RE.search(query)
-    lowered = query.lower()
-    wants_spool = "spool" in lowered or bool(job_match)
-
-    # ADR-0003: exact job id only; empty filters would list every job.
-    if job_match:
-        job_id = job_match.group(0).upper()
-        plan.append(SourceRead("job_status", job_id, {"job_id": job_id}, job_id))
-    if wants_spool and len(plan) < MAX_TOOL_CALLS:
-        spool_match = _SPOOL_ID_RE.search(query)
-        spool_id = spool_match.group(1) or spool_match.group(2) if spool_match else None
-        if job_match:
-            plan.append(SourceRead("jes_spool_read", job_id, {"job_id": job_id, "spool_id": spool_id or "2"}, job_id))
-    if dataset_name is not None and len(plan) < MAX_TOOL_CALLS:
-        plan.append(SourceRead("dataset_read", dataset_name, {"dataset": dataset_name}, dataset_name))
-    if uss_match and len(plan) < MAX_TOOL_CALLS:
-        path = uss_match.group(1)
-        plan.append(SourceRead("uss_read", path, {"path": path}, path))
-    return plan[:MAX_TOOL_CALLS]
 
 
 def _audit(
@@ -398,10 +363,9 @@ def fetch_live(
     settings: Settings,
     zowe_mcp: ZoweMCP | None,
     request_id: str,
-    query: str,
+    plan: Sequence[SourceRead],
     route: str,
     *,
-    plan: Sequence[SourceRead] | None = None,
     audit_tag: str | None = None,
     step: int | None = None,
     source: str | None = None,
@@ -410,15 +374,15 @@ def fetch_live(
 ) -> LiveResult:
     """Run the fetch plan; every path returns an audit-logged LiveResult, never raises.
 
-    `plan` (validated by the caller) replaces planning from `query`; `audit_tag`, `step` and
-    `source` are only logged. `timeout_s` can only shorten each call's own timeout. `uncut` texts come
-    without the byte cap, for a caller that cuts them itself; the bytes logged are then those received.
+    The caller validated `plan`; `audit_tag`, `step` and `source` are only logged. `timeout_s` can only
+    shorten each call's own timeout. `uncut` texts come without the byte cap, for a caller that cuts them
+    itself; the bytes logged are then those received.
     """
     if route == "manual":
         _audit(request_id, route, [], 0, None, audit_tag=audit_tag,
                step=step, source=source)
         return LiveResult(route=route)
-    plan = (_plan_calls(query) if plan is None else plan)[:MAX_TOOL_CALLS]
+    plan = plan[:MAX_TOOL_CALLS]
     planned_names = [read.tool for read in plan]
     targets = tuple(read.shown for read in plan)
     if not plan:
@@ -446,7 +410,6 @@ def fetch_live(
     used: list[str] = []
     truncated_any = held_back = False
     stated_facts: Mapping[str, Any] = {}
-    notes: list[str] = []
     degraded: str | None = None
     max_bytes = settings.zowe_mcp_max_bytes
     with tracer.start_as_current_span(
@@ -455,8 +418,6 @@ def fetch_live(
         t0 = time.monotonic()
         for read in plan:
             name = read.tool
-            if name == "jes_spool_read" and "spool" not in query.lower() and not _SPOOL_ID_RE.search(query):
-                notes.append("assumed spool file 2 (job log); explicit spool id wins when present")
             try:
                 result = _call_bridge(settings, zowe_mcp, read, audit_tag, timeout_s)
             except ZoweMCPError as exc:
@@ -503,7 +464,6 @@ def fetch_live(
         truncated=truncated_any,
         degraded=degraded,
         tools_used=tuple(used),
-        notes=tuple(notes),
         targets=targets,
         acquired_at=_utc_now(),
         held_back=held_back,
@@ -953,7 +913,7 @@ def read_named[Z: ZosObservation](
     logged by name, step, outcome and bytes (`fetch_live`), never a row or a line of it. The two bounds
     are a list's (`ZosRows.of`)."""
     result = fetch_live(
-        settings, zowe_mcp, request_id, "", route, plan=[read], audit_tag=audit_tag, step=step,
+        settings, zowe_mcp, request_id, [read], route, audit_tag=audit_tag, step=step,
         source=None if step is None else "zos", timeout_s=timeout_s, uncut=issubclass(kind, ZosRows),
     )
     if result.degraded is not None:

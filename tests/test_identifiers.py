@@ -436,8 +436,6 @@ _READERS = {
     "the first read": ("PROD.X-1.JCL(ABC)", "PROD.X-1.JCL(ABC)", live_state.docs_question_target),
     "a job or data set in a question": ("JOB01234", True, live_state.names_job_or_dataset),
     "the route of a live question": ("JOB01234", "live", live_state.classify_live_need),
-    "the plan of a live question": ("PROD.PAY.MASTER", [("dataset_read", "PROD.PAY.MASTER")],
-                                    lambda t: [(read.tool, read.key) for read in live_state._plan_calls(t)]),
     "whether a live source is asked for": ("PAYJB01", "live", live_question.asks),
     "the names kept of a shortened chat": ("PROD.PAY.MASTER", {"PROD.PAY.MASTER"}, lambda t: chat_compact._names(t)[0]),
     "a library named in full": ("SYS1.PARMLIB(PROG00)", [("SYS1.PARMLIB", "PROG00")], lambda t: _guide(t)._full),
@@ -469,7 +467,7 @@ def test_every_reader_takes_a_name_in_a_hebrew_sentence_as_between_blanks() -> N
             played += 1
             if read(text) != expected:
                 missed.setdefault(reader, text)
-    assert (missed, played) == ({}, 22 * 238)
+    assert (missed, played) == ({}, 21 * 238)
 
 
 def _stands_whole(text: str, name: str) -> bool:

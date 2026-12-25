@@ -105,11 +105,10 @@ def test_fetch_live_over_wire(bridge_url) -> None:
         _env_file=None,
     )
     client = HttpZoweMCP(settings)
+    status = live_state.job_request({"job_id": "JOB00023"})
+    spool = live_state.spool_request({"job_id": "JOB00023", "ddname": "JESMSGLG"})
     try:
-        out = live_state.fetch_live(
-            settings, client, "sim-1", "Why did JOB00023 fail last night?",
-            live_state.classify_live_need("Why did JOB00023 fail last night?"),
-        )
+        out = live_state.fetch_live(settings, client, "sim-1", [status, spool], "live")
         assert out.degraded is None
         assert out.tools_used == ("job_status", "jes_spool_read")
         assert any("ABEND S0C4" in text for text in out.texts)
@@ -124,10 +123,7 @@ def test_fetch_live_over_wire(bridge_url) -> None:
             client.call_tool("jes_spool_read", {"job_id": "JOB00023", "spool_id": "1"})
         assert denied_jcl.value.code == "denied"
 
-        manual = live_state.fetch_live(
-            settings, client, "sim-2", "What does IEA500I mean?", "manual"
-        )
-        assert manual.texts == ()
+        assert live_state.fetch_live(settings, client, "sim-2", [status], "manual").texts == ()
     finally:
         client.close()
 

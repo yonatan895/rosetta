@@ -263,7 +263,8 @@ def test_probe_allowlist_gates(monkeypatch) -> None:
                 # Precision guards: versions and prose with dots stay manual.
                 "Is JES3 supported in z/OS V2R5?", "Compare version 1.2 and 2.0 behavior."]),
     ("live", ["Why did JOB00023 fail last night?", "Show me the spool for JOB00023.", "What is in 'SYS1.PARMLIB(IEASYS00)'?",
-              "Read USER.TEST.DATA for me.", "Check /u/ops/report.txt on SYSA."]),
+              "Read USER.TEST.DATA for me.", "Check /u/ops/report.txt on SYSA.",
+              "Why did JOB123456 fail?", "Why did J0123456 fail?"]),  # both forms of a number above 99999
     ("hybrid", ["IEA500I on JOB00023: what does it mean and why did it fail?"]),
 ])
 def test_routing_matrix(route: str, questions: list[str]) -> None:
@@ -288,40 +289,36 @@ class FakeZoweMCP:
         return _text(self.texts.get(name, ""))
 
 
-def _fetch(bridge, question: str, need: str = "live", **settings) -> LiveResult:
-    return fetch_live(_settings(**settings), bridge, "req-1", question, need)
+_STATUS = live_state.job_request({"job_id": "JOB00023"})
+_SPOOL = live_state.spool_request({"job_id": "JOB00023", "ddname": "JESMSGLG"})
+_MEMBER = live_state.dataset_request({"dataset": "SYS1.PARMLIB(IEASYS00)"})
 
 
-_WHY, _SPOOL = "Why did JOB00023 fail last night?", "Show me the spool for JOB00023."
+def _fetch(bridge, *plan, route: str = "live", **settings) -> LiveResult:
+    return fetch_live(_settings(**settings), bridge, "req-1", plan, route)
 
 
 def test_fetch_makes_no_source_call_for_manual_dry_run_unconfigured_or_no_target() -> None:
     fake = FakeZoweMCP()
-    assert _fetch(fake, "What does IEA500I mean?", "manual") == LiveResult(route="manual")
-    dry = _fetch(fake, _WHY, "hybrid", zowe_mcp_dry_run=True)
+    assert _fetch(fake, _STATUS, route="manual") == LiveResult(route="manual")
+    dry = _fetch(fake, _STATUS, _SPOOL, route="hybrid", zowe_mcp_dry_run=True)
     assert (dry.degraded, dry.tools_used) == ("dry_run", ("job_status", "jes_spool_read"))
     off = _fetch(None, _SPOOL)
     assert (off.degraded, off.texts) == ("not_configured", ())
-    # ADR-0003: no exact job id means no unscoped listing, hence no call at all.
-    vague = _fetch(fake, "What is JES doing right now?")
-    assert (vague.degraded, vague.texts, vague.tools_used) == ("no_target", (), ()) and fake.calls == []
+    nothing = _fetch(fake)
+    assert (nothing.degraded, nothing.texts, nothing.tools_used) == ("no_target", (), ()) and fake.calls == []
 
 
-def test_fetch_job_failure_two_calls_and_spool_assumption() -> None:
+def test_fetch_makes_two_calls_in_their_order_and_no_third() -> None:
     fake = FakeZoweMCP({"job_status": "PAYROLL JOB00023 OUTPUT RC=0008", "jes_spool_read": "IEF142I RC=8"})
-    out = _fetch(fake, _WHY, "hybrid")
+    out = _fetch(fake, _STATUS, _SPOOL, _MEMBER, route="hybrid")
     assert (out.degraded, out.tools_used) == (None, ("job_status", "jes_spool_read"))
     assert out.texts == ("PAYROLL JOB00023 OUTPUT RC=0008", "IEF142I RC=8")
-    assert [name for name, _ in fake.calls] == ["job_status", "jes_spool_read"]
-    assert fake.calls[1][1] == {"job_id": "JOB00023", "spool_id": "2"} and any("spool file 2" in note for note in out.notes)
-    for job in ("JOB123456", "J0123456"):  # both forms of a number above 99999
-        _fetch(fake, f"Why did {job} fail?", "hybrid")
-        assert [args["job_id"] for _, args in fake.calls[-2:]] == [job, job]
-    assert _fetch(fake, "Show spool file 3 of JOB00023.").notes == () and fake.calls[-1][1]["spool_id"] == "3"
+    assert fake.calls == [("job_status", {"job_id": "JOB00023"}), ("jes_spool_read", {"job_id": "JOB00023", "ddname": "JESMSGLG"})]
 
 
 def test_fetch_truncates_with_suffix() -> None:
-    out = _fetch(FakeZoweMCP({"dataset_read": "x" * 5000}), "What is in 'SYS1.PARMLIB'?", zowe_mcp_max_bytes=1000)
+    out = _fetch(FakeZoweMCP({"dataset_read": "x" * 5000}), _MEMBER, zowe_mcp_max_bytes=1000)
     assert out.truncated is True and out.texts == ("x" * 1000 + "\n[... truncated: live byte cap ...]",)
 
 
@@ -340,7 +337,7 @@ def test_fetch_emits_bounded_live_span(monkeypatch) -> None:
     provider, exporter, text = TracerProvider(), InMemorySpanExporter(), "password hunter2\nSECRET=abc"
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     monkeypatch.setattr(live_state, "tracer", provider.get_tracer("test"))
-    assert _fetch(FakeZoweMCP({"dataset_read": text}), "What is in 'SYS1.PARMLIB'?").texts == (text,)
+    assert _fetch(FakeZoweMCP({"dataset_read": text}), _MEMBER).texts == (text,)
     (span,) = [s for s in exporter.get_finished_spans() if s.name == "live.fetch"]
     attrs = dict(span.attributes or {})
     assert (attrs["zowe.route"], attrs["zowe.truncated"], attrs["zowe.bytes_out"]) == ("live", False, len(text))
