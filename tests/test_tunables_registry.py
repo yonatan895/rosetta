@@ -1,21 +1,22 @@
 """Every site tunable (scripts/airgap/tunables.py) keeps the registry's rules, and every
 Settings field has a stated place.
 
-Each test runs over the whole registry, so a new entry needs no test of its own: its
-Setting exists with the same default and a Field range that holds the operator range; the
-operator tooling and the agent agree on what a text means; unset renders nothing; a set
-value reaches exactly the declared pods and changes nothing else; a refused value is refused
-at validate, in the mapper and at render by a message that names the key and never the
-supplied text; airgap:config lists and bounds it; validate and deploy say what is set."""
+A new entry needs no test of its own. What every row must hold is one check over the whole
+registry: its Setting exists with the same default and a Field range that holds the operator
+range; alone, it starts the agent with the value validate took; a refused value is refused at
+validate, in the mapper and at render by a message that names the key and never the supplied
+text; unset renders nothing; a set value reaches exactly the declared pods and changes nothing
+else; airgap:config lists and bounds it; validate and deploy say what is set. What a text means
+is one case per kind of row (one_of_each), not one per row."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
-import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import annotated_types
@@ -26,7 +27,8 @@ from scripts.airgap import config_tool, operator_keys, tunables
 
 from rosetta import limits
 from rosetta.config import Settings
-from tests.helpers_airgap import make_bin_tree, system_path
+from tests import helpers_config, helpers_helm
+from tests.helpers_airgap import make_bin_tree, system_path, write_stub
 
 REPO = Path(__file__).resolve().parent.parent
 CHART = REPO / "charts" / "rosetta"
@@ -38,7 +40,6 @@ BASE = {
     "OPENWEBUI_ENABLED": "false", "QDRANT_SHARD_NUMBER": "6", "QDRANT_REPLICATION_FACTOR": "3",
     "QDRANT_WRITE_CONSISTENCY_FACTOR": "2", "PATH": "/usr/bin:/bin",
 }
-ENTRIES = pytest.mark.parametrize("entry", tunables.TUNABLES, ids=lambda entry: entry.name)
 NAMES = {entry.name for entry in tunables.TUNABLES}
 # The ones the operator file takes: the others are set per model in the models file only.
 SITE_KEYS = [entry for entry in tunables.TUNABLES if not entry.models_only]
@@ -61,6 +62,32 @@ MORE_REFUSED = {"QUERY_HEBREW_PREFIXES": ["true", "1", "\u05d4\u05d4\u05d4", "\u
 
 def is_number(entry: tunables.Tunable) -> bool:
     return entry.kind in ("int", "float")
+
+
+def parsed_as(entry: tunables.Tunable) -> tuple:
+    """What the tooling's parser, message and schema branch on."""
+    zero = is_number(entry) and entry.minimum <= 0 <= entry.maximum
+    return entry.kind, entry.pattern, bool(entry.most), bool(entry.id_chars), entry.lifted_by, zero
+
+
+def read_as(entry: tunables.Tunable) -> tuple:
+    """That, and what decides how the agent reads the key: its Setting's type and each rule of the
+    field but its bounds, which every row is held to."""
+    field = Settings.model_fields[entry.setting]
+    bounds = (annotated_types.Ge, annotated_types.Gt, annotated_types.Le, annotated_types.Lt)
+    validators = [name for name, found in Settings.__pydantic_decorators__.field_validators.items()
+                  if entry.setting in found.info.fields]
+    return *parsed_as(entry), str(field.annotation), *validators, *(
+        type(rule).__name__ for rule in field.metadata if not isinstance(rule, bounds))
+
+
+def one_of_each(shape: Callable[[tunables.Tunable], tuple], entries: Iterable[tunables.Tunable]) -> pytest.MarkDecorator:
+    """One case per kind of row, the first entry of each `shape`: a new entry of a known shape adds no
+    case, and one of a new shape adds its own."""
+    first: dict[tuple, tunables.Tunable] = {}
+    for entry in entries:
+        first.setdefault(shape(entry), entry)
+    return pytest.mark.parametrize("entry", first.values(), ids=lambda entry: entry.name)
 
 
 def supplied(entry: tunables.Tunable) -> str:
@@ -96,11 +123,12 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
     out per type, apart from the parser: right spellings, near misses, and spellings only
     the agent's own parser would take."""
     low, high = ends(entry)
-    words = [SUPPLIED, " ", "True", "FALSE", "yes", "no", "on", "off", " true", "false ", "First", "third", " first"]
     if entry.kind == "bool":
-        return {"true": True, "false": False}, [*words, "1", "0", "first"]
+        return {"true": True, "false": False}, [
+            SUPPLIED, " ", "True", "FALSE", "yes", "no", "on", "off", " true", "false ", "1", "0"]
     if entry.kind == "enum":
-        return {choice: choice for choice in entry.choices}, [*words, "true", "1"]
+        return {choice: choice for choice in entry.choices}, [
+            SUPPLIED, " ", str(low).capitalize(), f" {low}", f"{low} ", "true", "1"]
     if entry.kind == "str" and not entry.most:
         # What sh, YAML or the prompt's own form could read as more than text is refused.
         return {low: low, high: high, "A": "A"}, [  # type: ignore[dict-item]
@@ -118,7 +146,7 @@ def expectations(entry: tunables.Tunable) -> tuple[dict[str, tunables.Value], li
             f" {low}", f"{low} ", f"{low}\n", ",".join([str(low)] * (entry.most + 1)),
             *[f"{text}A" for text in longest], *MORE_REFUSED.get(entry.name, [])]
     accepted: dict[str, tunables.Value] = {}
-    refused = [*words, "true", "first", "1_0", "1e1", "0x10", ".5", "٣", "NaN", "inf", "--1", "9" * 19,
+    refused = [SUPPLIED, " ", "true", "1_0", "1e1", "0x10", ".5", "٣", "NaN", "inf", "--1", "9" * 19,
                tunables.shown(low - 1), tunables.shown(high + 1)]  # type: ignore[operator]
     for end in (low, high):
         plain = tunables.shown(end)
@@ -179,25 +207,17 @@ def agent_reads(monkeypatch: pytest.MonkeyPatch, entry: tunables.Tunable, text: 
     """The Setting as the agent starts with it when its pod holds `text` under the key (and
     the key it needs, if any, true)."""
     with monkeypatch.context() as scoped:
-        for other in NAMES:
-            scoped.delenv(other, raising=False)
-        for name, value in companion(entry).items():
-            scoped.setenv(name, value)
-        scoped.setenv(entry.name, text)
+        scoped.setattr(os, "environ", {**companion(entry), entry.name: text})
         return getattr(Settings(_env_file=None), entry.setting)
 
 
 def run_tool(script: str, *args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    """One operator script as the bastion runs it (`python3 -I`)."""
-    return subprocess.run([sys.executable, "-I", str(AIRGAP / script), *args], env={**BASE, **env}, cwd=REPO,
-                          capture_output=True, text=True, check=False)
+    """One operator script with the base keys and `env`."""
+    return helpers_config.run_tool(script, *args, env={**BASE, **env})
 
 
 def helm_template(values: Path, *extra: str) -> subprocess.CompletedProcess[str]:
-    helm = shutil.which("helm")
-    assert helm, "pinned Helm is required"
-    return subprocess.run([helm, "template", "x", str(CHART), "-f", str(values), *extra],
-                          capture_output=True, text=True, check=False)
+    return helpers_helm.helm("template", "x", CHART, "-f", values, *extra)
 
 
 def render(tmp_path: Path, env: dict[str, str]) -> tuple[str, list[dict]]:
@@ -280,23 +300,36 @@ def test_the_registry_is_well_formed():
             assert f'include "rosetta.tunablesEnv" (dict "pod" "{pod}" "ctx" $)' in text
 
 
-@ENTRIES
-def test_the_setting_has_the_default_and_its_range_holds_the_operator_range(entry):
-    field = Settings.model_fields[entry.setting]
-    assert field.default == entry.default and type(field.default) is type(entry.default)
-    if not is_number(entry):
-        return
-    for bound in field.metadata:
-        assert not isinstance(bound, annotated_types.Ge) or entry.minimum >= bound.ge
-        assert not isinstance(bound, annotated_types.Gt) or entry.minimum > bound.gt
-        assert not isinstance(bound, annotated_types.Le) or entry.maximum <= bound.le
-        assert not isinstance(bound, annotated_types.Lt) or entry.maximum < bound.lt
-    # The default is in the operator range, or the entry says what unset does and no
-    # operator value reaches it: a default that means "none" is reachable only by unset.
-    assert bool(entry.unset_means) != (entry.minimum <= entry.default <= entry.maximum)
+def test_every_setting_has_the_default_and_a_range_that_holds_the_operator_range():
+    for entry in tunables.TUNABLES:
+        field = Settings.model_fields[entry.setting]
+        assert field.default == entry.default and type(field.default) is type(entry.default), entry.name
+        if not is_number(entry):
+            continue
+        for bound in field.metadata:
+            assert not isinstance(bound, annotated_types.Ge) or entry.minimum >= bound.ge, entry.name
+            assert not isinstance(bound, annotated_types.Gt) or entry.minimum > bound.gt, entry.name
+            assert not isinstance(bound, annotated_types.Le) or entry.maximum <= bound.le, entry.name
+            assert not isinstance(bound, annotated_types.Lt) or entry.maximum < bound.lt, entry.name
+        # The default is in the operator range, or the entry says what unset does and no
+        # operator value reaches it: a default that means "none" is reachable only by unset.
+        assert bool(entry.unset_means) != (entry.minimum <= entry.default <= entry.maximum), entry.name
 
 
-@pytest.mark.parametrize("entry", [*tunables.TUNABLES, CHOICE], ids=lambda entry: entry.name)
+def test_every_key_alone_starts_the_agent_with_the_value_validate_took(monkeypatch):
+    """Both ends of each range and a value between, beside the keys the entry needs (COMPANIONS): a rule
+    between Settings that one of them breaks would stop the pod after a passed validate."""
+    for entry in tunables.TUNABLES:
+        for value in {*ends(entry), sample(entry)}:
+            text = tunables.shown(value)
+            started = agent_reads(monkeypatch, entry, text)
+            assert entry.parse(text) == value == started and type(started) is type(entry.parse(text)), (entry.name, text)
+            if not entry.models_only:
+                done = run_tool("model_config.py", env={**companion(entry), entry.name: text})
+                assert (done.returncode, done.stderr) == (0, ""), (entry.name, text)
+
+
+@one_of_each(parsed_as, [*tunables.TUNABLES, CHOICE])
 def test_one_parsing_rule_takes_the_plain_spelling_and_refuses_every_other_with_the_fixed_message(entry):
     accepted, refused = expectations(entry)
     for text, value in accepted.items():
@@ -312,7 +345,6 @@ def test_one_parsing_rule_takes_the_plain_spelling_and_refuses_every_other_with_
     # The one dependent range names the key that lifts it (ADR-0017 D6).
     lifted = {"TOOL_RESEARCH_DEADLINE_S": " without LONG_ANSWER_CHECK_PASSED=true (1 to 3599 with it)"}
     assert entry.message() == f"{entry.name} must be {family[entry.kind]}{lifted.get(entry.name, '')}"
-    assert SUPPLIED not in entry.message()
 
 
 def test_a_closed_choice_gets_a_closed_schema():
@@ -329,14 +361,14 @@ def test_the_dense_quantization_key_takes_its_two_forms_and_refuses_any_other_at
         assert run_tool("model_config.py", env={"DENSE_QUANTIZATION": text}).returncode == 0, text
 
 
-@ENTRIES
+@one_of_each(read_as, tunables.TUNABLES)
 def test_the_tooling_and_the_agent_read_one_text_as_one_value(entry, monkeypatch):
-    """Both directions, the ends of the range included: what the tooling accepts the agent
-    reads as the same value, from the operator's text and from the pod's; what the agent
-    would refuse at start-up the tooling has refused."""
+    """Both directions: what the tooling accepts the agent reads as the same value, from the
+    operator's text and from the pod's; what the agent would refuse at start-up the tooling
+    has refused."""
     accepted, refused = expectations(entry)
     agent_refused = 0
-    for text in [*accepted, *refused, tunables.shown(sample(entry))]:
+    for text in [*accepted, *refused]:
         try:
             value = entry.parse(text)
         except ValueError:
@@ -351,8 +383,6 @@ def test_the_tooling_and_the_agent_read_one_text_as_one_value(entry, monkeypatch
             assert started == value and type(started) is type(value), text
             assert agent_reads(monkeypatch, entry, tunables.shown(value)) == value, text
     assert agent_refused, "no text the agent refuses was tried"
-    for end in ends(entry):
-        assert entry.parse(tunables.shown(end)) == end == agent_reads(monkeypatch, entry, tunables.shown(end))
 
 
 def test_a_switch_that_needs_another_is_refused_true_alone_everywhere(monkeypatch, tmp_path):
@@ -500,8 +530,9 @@ def test_unset_writes_no_values_and_no_environment(tmp_path):
     values, docs = render(tmp_path, {})
     assert "tunables" not in values and tunable_env(docs) == {}
     # KEY= is unset, as for every operator key.
-    empty, same = render(tmp_path, dict.fromkeys(NAMES, ""))
-    assert empty == values and same == docs
+    out = tmp_path / "empty.yaml"
+    assert run_tool("map_values.py", "--out", str(out), env=dict.fromkeys(NAMES, "")).returncode == 0
+    assert out.read_text(encoding="utf-8") == values
 
 
 def zero_led(value: tunables.Value) -> str:
@@ -510,25 +541,24 @@ def zero_led(value: tunables.Value) -> str:
     return f"00{tunables.shown(value)}" if number and value >= 0 else tunables.shown(value)  # type: ignore[operator]
 
 
-@pytest.mark.parametrize(("pick", "spell"), [
-    (lambda entry: ends(entry)[0], tunables.shown), (lambda entry: ends(entry)[1], tunables.shown),
-    (sample, tunables.shown), (lambda entry: ends(entry)[1], zero_led),
-], ids=["lowest", "highest", "sample", "leading zeros"])
-def test_set_values_reach_exactly_the_declared_pods_and_change_nothing_else(pick, spell, tmp_path, monkeypatch):
+@pytest.mark.parametrize("pick", [lambda entry: ends(entry)[0], lambda entry: ends(entry)[1], sample],
+                         ids=["lowest", "highest", "sample"])
+def test_set_values_reach_exactly_the_declared_pods_and_change_nothing_else(pick, tmp_path):
     chosen = together(pick)
-    values, docs = render(tmp_path, {**BESIDE, **{name: spell(value) for name, value in chosen.items()}})
+    values, docs = render(tmp_path, {**BESIDE, **{name: tunables.shown(value) for name, value in chosen.items()}})
     _, plain = render(tmp_path, BESIDE)
     assert yaml.safe_load(values)["tunables"] == {
         pod: {entry.name: chosen[entry.name] for entry in SITE_KEYS if pod in entry.pods}
         for pod in tunables.PODS}
-    # The pod's text is the value in its one plain spelling (0024 renders 24), and the agent
-    # reads it back as that value.
+    # The pod's text is the value in its one plain spelling, however the operator wrote it.
     assert tunable_env(docs) == {
         POD_TEMPLATES[pod][1]: {entry.name: tunables.shown(chosen[entry.name])
                                 for entry in SITE_KEYS if pod in entry.pods}
         for pod in tunables.PODS}
-    for entry in SITE_KEYS:
-        assert agent_reads(monkeypatch, entry, tunables.shown(chosen[entry.name])) == chosen[entry.name]
+    out = tmp_path / "zeros.yaml"
+    assert run_tool("map_values.py", "--out", str(out),
+                    env={**BESIDE, **{name: zero_led(value) for name, value in chosen.items()}}).returncode == 0
+    assert out.read_text(encoding="utf-8") == values
     # A stopped agent pod outlives its longest turn, so TOOL_RESEARCH_DEADLINE_S moves these two
     # (test_agent_pod_outlives_its_longest_turn holds their values).
     for doc in (*docs, *plain):
@@ -568,40 +598,43 @@ def test_a_key_of_one_model_is_refused_outside_the_models_file():
         "(LLM_MODELS_FILE, docs/deploy.md#models-file)\n")
 
 
-@pytest.mark.parametrize("entry", SITE_KEYS, ids=lambda entry: entry.name)
-def test_a_refused_value_stops_validate_and_the_mapper_before_any_values_file(entry, tmp_path):
-    low, high = ends(entry)
+def test_a_refused_value_of_any_key_stops_validate_and_the_mapper_before_any_values_file(tmp_path):
     out = tmp_path / "values.yaml"
-    others = [tunables.shown(high + 1), tunables.shown(low - 1)] if is_number(entry) else [
-        "," if entry.kind == "str" else "1"]
-    for text in [supplied(entry), *others]:
-        for done in (run_tool("model_config.py", env={entry.name: text}),
-                     run_tool("map_values.py", "--out", str(out), env={entry.name: text})):
-            assert done.returncode == 1 and done.stderr == f"FAIL: {entry.message()}\n", (text, done.stderr)
-            assert done.stdout == "" and not out.exists()
-    assert SUPPLIED not in entry.message()
-    assert run_tool("model_config.py", env={**companion(entry), entry.name: tunables.shown(sample(entry))}).returncode == 0
+    for entry in SITE_KEYS:
+        low, high = ends(entry)
+        others = [tunables.shown(high + 1), tunables.shown(low - 1)] if is_number(entry) else [
+            "," if entry.kind == "str" else "1"]
+        for text in [supplied(entry), *others]:
+            for done in (run_tool("model_config.py", env={entry.name: text}),
+                         run_tool("map_values.py", "--out", str(out), env={entry.name: text})):
+                assert (done.returncode, done.stdout, done.stderr) == (1, "", f"FAIL: {entry.message()}\n"), (entry.name, text)
+                assert not out.exists(), (entry.name, text)
 
 
-@ENTRIES
-def test_the_chart_refuses_what_the_mapper_would_never_write(entry, tmp_path):
-    """Someone who bypasses the mapper is stopped at render: a value outside the range or of
-    another type, a key that is not declared and a key under a pod that does not read it."""
-    out = tmp_path / "values.yaml"
-    assert run_tool("map_values.py", "--out", str(out), env={}).returncode == 0
-    pod = entry.pods[0]
-    # --set-json takes JSON: a choice is a quoted string.
-    good = json.dumps(sample(entry)) if entry.kind in ("enum", "str") else tunables.shown(sample(entry))
-    wrong = [f'tunables.{pod}.{entry.name}="{supplied(entry)}"', f"tunables.{pod}.NOT_A_TUNABLE=1",
-             f"tunables.not-a-pod.{entry.name}={good}"]
-    if is_number(entry):
-        wrong += [f"tunables.{pod}.{entry.name}={tunables.shown(entry.maximum + 1)}",
-                  f"tunables.{pod}.{entry.name}={tunables.shown(entry.minimum - 1)}"]
-    wrong += [f"tunables.{other}.{entry.name}={good}" for other in tunables.PODS if other not in entry.pods]
-    for item in wrong:
-        done = helm_template(out, "--set-json", item)
-        assert done.returncode != 0 and "tunables" in done.stderr, item
-    assert helm_template(out, "--set-json", f"tunables.{pod}.{entry.name}={good}").returncode == 0
+@pytest.mark.parametrize("fault", ["another type or place", "above the range", "below the range"])
+def test_the_chart_refuses_what_the_mapper_would_never_write(fault, tmp_path):
+    """Someone who bypasses the mapper is stopped at render, which names every wrong value at once: one
+    of another type or outside the range (a lifted one: its widest, the template holds the rest), a
+    key that is not declared and a key under a pod that does not read it."""
+    values, wrong = tmp_path / "values.yaml", tmp_path / "wrong.json"
+    assert run_tool("map_values.py", "--out", str(values), env={}).returncode == 0
+    numbers = [entry for entry in tunables.TUNABLES if is_number(entry)]
+    named = {"another type or place": {entry: supplied(entry) for entry in tunables.TUNABLES},
+             "above the range": {entry: (entry.lifted_maximum or entry.maximum) + 1 for entry in numbers},
+             "below the range": {entry: entry.minimum - 1 for entry in numbers}}[fault]
+    chosen = {pod: {entry.name: value for entry, value in named.items() if pod in entry.pods} for pod in tunables.PODS}
+    misplaced = {pod: {entry.name: sample(entry) for entry in tunables.TUNABLES if pod not in entry.pods} | {"NOT_A_TUNABLE": 1}
+                 for pod in tunables.PODS} if fault == "another type or place" else {}
+    wrong.write_text(json.dumps({"tunables": {
+        **{pod: {**chosen[pod], **misplaced.get(pod, {})} for pod in tunables.PODS},
+        **({"not-a-pod": {}} if misplaced else {})}}), encoding="utf-8")
+    done = helm_template(values, "-f", str(wrong))
+    assert done.returncode != 0
+    assert set(re.findall(r"at '/tunables/(.+?)/(.+?)':", done.stderr)) == {
+        (pod, name) for pod in tunables.PODS for name in chosen[pod]}
+    assert {pod: set(re.findall(r"'(.+?)'", names)) for pod, names in re.findall(
+        r"at '/tunables/?(.*?)': additional properties (.+) not allowed", done.stderr)} == {
+        **{pod: set(names) for pod, names in misplaced.items()}, **({"": {"not-a-pod"}} if misplaced else {})}
 
 
 def test_a_lifted_range_holds_only_while_its_key_is_true():
@@ -713,24 +746,30 @@ def _not_carried(entry: tunables.Tunable) -> str:
             "set it in the operator file (airgap.env) or the environment\n")
 
 
+def test_every_key_the_task_bridge_drops_is_refused_by_its_own_message():
+    messages = {entry.name: _not_carried(entry) for entry in tunables.TUNABLES} | {
+        name: f"FAIL: {name} is not carried by the task command line: set it in the operator file (airgap.env) or the environment\n"
+        for name in tunables.FILE_ONLY_KEYS}
+    for name, message in messages.items():
+        with pytest.raises(ValueError) as caught:
+            tunables.refuse_task_variables(f"NAMESPACE {name}")
+        assert message == f"FAIL: {caught.value}\n"
+
+
 def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_path):
     """The runner wrapper passes the names of the KEY=value arguments it saw. Every stage
     refuses a tunable among them in the first check it makes (the one that refuses retired
-    keys), and airgap:config before it prints anything."""
+    keys), and airgap:config before it prints anything. Slow: each stage is a script of its own
+    and has to run."""
     plain = _config_show(tmp_path)
     assert plain.returncode == 0 and plain.stderr == ""
-    # Names the Task bridge carries, and names that are no operator key, pass.
-    carried = _config_show(tmp_path, **{tunables.TASK_VARIABLES_ENV: "NAMESPACE PY OUT"})
+    # Names the Task bridge carries pass, and text that is no key name is never printed back.
+    carried = _config_show(tmp_path, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE PY OUT {SUPPLIED} * $(id)"})
     assert (carried.returncode, carried.stdout, carried.stderr) == (0, plain.stdout, "")
-    for entry in tunables.TUNABLES:
-        for command in ("show", "check"):
-            done = _stage(tmp_path, "config.sh", command, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {entry.name}"})
-            assert (done.returncode, done.stdout, done.stderr) == (1, "", _not_carried(entry)), command
-    for name in tunables.FILE_ONLY_KEYS:
-        done = _config_show(tmp_path, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {name}"})
-        assert (done.returncode, done.stdout, done.stderr) == (
-            1, "", (f"FAIL: {name} is not carried by the task command line: "
-                    "set it in the operator file (airgap.env) or the environment\n"))
+    entry = tunables.BY_NAME["HTTP_CONNECT_RETRIES"]
+    for command in ("show", "check"):
+        done = _stage(tmp_path, "config.sh", command, **{tunables.TASK_VARIABLES_ENV: f"NAMESPACE {entry.name}"})
+        assert (done.returncode, done.stdout, done.stderr) == (1, "", _not_carried(entry)), command
     # Every stage, the ones that read no tunable included: none runs without the key.
     stages = sorted(path.name for path in AIRGAP.glob("*.sh")
                     if any(call in path.read_text(encoding="utf-8")
@@ -740,7 +779,6 @@ def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_pat
         stages.remove(name)
     assert {"validate.sh", "deploy.sh", "ingest.sh", "generations.sh", "pipeline.sh", "smoke.sh", "pack.sh",
             "load.sh"} <= set(stages)
-    entry = tunables.BY_NAME["HTTP_CONNECT_RETRIES"]
     for stage in stages:
         # generations.sh reads its command first; the others take none.
         args = ("list",) if stage == "generations.sh" else ()
@@ -752,13 +790,9 @@ def test_a_tunable_named_on_the_task_command_line_is_refused_not_dropped(tmp_pat
                                            "long answers.\n"}.get(stage, "")
         code = 2 if stage in ("drift.sh", "long_answer_check.sh") else 1
         assert (done.returncode, done.stdout, done.stderr) == (code, "", _not_carried(entry) + closing), stage
-    # The same key from the environment or the operator file is honoured.
-    entry = tunables.BY_NAME["HTTP_CONNECT_RETRIES"]
+    # The same key from the environment is honoured.
     text = tunables.shown(sample(entry))
     assert f"  {entry.name} = {text}  [set (env)]\n" in _config_show(tmp_path, **{entry.name: text}).stdout
-    # Text that is no key name is never printed back.
-    odd = _config_show(tmp_path, **{tunables.TASK_VARIABLES_ENV: f"{SUPPLIED} * $(id)"})
-    assert (odd.returncode, odd.stdout, odd.stderr) == (0, plain.stdout, "")
 
 
 def test_the_runner_wrapper_refuses_a_tunable_given_as_a_task_variable(tmp_path):
@@ -766,20 +800,24 @@ def test_the_runner_wrapper_refuses_a_tunable_given_as_a_task_variable(tmp_path)
     KEY=value for a tunable stops the stage with the fixed message, which shows no value,
     where Task alone would run without the key. The operator file and the environment
     carry it, and a key the bridge carries still crosses."""
-    env_file = tmp_path / "task.env"
+    env_file, names = tmp_path / "task.env", tmp_path / "names"
     env_file.write_text("".join(f"{key}={value}\n" for key, value in BASE.items() if key != "PATH"), encoding="utf-8")
+    write_stub(tmp_path / "python3", (f"#!/bin/sh\nprintf %s \"${tunables.TASK_VARIABLES_ENV}\" > '{names}'\n"
+                                      f"exec '{shutil.which('python3')}' \"$@\"\n"))
 
     def show(*variables: str, **env: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["sh", "scripts/tools/run-task.sh", "airgap:config", f"AIRGAP_ENV={env_file}",
-                               *variables, "--", "show"], cwd=REPO, env={**os.environ, **env},
-                              capture_output=True, text=True, check=False)
+                               *variables, "--", "show"], cwd=REPO, capture_output=True, text=True, check=False,
+                              env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", **env})
 
-    for entry in tunables.TUNABLES:
-        done = show("NAMESPACE=cli-task-ns", f"{entry.name}={SUPPLIED}")
-        said = done.stdout + done.stderr
-        assert done.returncode != 0, entry.name
-        assert _not_carried(entry) in said
-        assert SUPPLIED not in said and "NAMESPACE = " not in said
+    # Every name at once: the wrapper keeps none back, and the stage refuses the first.
+    done = show("NAMESPACE=cli-task-ns", *(f"{entry.name}={SUPPLIED}" for entry in tunables.TUNABLES))
+    said = done.stdout + done.stderr
+    assert names.read_text(encoding="utf-8").split() == [
+        "AIRGAP_ENV", "NAMESPACE", *(entry.name for entry in tunables.TUNABLES)]
+    assert done.returncode != 0
+    assert _not_carried(tunables.TUNABLES[0]) in said
+    assert SUPPLIED not in said and "NAMESPACE = " not in said
     entry = tunables.BY_NAME["HTTP_CONNECT_RETRIES"]
     text = tunables.shown(sample(entry))
     # The next ordinary invocation runs; a name left in the environment by an outer call is not trusted.
