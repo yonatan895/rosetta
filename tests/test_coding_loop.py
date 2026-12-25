@@ -40,7 +40,7 @@ from rosetta.coding_loop.evidence import (
     Unknown,
     compare,
 )
-from rosetta.coding_loop.frame import Frame
+from rosetta.coding_loop.frame import File, Frame, library_of
 from rosetta.coding_loop.language import Language
 from rosetta.coding_loop.languages import KNOWN, language
 from rosetta.coding_loop.limits import Limits
@@ -1653,13 +1653,19 @@ def test_every_proof_gives_what_the_comparison_relies_on_in_every_language(tmp_p
     assert found.said[:1] == (says.format(code=found.return_code, name=name),) if says else bool(found.said) is told
 
 
-def look(world, *steps):
-    """What is seen of one run of a program that is these steps. A step names a program of these tests, or calls the procedure CALLS."""
-    trial = Trial(language("jcl"), steps, "", SHOWN.input)
+ONCE_ONLY = Run("J1AAAAAA", 1, 0, "0" * 16, 1.0, None, None, False)
+
+
+def seen(world, trial):
+    """What is seen of one run."""
     with world.runs().session(60) as at:
-        run = Run("J1AAAAAA", 1, 0, "0" * 16, 1.0, None, None, False)
-        at.write(run, trial)
-        return at.look(replace(run, number=at.submit(run, trial)), trial)
+        at.write(ONCE_ONLY, trial)
+        return at.look(replace(ONCE_ONLY, number=at.submit(ONCE_ONLY, trial)), trial)
+
+
+def look(world, *steps):
+    """The same of a program that is these steps. A step names a program of these tests, or calls the procedure CALLS."""
+    return seen(world, Trial(language("jcl"), steps, "", SHOWN.input))
 
 
 FIRST, SECOND = "//FIRST    EXEC PGM=PROGRAM,PARM='{}'", "//SECOND   EXEC PGM=PROGRAM,PARM='{}'"
@@ -1856,6 +1862,130 @@ def test_what_the_rules_of_a_description_know_of_the_job_around_it_is_so(tmp_pat
                                      "STEPLIBS": form.MVS_DSN_MAX, "MACLIBS": form.MVS_DSN_MAX}
     with pytest.raises(language_form.Mistake, match=f"start.parm: must be at most {language_form.PARM_MAX} characters"):
         described("made", {**held, "start": {"parm": f"1234567890{language_form.ARGUMENT}"}})
+
+
+# Several files in one run
+
+
+def together(*files):
+    """A run of files, each with its name, its language, and a program of these tests or its lines. The last one is started."""
+    *others, main = [File(name, language(spoken), WRITTEN[spoken](what) if isinstance(what, str) else what) for name, spoken, what in files]
+    return Trial(main.language, main.program, main.language.start(main.program), SHOWN.input, name=main.name, others=tuple(others))
+
+
+@program("STARTS SUMUP")
+def _(step):
+    return step.said("HERE IS REPORT") or step.starts("SUMUP")
+
+
+@program("STARTS ADD")
+def _(step):
+    return step.said("HERE IS SUMUP") or step.starts("ADD")
+
+
+@program("ADDS")
+def _(step):
+    return step.said("HERE IS ADD") or right(step)
+
+
+ADD, SUMUP = ("ADD", "hlasm", "ADDS"), ("SUMUP", "rexx", "STARTS ADD")
+STARTS_ALL = """\
+//ONE      EXEC PGM=IKJEFT01
+//SYSPROC  DD DISP=SHR,DSN=&SYSPROC
+//SYSEXEC  DD DISP=SHR,DSN=&SYSEXEC
+//STEPLIB  DD DISP=SHR,DSN=&STEPLIB
+//SYSTSPRT DD SYSOUT=*
+//SYSPRINT DD SYSOUT=*
+//SYSTSIN  DD *
+%REPORT  /* */
+/*
+//TWO      EXEC PGM=ADD
+//STEPLIB  DD DISP=SHR,DSN=&STEPLIB
+//SYSPRINT DD SYSOUT=*""".splitlines()
+
+
+def test_files_in_several_languages_start_each_other_in_one_run(world, zos):
+    """A CLIST starts a REXX exec, and that a load module."""
+    found = seen(world, together(ADD, SUMUP, ("REPORT", "clist", "STARTS SUMUP")))
+    assert (found.ran, found.return_code, found.output, len(zos.ran)) == (Ran.ENDED, 0, ("6",), 1)
+    assert found.said == ("HERE IS REPORT", "HERE IS SUMUP", "ADD:", "  HERE IS ADD")
+
+
+def test_steps_find_the_other_files_of_their_run(tmp_path, zos):
+    found = seen(World(tmp_path / "w", zos, "spool"), together(ADD, SUMUP, ("REPORT", "clist", "STARTS SUMUP"), ("DAILY", "jcl", STARTS_ALL)))
+    assert (found.ran, found.return_code, found.output, len(zos.ran)) == (Ran.ENDED, 0, ("6",), 2)
+    assert [(step.name, step.code) for step in found.steps] == [("ONE", 0), ("TWO", 0)]
+    assert found.said[:2] == ("DAILY:", "  Every step ended with 0.") and "HERE IS SUMUP" in found.said
+
+
+@pytest.mark.parametrize("files, file, said", [
+    ([("ADD", "hlasm", "REFUSED"), ("SUMUP", "rexx", "SUM")], "ADD", ("Line 2: ASMA057E Undefined operation code - REFUSED",)),
+    ([("ADD", "hlasm", "REFUSED"), ("SUMUP", "cobol", "REFUSED"), ("REPORT", "clist", "SUM")], "ADD",
+     ("Line 2: ASMA057E Undefined operation code - REFUSED", "SUMUP:", "  Line 2: REFUSED", '    IGYPS0017-E "REFUSED" begins in the wrong area.')),
+    ([SUMUP, ("PART", "clist", "SUM"), ("REPORT", "clist", "GOES ON")], None, ("PART, REPORT:", "  IKJ56526I STMT 2 - INVALID KEYWORD - ON")),
+], ids=["one", "two", "one of two, not told which"])
+def test_a_fault_is_told_under_the_name_of_its_file(world, files, file, said):
+    found = seen(world, together(*files))
+    assert (found.ran, found.file, found.said) == (Ran.REFUSED, file, said)
+
+
+def test_every_language_fits_into_a_run_of_nine_files_with_the_longest_names(tmp_path, zos, monkeypatch):
+    """Of its job each step has a name of its own, nothing is made twice, and what a step reads was made or stored. A site can call the library
+    of its programs what it likes, and name a data set by the step that made it."""
+    cobol, run = language("cobol"), "A2345678.B2345678.C2345678.J00A0000"
+    steps = cobol.steps.replace("&&LIB(", "&&GOSET#(").replace("DSN=&&OBJ,DISP=(OLD,", "DSN=*.COB.SYSLIN,DISP=(OLD,").replace(
+        "//STEPLIB  DD DSN=&&LIB,DISP=(OLD,DELETE)\n//         DD DISP=SHR,DSN=@STEPLIBS@\n",
+        "//STEPLIB  DD DISP=SHR,DSN=@STEPLIBS@\n//         DD DSN=&&GOSET#,DISP=(OLD,DELETE)\n")
+    monkeypatch.setitem(KNOWN, "site4", replace(cobol, name="site4", steps=steps))
+    for spoken, routes in (LANGUAGES | {"site4": ("spool",)}).items():
+        for route in routes:
+            runs = World(tmp_path / f"{spoken}-{route}", zos, route).runs()
+            runs.prefix = run.rpartition(".")[0]
+            others = [name for name in (*LANGUAGES, "site4") if library_of(language(name))]
+            files = [(f"FILE{n}ABC", others[n % len(others)], ("ANY",)) for n in range(8)] + [("FILE8ABC", spoken, ("ANY",))]
+            jcl = runs.jcl("J00A0000", "0" * 16, together(*files))
+            assert max(map(len, jcl)) <= 71
+            job = re.sub(r",\n// +", ",", "\n".join(jcl))
+            names, made = re.findall(r"(?m)^//(\S+) +EXEC ", job), re.findall(r"DSN=(\S+?),DISP=\(NEW", job)
+            made = [name for name in made if name != f"{run}.RC"]  # one of several steps makes it
+            assert len(set(names)) == len(names) > 15 < len(made) == len(set(made)) and set(re.findall(r"DSN=\*\.(\w+)\.", job)) <= set(names)
+            used = {name for name in re.findall(r"DSN=([^\s,(]+)", job) if name.startswith(("&&", run))}
+            assert used <= {name.partition("(")[0] for name in made} | {f"{run}.{kind}" for kind in ("RC", "IN", *(f"SRC{n}" for n in range(1, 10)))}
+            assert all(re.fullmatch(r"[A-Z#$][A-Z0-9#$]{0,7}", part) for name in (*names, *used) for part in name.strip("&").split("."))
+            assert all((f"({name})" in job) is bool(library_of(language(one))) for name, one, _ in files)
+            assert job.count(f"//SYSLIB   DD DISP=SHR,DSN={run}.STEPLIB\n") == job.count("EXEC PGM=IEWBLINK,") > 1  # for what a program calls
+
+
+@pytest.mark.parametrize("spoken, route", [(spoken, route) for spoken, routes in LANGUAGES.items() for route in routes])
+def test_a_run_of_one_file_has_the_job_of_its_language_whatever_its_name_is(tmp_path, zos, spoken, route):
+    trial, runs = together(("PROGRAM", spoken, "SUM")), World(tmp_path / "w", zos, route).runs()
+    job = runs.jcl("J00A0000", "0" * 16, trial)
+    assert job == runs.jcl("J00A0000", "0" * 16, replace(trial, name="REPORT"))
+    steps = [line.split()[0] for line in language(spoken).steps.splitlines() if re.match(r"//\S+ +EXEC ", line)]
+    assert [line.split()[0] for line in job if re.match(r"//\S+ +EXEC ", line)][4:4 + len(steps) + 1] == [*steps, "//BEGUN"]
+
+
+@pytest.mark.parametrize("spoken, route", [(spoken, route) for spoken, routes in LANGUAGES.items() for route in routes])
+def test_a_job_that_comes_late_starts_nothing_and_one_that_comes_twice_starts_the_program_once(tmp_path, zos, spoken, route):
+    """So a run whose fate is not known can be sent again, and one whose program is deleted is over."""
+    world, came = World(tmp_path / "w", zos, route), []
+    zos.execute = lambda lines, number: came.append((lines, number))
+    # Steps need not ask for the input, so its deletion alone would not stop them.
+    trial = together(("PROGRAM", spoken, ("//ONLY     EXEC PGM=PROGRAM,PARM='SUM'", "//OUT      DD DSN=&OUT,DISP=OLD") if spoken == "jcl" else "SUM"))
+    with world.runs().session(60) as at:
+        for late in (False, True):
+            at.write(ONCE_ONLY, trial)
+            first, second = (replace(ONCE_ONLY, number=at.submit(ONCE_ONLY, trial)) for _ in range(2))
+            if late:
+                assert at.clear(ONCE_ONLY) == ((), True)
+            for job in came:
+                Mainframe.execute(zos, *job)
+            assert len(zos.ran) == 1, late
+            if not late:
+                found = at.look(first, trial)
+                assert (found.ran, found.output) == (Ran.ENDED, ("6",)) and at.look(second, trial).unknown is (None if route == "data_sets" else Unknown.NO_END)
+            at.clear(replace(ONCE_ONLY, over=True))
+            came.clear()
 
 
 def test_nothing_but_the_modules_of_the_languages_and_their_table_names_one():

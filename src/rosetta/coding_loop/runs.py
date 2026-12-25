@@ -71,8 +71,8 @@ class Trial:
 
     @property
     def files(self) -> tuple[File, ...]:
-        """All files, the one that is started as the last."""
-        return (*self.others, File(self.name, self.language, self.program))
+        """All files, the one that is started as the last. The name of an only one is not needed, and stands nowhere."""
+        return (*self.others, File(self.name if self.others else ONE, self.language, self.program))
 
     @property
     def stored(self) -> dict[str, tuple[str, ...]]:
@@ -111,12 +111,12 @@ class RunJobs:
 
     def jcl(self, run_id: str, secret: str, trial: Trial) -> list[str]:
         """The finished job. Nothing is sent."""
-        system, layout = self.system, self.proof.frame.layout(trial.files)
+        system, layout, name = self.system, self.proof.frame.layout(trial.files), trial.files[-1].name
         program, parameter = trial.language.call(trial.start, trial.argument)
         if program == ONE:
-            program = trial.name
+            program = name
         else:
-            parameter = re.sub(rf"\A(%?){ONE}\b", rf"\g<1>{trial.name}", parameter)
+            parameter = re.sub(rf"\A(%?){ONE}\b", rf"\g<1>{name}", parameter)
         steps = layout.template.render({
             "ID": run_id, "NONCE": secret, "SYSNAME": self.sysname, "WORK": self.prefix, "VOL": system.volume, "PGM": program,
             "PARM": parameter, "ARGUMENT": trial.argument, **went_well(layout.makes),

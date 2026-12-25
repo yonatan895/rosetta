@@ -66,6 +66,9 @@ class Proof(Protocol):
         """Delete what the ended run left outside its own path, and nothing of another job."""
 
 
+type _Told = tuple[Sequence[str], Sequence[str]]  # the names of files, and what is told of them
+
+
 @dataclass(frozen=True)
 class _Files:
     """What a run left, as the languages of its files read it. Of several files the lines on each stand under its name."""
@@ -84,24 +87,26 @@ class _Files:
     def _all(self) -> list[_Left]:
         return [_Left(self, file, kinds) for file, kinds in zip(self.trial.files, self.layout.kinds, strict=True)]
 
-    def _told(self, asked: Callable[[_Left], Sequence[str]], files: Sequence[_Left]) -> list[tuple[_Left, tuple[str, ...]]]:
-        """The files of which there is something to tell. What is the same of two is told once."""
-        told: dict[tuple[str, ...], _Left] = {}
+    def _told(self, asked: Callable[[_Left], Sequence[str]], files: Sequence[_Left]) -> list[_Told]:
+        """What there is to tell of the files. What is the same of two is told once, because both can have it from one data set."""
+        told: dict[tuple[str, ...], list[str]] = {}
         for one in files:
             if said := tuple(asked(one)):
-                told.setdefault(said, one)
-        return [(one, said) for said, one in told.items()]
+                told.setdefault(said, []).append(one.name)
+        return [(names, said) for said, names in told.items()]
 
-    def _under_names(self, told: Sequence[tuple[_Left, Sequence[str]]]) -> list[str]:
+    def _under_names(self, told: Sequence[_Told]) -> list[str]:
         if len(self._all) == 1:
             return [line for _, said in told for line in said]
-        return [line for one, said in told for line in (f"{one.name}:", *(f"  {text}" for text in said))]
+        return [line for names, said in told for line in (f"{', '.join(names)}:", *(f"  {text}" for text in said))]
 
-    def _refusal(self, code: int | None, told: list[tuple[_Left, tuple[str, ...]]]) -> Evidence | None:
+    def _refusal(self, code: int | None, told: Sequence[_Told]) -> Evidence | None:
         if not told:
             return None
-        (first, said), *others = told
-        return Evidence(Ran.REFUSED, code, said=(*said, *self._under_names(others))[:SAID_LINES_KEPT], file=first.name if len(self._all) > 1 else None)
+        (names, said), *others = told
+        alone = len(names) == 1
+        lines = (*said, *self._under_names(others)) if alone else tuple(self._under_names(told))
+        return Evidence(Ran.REFUSED, code, said=lines[:SAID_LINES_KEPT], file=names[0] if alone and len(self._all) > 1 else None)
 
     def refused(self) -> Evidence | None:
         """What the system said against the files, when the program did not run or not to its end."""
@@ -121,7 +126,7 @@ class _Files:
     def said_apart(self) -> list[str]:
         """What the files wrote that the program started, where that is kept apart from what it wrote itself."""
         apart = {kind: one for one in self._all if (kind := one.kinds.get("SAID", "SAID")) in self.kinds and kind != "SAID"}
-        return self._under_names([(one, said) for one in apart.values() if (said := one.data_set("SAID"))])
+        return self._under_names([([one.name], said) for one in apart.values() if (said := one.data_set("SAID"))])
 
 
 @dataclass(frozen=True)
