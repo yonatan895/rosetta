@@ -25,6 +25,8 @@ ROLE_TARGETS = {
     "splunk_gateway": ("Deployment", "rag-splunk-gateway", "gateway"),
     "gitlab_gateway": ("Deployment", "rag-gitlab-gateway", "gateway"),
     "zos_bridge": ("Deployment", "rag-mcp-ftp", "bridge"),
+    # and so does the worker that reaches goals (ADR-0029).
+    "goals": ("Deployment", "rag-goals", "goals"),
 }
 # One role for each connector of a systems file: zos_bridge.ID runs in Deployment rag-mcp-ftp-ID.
 CONNECTOR = re.compile(r"zos_bridge\.([a-z](?:[a-z0-9-]{0,14}[a-z0-9])?)")

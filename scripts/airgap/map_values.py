@@ -26,6 +26,7 @@ try:
         agent_resources,
         embedding_overrides,
         feedback_config,
+        goals_config,
         group_statement,
         ingest_overrides,
         ingest_resources,
@@ -69,6 +70,7 @@ except ModuleNotFoundError:
         agent_resources,
         embedding_overrides,
         feedback_config,
+        goals_config,
         group_statement,
         ingest_overrides,
         ingest_resources,
@@ -352,6 +354,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     # ADR-0012 z/OS reads, default off; the owner also holds the ADR's deploy refusals.
     try:
         zos_read = zos_read_config(os.environ)
+        goals = goals_config(os.environ)
     except ValueError as exc:
         die(str(exc))
 
@@ -686,6 +689,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         "openwebui": openwebui if openwebui else {"enabled": False},
         **({"teamTools": team_tools} if team_tools else {}),
         **({"zosRead": zos_read} if zos_read else {}),
+        **({"goals": goals} if goals else {}),
         **({"toolResearch": tool_research} if tool_research else {}),
         **({"groupStatement": statement} if statement else {}),
         **({"siteEval": site_eval} if site_eval else {}),

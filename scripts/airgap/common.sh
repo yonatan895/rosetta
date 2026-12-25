@@ -1881,6 +1881,11 @@ zos_connectors() {
     [ -z "${AIRGAP_SYSTEMS:-}" ] || python3 -I -B scripts/airgap/systems_file.py --connectors
 }
 
+# The Secret of the worker that reaches goals (the systems file's goals block), nothing where none runs.
+goals_secret() {
+    [ -z "${AIRGAP_SYSTEMS:-}" ] || python3 -I -B scripts/airgap/systems_file.py --goals-secret
+}
+
 # The Secrets of the systems file's connectors: each key present, each bearer long enough, and no z/OS user
 # with its password, and no bearer, in two of them. Values go to the comparison on a pipe only.
 require_zos_connector_secrets() {
@@ -1897,6 +1902,12 @@ EOF
     for _zc_key in $_zc_keys; do
         require_secret_keys "$_zc_key" llm-api-key
     done
+    _zc_key=$(goals_secret) || exit 1
+    if [ -n "$_zc_key" ]; then
+        require_secret_keys "$_zc_key" goals-token llm-api-key
+        [ "${AIRGAP_DRYRUN:-0}" = "1" ] || zos_secret_shape_ok "$_zc_key" goals-token ||
+            die "E_GOALS_TOKEN: Secret $_zc_key key goals-token must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
+    fi
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
     _zc_same=$(printf '%s\n' "$_zc_all" | while read -r _zc_name _zc_user _zc_token; do
         printf '%s ' "$_zc_name"
@@ -2125,7 +2136,7 @@ check_route_exposure() {
     else
         _route_owui="--openwebui=disabled"
     fi
-    _route_out=$(printf '%s' "$_route_json" | python3 -I scripts/airgap/check_route_exposure.py "$_route_owui" inventory "$NAMESPACE" "$QDRANT_RELEASE" "${QDRANT_RELEASE}-headless" rag-feedback rag-agent-pods) || exit 1
+    _route_out=$(printf '%s' "$_route_json" | python3 -I scripts/airgap/check_route_exposure.py "$_route_owui" inventory "$NAMESPACE" "$QDRANT_RELEASE" "${QDRANT_RELEASE}-headless" rag-feedback rag-agent-pods rag-goals) || exit 1
     case "$_route_out" in
         *owned-route-present*) OWNED_ROUTE_PRESENT=1 ;;
     esac

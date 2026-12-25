@@ -84,6 +84,12 @@ ALLOWED = {
     # Where a model writes programs (ADR-0028); kept (helm.sh/resource-policy: keep).
     ('v1', 'PersistentVolumeClaim', 'rag-mcp-ftp'),
     # and rag-mcp-ftp-ID of each connector of a systems file (_CONNECTOR below).
+    # The worker that reaches goals (ADR-0029), default off. None is a disabled-cleanup entry, and
+    # the claim (helm.sh/resource-policy: keep) is never deleted by any deploy path.
+    ('apps/v1', 'Deployment', 'rag-goals'),
+    ('v1', 'Service', 'rag-goals'),
+    ('v1', 'PersistentVolumeClaim', 'rag-goals-data'),
+    ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-goals'),
     # Scheduled site evaluation, default off. Neither is a disabled-cleanup entry:
     # SITE_EVAL_ENABLED=false lets the release prune the CronJob, and the claim
     # (helm.sh/resource-policy: keep) is never deleted by any deploy path.

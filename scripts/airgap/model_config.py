@@ -1182,6 +1182,19 @@ def _programs(
                          "gateway_port": url.port or (443 if url.scheme == "https" else 80)}}
 
 
+def goals_config(values: Mapping[str, str]) -> dict[str, object] | None:
+    """The chart's `goals` values, or None where no worker reaches goals (ADR-0029)."""
+    secret = systems_file.goals_secret(values)
+    if not secret:
+        return None
+    at = f"{systems_file.resolved(values)['file']}: goals.secret"
+    if len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None:
+        raise ValueError(f"{at} must be a DNS-subdomain Secret name")
+    if other := next((key for key in values if key.endswith("_SECRET") and values[key] == secret), ""):
+        raise ValueError(f"{at} is the Secret of {other}: it must have its own")
+    return {"secretName": secret}
+
+
 def _zosmf_connection(values: Mapping[str, str]) -> dict[str, object]:
     """The `zosmf` block of a systems file's entry, its shapes checked. A certificate authority has no
     default and no way round it: the bridge sends the password to a server it has verified or not at all."""
@@ -2759,6 +2772,7 @@ def main(argv: list[str] | None = None) -> int:
         openwebui_config(os.environ)
         team_tools_config(os.environ)
         zos_read_config(os.environ)
+        goals_config(os.environ)
         group_statement(os.environ)
         tool_research_config(os.environ)
         site_eval_config(os.environ)

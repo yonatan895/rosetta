@@ -278,6 +278,15 @@ if release_runs zos_bridge && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     fi
     verify_running_images zos_bridge
 fi
+if release_runs goals && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+    _wait=$(at_least_rollout_wait 180)
+    if ! $KC -n "$NAMESPACE" rollout status deploy/rag-goals --timeout="${_wait}s"; then
+        echo "==> Diagnostic: rag-goals start-up" >&2
+        $KC -n "$NAMESPACE" logs deploy/rag-goals --tail=20 2>/dev/null || true
+        die "the worker of the goals, rag-goals, is not Ready within ${_wait}s; the rest of the release is deployed. Correct the cause (docs/deploy.md#goals) and re-run airgap:deploy, or write enabled: false under goals in $ZOS_SYSTEMS_FILE"
+    fi
+    verify_running_images goals
+fi
 # Last step: only a completed rollout records a declared gap promotion.
 record_gap_promotion
 

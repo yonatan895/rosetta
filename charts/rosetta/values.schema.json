@@ -566,6 +566,20 @@
         }
       ]
     },
+    "goals": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "A worker that reaches a user's goal by itself (ADR-0029, docs/deploy.md#goals); on while secretName is set.",
+      "properties": {
+        "secretName": {
+          "type": "string",
+          "maxLength": 253,
+          "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
+          "description": "Operator-created Secret with goals-token and llm-api-key; never key material. Empty: no worker."
+        },
+        "storageSize": { "type": "string", "pattern": "^[1-9][0-9]*(Mi|Gi|Ti)$" }
+      }
+    },
     "siteEval": {
       "type": "object",
       "additionalProperties": false,
@@ -1214,6 +1228,10 @@
         "feedback": {
           "type": "object",
           "description": "Kubernetes resource requests/limits for the feedback service container."
+        },
+        "goals": {
+          "type": "object",
+          "description": "Kubernetes resource requests/limits for the container of the goals' worker."
         },
         "openwebui": {
           "type": "object",

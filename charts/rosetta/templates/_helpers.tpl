@@ -714,6 +714,32 @@ zosRead.connectors laid over it. `name` names the objects.
 {{- end -}}
 {{- end -}}
 
+{{/* "true" where the worker that reaches goals runs (ADR-0029): its Secret is named, and a dry run would test nothing. */}}
+{{- define "rosetta.goals" -}}
+{{- if (.Values.goals | default dict).secretName -}}
+{{- $programs := false -}}
+{{- range (.Values.zosRead | default dict).connectors | default list -}}
+{{- if (.jobs | default dict).programs }}{{ $programs = true }}{{ end -}}
+{{- end -}}
+{{- if not (and $programs (include "rosetta.zosReadEnabled" .)) -}}
+{{- fail "goals.secretName needs zosRead.enabled and a connector with jobs.programs: the worker has its programs tested there" -}}
+{{- end -}}
+{{- if not .Values.zosRead.dryRun -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The pods that hold the bearers of the live sources, as peers of a network policy. */}}
+{{- define "rosetta.readerPeers" -}}
+- podSelector:
+    matchLabels:
+      app: rag-agent
+{{- if include "rosetta.goals" . }}
+- podSelector:
+    matchLabels:
+      app: rag-goals
+{{- end }}
+{{- end -}}
+
 {{- define "rosetta.zosReadEnabled" -}}
 {{- if (.Values.zosRead | default dict).enabled -}}
 {{- $root := . -}}
