@@ -13,6 +13,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from tests.helpers_eval_local import free_port as _free_port
+
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts/kube_forward.py"
 
@@ -59,12 +61,6 @@ if first and mode == "hang_once":
 while True:
     time.sleep(0.1)
 '''
-
-
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 def _ready(port: int) -> bool:
