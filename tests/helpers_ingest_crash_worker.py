@@ -1,16 +1,21 @@
 """Test-only crash injection for ingest: a publisher process that terminates
 after an acknowledged durable boundary, a parse worker that dies mid-run, and
 a parse that never returns (a run interrupted while workers are busy). Also a
-parse worker that embeds through the vLLM-shaped embedder without a server."""
+parse worker that embeds through the vLLM-shaped embedder without a server,
+and worker processes that start fast."""
 from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing
 import os
 import signal
 import sys
 import threading
 import time
+from concurrent.futures import ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
+from functools import cache
 from pathlib import Path
 
 
@@ -140,18 +145,38 @@ def served_embed_parse_one(task):
     return run_ingest._parse_one(task)
 
 
+@cache
+def _imports_done():
+    """One server per test process imports the package once; its workers are forks of it."""
+    context = multiprocessing.get_context("forkserver")
+    context.set_forkserver_preload(["rosetta.ingest.run_ingest", __name__])
+    return context
+
+
+def _start_as_spawned(environ, initializer, initargs):
+    os.environ.clear()
+    os.environ.update(environ)  # a spawned worker has the run's environment, a fork its server's
+    initializer(*initargs)
+
+
+class FastProcessPool(ProcessPoolExecutor):
+    """run_ingest's parse pool with real processes that start in 20 ms, not in a second of imports:
+    they die, break the pool and know nothing of the parent's module state as spawned ones do. Their
+    stderr is the server's, so a test of a worker's output takes the spawned pool."""
+
+    def __init__(self, max_workers, mp_context, initializer, initargs):
+        super().__init__(max_workers, _imports_done(), _start_as_spawned, (dict(os.environ), initializer, initargs))
+
+
 def worker_killed_before_submit(at: set[int], failures: list[int]):
     """ProcessPoolExecutor stand-in for run_ingest's parse pool. Before each submit numbered in
     `at` (counted across every pool the run builds), it SIGKILLs the pool's workers (as an OOM kill would) and waits
     until the pool is marked broken, so that submit raises BrokenProcessPool: the parent finds a
     worker dead at submit instead of at a completed future. Each raising submit's number is
     appended to `failures`."""
-    from concurrent.futures import ProcessPoolExecutor
-    from concurrent.futures.process import BrokenProcessPool
-
     calls = 0
 
-    class KilledBeforeSubmit(ProcessPoolExecutor):
+    class KilledBeforeSubmit(FastProcessPool):
         def submit(self, fn, /, *args, **kwargs):
             nonlocal calls
             calls += 1
@@ -177,9 +202,8 @@ def settled_submit_pool():
     """ProcessPoolExecutor stand-in for run_ingest's parse pool: each submit first waits until
     every parse this pool already accepted has finished. A worker killed by an earlier parse has
     then marked the pool broken before the next submit, as when the parent is slow to submit."""
-    from concurrent.futures import ProcessPoolExecutor, wait
 
-    class SettledSubmit(ProcessPoolExecutor):
+    class SettledSubmit(FastProcessPool):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self.accepted = []

@@ -210,8 +210,6 @@ def _release_and_fork(root: Path, keypairs: dict[str, Path],
         "airgap.env.example": b"INTERNAL_REGISTRY=example\n",
         "docs/deploy.md": b"# Deploy\nbase\n",
         "charts/rosetta/values.yaml": b"replicas: 2\n",
-        "charts/rosetta/Chart.yaml": b"name: rosetta\n",
-        "charts/qdrant-1.19.2.tgz": tar_gz([tar_file("qdrant/Chart.yaml", b"name: qdrant\n")]),
         "src/app.py": b"X = 1\n",
         "requirements.lock.txt": b"pkg==1.0\n",
         **(extra_files or {})}, "Upstream release 1")
@@ -232,13 +230,12 @@ def _release_and_fork(root: Path, keypairs: dict[str, Path],
         digests[role] = gi.make_app_image(
             base_dir / f"app-{role}-{base_sha}.tar", src_layer=layer("src", role_time),
             scripts_layer=layer("scripts", role_time), workdir=workdir)
-    charts_image, charts = release.charts_member(remote, base_sha, ["charts-image.tar"])
     reference_docs = reference_docs_member()
     manifest = [
         f"sha: {base_sha}", *task_lines, "date: 2026-11-20T00:00:00Z", "image_format: oci-archive",
         *(line for name, ref in refs.items() for line in (
             f"{name}: {ref}", f"{name}_digest: {digests[name][0]}", f"{name}_config_digest: {digests[name][1]}")),
-        "chart: qdrant-1.19.2", "chart_sha256: " + "a" * 64, *(f"{key}: {value}" for key, value in charts.items()),
+        "chart: qdrant-1.19.2", "chart_sha256: " + "a" * 64,
         "reference_docs: reference-docs.tar.gz", f"reference_docs_sha256: {sha256_bytes(reference_docs)}",
         "reference_docs_sets: 0", "app_registry: ghcr.io/example", "signed: true", "origin: upstream"]
     sbom = {
@@ -251,13 +248,13 @@ def _release_and_fork(root: Path, keypairs: dict[str, Path],
                    "packages": {"pkg": "1.0"}} for role in ("agent", "ingest")}}
     for name, data in {
         "bootstrap.sh": (REPO / "scripts/airgap/bootstrap.sh").read_bytes(), **task_files,
-        "reference-docs.tar.gz": reference_docs, "charts-image.tar": charts_image,
+        "reference-docs.tar.gz": reference_docs,
         "MANIFEST.txt": ("\n".join(manifest) + "\n").encode(), "PACKING_RECORD.txt": b"upstream packing record\n",
         "sbom.json": (json.dumps(sbom, indent=2, sort_keys=True) + "\n").encode(),
         "THIRD-PARTY-NOTICES.txt": b"notices\n", "sneakernet-signing.pub": keypairs["up_pub"].read_bytes(),
     }.items():
         (base_dir / name).write_bytes(data)
-    members = release._expected_members(base_sha, ("charts-image.tar",))
+    members = release._expected_members(base_sha, ())
     (base_dir / "SHA256SUMS").write_text(
         "".join(f"{sha256_bytes((base_dir / m).read_bytes())}  {m}\n" for m in members), encoding="utf-8")
     sign_sums(base_dir, keypairs["up_priv"])
@@ -304,7 +301,7 @@ class GapTool:
 
     def resign(self, bundle: Path, sha: str, key: str = "gap_priv", padding: str = "pkcs1") -> None:
         """The bundle directory's checksum list for what it holds now, signed."""
-        sums = release._format_sha256sums(bundle, release._expected_members(sha, ("charts-image.tar",)))
+        sums = release._format_sha256sums(bundle, release._expected_members(sha, ()))
         (bundle / "SHA256SUMS").write_bytes(sums)
         _sign(bundle / "SHA256SUMS", self.keys[key], bundle / "SHA256SUMS.sig", padding)
 
@@ -328,7 +325,7 @@ def world(tmp_path_factory: pytest.TempPathFactory, keypairs: dict[str, Path]) -
     return fx
 
 
-def test_a_chart_change_keeps_the_app_archives_and_rebuilds_the_charts(world: SimpleNamespace):
+def test_a_chart_change_keeps_the_app_archives(world: SimpleNamespace):
     rc, payload = release.cmd_classify(repo=str(world.remote), tag="gap-release-1", sha=None, base_sha=world.base_sha)
     assert (rc, payload["all_allowed"], payload["needs_layer_replacement"]) == (0, True, False)
 
@@ -338,9 +335,6 @@ def test_a_chart_change_keeps_the_app_archives_and_rebuilds_the_charts(world: Si
     for name, base_name in (("reference-docs.tar.gz",) * 2, *(
             (f"app-{role}-{world.merge_sha}.tar", f"app-{role}-{world.base_sha}.tar") for role in ("agent", "ingest"))):
         assert (out / name).read_bytes() == (world.base_dir / base_name).read_bytes(), name
-    # charts-image.tar is built again from the tagged commit, never copied: it holds the gap's chart change.
-    charts = (out / "charts-image.tar").read_bytes()
-    assert b"replicas: 3\n" in charts and b"replicas: 2\n" not in charts
 
     assembled = world.chart.assembled
     assert assembled["release_identity"] == packed["release_identity"]
@@ -450,6 +444,12 @@ def test_verify_tamper_and_bundle_identity_refusals(tmp_path: Path, world: Simpl
         sums.write_bytes(sums.read_bytes().replace(b"\n", b"\r\n"))
         _sign(sums, tool.keys["gap_priv"], bundle / "SHA256SUMS.sig")
 
+    def retired_member(bundle: Path) -> None:
+        (bundle / "charts-image.tar").write_bytes(b"charts")
+        sums = bundle / "SHA256SUMS"
+        sums.write_bytes(sums.read_bytes() + f"{sha256_bytes(b'charts')}  charts-image.tar\n".encode())
+        _sign(sums, tool.keys["gap_priv"], bundle / "SHA256SUMS.sig")
+
     def more_refs(_: bytes) -> bytes:
         _git(bare, "bundle", "create", "-q", str(tmp_path / "refs.bundle"), "HEAD", "--all")
         return (tmp_path / "refs.bundle").read_bytes()
@@ -473,8 +473,9 @@ def test_verify_tamper_and_bundle_identity_refusals(tmp_path: Path, world: Simpl
         ("a list with carriage returns", carriage_returns, "STOP: SHA256SUMS contains a malformed line"),
         ("other reference docs", edit("reference-docs.tar.gz", lambda _: b"tampered-docs"),
          "reference-docs.tar.gz differs from verified base"),
-        ("the base's charts", edit("charts-image.tar", lambda _: (world.base_dir / "charts-image.tar").read_bytes()),
-         "charts-image.tar is not the artifact built from the tagged commit"),
+        # Releases before 2026-12-25 pack this member.
+        ("a retired member", retired_member,
+         "the bundle carries charts-image.tar (MANIFEST charts_digest and charts_config_digest), which this release no longer reads"),
         ("another tree", edit("MANIFEST.txt", lambda text: re.sub(rb"(?m)^gap_tree: .*$", b"gap_tree: " + b"0" * 40, text)),
          "gap_tree"),
         ("more refs", edit("repo.bundle", more_refs), "only HEAD"),
@@ -559,7 +560,7 @@ def _installed_release(root: Path, up_priv: Path) -> Path:
     from tests.helpers_airgap import write_signed_manifest
 
     for rel in ("scripts/airgap/common.sh", "scripts/airgap/env_file.py", "scripts/airgap/image_manifest.py",
-                "scripts/airgap/release_facts.py", "scripts/airgap/charts_image.py", "scripts/gap/release.sh",
+                "scripts/airgap/release_facts.py", "scripts/gap/release.sh",
                 "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
                 "scripts/gap/image_layers.py"):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -848,7 +849,7 @@ def test_member_set_and_manifest_fields_match_pack_sh(world: SimpleNamespace):
 
     fields = {item.split(" ", 1)[1] for item in layout if item.startswith("manifest ")}
     rendered = release.render_gap_manifest(
-        "", charts={}, sha=sha, commit_date="d", gap_base=sha, gap_issue="GL#1", gap_tag="t", gap_tree=sha,
+        "", sha=sha, commit_date="d", gap_base=sha, gap_issue="GL#1", gap_tag="t", gap_tree=sha,
         ingest_digest="x", ingest_config_digest="x", agent_digest="x", agent_config_digest="x")
     assert {line.split(": ", 1)[0] for line in rendered.splitlines()} <= fields
 
@@ -1189,7 +1190,7 @@ def test_ledger_proof_reads_the_ledger_as_bytes(tmp_path: Path):
 LANE = REPO / "scripts/ci/gap_rehearsal.sh"
 _LANE_RELEASE_FILES = ("scripts/airgap/common.sh", "scripts/airgap/image_identity.sh", "scripts/airgap/image_manifest.py",
                        "scripts/airgap/env_file.py", "scripts/airgap/map_values.py", *MODEL_CONFIG_FILES,
-                       "scripts/airgap/release_facts.py", "scripts/airgap/charts_image.py",
+                       "scripts/airgap/release_facts.py",
                        "scripts/airgap/collection-policy.env", "scripts/gap/release.sh",
                        "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
                        "scripts/gap/image_layers.py")

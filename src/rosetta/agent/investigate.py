@@ -56,6 +56,7 @@ from rosetta.agent.answer_tools import (
     _neutralize,
     _usable_hits,
     as_search,
+    code_search_refused,
     dataset_named,
     held_text,
     job_named,
@@ -68,6 +69,7 @@ from rosetta.agent.answer_tools import (
 from rosetta.agent.follow import LISTING_TOOL, READS_MAX, Limits, follow_there, site_of, taken
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
+from rosetta.agent.gitlab_tool import GitLabRows
 from rosetta.agent.investigation import Investigation, Place, Planned, Read, Search, Taken, one_line
 from rosetta.agent.investigation_report import report_text
 from rosetta.agent.live_state import ZosObservation
@@ -436,7 +438,7 @@ class _Round:
             made = self._observations()
             action, unplaced = self.guide.placed(
                 action, {SourceRead(one.tool, one.target, shown=one.target) for one in made}, made,
-                [*self.searched, *(one.body for one in made)], naming, dataset_named, system)
+                [*self.searched, *(one.plain for one in made)], naming, dataset_named, system)
             if unplaced:
                 return "invalid_arguments"
         checked = validated_read(action, self.catalogue, self.splunk_offers, self.gitlab_schemas)
@@ -450,6 +452,8 @@ class _Round:
             return texts.REFUSED_NO_CALL
         if SOURCES[SOURCE_TOOLS[tool]].lane == "search":
             return screen_followup_query(checked.key, self.searched_keys, self.settings) or checked
+        if code_search_refused(checked, self.settings):
+            return "code_search_refused"
         if (tool in JOB_TOOLS and not job_named(checked, naming)) or (
                 tool in DATASET_TOOLS and self.settings.zos_names_unlisted("datasets")
                 and not dataset_named(checked.shown, naming)):
@@ -670,9 +674,11 @@ class _Round:
     def _reads_made(self) -> str:
         def line(one: Read | Search) -> str:
             if isinstance(one, Read):
-                # As the ordinary planner is told: no value of a search, and why a request was refused.
+                # As the ordinary planner is told: no value of a search, why a request was refused, and
+                # where a list goes on.
                 seen = cast(Observation, one.observation)
-                return texts.ASK_READ.format(number=one.number, ledger_line=_neutralize(seen.ledger_line()))
+                said = seen.ledger_line(shown=False) if isinstance(seen, GitLabRows) else seen.ledger_line()
+                return texts.ASK_READ.format(number=one.number, ledger_line=_neutralize(said))
             return (texts.ASK_SEARCH_FAILED if one.passages is None else texts.ASK_SEARCH).format(
                 number=one.number, passages=one.passages)
 

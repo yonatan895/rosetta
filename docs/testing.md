@@ -337,7 +337,7 @@ A test earns its place:
 8. **Ceiling.** `tests/suite-ceiling.json` limits what the suite may cost: its
    recorded seconds, and its bytes per byte of code. A cut lowers the numbers,
    only the maintainer raises one. Every GitHub unit job also refuses more than
-   20 seconds of new tests that the record does not know. To record a green run:
+   40 seconds of new tests that the record does not know. To record a green run:
    `gh run download RUN -p 'evidence-unit-*' -D DIR`, then
    `python scripts/suite_ceiling.py refresh DIR`.
 

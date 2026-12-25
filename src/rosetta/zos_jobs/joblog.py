@@ -22,12 +22,14 @@ CANCELLED = frozenset({"S122", "S222"})
 @dataclass(frozen=True, slots=True)
 class Step:
     """One step: its return code, or how it ended abnormally (S and a system code, U and a user code). Neither: it was
-    not run. `listed`: the system's list of jobs said it, and not the job's log."""
+    not run. `listed`: the system's list of jobs said it, and not the job's log. `within`: the step of a procedure, where `name` is
+    the step that calls it."""
 
     name: str
     code: int | None = None
     abend: str | None = None
     listed: bool = False
+    within: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,7 +58,7 @@ def read_log(lines: Iterable[str], job_name: str) -> JobLog:
             found = form.search(line)
             if found is None or found["job"] != job_name:
                 continue
-            step = Step(found["step"])
+            step = Step(found["step"], within=found["within"])
             if form is _CODE_RE:
                 step = replace(step, code=int(found["code"]))
             elif form is not _NOT_RUN_RE and (found["system"] or found["user"]):

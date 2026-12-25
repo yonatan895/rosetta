@@ -46,7 +46,6 @@ ANSWER_WINDOW_BUDGET
 ANSWER_WINDOW_ENABLED
 ANSWER_WINDOW_HITS
 ANSWER_WINDOW_PER_SIDE
-ARGOCD_PROJECT
 CALLER_MODEL_KEYS_ENABLED
 CHAT_COMPACT_AT_TOKENS
 CHAT_FOLLOWUP_ANCHOR_ENABLED
@@ -384,7 +383,7 @@ ZOS_TOOL_GROUPS
 ZOWE_MCP_TIMEOUT_S
 "
 _OPERATOR_ENV_KEYS="$OPERATOR_ENV_KEYS"
-_RETIRED_ENV_KEYS="AGENT_ROUTE ANSWER_CUT_OFF_LINE_ENABLED CHAT_CONDENSE_ENABLED GITLAB_GATEWAY_APPROVED_ROLES INGEST_ALIAS_PUBLISH JAEGER_ENABLED JAEGER_QUERY_URL NAME_SWEEP_MAX_PAGES OPENSHIFT_NAMESPACE QDRANT_STORAGE_SIZE QDRANT_TAG QUERY_HEBREW_VARIANT_MAX_TERMS REGISTRY_INTERNAL SPLUNK_GATEWAY_APPROVED_ROLES TEAM_TOOLS_GROUP_ID UI_ENABLED VLLM_BASE_URL ZOS_READ_APPROVED_ROLES"
+_RETIRED_ENV_KEYS="AGENT_ROUTE ANSWER_CUT_OFF_LINE_ENABLED ARGOCD_PROJECT CHAT_CONDENSE_ENABLED GITLAB_GATEWAY_APPROVED_ROLES INGEST_ALIAS_PUBLISH JAEGER_ENABLED JAEGER_QUERY_URL NAME_SWEEP_MAX_PAGES OPENSHIFT_NAMESPACE QDRANT_STORAGE_SIZE QDRANT_TAG QUERY_HEBREW_VARIANT_MAX_TERMS REGISTRY_INTERNAL SPLUNK_GATEWAY_APPROVED_ROLES TEAM_TOOLS_GROUP_ID UI_ENABLED VLLM_BASE_URL ZOS_READ_APPROVED_ROLES"
 # Process-env-only opt-ins (CI_REHEARSAL, AIRGAP_UNVERIFIED_CHECKOUT, gap stage
 # declarations): the operator file travels to the gap and is copied between
 # workspaces, so their process values are captured readonly here and restored
@@ -1300,12 +1299,9 @@ layout_exec() {
     cat - scripts/airgap/legacy_layout.py |
         $KC -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 -c "$LAYOUT_BOOT" "$@"
 }
-# $1 = a release name. Prints what records that it was deployed here before, nothing when nothing does:
-# Helm's own Secrets, or a sync that Argo CD completed.
+# $1 = a release name. Prints what records that it was deployed here before (Helm's own Secrets), nothing when nothing does.
 recorded_release() {
-    $KC -n "$NAMESPACE" get secret -l "owner=helm,name=$1" -o name || return 1
-    [ -z "${ARGOCD_PROJECT:-}" ] || $KC -n "$NAMESPACE" get applications.argoproj.io/rosetta --ignore-not-found \
-        -o 'jsonpath={.status.history[*].id}'
+    $KC -n "$NAMESPACE" get secret -l "owner=helm,name=$1" -o name
 }
 # Fail closed before any change: a fresh install (no Qdrant StatefulSet) and an
 # alias-published, build-bound corpus pass; the d53595e plain collection, an
@@ -1854,7 +1850,7 @@ resolve_tool_research() {
 }
 
 # The tools of tool research; operator_keys.py --write writes them from src/rosetta/tool_names.py.
-TOOL_NAMES="dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines"
+TOOL_NAMES="dataset_read, manuals_search, splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, list_repository_tree, list_pipelines, list_pipeline_jobs"
 
 describe_tool_research() {
     printf '%s' "on (TOOL_RESEARCH_ENABLED=true), tools ${TOOL_RESEARCH_TOOLS:-none}; every answer level may use a listed tool that its source registers, for the users its source permits"

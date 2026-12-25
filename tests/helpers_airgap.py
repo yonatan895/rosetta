@@ -196,7 +196,7 @@ def make_bin_tree(tmp_path: Path, scripts: list[str], *, bytecode: bool = True) 
         for name in ("config_file.py", "splunk_file.py", "splunk_catalogue.py", "smf_templates.json"):
             shutil.copy(REPO / "src" / "rosetta" / "gateways" / name, tmp_path / "src" / "rosetta" / "gateways" / name)
     if "pack.sh" in scripts:
-        scripts = [*scripts, "reference_docs.py", "charts_image.py"]
+        scripts = [*scripts, "reference_docs.py"]
     if any(name in scripts for name in ("pack.sh", "load.sh", "deploy.sh", "ingest.sh", "generations.sh")):
         scripts = [*scripts, "image_identity.sh", "image_manifest.py"]
     if any(name in scripts for name in ("deploy.sh", "ingest.sh", "generations.sh")):
@@ -205,8 +205,7 @@ def make_bin_tree(tmp_path: Path, scripts: list[str], *, bytecode: bool = True) 
         scripts = [*scripts, "check_qdrant_render.py"]
     if "deploy.sh" in scripts or "validate.sh" in scripts:
         # The read-only release preflight deploy shares with validate.
-        scripts = [*scripts, "preflight.sh", "check_qdrant_volumes.py", "models_report.py", "served_window.py",
-                   "argocd_application.py"]
+        scripts = [*scripts, "preflight.sh", "check_qdrant_volumes.py", "models_report.py", "served_window.py"]
     if "ingest.sh" in scripts:
         scripts = [*scripts, "check_ingest_patch.py"]
     if any(name in scripts for name in ("deploy.sh", "ingest.sh", "generations.sh", "retire_legacy.sh", "pipeline.sh")):
@@ -573,32 +572,6 @@ def gen_other_pub(tmp_path: Path, name: str = "other") -> Path:
     return pub
 
 
-def skopeo_stub(digest_char: str, materialize: bool = False) -> str:
-    """Canned `inspect` digest + optional oci-archive materialization (pack.sh "pulls" into tars)."""
-    digest = "sha256:" + digest_char * 64
-    materialize_arm = ""
-    if materialize:
-        materialize_arm = """for arg in "$@"; do
-  case "$arg" in
-    oci-archive:*)
-      dest="${arg#oci-archive:}"
-      mkdir -p "$(dirname "$dest")"
-      printf 'stub-image-tar\\n' > "$dest"
-      ;;
-  esac
-done
-"""
-    return f"""#!/bin/sh
-if [ "$1" = "inspect" ]; then
-  printf '{digest}\\n'
-  printf '%s\\n' "$@" >> "$SKOPEO_LOG"
-  exit 0
-fi
-{materialize_arm}printf '%s\\n' "$@" >> "$SKOPEO_LOG"
-exit 0
-"""
-
-
 def assert_no_placeholders(text: str) -> None:
     assert "__" not in text
 
@@ -947,8 +920,6 @@ def copy_gap_tools(tree: Path) -> None:
     (tree / "scripts" / "gap").mkdir(parents=True, exist_ok=True)
     for name in GAP_TOOLS:
         shutil.copy(REPO / "scripts" / "gap" / name, tree / "scripts" / "gap" / name)
-    (tree / "scripts" / "airgap").mkdir(exist_ok=True)
-    shutil.copy(REPO / "scripts/airgap/charts_image.py", tree / "scripts/airgap/charts_image.py")  # release.py imports it
 
 
 def installed_workspace(root: Path, env_text: str, manifest_text: str = "") -> Path:

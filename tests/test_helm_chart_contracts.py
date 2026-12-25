@@ -1327,7 +1327,7 @@ def test_openwebui_claim_is_kept_rwo_on_the_block_class(owui_chart):
     docs = _owui(owui_chart, {"storage": {"className": "fast-block"},
                               "openwebui": {**OWUI_ON["openwebui"], "storageSize": "25Gi"}})
     pvc = docs["PersistentVolumeClaim", "rag-openwebui-data"]
-    assert pvc["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
+    assert pvc["metadata"]["annotations"] == {"helm.sh/resource-policy": "keep"}
     assert pvc["spec"] == {"accessModes": ["ReadWriteOnce"], "storageClassName": "fast-block",
                            "resources": {"requests": {"storage": "25Gi"}}}
     values = _owui_values()
@@ -3424,7 +3424,7 @@ def _agent_only_values(source: str, tools: tuple[str, ...], **gateway) -> dict:
 
 
 @pytest.mark.parametrize(("source", "tool"), [
-    ("splunk", "splunk_search"), ("gitlab", "read_file"), ("gitlab", "read_job_log")])
+    ("splunk", "splunk_search"), ("gitlab", "read_file"), ("gitlab", "list_repository_tree")])
 def test_a_gateway_without_a_team_model_has_the_agent_as_its_one_caller(owui_chart, source, tool):
     """Open WebUI renders exactly as with no gateway (no tool server, model connection, key, egress
     or grant script), and the gateway admits agent pods only."""
@@ -3465,7 +3465,10 @@ def test_a_team_model_starts_open_webui_through_the_grant_script_with_the_operat
 
 TOOLS_OWUI_ENV = "RAG_TOOL_RESEARCH"
 TOOLS_CATALOGUE = ("toolResearch.tools must be a subset of dataset_read, manuals_search, splunk_search, read_file, "
-                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines (ADR-0017 D3); tool names are not shown")
+                   "read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines, search_code, "
+                   "list_repository_tree, list_pipelines, list_pipeline_jobs (ADR-0017 D3); tool names are not shown")
+GITLAB_NAMED = ("toolResearch.tools names read_file, read_job_log, search_code, list_repository_tree, list_pipelines or "
+                "list_pipeline_jobs")
 TOOLS_PIPE_REF = {"secretKeyRef": {"name": "rag-tools-pipe", "key": "pipe-secret"}}
 
 
@@ -3686,7 +3689,7 @@ _SOURCE_RENDER_DECISIONS: dict[str, tuple[tuple[tuple[object, str], ...], object
                lambda tool: _splunk_tool_values(tools=("splunk_search", tool), gateway={"config": _splunk_config(catalogue={})})
                if tool == "splunk_explore" else _splunk_tool_values(tools=(tool,))),
     "gitlab": (((lambda tool: _tools_alone_values({"tools": [tool]}),
-                 "toolResearch.tools names read_file or read_job_log without teamTools.gitlab.enabled=true"),),
+                 f"{GITLAB_NAMED} without teamTools.gitlab.enabled=true"),),
                lambda tool: _gitlab_tool_values(tools=(tool,))),
 }
 
@@ -3865,7 +3868,7 @@ def test_splunk_search_not_listed_renders_its_values_nowhere(owui_chart):
         assert "SPLUNK_SMF" not in named.stdout and "agent-secret" not in named.stdout
 
 
-# --- read_file and read_job_log: the agent as the GitLab gateway's second caller (ADR-0017 D4) ---
+# --- the GitLab tools: the agent as the GitLab gateway's second caller (ADR-0017 D4) ---
 
 GITLAB_AGENT_REF = {"secretKeyRef": {"name": "rag-tools-gitlab", "key": "agent-secret"}}
 _GITLAB_READS = ("manuals_search", "read_file", "read_job_log")
@@ -4082,36 +4085,6 @@ def test_site_eval_on_adds_one_cronjob_and_one_claim_and_changes_nothing_else(zo
             if key[0] == "NetworkPolicy":
                 selector = policy["spec"]["podSelector"].get("matchLabels") or {}
                 assert selector and any(pod_labels.get(k) != v for k, v in selector.items()), key
-
-
-def test_every_kept_claim_and_no_other_carries_the_argo_cd_guards(zos_chart):
-    """Argo CD does not read Helm's keep policy when it prunes (ADR-0016 D3): each claim the
-    chart keeps also carries the Argo CD guards, and a claim Helm may delete does not. The kept
-    claims are counted in the template sources, so one this render leaves out fails here. Only the
-    evaluation claim is out of the health check: it stays Pending until the first night mounts it."""
-    programs = {"languages": ["rexx"], "key_secret": "programs-key", "sysname": "SYST", "gateway_ip": ["192.0.2.41"], "gateway_port": 443,
-                "prefix": "DEMO.RUNS", "tasks_a_day": 1, "keep_days": 1}
-    connector = {"id": "test", "systems": ["SYST"], "groups": ["staff"], "secretName": "zos-test",
-                 "bridgeToken": {"secretName": "zos-test-token"}, "jobs": {
-                     "system": "SYST", "groups": ["staff"], "prefix": "DEMO.WORK", "volume": "WRK001", "job_prefix": "DEM",
-                     "job_card": "//@JOB@ JOB", "code_page": "IBM-1047", "results": "spool", "macro_libraries": [],
-                     "step_libraries": [], "volume_hints": {}, "max_kept": 1, "programs": programs}}
-    values = merge_values(_every_agent_env_values(enabled=True), {
-        "ingest": {"enabled": True, "corpusPVC": "corpus-pvc"},
-        "zosRead": {"datasetAllowlist": [], "securityProductDecides": ["datasets", "jobs"], "connectors": [connector]}})
-    notes = {name: doc["metadata"].get("annotations") or {}
-             for (kind, name), doc in run_new_template(values, chart=zos_chart).items()
-             if kind == "PersistentVolumeClaim"}
-    kept = {name for name, found in notes.items() if found.get("helm.sh/resource-policy") == "keep"}
-    sources = "".join(path.read_text() for path in (CHART / "templates").rglob("*.yaml"))
-    assert len(kept) == len(re.findall(r"helm\.sh/resource-policy['\"]?:", sources)) > 0
-    assert set(notes) - kept, "a claim without the policy is rendered too"
-    argo = "argocd.argoproj.io/"
-    guards = {f"{argo}sync-options": "Prune=false,Delete=false", f"{argo}compare-options": "IgnoreExtraneous"}
-    unmounted = {"rag-site-eval": {f"{argo}ignore-healthcheck": "true"}}
-    assert {name: {key: value for key, value in found.items() if key.startswith(argo)}
-            for name, found in notes.items()} == {
-        name: {**guards, **unmounted.get(name, {})} if name in kept else {} for name in notes}
 
 
 # The Secret references the evaluation pod may hold: the read-only Qdrant key and the gateway's
@@ -4394,7 +4367,7 @@ def test_site_eval_claim_is_kept_rwo_1gi_on_the_data_class():
     and keeps the claim: helm.sh/resource-policy keep, like the chart's other data claims."""
     on = run_new_template({"siteEval": {"enabled": True}, "storage": {"className": "block-rwo"}})
     claim = on["PersistentVolumeClaim", "rag-site-eval"]
-    assert claim["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
+    assert claim["metadata"]["annotations"] == {"helm.sh/resource-policy": "keep"}
     assert claim["metadata"]["labels"] == {"app": "rag-site-eval"}
     assert claim["spec"] == {"accessModes": ["ReadWriteOnce"], "storageClassName": "block-rwo",
                              "resources": {"requests": {"storage": "1Gi"}}}
@@ -4587,7 +4560,7 @@ ENTRY_SHARED = "toolResearch.pipeSecret.secretName must differ from every zosRea
 LONG_ANSWER = "toolResearch.tools names splunk_search before ADR-0017 D6's precondition holds"
 ONE_AUDIT_KEY = "toolResearch.auditKey must be empty or name the Secret and key of zosRead.auditKey while zosRead.enabled=true"
 LIVE = ("zosRead", "teamTools.splunk", "teamTools.gitlab")
-READERS = ("zosRead.enabled=true refused", "toolResearch.tools names splunk_search", "toolResearch.tools names read_file or read_job_log")
+READERS = ("zosRead.enabled=true refused", "toolResearch.tools names splunk_search", GITLAB_NAMED)
 
 
 def _each(text: str, *parts: str) -> tuple[str, ...]:
@@ -4623,11 +4596,11 @@ REFUSED = {
         ("zosRead.enabled=true refused without zosRead.bridgeToken.secretName", {"zosRead.bridgeToken.secretName": ""}),
         ("toolResearch.tools names splunk_search without toolResearch.splunk.secretName", {"toolResearch.splunk.secretName": ""}),
         ("toolResearch.tools names splunk_search with nothing to search with", {"toolResearch.splunk.smf": {}}),
-        ("toolResearch.tools names read_file or read_job_log without toolResearch.gitlab.secretName", {"toolResearch.gitlab.secretName": ""}),
+        (f"{GITLAB_NAMED} without toolResearch.gitlab.secretName", {"toolResearch.gitlab.secretName": ""}),
     ],
     "nobody named and no network policy": [
         ((OWUI_MISSING + "openwebui.oidc.allowedRoles, openwebui.oidc.adminRoles, openwebui.idpEgress.cidrs, route.destinationCA. Set them, or opt out",
-          "toolResearch.tools names read_file or read_job_log without openwebui.oidc.allowedRoles"),
+          f"{GITLAB_NAMED} without openwebui.oidc.allowedRoles"),
          {"openwebui.oidc.allowedRoles": "", "openwebui.oidc.adminRoles": "", "openwebui.idpEgress.cidrs": [], "route.destinationCA": "  "}),
         (("zosRead.enabled=true refused without tunables.agent.ZOS_TOOL_GROUPS", "teamTools.splunk.enabled=true refused without tunables.agent.SPLUNK_TOOL_GROUPS",
           "teamTools.gitlab.enabled=true refused without tunables.agent.GITLAB_TOOL_GROUPS"), {"tunables.agent": {}}),
@@ -4748,7 +4721,7 @@ REFUSED = {
         (ONE_AUDIT_KEY, {"toolResearch.auditKey.key": "other-key"}),
     ],
     "GitLab off": [
-        ("toolResearch.tools names read_file or read_job_log without teamTools.gitlab.enabled=true", {"teamTools.gitlab.enabled": False}),
+        (f"{GITLAB_NAMED} without teamTools.gitlab.enabled=true", {"teamTools.gitlab.enabled": False}),
         (OWN_KEY, {"teamTools.model.apiKeySecretKey": "llm-api-key"}),
         ("zosRead.ftp.transportMode must be ftps or plain", {"zosRead.ftp.transportMode": ""}),
         (("toolResearch.tools names splunk_explore without splunk_search", "toolResearch.tools names splunk_explore without a catalogue"),

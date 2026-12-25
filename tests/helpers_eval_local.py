@@ -5,19 +5,26 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import importlib.util
+import io
 import json
 import os
 import shutil
 import socket
-from collections.abc import Iterator
+import subprocess
+import sys
+import traceback
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 from qdrant_client import models
 
 from rosetta.config import Settings
 from rosetta.retrieve.query import SearchHit
+from tests.helpers_airgap import copy_repo_files
 
 
 def eval_settings(**overrides: Any) -> Settings:
@@ -161,22 +168,83 @@ def silent_port() -> Iterator[int]:
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+_ASKS = "the environment's Python was started\n"
+_PYTHON = f"""#!/bin/sh
+printf '%s\\0' "$@" > .venv/argv
+env -0 > .venv/env
+printf '%s' "{_ASKS}"
+read -r code
+exit "$code"
+"""
 
 
-def task_workspace(tmp_path: Path, *scripts: str) -> Path:
-    """Copy the pinned Task and `scripts` into a throwaway repo; return the Task binary.
-    A missing runner skips, but fails in the required lane: a skipped bridge is not a pass."""
-    from tests.test_taskfile_contracts import REQUIRE_RUNNER, find_task
+class EvalRepo:
+    """A throwaway repository with the pinned Task and `scripts`. What a task asks of the environment's Python runs in
+    this process, with the same file or module, arguments, environment and directory, and Task gets its exit code: a
+    Python of its own costs a second of imports per run. `prepare` gets each loaded command line module, to replace names
+    in it. A missing runner skips, but fails in the required lane: a skipped bridge is not a pass."""
 
-    task = find_task()
-    if task is None:
-        if REQUIRE_RUNNER:
-            pytest.fail("pinned Task unavailable in required lane")
-        pytest.skip("pinned Task unavailable")
-    shutil.copy2(REPO_ROOT / "Taskfile.yml", tmp_path / "Taskfile.yml")
-    shutil.copytree(REPO_ROOT / "taskfiles", tmp_path / "taskfiles")
-    (tmp_path / "scripts").mkdir()
-    for name in scripts:
-        shutil.copy2(REPO_ROOT / "scripts" / name, tmp_path / "scripts" / name)
-    (tmp_path / ".venv/bin").mkdir(parents=True)
-    return task
+    def __init__(self, root: Path, *scripts: str, prepare: Callable[[Any], None] = lambda cli: None) -> None:
+        from tests.test_taskfile_contracts import REQUIRE_RUNNER, find_task
+
+        task = find_task()
+        if task is None:
+            if REQUIRE_RUNNER:
+                pytest.fail("pinned Task unavailable in required lane")
+            pytest.skip("pinned Task unavailable")
+        self.root, self.prepare = root, prepare
+        self.command = [task, "--taskfile", str(root / "Taskfile.yml")]
+        copy_repo_files(root, "Taskfile.yml", *(f"scripts/{name}" for name in scripts))
+        shutil.copytree(REPO_ROOT / "taskfiles", root / "taskfiles")
+        python = root / ".venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.write_text(_PYTHON)
+        python.chmod(0o755)
+
+    def _environment(self, ambient: dict[str, str] | None) -> dict[str, str]:
+        return {"PATH": os.defpath, "HOME": str(self.root), **(ambient or {})}
+
+    def task(self, name: str, *args: str, ambient: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        """`task eval:<name>` with these variables."""
+        with subprocess.Popen([*self.command, f"eval:{name}", *args], cwd=self.root, env=self._environment(ambient), text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            assert process.stdout is not None
+            own, answer = None, None
+            if _ASKS in process.stdout:  # reads until the Python starts or Task ends
+                argv, environment = ((self.root / ".venv" / name).read_text().split("\0")[:-1] for name in ("argv", "env"))
+                own = self._run(argv, dict(item.split("=", 1) for item in environment))
+                answer = f"{own.returncode}\n"
+            out, err = process.communicate(answer, timeout=30)
+        return subprocess.CompletedProcess(process.args, process.returncode, (own.stdout if own else "") + out,
+                                           (own.stderr if own else "") + err)
+
+    def python(self, *argv: str, ambient: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        """The environment's Python with these arguments, without Task."""
+        return self._run(list(argv), self._environment(ambient))
+
+    def _run(self, argv: list[str], environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        out, err = io.StringIO(), io.StringIO()
+        with (mock.patch.dict(os.environ, environment, clear=True), mock.patch.object(sys, "path", [*sys.path]),
+              contextlib.chdir(self.root), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
+            try:
+                if argv[0] == "-m":
+                    cli, args = importlib.import_module(argv[1]), argv[2:]
+                else:
+                    spec = importlib.util.spec_from_file_location("eval_cli", argv[0])
+                    assert spec is not None and spec.loader is not None
+                    cli, args = importlib.util.module_from_spec(spec), argv[1:]
+                    spec.loader.exec_module(cli)
+                self.prepare(cli)
+                code = cli.main(args)
+            except SystemExit as ended:
+                code = ended.code
+                if isinstance(code, str):  # the interpreter prints a message and exits with 1
+                    print(code, file=sys.stderr)
+                    code = 1
+            except Exception:  # noqa: BLE001 (as the interpreter: a traceback and exit 1)
+                traceback.print_exc()
+                code = 1
+            for name in [name for name, module in sys.modules.items()
+                         if str(getattr(module, "__file__", "")).startswith(f"{self.root}/")]:
+                del sys.modules[name]
+        return subprocess.CompletedProcess(argv, int(code or 0), out.getvalue(), err.getvalue())

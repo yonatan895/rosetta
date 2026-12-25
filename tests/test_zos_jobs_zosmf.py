@@ -39,7 +39,7 @@ from tests.fake_zosmf import (
     from_ebcdic,
     variable,
 )
-from tests.test_mcp_ftp_bridge import _generate_tls_fixtures
+from tests.test_mcp_ftp_bridge import certs  # noqa: F401  (fixture)
 from tests.test_mcp_zosmf import _config, _server_side
 from tests.test_zos_jobs import (
     BLOCK,
@@ -54,13 +54,8 @@ from tests.test_zos_jobs import (
 )
 
 
-@pytest.fixture(scope="module")
-def certs(tmp_path_factory):
-    return _generate_tls_fixtures(tmp_path_factory.mktemp("pki"))
-
-
 @pytest.fixture
-def start(certs, monkeypatch) -> Iterator[Callable[..., tuple[Zosmf, ZosmfService]]]:
+def start(certs, monkeypatch) -> Iterator[Callable[..., tuple[Zosmf, ZosmfService]]]:  # noqa: F811
     """Start a stand-in and what the process keeps for its one user there."""
     monkeypatch.setattr(jobs, "POLL_S", 0.02)
     monkeypatch.setattr(jobs, "_WAIT_RESERVE_S", 0.1)

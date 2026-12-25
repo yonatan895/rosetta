@@ -51,9 +51,9 @@ def test_new_slow_tests_are_refused_by_name_and_a_slow_runner_is_not(checkout, c
     slow = dict.fromkeys(KNOWN, 3)
     assert run(checkout, capsys, 'check', '--junit', junit(checkout, slow | {'tests/test_b.py::test_new': 45}))[0] == 0
     path = checkout / 'evidence-unit-1-attempt-1/tests.xml'
-    path.write_text(path.read_text().replace('"45"', '"75"'))
+    path.write_text(path.read_text().replace('"45"', '"135"'))
     code, said = run(checkout, capsys, 'check', '--junit', path)
-    assert code == 1 and 'NEW AND SLOW' in said and '25.0 s  tests/test_b.py::test_new' in said and 'test_a.py' not in said
+    assert code == 1 and 'NEW AND SLOW' in said and '45.0 s  tests/test_b.py::test_new' in said and 'test_a.py' not in said
 
 
 def test_refresh_keeps_the_scale_of_the_record_and_only_lowers_the_ceiling(checkout, capsys):

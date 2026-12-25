@@ -39,6 +39,7 @@ from rosetta.agent.tokenizer import estimate_tokens
 from rosetta.answer_settings import answer_settings_digest
 from rosetta.config import Settings
 from rosetta.ports import ChatMessage, ModelCredential
+from tests import helpers_agent_clock as agent_clock
 from tests.helpers_agent_local import agent_client, agent_hit, write_certificate
 from tests.test_chat_api import _ENTRY_SECRET, _TOOL_HEADERS
 from tests.test_chat_images import _parts, _png, _url
@@ -447,7 +448,7 @@ def test_the_shutdown_leaves_a_task_that_does_not_stop(monkeypatch):
             ended.set()
             await task
 
-    asyncio.run(scenario())
+    agent_clock.run(scenario())
 
 
 def test_an_id_that_is_not_served_is_one_fixed_refusal_before_any_work(

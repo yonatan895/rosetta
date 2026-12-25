@@ -780,7 +780,7 @@ TUNABLES: tuple[Tunable, ...] = (
             minimum=5, maximum=120,
             acts_with=f"{_TOOLS}=splunk_search", lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_MAX_GITLAB_CALLS", "int", 2, _AGENT, "measured",
-            "GitLab reads of a tool-research turn; the key can only lower the ceiling.",
+            "GitLab calls of a tool-research turn (reads, code searches and lists); the key can only lower the ceiling.",
             minimum=1, maximum=12,
             acts_with=_GITLAB_TOOLS, lifecycle="capacity"),
     Tunable("TOOL_RESEARCH_GITLAB_TIMEOUT_S", "float", 30.0, _AGENT, "operational",
@@ -1403,7 +1403,7 @@ MODELS_ENV = "AIRGAP_MODELS"
 
 # Operator keys other than tunables that the Task bridge does not carry.
 FILE_ONLY_KEYS: tuple[str, ...] = (
-    "LLM_MODELS_FILE", "OPENOBSERVE_RETENTION_DAYS", "QDRANT_OPERATOR_SECRET_ENABLED", "ARGOCD_PROJECT",
+    "LLM_MODELS_FILE", "OPENOBSERVE_RETENTION_DAYS", "QDRANT_OPERATOR_SECRET_ENABLED",
     "SITE_MAP_FILE", "LIMITS_FILE", "ZOS_SYSTEMS_FILE", "SETTINGS_PRESET", LONG_ANSWER_KEY)
 
 

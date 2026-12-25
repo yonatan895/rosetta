@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from functools import partial
 from pathlib import Path
 
 import httpx2
@@ -56,6 +57,31 @@ REQUEST = "Add the numbers in IN."
 MINE = "\n".join(proposal.write(Agreement("SYSA", "rexx", REQUEST, (SHOWN, HELD), 6, 40, 8, 30)))
 CODE = Agreement("SYSA", "rexx", REQUEST, (SHOWN, HELD), 6, 40, 8, 30).code
 DRAFT = "Here are the tests.\n```\n" + MINE.partition("tests:\n")[2] + "\n```"
+
+
+@pytest.fixture(autouse=True)
+def _the_work_ends_with_its_test(monkeypatch):
+    """The worker works as long as its process runs. Here it ends with its test: what it logged later, about files and
+    systems that are gone, stood in the output of other tests."""
+    over, started, start, rest = threading.Event(), [], service.Programs.start, service.Programs._rest
+
+    def sleep(seconds):
+        if over.wait(seconds):
+            raise SystemExit  # the end of a thread, without a word
+
+    def rests(programs):
+        rest(programs)
+        sleep(0)
+    monkeypatch.setattr(service, "Loop", partial(service.Loop, sleep=sleep))
+    monkeypatch.setattr(service.Programs, "_rest", rests)
+    monkeypatch.setattr(service.Programs, "start", lambda programs: (started.append(programs), start(programs)))
+    yield
+    over.set()
+    for programs in started:
+        programs._agreed.set()
+    for thread in threading.enumerate():
+        if thread.name == "programs":
+            thread.join(10)
 
 
 def asked(message, *before, systems=("SYST",)):
@@ -458,7 +484,7 @@ def no_end(system):
 
 
 def no_checker(system):
-    system.failing = "CHECK"
+    system.ends = {"CHECK": 12}
 
 
 NOT_TRIED = "not tried"

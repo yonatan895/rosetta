@@ -8,6 +8,8 @@ that states the codes itself gets a `Proof` without either. Nothing else knows h
 
 from __future__ import annotations
 
+import functools
+import math
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -24,7 +26,7 @@ from rosetta.coding_loop.evidence import (
 )
 from rosetta.coding_loop.frame import Frame
 from rosetta.zos_jobs.connection import NotOurs, SpoolJob
-from rosetta.zos_jobs.joblog import read_log
+from rosetta.zos_jobs.joblog import CANCELLED, Step, read_log
 from rosetta.zos_names import ZOS_SYSTEM
 
 if TYPE_CHECKING:
@@ -41,8 +43,9 @@ class Proof(Protocol):
     """The comparison believes `Ran.ENDED` and `Ran.ABNORMAL`, so an implementation owes five things before it says either: the end of
     the job was seen; the job is this run's and no other's; the agreed system had it (`at.sysname`), else it is `Ran.ELSEWHERE`;
     program and input are still what was written (`at.changed`), else it is `Ran.CHANGED`; and the output was read to its end or to
-    `OUTPUT_LINES_KEPT` lines, never to fewer. For a program that did not run, or not to its end, it asks the language whether the system
-    refused it: then it is `Ran.REFUSED` with what was said. One test puts every proof to them, with every language."""
+    `OUTPUT_LINES_KEPT` lines, never to fewer. Only after an abnormal end it may be missing: no output passes then. For a program that did not
+    run, or not to its end, it asks the language whether the system refused it: then it is `Ran.REFUSED` with what was said. For one that
+    ended it asks what the job left on that (`Language.ended`). One test puts every proof to them, with every language."""
 
     @property
     def frame(self) -> Frame:
@@ -67,6 +70,7 @@ class _Left:
     run: Run
     trial: Trial
     log: Callable[[str], Sequence[str]] = lambda ddname: ()
+    steps: Sequence[Step] = ()
 
     @property
     def path(self) -> str:
@@ -110,8 +114,9 @@ class DataSetMarks:
             return _RECORDS
         if not {"OUT", "SAID"} <= kinds or at.changed(run, kinds, trial):
             return Evidence(Ran.CHANGED)
-        return Evidence(Ran.ENDED if (ended := _CODES[told]) is not None else Ran.ABNORMAL, ended,
-                        tuple(at.data_set(run, "OUT", OUTPUT_LINES_KEPT)), tuple(at.data_set(run, "SAID", SAID_LINES_KEPT)))
+        ended = _CODES[told]
+        said = (*trial.language.ended(_Left(at, run, trial), ended), *at.data_set(run, "SAID", SAID_LINES_KEPT))
+        return Evidence(Ran.ENDED if ended is not None else Ran.ABNORMAL, ended, tuple(at.data_set(run, "OUT", OUTPUT_LINES_KEPT)), said[:SAID_LINES_KEPT])
 
     def ended(self, at: RunSession, run: Run) -> bool:
         return "DONE" in at.kinds(run) and at.data_set(run, "DONE", SAID_LINES_KEPT) == [_done(run)]
@@ -154,19 +159,24 @@ class SpoolMarks:
         if job is None:
             return None
         steps = at.steps(run, trial)
-        own = steps - self.frame.steps - trial.language.makes.keys()  # the program's
 
         def written(step: str) -> list[list[str]]:
             return [at.job_file(job, file, OUTPUT_LINES_KEPT) for file in job.by_step.get((step, "SYSUT2"), ())]
 
-        def of_log(ddname: str) -> list[str]:
+        @functools.cache
+        def of_log(ddname: str) -> Sequence[str]:
             """What JES lists under the name of a step is that step's own, also with the name of a file of the log."""
             files = [file for (step, name), found in job.by_step.items() if name == ddname and step not in steps for file in found]
             return at.job_file(job, files[-1]) if files else []
 
-        where, begun, left = written("WHERE"), written("BEGUN"), _Left(at, run, trial, of_log)
+        where, begun = written("WHERE"), written("BEGUN")
         log = read_log([*of_log("JESMSGLG"), *of_log("JESYSMSG")], at.job_name(run))
-        ran = [step for step in log.steps if step.name in own and (step.code is not None or step.abend)]
+        # The program's are all but those of the job around it. The names of steps that a procedure brings stand in the log only.
+        around = self.frame.steps | trial.language.makes.keys()
+        own = [step for step in log.steps if step.within or step.name not in around]
+        ran = [step for step in own if step.code is not None or step.abend]
+        abend = next((step.abend for step in ran if step.abend), None)
+        left = _Left(at, run, trial, of_log, own)
         had = _had_it(run, where[0]) if len(where) == 1 else None
         if not begun and not ran and len(where) <= 1:
             if had not in (None, at.sysname):  # its later steps can have failed there, so nothing more is asked for
@@ -174,27 +184,43 @@ class SpoolMarks:
             return left.refused() or Evidence(Ran.NOT_STARTED)
         if had != at.sysname or begun != [[_begun(run)]]:  # also two of them, of a job that the system started again
             return _RECORDS
-        if log.jcl_error and (refused := left.refused()):
+        if log.jcl_error and abend is None and (refused := left.refused()):
             return refused
         if all(step.code is None for step in log.steps):
             return Evidence(Ran.NOT_KNOWN, unknown=Unknown.NO_CODES)
         kinds = at.kinds(run)
         if ran and (not {"OUT", "SAID"} <= kinds or at.changed(run, kinds, trial)):
             return Evidence(Ran.CHANGED)
-        if not ran or not all(log.ended_with(step, 0) for step in ("OUTC", "SAIDC")):
+        # No step runs after a cancel, nor after a step that took all the time of the job. Of the two only the second is the program's doing.
+        whole = all(log.ended_with(step, 0) for step in ("BEGUN", "OUTC", "SAIDC"))
+        if not own or not whole and abend in (None, *CANCELLED):
             return _RECORDS
         # A file without a line can be missing from the list, so one that is not there has none.
-        output, said = ([line for lines in written(step) for line in lines] for step in ("OUTC", "SAIDC"))
-        for (step, name), files in job.by_step.items():  # what the program's own steps wrote to the spool
-            if step in own and len(said) < SAID_LINES_KEPT:
-                said += [f"{step} {name}:", *(line for file in files for line in at.job_file(job, file, SAID_LINES_KEPT))]
-        abend = next((step.abend for step in ran if step.abend), None)
-        return Evidence(Ran.ABNORMAL if abend else Ran.ENDED, None if abend else max(step.code or 0 for step in ran),
-                        tuple(output), tuple(said[:SAID_LINES_KEPT]), abend)
+        output, wrote = ([line for lines in written(step) for line in lines] for step in ("OUTC", "SAIDC"))
+        code = None if abend else max(step.code or 0 for step in own)
+        said = [*trial.language.ended(left, code), *wrote]
+        said += _printed(at, job, [step for step in own if step.name not in around], SAID_LINES_KEPT - len(said))
+        return Evidence(Ran.ABNORMAL if abend else Ran.ENDED, code, tuple(output), tuple(said[:SAID_LINES_KEPT]), abend)
 
     def drop(self, at: RunSession, run: Run) -> None:
         if (job := self._job(at, run)) is not None:
             at.delete_output(job)
+
+
+def _printed(at: RunSession, job: SpoolJob, own: Sequence[Step], room: int) -> list[str]:
+    """What the program's steps wrote to the spool, that of the step with the worst end first. A file gets half of the lines that are
+    left at most, and the last one all."""
+    worst: dict[str, float] = {}
+    for one in own:
+        worst[one.name] = max(worst.get(one.name, 0), math.inf if one.abend else one.code or 0)
+    files = [(step, name, file) for (step, name), found in job.by_step.items() if step in worst for file in found]
+    files.sort(key=lambda file: -worst[file[0]])
+    lines: list[str] = []
+    for n, (step, name, file) in enumerate(files, 1):
+        share = (room - len(lines)) // (1 if n == len(files) else 2)
+        if share > 1:
+            lines += [f"{step} {name}:", *at.job_file(job, file, share - 1)]
+    return lines
 
 
 def _done(run: Run) -> str:
