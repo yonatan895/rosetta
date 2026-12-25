@@ -530,8 +530,10 @@ truncation or other weights.
 
 <a id="reading-position"></a>
 **`reading_position`** is the place of a passage in its document, 0 to n−1 without a gap, across
-sections and pages. It is not the `ordinal` of the chunk key and never part of an identity. The
-[reading window](agent.md#reading-window) of an answer reads it.
+sections and pages. It is not the `ordinal` of the chunk key and never part of an identity. No search
+reads it, only the stages that add passages to an answer, such as the [reading
+window](agent.md#reading-window). An index of a release before this field has none until it is built
+again with `--reingest`.
 
 <a id="heading-entries"></a>
 **`bm25_headings`, for headings without text.** A chapter title with only topics below it stands in
@@ -826,6 +828,11 @@ ignore: `uncopied` ([above](#rebuild-copy)) or `deferred_optimizers`
 ([below](#deferred-optimizers)). An earlier release refuses version 3 (`unrecognized publish state`)
 before any write. The field leaves the file as soon as its danger is over. A new field of this kind
 must do the same.
+
+**A run that stopped after the switch** is finished by the next one over the same files and settings:
+it checks the serving build without writing to it, records the approved retirements in the inventory
+and removes the state file (`already_live`). Over other files it refuses (`published build does not
+match its recorded identity`), so change the folder only afterwards.
 
 A rerun must ask for the retirements of the recorded attempt, because they authorise a deletion. A
 damaged record refuses and stays as it is. A generation in Qdrant that no state file records is
