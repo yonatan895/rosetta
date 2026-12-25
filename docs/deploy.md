@@ -6457,7 +6457,7 @@ What users can write and what they read is in [the agent's contract](agent.md#zo
    Nothing below the path may ever be in a link list, an APF list or a procedure library.
 2. **Have the security team extend the profile of the entry's z/OS user,** or make a user and an entry only for jobs. It needs: create, read, write and delete under
    the path; read for the macro libraries and for the load libraries that people will disassemble; submit on the test system only, as itself,
-   for the job names chosen in step 3; with `results: spool` also list, read and delete the output of its own jobs. The whole list, with what
+   for the job names chosen in step 3; with `results: spool` also list, read and delete the output of its own jobs. [Over z/OSMF](#zosmf-jobs) it needs a little more. The whole list, with what
    to refuse, is in [the ADR](adr/0027-jobs-on-a-test-system.md#what-rests-on-the-sites-profile-alone). **This profile alone decides what a job may touch;** nothing here repeats it.
 3. **Write the JOB statement** with the people who run the test system. Start from `src/rosetta/zos_jobs/templates/job-statement.example`, whose comments say what
    each value costs or gains. `@JOB@` stands where the job's name goes and `@ID@` where the id goes. Name the test system there if other systems could run the job.
@@ -6477,8 +6477,8 @@ What users can write and what they read is in [the agent's contract](agent.md#zo
 | `volume` | none | where the source is expected; another volume is reported and stops nothing |
 | `job_prefix` | none | one to four characters; the rest of a job's name comes from its id |
 | `job_card` | none | the JOB statement of step 3, as a block text (`|`) |
-| `system` | the entry's only system | needed when the entry names several: the one that `ftp.host` reaches |
-| `results` | `data_sets` | or `spool`: outputs stay in the job's output class, which FTP must be able to read |
+| `system` | the entry's only system | needed when the entry names several: the one that `ftp.host`, or `zosmf.host`, reaches |
+| `results` | `data_sets` | or `spool`: outputs stay in the job's output class, which the connection must be able to read. [Over z/OSMF](#zosmf-jobs) choose `spool` |
 | `max_kept` | 20, or 60 with `spool` | jobs kept at once, at most 200. In data sets one job holds up to 56 tracks of the work volume for a day |
 | `macro_libraries` | `SYS1.MACLIB`, `SYS1.MODGEN` | what an assembly gets when the order names none |
 | `step_libraries` | none | where the assembler and disassembler are, if not in the link list |
@@ -6563,8 +6563,7 @@ connections keep one count in the pod, and the check before a deploy also refuse
 - Messages and log lines say "z/OS" where those of the FTP connection say "FTP".
 - A canceled job is listed as `CANCELED`. A job number that is not there gives "No matching jobs.".
 - Lines end in one byte and not in two, so a cut read shows a few lines more and counts of bytes differ.
-- [Jobs](#zos-jobs) run over FTP only. Validate and deploy refuse an entry that has both `connection: zosmf` and a `jobs` block with `enabled: true`, so a test system that
-  runs jobs stays on FTP for its reads too.
+- [Jobs](#zos-jobs) go the way the reads go: [jobs over z/OSMF](#zosmf-jobs) (proposed 2026-12-25).
 
 *When it does not work.* The log names an answer by numbers only:
 - `mcp bridge: the z/OSMF logon got no token: status=401 returnCode=8 reasonCode=28`: the password was refused. Reason 12: it has expired; 28: the user is revoked; others: password or permission. Go on as
@@ -6572,9 +6571,25 @@ connections keep one count in the pod, and the check before a deploy also refuse
 - `mcp bridge: no usable answer from z/OSMF: ...`: an answer did not prove itself, so the request failed; nothing of it was shown, and "not found" was not said. It had another status, `field=Content-Type` (not text or JSON as asked,
   such as a logon page of a proxy), another shape (`field=body`), or it was a part, or had rows that cannot be read, from which nothing can be concluded (`field=rows`, `moreRows` or the field of a row). Send the line to the maintainer: it holds no name.
 - `mcp bridge: z/OSMF answer not understood: ...`: a part of an answer was not understood, or a text came without a proven end; what was left out is said in the result. Send this line too.
+- `mcp bridge: z/OSMF did not confirm: ...`: a step of a [job](#zosmf-jobs) got another answer than its confirmation. A submit with `category=6 rc=8 reason=1`: the job is there. A new data set with
+  `category=8 rc=900 reason=7`: not permitted, no space or a wrong volume. A deletion with `category=6 rc=12 reason=3` or `category=9`: no CIM server, or no permission for it.
 - `tls_error` in the site check: the authority in `ca_file` did not sign the certificate, or the name in it is not `host`. No password was sent.
 
 *The way back.* Write `connection: ftp`, or take the line out, and deploy.
+
+<a id="zosmf-jobs"></a>
+**Jobs over z/OSMF** (proposed 2026-12-25, [why so](adr/0027-jobs-on-a-test-system.md#amendment-proposed-2026-12-25-jobs-over-zosmf)). With `connection: zosmf` an enabled [`jobs` block](#zos-jobs) sends its jobs over z/OSMF too.
+**It has never run against a real z/OSMF.** Set `results: spool`: z/OSMF then says how each step ended, so a JCL error is told at once. To delete output, the user also needs ALTER for `CANCEL.node.user.job` (class JESJOBS)
+and the CIM server with its jobs provider; without them the output stays, and the person who asked is told.
+
+*In the first hour at a real z/OSMF,* on a test system, after the site check. Where it goes otherwise, send the maintainer the log lines that begin with `mcp bridge:`; they hold no name.
+1. `CHECK=jcl` and `CHECK=self-test` ([steps 6 and 7](#zos-jobs)) say `ok` at every stage, also when `MSGCLASS` is a held class.
+2. Assemble a source with `[ ] ^ # @ $` in a comment. On z/OS the stored bytes must be those of `code_page`; a wrong page reads back the same, so only a look there shows it.
+3. The return codes in a report are those of the job's log.
+4. Cancel a job that waits and one that runs: neither is told as still running.
+5. `delete` a job: "was deleted" comes only after it is gone. Note how long that takes, and which status it shows until then.
+6. No log line has `field=Content-Length`. With one, z/OSMF does not say where a text ends, and an output counts as whole only by its number of lines.
+7. After a day, compare the log lines with `a submit` with the jobs on z/OS: every job that is there was found (`submitted=yes`).
 
 **Refused combinations.** Both layers refuse before any cluster change, with a
 fixed message that names keys and never values (roles, dataset names,
