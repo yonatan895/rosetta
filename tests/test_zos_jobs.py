@@ -930,17 +930,21 @@ def test_a_job_statement_that_is_more_or_less_than_one_is_refused_with_its_line(
     assert refused.value.line == line and str(refused.value).startswith(f"job statement, line {line}: ")
 
 
-@pytest.mark.parametrize("on_job, behind, names", [
-    (",SYSTEM=(SY1,SY2)", "", True), (",SCHENV=TEST", "", True), (",SYSTEM=ANY", "", False),
-    ("", "//*MAIN FAILURE=CANCEL,\n//*SYSTEM=SY1", True), ("", "//* SYSTEM=SY1", False),
-    (",SYSTEM=(-SY1,SY2)", "//*MAIN SYSTEM=/SY3", False)])
-def test_a_job_statement_tells_whether_it_names_a_system(on_job, behind, names):
-    assert JobStatement.parse(f"{ONE_LINE}{on_job}\n{behind}").names_system is names
+@pytest.mark.parametrize("on_job, behind, names, systems", [
+    (",SYSTEM=(SY1,SY2)", "", True, ("SY1", "SY2")), (",SCHENV=TEST", "", True, ()), (",SYSTEM=ANY", "", False, ()),
+    ("", "//*MAIN FAILURE=CANCEL,\n//*SYSTEM=(SY1,\n//*SY2)", True, ("SY1", "SY2")), ("", "//* SYSTEM=SY1", False, ()),
+    (",SYSTEM=(-SY1,SY2)", "//*MAIN SYSTEM=/SY3", False, ()),
+    # What the JOB statement says is what JES3 goes by.
+    (",SYSTEM=SY1,CLASS=A", "//*MAIN SYSTEM=SY2", True, ("SY1",)), (",SYSAFF=M1", "//*MAIN SYSTEM=SY2,FAILURE=CANCEL", True, ())])
+def test_a_job_statement_tells_whether_it_names_a_system(on_job, behind, names, systems):
+    statement = JobStatement.parse(f"{ONE_LINE}{on_job}\n{behind}")
+    assert (statement.names_system, statement.systems) == (names, systems)
 
 
 def test_the_example_of_a_job_statement_is_one():
     example = JobStatement.parse((TEMPLATE_DIR / "job-statement.example").read_text())
-    assert example.names_system
+    assert example.systems == ("TESTSYS",)
+    example.require_one_run(spool=True)  # it serves programs too
     assert example.render("DEMOJOBA", "J7KAAAAA")[0] == "//DEMOJOBA JOB (ACCOUNT),'J7KAAAAA',CLASS=A,MSGCLASS=X,"
     # Values are the site's, a comment behind the parameters too.
     JobStatement.parse("//@JOB@ JOB (1),'IT''S @ID@',MSGCLASS=X, first\n// CLASS=NONE second")

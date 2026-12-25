@@ -415,17 +415,23 @@ def describe(values: Mapping[str, str]) -> list[str]:
                 f"ON for groups {', '.join(jobs['groups'])}, who see each other's jobs; written under {jobs['prefix']}, job names "
                 f"{jobs['job_prefix']}*, results from {'the spool' if jobs['results'] == 'spool' else 'data sets'}, "
                 f"at most {jobs['max_kept']} kept" if jobs["enabled"] else "off (enabled: false)"))
+            card = jobstatement.JobStatement.parse(jobs["job_card"])
+            where = jobs["system"]
             if programs := jobs.get("programs"):
                 on = jobs["enabled"] and programs["enabled"]
+                where = programs["sysname"] if on else where
                 lines.append("    programs that a model writes: " + (
                     f"ON in {', '.join(programs['languages'])} for the same groups, who see, stop and delete each other's; at most {programs['tasks_a_day']} a day for each user, "
                     f"kept {programs['keep_days']} days; run on {programs['sysname']} under {programs['prefix']}; model key from Secret "
                     f"{programs['key_secret']}{''.join(f'; {name} {programs[name]}' for name in job_form.PATHS if name in programs)}"
                     if on else "off (enabled: false)"))
-                if on and not jobstatement.JobStatement.parse(jobs["job_card"]).names_system:
+                if on and not card.names_system:
                     lines.append(f"    NOTE: job_card names no system. If another one than {programs['sysname']} can take its jobs, it starts "
                                  "no program there and the user's task ends. Name it with SYSTEM=, SYSAFF= or SCHENV= on the JOB "
                                  "statement, or with //*MAIN SYSTEM=")
+            if jobs["enabled"] and card.systems and where not in card.systems:
+                lines.append(f"    NOTE: SYSTEM= in job_card says {', '.join(card.systems)}, and these jobs are for {where}. If that is not the "
+                             "same system, they run on the wrong one")
     # The file cannot show whether systems share disks, and on separate ones the same prefix is right.
     under: dict[str, list[str]] = {}
     for entry in connectors(values):
