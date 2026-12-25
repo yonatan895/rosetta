@@ -338,7 +338,8 @@ On generated jobs the job with the name was among the first eight in 150 of 150 
 
 `src/rosetta/retrieve/name_sweep.py` lists every stored passage that holds one exact name, grouped
 by document and member or section. It is a list and not a search: no model, no ranking. The endpoint
-`POST /v1/where-used` exists only with `NAME_SWEEP_ENABLED`; its fields are in [agent.md](agent.md).
+`POST /v1/where-used` exists only with `NAME_SWEEP_ENABLED`; its fields are in
+[agent.md](agent.md#1-endpoints).
 
 **The name** is a data set name of two or more qualifiers, or a member, procedure or program name of
 one to eight characters, in any case. `NAME(MEMBER)`, a generation suffix, two names, and a name
