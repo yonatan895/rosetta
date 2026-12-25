@@ -9,35 +9,40 @@ from pathlib import Path
 import pytest
 
 from tests.devtools import selection
+from tests.helpers_airgap import copy_repo_files
 
 ROOT = Path(__file__).resolve().parents[1]
+PLANTED = {
+    'default': ('src/rosetta/config.py', 'tests/test_config.py'),
+    'tunable-registry': ('scripts/airgap/tunables.py', 'tests/test_tunables_registry.py'),
+    'tunable-operator': ('scripts/airgap/tunables.py', 'tests/test_airgap_operator_config.py'),
+    'chart-template': ('charts/rosetta/templates/agent-deployment.yaml', 'tests/test_helm_chart_contracts.py'),
+    'fixture-script': ('tests/fixtures/planted/run.sh', 'tests/test_hygiene.py'),
+    'conftest-whole-tree': ('tests/conftest.py', 'tests/test_config.py'),
+}
+LANE_DESELECTS = 'tests/test_qdrant_auth.py'
 
 
 @pytest.fixture(scope='module')
-def real_tree():
-    """Shared setup, built once for the module: the real tree's graph and index."""
-    return selection.build_index(ROOT), selection.durations(ROOT)
+def written(tmp_path_factory):
+    """The index of the files below as they are written; the whole tree takes seconds to parse."""
+    root = tmp_path_factory.mktemp('tree')
+    copy_repo_files(root, 'pyproject.toml', 'docs/agent-workflow.md', 'tests/unit-durations.json', LANE_DESELECTS,
+                    *(path for row in PLANTED.values() for path in row if (ROOT / path).exists()))
+    return selection.build_index(root), selection.durations(root)
 
 
-@pytest.mark.parametrize(('changed', 'expected'), [
-    ('src/rosetta/config.py', 'tests/test_config.py'),
-    ('scripts/airgap/tunables.py', 'tests/test_tunables_registry.py'),
-    ('scripts/airgap/tunables.py', 'tests/test_airgap_operator_config.py'),
-    ('charts/rosetta/templates/agent-deployment.yaml', 'tests/test_helm_chart_contracts.py'),
-    ('tests/fixtures/planted/run.sh', 'tests/test_hygiene.py'),
-    ('tests/conftest.py', 'tests/test_config.py'),
-], ids=['default', 'tunable-registry', 'tunable-operator', 'chart-template', 'fixture-script',
-        'conftest-whole-tree'])
-def test_a_planted_change_selects_the_test_that_guards_it(real_tree, changed, expected):
-    index, recorded = real_tree
+@pytest.mark.parametrize(('changed', 'expected'), PLANTED.values(), ids=PLANTED)
+def test_a_planted_change_selects_the_test_that_guards_it(written, changed, expected):
+    index, recorded = written
     ranked = selection.plan(index, [changed], recorded).ranked
     assert expected in {item.test for item in ranked}
 
 
-def test_a_file_the_lane_deselects_is_marked_before_the_run_and_costs_no_minutes(real_tree):
-    index, recorded = real_tree
-    ranked = selection.plan(index, ['tests/test_qdrant_auth.py'], recorded).ranked
-    item = next(r for r in ranked if r.test == 'tests/test_qdrant_auth.py')
+def test_a_file_the_lane_deselects_is_marked_before_the_run_and_costs_no_minutes(written):
+    index, recorded = written
+    ranked = selection.plan(index, [LANE_DESELECTS], recorded).ranked
+    item = next(r for r in ranked if r.test == LANE_DESELECTS)
     assert 'marker integration' in item.not_run
     assert item.seconds == 0
 
