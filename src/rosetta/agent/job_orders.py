@@ -24,7 +24,7 @@ Action = Literal["assemble", "disassemble", "result", "part", "jobs", "delete"]
 
 # Longer than an order with every macro library that a job may have.
 ORDER_CHARS: Final = 1000
-ID: Final = r"J[0-9A-Z]{2}[ADT][0-9A-Z]{4}"
+ID: Final = r"J[0-9][0-9A-Z][ADT][0-9A-Z]{4}"  # the digit keeps names of jobs out, such as JOBTEST1
 _LIBRARY: Final = rf"{MVS_QUALIFIER}(?:\.{MVS_QUALIFIER})+"
 _ON: Final = rf"(?: ON (?P<system>{ZOS_SYSTEM}))?"
 _SECTION: Final = r"(?:,? (?:SECTION|CSECT) (?P<{}>[^\s,]{{1,63}}))?"
@@ -55,7 +55,7 @@ _ITEM: Final = re.compile(r" *(?:(?:[-*+]|[0-9]{1,9}[.)]) {1,4})*")
 _RUN: Final = re.compile(r"`{3,}|~{3,}")
 _JOB_ANSWER: Final = re.compile(rf"{re.escape(ZOS_OBSERVATION_MARKER)} (?P<system>{ZOS_SYSTEM}):(?P<what>{ID}|jobs): ")
 
-# proposed 2026-12-24, as every text below
+# accepted 2026-12-25, as every text below
 HOW: Final = (
     "Outside a code block the message must be the order alone, for example:\n\n"
     "- assemble this on {system} (with the source in a code block, a line of three backticks before it and one after it)\n"
@@ -181,7 +181,7 @@ def read(message: str, systems: Collection[str]) -> Order | str | None:
     if found and len(said) == 1 and first:
         return Order(*first, tuple(blocks))
     named_here = [name for name in systems if any(re.search(rf"\bON {re.escape(name)}(?![\w#$@])", line.upper()) for line in said)]
-    orders = any(one and (one[0] in ("assemble", "disassemble") or "id" in one[1]) for one in (first, last))
+    orders = any(one and (one[0] in ("assemble", "disassemble") or (systems and "id" in one[1])) for one in (first, last))
     lead = _BEFORE.match(said[0].upper())
     nearly = _NEARLY.match(said[0].upper(), lead.end() if lead else 0) and named_here
     if not (orders or nearly):
@@ -233,7 +233,7 @@ def prepare(order: Order, before: Sequence[ChatMessage], systems: Sequence[str])
             return None
         job = known[1]
     if not systems:
-        return NOT_OPEN
+        return NOT_OPEN if order.action in ("assemble", "disassemble") else None
     if job and not on:
         on = next((system for system, one in [known] if one == job), "") if known else ""
         on = on or (systems[0] if len(systems) == 1 else "")

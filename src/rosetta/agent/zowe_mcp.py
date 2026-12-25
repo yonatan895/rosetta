@@ -20,6 +20,7 @@ from opentelemetry import propagate
 from rosetta.agent.turn_record import note_parts
 from rosetta.config import new_http_client
 from rosetta.logs import error_type, json_log
+from rosetta.tool_names import ZOS_TOOLS
 from rosetta.zos_systems import ZosSystems
 
 if TYPE_CHECKING:
@@ -27,12 +28,13 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("agent")
 
-# Mirrors the bridge's closed tool set (mcp/bridge.CLOSED_TOOLS, test-pinned): the four reads and
-# the two lists and the search inside a data set. A bridge that registers any subset of it starts the
-# agent cleanly; a tool outside it is reported at start-up and never called. Which tool is called is the caller's rule:
-# the ordinary read plans the reads only, and the last three are called only by tool research
-# when the operator lists them. Adding a tool needs a new decision record (ADR-0003).
-ALLOWLIST = ("dataset_read", "uss_read", "job_status", "jes_spool_read", "member_list", "dataset_list", "dataset_lines")
+# Mirrors the bridge's closed tool set (mcp/bridge.CLOSED_TOOLS, test-pinned): the z/OS tools of tool
+# research and the read of a USS file. A bridge that registers any subset of it starts the agent
+# cleanly; a tool outside it is reported at start-up and never called. Which tool is called is the
+# caller's rule: the ordinary read plans the reads only, and the two lists and the search inside a data
+# set are called only by tool research when the operator lists them. Adding a tool needs a new decision
+# record (ADR-0003).
+ALLOWLIST = (*ZOS_TOOLS, "uss_read")
 
 _MCP_PATH = "/mcp"
 # The job orders of a user (ADR-0027): a path of its own and no tool, so no planner and no catalogue ever names it.

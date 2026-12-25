@@ -22,10 +22,13 @@ from pathlib import Path
 import pytest
 
 from tests.helpers_airgap import (
+    CHECKED_FILES,
+    MODEL_CONFIG_FILES,
     REPO,
     STUB_TOOL,
     connected_checkout,
     copy_chart,
+    copy_repo_files,
     install_rendering_helm,
     make_bin_tree,
     run_sh,
@@ -65,6 +68,7 @@ def test_registry_and_config_tool_are_stdlib_only_under_python_I():
 # The operator's host runs these with its own python3, 3.9 or newer (pyproject.toml, the note
 # on bastion scripts); the documented bastion pod's 3.14 would hide a newer construct.
 HOST_PYTHON_SCRIPTS = [*sorted((REPO / "scripts" / "airgap").glob("*.py")),
+                       REPO / "src" / "rosetta" / "tool_names.py",
                        # The Splunk gateway's rules for its file, which model_config runs (_splunk_file).
                        *(REPO / "src" / "rosetta" / "gateways" / name for name in ("config_file.py", "splunk_file.py", "splunk_catalogue.py"))]
 # The registry, the tunables it reads and the scripts that import them: standard library only.
@@ -801,22 +805,7 @@ def test_registry_chart_env_declarations_exist_in_chart_templates():
 def test_operator_keys_check_detects_surface_drift(tmp_path):
     from scripts.airgap.operator_keys import check_sync
 
-    for rel in (
-        "scripts/airgap/common.sh",
-        "taskfiles/airgap.yml",
-        "airgap.env.example",
-        "tests/fixtures/extension-surface.json",
-        "charts/rosetta/values.schema.json",
-        "scripts/airgap/models.schema.json",
-        "models.yaml.example",
-        "scripts/airgap/limits.schema.json",
-        "limits.yaml.example",
-        "docs/deploy.md",
-    ):
-        dst = tmp_path / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(REPO / rel, dst)
-
+    copy_repo_files(tmp_path, *CHECKED_FILES)
     assert check_sync(tmp_path) == []
 
     common = tmp_path / "scripts/airgap/common.sh"
@@ -872,14 +861,8 @@ def test_check_sync_compares_schema_and_preflight_bounds(tmp_path, monkeypatch):
     from scripts.airgap import model_config
     from scripts.airgap.operator_keys import check_sync
 
-    for rel in ("scripts/airgap/common.sh", "taskfiles/airgap.yml", "airgap.env.example",
-                "tests/fixtures/extension-surface.json",
-                "scripts/airgap/models.schema.json", "models.yaml.example",
-                "scripts/airgap/limits.schema.json", "limits.yaml.example", "docs/deploy.md"):
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(REPO / rel, tmp_path / rel)
+    copy_repo_files(tmp_path, *CHECKED_FILES)
     schema_rel = "charts/rosetta/values.schema.json"
-    (tmp_path / schema_rel).parent.mkdir(parents=True)
     schema = (REPO / schema_rel).read_text(encoding="utf-8")
     drifted = '"maxInputChars": { "type": "integer", "minimum": 999, "maximum": 1000000 }'
     assert schema.count('"maxInputChars": { "type": "integer", "minimum": 1000, "maximum": 1000000 }') == 1
@@ -1471,28 +1454,20 @@ def test_config_check_matches_map_values_for_metrics_enabled_spelling(tmp_path):
     assert r_good.returncode == 0, r_good.stdout + r_good.stderr
 
 
-def _copies_not_naming(names: tuple[str, ...]) -> list[str]:
-    """The operator-facing copies of the agent's tool table that do not name exactly `names`, in order."""
-    from scripts.airgap import operator_keys
-
-    listed = ", ".join(names)
-    missing = []
-    if f"a subset of {listed} (ADR-0017 D10)" not in operator_keys.OPERATOR_KEYS_BY_NAME["TOOL_RESEARCH_TOOLS"].description:
-        missing.append("operator_keys: TOOL_RESEARCH_TOOLS help")
-    example = (REPO / "airgap.env.example").read_text(encoding="utf-8").splitlines()
-    if f"(catalogue: {listed})" not in " ".join(line.removeprefix("#").strip() for line in example if line.startswith("#")):
-        missing.append("airgap.env.example: the tool-research catalogue comment")
-    return missing
-
-
-def test_the_tool_list_help_and_the_example_catalogue_name_every_declared_tool():
-    """TOOL_RESEARCH_TOOLS's help and the example file's catalogue comment copy the agent's tool
-    table for the operator: a tool added to the table (a stub here) fails here, naming each copy."""
-    from rosetta.config import TOOL_RESEARCH_TOOL_NAMES
-
-    assert _copies_not_naming(TOOL_RESEARCH_TOOL_NAMES) == []
-    assert _copies_not_naming((*TOOL_RESEARCH_TOOL_NAMES, "splunk_stub")) == [
-        "operator_keys: TOOL_RESEARCH_TOOLS help", "airgap.env.example: the tool-research catalogue comment"]
+def test_a_tool_added_to_the_one_list_reaches_every_copy_outside_python(tmp_path):
+    """A line of src/rosetta/tool_names.py and `operator_keys.py --write` give a new tool's name (a stub
+    here) to the chart, its schema, the wrapper's list and the example file; `--check` names each until then."""
+    copy_repo_files(tmp_path, *MODEL_CONFIG_FILES, *CHECKED_FILES, "scripts/airgap/operator_keys.py", "scripts/airgap/env_file.py")
+    names, registry = tmp_path / "src/rosetta/tool_names.py", tmp_path / "scripts/airgap/operator_keys.py"
+    last = '    "dataset_lines": "zos",\n'
+    names.write_text(names.read_text(encoding="utf-8").replace(last, last + '    "zos_stub": "zos",\n'), encoding="utf-8")
+    copies = ["scripts/airgap/common.sh", "charts/rosetta/templates/_helpers.tpl", "charts/rosetta/values.schema.json", "airgap.env.example"]
+    checked = _run_isolated_py(registry, "--check")
+    assert checked.returncode == 1
+    assert [path for path in copies if f"{path}: the tools' names differ" not in checked.stdout + checked.stderr] == []
+    assert _run_isolated_py(registry, "--write").returncode == 0
+    assert _run_isolated_py(registry, "--check").returncode == 0
+    assert [path for path in copies if "zos_stub" not in (tmp_path / path).read_text(encoding="utf-8")] == []
 
 
 # ------------------------------------------------------------------ Models file (models.yaml)

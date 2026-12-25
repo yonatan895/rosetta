@@ -31,6 +31,7 @@ VERIFIER_LIST = (
     'scripts/dependency_lock.py', 'scripts/agent_doctor.py',
     'scripts/review_tooling.py', 'scripts/ci_evidence.py', 'Taskfile.yml', 'scripts/tools/run-task.sh',
     'scripts/tools/task-pin.txt', 'scripts/check_hazard_sensitivity.py', 'tests/hazards/critical.json',
+    'scripts/suite_ceiling.py', 'tests/suite-ceiling.json',
     TASKFILES,
     '.github/workflows/agent-context.yml', '.github/workflows/agent-probes.yml', '.github/workflows/ci.yml',
     '.github/workflows/e2e.yml', '.github/workflows/ha.yml', '.github/workflows/load.yml',
@@ -157,6 +158,7 @@ SIGNING_CLOSURE = (
     'src/rosetta/levels.py',
     'src/rosetta/limits.py',
     'src/rosetta/site_map.py',
+    'src/rosetta/tool_names.py',
     'src/rosetta/zos_jobs/form.py',
     'src/rosetta/zos_jobs/jobstatement.py',
 )
@@ -195,6 +197,7 @@ SIGNING_IMPORT_NAMES = (
     'splunk_catalogue',
     'splunk_file',
     'systems_file',
+    'tool_names',
     'tunables',
 )
 # Compiled Python runs without its source, even under python3 -I: never tracked in the fork.

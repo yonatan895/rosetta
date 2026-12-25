@@ -52,9 +52,7 @@ from rosetta.agent.follow import (
 from rosetta.agent.follow import OFFER as FOLLOW_OFFER
 from rosetta.agent.follow import TOOL as FOLLOW_TOOL
 from rosetta.agent.gitlab_tool import GitLabObservation
-from rosetta.agent.gitlab_tool import cut_short as gitlab_cut_short
-from rosetta.agent.live_state import JOB_TOOLS, ZosObservation
-from rosetta.agent.live_state import cut_short as zos_cut_short
+from rosetta.agent.live_state import ZosObservation
 from rosetta.agent.plan_memory import NOTES_FORM, PlanMemory, PlanView
 from rosetta.agent.prompt_frames import (
     DELIMITER_TEXT,
@@ -69,17 +67,16 @@ from rosetta.agent.prompt_frames import (
     observation_marker,
     observation_markers,
 )
-from rosetta.agent.source_result import Read, Shortfall, shortfall
+from rosetta.agent.source_result import Shortfall, SourceRead, shortfall
 from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
 from rosetta.agent.splunk_explore import ExploreLines
 from rosetta.agent.splunk_explore import offered as explore_offered
 from rosetta.agent.splunk_lines import SiteLines
 from rosetta.agent.splunk_tool import TOOL as SPLUNK_TEMPLATES
-from rosetta.agent.splunk_tool import SplunkObservation, SplunkOffer, template_named
-from rosetta.agent.splunk_tool import cut_short as splunk_cut_short
-from rosetta.agent.tool_guidance import DATASET_TOOLS, Guidance, SiteNote
+from rosetta.agent.splunk_tool import SplunkOffer, template_named
+from rosetta.agent.tool_guidance import Guidance, SiteNote
 from rosetta.agent.tool_lines import ToolLines
-from rosetta.agent.tools import TOOLS
+from rosetta.agent.tools import DATASET_TOOLS, TOOLS, Observation
 from rosetta.agent.turn_record import (
     ToolCall,
     model_kind,
@@ -94,9 +91,10 @@ from rosetta.logs import error_type, json_log
 from rosetta.ports import ChatMessage
 from rosetta.retrieve.query import NeighbourHit, SearchHit
 from rosetta.retrieve.screen import screen_query
+from rosetta.tool_names import JOB_TOOLS
 from rosetta.tracing import bind_module_tracer, start_as_current_span
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
-from rosetta.zos_names import split_system
+from rosetta.zos_names import names_apart, split_system
 from rosetta.zos_systems import HINTS_HEADING, TurnSystems
 
 if TYPE_CHECKING:
@@ -131,8 +129,6 @@ MAX_READS_PER_STEP: Final = 8
 # The closed table of tools and the source each belongs to (ADR-0017 D3): Settings' own
 # (config.TOOL_RESEARCH_TOOL_SOURCES), so the start-up guards read the table the stage runs on.
 SOURCE_TOOLS: Final[Mapping[str, str]] = TOOL_RESEARCH_TOOL_SOURCES
-# A site-source read of one request: a z/OS read, a Splunk search or a GitLab read.
-type Observation = ZosObservation | SplunkObservation | GitLabObservation
 
 
 def _as_made(observation: Observation, number: int) -> Observation:
@@ -149,10 +145,9 @@ class Source:
     """What the loop needs of one source to make one of its reads, looked up by the source's name
     in `SOURCES`: `lane` (a `read` returns an observation, a `search` ordinary retrieval hits),
     `most` calls of one turn (the constant ceiling, lowered by its Setting), how many of the
-    steps' further reads may be `in_flight` at once, one read's own `timeout_s`, the
-    observation of a read the answer reserve `cut_short`, and `numbered`, which gives an
-    observation its number among the turn's reads of the source where the source's lines state
-    one. `held_to_end` marks a source whose read no cancellation reaches once it is made (it
+    steps' further reads may be `in_flight` at once, one read's own `timeout_s`, and
+    `numbered`, which gives an observation its number among the turn's reads of the source where
+    the source's lines state one. `held_to_end` marks a source whose read no cancellation reaches once it is made (it
     runs in a worker thread, `to_its_end`): such a read keeps its slot of further reads until
     the read itself has ended, and while it holds one it is given the source's whole timeout
     whatever shorter time the step waits for it, so that its end is the source's answer."""
@@ -162,9 +157,8 @@ class Source:
     in_flight: Callable[[Settings], int]
     held_to_end: bool = False
     # A search's own time is retrieval's (embed and Qdrant); it is cut by the answer reserve
-    # only, and adds hits, so the three below are a read's.
+    # only, and adds hits, so the two below are a read's.
     timeout_s: Callable[[Settings], float] = lambda settings: 0.0
-    cut_short: Callable[[Read], Observation] | None = None
     numbered: Callable[[Observation, int], Observation] = _as_made
 
 
@@ -177,21 +171,18 @@ SOURCES: Final[Mapping[str, Source]] = MappingProxyType({
         # One FTP session of the bridge's user, behind a request the agent cannot take back.
         held_to_end=True,
         timeout_s=lambda settings: float(settings.zowe_mcp_timeout_s),
-        cut_short=zos_cut_short,
     ),
     "splunk": Source(
         "read",
         most=lambda settings: min(SOURCE_CALL_CEILINGS.get("splunk", 0), settings.tool_research_max_splunk_calls),
         in_flight=lambda settings: settings.tool_research_splunk_in_flight,
         timeout_s=lambda settings: float(settings.tool_research_splunk_timeout_s),
-        cut_short=splunk_cut_short,
     ),
     "gitlab": Source(
         "read",
         most=lambda settings: min(SOURCE_CALL_CEILINGS.get("gitlab", 0), settings.tool_research_max_gitlab_calls),
         in_flight=lambda settings: settings.tool_research_gitlab_in_flight,
         timeout_s=lambda settings: float(settings.tool_research_gitlab_timeout_s),
-        cut_short=gitlab_cut_short,
         numbered=_gitlab_numbered,
     ),
     "manuals": Source(
@@ -626,7 +617,7 @@ def as_search(action: Action, splunk_offers: Sequence[SplunkOffer]) -> Action:
 def validated_read(
     action: Action, catalogue: Sequence[str], splunk_offers: Sequence[SplunkOffer] = (),
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
-) -> Read | Literal["unknown_tool", "invalid_arguments", "path_with_space"]:
+) -> SourceRead | Literal["unknown_tool", "invalid_arguments", "path_with_space"]:
     """The read of a tool action that may be made, else the fixed refusal. The tool must be in this
     request's catalogue and in the source table, and its own check must admit the arguments
     (`tools.TOOLS`). Whether a name was named before, the query screens and the repeats are the
@@ -723,7 +714,7 @@ def held_text(
     ]
 
 
-def job_named(read: Read, held: Sequence[str]) -> bool:
+def job_named(read: SourceRead, held: Sequence[str]) -> bool:
     """Whether every name a job tool sends to the bridge (the job id, or the job name and
     owner) stands as a whole word, in any case, in `held` (`held_text`): a job tool reads only
     a job named in the query, an excerpt or an observation (ADR-0017 D3 as proposed 2026-12-20).
@@ -736,16 +727,17 @@ def job_named(read: Read, held: Sequence[str]) -> bool:
 
 
 def dataset_named(name: str, held: Sequence[str]) -> bool:
-    """Whether the data set or library of a name stands in `held` as a whole name, in any case.
-    Asked only while the bridge has no list of data sets: a name the model wrote from nowhere would
-    be a guess against the site's security product. The member may be the model's own choice, and of a
-    pattern so may all but the first qualifier, which stands in `held` alone or begins a name there."""
+    """Whether the data set or library of a name stands in `held` as a whole name, in any case; Hebrew
+    written onto the name is no part of it (`names_apart`). Asked only while the bridge has no list of
+    data sets: a name the model wrote from nowhere would be a guess against the site's security product.
+    The member may be the model's own choice, and of a pattern so may all but the first qualifier, which
+    stands in `held` alone or begins a name there."""
     name = name.partition("(")[0]
     wild = "*" in name or "%" in name
     after = "" if wild else r"\.?"
     name = re.escape(name.partition(".")[0] if wild else name)
     pattern = rf"(?<![{_DATASET_EDGE}.]){name}(?!{after}[{_DATASET_EDGE}])"
-    return any(re.search(pattern, text, re.IGNORECASE | re.ASCII) for text in held)
+    return any(re.search(pattern, names_apart(text), re.IGNORECASE | re.ASCII) for text in held)
 
 
 def without_excerpts(settings: Settings, catalogue: Sequence[str]) -> bool:
@@ -1015,7 +1007,7 @@ class _Admitted:
     """One read of a step that passed every check and its number among the turn's calls of its source;
     `connector`, at a site with several z/OS ones, the name of the one it goes to."""
 
-    read: Read
+    read: SourceRead
     number: int
     connector: str = ""
 
@@ -1064,7 +1056,7 @@ async def _together[T](reads: Sequence[Awaitable[T]]) -> list[T]:
 
 
 async def read_once(
-    read: Callable[[Read, int, float], Awaitable[Observation]], one: _Admitted, step: int, settings: Settings,
+    read: Callable[[SourceRead, int, float], Awaitable[Observation]], one: _Admitted, step: int, settings: Settings,
     deadline_left: Callable[[], float | None], in_flight: InFlight | None = None, slot_ms: int | None = None,
     on_end: Callable[[], None] | None = None,
 ) -> Observation:
@@ -1086,9 +1078,10 @@ async def read_once(
             async with asyncio.timeout(bound):
                 observation = await read(one.read, step, own)
         except TimeoutError:
-            if lane.cut_short is None:
+            kind = TOOLS[one.read.tool].kind
+            if kind is None:
                 raise
-            observation = lane.cut_short(one.read)
+            observation = kind.failed(one.read, "timeout")
         if on_end is not None:
             on_end()
         observation = lane.numbered(observation, one.number)
@@ -1104,7 +1097,7 @@ async def run_tool_research(
     hits: Sequence[SearchHit],
     step0: ZosObservation | None,
     catalogue: Sequence[str],
-    read: Callable[[Read, int, float], Awaitable[Observation]],
+    read: Callable[[SourceRead, int, float], Awaitable[Observation]],
     search: Callable[[str, int], Awaitable[RetrievalResult]],
     deps: AnswerCoreDeps,
     parent_span: trace.Span | None = None,
@@ -1276,7 +1269,7 @@ async def run_tool_research(
     calls["zos"] = len(observations) - unsent
     # Members (and member lists) read beyond the one call they were counted as.
     members_read = 0
-    asked: set[Read] = {Read("dataset_read", obs.target, shown=obs.target) for obs in observations}
+    asked: set[SourceRead] = {SourceRead("dataset_read", obs.target, shown=obs.target) for obs in observations}
     searched_keys: set[str] = {normalize_query(text) for text in searched}
     seen_ids: set[str] = {hit.chunk_id for hit in held}
     stage_deadline = clock() + settings.tool_research_stage_budget_s
@@ -1381,7 +1374,7 @@ async def run_tool_research(
     async def _follow(root: _Admitted, step: int) -> Followed:
         """The one read of a step that asks for the members too. Each member is one ordinary read
         (`_read_one`), made alone and never past the stage's time."""
-        async def one_read(member: Read) -> ZosObservation:
+        async def one_read(member: SourceRead) -> ZosObservation:
             return cast(ZosObservation, await _read_one(_Admitted(member, 0, root.connector), step, False, None))
 
         return await follow_there(
@@ -1745,7 +1738,7 @@ async def run_tool_research(
                 result_map = await _follow(admitted[0], step)
                 notes.ended()
                 last_called = (FOLLOW_TOOL,)
-                asked.update(Read(obs.tool, obs.target, shown=obs.target) for obs in result_map.observations
+                asked.update(SourceRead(obs.tool, obs.target, shown=obs.target) for obs in result_map.observations
                              if obs.tool == FOLLOW_TOOL)
                 members_read += max(0, len(result_map.observations) - 1)
                 observations.extend(result_map.observations)

@@ -31,11 +31,10 @@ from rosetta.agent.prompt_frames import (
 from rosetta.agent.source_result import (
     Outcome,
     OutcomeText,
-    Read,
+    SourceRead,
     SourceResult,
     gateway_body,
     screened,
-    stated,
     utc_now,
 )
 
@@ -151,7 +150,7 @@ def _schema_allows(schema: Mapping[str, Any], args: Mapping[str, Any]) -> bool:
 
 def gitlab_request(
     tool: str, args: Mapping[str, Any], _offers: object, schemas: Mapping[str, Mapping[str, Any]],
-) -> Read | None:
+) -> SourceRead | None:
     """A permitted read (`project=P file=F[ ref=R]` or `project=P job=N`), or None: an unlisted tool, a
     missing or extra key, a value the gateway's listed schema or the agent's grammar refuses. Nothing is
     trimmed, case-folded or repaired. The names are the model's text, so nothing of it is shown."""
@@ -175,7 +174,7 @@ def gitlab_request(
     # neutraliser would alter, or any value of it, is refused, so it tightens with that function.
     if any(neutralize_frames(text) != text for text in (target, *map(str, args.values()))):
         return None
-    return Read(tool, target, sent)
+    return SourceRead(tool, target, sent)
 
 
 def arguments_of(tool: str, target: str) -> dict[str, Any]:
@@ -236,6 +235,10 @@ class GitLabObservation(SourceResult):
     ordinal: int = 1
     # Where the read's own text lies in `body`, without the agent's cut line; None: all of it.
     text_span: tuple[int, int] | None = None
+
+    @staticmethod
+    def _asked(read: SourceRead) -> dict[str, Any]:
+        return {"tool": read.tool, "target": read.key}
 
     def brought_text(self, omitted_chars: int = 0) -> bool:
         """Whether the read's own text, as far as it reaches the prompt (`omitted_chars` cut from
@@ -353,24 +356,14 @@ class GitLabObservation(SourceResult):
         return {**SourceResult.fields(self, omitted_chars), "target": self.shown_target}
 
 
-def failed(read: Read, code: str, acquired_at: str | None = None) -> GitLabObservation:
-    """The observation of a read that brought no text: its fixed outcome for `code`."""
-    return GitLabObservation(read.tool, read.key, *stated(_OUTCOMES, code), acquired_at)
-
-
-def cut_short(read: Read) -> GitLabObservation:
-    """A read the stage stopped waiting for: `unavailable` (`timeout`), no text."""
-    return failed(read, "timeout")
-
-
-def observation_from_result(read: Read, result: Mapping[str, Any]) -> GitLabObservation:
+def observation_from_result(read: SourceRead, result: Mapping[str, Any]) -> GitLabObservation:
     """The observation of one gateway answer: the framed text, screened and capped at MAX_BYTES
     at a line end, `truncated` when the gateway or the agent cut it. In a job log a line of the
     gateway's says so: it states the part it left out or did not read."""
     acquired, log = utc_now(), read.tool == READ_JOB_LOG
     body = (gateway_body(result) or ({}, ""))[0]
     if not isinstance(body.get("text"), str):
-        return failed(read, "upstream_error", acquired)
+        return GitLabObservation.failed(read, "upstream_error", acquired)
     shown = screened(body["text"])
     cut = bool(body.get("truncated")) or (log and GATEWAY_LINE_RE.search(shown) is not None)
     span = None

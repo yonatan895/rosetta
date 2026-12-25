@@ -3697,6 +3697,7 @@ PDF_SCOPE_ENTRY_MODULES = (
     "rosetta.tools.text_to_pdf",
     "rosetta.tools.text_check",
     "rosetta.tools.book_check",
+    "rosetta.tools.approved_scripts",
     "rosetta.serve.__main__",
     "rosetta.eval.acceptance",
     "rosetta.eval.answers",

@@ -44,13 +44,21 @@ def pytest_collection_modifyitems(config, items):
     shards = config.getoption('--unit-shards')
     if shard > shards:
         raise pytest.UsageError('unit shard exceeds the configured shard count')
-    selected_ids = set(select_nodes([item.nodeid for item in ordered], shard, shards,
-                                    durations_text(config)))
+    selected_ids = set(own_nodes(config, [item.nodeid for item in ordered], durations_text(config)))
     selected = [item for item in ordered if item.nodeid in selected_ids]
     assert len(selected) == len(selected_ids)
     deselected = [item for item in ordered if item.nodeid not in selected_ids]
     config.hook.pytest_deselected(items=deselected)
     items[:] = selected
+
+
+def own_nodes(config, nodes, durations):
+    """The tests of this process: its part of its shard."""
+    option = config.getoption
+    if not 1 <= option('--unit-part') <= option('--unit-parts'):
+        raise pytest.UsageError('unit part exceeds the configured parts')
+    of_shard = select_nodes(nodes, option('--unit-shard'), option('--unit-shards'), durations)
+    return select_nodes(of_shard, option('--unit-part'), option('--unit-parts'), durations)
 
 
 def durations_text(config):
@@ -136,8 +144,7 @@ class UnitCoverage:
         if before != after or len({node for node, _ in before}) != len(before) or plugins != self.plugins():
             raise pytest.UsageError('collection hook removed, duplicated or changed required items')
         eligible = [node for node, integration in before if not integration]
-        selected = eligible if self.phase == 'collect' else select_nodes(
-            select_nodes(eligible, self.shard, self.shards, self.durations), self.part, self.parts, self.durations)
+        selected = eligible if self.phase == 'collect' else own_nodes(self.config, eligible, self.durations)
         self.record = {'phase': self.phase, 'inputs': self.inputs, 'policy': self.policy, 'versions': self.versions,
                        'plugins': plugins, 'all': [node for node, _ in before], 'eligible': eligible,
                        'integration': [node for node, integration in before if integration], 'selected': selected}
