@@ -4273,6 +4273,8 @@ Nothing is removed from the extension surface.
   file you added ([why](deploy.md#script-places)). The agent's log says when a script was found and not sent, and names the known causes.
 - The four `scripts-` folders are new names with a meaning. If you keep other documents in folders of these names, move them before
   you turn the key on.
+- Known limit: some ways to rule a language out, mostly in Hebrew, are not recognised, and the examples may then be those of the wrong
+  language. Name only the language you want.
 - To try it: set the key, validate and deploy, and ask for a few scripts that your team wrote before. Begin with "Write a ..."
   ([steps](deploy.md#script-places)). The index is not rebuilt; approved scripts need an ordinary ingest.
 - With the key off nothing changes in prompts and answers. The `settings_digest` of the log lines has a new value, because it
