@@ -1681,29 +1681,34 @@ not an SPL request is read once more (`agent/script_request.py`, called by `answ
 
   | The message | Gets |
   |---|---|
-  | asks for a new script, also with code of another language below it ("Write a REXX exec that submits this job"), or for code in another language ("Convert this JCL to REXX") | the search and all the places below |
+  | asks for a new script, also with code of another language below it ("Write a REXX exec that submits this job"), or for code in another language ("Convert this JCL to REXX") | the search, and the places below for its language, where one is read |
   | holds code and asks for a change of it ("Rewrite this JCL so that ...") | the search as before, and the guidance |
   | asks about a script that exists: why it fails, what it does, what is wrong, a fix or a review; or names an abend code or a message in a sentence that does not say what the script must do with it | nothing: the turn is the one of the key off |
 
   In doubt it is the last row. A follow-up that only changes the code already in the chat is searched as before.
-- *The language* is that of the script to be written: the target of a conversion, else the one named with the thing that is
-  ordered ("a REXX exec that submits JCL" is REXX), else the only one in the message. A job, a step or a proc that is ordered
-  is JCL, also as the target of a conversion, where an exec is REXX ("Convert this exec to a job" is JCL); the word "job" elsewhere is not.
-  For two languages without a target, for one without a folder (COBOL, PL/I, CLIST) and for one that is left open,
-  there is no approved script and no example, and of the guidance only what names no language.
-- *Left open.* The program does not work out what a negation rules out. When the words name two languages (a job, a step or a cataloged
-  procedure counts as JCL, an exec as REXX) and hold a word of negation or contrast anywhere ("no", "not", "without", "instead", "but",
-  `לא`, `אל`, `בלי`, `במקום` and the like), the language is left open, also when the order is clear: "Write a C program without assembler
-  macros". (proposed 2026-12-24) It is left open without such a word too, when the words name two languages, or another than that of
-  the code in the message, and neither an order nor the target of a conversion is read: "Rewrite this using JCL" and "Change this
-  program so that it calls JCL" with an exec below. When they name one, it is left open only if such a word stands directly before
-  it ("not in REXX"). So "I am not good at REXX. Write an exec" is REXX, and "REXX is no option. Write a script" is still read as REXX.
+- *The language* is the target of a conversion ("Convert this exec to a job" is JCL), else the only one that the message names, in its
+  words or by its code. In the words a job, a step (`סטפ`, and `צעד` where a step is ordered) or a proc counts as JCL and
+  an exec as REXX; a job log and an EXEC statement count as neither.
+- *Left open.* (proposed 2026-12-24) When the message names two languages and no target of a conversion is read, the language is left
+  open, whichever is ordered, in English and in Hebrew alike: "Write a job that runs this exec" with an exec below, "Write a REXX exec
+  that submits this JCL", "Write a REXX exec that lists the jobs of a user", `תכתוב REXX שמגיש את הג'וב הזה`. So it is for code in two
+  languages and for a language without a folder (COBOL, PL/I, CLIST). Then there is no approved script and no example, and of the
+  guidance only what names no language.
+- *Negation.* The program does not work out what a negation rules out. A conversion is left open when the words name two languages and
+  hold a word of negation or contrast anywhere ("no", "not", "without", "instead", "but", `לא`, `אל`, `בלי`, `במקום` and the like):
+  "Convert this JCL to REXX, not to C". Where they name one, it is left open only if such a word stands directly before it ("not in
+  REXX"). So "I am not good at REXX. Write an exec" is REXX.
+- *Still read wrong* (proposed 2026-12-24), so that the places are those of a language nobody ordered: the only one named, ruled out in
+  other words ("REXX is no option. Write a script") or only mentioned ("Write a program that is called from REXX"); one beside a language
+  under another name ("Write an assembly routine that does the same as our REXX") or beside code whose language does not show ("Rewrite
+  this program so that it calls REXX" with COBOL in a fence without a label); a class as the target ("Change the class of this job to
+  C"); the first of two targets ("Convert this to REXX. Sorry, to C."); a target that is not known ("Make this exec a started task" is a
+  change of the exec). Left open without need: a letter C in a list ("the files A, B and C"), and code outside a fence that says "job".
 - *Code turned into something else* ("Convert this job into a program") is in the language of the target, which is left open when the
   words do not say it, and never in that of the code.
-- *Code in the message* never replaces the language that the words order: "Write a REXX exec that submits this JCL" with a job
-  below it asks for a new REXX exec. So does "Write this in REXX", "our job as a REXX exec" or "make this a REXX exec": what is
-  there, wanted in another language, is a new script. The language of the code counts only when the words name no other, and then
-  for a change of that code. An order in the language of the code itself is a change too, and so is one for a part of that code
+- *Code in the message* makes the request a new script or a change. "Write a REXX exec that submits this JCL" with a job below it asks
+  for a new exec. "Write this in REXX", "I need our job as a REXX exec" and "make this a REXX exec" are conversions: what is there, wanted in
+  another language, is a new script. An order in the language of the code itself is a change, and so is one for a part of that code
   ("another step in this exec", "a proc in this REXX exec"). A part of other code ("a step in our job that runs this exec") is new.
 
 - *The search.* An identifier in the message is a word of it and filters nothing

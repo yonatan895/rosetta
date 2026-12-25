@@ -64,24 +64,18 @@ _HE_NOT_A_WANT_RE: Final = re.compile(
     r"|נותן|ה?שגיאה|שגיאות|ה?בעיה|לא\s+(?:עובד|עובדת|רץ|רצה|מוצא|נמצא))(?!\w)",
 )
 _SENTENCE_END_RE: Final = re.compile(r"[.!?](?:\s|$)|\n")
-_INCLUDE_RE: Final = re.compile(r"(?m)^[ \t]*#include[ \t]*[<\"]")
+_CODE_FORMS: Final = {  # the language of pasted code, by a line that shows it
+    "JCL": re.compile(r"(?m)^//[^\s*]*\s+(?:JOB|EXEC|DD|PROC)\b"), "REXX": re.compile(r"(?i)/\*\s*rexx\b"),
+    "C": re.compile(r"(?m)^[ \t]*#include[ \t]*[<\"]"), "HLASM": re.compile(r"(?im)^\S*[ \t]+csect\b")}
 _BLANKS_RE: Final = re.compile(r"([ \t])[ \t]+|(\n)\n+")
 # Past so many sentences a message with a code in it is read as a report.
 _SENTENCES_READ: Final = 500
 
 
-def _pasted_language(message: str) -> ScriptLanguage | None:
-    """The language of the code in the message, where its form or its fence says it."""
-    if re.search(r"(?m)^//[^\s*]*\s+(?:JOB|EXEC|DD|PROC)\b", message):
-        return "JCL"
-    fence = re.search(r"(?m)^`{3}[ \t]*([^\s`]+)", message)
-    if fence and (languages := named(fence.group(1).upper())):
-        return known(languages[0])
-    if re.search(r"(?i)/\*\s*rexx\b", message):
-        return "REXX"
-    if _INCLUDE_RE.search(message):
-        return "C"
-    return "HLASM" if re.search(r"(?im)^\S*[ \t]+csect\b", message) else None
+def _pasted_languages(message: str) -> list[str]:
+    """The languages of the code in the message, where its form or a fence says them; JCL first, as it can hold the others."""
+    fences = [name for label in re.findall(r"(?m)^`{3}[ \t]*([^\s`]+)", message) for name in named(label.upper())]
+    return [*(name for name, form in _CODE_FORMS.items() if form.search(message)), *fences]
 
 
 def _holds_code(message: str) -> bool:
@@ -108,79 +102,44 @@ def _reports_a_code(message: str, order: Ordered | None) -> bool:
     return False
 
 
-# Any of these beside two languages leaves the language open: which of them it rules out is not read.
+# Beside two languages one of these leaves a conversion open: which of them it rules out is not read.
 _CONTRAST: Final = (
     r"(?:\b(?i:no|not|never|without|instead|rather|but|except|cannot|nor|neither|\w+n['’]t|dont|cant|wont)\b"
     r"|(?<![א-ת])[והשבלכמ]{0,3}(?:לא|אל|אין|אינ(?:ו|ה|ם)|בלי|ללא|במקומ?[וה]?ם?|אלא|חוץ)(?![א-ת]))")
 _CONTRAST_RE: Final = re.compile(_CONTRAST)
 _RULED_OUT_RE: Final = re.compile(  # "not in REXX", "do not write it in C"
-    _CONTRAST + r"(?: (?:(?i:in|to|into|as|an?|any|the|it|this|be|of|than|with|use|using|want|need|write)|ב|ל|מ|ה|את|זה|שום|צורך|תכתוב|תשתמש|להשתמש"
+    r"(?:" + _CONTRAST + r"|\bthan)(?: (?:(?i:in|to|into|as|an?|any|the|it|this|be|of|than|with|use|using|want|need|write)|ב|ל|מ|ה|את|זה|שום|צורך|תכתוב|תשתמש|להשתמש"
     r"|לכתוב|רוצה|צריך)){0,4} " + LANGUAGE_WORDS + AFTER)
 # A job log and an EXEC statement are no job and no exec.
-_NO_NAME: Final = r"(?![a-z0-9]| (?:logs?|names?|ids?|numbers?|class(?:es)?|cards?|(?:and [a-z]+ )?statements?)\b)"
+_NO_NAME: Final = r"(?![a-z0-9]| (?:logs?|names?|ids?|numbers?|class(?:es)?|cards?|(?:and [a-z]+ )?statements?|pgm|proc)\b)"
 _JCL_RE: Final = re.compile(
-    r"(?i)(?<![a-z0-9])(?:job ?(?:steps?|streams?)|jobs?|steps?|procs?|(?:catalogu?ed|in-?stream) procedures?)" + _NO_NAME + r"|ג['׳]?וב(?:ים)?(?![א-ת])")
+    r"(?i)(?<![a-z0-9])(?:job ?(?:steps?|streams?)|jobs?|steps?|procs?|(?:catalogu?ed|in-?stream) procedures?)" + _NO_NAME + r"|(?:ג['׳]?וב|סטפ)(?:ים)?(?![א-ת])")
 _EXEC_RE: Final = re.compile(r"(?i)(?<![a-z0-9])execs?" + _NO_NAME)
 _JCL_THING_RE: Final = re.compile(
     r"(?i)\b(?:jobs?|procs?|job ?streams?|(?:job ?)?steps?|(?:catalogu?ed|in-?stream) procedures?|cards?|statements?|commands?|ג['׳]?וב)$")
 _EXEC_THING_RE: Final = re.compile(r"(?i)\bexecs?$")
 
 
-def _ordered_languages(order: Ordered) -> set[str]:
-    """The languages an order names for its thing; OTHER for one without a shelf."""
-    thing, _, compared = order.thing.partition(" than ")
-    if named(compared) and not named(thing):
-        return {"OTHER"}  # "something other than JCL"
-    beside = re.match(r" (?:and|or|plus) (?:an? )?(?:\w+ )?\S+", order.rest)
-    languages = named(order.thing) + (named(beside.group()) if beside else [])
-    if not languages and (within := re.search(r"\b(?:in|ב) (?=" + LANGUAGE_WORDS + AFTER + ")", order.rest)):
-        languages = named(order.rest[within.end():])[:1]
-    if not languages and _JCL_THING_RE.search(order.thing):
-        return {"JCL"}
-    if not languages and _EXEC_THING_RE.search(order.thing):
-        return {"REXX"}
-    return set(languages)
+def _own_languages(thing: str, rest: str = "") -> set[str]:
+    """The languages of a thing by its name ("a REXX exec", "a job step") or by the words behind it ("in C")."""
+    within = re.search(r"\b(?:in|ב) (" + LANGUAGE_WORDS + AFTER + ")", rest)
+    return set(named(thing) or (named(within[1]) if within else [])) or (
+        {"JCL"} if _JCL_THING_RE.search(thing) else {"REXX"} if _EXEC_THING_RE.search(thing) else set())
 
 
-def _is_part(message: str, pasted: ScriptLanguage | None) -> bool:
-    """Whether the message wants a new part of the code in it: "a step in this exec", not "a step in our job
-    that runs this exec", and not a part in another language."""
-    part = part_of_code(message)
-    if part is None:
-        return False
-    whole = named(part.words) or (["JCL"] if _JCL_THING_RE.search(part.words) else [])
-    return all(pasted in languages for languages in (whole, named(part.other)) if languages)
-
-
-def _left_open(message: str, language: ScriptLanguage | None, hebrew: bool, pasted: ScriptLanguage | None = None) -> bool:
-    """Whether the words may mean another language than this one. They name two, or another than that of the
-    code below, and no order, conversion or new part is read. Or they name two and hold a word of negation or
-    contrast, or such a word stands directly before the only one."""
-    text = SEAM_RE.sub(" ", prose(message))
+def _written_language(message: str, target: str | None, others: list[str]) -> ScriptLanguage | None:
+    """The language of what is to be written: the target of a conversion, else the only one that the message
+    names, 'others' being those of the ordered thing and of the code. More than one leaves it open, whichever
+    is ordered; so does one without a shelf and one that the words may rule out."""
+    text = prose(message)
+    own = {*named(text), *others}  # not a job or an exec that is only mentioned, nor "ה-REXX שלנו" (our REXX)
+    text = SEAM_RE.sub(" ", text)
     languages = {*named(text), *(["JCL"] if _JCL_RE.search(text) else []), *(["REXX"] if _EXEC_RE.search(text) else [])}
-    if len({*languages, pasted} - {None}) > 1 and not (
-            remade(message, hebrew) or ordered_thing(message, hebrew) or part_of_code(message)):
-        return True
-    if len(languages) > 1:
-        return _CONTRAST_RE.search(text) is not None
-    return language in languages and _RULED_OUT_RE.search(text) is not None
-
-
-def written_language(message: str, hebrew: bool = False) -> ScriptLanguage | None:
-    """The language of what is to be written: the target of a conversion, else the one named with the thing
-    that is ordered (a job, a step or a proc is JCL), else the only one the message names. None for two
-    without a target, for a language without a shelf and for one that the words may rule out."""
-    language = _named_language(message, hebrew)
-    return None if _left_open(message, language, hebrew) else language
-
-
-def _named_language(message: str, hebrew: bool) -> ScriptLanguage | None:
-    if target := remade(message, hebrew):
-        return known(target.other)
-    order = ordered_thing(message, hebrew)
-    languages = _ordered_languages(order) if order else set()
-    languages = languages or set(named(message))
-    return known(languages.pop()) if len(languages) == 1 else None
+    if (_CONTRAST_RE if len(languages) > 1 else _RULED_OUT_RE).search(text):
+        return None
+    if target is None:
+        target = own.pop() if own and len(own | languages) == 1 else ""
+    return known(target)
 
 
 def script_request(message: str, hebrew_prefixes: tuple[str, ...] = ()) -> ScriptRequest | None:
@@ -189,7 +148,8 @@ def script_request(message: str, hebrew_prefixes: tuple[str, ...] = ()) -> Scrip
     message = _BLANKS_RE.sub(r"\1\2", message)
     text = message.casefold()
     hebrew = bool(hebrew_prefixes) and has_hebrew(text)
-    order = ordered_thing(message, hebrew)
+    # The Hebrew words for a step; the second has other meanings too, so it counts only as the ordered thing.
+    order = ordered_thing(re.sub(r"(?:סטפ|צעד)(?:ים)?(?![א-ת])", "step", message), hebrew)
     if _EXISTING_RE.search(message) or _REPAIR_RE.search(message) or _reports_a_code(message, order):
         return None
     ordered = orders_a_script(message, hebrew)
@@ -199,18 +159,18 @@ def script_request(message: str, hebrew_prefixes: tuple[str, ...] = ()) -> Scrip
         if repair or (not ordered and _HE_NOT_A_WANT_RE.search(text)):
             return None
         wanted = wanted or produce
-    language = written_language(message, hebrew)
     target = remade(message, hebrew)
-    held = _holds_code(message)
-    pasted = _pasted_language(message) if held else None
-    if target is not None and target.other not in (named(target.words) or [pasted or ""]):
+    pasted = _pasted_languages(message) if (held := _holds_code(message)) else []
+    asked = _own_languages(order.thing, order.rest) if order is not None else set()
+    language = _written_language(message, target.other if target is not None else None, [*asked, *pasted])
+    if target is not None and target.other not in (named(target.words) or [*filter(known, pasted[:1])] or [""]):
         return ScriptRequest("new", language)
-    if held:
-        part = _is_part(message, pasted)
-        languages = _ordered_languages(order) if order is not None and order.how == "asked" and not part else set()
-        if languages and pasted not in languages:
-            return ScriptRequest("new", language)  # the code below is what the new script works on
-        if pasted is not None:
-            language = None if _left_open(message, pasted, hebrew, pasted) else pasted
-        return ScriptRequest("change", language) if wanted or part or _CHANGE_RE.search(message) else None
-    return ScriptRequest("new", language) if wanted and target is None else None
+    if not held:
+        return ScriptRequest("new", language) if wanted and target is None else None
+    # "A step in this exec" is a part of it, "a step in our job that runs this exec" is not.
+    part = part_of_code(message)
+    within = part is not None and all(
+        not languages.isdisjoint(pasted) for languages in (_own_languages(part.words), set(named(part.other))) if languages and pasted)
+    if order is not None and order.how == "asked" and asked and asked.isdisjoint(pasted) and not within:
+        return ScriptRequest("new", language)  # the code below is what the new script works on
+    return ScriptRequest("change", language) if wanted or within or _CHANGE_RE.search(message) else None

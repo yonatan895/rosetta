@@ -4039,11 +4039,16 @@ variable: manifests, release values, the output of validate and deploy, and ever
   with the key off. "Rewrite this JCL so that ..." with the code in the message gets the guidance only. A request for a language
   without a folder, such as COBOL or CLIST, gets only the guidance that names no language. With
   `ANSWER_CODING_MODE_ENABLED=false` the key does nothing.
-- **Known limits.** When a message names two languages, or another one than its code, and it is not clear which one is ordered, it
-  gets only the guidance that names no language. That also holds for a change that merely mentions another language ("Change this job
-  so that the REXX step runs last"). A language that is ruled out and is the only one named ("REXX is no option. Write a script"), in
-  Hebrew also one that opens the message, can still be taken for the one you want: its guidance and an approved script in it may then
-  be shown to the model. The request itself always reaches the model unchanged. Name only the language you want.
+- **Known limits.** A request that names two languages, in English or in Hebrew, gets no approved script, no example and no guidance
+  for a language, only the guidance that names none: the program does not work out which of the two you want. A job or a step counts as
+  JCL and an exec as REXX, also when it is only mentioned, and the language of code in the message counts too. Such requests are "Write
+  a job that runs this exec" with the exec below, "Write a REXX exec that submits this job", "Write a REXX exec that lists the jobs of a
+  user" and `תכתוב ג'וב שמריץ את ה-exec הזה`. The exception is a conversion with a named target: "Convert this job to REXX" gets the
+  places for REXX, unless a word such as "not" or "without" is in it too. Name only the language you want, and put code between lines of
+  three backticks: outside them a word in the code, such as "job", can count as a language. The wrong language is still possible when
+  the only one named is not the one you want: "REXX is no option. Write a script", "Write a program that is called from REXX", "Change the
+  class of this job to C". Its guidance and an approved script in it may then be shown to the model. The request itself always reaches
+  the model unchanged.
 - **Where it looks.** In two kinds of folders of the corpus: `house/guidance/<date>/` for guidance, and
   `site/scripts-jcl/<date>/`, `site/scripts-rexx/<date>/`, `site/scripts-hlasm/<date>/` and `site/scripts-c/<date>/` for approved
   scripts, one script a document ([how to write one](install_and_ops.md#approved-scripts)). Without these folders only the manual
@@ -4061,8 +4066,8 @@ variable: manifests, release values, the output of validate and deploy, and ever
   are checked in the same way.
 - **Cost.** One more question to the embedding endpoint and one or two more requests to Qdrant. No model call.
 - **Trying it at a site.** Set `ANSWER_SCRIPT_PLACES_ENABLED=true`, run `airgap:validate` and `airgap:deploy`. Ask for five scripts that
-  your team wrote before, with the key off and on, and compare the answers with the real ones. Begin with "Write a ...": other
-  wordings may not be read as a request for a script, and then nothing changes. `script_guidance`, `script_shelf` and
+  your team wrote before, with the key off and on, and compare the answers with the real ones. Begin with "Write a ..." and name one
+  language: other wordings may not be read as a request for a script, and then nothing changes. `script_guidance`, `script_shelf` and
   `script_example` in the response show how many excerpts of each kind the prompt had.
 - **What is not measured.** The answers of a model. Measured is only what stands among the excerpts.
 - **Going back.** Remove the line and re-run `airgap:deploy`.
