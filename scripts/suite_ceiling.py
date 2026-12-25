@@ -34,7 +34,7 @@ RECORD = 'tests/unit-durations.json'
 KEYS = {'seconds': 'recorded seconds', 'test_percent': 'bytes of test code per 100 bytes of code'}
 CODE = (('src/', ('.py',)), ('scripts/', ('.py', '.sh')), ('charts/', ('.py', '.yaml', '.tpl')))
 KNOWN_MS = 200  # a test shorter than this says more about the runner's noise than about its speed
-NEW_SECONDS = 20  # what the tests of one shard that the record does not know may take together
+NEW_SECONDS = 40  # what the tests of one of the four shards that the record does not know may take together
 
 
 class Refusal(Exception):

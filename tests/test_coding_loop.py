@@ -99,7 +99,13 @@ MADE = Language(
 //SYSPRINT DD DISP=OLD,DSN=@WORK@.@ID@.SAID
 """, start=lambda lines: "", call=lambda start, argument: ("PROGRAM", argument), fault=lambda lines: None,
     refused=lambda left: [line for line in left.data_set("NOTES") if "ERROR" in line], how="- As a stand-in runs it.",
-    wrote="It wrote to SYSPRINT", copies=("*", "COPIES"))
+    wrote="It wrote to SYSPRINT", copies=("*", "COPIES"),
+    ended=lambda left, code: [f"{code} IN {left.program[1]}", *(f"{step.name}: {step.abend or step.code}" for step in left.steps)] if code != 0 else [])
+# One whose programs are steps themselves. A step names a program of these tests in its PARM, or calls the procedure CALLS.
+STEPS = replace(MADE, name="steps", title="STEPS", tag="steps", makes={}, steps="@BEGUN@\n//*PROGRAM\n",
+                refused=lambda left: [line.partition(" - ")[2] for line in left.log("JESYSMSG") if "NOT FOUND" in line],
+                ended=lambda left, code: [f"{step.name}: {step.abend or step.code}" for step in left.steps],
+                copies=("//ONLY     EXEC PGM=PROGRAM,PARM='COPIES'",))
 
 
 class JclError(Exception):
@@ -109,8 +115,8 @@ class JclError(Exception):
 class Step:
     """What a program under test can reach: its DDs, and with the user's rights everything under the prefix."""
 
-    def __init__(self, zos, path, argument, data):
-        self.zos, self.path, self.argument, self.data = zos, path, argument, data
+    def __init__(self, zos, path, argument, data, name="GO"):
+        self.zos, self.path, self.argument, self.data, self.name = zos, path, argument, data, name
         self.numbers = [int(line) for line in data[f"{path}.IN"][1] if line]
         self.jcl = zos.jobs[-1]
 
@@ -122,6 +128,9 @@ class Step:
 
     def said(self, *lines):
         self.put("SAID", [str(line) for line in lines])
+
+    def prints(self, *lines):
+        self.zos.spool[self.zos.number()].files.append(("SYSPRINT", list(lines), self.name))
 
 
 def right(step):
@@ -198,6 +207,26 @@ def _(step):
     return step.put("OUT", step.data[f"{step.path}.IN"][1]) or 0
 
 
+@program("TAKES ALL TIME")
+def _(step):
+    return "S322 JOB"
+
+
+@program("IS CANCELLED")
+def _(step):
+    return "S222 JOB"
+
+
+@program("PRINTS, ENDS 0")
+def _(step):
+    return step.prints(*map(str, range(99))) or 0
+
+
+@program("PRINTS, ENDS 12")
+def _(step):
+    return step.prints(*map(str, range(99))) or 12
+
+
 class Replies(dict):
     """The server's replies. It refuses to delete what a job holds that goes on, and the input of the runs that are `stuck`."""
 
@@ -213,11 +242,12 @@ class Replies(dict):
 class Mainframe(Zos):
     """Runs a job as MVS does in what matters here (JCL Reference, "COND parameter"): a step without EVEN or ONLY is bypassed after
     an abnormal end, a test of a bypassed step is false, and a new data set that exists or an old one that does not ends the
-    job. `system` is the one that runs the jobs; one that does not share its disks with ours knows none of our data sets. `tells` is
-    false where the JOB statement asks for no messages on the steps: then they come after an abnormal end only."""
+    job. So does an operator's cancel, and the end of the time that the whole job has. `system` is the one that runs the jobs; one that
+    does not share its disks with ours knows none of our data sets. `tells` is false where the JOB statement asks for no messages on the
+    steps: then they come after an abnormal end only. `ends` are return codes of steps of the frame: one from 8 on copies nothing."""
 
     def __init__(self):
-        self.sent, self.failing, self.tells = 0, "", True
+        self.sent, self.ends, self.tells = 0, {}, True
         super().__init__()
         self.reset()
 
@@ -264,7 +294,7 @@ class Mainframe(Zos):
         self.execute(lines, number)
 
     def steps(self, lines, job):
-        codes, abended, data = {}, False, self.data if self.shares else {}
+        codes, abended, over, data = {}, False, False, self.data if self.shares else {}
         for name, operands, dds in parsed(lines):
             condition = re.search(r"COND=(EVEN|ONLY|\((?:\([^()]*\)|[^()])*\))", operands)
             condition = condition[1] if condition else ""
@@ -273,25 +303,31 @@ class Mainframe(Zos):
             bypassed = condition == "ONLY" and not abended or abended and not re.search("EVEN|ONLY", condition) or any(
                 step in codes and {"EQ": code == codes[step], "NE": code != codes[step], "LT": code < codes[step]}[op]
                 for code, op, step in tests)
-            if bypassed:
+            if bypassed or over:
                 job.log.append(f"IEF272I {job.name} {name} - STEP WAS NOT EXECUTED.")
                 continue
-            for dd in dds.values():
+            for ddname, dd in dds.items():
                 if dd.name and (dd.name in data) == dd.new:
+                    job.log.append(f"IEF253I {job.name} {name} {ddname} - DUPLICATE NAME" if dd.new else f"IEF212I {job.name} {name} {ddname} - DATA SET NOT FOUND")
                     raise JclError
-            if name == "GO":
-                step = Step(self, dds["OUT"].name.removesuffix(".OUT"), re.search(r"PARM='(?:%?PROGRAM ?)?(.*?)'", operands)[1], data)
-                self.ran.append((step.path[-8:], re.search(r"PGM=(\w+)", operands)[1]))
-                code = PROGRAMS[data[(dds.get("SYSEXEC") or dds["STEPLIB"]).name][1][1]](step)
+            own = re.match(r"PGM=PROGRAM,PARM='(.*?)'|CALLS$", operands)  # a step of a program that is steps itself
+            if own or name == "GO":
+                # A step of a procedure that CALLS calls. The system names it with the step that calls it: one of CALLS, not of the job's text.
+                known, tested = ("LINK OUTC", "RC 3") if operands == "CALLS" else (name, own[1] if own else data[(dds.get("SYSEXEC") or dds["STEPLIB"]).name][1][1])
+                path, argument = f"{PREFIX}.{re.search(r"'(J\w{7})'", lines[0])[1]}", re.search(r"PARM='(?:%?PROGRAM ?)?(.*?)'|$", operands)[1]
+                step = Step(self, path, argument, data, known.split()[-1])
+                self.ran.append((step.path[-8:], re.search(r"PGM=(\w+)|$", operands)[1]))
+                code = PROGRAMS[tested](step)
                 if isinstance(code, int):
                     codes[name] = code
-                    job.tell(name, code)
+                    job.tell(known, code)
                 else:
-                    abended = True
-                    job.console.append(f"IEF450I {job.name} GO - ABEND={code} U0000 REASON=0")
-                    job.log.append(f"IEF472I {job.name} GO - COMPLETION CODE - SYSTEM={code[1:]} USER=0000")
+                    code, _, job_too = code.partition(" ")
+                    abended, over = True, over or bool(job_too)
+                    job.console.append(f"IEF450I {job.name} {known} - ABEND={code} U0000 REASON=0")
+                    job.log.append(f"IEF472I {job.name} {known} - COMPLETION CODE - SYSTEM={code[1:]} USER=0000")
                 continue
-            codes[name] = 12 if name == self.failing else 0
+            codes[name] = self.ends.get(name, 0)
             if "SYSUT2" not in dds:  # a step that only deletes what an earlier job may have left
                 for dd in dds.values():
                     data.pop(dd.name, None)
@@ -308,6 +344,8 @@ class Mainframe(Zos):
                 bad = copied[1].startswith("REFUSED")
                 copied, codes[name] = [f"ERROR IN LINE 2: {copied[1]}" if bad else "NO FAULT FOUND"], codes[name] or (8 if bad else 4)
             job.tell(name, codes[name])
+            if name in self.ends and codes[name] >= 8:
+                copied = []
             if (target := dds["SYSUT2"]).name:
                 data[target.name] = ("WORK01", list(copied))
             else:
@@ -668,7 +706,7 @@ def test_a_job_that_the_system_starts_again_does_not_run_the_program_twice(world
 
 
 def test_a_job_that_never_starts_the_program_is_the_systems_fault_and_not_the_models(world, zos):
-    zos.failing = "LIB"
+    zos.ends = {"LIB": 12}
     done, model = world.play("SUM")
     assert not zos.ran
     if world.route == "spool":
@@ -1286,13 +1324,14 @@ class Stated:
             return None
         if at._at().system != at.sysname:
             return Evidence(Ran.ELSEWHERE, system=at._at().system)
+        left = types.SimpleNamespace(data_set=lambda kind: at.data_set(run, kind, 9), program=trial.program, steps=())
         if job.completion == "None":
-            left = types.SimpleNamespace(data_set=lambda kind: at.data_set(run, kind, 9))
             return Evidence(Ran.REFUSED, said=tuple(trial.language.refused(left)))
         if at.changed(run, at.kinds(run), trial):
             return Evidence(Ran.CHANGED)
-        output = tuple(at.data_set(run, "OUT", OUTPUT_LINES_KEPT))
-        return Evidence(Ran.ENDED, int(job.completion), output) if job.completion.isdigit() else Evidence(Ran.ABNORMAL, None, output)
+        code = int(job.completion) if job.completion.isdigit() else None
+        return Evidence(Ran.ABNORMAL if code is None else Ran.ENDED, code, tuple(at.data_set(run, "OUT", OUTPUT_LINES_KEPT)),
+                        tuple(trial.language.ended(left, code)))
 
     def ended(self, at, run):
         job = at.job(run)
@@ -1324,9 +1363,10 @@ def test_another_connection_with_its_own_proof_needs_nothing_else(tmp_path, zos)
 
 @pytest.fixture
 def made(monkeypatch):
-    """MADE is a language of both tables."""
-    monkeypatch.setitem(LANGUAGES, "made", ("data_sets", "spool"))
-    monkeypatch.setitem(KNOWN, "made", MADE)
+    """MADE and STEPS are languages of both tables."""
+    for one, routes in ((MADE, ("data_sets", "spool")), (STEPS, ("spool",))):
+        monkeypatch.setitem(LANGUAGES, one.name, routes)
+        monkeypatch.setitem(KNOWN, one.name, one)
 
 
 # How a test writes the program of a name in each language, and the name of one that the language refuses, where it refuses any.
@@ -1359,7 +1399,42 @@ def test_every_proof_gives_what_the_comparison_relies_on_in_every_language(tmp_p
             run = replace(run, **another[proof])
         found = at.look(run, trial) or Evidence(None)
     assert (found.ran, found.return_code, len(found.output)) == (ran, ANOTHER_CODE if code == 3 and proof is DataSetMarks else code, lines)
-    assert bool(found.said) is (ran is Ran.REFUSED)
+    asked = spoken == "made" and ran in (Ran.ENDED, Ran.ABNORMAL) and code != 0  # what MADE says of an end that was not good
+    assert found.said[:1] == (f"{found.return_code} IN {name}",) if asked else bool(found.said) is (ran is Ran.REFUSED)
+
+
+def look(world, *steps):
+    """What is seen of one run of a program that is these steps."""
+    trial = Trial(STEPS, steps, "", SHOWN.input)
+    with world.runs().session(60) as at:
+        run = Run("J1AAAAAA", 1, 0, "0" * 16, 1.0, None, None, False)
+        at.write(run, trial)
+        return at.look(replace(run, number=at.submit(run, trial)), trial)
+
+
+FIRST, SECOND = "//FIRST    EXEC PGM=PROGRAM,PARM='{}'", "//SECOND   EXEC PGM=PROGRAM,PARM='{}'"
+MISSING = "//NONE     DD DISP=SHR,DSN=DEMO.NONE"
+
+
+@pytest.mark.parametrize("steps, ends, ran, code, lines, said", [
+    (("//FIRST    EXEC CALLS", SECOND.format("SUM")), {}, Ran.ENDED, 3, 1, ("OUTC: 3", "SECOND: 0")),
+    ((FIRST.format("SUM") + ",COND=(0,EQ,BEGUN)", SECOND.format("SUM") + ",COND=ONLY"), {}, Ran.ENDED, 0, 0, ("FIRST: None", "SECOND: None")),
+    ((FIRST.format("PRINTS, ENDS 0"), SECOND.format("PRINTS, ENDS 12")), {}, Ran.ENDED, 12, 0,
+     ("FIRST: 0", "SECOND: 12", "SECOND SYSPRINT:", *map(str, range(18)), "FIRST SYSPRINT:", *map(str, range(18)))),
+    ((FIRST.format("SUM"), SECOND.format("SUM"), MISSING), {}, Ran.REFUSED, None, 0, ("DATA SET NOT FOUND",)),
+    ((FIRST.format("ABEND"), SECOND.format("SUM") + ",COND=EVEN", MISSING), {}, Ran.ABNORMAL, None, 0, ("FIRST: S322",)),
+    ((FIRST.format("TAKES ALL TIME"), SECOND.format("SUM") + ",COND=EVEN"), {}, Ran.ABNORMAL, None, 0, ("FIRST: S322", "SECOND: None")),
+    ((FIRST.format("SUM"), SECOND.format("IS CANCELLED")), {}, Ran.NOT_KNOWN, None, 0, ()),
+    ((FIRST.format("SUM") + ",COND=(0,NE,BEGUN)",), {"BEGUN": 4}, Ran.NOT_KNOWN, None, 0, ()),
+    ((FIRST.format("SUM"),), {"OUTC": 12}, Ran.NOT_KNOWN, None, 0, ()),
+    ((FIRST.format("SUM"),), {"SAIDC": 12}, Ran.NOT_KNOWN, None, 0, ()),
+], ids=["a step of a procedure that a procedure calls", "none ran, by their own conditions", "the one that failed is told first", "refused at a later step",
+        "an abnormal end before that", "the job's time was over", "cancelled", "the frame did not start it", "its output was not copied",
+        "what it wrote was not copied"])
+def test_the_end_of_a_program_of_several_steps_is_told_from_all_of_them(tmp_path, zos, made, steps, ends, ran, code, lines, said):
+    zos.ends = ends
+    found = look(World(tmp_path / "w", zos, "spool", language="steps"), *steps)
+    assert (found.ran, found.return_code, len(found.output), found.said) == (ran, code, lines, said)
 
 
 @pytest.mark.parametrize("tells, name, ran, code, unknown", [
@@ -1383,7 +1458,8 @@ def test_the_loop_works_in_a_language_that_it_knows_from_its_record_alone(tmp_pa
     assert (done.end, done.best, done.jobs) == (End.PASSES, 3, 4) and once(zos) and set(zos.data) == {OTHERS}
     assert [version.finding for version in done.versions] == [
         "Test A: the system refused the program, so it did not run to its end.\nThe system said:\n  ERROR IN LINE 2: REFUSED",
-        "Test A: the return code is 8, and 0 was agreed.\nIt wrote to SYSPRINT:\n  IRX0006I Error running PROGRAM", ""]
+        "Test A: the return code is 8, and 0 was agreed.\nIt wrote to SYSPRINT:\n  8 IN RC 8\n"
+        + ("  GO: 8\n" if world.route == "spool" else "") + "  IRX0006I Error running PROGRAM", ""]
     assert evidence(done, done.versions[0])[0].startswith("A: refused by the system (")
     assert model.prompts[0].system.startswith("You write one MADE program for z/OS.") and MADE.how in model.prompts[0].system
     assert "```made\n/* REXX */\nREFUSED\n```" in model.prompts[1].user and proposal.write(done.agreement)[0] == "new made program on SYSA"

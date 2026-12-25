@@ -63,8 +63,8 @@ images:
 # data key (read-only-api-key) is a template default, not a value.
 qdrantRelease: qdrant
 
-# Optional keys not shown: values.schema.json; meanings in docs/agent.md (Settings
-# catalog; Model request arguments). An absent key keeps the Settings default.
+# Optional keys not shown: values.schema.json; meanings in docs/deploy.md (The model and its
+# answers; Answer features you can switch). An absent key keeps the Settings default.
 # maxModelLen must not exceed the served window; chatImagesEnabled only after
 # probe_gateway.py --probe-image passes; over-long embed input is refused, never truncated.
 models:
