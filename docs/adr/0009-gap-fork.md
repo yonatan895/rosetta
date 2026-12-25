@@ -1,10 +1,11 @@
 # ADR-0009: The air-gapped GitLab is a downstream fork; one pinned dev workspace image
 
 - **Status:** accepted 2026-11-13, last amended 2026-12-24. This shorter wording changes no decision (proposed).
-- **Labels:** Q1 to Q9 are the maintainer's answers of 2026-10-27; D2 and D3 are decisions of the same day; D-1 to D-10
-  those on isolation and the dev kit (2026-10-28 to 30); "§5 D1" to "§5 D12" those of the gap release's design
-  (2026-11-21). F1 to F11 name the pieces of work, all built except what [Not built yet](#not-built-yet) lists: F1 and
-  F2 §1, F3 §3, F4 §6, F5 §8, F6 §5, F7 §4, F8 the owner documents, F9 and F11 §2, F10 §9.
+- **Labels:** Q1, Q2 and Q5 are the maintainer's answers of 2026-10-27, Q3, Q4 and Q6 to Q9 the coordinator's defaults
+  of that day; D2, D3 and D4 are decisions of the same day; D-1 to D-10 those on isolation and the dev kit (2026-10-28
+  to 31). "§5 D1" to "§5 D12" belong to the design of the gap release (2026-11-21); §5 itself writes them without "§5".
+- **Pieces of work:** F1 and F2 §1, F3 §3, F4 §6, F5 §8, F6 §5, F7 §4, F8 the owner documents, F9 and F11 §2, F10 §9.
+  All are built except what [Not built yet](#not-built-yet) lists.
 - **Owners of the procedures:** [the fork on site](../install_and_ops.md#gap-fork), [gap
   releases](../runbooks/gap-release.md), [the dev kit on Windows](../runbooks/devkit-windows.md), [the GitLab
   pipeline](../runbooks/gitlab-pipeline.md), [CI](../deploy.md#7-ci-inventory). The import's steps are in §4 here.
@@ -44,8 +45,8 @@ only signed releases reach production.
 
 ### The delivery path (2026-12-08)
 
-Ten decisions on how releases are made. Each takes effect with the change that implements it; until then the text of §1,
-§5 and §8 is the rule.
+Ten decisions on how releases are made. Points 5 to 8 and 10 hold now. Points 1 to 4 and 9 are not built: each takes
+effect with the change that builds it, and until then the text of §1, §5 and §8 is the rule.
 
 1. A release is a signed commit on a named runtime image. Upstream and gap releases use one path.
 2. Upstream CI assembles its app images with the tool that replaces layers in a gap release.
@@ -85,11 +86,12 @@ What may run in the gap, and what proves it.
 How work in the gap is kept away from the service that people use (last changed 2026-12-24).
 
 - **Two namespaces** (2026-10-30). The **production namespace** holds the live release and the bastion. The **CI
-  namespace** holds the GitLab runner manager, its job pods and the dev pod. The manager can read every Secret of its
-  namespace and enter every pod, and a Role cannot narrow that. So nothing in the CI namespace holds a right in
-  production, the gap signing key or a credential that pushes images.
-- **A move** of the service to another cluster is a fresh install of the identical signed release. The old namespace
-  then stays for rehearsals.
+  namespace**, which the platform team creates, holds the GitLab runner manager, its job pods and the dev pod. The
+  manager can read every Secret of its namespace and enter every pod, and a Role cannot narrow that. So nothing in the
+  CI namespace holds a right in production, the gap signing key or a credential that pushes images.
+- **A move** of the service to another cluster is a fresh install of the identical signed release, with a client of its
+  own at the identity provider, and never an upgrade in place. Every rule here holds there from the first day. The old
+  namespace then stays for rehearsals. A namespace that began without these rules is torn down, not repaired.
 - **Roles.** Each has a ServiceAccount of its own. Bastion, dev pod and runner jobs have no rights in the cluster and
   may reach only what the table names ([manifests](../../deploy/workspace/contract.json)).
 
@@ -103,8 +105,8 @@ How work in the gap is kept away from the service that people use (last changed 
 - **Labels.** Workspace pods carry only the label of their role, never `app` or `app.kubernetes.io/*`. Network rules and
   Services of the product select on those, so such a label could let a workspace pod into production.
 - **Network.** Everything outbound is denied unless the table permits it; in the CI namespace that rule covers every
-  pod. Production Qdrant and the agent also refuse from their side, and `networkPolicy.allowedNamespaces` never lists
-  the CI namespace.
+  pod. Production Qdrant and the agent refuse from their side too, but a site can switch that off, so the outbound rule
+  must hold alone. `networkPolicy.allowedNamespaces` never lists the CI namespace.
 - **The runner** (D-1) starts each job in a new pod, and job code never sees the manager's credentials. A job cannot
   override its account, namespace or permitted images, runs nothing privileged, and mounts one read-only volume without
   secrets.
@@ -114,8 +116,8 @@ How work in the gap is kept away from the service that people use (last changed 
   through GitLab. The dev pod has no rights in its namespace, because who may create a pod can mount every Secret there.
 - **The dev pod's two Secrets.** `mfr-dev-gitlab` (D-4) is the token of a bot with the Developer role and the scopes
   `read_repository`, `write_repository` and `read_api`, never `api`: it cannot approve, merge into `main` or change a
-  rule. `mfr-dev-litellm` is the coding agents' own key with its own limit, budget and record, so a runaway agent or a
-  leak never touches serving.
+  rule. It ends after about 90 days and is renewed. `mfr-dev-litellm` is the coding agents' own key, issued by the
+  platform team with its own limit, budget and record, so a runaway agent or a leak never touches serving.
 - **Other credentials.** No workspace pod of the production namespace mounts a Secret. Images are pulled with a robot
   that can only pull.
 - **The agents' machine** (2026-12-04) has a token of the same kind. Only its [GitLab
@@ -129,7 +131,8 @@ How work in the gap is kept away from the service that people use (last changed 
   the runner is configured and what each role can reach ([what it checks](../deploy.md#workspace-isolation-proof)). The
   site keeps the record in `gap/records/`.
 - **Test data.** Tests and development never write to the production collection or alias. The dev pod and each job have
-  a Qdrant of their own, and a rehearsal its own release and volumes.
+  a Qdrant of their own, and a rehearsal its own release and volumes. A second collection in the production Qdrant is no
+  way out: the chart fixes the collection's name.
 
 **Settings in git and an automatic deploy** (2026-12-24). A namespace's settings may live in `gap/config/<namespace>/`,
 and one command by a person brings the namespace to them ([deploy](../deploy.md#automatic-deploy)).
@@ -212,7 +215,7 @@ sh "$FORK/scripts/gap/import_release.sh"
 - **A stop** is one `STOP:` line with the cause and the next action. If that is a report, open or update the GitLab
   issue `Release import <SHA> stopped` with the last 20 lines.
 - **Run the same command again** after a stop. It clears what is unfinished and loses nothing: changes that were not
-  committed become a named stash, and commits of other people a named branch.
+  committed become a named stash, and commits that the script did not make, yours included, a named branch.
 - **Never** run it again after the push; correct the branch with new commits. Never use `git rebase`, `--force`, `-X
   ours`, `-X theirs` or `--squash`, and never edit a path of upstream to make a check pass.
 
@@ -231,20 +234,22 @@ After `IMPORT READY`:
      bastion, after that release's `airgap:load` and before the push ([deploy](../deploy.md#quay-image-roles)). It
      prints which project variables to set. Without the image every pipeline fails and nothing can merge.
 2. Push with the printed command, `git -C "$FORK" push origin "import/$SHA"`, and let that branch's pipeline finish
-   before step 3: it runs on `wip`, so it waits in front of nobody's merge. Every job must be green, `load` and
-   `agent-probes` included; write how long these two took in the release record. A job that cannot be made green holds
-   the import. Never remove or soften it in the gap. Report it upstream as far as the organisation permits.
-3. Open a draft named `Import upstream release <SHA>` that gives `SHA`, `PREV`, `$R/reapplied.txt` and the commits of
-   step 1.
+   before step 3: it runs on `wip`, so it waits in front of nobody's merge.
+   - Every job must be green, `load` and `agent-probes` included; write how long these two took in the release record.
+   - A job that cannot be made green holds the import until an upstream release comes without that job, its row in the
+     lane map and their pins. Never remove or soften it in the gap. Report it upstream as far as the organisation
+     permits.
+3. Open a draft named `Import upstream release <SHA>` that gives `SHA`, `PREV` (the last import, from the newest
+   `Upstream-Release:` trailer on `main`), `$R/reapplied.txt` and the commits of step 1.
 4. The approvals of §6 apply, and the gap maintainer merges with a merge commit. A squashed or rebased import loses
-   upstream's ancestry and makes every later import conflict. A branch from before the import may then fail with
-   `expected job load did not run` until it takes the new `main`.
+   upstream's ancestry and makes every later import conflict. Remove `$R` after the merge. A branch from before the
+   import may then fail with `expected job load did not run` until it takes the new `main`.
 
 ## 5. Gap releases
 
-How code written in the gap reaches production (last changed 2026-12-08). The commands and refusals are in the
-[runbook](../runbooks/gap-release.md). AGENTS.md's "No builds in the gap without an approved issue" stays, and that
-issue is the gate.
+How code written in the gap reaches production (last changed 2026-12-08). D1 to D12 are this section's own decisions.
+The commands and refusals are in the [runbook](../runbooks/gap-release.md). AGENTS.md's "No builds in the gap without an
+approved issue" stays, and that issue is the gate.
 
 1. **Authorise** (D4). An approved GitLab issue names the commit, a merge commit on `main`. The gap maintainer puts a
    protected annotated tag on it with one line `Gap-Release: GL#<n>`. The authorisation is the signer, who reads the
@@ -253,21 +258,25 @@ issue is the gate.
    layers with `src/` and `scripts/` may be replaced, from the tagged commit, after the tool has rebuilt the base's own
    two and so proved itself. What changed since the base must stay inside an allow-list. A lock, a pin, a Containerfile
    or a licence input goes upstream.
-3. **Pack** on the bastion, from the installed signed release, in a session without credentials for cluster or registry.
-   The bundle has upstream's layout, the documents of its base (D7) and exactly the tagged history (D10). It says
-   `origin: gap` and what it is based on. The sha256 of its list of checksums is the release's **identity**.
-4. **Sign outside the bastion** (D3), which never holds a private key. Preferred: an RSA-3072 key that never leaves the
-   site's Vault. Without Vault: a key with a passphrase, in a signing pod without network that is deleted afterwards. It
-   is a trust anchor of its own (Q4). Its public key lies outside the fork (`/work/anchors/gap.pub`), so no merge
-   request can change it.
-5. **Verify and record** (D5). The installed release checks the bundle, its base, the allow-list, the ledger and every
+3. **Pack and sign.** Packing runs on the bastion, from the installed signed release, in a session without credentials
+   for cluster or registry. The bundle has upstream's layout, the reference documents of its base (D7) and exactly the
+   tagged history (D10). It says `origin: gap` and what it is based on. The sha256 of its list of checksums is the
+   release's **identity**.
+   - Signing happens outside the bastion, which never holds a private key (D3). Preferred: an RSA-3072 key that never
+     leaves the site's Vault. Without Vault: a key with a passphrase, in a signing pod without network that is deleted
+     afterwards.
+   - The key is a trust anchor of its own (Q4). Its public key lies outside the fork (`/work/anchors/gap.pub`), so no
+     merge request can change it.
+4. **Verify and record** (D5). The installed release checks the bundle, its base, the allow-list, the ledger and every
    member before anything from it runs. The [record](../gap-release-record.md) goes to `gap/records/`. A required check
    that was not run blocks the release.
-6. **Rehearse** (D6) in a namespace for rehearsals, with a Qdrant and volumes of its own, never in the production
-   namespace. The [go-live checks](../install_and_ops.md#site-openshift-acceptance) pass there.
-7. **Promote** the identical release, without packing it again.
-8. **Roll back** to the previous signed release, from its own kept workspace and bundle. Keep both, and the base of
-   every kept gap release, until the new one has passed its go-live checks.
+5. **Rehearse** (D6) in a namespace for rehearsals, with a Qdrant and volumes of its own. Never in the production
+   namespace, not even as a second release: the names of the release and its objects are fixed. The [go-live
+   checks](../install_and_ops.md#site-openshift-acceptance) pass there.
+6. **Promote** the identical release, without packing it again.
+7. **Roll back** to the previous signed release, from its own kept workspace and bundle; the data follow the [recovery
+   runbook](../install_and_ops.md#upgrade-and-recovery-runbook). Keep both, and the base of every kept gap release,
+   until the new one has passed its go-live checks.
 
 - **An upstream release** (2026-12-08) is rehearsed first in the same way when its runtime differs from the installed
   one (base image, locks, Containerfile, wheels, BM25 weights), or when it needs a re-embed. Others may go straight to
@@ -287,13 +296,16 @@ Who approves in the gap, where GitHub's Verifier cannot run.
   pipeline and the approvals below; merges are merge commits, never squashed.
 - **CODEOWNERS** (Q5) is written by `scripts/gap_codeowners.py`. Group and approvers are arguments, so no site's name
   enters upstream. The file keeps to the syntax of GitLab 17.0, the oldest version supported.
-  - **Every path except `gap/`** needs an approval of the gap maintainer group.
+  - **Every path except `gap/`** needs an approval of the gap maintainer group. `gap/records/` needs a named approver
+    instead, because a record is the proof that a release was rehearsed.
   - **The protected list** also needs a second, named approver. It holds what the Verifier protects upstream, the gap's
     own gates, and every file that a script reads or runs when it packs, signs or verifies a release or a kit. An
     approver is a person, never a group; one person may give both approvals (2026-10-31).
   - **No shadow code.** A file that only the group approved must not slip into those scripts. So their Python runs
     isolated (`python3 -I`), every place from which one of their modules could be loaded is on the list, and a compiled
     Python file is refused anywhere.
+  - **What the list cannot see:** a path that a script builds while it runs, files that it reads through a directory,
+    text that `eval` runs, and code from outside the repository.
 - **"Required verification met"** means three things. The latest pipeline of the merge request is green, with every job
   run and no test skipped. The approvals are there. The text of the merge request names, for each
   [live-stack](../live-stack.md#verification-minimums) row that the change selects, the GitLab job that proved it, or
@@ -315,7 +327,7 @@ GitHub's issues are public. The dev kit brings an offline copy of them, renewed 
 
 ## 8. Dev workspace image and dev kit (D3)
 
-How the tools for development and operation reach a site (last changed 2026-12-04).
+How the tools for development and operation reach a site (last changed 2026-12-05).
 
 - **One image** (`images/Containerfile.devkit`) serves the bastion, the dev pod and the runner jobs, under
   `restricted-v2` with any non-root user. It holds CPython 3.14 (GIL), Task and Helm, the locked dev environment, `oc`
@@ -324,7 +336,8 @@ How the tools for development and operation reach a site (last changed 2026-12-0
 - **It is built on the connected side only.** The gap verifies the kit and copies the image into its registry.
 - **RPMs** come from an image of their own, pinned by digest. The public repositories serve only the newest build of
   each package, so a rebuild from an exact list soon fails. A security update of an RPM is a deliberate change of the
-  list. GPL-licensed RPMs are accepted.
+  list. That the pinned image came from its recipe rests on the factory, which never moves a tag; no check of the kit
+  reads that tag yet. GPL-licensed RPMs are accepted.
 - **The kit's key** (Q3) is one SHA-256 over the pinned inputs, which `scripts/devkit_key.py` lists.
   `scripts/tools/devkit-pin.txt` records it with the image's digest, and the GitLab jobs run exactly that image. An old
   pin is refused when a kit is packed and by the release gate, not in a dependency PR (D-8). `agent_doctor` refuses a
@@ -340,14 +353,16 @@ How the tools for development and operation reach a site (last changed 2026-12-0
   Windows pipes in two credentials: the short-lived login token (D-3) and the registry robot's. Both stay in memory, and
   a logout or the end of the pod removes them.
 - **From Windows** the [runbook](../runbooks/devkit-windows.md) verifies the kit, pushes the image, creates the bastion,
-  copies the kit into it and installs. If Windows cannot push, a pod of the previous release does.
-- **Trust anchor.** A verifier inside the kit cannot vouch for itself. So the connected side publishes the fingerprint
-  of the signed list of checksums on GitHub. The operator brings its first 16 characters by another way than the kit's,
-  and checks the kit with the text below before anything is pushed and before a token reaches a pod. That text is
-  published with the anchor and never taken from the kit.
+  copies the kit into it and installs. The first image must come this way, because no image at the site has `oc` and
+  `skopeo` before it. If Windows cannot push, a pod of the previous release does.
+- **Trust anchor.** A verifier inside the kit cannot vouch for itself. So the connected side publishes two SHA-256
+  fingerprints on GitHub: that of the kit's signed list of checksums and that of the release bundle. The operator brings
+  the first 16 characters of each by another way than the transfer, and checks both before anything is pushed and before
+  a token reaches a pod. The kit is checked with the text below, which is published with the anchor and never taken from
+  the kit.
 - **Proof** has three parts (D-6): Linux CI, a Windows job on GitHub, and steps that the site records.
 - **Space** (D-10): 30 GiB for the bastion's volume and 20 GiB for the dev pod's. An import needs about three times the
-  size of the release.
+  size of the release, on the dev pod's volume.
 
 **Refused.** *The kit inside every release bundle:* each release would carry the tools over the slow transfer. *Building
 the dev environment in the gap from wheels:* it needs an interpreter that is not there, and it is a build without an
@@ -392,10 +407,13 @@ broken name only when a patch or a site's setting fails.
 
 ## Not built yet
 
-- The check for §5 D8, which must exist before the first import over an installed gap release, and the generated table
-  of gates.
-- The check for §5 D9, and those delivery decisions of 2026-12-08 that no change has brought yet.
-- What only a site can record: its isolation proof, GitLab's settings, and a pipeline on its own runner.
+- The check for §5 D8, which must exist before the first import over an installed gap release, and a program that writes
+  the table of checks in a gap release's record; people fill it in now.
+- The check for §5 D9, and points 1 to 4 and 9 of the [delivery path](#the-delivery-path-2026-12-08).
+- What only a site can record: a gap release that it has run (F6), its isolation proof, GitLab's settings, and a
+  pipeline on its own runner. Whether the cluster's Secrets are encrypted at rest is a question to the platform team.
+- The rest of F8: the [bootstrap guide](../install_and_ops.md#gap-fork) points to §4 and §5 and does not hold them
+  itself yet.
 
 ## Consequences
 
