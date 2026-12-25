@@ -24,6 +24,12 @@ def test_repo_contains_no_pdf_or_adobe_catalogs():
     assert bad == [], f"binaries must not be committed: {bad}"
 
 
+def test_no_file_holds_a_conflict_that_a_merge_left():
+    """Git writes these lines where two branches differ. In a document nothing else notices them."""
+    found = subprocess.run(["git", "grep", "-lE", "^(<<<<<<<|>>>>>>>) "], cwd=ROOT, capture_output=True, text=True)
+    assert (found.stdout, found.returncode) == ("", 1)
+
+
 def _litellm_import_files(paths: list[Path], root: Path) -> list[str]:
     """Root-relative paths of files importing litellm (strings/URLs do not count)."""
     bad = []

@@ -1049,6 +1049,11 @@ SCRIPT_PLACE_TEXTS: dict[ScriptPlace, tuple[str, str]] = {
               "Keep the structure of the approved script and change only what this request needs."),
     "example": ("an example from a manual", "Use the manual example for syntax only."),
 }
+# In that line, when labels name a language: the request names two (proposed 2026-12-25).
+SCRIPT_PLACES_OF_TWO = (
+    "The request names two languages: write what it asks for, in the language it asks for. "
+    "An excerpt whose label names a language is only for code in that language. "
+)
 # Tail worked example: synthetic, deliberately not corpus-derived.
 TAIL_EXAMPLE_CITE = (
     "SA22-7592-05 z/OS MVS Initialization and Tuning Reference, IEASYSxx > LFAREA, p. 1-17"
@@ -1130,17 +1135,18 @@ def _excerpt_header(index: int, hit: SearchHit) -> str:
 def _place_label(index: int, hit: SearchHit) -> str:
     """The code-written line above the frame of an excerpt in a first place, "" for any other. It
     stands outside the frame, which no document text can close (`prompt_frames`)."""
-    kind = hit.placed_as()
-    return f"Excerpt {index} is {SCRIPT_PLACE_TEXTS[kind][0]}:" if kind else ""
+    kind, languages = hit.placed_as(), hit.placed_for()
+    return f"Excerpt {index} is {SCRIPT_PLACE_TEXTS[kind][0]}{f' ({languages})' if languages else ''}:" if kind else ""
 
 
 def _places_line(hits: Iterable[SearchHit]) -> str:
     """The tail's line on the first places among `hits`, "" without one."""
-    held = {hit.placed_as() for hit in hits}
-    present = [texts for kind, texts in SCRIPT_PLACE_TEXTS.items() if kind in held]
+    held = {(hit.placed_as(), hit.placed_for()) for hit in hits}
+    present = [texts for kind, texts in SCRIPT_PLACE_TEXTS.items() if kind in {place for place, _ in held}]
     if not present:
         return ""
     return (f"Excerpts labelled above their frames: {', then '.join(name for name, _ in present)}. "
+            f"{SCRIPT_PLACES_OF_TWO if any(languages for _, languages in held) else ''}"
             f"{' '.join(sentence for _, sentence in present)}\n")
 
 
