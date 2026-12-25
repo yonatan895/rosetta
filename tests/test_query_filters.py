@@ -177,10 +177,6 @@ def _payload_point(pid: str, doc_id: str, **fields) -> models.ScoredPoint:
     return point.model_copy(update={"payload": {**(point.payload or {}), "doc_id": doc_id, **fields}})
 
 
-def _tie(dense_first: models.ScoredPoint, sparse_first: models.ScoredPoint) -> list:
-    return rrf_fuse([dense_first], [sparse_first], weights=(1.0, 1.0), k=60, limit=4)
-
-
 def _blank_tie_pair() -> list[models.ScoredPoint]:
     return [_payload_point(pid, "D", title="", heading="", page_start=0)
             for pid in ("chunk-1", "chunk-2")]

@@ -452,11 +452,6 @@ class _StallingWheelServer:
         return f'http://127.0.0.1:{self.server.server_port}/wheel'
 
 
-def _single_wheel_entry(content):
-    return {'wheel': 'x-1-py3-none-any.whl', 'sha256': hashlib.sha256(content).hexdigest(),
-            'url': 'https://files.pythonhosted.org/packages/x-1-py3-none-any.whl'}
-
-
 def _redirect_acquire(locked, monkeypatch, server_url, timeout=0.3, deadline=120):
     """Route the approved origin to the local server through real urllib sockets."""
     root, _, wheels = locked
