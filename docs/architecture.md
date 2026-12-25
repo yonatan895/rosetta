@@ -332,7 +332,7 @@ src/rosetta/
     name_forms.py     # Quoted FTP wire name forms and bounded auto discovery
     site_probe.py     # Read-only D8 FTP site probe
     mock.py           # MockFTPSession (FTP-wire tests), MockDirectory and typed MockZosBackend (test-only)
-  zos_jobs/           # Assemble and disassemble on a test system (ADR-0027, proposed): the route /jobs of a connector, off by default
+  zos_jobs/           # Assemble and disassemble on a test system (ADR-0027): the route /jobs of a connector, off by default
     service.py        # One job's life, cleaning and limits, the self-test, the finished JCL without a submit
     reports.py        # The states, reasons and reports a call returns
     results.py        # What an ended job left, in data sets or on the spool, and what that says
