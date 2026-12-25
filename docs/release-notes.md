@@ -4526,6 +4526,21 @@ Nothing is removed from the extension surface.
 
 Nothing is removed from the extension surface.
 
+## 2026-12-25 A model can write Java programs too, off by default (proposed 2026-12-25)
+
+- With `java` in `languages` a user writes "new java program on SYST". The system's own Java 8 compiles and runs it, and it is corrected from the messages.
+- It needs `java_sdk`, `java_directory` and access to z/OS UNIX. Run the [self-test](deploy.md#zos-programs) first, which says what is missing: no real z/OS system has run this.
+
+Nothing is removed from the extension surface.
+
+## 2026-12-25 The foot of a page no longer stands in a program that the model reads (proposed 2026-12-25)
+
+- Where a program in a manual runs over a page break, the model read the chapter's title as a line of it and could copy it. This
+  title, and the topic's beside it, is now [left out](agent.md#listing-titles) for the model.
+- You do nothing. Stored text, search and citations stay as they are; no ingest is needed.
+
+Nothing is removed from the extension surface.
+
 ## 2026-12-26 A site can describe a language of its own for programs (proposed 2026-12-26)
 
 - `languages` in the systems file describes a language that only you have, or what is to differ in one of ours ([how](deploy.md#site-languages)).
