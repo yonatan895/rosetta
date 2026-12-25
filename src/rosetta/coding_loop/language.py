@@ -43,7 +43,7 @@ class Left(Protocol):
         """The lines of the data set with this last part of its name; none when it is not there."""
 
     def log(self, ddname: str) -> Sequence[str]:
-        """The lines of a file of the job's own log, which no program can write; none where the way to the system shows no log."""
+        """The lines of a file of the job's own log, a program's among them (`joblog.py`); none where the way to the system shows no log."""
 
     @property
     def steps(self) -> Sequence[Step]:

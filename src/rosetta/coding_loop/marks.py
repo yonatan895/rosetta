@@ -167,6 +167,8 @@ class SpoolMarks:
             return _NO_OUTPUT
         if job is None:
             return None
+        if not job.whole:  # an output that is not listed would count as an empty one
+            return _NO_OUTPUT
 
         def written(step: str) -> list[list[str]]:
             return [at.job_file(job, file, OUTPUT_LINES_KEPT) for file in job.by_step.get((step, "", "SYSUT2"), ())]

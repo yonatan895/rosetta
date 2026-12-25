@@ -90,6 +90,8 @@ def _quoted(name: str) -> str:
 
 
 class JobSession:
+    job_text = NETWORK_CODE_PAGE  # and that of every data set
+
     def __init__(self, system: JobSystem, ftp: Any, config: FTPConfig) -> None:
         self._system = system
         self._ftp = ftp
@@ -169,7 +171,7 @@ class JobSession:
         except _LINK_ERRORS as exc:
             raise NotSent(_reply_code(exc)) from exc
         with conn:
-            conn.sendall("".join(f"{line}\r\n" for line in lines).encode("latin-1"))
+            conn.sendall("".join(f"{line}\r\n" for line in lines).encode(self.job_text))
             if isinstance(conn, ssl.SSLSocket):
                 conn.unwrap()
         reply: str = self._ftp.voidresp()

@@ -248,5 +248,6 @@ Nor do they show whether `STMT n` in a message of TSO/E counts the lines of a CL
 - **Decision.** Programs go over the connection of the entry's [jobs](0027-jobs-on-a-test-system.md#amendment-proposed-2026-12-25-jobs-over-zosmf). The loop, the store and both proofs stay as they are. z/OSMF
   states return codes too, but the proof reads the job's log anyway, so it has none of its own. A run whose job number did not come is looked for by name and id, and a lost answer then ends no program.
 - **What this changes.** Decision 16, "a system with one session cannot have this": over z/OSMF a run that is waited for holds no session.
+  A program in JCL stands in the text of its job. Which characters beyond ASCII the request for a job takes, only a real z/OSMF can show, so there a program with one is a finding before any job.
 - **Never tried,** because only a real z/OSMF can show it: that each file is listed under the step that wrote it and the step of its procedure, also after a restart; how soon a new job is listed (it is looked for during 30 seconds);
   that a logon renewed during a run goes unnoticed; and what a look every 2 seconds for up to 30 minutes costs that server. Where one is otherwise, a run ends as "not known" and never as passed.
