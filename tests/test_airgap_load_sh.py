@@ -485,8 +485,8 @@ def test_load_refuse_then_fix_next_run_passes(load_tree):
     assert image_manifest.image_config(_stored(load_tree, REF["qdrant"]).read_bytes())[0] == _config_of("someone-else")
 
     _make_artifacts(bundle, optional=("oauth_proxy",))
-    listed = (bundle / "MANIFEST.txt").read_text()
-    assert "\noauth_proxy_digest: " in listed and "\noauth_proxy_config_digest: " in listed  # as in a bundle with the console
+    entries = {line.split(": ")[0] for line in (bundle / "MANIFEST.txt").read_text().splitlines()}
+    assert {"oauth_proxy_digest", "oauth_proxy_config_digest"} <= entries  # as in a bundle with the console
     unlisted = bundle / TAR["openwebui"]
     unlisted.write_bytes(b"of the bundle before this one")
     # A registry may write the manifest anew. It is the same image, and the digest to pin is the registry's.
