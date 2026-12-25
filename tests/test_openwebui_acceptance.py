@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.helpers_eval_local import free_port
+
 ROOT = Path(__file__).resolve().parent.parent
 DIR = ROOT / "scripts" / "openwebui"
 
@@ -1575,9 +1577,7 @@ def test_the_lane_fake_splunk_served_over_https_passes_the_gateways_start_up_che
         subprocess.run(cmd, check=True, capture_output=True)
     token = "lane-token-" + "7" * 30
     (pki / "token").write_text(token)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     server = subprocess.Popen(
         [sys.executable, str(ROOT / "scripts" / "ci" / "fake_splunk_mcp_server.py"), "--port", str(port),
          "--cert", str(pki / "tls.crt"), "--key", str(pki / "tls.key"), "--module-dir", str(ROOT / "tests")],

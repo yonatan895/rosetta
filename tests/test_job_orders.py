@@ -16,6 +16,7 @@ from rosetta.agent import job_orders, reading_age
 from rosetta.agent.zowe_mcp import ALLOWLIST, ZoweMCPError, build_zowe_mcp
 from rosetta.config import new_http_client
 from rosetta.ports import ChatMessage
+from tests.helpers_eval_local import silent_port
 from tests.helpers_openwebui import docs_pipe
 from tests.test_chat_api import (  # noqa: F401  (fixtures)
     _chat_payload,
@@ -296,10 +297,11 @@ def test_a_connector_that_dies_with_an_order_gets_it_once(tools, site, monkeypat
     assert len(dying.requests) == 1
     dying.listener.shutdown(socket.SHUT_RDWR)
     dying.listener.close()
-    # Now nobody listens: that is known to have sent nothing.
-    with pytest.raises(ZoweMCPError) as gone:
-        app_mod.zowe_mcp.order_job("SYSA", {"action": "jobs"}, 5.0)
-    assert gone.value.code == "not_sent" and len(dying.requests) == 1
+    # Where nobody listens, it is known that nothing was sent.
+    with silent_port() as port, pytest.raises(ZoweMCPError) as gone:
+        site.config["connectors"][0]["url"] = f"http://127.0.0.1:{port}"
+        site.client(new_http_client(5.0, 3)).order_job("SYSA", {"action": "jobs"}, 5.0)
+    assert gone.value.code == "not_sent"
 
 
 @pytest.mark.parametrize("setting, value, says", [

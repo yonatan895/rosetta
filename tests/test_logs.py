@@ -6,6 +6,7 @@ import logging
 import pytest
 
 from rosetta.logs import JsonFormatter, configure_logging
+from tests.helpers_eval_local import free_port
 
 
 def _record(msg: str, exc_info=None) -> logging.LogRecord:
@@ -249,20 +250,6 @@ _AGENT_ENV = {
 }
 
 
-def _free_port(attempts: int = 20) -> int:
-    """A loopback port; the close->child-bind race is retried by `_launch_ready`."""
-    import socket
-
-    for _ in range(attempts):
-        with socket.socket() as sock:
-            try:
-                sock.bind(("127.0.0.1", 0))
-            except OSError:
-                continue
-            return sock.getsockname()[1]
-    raise AssertionError("could not reserve a loopback port")
-
-
 def _launch(tmp_path, probe: str, extra: list[str], env: dict[str, str]):
     """`python -m uvicorn probe_app:app` with uvicorn's default log config, as the images
     launch it. The child ignores Python warnings: not the logging path, nondeterministic."""
@@ -274,7 +261,7 @@ def _launch(tmp_path, probe: str, extra: list[str], env: dict[str, str]):
     import rosetta
 
     (tmp_path / "probe_app.py").write_text(probe)
-    port = _free_port()
+    port = free_port()
     src = str(Path(rosetta.__file__).resolve().parents[1])
     child_env = {**os.environ, **env, "PYTHONPATH": src, "PYTHONWARNINGS": "ignore"}
     proc = subprocess.Popen(

@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import shutil
 import socket
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -128,10 +131,33 @@ def rehash(lines: list[bytes]) -> bytes:
     return body + json.dumps(trailer, sort_keys=True, separators=(",", ":")).encode() + b"\n"
 
 
+_TAKEN: list[socket.socket] = []
+
+
 def free_port() -> int:
+    """A port for a server that a test starts. It lies below the range from which the system hands out
+    ports, and a name that this process holds until it ends keeps the tests beside it away from it."""
+    first = 20000 + os.getpid() % 10000
+    for port in (*range(first, 30000), *range(20000, first)):
+        name = socket.socket(socket.AF_UNIX)
+        try:
+            name.bind(f"\0rosetta-test-port-{port}")
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", port))
+        except OSError:
+            name.close()
+            continue
+        _TAKEN.append(name)
+        return port
+    raise AssertionError("no free port")
+
+
+@contextlib.contextmanager
+def silent_port() -> Iterator[int]:
+    """A port that refuses every connection, and that nobody else can get meanwhile: bound, not listening."""
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+        yield sock.getsockname()[1]
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
