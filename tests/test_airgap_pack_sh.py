@@ -14,11 +14,12 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from pathlib import PurePosixPath
 
 import pytest
-from scripts.airgap import image_manifest
+from scripts.airgap import image_manifest, reference_docs
 
 from tests.helpers_airgap import (
     REFDOCS_FIXTURE_SETS,
@@ -882,6 +883,42 @@ def test_reference_docs_builder_keeps_the_subset_and_licence_only(tmp_path, monk
     monkeypatch.setattr(time, "time", lambda: later)
     again, _ = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES)
     assert again.returncode == 0 and out.read_bytes() == first
+
+
+@pytest.mark.parametrize("broken", [None, "set-1"])
+def test_reference_docs_builder_downloads_several_sets_at_once(tmp_path, monkeypatch, broken):
+    """The downloads are most of the packing time. Two of them must be under way together (the barrier
+    ends the test otherwise), the member is the one a cache gives, and a wrong archive still refuses the pack."""
+    archives = {f"set-{n}": tar_gz([tar_file(f"{DOC_ROOT}/LICENSE", b"MIT\n"), tar_file(f"{DOC_ROOT}/docs/{n}.md", b"x\n")])
+                for n in range(2)}
+    (tmp_path / "manifest.json").write_text(json.dumps({"schema_version": 1, "sets": [
+        {"id": name, "component": name, "version": "1", "source": "fixture", "url": f"https://example.invalid/{name}",
+         "sha256": sha256_bytes(data), "license": "MIT", "license_files": ["LICENSE"], "include": ["docs/**"]}
+        for name, data in archives.items()]}))
+    (tmp_path / "cache").mkdir()
+    for data in archives.values():
+        (tmp_path / "cache" / sha256_bytes(data)).write_bytes(data)
+    (tmp_path / "project.tar").write_bytes(gzip.decompress(tar_gz([tar_file("LICENSE", b"project licence\n")])))
+    together = threading.Barrier(2, timeout=5)
+
+    def download(url, target):
+        together.wait()
+        name = url.rpartition("/")[2]
+        target.write_bytes(b"other bytes" if name == broken else archives[name])
+
+    def build(out, *cache):
+        return reference_docs.main(["build", "--manifest", str(tmp_path / "manifest.json"), "--project-tar", str(tmp_path / "project.tar"),
+                                    "--work", str(tmp_path / "work"), "--source-sha", "a" * 40, "--mtime", "1700000000",
+                                    "--output", str(tmp_path / out), *cache])
+
+    monkeypatch.setattr(reference_docs, "download", download)
+    assert build("downloaded.tar.gz") == (1 if broken else 0)
+    assert not list((tmp_path / "work").iterdir())
+    if broken:
+        assert not (tmp_path / "downloaded.tar.gz").exists()
+    else:
+        assert build("cached.tar.gz", "--cache", str(tmp_path / "cache"), "--offline") == 0
+        assert (tmp_path / "downloaded.tar.gz").read_bytes() == (tmp_path / "cached.tar.gz").read_bytes()
 
 
 @pytest.mark.parametrize(("entries", "needle"), [
