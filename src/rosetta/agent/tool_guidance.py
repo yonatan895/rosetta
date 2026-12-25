@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from rosetta import limits
 from rosetta.agent.live_state import exact_dataset_name, member_prefix
-from rosetta.agent.source_result import Read, age_text
+from rosetta.agent.source_result import SourceRead, age_text
 from rosetta.config import Settings
 from rosetta.site_map import Role, SiteMap, System, UnknownSymbol, resolve
 from rosetta.zos_lines import NOT_IN_CODE_PAGE
@@ -739,7 +739,7 @@ class Guidance:
         return {obs.target for obs in made if obs.tool in DATASET_TOOLS and (
             obs.code in _MISSES or (obs.tool == "member_list" and obs.has_content and not obs.brought_text()))}
 
-    def placed(self, action: Action, asked: Collection[Read], made: Sequence[Observation], written: Sequence[str],
+    def placed(self, action: Action, asked: Collection[SourceRead], made: Sequence[Observation], written: Sequence[str],
                excerpts: Sequence[str], named: Callable[[str, Sequence[str]], bool], system: str = "") -> tuple[Action, str]:
         """The action with the library the site map means, and the refusal text's key when it means
         none (empty otherwise). A full name the question gives is what is read for its member, also

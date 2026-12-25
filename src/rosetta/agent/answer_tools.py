@@ -69,7 +69,7 @@ from rosetta.agent.prompt_frames import (
     observation_marker,
     observation_markers,
 )
-from rosetta.agent.source_result import Read, Shortfall, shortfall
+from rosetta.agent.source_result import Shortfall, SourceRead, shortfall
 from rosetta.agent.splunk_explore import TOOL as SPLUNK_EXPLORE
 from rosetta.agent.splunk_explore import ExploreLines
 from rosetta.agent.splunk_explore import offered as explore_offered
@@ -164,7 +164,7 @@ class Source:
     # A search's own time is retrieval's (embed and Qdrant); it is cut by the answer reserve
     # only, and adds hits, so the three below are a read's.
     timeout_s: Callable[[Settings], float] = lambda settings: 0.0
-    cut_short: Callable[[Read], Observation] | None = None
+    cut_short: Callable[[SourceRead], Observation] | None = None
     numbered: Callable[[Observation, int], Observation] = _as_made
 
 
@@ -626,7 +626,7 @@ def as_search(action: Action, splunk_offers: Sequence[SplunkOffer]) -> Action:
 def validated_read(
     action: Action, catalogue: Sequence[str], splunk_offers: Sequence[SplunkOffer] = (),
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
-) -> Read | Literal["unknown_tool", "invalid_arguments", "path_with_space"]:
+) -> SourceRead | Literal["unknown_tool", "invalid_arguments", "path_with_space"]:
     """The read of a tool action that may be made, else the fixed refusal. The tool must be in this
     request's catalogue and in the source table, and its own check must admit the arguments
     (`tools.TOOLS`). Whether a name was named before, the query screens and the repeats are the
@@ -723,7 +723,7 @@ def held_text(
     ]
 
 
-def job_named(read: Read, held: Sequence[str]) -> bool:
+def job_named(read: SourceRead, held: Sequence[str]) -> bool:
     """Whether every name a job tool sends to the bridge (the job id, or the job name and
     owner) stands as a whole word, in any case, in `held` (`held_text`): a job tool reads only
     a job named in the query, an excerpt or an observation (ADR-0017 D3 as proposed 2026-12-20).
@@ -1015,7 +1015,7 @@ class _Admitted:
     """One read of a step that passed every check and its number among the turn's calls of its source;
     `connector`, at a site with several z/OS ones, the name of the one it goes to."""
 
-    read: Read
+    read: SourceRead
     number: int
     connector: str = ""
 
@@ -1064,7 +1064,7 @@ async def _together[T](reads: Sequence[Awaitable[T]]) -> list[T]:
 
 
 async def read_once(
-    read: Callable[[Read, int, float], Awaitable[Observation]], one: _Admitted, step: int, settings: Settings,
+    read: Callable[[SourceRead, int, float], Awaitable[Observation]], one: _Admitted, step: int, settings: Settings,
     deadline_left: Callable[[], float | None], in_flight: InFlight | None = None, slot_ms: int | None = None,
     on_end: Callable[[], None] | None = None,
 ) -> Observation:
@@ -1104,7 +1104,7 @@ async def run_tool_research(
     hits: Sequence[SearchHit],
     step0: ZosObservation | None,
     catalogue: Sequence[str],
-    read: Callable[[Read, int, float], Awaitable[Observation]],
+    read: Callable[[SourceRead, int, float], Awaitable[Observation]],
     search: Callable[[str, int], Awaitable[RetrievalResult]],
     deps: AnswerCoreDeps,
     parent_span: trace.Span | None = None,
@@ -1276,7 +1276,7 @@ async def run_tool_research(
     calls["zos"] = len(observations) - unsent
     # Members (and member lists) read beyond the one call they were counted as.
     members_read = 0
-    asked: set[Read] = {Read("dataset_read", obs.target, shown=obs.target) for obs in observations}
+    asked: set[SourceRead] = {SourceRead("dataset_read", obs.target, shown=obs.target) for obs in observations}
     searched_keys: set[str] = {normalize_query(text) for text in searched}
     seen_ids: set[str] = {hit.chunk_id for hit in held}
     stage_deadline = clock() + settings.tool_research_stage_budget_s
@@ -1381,7 +1381,7 @@ async def run_tool_research(
     async def _follow(root: _Admitted, step: int) -> Followed:
         """The one read of a step that asks for the members too. Each member is one ordinary read
         (`_read_one`), made alone and never past the stage's time."""
-        async def one_read(member: Read) -> ZosObservation:
+        async def one_read(member: SourceRead) -> ZosObservation:
             return cast(ZosObservation, await _read_one(_Admitted(member, 0, root.connector), step, False, None))
 
         return await follow_there(
@@ -1745,7 +1745,7 @@ async def run_tool_research(
                 result_map = await _follow(admitted[0], step)
                 notes.ended()
                 last_called = (FOLLOW_TOOL,)
-                asked.update(Read(obs.tool, obs.target, shown=obs.target) for obs in result_map.observations
+                asked.update(SourceRead(obs.tool, obs.target, shown=obs.target) for obs in result_map.observations
                              if obs.tool == FOLLOW_TOOL)
                 members_read += max(0, len(result_map.observations) - 1)
                 observations.extend(result_map.observations)
