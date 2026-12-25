@@ -2095,6 +2095,8 @@ def jes_spool_read(
             assert sid is not None  # exactly one of the two, checked above
             sid_num = int(sid)
         if sid_num not in spool_dds:
+            if detail.server_limit and cfg.backend == ZOSMF:  # as above; over FTP it stays as it was
+                raise UpstreamError("the job's files were not all listed")
             raise SourceNotFound("the job has no such file")
         ddname, byte_count = spool_dds[sid_num]
         if ddname not in ALLOWED_JES_DDS:

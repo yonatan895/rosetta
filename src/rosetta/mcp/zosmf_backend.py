@@ -25,7 +25,7 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Callable, Iterator
-from typing import Any, Final, Self
+from typing import Any, Final, NamedTuple, Self
 
 from rosetta import call_parts
 from rosetta.mcp.backend import (
@@ -53,7 +53,7 @@ from rosetta.mcp.backend import (
 )
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker, current_call_deadline
 from rosetta.mcp.ftp_backend import _shut, build_verified_tls_context
-from rosetta.zos_names import batch_job_number, matches_dataset_pattern
+from rosetta.zos_names import batch_job_number, matches_dataset_pattern, same_batch_job
 
 JOBS_MAX: Final = 1000  # the most a job list can hold; nothing in it says that it was cut
 # The most bytes of an answer: of one that reports a fault, and of a list by the rows that were asked for.
@@ -70,15 +70,36 @@ _VOLUME = re.compile(r"[A-Z0-9#$@]{1,6}")
 _MEMBER = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
 _JOB_WORD = re.compile(r"[A-Z0-9#$@]{1,8}")
 _STATUS = re.compile(r"[A-Z ]{1,16}")
+# The kinds of content that are taken, whatever parameters follow them. IBM's book writes both of a text.
+_JSON = re.compile(r"(?:application|text)/(?:[a-z0-9.-]+\+)?json")
+_PLAIN = re.compile(r"text/plain|plain/text")
 # How a job ended, in the words z/OSMF documents beside its codes.
 _END_WORDS: Final = frozenset({"CANCELED", "CONV ABEND", "CONV ERROR", "JCL ERROR", "SEC ERROR", "SYS FAIL"})
 # Every field that is read of any answer. All others are dropped while the answer is parsed.
 _FIELDS: Final = frozenset({
-    "items", "moreRows", "dsname", "migr", "vol", "dev", "recfm", "lrecl", "blksz", "dsorg",
+    "items", "moreRows", "returnedRows", "totalRows", "dsname", "migr", "vol", "dev", "recfm", "lrecl", "blksz", "dsorg",
     "member", "m4date", "mtime", "cnorc", "amode", "rmode",
     "jobname", "jobid", "owner", "status", "retcode", "id", "ddname", "byte-count",
     "category", "rc", "reason", "details", "returnCode", "reasonCode", "zosmf_version", "zos_version",
 })
+
+
+class _Expected(NamedTuple):
+    """What an answer has to be before anything is concluded from it."""
+
+    kind: re.Pattern[str]
+    or_nothing: bool = False  # status 204 is documented for "nothing fits"
+    rows: Callable[[Any], object] = lambda document: document  # where a JSON answer holds its list
+
+
+# Every question that is asked. An answer of another status, kind or shape is no answer: see `_ask` and `_rows`.
+_EXPECTED: Final = {
+    **dict.fromkeys(("data set entry", "data set list", "member list"),
+                    _Expected(_JSON, True, lambda document: document.get("items") if isinstance(document, dict) else None)),
+    **dict.fromkeys(("jobs", "job files"), _Expected(_JSON)),
+    "info": _Expected(_JSON, rows=lambda document: [document] if isinstance(document, dict) and "zosmf_version" in document else None),
+    **dict.fromkeys(("data set", "job log"), _Expected(_PLAIN)),
+}
 
 
 class _Connection(http.client.HTTPConnection):
@@ -234,19 +255,28 @@ class ZosmfSession:
 
     # ---- one request
 
-    def _unclear(self, what: str, **facts: object) -> None:
-        """One line for the operator on an answer that was not understood."""
+    def _unusable(self, what: str, **facts: object) -> UpstreamError:
+        """The one way to say that an answer proves nothing: a line for the operator, and a failed request."""
+        self._unclear(what, "no usable answer from z/OSMF", **facts)
+        return UpstreamError("no usable answer from z/OSMF")
+
+    def _unclear(self, what: str, said: str = "z/OSMF answer not understood", **facts: object) -> None:
+        """One line for the operator on an answer that was not understood, or only in part."""
         shown = " ".join(f"{name}={re.sub(r'[^A-Za-z0-9 ._*?-]', '?', str(value))[:40]}" for name, value in facts.items() if value is not None)
-        line = f"mcp bridge: z/OSMF answer not understood: {what} {shown}".rstrip()
+        line = f"mcp bridge: {said}: {what} {shown}".rstrip()
         if line not in self._said and len(self._said) < _SAID_MAX:
             self._said.add(line)
             _say(line)
 
     @contextlib.contextmanager
     def _ask(self, what: str, path: str, *, limit_s: float | None = None, headers: dict[str, str] | None = None
-             ) -> Iterator[tuple[http.client.HTTPResponse, _Connection]]:
-        """The answer to one GET. A spent token is replaced once, unless this call has logged on already; a
-        connection that broke before any answer is tried once more. Nothing else is asked for twice."""
+             ) -> Iterator[tuple[http.client.HTTPResponse, _Connection, bool]]:
+        """The answer to one GET, and whether it is only a part. Here alone an answer is taken: status 200, or a
+        documented 204, is whole; any other success is a part, and is never taken as whole; and the content must
+        be of the kind that was asked for. All else is no answer. A spent token is replaced once, unless this
+        call has logged on already; a connection that broke before any answer is tried once more. Nothing
+        else is asked for twice."""
+        expected = _EXPECTED[what]
         tried = False
         while True:
             wait = self._service.left(self._config.timeout_s if limit_s is None else limit_s)
@@ -268,11 +298,14 @@ class ZosmfSession:
                 if reply.status == 401 and not self._logged_on:
                     self._token, self._logged_on = self._service.token(self._token)
                     continue
-                if reply.status not in (200, 204, 206):
+                if not 200 <= reply.status < 300:
                     raise self._fault(what, reply)
+                if not (expected.or_nothing if reply.status == 204 else _is(expected.kind, reply)):
+                    self.fault = {"http_status": reply.status}
+                    raise self._unusable(what, status=reply.status, field=None if reply.status == 204 else "Content-Type")
                 call_parts.enter("transfer")
                 try:
-                    yield reply, conn
+                    yield reply, conn, reply.status not in (200, 204)
                 except (OSError, http.client.HTTPException) as exc:
                     raise _broken(conn, exc) from exc
                 return
@@ -280,7 +313,7 @@ class ZosmfSession:
     def _fault(self, what: str, reply: http.client.HTTPResponse) -> ZosBackendError:
         """An answer with an error status, by its numbers. "Not found" is said only where the report itself says
         that the name is not there, or that this user may not have it; anything else is a failed request."""
-        report = _report(reply)
+        report = _report(reply) if reply.status >= 400 and _is(_JSON, reply) else {}
         category, rc, reason = key = tuple(report[name] if type(report.get(name)) is int else None for name in ("category", "rc", "reason"))
         details = report.get("details")
         self.fault = {name: value for name, value in (
@@ -290,46 +323,46 @@ class ZosmfSession:
         if what in ("jobs", "job files", "job log"):
             if key in ((6, 4, 10), (6, 4, 12), (6, 12, 1)):  # no such job, no such file, not permitted
                 return SourceNotFound("no such job or file, or not permitted")
-        elif denied or key == (6, 8, 0x20C) or (reply.status == 404 and category == 6):
+        elif what != "info" and (denied or key == (6, 8, 0x20C) or (reply.status == 404 and category == 6)):
             return SourceNotFound("no such name, or not permitted")
-        self._unclear(what, status=reply.status, category=category, rc=rc, reason=self.fault.get("reason_code"),
-                      txid=reply.getheader("X-IBM-Txid"))
+        fault = self._unusable(what, status=reply.status, category=category, rc=rc, reason=self.fault.get("reason_code"),
+                               txid=reply.getheader("X-IBM-Txid"))
         if key == (2, 4, 1):
             return Timeout("z/OSMF's own wait was over")
-        fault = UpstreamError("z/OSMF request failed")
         # It may be a refusal in a form that is not known: the limits on refused names count it.
         fault.name_refused = category == 4 or reply.status == 403
         return fault
 
-    def _document(self, what: str, path: str, rows: int, headers: dict[str, str] | None = None) -> Any:
-        """The JSON of one answer; None when it says that there is nothing (204)."""
-        most = REPORT_MAX_BYTES + rows * ROW_MAX_BYTES
-        with self._ask(what, path, headers=headers) as (reply, conn):
+    def _rows(self, what: str, path: str, most_rows: int, headers: dict[str, str] | None = None) -> tuple[list[Any], bool]:
+        """(the rows of one JSON answer, whether there may be more). A part without a row shows nothing and
+        proves no absence, so it is no answer."""
+        most = REPORT_MAX_BYTES + most_rows * ROW_MAX_BYTES
+        with self._ask(what, path, headers=headers) as (reply, conn, part):
             body = reply.read(most + 1)
             if conn.over:
                 raise TimeoutError("the answer was cut")
             if reply.status == 204:
-                return None
+                return [], False
             document = _json_or_none(body) if len(body) <= most else None
-            if document is None:
-                self._unclear(what, status=reply.status, field="size" if len(body) > most else "body", bytes=len(body))
-                raise UpstreamError("z/OSMF answer is no JSON of the size asked for")
-            return document
+            rows = _EXPECTED[what].rows(document)
+            if not isinstance(rows, list):
+                self.fault = {"http_status": reply.status}
+                raise self._unusable(what, status=reply.status, field="size" if len(body) > most else "body", bytes=len(body))
+            if isinstance(document, dict):  # it may say itself that rows are missing
+                part = part or document.get("moreRows", False) is not False or any(
+                    document.get(count, len(rows)) != len(rows) for count in ("returnedRows", "totalRows"))
+            if part and not rows:
+                raise self._unusable(what, status=reply.status, field="rows", rows=0)
+            return rows, part or len(rows) >= most_rows
 
     def _items(self, what: str, path: str, key: str, rows: int, headers: dict[str, str] | None = None
                ) -> tuple[list[dict[str, Any]], int, bool]:
-        """(the rows that have a name, how many have none, whether more follow)."""
-        document = self._document(what, path, rows, {"X-IBM-Max-Items": str(rows), "X-IBM-Attributes": "base", **(headers or {})})
-        if document is None:
-            return [], 0, False
-        items = document.get("items") if isinstance(document, dict) else None
-        if not isinstance(items, list):
-            self._unclear(what, field="items")
-            raise UpstreamError("z/OSMF list has no rows")
+        """(the rows that have a name, how many have none, whether more may follow)."""
+        items, more = self._rows(what, path, rows, {"X-IBM-Max-Items": str(rows), "X-IBM-Attributes": "base", **(headers or {})})
         named = [item for item in items if isinstance(item, dict) and isinstance(item.get(key), str)]
         if len(named) < len(items):
             self._unclear(what, field=key, rows=len(items) - len(named))
-        return named, len(items) - len(named), document.get("moreRows") is True or len(items) >= rows
+        return named, len(items) - len(named), more
 
     # ---- the directory
 
@@ -346,14 +379,19 @@ class ZosmfSession:
         return DatasetAttributes("online", _text(row, "recfm") or None, lrecl, blksize, _text(row, "dsorg") or None)
 
     def describe_dataset(self, name: str) -> DatasetAttributes:
+        """Its row is the first. When it is not among the first two, only a list that is not cut proves that
+        it is not there, so names that begin like it are then asked for as far as a list may go."""
         query = urllib.parse.urlencode({"dslevel": name, "start": name})
-        rows, unread, _ = self._items("data set entry", f"/zosmf/restfiles/ds?{query}", "dsname", 2)
-        for row in rows:
-            if _text(row, "dsname") == name:
-                return self._entry(row)
-        if unread:
-            raise UpstreamError("the data set's row could not be read")
-        raise SourceNotFound("no such data set")
+        for most in (2, self._config.listing_max_lines):
+            rows, unread, more = self._items("data set entry", f"/zosmf/restfiles/ds?{query}", "dsname", most)
+            for row in rows:
+                if _text(row, "dsname") == name:
+                    return self._entry(row)
+            if unread:
+                raise UpstreamError("the data set's row could not be read")
+            if not more:
+                raise SourceNotFound("no such data set")
+        raise self._unusable("data set entry", field="moreRows", rows=len(rows))
 
     def list_datasets(self, pattern: str) -> DatasetListing:
         """z/OSMF adds ".**" to every pattern. A last `*` or `**` of ours is covered by that, so it is not sent;
@@ -389,12 +427,17 @@ class ZosmfSession:
 
     # ---- content
 
-    def _text_of(self, what: str, path: str, accept: Callable[[bytes], bool], limit_s: float, headers: dict[str, str]) -> StreamEnd | None:
+    def _text_of(self, what: str, path: str, accept: Callable[[bytes], bool], limit_s: float, headers: dict[str, str],
+                 *, part_shown: bool = True) -> StreamEnd | None:
         """Send a text into `accept` as UTF-8. "complete" only when the answer itself proves its end, by its
-        length or its last chunk; None for one that ended and has neither. `http.client` raises on an answer
-        cut before its end. A character that the code page lacks arrives as SUB: it is marked as unreadable."""
+        length or its last chunk; None for one that ended and has neither, or that is only a part.
+        `http.client` raises on an answer cut before its end. A character that the code page lacks arrives as SUB: it is marked as unreadable."""
         received = False
-        with self._ask(what, path, limit_s=limit_s, headers={"Content-Type": "text/plain; charset=UTF-8", **headers}) as (reply, conn):
+        with self._ask(what, path, limit_s=limit_s, headers={"Content-Type": "text/plain; charset=UTF-8", **headers}) as (reply, conn, part):
+            if part:
+                if not part_shown:  # lines of a part have no numbers
+                    raise self._unusable(what, status=reply.status)
+                self._unclear(what, status=reply.status)
             proven = reply.length is not None or reply.chunked
             try:
                 while chunk := reply.read1(_CHUNK):
@@ -413,8 +456,7 @@ class ZosmfSession:
                 raise http.client.IncompleteRead(b"")
             if not proven:
                 self._unclear(what, field="Content-Length")
-                return None
-            return "complete"
+            return "complete" if proven and not part else None
 
     def _data_set(self, dataset: str, member: str | None) -> tuple[str, dict[str, str]]:
         page = self._config.code_page
@@ -440,7 +482,7 @@ class ZosmfSession:
         timeout_s: float = 15.0, clock: Callable[[], float] = time.monotonic,
     ) -> StreamEnd:
         path, headers = self._data_set(dataset, member)
-        ended = self._text_of("data set", path, on_chunk, deadline - clock(), headers)
+        ended = self._text_of("data set", path, on_chunk, deadline - clock(), headers, part_shown=False)
         if ended is None:  # its reader would take it for the end of the data set
             raise UpstreamError("the answer does not say where it ends")
         return ended
@@ -451,17 +493,18 @@ class ZosmfSession:
     # ---- jobs
 
     def _job_rows(self, **query: str) -> tuple[list[dict[str, Any]], int, bool]:
-        """(the rows that name a job, how many do not, whether the list may be cut)."""
-        document = self._document("jobs", f"/zosmf/restjobs/jobs?{urllib.parse.urlencode({**query, 'max-jobs': JOBS_MAX})}", JOBS_MAX)
-        if document is None:
-            return [], 0, False
-        if not isinstance(document, list):
-            self._unclear("jobs", field="body")
-            raise UpstreamError("z/OSMF job list is no list")
+        """(the rows of the jobs that were asked for, how many rows name no job, whether the list may be cut)."""
+        document, cut = self._rows("jobs", f"/zosmf/restjobs/jobs?{urllib.parse.urlencode({**query, 'max-jobs': JOBS_MAX})}", JOBS_MAX)
         rows = [row for row in document if isinstance(row, dict) and all(_JOB_WORD.fullmatch(_text(row, name)) for name in ("jobname", "jobid", "owner"))]
-        if len(rows) < len(document):
-            self._unclear("jobs", field="jobname, jobid or owner", rows=len(document) - len(rows))
-        return rows, len(document) - len(rows), len(document) >= JOBS_MAX
+        unread = len(document) - len(rows)
+        if unread:
+            self._unclear("jobs", field="jobname, jobid or owner", rows=unread)
+        fitting = [row for row in rows if all(
+            query.get(asked, "*") in ("*", held := _text(row, name)) or (name == "jobid" and same_batch_job(held, query[asked]))
+            for asked, name in (("prefix", "jobname"), ("jobid", "jobid"), ("owner", "owner")))]
+        if cut and not fitting:
+            raise self._unusable("jobs", field="rows", rows=len(document))
+        return fitting, unread, cut
 
     @staticmethod
     def _record(row: dict[str, Any]) -> JobRecord:
@@ -508,16 +551,15 @@ class ZosmfSession:
             raise UpstreamError("the job's row could not be read") if unread else SourceNotFound("no such job")
         job = self._record(rows[0])
         self._names[job.job_id] = (job.name, job.job_id)
-        files = self._document("job files", f"{_job_path(job.name, job.job_id)}/files", JOBS_MAX)
-        if not isinstance(files, list):
-            self._unclear("job files", field="body")
-            raise UpstreamError("z/OSMF list of a job's files is no list")
+        files, cut = self._rows("job files", f"{_job_path(job.name, job.job_id)}/files", JOBS_MAX)
         found = tuple(
             SpoolFileInfo(row["id"], _text(row, "ddname"), row["byte-count"] if type(row.get("byte-count")) is int else None)
             for row in files if isinstance(row, dict) and type(row.get("id")) is int and _JOB_WORD.fullmatch(_text(row, "ddname")))
         if len(found) < len(files):
             self._unclear("job files", field="id or ddname", rows=len(files) - len(found))
-        return JobDetail(job, found, server_limit=len(found) < len(files))
+            if not found:
+                raise UpstreamError("no row of the job's files could be read")
+        return JobDetail(job, found, server_limit=cut or len(found) < len(files))
 
     def stream_spool(
         self, job_id: str, spool_id: str, on_chunk: Callable[[bytes], bool], *, deadline: float | None = None,
@@ -534,9 +576,8 @@ class ZosmfSession:
 
     def release(self) -> tuple[str | None, str | None]:
         """(z/OSMF's version, z/OS's version), None where the answer gives none: the site check asks for them."""
-        document = self._document("info", "/zosmf/info", 1)
-        found = [value if isinstance(document, dict) and isinstance(value := document.get(name), str)
-                 and re.fullmatch(r"[A-Za-z0-9.]{1,16}", value) else None for name in ("zosmf_version", "zos_version")]
+        rows, _ = self._rows("info", "/zosmf/info", 2)
+        found = [value if isinstance(value := rows[0].get(name), str) and re.fullmatch(r"[A-Za-z0-9.]{1,16}", value) else None for name in ("zosmf_version", "zos_version")]
         return found[0], found[1]
 
     def close(self) -> None:
@@ -554,6 +595,12 @@ def _broken(conn: _Connection, exc: Exception, *, checking: bool = False) -> Zos
     if checking and isinstance(exc, ssl.SSLError):
         return TlsError("z/OSMF server verification failed")
     return UpstreamError("the connection to z/OSMF broke")
+
+
+def _is(kind: re.Pattern[str], reply: http.client.HTTPResponse) -> bool:
+    """Whether the answer says that its content is of this kind, and sends it as it is."""
+    said = (reply.getheader("Content-Type") or "").partition(";")[0].strip().lower()
+    return kind.fullmatch(said) is not None and (reply.getheader("Content-Encoding") or "identity").strip().lower() == "identity"
 
 
 def _known(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

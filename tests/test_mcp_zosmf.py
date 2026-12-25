@@ -5,13 +5,17 @@ IBM's books (tests/fake_zosmf.py); no real z/OSMF was ever asked."""
 from __future__ import annotations
 
 import ftplib
+import http.client
+import io
+import itertools
+import json
 import re
 import ssl
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Final, Self
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,7 +23,7 @@ from fastapi.testclient import TestClient
 from rosetta.agent import zowe_mcp
 from rosetta.mcp import __main__ as mcp_main
 from rosetta.mcp import bridge, server
-from rosetta.mcp.backend import ZosBackend
+from rosetta.mcp.backend import UpstreamError, ZosBackend
 from rosetta.mcp.bridge import FTPConfig, LogonBreaker
 from rosetta.mcp.zosmf_backend import ZosmfService, ZosmfSession
 from rosetta.zos_names import matches_dataset_pattern, same_batch_job
@@ -345,9 +349,189 @@ def test_an_answer_that_is_not_understood_is_no_absence_and_is_said_by_numbers(u
     z, service = up(faults={fault})
     assert _words(_ask(service)) == "upstream_error: z/OS request failed"
     said = capsys.readouterr().err
-    assert f"mcp bridge: z/OSMF answer not understood: {line}\n" in said
+    says = "z/OSMF answer not understood" if fault == "no_name" else "no usable answer from z/OSMF"
+    assert f"mcp bridge: {says}: {line}\n" in said
     assert not any(word in said for word in ("PROD", "READER", PASSWORD, "token1", "FTP"))
     assert len(z.requests) == 2, "nothing is followed and nothing asked twice"
+
+
+_ROWS: Final[dict[str, list[dict[str, Any]] | dict[str, Any] | str]] = {
+    "entry": [{"dsname": "A.LIB", "migr": "NO", "vol": "WRK001", "dev": "3390", "recfm": "FB", "lrecl": "80", "blksz": "800", "dsorg": "PO"}],
+    "members": [{"member": "MEMB"}],
+    "jobs": [{"jobname": "PAY", "jobid": "JOB00123", "owner": USER, "status": "OUTPUT", "retcode": "CC 0000"}],
+    "files": [{"id": 2, "ddname": "JESMSGLG", "byte-count": 9}],
+    "info": {"zosmf_version": "29", "zos_version": "04"},
+    "text": "THE TEXT\n",
+}
+_JOB = {"job_id": "JOB00123"}
+_READ = {"dataset": "A.LIB", "member": "MEMB"}
+# operation -> its call, the request that is answered otherwise, words that show its content, words of a part
+# (none: one row is enough, so a part serves as well), words that say "not there"
+_OPERATIONS: Final[dict[str, tuple[dict[str, Any], str, str, str, str]]] = {
+    "entry of a read": (_READ, "entry", "THE TEXT", "", GONE),
+    "entry of a member list": ({"library": "A.LIB"}, "entry", "MEMB", "", GONE),
+    "names": ({"pattern": "A.*"}, "entry", "A.LIB  library", "names may be missing", GONE),
+    "members": ({"library": "A.LIB"}, "members", "MEMB", "stopped reading the directory", "No member matches."),
+    "read": (_READ, "text", "THE TEXT", "truncated", GONE),
+    "lines": ({"dataset": "A.LIB(MEMB)", "find": ["NOWHERE"]}, "text", "the end of the data set", "", GONE),
+    "job by number": (_JOB, "jobs", "PAY JOB00123", "jobs may be missing", "No matching jobs."),
+    "jobs by name": ({"job_name": "PAY", "owner": USER}, "jobs", "PAY JOB00123", "jobs may be missing", "No matching jobs."),
+    "job of a log": ({**_JOB, "ddname": "JESMSGLG"}, "jobs", "THE TEXT", "", GONE),
+    "files of a log": ({**_JOB, "spool_id": "2"}, "files", "THE TEXT", "", "requested z/OS target is not permitted"),
+    "log": ({**_JOB, "ddname": "JESMSGLG"}, "text", "THE TEXT", "the end was not read", GONE),
+    "release": ({}, "info", "29", "", "-"),
+}
+_KINDS = ("application/json; charset=UTF-8", "text/plain; charset=UTF-8", "Plain/Text", "text/html", "application/octet-stream", None)
+
+
+def _wire(status: int, kind: str | None, body: bytes, length: int | None = None) -> bytes:
+    headers = f"HTTP/1.1 {status} X\r\n" + (f"Content-Type: {kind}\r\n" if kind else "")
+    return f"{headers}Content-Length: {len(body) if length is None else length}\r\n\r\n".encode() + body
+
+
+def _asked_for(path: str) -> str:
+    if "/restfiles/" in path:
+        return "entry" if "dslevel" in path else "members" if path.partition("?")[0].endswith("/member") else "text"
+    return "info" if path.endswith("/info") else "text" if "/records" in path else "files" if path.endswith("/files") else "jobs"
+
+
+def _right(asked: str, rows: Any = None, **says: Any) -> bytes:
+    """The answer in its documented shape: with these rows, or with all of them."""
+    rows = _ROWS[asked] if rows is None else rows
+    if asked == "text":
+        return str(rows).encode()
+    return json.dumps({"items": rows, "returnedRows": len(rows), "JSONversion": 1, **says} if asked in ("entry", "members") else rows).encode()
+
+
+class _Wire(http.client.HTTPConnection):
+    """A connection of the client whose server is a function: the real parsing of HTTP, without a network."""
+
+    over, tls_version = False, "TLSv1.3"
+
+    def __init__(self, serve: Callable[[str, str], bytes]) -> None:
+        super().__init__("localhost")
+        self._serve, self._sent = serve, b""
+
+    def connect(self) -> None:
+        self.sock: Any = self
+
+    def sendall(self, data: bytes) -> None:
+        self._sent += data
+
+    def makefile(self, _mode: str) -> io.BytesIO:
+        head = self._sent.decode()
+        return io.BytesIO(self._serve(head.split(" ")[1], head))
+
+    def close(self) -> None: ...
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None: ...
+
+
+@pytest.fixture
+def wired(monkeypatch, pki) -> Callable[..., Callable[..., Answer]]:
+    """Ask through a service whose server gives the answers in `other`; the rest is answered well."""
+    service = ZosmfService(_config(backend="zosmf", ca_file=str(pki["ca_crt"])), LogonBreaker(backend="zosmf"))
+    monkeypatch.setattr(service, "token", lambda _spent=None: ("LtpaToken2=x", True))
+
+    def ask(arguments: dict[str, Any], other: dict[str, bytes], requests: list[str] | None = None) -> Answer:
+        service.config = _config(backend="zosmf")  # it remembers refused names
+        def serve(path: str, head: str) -> bytes:
+            if requests is not None:
+                requests.append(head)
+            asked = _asked_for(path)
+            return other.get(asked) or _wire(200, _KINDS[1 if asked == "text" else 0], _right(asked))
+
+        monkeypatch.setattr(service, "connection", lambda _limit: _Wire(serve))
+        if arguments:
+            return _ask(service, _tool_for(arguments), **arguments)
+        try:
+            return {"content": [{"text": str(service.open().release())}]}
+        except UpstreamError:
+            return {"content": [{"text": "upstream_error: z/OS request failed"}]}
+
+    return ask
+
+
+@pytest.mark.parametrize("operation", _OPERATIONS)
+def test_an_answer_is_taken_only_when_it_proves_itself(wired, capsys, operation: str) -> None:
+    """Every status, kind and content for every operation. What may come of each is written here from the rule:
+    whole, a part that says so, "not there", or no usable answer with a line for the operator."""
+    arguments, asked, shown, part, absent = _OPERATIONS[operation]
+    text, items = asked == "text", asked in ("entry", "members")
+    right = _right(asked)
+    report = json.dumps({"category": 6, "rc": 4, "reason": 10} if "job_id" in arguments or "job_name" in arguments else
+                        {"category": 6, "rc": 8, "reason": 0x20C}).encode()
+    bodies = {"right": right, "empty": b"", "html": b"<html>Please log in</html>", "report": report, "half": right[: len(right) // 2],
+              "other shape": b'{"other": [1]}'}
+    if not text and asked != "info":
+        bodies["no rows"] = _right(asked, [])
+    if items:
+        bodies |= {"more": _right(asked, moreRows=True), "count": _right(asked, returnedRows=9), "total": _right(asked, totalRows=9),
+                   "no rows but more": _right(asked, [], moreRows=True), "no rows but a count": _right(asked, [], returnedRows=3)}
+    seen: dict[str, int] = {}
+    for status, kind, (name, body) in itertools.product((200, 202, 204, 206, 302, 404, 500), _KINDS, bodies.items()):
+        kind_fits = kind in (_KINDS[1:3] if text else _KINDS[:1])
+        if status >= 400:
+            expected = "absent" if name == "report" and kind == _KINDS[0] and asked != "info" else "failed"
+        elif status == 204 and items:
+            expected = "absent"  # documented: nothing fits
+        elif status in (204, 302) or not kind_fits or name == "half":
+            expected = "failed"
+        elif text:  # it is sent as the text, so it is the text
+            expected = "whole" if status == 200 else "part" if part else "failed"
+        elif name in ("right", "more", "count", "total"):
+            expected = "whole" if not part or (status, name) == (200, "right") else "part"
+        else:
+            expected = "absent" if (status, name) == (200, "no rows") else "failed"
+
+        words = _words(wired(arguments, {asked: _wire(status, kind, body, len(right) if name == "half" else None)}))
+        said = capsys.readouterr().err
+        where = f"{status} {kind} {name}: {words}"
+        assert ("<html" in words) == (text and expected in ("whole", "part") and name == "html" and operation != "lines"), where
+        if expected == "failed":
+            assert words == "upstream_error: z/OS request failed", where
+            assert "mcp bridge: no usable answer from z/OSMF: " in said or name == "half", where
+        elif expected == "absent":
+            assert (absent in words or words == GONE or words.startswith("not_found: ")) and shown not in words, where
+        else:
+            assert not words.startswith("upstream_error") and absent not in words, where
+            assert (bool(part) and part in words) == (expected == "part"), where
+            assert shown in words or (text and name != "right"), where
+        seen[expected] = seen.get(expected, 0) + 1
+    assert seen["whole"] and seen["failed"] > 100
+
+
+@pytest.mark.parametrize(("arguments", "asked", "answer"), [
+    (_READ, "entry", _right("entry", [{"dsname": "A.LIB.X"}, {"dsname": "A.LIB.Y"}], moreRows=True)),
+    ({**_JOB, "spool_id": "3"}, "files", _right("files")),
+    ({**_JOB, "ddname": "JESYSMSG"}, "files", _right("files")),
+    ({"job_name": "PAY", "owner": USER}, "jobs", _right("jobs", [{"jobname": "OTHER", "jobid": "JOB00009", "owner": USER}])),
+], ids=["data-set", "file-by-number", "file-by-name", "job"])
+def test_a_part_that_lacks_a_name_does_not_say_that_the_name_is_missing(wired, arguments: dict[str, Any], asked: str, answer: bytes) -> None:
+    for status, words in ((206, "upstream_error: z/OS request failed"), (200, "upstream_error" if asked == "entry" else "")):
+        found = _words(wired(arguments, {asked: _wire(status, _KINDS[0], answer)}))
+        assert found.startswith(words) and (status == 206 or words or GONE in found or "No matching jobs." in found)
+
+
+def test_a_data_set_that_only_begins_other_names_is_not_there(up) -> None:
+    """The first look is cut after two names; the second one is whole, and only that one proves it."""
+    for style in ("book", "seen"):
+        z, service = up(style)
+        z.sets |= {name: DataSet(name) for name in ("PROD.GROUP.A", "PROD.GROUP.B", "PROD.GROUP.C")}
+        assert _words(_ask(service, dataset="PROD.GROUP")).startswith(GONE)
+        assert not any("/ds/" in path for _, path, _ in z.requests)
+
+
+def test_every_request_that_names_a_data_set_forbids_a_recall(wired) -> None:
+    requests: list[str] = []
+    for arguments, *_ in _OPERATIONS.values():
+        wired(arguments, {}, requests)
+    naming = [head for head in requests if "/restfiles/ds/" in head]
+    assert {_asked_for(head.split(" ")[1]) for head in naming} == {"members", "text"}
+    assert all("X-IBM-Migrated-Recall: error\r\n" in head for head in naming)
 
 
 @pytest.mark.parametrize("fault", ["strange_dev", "no_migr"])
@@ -466,8 +650,6 @@ _NAMED = ["--dataset", "PROD.LIB(ALPHA)", "--library", "PROD.LIB", "--job-id", "
 
 
 def _site_check(monkeypatch, capsys, service: ZosmfService, state: Path, *named: str) -> tuple[int, dict[str, dict[str, Any]], str]:
-    import json
-
     for name, value in {"MCP_ZOS_BACKEND": "zosmf", "MCP_ZOSMF_HOST": "localhost", "MCP_ZOSMF_PORT": str(service.config.port),
                         "MCP_ZOSMF_CA_FILE": str(service.config.ca_file), "MCP_FTP_USER": USER, "MCP_FTP_PASSWORD": PASSWORD,
                         "MCP_ENABLED_TOOLS": ",".join(TOOLS), "MCP_SECURITY_PRODUCT_DECIDES": "datasets,jobs",

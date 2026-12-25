@@ -6442,7 +6442,9 @@ connections keep one count in the pod, and the check before a deploy also refuse
 *When it does not work.* The log names an answer by numbers only:
 - `mcp bridge: the z/OSMF logon got no token: status=401 returnCode=8 reasonCode=28`: the password was refused. Reason 12: it has expired; 28: the user is revoked; others: password or permission. Go on as
   under [the stop](#zos-logon-stop); do not try again first.
-- `mcp bridge: z/OSMF answer not understood: ...`: the bridge met an answer it does not know and said "failed" to the user, never "not found". Send the line to the maintainer: it holds no name.
+- `mcp bridge: no usable answer from z/OSMF: ...`: an answer did not prove itself, so the request failed; nothing of it was shown, and "not found" was not said. It had another status, `field=Content-Type` (not text or JSON as asked,
+  such as a logon page of a proxy), another shape (`field=body`), or it was a part from which nothing can be concluded (`field=rows` or `moreRows`). Send the line to the maintainer: it holds no name.
+- `mcp bridge: z/OSMF answer not understood: ...`: a part of an answer was not understood, or a text came without a proven end; what was left out is said in the result. Send this line too.
 - `tls_error` in the site check: the authority in `ca_file` did not sign the certificate, or the name in it is not `host`. No password was sent.
 
 *The way back.* Write `connection: ftp`, or take the line out, and deploy.

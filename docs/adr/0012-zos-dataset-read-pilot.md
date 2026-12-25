@@ -1132,7 +1132,9 @@ above with no open point remaining. The maintainer accepted this record on
      after its logon is no reason for another one in that call.
   4. **Network rule (D4): one address and one port;** no passive range.
   5. **Nothing is recalled:** each request that could open a data set forbids it, and an entry counts as on disk only when three of its fields say so.
-  6. **Doubt is a failed request, never "not found".** Only an answer that says by its own numbers that a name is not there, or not for this user, is "not found". A text whose end is not proven is shown as cut.
+  6. **An answer is taken only when it proves itself; doubt is a failed request, never "not found".** One rule holds for every request: status 200 (or 204 where it is documented for "nothing fits"), the kind of content that was asked
+     for, and the documented shape. Any other success, and a list that says that rows are missing, is a part: it is shown as cut, and no absence is concluded from it. Only a whole list without the name, or a report that says by its own
+     numbers that a name is not there, or not for this user, is "not found". A text whose end is not proven is shown as cut.
   7. **Unknown fields are dropped and unknown answers named by numbers** in the operator's log, because the bridge was tested only with a stand-in written from the books.
   8. **A read-only site check (D8)** runs with the bridge's own client, one logon at most, and writes a receipt without names or texts.
 - **Guarantees and what establishes them.**
