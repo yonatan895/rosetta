@@ -375,6 +375,17 @@ def test_a_failed_run_brings_once_what_the_manuals_say_of_its_message(tmp_path: 
     assert ["IEC141I means that a record is missing." in text for text in tool_texts(rig)[-3:]] == [True, False, False]
 
 
+def test_a_file_is_stored_in_the_form_of_its_language_and_the_system_says_what_it_cannot_run(tmp_path: Path) -> None:
+    three = {**PROPOSAL, "files": [*PROPOSAL["files"], {"name": "LONG", "language": "hlasm", "does": "nothing"}]}
+    text = f"LONG     CSECT\n         BR    14{' ' * 20}this comment runs past the column in which a statement ends\n         END"
+    rig = Rig(tmp_path, Script(line(call("propose", three)), line(text="Proposed."), line(WHOLE, RUN, call("write_file", {"name": "LONG", "text": text})),
+                               line(call("run_test", {"test": "two keys"})), line(text="Done.")))
+    assert rig.play(new, agree) == ["proposes", "not_finished"]
+    told, ran = tool_texts(rig)[-2:]
+    assert "Its form was put right before it was stored: " in told and "cannot run" not in told and "LONG was not run." in ran
+    assert max(map(len, of(rig.rows(), "file")[-1]["text"].split("\n"))) < 72
+
+
 def test_nothing_is_proposed_without_a_held_back_test_and_the_users_own_is_one(tmp_path: Path) -> None:
     rig = Rig(tmp_path / "none", Script(*PROPOSES, second=[f"I cannot write {SECRET}."]))
     assert rig.play(new) == ["not_finished"] and tool_texts(rig)[1] == texts.NO_SECOND.format(start="RUN")

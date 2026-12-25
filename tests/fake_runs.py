@@ -18,6 +18,7 @@ from rosetta.goals.place import NOT_KNOWN
 
 LANGUAGES = [{"name": "awk", "title": "AWK", "about": "- awk -f, with the input on standard input and the output on standard output."},
              {"name": "sh", "title": "SH", "about": "- sh, with the same input and output. The argument is $1."}]
+NOT_HERE = {"name": "hlasm", "title": "HLASM", "about": "- for the form of a file only: this stand-in has no assembler."}
 TOGETHER = "The files of a goal lie beside each other. A sh file starts an awk file with: awk -f NAME"
 # The first step makes a folder that must be new, so a second start of the same id starts nothing.
 _JOB = """mkdir begun || exit
@@ -121,4 +122,4 @@ class Stand:
         return {"ids": sorted(one.name for one in self.folder.iterdir()), "whole": True}
 
     async def about(self) -> Any:
-        return {"languages": LANGUAGES, "together": TOGETHER, "limits": {}}
+        return {"languages": [*LANGUAGES, NOT_HERE], "together": TOGETHER, "limits": {}}

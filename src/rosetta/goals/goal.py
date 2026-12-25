@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
+from rosetta.agent.script_repair import repaired
 from rosetta.coding_loop.agreement import AgreedTest, NotUsable, check_test, checksum
 from rosetta.coding_loop.answer import NoProgram, records
 from rosetta.coding_loop.evidence import Evidence, Ran, Unknown, compare
@@ -252,12 +253,15 @@ class Goal:
             raise Refused(texts.NOT_A_FILE.format(name=name, names=", ".join(languages) or "none, because nothing is proposed yet"))
         if not isinstance(text, str) or not text.strip():
             raise Refused('"text" must hold all lines of the file.')
-        text = text.replace("\r\n", "\n").rstrip("\n")
+        told = repaired(languages[name], text.replace("\r\n", "\n").rstrip("\n").split("\n"))
+        text = "\n".join(told.lines)
         body = {"name": name, "language": languages[name], "text": text}
         if next((one for one in reversed(of(rows, "file")) if one["name"] == name), None) != body:
             self.log.add(self.task, ("file", body))
         fault = _form(languages[name], text)
-        return texts.STORED.format(name=name, n=_count(text.count("\n") + 1, "line")) + (texts.FORM.format(fault=fault) if fault else "")
+        return (texts.STORED.format(name=name, n=_count(len(told.lines), "line"))
+                + (texts.REPAIRED.format(changed="; ".join(told.changed)) if told.changed else "")
+                + (texts.FORM.format(fault=fault) if fault else ""))
 
     def _not_ready(self, proposal: Proposal, stored: Mapping[str, str]) -> str:
         """Why the files as they are cannot run, or ""."""
@@ -490,7 +494,7 @@ def _form(language: str, text: str) -> str:
     except NoProgram as fault:
         return str(fault).removesuffix(", so it was not run.").removesuffix(".")
     spoken = KNOWN.get(language)
-    return (spoken.fault(lines) or "").rstrip(".") if spoken else ""
+    return (spoken.fault(lines) or "").removeprefix("The program was not run. ").rstrip(".") if spoken else ""
 
 
 def _count(n: int, what: str) -> str:

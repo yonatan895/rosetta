@@ -71,6 +71,7 @@ NO_SECOND: Final = ("Not proposed: a second writer, who hears only what the user
 NOT_FIT: Final = "Not proposed: your tests of {start} and those that the user brought do not fit together. Change yours, then propose again."
 BEFORE_YES: Final = "Not run: nothing runs before the user agrees to the newest proposal."
 STORED: Final = "{name} is stored: {n}."
+REPAIRED: Final = " Its form was put right before it was stored: {changed}."
 FORM: Final = " It cannot run like this, so correct it before a run: {fault}"
 NOT_A_FILE: Final = '"{name}" is no file of the proposal. Its files are: {names}. For another one propose again.'
 NOT_WRITTEN: Final = "{names} not written yet"
