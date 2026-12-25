@@ -316,607 +316,237 @@ prompts](agent.md#large-prompt-budget)).
 
 ## 3. Render pipeline
 
-Qdrant deploys separately from `charts/qdrant-1.19.2.tgz`; the first-party
-application chart uses the verified checkout. Both render offline with
-checksum-pinned Helm 4.3.0. The packaging-selected PR job in
-[the workflow](../.github/workflows/e2e.yml) executes `artifacts:helm-lint` and
-`artifacts:helm-render` with `charts/qdrant-openshift.values.yaml`, the same
-production-values owner deploy uses. Generated Secret data stays in
-runner-temporary render output, outside logs/artifacts. First-party render
-checks remain separate; Qdrant dry-run only prints upgrade argv.
-Deploy reads every deployed registry image before mutation, including
-`--skip-load` and standalone paths (see [image identity](#image-identity-across-archive-and-registry-formats)).
-Deploy and pack require exactly one `charts/qdrant-*.tgz`. For live deploy
-with a reachable packed `MANIFEST.txt`, its archive sha256 must match
-`chart_sha256`; mismatch/missing fields fail closed before release commands.
-Dry-run, and a no-MANIFEST run under the connected opt-out (see the
-executing-checkout guard below), report "not release-verified".
-`airgap.env` remains the only operator configuration owner. After `common.sh`
-resolves precedence and validates inputs, `map_app_values` exports the declared
-non-secret inputs to the deterministic serializer in `map_values.py`.
+This section tells what `airgap:deploy` changes in the namespace, and how to run the network policies, the feedback
+service, your own Qdrant keys and Argo CD. [Open WebUI](#docs-front-end), [Splunk](#splunk-gateway-deploy) and
+[GitLab](#gitlab-gateway-deploy) have sections of their own.
 
-`airgap:deploy` writes `dist/rosetta-release-values.yaml`, runs Helm
-schema/lint/template checks, checks the rendered read-only serving credential,
-and verifies selected Secret keys and resource ownership before either release
-is mutated. It then upgrades Qdrant and the application separately. The app
-release never owns an ingest Job, corpus PVC or Qdrant resource. Generated
-values/manifests are ignored evidence, not a manually editable configuration
-surface. All Kubernetes env scalar values are strings, including all-digit
-SHAs and revisions containing YAML-significant characters. The schema preserves
-positive operator dimensions and worker counts without introducing the shadow
-chart's former 4096-dimension or 32-worker ceilings.
+### What a deploy does
 
-`airgap:ingest` writes `dist/rosetta-ingest-values.yaml` and explicitly
-renders the Job and external ingest-work PVC using `--show-only`. The scratch
-claim is created only if absent; failed reads stop the operation. The existing
-Job is deliberately deleted/replaced, waited for, and diagnosed by shell.
-Ingest has no Helm hook and no automatic upgrade execution. Existing worker,
-publication, retirement validation and `/work/inventory.jsonl` lock semantics
-remain unchanged. Route configuration is not needed to render an ingest Job.
+1. It reads every image back from the registry and checks the settings, the Secrets, the volume sizes, the index
+   and who owns each object. All of this comes before the first change; a refusal says what to do.
+2. It upgrades Qdrant, then the application (Helm release `mainframe-rag`), from the charts in the release and
+   without internet, with Helm 4.3.0.
+3. It waits for each workload and checks that the pods run the images of this release.
+4. It installs the documentation model and the prompts in Open WebUI and loads the dashboard. A dashboard that could
+   not be loaded is only a warning: run `sh scripts/airgap/dashboard.sh`.
 
-Compatibility and lifecycle decisions:
+A deploy never starts an ingest and never changes the corpus claim or `ingest-work`. The files it writes to `dist/`,
+such as `dist/rosetta-release-values.yaml`, are for reading: change `airgap.env` instead.
 
-- Retired console Route (ADR-0018). No Route reaches the agent: the chart
-  renders no `rag-agent` Route or ServiceAccount, no oauth-proxy sidecar and
-  no Service port 8443 or serving-cert annotation. `AGENT_ROUTE` is a retired
-  `airgap.env` key: any non-empty value makes validate and deploy refuse before
-  any cluster call. The chart schema refuses `route.enabled` and
-  `images.oauthProxy`, and `map_values.py` refuses release values that set
-  them. `validate.sh` and `deploy.sh` share one preflight (`common.sh`,
-  `check_route_exposure.py`). Every Route in the namespace is listed before
-  mutation (a deployer that cannot list Routes fails closed): any Route other
-  than the owned `rag-openwebui` Route whose backend or `alternateBackends` is
-  the agent (`rag-agent`, `rag-agent-pods`), a Qdrant or the feedback Service is refused, and so is a
-  `rag-agent` Route the release does not own. A chart-owned `rag-agent` Route
-  is deleted before the first release mutation, so a failed rollout keeps no
-  known path to the agent. After a successful rollout deploy deletes the
-  service-CA serving Secret `rag-agent-tls` only when its
-  `service.beta.openshift.io/originating-service-name` annotation is
-  `rag-agent` and the Service no longer requests it; another Secret of that
-  name stays with a notice, and a Service still requesting it fails the deploy
-  with the command to run. Deploy never deletes the operator's cookie Secret
-  `rag-agent-oauth-cookie`: while the live `rag-agent` Deployment or a pod mounts it
-  (the first upgrade, or a retry after it failed) validate and deploy pass and deploy prints the delete
-  command after the rollout, since a rollback to the previous bundle needs it.
-  Once no release mounts it, validate and deploy refuse until it is deleted;
-  an unreadable check refuses too. Procedure:
-  [upgrading from a release with the agent Route](install_and_ops.md#442-upgrading-from-a-release-with-the-agent-route).
-  Not covered here (site evidence): whether the agent ingress NetworkPolicy
-  below is enforced for the unauthenticated 8080 port and not widened by site
-  policies.
+| Workload | Longest wait in seconds |
+|---|---|
+| Qdrant | 600 |
+| Agent | 300 |
+| OpenObserve, collector, feedback service | 120 each |
+| Open WebUI | 660, and the time its old pod needs to end |
+| Splunk gateway, GitLab gateway | 330 each |
+| z/OS bridge | 180 for each connector |
+
+`deploy.rollout_wait_s` in [limits.yaml](#limits-file) makes every shorter wait longer.
+
+### Objects in the namespace
+
+- **Foreign objects.** A deploy takes over an object only when no other release or tool owns it. Otherwise it
+  refuses and names the object. If you undo an application release with Helm by hand, use `--server-side=false`, or the
+  next deploy can stop on a conflict.
+- **A feature that you switch off** loses its objects with the next deploy. Data claims stay until you delete
+  them: OpenObserve, feedback, Open WebUI and the site evaluation.
+- **No Route reaches the agent.** Only Open WebUI has one. A deploy refuses while another Route leads to the agent,
+  Qdrant or the feedback service, and when it may not list Routes. It removes the `rag-agent` Route of old releases
+  ([steps](install_and_ops.md#442-upgrading-from-a-release-with-the-agent-route)).
+- **Metrics.** `METRICS_ENABLED=true` (default `false`) opens `GET /metrics` on the agent and creates ServiceMonitors
+  for the platform's monitoring; the agent has none while it may read z/OS, Splunk or GitLab.
+  `SERVICEMONITOR_ENABLED=false` creates none, for a site that collects in another way. A login that may not read them
+  gets a notice: somebody with that right removes a leftover one.
+- **Release name.** `QDRANT_RELEASE` also names the key Secret (`<release>-apikey`) and the Qdrant service. Do not
+  change it in a namespace that has data.
+
+### Secrets that a deploy expects
+
+You create these Secrets; `airgap.env` holds only their names. A deploy checks that each key exists and never prints it.
+
+| Setting | Keys in the Secret or ConfigMap |
+|---|---|
+| `GATEWAY_API_KEY_SECRET` | Agent: `llm-api-key`, `embed-api-key`, `rerank-api-key`. Ingest: `embed-api-key`, `context-llm-api-key`. Only the ones in use |
+| `GATEWAY_API_KEY_SECRET_KEY` | One key name for all of them instead, for a gateway with one key |
+| `PULL_SECRET` | `.dockerconfigjson`; leave it unset when the namespace may pull without one |
+| `GATEWAY_CA_CONFIGMAP` | `ca-bundle.crt`: the CA of the model gateway |
 
 <a id="agent-networkpolicy"></a>
-- Agent ingress NetworkPolicy (**default on**, a maintainer-approved
-  default change). The chart renders `NetworkPolicy/rag-agent-ingress` unless
-  `AGENT_NETWORK_POLICY=false` (strict boolean; `networkPolicy.enabled`). It
-  selects only `app: rag-agent` pods and only `Ingress` (OpenObserve, the
-  ingest Job and all egress are untouched; the OpenObserve egress-deny policy
-  is a separate object that this toggle does not disable, and Qdrant has
-  [its own policy](#qdrant-networkpolicy) under the same toggle). Rules: pods of the release
-  namespace reach 8080; no router rule exists (no Route reaches the agent);
-  with `METRICS_ENABLED=true` the monitoring namespaces
-  (`policy-group: monitoring` or namespace
-  `openshift-user-workload-monitoring`) reach 8080, whether or not the chart
-  ServiceMonitor is deployed, except while z/OS dataset reads are on
-  ([D3(c) amendment](#zos-read-deploy)); each namespace in
-  `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` (comma-separated DNS-1123 labels,
-  no spaces or repeats, empty by default, matched by
-  `kubernetes.io/metadata.name`) reaches 8080 only. Anything else, including
-  another namespace calling `rag-agent:8080` such as an out-of-namespace MCP
-  server, is denied until listed or the policy is disabled. A malformed
-  selection, or a list with the policy disabled, fails before any mutation.
-  Kubelet probes are expected to be unaffected
-  (pod readiness after the policy is site acceptance). Missing platform labels
-  show as failed scrapes while pods stay Ready;
-  `AGENT_NETWORK_POLICY=false` is the opt-out. The policy is
-  a member of the fixed ownership inventory (`check_app_ownership.py`), so the
-  next ordinary deploy adopts its own policy; disabling it makes Helm remove the
-  owned object with the release upgrade (no extra cleanup entry). Not proven by
-  this repository, and site-gated: CNI enforcement, the platform
-  label on the monitoring namespaces, denial from another namespace
-  (service and pod IP), and coexistence with site policies. NetworkPolicies
-  are additive, so a site allow-all or broad allow policy that also selects the
-  agent pods voids the restriction; a site default-deny is not satisfied by
-  this policy for OpenObserve.
+### Network policy of the agent
+
+`rag-agent-ingress` decides who may call the agent. It is on by default; `AGENT_NETWORK_POLICY=false` turns it off,
+together with the Qdrant policy, and is refused while the feedback service or z/OS reads are on.
+
+- Port 8080 is open to the pods of this namespace and to the namespaces in
+  `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` (names with commas, no blanks), for example for an MCP server elsewhere.
+- The platform's monitoring may call it too, while `METRICS_ENABLED=true` and the agent may not read z/OS, Splunk or
+  GitLab.
+- Port 8443 is open to Open WebUI only, while users bring their own model keys.
+
+The cluster's network must enforce policies, and a broader policy of the site opens what this one closes: test a call
+from another namespace. If your site denies outgoing traffic by default, allow it yourself.
 
 <a id="qdrant-networkpolicy"></a>
-- Qdrant ingress NetworkPolicy (**default on**, with the agent's:
-  `AGENT_NETWORK_POLICY`, no key of its own). The application release renders
-  `NetworkPolicy/rag-qdrant-ingress`, which selects the pods of the Qdrant release
-  `QDRANT_RELEASE` in this namespace by the vendored chart's own labels. Ingress only; Qdrant's
-  egress, DNS included, is untouched.
+### Network policy of Qdrant
 
-  | Port | Open to | Why |
-  |---|---|---|
-  | 6333 REST, 6334 gRPC | pods of this namespace labelled `app: rag-agent`, `ingest` or `generations`, and `rag-site-eval` while `SITE_EVAL_ENABLED` is on | the workloads that carry a Qdrant key |
-  | 6333 REST | the Qdrant peers | a shard transfer by snapshot downloads from the sending peer over REST; without it the transfer does not complete |
-  | 6335 peer | the Qdrant peers | consensus and shard traffic; the pinned server asks for no API key on this port |
+`rag-qdrant-ingress` follows the same switch, `AGENT_NETWORK_POLICY`.
 
-  Every other pod is refused, in this namespace too: Open WebUI, the gateways, the collector, a
-  debug pod, the bastion pod and any other namespace. Not affected: `oc port-forward` (it
-  enters the pod from its node, so the snapshot and alias recipes work as before), `oc exec` into
-  an agent pod, and the kubelet's probes.
-  - **A maintenance pod you create by hand** (snapshot administration, `verify_placement.py`)
-    needs `app: ingest` on its pod template. Without it the connection times out; Qdrant logs
-    nothing, because the packet never arrives.
-  - **Another client**, such as a platform scrape of Qdrant's `/metrics` or a tool in another
-    namespace, needs a policy of the site's own. Policies are additive, so this one opens one port
-    to one namespace and leaves the rest closed:
+| Port | Open to |
+|---|---|
+| 6333 REST, 6334 gRPC | pods of this namespace with the label `app: rag-agent`, `ingest` or `generations`, and `rag-site-eval` while `SITE_EVAL_ENABLED` is on |
+| 6333, 6335 | the other Qdrant pods, for copies between them |
 
-    ```yaml
-    apiVersion: networking.k8s.io/v1
-    kind: NetworkPolicy
-    metadata: {name: site-qdrant-client}
-    spec:
-      podSelector: {matchLabels: {app.kubernetes.io/name: qdrant}}
-      policyTypes: [Ingress]
-      ingress:
-        - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: <namespace>}}}]
-          ports: [{protocol: TCP, port: 6333}]
-    ```
-  - **Rollout.** Deploy applies the Qdrant release first and this policy with the application
-    release after it. The peers are admitted by the labels their pods already carry, so the policy
-    may arrive before, while or after they form a cluster, and it restarts no pod. Deploying the
-    previous bundle removes it, like any object that release does not render. Uninstalling the
-    application release while Qdrant keeps running removes it too and opens every port, 6335 included.
-  - **Limits.** A label is not a credential: whoever may create pods in this namespace can take one
-    of these labels, so the API keys stay the control on 6333 and 6334. On 6335 the label is the
-    only control, and the traffic stays plain text. Site-gated, as for the agent policy: enforcement by the site's CNI, and that no site
-    policy allows more. A site that turns the toggle off restricts the Qdrant ports itself.
+`oc port-forward` and `oc exec` still work. **A maintenance pod you create by hand** needs `app: ingest` on its pod
+template; without it the connection times out and Qdrant logs nothing. Another client, such as a metrics reader in
+another namespace, needs a policy of your own:
 
-- Open WebUI docs front end (ADR-0007, ADR-0008, **default on**): `OPENWEBUI_*`
-  keys, validated by `model_config.openwebui_config` before any mutation, render the
-  objects, Route checks and Pipe install described in
-  [Docs front end](#docs-front-end). Unset means on and, while a required site input is
-  missing, the deploy and the chart render refuse; `OPENWEBUI_ENABLED=false` opts out and
-  renders nothing.
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: site-qdrant-client}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: qdrant}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: <namespace>}}}]
+      ports: [{protocol: TCP, port: 6333}]
+```
 
-- Splunk team-tool gateway (ADR-0015, **default off**): `SPLUNK_GATEWAY_*`,
-  `SPLUNK_TOOL_GROUPS` and `TEAM_MODEL_EGRESS_*` keys render the gateway objects and the
-  Open WebUI registration described in [Team tools: Splunk gateway](#splunk-gateway-deploy).
-- GitLab team-tool gateway (ADR-0014, **default off**): `GITLAB_GATEWAY_*` keys, with the
-  same `TEAM_MODEL_*` keys and `GITLAB_TOOL_GROUPS`, render the gateway objects and a second Open
-  WebUI tool server described in [Team tools: GitLab gateway](#gitlab-gateway-deploy).
+A label is not a password: whoever may create pods here can take one, so the API keys stay the protection on 6333 and
+6334. Port 6335 asks for no key, and the policy is its only protection. Removing the application release while Qdrant
+runs opens all three ports.
 
 <a id="feedback-service"></a>
-- Answer-feedback service (ADR-0005, **default off**). With
-  `FEEDBACK_ENABLED=true` the application release renders `StatefulSet/rag-feedback`
-  (one replica, the agent image started as
-  `python3 -m uvicorn --factory rosetta.feedback.service:app_from_env`, one
-  worker; no Qdrant, model, gateway or OTLP settings and no ServiceAccount token),
-  the standalone claim `PersistentVolumeClaim/rag-feedback-data`
-  (`FEEDBACK_STORAGE_SIZE`, default 10Gi, RWO on `STORAGE_CLASS`, never NFS,
-  `helm.sh/resource-policy: keep`), a ClusterIP `Service/rag-feedback` (never a
-  Route: the Route exposure preflight treats it as protected whether or not the
-  feature is on) and `NetworkPolicy/rag-feedback-ingress`. The agent Deployment
-  then gains `FEEDBACK_ENABLED=true`, `FEEDBACK_URL=http://rag-feedback:8080` and
-  `FEEDBACK_API_KEY`. When off, nothing is rendered and the default render is
-  unchanged byte for byte.
-  - **Secret.** `FEEDBACK_SECRET` names an operator-created Secret with data key
-    `service-token`, the bearer token the service reads as
-    `FEEDBACK_SERVICE_TOKEN` and each agent pod as `FEEDBACK_API_KEY` (never a
-    chart value; the chart renders no Secret). `validate.sh` and `deploy.sh` check
-    that the key exists, without reading it, before any mutation. Rotation:
-    replace the Secret value, then restart the StatefulSet and the agent
-    Deployment (the bundled collector reads the new value by itself within a few minutes); a
-    mismatch shows as agent `feedback_record status=401` warnings
-    and `rag.feedback.records{outcome="failed"}`, never as an answer failure.
-  - **Network.** Policies are additive and a pod selected by none is open to the
-    namespace network, so the content store has its own policy. Data peer: pods
-    labelled `app: rag-agent` of this namespace on 8080 only (not the ingest Job,
-    debug pods or `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`). With
-    `METRICS_ENABLED=true` the monitoring namespaces (same two selectors as the
-    agent policy) may also reach 8080; `/metrics` and every data route still
-    require the bearer token, and the chart ServiceMonitor `rag-feedback`
-    (same decision as the agent's) scrapes with that token. With the bundled
-    [metrics collector](#trace-backend) on, its pod (`app: otelcol`) may reach 8080 too and
-    holds the token as a mounted file. Because the bearer
-    token would otherwise be the only control, `FEEDBACK_ENABLED=true` with
-    `AGENT_NETWORK_POLICY=false` is refused before any mutation (and by the chart
-    at render). Egress is untouched: a site that default-denies egress must allow
-    agent to `rag-feedback:8080`.
-  - **Purge.** The service purges its own retention window
-    (`FEEDBACK_RETENTION_DAYS`, default 180, 1..3650): 30 s after start, then
-    every 24 h, with `wal_truncated: false` and errors retried at 60/300/900 s
-    then hourly ([agent.md](agent.md#answer-feedback)). Outcomes are on the
-    bearer-protected `/metrics`; the [suggested alerts](observability.md#purge-alerts)
-    are platform-owned and not shipped. With the bundled OpenObserve and `METRICS_ENABLED=true`,
-    a panel of the [dashboard](observability.md#model-performance-dashboard) shows the hours since the last purge that worked.
-    <a id="feedback-notice"></a>
-  - **Users are told.** While the store is on, Open WebUI shows a notice that questions, answers and ratings are saved and
-    read by the project team, for how long, and not to paste passwords (`rosetta.conversationNotice`, one more entry of
-    `WEBUI_BANNERS`). It says whether [live and failed turns](#feedback-live-and-failed) are kept, and the
-    [earlier messages of a chat](#feedback-replay) while they are. A user can dismiss it; it returns
-    when a number of days or one of those keys changes. Switching the store off and deploying restarts Open WebUI without it; an open page
-    shows it until it is reloaded. Every record and comment is also
-    [screened for passwords](agent.md#saved-text-screening) before it is stored; there is no key for either.
-    <a id="feedback-live-and-failed"></a>
-  - **Live and failed turns (default off).** `FEEDBACK_LIVE_AND_FAILED_ENABLED=true` in `airgap.env`, a
-    [site tunable](#site-tunables) of the agent, also keeps answers that used z/OS, Splunk or GitLab, with
-    the list of reads, and questions that ended in an error
-    ([what is stored](agent.md#live-and-failed-turns)). Without `FEEDBACK_ENABLED=true` it is refused by validate, the mapper
-    and the agent's start-up (`FEEDBACK_LIVE_AND_FAILED_ENABLED=true needs FEEDBACK_ENABLED=true`).
-    - *Before turning it on:* these answers can quote live system data. Whoever may `exec` into the store's pod or read its
-      volume, snapshots and backups can read them, so check who that is
-      (`oc adm policy who-can create pods/exec -n "$NAMESPACE"`).
-    - *Users are told:* with the key on, the [notice](#feedback-notice) says that these are kept too, and for how long.
-    - *Window:* 90 days, or `FEEDBACK_RETENTION_DAYS` when that is shorter; also after the key is turned off.
-    - *Going back to a release without the key:* it opens the store and treats these records as ordinary ones, kept for the general
-      window, exported and counted. Set `FEEDBACK_RETENTION_DAYS=90` or less while on it, and give
-      nobody outside the team an export made there.
-    <a id="feedback-replay"></a>
-  - **Asking rated questions again (default off).** `FEEDBACK_REPLAY_ENABLED=true` in `airgap.env`, a
-    [site tunable](#site-tunables) of the agent, also keeps with each answer the earlier messages of its chat and which excerpts the
-    model was given ([what is stored](agent.md#replay-part)). Without `FEEDBACK_ENABLED=true` it is refused by validate, the mapper and the
-    agent's start-up (`FEEDBACK_REPLAY_ENABLED=true needs FEEDBACK_ENABLED=true`).
-    - *What it is for:* after a change, `scripts/airgap/replay_rated.sh` asks the badly rated questions again and shows
-      what differs ([runbook](install_and_ops.md#replay-rated-answers)). Answers recorded before the key was on can be asked again too, without their chat.
-    - *Space:* up to 64,000 characters of chat for each answer, usually far less. A long chat is stored again with every answer in it.
-    - *Kept only when proven harmless:* a chat whose earlier answers are all Rosetta's own and used no z/OS, Splunk or GitLab. After an answer
-      of another Open WebUI model, an edited answer, an image, an error or a summary, or once the chat is so long that its oldest messages are
-      not sent, the record says `origin_unknown` and holds no chat. So do chats that began before the key was on.
-    - *Users are told:* with the key on, the [notice](#feedback-notice) has one more sentence.
-    - *Cost:* the command uses the agent's own model key, never a user's or a department's.
-    - *Memory:* the command starts a second agent process in an agent pod while it runs. Run it at a quiet time.
-    - *Going back to a release without the key:* take the key out of `airgap.env`. That release opens the store, does not show the kept
-      chats, and removes them with their answers. Its exports do not hold them and do not say so.
-  - **Lifecycle.** The pod runs the same image as the agent, so every release
-    restarts it; records sent meanwhile are dropped and counted and ratings
-    return `feedback_unavailable` (ADR-0005). The deploy waits for
-    `statefulset/rag-feedback` and, on the release path, binds that StatefulSet
-    to the verified agent digest after rollout. All five objects
-    (`StatefulSet`, `Service`, `PersistentVolumeClaim`, `NetworkPolicy`,
-    `ServiceMonitor`) are in `check_app_ownership.ALLOWED`, so the next ordinary
-    deploy adopts its own objects. **Disabling** removes the workload, Service,
-    policy and monitor with the release upgrade (no cleanup entry) but keeps the
-    claim: **nothing purges while the service is off, so question and answer
-    text stays on the volume past the retention window until the operator
-    deletes the claim** (`oc delete pvc rag-feedback-data`, an explicit action;
-    no deploy path ever deletes it, and retiring the feature for good means
-    deleting it). **Re-enabling** adopts the retained claim and the first
-    scheduled purge, 30 s after start, removes whatever aged out meanwhile.
-  - **Backups.** A CSI snapshot of the claim, or SQLite's online backup API run
-    inside the pod and copied out, contains question and answer text: store it
-    with the claim's protection and expire it no later than the retention
-    window, otherwise purged text survives in the backup. A restore can bring
-    back records and ratings made after the backup; the startup purge re-expires
-    anything past the window. Portable export/import:
-    [install and operations](install_and_ops.md#exporting-and-importing-feedback-records-adr-0005).
-  - Sizing is unmeasured: 10Gi, 50m/64Mi requests and 250m/256Mi limits are the
-    maintainer's accepted starting defaults; measure real bytes per
-    record before relying on them. Not proven by this repository, and site-gated:
-    CNI enforcement of the feedback policy and denial from another
-    pod, RWO claim binding and restricted-v2 group write on the site storage
-    class, expansion and reclaim policy, snapshots, the bearer-authenticated
-    scrape and monitoring-namespace labels, and the site egress policy.
-  - Rater attribution is deferred (D5): ratings are stored anonymously.
+### Feedback service
 
-- `check_app_ownership.py` accepts only the fixed first-party resource inventory
-  in the selected namespace. Existing unmanaged Kustomize resources can be
-  adopted with Helm's `--take-ownership`; another release, namespace, deployment
-  manager or controller owner fails preflight. The refusal names the object it
-  judged (apiVersion, kind, name; never values), for example
-  `refused (application resource belongs to another Helm release: v1 ConfigMap/rag-openwebui-proxy)`.
-  Every object the chart renders must be in that inventory, or the deploy after
-  the one that created it is refused; a test feeds the full render back as the
-  live inventory. This read-before-write check is not a lock: [one change at a
-  time](#change-lock) is what keeps two deployments apart. Adoption changes management metadata, not authorization.
-  Application installs/upgrades explicitly use `--server-side=false` to preserve
-  client-side apply during migration. Helm 4's default server-side apply can
-  adopt unchanged legacy objects but then conflict with `kubectl-client-side-apply`
-  on the next image update. Use the same flag for application rollbacks; do not
-  force conflicts or replace resources to bypass ownership checks.
-- The first adoption also inventories disabled legacy optional objects using
-  cluster API discovery. Discovery/read/ownership failures stop before either
-  release changes. Once selected workloads are ready, deployment deletes only
-  the checked legacy Jaeger leftovers (Jaeger is retired), the retired console Route/ServiceAccount
-  (always inventoried, ADR-0018) and ServiceMonitor. This covers objects absent from the first Helm release's
-  history. The cleanup inventory never permits a PVC.
-- The one exception is a disabled ServiceMonitor read that returns
-  `Forbidden`. OpenShift's namespace admin role has no `monitoring.coreos.com`
-  rights, so this read is a notice: a leftover ServiceMonitor is not checked or
-  removed, and deploy continues. A ServiceMonitor is metrics-only and never an
-  exposure path, and that identity could not remove one anyway. Any other read
-  failure, and every Route, Jaeger and ServiceAccount read failure, still stops
-  before mutation.
-- Disabled optional workloads, Routes and monitors are removed on upgrades of
-  the Helm release. The OpenObserve PVC has `helm.sh/resource-policy: keep`: disabling
-  tracing or removing the app release retains its data. Re-enabling tracing
-  reuses that claim; moving to an external collector sets the destination in
-  the same release that removes the backend, and the backend objects are
-  deleted only after the rollout; neither application rollback nor uninstall rolls back data.
-- `PULL_SECRET` and `GATEWAY_API_KEY_SECRET` remain DNS-subdomain names and
-  Secret references. An absent pull Secret renders `imagePullSecrets: []` for
-  first-party pods and `imagePullSecrets=null` for Qdrant. An absent gateway
-  Secret omits key env entries. Selected refs require nonempty keys before
-  mutation: by default agent `llm/embed/rerank-api-key`, ingest
-  `embed/context-llm-api-key`, pull `.dockerconfigjson`.
-  With `GATEWAY_API_KEY_SECRET_KEY` set, every model leg references that one
-  data-key name instead, and deploy/ingest check that selected key. It requires
-  `GATEWAY_API_KEY_SECRET`; neither setting contains credential material.
-  No key values enter generated files or logs. Plaintext gateway key settings
-  remain rejected by `enforce_product_rules`.
-- `GATEWAY_CA_CONFIGMAP` remains a reference to `ca-bundle.crt`, mounted only
-  in application containers. With Open WebUI on, deploy reads the public namespace
-  Service CA into generated values and Helm reconciles the `rag-openwebui`
-  reencrypt Route, including an existing Route's CA/timeout
-  (`route.destinationCA`, `route.timeoutSeconds`); its namespace and
-  operator Secrets must exist first. Dry-run uses an explicit `ROUTE_DESTINATION_CA_FILE`.
-- Qdrant's tag is always derived from `QDRANT_IMAGE` and still strips `-unprivileged`
-  before the upstream chart appends it.
-  Snapshot class falls back to `STORAGE_CLASS`. Rehearsal-only sizing inputs
-  (`QDRANT_EXTRA_VALUES`, `INGEST_WORK_SIZE`,
-  `INGEST_EXTRA_PATCH`) retain their existing precedence and never change the
-  production defaults. The last remains a client-side CI-only Job patch.
-  `QDRANT_EXTRA_VALUES` and `INGEST_EXTRA_PATCH` are CI-rehearsal overrides:
-  the scripts refuse them unless `CI_REHEARSAL=1` is in the caller's process
-  environment (an `airgap.env` assignment never counts; never set it in the
-  air gap). Even then the patched ingest Job may differ from the render only in
-  container `resources` (no image, env/hash mode, security context, volume,
-  sidecar or identity change), and the Qdrant release is rendered with
-  `helm template` and refused unless it is private and hardened (no
-  Ingress/Route, ClusterIP Services only, API-key Secret present, no host
-  namespaces or hostPath, non-privileged read-only-root containers, the verified
-  registry image) before any `helm upgrade`. The container check is an
-  allowlist: no added capabilities and `drop: [ALL]`, `runAsNonRoot` with no UID 0,
-  no `hostPort`, host namespaces or RBAC objects, and only the chart's own
-  ServiceAccount. `CI_REHEARSAL` is captured read-only before the operator file
-  is read, so the file cannot forge it.
-- **Site sizing keys.** A quota-bound site fits the release with these
-  `airgap.env` keys, not with the CI-only overlays. Unset keeps the shipped
-  default, so the default render is unchanged. Qdrant:
-  `QDRANT_DATA_SIZE` (`persistence.size`), `QDRANT_SNAPSHOT_SIZE`
-  (`snapshotPersistence.size`), `QDRANT_CPU_REQUEST`, `QDRANT_MEMORY_REQUEST`,
-  `QDRANT_CPU_LIMIT`, `QDRANT_MEMORY_LIMIT` (`resources.{requests,limits}`).
-  Ingest Job (`ingest.resources`): `INGEST_CPU_REQUEST`, `INGEST_MEMORY_REQUEST`,
-  `INGEST_CPU_LIMIT`, `INGEST_MEMORY_LIMIT`. Agent container
-  (`resources.agent`):
-  `AGENT_CPU_REQUEST`, `AGENT_MEMORY_REQUEST`, `AGENT_CPU_LIMIT`,
-  `AGENT_MEMORY_LIMIT`. The agent defaults (requests 250m/512Mi, limits
-  2 CPU/2Gi) come from a load measurement: concurrent image chats
-  hold about 45 MiB each, and 512Mi was OOM-killed at 16 of them. A site
-  whose quota cannot take the larger limits sets these keys. Agent memory is
-  sized per replica (one pod: 512Mi request, 2Gi limit). The namespace needs
-  `replicaCount` x that, plus one surge pod during a rolling update: the agent
-  Deployment sets no `strategy`, so the Kubernetes default applies
-  (RollingUpdate, 25% max surge rounded up, 25% max unavailable rounded down),
-  which at 3 replicas adds one pod and removes none. At the defaults that is
-  3 x 2Gi = 6Gi of memory limits (8Gi during a rollout) and 3 x 512Mi = 1.5Gi
-  of requests (2Gi during a rollout). Splunk gateway
-  (`teamTools.splunk.resources`, [Splunk gateway](#splunk-gateway-deploy)):
-  `SPLUNK_GATEWAY_CPU_REQUEST`, `SPLUNK_GATEWAY_MEMORY_REQUEST`,
-  `SPLUNK_GATEWAY_CPU_LIMIT`, `SPLUNK_GATEWAY_MEMORY_LIMIT`, validated like the
-  agent keys. The defaults (requests 50m/128Mi, limits 500m/512Mi) are not
-  measured yet. Enabling the gateway adds one such pod to the namespace quota,
-  with no surge pod: its Deployment uses `Recreate`. GitLab gateway
-  (`teamTools.gitlab.resources`, [GitLab gateway](#gitlab-gateway-deploy)):
-  `GITLAB_GATEWAY_CPU_REQUEST` (default 50m), `GITLAB_GATEWAY_MEMORY_REQUEST` (128Mi),
-  `GITLAB_GATEWAY_CPU_LIMIT` (500m) and `GITLAB_GATEWAY_MEMORY_LIMIT` (512Mi), each limit at
-  least its request, validated like the agent keys, with the same unmeasured defaults and the
-  same one pod without a surge. z/OS FTP bridge
-  (`zosRead.resources`, [z/OS reads](#zos-read-deploy)): `ZOS_BRIDGE_CPU_REQUEST`,
-  `ZOS_BRIDGE_MEMORY_REQUEST`, `ZOS_BRIDGE_CPU_LIMIT`,
-  `ZOS_BRIDGE_MEMORY_LIMIT`, validated like the agent keys; the defaults
-  (requests 50m/128Mi, limits 500m/512Mi) are not measured yet.
-  `ZOS_READ_ENABLED=true` adds one such pod (`rag-mcp-ftp`, 1 replica) to
-  the namespace quota, with no surge pod: its Deployment uses `Recreate`.
-  The bundled OpenObserve is one pod (requests 100m/256Mi, limits 1 CPU/2Gi; only the memory limit can be
-  set, as `openobserve.memory_limit` in [limits.yaml](#limits-file); [ADR-0006](adr/0006-openobserve-traces-metrics-backend.md), G6), also with no surge pod (`Recreate`).
-  The ingest Job adds one pod (`INGEST_*` keys above; defaults requests
-  4 CPU/8Gi, limits 16 CPU/32Gi) while `airgap:ingest` runs: corpus
-  additions and maintenance runs (re-ingest, retirement), never during the
-  upgrade's rollout: `airgap:deploy` renders the release without the Job,
-  and the pipeline's optional ingest stage (`CORPUS_PVC` set) starts only
-  after `airgap:deploy` has waited for the rollout. A quota fit
-  sized only for the release and its rollout surge therefore refuses the
-  Job: the quota must also take the running release plus the ingest pod
-  (run an ingest outside a rollout, or size the quota for both). Where the
-  quota cannot take the defaults, lower the four resource keys; a lower CPU
-  limit slows the ingest, and `INGEST_WORKERS` is used as given. A refused
-  Job stops `airgap:ingest` early with a fixed message
-  (see [ingest wait](#ingest-quota-refusal)).
-  Worker count and scratch size are
-  `INGEST_WORKERS` and `INGEST_WORK_SIZE`. `EMBED_REQUEST_MAX_CHARS` (48000)
-  and `EMBED_REQUEST_MAX_INPUTS` (16) bound each dense embed request the Job
-  sends: lower them when the gateway's backend timeout cuts embed
-  requests (a 504), since more workers share the same embedder.
-  `EMBED_REQUEST_STREAMS` (1, 1..16, a [site tunable](#site-tunables) of the
-  Job) is how many dense embed requests each worker keeps in flight; the
-  endpoint then sees up to `INGEST_WORKERS` times that many. At 1 (the
-  default, and unset) each worker sends one at a time, as before. It changes
-  no vector, chunk identity or rules version, so it needs no re-embed; raise
-  it only as far as the embedding endpoint and the gateway take the load. When the
-  endpoint answers 429 the Job waits and asks again
-  ([busy endpoint](ingest.md#embedding-endpoint-busy)); if its log shows many
-  `embed_wait` lines, lower `EMBED_REQUEST_STREAMS` or `INGEST_WORKERS`.
-  `EMBED_TIMEOUT_S` (60, 10..600 s, up to three decimals) and
-  `QDRANT_INGEST_TIMEOUT_S` (120, 30..600 s) set the Job's embed read timeout
-  and Qdrant client timeout; the agent's embed timeout is not keyed.
-  The generations Job also takes
-  `QDRANT_INGEST_TIMEOUT_S`. It never embeds, so the `EMBED_*` ingest keys
-  do not render there.
-  These are operator bounds inside the unbounded Settings fields, enforced by
-  preflight, the mapper and the chart schema; unset renders nothing. CPU is whole/decimal cores or
-  millicores (`500m`); memory and sizes need a Ki/Mi/Gi/Ti unit. Each value is
-  validated before any change; a limit below its request (or below the default
-  request when only the limit is set) is refused, and diagnostics never echo the
-  value. A StatefulSet's
-  volume claim templates are immutable: before any change `deploy.sh` reads the
-  existing Qdrant StatefulSet (read-only) and refuses when the rendered
-  data/snapshot sizes differ from it (the check renders the release's own chart overrides,
-  less the image, storage classes and pull secret: `with_qdrant_overrides` in
-  `preflight.sh` lists each override once), so keep the creation-time sizes in the
-  file and grow a volume with `oc patch pvc` (`check_qdrant_volumes.py`).
-  `QDRANT_EXTRA_VALUES` and `INGEST_EXTRA_PATCH` set outside `CI_REHEARSAL=1`
-  refuse with a message naming these keys. These keys follow the
-  [precedence rule](#2-environment-precedence) and the Task bridge like every operator key.
-- **Agent runtime defaults.** The
-  chart runs 3 agent replicas (`replicaCount`; no operator key) and sets
-  three glibc allocator variables on the agent container (measured: peaks
-  about 25% lower, idle memory back near startup after bursts):
-  - `MALLOC_ARENA_MAX=2` caps the per-thread malloc arenas at two, so idle
-    arenas do not each hold freed memory.
-  - `MALLOC_TRIM_THRESHOLD_=131072` returns free heap top memory to the OS
-    once more than 128 KiB is free, instead of keeping it.
-  - `MALLOC_MMAP_THRESHOLD_=131072` serves allocations of 128 KiB and more
-    (base64 image payloads) with `mmap`, released to the OS on free.
+It stores questions, answers and ratings so that the team can improve the answers. It is off by default. Set
+`FEEDBACK_ENABLED=true` and `FEEDBACK_SECRET` as section 4.4.3 of [install and operations](install_and_ops.md) shows.
 
-  The agent livenessProbe (`/livez`, period 20 s, 3 failures) has a 3 s
-  timeout: a CPU-throttled agent answered in up to about 1 s, the Kubernetes
-  1 s default.
-- `deploy.sh` validates every operator string that becomes a Helm value before
-  rendering (`STORAGE_CLASS`/`SNAPSHOT_STORAGE_CLASS`: DNS-1123 name,
-  `QDRANT_RELEASE`: DNS-1123 label, the tag of `QDRANT_IMAGE`: image tag (refused as
-  `QDRANT_IMAGE must be an image whose tag is ...`), `INTERNAL_REGISTRY`:
-  `host[:port][/path]`) and passes them with `--set-string`, so a comma or `=`
-  can never become a second chart value.
-- Rollout waits remain Qdrant 600s, agent 300s and, with the bundled backend, OpenObserve and otelcol 120s each, Open WebUI (default on) 660s, the feedback StatefulSet 120s, the z/OS bridge 180s and the GitLab gateway 330s
-  (the Splunk gateway, when enabled, 330s: its startup probe allows 300s for the start-up backend check), with bounded
-  diagnostics on failure. Explicit ingest keeps its existing wait/diagnostics.
+- **Token.** The Secret's key `service-token` is shared with the agent. After you replace it, restart both. Until
+  then `feedback_record status=401` stands in the agent's log and records are lost; answers are not affected.
+- **Network.** Only the agent may call it, and with `METRICS_ENABLED=true` also the monitoring and the collector; so it
+  needs `AGENT_NETWORK_POLICY=true`. Every call needs the token.
+- **Retention.** Records are deleted after `FEEDBACK_RETENTION_DAYS` (180, 1 to 3650), half a minute after each start
+  and then once a day. The dashboard shows the hours since the last good run; [alerts](observability.md#purge-alerts)
+  are yours to set up.
+- **Restarts.** Every deploy of a new release restarts it. Records sent meanwhile are lost, and ratings answer
+  `feedback_unavailable`.
+- **Switching it off keeps the claim, and nothing deletes old text while it is off.** To end it for good:
+  `oc delete pvc rag-feedback-data`. Switched on again, it deletes what is too old at once.
+- **Backups** hold questions and answers, but no user names with the ratings. Protect them like the claim and delete
+  them within the retention time. [Export and
+  import](install_and_ops.md#exporting-and-importing-feedback-records-adr-0005).
 
-- The Qdrant service URL is derived as plaintext
-  `http://<QDRANT_RELEASE>:6333` (in-cluster DNS). The `<release>-apikey`
-  secret name follows `QDRANT_RELEASE` — renaming the release without a
-  reinstall orphans the agent/ingest key references (and reinstalls
-  rotate the key: roll the agent afterward).
-- Qdrant credential separation: the chart stores two keys in
-  `<release>-apikey` — full-access `api-key` and read-only
-  `read-only-api-key`. The serving agent wires `QDRANT_API_KEY` to the
-  read-only data key; ingest keeps the full-access one. Serving reads
-  (query/search, collection info/exists, snapshot listing, `/readyz`)
-  all succeed under the read-only key; mutations 403 and unknown keys
-  401 (pinned by `tests/test_qdrant_auth.py` against the vendored image).
-  Deploy and ingest preflight fail closed when the rendered manifests
-  reference the wrong key (`check_agent_qdrant_key` /
-  `check_ingest_qdrant_key` in `common.sh`); `sh scripts/tools/run-task.sh airgap:validate`
-  pins the same contract on the chart template sources. Key values never appear
-  in manifests, logs, or test output — only Secret names and data keys.
-- Qdrant key rotation (chart-native): the chart generates both keys with
-  `randAlphaNum 32` and reuses the existing Secret across `helm upgrade`
-  while it exists. To rotate: `kubectl -n $NAMESPACE delete secret
-  <release>-apikey`, re-run the Helm release step (`sh scripts/tools/run-task.sh airgap:deploy`
-  regenerates both keys on upgrade), then `rollout restart` the agent
-  Deployment and re-run ingest consumers so every pod picks up the new
-  Secret revision. Verify with a real search (smoke) plus a revoked-key
-  probe: the old key must 401 while the corpus (PVC-backed points) is
-  untouched. Do not render with `helm template --dry-run` and apply the
-  result: without cluster access the chart's Secret lookup misses and
-  every render mints fresh random keys. With
-  [the operator's own key Secret](#qdrant-operator-secret) none of this
-  paragraph applies. Never put a `<release>-apikey` in place by hand
-  without its third data key, `local.yaml`: a pod in the chart's form reads
-  only that one, and starts without authentication when it is missing.
+<a id="feedback-notice"></a>
+**Users are told.** While the service is on, Open WebUI shows a notice: text is saved and read by the project team,
+for how long, and that passwords must not be pasted. It comes back for everybody when one of these settings changes.
+Text is also [checked for passwords](agent.md#saved-text-screening) before it is stored.
+
+<a id="feedback-live-and-failed"></a>
+**`FEEDBACK_LIVE_AND_FAILED_ENABLED=true`** (off by default) also keeps answers that used z/OS, Splunk or GitLab, and
+questions that ended in an error ([what is stored](agent.md#live-and-failed-turns)), for at most 90 days. These
+answers can quote live system data. Check first who can read the store:
+`oc adm policy who-can create pods/exec -n "$NAMESPACE"`. An older release treats these records as ordinary ones;
+before you go back to one, set `FEEDBACK_RETENTION_DAYS` to 90 or less.
+
+<a id="feedback-replay"></a>
+**`FEEDBACK_REPLAY_ENABLED=true`** (off by default) also keeps the earlier messages of the chat and which excerpts the
+model was given, so that `replay_rated.sh` can [ask badly rated questions
+again](install_and_ops.md#replay-rated-answers) after a change. It costs up to 64,000 characters for each answer. A
+chat is kept only when all its earlier answers are Rosetta's own and used no z/OS, Splunk or GitLab, and when it began
+after the key was set. Run the command at a quiet time: it starts a second agent process and uses the agent's model
+key.
+
+To go back, remove the key. Chats already kept are deleted together with their answers.
+
+### Qdrant keys
+
+Qdrant has two keys in the Secret `<release>-apikey`: `api-key` may change data and is used by the ingest only;
+`read-only-api-key` is what the agent uses. By default the chart makes both and keeps them.
+
+To replace them in that form, in a maintenance window: `oc -n "$NAMESPACE" delete secret <release>-apikey`, run
+`airgap:deploy`, then `oc -n "$NAMESPACE" rollout restart deploy/rag-agent`. Check with `airgap:smoke`, and that the
+old key gets HTTP 401. The data stays. Never apply the output of `helm template`: without the cluster it makes new
+keys each time. Never create this Secret by hand without its third key, `local.yaml`: Qdrant then starts without any
+password.
 
 <a id="qdrant-operator-secret"></a>
-**Qdrant keys the operator owns (`QDRANT_OPERATOR_SECRET_ENABLED`, default false).**
-With `true` the Qdrant chart renders no Secret and generates no key: every render of one release and
-configuration is the same bytes, which a deploy tool that only renders the chart needs
-([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) D4). Qdrant reads both keys from the same Secret and
-data keys as before (`charts/qdrant-operator-secret.values.yaml`), so the agent, ingest and the operator scripts
-do not change. Set it in `airgap.env` and leave it there: it is a fact of the namespace, and the task command
-line refuses it. `scripts/airgap/qdrant_keys.sh` owns the Secret; it shows no key, and runs only from a verified
-release like `airgap:deploy`.
+**Your own keys (`QDRANT_OPERATOR_SECRET_ENABLED`, default `false`).** With `true` you own the Secret and the chart
+makes no key; Argo CD needs that. Once set, leave it set: it belongs to the namespace. The Secret always holds `api-key`,
+`read-only-api-key` and `local.yaml`, so a pod of either form asks for a key.
 
-The Secret always holds three data keys: `api-key`, `read-only-api-key` and `local.yaml`, the chart's own copy of
-both. A Qdrant pod in the operator's form reads the first two; a pod in the chart's form reads only `local.yaml`, and
-runs without authentication when that is missing. So the same Secret serves both forms, and a pod that restarts at any
-moment, also in a switch that stalled half way, asks for a key.
+| You want | Do this |
+|---|---|
+| A new namespace, or a lost Secret | `sh scripts/airgap/qdrant_keys.sh create`, set the key, deploy. Where Qdrant runs already, follow the restart order it prints |
+| To keep the keys of a running namespace | `sh scripts/airgap/qdrant_keys.sh adopt`, set the key, `airgap:validate`, `airgap:deploy`. Qdrant restarts once |
+| New keys | In a maintenance window `sh scripts/airgap/qdrant_keys.sh rotate --confirm <release>-apikey`, then the steps it prints. Searches fail between the two restarts. An old key must then get HTTP 401 |
+| Another tool to write the Secret | It must keep the name, the three keys and the annotation `helm.sh/resource-policy: keep` |
 
-- **New namespace, or a Secret that was lost:** `sh scripts/airgap/qdrant_keys.sh create`, set the key, deploy.
-  `create` never overwrites a Secret. Where Qdrant already runs, follow the restart order it prints.
-- **Namespace that already runs, same keys:** `sh scripts/airgap/qdrant_keys.sh adopt`, set the key,
-  `airgap:validate`, `airgap:deploy`. Helm deletes an object that leaves its release unless the live object says
-  `helm.sh/resource-policy: keep`; `adopt` writes that and nothing else. `airgap:validate` and `airgap:deploy`
-  refuse, before any change, a Secret that is absent, lacks one of the three data keys or does not say keep.
-  Qdrant restarts once, pod by pod.
-- **Rotation:** in a maintenance window, `sh scripts/airgap/qdrant_keys.sh rotate --confirm <release>-apikey`, then
-  the order it prints: no ingest or evaluation Job runs; restart Qdrant and wait; restart the agent and wait; smoke.
-  Nothing restarts by itself, and searches can fail between the two restarts. Then probe an old key: it must 401.
-  It works in either form, and also repairs a Secret that lacks a data key.
-- **The proof:** `airgap:smoke` asks every Qdrant pod for its collections without a key, and fails with
-  `E_QDRANT_OPEN` when one answers anything but 401, or none answers. It does so with the key set or not.
-- **Another writer of the Secret** (a vault, for example) keeps the name, all three data keys and the annotation.
-- **Going back,** also to a release that does not know the key: remove the key and deploy. The keys stay. A Secret
-  that `create` made is not Helm's, and Helm refuses it before it changes anything; hand it over first:
-  `oc -n $NAMESPACE label secret <release>-apikey app.kubernetes.io/managed-by=Helm` and
-  `oc -n $NAMESPACE annotate secret <release>-apikey meta.helm.sh/release-name=<release> meta.helm.sh/release-namespace=$NAMESPACE`.
-  Do not use `helm rollback` after a rotation: a revision in the chart's form stores the keys of its time.
-  `helm uninstall` in the chart's form deletes the Secret, also after `adopt`.
+`airgap:smoke` asks every Qdrant pod without a key and fails with `E_QDRANT_OPEN` when one answers anything but 401.
+That pod may be open to everybody who reaches it: check the Secret for `local.yaml`, or run `rotate`, which writes all
+three keys.
+
+**Going back:** remove the key and deploy; the keys stay. A Secret that `create` made must first be handed to Helm:
+
+```sh
+oc -n $NAMESPACE label secret <release>-apikey app.kubernetes.io/managed-by=Helm
+oc -n $NAMESPACE annotate secret <release>-apikey meta.helm.sh/release-name=<release> meta.helm.sh/release-namespace=$NAMESPACE
+```
+
+Do not use `helm rollback` after new keys: it brings the old ones back. `helm uninstall` in the chart's form deletes the
+Secret.
 
 <a id="argo-cd"></a>
-**Before you set `ARGOCD_PROJECT`,** have the platform team confirm that its Argo CD tracks objects by label
-(`resourceTrackingMethod: label`; OpenShift GitOps 1.19 uses `annotation` unless they changed it). With `annotation`
-the deploy works, but `prove.sh` fails, and the way back below deletes Qdrant's StatefulSet without giving the
-objects back to Helm.
+### Deploy through Argo CD
 
-**Apply through the platform's Argo CD (`ARGOCD_PROJECT`, unset by default).** A first version, for a new development
-namespace only ([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md), amendment of 2026-12-22). With the
-project's name set, `airgap:deploy` stays the one command. It makes every check and both renders as before; in
-place of the two `helm upgrade` commands it applies the Application `rosetta` in `NAMESPACE`, asks Argo CD for
-one sync with prune, and waits at most 600 s for the answer. Rollout waits, image checks, provisioning and smoke
-follow unchanged. You get one view of every deployed object and of any difference from the release; no step of
-the deploy goes away. Unset, nothing differs: the same Helm commands and no new registry repository.
+With `ARGOCD_PROJECT` set to the platform's project name, `airgap:deploy` stays the one command, but Argo CD applies
+the objects instead of Helm and shows them, with every difference, in its own view. It is a first version for a new
+development namespace only ([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md)).
 
-- **What is applied.** Both charts come from `<INTERNAL_REGISTRY>/rosetta-charts` at the digest the signed MANIFEST
-  records. The artifact (`charts-image.tar`, about 0.5 MB) is built from the committed charts when a release is
-  packed, and `airgap:load` pushes it only while the key is set. The values file goes into the Application as text
-  and each Helm flag as the field of the same meaning.
-- **Way in, a new namespace:** `sh scripts/airgap/qdrant_keys.sh create`; set `QDRANT_OPERATOR_SECRET_ENABLED=true` and
-  `ARGOCD_PROJECT` in `airgap.env` and leave them there; then `airgap:load`, `airgap:validate`, `airgap:deploy`.
-- **It refuses,** before any change: a render in which the chart makes the Qdrant keys (`E_ARGOCD_KEYS`), a namespace
-  name over 55 characters (`E_ARGOCD_NAMESPACE`), Applications it cannot read (`E_ARGOCD_UNREADABLE`), a checkout
-  that is no packed release (`E_ARGOCD_RELEASE`), an Application `rosetta` that deploys something else, and one whose
-  sync still runs. A deploy without the key refuses a namespace whose objects Argo CD deploys.
-- **When the sync fails** (`E_ARGOCD_SYNC`) or does not end (`E_ARGOCD_TIMEOUT`), the message names the failing objects
-  in Argo CD's words. "Argo CD has not started this sync" means that it does not watch the namespace, or that the
-  project does not allow it.
-- **Between deploys** nothing syncs by itself. Argo CD shows a changed or deleted object as out of sync; the next
-  deploy repairs it. It does not show an environment variable that was only added: `prove.sh` finds that, on every
-  workload. Whoever may edit Applications in the namespace can point this one at other charts until the next
-  deploy; Argo CD checks no signature here. Limit that right to the operators.
-- **Switching a feature off** removes its objects; a kept data claim stays.
-- **Rollback:** the previous release's own `airgap:deploy`, with the same two keys. A release that does not know
-  `ARGOCD_PROJECT` needs the way back first.
-- **Way back to Helm**, from the workspace. The pods keep running, and volumes and keys stay. If the first command
-  prints a finalizer, stop: with one, a deletion can take the objects with it. The block may be run again.
-  Leave `,servicemonitor` out of `kinds` only if no deploy of this namespace ever had `METRICS_ENABLED=true`.
+**Ask the platform team first.** Does Argo CD watch this namespace, and under which project? May the project use
+`oci://` from your registry, and with which login and CA? Does it track objects by label
+(`resourceTrackingMethod: label`)? With `annotation`, the usual value of OpenShift GitOps, `prove.sh` fails and the
+way back deletes Qdrant's StatefulSet. Do they add automatic sync, self-heal or a finalizer? May it change and delete
+every kind of object in the charts? Who else may edit Applications here?
 
-  ```sh
-  : "${NAMESPACE:?set it as in airgap.env}" "${QDRANT_RELEASE:?set it as in airgap.env}"
-  K="oc -n $NAMESPACE"; mine="app.kubernetes.io/instance=${NAMESPACE}_rosetta"
-  kinds=networkpolicy,service,configmap,serviceaccount,persistentvolumeclaim,deployment,statefulset,cronjob,poddisruptionbudget,route,servicemonitor
-  $K get applications.argoproj.io/rosetta -o 'jsonpath={.metadata.finalizers}'
-  $K delete applications.argoproj.io/rosetta --cascade=orphan
-  $K annotate $kinds -l "$mine,helm.sh/chart" --overwrite \
-    "meta.helm.sh/release-name=$QDRANT_RELEASE" "meta.helm.sh/release-namespace=$NAMESPACE"
-  $K label $kinds -l "$mine" app.kubernetes.io/instance-
-  # Makes Helm the owner of the fields Argo CD wrote; without it a later deploy that changes one stops on a conflict:
-  $K get $kinds -o json --show-managed-fields | python3 -I scripts/airgap/argocd_application.py handover |
-    while read -r object patch; do $K patch "$object" --type=merge -p "$patch"; done
-  # Only when `helm -n $NAMESPACE list` does not show the Qdrant release (Helm never installed it here):
-  $K delete "statefulset/$QDRANT_RELEASE" --cascade=orphan
-  ```
+**To try it:** `sh scripts/airgap/qdrant_keys.sh create`; set `QDRANT_OPERATOR_SECRET_ENABLED=true` and
+`ARGOCD_PROJECT` and leave them set; then `airgap:load`, `airgap:validate`, `airgap:deploy`. The charts come from
+`<INTERNAL_REGISTRY>/rosetta-charts` at the digest in the signed MANIFEST.
 
-  Then remove `ARGOCD_PROJECT`, keep `QDRANT_OPERATOR_SECRET_ENABLED=true`, and run `airgap:deploy`. The last command
-  deletes only the StatefulSet object: Helm cannot take it over from Argo CD, creates it again, and it adopts the
-  running pods. If that deploy refuses with "deployed by Argo CD", it changed nothing: the message names an object whose
-  kind was left out. Run the block again with that kind ("not found" for the Application and the StatefulSet is
-  expected), then `airgap:deploy`. If the last command ran, nothing recreates a deleted Qdrant pod until that deploy succeeds.
+- `E_ARGOCD_SYNC` and `E_ARGOCD_TIMEOUT` (after 600 s) name the failing objects in Argo CD's words. "Argo CD has not
+  started this sync" means that it does not watch the namespace or that the project forbids it.
+- Nothing syncs between deploys. Argo CD shows a changed object, and the next deploy repairs it. It does not show an
+  environment variable that somebody added; `prove.sh` does.
+- Whoever may edit Applications here can point this one to other charts until the next deploy: limit that right to the
+  operators.
+- To go back to an earlier release that knows `ARGOCD_PROJECT`, run that release's `airgap:deploy`. For an older one
+  take the way back to Helm first.
 
-Questions for the platform team before the first use: does the instance watch Applications in this namespace,
-and under which project; does the project allow `oci://` sources from the site registry, and with which credential
-and CA; does it add automated sync, self-heal or a finalizer; may its ServiceAccount in the namespace update and
-delete every kind the charts render; who else may edit Applications there; does it track objects by label.
+**Way back to Helm,** from the workspace. Pods keep running, volumes and keys stay. If the first command prints a
+finalizer, stop: the deletion could take the objects with it. You may run the block again. Leave `,servicemonitor` out
+of `kinds` only if no deploy here ever had `METRICS_ENABLED=true`.
 
-The published-bundle Kind lifecycle lane uses the same chart and values
-mapper for A/A/B/failed rollout/recovery A/B/redeploy A. It checks admitted
-fault injection, serving smoke and PVC identities. Independent rendered behavior
-is checked by `tests/test_helm_chart_contracts.py`; producer round trips and
-preflight/lifecycle behavior remain in the mapper and air-gap suites. The
-retired parity oracle's coverage mapping is in [testing](testing.md#helm-coverage).
-Helm rendering and Kind do not prove OpenShift or actual internal-site
-qualification. Record unexecuted checks as not run in the candidate review;
-they do not authorize production promotion.
+```sh
+: "${NAMESPACE:?set it as in airgap.env}" "${QDRANT_RELEASE:?set it as in airgap.env}"
+K="oc -n $NAMESPACE"; mine="app.kubernetes.io/instance=${NAMESPACE}_rosetta"
+kinds=networkpolicy,service,configmap,serviceaccount,persistentvolumeclaim,deployment,statefulset,cronjob,poddisruptionbudget,route,servicemonitor
+$K get applications.argoproj.io/rosetta -o 'jsonpath={.metadata.finalizers}'
+$K delete applications.argoproj.io/rosetta --cascade=orphan
+$K annotate $kinds -l "$mine,helm.sh/chart" --overwrite \
+  "meta.helm.sh/release-name=$QDRANT_RELEASE" "meta.helm.sh/release-namespace=$NAMESPACE"
+$K label $kinds -l "$mine" app.kubernetes.io/instance-
+# Makes Helm the owner of the fields Argo CD wrote; without it a later deploy that changes one stops on a conflict:
+$K get $kinds -o json --show-managed-fields | python3 -I scripts/airgap/argocd_application.py handover |
+  while read -r object patch; do $K patch "$object" --type=merge -p "$patch"; done
+# Only when `helm -n $NAMESPACE list` does not show the Qdrant release (Helm never installed it here):
+$K delete "statefulset/$QDRANT_RELEASE" --cascade=orphan
+```
+
+Then remove `ARGOCD_PROJECT`, keep `QDRANT_OPERATOR_SECRET_ENABLED=true` and run `airgap:deploy`. If the last command
+of the block ran, a deleted Qdrant pod does not come back until that deploy succeeds. If the deploy refuses with
+"deployed by Argo CD", nothing was changed: add the kind of the named object to `kinds`, run the block again ("not
+found" for the Application and the StatefulSet is expected) and deploy.
 
 ## 4. Signing and provenance
 
