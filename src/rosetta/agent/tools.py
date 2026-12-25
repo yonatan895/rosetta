@@ -1,7 +1,6 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """The tools of tool research, one record for each (ADR-0017 D3): what the loop, its prompts and its
-refusals need of a tool. Its name and its source stand in rosetta/tool_names.py, which the settings and
-scripts/airgap read too.
+refusals need of a tool. Its name and its source stand in rosetta/tool_names.py, which the settings read too.
 
 A literal table inside the release: nothing is added to it while the agent runs, and no tool is made
 from what a gateway lists. A field stands here only because two places read it, or because it takes the

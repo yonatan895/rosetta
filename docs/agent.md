@@ -3474,9 +3474,10 @@ to switch the tool on, in order:
    `splunk_search` listed.
 4. The qualification run with the tool ([tool-research qualification](eval.md#tool-research-qualification)).
 5. `splunk_search` added to `TOOL_RESEARCH_TOOLS`, then validate and deploy.
-**Decision owners:** `config.TOOL_RESEARCH_TOOL_SOURCES` (the source table,
-which `answer_tools.SOURCE_TOOLS` is), `agent/answer_tools.py` (ceilings, strict
-action parser, validation, planning prompt, loop, ledger),
+**Decision owners:** `tool_names.SOURCES` (the one list of the tools and their sources,
+which `config.TOOL_RESEARCH_TOOL_SOURCES` and `answer_tools.SOURCE_TOOLS` are), `agent/tools.py` (one
+record a tool: the check of its arguments and its line in the planning prompt),
+`agent/answer_tools.py` (ceilings, strict action parser, validation, planning prompt, loop, ledger),
 `live_state` (name grammar `exact_dataset_name`, the audited read
 `read_named_dataset`, the observation frame, the audit record),
 `answer_research.screen_followup_query` (the user-query screens of a manuals

@@ -1,8 +1,8 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """The tools of tool research by name, each with the source whose permission, limits and slots it
 uses (ADR-0017 D3). A new name is a new decision record. What the agent knows of each stands in
-agent/tools.py. Standard library only, Python 3.9, nothing of the package: scripts/airgap loads this
-file by its path.
+agent/tools.py. Standard library only, Python 3.9 and nothing of the package, so that a script of
+the bastion can load this file by its path.
 """
 
 from __future__ import annotations
