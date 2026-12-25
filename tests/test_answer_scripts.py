@@ -33,6 +33,8 @@ def test_no_correct_script_of_the_collection_has_a_finding(language, count):
     assert len(scripts) == count
     checks = {title: check_script(tag, code) for title, tag, code in scripts}
     assert {title: check.findings for title, check in checks.items() if check is None or check.findings} == {}
+    # And the repair of the form leaves every one of them as it is.
+    assert [title for title, _, code in scripts if repaired(language, code.split("\n")).changed] == []
 
 
 JOB = "//J JOB (A),'N',CLASS=A\n"
@@ -153,8 +155,10 @@ LINE = f"{WORDS} {WORDS}"
 
 @pytest.mark.parametrize("form,text,right", [
     ("hlasm", at(30, ("         LA    2,AREA", WORDS)), at(18, ("*", WORDS), "         LA    2,AREA")),
-    ("hlasm", at(50, ("         LA    2,AREA", WORDS[:30]), "         BR    14"),
-     at(42, ("         LA    2,AREA", WORDS[:30]), "         BR    14")),
+    ("hlasm", at(49, ("         LA    12,0(15)", "R12=" + WORDS[:26]), "         BR    14"),
+     at(42, ("         LA    12,0(15)", "R12=" + WORDS[:26]), "         BR    14")),
+    ("hlasm", at(50, ("         LA    2,AREA", WORDS[:30]), at(50, (" " * 20 + "LA    3,AREA", WORDS[:30]), "         BR    14")),
+     at(42, ("         LA    2,AREA", WORDS[:30]), at(42, (" " * 20 + "LA    3,AREA", WORDS[:30]), "         BR    14"))),
     ("hlasm", at(60, ("D        DCB   DDNAME=A,", "X"), "               DSORG=PS"),
      at(72, ("D        DCB   DDNAME=A,", "X"), "               DSORG=PS")),
     ("hlasm", at(30, ("D        DCB   DDNAME=A,", "FOR IT  +"), "               DSORG=PS,  *", "               MACRF=GM"),
@@ -179,10 +183,10 @@ LINE = f"{WORDS} {WORDS}"
      MODULE + "         LR    R1,R15\n         WTO   TEXT=(R3)\nR3       EQU   3\nR1       EQU   1\nR15      EQU   15\n         END"),
     # REXX
     ("rexx", "/* all but //* and /*  */\nsay 1", "/* all but // * and / *  */\nsay 1"),
-    ("rexx", "/* all but //*   */\nsay 1", "/* all but // *  */\nsay 1"),
+    ("rexx", "say 1 /* all but //*   */\nsay 2 /* not //* 3 */", "say 1 /* all but // *  */\nsay 2 /* not // * 3 */"),
     ("rexx", "/* all\n   but //* and '/*' */\nsay 1", "/* all\n   but // * and '/ *' */\nsay 1"),
     ("rexx", at(40, ("say 1", f"/* {WORDS} */")), at(21, ("say 1", f"/* {WORDS} */"))),
-    ("rexx", f"say 1,\n    substr(text, 3, 4) /* {WORDS} */", f"    /* {WORDS} */\nsay 1,\n    substr(text, 3, 4)"),
+    ("rexx", f"say 1, /* A */\n    substr(text, 3, 4) /* {WORDS} */", f"    /* {WORDS} */\nsay 1, /* A */\n    substr(text, 3, 4)"),
     ("rexx", f"/* {WORDS} {WORDS} */\nsay 1", f"/* {WORDS} THE ADDRESS OF THE\n   {WORDS[19:]} */\nsay 1"),
     ("rexx", "if verify(value, '0123456789ABCDEF') > 0 then call fail 'it is no hexadecimal value'",
      "if verify(value, '0123456789ABCDEF') > 0 then call fail ,\n  'it is no hexadecimal value'"),
@@ -193,9 +197,7 @@ LINE = f"{WORDS} {WORDS}"
     ("rexx", "say 'the address' address left(name_of_the_area, 20) right(length_of_it, 8, '0') 'bytes'",
      "say 'the address' address left(name_of_the_area, 20) ,\n  right(length_of_it, 8, '0') 'bytes'"),
     ("rexx", "if (year // 4 = 0) & (year // 100 <> 0) | (year // 400 = 0) then the_leap_year = 1",
-     "if (year // 4 = 0) & (year // 100 <> 0) | (year // 400 = 0) then\n  the_leap_year = 1"),
-    ("rexx", "say (year // 4 = 0) & (year // 100 <> 0) | (year // 400 = 0) of.the.year.then 'years are leap'",
-     "say (year // 4 = 0) & (year // 100 <> 0) | (year // 400 = 0) of.the.year.then ,\n  'years are leap'"),
+     "if (year // 4 = 0) & (year // 100 <> 0) | (year // 400 = 0) then ,\n  the_leap_year = 1"),
     ("rexx", f"say 'it''s {WORDS} AND {WORDS}'", f"say 'it''s {WORDS} AND THE ' || ,\n  '{WORDS[4:]}'"),
     # JCL
     ("jcl", STEP + "//D1 DD DSN=" + "A" * 40 + ",DISP=SHR,UNIT=SYSDA,SPACE=(TRK,1)",
@@ -217,7 +219,9 @@ def test_a_form_that_can_be_read_in_one_way_is_put_right(form, text, right):
 @pytest.mark.parametrize("form,text", [
     # The next operand, or a remark?
     ("hlasm", "D        DCB   DDNAME=A, DSORG=PS,\n               MACRF=GM"),
+    ("hlasm", at(72, ("D        DCB   DDNAME=A   DSORG=PS,MACRF=GM", "X"), "         BR    14")),
     ("jcl", STEP + at(60, ("//D1 DD DSN=A.B,", f"DISP=SHR {WORDS}"), "//             UNIT=SYSDA")),
+    ("jcl", STEP + at(60, ("//D1 DD DSN=A.B", f"DISP=SHR {WORDS}"))),
     # The operand is whole, or the comma is one too many.
     ("hlasm", "D        DCB   DDNAME=A\n               DSORG=PS," + WORDS),
     ("hlasm", at(72, ("D        DCB   DDNAME=A,", "X"), "         BR    14")),
@@ -231,7 +235,8 @@ def test_a_form_that_can_be_read_in_one_way_is_put_right(form, text, right):
     ("jcl", JOB + "// IF (S1.RC = 0 & S2.RC = 0 & S3.RC = 0 & S4.RC = 0 & S5.RC = 0 & S6.RC = 0) THEN\n//S EXEC PGM=P\n// ENDIF"),
     ("jcl", STEP + f"//D1 DD DATA\n//* {LINE}\n{LINE}\n/*"),
     ("jcl", STEP + "//D1 DD DSN=" + "A" * 44 + ",DISP=SHR,UNIT=A00000300"),
-    ("jcl", STEP + "//D1 DD DSN=A.B,\n" + at(40, ("   //        DISP=SHR", WORDS))),
+    ("jcl", STEP + "//D1 DD DSN=A.B,\n" + at(40, ("   //        A.B", WORDS))),
+    ("jcl", STEP + f"//*MAIN {LINE}"),
     # Something may define the register, and one does so in its own way.
     ("hlasm", MODULE + "         LR    R1,R15\n         SITEREGS\n         END"),
     ("hlasm", MODULE + "         LR    R1,R15\nR1       EQU   2\n         END"),
@@ -257,7 +262,8 @@ def test_what_can_be_read_in_two_ways_stays_as_it_is(form, text):
     (1, "lines 1 to 2"), (3, "lines 1 to 2, 4 to 5 and 7 to 8"),
     (10, "lines 1 to 2, 4 to 5, 7 to 8, 10 to 11, 13 to 14, 16 to 17, 19 to 20, 22 to 23 and 2 more")])
 def test_what_was_changed_is_told_with_its_lines_in_the_new_text(times, where):
-    assert repaired("hlasm", [f"* {LINE}", "         BR    14"] * times).changed == (f"what did not fit into columns 1 to 71 was moved ({where})",)
+    assert repaired("hlasm", [f"* {LINE}", "         BR    14"] * times).changed == (
+        f"text was moved into its columns: 1 to 71, a mark in 72, a continued operand from 16 on ({where})",)
     module = [*MODULE.split("\n")[:-1], *["         LR    R1,15", "*" * 72] * times, "         END"]
     line = 2 * times + 3
     assert repaired("hlasm", module).changed[1] == f"an EQU was added for each register name that had none (line {line})"

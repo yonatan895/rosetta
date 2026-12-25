@@ -48,11 +48,12 @@ _JOB = "//PROGRAM  JOB"  # stands before a program where it is judged by rules f
 _VALUE_RE = re.compile(r"'[^']*'|\([^()]*\)")
 _KEY_RE = re.compile(r"(?:^|,)([^=,]+)=")
 _OF_THE_JOB = {"CLASS", "MSGCLASS", "MSGLEVEL", "NOTIFY"}
+_ITS_SYSTEM_RE = re.compile(r"//\*MAIN +SYSTEM=(?:\([^()]*\)|[^(),\s]+) *")
 
 
 def _repair(lines: Sequence[str]) -> Sequence[str]:
     """Without what the job around the program has already or would trip over, when nothing in it speaks of a step: a JOB statement at the
-    beginning, a line with // alone at the end, and empty lines between statements."""
+    beginning, with a //*MAIN that only names a system, a line with // alone at the end, and empty lines between statements."""
     lines = repaired("jcl", [_JOB, *lines]).lines[1:]
     program = statements(lines)
     out = {one.line for one in program if one.operation == STRAY and not one.text}
@@ -60,6 +61,8 @@ def _repair(lines: Sequence[str]) -> Sequence[str]:
     if program and program[-1].operation == NULL:
         out.add(program.pop().line)
     if program[1:] and program[0].operation == "JOB" and _OF_THE_JOB.issuperset(_KEY_RE.findall(_VALUE_RE.sub("", program[0].operand))):
+        if program[2:] and _ITS_SYSTEM_RE.fullmatch(program[1].text):
+            out.add(program.pop(1).line)
         out |= {number for number in range(program[0].line, program[1].line) if not lines[number - 1].startswith("//*")}
     return [line for number, line in enumerate(lines, 1) if number not in out]
 

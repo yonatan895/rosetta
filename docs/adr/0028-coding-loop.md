@@ -84,8 +84,9 @@
 
    The record also says how the form of an answer is put right before it becomes a version (proposed 2026-12-26), as far as it can be read
    in one way: [columns, marks and long lines](../agent.md#script-check). It costs no model call, and the repaired text is the program that
-   is stored, run and shown to the model. From JCL also go a JOB statement that says nothing of a step, a `//` at the end and empty lines
-   between statements: the job around the program has the first, and would end at the others.
+   is stored, run and shown to the model. From JCL also go a JOB statement that says nothing of a step, with a `//*MAIN` behind it
+   that only names a system, a `//` at the end and empty lines between statements: the job around the program has the first two, would end at
+   the third, and reads the others as data.
 
    The site names the languages of each system, and a release adds none by itself. An order names one too, and it is a part of what the
    user agrees to. A program that the system refuses, because it does not assemble for example, is a finding with the system's messages.

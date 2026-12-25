@@ -96,6 +96,8 @@ MINE = "//MINE     JOB (1),'ME, REGION=0M',CLASS=A,\n//             MSGCLASS=X,N
 
 @pytest.mark.parametrize("text, right", [
     (f"{MINE}\n//* WHAT IT DOES\n{ONE}\n//", f"//* WHAT IT DOES\n{ONE}"),
+    (f"{MINE}\n//*MAIN SYSTEM=SYSA\n//* WHAT IT DOES\n{ONE}", f"//* WHAT IT DOES\n{ONE}"),
+    (f"{MINE}\n//*MAIN SYSTEM=SYSA,PROC=01\n{ONE}", f"//*MAIN SYSTEM=SYSA,PROC=01\n{ONE}"),
     (f"{MINE},REGION=0M\n{ONE}", None),
     (f"{ONE}\n{MINE}\n{TWO}", None),
     (MINE, None),
@@ -104,7 +106,7 @@ MINE = "//MINE     JOB (1),'ME, REGION=0M',CLASS=A,\n//             MSGCLASS=X,N
     (f"{ONE}\n//\n{TWO}", None),
     (f"{ONE:<50}A REMARK THAT RUNS PAST ITS LINE", f"{ONE:<39}A REMARK THAT RUNS PAST ITS LINE"),
     (PROGRAM, None),
-], ids=["a JOB statement and a null one", "a JOB statement that says something", "a second job", "nothing but a JOB statement", "empty lines", "an empty line of data",
+], ids=["a JOB statement and a null one", "the name of its system", "more than its system", "a JOB statement that says something", "a second job", "nothing but a JOB statement", "empty lines", "an empty line of data",
         "a null statement in the middle", "a long remark", "a good one"])
 def test_only_what_the_job_around_a_program_has_already_is_left_out_of_it(text, right):
     assert "\n".join(jcl.LANGUAGE.repair(text.split("\n"))) == (right or text)

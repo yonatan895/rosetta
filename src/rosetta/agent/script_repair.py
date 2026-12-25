@@ -164,8 +164,8 @@ def _hlasm_statement(lines: Sequence[str], first: int) -> tuple[int, list[str]] 
         operand += text[start:end]
         remark = text[end:].strip()
         filled, comma = right and end == _LAST, operand.endswith(",") and operand != ","
-        # A keyword behind a comma and a blank: a remark, or the next operand?
-        if comma and _KEYWORD_RE.match(remark):
+        # A keyword behind a blank: a remark, or the next operand of a macro call?
+        if _KEYWORD_RE.match(remark) and (comma or operation not in _ORDINARY):
             return None
         if (comma or len(line) == _LAST + 1) and (lone := _LONE_MARK_RE.fullmatch(remark)):
             remark = lone[1]
@@ -241,14 +241,14 @@ def _hlasm_registers(lines: list[str]) -> list[str]:
 _PLAIN_MARK_RE = re.compile(r"(?<=/)/\*|/\*(?=[,).;'\"])")
 _RUN_RE = re.compile(r"([-*=_+#. ])\1{3,}")
 _TEMPLATE_RE = re.compile(r"\b(?:PARSE|PULL|ARG)\b(?!\()", re.IGNORECASE)  # a string there is a pattern
-_THEN_RE = re.compile(r"\s*(?:ELSE\s+)?(?:IF|WHEN)\s.*[\s)'\"]THEN", re.IGNORECASE)  # its instruction may stand in the next line
 
 
 def _rexx_comments(lines: list[str]) -> list[str]:
     """A /* that is plainly the text of a comment gets a blank, so that the comment ends at its first */."""
-    code = "\n".join(lines)
-    while opened := [start for kind, start, _ in _rexx_parts(code) if kind == "open"]:
-        start, end = opened[0] + 2, code.find("*/", opened[0] + 2)
+    code, at = "\n".join(lines), 0
+    while (opened := next((start for kind, start, _ in _rexx_parts(code[at:]) if kind == "open"), None)) is not None:
+        at += opened
+        start, end = at + 2, code.find("*/", at + 2)
         text = code[start:end]
         marks = text.count("/*")
         if end < 0 or not marks or "\n" in text and len(_PLAIN_MARK_RE.findall(text)) < marks:
@@ -261,6 +261,18 @@ def _rexx_comments(lines: list[str]) -> list[str]:
 
 
 def _rexx_records(lines: list[str]) -> list[str]:
+    """Clause by clause: only the lines that a comma or a comment joins to a line say how it is divided."""
+    code, out, first, last = "\n".join(lines), list[str](), 0, ""
+    for kind, start, end in _rexx_parts(code):
+        if code[start:end] == "\n" and last != ",":
+            out += _rexx_clause(code[first:start].split("\n"))
+            first = end
+        if kind not in ("blank", "comment"):
+            last = code[start:end]
+    return [*out, *_rexx_clause(code[first:].split("\n"))]
+
+
+def _rexx_clause(lines: list[str]) -> list[str]:
     at = 0
     while at < len(lines):
         behind = len(lines) - at - 1  # so many lines stay as they are, whatever becomes of this one
@@ -334,7 +346,7 @@ def _rexx_break(line: str, parts: Sequence[tuple[str, int, int]], lead: str) -> 
     if not places:
         return None
     *_, cut, end = max(places)
-    return line[:cut] + " ," * (_THEN_RE.fullmatch(line, 0, cut) is None), lead + line[end:].lstrip()
+    return f"{line[:cut]} ,", lead + line[end:].lstrip()
 
 
 def _rexx_cut(line: str, parts: Sequence[tuple[str, int, int]], lead: str) -> tuple[str, str] | None:
@@ -360,7 +372,9 @@ def _jcl_comment(text: str, column: int) -> list[str]:
 
 def _jcl_shorter(line: str) -> list[str]:
     text = line[3:]
-    return [line] if len(line) <= RECORD else _wrapped(text.strip(), "//*" + " " * max(1, len(text) - len(text.lstrip())))
+    if len(line) <= RECORD or text[:1].isalpha():  # with a letter there it can be a statement for JES3
+        return [line]
+    return _wrapped(text.strip(), "//*" + " " * max(1, len(text) - len(text.lstrip())))
 
 
 def _jcl_comma(piece: str) -> int:
@@ -397,7 +411,7 @@ def _jcl_statement(lines: Sequence[str], numbers: Sequence[int]) -> list[str] | 
         end, quoted = _operand_end(line, start, False)
         comma, remark = line[start:end].endswith(","), line[end:].strip()
         if (not line.startswith("//") or quoted or start == len(line) or number != numbers[-1] and not comma
-                or comma and _KEYWORD_RE.match(remark)):
+                or _KEYWORD_RE.match(remark)):
             return None
         parts.append(_Part(line[:start] if start < 16 or number == numbers[0] else _NEXT, line[start:end], remark,
                            len(line) - len(line[end:].lstrip())))
@@ -414,12 +428,12 @@ def _jcl_statement(lines: Sequence[str], numbers: Sequence[int]) -> list[str] | 
 
 _STEPS: Final[dict[str, tuple[tuple[Callable[[list[str]], list[str]], str], ...]]] = {
     "hlasm": (
-        (_hlasm_columns, "what did not fit into columns 1 to 71 was moved"),
+        (_hlasm_columns, "text was moved into its columns: 1 to 71, a mark in 72, a continued operand from 16 on"),
         (_hlasm_registers, "an EQU was added for each register name that had none")),
     "rexx": (
         (_rexx_comments, "a /* in the text of a comment got a blank, so that the comment ends"),
-        (_rexx_records, "lines of more than 80 characters were divided")),
-    "jcl": ((_jcl_columns, "what did not fit into its columns was moved"),),
+        (_rexx_records, "lines of more than 80 characters were divided or shortened")),
+    "jcl": ((_jcl_columns, "text was moved into its columns: 1 to 71, a continued operand from one of 4 to 16 on"),),
 }
 
 
@@ -435,7 +449,7 @@ def _texts(form: str, lines: Sequence[str]) -> set[str]:
 def _where(old: Sequence[str], new: Sequence[str]) -> str:
     """The new lines that the old text does not have."""
     places = [f"{start + 1} to {end}" if end > start + 1 else f"{start + 1}"
-              for kind, _, _, start, end in SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+              for kind, _, _, start, end in SequenceMatcher(None, old, new).get_opcodes()
               if kind != "equal"]
     if len(places) > _PLACES:
         places[_PLACES:] = [f"{len(places) - _PLACES} more"]
@@ -450,7 +464,7 @@ def repaired(form: str, lines: Sequence[str]) -> Repaired:
     check = check_script(form, "\n".join(text))
     if check is not None and check.language == form.upper():
         for step, words in _STEPS.get(form, ()):
-            new = step(text)
+            new = step(step(text))  # a line that was read as part of the one before can have a fault of its own
             if new != text:
                 changed.append(f"{words} ({_where(text, new)})")
                 text = new
