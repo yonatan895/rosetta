@@ -32,12 +32,12 @@ from tests.helpers_devkit_kit import (
     _context,
     _gate,
     _git,
-    _listen,
     _mfr_test_in_shell,
     _notes_cli,
     _workers,
     adv,
 )
+from tests.helpers_eval_local import silent_port
 from tests.helpers_opencode_shell_table import decide
 
 follower, js_runtime, workers_repo, world = kit.follower, kit.js_runtime, kit.workers_repo, kit.world
@@ -1346,12 +1346,10 @@ def test_the_relay_follows_no_redirect_and_passes_a_failure_back_without_retryin
         _ModelStub.location = None
         server.shutdown()
     # An unreachable gateway and an unreadable key: fixed words, no exception text.
-    closed = _listen("127.0.0.1")
-    port = closed.getsockname()[1]
-    closed.close()
-    down = relay_mod.Relay(_relay_cfg(tmp_path / "down", f"http://127.0.0.1:{port}/v1"))
-    _relay_request(down, 3, good)
-    down.tick(time.time())
+    with silent_port() as port:
+        down = relay_mod.Relay(_relay_cfg(tmp_path / "down", f"http://127.0.0.1:{port}/v1"))
+        _relay_request(down, 3, good)
+        down.tick(time.time())
     assert _relay_answer(down, 3) == {"v": 1, "status": 0, "error": "transport"}
     down.cfg.key_file.unlink()
     _relay_request(down, 4, good)

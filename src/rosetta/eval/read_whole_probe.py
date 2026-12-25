@@ -132,19 +132,15 @@ async def _no_search(*args: Any, **kwargs: Any) -> Any:
 
 
 async def _main(document: str, member: str | None) -> Receipt:  # pragma: no cover - site only
-    from qdrant_client import AsyncQdrantClient
-
     from rosetta.agent.answer import HttpxLLMClient
     from rosetta.agent.serving import ServingGate
     from rosetta.agent.tokenizer import build_tokenizer
-    from rosetta.config import Settings, qdrant_pool_limits
+    from rosetta.config import Settings
     from rosetta.ingest.rules_version import extraction_rules_version
+    from rosetta.qdrant_clients import new_async_qdrant_client
 
     settings = Settings()
-    store = AsyncQdrantClient(url=settings.qdrant_url, api_key=settings.qdrant_api_key,
-                              timeout=settings.qdrant_timeout_s,
-                              limits=qdrant_pool_limits(settings.qdrant_url),
-                              headers={"Accept-Encoding": "identity"})
+    store = new_async_qdrant_client(settings, uncompressed=True)
     model = HttpxLLMClient(settings)
     try:
         generation = await ServingGate(0.0).generation(store, settings, extraction_rules_version(), fresh=True)

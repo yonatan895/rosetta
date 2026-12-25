@@ -782,8 +782,9 @@ def timeout_ceiling(name, doc):
     github = WORKFLOWS[workflow]['jobs'][counterpart]
     runs = '\n'.join(step.get('run', '') for step in github['steps'])
     gitlab = '\n'.join(lines(jobs(doc)[name]))
-    if name == 'test':  # GitHub's matrix shards against GitLab's parallel jobs
-        factor = len(github['strategy']['matrix']['shard']) / jobs(doc)[name].get('parallel', 1)
+    if name == 'test':  # GitHub's matrix shards, each of several processes, against GitLab's parallel jobs of one
+        processes = int(re.search(r'--unit-processes (\d+)', runs).group(1))
+        factor = len(github['strategy']['matrix']['shard']) * processes / jobs(doc)[name].get('parallel', 1)
     elif name == 'sim':  # sim_parallel.py processes against one serial pytest
         factor = int(re.search(r'sim_parallel\.py --shards (\d+)', runs).group(1))
     elif name == 'hazards':  # qa:hazards workers (Task default 1)
@@ -1242,7 +1243,7 @@ TIMEOUT_CONTROLS = {
     'unit job without a timeout': lambda d: d['test'].pop('timeout'),
     'select job without a timeout': lambda d: d['select'].pop('timeout'),
     'timeout above the GitHub-derived ceiling': lambda d: d['sim'].update(timeout='61m'),
-    'unit timeout not scaled down with more shards': lambda d: d['test'].update(parallel=8),
+    'unit timeout not scaled down with more shards': lambda d: d['test'].update(parallel=16),
     'hazards timeout not scaled down with more workers': lambda d: replace(
         d['hazards'], 'sh scripts/tools/run-task.sh qa:hazards', lines(d['hazards'])[-1] + ' WORKERS=8'),
     'timeout not in whole minutes': lambda d: d['lint'].update(timeout='1h'),
@@ -1288,10 +1289,10 @@ def test_static_rules_reject_each_weakened_definition(name):
 
 def test_timeouts_are_the_scaled_github_ceilings():
     # Independent expectation: GitHub's timeout-minutes (select 5, check-context 5,
-    # lint 10, unit 20 over 8 shards, hazards 10 with 4 workers, sim 20 over 3
+    # lint 10, unit 20 over 4 shards of 4 processes, hazards 10 with 4 workers, sim 20 over 3
     # processes, gate-l1 15, load 20, agent-probes 15) scaled to GitLab's 4 shards, 1 worker and 1 process.
     assert {n: timeout_ceiling(n, GITLAB) for n in TIMEOUT_COUNTERPARTS} == {
-        'select': 5, 'hygiene': 5, 'lint': 10, 'test': 40, 'hazards': 40, 'sim': 60, 'gate-l1': 15,
+        'select': 5, 'hygiene': 5, 'lint': 10, 'test': 80, 'hazards': 40, 'sim': 60, 'gate-l1': 15,
         'load': 20, 'agent-probes': 15}
     # sim takes 40m, under its 60m ceiling: 60m is GitLab's default project timeout
     # and would not bound a hung sim holding the single `gate` slot.
@@ -1979,7 +1980,20 @@ from pathlib import Path
 
 import pytest
 
-collected, received = {}, []
+collected, received, files = {}, [], []
+read = os.environ.get('PROBE_READS', '').split()
+
+
+class Unread(pytest.File):
+    def collect(self):
+        return []
+
+
+def pytest_pycollect_makemodule(module_path, parent):
+    # Every file the collection reaches is named; with PROBE_READS set, only those are imported.
+    files.append(str(module_path.relative_to(parent.config.rootpath)))
+    if read and files[-1] not in read:
+        return Unread.from_parent(parent, path=module_path)
 
 
 def classify(name, path, root, site_dirs):
@@ -2021,7 +2035,7 @@ def pytest_collection_finish(session):
         if name == __name__:
             continue
         seen.add(classify(name, getattr(module, '__file__', None), root, site_dirs))
-    record = {'plugins': sorted(seen), 'collected': collected, 'received': received,
+    record = {'plugins': sorted(seen), 'files': files, 'collected': collected, 'received': received,
               'kept': [item.nodeid for item in session.items]}
     with open(os.environ['PROBE_OUT'], 'w', encoding='utf-8') as handle:
         json.dump(record, handle)
@@ -2052,9 +2066,9 @@ def test_the_plugin_probe_names_installed_modules_and_reports_checkout_modules_b
         assert probe.classify(name, path and str(path), root, {site, outside}) == expected, (name, path)
 
 
-def collect_as_the_unit_job(tmp_path, *more, line=UNIT_LINE, steps=unit_steps):
+def collect_as_the_unit_job(tmp_path, *more, line=UNIT_LINE, steps=unit_steps, reads=()):
     """Collect with the test job's own steps, as the last of the four shards, with the probe loaded first.
-    `more` are further arguments, `line` and `steps` a mutation of the job."""
+    `more` are further arguments, `line` and `steps` a mutation of the job, `reads` the files it imports."""
     (tmp_path / 'unit_probe.py').write_text(UNIT_PROBE)
     line = line.replace('python -m pytest -q', 'python -m pytest -q -p unit_probe').replace(
         '--junitxml=unit-junit.xml', ' '.join(('--collect-only -p no:cacheprovider', *more)))
@@ -2062,27 +2076,32 @@ def collect_as_the_unit_job(tmp_path, *more, line=UNIT_LINE, steps=unit_steps):
     out = tmp_path / 'probe.json'
     proc = shell_run(tmp_path, 'bash', steps(line), {
         **clean, 'PATH': f'{python_on_path(tmp_path)}:{os.environ["PATH"]}', 'PYTHONPATH': str(tmp_path),
-        'PROBE_OUT': str(out), 'CI_NODE_INDEX': str(UNIT_SHARDS), 'CI_NODE_TOTAL': str(UNIT_SHARDS)}, ROOT)
+        'PROBE_OUT': str(out), 'PROBE_READS': ' '.join(reads), 'CI_NODE_INDEX': str(UNIT_SHARDS),
+        'CI_NODE_TOTAL': str(UNIT_SHARDS)}, ROOT)
     return proc, json.loads(out.read_text()) if out.exists() else None
 
 
 def test_four_shards_are_a_disjoint_complete_partition_collected_with_only_the_github_plugins(tmp_path):
-    # One real collection of the whole suite, by one of the four jobs.
-    proc, seen = collect_as_the_unit_job(tmp_path)
+    # One of the four jobs collects the suite for real. It reaches every file and reads the tests of two:
+    # one of them holds integration tests too.
+    reads = ['tests/test_ci_lifecycle.py', 'tests/test_qdrant_auth.py']
+    proc, seen = collect_as_the_unit_job(tmp_path, reads=reads)
     assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
     assert f"record['plugins'] == {GITHUB_UNIT_PLUGINS!r}" in (ROOT / 'scripts/unit_evidence.py').read_text()
     assert seen['plugins'] == GITHUB_UNIT_PLUGINS
-    # The whole suite reaches the shard plugin: every test file, and every test but the integration ones.
-    files = {str(path.relative_to(ROOT)) for path in (ROOT / 'tests').rglob('test_*.py')
-             if re.search(r'(?m)^(async )?def test_|^class Test|^    (async )?def test_', path.read_text())}
-    assert {node.split('::')[0] for node in seen['collected']} == files
+    # Every test file is collected, and every test but the integration ones reaches the shard plugin.
+    texts = {str(path.relative_to(ROOT)): path.read_text() for path in (ROOT / 'tests').rglob('test_*.py')}
+    assert sorted(seen['files']) == sorted(texts)
+    assert [name for name, text in texts.items() if re.search(r'(?m)^pytest_plugins\b', text)] == []
+    assert sorted({node.split('::')[0] for node in seen['collected']}) == reads
     full = seen['received']
     assert sorted(full) == sorted(node for node, integration in seen['collected'].items() if not integration)
+    assert UNIT_SHARDS < len(full) < len(seen['collected'])
     # The other three jobs give the shard plugin the same tests: its own hook, asked for each shard.
     shards, durations = [], 'tests/unit-durations.json'
     for index in range(1, UNIT_SHARDS + 1):
         options = {'--unit-shard': index, '--unit-shards': UNIT_SHARDS, '--unit-evidence': None,
-                   '--unit-durations': durations}
+                   '--unit-part': 1, '--unit-parts': 1, '--unit-durations': durations}
         items = [SimpleNamespace(nodeid=node) for node in full]
         ci_shard.pytest_collection_modifyitems(SimpleNamespace(
             getoption=options.__getitem__, rootpath=ROOT, hook=SimpleNamespace(pytest_deselected=lambda items: None)),
@@ -2243,13 +2262,16 @@ def test_a_complete_set_up_passes_on_a_branch_and_on_a_protected_tag(tmp_path, s
 
 
 # Every fault, in as few runs as faults of one variable or file need: a run lists each fault it has.
+# A pipeline belongs to a branch or to a tag: a run with a branch's fault has no tag set, so that a
+# check that only looks at one kind cannot hide behind the other.
 SETUP_RUNS = {
     'unset or absent': ('registry unset', 'service image by tag', 'service image by a short digest', 'retired Helm archive',
-                        'pytest options', 'unprotected tag', 'not the kit', 'Task archive unset', 'BM25 cache wrong',
-                        'no code owners', 'no common history'),
-    'wrong': ('registry with a scheme', 'pytest plugins', 'tag of unknown protection', 'the kit of another lock',
-              'Task archive missing', 'BM25 cache unset', 'stale code owners', 'default branch unreachable'),
-    'other inputs': ('Task archive of another release', 'BM25 cache missing'),
+                        'pytest options', 'not the kit', 'Task archive unset', 'BM25 cache wrong', 'no code owners',
+                        'no common history'),
+    'wrong': ('registry with a scheme', 'pytest plugins', 'the kit of another lock', 'Task archive missing',
+              'BM25 cache unset', 'stale code owners', 'default branch unreachable'),
+    'other inputs, unprotected tag': ('unprotected tag', 'Task archive of another release', 'BM25 cache missing'),
+    'tag of unknown protection': ('tag of unknown protection',),
 }
 
 

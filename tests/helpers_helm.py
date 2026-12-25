@@ -1,9 +1,10 @@
 """Real Helm rendering with independent synthetic operator values."""
 from __future__ import annotations
 
+import json
+import os
 import re
 import subprocess
-import tempfile
 from pathlib import Path
 
 import yaml
@@ -25,8 +26,19 @@ BASE_ENV = {
     "EMBED_BASE_URL": "http://vllm:8000/v1",
 }
 
+def parsed(rendered: str) -> dict[tuple[str, str], dict]:
+    """The rendered objects by kind and name, read with libyaml: a render is long text."""
+    return {(doc["kind"], doc["metadata"]["name"]): doc for doc in yaml.load_all(rendered, Loader=yaml.CSafeLoader) if doc}
+
 def run(cmd, cwd, env=None):
     return subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, env=env, check=False)
+
+def helm(*args: str | Path, values: dict | None = None) -> subprocess.CompletedProcess[str]:
+    """The pinned helm, which reads the values from its input ("-f -"). Without Go's garbage collector so short a
+    process takes a third less CPU."""
+    return subprocess.run(["helm", *map(str, args), *(() if values is None else ("-f", "-"))],
+                          input=None if values is None else json.dumps(values), capture_output=True, text=True,
+                          cwd=REPO, env={**os.environ, "GOGC": "off"}, check=False)
 
 def merge_values(dst: dict, src: dict) -> dict:
     """Recursive merge of synthetic values (`src` wins on scalars)."""
@@ -148,10 +160,9 @@ def run_new_template(extra_values: dict, namespace: str = "ns", *, job_only: boo
     if not job_only:
         # fail_on_placeholders' form; Open WebUI ConfigMap Python dunders are not placeholders.
         assert not re.search(r"__[A-Z][A-Z0-9_]*__", r.stdout), "placeholder leaked through chart render"
-    docs = [d for d in yaml.safe_load_all(r.stdout) if d]
-    if job_only:
-        assert len(docs) == 1 and docs[0]["kind"] == "Job", f"expected one Job, got: {r.stdout[:500]}"
-    return {(d["kind"], d["metadata"]["name"]): d for d in docs}
+    docs = parsed(r.stdout)
+    assert not job_only or list(docs) == [("Job", "ingest")], r.stdout[:500]
+    return docs
 
 def run_new_job_only(extra_values: dict, namespace: str = "ns") -> dict:
     """Render only the ingest Job template (the explicit-operation path)."""
@@ -176,13 +187,12 @@ def ingest_env_map(job: dict) -> dict:
 
 def _helm_template_with_values(values: dict, namespace: str = "ns", *, job_only: bool = False,
                                chart: Path = CHART):
-    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
-        yaml.safe_dump(values, f)
-        path = f.name
-    try:
-        cmd = ["helm", "template", "test", str(chart), "--namespace", namespace, "-f", path]
-        if job_only:
-            cmd.extend(["--show-only", "templates/ingest-job.yaml"])
-        return run(cmd, cwd=REPO)
-    finally:
-        Path(path).unlink(missing_ok=True)
+    return helm("template", "test", chart, "--namespace", namespace,
+                *(("--show-only", "templates/ingest-job.yaml") if job_only else ()), values=values)
+
+def refusals(values: dict, chart: Path = CHART) -> set[str]:
+    """Every message with which the chart's templates refuse these values. A render stops at the first one; lint goes
+    on and logs each, once for every place that asks. The schema speaks before them, and then alone."""
+    done = helm("lint", chart, "--namespace", "ns", values=values)
+    assert "values.yaml" not in done.stdout, done.stdout
+    return {json.loads(text) for text in re.findall(r'message=("(?:[^"\\]|\\.)*")', done.stderr)}

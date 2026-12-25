@@ -1,10 +1,10 @@
 """Ingest orchestrator tests on synthetic fixtures: no live Qdrant or embedding service."""
 
 import json
+import logging
 import os
 import re
 from pathlib import Path
-from typing import ClassVar
 
 import pytest
 
@@ -89,7 +89,6 @@ def test_zero_chunk_document_fails_identically_in_dry_and_real_runs(tmp_path, mo
 
 
 def test_worker_qdrant_client_is_built_once_from_ingest_settings(monkeypatch):
-    import httpx2
     import qdrant_client
 
     from rosetta.config import Settings
@@ -102,11 +101,8 @@ def test_worker_qdrant_client_is_built_once_from_ingest_settings(monkeypatch):
                         qdrant_ingest_timeout_s=42)
     first = run_ingest._get_qdrant(settings)
     assert run_ingest._get_qdrant(settings) is first
-    # Idle connections expire before Qdrant closes them.
-    limits = httpx2.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=2.0)
-    assert built == [
-        {"url": "http://writer:6333", "api_key": "writer-key", "timeout": 42, "limits": limits}
-    ]
+    assert [(made["url"], made["api_key"], made["timeout"]) for made in built] == [
+        ("http://writer:6333", "writer-key", 42)]
 
 
 def test_resolve_workers_is_a_cap(tmp_path):
@@ -140,13 +136,18 @@ def _crash_corpus(tmp_path, monkeypatch, crash_stems):
     from scripts.make_synthetic_pdf import build
 
     from rosetta.ingest import run_ingest
-    from tests.helpers_ingest_crash_worker import CRASH_PARSE_STEMS_ENV, crashing_parse_one
+    from tests.helpers_ingest_crash_worker import (
+        CRASH_PARSE_STEMS_ENV,
+        FastProcessPool,
+        crashing_parse_one,
+    )
 
     corpus = tmp_path / "corpus"
     stems = [f"SA22-70{n}0-00" for n in range(4)]
     for n, stem in enumerate(stems):
         build(corpus / f"{stem}.pdf", doc_id=stem, title=f"Synthetic Reference {n}",
               message_id=f"IEA{n}00I")
+    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", FastProcessPool)
     monkeypatch.setattr(run_ingest, "_parse_one", crashing_parse_one)
     monkeypatch.setenv(CRASH_PARSE_STEMS_ENV, ",".join(crash_stems))
     return corpus, {stem: str(corpus / f"{stem}.pdf") for stem in stems}
@@ -267,12 +268,13 @@ def test_crashes_separated_by_returned_parses_never_reach_the_bound(tmp_path, mo
     from rosetta.ingest import run_ingest
     from tests.helpers_ingest_crash_worker import (
         CRASH_PARSE_STEMS_ENV,
+        FastProcessPool,
         crashing_parse_one,
         settled_submit_pool,
     )
 
-    if submit == "after-settle":
-        monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", settled_submit_pool())
+    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor",
+                        settled_submit_pool() if submit == "after-settle" else FastProcessPool)
 
     corpus = tmp_path / "corpus"
     stems = [f"SA22-70{n}0-00" for n in range(7)]
@@ -289,37 +291,6 @@ def test_crashes_separated_by_returned_parses_never_reach_the_bound(tmp_path, mo
     records = [json.loads(l) for l in progress.read_text().splitlines() if l.strip()]
     assert sorted((r["path"].rsplit("/", 1)[1][:-4], r["status"]) for r in records) == sorted(
         (s, "error" if s in bad else "dry") for s in stems)
-
-
-def _served_embed_corpus(tmp_path, monkeypatch, crash_stems=(), fail_stems=()):
-    """Synthetic manuals parsed by real spawn workers that embed through the vLLM-shaped
-    embedder (tests/helpers_ingest_crash_worker.py), each document over more than one request."""
-    from scripts.make_synthetic_pdf import build
-
-    from rosetta.ingest import run_ingest
-    from tests.helpers_ingest_crash_worker import (
-        CRASH_PARSE_STEMS_ENV,
-        EMBED_FAIL_STEMS_ENV,
-        served_embed_parse_one,
-    )
-
-    corpus = tmp_path / "corpus"
-    stems = ["SA22-7000-00", "SA22-7010-00", *fail_stems]
-    for n, stem in enumerate(stems):
-        build(corpus / f"{stem}.pdf", doc_id=stem, title=f"Synthetic Reference {n}",
-              message_id=f"IEA{n}00I")
-    fake = _FakeQdrant()
-    monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
-    monkeypatch.setattr(run_ingest, "_parse_one", served_embed_parse_one)
-    monkeypatch.setenv(CRASH_PARSE_STEMS_ENV, ",".join(crash_stems))
-    monkeypatch.setenv(EMBED_FAIL_STEMS_ENV, ",".join(fail_stems))
-    for name, value in {
-        "EMBED_MODE": "vllm", "EMBED_BASE_URL": "http://embed.invalid/v1", "EMBED_MODEL": "m",
-        "EMBED_MODEL_REVISION": "r", "DENSE_DIM": "256", "EMBED_REQUEST_MAX_INPUTS": "2",
-        "EMBED_API_KEY": "KEY-CANARY-7f3c",
-    }.items():
-        monkeypatch.setenv(name, value)
-    return corpus
 
 
 # onnxruntime's native logger writes its own diagnostics straight to fd 2 when the library loads
@@ -366,64 +337,94 @@ def test_logged_lines_skip_only_the_native_onnxruntime_diagnostic():
             _logged_lines(_Captured(f"{stray}\n{event}\n"))
 
 
-@pytest.mark.parametrize(("level", "summaries"), [("INFO", 2), ("WARNING", 0)])
-def test_spawn_workers_log_in_the_parent_format_at_its_level(
-    tmp_path, monkeypatch, capfd, level, summaries
+def test_spawned_workers_log_in_the_parents_format_and_so_do_those_of_a_rebuilt_pool(
+    tmp_path, monkeypatch, capfd
 ):
     """A parse worker's lines reach the ingest output as the parent's do: one embedding summary
     per document embedded and one warning per failed request, envelope and level as the
-    parent's lines, nothing doubled; no line per HTTP request."""
-    corpus = _served_embed_corpus(tmp_path, monkeypatch, fail_stems=["SA22-7020-00"])
+    parent's lines, nothing doubled; no line per HTTP request. The worker that embeds belongs to a
+    pool rebuilt after a crash. Spawned processes, over a second each: the worker embeds through the
+    vLLM-shaped embedder (tests/helpers_ingest_crash_worker.py), each document over more than one
+    request."""
+    from concurrent.futures import ProcessPoolExecutor
+
+    from scripts.make_synthetic_pdf import build
+
+    from rosetta.ingest import run_ingest
+    from tests.helpers_ingest_crash_worker import (
+        CRASH_PARSE_STEMS_ENV,
+        EMBED_FAIL_STEMS_ENV,
+        served_embed_parse_one,
+    )
+
+    corpus = tmp_path / "corpus"
+    crasher, survivor, last, failing = stems = [f"SA22-70{n}0-00" for n in range(4)]
+    for n, stem in enumerate(stems):
+        build(corpus / f"{stem}.pdf", doc_id=stem, title=f"Synthetic Reference {n}",
+              message_id=f"IEA{n}00I")
+    fake = _FakeQdrant()
+    logging.getLogger("httpx").setLevel(logging.NOTSET)
+
+    def upsert(*args, _store=fake.upsert, **kwargs):
+        logging.getLogger("httpx").info("HTTP Request: PUT")  # the real client logs each request so
+        return _store(*args, **kwargs)
+
+    fake.upsert = upsert
+    monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
+    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", ProcessPoolExecutor)
+    monkeypatch.setattr(run_ingest, "_parse_one", served_embed_parse_one)
+    for name, value in {
+        CRASH_PARSE_STEMS_ENV: crasher, EMBED_FAIL_STEMS_ENV: failing,
+        "EMBED_MODE": "vllm", "EMBED_BASE_URL": "http://embed.invalid/v1", "EMBED_MODEL": "m",
+        "EMBED_MODEL_REVISION": "r", "DENSE_DIM": "256", "EMBED_REQUEST_MAX_INPUTS": "2",
+        "EMBED_API_KEY": "KEY-CANARY-7f3c",
+    }.items():
+        monkeypatch.setenv(name, value)
     progress = tmp_path / "inventory.jsonl"
-    assert main(["--src", str(corpus), "--progress", str(progress), "--workers", "2",
-                 "--log-level", level]) == 1
+    assert main(["--src", str(corpus), "--progress", str(progress), "--workers", "1"]) == 1
     events = _logged_lines(capfd)
-    records = {json.loads(l)["path"].rsplit("/", 1)[1]: json.loads(l)
-               for l in progress.read_text().splitlines() if l.strip()}
-    assert records.pop("SA22-7020-00.pdf")["status"] == "error"
-    records = list(records.values())
-    assert [r["status"] for r in records] == ["upserted", "upserted"]
+    records = {Path(r["path"]).stem: r for r in map(json.loads, progress.read_text().splitlines())}
+    assert {stem: (r["status"], r["error_type"]) for stem, r in records.items() if r["status"] != "upserted"} == {
+        crasher: ("error", "BrokenProcessPool"), failing: ("error", "HTTPStatusError")}
 
     [failed] = [e for e in events if e.get("action") == "embed_request"]
     assert (failed["result"], failed["status"], failed["level"], failed["logger"]) == (
         "error", 503, "WARNING", "embed")
-    assert not [e for e in events if e["logger"] == "httpx2"]
+    assert not [e for e in events if e["logger"] in ("httpx", "httpx2")]
     embedded = [e for e in events if e.get("action") == "embed_requests"]
-    assert len(embedded) == summaries
-    if summaries:
-        assert sorted(e["inputs"] for e in embedded) == sorted(r["chunks"] for r in records)
-        assert all(e["requests"] == -(-e["inputs"] // 2) for e in embedded)
-        [done] = [e for e in events if e.get("action") == "done"]
-        for event in [*embedded, failed, done]:
-            assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", event["ts"])
-        assert {e["level"] for e in embedded} == {"INFO"}
-        assert {e["logger"] for e in embedded} == {"embed"} and done["logger"] == "ingest"
-        # Each worker process's own seconds and endpoint requests reach the parent's stage line.
-        [docs] = [e for e in events if e.get("action") == "stage" and e["stage"] == "documents"]
-        assert docs["dense_requests"] == sum(e["requests"] for e in embedded)
-        assert docs["worker_seconds"]["parse"] > 0 and docs["worker_seconds"]["dense"] > 0
-    else:
-        assert all(e["level"] in ("WARNING", "ERROR", "CRITICAL") for e in events)
-
-
-def test_a_rebuilt_parse_pool_keeps_the_worker_logging(tmp_path, monkeypatch, capfd):
-    """A worker of the pool rebuilt after a crash logs as the first pool's workers do."""
-    corpus = _served_embed_corpus(tmp_path, monkeypatch, crash_stems=["SA22-7000-00"])
-    progress = tmp_path / "inventory.jsonl"
-    assert main(["--src", str(corpus), "--progress", str(progress), "--workers", "1"]) == 1
-    events = _logged_lines(capfd)
-    records = {json.loads(l)["path"].rsplit("/", 1)[1]: json.loads(l)
-               for l in progress.read_text().splitlines() if l.strip()}
-    assert records["SA22-7000-00.pdf"]["error_type"] == "BrokenProcessPool"
-    survivor = records["SA22-7010-00.pdf"]
-    assert survivor["status"] == "upserted"
-    # One worker takes the crasher first, so the survivor's parse fails with the first pool and
-    # is requeued: its embedding ran in a rebuilt pool.
+    assert [e["inputs"] for e in embedded] == [records[survivor]["chunks"], records[last]["chunks"]]
+    assert all(e["requests"] == -(-e["inputs"] // 2) for e in embedded)
+    # The crasher took the survivor's parse with it: requeued, it embedded in a rebuilt pool.
     [requeued] = [i for i, e in enumerate(events)
-                  if e.get("action") == "parse_requeued" and e["path"] == survivor["path"]]
-    embedded = [(i, e) for i, e in enumerate(events) if e.get("action") == "embed_requests"]
-    assert [e["inputs"] for _i, e in embedded] == [survivor["chunks"]]
-    assert embedded[0][0] > requeued
+                  if e.get("action") == "parse_requeued" and Path(e["path"]).stem == survivor]
+    assert events.index(embedded[0]) > requeued
+    [done] = [e for e in events if e.get("action") == "done"]
+    for event in [*embedded, failed, done]:
+        assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d", event["ts"])
+    assert {(e["level"], e["logger"]) for e in embedded} == {("INFO", "embed")} and done["logger"] == "ingest"
+    # The worker process's own seconds and endpoint requests reach the parent's stage line.
+    [docs] = [e for e in events if e.get("action") == "stage" and e["stage"] == "documents"]
+    assert docs["dense_requests"] == sum(e["requests"] for e in embedded)
+    assert docs["worker_seconds"]["parse"] > 0 and docs["worker_seconds"]["dense"] > 0
+
+
+def test_a_worker_logs_at_the_level_of_the_run(tmp_path, synthetic_pdf, monkeypatch):
+    from rosetta.ingest import run_ingest
+
+    pool, started = run_ingest.ProcessPoolExecutor, []
+
+    def recording(max_workers, mp_context, initializer, initargs):
+        assert mp_context.get_start_method() == "spawn"
+        started.append((initializer, initargs))
+        return pool(max_workers, mp_context, initializer, initargs)
+
+    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", recording)
+    assert main(["--src", str(synthetic_pdf.parent), "--progress", str(tmp_path / "inventory.jsonl"),
+                 "--workers", "1", "--dry-run", "--log-level", "WARNING"]) == 0
+    [(initializer, initargs)] = started
+    logging.getLogger().setLevel(logging.NOTSET)
+    initializer(*initargs)
+    assert logging.getLogger().level == logging.WARNING
 
 
 def _session_processes(sid: int) -> dict[int, str]:
@@ -450,13 +451,14 @@ def _wait_until(predicate, seconds: float, what: str) -> None:
     while not predicate():
         if time.monotonic() > deadline:
             raise AssertionError(f"timed out after {seconds}s waiting for {what}")
-        time.sleep(0.05)
+        time.sleep(0.02)
 
 
 @pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs Linux /proc")
-def test_sigterm_mid_run_stops_every_worker_and_the_next_run_completes(tmp_path):
+def test_sigterm_mid_run_stops_every_worker_and_the_next_run_completes(tmp_path, monkeypatch):
     """The exit status stays death by SIGTERM and the ledger keeps exactly what was recorded. The private
-    copies of the killed workers stay behind: a run beside a live one leaves them, the next one removes them."""
+    copies of the killed workers stay behind: a run beside a live one leaves them, the next one removes them.
+    The interrupted run is the real command with spawned workers, over a second each."""
     import contextlib
     import signal
     import subprocess
@@ -468,25 +470,22 @@ def test_sigterm_mid_run_stops_every_worker_and_the_next_run_completes(tmp_path)
 
     repo = Path(__file__).resolve().parents[1]
     corpus = tmp_path / "corpus"
-    stems = [f"SA22-71{n}0-00" for n in range(4)]
+    stems = [f"SA22-71{n}0-00" for n in range(3)]
     for n, stem in enumerate(stems):
         build(corpus / f"{stem}.pdf", doc_id=stem, title=f"Synthetic Reference {n}",
               message_id=f"IEA{n}10I")
-    slow = set(stems[:2])  # two workers busy in a parse, the third idle
+    slow = set(stems[:1])  # one worker busy in a parse, the other idle
     markers = tmp_path / "parsing"
     markers.mkdir()
     progress = tmp_path / "inventory.jsonl"
-    args = ["--src", str(corpus), "--progress", str(progress), "--workers", "3", "--dry-run"]
+    args = ["--src", str(corpus), "--dry-run", "--workers"]
     scratch = tmp_path / "parse-tmp"
-    plain = {**os.environ, "PYTHONPATH": str(repo / "src"), "INGEST_PARSE_TMP_DIR": str(scratch)}
-    env = {**plain, HANG_PARSE_STEMS_ENV: ",".join(sorted(slow)), HANG_PARSE_DIR_ENV: str(markers)}
+    monkeypatch.setenv("INGEST_PARSE_TMP_DIR", str(scratch))
+    env = {**os.environ, "PYTHONPATH": str(repo / "src"),
+           HANG_PARSE_STEMS_ENV: ",".join(slow), HANG_PARSE_DIR_ENV: str(markers)}
 
     def copies() -> set[str]:
         return {path.stem for path in scratch.rglob("*.pdf")}
-
-    def ingest(*arguments):
-        return subprocess.run([sys.executable, "-m", "rosetta.ingest.run_ingest", *arguments],
-                              cwd=repo, env=plain, capture_output=True, text=True, timeout=300, check=False)
 
     def recorded() -> dict[str, str]:
         if not progress.exists():
@@ -498,20 +497,20 @@ def test_sigterm_mid_run_stops_every_worker_and_the_next_run_completes(tmp_path)
     log = tmp_path / "ingest.log"
     with log.open("w") as output:  # a file, not a PIPE: an orphan could hold it open
         process = subprocess.Popen(
-            [sys.executable, "-m", "tests.helpers_ingest_crash_worker", "hang-parse", "--", *args],
+            [sys.executable, "-m", "tests.helpers_ingest_crash_worker", "hang-parse", "--",
+             *args, "2", "--progress", str(progress)],
             cwd=repo, env=env, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
         )
     try:
         _wait_until(lambda: len(list(markers.iterdir())) == len(slow)
                     and len(recorded()) == len(stems) - len(slow), 120,
-                    "the fast documents recorded and the slow ones parsing")
+                    "the fast documents recorded and the slow one parsing")
         assert process.poll() is None, log.read_text()
         tree = set(_session_processes(process.pid)) - {process.pid}
         busy = {int(m.name.split(".")[0]) for m in markers.iterdir()}
-        assert busy <= tree and len(tree) >= 4, (busy, tree)  # 3 workers + resource tracker
+        assert busy <= tree and len(tree) >= 3, (busy, tree)  # 2 workers + resource tracker
         ledger = progress.read_bytes()
-        beside = ingest("--src", str(corpus), "--progress", str(tmp_path / "other.jsonl"), "--dry-run")
-        assert beside.returncode == 0, beside.stderr[-2000:]
+        assert main([*args, "1", "--progress", str(tmp_path / "beside.jsonl")]) == 0
         assert copies() == slow
 
         process.send_signal(signal.SIGTERM)
@@ -526,8 +525,7 @@ def test_sigterm_mid_run_stops_every_worker_and_the_next_run_completes(tmp_path)
 
     assert copies() == slow
     (scratch / "kept").mkdir()  # not a private copy
-    rerun = ingest(*args)
-    assert rerun.returncode == 0, rerun.stderr[-2000:]
+    assert main([*args, "1", "--progress", str(progress)]) == 0
     assert recorded() == dict.fromkeys(stems, "dry")
     assert [path.name for path in scratch.iterdir()] == ["kept"]
 
@@ -551,93 +549,77 @@ def test_sigterm_inside_a_spawn_stops_workers_only_after_it_returns(monkeypatch)
     assert stops == [1, 1]
 
 
-class _CrashSemanticsPool:
-    """A listed stem simulates a worker crash: every pending future fails with BrokenProcessPool
-    and the pool refuses later submits; a resubmitted suspect waits. `submissions`: (stem,
-    is_resubmission, in-flight) per submit."""
-
-    crash_stems: ClassVar[frozenset[str]] = frozenset()
-    submissions: ClassVar[list[tuple[str, bool, list[tuple[str, bool]]]]] = []
-    seen: ClassVar[set[str]] = set()
-
-    def __init__(self, max_workers=None, mp_context=None, **_):
-        import queue
-        import threading
-
-        self.lock = threading.Lock()
-        self.queue: queue.Queue = queue.Queue()
-        self.in_flight: list = []
-        self.broken = False
-        self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start()
-
-    def submit(self, fn, task):
-        from concurrent.futures import Future
-        from concurrent.futures.process import BrokenProcessPool
-        from pathlib import Path
-
-        stem = Path(task.path).stem
-        with self.lock:
-            if self.broken:
-                raise BrokenProcessPool("pool is broken")
-            resubmission = stem in self.seen
-            self.seen.add(stem)
-            self.in_flight = [entry for entry in self.in_flight if not entry[0].done()]
-            self.submissions.append((stem, resubmission, [(s, r) for _, s, r in self.in_flight]))
-            future: Future = Future()
-            self.in_flight.append((future, stem, resubmission))
-        self.queue.put((future, fn, task, stem, resubmission))
-        return future
-
-    def _run(self):
-        import time
-        from concurrent.futures.process import BrokenProcessPool
-
-        while (item := self.queue.get()) is not None:
-            future, fn, task, stem, resubmission = item
-            if future.done():
-                continue
-            if resubmission:
-                time.sleep(0.5)
-            if stem in self.crash_stems:
-                with self.lock:
-                    self.broken = True
-                    for pending, _, _ in self.in_flight:
-                        if not pending.done():
-                            pending.set_exception(BrokenProcessPool("worker died"))
-                return
-            try:
-                future.set_result(fn(task))
-            except Exception as exc:  # noqa: BLE001 — surfaced through the future
-                future.set_exception(exc)
-
-    def shutdown(self, wait=True):
-        self.queue.put(None)
-        if wait:
-            self.thread.join()
-
-
 def test_no_file_starts_while_a_suspect_parses_alone(tmp_path, monkeypatch):
     """A suspect must parse alone: if a file started beside it crashed, the innocent suspect
-    would be recorded as the culprit."""
-    import time
+    would be recorded as the culprit. The pool is a thread whose worker dies at one file: every
+    pending parse fails and the pool refuses more. An upsert ends once the suspect has started,
+    and the suspect goes on once the parent has handled that and waits for parses alone."""
+    import concurrent.futures
+    import queue
+    import threading
+    from concurrent.futures.process import BrokenProcessPool
 
     from rosetta.ingest import run_ingest
 
-    real_parse = run_ingest._parse_one
+    real_parse, real_upsert, real_wait = run_ingest._parse_one, run_ingest._upsert_one, concurrent.futures.wait
     corpus, paths = _crash_corpus(tmp_path, monkeypatch, [])
-    monkeypatch.setattr(run_ingest, "_parse_one", real_parse)  # in-process; the pool crashes
-    monkeypatch.setattr(_CrashSemanticsPool, "crash_stems", frozenset({"SA22-7010-00"}))
-    monkeypatch.setattr(_CrashSemanticsPool, "submissions", [])
-    monkeypatch.setattr(_CrashSemanticsPool, "seen", set())
-    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", _CrashSemanticsPool)
-    real_upsert = run_ingest._upsert_one
+    crasher = paths["SA22-7010-00"]
+    parses: set[concurrent.futures.Future] = set()
+    submissions: list[tuple[str, bool, list[tuple[str, bool]]]] = []  # path, again?, those in flight
+    suspect_started, parent_waits = threading.Event(), threading.Event()
 
-    def slow_upsert(*args, **kwargs):
-        time.sleep(0.1)  # still in flight when the suspect starts, done before it ends
+    class DyingPool:
+        def __init__(self, max_workers, mp_context, **_):
+            self.lock, self.queue, self.in_flight, self.broken = threading.Lock(), queue.Queue(), [], False
+            self.thread = threading.Thread(target=self._run, daemon=True)
+            self.thread.start()
+
+        def submit(self, fn, task):
+            with self.lock:
+                if self.broken:
+                    raise BrokenProcessPool("pool is broken")
+                again = task.path in {path for path, _, _ in submissions}
+                self.in_flight = [entry for entry in self.in_flight if not entry[0].done()]
+                submissions.append((task.path, again, [(path, a) for _, path, a in self.in_flight]))
+                future: concurrent.futures.Future = concurrent.futures.Future()
+                parses.add(future)
+                self.in_flight.append((future, task.path, again))
+            if again:
+                suspect_started.set()
+            self.queue.put((future, task, again))
+            return future
+
+        def _run(self):
+            while (item := self.queue.get()) is not None:
+                future, task, again = item
+                if again:
+                    parent_waits.wait(10)
+                if task.path == crasher:
+                    with self.lock:
+                        self.broken = True
+                        for pending, _, _ in self.in_flight:
+                            if not pending.done():
+                                pending.set_exception(BrokenProcessPool("worker died"))
+                    return
+                future.set_result(real_parse(task))
+
+        def shutdown(self, wait=True):
+            self.queue.put(None)
+            self.thread.join()
+
+    def upsert(*args, **kwargs):
+        suspect_started.wait(10)
         return real_upsert(*args, **kwargs)
 
-    monkeypatch.setattr(run_ingest, "_upsert_one", slow_upsert)
+    def wait(futures, **kwargs):
+        if suspect_started.is_set() and futures <= parses:
+            parent_waits.set()
+        return real_wait(futures, **kwargs)
+
+    monkeypatch.setattr(run_ingest, "_parse_one", real_parse)
+    monkeypatch.setattr(run_ingest, "_upsert_one", upsert)
+    monkeypatch.setattr(concurrent.futures, "wait", wait)
+    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", DyingPool)
     fake = _FakeQdrant()
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
     monkeypatch.setenv("EMBED_MODE", "hash")
@@ -645,20 +627,13 @@ def test_no_file_starts_while_a_suspect_parses_alone(tmp_path, monkeypatch):
     progress = tmp_path / "inventory.jsonl"
     assert main(_migration_args(corpus, progress)) == 1
 
-    submissions = _CrashSemanticsPool.submissions
-    assert ("SA22-7010-00", True) in {(stem, resub) for stem, resub, _ in submissions}
-    beside_a_suspect = [
-        (stem, in_flight) for stem, resub, in_flight in submissions
-        if in_flight and (resub or any(r for _, r in in_flight))
-    ]
-    assert beside_a_suspect == [], beside_a_suspect
+    assert (crasher, True) in {(path, again) for path, again, _ in submissions}
+    beside_a_suspect = [(path, in_flight) for path, again, in_flight in submissions
+                        if in_flight and (again or any(a for _, a in in_flight))]
+    assert beside_a_suspect == []
     records = [json.loads(l) for l in progress.read_text().splitlines() if l.strip()]
     assert {r["path"]: r["status"] for r in records} == {
-        paths["SA22-7000-00"]: "upserted",
-        paths["SA22-7010-00"]: "error",
-        paths["SA22-7020-00"]: "upserted",
-        paths["SA22-7030-00"]: "upserted",
-    }
+        path: "error" if path == crasher else "upserted" for path in paths.values()}
 
 
 def _stderr_json(capsys) -> list[dict]:
@@ -872,7 +847,6 @@ def test_parse_one_error_isolation_and_picklability(tmp_path):
 def test_private_copy_enospc_fails_only_that_document_and_leaves_no_scratch(tmp_path, monkeypatch):
     """The error record is fixed text (no errno, no path); the next document still ingests."""
     import errno
-    from concurrent.futures import ThreadPoolExecutor
 
     from scripts.make_synthetic_pdf import build
 
@@ -885,13 +859,6 @@ def test_private_copy_enospc_fails_only_that_document_and_leaves_no_scratch(tmp_
               message_id=f"IEA{n}00I")
     scratch = tmp_path / "work" / "parse-tmp"  # absent: the worker creates it, 0700
     monkeypatch.setenv("INGEST_PARSE_TMP_DIR", str(scratch))
-    monkeypatch.setattr(run_ingest, "_worker_settings", None)
-
-    class _InlinePool(ThreadPoolExecutor):
-        def __init__(self, max_workers=None, mp_context=None, **_):
-            super().__init__(max_workers=max_workers)
-
-    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", _InlinePool)
     import builtins
 
     from rosetta.ingest import corpus_scan

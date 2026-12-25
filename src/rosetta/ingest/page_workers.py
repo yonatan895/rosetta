@@ -65,19 +65,12 @@ def worker_client() -> QdrantPoints:
     """This worker process's own Qdrant client, built on first use from the pool's Settings."""
     global _client
     if _client is None:
-        from qdrant_client import QdrantClient
-
-        from rosetta.config import qdrant_ingest_headers, qdrant_pool_limits
+        from rosetta.qdrant_clients import new_qdrant_client
 
         if _settings is None:
             raise PageWorkerLost("page worker started without its settings")
-        _client = QdrantClient(
-            url=_settings.qdrant_url,
-            api_key=_settings.qdrant_api_key,
-            timeout=_settings.qdrant_ingest_timeout_s,
-            prefer_grpc=False,
-            limits=qdrant_pool_limits(_settings.qdrant_url),
-            **qdrant_ingest_headers(_settings),
+        _client = new_qdrant_client(
+            _settings, timeout=_settings.qdrant_ingest_timeout_s, uncompressed=_settings.ingest_uncompressed_reads
         )
     return _client
 

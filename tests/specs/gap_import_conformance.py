@@ -180,8 +180,8 @@ _tmp="$CONF_TMP.$$"
     fi
     printf 'main %s\n' "$_main"
 } > "$_tmp"
-# Only a snapshot that differs from the one before can change the projection or
-# advance the crash counter (counting only events named $CONF_CRASH_ON when set).
+# Only a snapshot that differs from the one before can change the projection or advance the crash counter.
+# $CONF_CRASH_ON limits what counts to one event name, or to everything "from NAME" on.
 if [ ! -f "$CONF_LAST" ] || ! cmp -s "$_tmp" "$CONF_LAST"; then
     {
         printf '@@ %s\n' "$_ev"
@@ -189,9 +189,14 @@ if [ ! -f "$CONF_LAST" ] || ! cmp -s "$_tmp" "$CONF_LAST"; then
     } >> "$CONF_LOG"
     mv -f "$_tmp" "$CONF_LAST"
     if [ "${CONF_CRASH_AT:-0}" != 0 ]; then
-        if [ -z "${CONF_CRASH_ON:-}" ] || [ "$_ev" = "$CONF_CRASH_ON" ]; then
-            _n=0
-            [ ! -f "$CONF_COUNT" ] || read -r _n < "$CONF_COUNT" || true
+        _n=0
+        [ ! -f "$CONF_COUNT" ] || read -r _n < "$CONF_COUNT" || true
+        case "${CONF_CRASH_ON:-}" in
+            ""|"$_ev"|"from $_ev") _counts=1 ;;
+            "from "*) _counts=$_n ;;
+            *) _counts=0 ;;
+        esac
+        if [ "$_counts" != 0 ]; then
             _n=$((_n + 1))
             printf '%s\n' "$_n" > "$CONF_COUNT"
             [ "$_n" != "$CONF_CRASH_AT" ] || kill -KILL 0
@@ -202,11 +207,13 @@ else
 fi
 """
 
+# A command that can only read leaves nothing to see.
 GIT = """#!/bin/sh
-"{real}" "$@"
-rc=$?
 sub=$1
 [ "$sub" != -C ] || sub=$3
+case "$sub" in cat-file|log|ls-tree|merge-base|rev-list|rev-parse|show|status) exec "{real}" "$@" ;; esac
+"{real}" "$@"
+rc=$?
 set -- "git $sub"
 . "$CONF_SNAP"
 exit $rc

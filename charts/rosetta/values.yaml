@@ -386,7 +386,8 @@ zosRead:
   # Several z/OS systems (docs/deploy.md#systems-file): one bridge, Service, network rule and
   # pair of Secrets for each entry; secretName, bridgeToken and ftp above then stay unset. Entry:
   # {id, systems, groups, hints: [{name, says}], secretName, bridgeToken, ftp}, and jobs for an entry
-  # that may assemble and disassemble (ADR-0027). With connection: zosmf the bridge reads over z/OSMF,
+  # that may assemble and disassemble (ADR-0027), with programs in it where a model writes some for
+  # users (ADR-0028). With connection: zosmf the bridge reads over z/OSMF,
   # and zosmf: {host, port, hostIp, caBundle, codePage} takes the place of ftp.
   connectors: []
   # The system meant when a question names none; empty with a site map, which states it.
@@ -410,7 +411,7 @@ zosRead:
 # once a tool is listed; manuals_search is the agent's own retrieval and needs no
 # registration, no bridge and no z/OS read. Refused at render: a tool without
 # enabled, a name outside the catalogue, a tool without pipeSecret, a z/OS tool
-# (dataset_read, member_list, dataset_list, dataset_lines, job_status, jes_spool_read) not in zosRead.enabledTools (the
+# not in zosRead.enabledTools (the
 # agent would offer nothing), a z/OS tool without zosRead.enabled (its group and
 # caller-path guards are the z/OS read's, and they and this list are all a read
 # in the mode needs: the mode's secret admits the request), and a tool with
@@ -419,8 +420,7 @@ zosRead:
 # Secret of the gateway, the mode or zosRead), and without an smf block.
 toolResearch:
   enabled: false
-  # One name per tool switched on. Catalogue: dataset_read, manuals_search,
-  # splunk_search, read_file, read_job_log, member_list, job_status, jes_spool_read, splunk_explore, dataset_list, dataset_lines.
+  # One name per tool switched on. Catalogue: src/rosetta/tool_names.py.
   tools: []
   pipeSecret:
     # The mode's own Secret, data key pipe-secret (>= 32 chars of A-Za-z0-9_-);
@@ -457,8 +457,8 @@ toolResearch:
     # to the second below route.timeoutSeconds (decided 2026-12-10), and renders with
     # any tool list.
     pacedCheck: false
-  # read_file and read_job_log: the agent as the GitLab gateway's second caller
-  # (ADR-0017 D4). Rendered only while either tool is listed.
+  # The GitLab tools: the agent as the GitLab gateway's second caller (ADR-0017 D4).
+  # Rendered only while one of them is listed.
   gitlab:
     # The agent's own bearer Secret, data key agent-secret (>= 32 chars of
     # A-Za-z0-9_-); both rag-agent and rag-gitlab-gateway reference it. Never

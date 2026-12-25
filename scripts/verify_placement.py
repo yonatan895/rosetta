@@ -109,6 +109,7 @@ def _connect(url: str, settings: Settings, timeout: float):
         api_key=settings.qdrant_api_key,
         timeout=int(timeout),
         prefer_grpc=False,
+        check_compatibility=False,  # why: src/rosetta/qdrant_clients.py
     )
 
 

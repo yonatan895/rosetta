@@ -158,7 +158,11 @@
 {{- range .Values.zosRead.connectors }}
 {{- $entry := dict "id" .id "systems" .systems "groups" .groups "hints" (.hints | default list) "url" (printf "http://rag-mcp-ftp-%s:8081" .id) }}
 {{- with .jobs }}
-{{- $_ := set $entry "jobs" (dict "system" .system "groups" .groups) }}
+{{- $jobs := dict "system" .system "groups" .groups }}
+{{- with .programs }}
+{{- $_ := set $jobs "programs" .languages }}
+{{- end }}
+{{- $_ := set $entry "jobs" $jobs }}
 {{- end }}
 {{- $systems = append $systems $entry }}
 - name: ZOWE_MCP_AUTH_TOKEN_{{ .id | upper | replace "-" "_" }}
@@ -259,7 +263,7 @@
       name: {{ .Values.toolResearch.splunk.secretName }}
 {{- end }}
 {{- if include "rosetta.toolResearchGitlab" . }}
-# read_file and read_job_log (ADR-0017 D4): the agent is the GitLab gateway's
+# The GitLab tools (ADR-0017 D4): the agent is the GitLab gateway's
 # second caller, with a bearer of its own, never Open WebUI's.
 - name: TOOL_RESEARCH_GITLAB_URL
   value: "http://rag-gitlab-gateway:8080"

@@ -1,5 +1,5 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""The z/OSMF connection behind ``ZosBackend`` (ADR-0012 as amended, proposed 2026-12-24): reads only.
+"""The z/OSMF connection behind ``ZosBackend`` (ADR-0012 as amended, accepted 2026-12-25): reads only.
 
 z/OSMF is z/OS's own HTTPS service. One service user logs on once, at the authentication service, inside the
 logon breaker that the FTP connection uses too; every other request carries the token of that logon. The
@@ -80,7 +80,8 @@ _END_WORDS: Final = frozenset({"CANCELED", "CONV ABEND", "CONV ERROR", "JCL ERRO
 _FIELDS: Final = frozenset({
     "items", "moreRows", "returnedRows", "totalRows", "dsname", "migr", "vol", "dev", "recfm", "lrecl", "blksz", "dsorg",
     "member", "m4date", "mtime", "cnorc", "amode", "rmode",
-    "jobname", "jobid", "owner", "status", "retcode", "id", "ddname", "byte-count",
+    "jobname", "jobid", "owner", "status", "retcode", "id", "ddname", "byte-count", "record-count",
+    "step-data", "step-name", "completion",
     "category", "rc", "reason", "details", "returnCode", "reasonCode", "zosmf_version", "zos_version",
 })
 
@@ -98,6 +99,7 @@ _EXPECTED: Final = {
     **dict.fromkeys(("data set entry", "data set list", "member list"),
                     _Expected(_JSON, True, lambda document: document.get("items") if isinstance(document, dict) else None)),
     **dict.fromkeys(("jobs", "job files"), _Expected(_JSON)),
+    "job": _Expected(_JSON, rows=lambda document: [document] if isinstance(document, dict) and "jobname" in document else None),
     "info": _Expected(_JSON, rows=lambda document: [document] if isinstance(document, dict) and "zosmf_version" in document else None),
     **dict.fromkeys(("data set", "job log"), _Expected(_PLAIN)),
 }
@@ -256,6 +258,10 @@ class ZosmfSession:
 
     # ---- one request
 
+    def _renew(self) -> None:
+        """Another token for one that the server no longer takes."""
+        self._token, self._logged_on = self._service.token(self._token)
+
     def _unusable(self, what: str, **facts: object) -> UpstreamError:
         """The one way to say that an answer proves nothing: a line for the operator, and a failed request."""
         self._unclear(what, "no usable answer from z/OSMF", **facts)
@@ -297,7 +303,7 @@ class ZosmfSession:
                     tried = True
                     continue
                 if reply.status == 401 and not self._logged_on:
-                    self._token, self._logged_on = self._service.token(self._token)
+                    self._renew()
                     continue
                 if not 200 <= reply.status < 300:
                     raise self._fault(what, reply)
@@ -321,7 +327,7 @@ class ZosmfSession:
             ("http_status", reply.status), ("category", category), ("rc", rc),
             ("reason_code", None if reason is None else f"{reason & 0xFFFFFFFF:08X}")) if value is not None}
         denied = isinstance(details, list) and any("AUTHORIZATION FAILED" in str(line).upper() for line in details)
-        if what in ("jobs", "job files", "job log"):
+        if what in ("jobs", "job", "job files", "job log"):
             if key in ((6, 4, 10), (6, 4, 12), (6, 12, 1)):  # no such job, no such file, not permitted
                 return SourceNotFound("no such job or file, or not permitted")
         elif what != "info" and (denied or key == (6, 8, 0x20C) or (reply.status == 404 and category == 6)):
@@ -382,6 +388,9 @@ class ZosmfSession:
         return DatasetAttributes("online", _text(row, "recfm") or None, lrecl, blksize, _text(row, "dsorg") or None)
 
     def describe_dataset(self, name: str) -> DatasetAttributes:
+        return self._entry(self._row_of(name))
+
+    def _row_of(self, name: str) -> dict[str, Any]:
         """Its row is the first. When it is not among the first two, only a list that is not cut proves that
         it is not there, so names that begin like it are then asked for as far as a list may go."""
         query = urllib.parse.urlencode({"dslevel": name, "start": name})
@@ -389,7 +398,7 @@ class ZosmfSession:
             rows, unread, more = self._items("data set entry", f"/zosmf/restfiles/ds?{query}", "dsname", most)
             for row in rows:
                 if _text(row, "dsname") == name:
-                    return self._entry(row)
+                    return row
             if unread:
                 raise UpstreamError("the data set's row could not be read")
             if not more:
@@ -553,15 +562,19 @@ class ZosmfSession:
             raise JobNotListed("no such job")  # each list was whole and every row was read
         job = self._record(rows[0])
         self._names[job.job_id] = (job.name, job.job_id)
-        files, cut = self._rows("job files", f"{_job_path(job.name, job.job_id)}/files", JOBS_MAX)
-        found = tuple(
-            SpoolFileInfo(row["id"], _text(row, "ddname"), row["byte-count"] if type(row.get("byte-count")) is int else None)
-            for row in files if isinstance(row, dict) and type(row.get("id")) is int and _JOB_WORD.fullmatch(_text(row, "ddname")))
+        files, cut = self._files_of(_job_path(job.name, job.job_id))
+        found = tuple(SpoolFileInfo(row["id"], _text(row, "ddname"), row["byte-count"] if type(row.get("byte-count")) is int else None) for row in files)
+        return JobDetail(job, found, server_limit=cut)
+
+    def _files_of(self, job_path: str) -> tuple[list[dict[str, Any]], bool]:
+        """(the rows of a job's files that name one, whether there may be more)."""
+        files, cut = self._rows("job files", f"{job_path}/files", JOBS_MAX)
+        found = [row for row in files if isinstance(row, dict) and type(row.get("id")) is int and _JOB_WORD.fullmatch(_text(row, "ddname"))]
         if len(found) < len(files):
             if not found:
                 raise self._unusable("job files", field="id or ddname", rows=len(files))
             self._unclear("job files", field="id or ddname", rows=len(files) - len(found))
-        return JobDetail(job, found, server_limit=cut or len(found) < len(files))
+        return found, cut or len(found) < len(files)
 
     def stream_spool(
         self, job_id: str, spool_id: str, on_chunk: Callable[[bytes], bool], *, deadline: float | None = None,

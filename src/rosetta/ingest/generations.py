@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
-from rosetta.config import Settings, qdrant_pool_limits
+from rosetta.config import Settings
 from rosetta.ingest.build import (
     build_aliases,
     build_phase,
@@ -59,6 +59,7 @@ from rosetta.ingest.qdrant_io import (
 )
 from rosetta.ingest.retirement import InvalidTombstone, read_tombstone, tombstone_matches
 from rosetta.ports import QdrantSnapshotAdmin, QdrantSnapshotReader
+from rosetta.qdrant_clients import new_qdrant_client
 
 KEEP_FLOOR = 1
 DEFAULT_KEEP = 1
@@ -751,10 +752,7 @@ def dispose_snapshots(
 
 
 def _client(url: str, settings: Settings) -> QdrantSnapshotAdmin:
-    from qdrant_client import QdrantClient
-
-    return QdrantClient(url=url, api_key=settings.qdrant_api_key, timeout=settings.qdrant_ingest_timeout_s,
-                        prefer_grpc=False, limits=qdrant_pool_limits(url))
+    return new_qdrant_client(settings, url=url, timeout=settings.qdrant_ingest_timeout_s)
 
 
 def _parser() -> argparse.ArgumentParser:

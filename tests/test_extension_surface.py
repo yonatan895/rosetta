@@ -7,12 +7,13 @@ owner file provides; an added item needs only a snapshot refresh.
 
 from __future__ import annotations
 
-import hashlib
+import functools
 import json
 import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 from scripts import extension_surface as surface
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,33 +31,6 @@ TASK_STUB = ('  pipeline:\n'
              '      - \'echo "airgap:pipeline was renamed: use airgap:run" >&2; exit 1\'\n'
              '\n'
              '  run:\n')
-
-
-# Files of the surface that the values mapper and the Qdrant overrides do not read.
-_NO_CHART_VALUE = {surface.EXAMPLE, surface.ADR_DIR, surface.IMPORT_SCRIPT, surface.GAP_RELEASE,
-                   surface.RELEASE_NOTES, surface.SNAPSHOT, Path("Taskfile.yml"), Path("taskfiles")}
-_CHART_VALUES: dict[str, list[str]] = {}
-
-
-@pytest.fixture(autouse=True)
-def chart_values_once(monkeypatch):
-    """The chart values are derived once for each content of the files they come from (four process starts)."""
-    derive = surface.chart_values
-
-    def chart_values(root: Path) -> list[str]:
-        read = hashlib.sha256()
-        for path in (root / relative for relative in surface.INPUTS if relative not in _NO_CHART_VALUE):
-            for file in sorted(path.rglob("*")) if path.is_dir() else [path]:
-                name = file.relative_to(root)
-                if file.is_file() and "__pycache__" not in file.parts and (
-                        file.suffix != ".sh" or name == surface.QDRANT_OVERRIDES):
-                    read.update(f"{name}:{hashlib.sha256(file.read_bytes()).hexdigest()}\n".encode())
-        key = read.hexdigest()
-        if key not in _CHART_VALUES:
-            _CHART_VALUES[key] = derive(root)
-        return list(_CHART_VALUES[key])
-
-    monkeypatch.setattr(surface, "chart_values", chart_values)
 
 
 def test_snapshot_equals_the_surface_derived_from_the_code():
@@ -97,8 +71,17 @@ def test_names_match_as_whole_tokens():
     assert surface.token("airgap:run", 'echo "use airgap:run" >&2')
 
 
+def _mapped_files(root: Path) -> tuple[tuple[str, bytes], ...]:
+    """What chart_values reads of a tree: the mapper's code and data, and the Qdrant overrides."""
+    paths = {path for name in surface.INPUTS if name != surface.SNAPSHOT
+             for path in ([root / name] if (root / name).is_file() else (root / name).rglob("*"))
+             if path.is_file() and "__pycache__" not in path.parts
+             and (path.suffix not in (".sh", ".yml", ".md", ".example") or path == root / surface.QDRANT_OVERRIDES)}
+    return tuple(sorted((path.relative_to(root).as_posix(), path.read_bytes()) for path in paths))
+
+
 @pytest.fixture
-def tree(tmp_path):
+def tree(tmp_path, monkeypatch):
     for relative in surface.INPUTS:
         source, target = ROOT / relative, tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -113,6 +96,20 @@ def tree(tmp_path):
     proved = sorted(surface._split(n["category"], n["item"])[1] for n in notes if n["adr"])
     (tmp_path / "tests").mkdir(exist_ok=True)
     (tmp_path / "tests" / "test_real_retirements.py").write_text(f"PROVED = {proved!r}\n", encoding="utf-8")
+    # chart_values starts Python four times, and each comparison and refresh calls it. Equal files have
+    # equal values, and test_snapshot_equals_the_surface_derived_from_the_code holds the snapshot to the
+    # repository's own files: only a test that changes the mapper or the overrides runs it, once.
+    derived, known = surface.chart_values, {
+        _mapped_files(ROOT): json.loads((ROOT / surface.SNAPSHOT).read_text(encoding="utf-8"))["current"]["chart_values"]}
+
+    def chart_values(root: Path) -> list[str]:
+        files = _mapped_files(root)
+        if files not in known:
+            known[files] = derived(root)
+        return known[files]
+
+    monkeypatch.setattr(surface, "chart_values", chart_values)
+    monkeypatch.setattr(surface.yaml, "safe_load", functools.partial(yaml.load, Loader=yaml.CSafeLoader))
     return tmp_path
 
 
@@ -339,46 +336,49 @@ def test_a_stub_naming_the_replacement_only_in_a_comment_is_refused(tree):
 
 
 # Only an executable refusal counts; comments, docstrings and bare strings do not.
-GATEWAY = '            "caConfigMapName": env("GATEWAY_CA_CONFIGMAP"),\n'
-BUILD = "def build_values(deploy_only: bool = False, generations_args: list[str] | None = None) -> dict:\n"
-FIRST = '    internal_registry = env("INTERNAL_REGISTRY")\n'
 MESSAGE = "gateway.caConfigMapName was renamed to gateway.caConfigMap"
-GUARD = '    if env("GATEWAY_CA_CONFIGMAP_NAME"):\n'
 
 
-@pytest.mark.parametrize(("anchor", "evidence", "counts"), [
-    pytest.param(BUILD, "    # TODO: raise if gateway.caConfigMapName is set (renamed to gateway.caConfigMap)\n",
+@pytest.mark.parametrize(("owner", "evidence", "counts"), [
+    pytest.param(surface.MAP_VALUES, "# TODO: raise if gateway.caConfigMapName is set (renamed to gateway.caConfigMap)\n",
                  False, id="TODO comment"),
-    pytest.param(BUILD, f'    """raise: {MESSAGE}"""\n', False, id="docstring"),
-    pytest.param(FIRST, f'    "raise: {MESSAGE}"\n', False, id="bare string"),
-    pytest.param(FIRST, f'    _unused = 0  # die("{MESSAGE}")\n', False, id="trailing comment"),
-    pytest.param(FIRST, f'{GUARD}        raise SystemExit("{MESSAGE}")\n', True, id="raise"),
-    pytest.param(FIRST, f'{GUARD}        die("{MESSAGE}")\n', True, id="die call"),
+    pytest.param(surface.MAP_VALUES, f'def build_values():\n    """raise: {MESSAGE}"""\n', False, id="docstring"),
+    pytest.param(surface.MAP_VALUES, f'"raise: {MESSAGE}"\n', False, id="bare string"),
+    pytest.param(surface.MAP_VALUES, f'_unused = 0  # die("{MESSAGE}")\n', False, id="trailing comment"),
+    pytest.param(surface.MAP_VALUES, f'if env("OLD"):\n    raise SystemExit("{MESSAGE}")\n', True, id="raise"),
+    pytest.param(surface.QDRANT_OVERRIDES, '[ -z "${OLD:-}" ] || die "imagePullSecrets[0].name was renamed"\n', False,
+                 id="refusal without the new name"),
+    pytest.param(surface.QDRANT_OVERRIDES, '# die "imagePullSecrets[0].name was renamed: use imagePullSecrets[0].ref"\n',
+                 False, id="shell comment line"),
+    pytest.param(surface.QDRANT_OVERRIDES,
+                 'true # die "imagePullSecrets[0].name was renamed: use imagePullSecrets[0].ref"\n', False,
+                 id="shell trailing comment"),
+    pytest.param(surface.QDRANT_OVERRIDES,
+                 '[ -z "${OLD:-}" ] || die "renamed" # imagePullSecrets[0].name, use imagePullSecrets[0].ref\n', False,
+                 id="names only in the shell comment"),
 ])
-def test_a_values_refusal_in_map_values_must_be_executable(tree, anchor, evidence, counts):
-    edit(tree / surface.MAP_VALUES, GATEWAY, GATEWAY.replace('"caConfigMapName"', '"caConfigMap"'))
-    edit(tree / surface.MAP_VALUES, anchor, anchor + evidence)
+def test_a_values_refusal_must_be_executable(tmp_path, owner, evidence, counts):
+    item, new = (("mainframe-rag:gateway.caConfigMapName", "gateway.caConfigMap") if owner == surface.MAP_VALUES
+                 else ("qdrant:imagePullSecrets[0].name", "imagePullSecrets[0].ref"))
+    (tmp_path / owner).parent.mkdir(parents=True)
+    (tmp_path / owner).write_text(evidence, encoding="utf-8")
+    said = surface.NOTE.search(f"- removed `chart_values:{item}`; replaced by `{new}`; migration: refusal in `{owner}`")
+    current = surface.Surface({"chart_values": [item.split(":")[0] + ":" + new]}, {})
+
+    assert surface.migration_problem(tmp_path, said, current) == (
+        None if counts else f"`{owner}` has no refusal line naming `{item.split(':')[1]}` and `{new}`")
+
+
+def test_a_renamed_chart_value_needs_its_refusal_in_the_mapper(tree):
+    edit(tree / surface.MAP_VALUES, '            "caConfigMapName": env("GATEWAY_CA_CONFIGMAP"),\n',
+         '            "caConfigMap": env("GATEWAY_CA_CONFIGMAP"),\n')
     note(tree, "- removed `chart_values:mainframe-rag:gateway.caConfigMapName`; replaced by `gateway.caConfigMap`; "
                "migration: refusal in `scripts/airgap/map_values.py`")
+    assert_refused(tree, "chart_values", "mainframe-rag:gateway.caConfigMapName")
 
-    if counts:
-        assert_refreshes(tree, "chart_values", "mainframe-rag:gateway.caConfigMapName")
-    else:
-        assert_refused(tree, "chart_values", "mainframe-rag:gateway.caConfigMapName")
-
-
-@pytest.mark.parametrize("evidence", [
-    '# die "imagePullSecrets[0].name was renamed: use imagePullSecrets[0].ref"\n',
-    'true # die "imagePullSecrets[0].name was renamed: use imagePullSecrets[0].ref"\n',
-    '[ -z "${OLD:-}" ] || die "renamed" # imagePullSecrets[0].name, use imagePullSecrets[0].ref\n',
-], ids=["comment line", "trailing comment", "names only in the comment"])
-def test_a_shell_comment_is_not_a_refusal(tree, evidence):
-    edit(tree / surface.QDRANT_OVERRIDES, '"imagePullSecrets[0].name=$PULL_SECRET"', '"imagePullSecrets[0].ref=$PULL_SECRET"')
-    edit(tree / surface.QDRANT_OVERRIDES, SIZING_LOOP, evidence + SIZING_LOOP)
-    note(tree, "- removed `chart_values:qdrant:imagePullSecrets[0].name`; replaced by `imagePullSecrets[0].ref`; "
-               "migration: refusal in `scripts/airgap/preflight.sh`")
-
-    assert_refused(tree, "chart_values", "qdrant:imagePullSecrets[0].name")
+    first = '    internal_registry = env("INTERNAL_REGISTRY")\n'
+    edit(tree / surface.MAP_VALUES, first, f'{first}    if env("GATEWAY_CA_CONFIGMAP_NAME"):\n        die("{MESSAGE}")\n')
+    assert_refreshes(tree, "chart_values", "mainframe-rag:gateway.caConfigMapName")
 
 
 # An accepted ADR may retire an item with no successor (ADR-0009 §9). A retired task fails

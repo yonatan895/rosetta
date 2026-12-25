@@ -16,18 +16,17 @@ import json
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, ClassVar, Final
 
 from rosetta.agent.prompt_frames import neutralize_frames
 from rosetta.agent.source_result import (
     Outcome,
     OutcomeText,
-    Read,
     Shortfall,
+    SourceRead,
     SourceResult,
     gateway_body,
-    stated,
     utc_now,
 )
 from rosetta.agent.splunk_tool import (
@@ -224,7 +223,7 @@ def _times(request: Mapping[str, Any]) -> str:
     return f"time={span(request)}" if {"earliest", "latest"} & set(request) else ""
 
 
-def explore_request(args: Mapping[str, Any], offers: Sequence[SplunkOffer], *_: object) -> Read | None:
+def explore_request(args: Mapping[str, Any], offers: Sequence[SplunkOffer], *_: object) -> SourceRead | None:
     """The general search of a permitted request; None for a request outside the closed words or a value
     outside its characters. Whether its names and values fit together is the gateway's to say, with the
     reason. The request itself is sent and never shown."""
@@ -254,7 +253,7 @@ def explore_request(args: Mapping[str, Any], offers: Sequence[SplunkOffer], *_: 
         shown = f"{head}{f' fields={','.join(names)}' if names else ''}{tail}"
         if len(shown) <= SHOWN_MAX:
             break
-    return Read(TOOL, f"{shown} request={text}", {"request": json.loads(text)}, shown)
+    return SourceRead(TOOL, f"{shown} request={text}", {"request": json.loads(text)}, shown)
 
 
 _EXPLORE_OUTCOMES: Final[Mapping[str, OutcomeText]] = {
@@ -273,6 +272,10 @@ class ExploreObservation(SplunkObservation):
 
     outcome: Outcome
     note: str = ""
+
+    @staticmethod
+    def _asked(read: SourceRead) -> dict[str, Any]:
+        return {"target": read.shown, "days": 0}
 
     def shortfall(self, omitted_chars: int = 0) -> Shortfall | None:
         """Also not whole: a search that left events out, counted from the index, or matched nothing."""
@@ -321,13 +324,7 @@ def splunk_protocol(observations: Sequence[object]) -> str:
     return SYSTEM_PROMPT_SPLUNK_SEARCH_EXTENSION if general else SYSTEM_PROMPT_SPLUNK_EXTENSION
 
 
-def failed(read: Read, code: str, acquired_at: str | None = None, note: str = "") -> ExploreObservation:
-    """A general search that brought no rows, with the gateway's reason when it gave one."""
-    outcome, known = stated(_EXPLORE_OUTCOMES, code)
-    return ExploreObservation(target=read.shown, days=0, outcome=outcome, code=known, acquired_at=acquired_at, note=note)
-
-
-def observation_from_result(read: Read, result: Mapping[str, Any]) -> ExploreObservation:
+def observation_from_result(read: SourceRead, result: Mapping[str, Any]) -> ExploreObservation:
     """The observation of one gateway answer. A note outside the gateway's own characters is no note of
     this gateway: the call failed."""
     acquired = utc_now()
@@ -337,14 +334,14 @@ def observation_from_result(read: Read, result: Mapping[str, Any]) -> ExploreObs
         not isinstance(rows, list) or not note or len(note) > NOTE_MAX or not _LINE_RE.fullmatch(note)
         or neutralize_frames(note) != note
     ):
-        return failed(read, "upstream_error", acquired)
+        return ExploreObservation.failed(read, "upstream_error", acquired)
     for prefix, code in ((REFUSED_PREFIX, REQUEST_REFUSED), (COUNTED_PREFIX, REFUSED_AFTER_COUNT)):
         if note.startswith(prefix):
-            return failed(read, code, acquired, note)
+            return replace(ExploreObservation.failed(read, code, acquired), note=note)
     lines = kept_rows(rows)
     cut = bool(body.get("truncated")) or note.endswith(GATEWAY_ROW_CAP_LINE) or len(lines) < len(rows)
     text = "\n".join([*lines, *([ROWS_CUT_MARKER] if cut else [])]) if rows else "No rows."
     return ExploreObservation(
-        target=read.shown, days=0, outcome="truncated" if cut else "complete", code="row_cap" if cut else None,
+        **ExploreObservation._asked(read), outcome="truncated" if cut else "complete", code="row_cap" if cut else None,
         acquired_at=acquired, body=text, byte_count=len(text.encode("utf-8")), rows=len(lines), received=len(rows), note=note,
     )

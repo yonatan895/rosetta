@@ -10,7 +10,8 @@ from __future__ import annotations
 import re
 from typing import Final, Literal, NamedTuple
 
-from rosetta.regexes import find_message_ids, find_system_codes
+from rosetta.regexes import find_system_codes
+from rosetta.retrieve.filters import names_a_message, without_step_names
 from rosetta.retrieve.hebrew import HEBREW_WORD_RE, has_hebrew
 
 type ScriptLanguage = Literal["JCL", "REXX", "HLASM", "C"]
@@ -381,7 +382,8 @@ def orders_a_script(message: str, hebrew: bool = False) -> bool:
     text = "\n".join(sentences)
     if not hebrew:
         text = HEBREW_WORD_RE.sub(" ", text)  # without the key no Hebrew word counts
-    reports = bool(find_message_ids(text) or find_system_codes(text))
+    codes = {*find_system_codes(text)} & {*find_system_codes(without_step_names(message))}
+    reports = bool(names_a_message(text) or codes)
     if order is not None and not _is_ours(order.thing, text):
         order = None
     if holds_code(message) and not reports and (

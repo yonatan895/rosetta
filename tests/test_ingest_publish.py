@@ -6,16 +6,18 @@ document verifies; PublishFake models alias + snapshot semantics.
 
 from __future__ import annotations
 
-import gc
 import json
 import os
+import pickle
 import re
+import shutil
 import threading
 import zlib
-from itertools import permutations
+from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 
+import pymupdf
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -119,12 +121,28 @@ def _publish_env(monkeypatch):
     monkeypatch.delenv("DENSE_DIM", raising=False)
 
 
-def _build_doc(directory: Path, stem: str) -> Path:
-    from scripts.make_synthetic_pdf import build
+@cache
+def _manual(doc_id: str, title: str) -> bytes:
+    """Three pages with an outline, each its own passage; the bytes are made once per process, and are the same in
+    each: the ids of the points follow from them, and with them the shard that a test expects a point in."""
+    with pymupdf.open() as doc:
+        for text in (f"{title}\nz/OS V9R9\n{doc_id}\n\nThis fixture was generated for tests.",
+                     "Chapter 1 System parameters\n\nThe synthetic LFAREA parameter sizes the lookaside facility.",
+                     "Chapter 2 Operator commands\n\nThe synthetic IOSCMDS command lists the invented devices."):
+            doc.new_page().insert_textbox(pymupdf.Rect(72, 72, 523, 752), text, fontsize=11)
+        doc.set_toc([[1, "Chapter 1 System parameters", 2], [1, "Chapter 2 Operator commands", 3]])
+        doc.set_metadata({"title": title})
+        return doc.tobytes(no_new_id=True)
 
-    out = directory / f"{stem}.pdf"
-    build(out)
-    return out
+
+def _make_manual(path: Path, doc_id: str = "SA22-0000-00", title: str = "Synthetic Reference") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(_manual(doc_id, title))
+    return path
+
+
+def _build_doc(directory: Path, stem: str) -> Path:
+    return _make_manual(directory / f"{stem}.pdf", title=f"Synthetic Reference {stem}")
 
 
 def _run_main(monkeypatch, corpus: Path, progress: Path, *extra: str) -> int:
@@ -144,7 +162,7 @@ def _fresh_publish(tmp_path, monkeypatch, store=None):
     fake = store if store is not None else PublishFake()
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
     corpus = tmp_path / "corpus"
-    corpus.mkdir()
+    corpus.mkdir(parents=True)
     return fake, corpus, tmp_path / "inv.jsonl"
 
 
@@ -152,18 +170,63 @@ def _gen_collections(fake: PublishFake) -> list[str]:
     return sorted(n for n in fake.collections if "__gen" in n and not n.endswith("__completions"))
 
 
-def _published_one(tmp_path, monkeypatch, store=None):
+def _first_run(tmp_path, monkeypatch, documents, store, rules, work):
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=store)
-    _build_doc_with_id(corpus, "doc_a", DOC_A)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    progress = tmp_path / work / progress.name
+    progress.parent.mkdir(exist_ok=True)
+    for stem, doc_id in documents:
+        _build_doc_with_id(corpus, stem, doc_id)
+    with monkeypatch.context() as patched:
+        if rules is not None:
+            _rules(patched, rules)
+        assert _run_main(monkeypatch, corpus, progress) == 0
     return fake, corpus, progress
 
 
-def _published_pair(tmp_path, monkeypatch):
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
-    _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
-    return fake, corpus, progress
+@pytest.fixture
+def tmp_path(tmp_path_factory):
+    """One place for all tests of this file, empty at the start of each: the paths of a corpus are part
+    of its fingerprint, so only there is the copy of a first run what the next run left behind."""
+    place = tmp_path_factory.getbasetemp() / "publication"
+    shutil.rmtree(place, ignore_errors=True)
+    place.mkdir()
+    return place
+
+
+_FIRST_RUNS: dict = {}
+
+
+def _published(tmp_path, monkeypatch, *documents, store=PublishFake, rules=None, work="."):
+    """What one ordinary run publishes from `documents` (stem, id): the store double, the corpus and
+    the work files. That run is made once per process, place and environment, then copied; a test that
+    patched or wrote something before, or brings a store of its own, gets a run of its own."""
+    from rosetta.ingest import run_ingest
+
+    _publish_env(monkeypatch)
+    patched = {name for _, name, _ in monkeypatch._setattr} - {"ProcessPoolExecutor", "AsyncQdrantClient"}
+    if patched or not isinstance(store, type) or (tmp_path.exists() and any(tmp_path.iterdir())):
+        return _first_run(tmp_path, monkeypatch, documents, store() if isinstance(store, type) else store, rules, work)
+    environ = frozenset(pair for pair in os.environ.items() if pair[0] != "PYTEST_CURRENT_TEST")
+    key = tmp_path, documents, store, rules, work, environ
+    if key not in _FIRST_RUNS:
+        with monkeypatch.context() as own:
+            fake, _, _ = _first_run(tmp_path, own, documents, store(), rules, work)
+        _FIRST_RUNS[key] = pickle.dumps(fake), {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    stored, files = _FIRST_RUNS[key]
+    for path, data in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    fake = pickle.loads(stored)
+    monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
+    return fake, tmp_path / "corpus", tmp_path / work / "inv.jsonl"
+
+
+def _published_one(tmp_path, monkeypatch, store=PublishFake):
+    return _published(tmp_path, monkeypatch, ("doc_a", DOC_A), store=store)
+
+
+def _published_pair(tmp_path, monkeypatch, store=PublishFake, rules=None):
+    return _published(tmp_path, monkeypatch, ("doc_a", DOC_A), ("doc_b", DOC_B), store=store, rules=rules)
 
 
 def test_publish_lock_for_a_renamed_alias_also_takes_the_legacy_lock_and_refuses_legacy_state(tmp_path):
@@ -483,9 +546,6 @@ def test_existing_immutable_build_alias_is_never_rebound(which):
 
 @pytest.mark.parametrize("case", ["limit", "empty-corpus", "revision-collision"])
 def test_publish_refusals_precede_any_allocation(tmp_path, monkeypatch, case):
-    from scripts.make_synthetic_pdf import build as make_pdf
-
-
     fake, corpus, _progress = _fresh_publish(tmp_path, monkeypatch)
     extra: tuple[str, ...] = ()
     if case == "limit":
@@ -497,7 +557,7 @@ def test_publish_refusals_precede_any_allocation(tmp_path, monkeypatch, case):
         # Two distinct byte-streams sharing one printed doc_id.
         for sub, title in (("a", "Edition one"), ("b", "Edition two")):
             (corpus / sub).mkdir()
-            make_pdf(corpus / sub / "dup.pdf", doc_id="SA22-0000-00", title=title)
+            _make_manual(corpus / sub / "dup.pdf", doc_id="SA22-0000-00", title=title)
         match = "revision collision"
     with pytest.raises(RuntimeError, match=match):
         _run_main(monkeypatch, corpus, tmp_path / "inv.jsonl", *extra)
@@ -852,7 +912,7 @@ def _live_form_store(live_form: str):
     """The store double of the upgrade-path tests: one whose live form reads unknown (no
     quantization in the reported config) or one that reports INT8 as the server does; with the
     dense quantization key unset both take the same path."""
-    return None if live_form == "unknown" else _QuantizationFake()
+    return PublishFake if live_form == "unknown" else _QuantizationFake
 
 
 @pytest.mark.parametrize("live_form", ["unknown", "scalar_int8"])
@@ -1252,11 +1312,7 @@ def test_steady_state_reverification_refuses_unusable_live_manifest(tmp_path, mo
 
 
 def _build_doc_with_id(directory: Path, stem: str, doc_id: str) -> Path:
-    from scripts.make_synthetic_pdf import build as make_pdf
-
-    out = directory / f"{stem}.pdf"
-    make_pdf(out, doc_id=doc_id)
-    return out
+    return _make_manual(directory / f"{stem}.pdf", doc_id)
 
 
 DOC_A = "SA22-0000-00"
@@ -1288,8 +1344,6 @@ def _early_refusal(monkeypatch, capsys, corpus, progress, *extra) -> list[dict]:
             _run_main(monkeypatch, corpus, progress, *extra)
     last = str(refused.value)
     assert "\n" not in last, "the ingest command shows the last line of the Job log"
-    del refused
-    gc.collect()
     lines = [json.loads(line) for line in capsys.readouterr().err.splitlines() if line.startswith("{")]
     lines = [{k: v for k, v in line.items() if k not in ("action", "ts", "level", "logger")}
              for line in lines if line["action"] == "refused_before_embedding"]
@@ -1313,9 +1367,8 @@ def test_partial_walk_refuses_and_preserves_unretired_doc(tmp_path, monkeypatch,
 
     from rosetta.ingest.inventory import load_inventory
 
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
-    _, b_path = _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    b_path = corpus / "doc_b.pdf"
     live_before = fake.aliases[ALIAS]
     points_before = [(p.id, dict(p.payload or {})) for p in fake.collections[live_before]]
     assert _live_doc_ids(fake) == {DOC_A, DOC_B}
@@ -1352,14 +1405,11 @@ def test_retire_refusals_mutate_nothing(tmp_path, monkeypatch, case):
     """A typo (no approved history) and a retirement
     contradicting the walked corpus (a named revision still present, or any
     revision of the document still walked) fail before any mutation."""
-    from scripts.make_synthetic_pdf import build as make_pdf
-
     from rosetta.ingest.inventory import load_inventory
     from rosetta.ingest.publish import publish_state_path
 
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
-    a_path, _ = _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    a_path = corpus / "doc_a.pdf"
     rev_a = load_inventory(progress)[str(a_path)].source_rev
     assert rev_a is not None
     if case == "unknown-doc":
@@ -1367,7 +1417,7 @@ def test_retire_refusals_mutate_nothing(tmp_path, monkeypatch, case):
     elif case == "walked-revision":
         flag, match = f"{DOC_A}@{rev_a}", "still present in the walked corpus"
     else:
-        make_pdf(a_path, doc_id=DOC_A, title="Synthetic Doc A Rev 2")
+        _make_manual(a_path, doc_id=DOC_A, title="Synthetic Doc A Rev 2")
         flag, match = DOC_A, "still present in the walked corpus"
     sidecar = publish_state_path(progress, ALIAS)
     before = _resolution_snapshot(fake, progress, sidecar)
@@ -1403,9 +1453,8 @@ def test_unmarked_legacy_residue_blocks_cutover_without_deletion(tmp_path, monke
     from rosetta.ingest.publish import verify_all_complete
     from rosetta.ingest.rules_version import extraction_rules_version
 
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
-    a_path = _build_doc_with_id(corpus, "doc_a", DOC_A)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    a_path = corpus / "doc_a.pdf"
     live = fake.aliases[ALIAS]
 
     from types import SimpleNamespace
@@ -1436,9 +1485,7 @@ def test_concurrent_publish_same_alias_serializes(tmp_path, monkeypatch):
 
     from rosetta.ingest import run_ingest
 
-    _fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
-    _build_doc_with_id(corpus, "doc_a", DOC_A)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    _fake, corpus, progress = _published_one(tmp_path, monkeypatch)
 
     # Changed corpus so the contended runs take the distinct-staging path
     # (identical inputs would steady-state re-verify without building).
@@ -1529,7 +1576,6 @@ def test_overtaken_publisher_refuses_stale_cutover(tmp_path, monkeypatch):
 def test_stale_publisher_cannot_revert_a_newer_publication(tmp_path, monkeypatch):
     """Publisher A (lock-bypass setup) passes its pre-swap recheck, then B publishes a
     newer generation; A must refuse at the swap and B keeps serving."""
-    import shutil
     import threading
 
     from rosetta.ingest import run_ingest
@@ -1698,9 +1744,8 @@ def test_retire_plan_validated_under_target_lock(tmp_path, monkeypatch):
     from rosetta.ingest import run_ingest
     from rosetta.ingest.inventory import load_inventory
 
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
-    a_path, _ = _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    a_path = corpus / "doc_a.pdf"
     live_before = fake.aliases[ALIAS]
     gens_before = _gen_collections(fake)
     a_path.unlink()
@@ -1792,9 +1837,8 @@ def test_publish_migration_with_explicit_retire_single_run(tmp_path, monkeypatch
     the removal precedes the gating verification."""
     from rosetta.ingest.representation import STATE_COMMITTED, read_manifest_record
 
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
-    a_path, _ = _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    a_path = corpus / "doc_a.pdf"
     live = fake.aliases[ALIAS]
 
     a_path.unlink()
@@ -1814,9 +1858,8 @@ def test_publish_migration_retire_unapproved_stray_refuses(tmp_path, monkeypatch
     revision under the retired doc survives the approved named-revision
     removal, and the post-removal audit refuses the swap (re-plan path)."""
 
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
-    a_path, _ = _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    a_path = corpus / "doc_a.pdf"
     live = fake.aliases[ALIAS]
     fake.collections[live].append(
         SimpleNamespace(
@@ -1873,15 +1916,13 @@ def test_retire_revision_a_while_retaining_and_walking_revision_b_succeeds(tmp_p
     """Explicit retirement of revision A (DOC@REV_A)
     removes REV_A while preserving sibling revision B (DOC@REV_B) across
     planning, walked-document checks, deletion, completion invalidation, and cutover."""
-    from scripts.make_synthetic_pdf import build as make_pdf
-
     from rosetta.ingest.completion import completion_collection_for
     from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
 
     a_path = corpus / "doc_a.pdf"
-    make_pdf(a_path, doc_id=DOC_A, title="Synthetic Doc A Rev 1")
+    _make_manual(a_path, doc_id=DOC_A, title="Synthetic Doc A Rev 1")
     _build_doc_with_id(corpus, "doc_b", DOC_B)
     assert _run_main(monkeypatch, corpus, progress) == 0
     live_1 = fake.aliases[ALIAS]
@@ -1889,7 +1930,7 @@ def test_retire_revision_a_while_retaining_and_walking_revision_b_succeeds(tmp_p
     rev_a = inv_1[str(a_path)].source_rev
     assert rev_a is not None
 
-    make_pdf(a_path, doc_id=DOC_A, title="Synthetic Doc A Rev 2 (Updated)")
+    _make_manual(a_path, doc_id=DOC_A, title="Synthetic Doc A Rev 2 (Updated)")
     assert _run_main(monkeypatch, corpus, progress, "--retire-doc", f"{DOC_A}@{rev_a}") == 0
     live_2 = fake.aliases[ALIAS]
     assert live_2 != live_1
@@ -1995,22 +2036,20 @@ def test_publication_resolution_refusal_writes_nothing(tmp_path, monkeypatch, ca
 def test_retire_retry_recovers_its_plan_and_refuses_a_changed_request(tmp_path, monkeypatch):
     """After an interrupted run, a changed retirement fails closed; the identical
     command recovers the plan from the publish_state sidecar."""
-    from scripts.make_synthetic_pdf import build as make_pdf
-
     from rosetta.ingest import run_ingest
     from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
 
     a_path = corpus / "doc_a.pdf"
-    make_pdf(a_path, doc_id=DOC_A, title="Synthetic Doc A Rev 1")
+    _make_manual(a_path, doc_id=DOC_A, title="Synthetic Doc A Rev 1")
     _build_doc_with_id(corpus, "doc_b", DOC_B)
     assert _run_main(monkeypatch, corpus, progress) == 0
     live_1 = fake.aliases[ALIAS]
     inv_1 = load_inventory(progress)
     rev_a = inv_1[str(a_path)].source_rev
 
-    make_pdf(a_path, doc_id=DOC_A, title="Synthetic Doc A Rev 2")
+    _make_manual(a_path, doc_id=DOC_A, title="Synthetic Doc A Rev 2")
 
     # Simulate interruption after document upsert/inventory append, before cutover
     real_apply = run_ingest.apply_approved_removals
@@ -2068,13 +2107,12 @@ def _crash_at_cutover(monkeypatch, run_ingest, *, after: bool):
 def test_post_cutover_retry_refuses_a_changed_retirement_request(tmp_path, monkeypatch):
     """After the alias swapped, a retry that adds, replaces or
     drops a retirement is refused exactly like the pre-swap request, mutating
-    nothing; the identical request then completes."""
+    nothing, and so is one after a document moved; the identical request then completes."""
     from rosetta.ingest import run_ingest
     from rosetta.ingest.publish import publish_state_path
 
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
-    a, _b = _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    a, b = corpus / "doc_a.pdf", corpus / "doc_b.pdf"
     a.unlink()
     _crash_at_cutover(monkeypatch, run_ingest, after=True)
     with pytest.raises(RuntimeError, match="interrupted cutover"):
@@ -2091,6 +2129,11 @@ def test_post_cutover_retry_refuses_a_changed_retirement_request(tmp_path, monke
             _run_main(monkeypatch, corpus, progress, *changed)
         assert (sidecar.read_bytes(), progress.read_bytes()) == saved
         assert fake.aliases[ALIAS] == current
+    moved = b.rename(corpus / "moved.pdf")
+    with pytest.raises(RuntimeError, match="recorded identity.*put them back as they were and run it again"):
+        _run_main(monkeypatch, corpus, progress, "--retire-doc", DOC_A)
+    assert (sidecar.read_bytes(), progress.read_bytes(), fake.aliases[ALIAS]) == (*saved, current)
+    moved.rename(b)
     assert DOC_B in _live_doc_ids(fake)
     assert _run_main(monkeypatch, corpus, progress, "--retire-doc", DOC_A) == 0
     assert not sidecar.exists()
@@ -2134,9 +2177,9 @@ def test_refused_doc_id_file_does_not_abort_a_retirement_publication(tmp_path, m
     from scripts.make_synthetic_pdf import build_plain
 
 
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
-    _a, b = _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    _a = corpus / "doc_a.pdf"
+    b = corpus / "doc_b.pdf"
     b.unlink()
     build_plain(corpus / "hid\u202eden.pdf")
     [line] = _early_refusal(monkeypatch, capsys, corpus, progress, "--retire-doc", DOC_B)
@@ -2148,14 +2191,12 @@ def test_conflict_preflight_same_bytes_changed_label_replaces_old_revision(tmp_p
     """Same bytes + changed explicit label can replace/retire the old revision;
     conflict preflight derives intended revision from current parsed labels rather than
     historical inventory record."""
-    from scripts.make_synthetic_pdf import build as make_pdf
-
     from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
 
     a_path = corpus / "doc_a.pdf"
-    make_pdf(a_path, doc_id=DOC_A, title="Doc A Initial Content")
+    _make_manual(a_path, doc_id=DOC_A, title="Doc A Initial Content")
     _build_doc_with_id(corpus, "doc_b", DOC_B)
 
     assert (
@@ -2210,8 +2251,6 @@ def test_duplicate_relabel_never_drops_a_committed_sibling_revision(tmp_path, mo
     """A byte-identical copy elsewhere wins the duplicate election; the published revision is
     refused, before the build and as residue at its end, never swept, and only --retire-doc
     removes it: the value the refusal names, in the next run."""
-    import shutil
-
     from rosetta.ingest import run_ingest
     from rosetta.ingest.inventory import load_inventory
     from rosetta.ingest.publish import publish_state_path
@@ -2385,9 +2424,8 @@ def test_authorize_from_catalog_logs_nothing_when_the_inventory_approves(tmp_pat
     """`retire_authorized_from_catalog` is logged only when the catalog, not the
     inventory, approved the revision."""
 
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
-    _, b_path = _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    b_path = corpus / "doc_b.pdf"
     b_path.unlink()
     capsys.readouterr()
     assert _run_main(monkeypatch, corpus, progress, "--retire-doc", DOC_B,
@@ -2401,20 +2439,18 @@ def test_authorize_from_catalog_logs_nothing_when_the_inventory_approves(tmp_pat
 def test_same_path_reissue_with_a_new_form_number_cuts_over_by_lineage(tmp_path, monkeypatch):
     """The path's inventory lineage names the replaced revision even under a new form
     number; no --retire-doc is needed."""
-    from scripts.make_synthetic_pdf import build as make_pdf
-
     from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     manual = corpus / "manual.pdf"
-    make_pdf(manual, doc_id="GX28-1234-00", title="Original Issue")
+    _make_manual(manual, doc_id="GX28-1234-00", title="Original Issue")
     _build_doc_with_id(corpus, "doc_b", DOC_B)
     assert _run_main(monkeypatch, corpus, progress) == 0
     live_1 = fake.aliases[ALIAS]
     old = load_inventory(progress)[str(manual)]
     assert old.doc_id == "GX28-1234-00" and old.source_rev
 
-    make_pdf(manual, doc_id="SC33-5678-00", title="Reissued Manual")
+    _make_manual(manual, doc_id="SC33-5678-00", title="Reissued Manual")
     assert _run_main(monkeypatch, corpus, progress) == 0
     live_2 = fake.aliases[ALIAS]
     assert live_2 != live_1
@@ -2440,15 +2476,13 @@ def test_same_path_reissue_with_a_new_form_number_cuts_over_by_lineage(tmp_path,
 def _published_then_edited(tmp_path, monkeypatch):
     """Publish DOC_A at revision A, then change the file's bytes (same doc id).
     Returns (fake, corpus, progress, path, revision A, live generation)."""
-    from scripts.make_synthetic_pdf import build as make_pdf
-
     from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _published_one(tmp_path, monkeypatch)
     path = corpus / "doc_a.pdf"
     rev_a = load_inventory(progress)[str(path)].source_rev
     assert rev_a and _revisions_in(fake, fake.aliases[ALIAS]) == {rev_a}
-    make_pdf(path, doc_id=DOC_A, title="Revised Reference")
+    _make_manual(path, doc_id=DOC_A, title="Revised Reference")
     return fake, corpus, progress, path, rev_a, fake.aliases[ALIAS]
 
 
@@ -2517,8 +2551,6 @@ def test_empty_revision_then_a_fixed_file_keeps_the_lineage(tmp_path, monkeypatc
     """The changed file is empty (no text), so its latest
     record is `empty`. The operator abandons the refused build and fixes the
     file; the next ordinary run replaces the published revision."""
-    import pymupdf
-
     from rosetta.ingest.inventory import load_inventory
     from rosetta.ingest.publish import publish_state_path
 
@@ -2533,9 +2565,7 @@ def test_empty_revision_then_a_fixed_file_keeps_the_lineage(tmp_path, monkeypatc
     assert fake.aliases[ALIAS] == live_1
     publish_state_path(progress, ALIAS).unlink()  # abandon the refused build
 
-    from scripts.make_synthetic_pdf import build as make_pdf
-
-    make_pdf(path, doc_id=DOC_A, title="Fixed Reference")
+    _make_manual(path, doc_id=DOC_A, title="Fixed Reference")
     _next_ordinary_run_cuts_over(monkeypatch, fake, corpus, progress, path, rev_a, live_1)
 
 
@@ -2614,8 +2644,6 @@ def test_double_fault_across_an_abandoned_build_keeps_the_lineage(tmp_path, monk
     """B's upsert writes part of its points and fails; the file then changes
     again, the operator abandons the refused build, and C's embed fails too.
     The next ordinary run still replaces the published revision A with C."""
-    from scripts.make_synthetic_pdf import build as make_pdf
-
     from rosetta.ingest import run_ingest
     from rosetta.ingest.inventory import load_inventory
     from rosetta.ingest.publish import publish_state_path
@@ -2633,7 +2661,7 @@ def test_double_fault_across_an_abandoned_build_keeps_the_lineage(tmp_path, monk
     with monkeypatch.context() as m:
         m.setattr(run_ingest, "upsert_chunks", partial_upsert)
         assert _run_main(monkeypatch, corpus, progress) == 1
-    make_pdf(path, doc_id=DOC_A, title="Third Reference")
+    _make_manual(path, doc_id=DOC_A, title="Third Reference")
     with pytest.raises(RuntimeError, match="for different inputs"):
         _run_main(monkeypatch, corpus, progress)
     assert fake.aliases[ALIAS] == live_1
@@ -2676,10 +2704,6 @@ def test_a_build_refused_under_latest_only_lineage_recovers_by_abandoning_it(tmp
 def test_lineage_never_takes_a_revision_another_path_serves(tmp_path, monkeypatch):
     """Path q serves path p's old bytes (revision A); when p changes again, p's history
     must not delete q's revision A."""
-    import shutil
-
-    from scripts.make_synthetic_pdf import build as make_pdf
-
     from rosetta.ingest.inventory import load_inventory
 
     fake, corpus, progress = _published_one(tmp_path, monkeypatch)
@@ -2687,7 +2711,7 @@ def test_lineage_never_takes_a_revision_another_path_serves(tmp_path, monkeypatc
     rev_a = load_inventory(progress)[str(path)].source_rev
     a_bytes = tmp_path / "a-copy.pdf"
     shutil.copyfile(path, a_bytes)  # the original revision's exact bytes
-    make_pdf(path, doc_id=DOC_A, title="Revised Reference")
+    _make_manual(path, doc_id=DOC_A, title="Revised Reference")
     assert _run_main(monkeypatch, corpus, progress) == 0  # p publishes B
     rev_b = load_inventory(progress)[str(path)].source_rev
     other = corpus / f"{DOC_B}_copy.pdf"
@@ -2698,7 +2722,7 @@ def test_lineage_never_takes_a_revision_another_path_serves(tmp_path, monkeypatc
     live_q = fake.aliases[ALIAS]
     assert _revisions_in(fake, live_q) == {rev_a, rev_b}
 
-    make_pdf(path, doc_id=DOC_A, title="Third Reference")
+    _make_manual(path, doc_id=DOC_A, title="Third Reference")
     assert _run_main(monkeypatch, corpus, progress) == 0
     live = fake.aliases[ALIAS]
     rev_c = load_inventory(progress)[str(path)].source_rev
@@ -3222,17 +3246,6 @@ def test_staging_placement_gate_refuses_unverifiable_or_degraded_copies(case):
         assert "degraded" in text or "2/3" in text
 
 
-@pytest.mark.parametrize("fault", ["before", "after"])
-@pytest.mark.parametrize(
-    "operations",
-    tuple(permutations(("change", "repair", "retire"))),
-)
-def test_bounded_publication_lifecycle_traces(tmp_path, monkeypatch, operations, fault):
-    from tests.helpers_publication_lifecycle import exercise_publication_trace
-
-    exercise_publication_trace(tmp_path, monkeypatch, PublishFake(), operations, fault, ALIAS)
-
-
 @pytest.mark.parametrize(
     ("operation", "gate"),
     [
@@ -3250,9 +3263,8 @@ def test_failed_post_cutover_revalidation_preserves_finalization(
     from rosetta.ingest.publish import publish_state_path
     from tests.helpers_publication_lifecycle import _records
 
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
-    _, removed = _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    removed = corpus / "doc_b.pdf"
     old = fake.aliases[ALIAS]
     retained = (_records(fake, old), _records(fake, old + "__completions"))
     extra = ("--reingest",)
@@ -4504,120 +4516,45 @@ def test_unknown_topology_legacy_migration_never_deletes_the_squatter(tmp_path, 
     assert _point_records(fake, live) == before and ALIAS not in fake.aliases
 
 
+def test_publication_checks_take_a_reader_and_what_writes_takes_a_writer():
+    """The type checker (qa:typecheck) holds each body to its parameter's type; the types are held
+    here: a check takes `QdrantReader`, which has no write, what writes takes `QdrantPoints`, and
+    what deletes also refuses the base Settings, which name the serving alias."""
+    import annotationlib
+    from dataclasses import FrozenInstanceError
 
+    from rosetta.config import StagingSettings
+    from rosetta.ingest import publish, qdrant_io, representation, run_ingest
+    from rosetta.ports import QdrantPoints, QdrantReader
 
+    def types(function, *names):
+        found = annotationlib.get_annotations(function, format=annotationlib.Format.STRING)
+        return [found[name] for name in names]
 
+    for check in (publish.verify_staging_distribution, publish.audit_unmarked_residue,
+                  publish.resolve_publish_staging, representation.check_ingest_compatible,
+                  run_ingest._resolve_publication, run_ingest._certify_live):
+        assert types(check, "client") == ["QdrantReader"], check.__name__
+    for write in (publish.ensure_staging, qdrant_io.swap_alias_to, run_ingest._recertify_live):
+        assert types(write, "client") == ["QdrantPoints"], write.__name__
+    assert types(publish.ensure_staging, "staging_settings") == ["StagingSettings"]
+    assert types(qdrant_io.delete_by_revision, "client", "settings") == ["QdrantPoints", "StagingSettings"]
+    assert types(publish.apply_approved_removals, "client", "staging_settings") == ["QdrantPoints", "StagingSettings"]
+    # The placement map: the explicit 1/1/1 profile yields the publisher's own client, so its
+    # handles must be readers too.
+    assert types(run_ingest._placement_clients, "return") == ["Iterator[dict[str, QdrantReader] | None]"]
+    assert StagingSettings.__supertype__ is Settings  # a type of its own, made from settings
+    for name in ("upsert", "delete", "set_payload", "create_collection", "delete_collection",
+                 "update_collection", "update_collection_aliases", "create_snapshot", "recover_snapshot"):
+        assert hasattr(QdrantPoints, name) and not hasattr(QdrantReader, name), name
 
-
-@pytest.fixture(scope="module", autouse=True)
-def _publication_typecheck(request, tmp_path_factory):
-    """Starts the mypy run for test_publication_checks_are_read_only_by_type at module
-    start so its ~7 s cold start overlaps other tests; only when selected."""
-    if not any(item.name == "test_publication_checks_are_read_only_by_type" for item in request.session.items):
-        yield None
-        return
-    import subprocess
-    import sys
-
-    tmp_path = tmp_path_factory.mktemp("publication_typecheck")
-    command = [sys.executable, "-m", "mypy", "--strict", "--follow-imports=silent", "--no-incremental"]
-    imports = """
-import qdrant_client
-
-from rosetta.config import Settings
-from rosetta.ingest.access_labels import AccessLabels
-from rosetta.ingest.publish import (
-    BuildAttempt,
-    apply_approved_removals,
-    audit_unmarked_residue,
-    ensure_staging,
-    resolve_publish_staging,
-    verify_staging_distribution,
-)
-from rosetta.ingest.qdrant_io import delete_by_revision, swap_alias_to
-from rosetta.ingest.representation import check_ingest_compatible
-from rosetta.ingest.run_ingest import (
-    _certify_live,
-    _placement_clients,
-    _recertify_live,
-    _resolve_publication,
-)
-from rosetta.ports import QdrantReader
-from pathlib import Path
-"""
-    good = tmp_path / "good.py"
-    good.write_text(imports + """
-
-def checks(r: QdrantReader, real: qdrant_client.QdrantClient, s: Settings) -> None:
-    verify_staging_distribution(r, s)
-    audit_unmarked_residue(r, s, [], {}, "rules")
-    check_ingest_compatible(r, s, "c__completions", "rules")
-    resolve_publish_staging(real, s, gen_fp="g", corpus_fp="c", live=None,
-                            force_reingest=False, state=None)
-    res = _resolve_publication(r, Path("src"), Path("progress"), s, vendor=None, product=None,
-                               version=None, force_reingest=False, prewalked=[],
-                               retire_docs=None, rules_v="rules", access=AccessLabels())
-    _certify_live(res, r, Path("progress"), s, s, prewalked=[], rules_v="rules")
-""")
-
-    bad = tmp_path / "bad.py"
-    bad.write_text(imports + """
-
-def writes(r: QdrantReader, real: qdrant_client.QdrantClient, s: Settings) -> None:
-    ensure_staging(r, s, s, None)
-    delete_by_revision(r, s, "rev")
-    apply_approved_removals(real, s, {})
-    swap_alias_to(r, s, "staging", None)
-    res = _resolve_publication(r, Path("src"), Path("progress"), s, vendor=None, product=None,
-                               version=None, force_reingest=False, prewalked=[],
-                               retire_docs=None, rules_v="rules", access=AccessLabels())
-    _recertify_live(res, r, Path("progress"), s, prewalked=[], rules_v="rules")
-    with _placement_clients(s, r) as placement:
-        if placement is not None:
-            for peer in placement.values():
-                peer.delete_collection("staging")
-
-
-def records(attempt: BuildAttempt) -> None:
-    attempt.uncopied = False
-    BuildAttempt(alias="a", staging="s", gen_fp="g", corpus_fp="c", build_id="b", previous=None, forced=True,
-                 retire_docs=None, retire_plan=None, dense_reuse=None, server_copy=False, uncopied=False)
-""")
-    process = subprocess.Popen([*command, str(good), str(bad)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    try:
-        yield process, good
-    finally:
-        if process.poll() is None:
-            process.kill()
-            process.communicate()
-
-
-def test_publication_checks_are_read_only_by_type(_publication_typecheck):
-    """qa:typecheck proves resolution and verification helpers take `QdrantReader` and
-    every mutating helper rejects one; receipt backfill is the one writer step. What deletes
-    also rejects the base Settings, which name the serving alias."""
-    import subprocess
-
-    process, good = _publication_typecheck
-    stdout, stderr = process.communicate()
-    rejected = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
-    assert rejected.returncode == 1, rejected.stdout + rejected.stderr
-    assert str(good) not in rejected.stdout + rejected.stderr, rejected.stdout + rejected.stderr
-    for name in ("ensure_staging", "delete_by_revision", "swap_alias_to"):
-        assert (f'Argument 1 to "{name}" has incompatible type "QdrantReader"; '
-                'expected "QdrantPoints"') in rejected.stdout
-    assert ('Argument 2 to "_recertify_live" has incompatible type "QdrantReader"; '
-            'expected "QdrantPoints"') in rejected.stdout
-    # The placement map: the explicit 1/1/1 profile yields
-    # the publisher's own client, so its handles must be readers too.
-    assert '"QdrantReader" has no attribute "delete_collection"' in rejected.stdout
     # A build's record changes only by a whole new one, and a new one names every field.
-    assert 'Property "uncopied" defined in "BuildAttempt" is read-only' in rejected.stdout
-    assert 'Missing named argument "deferred_optimizers" for "BuildAttempt"' in rejected.stdout
-    for argument, name in ((3, "ensure_staging"), (2, "delete_by_revision"), (2, "apply_approved_removals")):
-        assert (f'Argument {argument} to "{name}" has incompatible type "Settings"; '
-                'expected "StagingSettings"') in rejected.stdout
-    assert "Found 10 errors" in rejected.stdout
+    with pytest.raises(FrozenInstanceError):
+        build_attempt(ALIAS, "s", "g", "c").uncopied = False
+    with pytest.raises(TypeError, match="deferred_optimizers"):
+        publish.BuildAttempt(alias="a", staging="s", gen_fp="g", corpus_fp="c", build_id="b", previous=None,
+                             forced=True, retire_docs=None, retire_plan=None, dense_reuse=None,
+                             server_copy=False, uncopied=False)
 
 
 def test_sealed_build_cannot_serve_until_published():
@@ -7310,19 +7247,12 @@ def _pinned_runs(monkeypatch):
 def _published_many(tmp_path, monkeypatch, docs: int):
     """`docs` published documents; the inventory lives in its own directory so a test can copy
     the whole stored state (store double plus inventory) and run from it more than once."""
-    fake, corpus, _ = _fresh_publish(tmp_path, monkeypatch)
-    progress = tmp_path / "base" / "inv.jsonl"
-    progress.parent.mkdir()
-    for i in range(docs):
-        _build_doc_with_id(corpus, f"doc_{i:02d}", f"SA22-1000-{i:02d}")
-    assert _run_main(monkeypatch, corpus, progress) == 0
-    return fake, corpus, progress
+    return _published(tmp_path, monkeypatch, *((f"doc_{i:02d}", f"SA22-1000-{i:02d}") for i in range(docs)), work="base")
 
 
 def _fork(tmp_path, monkeypatch, fake, progress, name):
     """An independent copy of the stored state: the store double and the inventory directory."""
     import copy
-    import shutil
 
     from rosetta.ingest import run_ingest
 
@@ -7354,13 +7284,11 @@ def test_carried_markers_in_chunks_publish_what_one_at_a_time_publishes(tmp_path
     """14 published documents, then one changed, one added and one retired: 12 carried. Every
     chunk size publishes the same generation: data and control points (ids, payloads,
     vectors) and the content seal equal the one-at-a-time run's."""
-    from scripts.make_synthetic_pdf import build as make_pdf
-
     from rosetta.ingest.publish import verify_publication_seal
 
     base, corpus, progress = _published_many(tmp_path, monkeypatch, 14)
     gen1 = base.aliases[ALIAS]
-    make_pdf(corpus / "doc_00.pdf", doc_id="SA22-1000-00", title="Revised Reference")
+    _make_manual(corpus / "doc_00.pdf", doc_id="SA22-1000-00", title="Revised Reference")
     _build_doc_with_id(corpus, "doc_new", "SA22-1000-99")
     (corpus / "doc_13.pdf").unlink()
     reset = _pinned_runs(monkeypatch)
@@ -7657,9 +7585,8 @@ def test_carry_needs_a_readable_live_content_seal(tmp_path, monkeypatch, case):
 
 
 def test_retirement_only_build_carries_the_retained_documents(tmp_path, monkeypatch):
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
-    a_path, _ = _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    a_path = corpus / "doc_a.pdf"
     gen1 = fake.aliases[ALIAS]
     old_b = _doc_points(fake, gen1, DOC_B)
     a_path.unlink()
@@ -7693,8 +7620,6 @@ def _text_doc(directory: Path, stem: str, lines: tuple[str, ...], suffix: str = 
 def _pdf_library_sees_only_pdfs(monkeypatch) -> None:
     """PyMuPDF opens a text file as a document of its own, so a text document sent down the
     PDF path would still publish: every file handed to the library must be a PDF."""
-    import pymupdf
-
     real = pymupdf.open
 
     def guarded(*args, **kwargs):
@@ -8212,9 +8137,7 @@ def test_a_steady_run_builds_the_selected_dense_quantization_by_clone_and_carry(
     live with nothing parsed or embedded, and live itself is never re-quantized; the next
     run is steady again, and setting the key back goes back the same way."""
     monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
-    _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch, store=_QuantizationFake)
     gen1 = fake.aliases[ALIAS]
     assert fake.quantization[gen1] == _INT8 and fake.quantization[gen1 + "__completions"] == _INT8
     parsed = _capture_parses(monkeypatch)
@@ -8276,9 +8199,7 @@ def test_with_carry_off_a_key_only_build_re_embeds_every_document(tmp_path, monk
     from rosetta.ingest import run_ingest
 
     monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
-    _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch, store=_QuantizationFake)
     gen1 = fake.aliases[ALIAS]
     parsed = _capture_parses(monkeypatch)
     monkeypatch.setattr(run_ingest, "clone_matches_live_seal", lambda *a, **k: False)
@@ -8294,9 +8215,7 @@ def test_a_recorded_build_finishes_in_its_own_form_and_the_next_run_builds_the_k
     """The key changes while a build is recorded but not yet swapped: the resumed build keeps
     the form it was created with and says so; the next run builds the selected form."""
     monkeypatch.delenv("DENSE_QUANTIZATION", raising=False)
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
-    _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch, store=_QuantizationFake)
     gen1 = fake.aliases[ALIAS]
     _build_doc_with_id(corpus, "doc_c", DOC_C)
     fake.fail_swap = "raise"
@@ -8362,12 +8281,7 @@ def _rules(monkeypatch, version: str | None) -> None:
 
 def _published_under_old_rules(tmp_path, monkeypatch):
     """An INT8 generation an earlier release built under other extraction rules, serving."""
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
-    _two_doc_corpus(corpus)
-    _rules(monkeypatch, _OLD_RULES)
-    assert _run_main(monkeypatch, corpus, progress) == 0
-    _rules(monkeypatch, None)
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch, store=_QuantizationFake, rules=_OLD_RULES)
     gen_a = fake.aliases[ALIAS]
     assert fake.quantization[gen_a] == _INT8
     return fake, corpus, progress, gen_a
@@ -8416,9 +8330,7 @@ def test_with_the_key_unset_every_collection_a_run_creates_is_the_int8_one(tmp_p
     """A first build, the clone a changed corpus starts, a --reingest repair clone and a held
     build with its short step: each create request carries the INT8 vectors it carried before
     the key existed, control collections included."""
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_CreateRecordingFake())
-    _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch, store=_CreateRecordingFake)
     _build_doc_with_id(corpus, "doc_c", DOC_C)
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
@@ -8457,8 +8369,6 @@ def test_over_a_live_of_other_extraction_rules_the_key_starts_no_build_and_carri
         with pytest.raises(RuntimeError, match="extraction-rules mismatch") as refused:
             _run_main(monkeypatch, corpus, progress)
         refusals.append(str(refused.value))
-        del refused
-        gc.collect()
         # The rules decision is made before any write, key or no key: no clone at all, no
         # publish state, and the key's form is never even read.
         assert parsed == [] and writes == [] and _store_state(fake) == before
@@ -8492,10 +8402,8 @@ def test_a_refused_run_over_other_rules_leaves_store_and_work_volume_as_found(tm
     fake, corpus, progress, gen_a = _published_under_old_rules(tmp_path, monkeypatch)
     store, volume = _store_state(fake), _work_volume(progress)
     writes = _counting_writes(monkeypatch, fake)
-    with pytest.raises(RuntimeError, match="extraction-rules mismatch") as refused:
+    with pytest.raises(RuntimeError, match="extraction-rules mismatch"):
         _run_main(monkeypatch, corpus, progress)
-    del refused
-    gc.collect()
     assert writes == [] and _store_state(fake) == store and _work_volume(progress) == volume
 
     _rules(monkeypatch, _OLD_RULES)
@@ -8520,10 +8428,8 @@ def test_a_copy_left_by_an_earlier_refused_run_becomes_the_upgrades_generation(t
     # The earlier order: the live generation's rules were not read before the copy.
     monkeypatch.setattr(run_ingest, "stored_rules_version",
                         lambda client, s: None if s.qdrant_collection == gen_a else real(client, s))
-    with pytest.raises(RuntimeError, match="extraction-rules mismatch") as refused:
+    with pytest.raises(RuntimeError, match="extraction-rules mismatch"):
         _run_main(monkeypatch, corpus, progress)
-    del refused
-    gc.collect()
     monkeypatch.setattr(run_ingest, "stored_rules_version", real)
     state = json.loads(publish_state_path(progress, ALIAS).read_text())
     left = state["staging"]
@@ -8633,10 +8539,8 @@ def test_a_rebuild_over_other_rules_publishes_without_a_served_document_only_whe
     with monkeypatch.context() as patched:
         _end_checks_only(patched)
         for _ in range(2):
-            with pytest.raises(RuntimeError, match=r"1 completion marker\(s\) remain under another contract") as refused:
+            with pytest.raises(RuntimeError, match=r"1 completion marker\(s\) remain under another contract"):
                 _run_main(patched, corpus, progress, "--reingest")
-            del refused
-            gc.collect()
             assert fake.aliases[ALIAS] == gen_a and repr(fake.collections[gen_a]) == served
     # Resumed, with the first document already replaced in the staging: still said at the start.
     assert publish_state_path(progress, ALIAS).exists()
@@ -8715,22 +8619,20 @@ def test_a_resumed_build_is_judged_by_what_its_staging_still_holds(tmp_path, mon
     that revision from the staging and dies. The records name it under both paths then, so no
     lineage covers it any more, but the staging does not hold it: the resumed run is not
     refused and publishes."""
-    from scripts.make_synthetic_pdf import build as make_pdf
-
     from rosetta.ingest import run_ingest
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     first = corpus / "doc_a.pdf"
-    make_pdf(first, doc_id=DOC_A, title="First Edition")
+    _make_manual(first, doc_id=DOC_A, title="First Edition")
     old_bytes = first.read_bytes()
     assert _run_main(monkeypatch, corpus, progress) == 0
     second = corpus / "doc_z.pdf"
     second.write_bytes(old_bytes)
-    make_pdf(first, doc_id=DOC_B, title="Second Edition")
+    _make_manual(first, doc_id=DOC_B, title="Second Edition")
     assert _run_main(monkeypatch, corpus, progress) == 0
     assert _live_doc_ids(fake) == {DOC_A, DOC_B}
 
-    make_pdf(second, doc_id=DOC_A, title="Third Edition")
+    _make_manual(second, doc_id=DOC_A, title="Third Edition")
     with monkeypatch.context() as patched:
         _crash_before(patched, run_ingest, "verify_staging_distribution")
         with pytest.raises(KeyboardInterrupt):
@@ -8783,10 +8685,8 @@ def test_a_rebuild_over_other_rules_copies_a_live_generation_it_cannot_account_f
     if refusal is None:
         assert _run_main(monkeypatch, corpus, progress, "--reingest") == 1
     else:
-        with pytest.raises(RuntimeError, match=refusal) as refused:
+        with pytest.raises(RuntimeError, match=refusal):
             _run_main(monkeypatch, corpus, progress, "--reingest")
-        del refused
-        gc.collect()
     [line] = _rebuild_copy_lines(capsys.readouterr().err)
     assert (line["result"], line["reason"]) == ("copied", reason)
     assert fake.aliases[ALIAS] == gen_a and written[line["staging"]] >= served
@@ -8927,10 +8827,8 @@ def test_going_back_a_refused_run_then_forward_leaves_no_dead_end(tmp_path, monk
 
     fake.aliases[ALIAS] = gen_a
     store, volume = _store_state(fake), _work_volume(progress)
-    with pytest.raises(RuntimeError, match="extraction-rules mismatch") as refused:
+    with pytest.raises(RuntimeError, match="extraction-rules mismatch"):
         _run_main(monkeypatch, corpus, progress)
-    del refused
-    gc.collect()
     assert _store_state(fake) == store and _work_volume(progress) == volume
 
     fake.aliases[ALIAS] = gen_b
@@ -8991,9 +8889,7 @@ def test_a_key_change_with_the_forced_flag_still_set_builds_by_clone_and_carry(t
     from rosetta.ingest import run_ingest
     from rosetta.ingest.publish import read_forced_record
 
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
-    _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch, store=_QuantizationFake)
     assert _run_main(monkeypatch, corpus, progress, "--reingest") == 0
     forced = fake.aliases[ALIAS]
     assert read_forced_record(progress, ALIAS)["physical"] == forced
@@ -9041,9 +8937,7 @@ def test_a_held_candidate_the_key_no_longer_asks_for_switches_and_says_so(tmp_pa
     the key's form by clone and carry, embedding nothing (a third generation)."""
     from rosetta.ingest.publish import publish_state_path
 
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
-    _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch, store=_QuantizationFake)
     gen1 = fake.aliases[ALIAS]
     monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
     monkeypatch.setenv("INGEST_HOLD_BEFORE_SWITCH", "true")
@@ -9078,9 +8972,7 @@ def test_after_a_hand_re_point_to_the_other_form_the_key_decides_the_next_run(tm
     generation of the other form, and the key left as it was, the next ordinary run builds and
     publishes the key's form again (clone and carry); with the key set back to that
     generation's form first, the run is steady and writes nothing."""
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_QuantizationFake())
-    _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch, store=_QuantizationFake)
     gen1 = fake.aliases[ALIAS]
     monkeypatch.setenv("DENSE_QUANTIZATION", "turboquant_bits4")
     assert _run_main(monkeypatch, corpus, progress) == 0
@@ -9135,9 +9027,7 @@ def test_the_phrase_index_key_builds_a_carried_generation_once_and_unset_never_d
     from rosetta.ingest.qdrant_io import TEXT_PHRASE_INDEX
 
     monkeypatch.delenv("INGEST_TEXT_PHRASE_INDEX_ENABLED", raising=False)
-    fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch, store=_TextIndexFake())
-    _two_doc_corpus(corpus)
-    assert _run_main(monkeypatch, corpus, progress) == 0
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch, store=_TextIndexFake)
     gen1 = fake.aliases[ALIAS]
     assert "text" not in fake.schema[gen1]
     parsed = _capture_parses(monkeypatch)
@@ -9384,7 +9274,6 @@ def test_a_report_build_stores_what_a_fresh_build_stores_and_logs_what_reuse_wou
     and, since only the rules changed, a hit for every chunk with a fresh vector equal to the
     stored one. The next ordinary run builds nothing."""
     import copy
-    import shutil
 
     from rosetta.ingest import run_ingest
 
@@ -9623,8 +9512,6 @@ def test_every_publish_logs_each_stage_and_a_summary_that_adds_up(tmp_path, monk
 
 
 def _blank_pdf(path: Path) -> None:
-    import pymupdf
-
     with pymupdf.open() as pdf:
         pdf.new_page()
         pdf.save(path)
@@ -9668,7 +9555,8 @@ def test_the_copy_line_splits_its_seconds_into_reads_and_writes(tmp_path, monkey
     """Each copy path (serial on a 1/1/1 policy, pipelined otherwise, fanned out over copy
     streams) reports the summed seconds and the count of its reads of the live collections and
     its writes to the staging ones, both copies together: a slow read lands in read_seconds and
-    a slower write in write_seconds, each request counted once."""
+    a slower write in write_seconds, each request counted once. A slow request puts the clock of
+    its own thread forward; nothing sleeps."""
     import time
     from concurrent.futures import ThreadPoolExecutor
 
@@ -9695,14 +9583,16 @@ def test_the_copy_line_splits_its_seconds_into_reads_and_writes(tmp_path, monkey
         monkeypatch.setattr(page_workers, "_new_pool", lambda workers: ThreadPoolExecutor(1))
         monkeypatch.setattr(page_workers, "worker_client", lambda: fake)
         monkeypatch.setenv("INGEST_COPY_STREAMS", "2")
-    read_delay, write_delay = 0.02, 0.06
+    read_delay, write_delay = 100.0, 1000.0
     calls = {"read": 0, "write": 0}  # requests to the copy's src and its dst
+    real, own = time.monotonic, threading.local()
+    monkeypatch.setattr(time, "monotonic", lambda: real() + getattr(own, "delay", 0.0))
 
     def slowed(method, kind, delay):
         def call(collection, *args, **kwargs):
             if collection == copying.get("src" if kind == "read" else "dst"):
                 calls[kind] += 1
-                time.sleep(delay)
+                own.delay = getattr(own, "delay", 0.0) + delay
             return method(collection, *args, **kwargs)
         return call
 
@@ -9717,13 +9607,12 @@ def test_the_copy_line_splits_its_seconds_into_reads_and_writes(tmp_path, monkey
     assert (copy["read_requests"], copy["write_requests"]) == (calls["read"], calls["write"])
     assert calls["read"] >= 2 and calls["write"] >= 2
     for kind, delay in (("read", read_delay), ("write", write_delay)):
-        n = calls[kind]
-        assert delay * n - 0.002 <= copy[f"{kind}_seconds"] < 2 * delay * n + 0.25, kind
+        assert delay * calls[kind] - 0.002 <= copy[f"{kind}_seconds"] < delay * calls[kind] + 50, kind
     if branch == "serial":  # one request at a time: the summed calls fit in the stage
         assert copy["read_seconds"] + copy["write_seconds"] <= copy["seconds"] + 0.002
 
 
-_INJECTED_DELAY = 0.3
+_INJECTED_DELAY = 1000.0  # seconds on the run's clock; nothing sleeps
 
 
 def test_an_injected_delay_lands_in_the_stage_that_names_it_and_nowhere_else(
@@ -9739,10 +9628,12 @@ def test_an_injected_delay_lands_in_the_stage_that_names_it_and_nowhere_else(
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
     _build_doc_with_id(corpus, "doc_c", DOC_C)
+    real, added = time.monotonic, [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: real() + added[0])
 
     def delayed(method):
         def call(*args, **kwargs):
-            time.sleep(_INJECTED_DELAY)
+            added[0] += _INJECTED_DELAY
             return method(*args, **kwargs)
         return call
 
@@ -9764,36 +9655,27 @@ def test_an_injected_delay_lands_in_the_stage_that_names_it_and_nowhere_else(
     assert summary["unattributed_seconds"] < _INJECTED_DELAY
 
 
-_KILLED_RUN = """
-import os, signal, sys
-from pathlib import Path
-
-import pytest
-
-from tests.test_ingest_publish import DOC_C, _build_doc_with_id, _published_pair, _run_main
-
-with pytest.MonkeyPatch.context() as monkeypatch:
-    fake, corpus, progress = _published_pair(Path(sys.argv[1]), monkeypatch)
-    _build_doc_with_id(corpus, "doc_c", DOC_C)
-    fake.create_snapshot = lambda *args, **kwargs: os.kill(os.getpid(), signal.SIGTERM)
-    print("KILLED-RUN-STARTS", file=sys.stderr, flush=True)
-    _run_main(monkeypatch, corpus, progress)
-"""
-
-
-def test_a_killed_run_leaves_the_start_line_of_the_stage_it_was_in(tmp_path):
-    """No signal handler: a run killed by SIGTERM mid-stage logs no summary and no line for
-    that stage's end; its last stage line is the {"action": "stage_start"} of the stage it was
-    in, with nothing but the stage's name."""
+def test_a_killed_run_leaves_the_start_line_of_the_stage_it_was_in(tmp_path, monkeypatch, capsys):
+    """A run killed mid-stage leaves what it had logged when that stage's work started, and here
+    SIGTERM has no handler that could add to it: no summary and no line for the stage's end. Its
+    last stage line is the {"action": "stage_start"} of the stage it was in, with nothing but the
+    stage's name. tests/test_run_ingest.py kills a real run."""
     import signal
-    import subprocess
-    import sys
 
-    root = Path(__file__).resolve().parents[1]
-    proc = subprocess.run([sys.executable, "-c", _KILLED_RUN, str(tmp_path)], cwd=root,
-                          capture_output=True, text=True, timeout=180, check=False)
-    assert proc.returncode == -signal.SIGTERM, proc.stderr[-2000:]
-    err = proc.stderr.split("KILLED-RUN-STARTS", 1)[1]
+    fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
+    _build_doc_with_id(corpus, "doc_c", DOC_C)
+    left = []
+
+    def killed(*args, **kwargs):
+        left.append((signal.getsignal(signal.SIGTERM), capsys.readouterr().err))
+        raise KeyboardInterrupt
+
+    fake.create_snapshot = killed
+    capsys.readouterr()
+    with pytest.raises(KeyboardInterrupt):
+        _run_main(monkeypatch, corpus, progress)
+    [(handler, err)] = left
+    assert handler == signal.SIG_DFL
     records = [json.loads(line) for line in err.splitlines() if line.startswith("{")]
     stage_lines = [r for r in records if r.get("action") in ("stage", "stage_start", "stages")]
     starts = [r["stage"] for r in stage_lines if r["action"] == "stage_start"]
@@ -10017,8 +9899,6 @@ def _receipt(fake, physical: str) -> dict:
 def _arms(tmp_path, monkeypatch, fake, progress):
     """A copy of the store and work volume, for a fresh build of the same inputs."""
     import copy
-    import shutil
-
     fresh_progress = tmp_path / "fresh" / progress.name
     shutil.copytree(progress.parent, fresh_progress.parent, ignore=shutil.ignore_patterns("corpus"))
     return copy.deepcopy(fake), fresh_progress

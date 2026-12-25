@@ -5,9 +5,11 @@ write-once crash recovery, and every refusal with the next ordinary run after it
 """
 from __future__ import annotations
 
+import dataclasses
 import gzip
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -15,7 +17,9 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from scripts.gap import allowlist, release, sign_vault
@@ -30,7 +34,7 @@ from tests.helpers_airgap import (
     tar_file,
     tar_gz,
 )
-from tests.helpers_task_artifact import copy_task_tools, task_manifest, task_members
+from tests.helpers_task_artifact import copy_task_tools
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
@@ -149,367 +153,201 @@ def keypairs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     return {"up_priv": up_priv, "up_pub": up_pub, "gap_priv": gap_priv, "gap_pub": gap_pub}
 
 
-def _build_fixture(
-    tmp_path: Path, keypairs: dict[str, Path], *, factory_images: bool = False,
-    extra_files: dict[str, bytes] | None = None,
-) -> dict[str, Path | str]:
-    """An upstream base bundle and a GitLab fork remote tagged gap-release-1 on a gap merge.
+def _commit(repo: Path, files: dict[str, bytes], message: str) -> str:
+    for name, data in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_bytes(data)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+    return _git(repo, "rev-parse", "HEAD").stdout.strip()
 
-    factory_images: base app archives have the factory's COPY src/ and scripts/ layers,
-    so layer replacement can run. extra_files: more tracked files of the upstream release."""
-    remote = tmp_path / "gitlab-remote"
+
+def _merge_change(remote: Path, tag: str, issue: str, files: dict[str, bytes], *, ledger: bool = True) -> str:
+    """Merge one change on the fork's main as a site does, with its ledger entry, and tag the merge."""
+    _git(remote, "checkout", "-q", "-b", f"feat/{tag}", "main")
+    patch = _commit(remote, files, f"Change\n\nGap-Patch: {issue}")
+    if ledger:
+        entry = f"\n## {issue} {patch}\n" + "".join(f"- path: {name}\n" for name in files)
+        _commit(remote, {"gap/patches.md": (remote / "gap/patches.md").read_bytes() + entry.encode()}, f"Record {issue}")
+    _git(remote, "checkout", "-q", "main")
+    _git(remote, "merge", "-q", "--no-ff", f"feat/{tag}", "-m", f"Merge {issue}")
+    _git(remote, "tag", "-a", tag, "-m", f"Gap release\n\nGap-Release: {issue}")
+    return _git(remote, "rev-parse", "HEAD").stdout.strip()
+
+
+def _task_tool(repo: Path) -> tuple[dict[str, bytes], list[str]]:
+    """The pinned host tool without its 16 MB: an archive whose `task` says the pinned version, and
+    the pin in `repo` that names its hashes. Returns the bundle's members and MANIFEST lines."""
+    copy_task_tools(repo)
+    pin = repo / "scripts/tools/task-pin.txt"
+    text = pin.read_text(encoding="utf-8")
+    version = re.findall(r"(?m)^version: v(\S+)$", text)[0]
+    program, licence = tar_file("task", f"#!/bin/sh\necho {version}\n".encode()), tar_file("LICENSE", b"MIT\n")
+    program[0].mode = 0o755
+    archive = tar_gz([program, licence])
+    hashes = {"sha256": archive, "binary-sha256": program[1], "license-sha256": licence[1]}
+    for key, data in hashes.items():
+        text = re.sub(rf"(?m)^{key}: .*$", f"{key}: {sha256_bytes(data)}", text)
+    pin.write_text(text, encoding="utf-8")
+    return ({"task_linux_amd64.tar.gz": archive, "task-pin.txt": text.encode(), "task-LICENSE": licence[1]},
+            [f"task_version: v{version}", "task_platform: linux-amd64", "task_asset: task_linux_amd64.tar.gz",
+             *(f"task_{key.replace('-', '_')}: {sha256_bytes(data)}" for key, data in hashes.items())])
+
+
+def _release_and_fork(root: Path, keypairs: dict[str, Path],
+                      extra_files: dict[str, bytes] | None = None) -> SimpleNamespace:
+    """An upstream release bundle, its app archives with the factory's COPY src/ and scripts/
+    layers, and the GitLab remote of its fork, where gap-release-1 tags a ledgered chart change.
+    extra_files: more tracked files of the upstream release."""
+    remote, base_dir = root / "gitlab-remote", root / "base-bundle-dir"
     remote.mkdir()
-    _git(remote, "init", "-b", "main")
-    copy_task_tools(remote)
-    (remote / "scripts/airgap").mkdir(parents=True, exist_ok=True)
-    shutil.copy(REPO / "scripts/airgap/bootstrap.sh", remote / "scripts/airgap/bootstrap.sh")
-    (remote / "Taskfile.yml").write_text("version: '3'\ntasks:\n  probe:\n    cmds: ['true']\n", encoding="utf-8")
-    (remote / "airgap.env.example").write_text("INTERNAL_REGISTRY=example\n", encoding="utf-8")
-    (remote / "docs").mkdir(exist_ok=True)
-    (remote / "docs/deploy.md").write_text("# Deploy\nbase\n", encoding="utf-8")
-    (remote / "charts/rosetta").mkdir(parents=True, exist_ok=True)
-    (remote / "charts/rosetta/values.yaml").write_text("replicas: 2\n", encoding="utf-8")
-    (remote / "charts/rosetta/Chart.yaml").write_text("name: rosetta\n", encoding="utf-8")
-    (remote / "charts/qdrant-1.19.2.tgz").write_bytes(tar_gz([tar_file("qdrant/Chart.yaml", b"name: qdrant\n")]))
-    (remote / "src").mkdir(exist_ok=True)
-    (remote / "src/app.py").write_text("X = 1\n", encoding="utf-8")
-    (remote / "requirements.lock.txt").write_text("pkg==1.0\n", encoding="utf-8")
-    for rel, data in (extra_files or {}).items():
-        (remote / rel).parent.mkdir(parents=True, exist_ok=True)
-        (remote / rel).write_bytes(data)
-    _git(remote, "add", ".")
-    _git(remote, "commit", "-m", "Upstream release 1")
-    base_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
-
-    base_dir = tmp_path / "base-bundle-dir"
     base_dir.mkdir()
-    shutil.copy(remote / "scripts/airgap/bootstrap.sh", base_dir / "bootstrap.sh")
-    _git(remote, "bundle", "create", str(base_dir / "repo.bundle"), "HEAD", "--all")
-    (base_dir / "reference-docs.tar.gz").write_bytes(reference_docs_member())
-    for m_name, m_bytes in task_members().items():
-        (base_dir / m_name).write_bytes(m_bytes)
+    _git(remote, "init", "-q", "-b", "main")
+    task_files, task_lines = _task_tool(remote)
+    base_sha = _commit(remote, {
+        "scripts/airgap/bootstrap.sh": (REPO / "scripts/airgap/bootstrap.sh").read_bytes(),
+        "Taskfile.yml": b"version: '3'\ntasks:\n  probe:\n    cmds: ['true']\n",
+        "airgap.env.example": b"INTERNAL_REGISTRY=example\n",
+        "docs/deploy.md": b"# Deploy\nbase\n",
+        "charts/rosetta/values.yaml": b"replicas: 2\n",
+        "charts/rosetta/Chart.yaml": b"name: rosetta\n",
+        "charts/qdrant-1.19.2.tgz": tar_gz([tar_file("qdrant/Chart.yaml", b"name: qdrant\n")]),
+        "src/app.py": b"X = 1\n",
+        "requirements.lock.txt": b"pkg==1.0\n",
+        **(extra_files or {})}, "Upstream release 1")
+    _git(remote, "bundle", "create", "-q", str(base_dir / "repo.bundle"), "HEAD", "--all")
 
-    qd, qcfg = _make_oci_archive(base_dir / "qdrant-image.tar", "qdrant")
-    ood, oocfg = _make_oci_archive(base_dir / "openobserve-image.tar", "openobserve")
-    otd, otcfg = _make_oci_archive(base_dir / "otelcol-image.tar", "otelcol")
-    if factory_images:
-        def _layer(directory: str, role_time: int) -> bytes:
-            files = gi.tracked_files(remote, base_sha, directory)
-            return gi.tree_layer(gi.layer_entries(
-                f"app/{directory}", files, (),
-                lambda name: gi.BUILD_TIME + role_time if name == "app" else gi.CONTEXT_TIMES[0] + role_time))
+    def layer(directory: str, role_time: int) -> bytes:
+        return gi.tree_layer(gi.layer_entries(
+            f"app/{directory}", gi.tracked_files(remote, base_sha, directory), (),
+            lambda name: gi.BUILD_TIME + role_time if name == "app" else gi.CONTEXT_TIMES[0] + role_time))
 
-        ingd, ingcfg = gi.make_app_image(base_dir / f"app-ingest-{base_sha}.tar",
-                                         src_layer=_layer("src", 0), scripts_layer=_layer("scripts", 0),
-                                         workdir="/work")
-        agd, agcfg = gi.make_app_image(base_dir / f"app-agent-{base_sha}.tar",
-                                       src_layer=_layer("src", 5), scripts_layer=_layer("scripts", 5))
-    else:
-        ingd, ingcfg = _make_oci_archive(base_dir / f"app-ingest-{base_sha}.tar", "ingest")
-        agd, agcfg = _make_oci_archive(base_dir / f"app-agent-{base_sha}.tar", "agent")
-
-    raw, charts = release.charts_member(remote, base_sha, ["charts-image.tar"])
-    (base_dir / "charts-image.tar").write_bytes(raw)
-
-    refdocs_sha = sha256_bytes((base_dir / "reference-docs.tar.gz").read_bytes())
-    manifest_lines = [
-        f"sha: {base_sha}",
-        *task_manifest().splitlines(),
-        "date: 2026-11-20T00:00:00Z",
-        "image_format: oci-archive",
-        "qdrant: docker.io/qdrant/qdrant:v1.19.2-unprivileged",
-        f"qdrant_digest: {qd}",
-        f"qdrant_config_digest: {qcfg}",
-        "openobserve: public.ecr.aws/zinclabs/openobserve:v1.2.0",
-        f"openobserve_digest: {ood}",
-        f"openobserve_config_digest: {oocfg}",
-        "otelcol: ghcr.io/open-telemetry/otelcol:0.160.0",
-        f"otelcol_digest: {otd}",
-        f"otelcol_config_digest: {otcfg}",
-        "chart: qdrant-1.19.2",
-        "chart_sha256: " + "a" * 64,
-        *(f"{key}: {value}" for key, value in charts.items()),
-        "reference_docs: reference-docs.tar.gz",
-        f"reference_docs_sha256: {refdocs_sha}",
-        "reference_docs_sets: 0",
-        f"ingest: ghcr.io/example/rosetta-ingest:{base_sha}",
-        f"ingest_digest: {ingd}",
-        f"ingest_config_digest: {ingcfg}",
-        f"agent: ghcr.io/example/rosetta-agent:{base_sha}",
-        f"agent_digest: {agd}",
-        f"agent_config_digest: {agcfg}",
-        "app_registry: ghcr.io/example",
-        "signed: true",
-        "origin: upstream",
-    ]
-    (base_dir / "MANIFEST.txt").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
-    (base_dir / "PACKING_RECORD.txt").write_text("upstream packing record\n", encoding="utf-8")
-    sbom_obj = {
-        "generated": "2026-11-20T00:00:00Z",
-        "image_sha": base_sha,
-        "images": [
-            {"name": "qdrant", "ref": "docker.io/qdrant/qdrant:v1.19.2-unprivileged", "digest": qd},
-            {"name": "app-ingest", "ref": f"ghcr.io/example/rosetta-ingest:{base_sha}", "digest": ingd},
-            {"name": "app-agent", "ref": f"ghcr.io/example/rosetta-agent:{base_sha}", "digest": agd},
-        ],
-    }
-    if factory_images:
-        sbom_obj["installed_python"] = {
+    refs = {"qdrant": "docker.io/qdrant/qdrant:v1.19.2-unprivileged",
+            "openobserve": "public.ecr.aws/zinclabs/openobserve:v1.2.0",
+            "otelcol": "ghcr.io/open-telemetry/otelcol:0.160.0",
+            **{role: f"ghcr.io/example/rosetta-{role}:{base_sha}" for role in ("ingest", "agent")}}
+    digests = {name: _make_oci_archive(base_dir / f"{name}-image.tar", name)
+               for name in ("qdrant", "openobserve", "otelcol")}
+    for role, role_time, workdir in (("ingest", 0, "/work"), ("agent", 5, "/app")):
+        digests[role] = gi.make_app_image(
+            base_dir / f"app-{role}-{base_sha}.tar", src_layer=layer("src", role_time),
+            scripts_layer=layer("scripts", role_time), workdir=workdir)
+    charts_image, charts = release.charts_member(remote, base_sha, ["charts-image.tar"])
+    reference_docs = reference_docs_member()
+    manifest = [
+        f"sha: {base_sha}", *task_lines, "date: 2026-11-20T00:00:00Z", "image_format: oci-archive",
+        *(line for name, ref in refs.items() for line in (
+            f"{name}: {ref}", f"{name}_digest: {digests[name][0]}", f"{name}_config_digest: {digests[name][1]}")),
+        "chart: qdrant-1.19.2", "chart_sha256: " + "a" * 64, *(f"{key}: {value}" for key, value in charts.items()),
+        "reference_docs: reference-docs.tar.gz", f"reference_docs_sha256: {sha256_bytes(reference_docs)}",
+        "reference_docs_sets: 0", "app_registry: ghcr.io/example", "signed: true", "origin: upstream"]
+    sbom = {
+        "generated": "2026-11-20T00:00:00Z", "image_sha": base_sha,
+        "images": [{"name": name, "ref": refs[name.removeprefix("app-")], "digest": digests[name.removeprefix("app-")][0]}
+                   for name in ("qdrant", "app-ingest", "app-agent")],
+        "installed_python": {
             role: {"archive_sha256": sha256_bytes((base_dir / f"app-{role}-{base_sha}.tar").read_bytes()),
-                   "config_sha256": cfg[len("sha256:"):], "lock_sha256": "0" * 64, "packages": {"pkg": "1.0"}}
-            for role, cfg in (("agent", agcfg), ("ingest", ingcfg))
-        }
-    (base_dir / "sbom.json").write_text(json.dumps(sbom_obj, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    (base_dir / "THIRD-PARTY-NOTICES.txt").write_text("notices\n", encoding="utf-8")
-    shutil.copy(keypairs["up_pub"], base_dir / "sneakernet-signing.pub")
-
+                   "config_sha256": digests[role][1].removeprefix("sha256:"), "lock_sha256": "0" * 64,
+                   "packages": {"pkg": "1.0"}} for role in ("agent", "ingest")}}
+    for name, data in {
+        "bootstrap.sh": (REPO / "scripts/airgap/bootstrap.sh").read_bytes(), **task_files,
+        "reference-docs.tar.gz": reference_docs, "charts-image.tar": charts_image,
+        "MANIFEST.txt": ("\n".join(manifest) + "\n").encode(), "PACKING_RECORD.txt": b"upstream packing record\n",
+        "sbom.json": (json.dumps(sbom, indent=2, sort_keys=True) + "\n").encode(),
+        "THIRD-PARTY-NOTICES.txt": b"notices\n", "sneakernet-signing.pub": keypairs["up_pub"].read_bytes(),
+    }.items():
+        (base_dir / name).write_bytes(data)
     members = release._expected_members(base_sha, ("charts-image.tar",))
-    sums_lines = [f"{sha256_bytes((base_dir / m).read_bytes())}  {m}" for m in members]
-    (base_dir / "SHA256SUMS").write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
+    (base_dir / "SHA256SUMS").write_text(
+        "".join(f"{sha256_bytes((base_dir / m).read_bytes())}  {m}\n" for m in members), encoding="utf-8")
     sign_sums(base_dir, keypairs["up_priv"])
-
-    base_tar = tmp_path / f"qdrant-pdf-rag-{base_sha}.tar"
+    base_tar = root / f"qdrant-pdf-rag-{base_sha}.tar"
     with tarfile.open(base_tar, "w:") as tf:
         for name in [*members, "SHA256SUMS", "SHA256SUMS.sig"]:
             tf.add(base_dir / name, arcname=name)
-    Path(str(base_tar) + ".sha256").write_text(
-        f"{sha256_bytes(base_tar.read_bytes())}  {base_tar.name}\n",
-        encoding="utf-8",
-    )
+    Path(f"{base_tar}.sha256").write_text(f"{sha256_bytes(base_tar.read_bytes())}  {base_tar.name}\n", encoding="utf-8")
 
-    (remote / "gap").mkdir(exist_ok=True)
-    (remote / "gap/README.md").write_text("# Gap fork\n", encoding="utf-8")
-    (remote / "gap/patches.md").write_text("# Gap patches\n", encoding="utf-8")
-    _git(remote, "add", "gap")
-    _git(remote, "commit", "-m", f"Create gap fork\n\nUpstream-Release: {base_sha}")
-
-    # Create a feature branch with an allowed no-layer chart patch + ledger entry, then merge --no-ff!
-    _git(remote, "checkout", "-b", "feat/chart-tuning")
-    (remote / "charts/rosetta/values.yaml").write_text("replicas: 3\n", encoding="utf-8")
-    _git(remote, "add", "charts/rosetta/values.yaml")
-    _git(remote, "commit", "-m", "Tune replicas\n\nGap-Patch: GL#42")
-    patch_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
-    (remote / "gap/patches.md").write_text(
-        f"# Gap patches\n\n## GL#42 {patch_sha}\n- path: charts/rosetta/values.yaml\n",
-        encoding="utf-8",
-    )
-    _git(remote, "add", "gap/patches.md")
-    _git(remote, "commit", "-m", "Record GL#42 in ledger")
-    _git(remote, "checkout", "main")
-    _git(remote, "merge", "--no-ff", "feat/chart-tuning", "-m", "Merge branch 'feat/chart-tuning' (GL#42)")
-    merge_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
-    _git(remote, "tag", "-a", "gap-release-1", "-m", "Gap release 1\n\nGap-Release: GL#42", merge_sha)
-
-    return {
-        "remote": remote,
-        "base_dir": base_dir,
-        "base_tar": base_tar,
-        "base_sha": base_sha,
-        "merge_sha": merge_sha,
-        "patch_sha": patch_sha,
-        "session_dir": tmp_path / "empty-session",
-    }
+    _commit(remote, {"gap/README.md": b"# Gap fork\n", "gap/patches.md": b"# Gap patches\n"},
+            f"Create gap fork\n\nUpstream-Release: {base_sha}")
+    merge_sha = _merge_change(remote, "gap-release-1", "GL#42", {"charts/rosetta/values.yaml": b"replicas: 3\n"})
+    return SimpleNamespace(root=root, remote=remote, base_dir=base_dir, base_tar=base_tar, base_sha=base_sha,
+                           merge_sha=merge_sha)
 
 
-def _sign_external_vault_style(sums_path: Path, gap_priv: Path, out_sig: Path) -> None:
-    """Simulate workstation Vault transit signing + vault:v1:<b64> conversion."""
-    digest = hashlib.sha256(sums_path.read_bytes()).digest()
-    raw_sig = subprocess.run(
-        [
-            "openssl",
-            "pkeyutl",
-            "-sign",
-            "-inkey",
-            str(gap_priv),
-            "-pkeyopt",
-            "digest:sha256",
-            "-pkeyopt",
-            "rsa_padding_mode:pkcs1",
-        ],
-        input=digest,
-        capture_output=True,
-        check=True,
-    ).stdout
-    vault_str = sign_vault.raw_sig_to_vault(raw_sig, version=1)
-    converted = sign_vault.vault_sig_to_raw(vault_str)
-    out_sig.write_bytes(converted)
+def _sign(sums: Path, key: Path, signature: Path, padding: str = "pkcs1") -> Path:
+    """The workstation's Vault transit signature of a checksum list, through its vault:v1:<b64> form."""
+    options = ["digest:sha256", f"rsa_padding_mode:{padding}", *(["rsa_pss_saltlen:digest"] if padding == "pss" else [])]
+    raw = subprocess.run(
+        ["openssl", "pkeyutl", "-sign", "-inkey", str(key), *(arg for option in options for arg in ("-pkeyopt", option))],
+        input=hashlib.sha256(sums.read_bytes()).digest(), capture_output=True, check=True).stdout
+    signature.write_bytes(sign_vault.vault_sig_to_raw(sign_vault.raw_sig_to_vault(raw, version=1)))
+    return signature
 
 
-def test_full_end_to_end_classify_pack_vault_sign_assemble_verify_and_bootstrap(
-    tmp_path: Path, keypairs: dict[str, Path]
-):
-    fx = _build_fixture(tmp_path, keypairs)
-    remote = Path(fx["remote"])
-    base_tar = Path(fx["base_tar"])
-    base_sha = str(fx["base_sha"])
-    merge_sha = str(fx["merge_sha"])
-    work_dir = tmp_path / "work" / "gap-release-1"
-    session_dir = Path(fx["session_dir"])
+class GapTool:
+    """scripts/gap/release.py on one release and its fork, with the fixture's two anchors."""
 
-    # 1. Classify
-    rc, payload = release.cmd_classify(repo=str(remote), tag="gap-release-1", sha=None, base_sha=base_sha)
-    assert rc == 0
-    assert payload["all_allowed"] is True
-    assert payload["needs_layer_replacement"] is False
+    def __init__(self, fx: SimpleNamespace, keypairs: dict[str, Path]) -> None:
+        self.fx, self.keys = fx, keypairs
+        self.anchors = {"upstream_pub": keypairs["up_pub"], "gap_pub": keypairs["gap_pub"], "repo_root": REPO}
 
-    # 2. Pack (unsigned, in bastion)
-    packed = release.cmd_pack(
-        tag="gap-release-1",
-        remote=str(remote),
-        base_bundle=base_tar,
-        work_dir=work_dir,
-        upstream_pub=keypairs["up_pub"],
-        gap_pub=keypairs["gap_pub"],
-        repo_root=REPO,
-        session_dir=session_dir,
-        require_gap_rsa3072=True,
-    )
-    assert packed["sha"] == merge_sha
-    assert packed["gap_base"] == base_sha
-    assert packed["gap_issue"] == "GL#42"
-    assert not (work_dir / "scratch").exists()
-    # reference-docs.tar.gz is copied unchanged from base
-    assert (work_dir / "out" / "reference-docs.tar.gz").read_bytes() == (
-        Path(fx["base_dir"]) / "reference-docs.tar.gz"
-    ).read_bytes()
+    def pack(self, work: Path, tag: str = "gap-release-1", remote: Path | None = None) -> dict[str, str]:
+        return release.cmd_pack(
+            tag=tag, remote=str(remote or self.fx.remote), base_bundle=self.fx.base_tar, work_dir=work,
+            session_dir=self.fx.root / "empty-session", require_gap_rsa3072=True, **self.anchors)
+
+    def assemble(self, work: Path, signature: Path) -> dict[str, str]:
+        return release.cmd_assemble(work_dir=work, signature_path=signature, **self.anchors)
+
+    def verify(self, bundle: Path, **more: str) -> dict[str, object]:
+        return release.cmd_verify(bundle=bundle, base_bundle=self.fx.base_tar, **self.anchors, **more)
+
+    def resign(self, bundle: Path, sha: str, key: str = "gap_priv", padding: str = "pkcs1") -> None:
+        """The bundle directory's checksum list for what it holds now, signed."""
+        sums = release._format_sha256sums(bundle, release._expected_members(sha, ("charts-image.tar",)))
+        (bundle / "SHA256SUMS").write_bytes(sums)
+        _sign(bundle / "SHA256SUMS", self.keys[key], bundle / "SHA256SUMS.sig", padding)
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory: pytest.TempPathFactory, keypairs: dict[str, Path]) -> SimpleNamespace:
+    """One release and its fork for all tests, which only read it, with both kinds of gap release
+    packed, signed outside the pack and assembled: gap-release-1 changes the chart, so its app
+    archives are the base's bytes; gap-src-1, merged after it, changes src/, so they are rebuilt.
+    `packed` is the work directory as pack left it, `work` as assemble did."""
+    fx = _release_and_fork(tmp_path_factory.mktemp("world"), keypairs)
+    fx.src_sha = _merge_change(fx.remote, "gap-src-1", "GL#60", {"src/app.py": b"X = 2\n"})
+    fx.tool = GapTool(fx, keypairs)
+    for name, tag in (("chart", "gap-release-1"), ("src", "gap-src-1")):
+        work, packed = fx.root / name, fx.root / f"{name}-packed"
+        result = fx.tool.pack(work, tag)
+        shutil.copytree(work, packed)
+        signature = _sign(work / "out/SHA256SUMS", keypairs["gap_priv"], fx.root / f"{name}.sig")
+        setattr(fx, name, SimpleNamespace(work=work, out=work / "out", packed=packed, result=result, signature=signature,
+                                          assembled=fx.tool.assemble(work, signature)))
+    return fx
+
+
+def test_a_chart_change_keeps_the_app_archives_and_rebuilds_the_charts(world: SimpleNamespace):
+    rc, payload = release.cmd_classify(repo=str(world.remote), tag="gap-release-1", sha=None, base_sha=world.base_sha)
+    assert (rc, payload["all_allowed"], payload["needs_layer_replacement"]) == (0, True, False)
+
+    packed, out = world.chart.result, world.chart.packed / "out"
+    assert (packed["sha"], packed["gap_base"], packed["gap_issue"]) == (world.merge_sha, world.base_sha, "GL#42")
+    assert not (world.chart.packed / "scratch").exists() and not (out / "SHA256SUMS.sig").exists()
+    for name, base_name in (("reference-docs.tar.gz",) * 2, *(
+            (f"app-{role}-{world.merge_sha}.tar", f"app-{role}-{world.base_sha}.tar") for role in ("agent", "ingest"))):
+        assert (out / name).read_bytes() == (world.base_dir / base_name).read_bytes(), name
     # charts-image.tar is built again from the tagged commit, never copied: it holds the gap's chart change.
-    charts = (work_dir / "out" / "charts-image.tar").read_bytes()
+    charts = (out / "charts-image.tar").read_bytes()
     assert b"replicas: 3\n" in charts and b"replicas: 2\n" not in charts
 
-    # 3. External Vault-style signing (outside bastion) + assemble
-    sig_file = tmp_path / "workstation-SHA256SUMS.sig"
-    _sign_external_vault_style(work_dir / "out" / "SHA256SUMS", keypairs["gap_priv"], sig_file)
-    assembled = release.cmd_assemble(
-        work_dir=work_dir,
-        signature_path=sig_file,
-        upstream_pub=keypairs["up_pub"],
-        gap_pub=keypairs["gap_pub"],
-        repo_root=REPO,
-    )
+    assembled = world.chart.assembled
     assert assembled["release_identity"] == packed["release_identity"]
-    gap_tar = Path(assembled["tarball"])
-    assert gap_tar.is_file() and Path(str(gap_tar) + ".sha256").is_file()
-
-    # 4. Trusted verify (6-step order)
-    verified = release.cmd_verify(
-        bundle=gap_tar,
-        base_bundle=base_tar,
-        upstream_pub=keypairs["up_pub"],
-        gap_pub=keypairs["gap_pub"],
-        repo_root=REPO,
-        remote=str(remote),
-    )
-    assert verified["sha"] == merge_sha
-    assert verified["release_identity"] == packed["release_identity"]
+    assert Path(assembled["tarball"] + ".sha256").read_text().split()[0] == assembled["tarball_sha256"]
+    verified = world.tool.verify(Path(assembled["tarball"]), remote=str(world.remote))
+    assert (verified["sha"], verified["release_identity"]) == (world.merge_sha, packed["release_identity"])
     assert verified["changed_upstream_paths"] == ["charts/rosetta/values.yaml"]
-
-    # 5. Unchanged bootstrap.sh accepts the assembled gap bundle with both anchors!
-    boot_dir = tmp_path / "boot"
-    boot_dir.mkdir()
-    with tarfile.open(gap_tar, "r:") as tf:
-        tf.extractall(boot_dir, filter="data")
-    boot_env = {
-        "PATH": os.environ["PATH"],
-        "HOME": str(tmp_path),
-        "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"]),
-        "SNEAKERNET_GAP_TRUSTED_PUB": str(keypairs["gap_pub"]),
-    }
-    proc = subprocess.run(["sh", "bootstrap.sh"], cwd=boot_dir, env=boot_env, capture_output=True, text=True, check=False)
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert (boot_dir / "qdrant-pdf-rag" / "charts/rosetta/values.yaml").read_text() == "replicas: 3\n"
-
-
-def test_crash_recovery_rerun_converges_to_identical_release_identity(tmp_path: Path, keypairs: dict[str, Path]):
-    fx = _build_fixture(tmp_path, keypairs)
-    work_dir = tmp_path / "work" / "crash"
-    kwargs = {
-        "tag": "gap-release-1",
-        "remote": str(fx["remote"]),
-        "base_bundle": Path(fx["base_tar"]),
-        "work_dir": work_dir,
-        "upstream_pub": keypairs["up_pub"],
-        "gap_pub": keypairs["gap_pub"],
-        "repo_root": REPO,
-        "session_dir": Path(fx["session_dir"]),
-    }
-    first = release.cmd_pack(**kwargs)
-    # Simulate a mid-pack crash: remove half the written members and leave a partial dir.
-    for victim in ("MANIFEST.txt", "PACKING_RECORD.txt", "sbom.json", "SHA256SUMS", "qdrant-image.tar"):
-        (work_dir / "out" / victim).unlink()
-    (work_dir / "out.partial").mkdir(exist_ok=True)
-    (work_dir / "out.partial" / "leftover.tmp").write_text("partial\n", encoding="utf-8")
-    (work_dir / "scratch" / "base-bundle").mkdir(parents=True)
-
-    second = release.cmd_pack(**kwargs)
-    assert second["release_identity"] == first["release_identity"]
-    assert not (work_dir / "out.partial").exists()
-    assert not (work_dir / "scratch").exists()
-
-
-def test_two_separate_packs_with_different_repo_bundle_bytes_both_pass_verify(
-    tmp_path: Path, keypairs: dict[str, Path]
-):
-    fx = _build_fixture(tmp_path, keypairs)
-    base_tar = Path(fx["base_tar"])
-    merge_sha = str(fx["merge_sha"])
-    tarballs: list[Path] = []
-    bundle_hashes: list[str] = []
-
-    for idx in (1, 2):
-        work_dir = tmp_path / f"work-{idx}"
-        release.cmd_pack(
-            tag="gap-release-1",
-            remote=str(fx["remote"]),
-            base_bundle=base_tar,
-            work_dir=work_dir,
-            upstream_pub=keypairs["up_pub"],
-            gap_pub=keypairs["gap_pub"],
-            repo_root=REPO,
-            session_dir=Path(fx["session_dir"]),
-        )
-        if idx == 2:
-            # A different valid pack encoding (compression level 0) of the same commit history.
-            alt_bare = tmp_path / "alt-bare.git"
-            alt_bare.mkdir()
-            _git(alt_bare, "init", "--bare", "-q")
-            _git(alt_bare, "fetch", "-q", "--no-tags", str(fx["remote"]), f"{merge_sha}:refs/heads/_p")
-            _git(alt_bare, "update-ref", "HEAD", merge_sha)
-            _git(alt_bare, "update-ref", "-d", "refs/heads/_p")
-            _git(alt_bare, "-c", "pack.compression=0", "bundle", "create", str(work_dir / "out" / "repo.bundle"), "HEAD")
-            members = release._expected_members(merge_sha, ("charts-image.tar",))
-            sums_bytes = release._format_sha256sums(work_dir / "out", members)
-            (work_dir / "out" / "SHA256SUMS").write_bytes(sums_bytes)
-            new_id = release._sha256_bytes(sums_bytes)
-            req = work_dir / "request.txt"
-            req.write_text(
-                "\n".join(
-                    f"release_identity={new_id}" if line.startswith("release_identity=") else line
-                    for line in req.read_text().splitlines()
-                ) + "\n",
-                encoding="utf-8",
-            )
-        bundle_hashes.append(sha256_bytes((work_dir / "out" / "repo.bundle").read_bytes()))
-        sig = tmp_path / f"sig-{idx}"
-        _sign_external_vault_style(work_dir / "out" / "SHA256SUMS", keypairs["gap_priv"], sig)
-        asm = release.cmd_assemble(
-            work_dir=work_dir,
-            signature_path=sig,
-            upstream_pub=keypairs["up_pub"],
-            gap_pub=keypairs["gap_pub"],
-            repo_root=REPO,
-        )
-        tarballs.append(Path(asm["tarball"]))
-
-    assert bundle_hashes[0] != bundle_hashes[1]
-    for tb in tarballs:
-        res = release.cmd_verify(
-            bundle=tb,
-            base_bundle=base_tar,
-            upstream_pub=keypairs["up_pub"],
-            gap_pub=keypairs["gap_pub"],
-            repo_root=REPO,
-        )
-        assert res["sha"] == merge_sha
 
 
 def test_pack_refuses_bastion_session_credentials_and_succeeds_once_cleared(tmp_path: Path):
@@ -533,450 +371,186 @@ def test_pack_refuses_bastion_session_credentials_and_succeeds_once_cleared(tmp_
     release.check_pack_session(session_dir, env={})
 
 
-def test_tag_binding_merge_commit_allowlist_and_ledger_refusals(tmp_path: Path, keypairs: dict[str, Path]):
-    fx = _build_fixture(tmp_path, keypairs)
-    remote = Path(fx["remote"])
-    base_tar = Path(fx["base_tar"])
-    merge_sha = str(fx["merge_sha"])
-    patch_sha = str(fx["patch_sha"])
-    session_dir = Path(fx["session_dir"])
-
-    def _pack(tag: str, wd: Path) -> dict[str, str]:
-        return release.cmd_pack(
-            tag=tag,
-            remote=str(remote),
-            base_bundle=base_tar,
-            work_dir=wd,
-            upstream_pub=keypairs["up_pub"],
-            gap_pub=keypairs["gap_pub"],
-            repo_root=REPO,
-            session_dir=session_dir,
-        )
-
-    _git(remote, "tag", "gap-light", merge_sha)
-    with pytest.raises(release.ReleaseStop, match="annotated tag"):
-        _pack("gap-light", tmp_path / "w-light")
-
-    _git(remote, "tag", "-a", "gap-no-issue", "-m", "missing trailer", merge_sha)
-    with pytest.raises(release.ReleaseStop, match="Gap-Release: GL#"):
-        _pack("gap-no-issue", tmp_path / "w-no-issue")
-
-    # An interior branch commit (not on the origin/main first-parent chain) is refused.
-    _git(remote, "tag", "-a", "gap-interior", "-m", "Gap-Release: GL#42", patch_sha)
-    with pytest.raises(release.ReleaseStop, match="first-parent chain"):
-        _pack("gap-interior", tmp_path / "w-interior")
-
-    (remote / "gap/README.md").write_text("# Direct edit\n", encoding="utf-8")
-    _git(remote, "add", "gap/README.md")
-    _git(remote, "commit", "-m", "Direct non-merge commit on main")
-    direct_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
-    _git(remote, "tag", "-a", "gap-non-merge", "-m", "Gap-Release: GL#43", direct_sha)
-    with pytest.raises(release.ReleaseStop, match="not a merge commit"):
-        _pack("gap-non-merge", tmp_path / "w-non-merge")
-
-    _git(remote, "checkout", "-b", "feat/bad-lock")
-    (remote / "requirements.lock.txt").write_text("pkg==2.0\n", encoding="utf-8")
-    _git(remote, "add", "requirements.lock.txt")
-    _git(remote, "commit", "-m", "Bump lock")
-    _git(remote, "checkout", "main")
-    _git(remote, "merge", "--no-ff", "feat/bad-lock", "-m", "Merge bad lock")
-    bad_lock_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
-    _git(remote, "tag", "-a", "gap-bad-lock", "-m", "Gap-Release: GL#44", bad_lock_sha)
-    with pytest.raises(release.ReleaseStop) as exc:
-        _pack("gap-bad-lock", tmp_path / "w-bad-lock")
-    assert str(exc.value) == allowlist.REFUSAL_MESSAGE
-
-    # A src/ change needs layer replacement, and these base app archives (one layer,
-    # no COPY src/ step) are not factory-shaped, so the layer tool refuses them before
-    # anything is written.
-    _git(remote, "reset", "--hard", merge_sha)
-    _git(remote, "checkout", "-b", "feat/src-change")
-    (remote / "src/app.py").write_text("X = 2\n", encoding="utf-8")
-    _git(remote, "add", "src/app.py")
-    _git(remote, "commit", "-m", "Edit src\n\nGap-Patch: GL#45")
-    src_patch = _git(remote, "rev-parse", "HEAD").stdout.strip()
-    ledger = (remote / "gap/patches.md").read_text(encoding="utf-8")
-    (remote / "gap/patches.md").write_text(ledger + f"\n## GL#45 {src_patch}\n- path: src/app.py\n", encoding="utf-8")
-    _git(remote, "add", "gap/patches.md")
-    _git(remote, "commit", "-m", "Record GL#45 in ledger")
-    _git(remote, "checkout", "main")
-    _git(remote, "merge", "--no-ff", "feat/src-change", "-m", "Merge src change")
-    src_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
-    _git(remote, "tag", "-a", "gap-src", "-m", "Gap-Release: GL#45", src_sha)
-    with pytest.raises(release.ReleaseStop, match="exactly one layer for each COPY step"):
-        _pack("gap-src", tmp_path / "w-src")
-    assert not (tmp_path / "w-src" / "out").exists()
-
-    # An unledgered upstream-owned change (no gap/patches.md entry) is refused.
-    _git(remote, "reset", "--hard", merge_sha)
-    _git(remote, "checkout", "-b", "feat/unledgered")
-    (remote / "docs/deploy.md").write_text("# Deploy\nchanged\n", encoding="utf-8")
-    _git(remote, "add", "docs/deploy.md")
-    _git(remote, "commit", "-m", "Edit docs without ledger")
-    _git(remote, "checkout", "main")
-    _git(remote, "merge", "--no-ff", "feat/unledgered", "-m", "Merge unledgered")
-    unled_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
-    _git(remote, "tag", "-a", "gap-unled", "-m", "Gap-Release: GL#46", unled_sha)
-    with pytest.raises(release.ReleaseStop, match="gap/patches.md"):
-        _pack("gap-unled", tmp_path / "w-unled")
-
-    # The next ordinary pack of the valid tag succeeds.
-    _git(remote, "reset", "--hard", merge_sha)
-    ok = _pack("gap-release-1", tmp_path / "w-ok")
-    assert ok["sha"] == merge_sha
-
-    # A tag moved on the remote (to another merge on main) is refused in the work
-    # directory that pinned the first sha.
-    _git(remote, "checkout", "-b", "feat/site-note")
-    (remote / "gap/README.md").write_text("# Gap fork\nsite note\n", encoding="utf-8")
-    _git(remote, "add", "gap/README.md")
-    _git(remote, "commit", "-m", "Site note")
-    _git(remote, "checkout", "main")
-    _git(remote, "merge", "--no-ff", "feat/site-note", "-m", "Merge site note")
-    moved_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
-    _git(remote, "tag", "-f", "-a", "gap-release-1", "-m", "Gap release 1\n\nGap-Release: GL#42", moved_sha)
-    with pytest.raises(release.ReleaseStop, match="moved"):
-        _pack("gap-release-1", tmp_path / "w-ok")
-    assert (tmp_path / "w-ok" / "request.txt").read_text().count(f"sha={merge_sha}") == 1
-
-    # A work directory belongs to one tag.
-    _git(remote, "tag", "-a", "gap-release-2", "-m", "Gap release 2\n\nGap-Release: GL#47", moved_sha)
-    with pytest.raises(release.ReleaseStop, match="one work directory per tag"):
-        _pack("gap-release-2", tmp_path / "w-ok")
-
-    # The next ordinary pack, in a fresh work directory, packs the commit the tag names now.
-    assert _pack("gap-release-1", tmp_path / "w-moved")["sha"] == moved_sha
-    assert _pack("gap-release-2", tmp_path / "w-two")["sha"] == moved_sha
-
-
-def test_verify_tamper_and_bundle_identity_refusals(tmp_path: Path, keypairs: dict[str, Path]):
-    fx = _build_fixture(tmp_path, keypairs)
-    base_tar = Path(fx["base_tar"])
-    merge_sha = str(fx["merge_sha"])
-    work_dir = tmp_path / "work-base"
-    release.cmd_pack(
-        tag="gap-release-1",
-        remote=str(fx["remote"]),
-        base_bundle=base_tar,
-        work_dir=work_dir,
-        upstream_pub=keypairs["up_pub"],
-        gap_pub=keypairs["gap_pub"],
-        repo_root=REPO,
-        session_dir=Path(fx["session_dir"]),
-    )
-
-    def _resign_dir(d: Path, *, key: Path | None = None, pss: bool = False) -> None:
-        members = release._expected_members(merge_sha, ("charts-image.tar",))
-        sums_bytes = release._format_sha256sums(d, members)
-        (d / "SHA256SUMS").write_bytes(sums_bytes)
-        priv = key or keypairs["gap_priv"]
-        if pss:
-            digest = hashlib.sha256(sums_bytes).digest()
-            sig = subprocess.run(
-                [
-                    "openssl", "pkeyutl", "-sign", "-inkey", str(priv),
-                    "-pkeyopt", "digest:sha256", "-pkeyopt", "rsa_padding_mode:pss",
-                    "-pkeyopt", "rsa_pss_saltlen:digest",
-                ],
-                input=digest,
-                capture_output=True,
-                check=True,
-            ).stdout
-            (d / "SHA256SUMS.sig").write_bytes(sig)
-        else:
-            _sign_external_vault_style(d / "SHA256SUMS", priv, d / "SHA256SUMS.sig")
-
-    def _clone_out(name: str) -> Path:
-        dst = tmp_path / name
-        shutil.copytree(work_dir / "out", dst)
-        _resign_dir(dst)
-        return dst
-
-    # Control: untouched signed dir verifies cleanly
-    valid = _clone_out("valid")
-    assert release.cmd_verify(
-        bundle=valid, base_bundle=base_tar,
-        upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO,
-    )["sha"] == merge_sha
-
-    d_pss = _clone_out("tamper-pss")
-    _resign_dir(d_pss, pss=True)
-    with pytest.raises(release.ReleaseStop, match="PSS padding"):
-        release.cmd_verify(bundle=d_pss, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
-
-    d_up = _clone_out("tamper-up-key")
-    _resign_dir(d_up, key=keypairs["up_priv"])
-    with pytest.raises(release.ReleaseStop, match="verification failed"):
-        release.cmd_verify(bundle=d_up, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
-
-    # What the release reader refuses reaches this tool's own lines: a second sha line
-    # (the last one used to win) and a list with carriage returns.
-    d_sha = _clone_out("tamper-second-sha")
-    with (d_sha / "MANIFEST.txt").open("a", encoding="utf-8") as handle:
-        handle.write(f"sha: {merge_sha}\n")
-    _resign_dir(d_sha)
-    with pytest.raises(release.ReleaseStop) as second_sha:
-        release.cmd_verify(bundle=d_sha, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
-    assert str(second_sha.value) == "STOP: MANIFEST.txt sha is not a 40-hex commit SHA"
-
-    # A signed MANIFEST value with a carriage return and more text is a malformed line again.
-    d_cr = _clone_out("tamper-value-carriage-return")
-    with (d_cr / "MANIFEST.txt").open("ab") as handle:
-        handle.write(b"note: a\rjunk\n")
-    _resign_dir(d_cr)
-    with pytest.raises(release.ReleaseStop) as value_cr:
-        release.cmd_verify(bundle=d_cr, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
-    assert str(value_cr.value) == "STOP: MANIFEST.txt contains a malformed line"
-
-    d_crlf = _clone_out("tamper-crlf-list")
-    (d_crlf / "SHA256SUMS").write_bytes((d_crlf / "SHA256SUMS").read_bytes().replace(b"\n", b"\r\n"))
-    _sign_external_vault_style(d_crlf / "SHA256SUMS", keypairs["gap_priv"], d_crlf / "SHA256SUMS.sig")
-    with pytest.raises(release.ReleaseStop) as crlf_list:
-        release.cmd_verify(bundle=d_crlf, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
-    assert str(crlf_list.value) == "STOP: SHA256SUMS contains a malformed line"
-
-    d_ref = _clone_out("tamper-refdocs")
-    (d_ref / "reference-docs.tar.gz").write_bytes(b"tampered-docs")
-    _resign_dir(d_ref)
-    with pytest.raises(release.ReleaseStop, match="reference-docs.tar.gz differs from verified base"):
-        release.cmd_verify(bundle=d_ref, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
-
-    d_charts = _clone_out("tamper-charts")
-    shutil.copy(Path(fx["base_dir"]) / "charts-image.tar", d_charts)
-    _resign_dir(d_charts)
-    with pytest.raises(release.ReleaseStop, match="charts-image.tar is not the artifact built from the tagged commit"):
-        release.cmd_verify(bundle=d_charts, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
-
-    d_tree = _clone_out("tamper-tree")
-    m = (d_tree / "MANIFEST.txt").read_text()
-    old_tree = next(line.split(": ")[1] for line in m.splitlines() if line.startswith("gap_tree: "))
-    (d_tree / "MANIFEST.txt").write_text(m.replace(f"gap_tree: {old_tree}", f"gap_tree: {'0' * 40}"))
-    _resign_dir(d_tree)
-    with pytest.raises(release.ReleaseStop, match="gap_tree"):
-        release.cmd_verify(bundle=d_tree, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
-
-    d_extra_ref = _clone_out("tamper-extra-ref")
-    _git(Path(fx["remote"]), "bundle", "create", str(d_extra_ref / "repo.bundle"), "HEAD", "--all")
-    _resign_dir(d_extra_ref)
-    with pytest.raises(release.ReleaseStop, match="only HEAD"):
-        release.cmd_verify(bundle=d_extra_ref, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
-
-    # A gap MANIFEST missing one gap field is refused even when signed.
-    d_field = _clone_out("tamper-missing-field")
-    m = (d_field / "MANIFEST.txt").read_text()
-    (d_field / "MANIFEST.txt").write_text("".join(
-        line for line in m.splitlines(keepends=True) if not line.startswith("gap_issue: ")))
-    _resign_dir(d_field)
-    with pytest.raises(release.ReleaseStop, match="missing or duplicates gap_issue"):
-        release.cmd_verify(bundle=d_field, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
-
-    # An upstream bundle offered as the gap candidate is refused: it does not
-    # verify with the gap anchor (its key is the upstream one).
-    with pytest.raises(release.ReleaseStop, match="does not match the release trust anchor for origin: gap"):
-        release.cmd_verify(bundle=base_tar, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
-
-    # A repo.bundle with a smuggled unreachable object is refused.
-    d_unreach = _clone_out("tamper-unreachable")
-    smuggle = tmp_path / "smuggle.git"
-    smuggle.mkdir()
-    _git(smuggle, "init", "--bare", "-q")
-    _git(smuggle, "fetch", "-q", "--no-tags", str(fx["remote"]), f"{merge_sha}:refs/heads/_p")
-    _git(smuggle, "update-ref", "HEAD", merge_sha)
-    _git(smuggle, "update-ref", "-d", "refs/heads/_p")
-    # Write a stray blob and pack all objects (including the unreachable blob) into a custom bundle.
-    blob_oid = subprocess.run(
-        ["git", "-C", str(smuggle), "hash-object", "-w", "--stdin"],
-        input=b"smuggled-unreachable-payload\n",
-        capture_output=True,
-        check=True,
-    ).stdout.decode().strip()
-    reach_oids = _git(smuggle, "rev-list", "--objects", merge_sha).stdout.splitlines()
-    all_oids = [line.split()[0] for line in reach_oids] + [blob_oid]
-    pack_bytes = subprocess.run(
-        ["git", "-C", str(smuggle), "pack-objects", "--stdout", "-q"],
-        input=("\n".join(all_oids) + "\n").encode(),
-        capture_output=True,
-        check=True,
-    ).stdout
-    (d_unreach / "repo.bundle").write_bytes(f"# v2 git bundle\n{merge_sha} HEAD\n\n".encode() + pack_bytes)
-    _resign_dir(d_unreach)
-    with pytest.raises(release.ReleaseStop, match="unreachable objects"):
-        release.cmd_verify(bundle=d_unreach, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
-
-
-def test_inconsistent_oci_archive_is_refused(tmp_path: Path):
-    bad_diff = tmp_path / "bad-diff.tar"
-    _make_oci_archive(bad_diff, "agent", corrupt_diff_id=True)
-    with pytest.raises(release.ReleaseStop, match="diff_id"):
-        release.verify_oci_archive_consistency(bad_diff)
-
-    bad_hist = tmp_path / "bad-hist.tar"
-    _make_oci_archive(bad_hist, "agent", bad_history=True)
-    with pytest.raises(release.ReleaseStop, match="history"):
-        release.verify_oci_archive_consistency(bad_hist)
-
-
-def test_release_sh_cli_contracts(tmp_path: Path, keypairs: dict[str, Path]):
-    """CLI contracts for scripts/gap/release.sh: bastion never signs, unverified checkout refused."""
-    proc_sign = subprocess.run(
-        ["sh", str(REPO / "scripts/gap/release.sh"), "sign"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc_sign.returncode == 1
-    assert "STOP: signing never runs in the bastion" in proc_sign.stderr
-
-    # `release.sh verify` refuses an unverified checkout without CI_REHEARSAL opt-out
-    fx = _build_fixture(tmp_path, keypairs)
-    env = {
-        "PATH": os.environ["PATH"],
-        "HOME": str(tmp_path),
-        "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"]),
-        "SNEAKERNET_GAP_TRUSTED_PUB": str(keypairs["gap_pub"]),
-    }
-    proc_unver = subprocess.run(
-        [
-            "sh", str(REPO / "scripts/gap/release.sh"), "verify",
-            "--bundle", str(fx["base_tar"]),
-            "--base-bundle", str(fx["base_tar"]),
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc_unver.returncode == 1
-    assert "executing workspace is not a verified signed release" in proc_unver.stderr
-
-    # `release.sh classify` works via python3 -I.
-    proc_cls = subprocess.run(
-        [
-            "sh", str(REPO / "scripts/gap/release.sh"), "classify",
-            "--repo", str(fx["remote"]),
-            "--tag", "gap-release-1",
-            "--base-sha", str(fx["base_sha"]),
-            "--json",
-        ],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc_cls.returncode == 0, proc_cls.stderr
-    assert json.loads(proc_cls.stdout)["all_allowed"] is True
-
-
-def test_one_release_identity_per_tag_refuses_a_second_signed_bundle(tmp_path: Path, keypairs: dict[str, Path]):
-    """Write-once: once a tag's SHA256SUMS is signed, a different
-    SHA256SUMS for that tag (here a second, differently encoded repo.bundle of
-    the same commit) is refused; the signed release stays assemblable."""
-    fx = _build_fixture(tmp_path, keypairs)
-    merge_sha = str(fx["merge_sha"])
-    work_dir = tmp_path / "work"
-    release.cmd_pack(
-        tag="gap-release-1", remote=str(fx["remote"]), base_bundle=Path(fx["base_tar"]), work_dir=work_dir,
-        upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO,
-        session_dir=Path(fx["session_dir"]),
-    )
-    first_sig = tmp_path / "first.sig"
-    _sign_external_vault_style(work_dir / "out" / "SHA256SUMS", keypairs["gap_priv"], first_sig)
-    first = release.cmd_assemble(work_dir=work_dir, signature_path=first_sig, upstream_pub=keypairs["up_pub"],
-                                 gap_pub=keypairs["gap_pub"], repo_root=REPO)
-    kept = tmp_path / "kept-out"
-    shutil.copytree(work_dir / "out", kept)
-
-    # A second encoding of the same history gives a different SHA256SUMS.
-    alt = tmp_path / "alt.git"
-    alt.mkdir()
-    _git(alt, "init", "--bare", "-q")
-    _git(alt, "fetch", "-q", "--no-tags", str(fx["remote"]), f"{merge_sha}:refs/heads/_p")
-    _git(alt, "update-ref", "HEAD", merge_sha)
-    _git(alt, "update-ref", "-d", "refs/heads/_p")
-    (work_dir / "out" / "SHA256SUMS.sig").unlink()
-    _git(alt, "-c", "pack.compression=0", "bundle", "create", str(work_dir / "out" / "repo.bundle"), "HEAD")
-    sums = release._format_sha256sums(work_dir / "out", release._expected_members(merge_sha, ("charts-image.tar",)))
-    (work_dir / "out" / "SHA256SUMS").write_bytes(sums)
-    second_id = release._sha256_bytes(sums)
-    assert second_id != first["release_identity"]
-    req = work_dir / "request.txt"
-    req.write_text(req.read_text().replace(first["release_identity"], second_id), encoding="utf-8")
-    second_sig = tmp_path / "second.sig"
-    _sign_external_vault_style(work_dir / "out" / "SHA256SUMS", keypairs["gap_priv"], second_sig)
-    with pytest.raises(release.ReleaseStop, match="already signed for this tag"):
-        release.cmd_assemble(work_dir=work_dir, signature_path=second_sig, upstream_pub=keypairs["up_pub"],
-                             gap_pub=keypairs["gap_pub"], repo_root=REPO)
-    assert (work_dir / "signed.sha256").read_text().strip() == first["release_identity"]
-    assert not (work_dir / "out" / "SHA256SUMS.sig").exists()
-
-    # The next ordinary run with the signed members assembles the same release again.
-    shutil.rmtree(work_dir / "out")
-    shutil.copytree(kept, work_dir / "out")
-    req.write_text(req.read_text().replace(second_id, first["release_identity"]), encoding="utf-8")
-    again = release.cmd_assemble(work_dir=work_dir, signature_path=first_sig, upstream_pub=keypairs["up_pub"],
-                                 gap_pub=keypairs["gap_pub"], repo_root=REPO)
-    assert again["release_identity"] == first["release_identity"]
-    assert again["tarball_sha256"] == first["tarball_sha256"]
-
-
-def test_vendored_subchart_in_candidate_is_refused_by_pack_and_by_verify(
-    tmp_path: Path, keypairs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+def test_tag_binding_merge_commit_allowlist_and_ledger_refusals(
+    tmp_path: Path, world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ):
-    """A ledgered .tgz under charts/rosetta/charts/ is refused by pack,
-    and verify refuses a signed bundle whose repo.bundle carries one."""
-    fx = _build_fixture(tmp_path, keypairs)
-    remote = Path(fx["remote"])
-    base_tar = Path(fx["base_tar"])
-    _git(remote, "checkout", "-b", "feat/subchart")
-    (remote / "charts/rosetta/charts").mkdir()
-    (remote / "charts/rosetta/charts/thirdparty-1.0.0.tgz").write_bytes(b"not-a-real-chart")
-    _git(remote, "add", "charts/rosetta/charts/thirdparty-1.0.0.tgz")
-    _git(remote, "commit", "-m", "Vendor subchart\n\nGap-Patch: GL#50")
-    patch_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
-    ledger = (remote / "gap/patches.md").read_text(encoding="utf-8")
-    (remote / "gap/patches.md").write_text(
-        ledger + f"\n## GL#50 {patch_sha}\n- path: charts/rosetta/charts/thirdparty-1.0.0.tgz\n",
-        encoding="utf-8",
-    )
-    _git(remote, "add", "gap/patches.md")
-    _git(remote, "commit", "-m", "Record GL#50 in ledger")
-    _git(remote, "checkout", "main")
-    _git(remote, "merge", "--no-ff", "feat/subchart", "-m", "Merge subchart (GL#50)")
-    sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
-    _git(remote, "tag", "-a", "gap-subchart", "-m", "Gap-Release: GL#50", sha)
+    remote, tool = tmp_path / "remote", world.tool
+    shutil.copytree(world.remote, remote)
+    _git(remote, "reset", "-q", "--hard", world.merge_sha)
 
-    def _pack(wd: Path) -> dict[str, str]:
-        return release.cmd_pack(
-            tag="gap-subchart",
-            remote=str(remote),
-            base_bundle=base_tar,
-            work_dir=wd,
-            upstream_pub=keypairs["up_pub"],
-            gap_pub=keypairs["gap_pub"],
-            repo_root=REPO,
-            session_dir=Path(fx["session_dir"]),
-        )
+    def refused(tag: str, work: Path | None = None) -> str:
+        with pytest.raises(release.ReleaseStop) as stop:
+            tool.pack(work or tmp_path / tag, tag, remote)
+        assert not (tmp_path / tag / "out").exists()
+        return str(stop.value)
 
-    with pytest.raises(release.ReleaseStop) as exc:
-        _pack(tmp_path / "w-refused")
-    assert str(exc.value) == allowlist.REFUSAL_MESSAGE
+    _git(remote, "tag", "gap-light", world.merge_sha)
+    assert "must be an annotated tag" in refused("gap-light")
+    _git(remote, "tag", "-a", "gap-no-issue", "-m", "missing trailer", world.merge_sha)
+    assert "Gap-Release: GL#" in refused("gap-no-issue")
+    # An interior branch commit (not on the origin/main first-parent chain) is refused.
+    _git(remote, "tag", "-a", "gap-interior", "-m", "Gap-Release: GL#42", f"{world.merge_sha}^2")
+    assert "first-parent chain" in refused("gap-interior")
+    _commit(remote, {"gap/README.md": b"# Direct edit\n"}, "Direct non-merge commit on main")
+    _git(remote, "tag", "-a", "gap-non-merge", "-m", "Gap-Release: GL#43")
+    assert "not a merge commit" in refused("gap-non-merge")
+    _git(remote, "reset", "-q", "--hard", world.merge_sha)
 
-    # Force a bundle through pack as a weaker allow-list would have, then verify
-    # it under the real allow-list: verify must refuse on its own.
+    # A tag moved on the remote (to another merge on main) is refused in the work directory
+    # that pinned the first sha, and a work directory belongs to one tag. The next ordinary
+    # pack, in a fresh one, packs the commit the tag names now.
+    work = tmp_path / "pinned"
+    shutil.copytree(world.chart.packed, work)
+    moved = _merge_change(remote, "gap-release-2", "GL#47", {"gap/README.md": b"# Gap fork\nsite note\n"}, ledger=False)
+    _git(remote, "tag", "-f", "-a", "gap-release-1", "-m", "Gap release 1\n\nGap-Release: GL#42", moved)
+    assert "moved" in refused("gap-release-1", work)
+    assert "one work directory per tag" in refused("gap-release-2", work)
+    assert (work / "request.txt").read_bytes() == (world.chart.packed / "request.txt").read_bytes()
+    assert tool.pack(tmp_path / "fresh", "gap-release-1", remote)["sha"] == moved
+
+    # An upstream-owned change that gap/patches.md does not name is refused.
+    _merge_change(remote, "gap-unledgered", "GL#46", {"docs/deploy.md": b"# Deploy\nchanged\n"}, ledger=False)
+    assert "gap/patches.md" in refused("gap-unledgered")
+    _git(remote, "reset", "-q", "--hard", moved)
+    # A ledgered change the allow-list refuses, too; and of a bundle that a weaker allow-list let
+    # through, verify refuses it on its own.
+    sha = _merge_change(remote, "gap-subchart", "GL#50", {"charts/rosetta/charts/thirdparty-1.0.0.tgz": b"not a chart"})
+    assert refused("gap-subchart") == allowlist.REFUSAL_MESSAGE
     real = allowlist.classify_paths
     monkeypatch.setattr(allowlist, "classify_paths", lambda paths: real(["docs/deploy.md"]))
-    work_dir = tmp_path / "w-forced"
-    _pack(work_dir)
-    monkeypatch.setattr(allowlist, "classify_paths", real)
-    out = work_dir / "out"
-    (out / "SHA256SUMS").write_bytes(release._format_sha256sums(out, release._expected_members(sha, ("charts-image.tar",))))
-    _sign_external_vault_style(out / "SHA256SUMS", keypairs["gap_priv"], out / "SHA256SUMS.sig")
-    with pytest.raises(release.ReleaseStop) as exc:
-        release.cmd_verify(
-            bundle=out, base_bundle=base_tar,
-            upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO,
-        )
-    assert str(exc.value) == allowlist.REFUSAL_MESSAGE
+    out = tmp_path / "forced/out"
+    tool.pack(out.parent, "gap-subchart", remote)
+    monkeypatch.undo()
+    tool.resign(out, sha)
+    with pytest.raises(release.ReleaseStop) as stop:
+        tool.verify(out)
+    assert str(stop.value) == allowlist.REFUSAL_MESSAGE
+
+
+def _bare(path: Path, remote: Path, sha: str) -> Path:
+    """A bare repository that holds the history of `sha` alone, as its HEAD."""
+    path.mkdir()
+    _git(path, "init", "--bare", "-q", "-b", "main")
+    _git(path, "fetch", "-q", "--no-tags", str(remote), f"{sha}:refs/heads/main")
+    return path
+
+
+def test_verify_tamper_and_bundle_identity_refusals(tmp_path: Path, world: SimpleNamespace):
+    sha, tool = world.merge_sha, world.tool
+    bare = _bare(tmp_path / "bare.git", world.remote, sha)
+
+    def edit(name: str, change) -> Callable[[Path], None]:
+        def tamper(bundle: Path) -> None:
+            (bundle / name).write_bytes(change((bundle / name).read_bytes()))
+            tool.resign(bundle, sha)
+        return tamper
+
+    def carriage_returns(bundle: Path) -> None:
+        sums = bundle / "SHA256SUMS"
+        sums.write_bytes(sums.read_bytes().replace(b"\n", b"\r\n"))
+        _sign(sums, tool.keys["gap_priv"], bundle / "SHA256SUMS.sig")
+
+    def more_refs(_: bytes) -> bytes:
+        _git(bare, "bundle", "create", "-q", str(tmp_path / "refs.bundle"), "HEAD", "--all")
+        return (tmp_path / "refs.bundle").read_bytes()
+
+    def smuggled(_: bytes) -> bytes:
+        """The history and one blob that no commit reaches."""
+        def git(*args: str, data: bytes) -> bytes:
+            return subprocess.run(["git", "-C", str(bare), *args], input=data, capture_output=True, check=True).stdout
+        blob = git("hash-object", "-w", "--stdin", data=b"smuggled-unreachable-payload\n").decode()
+        reached = [line.split()[0] for line in _git(bare, "rev-list", "--objects", sha).stdout.splitlines()]
+        pack = git("pack-objects", "--stdout", "-q", data=("\n".join(reached) + "\n" + blob).encode())
+        return f"# v2 git bundle\n{sha} HEAD\n\n".encode() + pack
+
+    for name, tamper, message in (
+        ("PSS padding", lambda bundle: tool.resign(bundle, sha, padding="pss"), "PSS padding"),
+        ("the upstream key", lambda bundle: tool.resign(bundle, sha, key="up_priv"), "verification failed"),
+        # What the release reader refuses reaches this tool's own lines: a second sha line (the
+        # last one used to win) and a list with carriage returns.
+        ("a second sha", edit("MANIFEST.txt", lambda text: text + f"sha: {sha}\n".encode()),
+         "STOP: MANIFEST.txt sha is not a 40-hex commit SHA"),
+        ("a list with carriage returns", carriage_returns, "STOP: SHA256SUMS contains a malformed line"),
+        ("other reference docs", edit("reference-docs.tar.gz", lambda _: b"tampered-docs"),
+         "reference-docs.tar.gz differs from verified base"),
+        ("the base's charts", edit("charts-image.tar", lambda _: (world.base_dir / "charts-image.tar").read_bytes()),
+         "charts-image.tar is not the artifact built from the tagged commit"),
+        ("another tree", edit("MANIFEST.txt", lambda text: re.sub(rb"(?m)^gap_tree: .*$", b"gap_tree: " + b"0" * 40, text)),
+         "gap_tree"),
+        ("more refs", edit("repo.bundle", more_refs), "only HEAD"),
+        ("an unreachable object", edit("repo.bundle", smuggled), "unreachable objects"),
+        # A gap MANIFEST missing one gap field is refused even when signed.
+        ("no gap_issue", edit("MANIFEST.txt", lambda text: re.sub(rb"(?m)^gap_issue: .*\n", b"", text)),
+         "missing or duplicates gap_issue"),
+    ):
+        bundle = tmp_path / name
+        shutil.copytree(world.chart.out, bundle)
+        tamper(bundle)
+        with pytest.raises(release.ReleaseStop) as stop:
+            tool.verify(bundle)
+        assert message in str(stop.value), name
+    # An upstream bundle offered as the gap candidate does not verify with the gap anchor.
+    with pytest.raises(release.ReleaseStop, match="does not match the release trust anchor for origin: gap"):
+        tool.verify(world.base_tar)
+
+
+def test_images_the_pack_cannot_read_as_the_factory_builds_them_are_refused(tmp_path: Path, world: SimpleNamespace):
+    archive = tmp_path / "agent.tar"
+    for change, message in (({"corrupt_diff_id": True}, "diff_id"), ({"bad_history": True}, "history")):
+        _make_oci_archive(archive, "agent", **change)
+        with pytest.raises(release.ReleaseStop, match=message):
+            release.verify_oci_archive_consistency(archive)
+    _make_oci_archive(archive, "agent")  # consistent, but of one layer: no COPY src/ step
+    with pytest.raises(release.image_layers.LayerStop, match="exactly one layer for each COPY step"):
+        release.image_layers.plan_image(archive, repo=world.remote, base_sha=world.base_sha, target_sha=world.src_sha, mtime=0)
+
+
+def test_release_sh_cli_contracts(tmp_path: Path, world: SimpleNamespace):
+    """CLI contracts for scripts/gap/release.sh: bastion never signs, unverified checkout refused."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(world.tool.keys["up_pub"]),
+           "SNEAKERNET_GAP_TRUSTED_PUB": str(world.tool.keys["gap_pub"])}
+    for args, refusal in (
+        (["sign"], "STOP: signing never runs in the bastion"),
+        # Without the CI_REHEARSAL opt-out.
+        (["verify", "--bundle", str(world.base_tar), "--base-bundle", str(world.base_tar)],
+         "executing workspace is not a verified signed release"),
+        (["classify", "--repo", str(world.remote), "--tag", "gap-release-1", "--base-sha", world.base_sha, "--json"], None),
+    ):
+        proc = subprocess.run(["sh", str(REPO / "scripts/gap/release.sh"), *args], env=env, capture_output=True,
+                              text=True, check=False)
+        # The refusal is the last word: nothing ran after it.
+        assert proc.returncode == (1 if refusal else 0), proc.stderr
+        assert (refusal or "") in (proc.stderr.splitlines() or [""])[-1], proc.stderr
+    assert json.loads(proc.stdout)["all_allowed"] is True
+
+
+def test_one_release_identity_per_tag_refuses_a_second_signed_bundle(tmp_path: Path, world: SimpleNamespace):
+    """Write-once: once a tag's SHA256SUMS is signed, a different SHA256SUMS for that tag (here a
+    second, differently encoded repo.bundle of the same commit, which verifies as well as the
+    first) is refused; the signed release stays assemblable."""
+    sha, tool, first, work = world.merge_sha, world.tool, world.chart.assembled, tmp_path / "work"
+    shutil.copytree(world.chart.work, work)
+    out, request = work / "out", work / "request.txt"
+    _git(_bare(tmp_path / "bare.git", world.remote, sha), "-c", "pack.compression=0", "bundle", "create", "-q",
+         str(out / "repo.bundle"), "HEAD")
+    assert (out / "repo.bundle").read_bytes() != (world.chart.out / "repo.bundle").read_bytes()
+    tool.resign(out, sha)
+    assert tool.verify(out)["sha"] == sha
+
+    second = sha256_bytes((out / "SHA256SUMS").read_bytes())
+    request.write_text(request.read_text().replace(first["release_identity"], second), encoding="utf-8")
+    signature = (out / "SHA256SUMS.sig").rename(tmp_path / "second.sig")
+    with pytest.raises(release.ReleaseStop, match="already signed for this tag"):
+        tool.assemble(work, signature)
+    assert (work / "signed.sha256").read_text().strip() == first["release_identity"] != second
+    assert not (out / "SHA256SUMS.sig").exists()
+
+    # The next ordinary run with the signed members assembles the same release again.
+    shutil.rmtree(out)
+    shutil.copytree(world.chart.out, out)
+    shutil.copy(world.chart.work / "request.txt", request)
+    again = tool.assemble(work, world.chart.signature)
+    assert (again["release_identity"], again["tarball_sha256"]) == (first["release_identity"], first["tarball_sha256"])
 
 
 def _installed_release(root: Path, up_priv: Path) -> Path:
@@ -998,21 +572,11 @@ def _installed_release(root: Path, up_priv: Path) -> Path:
     return root
 
 
-def test_release_sh_verify_runs_from_a_verified_installed_release_only(tmp_path: Path, keypairs: dict[str, Path]):
+def test_release_sh_verify_runs_from_a_verified_installed_release_only(tmp_path: Path, world: SimpleNamespace):
     """release.sh runs the release guard on its own
     workspace first, from any working directory; an edited installed release
     is refused before release.py runs, and the restored one verifies again."""
-    fx = _build_fixture(tmp_path, keypairs)
-    work_dir = tmp_path / "work"
-    release.cmd_pack(
-        tag="gap-release-1", remote=str(fx["remote"]), base_bundle=Path(fx["base_tar"]), work_dir=work_dir,
-        upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO,
-        session_dir=Path(fx["session_dir"]),
-    )
-    sig = tmp_path / "SHA256SUMS.sig"
-    _sign_external_vault_style(work_dir / "out" / "SHA256SUMS", keypairs["gap_priv"], sig)
-    gap_tar = Path(release.cmd_assemble(work_dir=work_dir, signature_path=sig, upstream_pub=keypairs["up_pub"],
-                                        gap_pub=keypairs["gap_pub"], repo_root=REPO)["tarball"])
+    keypairs = world.tool.keys
     installed = _installed_release(tmp_path / "installed", keypairs["up_priv"])
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path),
            "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"]),
@@ -1021,13 +585,13 @@ def test_release_sh_verify_runs_from_a_verified_installed_release_only(tmp_path:
     def verify() -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             ["sh", str(installed / "scripts/gap/release.sh"), "verify",
-             "--bundle", str(gap_tar), "--base-bundle", str(fx["base_tar"])],
+             "--bundle", world.chart.assembled["tarball"], "--base-bundle", str(world.base_tar)],
             env=env, cwd=tmp_path, capture_output=True, text=True, check=False,
         )
 
     ok = verify()
     assert ok.returncode == 0, ok.stdout + ok.stderr
-    assert f"VERIFIED {fx['merge_sha']} " in ok.stdout
+    assert f"VERIFIED {world.merge_sha} " in ok.stdout
 
     with (installed / "scripts/gap/release.py").open("a", encoding="utf-8") as fh:
         fh.write("\n# edited after install\n")
@@ -1050,11 +614,11 @@ def test_release_sh_verify_runs_from_a_verified_installed_release_only(tmp_path:
 
 _FAKE_KUBECTL = """#!/bin/sh
 ctx=${KUBECONFIG:-$FAKE_KUBE_CTX}
-if [ "$1" = config ] && [ "$2" = current-context ]; then
+case "$*" in *"config current-context")
     [ -s "$ctx" ] || exit 1
     cat "$ctx"
-    exit 0
-fi
+    exit 0 ;;
+esac
 printf '%s %s %s\n' "$2" "$4" "$(cat "$ctx")" >> "$FAKE_KUBE_LOG"
 if [ -n "${FAKE_KUBE_RAW:-}" ]; then
     cat "$FAKE_KUBE_RAW"
@@ -1074,82 +638,50 @@ class RehearsalSites:
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        self.bin = root / "bin"
-        self.bin.mkdir()
-        self.kubectl = self.bin / "kubectl"
+        self.kubectl, self.log, self.kube_dir = root / "kubectl", root / "kubectl.log", root / "cluster"
         self.kubectl.write_text(_FAKE_KUBECTL, encoding="utf-8")
         self.kubectl.chmod(0o755)
-        self.ctx = root / "context"
-        self.ctx.write_text(CTX + "\n", encoding="utf-8")
-        self.kube_dir = root / "cluster"
+        self.log.touch()
         self.kube_dir.mkdir()
-        self.log = root / "kubectl.log"
         self.installed = self.workspace("installed", NAMESPACE=LIVE_NS, INTERNAL_REGISTRY=LIVE_REG)
         self.rehearsal = self.workspace("rehearsal", NAMESPACE=REH_NS, INTERNAL_REGISTRY=REH_REG)
-        self.candidate = root / "cand-MANIFEST.txt"
-        self.inst_manifest = root / "inst-MANIFEST.txt"
-        self.inst_manifest.write_text(f"qdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
-        self.candidate.write_text(f"qdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
-        self.env: dict[str, str] = {
-            "PATH": f"{self.bin}:{os.environ['PATH']}",
-            "HOME": str(root),
-            "FAKE_KUBE_CTX": str(self.ctx),
-            "FAKE_KUBE_DIR": str(self.kube_dir),
-            "FAKE_KUBE_LOG": str(self.log),
-        }
+        for name, text in (("context", CTX), ("live.kubeconfig", "live-ctx"), ("facts.txt", f"qdrant_digest: {_DIGEST_A}")):
+            (root / name).write_text(text + "\n", encoding="utf-8")
+        self.env = {"PATH": os.environ["PATH"], "HOME": str(root), "FAKE_KUBE_CTX": str(root / "context"),
+                    "FAKE_KUBE_DIR": str(self.kube_dir), "FAKE_KUBE_LOG": str(self.log)}
 
     def workspace(self, name: str, **values: str) -> Path:
         ws = self.root / name
-        (ws / "scripts" / "airgap").mkdir(parents=True)
+        (ws / "scripts/airgap").mkdir(parents=True)
         for script in ("common.sh", "env_file.py"):
             shutil.copy2(REPO / "scripts/airgap" / script, ws / "scripts/airgap" / script)
-        self.write_env(ws, **values)
+        self.write_env(ws, values)
         return ws
 
-    def write_env(self, ws: Path, **values: str) -> None:
-        values.setdefault("KC", str(self.kubectl))
+    def write_env(self, ws: Path, values: dict[str, str]) -> None:
         (ws / "airgap.env").write_text(
-            "".join(f"{k}='{v}'\n" for k, v in values.items()), encoding="utf-8"
-        )
+            "".join(f"{key}='{value}'\n" for key, value in {"KC": str(self.kubectl), **values}.items()), encoding="utf-8")
 
-    def args(self, **typed: str) -> list[str]:
-        flags = {
-            "rehearsal-workspace": str(self.rehearsal),
-            "installed-workspace": str(self.installed),
-            "rehearsal-namespace": REH_NS,
-            "prod-namespace": LIVE_NS,
-            "rehearsal-registry": REH_REG,
-            "prod-registry": LIVE_REG,
-            "kube-context": CTX,
-            "candidate-manifest": str(self.candidate),
-            "installed-manifest": str(self.inst_manifest),
-        }
-        flags.update({k.replace("_", "-"): v for k, v in typed.items()})
-        out: list[str] = []
-        for key, value in flags.items():
-            out += [f"--{key}", value]
-        return out
+    def typed(self, **changes: str) -> dict[str, str]:
+        """What the operator types: by default, what both workspaces resolve to."""
+        return {"rehearsal_workspace": str(self.rehearsal), "installed_workspace": str(self.installed),
+                "rehearsal_namespace": REH_NS, "prod_namespace": LIVE_NS, "rehearsal_registry": REH_REG,
+                "prod_registry": LIVE_REG, "kube_context": CTX, "candidate_manifest": str(self.root / "facts.txt"),
+                "installed_manifest": str(self.root / "facts.txt"), **changes}
 
-    def run(self, extra_env: dict[str, str] | None = None, **typed: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["sh", str(REPO / "scripts/gap/release.sh"), "rehearse-check", *self.args(**typed)],
-            env={**self.env, **(extra_env or {})},
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=60,
-        )
+    def check(self, env: dict[str, str] | None = None, **typed: str) -> dict[str, object]:
+        values = {key: Path(value) if key.endswith(("workspace", "manifest")) else value
+                  for key, value in self.typed(**typed).items()}
+        return release.cmd_rehearse_check(**values, env={**self.env, **(env or {})})
 
-    def queried(self) -> list[str]:
-        if not self.log.exists():
-            return []
-        return [line.split(" ", 1)[0] for line in self.log.read_text(encoding="utf-8").splitlines()]
+    def refusal(self, env: dict[str, str] | None = None, **typed: str) -> str:
+        with pytest.raises(release.ReleaseStop) as stop:
+            self.check(env, **typed)
+        return str(stop.value)
 
-    def listing_contexts(self) -> set[str]:
-        """The kube context each emptiness listing ran against."""
-        if not self.log.exists():
-            return set()
-        return {line.split(" ", 2)[2] for line in self.log.read_text(encoding="utf-8").splitlines()}
+    def listed(self) -> set[tuple[str, str]]:
+        """The namespace and the kube context of each listing the cluster was asked for."""
+        return {(line.split(" ", 2)[0], line.split(" ", 2)[2]) for line in self.log.read_text(encoding="utf-8").splitlines()}
 
 
 @pytest.fixture
@@ -1157,165 +689,121 @@ def sites(tmp_path: Path) -> RehearsalSites:
     return RehearsalSites(tmp_path)
 
 
-def _refused(proc: subprocess.CompletedProcess[str], fragment: str) -> None:
-    assert proc.returncode != 0, proc.stdout + proc.stderr
-    assert "REHEARSE READY" not in proc.stdout
-    assert "Traceback" not in proc.stderr
-    assert fragment in proc.stderr, proc.stderr
+def _targets(**rehearsal: str) -> tuple[release.DeployTarget, release.DeployTarget]:
+    """The rehearsal's and the installed workspace's deploy targets, as they resolve by default."""
+    def target(name: str, namespace: str, values: dict[str, str]) -> release.DeployTarget:
+        return release.DeployTarget(**{
+            "workspace": Path(name), "raw_namespace": namespace, "namespace": namespace, "qdrant_release": "qdrant",
+            "kc": "kubectl", "context": CTX, "helm_kubecontext": "", "kubeconfig": None, "manifest": "", **values})
+    return target("rehearsal", REH_NS, {"registry": REH_REG, **rehearsal}), target("installed", LIVE_NS, {"registry": LIVE_REG})
 
 
-def test_rehearse_check_ready_reports_the_effective_target(sites: RehearsalSites):
-    proc = sites.run()
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.strip() == (
+def test_rehearse_check_reports_the_effective_target_or_that_it_is_not_empty(sites: RehearsalSites):
+    for workspace, target in zip((sites.rehearsal, sites.installed), _targets(), strict=True):
+        assert release.resolve_deploy_target(workspace, "", sites.env) == dataclasses.replace(
+            target, workspace=workspace, kc=str(sites.kubectl))
+
+    command = ["sh", str(REPO / "scripts/gap/release.sh"), "rehearse-check",
+               *(word for key, value in sites.typed().items() for word in (f"--{key.replace('_', '-')}", value))]
+    proc = subprocess.run(command, env=sites.env, capture_output=True, text=True, check=False, timeout=60)
+    assert (proc.returncode, proc.stdout) == (0, (
         f"REHEARSE READY namespace={REH_NS} registry={REH_REG} context={CTX} "
-        "qdrant_release=qdrant app_release=mainframe-rag"
-    )
+        "qdrant_release=qdrant app_release=mainframe-rag\n")), proc.stderr
     # The emptiness check asked the deploy's KC about the effective namespace only.
-    assert set(sites.queried()) == {REH_NS}
+    assert sites.listed() == {(REH_NS, CTX)}
+
+    (sites.kube_dir / f"{REH_NS}.json").write_text(
+        '{"items": [{"kind": "Deployment", "metadata": {"name": "rag-agent"}}]}', encoding="utf-8")
+    proc = subprocess.run(command, env=sites.env, capture_output=True, text=True, check=False, timeout=60)
+    assert (proc.returncode, proc.stdout) == (1, "") and "Traceback" not in proc.stderr
+    assert f"STOP: rehearsal refused: target namespace {REH_NS} is not empty" in proc.stderr
 
 
-def test_rehearse_check_refuses_process_env_namespace_pointing_at_live(sites: RehearsalSites):
-    """NAMESPACE=live in the environment wins over the
-    rehearsal workspace's airgap.env in the deploy, whatever the operator typed."""
-    proc = sites.run(extra_env={"NAMESPACE": LIVE_NS, "INTERNAL_REGISTRY": LIVE_REG})
-    _refused(proc, "the rehearsal deploy would target the installed release's namespace")
-    assert sites.queried() == []
+_WOULD_HIT_LIVE = "the rehearsal deploy would target the installed release's namespace"
 
 
-def test_rehearse_check_refuses_airgap_env_namespace_pointing_at_live(sites: RehearsalSites):
-    sites.write_env(sites.rehearsal, NAMESPACE=LIVE_NS, INTERNAL_REGISTRY=REH_REG)
-    _refused(sites.run(), "the rehearsal deploy would target the installed release's namespace")
-
-
-def test_rehearse_check_refuses_selected_env_file_pointing_at_live(sites: RehearsalSites):
-    # AIRGAP_ENV selects a file (here the live one) over ./airgap.env in both workspaces.
-    proc = sites.run(extra_env={"AIRGAP_ENV": str(sites.installed / "airgap.env")})
-    _refused(proc, "the rehearsal deploy would target the installed release's namespace")
-
-
-def test_rehearse_check_refuses_an_unset_namespace_that_deploy_would_default(sites: RehearsalSites):
+# What the operator typed is right in each row: the refusal comes from what the deploy would do.
+@pytest.mark.parametrize("env, airgap_env, typed, message", [
+    # In the deploy, NAMESPACE in the environment wins over the rehearsal workspace's airgap.env,
+    # and AIRGAP_ENV selects a file (here the live one) over ./airgap.env in both workspaces.
+    ({"NAMESPACE": LIVE_NS, "INTERNAL_REGISTRY": LIVE_REG}, {}, {}, _WOULD_HIT_LIVE),
+    ({"AIRGAP_ENV": "{root}/installed/airgap.env"}, {}, {}, _WOULD_HIT_LIVE),
+    ({}, {"NAMESPACE": LIVE_NS}, {}, _WOULD_HIT_LIVE),
     # deploy.sh defaults NAMESPACE to mainframe-rag; the check never accepts the default.
-    sites.write_env(sites.rehearsal, INTERNAL_REGISTRY=REH_REG)
-    _refused(sites.run(rehearsal_namespace="mainframe-rag"), "NAMESPACE is not set for the rehearsal workspace")
-    sites.write_env(sites.rehearsal, NAMESPACE="", INTERNAL_REGISTRY=REH_REG)
-    _refused(sites.run(rehearsal_namespace="mainframe-rag"), "NAMESPACE is not set for the rehearsal workspace")
+    ({}, {"NAMESPACE": None}, {"rehearsal_namespace": "mainframe-rag"}, "NAMESPACE is not set for the rehearsal workspace"),
+    ({}, {"NAMESPACE": ""}, {"rehearsal_namespace": "mainframe-rag"}, "NAMESPACE is not set for the rehearsal workspace"),
+    ({}, {"INTERNAL_REGISTRY": None}, {}, "INTERNAL_REGISTRY is not set for the rehearsal workspace"),
+    ({}, {"KC": "{root}/kubectl --context x"}, {}, "KC must name one command"),
+    ({"FAKE_KUBE_CTX": "/dev/null"}, {}, {}, "no current kube context"),
+    # Helm reads HELM_KUBECONTEXT, from the environment or from what airgap.env exports;
+    # kubectl does not: the deploy would split clusters.
+    ({"HELM_KUBECONTEXT": "other"}, {}, {}, "HELM_KUBECONTEXT names another context"),
+    ({}, {"export HELM_KUBECONTEXT": "live-ctx"}, {}, "HELM_KUBECONTEXT names another context"),
+    # KUBECONFIG exported from the rehearsal airgap.env selects the deploy's cluster.
+    ({}, {"export KUBECONFIG": "{root}/live.kubeconfig"}, {}, "--kube-context does not match"),
+    ({}, {}, {"rehearsal_workspace": "{root}/cluster"}, "not a release workspace"),
+    # A workspace whose airgap.env makes common.sh die is refused, not trusted.
+    ({}, {"AIRGAP_DRYRUN": "maybe"}, {}, "cannot resolve the deploy target of the rehearsal workspace"),
+    ({}, {}, {"rehearsal_workspace": "{root}/installed", "rehearsal_namespace": LIVE_NS, "rehearsal_registry": LIVE_REG},
+     "the rehearsal workspace is the installed workspace"),
+])
+def test_rehearse_check_refuses_what_the_deploy_would_resolve_to(sites: RehearsalSites, env, airgap_env, typed, message):
+    def placed(values: dict[str, str | None]) -> dict[str, str]:
+        return {key: value.replace("{root}", str(sites.root)) for key, value in values.items() if value is not None}
 
-
-def test_rehearse_check_refuses_typed_values_that_disagree_with_effective_ones(sites: RehearsalSites):
-    sites.write_env(sites.rehearsal, NAMESPACE="rosetta-reh-2", INTERNAL_REGISTRY=REH_REG)
-    _refused(sites.run(), "--rehearsal-namespace does not match")
-    sites.write_env(sites.rehearsal, NAMESPACE=REH_NS, INTERNAL_REGISTRY=REH_REG)
-    _refused(sites.run(prod_namespace="rosetta-other"), "--prod-namespace does not match")
-    _refused(sites.run(rehearsal_registry="reg.example/other"), "--rehearsal-registry does not match")
-    _refused(sites.run(prod_registry="reg.example/other"), "--prod-registry does not match")
-    _refused(sites.run(kube_context="other-context"), "--kube-context does not match")
-    _refused(sites.run(rehearsal_namespace=f" {REH_NS}"), "--rehearsal-namespace does not match")
-
-
-def test_rehearse_check_refuses_an_unresolvable_context_or_registry(sites: RehearsalSites):
-    sites.ctx.write_text("", encoding="utf-8")
-    _refused(sites.run(), "no current kube context")
-    sites.ctx.write_text(CTX + "\n", encoding="utf-8")
-    # Helm reads HELM_KUBECONTEXT; kubectl does not: the deploy would split clusters.
-    _refused(sites.run(extra_env={"HELM_KUBECONTEXT": "other"}), "HELM_KUBECONTEXT")
-    sites.write_env(sites.rehearsal, NAMESPACE=REH_NS)
-    _refused(sites.run(), "INTERNAL_REGISTRY is not set for the rehearsal workspace")
-    sites.write_env(sites.rehearsal, NAMESPACE=REH_NS, INTERNAL_REGISTRY=REH_REG, KC="kubectl --context x")
-    _refused(sites.run(), "KC must name one command")
-
-
-def test_rehearse_check_honours_helm_kubecontext_exported_from_airgap_env(sites: RehearsalSites):
-    """Helm reads HELM_KUBECONTEXT from what airgap.env
-    exports, so the check must too, not only the process environment."""
-    with (sites.rehearsal / "airgap.env").open("a", encoding="utf-8") as env_file:
-        env_file.write("export HELM_KUBECONTEXT='live-ctx'\n")
-    _refused(sites.run(), "HELM_KUBECONTEXT")
-    assert sites.queried() == []
+    sites.write_env(sites.rehearsal, placed({"NAMESPACE": REH_NS, "INTERNAL_REGISTRY": REH_REG, **airgap_env}))
+    assert message in sites.refusal(placed(env), **placed(typed))
+    assert sites.listed() == set()
 
 
 def test_rehearse_check_lists_with_the_kubeconfig_exported_from_airgap_env(sites: RehearsalSites):
-    """KUBECONFIG exported from the rehearsal airgap.env
-    selects the deploy's cluster; the emptiness listing runs on that cluster,
-    never on the one the operator's shell happens to use."""
-    live = sites.root / "live.kubeconfig"
-    live.write_text("live-ctx\n", encoding="utf-8")
-    with (sites.rehearsal / "airgap.env").open("a", encoding="utf-8") as env_file:
-        env_file.write(f"export KUBECONFIG='{live}'\n")
-    _refused(sites.run(), "--kube-context does not match")
-    proc = sites.run(kube_context="live-ctx")
-    assert proc.returncode == 0, proc.stderr
-    assert "context=live-ctx" in proc.stdout
-    assert sites.listing_contexts() == {"live-ctx"}
+    """The emptiness listing runs on the deploy's cluster, never on the one the operator's shell
+    happens to use."""
+    sites.write_env(sites.rehearsal, {"NAMESPACE": REH_NS, "INTERNAL_REGISTRY": REH_REG,
+                                      "export KUBECONFIG": str(sites.root / "live.kubeconfig")})
+    assert sites.check(kube_context="live-ctx")["context"] == "live-ctx"
+    assert sites.listed() == {(REH_NS, "live-ctx")}
 
 
-@pytest.mark.parametrize(
-    "rehearsal_registry", [LIVE_REG, "REG.example/rosetta", "reg.example:443/rosetta", "reg.example/rosetta/"]
-)
-def test_rehearse_check_refuses_a_shared_registry_when_a_fixed_tag_changes(
-    sites: RehearsalSites, rehearsal_registry: str
+def test_rehearse_check_refuses_other_typed_values_and_an_unreadable_listing(
+    sites: RehearsalSites, monkeypatch: pytest.MonkeyPatch
 ):
-    sites.candidate.write_text(f"qdrant_digest: {_DIGEST_C}\n", encoding="utf-8")
-    sites.write_env(sites.rehearsal, NAMESPACE=REH_NS, INTERNAL_REGISTRY=rehearsal_registry)
-    _refused(sites.run(rehearsal_registry=rehearsal_registry), "fixed-tag third-party image")
-    # The same registry is allowed while every fixed-tag digest is unchanged.
-    sites.candidate.write_text(f"qdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
-    assert sites.run(rehearsal_registry=rehearsal_registry).returncode == 0
+    monkeypatch.setattr(release, "_resolve_both", lambda *_: _targets(kc=str(sites.kubectl), workspace=sites.rehearsal))
+    for flag, value in (("rehearsal_namespace", "rosetta-reh-2"), ("rehearsal_namespace", f" {REH_NS}"),
+                        ("prod_namespace", "rosetta-other"), ("rehearsal_registry", "reg.example/other"),
+                        ("prod_registry", "reg.example/other"), ("kube_context", "other-context")):
+        assert f"--{flag.replace('_', '-')} does not match" in sites.refusal(**{flag: value}), value
+    assert sites.listed() == set()
+
+    listing = sites.root / "raw.json"
+    for text in ("", "not json", "[]", '{"items": {}}', '{"items": ["rag-agent"]}', '{"items": [{"metadata": []}]}'):
+        listing.write_text(text, encoding="utf-8")
+        assert re.fullmatch(r"STOP: rehearsal refused: the \S+ listing (is not JSON|is not a Kubernetes List|holds a malformed object)",
+                            sites.refusal({"FAKE_KUBE_RAW": str(listing)})), text
 
 
-def test_rehearse_check_reads_the_fixed_tag_digests_as_the_release_reader_does(sites: RehearsalSites):
-    """A digest a MANIFEST names twice is no fact for any stage, so the rehearsal check does not
-    pick one of the two lines (the last one used to win), and a MANIFEST with a carriage return or
-    form feed inside a line is refused as malformed."""
-    sites.write_env(sites.rehearsal, NAMESPACE=REH_NS, INTERNAL_REGISTRY=LIVE_REG)
-    shared = {"rehearsal_registry": LIVE_REG}
-    assert sites.run(**shared).returncode == 0
-    sites.candidate.write_text(f"qdrant_digest: {_DIGEST_C}\nqdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
-    _refused(sites.run(**shared), "STOP: rehearsal refused: the candidate MANIFEST is unreadable")
-    sites.candidate.write_text(f"qdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
-    sites.inst_manifest.write_text(f"qdrant_digest: {_DIGEST_A}\nqdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
-    _refused(sites.run(**shared), "STOP: rehearsal refused: the installed MANIFEST is unreadable")
-    sites.inst_manifest.write_text(f"qdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
-    for text in (f"qdrant_digest: {_DIGEST_A}\r\n", f"qdrant_digest: {_DIGEST_A}\nnote: a\rjunk\n",
-                 f"qdrant_digest: {_DIGEST_A}\nnote: a\x0cjunk\n"):
-        sites.candidate.write_bytes(text.encode())
-        _refused(sites.run(**shared), "STOP: MANIFEST.txt contains a malformed line")
-    sites.candidate.write_text(f"qdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
-    assert sites.run(**shared).returncode == 0
+def test_rehearse_check_judges_the_fixed_tag_images_of_a_shared_registry(tmp_path: Path):
+    """The release reader reads both MANIFESTs: a digest one names twice is no fact for any stage,
+    so the check does not pick one of the two lines (the last one used to win)."""
+    same, changed = f"qdrant_digest: {_DIGEST_A}\n", f"qdrant_digest: {_DIGEST_C}\n"
 
+    def judged(registry: str, candidate: str, installed: str = same) -> str | list[str]:
+        for name, text in (("candidate", candidate), ("installed", installed)):
+            (tmp_path / name).write_bytes(text.encode())
+        try:
+            return release.judge_rehearsal_target(*_targets(registry=registry), candidate_manifest=tmp_path / "candidate",
+                                                  installed_manifest=tmp_path / "installed")
+        except release.ReleaseStop as stop:
+            return str(stop)
 
-def test_rehearse_check_refuses_the_installed_workspace_itself(sites: RehearsalSites):
-    _refused(
-        sites.run(rehearsal_workspace=str(sites.installed), rehearsal_namespace=LIVE_NS,
-                  rehearsal_registry=LIVE_REG),
-        "the rehearsal workspace is the installed workspace",
-    )
-
-
-def test_rehearse_check_refuses_a_non_empty_effective_namespace(sites: RehearsalSites):
-    (sites.kube_dir / f"{REH_NS}.json").write_text(
-        '{"items": [{"kind": "Deployment", "metadata": {"name": "rag-agent"}}]}', encoding="utf-8"
-    )
-    _refused(sites.run(), f"target namespace {REH_NS} is not empty")
-
-
-@pytest.mark.parametrize(
-    "raw",
-    ["", "not json", "[]", '{"items": {}}', '{"items": ["rag-agent"]}', '{"items": [{"metadata": []}]}'],
-)
-def test_rehearse_check_refuses_unreadable_cluster_output_with_a_fixed_message(
-    sites: RehearsalSites, raw: str
-):
-    out = sites.root / "raw.json"
-    out.write_text(raw, encoding="utf-8")
-    _refused(sites.run(extra_env={"FAKE_KUBE_RAW": str(out)}), "STOP:")
-
-
-def test_rehearse_check_refuses_a_rehearsal_workspace_without_the_deploy_scripts(sites: RehearsalSites):
-    _refused(sites.run(rehearsal_workspace=str(sites.root / "cluster")), "not a release workspace")
-    # A workspace whose airgap.env makes common.sh die is refused, not trusted.
-    (sites.rehearsal / "airgap.env").write_text("AIRGAP_DRYRUN=maybe\n", encoding="utf-8")
-    _refused(sites.run(), "cannot resolve the deploy target of the rehearsal workspace")
+    assert judged(REH_REG, changed) == ["qdrant_digest"]
+    for spelling in (LIVE_REG, "REG.example/rosetta", "reg.example:443/rosetta", "reg.example/rosetta/"):
+        assert "changes a fixed-tag third-party image while sharing INTERNAL_REGISTRY" in judged(spelling, changed), spelling
+        assert judged(spelling, same) == [], spelling
+    assert judged(LIVE_REG, changed + same) == "STOP: rehearsal refused: the candidate MANIFEST is unreadable"
+    assert judged(LIVE_REG, same, same + same) == "STOP: rehearsal refused: the installed MANIFEST is unreadable"
+    for text in (same.replace("\n", "\r\n"), same + "note: a\rjunk\n", same + "note: a\x0cjunk\n"):
+        assert judged(LIVE_REG, text) == "STOP: MANIFEST.txt contains a malformed line"
 
 
 def test_rehearse_check_resolver_is_the_deploys_only_target_resolution():
@@ -1341,7 +829,7 @@ def test_rehearse_check_resolver_is_the_deploys_only_target_resolution():
     assert "resolve_aliases" in release._RESOLVE_DEPLOY_TARGET_SH
 
 
-def test_member_set_and_manifest_fields_match_pack_sh(tmp_path: Path, keypairs: dict[str, Path]):
+def test_member_set_and_manifest_fields_match_pack_sh(world: SimpleNamespace):
     """The member inventory and MANIFEST fields here are pinned to what pack.sh
     signs (derived independently from pack.sh by scripts/extension_surface.py),
     so a real upstream base bundle is not refused and the fixture stays faithful."""
@@ -1364,31 +852,12 @@ def test_member_set_and_manifest_fields_match_pack_sh(tmp_path: Path, keypairs: 
         ingest_digest="x", ingest_config_digest="x", agent_digest="x", agent_config_digest="x")
     assert {line.split(": ", 1)[0] for line in rendered.splitlines()} <= fields
 
-    fx = _build_fixture(tmp_path, keypairs)
-    base_keys = set(release.parse_manifest((Path(fx["base_dir"]) / "MANIFEST.txt").read_text())[0])
+    base_keys = set(release.parse_manifest((world.base_dir / "MANIFEST.txt").read_text())[0])
     optional = {f for f in fields if f.startswith("openwebui")}
     assert base_keys == fields - optional - set(release.GAP_MANIFEST_FIELDS)
 
 
 # --- layer replacement ----------------------------------------------------------
-
-
-def _tag_src_change(remote: Path, tag: str = "gap-src-1", issue: str = "GL#60") -> str:
-    """Merge a ledgered src/ change on main and tag it; return the merge commit."""
-    _git(remote, "checkout", "-q", "-b", f"feat/{tag}")
-    (remote / "src/app.py").write_text("X = 2\n", encoding="utf-8")
-    _git(remote, "add", "src/app.py")
-    _git(remote, "commit", "-m", f"Change src\n\nGap-Patch: {issue}")
-    patch_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
-    ledger = (remote / "gap/patches.md").read_text(encoding="utf-8")
-    (remote / "gap/patches.md").write_text(ledger + f"\n## {issue} {patch_sha}\n- path: src/app.py\n", encoding="utf-8")
-    _git(remote, "add", "gap/patches.md")
-    _git(remote, "commit", "-m", f"Record {issue} in ledger")
-    _git(remote, "checkout", "-q", "main")
-    _git(remote, "merge", "--no-ff", f"feat/{tag}", "-m", f"Merge src change ({issue})")
-    sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
-    _git(remote, "tag", "-a", tag, "-m", f"Gap-Release: {issue}", sha)
-    return sha
 
 
 def _stop(call, *args) -> str:
@@ -1454,29 +923,13 @@ def test_release_tool_prints_its_own_lines_for_what_the_release_reader_refuses()
         assert _stop(release.check_manifest_gap_consistency, text, origin) == line, text
 
 
-def _resign(bundle_dir: Path, sha: str, gap_priv: Path) -> None:
-    sums = release._format_sha256sums(bundle_dir, release._expected_members(sha, ("charts-image.tar",)))
-    (bundle_dir / "SHA256SUMS").write_bytes(sums)
-    _sign_external_vault_style(bundle_dir / "SHA256SUMS", gap_priv, bundle_dir / "SHA256SUMS.sig")
-
-
-def test_src_change_replaces_the_app_layers_end_to_end(tmp_path: Path, keypairs: dict[str, Path]):
-    fx = _build_fixture(tmp_path, keypairs, factory_images=True)
-    remote, base_dir, base_sha = Path(fx["remote"]), Path(fx["base_dir"]), str(fx["base_sha"])
-    sha = _tag_src_change(remote)
-
-    rc, payload = release.cmd_classify(repo=str(remote), tag="gap-src-1", sha=None, base_sha=base_sha)
+def test_src_change_replaces_the_app_layers_end_to_end(tmp_path: Path, world: SimpleNamespace):
+    sha, base_dir, out = world.src_sha, world.base_dir, world.src.out
+    rc, payload = release.cmd_classify(repo=str(world.remote), tag="gap-src-1", sha=None, base_sha=world.base_sha)
     assert rc == 0 and payload["needs_layer_replacement"] is True
 
-    work_dir = tmp_path / "work"
-    packed = release.cmd_pack(
-        tag="gap-src-1", remote=str(remote), base_bundle=Path(fx["base_tar"]), work_dir=work_dir,
-        upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO,
-        session_dir=Path(fx["session_dir"]),
-    )
-    out = work_dir / "out"
-    manifest = release.parse_manifest((out / "MANIFEST.txt").read_text(encoding="utf-8"))[0]
-    base_manifest = release.parse_manifest((base_dir / "MANIFEST.txt").read_text(encoding="utf-8"))[0]
+    manifest, base_manifest = (release.parse_manifest((bundle / "MANIFEST.txt").read_text(encoding="utf-8"))[0]
+                               for bundle in (out, base_dir))
     sbom = json.loads((out / "sbom.json").read_text(encoding="utf-8"))
     src_layers = {}
     for role in ("agent", "ingest"):
@@ -1485,7 +938,7 @@ def test_src_change_replaces_the_app_layers_end_to_end(tmp_path: Path, keypairs:
         assert (digest, cfg_digest) == (manifest[f"{role}_digest"], manifest[f"{role}_config_digest"])
         assert digest != base_manifest[f"{role}_digest"] and count == 6
         new, _, _, blobs = gi.read_image(member)
-        base_image = gi.read_image(base_dir / f"app-{role}-{base_sha}.tar")[0]
+        base_image = gi.read_image(base_dir / f"app-{role}-{world.base_sha}.tar")[0]
         # Only the COPY src/ layer differs; it is uncompressed and holds the tagged file.
         assert [d for k, d in enumerate(new["layers"]) if k != 2] == [
             d for k, d in enumerate(base_image["layers"]) if k != 2]
@@ -1504,145 +957,71 @@ def test_src_change_replaces_the_app_layers_end_to_end(tmp_path: Path, keypairs:
     assert "agent layer 2 (COPY src/ /app/src/ # buildkit): sha256:" in record
     assert "STALE IMAGE TIMESTAMPS" in record and "(layer 2 rebuilt from the tagged commit" in record
 
-    sig = tmp_path / "sig"
-    _sign_external_vault_style(out / "SHA256SUMS", keypairs["gap_priv"], sig)
-    assembled = release.cmd_assemble(work_dir=work_dir, signature_path=sig, upstream_pub=keypairs["up_pub"],
-                                     gap_pub=keypairs["gap_pub"], repo_root=REPO)
-    verified = release.cmd_verify(bundle=Path(assembled["tarball"]), base_bundle=Path(fx["base_tar"]),
-                                  upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"],
-                                  repo_root=REPO, remote=str(remote))
-    assert verified["sha"] == sha and verified["release_identity"] == packed["release_identity"]
+    tarball = Path(world.src.assembled["tarball"])
+    verified = world.tool.verify(tarball, remote=str(world.remote))
+    assert (verified["sha"], verified["release_identity"]) == (sha, world.src.result["release_identity"])
 
+    # The unchanged bootstrap.sh accepts the assembled gap bundle with both anchors.
     boot_dir = tmp_path / "boot"
-    boot_dir.mkdir()
-    with tarfile.open(Path(assembled["tarball"]), "r:") as tf:
+    with tarfile.open(tarball, "r:") as tf:
         tf.extractall(boot_dir, filter="data")
     proc = subprocess.run(["sh", "bootstrap.sh"], cwd=boot_dir, capture_output=True, text=True, check=False, env={
-        "PATH": os.environ["PATH"], "HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"]),
-        "SNEAKERNET_GAP_TRUSTED_PUB": str(keypairs["gap_pub"])})
+        "PATH": os.environ["PATH"], "HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(world.tool.keys["up_pub"]),
+        "SNEAKERNET_GAP_TRUSTED_PUB": str(world.tool.keys["gap_pub"])})
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert (boot_dir / "qdrant-pdf-rag" / "src/app.py").read_text() == "X = 2\n"
+    tree = boot_dir / "qdrant-pdf-rag"
+    assert (tree / "src/app.py").read_text() == "X = 2\n"
+    assert (tree / "charts/rosetta/values.yaml").read_text() == "replicas: 3\n"
 
 
-def test_layer_replacement_rerun_converges_and_foreign_archives_are_refused(
-    tmp_path: Path, keypairs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+def test_a_rerun_after_a_crash_converges_and_foreign_app_archives_are_refused(
+    tmp_path: Path, world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ):
-    fx = _build_fixture(tmp_path, keypairs, factory_images=True)
-    remote, base_dir, base_sha = Path(fx["remote"]), Path(fx["base_dir"]), str(fx["base_sha"])
-    sha = _tag_src_change(remote)
-    work_dir = tmp_path / "work"
-    kwargs = {
-        "tag": "gap-src-1", "remote": str(remote), "base_bundle": Path(fx["base_tar"]), "work_dir": work_dir,
-        "upstream_pub": keypairs["up_pub"], "gap_pub": keypairs["gap_pub"], "repo_root": REPO,
-        "session_dir": Path(fx["session_dir"]),
-    }
-    first = release.cmd_pack(**kwargs)
-    out = work_dir / "out"
+    sha, tool, work, agent = world.src_sha, world.tool, tmp_path / "work", f"app-agent-{world.src_sha}.tar"
+    shutil.copytree(world.src.packed, work)
+    out, identity = work / "out", world.src.result["release_identity"]
 
-    # Crash after writing some members: the rerun rebuilds the same bytes.
-    for victim in (f"app-agent-{sha}.tar", "MANIFEST.txt", "sbom.json", "SHA256SUMS"):
+    # Crash after writing some members: the rerun writes the same bytes and clears the leftovers.
+    for victim in (agent, "MANIFEST.txt", "PACKING_RECORD.txt", "sbom.json", "SHA256SUMS", "qdrant-image.tar"):
         (out / victim).unlink()
-    (work_dir / "out.partial").mkdir()
-    (work_dir / "out.partial" / f"app-agent-{sha}.tar.tmp.1").write_bytes(b"torn")
-    assert release.cmd_pack(**kwargs)["release_identity"] == first["release_identity"]
-    assert not (work_dir / "out.partial").exists()
+    (work / "out.partial").mkdir(exist_ok=True)
+    (work / "out.partial" / f"{agent}.tmp.1").write_bytes(b"torn")
+    (work / "scratch/base-bundle").mkdir(parents=True)
+    assert tool.pack(work, "gap-src-1")["release_identity"] == identity
+    assert not (work / "out.partial").exists() and not (work / "scratch").exists()
 
-    # An existing app member that is not the rebuilt image is refused, never overwritten.
-    member = out / f"app-ingest-{sha}.tar"
-    kept = member.read_bytes()
-    shutil.copy(base_dir / f"app-ingest-{base_sha}.tar", member)
-    with pytest.raises(release.ReleaseStop, match="already exists with different content"):
-        release.cmd_pack(**kwargs)
-    assert member.read_bytes() == (base_dir / f"app-ingest-{base_sha}.tar").read_bytes()
-    member.write_bytes(kept)
-    assert release.cmd_pack(**kwargs)["release_identity"] == first["release_identity"]
-
-    # Verify: the signed member set verifies; a consistent, signed but foreign app
-    # archive (the base's, under the new name) does not.
-    valid = tmp_path / "valid"
-    shutil.copytree(out, valid)
-    _resign(valid, sha, keypairs["gap_priv"])
-    verify_kwargs = {"base_bundle": Path(fx["base_tar"]), "upstream_pub": keypairs["up_pub"],
-                     "gap_pub": keypairs["gap_pub"], "repo_root": REPO}
-    assert release.cmd_verify(bundle=valid, **verify_kwargs)["sha"] == sha
-    foreign = tmp_path / "foreign"
-    shutil.copytree(out, foreign)
-    shutil.copy(base_dir / f"app-agent-{base_sha}.tar", foreign / f"app-agent-{sha}.tar")
-    _resign(foreign, sha, keypairs["gap_priv"])
-    with pytest.raises(release.ReleaseStop, match="does not hold the layers rebuilt from the tagged commit"):
-        release.cmd_verify(bundle=foreign, **verify_kwargs)
+    # An app archive that is not the rebuilt one, byte for byte, is refused by pack, which leaves it
+    # as it is, and by verify in a signed bundle: the base's under the new name, and one that
+    # holds the same image (manifest, config, blobs).
+    rebuilt = (out / agent).read_bytes()
+    for name, foreign in (("base", (world.base_dir / f"app-agent-{world.base_sha}.tar").read_bytes()),
+                          ("same-image", rebuilt + b"trailing bytes after the end of the archive")):
+        (out / agent).write_bytes(foreign)
+        with pytest.raises(release.ReleaseStop, match="already exists with different content"):
+            tool.pack(work, "gap-src-1")
+        assert (out / agent).read_bytes() == foreign, name
+        shutil.copytree(out, tmp_path / name)
+        tool.resign(tmp_path / name, sha)
+        with pytest.raises(release.ReleaseStop, match="does not hold the layers rebuilt from the tagged commit"):
+            tool.verify(tmp_path / name)
+    (out / agent).write_bytes(rebuilt)
+    assert tool.pack(work, "gap-src-1")["release_identity"] == identity
 
     # A layer the tool would replace while the allow-list flags no path entering it is refused.
     real = allowlist.classify_paths
     monkeypatch.setattr(allowlist, "classify_paths", lambda paths: real([p for p in paths if not p.startswith("src/")]))
     with pytest.raises(release.ReleaseStop) as exc:
-        release.cmd_pack(**{**kwargs, "work_dir": tmp_path / "w-model"})
+        tool.pack(tmp_path / "w-model", "gap-src-1")
     assert str(exc.value) == release.LAYER_MODEL_DISAGREES
     assert not (tmp_path / "w-model" / "out").exists()
 
 
-def test_pack_and_verify_refuse_the_same_image_in_other_archive_bytes(tmp_path: Path, keypairs: dict[str, Path]):
-    """A replaced app archive is bound byte for byte: an archive that
-    holds the same image (manifest, config, blobs) but differs as bytes is neither kept
-    by pack when pre-planted in out/ nor accepted by verify after re-signing."""
-    fx = _build_fixture(tmp_path, keypairs, factory_images=True)
-    remote = Path(fx["remote"])
-    sha = _tag_src_change(remote)
-    work_dir = tmp_path / "work"
-    kwargs = {
-        "tag": "gap-src-1", "remote": str(remote), "base_bundle": Path(fx["base_tar"]), "work_dir": work_dir,
-        "upstream_pub": keypairs["up_pub"], "gap_pub": keypairs["gap_pub"], "repo_root": REPO,
-        "session_dir": Path(fx["session_dir"]),
-    }
-    first = release.cmd_pack(**kwargs)
-    out = work_dir / "out"
-    member = out / f"app-agent-{sha}.tar"
-    kept = member.read_bytes()
-    variants_dir = tmp_path / "variants"
-    variants_dir.mkdir()
-    variants = gi.archive_variants(member, variants_dir)
-    verify_kwargs = {"base_bundle": Path(fx["base_tar"]), "upstream_pub": keypairs["up_pub"],
-                     "gap_pub": keypairs["gap_pub"], "repo_root": REPO}
-    refused = {}
-    for name, variant in variants.items():
-        assert release.verify_oci_archive_consistency(variant)[:2] == release.verify_oci_archive_consistency(member)[:2]
-        # Pack: a variant pre-planted in a fresh out/ is refused and left as it is, never kept.
-        planted = tmp_path / f"work-{name}"
-        (planted / "out").mkdir(parents=True)
-        shutil.copy(variant, planted / "out" / member.name)
-        try:
-            release.cmd_pack(**{**kwargs, "work_dir": planted})
-            pack_outcome = "kept"
-        except release.ReleaseStop as exc:
-            pack_outcome = str(exc)
-        assert (planted / "out" / member.name).read_bytes() == variant.read_bytes(), name
-        # Verify: the variant in a re-signed bundle is refused.
-        bundle = tmp_path / f"bundle-{name}"
-        shutil.copytree(out, bundle)
-        shutil.copy(variant, bundle / member.name)
-        _resign(bundle, sha, keypairs["gap_priv"])
-        try:
-            release.cmd_verify(bundle=bundle, **verify_kwargs)
-            verify_outcome = "accepted"
-        except release.ReleaseStop as exc:
-            verify_outcome = str(exc)
-        refused[name] = ("already exists with different content" in pack_outcome,
-                         "does not hold the layers rebuilt from the tagged commit" in verify_outcome)
-    assert refused == dict.fromkeys(variants, (True, True))
-    assert member.read_bytes() == kept
-    assert release.cmd_pack(**kwargs)["release_identity"] == first["release_identity"]
-
-
 def test_verify_refuses_a_class_a_release_whose_app_archive_is_not_the_base_bytes(
-    tmp_path: Path, keypairs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ):
     """The bundle is otherwise self-consistent (pack derived MANIFEST, sbom and packing
     record from the foreign member, re-signed), so this guard is the only refusal."""
-    fx = _build_fixture(tmp_path, keypairs, factory_images=True)
-    base_dir, base_sha = Path(fx["base_dir"]), str(fx["base_sha"])
-    rc, payload = release.cmd_classify(repo=str(fx["remote"]), tag="gap-release-1", sha=None, base_sha=base_sha)
-    assert rc == 0 and payload["needs_layer_replacement"] is False
-    foreign = base_dir / f"app-ingest-{base_sha}.tar"
+    foreign = world.base_dir / f"app-ingest-{world.base_sha}.tar"
     real_copy = release._write_once_copy
 
     def copy_foreign_agent(out_dir: Path, name: str, src: Path, expected_sha256: str) -> None:
@@ -1650,19 +1029,14 @@ def test_verify_refuses_a_class_a_release_whose_app_archive_is_not_the_base_byte
             src, expected_sha256 = foreign, sha256_bytes(foreign.read_bytes())
         real_copy(out_dir, name, src, expected_sha256)
 
+    out = tmp_path / "work/out"
     monkeypatch.setattr(release, "_write_once_copy", copy_foreign_agent)
-    work_dir = tmp_path / "work"
-    release.cmd_pack(tag="gap-release-1", remote=str(fx["remote"]), base_bundle=Path(fx["base_tar"]),
-                     work_dir=work_dir, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"],
-                     repo_root=REPO, session_dir=Path(fx["session_dir"]))
+    world.tool.pack(out.parent)
     monkeypatch.undo()
-    out = work_dir / "out"
-    sha = str(fx["merge_sha"])
-    assert (out / f"app-agent-{sha}.tar").read_bytes() == foreign.read_bytes()
-    _resign(out, sha, keypairs["gap_priv"])
+    assert (out / f"app-agent-{world.merge_sha}.tar").read_bytes() == foreign.read_bytes()
+    world.tool.resign(out, world.merge_sha)
     with pytest.raises(release.ReleaseStop) as exc:
-        release.cmd_verify(bundle=out, base_bundle=Path(fx["base_tar"]), upstream_pub=keypairs["up_pub"],
-                           gap_pub=keypairs["gap_pub"], repo_root=REPO)
+        world.tool.verify(out)
     assert str(exc.value) == "STOP: app-agent archive differs from base bundle although the tagged tree replaces no layer"
 
 
@@ -1758,25 +1132,18 @@ def test_ledger_proof_refuses_a_patch_that_needs_an_unledgered_change_until_main
 STANZA = "- name: x\n  a: 1\n  b: 2\n  c: 3\n"
 
 
-def _commit_file(repo: Path, name: str, text: str, message: str) -> str:
-    (repo / name).write_text(text, encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", message)
-    return _git(repo, "rev-parse", "HEAD").stdout.strip()
-
-
 def test_ledger_proof_replays_patches_from_one_base_as_git_merged_them(tmp_path: Path):
     """A file of identical stanzas: one patch adds a stanza at the top, another,
     branched from the same commit, edits stanza 2. git's merge puts that edit on
     stanza 2; the replay must put it there too, not at the old line numbers."""
     repo, _ = _ledger_repo(tmp_path)
-    base = _commit_file(repo, "s.yaml", "title: base\n" + STANZA * 3, "Upstream stanzas")
+    base = _commit(repo, {"s.yaml": ("title: base\n" + STANZA * 3).encode()}, "Upstream stanzas")
     _git(repo, "switch", "-q", "-c", "one", base)
     top = STANZA.replace("name: x", "name: y")
-    one = _commit_file(repo, "s.yaml", "title: gap\n" + top + STANZA * 3, "One\n\nGap-Patch: GL#61")
+    one = _commit(repo, {"s.yaml": ("title: gap\n" + top + STANZA * 3).encode()}, "One\n\nGap-Patch: GL#61")
     _git(repo, "switch", "-q", "-c", "two", base)
     edited = STANZA.replace("b: 2", "b: 20")
-    two = _commit_file(repo, "s.yaml", "title: base\n" + STANZA + edited + STANZA, "Two\n\nGap-Patch: GL#62")
+    two = _commit(repo, {"s.yaml": ("title: base\n" + STANZA + edited + STANZA).encode()}, "Two\n\nGap-Patch: GL#62")
     _git(repo, "switch", "-q", "main")
     _git(repo, "merge", "-q", "--no-ff", "-m", "Merge one", "one")
     _git(repo, "merge", "-q", "--no-ff", "-m", "Merge two", "two")
@@ -1827,19 +1194,20 @@ _LANE_RELEASE_FILES = ("scripts/airgap/common.sh", "scripts/airgap/image_identit
                        "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
                        "scripts/gap/image_layers.py")
 _AGENT_APP = "src/rosetta/agent/app.py"
+# The lane's tools say each call in words in calls.log, and the test wrote what they answer.
 # The fixture release's runner: a stage proves its checkout and passes the release's own stage
 # guard, as load.sh and deploy.sh do before any write, and then only records itself; a deploy
-# ends as deploy.sh ends, by recording a declared promotion (FAKE_UNRECORDED_PROMOTION: as a
-# deploy that did not complete its rollout). The smoke has no stage guard, as smoke.sh has
-# none: it prints what the cluster's agent answers.
+# ends as deploy.sh ends, by recording a declared promotion. The smoke has no stage guard, as
+# smoke.sh has none: it prints what the cluster's agent answers.
 _STAGE_RUNNER = """#!/bin/sh
 set -eu
 cd "$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)"
 if [ "$1" = artifacts:image ]; then  # the factory build: recorded, built by the test
-    printf '["build", "%s", "%s"]\\n' "$(git rev-parse HEAD)" "$*" >> "$FAKE_CLUSTER/calls.log"
+    echo "build $(git rev-parse HEAD) $*" >> "$FAKE_CLUSTER/calls.log"
     exit 0
 fi
-printf '["stage", "%s", "asked"]\\n' "$1" >> "$FAKE_CLUSTER/calls.log"
+[ -n "${ON_TAPE:-}" ] || exec taped sh scripts/tools/run-task.sh "$@"
+echo "$1 asked${GAP_PROMOTE_IDENTITY:+, declared $GAP_PROMOTE_IDENTITY}" >> "$FAKE_CLUSTER/calls.log"
 . scripts/airgap/common.sh
 if [ "$1" = airgap:smoke ]; then
     exec "$KC" -n "$NAMESPACE" exec -i deploy/rag-agent -- smoke-report
@@ -1847,109 +1215,96 @@ fi
 MANIFEST=dist/MANIFEST.txt
 check_checkout_sha
 check_gap_release_stage "$MANIFEST"
-printf '["stage", "%s", "%s", "%s"]\\n' "$1" "$NAMESPACE" "$IMAGE_SHA" >> "$FAKE_CLUSTER/calls.log"
-[ "$1" != airgap:deploy ] || [ -n "${FAKE_UNRECORDED_PROMOTION:-}" ] || record_gap_promotion
+echo "$1 ran in $NAMESPACE at $IMAGE_SHA" >> "$FAKE_CLUSTER/calls.log"
+if [ "$1" = airgap:deploy ]; then
+    read -r deploys < "$FAKE_CLUSTER/deploys"
+    echo "$((deploys + 1))" > "$FAKE_CLUSTER/deploys"
+    record_gap_promotion
+fi
 """
-# A cluster for the lane: answers from cluster.json and records every call but the context read.
-# A namespace runs the commit of the last airgap:deploy recorded into it (cluster.json "running"
-# before any), with one rag-agent pod per rollout: its image id and served version are that
-# commit's ("releases"). "faults" break it: "lost" (deploys the cluster does not apply), "state"
-# (what a namespace reports after its n-th deploy), "moved" (the first pod replaced unasked).
-_LANE_KUBECTL = r'''#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-
-root = Path(os.environ["FAKE_CLUSTER"])
-args = sys.argv[1:]
-cluster = json.loads((root / "cluster.json").read_text())
-if args == ["config", "current-context"]:
-    print(cluster["context"])
-    sys.exit(0)
-with (root / "calls.log").open("a") as log:
-    log.write(json.dumps(args) + "\n")
-if args[:2] == ["create", "namespace"]:
-    sys.exit(0)
-if args[0] != "-n" or len(args) < 4:
-    sys.exit(64)
-ns, verb, rest = args[1], args[2], args[3:]
-faults = cluster.get("faults", {})
-
-
-def state():
-    """(commit the namespace runs, deploys into it, workload listings since the last one, fault)."""
-    sha, deploys, listed = cluster["running"].get(ns), 0, 0
-    for line in (root / "calls.log").read_text().splitlines():
-        call = json.loads(line)
-        if call[:2] == ["stage", "airgap:deploy"] and call[2:3] == [ns]:
-            deploys, listed = deploys + 1, 0
-            if deploys not in faults.get("lost", {}).get(ns, []):
-                sha = call[3]
-        elif call[:4] == ["-n", ns, "get", "deployments,statefulsets,pods"]:
-            listed += 1
-    return sha, deploys, listed, faults.get("state", {}).get(f"{ns}#{deploys}", {})
-
-
-def pod_name(sha, deploys):
-    return "rag-agent-abc" if deploys == 0 else f"rag-agent-{sha[:7]}-{deploys}"
-
-
-def pod(name, uid, image, ready=True, leaving=False):
-    meta = {"name": name, "uid": uid, "labels": {"app": "rag-agent"}}
-    if leaving:
-        meta["deletionTimestamp"] = "2026-12-08T00:00:00Z"
-    return {"kind": "Pod", "metadata": meta, "status": {"phase": "Running", "containerStatuses": [
-        {"name": "agent", "ready": ready, "imageID": image}]}}
-
-
-if verb == "get" and rest[0] in ("secret", "configmap", "networkpolicy") and rest[2:] == ["-o", "json"]:
-    held = cluster["objects"].get(f"{ns}/{rest[0]}/{rest[1]}")
-    if held is None:
-        sys.exit(1)
-    print(json.dumps(held))
-elif verb == "get" and rest[0] == "service" and rest[2:] == ["-o", "name"]:
-    if f"{ns}/{rest[1]}" not in cluster["services"]:
-        sys.exit(1)
-    print(f"service/{rest[1]}")
-elif verb in ("create", "apply") and rest[0] == "-f":
-    with (root / "written.jsonl").open("a") as out:
-        out.write(json.dumps({"verb": verb, "namespace": ns, "document": json.loads(Path(rest[1]).read_text())}) + "\n")
-elif verb == "get" and rest[0] == "deployments,statefulsets,pods":
-    sha, deploys, listed, fault = state()
-    items = []
-    if sha is not None:
-        image = cluster["releases"][sha]["image"]
-        uid = "p-2" if faults.get("moved") and deploys == 0 and listed > 1 else f"p-{deploys + 1}"
-        items = [
-            {"kind": "Deployment", "metadata": {"name": "rag-agent", "uid": "d-1", "generation": 3 + deploys},
-             "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "rag-agent"}}}},
-            pod(pod_name(sha, deploys), uid, fault.get("image", image), fault.get("ready", True))]
-        if listed <= fault.get("leaving", 0):
-            items.append(pod("rag-agent-leaving", "p-0", image, leaving=True))
-    print(json.dumps({"kind": "List", "items": items}))
-elif verb == "get" and rest[1:3] == ["-o", "json"]:
-    print(json.dumps({"kind": "List", "items": cluster["rehearsal"].get(rest[0], [])}))
-elif verb == "exec" and rest[-1] == "smoke-report":
-    print("\n".join(cluster["smoke"]))
-    sys.exit(cluster.get("smoke_rc", 0))
-elif verb == "exec":
-    sha, deploys, _, fault = state()
-    if rest[0] not in ("deploy/rag-agent", "pod/" + pod_name(sha, deploys)):
-        sys.exit(1)
-    version = cluster.get("versions", {}).get(ns) or fault.get("version") or cluster["releases"][sha]["version"]
-    print(json.dumps({"info": {"version": version}}))
-elif verb in ("get", "patch", "logs"):
-    print("state of", ns)
-else:
-    sys.exit(64)
-'''
-# The registry for the lane: the manifest stored under a digest, or nothing.
+# The cluster: <n>/<namespace>/ holds what a namespace shows after the run's n-th airgap:deploy,
+# its workloads (leaving.json: once before them) and the document each agent pod serves.
+_LANE_KUBECTL = """#!/bin/sh
+set -eu
+[ "$*" != "config current-context" ] || { echo kind-rehearsal; exit 0; }
+cd "$FAKE_CLUSTER"
+say() { echo "$*" >> calls.log; }
+[ "$1 $2" != "create namespace" ] || { say "namespace $3"; exit 0; }
+[ "$1" = -n ] || exit 64
+ns=$2 verb=$3 what=$4
+read -r deploys < deploys
+case "$verb $what" in
+"get secret" | "get configmap" | "get networkpolicy") say "read $what/$5 of $ns"; cat "$ns/$what/$5" ;;
+"get service") say "service $5 of $ns?"; [ -e "$ns/service/$5" ] ;;
+"get serviceaccount") say "service account of $ns" ;;
+"patch serviceaccount") say "pull secret of $ns" ;;
+"create -f" | "apply -f") say "$verb in $ns"; cp "$5" "written-$(ls | grep -c written-)-$ns.json" ;;
+"get deployments,statefulsets,pods")
+    say "workloads of $ns"
+    if [ -e "$deploys/$ns/leaving.json" ]; then
+        cat "$deploys/$ns/leaving.json"; rm "$deploys/$ns/leaving.json"
+    else
+        cat "$deploys/$ns/workloads.json"
+    fi ;;
+"exec -i") say "smoke in $ns"; cat smoke; read -r rc < smoke-rc; exit "$rc" ;;
+"exec "*) say "served by $what of $ns"; cat "$deploys/$ns/$what" ;;
+*)
+    if [ "${5:-} ${6:-}" = "-o json" ]; then
+        say "emptiness of $ns"; cat "$ns/$what" 2>/dev/null || echo '{"kind": "List", "items": []}'
+    else
+        say "state of $ns"
+    fi ;;
+esac
+"""
+# The registry: the manifest stored under a digest, or nothing. For the differential, the export
+# of an image the test built.
 _LANE_SKOPEO = """#!/bin/sh
 set -eu
+cd "$FAKE_CLUSTER"
+if [ "$1 $2" = "copy --quiet" ] && [ "$#" -eq 4 ]; then
+    echo "export $3" >> calls.log
+    role=${3#docker-daemon:gap-rehearsal/}
+    exec cp "built/${role%%:*}.tar" "${4#oci-archive:}"
+fi
 [ "$1 $2" = "inspect --raw" ]
 for ref in "$@"; do :; done
-ref=${ref#docker://}
-printf '["registry", "%s"]\\n' "$ref" >> "$FAKE_CLUSTER/calls.log"
-cat "$FAKE_REGISTRY/${ref##*@sha256:}"
+echo "registry manifest ${ref##*@sha256:}" >> calls.log
+cat "registry/${ref##*@sha256:}"
+"""
+# Every start of python3 and every stage of the lane (not what those start themselves). The green
+# run tapes what a start printed, returned and said in calls.log. A later run plays that tape up
+# to its PLAYED-th airgap:deploy and does the work only from there on; a start that is not the
+# green run's ends it.
+_TAPED = r"""#!/bin/sh
+set -eu
+[ "${0##*/}" = taped ] || set -- "$PYTHON" "$@"
+[ -z "${ON_TAPE:-}" ] || exec "$@"
+export ON_TAPE=1
+said=$FAKE_CLUSTER/calls.log
+read -r deploys < "$FAKE_CLUSTER/deploys"
+read -r n < "$FAKE_CLUSTER/starts"
+echo "$((n + 1))" > "$FAKE_CLUSTER/starts"
+printf '%s\n' "$@" > "$FAKE_CLUSTER/start"
+if [ -z "${PLAYED:-}" ]; then
+    cp "$FAKE_CLUSTER/start" "$TAPE/$n"
+    lines=$(wc -l < "$said")
+    rc=0
+    "$@" > "$TAPE/$n.out" || rc=$?
+    echo "$rc" > "$TAPE/$n.rc"
+    tail -n "+$((lines + 1))" "$said" > "$TAPE/$n.said"
+    cp "$FAKE_CLUSTER/deploys" "$TAPE/$n.deploys"
+elif [ "$deploys" -ge "$PLAYED" ]; then
+    exec "$@"
+elif cmp -s "$FAKE_CLUSTER/start" "$TAPE/$n"; then
+    cat "$TAPE/$n.said" >> "$said"
+    cp "$TAPE/$n.deploys" "$FAKE_CLUSTER/deploys"
+else
+    echo "not a start of the green run: $*" >&2
+    exit 97
+fi
+cat "$TAPE/$n.out"
+read -r rc < "$TAPE/$n.rc"
+exit "$rc"
 """
 # What scripts/airgap/smoke.sh prints for a search with hits, and with nothing ingested.
 _SMOKE_REPORT = (
@@ -1969,40 +1324,30 @@ def _lane(*args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
                           env={"PATH": os.environ["PATH"], **env})
 
 
-def _lane_release(tmp_path: Path, keypairs: dict[str, Path]) -> tuple[dict[str, Path | str], Path, Path]:
+def _lane_release(root: Path, keypairs: dict[str, Path]) -> tuple[Path, Path]:
     """An upstream release that ships the release tools and the agent's version line, its
     bundle in a handoff directory, and that release installed from it: the Kind job's shape."""
     from tests.helpers_airgap import write_signed_manifest
 
-    checks = gi.rehearsal_checks()
-    line = checks.MARKER_LINE.search((REPO / _AGENT_APP).read_text(encoding="utf-8"))
+    line = gi.rehearsal_checks().MARKER_LINE.search((REPO / _AGENT_APP).read_text(encoding="utf-8"))
     assert line is not None
-    extra = {rel: (REPO / rel).read_bytes() for rel in _LANE_RELEASE_FILES}
-    extra[_AGENT_APP] = b"lifespan = None\n" + line.group(0).encode() + b"\n"
-    extra["scripts/tools/run-task.sh"] = _STAGE_RUNNER.encode()
-    extra["scripts/tools/install-task.sh"] = b'#!/bin/sh\n[ "$1" = --archive ] && [ -f "$2" ] && [ "$#" -eq 2 ]\n'
-    fx = _build_fixture(tmp_path, keypairs, factory_images=True, extra_files=extra)
-    handoff = tmp_path / "handoff"
-    handoff.mkdir()
-    base_tar = handoff / Path(fx["base_tar"]).name
-    shutil.move(str(fx["base_tar"]), base_tar)
-    installed = tmp_path / "installed" / "qdrant-pdf-rag"
+    fx = _release_and_fork(root, keypairs, {
+        **{rel: (REPO / rel).read_bytes() for rel in _LANE_RELEASE_FILES},
+        _AGENT_APP: b"lifespan = None\n" + line.group(0).encode() + b"\n",
+        "scripts/tools/run-task.sh": _STAGE_RUNNER.encode(), ".gitignore": b".tools/\n"})
+    base_tar, installed = root / "handoff" / fx.base_tar.name, root / "installed/qdrant-pdf-rag"
+    base_tar.parent.mkdir()
+    fx.base_tar.rename(base_tar)
     installed.parent.mkdir()
-    _git(tmp_path, "clone", "-q", str(fx["remote"]), str(installed))
-    _git(installed, "checkout", "-q", "--detach", str(fx["base_sha"]))
+    _git(root, "clone", "-q", str(fx.remote), str(installed))
+    _git(installed, "checkout", "-q", "--detach", fx.base_sha)
     # Installed, the workspace holds the bundle's own MANIFEST: a rehearsal is judged against it.
-    with tarfile.open(base_tar) as tf:
-        member = tf.extractfile("MANIFEST.txt")
-        assert member is not None
-        manifest = member.read().decode()
-    assert f"sha: {fx['base_sha']}\n" in manifest and "origin: upstream\n" in manifest
+    manifest = (fx.base_dir / "MANIFEST.txt").read_text(encoding="utf-8")
+    assert f"sha: {fx.base_sha}\n" in manifest and "origin: upstream\n" in manifest
     write_signed_manifest(installed / "dist", manifest, origin=None, key=keypairs["up_priv"])
     # Bootstrap copies every member into dist/: the base release's own agent archive is there.
-    with tarfile.open(base_tar) as tf:
-        agent = tf.extractfile(f"app-agent-{fx['base_sha']}.tar")
-        assert agent is not None
-        (installed / f"dist/app-agent-{fx['base_sha']}.tar").write_bytes(agent.read())
-    return fx, base_tar, installed
+    shutil.copy(fx.base_dir / f"app-agent-{fx.base_sha}.tar", installed / "dist")
+    return base_tar, installed
 
 
 def _factory_image(path: Path, repo: Path, commit: str, role: str = "agent") -> Path:
@@ -2016,26 +1361,35 @@ def _factory_image(path: Path, repo: Path, commit: str, role: str = "agent") -> 
     return path
 
 
-def test_rehearsal_lane_prepare_runs_the_release_path_with_a_visible_src_change(
-    tmp_path: Path, keypairs: dict[str, Path]
-):
-    checks = gi.rehearsal_checks()
-    fx, base_tar, installed = _lane_release(tmp_path, keypairs)
-    base_sha = str(fx["base_sha"])
-    # The Kind job's environment names live registry and cluster credentials; the pack runs
-    # in a process without them.
-    credential = tmp_path / "live-credential"
+@pytest.fixture(scope="module")
+def prepared(tmp_path_factory: pytest.TempPathFactory, keypairs: dict[str, Path]) -> SimpleNamespace:
+    """The lane's `prepare`, run once. The Kind job's environment names live registry and
+    cluster credentials; the pack runs in a process without them."""
+    root = tmp_path_factory.mktemp("lane")
+    base_tar, installed = _lane_release(root, keypairs)
+    credential = root / "live-credential"
     credential.write_text("{}", encoding="utf-8")
-    env = {"HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"]),
+    env = {"HOME": str(root), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"]),
            "KUBECONFIG": str(credential), "REGISTRY_AUTH_FILE": str(credential)}
-    state = tmp_path / "state"
-
+    state = root / "state"
     proc = _lane("prepare", str(installed), str(base_tar), str(state), env=env)
-
     assert proc.returncode == 0, proc.stdout + proc.stderr
     values = dict(line.split("=", 1) for line in (state / "state.env").read_text().splitlines())
-    sha, version = values["FORK_SHA"], values["MARKER_VERSION"]
-    assert values["BASE_SHA"] == base_sha and values["MARKER_BASE"] == "0.1.0"
+    return SimpleNamespace(root=root, base_tar=base_tar, installed=installed, state=state, env=env, proc=proc,
+                           values=values)
+
+
+def _own_lane(prepared: SimpleNamespace, tmp_path: Path) -> tuple[Path, Path]:
+    """A copy of the installed release and of the state directory, for a test that writes to them."""
+    for name in ("installed", "state"):
+        shutil.copytree(prepared.root / name, tmp_path / name, symlinks=True)
+    return tmp_path / prepared.installed.relative_to(prepared.root), tmp_path / "state"
+
+
+def test_rehearsal_lane_prepare_runs_the_release_path_with_a_visible_src_change(prepared: SimpleNamespace):
+    proc, state, values = prepared.proc, prepared.state, prepared.values
+    sha, version, base_sha = values["FORK_SHA"], values["MARKER_VERSION"], values["BASE_SHA"]
+    assert base_sha == _git(prepared.installed, "rev-parse", "HEAD").stdout.strip() and values["MARKER_BASE"] == "0.1.0"
     assert re.fullmatch(r"0\.1\.0\+gap-rehearsal\.[0-9a-f]{12}", version)
     assert f"prepared: commit {sha}, release identity {values['IDENTITY']}, marked version {version}" in proc.stdout
 
@@ -2088,17 +1442,8 @@ def test_rehearsal_lane_prepare_runs_the_release_path_with_a_visible_src_change(
         assert passphrase not in text and "PRIVATE KEY" not in text, item.name
     assert not any((state / name).exists() for name in ("work", "tampered", "scratch"))
 
-    # The differential on what the lane packed: equal to a factory build of the tagged commit,
-    # and not to one of the base commit.
-    replaced = workspace / f"dist/app-agent-{sha}.tar"
-    expect = {f"app/{_AGENT_APP}": values["MARKER_SHA256"]}
-    same = checks.compare_images(replaced, _factory_image(tmp_path / "factory.tar", state / "fork", sha), expect)
-    assert same.differences == []
-    stale = checks.compare_images(replaced, _factory_image(tmp_path / "stale.tar", state / "fork", base_sha), expect)
-    assert stale.differences == [f"layer 2: app/{_AGENT_APP}: size, sha256 differ"]
-
     # One state directory per rehearsal: a second prepare changes nothing.
-    again = _lane("prepare", str(installed), str(base_tar), str(state), env=env)
+    again = _lane("prepare", str(prepared.installed), str(prepared.base_tar), str(state), env=prepared.env)
     assert again.returncode == 1 and "already exists; one directory per rehearsal" in again.stderr
     assert (state / "state.env").read_text().count(sha) == 1
 
@@ -2125,159 +1470,130 @@ def _kind_airgap_env(tmp_path: Path, lane: str) -> str:
     return (workspace / "airgap.env").read_text(encoding="utf-8")
 
 
-def _lane_calls(cluster: Path) -> list[str]:
-    """The cluster and stage calls of one rehearse run, in order, one word or two each."""
-    out: list[str] = []
-    for line in (cluster / "calls.log").read_text().splitlines():
-        call = json.loads(line)
-        if call[0] == "stage":
-            label = f"{call[1]} asked" if call[2] == "asked" else f"{call[1]} ran in {call[2]} at {call[3][:7]}"
-        elif call[0] == "registry":
-            label = f"registry manifest {call[1].rpartition('@sha256:')[2][:12]}"
-        elif call[:2] == ["create", "namespace"]:
-            label = f"namespace {call[2]}"
-        else:
-            ns, verb, rest = call[1], call[2], call[3:]
-            if verb == "get" and rest[0] in ("secret", "configmap", "networkpolicy") and "-o" in rest:
-                label = f"read {rest[0]}/{rest[1]} of {ns}"
-            elif verb == "get" and rest[0] == "service":
-                label = f"service {rest[1]} of {ns}?"
-            elif verb in ("create", "apply"):
-                label = f"{verb} in {ns}"
-            elif verb == "get" and rest[0] == "deployments,statefulsets,pods":
-                label = f"workloads of {ns}"
-            elif verb == "get" and rest[1:3] == ["-o", "json"]:
-                label = f"emptiness of {ns}"
-            elif verb == "exec" and rest[-1] == "smoke-report":
-                label = f"smoke in {ns}"
-            elif verb == "exec":
-                label = f"served by {ns}" if rest[0] == "deploy/rag-agent" else f"served by {rest[0]} of {ns}"
-            elif verb == "patch":
-                label = f"pull secret of {ns}"
-            elif rest[0] == "serviceaccount":
-                label = f"service account of {ns}"
-            else:
-                label = f"state of {ns}"
-        if not out or out[-1] != label:
-            out.append(label)
-    return out
-
-
 def test_rehearsal_lane_rehearses_then_promotes_rolls_back_to_the_base_and_deploys_again(
-    tmp_path: Path, keypairs: dict[str, Path]
+    tmp_path: Path, prepared: SimpleNamespace
 ):
     checks = gi.rehearsal_checks()
-    fx, base_tar, installed = _lane_release(tmp_path, keypairs)
-    base_sha = str(fx["base_sha"])
-    state = tmp_path / "state"
-    env = {"HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"])}
-    prepared = _lane("prepare", str(installed), str(base_tar), str(state), env=env)
-    assert prepared.returncode == 0, prepared.stdout + prepared.stderr
-    values = dict(line.split("=", 1) for line in (state / "state.env").read_text().splitlines())
-    sha, version, identity = values["FORK_SHA"], values["MARKER_VERSION"], values["IDENTITY"]
+    installed, state = _own_lane(prepared, tmp_path)
+    promoted, evidence = state / "gapbox/qdrant-pdf-rag-promoted", state / "evidence"
+    base_sha, sha, version, identity = (
+        prepared.values[key] for key in ("BASE_SHA", "FORK_SHA", "MARKER_VERSION", "IDENTITY"))
     live, rehearsal, canary = "rag-kind-0123456789ab", "rag-kind-0123456789ab-gap", "Y2FuYXJ5LXNlY3JldA=="
-    tools = tmp_path / "tools"
+    tools, tape = tmp_path / "tools", tmp_path / "tape"
     tools.mkdir()
-    kubectl = tmp_path / "kubectl"
-    for path, text in ((kubectl, _LANE_KUBECTL), (tools / "skopeo", _LANE_SKOPEO)):
-        path.write_text(text, encoding="utf-8")
-        path.chmod(0o755)
+    tape.mkdir()
+    for name, text in (("kubectl", _LANE_KUBECTL), ("skopeo", _LANE_SKOPEO), ("taped", _TAPED), ("python3", _TAPED),
+                       ("sleep", '#!/bin/sh\necho "sleep $1" >> "$FAKE_CLUSTER/calls.log"\n')):
+        (tools / name).write_text(text, encoding="utf-8")
+        (tools / name).chmod(0o755)
     # The job's own file for this lane: the example's commented, empty and defaulted lines included.
-    # Its IMAGE_SHA is the installed commit, as in the job.
+    # Its IMAGE_SHA is the installed commit, as in the job. One model host is no Service here.
     layouts = {lane: _kind_airgap_env(tmp_path, lane).replace("IMAGE_SHA=0123456789ab" + "c" * 28, f"IMAGE_SHA={base_sha}")
-               + f"KC={kubectl}\n" for lane in ("gap-rehearsal", "shared-gateway")}
+               + f"KC={tools}/kubectl\nRERANK_BASE_URL=https://elsewhere:4000/v1\n"
+               for lane in ("gap-rehearsal", "shared-gateway")}
     assert "\nGATEWAY_BASE_URL=   " in layouts["gap-rehearsal"] and "# shared API base" in layouts["gap-rehearsal"]
     assert "\nEMBED_BASE_URL=https://test-gateway:4000/v1\n" in layouts["gap-rehearsal"]
     assert "\nGATEWAY_BASE_URL=https://test-gateway:4000/v1\n" in layouts["shared-gateway"]
     assert "\nEMBED_BASE_URL=" not in layouts["shared-gateway"]
     assert f"\nIMAGE_SHA={base_sha}\n" in layouts["gap-rehearsal"]
-    (installed / "airgap.env").write_text(layouts["gap-rehearsal"], encoding="utf-8")
     copied = [("secret", "test-gateway-keys"), ("secret", "rehearsal-pull"), ("configmap", "test-gateway-ca"),
               ("secret", "openobserve-credentials")]
-    objects = {f"{live}/{kind}/{name}": {
-        "apiVersion": "v1", "kind": kind.capitalize().replace("map", "Map"), "data": {"value": canary},
-        "metadata": {"name": name, "namespace": live, "uid": "u-3", "resourceVersion": "9"}}
-        for kind, name in copied}
-    objects[f"{live}/networkpolicy/rehearsal-default-deny-egress"] = _INSTALLED_POLICY
     # The registry holds one manifest per release: it names the config of that release's agent
     # archive (a push recompresses layers, so the registry's manifest is not the archive's own),
     # and a pod's image id is that manifest's digest.
-    registry = tmp_path / "registry"
-    registry.mkdir()
     archives = {base_sha: installed / f"dist/app-agent-{base_sha}.tar",
                 sha: state / f"gapbox/qdrant-pdf-rag/dist/app-agent-{sha}.tar"}
     configs = {commit: checks.archive_config_digest(path) for commit, path in archives.items()}
     assert configs[base_sha] != configs[sha]
-    digests, images = {}, {}
-    for commit, config in configs.items():
-        manifest = json.dumps({"schemaVersion": 2, "mediaType": gi.OCI_MANIFEST, "config": {"digest": config},
-                               "layers": [{"digest": "sha256:" + "5" * 64}]}).encode()
-        digests[commit] = hashlib.sha256(manifest).hexdigest()
-        (registry / digests[commit]).write_bytes(manifest)
-        images[commit] = f"kind-registry:5000/rosetta-agent@sha256:{digests[commit]}"
-    releases = {base_sha: {"image": images[base_sha], "version": "0.1.0"}, sha: {"image": images[sha], "version": version}}
-    smoke = [line.format(namespace=live) for line in _SMOKE_REPORT]
+    manifests = {commit: json.dumps({"schemaVersion": 2, "mediaType": gi.OCI_MANIFEST, "config": {"digest": config},
+                                     "layers": [{"digest": "sha256:" + "5" * 64}]}) for commit, config in configs.items()}
+    digests = {commit: hashlib.sha256(text.encode()).hexdigest() for commit, text in manifests.items()}
+    images = {commit: f"kind-registry:5000/rosetta-agent@sha256:{digest}" for commit, digest in digests.items()}
 
-    def rehearse(name: str, lane_env: dict[str, str] | None = None, **changes: object,
-                 ) -> tuple[subprocess.CompletedProcess[str], Path]:
-        cluster = tmp_path / name
-        cluster.mkdir()
-        (cluster / "cluster.json").write_text(json.dumps({
-            "context": "kind-rehearsal", "objects": objects, "rehearsal": {}, "services": [f"{live}/test-gateway"],
-            "running": {live: base_sha}, "releases": releases, "smoke": smoke, **changes}), encoding="utf-8")
+    def shows(after: int, namespace: str, commit: str, pod: int | None = None, served: str | None = None,
+              ready: bool = True) -> dict[str, str]:
+        """After the run's n-th airgap:deploy the namespace runs one agent pod of that commit."""
+        name = f"rag-agent-{after if pod is None else pod}"
+        answer = json.dumps({"info": {"version": served or {base_sha: "0.1.0", sha: version}[commit]}})
+        return {f"{after}/{namespace}/{path}": text for path, text in (
+            ("workloads.json", json.dumps(_agent_listing(_agent_pod(name, images[commit], ready=ready), replicas=1))),
+            ("deploy/rag-agent", answer), (f"pod/{name}", answer))}
+
+    def smoke(report: tuple[str, ...], code: int = 0) -> dict[str, str]:
+        return {"smoke": "\n".join(report).format(namespace=live) + "\n", "smoke-rc": f"{code}\n"}
+
+    cluster = {
+        "calls.log": "", "deploys": "0\n", "starts": "0\n", **smoke(_SMOKE_REPORT),
+        **{f"registry/{digests[commit]}": text for commit, text in manifests.items()},
+        **{f"{live}/{kind}/{name}": json.dumps({
+            "apiVersion": "v1", "kind": kind.capitalize().replace("map", "Map"), "data": {"value": canary},
+            "metadata": {"name": name, "namespace": live, "uid": "u-3", "resourceVersion": "9"}}) for kind, name in copied},
+        f"{live}/networkpolicy/rehearsal-default-deny-egress": json.dumps(_INSTALLED_POLICY),
+        f"{live}/service/test-gateway": "",
+        # After the rollback one pod of the promoted release is still being deleted when the lane
+        # first lists the pods: it lists again instead of judging, or reading, a pod that is leaving.
+        f"3/{live}/leaving.json": json.dumps(_agent_listing(
+            _agent_pod("rag-agent-3", images[base_sha]), _agent_pod("rag-agent-2", images[sha], leaving=True), replicas=1)),
+        **shows(0, live, base_sha), **shows(1, live, base_sha, pod=0), **shows(1, rehearsal, sha),
+        **shows(2, live, sha), **shows(3, live, base_sha), **shows(4, live, sha)}
+
+    def rehearse(name: str, layout: str, files: dict[str, str], **tape_env: str) -> tuple[
+            subprocess.CompletedProcess[str], list[str], list[str]]:
+        box = tmp_path / name
+        for path, text in {**cluster, **files}.items():
+            (box / path).parent.mkdir(parents=True, exist_ok=True)
+            (box / path).write_text(text, encoding="utf-8")
+        (installed / "airgap.env").write_text(layouts[layout], encoding="utf-8")
+        (promoted / "dist/gap-promotion.txt").unlink(missing_ok=True)
         proc = _lane("rehearse", str(installed), str(state), rehearsal, env={
-            **env, "PATH": f"{tools}:{os.environ['PATH']}", "KUBECTL": str(kubectl), "FAKE_CLUSTER": str(cluster),
-            "FAKE_REGISTRY": str(registry), "GITHUB_STEP_SUMMARY": str(cluster / "summary"), **(lane_env or {})})
-        return proc, cluster
+            **prepared.env, "PATH": f"{tools}:{os.environ['PATH']}", "KUBECTL": f"{tools}/kubectl", "FAKE_CLUSTER": str(box),
+            "TAPE": str(tape), "PYTHON": str(shutil.which("python3")), "GITHUB_STEP_SUMMARY": str(box / "summary"), **tape_env})
+        calls = [call for call, _ in itertools.groupby((box / "calls.log").read_text().splitlines())]
+        return proc, calls, (box / "summary").read_text().splitlines()
 
-    # After the rollback one pod of the promoted release is still being deleted when the lane
-    # first lists the pods: it lists again instead of judging, or reading, a pod that is leaving.
-    short, base_short = sha[:7], base_sha[:7]
-    proc, cluster = rehearse("green", faults={"state": {f"{live}#2": {"leaving": 1}}})
+    proc, calls, summary = rehearse("green", "gap-rehearsal", {})
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert proc.stderr.count("not settled yet: 1 agent pod(s) of an earlier rollout are still being deleted") == 1
-    assert _lane_calls(cluster) == [
+    assert calls == [
         # Undeclared, the stage is refused by the release's own guard before it does anything.
         "airgap:load asked",
         f"namespace {rehearsal}",
         *[step for kind, name in copied for step in (f"read {kind}/{name} of {live}", f"create in {rehearsal}")],
         f"service account of {rehearsal}", f"pull secret of {rehearsal}",
         f"read networkpolicy/rehearsal-default-deny-egress of {live}",
-        f"service test-gateway of {live}?", f"apply in {rehearsal}",
+        f"service elsewhere of {live}?", f"service test-gateway of {live}?", f"apply in {rehearsal}",
         f"emptiness of {rehearsal}",
         f"workloads of {live}",
-        "airgap:load asked", f"airgap:load ran in {rehearsal} at {short}",
-        "airgap:deploy asked", f"airgap:deploy ran in {rehearsal} at {short}",
-        f"served by {rehearsal}", f"served by {live}", f"workloads of {live}",
+        "airgap:load asked", f"airgap:load ran in {rehearsal} at {sha}",
+        "airgap:deploy asked", f"airgap:deploy ran in {rehearsal} at {sha}",
+        f"served by deploy/rag-agent of {rehearsal}", f"served by deploy/rag-agent of {live}", f"workloads of {live}",
         # The rehearsal pods' image, through the registry, against the gap bundle's archive.
-        f"workloads of {rehearsal}", f"registry manifest {digests[sha][:12]}",
+        f"workloads of {rehearsal}", f"registry manifest {digests[sha]}",
         # Promotion: the same release from its second workspace, into the installed namespace.
-        "airgap:load asked", f"airgap:load ran in {live} at {short}",
-        "airgap:deploy asked", f"airgap:deploy ran in {live} at {short}",
-        f"workloads of {live}", f"registry manifest {digests[sha][:12]}", f"served by pod/rag-agent-{short}-1 of {live}",
+        f"airgap:load asked, declared {identity}", f"airgap:load ran in {live} at {sha}",
+        f"airgap:deploy asked, declared {identity}", f"airgap:deploy ran in {live} at {sha}",
+        f"workloads of {live}", f"registry manifest {digests[sha]}", f"served by pod/rag-agent-2 of {live}",
         # Rollback: the base release's own workspace deploys, and its pods, version and smoke are read.
-        "airgap:deploy asked", f"airgap:deploy ran in {live} at {base_short}",
-        f"workloads of {live}", f"registry manifest {digests[base_sha][:12]}",
-        f"served by pod/rag-agent-{base_short}-2 of {live}", "airgap:smoke asked", f"smoke in {live}",
+        "airgap:deploy asked", f"airgap:deploy ran in {live} at {base_sha}",
+        f"workloads of {live}", "sleep 2", f"workloads of {live}", f"registry manifest {digests[base_sha]}",
+        f"served by pod/rag-agent-3 of {live}", "airgap:smoke asked", f"smoke in {live}",
         # The next ordinary operation: the gap release again.
-        "airgap:deploy asked", f"airgap:deploy ran in {live} at {short}",
-        f"workloads of {live}", f"registry manifest {digests[sha][:12]}", f"served by pod/rag-agent-{short}-3 of {live}",
+        "airgap:deploy asked", f"airgap:deploy ran in {live} at {sha}",
+        f"workloads of {live}", f"registry manifest {digests[sha]}", f"served by pod/rag-agent-4 of {live}",
     ]
-    evidence = state / "evidence"
     refused = (evidence / "control-undeclared-load.log").read_text()
     assert "FAIL: this checkout is a gap release (origin: gap): it runs only as a declared rehearsal" in refused
-    assert f"REHEARSE READY namespace={rehearsal} registry=kind-registry:5000 context=kind-rehearsal " in (
-        evidence / "rehearse-check.log").read_text()
-    assert (evidence / "marker-rehearsal.txt").read_text() == f"marker: the agent serves OpenAPI version {version}\n"
-    assert (evidence / "marker-installed.txt").read_text() == "marker: the agent serves OpenAPI version 0.1.0\n"
     assert f"==> Gap release rehearsal: namespace={rehearsal} registry=kind-registry:5000" in proc.stdout
     # The copies of the platform's objects went to the rehearsal namespace only, and what was
-    # read from its Secrets is nowhere under the state directory afterwards.
-    written = [json.loads(line) for line in (cluster / "written.jsonl").read_text().splitlines()]
-    assert {item["namespace"] for item in written} == {rehearsal}
-    assert [item["document"]["metadata"] for item in written[:4]] == [{"name": name} for _, name in copied]
-    assert written[4]["document"]["items"][0] == {
+    # read from its Secrets is nowhere under the state directory afterwards. A host that is no
+    # Service of the installed namespace gets no alias.
+    written = sorted((tmp_path / "green").glob("written-*"))
+    assert [path.name for path in written] == [f"written-{n}-{rehearsal}.json" for n in range(5)]
+    documents = [json.loads(path.read_text()) for path in written]
+    assert [document["metadata"] for document in documents[:4]] == [{"name": name} for _, name in copied]
+    assert [item["kind"] for item in documents[4]["items"]] == ["Service", "NetworkPolicy"]
+    assert documents[4]["items"][0] == {
         "apiVersion": "v1", "kind": "Service", "metadata": {"name": "test-gateway"},
         "spec": {"type": "ExternalName", "externalName": f"test-gateway.{live}.svc.cluster.local"}}
     assert not (state / "private").exists()
@@ -2286,18 +1602,17 @@ def test_rehearsal_lane_rehearses_then_promotes_rolls_back_to_the_base_and_deplo
             assert canary.encode() not in item.read_bytes(), item
     # Each stage ran under its own declaration: the promotion with the release identity, the
     # rollback from the upstream workspace with none, the redeploy on the promotion's record.
-    promoted = state / "gapbox/qdrant-pdf-rag-promoted"
     marker = (promoted / "dist/gap-promotion.txt").read_text().splitlines()
     assert marker[:2] == ["gap_promotion: 1", f"release_identity: {identity}"] and f"namespace: {live}" in marker
-    assert f"==> Gap release promotion: release identity {identity} (the record must show its rehearsal passed)" in proc.stdout
-    assert f"==> Gap release promotion: release identity {identity} (recorded at promotion in dist/gap-promotion.txt)" in (
-        proc.stdout)
+    assert [line for line in proc.stdout.splitlines() if line.startswith("==> Gap release promotion: ")] == [
+        f"==> Gap release promotion: release identity {identity} {why}" for why in (
+            *["(the record must show its rehearsal passed)"] * 2, "(recorded at promotion in dist/gap-promotion.txt)")]
     assert not (installed / "dist/gap-promotion.txt").exists()
     # The ids and digests the lane compared are in the retained evidence, stage by stage.
-    expected = {"rehearsal": (rehearsal, sha, base_sha, "rag-agent-" + short + "-1", None),
-                "promotion": (live, sha, base_sha, "rag-agent-" + short + "-1", None),
-                "rollback": (live, base_sha, sha, "rag-agent-" + base_short + "-2", "the base release ran before the rehearsal"),
-                "redeploy": (live, sha, base_sha, "rag-agent-" + short + "-3", "the promotion's pods ran")}
+    expected = {"rehearsal": (rehearsal, sha, base_sha, "rag-agent-1", None),
+                "promotion": (live, sha, base_sha, "rag-agent-2", None),
+                "rollback": (live, base_sha, sha, "rag-agent-3", "the base release ran before the rehearsal"),
+                "redeploy": (live, sha, base_sha, "rag-agent-4", "the promotion's pods ran")}
     for stage, (namespace, commit, other, pod, compared) in expected.items():
         record = json.loads((evidence / f"images-{stage}.json").read_text())
         wanted = {
@@ -2329,7 +1644,7 @@ def test_rehearsal_lane_rehearses_then_promotes_rolls_back_to_the_base_and_deplo
         (f"rehearsal namespace {rehearsal}, read inside the running agent pod: "
          f"marker: the agent serves OpenAPI version {version}"),
         f"installed namespace {live}, read inside the running agent pod: marker: the agent serves OpenAPI version 0.1.0",
-        f"installed namespace {live}: installed release unchanged: 2 workloads and pods",
+        f"installed namespace {live}: installed release unchanged: 4 workloads and pods",
         (f"promotion: airgap:load and airgap:deploy of {sha} into {live}, declared with the release identity {identity}, "
          "succeeded"),
         f"installed namespace {live} after the promotion: {image_line(sha)}",
@@ -2353,106 +1668,63 @@ def test_rehearsal_lane_rehearses_then_promotes_rolls_back_to_the_base_and_deplo
          f"marker: the agent serves OpenAPI version {version}"),
     ]
     assert (evidence / "proved.txt").read_text().splitlines()[-len(proved):] == proved
-    assert (cluster / "summary").read_text().splitlines() == [f"- gap rehearsal proved: {line}" for line in proved]
+    assert summary == [f"- gap rehearsal proved: {line}" for line in proved]
     assert [line for line in proc.stdout.splitlines() if line.startswith("gap rehearsal proved: ")] == [
         f"gap rehearsal proved: {line}" for line in proved]
 
-    # The shared-gateway layout names no per-operation URL: the tooling's own fallback gives the
-    # same endpoints, so the same objects and the same alias. A bare host that is no Service of
-    # the installed namespace gets no alias.
-    (installed / "airgap.env").write_text(layouts["shared-gateway"], encoding="utf-8")
-    proc, cluster = rehearse("shared")
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert _lane_calls(cluster)[1:13] == _lane_calls(tmp_path / "green")[1:13]
-    proc, cluster = rehearse("elsewhere", services=[])
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    applied = [json.loads(line) for line in (cluster / "written.jsonl").read_text().splitlines()][4]["document"]
-    assert [item["kind"] for item in applied["items"]] == ["NetworkPolicy"]
-    (installed / "airgap.env").write_text(layouts["gap-rehearsal"], encoding="utf-8")
-
-    # Each of these stops the lane, and the stopped lane leaves no Secret copy behind either.
-    rolled_back = f"rollback: airgap:deploy of {base_sha} from the base release's own workspace into {live} succeeded"
-    redeployed = f"redeploy after the rollback: airgap:deploy of {sha} from the promoted workspace into {live}"
-    for name, changes, message, last, last_proved in (
-        ("stale", {"versions": {rehearsal: "0.1.0"}},
-         "the agent does not serve the expected OpenAPI version", f"served by {rehearsal}", "declared rehearsal: "),
-        ("moved", {"faults": {"moved": True}},
-         "the rehearsal changed the installed release: Pod/rag-agent-abc", f"workloads of {live}", "installed namespace "),
-        ("occupied", {"rehearsal": {"pods": [{"kind": "Pod", "metadata": {"name": "left-over"}}]}},
-         f"target namespace {rehearsal} is not empty (1 existing object(s))", f"emptiness of {rehearsal}", "control: "),
+    # Each of these stops the lane with the check's own words, after the green run's steps and no
+    # other, and leaves no Secret copy behind. The job summary ends with the last fact the run observed.
+    for name, played, files, message, last, facts in (
+        # The shared-gateway layout names no per-operation URL: the tooling's own fallback gives the
+        # same endpoints, so the same objects and the same alias. A namespace in use is never loaded into.
+        ("occupied", 0, {f"{rehearsal}/pods": json.dumps({"kind": "List", "items": [
+            {"kind": "Pod", "metadata": {"name": "left-over"}}]})},
+         f"target namespace {rehearsal} is not empty (1 existing object(s))", f"emptiness of {rehearsal}", 1),
+        ("stale", 1, shows(1, rehearsal, sha, served="0.1.0"),
+         "the agent does not serve the expected OpenAPI version", f"served by deploy/rag-agent of {rehearsal}", 3),
+        ("moved", 1, shows(1, live, base_sha, pod=9),
+         "the rehearsal changed the installed release: Pod/rag-agent-0", f"workloads of {live}", 5),
         # The rollback deploy succeeds, yet the pods still run the gap release's image.
-        ("not-restored", {"faults": {"lost": {live: [2]}}},
+        ("not-restored", 3, shows(3, live, sha),
          (f"the running image is not app-agent-{base_sha}.tar: the config digests differ; the image ids are not the ones "
-          "the base release ran before the rehearsal"), f"registry manifest {digests[sha][:12]}", rolled_back),
+          "the base release ran before the rehearsal"), f"registry manifest {digests[sha]}", 10),
         # The base images run, yet the agent still serves the marked version.
-        ("still-served", {"faults": {"state": {f"{live}#2": {"version": version}}}},
-         "the agent does not serve the expected OpenAPI version", f"served by pod/rag-agent-{base_short}-2 of {live}",
-         f"installed namespace {live} after the rollback: agent image: "),
-        ("not-ready", {"faults": {"state": {f"{live}#2": {"ready": False}}}},
-         f"the agent container of pod rag-agent-{base_short}-2 is not ready", f"workloads of {live}", rolled_back),
+        ("still-served", 3, shows(3, live, base_sha, served=version),
+         "the agent does not serve the expected OpenAPI version", f"served by pod/rag-agent-3 of {live}", 11),
+        ("not-ready", 3, shows(3, live, base_sha, ready=False),
+         "the agent container of pod rag-agent-3 is not ready", f"workloads of {live}", 10),
         # A smoke that found nothing ingested exits 0 and proves nothing.
-        ("no-hits", {"smoke": [line.format(namespace=live) for line in _SMOKE_NOTHING_INGESTED]},
-         "the smoke found nothing ingested: its search proved nothing", f"smoke in {live}",
-         f"installed namespace {live} after the rollback, read inside each of its 1 running agent pods: "),
-        ("smoke-fails", {"smoke_rc": 1},
-         "airgap:smoke from the base release's workspace failed after the rollback", f"smoke in {live}",
-         f"installed namespace {live} after the rollback, read inside each of its 1 running agent pods: "),
+        ("no-hits", 3, smoke(_SMOKE_NOTHING_INGESTED),
+         "the smoke found nothing ingested: its search proved nothing", f"smoke in {live}", 12),
+        ("smoke-fails", 3, smoke(_SMOKE_REPORT, 1),
+         "airgap:smoke from the base release's workspace failed after the rollback", f"smoke in {live}", 12),
         # After the rollback the same release must deploy again: a redeploy the cluster does not apply.
-        ("not-redeployed", {"faults": {"lost": {live: [3]}}},
+        ("not-redeployed", 4, shows(4, live, base_sha),
          f"the running image is not app-agent-{sha}.tar: the config digests differ",
-         f"registry manifest {digests[base_sha][:12]}", redeployed),
+         f"registry manifest {digests[base_sha]}", 15),
     ):
-        proc, cluster = rehearse(name, **changes)
-        calls = _lane_calls(cluster)
+        proc, stopped, summary = rehearse(
+            name, "gap-rehearsal" if played else "shared-gateway", files, PLAYED=str(played))
         assert proc.returncode == 1 and message in proc.stderr, (name, proc.stderr)
-        assert calls[-2:] == [last, f"state of {rehearsal}"], (name, calls)
+        assert stopped[-2:] == [last, f"state of {rehearsal}"], (name, stopped)
+        assert stopped[:-2] == calls[:len(stopped) - 2], name
         assert not (state / "private").exists(), name
-        # The last verdict in the job summary is the last fact the run observed, never a later one.
-        assert (cluster / "summary").read_text().splitlines()[-1].startswith(f"- gap rehearsal proved: {last_proved}"), name
-    # What a failed comparison saw is retained too.
-    record = json.loads((evidence / "images-redeploy.json").read_text())
-    assert record["equal"] is False and record["pods"][0]["image_id"] == images[base_sha]
-    assert record["archive_config_digest"] == configs[sha] and record["registry_manifest_config_digest"] == configs[base_sha]
-    assert "airgap:load ran" not in " ".join(_lane_calls(tmp_path / "occupied"))  # an occupied namespace is never loaded into
-
-    # The redeploy declares nothing: with no record of the promotion in its workspace, the release's
-    # own stage guard refuses it, so the lane's promotion declaration did not reach that stage.
-    (promoted / "dist/gap-promotion.txt").unlink()
-    proc, cluster = rehearse("unrecorded", lane_env={"FAKE_UNRECORDED_PROMOTION": "1"})
-    assert proc.returncode == 1 and checks.STAGE_GUARD_REFUSAL in proc.stderr, proc.stderr
-    assert _lane_calls(cluster)[-2:] == ["airgap:deploy asked", f"state of {rehearsal}"]
-    assert (cluster / "summary").read_text().splitlines()[-1].startswith(
-        "- gap rehearsal proved: installed workspace after the rollback: installed release facts: ")
-    assert not (promoted / "dist/gap-promotion.txt").exists()
-
-
-_FAKE_SKOPEO = """#!/bin/sh
-set -eu
-[ "$1 $2" = "copy --quiet" ] && [ "$#" -eq 4 ]
-printf '["export", "%s"]\\n' "$3" >> "$FAKE_CLUSTER/calls.log"
-role=${3#docker-daemon:gap-rehearsal/}
-cp "$FAKE_BUILT/${role%%:*}.tar" "${4#oci-archive:}"
-"""
+        assert summary == [f"- gap rehearsal proved: {line}" for line in proved[:facts]], name
 
 
 def test_rehearsal_lane_differential_builds_each_role_from_the_tagged_commit_and_compares_it(
-    tmp_path: Path, keypairs: dict[str, Path]
+    tmp_path: Path, prepared: SimpleNamespace
 ):
     """The factory build and the image export are stood in for (a recorded build, an archive
     the test made); the checkout, the build's inputs, the comparison and the verdicts are the lane's."""
-    _, base_tar, installed = _lane_release(tmp_path, keypairs)
-    state = tmp_path / "state"
-    env = {"HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"])}
-    prepared = _lane("prepare", str(installed), str(base_tar), str(state), env=env)
-    assert prepared.returncode == 0, prepared.stdout + prepared.stderr
-    values = dict(line.split("=", 1) for line in (state / "state.env").read_text().splitlines())
-    sha = values["FORK_SHA"]
+    _, state = _own_lane(prepared, tmp_path)
+    sha = prepared.values["FORK_SHA"]
     inputs, tools, built = tmp_path / "inputs", tmp_path / "tools", tmp_path / "built"
     for directory in (inputs / "wheelhouse", inputs / "bm25-weights", tools, built):
         directory.mkdir(parents=True)
-    (tools / "skopeo").write_text(_FAKE_SKOPEO, encoding="utf-8")
+    (tools / "skopeo").write_text(_LANE_SKOPEO, encoding="utf-8")
     (tools / "skopeo").chmod(0o755)
-    run_env = {**env, "PATH": f"{tools}:{os.environ['PATH']}", "FAKE_CLUSTER": str(tmp_path), "FAKE_BUILT": str(built),
+    run_env = {**prepared.env, "PATH": f"{tools}:{os.environ['PATH']}", "FAKE_CLUSTER": str(tmp_path),
                "GITHUB_STEP_SUMMARY": str(tmp_path / "summary")}
     for role in ("agent", "ingest"):
         _factory_image(built / f"{role}.tar", state / "fork", sha, role)
@@ -2462,11 +1734,9 @@ def test_rehearsal_lane_differential_builds_each_role_from_the_tagged_commit_and
     proc = _lane("differential", str(state), str(inputs), sys.executable, env=run_env)
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    calls = [json.loads(line) for line in (tmp_path / "calls.log").read_text().splitlines()]
-    assert calls == [step for role in ("agent", "ingest") for step in (
-        ["build", sha, (f"artifacts:image ROLE={role} IMAGE_NAME=gap-rehearsal/{role} IMAGE_TAG={sha} "
-                        f"BUNDLE_DIR={inputs} PY={sys.executable}")],
-        ["export", f"docker-daemon:gap-rehearsal/{role}:{sha}"])]
+    assert (tmp_path / "calls.log").read_text().splitlines() == [step for role in ("agent", "ingest") for step in (
+        (f"build {sha} artifacts:image ROLE={role} IMAGE_NAME=gap-rehearsal/{role} IMAGE_TAG={sha} "
+         f"BUNDLE_DIR={inputs} PY={sys.executable}"), f"export docker-daemon:gap-rehearsal/{role}:{sha}")]
     # The build ran in a clean checkout of the tagged commit, not in either workspace.
     assert _git(state / "factory", "status", "--porcelain").stdout == ""
     evidence = state / "evidence"
@@ -2480,7 +1750,7 @@ def test_rehearsal_lane_differential_builds_each_role_from_the_tagged_commit_and
 
     # A factory build of another tree is a red lane that names the file, and proves nothing.
     shutil.rmtree(state / "factory")
-    _factory_image(built / "agent.tar", state / "fork", values["BASE_SHA"])
+    _factory_image(built / "agent.tar", state / "fork", prepared.values["BASE_SHA"])
     proc = _lane("differential", str(state), str(inputs), sys.executable, env=run_env)
     assert proc.returncode == 1
     assert f"layer 2: app/{_AGENT_APP}: size, sha256 differ" in proc.stderr
@@ -2490,16 +1760,16 @@ def test_rehearsal_lane_differential_builds_each_role_from_the_tagged_commit_and
 
 
 def test_rehearsal_lane_stops_before_packing_when_the_agent_has_no_single_version_line(
-    tmp_path: Path, keypairs: dict[str, Path]
+    tmp_path: Path, prepared: SimpleNamespace
 ):
-    _, base_tar, installed = _lane_release(tmp_path, keypairs)
+    installed = tmp_path / "installed"
+    shutil.copytree(prepared.installed, installed, symlinks=True)
     app = installed / _AGENT_APP
     app.write_text(app.read_text() * 2, encoding="utf-8")
     _git(installed, "commit", "-q", "-am", "two version lines")
     state = tmp_path / "state"
 
-    proc = _lane("prepare", str(installed), str(base_tar), str(state),
-                 env={"HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"])})
+    proc = _lane("prepare", str(installed), str(prepared.base_tar), str(state), env=prepared.env)
 
     assert proc.returncode == 1
     assert "holds 2 lines that set the agent's OpenAPI version; exactly one is expected" in proc.stderr

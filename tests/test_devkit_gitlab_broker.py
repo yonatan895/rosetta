@@ -146,7 +146,9 @@ def env(tmp_path):
     short = Path(tempfile.mkdtemp(prefix="gl-"))
     remote = tmp_path / "remote.git"
     git("init", "--quiet", "--bare", "--initial-branch", "main", str(remote))
-    git("config", "receive.advertisePushOptions", "true", cwd=remote)
+    # No tidying of its own after a push: the next request reads this repository meanwhile.
+    for key, value in (("receive.advertisePushOptions", "true"), ("receive.autogc", "false"), ("maintenance.auto", "false")):
+        git("config", key, value, cwd=remote)
     options_log = tmp_path / "push-options.log"
     hook = remote / "hooks/pre-receive"
     hook.write_text(HOOK.replace("@OPTIONS_LOG@", str(options_log)).replace("@REJECT@", str(tmp_path / "reject")))
@@ -1153,7 +1155,7 @@ def test_the_same_draft_merge_request_sent_twice_at_once_pushes_and_opens_it_onc
     sha = _commit(env)
     names = [_bundle(env, "agents/t1"), _bundle(env, "agents/t1")]
     answers = _threads(2, lambda i: _raw(env, _req("mr-draft", branch="agents/t1", bundle=names[i], title="t")))
-    assert [a["ok"] for a in answers] == [True, True]
+    assert [a.get("code") for a in answers] == [None, None]
     assert {(a["data"]["old"], a["data"]["new"]) for a in answers} == {(None, sha), (sha, sha)}
     # The remote's hook ran once: one push carried the options; the other updated nothing.
     blocks = env["options"].read_text().split("--\n")[:-1]

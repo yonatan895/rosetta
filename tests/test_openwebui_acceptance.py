@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from tests.helpers_eval_local import free_port
+
 ROOT = Path(__file__).resolve().parent.parent
 DIR = ROOT / "scripts" / "openwebui"
 
@@ -1575,9 +1577,7 @@ def test_the_lane_fake_splunk_served_over_https_passes_the_gateways_start_up_che
         subprocess.run(cmd, check=True, capture_output=True)
     token = "lane-token-" + "7" * 30
     (pki / "token").write_text(token)
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     server = subprocess.Popen(
         [sys.executable, str(ROOT / "scripts" / "ci" / "fake_splunk_mcp_server.py"), "--port", str(port),
          "--cert", str(pki / "tls.crt"), "--key", str(pki / "tls.key"), "--module-dir", str(ROOT / "tests")],
@@ -1994,7 +1994,7 @@ def test_the_lane_fixture_through_the_real_bridge_and_agent_reads_whole_and_deni
     assert read["isError"] is False
     result = live_state.LiveResult(route="live", texts=(read["content"][0]["text"],), tools_used=("dataset_read",),
                                    targets=(ZOS_TARGET,), acquired_at="t")
-    observation = live_state._observation(ZOS_TARGET, result)
+    observation = live_state.ZosObservation.of(live_state.dataset_request({"dataset": ZOS_TARGET}), result)
     assert observation.outcome == "complete"
     assert observation.byte_count == len(fixtures[checks.zos_fixture_key(items, ZOS_TARGET)].encode())
     denied = server._run_tool("dataset_read", {"dataset": ZOS_DENIED}, config, connect)
@@ -2251,13 +2251,13 @@ def test_the_lane_and_the_stand_in_use_the_agents_and_the_pipes_own_words():
     # The lane lists every tool of the catalogue but one, named here: the operator path the lane
     # deploys through refuses splunk_search until ADR-0017 D6's precondition holds (the paced check
     # and an operation deadline above 300 s and below the route timeout, which the lane does not set).
-    # Nor the GitLab reads: they need the GitLab gateway with the agent as its caller and E4's
+    # Nor the GitLab tools: they need the GitLab gateway with the agent as its caller and E4's
     # approved roles, which the lane does not deploy. Nor the member listing: the lane's bridge
     # registers no library list, so it would deny every listing. Nor the data set list: the lane asks
     # for no pattern. Nor the search inside a data set: the lane reads one short member. Nor the job
     # tools: the lane's bridge registers no JES prefix list, so it would deny every job.
     lane_cannot_list = ("splunk_search", "read_file", "read_job_log", "member_list", "job_status", "jes_spool_read", "splunk_explore",
-                        "dataset_list", "dataset_lines")
+                        "dataset_list", "dataset_lines", "search_code", "list_repository_tree", "list_pipelines", "list_pipeline_jobs")
     assert checks.TOOL_RESEARCH_TOOLS + lane_cannot_list == config.TOOL_RESEARCH_TOOL_NAMES
     assert set(checks.TOOL_STOP_REASONS) < set(typing.get_args(answer_tools.ToolStopReason.__value__))
     assert config.Settings.model_fields["tool_research_stage_budget_s"].default == checks.TOOL_STAGE_BUDGET_S
