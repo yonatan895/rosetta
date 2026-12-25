@@ -90,6 +90,24 @@ def test_every_kind_of_statement_that_can_stand_there_is_taken():
 
 
 ONE = "//ONLY     EXEC PGM=IEFBR14"
+TWO = "//TWO      EXEC PGM=IEFBR14"
+MINE = "//MINE     JOB (1),'ME, REGION=0M',CLASS=A,\n//             MSGCLASS=X,NOTIFY=&SYSUID"
+
+
+@pytest.mark.parametrize("text, right", [
+    (f"{MINE}\n//* WHAT IT DOES\n{ONE}\n//", f"//* WHAT IT DOES\n{ONE}"),
+    (f"{MINE},REGION=0M\n{ONE}", None),
+    (f"{ONE}\n{MINE}\n{TWO}", None),
+    (MINE, None),
+    (f"\n{ONE}\n\n{TWO}\n", f"{ONE}\n{TWO}"),
+    (f"{ONE}\n//IN       DD *\n1\n\n2\n/*", None),
+    (f"{ONE}\n//\n{TWO}", None),
+    (f"{ONE:<50}A REMARK THAT RUNS PAST ITS LINE", f"{ONE:<39}A REMARK THAT RUNS PAST ITS LINE"),
+    (PROGRAM, None),
+], ids=["a JOB statement and a null one", "a JOB statement that says something", "a second job", "nothing but a JOB statement", "empty lines", "an empty line of data",
+        "a null statement in the middle", "a long remark", "a good one"])
+def test_only_what_the_job_around_a_program_has_already_is_left_out_of_it(text, right):
+    assert "\n".join(jcl.LANGUAGE.repair(text.split("\n"))) == (right or text)
 
 
 @pytest.mark.parametrize("text, words", [

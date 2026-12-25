@@ -1766,6 +1766,7 @@ def test_the_steps_of_a_language_that_do_not_fit_are_an_error_at_the_start(tmp_p
 def test_nothing_but_the_modules_of_the_languages_and_their_table_names_one():
     """What a language needs stands in its record, so that a correction of the loop or of the frame is right for all."""
     assert KNOWN.keys() == LANGUAGES.keys()
+    assert [spoken.name for spoken in KNOWN.values() if tuple(spoken.repair(spoken.copies)) != spoken.copies] == []
     loop = Path(loops.__file__).parent
     named = re.compile(rf"(?<![\w.])(?:{'|'.join(LANGUAGES)})\b", re.IGNORECASE)
     for path in (*sorted(loop.glob("*.py")), loop.parent / "agent" / "program_orders.py"):

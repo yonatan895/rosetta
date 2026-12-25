@@ -149,9 +149,13 @@ def _(step):
 
 @pytest.mark.parametrize("route", ["data_sets", "spool"])
 def test_a_program_that_was_refused_and_one_that_ended_abnormally_are_told_why_until_one_passes(tmp_path, zos, route):  # noqa: F811
-    done, _ = World(tmp_path / "w", zos, route, language="hlasm").play(
-        *(f"```hlasm\n* {name}\n{name:<8} CSECT\n         BR    14\n         END\n```" for name in ("REFUSED", "S0C7", "SUM")))
+    """Each has a line that is too long for a data set. Its remark is moved to the left, and no answer is lost by it."""
+    remark = "WITH ALL REGISTERS AS THE CALLER HAD THEM"
+    done, model = World(tmp_path / "w", zos, route, language="hlasm").play(
+        *(f"```hlasm\n* {name}\n{name:<8} CSECT\n{'         BR    14':<50}{remark}\n         END\n```" for name in ("REFUSED", "S0C7", "SUM")))
     assert (done.end, done.best, done.jobs) == (End.PASSES, 3, 4) and once(zos) and set(zos.data) == {OTHERS}
+    assert {version.program.split("\n")[2] for version in done.versions} == {f"{'         BR    14':<30}{remark}"}
+    assert all(version.program in prompt.user for version, prompt in zip(done.versions, model.prompts[1:], strict=False))
     code = ", code S0C7" if route == "spool" else ""  # there it stands in the job's log
     assert [version.finding.split("\n") for version in done.versions] == [
         ["Test A: the system refused the program, so it did not run to its end.", "The system said:",
