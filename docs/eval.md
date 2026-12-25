@@ -424,23 +424,9 @@ verdict.
 <a id="answer-eval"></a>
 ## 5. Answer eval (`python -m rosetta.eval.answers`)
 
-Sample/repeat defaults belong to the Python parsers: answers and L2/L4 use
-24 queries, chat uses 12 sessions, and L4 uses 3 repeats. Task transports
-nonempty `N`/`REPEATS` values literally and omits the option for missing or
-empty values; an explicit empty Task input overrides a nonempty ambient value
-and restores the parser default. Zero stays zero, and malformed values reach
-the parser and fail. Direct CLI empty integer arguments remain invalid.
-`tests/test_eval_task_sampling.py` exercises the actual parsers, sampling and
-repeat loops, reports and quality verdicts with synthetic runtime boundaries.
-Existing zero-sample exit differences remain: answers/L2 emit empty results;
-chat refuses an empty sample and L4 cannot gate/record uncomputed metrics.
-None of these empty runs establishes semantic acceptance.
-
-`/v1/answer` grounding honesty: deterministic stratified
-round-robin sampling (sorted classes and ids, no RNG, small classes
-revisited first; default 24 queries, `--all` for full runs), then judge.
-The default executes the local app through FastAPI TestClient and its live
-lifespan-built clients. For an already deployed agent, pass `--agent-url`:
+Asks golden questions of an agent and judges whether each answer is grounded: it says something, does not
+decline, cites supplied excerpts, and holds the expected strings. By default it runs the local app in
+process; `--agent-url` asks a deployed agent over HTTP:
 
 ```bash
 VENUE=rc .venv/bin/python -m rosetta.eval.answers \
@@ -450,222 +436,77 @@ VENUE=rc .venv/bin/python -m rosetta.eval.answers \
   --summary "$LAB_STATE/answer-summary.md"
 ```
 
-The HTTP mode sends the same sibling `/v1/search` and scored `/v1/answer`
-requests to that target. It uses no local app lifespan, Settings, Qdrant or
-model clients. Task `eval:answers AGENT_URL=http://127.0.0.1:8087` exposes the
-same optional target with its existing dataset/sample inputs; an unset or
-explicitly empty `AGENT_URL` selects TestClient. Protected dataset/holdout
-venue and pin checks still apply;
-use the declared venue and explicit private golden path for production-corpus
-measurement. The agent URL accepts an HTTP(S) base with an optional Route
-prefix; URL credentials, query strings and fragments are rejected. Use the
-authorized local forward or trusted TLS endpoint. Redirects and environment
-proxy routing are disabled. `--request-timeout` sets the HTTP client timeout
-for search/answer calls (1–1800 seconds, default 300); the pre-scoring health
-call uses 10 seconds. The owning run controller supplies the overall deadline.
-Requests are single-shot, without retries. For long generations (for example
-`xhigh`), set the agent's `REQUEST_DEADLINE_S` below `--request-timeout`: a
-client timeout alone leaves the agent generating, while expiry cancels its model
-leg and frees the slot ([§6a](agent.md#6a-request-admission-total-deadline-and-embed-input-bound)).
+Task form: `eval:answers`, with `AGENT_URL=…` for a deployed agent. The sample is 24 rows unless
+`--max-queries`, `--subset` or `--all` says otherwise, taken in turn from every class without chance, so
+two runs ask the same rows.
 
-`--concurrency N` (HTTP mode only, 1–16, default 1: one row at a time) keeps up to N
-units in flight against the target. A unit is one row with its follow-ups
-(`--turns 2`) or one session (`--sessions`), asked in turn order; each
-`--repeats` pass ends before the next starts, so a row's own opener or session is
-never in flight twice (a `--follow-up switch` turn may ask another row's question
-while that row is in flight).
-Progress lines, report, export and trend manifest keep the one-at-a-time row
-order and content, and each row's counts, finish reason and timings come from
-its own response. Timings include the load, so `params.concurrency` records N
-above 1; compare hardware-dependent timings only at the same N. Above one unit
-in flight the agent's own load can also change an answer without an error row:
-queued requests eat into request deadlines and time-budgeted stages can cut
-their work short. Compare quality results only between runs at the same N; a
-run above 1 is not a baseline for a run at 1. Keep N at or
-below the target's request admission (`REQUEST_MAX_CONCURRENT`, §6a above): a
-refused answer request is an `HTTP 503 (overloaded)` error row, never retried,
-and a refused sibling `/v1/search` leaves its row without the pool join, so
-outside the `answer_completeness` denominator. The
-in-process client refuses N above 1, because it joins answer log lines through
-one shared handler. An interrupt or an uncaught exception writes no report,
-summary, export or manifest, as at 1, and does not wait for units in flight:
-up to N requests are abandoned, not cancelled, and keep running on the agent
-until it notices the closed connection. Because later units keep starting
-while an early one is slow, far more rows may already have been asked than at 1.
+**How a row is judged.**
 
-Before scoring, HTTP mode reads the target's actual `/healthz` response and
-requires HTTP 200, `status=ok`, Qdrant ready, no failed embedding/rerank leg,
-and the serving owner's `compatible` or `record_only_drift` representation.
-The ready-but-`empty` bootstrap state cannot certify an evaluation. An
-unhealthy, non-servable, malformed or unreachable target exits 2, sends no
-scored requests, and retains every selected case as an error row in the
-report. Missing/null required answer or citation fields are malformed, including
-on abstention cases. An answer that carries `word_search_only` ([agent](agent.md#word-search-only)) is an error row too
-(`word search only`), and so is one that carries `rerank_failed` (`rerank failed`): neither measures the configuration under test. Per-case HTTP, transport or malformed-response errors remain rows,
-later cases still run, and any error makes the final exit nonzero. Existing
-rates retain their judged-row meanings; `metrics.queries` counts all selected
-cases and `metrics.errors` exposes unsuccessful ones. The report also carries
-the coverage fields, each counted over every selected
-case:
+| Row | Fails when |
+|---|---|
+| `answer` | the body is empty or only citation scaffolding; the agent declined; there is no validated citation, or only inferred ones (a bare `[n]` without a citation line) |
+| `abstain` (a trap) | it is answered with citations and without a refusal; a decline that cites excerpts, or an answer without citations, only warns |
+| every row | its `expected_verification_state` is not the served one; a `gold_must_contain` string or the `must_cite_identifier` is missing, or a `gold_must_not_contain` string is there |
 
-- `total`: every case the run selected, the same count as `metrics.queries`;
-  judged, error and unjudged rows alike.
-- `unjudged`: rows with no pass, fail or error verdict, so
-  `judged + errors + unjudged == total`.
-- `error_rate`: `metrics.errors` divided by `total`; null on an empty run.
-- `judged_rate`: `metrics.judged` divided by `total`, the share of selected
-  cases that actually received a pass or fail verdict; null on an empty run.
+- Gold strings are searched in the answer and its `script`, without regard to case, and not on the fixed
+  text of a search without hits. The judge never parses citations itself: the agent's validation is the one
+  authority.
+- HTTP errors, broken responses, answers searched by words alone (`word_search_only`) and answers whose
+  reranker failed (`rerank_failed`) are **error rows**: they do not measure the configuration under test.
+- Every golden row expects `accepted` (answer) or `insufficient_evidence` (abstain); exceptions stand with a
+  note in `EXPECTED_STATE_OVERRIDES` of `scripts/build_golden_corpus.py`. The set states the requirement, not
+  what the agent happens to do.
 
-Every pass rate is over judged rows only: `unjudged` and `error` rows are in no
-rate denominator, so read the rates together with these fields rather than
-inferring coverage from the rate alone. Metrics from a run built before these
-fields exist — an older report file, for example — stay readable: without them
-the text summary prints the answer pass rate line in its previous shape, with
-the pass rate and its judged-row count only.
+**Metrics to read together.** Pass rates count judged rows only, so read them beside `total`, `errors`,
+`unjudged`, `error_rate` and `judged_rate`.
 
-HTTP reports and trend manifests record the target URL, observed fixed health
-fields and pre-scoring representation verdict. `/healthz` exposes no immutable
-build SHA, image digest, model/configuration or collection identity: absent
-deployment fields remain unknown. Trend manifests separately label the
-evaluator checkout SHA as `evaluator_git_sha`; it never attributes the deployment.
-Retain the deployment lane's actual image/bundle/configuration/corpus receipt
-beside these private results before comparing builds. HTTP mode cannot join
-the remote process's answer logs. Its default JSON request therefore leaves
-the finish reason and token counts unknown; `--stream` reads them from the SSE
-`final` instead ([measurement protocol](#measurement-protocol)). The
-packing-attribution fields (`budget_verified`, `units_omitted`, query
-complexity) stay log-only and unknown over HTTP. Answer and
-golden content in reports remains private, outside git and public CI.
+- `answer_completeness`: of the answers for which a search finds an expected document, the share that cites
+  all expected documents.
+- `false_refusal_rate`: answer rows that declined. `unsafe_answer_rate`: trap rows that failed for any
+  reason, also a missing gold string.
+- `inferred_citations`, `by_verification_state`, `state_mismatches`, `by_class` and `by_failure` count.
 
-Sampling temperature: the answer eval sends `temperature=0` by
-default and records it per row, in the report `params`, and in the run
-manifest; production `llm_temperature` (0.2) is not affected. L2/L4 stay on
-the server default (`temperature=None`): their thresholds were recorded
-under it, so moving them to 0 needs its own threshold re-record PR.
-Comparison rule: compare single runs at temperature 0, or repeat the
-changed rows N≥3 times at the production temperature (`--temperature 0.2`)
-and compare the distributions; vLLM at 0 is steadier, not
-bit-deterministic, so expect few verdict flips across repeats, not zero:
+**Comparing two runs.** The evaluator sends temperature 0; users get `LLM_TEMPERATURE` (0.2). Compare single
+runs at 0, or repeat the changed rows at least three times with `--temperature 0.2` and compare the
+distributions. The model server is not exact at 0 either: expect a few flipped verdicts. Harness L2 and L4
+keep the server's default, because their references were recorded with it.
 
-- Answer behavior fails on empty or citation-scaffolding-only bodies (the shared
-  body-presence predicate, including empty `Answer` headings and citation
-  labels followed only by indices or a citation, even when the server labels the
-  row `accepted`; substantive text after labels still counts as prose),
-  true abstentions (the agent's shared `is_abstention`, which also zeroes
-  citations: the structured decline (the fixed whole-question
-  prefix plus the missing subject) leading the response, or a whole-response refusal; a grounded partial answer whose scope
-  caveat carries a refusal phrase is not an abstention), zero validated
-  citations, or **only inferred citations** (the agent mapped bare `[n]`
-  markers with no explicit citation line). The run report
-  counts `inferred_citations` so fabrication is visible, never silently
-  grounded. `inferred_index_off_gold` maps an inferred index to the sibling
-  `/v1/search` pool rank; because only supplied excerpts can be
-  inferred and prompt labels are the retrieval ranks of the packed prefix,
-  that mapping stays exact — an omitted hit cannot surface at all.
-  Abstain behavior keeps the marker test: fails only when
-  grounded *and* unrefusing; a grounded decline (hedged) or a silent
-  abstention warns. Gold substring/identifier checks are case-fold
-  literals, suppressed on the canned zero-hits path (judging fixed strings
-  teaches nothing about the model).
-- `answer_completeness`: over judged answer rows whose
-  expected docs were in the fetched pool, the share whose validated
-  citations cover every expected doc (doc-level recall 1.0). A refusal or
-  partial answer over retrieved gold is incomplete; rows without the pool
-  join stay out of the denominator. Reported by the answer eval and both
-  harness summaries for observational tracking of the reader-side
-  refusal/partial-answer track (excluded from `harness_l4` threshold gating).
-  The answer eval fetches the same sibling `/v1/search` pool as L2 and joins
-  doc-level citation recall per row (`apply_pool_join`, observational: an
-  unmapped citation never fails the row here), so it reports a number instead
-  of `None` (a caller or failed search without a pool stays out of the
-  denominator). Non-200 rows record the envelope's top-level `code`
-  (`prompt_budget_exceeded`, `invalid_request`, ...) - code only, never the message.
-- Acceptance states: every dev golden row opts into
-  `expected_verification_state` via `build_golden_corpus.expected_state_for`
-  — answer-tier rows expect `accepted` (substantive parsed prose + eligible
-  non-inferred supplied citations + `stop`),
-  abstain-tier rows expect `insufficient_evidence`; adjudicated exceptions go
-  in `EXPECTED_STATE_OVERRIDES` with a note. A mismatch is a row failure: the
-  acceptance set states the product requirement, it is not a description of
-  current behavior. The frozen holdout opts in only through the adjudicated
-  re-freeze process (§7). `by_verification_state` reports the served
-  histogram and `state_mismatches` the opt-in failures.
-- Refusal/unsafe split: `false_refusal_rate` is the share of
-  judged answer-tier rows failing as explicit refusals (a correct answer was
-  expected); `unsafe_answer_rate` is the share of judged abstain-tier rows
-  failing at all — currently broader than "answered a trap" (it includes
-  gold-substring/identifier misses on abstain rows), deliberately kept
-  separate so neither rate hides behind the other's pass rate.
-- Non-200 responses record the error code only (no bodies); transport
-  exceptions record errors. Exit 0 iff zero failures and zero errors.
-  Deliberate non-features: no retries, no `finish_reason` verdict (it is
-  measured, never judged), and the judge never re-parses citations (the agent
-  validator is the single source of truth).
+**Over HTTP.**
+
+- The agent must be healthy and serve an index. Otherwise the run sends no question, records every row as an
+  error and exits 2. The address may not hold credentials, a query or a fragment; redirects and proxies are
+  off, and no request is repeated.
+- `--request-timeout` (1 to 1800 seconds, default 300) must exceed the agent's `REQUEST_DEADLINE_S`: a client
+  that gives up leaves the agent generating, while the agent's own deadline stops the model and frees the
+  slot ([limits of a turn](agent.md#6a-request-admission-total-deadline-and-embed-input-bound)).
+- `--concurrency N` (1 to 16, default 1) asks N rows at once. Keep it at or below `REQUEST_MAX_CONCURRENT`, or
+  rows end as `HTTP 503 (overloaded)`. Load changes answers as well as times, so compare only runs with the
+  same N. A run that is broken off writes nothing, and its open requests go on in the agent.
+- The report does not know which build answered: keep the image digest, configuration and index id beside it.
+  Reports hold questions and answers and stay private, outside git.
+
+**Exit codes:** 0 no failure and no error, 1 any failed or error row, 2 refused or agent not healthy.
 
 <a id="measurement-protocol"></a>
 ### Measurement protocol for answer changes
 
-The site serves a different
-reasoning model on different hardware behind a platform gateway, so a result
-measured here carries over only through quantities that do not depend on the
-host.
+How to decide whether a change makes answers better, when the deciding model runs at the site and not here.
 
-- **Two groups, reported apart.** The report's `metrics.measurement` block and
-  the summary's two tables keep them separate; the
-  [metric contract](metric-contract.md#answer-measurement-groups) defines each
-  value, its source and its limits.
-  - Hardware-independent: pass rate per class, truncation rate, and prompt,
-    completion and reasoning tokens per answer (p50/p95).
-  - Hardware-dependent: time to first token, decode tokens per second and
-    end-to-end time (p50/p95).
-- **Decide on the first group only.** Quality and budget decisions never read
-  a timing. Time at a site is predicted as tokens divided by that site's own
-  measured tokens per second (its in-pod gateway probe) and then checked there.
-- **Venue.** Quality, effort and budget are decided on the site pod, against
-  the site's own models through its gateway
-  ([ADR-0019](adr/0019-retire-colab-pipeline.md)). The site-shaped gateway is
-  a candidate venue for plumbing only: on the pinned adapter it likely rejects
-  `reasoning_effort`, so `run_local_stack.sh` stops a quality lane whose
-  startup probe fails. A quality run requires a probe that reaches `/v1/answer`
-  with a judged row, and the argument probe (`--probe-args`) must record the actual site's
-  parameter behavior before any site-shape arm is used as a baseline. The 8 GB
-  local pair and the hash-mode simulation are for plumbing and relative checks only.
-- **Method.** Sweeps run a fixed class-interleaved subset three times; a
-  winner is confirmed by one full pass. The holdout is never used for tuning
-  (§7).
-
-Flags (a run without them behaves as before; judged rows always carry the
-text-free packed-evidence and final-hit metadata described under
-`--keep-evidence-text`):
-
-| Flag | Effect |
-|---|---|
-| `--stream` | HTTP mode only. Sends the same request with `stream: true` and judges the SSE `final`, which already carries `finish_reason`, `ttft_ms` and `usage` ([agent contract](agent.md), §3 Streaming). Rows gain finish reason, token counts, `ttft_ms`, the client-side `client_first_token_ms` and `decode_tps`. Token deltas and the `final`'s retrieval hits are not kept. An `error` event, a stream that ends without `final`, or a `final` without valid counts is an error row with a fixed label. The in-process client buffers the whole response, so the flag is refused without `--agent-url`; in-process rows keep their answer-log join |
-| `--subset N` | The default sampler's round-robin (sorted classes, sorted ids, one row per class per round), so every cutoff of its order keeps every class. Refused (exit 2, no request) when `N` is below the class count, and refused before any read when the resolved dataset contains the frozen holdout: a sweep needs an explicit non-holdout `--golden`. Exclusive with `--all`. `params.sample` records the mode, row count, class count, a SHA-256 over the ordered ids, and the resolved datasets' basenames + SHA-256, so two arms can prove they ran the same rows over the same splits |
-| `--repeats R` | 1–10 whole passes over the sample (pass 1 over every row, then pass 2, ...), so drift within a session lands on every row equally. Rows carry `repeat`; `metrics` pools all passes; `metrics.repeats` gives, per metric, the per-pass values with min, max, mean and range, plus `verdict_flips` (entry ids judged differently across passes). More than one pass is a sweep, so the same non-holdout `--golden` rule applies |
-| `--endpoint chat` | Each question goes as a single-turn streaming `POST /v1/chat` (`messages: [{role: user, content}]`, `stream: true`, `temperature`), the route the Open WebUI Pipe calls. Needs `--stream`. `params.endpoint` records `answer` (default) or `chat`; `params.transport` still means `json`/`sse`. Differences are listed under [chat rows](#chat-rows) |
-| `--image-arm {text,image,image+ask}` | With `--endpoint chat --stream` only: the question typed, as a synthetic 80-column terminal image alone, or that image plus a fixed typed question. Rows add the image size and count, the read count and flag, and a transcript error-rate bucket. Refuses the frozen holdout and `--sessions`. See [pasted-image arms](#image-arms) |
-| `--coverage` | Before the rows, pages `GET /v1/sources` (limit 200) once and records its `build_id`; after the rows, reads the first page again as `build_id_end`. Each row gets `coverage` (`all`, `some` or `none` of its `expected_doc_ids` served; `not_applicable` when it names none; `unknown`) and `expected_served`; `report.coverage` holds the counts per state over distinct rows, `pages` and `sources_n`. The match is on the exact doc id, edition included. A 503 (a build published without a catalog), a 404, a transport error, a malformed page, a build change between pages or 1,000 pages give `status: unknown` with a fixed `reason`. Coverage never changes a verdict or the exit code |
-| `--hit-limit N` | The deployed `ANSWER_HIT_LIMIT` as the operator declares it (the agent does not report it; 1–100, the agent's bounds): the sibling `/v1/search` pool behind `gold_retrieved`, `hit_doc_ids` and citation precision/recall asks for `N` hits, so those fields see as deep as the answer did. Default the agent default (16); recorded as `params.hit_limit` only when passed. Never pass a value that differs from the deployed one |
-| `--export PATH` | A JSON file built by whitelist for leaving an air-gapped site: `params` (without `agent_url`), `metrics`, `healthz`, `representation`, `coverage` and one row per result with id, repeat, class, behaviour, verdict, failure and warn labels, verification states, finish reason, path, citation-WHY mode, citation and inferred-index counts, token counts, timings, `gold_retrieved`, expected/hit/cited doc ids, citation precision/recall, coverage, and `supplied_n` / `supplied_doc_n` (how many excerpts the response's `supplied_evidence` lists and from how many distinct manuals, on both endpoints; 0 on the zero-hits path, None when the field is missing or an entry has no doc id). Failure labels come from a closed set (anything else is `other`; an error code outside the agent's stable codes is `?`), finish reasons outside the OpenAI set are `other`, and a `build_id` of an unexpected shape is null. No question, answer, citation, excerpt, script or failure text. `tests/test_eval_site.py` seeds canaries into every text field and checks the export bytes |
-| `--citation-capture PATH` | With `--stream`, single-turn rows only (refused with `--turns 2` or `--sessions`). Writes a new private file (mode 0600, never through a symlink); before any request it is refused when the path exists, lies inside a git work tree or is named like the holdout or the release set, with the gold-candidate tool's fixed output message. Refuses a resolved set holding the frozen holdout, like `--image-arm`. The report, the summary, `--export` and the trend manifest gain counts only (`metrics.citation_classes`, `params.citation_capture`). See [rejected citation lines](#citation-capture) |
-| `--keep-evidence-text` | Every judged row, on every transport and without this flag, keeps what the agent packed and retrieved for that answer as text-free metadata: `supplied_evidence_meta` (per packed excerpt: prompt index, doc id, printed page label, 1-based physical `pdf_page_start`/`pdf_page_end`, character range, trim and clip flags, `text_sha256`, and `cited`: whether the answer cited that excerpt. A validated citation names a line, so every excerpt carrying it is cited (`duplicate_citation` marks a shared line); inferred citations count by prompt index (`inferred_indices`). `cited` is null for an excerpt without a citation line, and for an inferred citation's line on an excerpt whose index the agent did not record: it records an index only when its line is not listed yet), `evidence_omitted`, and `final_hits` (per final retrieval hit: chunk id, doc id, chunk type, page label, physical pages in the same 1-based convention, score, rerank score). The buffered `/v1/answer` body carries no hits, so `final_hits` is null there; a field the agent did not send, or a malformed entry, is null (unknown), never an empty list. Headings, titles, citation strings and hit text are never copied. This flag adds `supplied_evidence_text` (prompt index and excerpt text) to the JSON report for a later grounding check; `params.keep_evidence_text` records it. None of these fields enter `--export` |
-| `--sessions PATH` | Graded follow-up rows. Replaces `--golden`: a private dev JSONL, one session per line with `id`, `query_class`, `expected_behavior`, optional `expected_doc_ids` and judge fields, and `turns` that alternate user and authored assistant text, first and last a user turn. Each last turn is sent over `/v1/chat` with the history as the Open WebUI Pipe would send it (`build_request`, then `fit_request`, which drops the oldest turns past its body cap; `session_turns` counts the authored turns), so it is graded on a fixed history; it is judged like a golden row and gains the `evidence_*` fields of a two-turn follow-up plus `session_turns` and `prior_answer_chars`. No sibling `/v1/search`, so `--hit-limit` is only recorded. A history the Pipe would not send is an error row (`session request not built`), with no request. The file is refused by name (`holdout.jsonl`, `release_set.jsonl`) before any read and by release-set content after it; a malformed or unreadable session file exits 2 before any request, with a fixed message (a line number where one applies) and no text. Progress lines print the id only. `params.sessions` records basename, count and sha256; `params.pipe_sha256` the Pipe file. Needs `--endpoint chat --stream`; refused with `--golden`, `--all`, `--subset`, `--turns 2` or `--image-arm`. The export adds `session_turns`, `prior_answer_chars` and the `evidence_*` fields |
-
-Without `--stream`, the JSON request is unchanged: the row still records the
-model-leg `llm_ms` (and `ttft_ms` when the agent runs with `LLM_STREAM`) from
-the existing `Server-Timing` header, and the `generation_incomplete` rate is
-reported for every transport as an upper bound on truncation. Token counts
-stay unknown there, never zero.
-
-A difference between two arms that is smaller than the range either arm shows
-across its own repeats is noise at this sample size; confirm it with the full
-pass or do not claim it.
+- **Decide on values that do not depend on the host:** pass rate per class, truncation rate, and prompt,
+  completion and reasoning tokens per answer. Time to first token, decode speed and total time are reported
+  apart and never decide ([both groups](metric-contract.md#answer-measurement-groups)). Predict time at a site
+  as tokens divided by that site's measured tokens per second, then check it there.
+- **Decide quality, effort and budgets on the site's model**, through its gateway
+  ([ADR-0019](adr/0019-retire-colab-pipeline.md)). A small local model or hash mode shows only that the
+  plumbing works.
+- **Sweep on a fixed subset three times, then confirm the winner with one full pass.** A difference smaller
+  than the range either arm shows across its own repeats is noise. The holdout is never used here
+  ([section 7](#7-golden-corpus-discipline)).
+- **Change one thing at a time,** in this order: effort and chat-template arguments; window 32k, 64k and 128k,
+  each with and without more evidence; then concurrency, driven with the [load tools](#benchmarks).
 
 ```bash
 # One arm of a sweep: 24 interleaved rows, three passes, counts from the stream.
-# The explicit non-holdout --golden is mandatory: --subset/--repeats refuse a
-# resolved set that contains the frozen holdout (exit 2, before any request).
 VENUE=rc .venv/bin/python -m rosetta.eval.answers \
   --agent-url http://127.0.0.1:8087 --golden "$PRODUCTION_GOLDEN_PATH" \
   --stream --subset 24 --repeats 3 \
@@ -676,172 +517,57 @@ VENUE=rc .venv/bin/python -m rosetta.eval.answers \
   --stream --all --out "$LAB_STATE/confirm.json" --summary "$LAB_STATE/confirm.md"
 ```
 
-Sweep order, one variable at a time, each arm against the same subset
-identity:
+Flags for a measurement. A combination that makes no sense is refused with a message that says why:
 
-1. Site-shaped candidate: today's defaults behind `--gateway-shape site`, only
-   after the argument probe (`--probe-args`) records the site's actual parameter behavior.
-   It is not a quality baseline before then (see **Venue**).
-2. Effort and chat-template arguments.
-3. Window 32k, 64k and 128k, each with and without more evidence.
-4. Concurrency, raised until the cache or latency breaks.
+| Flag | Effect |
+|---|---|
+| `--stream` | asks for the event stream (HTTP only) and records finish reason, token counts and time to first token; without it these stay unknown, never zero |
+| `--subset N` | N rows that keep every class; refused below the number of classes. `params.sample` records the ids and the data set by digest, so two arms can prove that they asked the same rows |
+| `--repeats R` | 1 to 10 whole passes; `metrics.repeats` gives each metric's range and the rows whose verdict changed |
+| `--endpoint chat` | asks `/v1/chat`, the route of Open WebUI ([chat rows](#chat-rows)) |
+| `--turns 2`, `--follow-up`, `--arm`, `--prior-cap` | a second question with history ([at a site](#at-a-site)) |
+| `--hit-limit N` | declares the deployed `ANSWER_HIT_LIMIT`, so that the comparison search looks as deep as the answer did; must be the real value |
+| `--coverage` | marks per row whether its expected documents are served (`all`, `some`, `none`), by exact document id with edition; never changes a verdict |
+| `--export PATH` | a copy without any text, for leaving a closed site: ids, labels, counts, timings, document ids |
+| `--keep-evidence-text` | adds the packed excerpt text to the private report, for a [grounding check](#claim-level-support). Ids, pages and digests of the packed excerpts (`supplied_evidence_meta`) and of the hits (`final_hits`, streamed runs only) are always there |
+| `--citation-capture PATH` | keeps rejected citation lines in a private file ([below](#citation-capture)) |
+| `--image-arm` | asks with a screenshot ([below](#image-arms)) |
+| `--sessions PATH` | asks prepared chats instead of golden rows (below) |
 
-At the default `--concurrency 1` rows run one at a time, so the eval itself
-measures single-request behaviour (a run above 1 times its rows under that load);
-the concurrency step varies the served `--max-num-seqs` and drives load with
-the load tools (§8), reading this eval's hardware-independent group for the
-quality side. This protocol has no recorded run; one is required before it
-gates a change.
+**Prepared chats (`--sessions`).** A private JSONL, one chat per line: `id`, `query_class`,
+`expected_behavior`, optional `expected_doc_ids` and gold fields, and `turns` that alternate user and
+assistant text and begin and end with the user. The last turn is asked over `/v1/chat` with the history as the
+docs Pipe would send it, then judged like a golden row. Needs `--endpoint chat --stream`. A chat that the Pipe
+would not send is an error row.
 
 <a id="citation-capture"></a>
-**Rejected citation lines (`--citation-capture`).** Says why the agent
-rejected a citation line, from an ordinary streamed run. Off by default; without
-the flag every output is byte for byte what it was.
+**Rejected citation lines (`--citation-capture`).** Shows why the agent rejected citation lines. The file is
+private (mode 0600, outside git): it holds model text. Everything else gets counts only
+(`metrics.citation_classes`). `python -m rosetta.eval.citation_classes CAPTURE` prints them again; exit 2 means
+that the file is no capture. Each line gets the first class that fits:
 
-- **The private file** (schema `eval_answers_citations/1`): `endpoint`,
-  `metrics` (the counts below) and one row per result, in row order: `id`,
-  `repeat` (with `--repeats` above 1), `verdict`, `raw_text` (the joined
-  stream: the `/v1/answer` token deltas, or the chat deltas without the
-  validated `**Citations:**` list the agent appends; null for a row without a
-  final or without a supplied excerpt, since the zero-hits path sends canned
-  text), `supplied` (each supplied excerpt's `index`, `doc_id` and
-  `citation`), `citations` (the validated list), the three counters
-  `cites_rejected_shape_bad`, `cites_rejected_unmapped` and
-  `cites_rejected_fragment`, `reconciled` and `reproduced`. It holds model
-  text and citation strings: keep it beside the private report, never with the
-  files that leave the site.
-- **Counters and lines.** The stream carries no counters, so the eval runs the
-  agent's `parse_answer` on `raw_text` with the evidence rebuilt from
-  `supplied`, as chat rows get their body. The lines are the ones the agent's
-  citation functions reject, in `parse_answer`'s order. `reconciled` says
-  their counts equal the three counters; `reproduced` says the rebuilt evidence
-  gives the agent's validated list (and, on `/v1/answer`, its body).
-- **Classes**, the first that applies to each line:
-  - `formatting`: with all eight formatting rules applied to the line and to
-    every allowed citation of that answer, the line equals exactly one allowed
-    citation. The rules: Unicode NFKC; dash variants to `-`; emphasis marks
-    (`*`, `_`, backtick) removed; heading separators (`›`, `»`, `→`, `>>`,
-    `>`) to ` > `; page words (`pp.`, `page`, `pages`, `pg.`) to `p.`;
-    whitespace collapsed; one trailing period dropped; case folded. A line equal
-    to two allowed citations under them is not `formatting`: formatting cannot
-    say which one was meant.
-  - `location`: led by a doc id supplied to that answer, so a heading, page,
-    title or added text differs from every allowed citation.
-  - `unsupplied`: led by an IBM document number, or by a doc id supplied to
-    another answer of the run, that was not supplied to that answer.
-  - `other`: no document can be read from the line.
-- **Counts** (`metrics.citation_classes`): `rows`, `answers` (captured),
-  `not_captured`, `answers_with_rejected`, `zero_validated` (captured
-  answers with supplied excerpts and an empty validated list), `not_reconciled`,
-  `not_reproduced`, `lines`, `by_class` and `by_counter` (the classes per
-  counter). Numbers only; the summary prints one line of them. Progress lines,
-  report rows and export rows do not change.
-- **Report mode.** `python -m rosetta.eval.citation_classes CAPTURE`
-  prints the same counts as JSON, recomputed from the file's rows. A file that is
-  not a capture exits 2 with `refused: the file is not a citation capture`.
-- **Limits.** A line the parser does not count (left in the body, or in a form it
-  does not read as a citation) is in no class. The formatting rules measure; they
-  do not change what validates. The parser itself already counts dash form, surrounding
-  white space and closing punctuation as no difference ([agent §5](agent.md#5-citation-validation)),
-  so a line that differs only in those is validated, not rejected.
+| Class | The line |
+|---|---|
+| `formatting` | equals exactly one supplied citation once case, white space, dashes, emphasis marks, heading separators and page words are made equal |
+| `location` | begins with a supplied document id, but heading, page or title differ |
+| `unsupplied` | names a document that was not supplied to this answer |
+| `other` | names no document that can be read |
+
+`not_reconciled` or `not_reproduced` above zero means that the capture no longer follows the agent's parser: do
+not read the classes then.
 
 <a id="chat-rows"></a>
-**Chat rows (`--endpoint chat`).** The chat stream ([agent contract](agent.md),
-§3) ends with a chunk whose `choices[0]` carries `finish_reason`, `citations`,
-`citations_inferred`, `inferred_indices`, `verification_state`, the script
-flag, `supplied_evidence`, `evidence_omitted` and `hits`, then `[DONE]`. The row is judged by the same
-`judge()` on those fields. Differences from `/v1/answer` rows:
-
-- **Body.** The stream has no answer field: its deltas are the model's raw
-  output followed by the validated `**Citations:**` list. The eval drops that
-  list and runs the agent's own `parse_answer` over the rest with the
-  terminal chunk's `supplied_evidence`, which is how the agent derives the
-  `/v1/answer` body. `tests/test_eval_site.py` checks through the real app
-  that both endpoints give the same body, citations, state and verdict for the
-  same model output. Against an older agent this is the RC's parser over that
-  agent's output.
-- **Unavailable, recorded as null (never a failure or a zero):** token counts,
-  `ttft_ms` and `decode_tps` (the chat chunks carry no `usage` and no
-  `ttft_ms`). Truncation still comes from `finish_reason`;
-  `client_first_token_ms` is the first content delta.
-- **Completion.** A terminal chunk and `[DONE]` are both required, as in the
-  Pipe; an error frame is an error row (`stream error (<code>)`) although
-  `[DONE]` follows it.
-- **Not measured.** The eval sends `temperature`; the Pipe sends none, so the
-  agent's configured default applies to users. The Pipe sends the answer level the
-  user picked ([levels](agent.md#answer-levels)); the eval sends none and gets the first model at the
-  standard effort without live tools, which is Medium on a site without a `levels` block and without
-  live tools. The Pipe's own rendering
-  (hiding the model's citation section, banners) is not scored.
+**Chat rows (`--endpoint chat`).** The answer is read from the stream with the agent's own parser, so both
+endpoints judge alike. Token counts, server time to first token and decode speed are null, because the chat
+stream carries none. Two things differ from a user's chat: the evaluator sends a temperature, and it sends no
+answer level, so it gets the first model at the standard effort without live tools
+([levels](agent.md#answer-levels)).
 
 <a id="image-arms"></a>
-**Pasted-image arms (`--image-arm`).** The arms measure whether
-a question pasted as a screenshot is answered as well as the same question
-typed. Each run asks one arm; run each arm over the same rows (the same
-`--golden` and sampling flags give the same `params.sample`):
-
-- `text`: the question typed. The body is the same as `--endpoint chat`
-  without the flag.
-- `image`: an image-only user turn. The content is one
-  `image_url` part, `data:image/png;base64,...`, so the agent asks its fixed
-  image-only question.
-- `image+ask`: a `text` part with the fixed question "What does this mean and
-  what do I do?" (draft wording, for maintainer review), then the same image.
-
-The image is drawn at run time from the row's question by
-`rosetta/synthetic_png.py` (stdlib only, an original 5x7 font, no
-Pillow). It is the question wrapped and padded to 80 columns, green on
-black. Images are never written to disk or committed. Like
-`--subset`, the flag refuses a resolved set that contains the frozen holdout
-(exit 2, before any read or request). The deployed agent needs
-`CHAT_IMAGES_ENABLED=true`; with it off, every image row is an
-`HTTP 422 (invalid_request)` error row. An image over a configured limit is
-`HTTP 422 (unsupported_image)`. The flag needs `--endpoint chat --stream` and
-is refused with `--turns 2`.
-
-Rows keep every existing verdict and verification state, and add:
-
-- `image_arm`;
-- `image_n` (images sent: 0 or 1) and `image_bytes` (PNG size);
-- `image_reads_n`: entries in the finish chunk's `image_reads`. It is null when
-  the stream ended without a finish chunk or the field is missing or
-  malformed;
-- `image_read_failed`: the finish chunk's flag;
-- `image_cer`: the transcript character error rate.
-
-**How the error rate is computed.** The reference is the text actually drawn
-(`rendered_text`: uppercase, unsupported characters as `?`). The hypothesis is
-the SCREEN TEXT part of `image_reads[0].text`: the agent's trailing
-`Description:` paragraph is cut off. Both sides are uppercased and every
-whitespace run becomes one space, because wrapping belongs to the panel, not
-the reader. The rate is the Levenshtein distance divided by the reference
-length. The local report keeps that number and drops the transcript.
-
-`metrics.image` counts rows per error-rate bucket, rows without a read
-(`reads_missing`) and rows with `read_failed`. `params` adds `image_arm`,
-`image_columns` and `image_ask_sha256`.
-
-**What leaves the site.** The export adds the same row keys, except that
-`image_cer` becomes `image_cer_bucket`, a fixed label: `0`, `<0.05`, `<0.2`,
-`<0.5`, `>=0.5` or `none`. The rest are numbers and fixed labels. Images, base64, transcripts,
-drawn text and questions never leave. `tests/test_eval_site.py` puts a
-canary in the question and in the transcript, captures the base64 that was
-sent, and checks that none of them is in the export bytes.
-
-The pool behind `gold_retrieved`, `hit_doc_ids` and citation precision and
-recall is the typed question's `/v1/search` pool in every arm. It is not what
-the agent retrieved from the transcript.
-
-**Not measured:**
-
-- the agent's image-read time and image token count (the finish chunk does
-  not carry them);
-- the message-line image family (§6 of the design);
-- diagrams and photos, which are a qualitative check at the site.
-
-**Where results come from.** CI tests the plumbing against a fake agent's
-SSE. Semantic results come only from a site run, because the local stand-in
-model is not known to accept images.
+**Pasted-image arms (`--image-arm`).** Measure whether a question pasted as a screenshot is answered as well as
+when it is typed. `text` types it, `image` sends only a drawn 80-column terminal screen, `image+ask` adds the
+typed question "What does this mean and what do I do?". The agent needs `CHAT_IMAGES_ENABLED=true`; without it
+every image row is `HTTP 422 (invalid_request)`.
 
 ```bash
 for arm in text image image+ask; do
@@ -851,15 +577,14 @@ for arm in text image image+ask; do
 done
 ```
 
-**Rollout gate (decision 15, recommended).** A site may turn images on only
-when all of the following hold:
+Rows gain the image size, the number of image reads, `image_read_failed` and the share of wrongly read
+characters. The export carries that share only as a range (`0`, `<0.05`, `<0.2`, `<0.5`, `>=0.5`, `none`), and no image
+or transcript. `gold_retrieved` and the citation rates use a search for the typed question in every arm. Diagrams
+and photos are not measured.
 
-- `probe_gateway.py --probe-image` passes at that site;
-- on `message_id` rows (`metrics.by_class.message_id`, `n` and `pass`), the
-  `image+ask` pass rate is within a margin the maintainer sets of the `text`
-  arm's;
-- the error-rate buckets for both image arms are reported beside that
-  comparison.
+Turn images on at a site only when `probe_gateway.py --probe-image` passes there, the `image+ask` pass rate on
+`message_id` rows is within a margin of the `text` arm that the maintainer sets, and both arms' reading errors are
+reported beside it.
 
 <a id="at-a-site"></a>
 ### At a site (before/after an upgrade)
