@@ -40,7 +40,6 @@ from rosetta.agent.investigation import (
     Unread,
     carried,
     name_after,
-    name_before,
     one_line,
 )
 from rosetta.agent.live_state import exact_dataset_name
@@ -117,10 +116,10 @@ def cause_lines(state: Investigation, letters: Iterable[str]) -> str:
 def read_start(number: int, planned: Planned, named_in: tuple[int, Place] | None = None) -> str:
     """A read's line up to its outcome, to be sent before the read is made; without a name when the
     ledger would not show one yet."""
-    name = name_before(planned.tool, planned.target)
+    name = planned.asked.shown
     where = "" if named_in is None else texts.LOG_READ_WHERE.format(read=named_in[0], at=named_in[1].words)
     template = texts.LOG_READ if name else texts.LOG_READ_UNNAMED
-    return template.format(number=number, tool=planned.tool, name=shown_name(name), where=where) + " "
+    return template.format(number=number, tool=planned.asked.tool, name=shown_name(name), where=where) + " "
 
 
 def read_end(observation: SourceResult) -> str:
@@ -187,9 +186,9 @@ def _ending_in_text(template: str) -> re.Pattern[str]:
     return re.compile(rf"{_form(head)}(?: (?P<text>.*))?")
 
 
-# The tools whose reads are named before their result, and those named after it.
-_BEFORE: Final = "(?P<tool>" + "|".join(t for t, source in SOURCE_TOOLS.items() if source in _MARKERS and name_before(t, "x")) + ")"
-_AFTER: Final = "(?P<tool>" + "|".join(t for t, source in SOURCE_TOOLS.items() if source in _MARKERS and not name_before(t, "x")) + ")"
+# The tools whose reads are named before their result, and those named after it: GitLab's.
+_BEFORE: Final = "(?P<tool>" + "|".join(t for t, source in SOURCE_TOOLS.items() if source in _MARKERS and source != "gitlab") + ")"
+_AFTER: Final = "(?P<tool>" + "|".join(t for t, source in SOURCE_TOOLS.items() if source == "gitlab") + ")"
 _WHERE: Final = "(?:" + _form(texts.LOG_READ_WHERE, read="[0-9]+", at=f"(?:{_AT_WORDS})") + ")?"
 _WHEN: Final = "(?:" + _form(texts.LOG_READ_WHEN) + ")?"
 _TITLE: Final = re.compile("<summary>" + _form(texts.LOG_TITLE) + "</summary>")

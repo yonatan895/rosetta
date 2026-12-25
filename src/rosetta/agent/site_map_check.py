@@ -109,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if not args.read:
         return check(site, None, only=args.system, systems=settings.several_systems())
-    from rosetta.agent.live_state import list_named, listing_target
+    from rosetta.agent.live_state import library_request, list_named
     from rosetta.agent.zowe_mcp import ZoweMCPError, build_zowe_mcp
 
     bridge = build_zowe_mcp(settings)
@@ -124,10 +124,9 @@ def main(argv: list[str] | None = None) -> int:
 
     def listed(name: str) -> str | None:
         system, library = split_system(name)
-        target = listing_target(library)
-        assert target is not None  # the map holds only names of this grammar
-        target = on_system(system, target)
-        return list_named(settings, bridge, "site-map-check", "member_list", target, CALLER, step=0, max_rows=1,
+        asked = library_request({"library": library})
+        assert asked is not None  # the map holds only names of this grammar
+        return list_named(settings, bridge, "site-map-check", asked.on(system), CALLER, step=0, max_rows=1,
                           max_chars=200).code
 
     try:

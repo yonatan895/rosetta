@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple, Protocol
 
-from rosetta.agent.answer_tools import SOURCE_TOOLS, Action, _reject_duplicate_keys
+from rosetta.agent.answer_tools import Action, _reject_duplicate_keys
 from rosetta.agent.gitlab_tool import GitLabObservation
 from rosetta.agent.investigation_texts import (
     FAULT_CAUSE,
@@ -51,9 +51,8 @@ from rosetta.agent.investigation_texts import (
 from rosetta.agent.live_state import exact_dataset_name
 from rosetta.agent.prompt_frames import neutralize_frames
 from rosetta.agent.read_parts import source_place
+from rosetta.agent.source_result import Read as Asked
 from rosetta.agent.source_result import SourceResult
-from rosetta.agent.splunk_tool import shown_target
-from rosetta.zos_lines import data_set_of
 from rosetta.zos_names import split_system
 
 OTHER: Final = "Z"
@@ -70,9 +69,9 @@ CLOCKS_APART: Final = timedelta(hours=14)
 
 type Side = Literal["for", "against"]
 SIDES: Final[tuple[Side, ...]] = ("for", "against")
-# (tool, canonical target) of a read that may be made, else the refusal's fixed word
-# (`answer_tools.validated_target` with the request's catalogue).
-type Validate = Callable[[Action], tuple[str, str] | str]
+# A read that may be made, else the refusal's fixed word (`answer_tools.validated_read` with the
+# request's catalogue).
+type Validate = Callable[[Action], Asked | str]
 
 
 class LineOf(Protocol):
@@ -103,14 +102,6 @@ def one_line(text: str, limit: int = SHORT_CHARS) -> str:
     kept = "".join(ch for ch in spaced if not unicodedata.category(ch).startswith("C"))
     flat = neutralize_frames(" ".join(kept.split()))
     return flat if len(flat) <= limit else flat[: limit - 1].rstrip() + "…"
-
-
-def name_before(tool: str, target: str) -> str:
-    """A read's name as it may be shown before its result, by the rule of the answer's ledger: a z/OS
-    target without the texts looked for in it, a search without its parameter values, and "" for every other source, whose target is the
-    model's own text until the source has answered."""
-    source = SOURCE_TOOLS.get(tool)
-    return data_set_of(target) if source == "zos" else shown_target(target) if source == "splunk" else ""
 
 
 def name_after(observation: SourceResult) -> str:
@@ -148,8 +139,7 @@ class Test(NamedTuple):
 
 @dataclass(frozen=True, slots=True)
 class Planned:
-    tool: str
-    target: str
+    asked: Asked
     tests: Mapping[str, Test] = field(default_factory=dict)
 
 
@@ -157,7 +147,7 @@ class Planned:
 class Read:
     planned: Planned
     observation: SourceResult
-    name: str  # as the log and the report show it (`name_before`, `name_after`); "" for none
+    name: str  # as the log and the report show it (`Asked.shown`, `name_after`); "" for none
     step: int
     number: int  # among the reads and the searches of this round
     named_in: tuple[int, Place] | None = None  # (read, where) of this round
@@ -293,9 +283,9 @@ class Investigation:
         self, planned: Planned, observation: SourceResult, *, named_in: tuple[int, Place] | None = None,
     ) -> int:
         """Take a made read in; its number in this round. Its name is no longer one not read."""
-        name, number = name_before(planned.tool, planned.target) or name_after(observation), self.next_number
+        name, number = planned.asked.shown or name_after(observation), self.next_number
         self.reads.append(Read(planned, observation, name, self.step, number, named_in))
-        self.unread.pop(planned.target, None)
+        self.unread.pop(planned.asked.key, None)
         return number
 
     def add_search(self, passages: int | None) -> int:
@@ -318,13 +308,13 @@ class Investigation:
 
     def place(self, found_in: str, line: int) -> tuple[int, Place] | None:
         """A line of a target as (read, where it stands) of this round, None when it was not read in it."""
-        return next(((read.number, self.at(read.number, line)) for read in self.reads if read.planned.target == found_in), None)
+        return next(((read.number, self.at(read.number, line)) for read in self.reads if read.planned.asked.key == found_in), None)
 
     def not_reached(self, entries: Iterable[MapEntry]) -> tuple[Unread, ...]:
         """Remember the names of a map that stand in a text of this round and were not read, not even
         without success; the new ones. Of a full list the count in the log is a lower bound."""
         new: list[Unread] = []
-        made = {read.planned.target for read in self.reads}
+        made = {read.planned.asked.key for read in self.reads}
         for entry in entries:
             place = self.place(entry.found_in, entry.line)
             read = None if place is None else self.read_of(place[0])
@@ -337,7 +327,7 @@ class Investigation:
     # --- one reply of a step ---
 
     def take(self, content: str, line_of: LineOf, validate: Validate, *,
-             again: Callable[[tuple[str, str]], bool] = lambda read: False) -> Taken:
+             again: Callable[[Asked], bool] = lambda read: False) -> Taken:
         """Take one reply in. A bad cause, note or read costs itself alone. `again` says which read
         may be asked for although it was made (one with the members it uses)."""
         self.step += 1
@@ -391,11 +381,11 @@ class Investigation:
         self.notes.append(note)
         return note
 
-    def _reads(self, given: list[Any], validate: Validate, again: Callable[[tuple[str, str]], bool],
+    def _reads(self, given: list[Any], validate: Validate, again: Callable[[Asked], bool],
                faults: list[str]) -> tuple[Planned, ...]:
         if len(given) > MAX_READS_PER_STEP:
             faults.append(FAULT_READS_MANY.format(most=MAX_READS_PER_STEP))
-        made = {(read.planned.tool, read.planned.target) for read in self.reads}
+        made = {read.planned.asked for read in self.reads}
         planned: list[Planned] = []
         for raw in given[:MAX_READS_PER_STEP]:
             if (not isinstance(raw, dict) or not {"tool", "args"} <= set(raw) <= {"tool", "args", "rules_out"}
@@ -405,12 +395,12 @@ class Investigation:
             checked = validate(Action("tool", tool=raw["tool"], args=raw["args"]))
             if isinstance(checked, str):
                 faults.append(FAULT_READ_REFUSED.format(why=checked.replace("_", " ")))
-            elif checked in made and not (again(checked) and checked not in [(p.tool, p.target) for p in planned]):
+            elif checked in made and not (again(checked) and checked not in [p.asked for p in planned]):
                 faults.append(FAULT_READ_AGAIN)
             else:
                 made.add(checked)
                 said = raw.get("rules_out")
-                planned.append(Planned(*checked, {
+                planned.append(Planned(checked, {
                     letter: Test(self.causes[letter].text, what)
                     for letter, value in (said.items() if isinstance(said, dict) else ())
                     if letter in self.causes and letter != OTHER and (what := _text(value))}))

@@ -75,7 +75,7 @@ def _why(state: Investigation, read: Read) -> str:
 
 def _not_checked(state: Investigation, end: texts.End | None) -> list[str]:
     left: texts.NotChecked = "no_reads" if end == "reads_used" else "no_time" if end == "time" else "not_asked"
-    named = [(read.name or read.planned.tool, why) for read in state.reads if (why := _why(state, read))]
+    named = [(read.name or read.planned.asked.tool, why) for read in state.reads if (why := _why(state, read))]
     named += [(name, texts.NOT_CHECKED_BECAUSE[left]) for name in state.unread]
     lines = [texts.NOT_CHECKED_NAME.format(name=shown_name(name), reason=why)
              for name, why in named[:NOT_CHECKED_MAX]]

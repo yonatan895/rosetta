@@ -24,7 +24,7 @@ from rosetta.agent.answer_core import (
     client_history,
     execute_answer_core_stream,
 )
-from rosetta.agent.answer_tools import SOURCE_TOOLS, ToolLedger, validated_target
+from rosetta.agent.answer_tools import SOURCE_TOOLS, ToolLedger, validated_read
 from rosetta.agent.answer_whole import WholeOutcome
 from rosetta.agent.core_ports import RetrievalResult
 from rosetta.agent.earlier_reads import earlier_reads
@@ -58,8 +58,8 @@ from rosetta.agent.prompt_frames import EXCERPTS_DATA, NOTES_CLOSE, data_close
 from rosetta.agent.read_findings import UNKNOWN
 from rosetta.agent.read_parts import REDACTED, source_line
 from rosetta.agent.reading_age import chat_readings
-from rosetta.agent.source_result import SourceResult
-from rosetta.agent.splunk_tool import SplunkObservation, shown_target
+from rosetta.agent.source_result import Read, SourceResult
+from rosetta.agent.splunk_tool import SiteOffer, SiteParam, SplunkObservation
 from rosetta.agent.tool_groups import NOT_PERMITTED_NOTICE
 from rosetta.agent.user_message import PastedIdentifier
 from rosetta.config import Settings
@@ -72,7 +72,7 @@ from rosetta.retrieve.query import SearchHit
 from tests.test_answer_tools import _many_sites
 
 _AT = "2026-12-23T19:40:02Z"
-_validate = partial(lambda catalogue, action: validated_target(action, catalogue), ("dataset_read", "member_list"))
+_validate = partial(lambda catalogue, action: validated_read(action, catalogue), ("dataset_read", "member_list"))
 
 HISTORY = "2026-12-23 02:11 NIGHT01 STEP020 ABEND S878\n2026-12-22 02:10 NIGHT01 STEP020 ENDED RC=0000"
 JOB = "//NIGHT01 JOB (ACCT),'NIGHT'\n// INCLUDE MEMBER=STDREG"
@@ -87,6 +87,11 @@ def _line(read, number):
 
 def _zos(target, body, outcome="complete", code=None):
     return ZosObservation(target=target, outcome=outcome, code=code, acquired_at=_AT, body=body, byte_count=len(body))
+
+
+def _planned(seen):
+    """The plan of a read that brought this: named before its result, but for GitLab's."""
+    return Planned(Read(seen.tool, seen.target, shown="" if isinstance(seen, GitLabObservation) else seen.target))
 
 
 def _read(name, **rules_out):
@@ -161,7 +166,7 @@ def _set_test(**changes):
     (lambda s, v: v["claims"][0].update(notes=[2, 99]), ("likely", ("statement_without_line",))),
     (lambda s, v: v.update(claims="none"), ("likely", ("statement_without_line",))),
     (_set_test(observation=_zos("LAB1.INCLUDE(*)", LISTING, "truncated", "cut")), ("likely", ("no_test",))),
-    (_set_test(planned=Planned("member_list", "LAB1.INCLUDE(*)")), ("likely", ("no_test",))),
+    (_set_test(planned=Planned(Read("member_list", "LAB1.INCLUDE(*)", shown="LAB1.INCLUDE(*)"))), ("likely", ("no_test",))),
     (lambda s, v: s.shown_in_part.add(4), ("likely", ("no_test",))),
     (lambda s, v: s.causes.update(A=Cause("a full spool volume")), ("likely", ("no_test",))),
     (lambda s, v: s.notes.__setitem__(2, replace(s.notes[2], letter="B", side="against")),
@@ -244,7 +249,7 @@ def test_a_bad_part_of_a_reply_costs_itself_alone():
         _line, _validate)
     assert taken.usable and taken.causes == ("C",) and state.causes["Z"].text == "something else"
     assert [(n.read, n.line, n.text, n.letter) for n in taken.notes] == [(2, 2, "// INCLUDE MEMBER=STDREG", "C")]
-    assert [read.target for read in taken.reads] == ["LAB1.PROC(NIGHTP)"] and set(taken.reads[0].tests) == {"C"}
+    assert [read.asked.key for read in taken.reads] == ["LAB1.PROC(NIGHTP)"] and set(taken.reads[0].tests) == {"C"}
     assert len(taken.faults) == 4 and len(state.notes) == 5
 
 
@@ -274,7 +279,7 @@ def _left(state):
     return {
         "question": state.question, "round": state.round + 1,
         "causes": {letter: (cause.text, cause.dropped) for letter, cause in state.causes.items()},
-        "read": [*state.read_before, *(ReadBefore(r.planned.tool, r.name, r.observation.outcome) for r in state.reads)],
+        "read": [*state.read_before, *(ReadBefore(r.planned.asked.tool, r.name, r.observation.outcome) for r in state.reads)],
         "noted": [*state.noted_before,
                   *(Pointer(n.side, n.letter, state.reads[n.read - 1].name, Place(n.line), n.why)
                     for number in range(1, len(state.reads) + 1) for n in state.notes if n.read == number)],
@@ -386,7 +391,8 @@ def test_an_edited_log_never_changes_the_verdict():
 def test_a_note_of_an_earlier_round_counts_only_when_its_line_is_noted_again():
     state = log.read_log(_log(_round()))
     assert Pointer("for", "A", "LAB1.INCLUDE(STDREG)", Place(2), "a small region") in state.noted_before
-    number = state.add_read(Planned("dataset_read", "LAB1.INCLUDE(STDREG)"), _zos("LAB1.INCLUDE(STDREG)", "// SET X=1\n// SET RGN=0M"))
+    seen = _zos("LAB1.INCLUDE(STDREG)", "// SET X=1\n// SET RGN=0M")
+    number = state.add_read(_planned(seen), seen)
     assert state.tally("A") == (0, 0)
     _step(state, {"notes": [_note(number, 2, "A", "against", "no limit now")], "next": "report"})
     assert state.notes[0].text == "// SET RGN=0M" and state.tally("A") == (0, 1)
@@ -412,15 +418,17 @@ def test_a_read_is_named_as_the_ledger_names_it_and_a_gitlab_read_only_once_text
     """A project, a path and a search's values are the model's own text: a GitLab read shows its name
     beside its outcome when GitLab returned the text, never its ref, and a search shows no value."""
     state = Investigation("q")
-    target = "project=lab/batch file=jcl/a:complete,b.jcl ref=secretref"
-    search = "failed-logons earliest=-24h latest=now user=SECRET1"
-    for planned, observation in (
-        (Planned("read_file", target), GitLabObservation("read_file", target, "complete", None, _AT, "x\ny")),
-        (Planned("read_file", "project=secret/one file=secret.jcl"), failed("read_file", "project=secret/one file=secret.jcl", "not_found", _AT)),
-        (Planned("splunk_search", search), SplunkObservation(
-            target="failed-logons earliest=-24h latest=now", outcome="complete", acquired_at=_AT, body="x", byte_count=1, days=0)),
+    named = Read("read_file", "project=lab/batch file=jcl/a:complete,b.jcl ref=secretref")
+    other = Read("read_file", "project=secret/one file=secret.jcl")
+    logons = SiteOffer("failed-logons", "", (SiteParam("user", "identifier", False),), 86400, 9)
+    search = splunk_tool.template_request({"template": logons.name, "parameters": {
+        "earliest": "-24h", "latest": "now", "user": "SECRET1"}}, (logons,))
+    for asked, observation in (
+        (named, GitLabObservation("read_file", named.key, "complete", None, _AT, "x\ny")),
+        (other, failed(other, "not_found", _AT)),
+        (search, SplunkObservation(target=search.shown, outcome="complete", acquired_at=_AT, body="x", byte_count=1, days=0)),
     ):
-        state.add_read(planned, observation, named_in=(1, Place(2)))
+        state.add_read(Planned(asked), observation, named_in=(1, Place(2)))
     state.notes.append(Note(1, 2, "y", "Z", "for", "here", 1))
     assert log.read_start(1, state.reads[0].planned) == "1. read_file: "
     written = _log(state)
@@ -492,9 +500,10 @@ async def _investigate(*replies, texts=_TEXTS, message="investigate Why did NIGH
                 raise reply
             return ChatResult(content=reply if isinstance(reply, str) else json.dumps(reply), finish_reason="stop")
 
-    async def read(tool, target, step, timeout_s):
-        reads.append(target)
-        found = texts.get(shown_target(target), _zos(target, "", "not_found", "not_found"))
+    async def read(asked, step, timeout_s):
+        reads.append(asked.key)
+        name = asked.shown if SOURCE_TOOLS[asked.tool] == "splunk" else asked.key
+        found = texts.get(name, _zos(asked.key, "", "not_found", "not_found"))
         if isinstance(found, BaseException):
             raise found
         return found
@@ -754,7 +763,7 @@ def _spool(lines):
 
 def _job_log(text):
     framed = f"<tool-output tool=read_job_log>\n{json.dumps({'text': text, 'truncated': False})}\n</tool-output>"
-    return gitlab_tool.observation_from_result("read_job_log", "project=t/a job=5", {"content": [{"type": "text", "text": framed}]})
+    return gitlab_tool.observation_from_result(Read("read_job_log", "project=t/a job=5"), {"content": [{"type": "text", "text": framed}]})
 
 
 @pytest.mark.parametrize(("seen", "line", "holds", "where"), [
@@ -774,8 +783,7 @@ def _job_log(text):
 def test_a_line_has_its_number_at_the_source_or_words_that_say_what_is_counted(seen, line, holds, where):
     """In the log, in the report, for a cause ruled out, and in the log of the next round and the one after."""
     state = Investigation("q", causes={"Z": Cause("something else"), "A": Cause("a"), "B": Cause("b")})
-    planned = Planned(seen.tool, seen.target)
-    state.add_read(planned, seen)
+    state.add_read(_planned(seen), seen)
     taken = state.take(json.dumps({"notes": [_note(1, line, "A", "for"), _note(1, line, "B", "against")], "next": "report"}),
                        source_line, _validate)
     assert not taken.faults and holds in state.notes[0].text
@@ -797,7 +805,7 @@ def _not_checked(*observations):
     """The report's lines under "Not checked", for reads of a round that found no cause."""
     state = Investigation("q")
     for seen in observations:
-        state.add_read(Planned(seen.tool, seen.target), seen)
+        state.add_read(_planned(seen), seen)
     text = report_text(state, state.finding('{"cause": "Z"}'), None, "", {})
     return text.partition("Not checked:\n")[2].partition("\n\n")[0].splitlines()
 
@@ -814,7 +822,7 @@ def test_a_search_that_ran_whole_is_never_called_a_part():
     general = partial(splunk_explore.ExploreObservation, target="explore form=count source=batch", days=0, outcome="complete")
     fixed = partial(SplunkObservation, target="failed-steps days=1", days=1, outcome="complete")
     for seen in (general(note="No event matched."), fixed(), fixed(lag_s=60), fixed(counted=True)):
-        assert _not_checked(seen) == [f"- {shown_target(seen.target)}: nothing was found"]
+        assert _not_checked(seen) == [f"- {seen.target}: nothing was found"]
     for seen in (fixed(body="a", rows=1, received=1, lag_s=60), fixed(body="a", rows=1, received=1, counted=True)):
         assert seen.shortfall() is not None and _not_checked(seen) == []
     assert _not_checked(fixed(body="a", rows=1, received=9, outcome="truncated", code="row_cap")) == [
@@ -826,7 +834,7 @@ def test_a_list_with_names_left_out_is_a_part_and_its_pattern_shows_as_typed():
     for seen in (names(not_permitted=1), names(held_back=True)):
         assert _not_checked(seen) == ["- LAB1.&#42;.JC&#42;: only a part was read"]
         state = Investigation("q")
-        state.add_read(Planned(seen.tool, seen.target), seen)
+        state.add_read(_planned(seen), seen)
         assert "\n1. dataset_list LAB1.&#42;.JC&#42;: " in _log(state)
         assert log.read_log(_log(state)).read_before == (ReadBefore("dataset_list", "LAB1.*.JC*", "complete"),)
     assert _not_checked(names()) == []
@@ -848,10 +856,11 @@ async def test_a_general_search_shows_no_value_and_its_refusal_reaches_the_next_
     offers = (splunk_explore.ExploreOffer("jobs: job ends. Fields: job.", {"jobs": frozenset({"job"})}),)
     ask = {"form": "rows", "source": "jobs", "earliest": "-4h", "latest": "now", "rows": 5, "show": ["job"],
            "filters": [{"field": "job", "op": "is", "values": ["CANARY7"]}]}
-    name = splunk_explore.shown(splunk_explore.explore_target(ask, offers))
+    asked = splunk_explore.explore_request(ask, offers)
+    name = asked.shown
     ran = await _investigate(
         _reply(causes=_CAUSES, reads=[{"tool": "splunk_explore", "args": ask}]), offers=offers,
-        texts={name: splunk_explore.failed(name, "request_refused", _AT, "A range up to 1 hour may pass.")},
+        texts={name: splunk_explore.failed(asked, "request_refused", _AT, "A range up to 1 hour may pass.")},
         catalogue=("splunk_explore",), tool_research_splunk_url="http://gw", tool_research_splunk_secret="s" * 32,
         tool_research_splunk_paced_check=True, tool_research_deadline_s=600)
     assert "jobs: job ends." in ran.prompts[0] and "A range up to 1 hour may pass." in ran.prompts[1]
@@ -926,7 +935,7 @@ _SMF = splunk_tool.offers_from_registered(
     {template["tool"]: {"properties": {"days": {"maximum": 30}}} for template in splunk_tool._data_file()["templates"]})
 _EXPLORE = splunk_explore.ExploreOffer("jobs: job ends. Fields: job.", {"jobs": frozenset({"job"})})
 _GENERAL = {"form": "rows", "source": "jobs", "earliest": "-4h", "latest": "now", "rows": 5, "show": ["job"]}
-_GENERAL_NAME = splunk_explore.shown(splunk_explore.explore_target(_GENERAL, (_EXPLORE,)))
+_GENERAL_NAME = splunk_explore.explore_request(_GENERAL, (_EXPLORE,)).shown
 _SCHEMAS = {name: {"type": "object", "additionalProperties": False, "required": ["project"], "properties": {
     "project": {"type": "string"}, "file_path": {"type": "string"}, "ref": {"type": "string"},
     "job_id": {"type": "integer", "minimum": 1}}} for name in gitlab_tool.TOOLS}

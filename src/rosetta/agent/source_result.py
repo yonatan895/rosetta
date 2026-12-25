@@ -1,13 +1,15 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""What one call to a source gave (ADR-0003 decision 6; ADR-0017 D4, D7): the closed outcome
-words, whether the result is the whole of what was asked, and what the z/OS, Splunk and GitLab
-observations have in common. Each source module keeps its own targets, texts and ledger line."""
+"""One call to a source (ADR-0003 decision 6; ADR-0017 D4, D7): what is asked (`Read`), and what came
+of it: the closed outcome words, whether the result is the whole of what was asked, and what the z/OS,
+Splunk and GitLab observations have in common. Each source module keeps its own checks, texts and
+ledger line."""
 
 from __future__ import annotations
 
 import json
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal
 
@@ -18,6 +20,26 @@ from rosetta.agent.prompt_frames import (
     observation_end,
 )
 from rosetta.agent.user_message import conservative_tokens
+from rosetta.zos_names import on_system
+
+
+@dataclass(frozen=True, slots=True)
+class Read:
+    """What a tool is asked for once its check let the arguments pass; only a check makes one, and nothing
+    takes it apart again. `key` is the request as one text, by which a repeated one is known, `sent` the
+    arguments its source gets, in this order, and `shown` what a log, a ledger or a prompt may call it, ""
+    where that is nothing. `system` is the z/OS system it goes to, at a site with several."""
+
+    tool: str
+    key: str
+    sent: Mapping[str, Any] = field(default_factory=dict, compare=False)
+    shown: str = field(default="", compare=False)
+    system: str = field(default="", compare=False)
+
+    def on(self, system: str) -> Read:
+        """This request of a z/OS tool on a system, which its key and its name then carry."""
+        return replace(self, key=on_system(system, self.key), shown=on_system(system, self.shown), system=system)
+
 
 type Outcome = Literal[
     "complete", "truncated", "not_found", "denied", "unavailable", "dry_run", "no_target"

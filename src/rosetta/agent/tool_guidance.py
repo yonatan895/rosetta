@@ -20,10 +20,10 @@ from typing import TYPE_CHECKING, Any, Final
 
 from rosetta import limits
 from rosetta.agent.live_state import exact_dataset_name, member_prefix
-from rosetta.agent.source_result import age_text
+from rosetta.agent.source_result import Read, age_text
 from rosetta.config import Settings
 from rosetta.site_map import Role, SiteMap, System, UnknownSymbol, resolve
-from rosetta.zos_lines import NOT_IN_CODE_PAGE, data_set_of
+from rosetta.zos_lines import NOT_IN_CODE_PAGE
 from rosetta.zos_lines import TOOL as LINES_TOOL
 from rosetta.zos_names import MVS_MEMBER, MVS_QUALIFIER, on_system, split_system
 from rosetta.zos_systems import TurnSystems
@@ -739,7 +739,7 @@ class Guidance:
         return {obs.target for obs in made if obs.tool in DATASET_TOOLS and (
             obs.code in _MISSES or (obs.tool == "member_list" and obs.has_content and not obs.brought_text()))}
 
-    def placed(self, action: Action, asked: Collection[tuple[str, str]], made: Sequence[Observation], written: Sequence[str],
+    def placed(self, action: Action, asked: Collection[Read], made: Sequence[Observation], written: Sequence[str],
                excerpts: Sequence[str], named: Callable[[str, Sequence[str]], bool], system: str = "") -> tuple[Action, str]:
         """The action with the library the site map means, and the refusal text's key when it means
         none (empty otherwise). A full name the question gives is what is read for its member, also
@@ -786,8 +786,8 @@ class Guidance:
         meant = here if system else self.systems()
         asked_as = on_system(system, name)
 
-        tried = ({data_set_of(one) for tool, one in asked if tool in DATASET_TOOLS} if self._one_place
-                 else {one for _, one in asked})
+        tried = ({one.shown for one in asked if one.tool in DATASET_TOOLS} if self._one_place
+                 else {one.key for one in asked})
         gone = self._missed(made) if self._one_place else tried
         kept = asked_as in self._given
         own = self._own(role, member)
