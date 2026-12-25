@@ -572,32 +572,6 @@ def gen_other_pub(tmp_path: Path, name: str = "other") -> Path:
     return pub
 
 
-def skopeo_stub(digest_char: str, materialize: bool = False) -> str:
-    """Canned `inspect` digest + optional oci-archive materialization (pack.sh "pulls" into tars)."""
-    digest = "sha256:" + digest_char * 64
-    materialize_arm = ""
-    if materialize:
-        materialize_arm = """for arg in "$@"; do
-  case "$arg" in
-    oci-archive:*)
-      dest="${arg#oci-archive:}"
-      mkdir -p "$(dirname "$dest")"
-      printf 'stub-image-tar\\n' > "$dest"
-      ;;
-  esac
-done
-"""
-    return f"""#!/bin/sh
-if [ "$1" = "inspect" ]; then
-  printf '{digest}\\n'
-  printf '%s\\n' "$@" >> "$SKOPEO_LOG"
-  exit 0
-fi
-{materialize_arm}printf '%s\\n' "$@" >> "$SKOPEO_LOG"
-exit 0
-"""
-
-
 def assert_no_placeholders(text: str) -> None:
     assert "__" not in text
 
