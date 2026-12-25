@@ -6,13 +6,19 @@ not seen is never told as one that did not take place. What a program or the sys
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
+from rosetta.coding_loop.agreement import Agreement
 from rosetta.coding_loop.evidence import ANOTHER_CODE, Ran, Unknown, compare
+from rosetta.coding_loop.limits import Limits
 from rosetta.coding_loop.standing import furthest
-from rosetta.coding_loop.store import LOST_S, End, Leftover, Run, Task, Version, Why
+from rosetta.coding_loop.store import LOST_S, End, Leftover, Listed, Run, Task, Version, Why, Yes
 
 NAMES_TOLD = 10
+LISTED = 10  # of a user's programs
+_REQUEST_CHARS = 60  # of a request, in the list
 _LOST_H = f"{LOST_S / 3600:.0f}"
 
 _WHY: dict[Why, str] = {
@@ -76,6 +82,79 @@ def told_end(task: Task) -> str:
             system=system, jobs=task.jobs, calls=task.calls, minutes=agreement.minutes, run=_named(last) if last else "",
             versions=f"{count} version{'' if count == 1 else 's'}")
     return text + _furthest(task) + _left(task)
+
+
+def told_proposal(agreement: Agreement) -> list[str]:
+    """What stands under a proposal that is shown."""
+    system = agreement.system
+    return [
+        (f"If you agree, a model writes the program and corrects it from what is found: at most {agreement.rounds} versions, {agreement.jobs} "
+         f"jobs and {agreement.model_calls} answers of the model, within {agreement.minutes} minutes. The model does not see a test that is "
+         "held back. It learns only that the program failed there, and whether it ended abnormally."),
+        f"Each run is a job on {system}. The program can do there whatever the user of these jobs may do, by mistake too.",
+        f"To agree, write: `agree {agreement.code} on {system}`",
+        "To change something, send the text above again with your changes. It gets another code.",
+    ]
+
+
+NOT_PROPOSED = "Not proposed: {fault}."
+PROPOSED = "Proposed, and nothing runs yet. This is what you would agree to:"
+LIST = "Your programs on {system}, the newest first, with the time of the proposal in UTC:"
+FOUND = "What was found of version {n}:"
+PROGRAM = "Version {n} of the program:"
+RUNS = "What was read of its runs:"
+NONE = "You have no program on {system}. To propose one, write `new program on {system}` and under it what the program is to do."
+NOT_FOUND = "You have no program with the code {code} on {system}. A program is kept for {days} days."
+DAMAGED = "What is stored of this program is not what was proposed, so it is not shown. Propose it again."
+NOT_STOPPED = "None of your programs is at work on {system}, so there was nothing to stop."
+STOPPED = ("The work on program {code} stops. No further job is sent for it. One that is on {system} already goes on until its own end, and "
+           "its data sets are deleted then.")
+NO_STORE = ("The service on {system} cannot read or write what it keeps of programs, so nothing was started or changed. Its log has the "
+            "reason for an operator.")
+_ASK = "Nothing comes by itself. Ask with `status of my programs on {system}` or `result of program {code} on {system}`."
+_YES: dict[Yes, str] = {
+    Yes.STARTED: "You agreed to program {code}, and its work begins{after}. It takes up to {minutes} minutes. " + _ASK
+                 + " To stop it, write `stop program on {system}`.",
+    Yes.ALREADY: "You agreed to program {code} before, so nothing was started again.",
+    Yes.TOO_MANY_NOW: "Not started: another one of your programs is at work on {system}, and {at_a_time} at a time is allowed. Wait for its "
+                      "end, or write `stop program on {system}`.",
+    Yes.TOO_MANY_TODAY: "Not started: you had {a_day} programs written on {system} in the last 24 hours, and no more are allowed.",
+    Yes.UNKNOWN: "Not started: no proposal with the code {code} waits for your yes on {system}. Your {proposals} newest ones wait, for {days} "
+                 "days. Propose it again, and agree to the code that you see then.",
+}
+
+
+def told_yes(yes: Yes, system: str, code: str, limits: Limits, *, before: int = 0, minutes: int = 0) -> str:
+    """The answer to a yes, but for `RUN_GOES_ON` and `TOO_MANY_LEFT`, which name what is in the way."""
+    after = f" after {before} other{'' if before == 1 else 's'} that came first" if before else ""
+    return _YES[yes].format(system=system, code=code, after=after, minutes=minutes, at_a_time=limits.tasks_at_a_time,
+                            a_day=limits.tasks_a_day, proposals=limits.proposals, days=limits.keep_days)
+
+
+def told_list(listed: Sequence[Listed]) -> list[str]:
+    """One line for each of a user's programs: its code, when it was proposed (UTC), how far it is, and how its request begins."""
+    lines = []
+    for one in listed:
+        state = {"proposed": "waits for your yes", "working": "at work"}.get(one.state) or _ENDS[one.end]
+        said = " ".join(one.request.split())
+        lines.append(f"{one.code}  {datetime.fromtimestamp(one.created, UTC):%Y-%m-%d %H:%M}  {state:<18}  "
+                     + (said if len(said) <= _REQUEST_CHARS else f"{said[:_REQUEST_CHARS - 3]}..."))
+    return lines
+
+
+_ENDS: dict[End | None, str] = {End.PASSES: "passes its tests", End.STOPPED: "stopped", End.NOT_KNOWN: "end not known", End.BY_USER: "stopped by you"}
+
+
+def told_progress(task: Task, before: int, now: float) -> str:
+    """How far a task at work is."""
+    agreement, code = task.agreement, task.agreement.code
+    if task.stop:
+        return f"The work on program {code} stops, as you asked. It ends with its present step."
+    if task.started is None:
+        return f"Program {code} waits for its turn" + (f", after {before} other{'' if before == 1 else 's'}." if before else ".")
+    left = max(0, math.ceil(agreement.minutes - (now - task.started) / 60))
+    return (f"Program {code} is at work. So far: {len(task.versions)} of {agreement.rounds} versions, {task.jobs} of {agreement.jobs} jobs, "
+            f"{task.calls} of {agreement.model_calls} answers of the model. Minutes left: {left} of {agreement.minutes}.")
 
 
 def told_left_over(leftovers: Sequence[Leftover], system: str) -> str:

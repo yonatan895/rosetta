@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from rosetta.coding_loop.agreement import ARGUMENT_CHARS_MAX, OUTPUT_CHARS, RETURN_CODES, AgreedTest
+from rosetta.coding_loop.proposal import EXAMPLE
 from rosetta.coding_loop.store import Task
 from rosetta.zos_jobs.connection import RECORD_CHARS
 
@@ -25,21 +26,7 @@ What is known of the program:
 
 Answer with all tests in one fenced code block, in this form:
 ```
-test three numbers
-input:
-|1
-|2
-|3
-output:
-|6
-test a word that is no number, held back
-argument: SUM
-input:
-|4
-|x
-output:
-|line 2 is no number
-return code: 8
+{chr(10).join(EXAMPLE)}
 ```
 
 Rules:

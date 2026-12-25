@@ -37,6 +37,8 @@ from rosetta.zos_jobs.templates import Template
 from tests.test_zos_jobs import Zos
 
 PREFIX = "DEMO.WORK"
+JOBS_PREFIX = "DEMO.JOBS"  # of the other jobs on this system: nothing of a run stands there
+STOR_JOB = f"STOR '{JOBS_PREFIX}.JOB'"
 STATEMENT = "//@JOB@ JOB (1),'@ID@',CLASS=A,MSGCLASS=X\n//*MAIN SYSTEM=SYSA,\n//*FAILURE=CANCEL\n"
 SHOWN = AgreedTest("A", ("1", "2", "3"), ("6",))
 HELD = AgreedTest("B", ("40", "", "2"), ("42",), shown=False)
@@ -303,9 +305,9 @@ class World:
     def runs(self, statement=STATEMENT):
         user = ServiceUser("DEMOJOB", "s3cret", LogonBreaker(state_file=self.tmp_path / "logons"))
         return RunJobs(JobSystem(
-            name="SYSA", host="127.0.0.1", port=self.zos.port, user=user, prefix=PREFIX, volume="WORK01", job_prefix="DEMO",
+            name="SYSA", host="127.0.0.1", port=self.zos.port, user=user, prefix=JOBS_PREFIX, volume="WORK01", job_prefix="DEMO",
             job_statement=JobStatement.parse(statement), transport="plain", plain_ftp_accepted=True, timeout_s=5.0,
-            results=self.route), JobSession.open)
+            results=self.route), JobSession.open, PREFIX)
 
     def play(self, *answers, owner="ana", **task):
         task_id = self.task(owner, **task)
@@ -516,7 +518,7 @@ def test_an_empty_agreed_output_is_not_met_by_an_output_that_was_deleted(world):
 @pytest.mark.parametrize("how, ran", [("no reply", True), ("no reply", False), ("no confirmation", True), ("not taken", False)])
 def test_a_run_that_was_perhaps_sent_is_never_sent_again(world, zos, how, ran):
     zos.lost = not ran
-    submit = f"STOR '{PREFIX}.JOB'"
+    submit = STOR_JOB
     if how == "no reply":
         def broken():
             raise OSError
@@ -758,7 +760,7 @@ class Killed:
 
         def putcmd(ftp, line):
             put(ftp, line)
-            if line == f"STOR '{PREFIX}.JOB'":
+            if line == STOR_JOB:
                 self.event()
 
         @contextlib.contextmanager
@@ -1149,7 +1151,7 @@ class Stated:
 
 
 def stating(world, system, connect=None):
-    return RunJobs(world.runs().system, connect or (lambda _: system), Stated())
+    return RunJobs(world.runs().system, connect or (lambda _: system), PREFIX, Stated())
 
 
 def test_another_connection_with_its_own_proof_needs_nothing_else(tmp_path, zos):

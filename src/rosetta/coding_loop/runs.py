@@ -51,12 +51,13 @@ class NotReady(Exception):
 
 
 class RunJobs:
-    """The run jobs of one test system, over connections that `connect` opens. `JobStatementError` for a JOB statement that could run a
-    program twice or lose its result."""
+    """The run jobs of one test system, over connections that `connect` opens. The runs have a `prefix` of their own. `JobStatementError`
+    for a JOB statement that could run a program twice or lose its result."""
 
-    def __init__(self, system: JobSystem, connect: Callable[[JobSystem], JobConnection], proof: Proof | None = None) -> None:
+    def __init__(self, system: JobSystem, connect: Callable[[JobSystem], JobConnection], prefix: str, proof: Proof | None = None) -> None:
         self.system = system
         self.connect = connect
+        self.prefix = prefix
         self.proof: Proof = proof or (SpoolMarks() if system.results == "spool" else DataSetMarks())
         system.job_statement.require_one_run()
         self.jcl("J00A0000", "0" * 16, WITH_TSO, "X" * 40)  # a configured value that does not fit is an error now
@@ -66,7 +67,7 @@ class RunJobs:
         system = self.system
         member = "%PROGRAM" if runner == WITH_TSO else "PROGRAM"
         return [*system.job_statement.render(system.job_name(run_id), run_id), *self.proof.template.render({
-            "ID": run_id, "NONCE": secret, "WORK": system.prefix, "VOL": system.volume, "RUNNER": runner,
+            "ID": run_id, "NONCE": secret, "WORK": self.prefix, "VOL": system.volume, "RUNNER": runner,
             "PARM": f"{member} {argument}".rstrip()})]
 
     @contextlib.contextmanager
@@ -105,7 +106,7 @@ class RunSession:
         return self._open
 
     def _path(self, run_id: str) -> str:
-        return f"{self._system.prefix}.{run_id}"
+        return f"{self._jobs.prefix}.{run_id}"
 
     # Before the job is sent
 

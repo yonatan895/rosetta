@@ -15,6 +15,10 @@ from rosetta.coding_loop.agreement import AgreedTest, Agreement, NotCompared, No
 
 ORDER = "new program on"
 _TESTS = "tests:"
+# Two usable tests, for a person and for a model that writes some.
+EXAMPLE = ("test three numbers", "input:", "|1", "|2", "|3", "output:", "|6",
+           "test a word that is no number, held back", "argument: SUM", "input:", "|4", "|x", "output:", "|line 2 is no number",
+           "return code: 8")
 _TEST_RE = re.compile(r"test +(?P<name>[^,:]+?)(?P<held> *, *held back)? *:?", re.IGNORECASE)
 _LINES_RE = re.compile(r"(?P<what>input|output) *:(?P<none> *none)?", re.IGNORECASE)
 _ARGUMENT_RE = re.compile(r"argument *: *(?P<argument>.*)", re.IGNORECASE)

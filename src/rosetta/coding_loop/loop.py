@@ -66,7 +66,7 @@ class Loop:
             log(f"coding task={task_id} its stored agreement is not the one that was agreed to")
         except Exception as exc:  # noqa: BLE001 - else it came again at each call, and no other task had its turn
             self._work.abandon(task_id, Why.FAULT)
-            log(f"coding task={task_id} ended by an unexpected error={type(exc).__name__} at {_place(exc)}")
+            log(f"coding task={task_id} ended by an unexpected error={type(exc).__name__} at {place(exc)}")
         return True
 
     def clean(self, *, within_s: float) -> bool:
@@ -160,7 +160,7 @@ class Loop:
         try:
             answer = self._model(for_round(task), self._left(task))
         except Exception as exc:  # noqa: BLE001 - whatever the function fails with, no answer came
-            log(f"coding task={task.id} call={call} error={type(exc).__name__}")
+            log(f"coding task={task.id} call={call} error={what_failed(exc)}")
             return self._work.call_failed(task.id, call, NO_ANSWER)
         try:
             program = records(block_of(answer))
@@ -265,7 +265,13 @@ class Loop:
             log(f"coding run={run.id} not cleaned: error={type(exc).__name__}")
 
 
-def _place(exc: BaseException) -> str:
+def what_failed(exc: BaseException) -> str:
+    """The error of a model call for the log: its type, and the status that a gateway answered with. Its message could quote the prompt."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return type(exc).__name__ + (f" status={status}" if isinstance(status, int) else "")
+
+
+def place(exc: BaseException) -> str:
     """Where an error was raised, for the log: a message could hold a text of the task."""
     at = traceback.extract_tb(exc.__traceback__)[-1]
     return f"{Path(at.filename).name}:{at.lineno}"

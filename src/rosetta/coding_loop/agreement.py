@@ -113,8 +113,7 @@ class Agreement:
 
     def check(self) -> None:
         """`NotUsable` for what cannot be run, or cannot tell a right program from one that does nothing or always the same."""
-        if not self.request.strip() or len(self.request) > REQUEST_CHARS_MAX:
-            raise NotUsable(f"the request must have 1 to {REQUEST_CHARS_MAX} characters")
+        check_request(self.request)
         if not 2 <= len(self.tests) <= TESTS_MAX:
             raise NotUsable(f"there must be 2 to {TESTS_MAX} tests")
         if len({test.shown for test in self.tests}) != 2:
@@ -154,6 +153,11 @@ class Agreement:
 
     def _passes(self, always: Evidence) -> bool:
         return all(compare(test, always) is None for test in self.tests)
+
+
+def check_request(request: str) -> None:
+    if not request.strip() or len(request) > REQUEST_CHARS_MAX:
+        raise NotUsable(f"the request must have 1 to {REQUEST_CHARS_MAX} characters")
 
 
 def _writes(test: AgreedTest) -> bool:

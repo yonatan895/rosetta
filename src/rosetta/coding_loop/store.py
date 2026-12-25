@@ -229,6 +229,7 @@ class Task:
     state: str
     created: float
     started: float | None
+    ended: float | None
     stop: bool
     end: End | None
     why: Why | None
@@ -433,8 +434,8 @@ class TaskStore:
         faults = [call["fault"] for call in calls if call["n"] > since and call["fault"]]
         return Task(
             id=row["id"], owner=row["owner"], agreement=Agreement.from_text(row["agreement"]),
-            checksum=row["checksum"], state=row["state"], created=row["created"], started=row["started"], stop=bool(row["stop"]),
-            end=End(row["result"]) if row["result"] else None, why=Why(row["why"]) if row["why"] else None,
+            checksum=row["checksum"], state=row["state"], created=row["created"], started=row["started"], ended=row["ended"],
+            stop=bool(row["stop"]), end=End(row["result"]) if row["result"] else None, why=Why(row["why"]) if row["why"] else None,
             calls=len(calls), fault=faults[-1] if faults else None, faults=len(faults),
             versions=tuple(Version(v["n"], v["program"], v["runner"], v["finding"], v["score"]) for v in versions),
             runs=tuple(map(_run, runs)), left=left)

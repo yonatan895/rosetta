@@ -24,7 +24,8 @@ one, or for none, is refused before a session. Unset: one unnamed system, and a 
 `MCP_FTP_LOGON_STATE_FILE` keeps the count of logons without a success over a container restart, also one
 during a logon; the chart sets it. While it cannot be written no logon is sent.
 `MCP_JOBS` (HTTP transport): the jobs block of one system as JSON, which adds `POST /jobs` (ADR-0027,
-`rosetta/zos_jobs/endpoint.py`). Unset: the job library is not loaded, and no request reaches one.
+`rosetta/zos_jobs/endpoint.py`). Unset: the job library is not loaded, and no request reaches one. With
+`programs` in it a model writes programs for that system (ADR-0028), and the agent's LLM_* settings name it.
 
 `MCP_ZOS_BACKEND=zosmf` reads over z/OSMF instead of FTP (`zosmf_backend.py`; unset: `ftp`), at
 `MCP_ZOSMF_HOST` and `MCP_ZOSMF_PORT` (443), with `MCP_ZOSMF_CA_FILE` for the server's certificate and

@@ -111,6 +111,8 @@ class Zos:
         threading.Thread(target=self._accept, daemon=True).start()
 
     def close(self):
+        with contextlib.suppress(OSError):
+            self._listener.shutdown(socket.SHUT_RDWR)  # else the connection that accept() waits for still gets through
         self._listener.close()
 
     def _accept(self):
@@ -820,6 +822,7 @@ def test_the_operator_prints_the_jcl_and_runs_the_self_test_through_the_running_
     assert operate.main(["jcl", "disassemble"]) == 0 and zos.logons == 0
     first, card, *_ = capsys.readouterr().out.splitlines()
     assert first == "The job as SYSA would get it now, with an example id. Nothing was sent." and card.startswith("//DEMO0000 JOB ")
+    assert operate.main(["jcl", "program"]) == 2 and "no programs are written for this connector" in capsys.readouterr().out
     assert operate.main(["self-test"]) == 0 and capsys.readouterr().out.splitlines()[-1] == "Output deleted: ok"
     zos.replies = {"PASS": "530 PASS command failed"}  # [UG 100]
     assert operate.main(["self-test"]) == 1 and "Logon: failed: the logon was refused" in capsys.readouterr().out
