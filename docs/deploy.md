@@ -1,153 +1,59 @@
 # Air-gap deployment internals reference
 
-Owner: this file. Operator runbook: `docs/install_and_ops.md` §4. CI job
-reference: this file §7. Design overview: `docs/architecture.md` §3.
-
-> One fact, one owner — this file owns deploy internals. Code is named by
-> module and script, never by line number.
+For the person who runs Rosetta at a site without internet: what each command does, which settings exist and what they
+cost. The steps of an installation or upgrade stand in [install and operations](install_and_ops.md), the design in
+[architecture](architecture.md).
 
 ## 1. Pipeline stages
 
-`pipeline.sh` orchestrates five stages in order — validate → load → deploy
-→ ingest → smoke — with `set -eu`, so a stage failure stops the run with
-no rollback. When the live generation was built under other extraction rules,
-deploy's `E_RULES_CHANGED` refusal is not a stop: with `INGEST_REINGEST=true`,
-`CORPUS_PVC` and `INGEST_TIMEOUT` unset or at least 86400 deploy says "Not deployed yet, as planned" and the order is validate → load →
-ingest → deploy → smoke ([upgrade across a rules change](install_and_ops.md#upgrade-across-a-rules-change)):
+This section describes the commands that change a namespace, prove a release and look for changes by hand. Run them
+from the unpacked, verified release; `airgap:deploy` and the like stand for
+`sh scripts/tools/run-task.sh airgap:deploy`.
 
-- `--skip-load` / `--skip-ingest` skip their stage; `--dry-run` exports
-  `AIRGAP_DRYRUN=1` (every script prints instead of executing).
-  `common.sh` normalizes the flag once: `1`/`true`/`yes` (any case) preview,
-  `0`/`false`/`no`/unset run live, and any other value (`on`, ` 1`, `1<newline>`)
-  is refused before any stage;
-  `--help` usage; unknown arguments fail before any pipeline stage runs.
-- Ingest runs only when `CORPUS_PVC` is non-empty and `--skip-ingest` is
-  absent; otherwise the stage reports skipped.
-- After deployment, the pipeline runs `scripts/probe_gateway.py` inside the
-  agent pod before ingestion. Embeddings are required; reasoning and rerank
-  are checked when configured. A failed leg stops the pipeline. This uses
-  the pod's actual endpoints and Secret-backed keys, not bastion connectivity.
-- `GATEWAY_PROBE_MAX_TOKENS` sets only the readiness completion budget:
-  decimal 1–4096, default 16. The pipeline
-  passes it as `--max-tokens` into the pod and rejects invalid values before
-  any stage. Task CLI values override ambient/file values as usual. A larger
-  budget still requires non-empty final content, `finish_reason=stop`, and
-  (with `--stream`) a successful terminal SSE event; reasoning-only and
-  length-finished output fail.
-- The final banner differs: `PIPELINE STAGES COMPLETE: deployment, ingest and smoke passed`
-  when ingestion ran, `PIPELINE STAGES COMPLETE: deployment passed; ingest NOT RUN; the smoke's report is above`
-  (proposed 2026-12-24) when it did not. Before the first publish `/v1/search` answers
-  `503 representation_unavailable`, so the smoke stage does not search: its report says
-  `SKIPPED` and names the ingest command, and nothing is accepted yet.
+### The pipeline
 
-Standalone `sh scripts/tools/run-task.sh airgap:deploy` only waits for workload readiness. The agent
-`/healthz` check covers Qdrant and embedding connectivity and the served
-generation's representation contract (HTTP 503 for any non-servable state). With `RERANK_ENABLED=true` it also shows the
-rerank leg: `rerank: false` keeps HTTP 200, and the smoke stage fails on it ([agent](agent.md#rerank-failed)). With `WORD_SEARCH_FALLBACK_ENABLED=true` an
-unavailable embedding endpoint is `embed: false` with HTTP 200 ([agent](agent.md#word-search-only)).
-`/livez` is the process-only liveness probe. Kubelet probes reach the pod port
-directly. No Route reaches the agent (ADR-0018), so no anonymous external caller
-can trigger the `/healthz` Qdrant, embedding or serving-gate evaluation.
-No agent, ingest, OpenObserve or otelcol pod automounts a
-ServiceAccount token (`automountServiceAccountToken: false`).
-It does not prove that reasoning
-works. Run the gateway probe before ingesting when using the
-modular commands. `sh scripts/tools/run-task.sh airgap:smoke` checks retrieval and tracing; use the
-answer checks in the operator runbook to verify the user experience.
+`airgap:pipeline` runs validate, load, deploy, ingest and smoke, and stops at the first failure. Nothing is rolled back.
+
+- `--skip-load` and `--skip-ingest` leave a stage out; `--dry-run` (or `AIRGAP_DRYRUN=1`) only prints and renders. The
+  ingest runs only with `CORPUS_PVC` set.
+- After the deploy it asks every configured model for a short answer, from inside an agent pod. A model that reasons
+  long may need `GATEWAY_PROBE_MAX_TOKENS` (16, 1 to 4096) higher.
+- When the release reads documents in another way than the serving index, the ingest comes before the deploy, and only
+  with `INGEST_REINGEST=true` ([steps](install_and_ops.md#upgrade-across-a-rules-change)).
+
+| Last line | Meaning |
+|---|---|
+| `PIPELINE STAGES COMPLETE: deployment, ingest and smoke passed` | done |
+| `PIPELINE STAGES COMPLETE: deployment passed; ingest NOT RUN; the smoke's report is above` | without an index nothing is accepted yet |
+| `PIPELINE DRY-RUN COMPLETE: rendering passed; live acceptance NOT RUN` | nothing was changed |
+
+`airgap:deploy` alone waits only until the pods are ready. That does not show that a model answers or that a search
+finds anything: run `prove.sh` next. Before a release may be carried to a site at all, it needs the [manual release
+gate](release-verification.md).
 
 <a id="prove"></a>
-**After a deploy: `sh scripts/airgap/prove.sh`.** One read-only command answers whether the
-release that was applied is the release that is serving. It runs from the verified checkout
-(the [executing-checkout guard](#4-signing-and-provenance) first) and takes its settings from
-`airgap.env`, where an explicit environment value wins as for every stage. It writes nothing to the cluster, the registry or the checkout: no
-bytecode beside the programs it runs, and nothing left in the temporary directory.
+### Prove a release: `sh scripts/airgap/prove.sh`
 
-Credential: the namespace login that ran the deploy. prove reads Deployments, StatefulSets,
-ReplicaSets and Pods; it starts processes in the agent pods (`pods/exec`, which a view-only
-role does not have); and it reads Secrets, for one reason: Helm keeps its record of the release
-in Secrets of the namespace. `helm get metadata` lists the release's Secrets (labels
-`owner=helm,name=mainframe-rag`) and `helm get manifest --revision` gets the deployed revision's
-by name, so the login needs `list` and `get` on Secrets. Kubernetes cannot limit a `list` grant
-to named Secrets, so this login can read every Secret of the namespace, as the login that
-deploys already can. prove takes the agent Deployment out of that record and prints none of it. With bundled tracing and no `TRACE_QUERY_*` set, the
-unchanged smoke also reads Secret `openobserve-credentials`, as `airgap:smoke` does. The
-registry is read with the credential in `SKOPEO_ARGS` (inspect only). `helm` and Python's
-`yaml` module are needed on the bastion, as for deploy.
+It answers whether the release that you applied is the one that serves. It changes nothing.
 
-Five checks run in this order and the first failure stops the run:
+| Check | What must hold |
+|---|---|
+| a. registry images | each image in the registry is the one that was signed |
+| b. running images | every pod runs those images, and no old agent pod is left |
+| c. served code | every agent pod holds exactly the files of the signed commit, and runs with the settings of the last deploy |
+| d. gateway probe | the models answer from an agent pod |
+| e. smoke | a real search finds something, and the same agent pods still serve |
 
-| Check | What must hold | Owner |
-|---|---|---|
-| a. registry images | every role the release renders, and the ingest image, has the signed config digest at its registry tag | `image_identity.sh`, as deploy |
-| b. running images | every current replica of every enabled workload reports those digests; the agent's rollout is complete, and its pods are named | `check_pod_images.py`, as deploy; `check_agent_rollout.py` |
-| c. served code | in each named agent pod, `/app` holds exactly the signed commit's code and a process starts in the image's working directory with its `PYTHONPATH`; the agent pod template is the one Helm recorded | `code_tree.py`; `check_agent_rollout.py` |
-| d. gateway probe | `probe_gateway.py` from the first named agent pod, with `GATEWAY_PROBE_MAX_TOKENS` | as the pipeline |
-| e. smoke | `smoke.sh` unchanged, and it must have searched; the agent pods are then still the pods named at b | `smoke.sh`; `check_agent_rollout.py` |
+The last line is `PROVED <commit> <release identity> code=<tree hash>` or `NOT PROVED: stopped at <check>`, after the
+reason. The lines above it are the receipt: copy them. A check that cannot run fails, for example before the first
+ingest.
 
-- **Which pods answer (b, e).** Deploy's check reads the pods of each current ReplicaSet that
-  are Running. prove asks more of the agent before it names a pod: the Deployment's generation
-  is observed, its desired, updated, ready and total replica counts are equal and not 0, and
-  every pod its selector matches belongs to the current ReplicaSet, is not being deleted and is
-  Ready. A rollout in progress, an agent scaled to 0 (deploy's check refuses it), a pod of an
-  earlier revision (terminating or not) and a current pod that is not Ready each stop the run
-  at check b. Checks c and d then run in those pods by name,
-  never in a pod the client picks. The smoke asks `deploy/rag-agent`, so after it the pods are
-  read again: they must be the same pods (name and uid), still the only agent pods and Ready,
-  or the run stops at check e. PROVED therefore speaks for the time between those two reads.
-  The other workloads are held to deploy's rule: image digest and Running.
-- **Served code (c).** `code_tree.py` is sent on stdin into the agent container of each named
-  pod. It reports the working directory and `PYTHONPATH` its process starts with, then lists
-  `/app` and every entry under it as path, kind (`dir`, `file`, `link`, `other`),
-  owner-execute bit and the sha256 of its bytes: no times, no owners, nothing followed. The
-  agent starts as `python3 -m` in `/app` with `PYTHONPATH=/app/src`, so those two directories
-  come first on its import path; the bastion requires them, and compares the listing with
-  `/app` holding exactly the commit's git objects after the code layers' own file selection
-  (`scripts/gap/image_layers.py`, by the commit's `.dockerignore`), read with replace refs
-  ignored. One changed byte, one extra entry anywhere under `/app` (a package beside `src`,
-  bytecode), one missing entry or a changed execute bit fails with the counts and the first
-  three paths of each kind, escaped and cut; no file content is printed. Every replica must
-  pass. The ingest role runs as a Job, so no ingest pod exists at this point: its image is
-  covered by check a only, and the output says `ingest: image id only`. The reference is the
-  layer tool's model of the image, so a commit that tool refuses to model (an image path over
-  100 bytes or not plain ASCII, a link or submodule under `src/` or `scripts/`, a
-  `.dockerignore` form it does not read) fails this check as unreadable, never as equal.
-- **Pod template (c).** Helm's latest revision of release `mainframe-rag` must be `deployed`.
-  The live `rag-agent` Deployment's pod template is compared with that revision's recorded
-  manifest in these fields: for each container and init container (the same set of names) the
-  `image`, `command`, `args`, `workingDir`, `env` (names, values, and the references of
-  values taken from a Secret or ConfigMap, never such a value), `envFrom` and `volumeMounts`;
-  and the pod's `volumes`. A difference stops the run with the field's path, such as
-  `containers[agent].env[PYTHONPATH]` or `spec.volumes[extra]`; no value is printed. Only
-  what the API server adds is ignored, each only at the value it adds: `defaultMode: 420` on a
-  ConfigMap, Secret, projected or downward-API volume (the file mode when none is given),
-  `apiVersion: v1` in a `fieldRef` (the version when none is given) and `expirationSeconds:
-  3600` on a projected service-account token (the lifetime when none is given); and an empty
-  value (`""`, `false`, `[]`) equals an absent one, since the API server does not store it.
-  The list is `CLUSTER_ADDED` in `check_agent_rollout.py`.
-  With [`ARGOCD_PROJECT`](#argo-cd) there is no Helm record. The Application `rosetta` must then be
-  in sync at the signed charts digest, and the same comparison runs for every Deployment and
-  StatefulSet against the manifest Argo CD recorded on it.
-- **A check that cannot run fails.** No packed MANIFEST, no agent pod, a listing that is cut
-  short, a Helm record that cannot be read and a smoke that skipped its search (nothing
-  ingested yet) each end the run non-zero.
-- **Output.** The last line is the verdict. On success it is `PROVED <commit> <release
-  identity> code=<tree hash>`, and the receipt lines to copy out stand above it: commit,
-  release identity and origin, the registry manifest digest of each role, the count of roles
-  bound, the agent pods, the code tree hash and file count, the Helm revision the pod template
-  equals, the seconds of each check, then `receipt: not checked: ...` and `receipt: left to a
-  person: ...`. They hold hashes, counts and durations only. The tree hash is the sha256 of
-  the lines `path<TAB>kind<TAB>exec<TAB>sha256<LF>` sorted by path, `app` included. On any
-  failure the last line is `NOT PROVED: stopped at <check>` on stderr, after that check's own
-  message, and an interrupted run ends the same way. `AIRGAP_DRYRUN=1` prints what would run,
-  reads nothing and proves nothing.
-- **Not checked**, and named in the receipt so that PROVED is not read for more than it says:
-  that Helm's record is this checkout's render of `airgap.env` (a release applied by hand with
-  another chart or setting is proved as applied); pod template fields other than those above
-  (security context, probes, resources, service account, labels); the content of the Secrets
-  and ConfigMaps the template names; changes an admission controller makes to a pod after the
-  template; the interpreter and the installed packages, which the image id of checks a and b
-  covers; and the pods of every other workload beyond image id and Running.
-- **Left to a person**, each with its command:
+- **Login.** The one that ran the deploy. It must start processes in pods and read Secrets, because Helm keeps its
+  records there.
+- **Not proved:** that the last deploy used today's `airgap.env` ([drift.sh](#drift-check) compares that), the content
+  of Secrets, and the ingest image beyond the registry.
+
+**Left to a person**, each with its command:
 
   - Unexpected workloads: `oc -n "$NAMESPACE" get deployments,statefulsets,daemonsets,jobs,cronjobs -o name`, against the workloads this release renders.
   - The Open WebUI pod identity: before the deploy and again after it, `oc -n "$NAMESPACE" get pods -l app=rag-openwebui -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}'`.
@@ -156,93 +62,76 @@ Five checks run in this order and the first failure stops the run:
   - A rating: in the same browser session (no command).
   - The eval session: the commands of [the site eval](eval.md#at-a-site).
 
-Evidence: `tests/test_airgap_prove_sh.py` runs the real listing program over a stand-in
-tree behind a stand-in client, registry and Helm, and the rollout and pod-template rules over
-workload listings and a recorded manifest written by hand. In a running pod and against a
-real API server, the checks are evidence only where a cluster lane or a site has run
-`prove.sh`.
-
 <a id="one-command"></a>
-**One command for a change: `sh scripts/airgap/apply.sh`.** It brings a namespace that is already installed to its settings: check
-the settings, validate, show what will change, ask, deploy, prove, record. It has no deploy of its own: `validate.sh`,
-`deploy.sh` and `prove.sh` do the work, and each still works alone. It loads no image (for a new release run `airgap:load` once
-before it) and starts no ingest. The first installation, and a release that needs the index built again, stay with
-`airgap:pipeline`; with `ARGOCD_PROJECT` set, use `airgap:deploy`.
+### One command for a change: `sh scripts/airgap/apply.sh`
+
+It brings an installed namespace to its settings: validate, show, ask, deploy, prove, record. For a new release run
+`airgap:load` first. It does not serve for a first installation, for a release that needs a new index, or with
+`ARGOCD_PROJECT`.
 
 | Call | What it does |
 |---|---|
-| `apply.sh --show` | validates and shows; changes nothing, takes no lock |
-| `apply.sh` | the same, then asks: type the name of the namespace |
+| `apply.sh --show` | shows what would change; changes nothing |
+| `apply.sh` | the same, then asks for the name of the namespace |
 | `apply.sh --confirm <revision>` | no question, for exactly the settings revision that `--show` named |
 
-- **Settings revision.** For settings in git it is the commit that last changed the folder; a change that is not committed, a file that
-  git ignores or a missing `release` stops the command. A workspace's own `airgap.env` works too: its revision is `file-` and a hash.
-- **Files that a key names** (models, limits and site map files, gateway configurations, CA files) add `+` and a hash of their content, so a
-  `--confirm` from before such a change is refused. `git revert` brings back only those that are in the project: keep them there.
-- **Settings come from the file only.** A key that the shell exports stops `apply.sh`, `drift.sh` and `auto_deploy.sh`
-  (`E_SETTINGS_SHELL`, with the names). `KC`, `SKOPEO_ARGS` and the trust keys still come from the shell.
-- **What it shows.** (1) Helm's record of the last deploy against this render: `+` added, `-` removed, `~` changed. (2) What the cluster
-  answers to the new objects in a dry run; this is a hint, because Helm merges in another way. (3) What was changed by hand since:
-  each field that the last deploy declared, against the live object. Values of Secrets and values that may be credentials are never shown;
-  of a longer text only the number of changed lines.
-- **What it records.** ConfigMap `rosetta-change-record`: `last-try` and `last-proof`, each one line with time, state, release and settings
-  revision. The states are `deploying`, `deploy-failed`, `proving`, `not-proved` and `proved`. When a run was cut off or failed, the next one
-  says so; running again is safe. `oc get configmap rosetta-change-record -o yaml` shows it.
-- **To go back,** take the last good settings (`git revert` in the settings project) and run it again. For an earlier release, run it from
-  that release's workspace with that release's settings.
+- **It shows** what this deploy adds (`+`), removes (`-`) and changes (`~`), what the cluster says to it, and what was
+  changed by hand since the last deploy. Values of Secrets are never shown.
+- **Settings come from the file only.** A key that the shell exports is refused (`E_SETTINGS_SHELL`), and so are
+  settings in git that are not committed. The revision is the commit that last changed the folder, or a hash of your
+  `airgap.env`.
+- **It records** its last try and last proof: `oc get configmap rosetta-change-record -o yaml`. After a run that
+  failed or was cut off, run it again.
+- **To go back,** `git revert` the settings and run it again. For an earlier release, run it from that release's
+  workspace.
 
 <a id="change-lock"></a>
-**One change at a time.** deploy, ingest, `retire_legacy.sh --rollback`, the pipeline, `apply.sh` and `generations.sh` with `--execute` take one
-lock, ConfigMap `rosetta-change-lock`, and give it back when they end. A second command stops with `E_CHANGE_RUNNING`, who holds it, since when, and whether
-that process still exists on this host. The scripts never remove another's lock: when a command was killed outright, the message has the one line that
-does. An ingest gives the lock back as soon as its Job exists; until that Job has ended, the others stop with `E_INGEST_RUNNING`. The login
-needs get, create, patch and delete on ConfigMaps (`patch` for `apply.sh` only). Not covered: `qdrant_keys.sh`, changes made with `oc`, and the
-Job of a disposal that runs on after its launcher has stopped.
-
-A deploy that was killed can leave Helm's record "pending", and Helm then refuses every later one. validate and deploy now name that record and
-the command that removes it (`E_HELM_PENDING`). They also compare `EMBED_MODEL`, `EMBED_MODEL_REVISION` and `DENSE_DIM` with the live
-index; deploy stops before any change when one differs (`E_EMBEDDING_CHANGED`).
+**One change at a time.** Every command that changes the namespace takes the ConfigMap `rosetta-change-lock`. A second
+one stops with `E_CHANGE_RUNNING` and says who holds it. If that command was killed, the message holds the line that
+removes the lock. While an ingest Job runs, others stop with `E_INGEST_RUNNING`. `oc` and `qdrant_keys.sh` are not
+held back. The login needs get, create, patch and delete on ConfigMaps.
 
 <a id="drift-check"></a>
-**Has something changed since: `sh scripts/airgap/drift.sh`.** Read-only, and it repairs nothing. It prints the age of the last proof, then
-compares the live objects with the last deploy, the last deploy with the settings, and the live index with this release.
+### Has somebody changed something: `sh scripts/airgap/drift.sh`
 
-| Exit | Last line | Meaning |
+It compares the cluster with the last deploy, that deploy with your settings, and the index with this release. It
+repairs nothing.
+
+| Exit code | Last line | Meaning |
 |---|---|---|
-| 0 | `NO DRIFT ...` | everything was read, nothing differs |
+| 0 | `NO DRIFT ...` | everything was read and nothing differs |
 | 1 | `DRIFT ...` | each difference has its own line above |
-| 2 | `NOT COMPARED: stopped at ...` | something could not be read, or a change is running; never "no drift" |
+| 2 | `NOT COMPARED: stopped at ...` | something could not be read, or a change is running |
 
-- Only fields that the deploy declared are compared, so what the platform fills in is not reported; amounts are compared as amounts
-  (`1024Mi` is `1Gi`). It therefore does not see what was only added, such as a variable: `prove.sh` finds that for the agent.
-- It asks no model and logs on to no live source. Like deploy it reads the image digests back from the registry, so it needs `skopeo`
-  and a login that may pull; when an image is missing there or is another one, the end is exit 2. It does not look at running image digests or at the served code: that is `prove.sh`.
-- It reads Helm's records, which are Secrets, so its login can read every Secret of the namespace.
-- **Every night:** let cron on the bastion run it, with a login that lasts, and keep the output:
-  `15 5 * * * cd <workspace> && AIRGAP_ENV=<settings>/airgap.env KUBECONFIG=<file> sh scripts/airgap/drift.sh > <log> 2>&1`. Nothing sends a
-  message, so a person looks at the last line and at the date of the file.
+It does not see what somebody only added, such as a variable, nor what the pods really run: `prove.sh` does. It needs
+a login that can read Secrets and pull images. To run it every night from cron:
+
+```sh
+15 5 * * * cd <workspace> && AIRGAP_ENV=<settings>/airgap.env KUBECONFIG=<file> sh scripts/airgap/drift.sh > <log> 2>&1
+```
+
+Nobody is told: look at the last line and the date of that log.
 
 <a id="automatic-deploy"></a>
-**Automatic deploy to a development namespace: `auto_deploy.sh`, off.** Nothing starts it unless the site sets it up. A scheduler on the
-bastion runs it every few minutes; each run looks once and ends. It fetches branch `main` of the settings project and calls
-`apply.sh --confirm <revision> --unattended` when the settings of the folder are new. It needs **both** marks:
+### Automatic deploy to a development namespace: `auto_deploy.sh`
+
+A timer on the bastion can deploy settings as soon as they are merged. It is off until you set both marks:
 
 1. on the bastion: `AUTO_DEPLOY_NAMESPACE=<namespace>`;
-2. in git, beside `airgap.env`: a file `auto-deploy` with `namespace=<the same>` and `merging=<how merging into main is restricted, who checked it, when>`.
-   Whoever can merge there changes the namespace: check it as described in [settings in git](#settings-folder).
+2. in git beside `airgap.env`: a file `auto-deploy` with `namespace=<the same>` and
+   `merging=<how merging into main is restricted, who checked it, when>`.
 
-Never name the namespace that your users work in: no script can know which one that is, so nothing refuses it.
+Never name the namespace your users work in; no script can check that. Whoever can merge there changes the namespace
+([settings in git](#settings-folder)).
 
-- **It never** deploys another release than the one a person's `apply.sh` proved here last, or goes on when Qdrant would change, the live
-  Qdrant is not as the last deploy left it, Helm's last deploy did not complete, or the index would have to be built again: those need a person. While an ingest or another change runs it waits.
-- **Every file that a key names must be a committed, unchanged file of the settings folder** (no link), or it stops with `E_AUTO_FILES` and the key's name, because a file elsewhere can change without a merge.
-- **After one failure or refusal of `apply.sh` it stops** (`E_AUTO_STOPPED`), whatever is merged next, until a person's `apply.sh` ends with a proof. The first
-  run must be a person's too.
-- **Is it alive?** `last-auto` in ConfigMap `rosetta-change-record` has the time and result of its last look; `drift.sh` prints it, and the line `merging=`. A run that
-  stops before it reaches the namespace (no fetch, a missing mark, a wrong `release`) leaves that time old: its reason is in the scheduler's log.
-- **To switch it off,** stop the timer, or remove either mark.
+- It deploys only the release that a person's `apply.sh` proved there last, so the first run is a person's. It never
+  touches Qdrant or builds an index.
+- Every file that a key names must be committed in the settings folder (`E_AUTO_FILES`).
+- After one failure it does nothing more (`E_AUTO_STOPPED`) until a person's `apply.sh` ends with a proof.
+- `last-auto` in `rosetta-change-record` has the time and result of its last look. If it is old, read the timer's log.
+- To switch it off, stop the timer or remove a mark.
 
-A systemd example; `KUBECONFIG` is a login limited to that namespace, and a cron line does the same.
+A systemd example; `KUBECONFIG` is a login for that namespace only:
 
 ```ini
 # /etc/systemd/system/rosetta-auto-deploy.service
@@ -261,16 +150,6 @@ OnUnitInactiveSec=5min
 [Install]
 WantedBy=timers.target
 ```
-
-Evidence: `tests/test_airgap_apply_sh.py` runs the three scripts, the real render and a real settings repository over a stand-in cluster. No run
-on a real cluster is recorded here.
-
-Production transfer additionally requires [the manual release gate](release-verification.md)
-and its [completed evidence record](release-record.md). The existing scripts
-do not enforce that record; their success banner is pipeline acceptance only.
-Missing or failed gate checks block transfer of the candidate bundle. OpenShift
-SCC, Route, Service CA and isolation checks have no pre-transfer lane; they
-block go-live under [site OpenShift acceptance](install_and_ops.md#site-openshift-acceptance).
 
 ## 2. Environment precedence
 
