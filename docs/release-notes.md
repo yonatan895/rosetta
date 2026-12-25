@@ -4289,3 +4289,26 @@ For sites with tool research or investigations on. No key is added.
 - You do nothing. The bridge and the agent come from the same release.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-25 A build that was given up is removed with one command, and small faults corrected (proposed 2026-12-24)
+
+No key is added and no default changes. You do nothing, but for the first point when you need it.
+
+- **Removing a build that never served.** A refused or abandoned ingest leaves a full copy of the corpus on the Qdrant disks. Now
+  `sh scripts/airgap/generations.sh dispose-unpublished --collection NAME` shows what it would remove, and the same command with
+  `--execute --plan-digest DIGEST` removes the build, its snapshots and its record on the work volume. It refuses a build that is or ever was
+  published, and no reader stops. It replaces the deletions by hand that earlier guides described
+  ([runbook](install_and_ops.md#remove-an-unpublished-build)).
+- **Interrupted ingest with `INGEST_DENSE_REUSE`.** One failed request in the sample check of a resumed build made it embed every document again.
+  Now nothing is dropped: the ingest stops and says so, and the same ingest run again goes on.
+- **First installation.** Before the first ingest the smoke test names the next step and no longer fails, and the pipeline's last line says that the
+  ingest did not run.
+- **z/OS job logs over FTP.** A log was called absent although only part of the job's list could be read. It is now a failed read. A log that a listed
+  job does not have no longer counts among a person's 4 refused names in 15 minutes.
+- **Chat.** When an answer breaks off before its first word, the second try is shown while it is written. A z/OS connector that takes no connection
+  holds a question for one timeout, not three. A very long list on one line no longer stops the other chats of the pod for seconds.
+  "Differences between" and "vs." are read as a comparison, as "difference between" was.
+- **Dashboard.** A library read without a member counts as `empty`, no longer as `unavailable`.
+- **Tools for operators.** The Argo CD helpers run with Python 3.9. The rank sweep prints its comparison although one question always fails.
+
+Nothing is removed from the extension surface.
