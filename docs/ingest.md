@@ -1844,1562 +1844,444 @@ Contract tests: `tests/test_qdrant_io.py`,
 
 ## 9. Orchestration (`run_ingest.py`, `inventory.py`)
 
-Two stages with different parallelism for a physical reason: parse workers
-embed (hash embedding is GIL-bound — a thread pool would serialize it), so
-parsing runs in a `spawn` process pool while check-delete-upsert runs in a
-thread pool.
+How one run decides what each document needs, builds a new generation beside the serving one and
+switches to it.
 
-- **Hidden characters in `doc_id`:** the filename-stem fallback
-  bypasses the rule-module page-text sanitizer, so `walked_source_rev` also
-  refuses a document whose resolved `doc_id` contains C0/C1 controls, DEL,
-  bidirectional marks/overrides/isolates, zero-width characters, soft hyphen,
-  U+2028/U+2029 or tag characters (NBSP and variation selectors stay allowed). The record is an
-  `error` with `error_type` `DocIdRefused` and the fixed message
-  `doc_id_hidden_characters: ...` (no id or path); other documents continue and the
-  run exits non-zero. Refused, never rewritten, in `run_ingest.py` outside the
-  rules-version modules, so no key changes and no re-embed is needed. Rename the
-  file to ingest it.
-- **Label delimiter escaping** (replaces the former refusal of `|` in labels):
-  `|` separates the `source_rev_key` fields, so each normalized label is
-  escaped first: `\` becomes `\\`, then `|` becomes `\|`. A document whose
-  vendor, product or version (path layout or `--vendor/--product/--version`)
-  contains `|` therefore ingests under an unambiguous key
-  (`IBM/zOS|x/2.5` → `ibm|zos\|x|2.5|<sha>`). Before, `('a', 'b|c', 'd')`
-  and `('a', 'b', 'c|d')` shared one key, which is why such documents were
-  refused. Keys whose labels contain neither `\` nor `|` are byte-identical
-  to before. The retirement check compares the walked file's escaped key.
-- **Text-document bounds** (`ingest_max_text_bytes`, default 8,388,608;
-  `ingest_max_text_line_chars`, default 16,384; neither has an unbounded
-  value): the same typed refusal, with dimensions `text_bytes` (before the
-  file is read; `ingest_max_pdf_bytes` does not apply to a text document) and
-  `text_line_chars` (after sanitising, before chunking). A text line has no
-  page to bound it, and a line the chunker cannot break would become one
-  oversized embedding input. The pages and chunks bounds below are shared.
-- **Per-document bounds** (`ingest_max_pdf_bytes`,
-  `ingest_max_doc_pages`, `ingest_max_doc_chunks`, default 0 = unbounded):
-  `_parse_one` refuses an over-bound document with a typed
-  `DocumentTooLarge` inventory error (counts only) before the stage the bound
-  protects (file size before parse, pages before text extraction, chunks
-  before embedding). The document writes no points and no completion marker,
-  the run exits non-zero, and — as for any failed document — the collection's
-  representation contract stays pending, so the documented recovery after
-  lifting the bound is a forced re-run (`--reingest`). The existing
-  combined parse+upsert future window (`max(2, workers*2)`) is unchanged;
-  a count of futures is not a byte ceiling, and per-document RSS/IPC
-  amplification remains to be measured on the site (`docs/agent.md` §6a).
-- **Bound two-level skip with verified completion** (independent — understand all three): parent
-  `inventory.should_skip(rec, sha, rules_version=extraction_rules_version())`
-  (zero-parse) **plus** a Qdrant completion check
-  (`completion.is_doc_complete`: valid marker for this target generation
-  **and** verified points) before skipping; the upsert stream skips only on
-   the same verified completion. A single sampled point proves nothing —
-   `stored_doc_revisions` is a revision-scoped observer (the distinct
-   `source_rev` values under a `doc_id`, `None` for a point without a
-   revision), not a delete probe. Partial residue and wiped or restored
-   collections re-ingest, never skip. Inventory `upserted`/`skipped` lines
-   carry the generation binding (`generation_id`, `chunk_ids_digest`,
-   `content_digest`) and `source_rev`; lines without them never skip on their
-   own and re-verify in Qdrant. A cloned publication staging adds a third
-   outcome, **carry** (see the alias-publication item below):
-   the document is neither parsed nor embedded, and its marker is copied
-   to the staging only after the cloned points verify.
-  Extraction rules version (`rules_v`) is a 16-hex SHA-256 over the 11 modules that
-  produce the payload and the embedded string (`regexes.py`, `ingest/ibm_pdf.py`,
-  `ingest/chrome.py`, `ingest/chunk.py`, `ingest/entries.py` (the entry a chunk
-  continues), `ingest/classify.py`, `ingest/walk.py` (source labels), `ingest/identity.py` (revision keys), `ingest/payload.py` (the
-  stored field mapping), `ingest/text_doc.py` (the text-document reader) and
-  `ingest/embed_text.py` (the string each chunk embeds: header, title, heading path,
-  optional context, body; which leg takes the context; the stored digest of the
-  dense string; the words the BM25 encoder reads)). The set is
-  closed under package imports: `tests/test_rules_version.py` fails if a rule module
-  imports one outside it, or if any field is stored other than through
-  `payload.point_payload`. Any edit to these files, comments included, changes
-  `rules_v` and requires a `--reingest` of existing collections. If either the PDF SHA, `rules_v`, or the representation
-  fingerprint mismatches, skip is refused: the document is re-parsed and existing
-  points in Qdrant are deleted and re-upserted.
-  Additionally, `run_ingest` checks `stored_rules_version(client, settings)` at startup;
-  if a non-empty collection has mismatched `rules_v`, it fails closed unless `--reingest`
-  is passed. Points with no `rules_v` predate rules versioning: that data is
-  unsupported and is refused even under `--reingest` (build into a new collection).
-- **Stale-inventory hazard (closed):** the planner re-verifies every
-  inventory skip against Qdrant, so an old `inventory.jsonl` against a
-  wiped collection re-ingests instead of silently doing nothing.
-- **Single writer:** one ingest run per progress directory (fcntl
-   `LOCK_EX|LOCK_NB` on `<progress>.lock`, fail-closed); disjoint Jobs
-   against one collection must still run serially. `_DocLocks` remains the
-   in-process per-revision guard only.
-- **Representation manifest, enforced**
-  (`ingest/representation.py`): every non-dry run ensures one fixed-ID
-  manifest point in `<collection>__completions` (get-by-id, no index;
-  written only when the stored contract differs, so steady-state reruns
-  stay zero-write) plus an `action: representation` run-log line, and
-  every completion + inventory record carries the 16-hex `manifest_digest`. The manifest is
-  the stored-representation contract — extraction rules, identity schema
-  (`source_rev`), dense mode/model/operator-revision/
-  dim, contextual block (enabled, LLM id, prompt version, max chars),
-  sparse model/weights revision — plus the record-only query prefix
-  (query-side drift is an evaluation event, never a re-embed trigger).
-  The gateway exposes only mutable aliases, so the dense revision is an
-  operator-declared fingerprint, never an inferred weight id; vllm mode
-  with a blank `EMBED_MODEL_REVISION` fails closed (hash mode exempt),
-  including under `--reingest` — the force flag bypasses stored-data
-  rejection, never the requirement to name the representation being
-  written.
-- **Migration lifecycle:** the stored contract carries an envelope-level `state`. A run
-  whose wanted contract differs from the stored committed one — or that
-  finds a fresh target — writes it `pending` before any
-  delete/upsert and flips it `committed` only on the success path: zero
-  document failures AND a read-only scope proof that (a) no completion
-  marker under another `manifest_digest` remains whose revision still holds
-  a point (in the staging, or, for a staging started without live's points, in
-  live under an id the build did not write: [a rebuild without the copy](#rebuild-copy);
-  a zero-point marker certifies no searchable vector; one left by
-  the former sibling sweep therefore needs no control-collection edit —
-  the next complete `--reingest` commits over it) and (b) every searchable
-  point is attributable to a verified walked document of this run (a new
-  contract may only be declared over vectors this run re-embedded). Unmarked old data therefore blocks the commit and
-  leaves the contract pending; points an explicit, lock-validated
-  `--retire-doc` plan removes before the swap audit are excused at commit
-  and enforced gone downstream. Unknown data is preserved, never deleted;
-  a real run refuses `--limit` outright (publication certifies the whole
-  corpus), so no partial walk can reach a collection. A pending contract is never
-  ordinarily skippable (`check_ingest_compatible`), servable
-  (`serving_outcome`/lifespan; `/healthz` degrades), or swappable
-  (`verify_all_complete`); resumption is `--reingest`. For alias publication,
-  retrying the same sidecar-bound build may reuse its completed document
-  checkpoints: the staging contract must exactly match the requested contract,
-  and each skip verifies a revision-scoped completion targeting that staging,
-  its exact manifest digest, and the actual stored point count/ID/content
-  digests. Inventory alone, inherited live completions and carried markers
-  (`carried_from` set) never qualify as forced checkpoints.
-  Incomplete, missing or corrupt checkpoints are reprocessed. Recovery is at
-  document granularity; a document interrupted before its durable checkpoint
-  may be replayed. Full-corpus commit and alias-swap verification still run.
-- **Generation identity:** completion ids and staging
-  names derive from the versioned fingerprint `rp2:` — a digest of the
-  manifest's `REEMBED_FIELDS` projection, the same field policy
-  `compare_manifests` uses (one tuple, no second field list). A
-  revision-only change therefore changes completion ids, staging names,
-  and skip eligibility together; record-only fields (dense query prefix)
-  stay out. A future fingerprint-format bump invalidates old markers
-  explicitly — one fail-closed re-ingest cycle — documented in the
-  changelog note below; chunk UUID5s never change.
-- **Representation preflight:** before any parse worker
-  spawns, the run proves the target accepts its contract
-  (`check_ingest_compatible`, one rule with the serving check). Explicit
-  outcomes: empty target proceeds (the run opens its contract pending);
-  compatible or record-only drift proceeds (drift logs
-  `action: representation_drift` — re-evaluation owed, never a re-ingest);
-  re-embed drift or a pending contract raises with the `--reingest`
-  remediation. A target holding points but no contract (unversioned,
-  older data) is refused as unsupported even under `--reingest`
-  (`reject_unversioned_target`): build the corpus into a new collection.
-  Every build declares its contract `pending` before its first point, so a
-  crashed current build never looks unversioned. `--reingest` is the one deliberate
-  migration step (same override idiom as the rules gate, which runs
-  first so its error precedence is unchanged). Skip paths share the
-  contract structurally: the preflight proves run-level compatibility
-  before any ordinary skip is evaluated. A forced alias-build retry uses the
-  stricter checkpoint proof above, so a stale completion can never cause a
-  skip under a drifted representation. For ordinary skips, marker
-  `manifest_digest` values are audit (the generation identity gate is the
-  fingerprint); forced-build retries require an exact digest match. The
-  digest also participates in the commit-time scope proof.
-- **Source-revision identity** (`ingest/identity.py` +
-  revision-keyed pipeline): three identities — printed `doc_id`
-  (family/citation key), `source_rev`
-  (`esc(normalize(vendor))|esc(normalize(product))|esc(normalize(version))|sha256`, the
-  destructive key for locks, deletes, completions, and chunk ids),
-  committed generation. Planning (dry runs and the publication prewalk
-  alike) gates the walked corpus before any parse worker spawns:
-  byte-identical copies under several paths ingest exactly once (the
-  lexicographically smallest corpus-relpath wins; losers log
-  `action: duplicate` and take no inventory record, so reruns re-elect the
-  same winner with no stored state), and distinct revisions claiming one
-  `doc_id` abort fail-closed (`RevisionCollisionError`: doc id +
-  corpus-relative paths + sha16s, never manual text or absolute paths).
-  Same-`doc_id` volumes or revisions are unsupported in one corpus, with or without distinct path-layout
-  versions. The refusal's fixed remediation is the one that works: rename
-  the files so each filename stem starts with a distinct form number (the
-  filename form number wins over the text), or ingest each into its own
-  corpus and alias. `--vendor/--product/--version` labels apply to the whole
-  run and cannot separate two files of one walk, and splitting one corpus
-  across runs fails under alias publication (the run that walks one volume
-  refuses the other as residue). Duplicate copies: keep one input.
-  Unreadable files map to no key — prescan validates identity, never file
-  health (the worker still error-records them per file), so a corrupt twin
-  neither causes nor hides a collision. A text document's key is its file
-  stem and the file is not opened for it. Two refusals come first, both
-  before any parse, storage or inventory write and both naming corpus-relative
-  paths only: `TextPdfSameStemError` (code `text_pdf_same_stem`) when a text
-  document and a PDF anywhere in the walk share a file stem, whatever id the
-  PDF resolves to (a PDF converted from the same source is the same document,
-  and ingesting both would store it twice: keep one, and retire the other's
-  id if it was published; a published PDF whose id is the stem is retired
-  with the text file out of the walk, which is placed again in a later run
-  (its publication logs it as `retired_document_returned`), because a
-  walked id cannot be retired and the PDF's revision would be residue); and `TextSameBytesError` (code `text_same_bytes`)
-  when a text document holds the same bytes as a walked file with another
-  stem (each stem would be a document id, but equal bytes under equal labels
-  are one source revision with one set of chunk ids, so the duplicate rule
-  would drop one name without a record: keep one file). Text files with
-  equal bytes and one stem collapse like any duplicate; text files with one
-  stem and different bytes, `.md` beside `.txt` included, are the revision
-  collision above. Prescan resolves through the same
-  `ibm_pdf.resolve_doc_id` helper the workers use (filename-form without
-  opening, else first-four-pages text), so prescan keys and worker doc ids
-  cannot diverge; cost is one serial open + short text scan per file on top
-  of the hashing the parent already does. Mount relocation does not change
-  source-revision keys. Publication currently hashes walked path strings in
-  `corpus_fingerprint`, so physical build names can change with a mount path;
-  this is a distinct identity and remains an open design question.
-- **Refresh lineage rule:** a refresh replaces precisely the revisions named
-  by inventory lineage (`inventory.refresh_lineage`, threaded from the parent
-  plan into the upsert stage), independent of the printed `doc_id`. A path's
-  lineage is its latest record's `source_rev` plus every revision an
-  `upserted`/`skipped` record of that path ever stamped. A failed, empty,
-  unreadable or dry latest record, or a republish after a hand alias rollback,
-  therefore never erases the revision the path last published. Cross-path
-  guard: a history revision is left out of the lineage when another path names
-  it in its records or walks its bytes in this run. Ledger lines are never
-  removed, so after a corpus relocation or a rename the old path strings keep
-  that claim, and a failed first attempt there still refuses as residue.
-  Recover by removing the build's `publish-<alias>.json` and rerunning with
-  `--retire-doc DOCID@OLDREV`, which the inventory approves. A same-path
-  reissue that prints a new form number deletes the lineage revision and its
-  markers under the old `doc_id` before the upsert, so the
-  ordinary rerun cuts over. Committed coexisting revisions are left alone —
-  replacing one needs its lineage, otherwise the write
-  would be the overwrite bug. The walked revision itself is replaced under every
-  `doc_id` it is stored under: other extraction rules can read another number from the
-  same bytes, and what was left under the earlier one would refuse the migration
-  commit after every document was embedded. A revision is committed when one of its
-  markers bound to this collection, or to the live generation the staging
-  was cloned from, verifies against the stored points. A marker
-  bound to any other collection never certifies. The staging clone
-  carries live's markers (a carry replaces only the walked
-  revision's own markers), so a
-  published sibling that this walk no longer ingests (for example, a
-  byte-identical copy elsewhere won the duplicate election) stays in staging
-  and the residue audit refuses cutover until an explicit `--retire-doc`
-  names it. Completion-less residue is swept (crash-safe
-  retry); a lineage-less run therefore ADDS revisions — keep the
-  `--progress` file (prod `/work` persists it) so refreshes replace.
-  **Recovery after a lost progress file:** a relabel then has no
-  lineage and refuses as residue, and plain `--retire-doc` cannot name the
-  published revision, because the inventory is the default retirement authority
-  (removing a document's records revokes its approval). Restore the progress
-  file if a copy exists. Otherwise remove the refused build's
-  `publish-<alias>.json`, if one is recorded, and rerun the relabel with
-  `--retire-doc DOCID@SOURCEREV --authorize-from-catalog`. The flag is valid only
-  with `--retire-doc`. Under the target lock it also approves a requested
-  revision that the inventory lacks, provided the live build's sealed source
-  catalog lists it (stored entries verified against the receipt) and it is
-  committed in the live generation (a completion marker whose points verify).
-  Refusals carry stable codes and ids only: `retire_catalog_requires_retire_doc`,
-  `retire_not_in_catalog` and `retire_not_committed`. The run logs
-  `action: retire_authorized_from_catalog` with the approved ids, only when the
-  catalog approved at least one revision. A new plan made without the flag
-  uses the inventory alone. One exception: a flagged run that stops before
-  its swap records its plan in the publish sidecar. A retry with the same
-  `--retire-doc` list replays that bound plan, catalog approvals included,
-  even without the flag (the ordinary bound-plan replay). Remove the sidecar
-  to abandon that plan. In production, set `INGEST_AUTHORIZE_FROM_CATALOG=true`
-  together with `INGEST_RETIRE_DOCS` (see below). Alternative without the flag: republish with the
-  **original** labels and `--reingest` (a forced repair generation rebuilds
-  the inventory records), then rerun the relabel, and lineage replaces the old
-  revision. No control collection is edited on either path. Any
-  point without a source revision under the document (legacy data) raises
-  `UnsupportedLegacyDataError` (doc id + content ids, never text) before any
-  delete: that data is never migrated; build the corpus into a new collection.
-- **Refresh visibility — alias publication** (the only real-run mode; in-place
-  ingest and `INGEST_ALIAS_PUBLISH` are retired — any non-empty value refuses
-  via `RETIRED_KEYS`;
-  `ingest/publish.py` + `qdrant_io` alias/snapshot helpers):
-  readers resolve `<collection>` through a Qdrant alias. The ordinary
-  distinct-staging cutover keeps the old target during preparation; one
-  target-held lock serializes publishers for the same alias from staging
-  resolution through cutover, and a pre-swap live recheck refuses a
-  candidate overtaken by a lock-bypass writer. Each publish run derives
-  a deterministic staging generation
-  `<collection>__gen<genfp><corpusfp>` (representation fingerprint + CLI
-   source triple + walked-corpus content); an identical rerun resumes the
-   same recorded unfinished build — including a suffixed allocation from a
-   rollback-by-republish collision — via the `publish-<alias>.json` sidecar
-   (crash-safe resume; a record naming the now-serving generation means the
-   crash landed between swap and cleanup, so the rerun finalizes through
-   the read-only steady-state path instead of rebuilding). Changed inputs
-   address a new build, and a record for different inputs fails closed
-   ([give the recorded build up](#unpublished-build) to go on with them). A derived name
-   equal to the live physical means "already published"
-  (read-only re-verify, no clone, no swap — plus the representation
-  read-only check for record-only drift and for a pending same-contract
-  resume). Because the fingerprint embeds every re-embed-required field,
-  a revision-only change derives a **distinct** staging
-  generation instead of reconverging live. Staging starts as an exact copy
-  of live (except [a rebuild over other extraction rules](#rebuild-copy)) made through the points API (`qdrant_io.clone_collection`: every
-  point's id, named vectors and payload, AND the completion markers, into
-  collections created with the selected policy and verified by exact id
-  set; no node-local snapshot, so distributed generations copy
-  shard-complete; with the [server-side copy](#server-side-copy) key on, each peer instead
-  recovers the staging's shards from its own stream of live's, proven per peer); a
-  marker certifies its own `target_collection`, and an inherited marker
-  never certifies a skip. **Carry (default on, no setting):** an unchanged walked document is carried into
-  the cloned staging instead of re-parsed and re-embedded when every
-  condition holds. Run level, decided once under the publish lock: no
-  attempt of this sidecar-bound build ran `--reingest` (the sidecar's sticky
-  `forced` flag; a sidecar without it reads as forced; a forced attempt
-  first removes the markers an earlier attempt carried, logging
-  `action: carry_revoked`); a live generation
-  exists and the staging is cloned, reused or repaired; the staging's data
-  collection still equals live's sealed content, vectors included
-  (`publish.clone_matches_live_seal`, one full scan with vectors, computed in the
-  [schema of live's seal](#seal-schema), its pages
-  read by `INGEST_SEAL_READERS` processes, see [page workers](#page-workers); a live
-  build without a content seal never carries); and the staging contract,
-  read before the build opens, is exactly this run's contract and committed
-  (record-only drift such as a query-prefix change carries nothing).
-  Per document: the inventory skip candidate has no staging-bound marker;
-  exactly one live-bound marker exists for its revision and this run's
-  generation id; that marker equals the record this run would write in
-  every field except target, timestamp and `carried_from` (embed mode,
-  model, dimension and manifest digest included); the inventory binding
-  (generation id and both digests) equals the marker's; and the cloned points
-  verify against it in the staging (count, ids, text digests). The planner
-  stays read-only; after the contract opens (it must still be current) and
-  before any worker starts, each carried document gets a staging-bound marker
-  with the ancestor's count and digests and `carried_from` naming live, then
-  its revision's other markers in the staging controls are removed by id.
-  <a id="carry-batch"></a>Carry batch (site key `INGEST_CARRY_BATCH`, 1–256, default 1):
-  at 1 each carried document is written and swept on its own, four Qdrant calls per
-  document (a waited upsert of its marker, a collection check, a read by doc_id and a
-  waited delete by id). Above 1 the carried documents go in chunks, in plan order: up to
-  that many per chunk, fewer when the chunk's upsert body would pass
-  `ingest_copy_request_bytes` by `qdrant_io.estimate_point_bytes` (each marker holds a
-  dense-size dummy vector; at 4096 dimensions and the default 24 MiB about 240 markers fit).
-  Per chunk the order is still write, read, delete: one waited upsert of the chunk's
-  markers, then one read of the control collection restricted to the chunk's doc_ids
-  (`MatchAny`, paged to exhaustion), then one waited delete of every marker of the
-  chunk's (doc_id, source_rev) pairs other than the one just written for that pair;
-  markers of other revisions under those doc_ids are untouched. Marker ids, payloads, the
-  carry decision, the published generation and its seal are the same at every value.
-  Crash story: the deterministic marker id makes a rerun idempotent. A crash between a
-  document's marker write and its sweep leaves an inert ancestor marker for that revision
-  (it certifies only its own target and never a skip); the rerun does not carry that
-  document again (it has a staging-bound marker), publishes with the inert marker in the
-  control collection, and the next carry or refresh of that revision removes it. Above 1
-  the same holds per document of the interrupted chunk, so a crash after a chunk's write
-  or read leaves up to one such marker per document of that chunk where one at a time
-  leaves at most one; a crash between chunks leaves none. Nothing is removed by hand, at
-  the same or any other value of the key.
-  No inventory record is appended. The run logs `action: carry` per
-  document (path, sha256, ancestor), `carried` in the `start` and `done`
-  lines, and `action: carry, result: disabled` with a reason when a run-level
-  condition fails. Coverage, catalog, seal and swap gates are unchanged.
-  What carry inherits: vectors and non-text payload of carried documents
-  come from live; the seal guard proves they equal what live's publication
-  sealed. A points-API clone reads vectors back bit-identical on the pinned
-  Qdrant (sim lane `test_points_api_clone_reads_vectors_back_bit_identical`,
-  dimensions 32/1024/4096); that is proven for the pin and CPU it ran on, so
-  a different server or host that re-normalises differently disables carry
-  (every document re-embeds) rather than inheriting unequal vectors.
-  `--reingest` remains the full rebuild. Rollback note: the previous
-  release reads a carried marker as an ordinary marker (it ignores
-  `carried_from`), so a forced checkpoint resume run by that release over a
-  staging this release carried into would keep the carried documents; their
-  points still verify against the marker, but their vectors are the
-  inherited ones. Finish or abandon such a build with this release before
-  rolling back. The manifest is
-  re-keyed onto the staging id verbatim (`rekey_manifest` — the fixed
-  point id embeds the collection name, so a byte copy is unreadable; the
-  contract AND its pending/committed state are carried, never recomputed,
-  or a drifted run would see its own wanted contract and sail through its
-  preflight; the transfer is verified and repaired on reuse); the inner run then enforces the same preflight, so a cloned staging
-  under a changed representation fails closed until `--reingest`. With
-  `--reingest` a new build re-embeds every walked document (never carries); a changed contract
-  opens `pending` on staging. A retry of that same bound build retains only
-  its verified completed documents. The residue proof commits a pending
-  contract, and only then does the
-  alias swap. `verify_all_complete` rejects a present pending record and a
-  missing/unreadable/drifted final manifest on a walked corpus, plus any
-  searchable point no walked document accounts for (read-only residue
-  audit — the refusal deletes nothing). Publish-mode `--reingest` never
-  mutates the serving physical: an unchanged contract allocates a distinct
-  repair generation (suffixed, sidecar-recorded, resumable, cloned from
-  live) and a representation change derives a distinct staging via the
-  fingerprint; both re-embed the walked corpus, verify, and swap, and the
-  superseded generation is retained for rollback. A resolved generation
-  that already serves re-verifies read-only (`already_live`) — including a
-  forced rerun after a swap-before-cleanup crash, which finalizes instead
-  of building again. One exception: when live's dense quantization, read from
-  the server, is known and differs from `dense_quantization`, an unforced run (or
-  one whose `--reingest` is spent) allocates a distinct suffixed generation instead
-  (cloned in the selected form, carried, verified and swapped like any other); an
-  unreadable or unknown form keeps the read-only path. The order of these decisions
-  is under "What a publish run builds" below. Swap failure leaves the previous generation serving (job
-  fails, staging retained for retry). `--limit` subsets and empty corpora
-   are refused fail-closed. Corpus deletions are NOT swept: a file missing
-   from the walk is not a removal instruction — unmarked residue (including
-   a previously published document that simply was not walked) refuses
-   cutover until the operator either restores the file or names an explicit
-   approved removal ([before it embeds](#refused-before-embedding) where that is known at the
-   start; `--retire-doc DOCID[@SOURCEREV]`, repeatable, planned
-   under the target lock against the freshest approved inventory and applied
-   to staging with revision-scoped deletes before verification (the aliases are
-   read once first, and a target that is an alias or that an alias points at is
-   refused with nothing removed); the explicit
-   `--authorize-from-catalog` flag additionally accepts revisions the live
-   build published and committed, see the lost-inventory recovery above). Approved
-   history without a source revision is unsupported legacy data and refuses
-   the plan; every refusal names the operator path (re-plan, retire the whole
-   document, or build into a new collection). Retiring revision A (`--retire-doc DOCID@SOURCEREV`)
-   preserves sibling revision B across planning, walked-document conflict
-   checks, migration commit exclusions, deletion, and residue audits.
-   Retired document revisions that reappear in the walk, also under another document id read
-   from the same bytes (or whole documents reappearing when retired wholesale) in the run that retires them, and unknown
-   retirement names or unapproved revisions, fail closed before any mutation. In a
-   later ordinary run without the retirement, a returning file is an ordinary
-   addition and is served again. The removal deletes points from a clone of live:
-   Qdrant keeps their payload in that generation's files, and in snapshots of it,
-   until the generation is disposed of, and a server-side copy of that generation
-   carries it into the next one
-   ([operator procedure](install_and_ops.md#retire-and-delete)).
-   Committed retirements persist into the inventory progress log (`status: retired`)
-   upon publication cutover (and recover from the in-flight publish state sidecar
-   if interrupted between swap and cleanup), ensuring subsequent ordinary runs
-   recognize deliberate retirements without demanding missing chunks or allocating
-   redundant generations.
-   A retired document whose file is put back in the corpus (wholesale, or its
-   one retired revision; at its old path or another) is ingested again by the
-   next ordinary run, as an ordinary addition, and the run that makes it live
-   says so. Guarantee: the run that switches the alias to a generation (or
-   finishes a switch a stopped run made, or switches a held build) logs, once
-   that generation is live, one WARNING line
-   `{"path", "doc_id", "alias", "physical", "action": "retired_document_returned"}`
-   for each document a `retired` inventory record names that this
-   generation serves and the generation it replaced did not, and carries
-   `retired_returned` (the count) in its `publish` line, present only when
-   not zero. It reads the progress log and the two generations' completion
-   markers, not the run's memory, so a run that fails or is killed before the
-   switch says nothing and its rerun, recovery or forced rerun says it; the
-   `done` line, written before the switch, does not carry it. Once per
-   generation going live: a later generation that still serves the document
-   repeats nothing. Nothing is refused, stored or published differently, and
-   the exit code is unchanged; retire it again to remove it. Limits: the rule
-   is per document id, so a retired revision whose document still serves
-   another revision is no return; a run stopped after these lines but before
-   its publish state is removed has them repeated by the run that finishes
-   it; without the progress log's `retired` records nothing is reported.
-   A point without a source revision is never covered by the audit.
-   Unexplained residue under walked, unwalked or retired docs refuses and is
-   preserved. The prod Job reaches these modes through
-   `scripts/airgap/ingest.sh`:
-   publication is the only mode (the values mapper refuses any
-   non-empty `INGEST_ALIAS_PUBLISH`, a retired key), `INGEST_REINGEST=true`
-    renders `--reingest` (forced repair), `INGEST_AUTHORIZE_FROM_CATALOG=true`
-    renders `--authorize-from-catalog` (chart `ingest.authorizeFromCatalog`,
-    default false; the mapper, schema and template each refuse it without
-    retirements), and `INGEST_RETIRE_DOCS` takes a
-    **comma- or newline-separated** `DOCID[@SOURCEREV]` list rendered as
-    repeated `--retire-doc` (requires alias publication; labels may carry
-    `|`, `/` and interior spaces — the launcher validates structure, not an
-    ASCII subset). Leading and trailing whitespace per entry is trimmed, but
-    interior spaces are preserved verbatim, so a value like
-    `DOC_A DOC_B` is **one entry** with an embedded space, not two entries.
-    To separate two documents use a comma (`DOC_A,DOC_B`) or a newline.
-    Shell/env-file example for a multi-word revision:
-    `INGEST_RETIRE_DOCS="z/OS Comm Svr@v|IBM|z/OS communications server|2.5"`.
-    Previous documentation described comma/space separation; operators using
-    bare-space separation between entries must migrate to comma or newline
-    delimiters.
-   The launcher keeps one Job name and the shared `/work` progress path,
-   and never flips a mode implicitly: one authorized publisher at a time,
-   no distributed lock.
-  During a migration retained markers block the commit until
-  the operator re-ingests the complete corpus or cleans the stale
-  generation. A physical collection carrying the configured name with no
-  alias (the pre-publication layout) is unsupported and refuses before any
-  write: build the corpus into a new collection. `QDRANT_COLLECTION` naming a
-  published or retained generation's physical collection also refuses
-  (publish through the logical alias). A live generation without a build
-  binding (a pre-build publication) refuses the same way.
-- **Retained generations are never workspace:** a derived
-  staging name that collides with a committed retained (non-live)
-  generation allocates a suffixed candidate instead of reusing it, so
-  rollback-by-republish preserves the retained points and manifest
-  byte-identically. A forced rebuild whose derived name IS live takes the
-  same suffixed-allocation route, so the
-  serving generation is never workspace either. At cutover, publication
-  fingerprints `(gen_fp, corpus_fp)` are committed to the generation's metadata
-  (`<collection>__completions`), allowing subsequent ordinary runs to recognize
-  successful repair generations as steady state without allocating further staging
-  generations. Subsequent ordinary runs perform zero writes
-  (corpus, markers, and metadata remain completely untouched). A post-cutover
-  retry retains its build sidecar and pending retirement inventory until
-  representation, distribution, placement and full coverage have succeeded. A failed revalidation
-  consumes neither recovery identity nor retirement authorization; after the
-  underlying problem is resolved, retry finalizes that same generation before
-  clearing the sidecar. The resume path deliberately checks no
-  manifest state:
-  staging is cloned from live, so an interrupted clone carries a COMMITTED
-  manifest indistinguishable from a finished build — resume safety comes
-  from the sidecar's fingerprint binding, converge re-verification before
-  any swap, and never building into the serving generation. An existing
-  recovery record is validated before replay: v1 requires an integer version,
-  unambiguous JSON object keys, correctly typed retirement requests and complete
-  `revs`/boolean `whole` plan entries (a plan entry still carrying the removed
-  `legacy` field is refused). String-to-set and
-  truthiness coercions are forbidden. A plan with recorded requests must match
-  their document/revision/whole-document scope; the requested `--retire-doc`
-  set must equal the recorded one before and after the alias swap (a changed destructive request refuses, a post-swap retry cannot drop or add
-  one), compared as a set so order and repeats are not part of the request;
-  corrupt entries are never
-  discarded. Older v1 records without either optional retirement field remain
-  readable for diagnosis, but the new writer refuses unfinished v1 builds before
-  mutation. Finish with the matching old release or explicitly abandon the
-  candidate; a new verified build receives a new UUID. Invalid records preserve the
-  sidecar, progress and stored collections; restore the exact valid record or
-  explicitly abandon the build before retrying. An existing
-  staging with no matching build record fails closed (remove it explicitly
-  or resume the run that recorded it). Same-alias publishers must share the
-  progress directory (already required for refresh lineage) so the target
-  lock serializes them; different directories or hosts are operator error,
-  guarded only by the pre-swap live recheck and the swap's predecessor check
-  (`swap_alias_to` re-reads the alias immediately before the atomic call and
-  refuses unless it still names the planned predecessor) — there
-  is no distributed lock, and Qdrant alias updates are not compare-and-swap.
-  Lock filenames sanitize the alias charset: aliases differing only in
-  sanitised-away characters share a lock (over-serialization, never
-  concurrent publication).
-- <a id="swap-index-wait"></a>**Index building before the switch** (site key
-  `INGEST_SWAP_INDEX_WAIT_S`, seconds 0–172800, default 0, below the Job's own deadline): the publish path otherwise
-  does not wait for Qdrant to finish building the new data collection's indexes; the
-  alias switches as soon as the gates pass, while the collection may still be `yellow`. With the key above 0, a run that is about to switch (not a dry
-  run, not a held build) reads the staging data collection's status immediately before
-  `swap_alias_to`, every 5 s, until it reports `green`, at most that many seconds: with
-  direct peer endpoints (`QDRANT_PEER_URLS`) every peer's view must be green, otherwise
-  the one client's. It then switches either way: a bounded wait, never a refusal; a status
-  read error counts as not ready. It logs one line, `action: swap_index_wait`, with
-  `collection`, `ready`, `waited_s` and `bound_s`, and changes no guard, seal or receipt.
-  At 0 no status is read and no line is logged.
-- <a id="publish-state-version"></a>**Publish state version:** the publish state file is
-  written as version 2, and as version 3 exactly while it holds a field that an earlier
-  release must not ignore. A release from before such a field reads versions 1 and 2 only and
-  refuses a version 3 record (`unrecognized publish state`) before any write and before it
-  looks at the staging, for a resume, a `--reingest` and a publish alike. Each such field has its
-  own name and leaves the record when its hazard is over, so the record is version 2 again.
-  A version 3 record without such a field, or a version 1 or 2 record with one, is refused.
-  The fields: `uncopied` (`true`), a staging created without a copy of the serving
-  generation ([what the build copies](#rebuild-copy)); it is written before the staging is
-  created and leaves the record when the candidate is sealed. `deferred_optimizers` (`"auto"` or a positive number), a staging whose
-  optimizers a run turned off and no run has yet seen built again
-  ([deferred optimizers](#deferred-optimizers)); it leaves the record at the end of the
-  `index_build` stage.
-- <a id="deferred-optimizers"></a>**Optimizers off while a run writes a new generation**
-  (site key `INGEST_DEFER_OPTIMIZERS`, `true`/`false`, default `true`): while its
-  optimizers run, a Qdrant peer's heap grows with every point a publish run writes into one
-  shard of the new data collection and is given back only after the writes stop
-  ([measured](#deferred-optimizers-measured)). With the key on, a run turns that
-  collection's optimizers off (`max_optimization_threads: 0`) before it writes its first
-  point into it, and turns them back on when its writes are over.
-  - **What is turned off, and when.** Only the new generation's data collection, and only
-    while it is unsealed: never the serving generation, never a control collection
-    (`…__completions`; a control copy is small and keeps its optimizers). The request
-    goes out immediately before the first point write of the run: the points copy of the
-    serving generation (`cloned`, its fallbacks, and the finishing of an
-    [interrupted copy](#interrupted-copy)), or, when nothing is copied (a first build, a
-    reused staging), after `preflight` has made the collections. The
-    [server-side copy](#server-side-copy) creates the staging, compares its configuration
-    with the serving generation's and has the peers recover it with the staging as created;
-    the optimizers go off afterwards, before the build's own writes.
-  - **The record.** Before the off request the run reads the collection's own
-    `max_optimization_threads` (none on a server without an override; a number where the
-    server's configuration or an operator set one) and writes it into the publish state file
-    as `deferred_optimizers` (`"auto"` or the number), one of the fields that make the
-    record [version 3](#publish-state-version). A run finds a staging with its optimizers
-    off only together with this record.
-  - **Stage `index_build`.** After `documents`, `migration` and `retire`, before
-    `gates`, the run sets the recorded value back and reads the collection every 5 s,
-    through every peer endpoint of `QDRANT_PEER_URLS` when set and through the one client
-    otherwise, until each reports `green` with its optimizers on, at most 7,200 s. A
-    status read error counts as not built. A peer that restarts during the wait reports
-    `grey` and builds nothing until a request reaches it (read on the pinned Qdrant); the
-    wait then sends the same request again (`result: resent`). It logs `action: optimizers`
-    (`result: deferred`) at the off request, `action: index_build` with
-    `result: waiting` and `waited_s` once a minute while it waits, and `action: index_build`
-    with `ready` and `waited_s` at the end, then removes the value from the record. Nothing is certified,
-    sealed, held or switched before that. A run that sees no green in time stops with
-    `the new generation's indexes were not built in time; nothing was deleted and the alias
-    did not move: run the ingest again`, the optimizers on and the value still recorded; the
-    rerun sends the same request again, waits again and embeds nothing again. The wait
-    runs inside the ingest Job and counts against the Job's own deadline; `INGEST_TIMEOUT`
-    only bounds how long the launcher watches the Job.
-  - **Reruns.** A run killed while the optimizers are off leaves the staging off and the
-    value recorded. Any rerun of that build restores it at `index_build`, forced or not and
-    whatever the key says by then; with the key off the rerun sends no off request. With
-    the key on, a rerun of an unsealed build sends the off request again before the
-    restore, also when the optimizers were already back on, so index work that was running
-    starts again at `index_build`. A
-    recorded build whose record holds no value while the staging is off gets the
-    configuration of a collection that set no number. Before a candidate is held or the
-    alias switches, the run reads the candidate once more (the read that already names its
-    dense quantization) and, if its optimizers are off, restores and waits the same way.
-  - **Without the state file** a staging is never continued (an unrecorded
-    unfinished staging is refused, or bypassed under a new name once it holds the serving
-    generation's control records; [interrupted copy](#interrupted-copy)), so one left with its optimizers off stays unserved
-    until it is [removed](#unpublished-build); `generations.sh list` shows it under `not_managed`.
-  - **An earlier release** has no restore step: resuming a staging whose optimizers are off,
-    it would seal and serve a generation that never indexes. It stops at the version 3
-    record instead (`unrecognized publish state`). Finish a stopped build with this release,
-    or rerun it with `INGEST_DEFER_OPTIMIZERS=false` (the rerun restores and publishes),
-    before going back to one. The value leaves the record at the end of `index_build`, so a
-    held candidate and a build stopped later are resumable by an earlier release as far as
-    this field goes.
-  - **With the key `false`** a run sends no optimizer request, records nothing and has no
-    `index_build` stage: every Qdrant request of a build, a publish, a held build, its
-    release and a forced rebuild is the one the release before this key sent (recorded on
-    generated documents against the pinned Qdrant).
-  - The published points, payloads, vectors, payload indexes and collection configuration
-    are the same with the key on or off, and so is everything a seal and a receipt are
-    computed from except the build's own id; the rules version does not move.
-  - **What changes for every publish.** Without the key a run certifies, seals and switches
-    while the new generation may still report `yellow`: its indexes are finished after
-    the switch, unless the [index wait](#swap-index-wait) is set. With the key every
-    building run waits for built indexes before the gates: it has one more stage
-    ([measured](#deferred-optimizers-measured): 25 s to 75 s at 51,000 to 102,000 points
-    in a lab, the whole run 1 s to 26 s longer in four paired runs at 51,000 points) and
-    the generation it switches to is already `green`.
-  - <a id="deferred-optimizers-measured"></a>**Measured** in a lab on the pinned Qdrant
-    (1.19.2), 4096 dimensions, INT8 quantization, generated documents and generated
-    vectors, one peer under a 3000 MiB memory limit with no swap unless said otherwise. The
-    figures are the peer's anonymous memory (its cgroup's `anon`), which is what a memory
-    limit kills on:
-    - an ordinary publish over a 102,000-point serving generation in one shard: with the
-      key off the peer was killed during the copy at 2.81 GiB; with the key on the run
-      published in both of two runs, peak 1.67 and 1.75 GiB during the copy and 1.43 and
-      1.44 GiB in `index_build` (45 s and 40 s), with 0.57 GiB held before the run and
-      1.08 GiB after it (two generations);
-    - the same over 51,000 points: peak 1.91 GiB with the key off, 1.27 GiB with it on
-      (`index_build` 25 s);
-    - a full build of 51,000 points: peak 1.27 GiB with the key off, 0.80 GiB with it on
-      (`index_build` 35 s), and the same 0.4 GiB afterwards;
-    - two peers holding one shard each as replicas, 1500 MiB each, 51,000 points: a full
-      build peaked at 1.14 and 0.88 GiB with the key off, 0.80 and 0.63 GiB with it on; an
-      ordinary publish with the key off lost one peer to its limit during the copy, and
-      with the key on published at the same limits, peaks 1.30 and 0.98 GiB, `index_build`
-      55 s, each peer reporting `yellow` until its own indexes were built and equal
-      content on both afterwards; the same publish with the
-      [server-side copy](#server-side-copy) on, one run each: the copy succeeded either
-      way, then with the key off one peer was lost to its limit in the `documents` stage,
-      and with the key on the run published, peaks 1.22 and 0.96 GiB, `index_build` 75 s;
-    - the whole run, key off against key on, at 51,000 points: 456 s against 458 s (the
-      publish), 201 s against 227 s and 162 s against 179 s (two full builds each), 220 s
-      against 221 s (the two-peer full build); the stages that write were shorter with
-      the key on and `index_build` was added;
-    - optimizers off for every write, then the restore: 200,000 points in one shard held
-      0.92 GiB at the end of the writes, peaked at 1.37 GiB while the indexes were built
-      and held 0.99 GiB built, green 78 s after the restore; with six shards on one peer
-      the shards were built side by side and the peak stayed within 0.4 GiB of what the
-      built collection held;
-    - searches against the serving generation while the 102,000-point publish ran (one
-      dense query every 0.2 s): none failed; the median was 7 ms
-      before the run and during the copy and 9 ms during `index_build`, the 95th
-      percentile 12 ms before and 28 ms during `index_build`;
-    - with the optimizers back on the collection reported `yellow` from the first read
-      until every index was built, never `green` with indexing owed;
-    - a build and an ordinary publish ended equal with the key on and off (51,000 and
-      51,500 points): every point's id, payload, dense and sparse vector bytes, the
-      collection configuration and payload indexes, and the exact search results of 200
-      fixed queries;
-    - an observed difference, cause not established: on those generated vectors, with
-      identical stored content and identical exact results, the server's default
-      approximate search found 0.75 of the exact top 10 in each of two builds with the key
-      on and 0.68 and 0.69 in two builds with it off. Real embeddings and the serving
-      search parameters were not measured.
+Every real run is a publication: it writes a new collection (a generation) and moves the alias to it
+at the end, so search never sees half a change. What must be true at every switch is the
+[publication contract](#publication-contract).
 
-    Not measured: real embeddings, a production-size generation, memory on more than two
-    peers, and the time `index_build` takes on a site's storage and CPU.
-- **Durable build identity:** new publication sidecars use version 2 and record a
-  full canonical UUID plus the observed predecessor under the target lock before
-  collection writes. The UUID is independent of representation and chunk UUID5
-  identity and survives retries. After complete coverage and placement checks,
-  the paired publication receipt records `build_schema: 3`, that UUID, logical
-  corpus, physical pair and input fingerprints. This seals the candidate: retry
-  re-verifies it without rewriting its stored data or controls, even with
-  `--reingest`. One atomic alias operation creates
-  `<alias>__build_<uuid>` and `<alias>__build_<uuid>__completions` and switches
-  the serving alias. Existing build aliases are never rebound. A successor
-  leaves the old pair and build aliases intact. Readers validate the binding
-  and both immutable aliases; missing, redirected or unknown-version controls
-  refuse instead of downgrading to legacy behavior. A generation without a
-  build binding (a pre-build publication) is refused by ingest and serving;
-  nothing backfills a binding onto it.
-  Publication refuses a physical or build-alias target that names one of these
-  builds, including retained builds (publish through the logical alias). The
-  builder writes only a publication staging generation, so nothing else can
-  target them. Post-cutover recovery validates the same UUID before read-only
-  finalization.
-  Build schema 2 additionally requires a separately versioned **content seal**.
-  After the full intended-set/representation/placement proof, the writer reads
-  all stored payloads and named dense/sparse vectors and records SHA-256 roots
-  and counts for data and controls. Only the exact publication receipt point is
-  excluded to avoid self-reference. The roots bind the build UUID, logical and
-  physical corpus, recipe and corpus fingerprints. They cover actual content,
-  not just completion markers: removing a whole revision and its completion
-  still breaks the retained seal. The codec and schema are owned by
-  `ingest/seal.py`: sorted JSON object keys, unchanged string/list contents,
-  finite stored numbers, typed point IDs and deterministic sorted leaf hashes
-  (seal schema 1; [seal schema 2](#seal-schema) covers the same content with each
-  vector as framed 32-bit values, and a stored seal is always checked in its own schema).
-  The scan retains one page of content and one ID/hash entry per point (with
-  [page workers](#page-workers), up to twice their number of pages); it does
-  not write corpus text to local temporary files. Unreadable projections,
-  duplicate IDs, stalled pagination and resource failures prevent sealing.
-  The receipt is read back and checked before cutover; sealed retry and ordinary
-  steady verification compare stored bytes read-only. A scan/certificate error
-  never authorizes repair of the sealed pair.
-  Completed schema-1 builds and pre-build generations remain readable, but no
-  seal is retroactively inferred or backfilled. An unfinished sealed schema-1
-  candidate must finish with its matching release or be explicitly abandoned.
-  A newly verified successor gains the capability. Deploy readers that support
-  schema 2 (and, for the source catalog, schema 3) before publishing it; older
-  readers fail closed on the new version.
-  The seal assumes the existing single authorized writer and immutable retained
-  storage boundary; it is not protection against an administrator rewriting both
-  content and its certificate. It grants no rollback, access or deletion policy.
-  Sidecar persistence uses atomic replacement for process-crash recovery; this
-  is not qualification of power-loss or storage-device durability.
-- **Source catalog (`ingest/catalog.py`):** build schema 3 adds one
-  catalog entry per published source revision to the build's control
-  collection, so listings read a sealed per-build index instead of
-  scanning chunks. After the coverage, placement and staging checks pass, the
-  writer reads the completion markers bound to the staging physical (inherited
-  ancestor markers are not sources of this build) and one payload-only pass
-  over the staging data (`source_rev`, `doc_id`, `sha256`, `title`, `product`,
-  `version`, `page_start`, `page_end`, `page_label`; never text, headings or
-  context). Each entry records the revision key and sha256, `doc_id`, `title`,
-  `product`, `version`, `chunk_count` (equal to the marker's
-  `expected_chunks`), `pages` (first and last physical page, 0-based
-  inclusive, as stored), `page_labels` (the printed label of each end, or
-  null when no chunk locates it unambiguously) and `indexed_pages` (pages
-  that carry indexed text, so gaps such as skipped front matter stay
-  visible). It is the indexed extent, not the PDF's page count. Publication
-  refuses, alias untouched, when the stored revisions and the bound markers
-  differ, a count or identity disagrees, a page span is invalid, or the
-  entries do not read back. Entries are written before the receipt, so the
-  content seal covers them; the receipt binds `source_catalog`
-  (`schema`, `count`, `sha256` over the sorted canonical entries), and cutover,
-  sealed retry and steady re-certification check the stored entries against
-  it. Entries nest their fields under `entry` and carry no top-level
-  `doc_id`: control readers treat a top-level `doc_id` as a completion marker.
-  The staging clone's inherited entries are replaced, like its receipt.
-  Publication readback and the serving-side listing (`GET /v1/sources`, MCP
-  `sources_list`, [Sources profile](evidence-contract.md#sources-profile))
-  share one strict point decoder, `decode_catalog_point` (exact keys, schema,
-  field types, page span, point-id binding). No
-  chunk payload or rule module changes, so the extraction rules version and
-  stored vectors are unchanged. Schema-1 and schema-2 builds stay servable
-  without a catalog and nothing backfills one; an unfinished sealed schema-2
-  candidate is refused as old-format, like an unsealed one.
-- **Refresh-lineage upgrade (one-time recovery):** a build that an older
-  release refused as unmarked residue after a changed document's failed, empty,
-  dry or rolled-back first attempt stays refused after the upgrade: its walked
-  revision is already complete in the recorded staging, so the run skips it
-  and never reaches the lineage delete. Remove that build's
-  `publish-<alias>.json` and rerun; the new build replaces the old revision
-  and cuts over.
-- **Fingerprint-format upgrade (one-time, fail-closed):** the older
-  fingerprint omitted the operator revision and other re-embed-required
-  fields, so it cannot be trusted for skip eligibility. Existing
-  collections therefore see old markers as unreachable once (`rp2:` ids
-  change) and re-ingest on the first run — unchanged docs included; fail
-  closed, never a silent pass. Alias-publish deployments publish the
-  re-ingest as a new staging generation and swap when it verifies; the old
-  physical retains its old data **and its own contract
-  metadata** (`<old>__completions`), so an alias rollback selects matching
-  metadata, not the new contract.
-- **Hold before the switch:** with `INGEST_HOLD_BEFORE_SWITCH=true` (ingest Job, default
-  false) a distinct-generation publish stops after the candidate is built, sealed and
-  verified, before the safety snapshot and the alias switch, and exits 0 (`publish_held`);
-  the sidecar and any approved removals stay recorded. A rerun of the same inputs with the
-  key resumes the sealed candidate and holds again, building nothing; without it, the rerun
-  builds nothing, verifies the seal and every document's completion again, snapshots live and
-  switches. Other inputs (a changed corpus) refuse as for any recorded build. The two-step
-  re-embed of [install_and_ops](install_and_ops.md#upgrade-across-a-rules-change) is built on it.
-- **`--reingest` asks once:** when a forced build publishes, a record beside the sidecar on
-  `ingest-work` (`publish-<alias>.forced-published.json`, written before the sidecar is removed)
-  names the generation, fingerprints and build. A later `--reingest` run that finds that
-  generation serving with the same representation re-certifies it read-only
-  (`reingest_already_published`) and builds nothing; with a changed corpus it refuses
-  before any write. The first successful ordinary run removes the record, so a deliberate
-  re-embed is an ordinary run, then `--reingest`. Only this release's ingest reads the
-  record: an earlier release and the generations registry never do.
+`--dry-run` only parses and chunks: no embedding, no Qdrant. Only it takes `--limit`, since a
+publication answers for the whole folder. Parsing and embedding run in a `spawn` process pool,
+because hash embedding holds the interpreter lock and threads would run it one after another;
+checks, deletes and writes run in threads.
+
+### Rules version
+
+`rules_v` says which extraction rules made a stored point: the first 16 hex digits of a SHA-256 over
+the bytes of `regexes.py` and of `ibm_pdf.py`, `chrome.py`, `chunk.py`, `entries.py`, `classify.py`,
+`walk.py`, `identity.py`, `payload.py`, `text_doc.py` and `embed_text.py` in `ingest/`.
+
+- Any edit to one of these files, a comment included, changes it, and the whole corpus must then be
+  read and embedded again (`--reingest`).
+- What decides which text or field is stored or embedded belongs into one of them, and they import
+  no other module of the package. Elsewhere a change would leave the points of unchanged files as
+  they were, and nothing would report it.
+- An ordinary run over a generation of other rules stops with `extraction-rules mismatch` before any
+  write. Points without `rules_v` or without a source revision are refused with `--reingest` too:
+  build that corpus into a new collection.
+
+### Skip, carry or embed
+
+The plan gives each document one of three outcomes. None rests on the inventory alone: a completion
+marker and the stored points (number, ids, text digests) must agree with it, so a wiped, restored or
+half written collection is ingested again.
+
+| Outcome | When | What happens |
+|---|---|---|
+| skip | File bytes, `rules_v` and representation are unchanged, and a marker for this very generation verifies | Nothing |
+| carry | The same, but the marker belongs to the serving generation that this one was copied from | The copied points stay; a new marker names the old generation in `carried_from` |
+| embed | Anything else | Parse, embed, delete the old points, write, read back, then write the marker |
+
+A carried document keeps vectors that this run did not compute. So carry needs proof for the whole
+copy first:
+
+- no attempt of this build ran with `--reingest` (the publish state remembers it);
+- the copied data equals what the content seal of the serving generation covers, vectors included;
+- the representation contract is committed and equal to this run's; a changed query prefix alone
+  already prevents carrying.
+
+When the second or third fails, the log says `action: carry`, `result: disabled` with `reason`
+`seal` or `contract`, and every document is embedded.
+
+<a id="carry-batch"></a>
+[`INGEST_CARRY_BATCH`](deploy.md#carry-batch) writes the markers of that many carried documents in
+one request. A crash can leave one old marker per document of the batch; it certifies nothing, and
+the next carry or refresh of the document removes it.
+
+### Refresh lineage rule
+
+A changed file replaces exactly the revisions that the inventory names for its path, whatever
+`doc_id` they are stored under.
+
+- A path's lineage is the `source_rev` of its latest record and of every `upserted` or `skipped`
+  record, less those that another path names or holds in this run. So keep the `--progress` file:
+  without it a run adds revisions and replaces none.
+- The revision being written is replaced under every `doc_id`, because other extraction rules can
+  read another number from the same bytes.
+- Another revision of the same `doc_id` stays when a marker verifies it, and then stops the switch
+  until `--retire-doc` names it. Points without such a marker are what a crash left and are deleted.
+
+**After a lost progress file** a document that now has other labels has no lineage, so its old
+revision stops the switch. Restore the file if a copy exists. Otherwise [remove the recorded
+build](#unpublished-build) and run with `--retire-doc DOCID@SOURCEREV --authorize-from-catalog` (in
+the Job `INGEST_AUTHORIZE_FROM_CATALOG=true` beside `INGEST_RETIRE_DOCS`). That accepts a revision
+which the sealed catalog of the serving build lists and a marker verifies. Refusals:
+`retire_catalog_requires_retire_doc`, `retire_not_in_catalog`, `retire_not_committed`.
+
 <a id="what-a-publish-run-builds"></a>
-- **What a publish run builds** (`resolve_publish_staging`), decided in this order:
-  1. A recorded build of these inputs (the sidecar) resumes, held or not, in the dense
-     quantization it was created with; a record for other inputs refuses.
-  2. A `--reingest` whose forced build of these inputs serves (the record above) is spent:
-     with a changed corpus it refuses; otherwise no build the run starts is forced.
-  3. A live generation built from other inputs (other extraction rules, embedding
-     coordinates, labels or corpus) gets the distinct staging these inputs name, cloned from
-     live, and the build's own gates decide what it carries, embeds or refuses. Over a
-     generation of other extraction rules an ordinary run refuses (`extraction-rules
-     mismatch`) before any write: no publish state, no copy of live, no record, so the
-     earlier release's own ingest still runs afterwards; only a build recorded for these
-     inputs (step 1) resumes. This refusal comes before step 1's refusal of a record for
-     other inputs. A live generation whose points carry no `rules_v` (before rules
-     versioning) is not read here and is refused by the build's gate, after the copy. `--reingest` re-processes every document and carries nothing, so over a generation of
-     other extraction rules its staging starts without live's points
-     ([a rebuild without the copy](#rebuild-copy)):
-     nothing is carried across a rules change, whatever the key; with `INGEST_DENSE_REUSE=reuse`
-     an unchanged chunk's dense vector is taken from live instead of embedded
-     ([dense reuse](#dense-reuse-take)). `dense_quantization` decides only the form that staging
-     is created in, so an upgrade with the key set builds once, in the key's form.
-  4. A live generation of these inputs: a real `--reingest` or retirements build a repair
-     generation; otherwise a known live form that differs from `dense_quantization`, or a walked
-     document whose [access label](#access-labels) differs, builds a
-     generation by clone and carry; otherwise live is re-certified read-only.
+### What a publish run builds
 
-  A key build started while `--reingest` is spent is unforced (clone and carry, nothing
-  embedded when carry applies; the run logs `reingest_spent` with the `build`) and moves the
-  record to the generation it publishes, so the flag's next rerun builds nothing; a change of
-  key is never a request to re-embed. A
-  candidate the key no longer asks for (held, or recorded before the key changed) switches
-  in its own form: before the switch the run logs `action: dense_quantization` with
-  `candidate`, its form and the selected one (a held candidate always logs it), and the next
-  run builds the selected form by clone and carry, a third generation.
-- <a id="rebuild-copy"></a>**A `--reingest` over other extraction rules copies no point of
-  live** (`publish.RebuildCopy`, `ensure_staging` mode `uncopied`; no key). Such a build
-  re-embeds every document it walks and deletes every point of a document it retires, so a
-  copy of live's points was written only to be replaced. When the run creates the staging it
-  reads live once: the payload fields `doc_id`, `source_rev` and `rules_v` of every point
-  (no text, no vector) and live's control records. When every point names a rules version,
-  a document and a revision, and every stored (document, revision) pair has a completion
-  marker bound to live under those other rules, the staging is created with live's
-  collection settings and payload indexes, live's control records are copied as before, and
-  the build writes only its own points, each once. The run logs `action: rebuild_copy` with
-  `result: skipped` and the `points` it read; `publish_stage`, the `copy` stage line and
-  the `publish` line's `staging_mode` say `uncopied`, and the stage line has
-  `control_points` and no `points`.
-  - **A document live serves that the run neither walked nor retired still refuses:** before
-    the staging exists where the start can know it ([refused before
-    embedding](#refused-before-embedding)), and at the end as the last proof. Its
-    copied marker is stale at the migration commit, and live still holds a point of its
-    revision under an id the build did not write: the commit refuses with the message a
-    copied point gave (`representation migration incomplete: N completion marker(s) remain
-    under another contract`), the contract stays pending and the alias does not move
-    (`completion.stale_completion_markers` with `ancestor`: for a marker bound to live
-    under other rules that has no point in the staging it reads ids of live, nothing else).
-    A revision whose every id the build wrote again, for example under another document
-    id, does not count, as its copy would have been overwritten in place.
-  - **A live generation the read cannot account for is copied as before** (`result: copied`
-    with `reason` `point_without_rules_version`, `point_without_revision` or
-    `unmarked_point`; the read stops at the first such point; `copy` stage `mode: cloned`),
-    and the gates that read the copied points refuse as before.
-  - **Every other build copies as before:** an ordinary run, a repair on unchanged rules, a
-    forced build after another change (embedding revision, labels). The decision is made
-    only by a forced build over a live generation whose committed contract names other
-    extraction rules, and only when that run creates the staging. A forced build over a
-    live generation of another fingerprint reads live's manifest record before the copy
-    instead of after it (with `INGEST_COPY_SERVER_SIDE` on it reads that record again after
-    the copy: two requests more); no other request is added to a build that copies.
-  - **A staging that exists is not decided again.** One an earlier release left copied,
-    part copied or marked by its server-side copy resumes as before (the marked copy is
-    repeated and proven first); its copied points are deleted or rewritten document by
-    document, and the commit check above also refuses a part copy that lacks an unwalked
-    document's points.
-  - **A release from before this rule refuses the build until it is sealed.** Such a
-    release takes every staging for a copy of live, never reads live for a missing point,
-    and would publish without a served document the corpus lacks. So the publish state file
-    of a staging created without the copy carries `uncopied` and
-    [version 3](#publish-state-version), from before the staging exists and through every
-    rewrite. On that file the earlier release's ingest stops with `unrecognized publish
-    state`, with or without `--reingest`, before it writes anything or reads the staging (it
-    has read the alias and whether the live collection exists), wherever the rebuild stopped
-    or was refused; its generations listing shows the file as
-    `unreadable`. Finish the build with this release, or [remove it](#unpublished-build) with this
-    release to go on with the earlier one. The earlier release never writes into
-    an abandoned staging: its `--reingest` refuses one stopped before its migration commit
-    (`exists from an unrecorded unfinished build`) and builds its own generation by copy,
-    under the next free name, beside one stopped after it; once the staging is gone it
-    builds its own by copy under that name. A sealed candidate is complete
-    and no release rewrites it: at the seal the field leaves the record, and an earlier
-    release with the same inputs holds or switches the candidate like one of its own (a run
-    that died between the seal and that rewrite leaves the file guarded until this release
-    runs again).
-  - **The copy keys** (`INGEST_COPY_STREAMS`, `INGEST_COPY_PASSTHROUGH`,
-    `INGEST_COPY_SERVER_SIDE`) act on a copy of live's points. On such a build there is
-    none: the server-side copy sends no recover call and leaves no mark, copy streams start
-    no worker, and the passthrough applies to the control records' copy only.
-  - **An ordinary rerun of a stopped or refused rebuild** is refused as before, now always by the
-    contract: `representation drift on extraction_rules` until the build's contract is
-    pending, `has an unfinished representation migration` after; both name `--reingest`.
-    (A staging holding copied points answered `extraction-rules mismatch` there.) A rebuild
-    stopped after its contract is committed is finished by an ordinary rerun, which waits
-    for the index build, seals and switches without embedding again.
-- <a id="interrupted-copy"></a>**A rerun after an interrupted copy** (`finish_interrupted_copy`
-  before `ensure_staging`, `qdrant_io.finish_copy`; site tunable
-  `INGEST_FINISH_INTERRUPTED_COPY` of the ingest Job, default `true`). A build cloned from
-  live copies live's data into the staging (`clone_collection`), then live's control
-  records (`_transfer_staging_metadata`), and only then writes. A run that dies during the
-  data copy (the Job, or one of its copy streams) leaves the staging with part of live's
-  points and no manifest of its own. The next ordinary run resumes the recorded build (step 1
-  above, publish state file in place) and, before it copies the control records again,
-  finishes the data copy in place: live's payload indexes (one the staging has stays as it
-  is), then every live point upserted again by id, then a comparison of the staging's ids
-  with live's. The carry guard then judges the staging as it judges a fresh copy, so the build
-  carries every unchanged document and embeds only new or changed ones. A crash inside that
-  completion is finished the same way by the run after it. The run logs
-  `action: interrupted_copy` with `staging`, `live` and `result` `finished`, `kept`
-  with a `reason`, or `failed` (below).
-  - **Only a provable unfinished copy.** It completes only when the key is on, the publish
-    state file named this staging before the run started, no attempt of the build ran forced
-    (a forced build carries nothing, and its staging may hold re-embedded points under live's
-    ids), live has a manifest, the staging's control collection has no manifest point of its
-    own and no record naming the staging (no build has written into it), and every staging
-    point id is one of live's. Otherwise (`reason` `ingest_write` or `foreign_points`),
-    or when the ids still differ after the completion (`ids_differ`), the staging is left
-    as found (or as far as the completion got, only live's points) and the run goes on as
-    before: the carry guard refuses and every document is re-embedded. It never creates or
-    deletes a collection.
-  - **An error stops the run.** An error while the run reads the leftover to establish that
-    proof, or while it finishes the copy (a Qdrant error or timeout, a lost copy stream),
-    logs `result` `failed` with `reason` `error:<type>` and fails the run with the fixed
-    message `the interrupted staging copy could not be finished; nothing was deleted: run the ingest again`. Nothing is deleted and the leftover stays as far as the completion
-    got, only live's points; the remedy is the next ordinary run, which finishes the copy.
-    The reads that decide whether there is such a staging at all (its build binding, its and
-    live's manifests) are `ensure_staging`'s own and fail the run as they do there.
-  - **A marked server-side copy comes first.** When the publish state file carries the
-    [server-side copy](#server-side-copy) mark, that copy is repeated and proven before
-    anything else, with this key on or off, and this completion is not run.
-  - **Parameters.** The completed staging keeps what the interrupted attempt created it with:
-    its dense quantization form, as any recorded build (step 1), and its shard and replica
-    policy, which the distribution gate checks before the switch as for any staging.
-  - **Already converging.** A crash after the data copy (before or during the control copy,
-    or before the carry decision) leaves complete data. With the key on, the rerun still
-    finishes the copy: one more full pass that rewrites every data point with the same id and
-    content; then the control records are copied again and the carry guard passes. With the
-    key off there is no such pass.
-  - **A writer of the dead run.** Copy streams exit within a second of their parent's death,
-    but a request already sent, and in the explicit 1/1/1 copy the server's queue of
-    unacknowledged `wait=False` writes, is still applied by Qdrant. Such a write is one of
-    live's points with live's content, the same as the completion writes; the id comparison
-    and the carry guard run after the completion.
-  - **When the manual steps are still the answer.** The serving alias was re-pointed between
-    the crash and the rerun: the run refuses (`live target no longer matches the recorded
-    build predecessor`) before any write. Then [remove the recorded build](#unpublished-build)
-    (with only the state file deleted, the next run refuses the staging as an unrecorded unfinished
-    build); the next run copies live afresh and carries.
-- <a id="dense-reuse"></a>**Dense reuse** (`ingest/dense_reuse.py`, site tunable
-  `INGEST_DENSE_REUSE` of the ingest Job: `fresh`, the default, `report` or `reuse`;
-  [ADR-0023](adr/0023-dense-reuse-across-rules-change.md), proposed). A change of the
-  extraction rules forces a full re-embed of the corpus, though most chunks' dense inputs
-  are byte-identical across it. Dense reuse lets such a rebuild take a chunk's dense vector
-  from the live generation when the point id and the stored
-  [`dense_input_sha256`](#dense-input-digest) equal this build's and the declared embedder
-  is the same. `report` measures what it would take and stores nothing different; `reuse`
-  takes it (**Reuse** below). The items up to **What it never does** describe `report`;
-  `reuse` shares its eligibility, guard and lookup.
-  - **When it runs.** Only in a forced build attempt (`--reingest`) with the key at
-    `report`, once at the attempt's start, before planning. With `fresh`, on an
-    unforced attempt (a spent `--reingest` included: "What a publish run builds", step 2)
-    and on a dry run nothing is read and nothing logged. A document's lookup runs after its
-    completion and is not counted in its upsert seconds.
-  - **Eligibility** (`ineligible_reason`), against the live generation the build
-    started from (`previous`): `no_live` (none, or no committed manifest in its control
-    collection); `manifest_differs` (live's manifest differs from this run's on a
-    re-embed field other than `extraction_rules`: model, revision, dimension, embed mode,
-    contextual or sparse settings, schema); `rules_equal` (same extraction rules: a repair
-    on unchanged rules never looks anything up); `vector_config_differs` (live's dense
-    size or distance, as the server reports them, differ from the staging's). Quantisation
-    is not compared: it is derived from the stored float32 originals.
-  - **Drift guard** (`run_guard`): one payload scan of live, then the 100 points with the
-    longest stored text and 100 drawn uniformly, seeded by the staging name, read whole.
-    A sample is admitted only when its stored payload rebuilds (`embed_text.build_embed_text`)
-    the string whose digest it stores; admitted strings are embedded now and compared by
-    cosine with the stored vectors. `pass` needs at least 150 admitted, a median of at
-    least 0.9995 and a minimum of at least 0.99; fewer admitted is `guard_unusable`, lower
-    figures `guard_failed`; no point with a digest is `no_digest` (a generation written
-    before the field), which looks nothing up. The thresholds are constants of the module.
-  - **Lookup** (`lookup`, `Report.observe`): after each document's completion, its
-    chunks' stored points are read from live by id (`retrieve`, digest and vectors),
-    paired by the id the server returns, and a chunk is a hit only when live's stored digest
-    equals the digest of this build's dense string. For each hit the fresh vector is
-    compared with the stored one by cosine. In report mode lookups run for every eligible
-    live with digests, whatever the guard found, so the hit rate is measured either way.
-  - **Logs** (counts, figures and codes; never text): at the start one
-    `action: dense_reuse` line with `mode`, `live`, `result` (`report` when lookups run,
-    `fresh` when not), `reason` (an eligibility code, a guard result other than `pass`, or
-    `error` with `error_type`; null for an eligible live whose guard passed) and `guard`
-    (`sampled`, `admitted`, `median`, `minimum`; null when nothing was sampled); per
-    document `action: dense_reuse_doc` with `doc_id`, `chunks`, `hits`, or `result: error`
-    with `error_type`; after the attempt's documents `action: dense_reuse_done` with
-    `documents`, `chunks`, `hits`, `hit_rate`, `cosine` (`min`, `p1`, `p10`, `median`,
-    `max` of the hits) and `errors`. The counts are per attempt: a resumed attempt does not
-    count the documents an earlier attempt completed. Existing log lines are unchanged.
-  - **What it never does.** Report mode observes: a failed read of live or of the guard logs
-    its code and the document and the build go on as with `fresh`. Live is only read. Every
-    chunk is embedded and written exactly as with `fresh`: the stored points, markers,
-    manifest, staging name, rules version and generation fingerprint are the same for both
-    values (the key is in none of them), and the next ordinary run after a report build is
-    as after any other. Cost: one payload scan of live, a read of up to 200 points and up to
-    200 inputs embedded at the start (in requests of at most `embed_request_max_inputs`),
-    then one read of each document's chunk points from live.
-  - <a id="dense-reuse-take"></a>**Reuse** (`reuse`; `Reuse`, `decide`, `take`,
-    `written_matches`). A forced build (`--reingest`) with the key at `reuse` decides once
-    per attempt, before planning: a new build before its first publish-state record, a
-    resumed one after its staging is resolved. The decision is the eligibility above, with
-    live's dense size and distance compared with the ones this build creates, then the drift
-    guard; it passes only when every check passes, and the build records `dense_reuse: on`
-    in its publish-state record (`off` otherwise). Then:
-    - Before each document is embedded, its chunks' points are read from live by id
-      (`retrieve`, 256 ids per request; digest and dense vector) and a chunk whose stored
-      digest equals its own takes that vector; only the misses' dense strings are sent
-      (`embed_batch(reused=...)`). Sparse vectors are computed for every chunk. Vectors are
-      read only from `previous`, never from the staging (whose clone of live loses the
-      revision's points before the upsert) nor from another generation.
-    - After the document's points are verified and before its completion marker, up to 8
-      of its taken points (seeded by the source revision) are read back from the staging
-      and from live and compared component for component. A difference raises: the document
-      fails with no marker, the record becomes `revoking` and the run stops after it.
-    - A resumed attempt of a build recorded `on` takes vectors again only if the key is
-      still `reuse` and eligibility and the guard pass again; otherwise the record becomes
-      `revoking`. A `revoking` record makes the attempt
-      delete every completion marker bound to the staging, then record `off`, so every
-      document is embedded. `off` never turns back on for that build; a new build decides
-      afresh. A sealed (held) candidate switches as built whatever the key says.
-    - A resumed attempt that decides nothing drops nothing (proposed 2026-12-24). When the
-      check could not run (no answer from the endpoint, a failed read), the attempt stops
-      before any document with `the sample check of dense reuse could not run (<error type>);
-      nothing was dropped and nothing embedded: run the same ingest again, or set
-      INGEST_DENSE_REUSE=fresh to embed every document`. An attempt without `--reingest` is
-      refused as any unfinished rebuild is, and the record and the markers stay for the next
-      one with it.
-    - Counts: before each document's upsert, one line (`doc_id`, `source_rev`, `reused`,
-      `embedded`) is appended to `publish-<alias>.dense-reuse.jsonl` beside the publish
-      state; the last line per revision counts, so a resumed attempt counts each document
-      once. A new build removes the file, and the switch removes it with the state.
-    - **Receipt.** A build recorded `on` that took at least one vector writes a
-      `dense_reuse` object into its publication receipt: `source` (live's physical
-      collection), `source_build`, `documents`, `reused`, `embedded`, `guard` (as in the
-      log) and `chain` (1, or one more than live's own `chain`: reuse builds in a row). An
-      unforced build cloned from such a generation copies its object, since its carried
-      points keep those vectors; a forced build that took none records none. Readers of the
-      receipt read named keys only; the content seal, the build binding and the serving gate
-      do not read the object. `generations.sh list --format json` shows it as `dense_reuse`
-      for a generation that has one.
-    - **Logs** (fixed codes, never text). At each attempt's start (not when it stops because
-      the check could not run) one `action: dense_reuse` line with `mode: reuse`, `live`, `result` (`reuse` or `fresh`), `reason` (null when
-      it reuses; an eligibility code, `guard_failed`, `guard_unusable`, `no_digest`, `error`
-      with `error_type`, or `recorded_off` for a build already recorded `off`) and `guard`;
-      INFO when it reuses, WARNING otherwise. Per document `action: dense_reuse_doc` with
-      `doc_id`, `chunks`, `reused`, `embedded`, or, when live could not be read for it,
-      WARNING `result: fresh`, `reason: lookup_error`, `error_type` (that document embeds
-      whole and the run goes on). A revocation logs WARNING `action: dense_reuse_revoked`
-      with `staging` and `reason` (`key`, a decision reason, or
-      `written_differs`), and the next attempt's drop logs `action:
-      dense_reuse_markers_dropped` with `staging` and `markers`. After the attempt's
-      documents, `action: dense_reuse_done` with `mode: reuse`, `documents`, `chunks`,
-      `reused`, `embedded` and `errors` (per attempt; the receipt has the build's totals). An
-      attempt that fell back logs only the start line and this summary, with `reused` 0 and
-      no document lines.
-    - **Failure table.** Per run (embeds everything): not eligible, guard failed or unusable,
-      any error before a new build's verdict, a resumed attempt whose key changed.
-      Per attempt (stops, keeps what is done): any error before a resumed build's verdict.
-      Per document (embeds that document): live unreadable for it. Per chunk (embeds that
-      chunk): no point with that id in live, no digest, a different digest. Per build
-      (revoked, every document embedded at the next attempt): a taken vector that does not
-      read back as live holds it.
-    - Cost: the guard's up to 200 inputs per attempt, one read of live per
-      document and one read of up to 8 points from each of two collections per document;
-      the embedding requests are the misses' plus the guard's.
-- **Rollback / disposal (operator actions, never automatic):** superseded
-  data/control pairs and immutable build aliases remain retained; safety
-  snapshots remain until an operator deletes them with the guarded
-  snapshot-only command below. The one supported re-point is going back across an
-  extraction-rules change ([install_and_ops](install_and_ops.md#upgrade-across-a-rules-change)):
-  `retire_legacy.sh --rollback --confirm mainframe_manuals --to <generation>` points the alias, in one atomic call, only
-  at a generation published under it with a readable manifest, with no ingest running (the
-  operator's precondition; it takes no publish lock), and the earlier release is deployed
-  after it. Any other direct alias repointing is not a verified administrative rollback:
-  the accepted [lifecycle contract](evidence-contract.md) requires target schema,
-  content, executable/config compatibility and policy checks under writer
-  serialization. Retained disposal additionally requires maintenance-wide
-  admission stop and drain, explicit platform retention/recovery inputs, and
-  persistent tombstones before data deletion while retaining required controls.
-  Counts, dimensions or elapsed cache TTL alone authorize neither operation.
-  Data disposal of a named superseded build is the guarded command under
-  [data disposal](#data-disposal); at the site it runs through
-  `sh scripts/airgap/generations.sh dispose`, which proves the deployed
-  agent reader-aware, holds it at 0 replicas around the Job and restores it.
-  Each stop and restore patch is conditional on the Deployment version it
-  read (a refused one reads and checks again, a bounded number of times),
-  and a launcher creates its Job create-only and suspended, starts it (by
-  its uid) only after a final held-at-0 check, and deletes only that Job, by
-  its uid ([launcher](deploy.md#data-disposal-launcher)).
-  Guarded administrative rollback remains separate work. Do not delete
-  retained pairs or their controls using the old manual GC recipe: a
-  retained control collection, and every control collection that holds a
-  retirement tombstone, is never deleted.
-- <a id="retained-generations"></a>**Retained generations and their snapshots:**
-  `python -m rosetta.ingest.generations list [--progress <inventory>]
-  [--format json]` is read-only and lock-free, a point-in-time view. Per
-  build of the configured alias it prints the data/control pair, build id,
-  aliases, phase (`live`, `retained`, `sealed`, `inconsistent`,
-  `data-missing`, and from a retirement tombstone, which overrides the
-  alias-derived phase, `retiring`, `retired` or `tombstone-invalid`), the newest completion-marker `finished_at` and the rank
-  among retained builds, point counts, whether the publish sidecar names it,
-  and every snapshot of the pair on every direct peer (`QDRANT_PEER_URLS`)
-  with its exact size: data-collection snapshots as `SNAPSHOT` lines,
-  control-collection (`__completions`) snapshots apart as
-  `CONTROL_SNAPSHOT` lines marked retained, each with its own count and
-  bytes on the build line and in the `TOTAL` line. Qdrant reports no collection disk bytes (v1.19.2
-  telemetry returns `disk_usage_bytes` 0 for populated segments), so data
-  size is printed as not reported. Collections with the alias prefix but no
-  build binding are listed as not managed. Of a build that no run published, with or without a
-  receipt, the text listing says whether the next ingest finishes it (the sidecar records it) or
-  [`dispose-unpublished`](#unpublished-build) removes it. Without `--progress` the sidecar
-  is not read and nothing is reported disposable; with a single entry
-  endpoint on a multi-peer cluster the snapshot view is marked incomplete.
-  `dispose-snapshots --progress <inventory> --build-id <uuid>...` (the
-  existing ingest inventory file, whose directory holds the publish lock and
-  sidecar; a missing file refuses) is a dry run by default; `--execute` deletes, on each peer,
-  the snapshots that peer lists under the named builds' data collections,
-  including operator pre-change snapshots of them. Snapshots of the build's control collection, operator
-  pre-change ones included, are never planned or deleted: the control
-  collection is kept with the build (the build is the unit of disposal), so the plan
-  shows them as `RETAIN` lines and `PLAN total` states the data
-  snapshots and bytes to delete and the control snapshots and bytes
-  retained. After `--execute` the `DONE` line states the data snapshots
-  and bytes deleted, that every peer lists no data snapshot of the named
-  builds, and the control snapshots and bytes that remain, all read again
-  from every peer; a peer whose listing cannot be read stops the run
-  (exit 3) with no `DONE` line. It takes the publish lock for the whole run (a held lock
-  refuses, never waits), recomputes the plan under it, re-reads the aliases
-  before each delete, decides each delete by listing that peer again (a 404
-  also means "not on this peer"), and appends an audit record
-  `snapshot-disposal-<alias>.jsonl` beside the lock: who ran it
-  (`--operator`, else the login name, else the uid) and when, plus
-  `--recovery-ref <ticket>` when given (optional), the planned data snapshots and the retained control
-  snapshots, each deletion, and on `done` the data snapshots and bytes
-  deleted and the snapshots that remain. A rerun converges from
-  the stored state: deleted snapshots are no longer listed. A named build is
-  refused, and nothing is deleted, unless it is `retained` (both immutable
-  aliases consistent, serving alias elsewhere), no other alias names its
-  pair, the sidecar is readable and does not name it as staging or
-  previous, every peer listing was read, and it is outside the newest
-  `--keep` retained builds ordered by newest marker `finished_at` (default
-  1; `--allow-below-keep` lowers a larger site value to the floor 1, never
-  0; a missing time or a tie at the boundary is protected). Targets are
-  named by full build UUID only. Snapshots are never served, so no reader
-  stop is needed; what is given up is the second on-cluster copy of that
-  generation (on a distributed source the safety snapshot is node-local and
-  was never a restore point, [deploy](deploy.md#distributed-recovery)); the
-  retained collection stays the rollback point. Forbidden to it: deleting a
-  data or control collection or any alias, and selecting by name, pattern,
-  count, size or age. Deleting a collection orphans its snapshot files on
-  v1.19.2 (no longer listed, still on disk, listed again if the name is
-  recreated), so later data disposal must delete snapshots first.
-  At the site every command of the module runs through `sh scripts/airgap/generations.sh`
-  ([deploy](deploy.md#generations-job)), which fixes `--progress` to the
-  ingest inventory on the ingest work volume. The Job is the ingest Job's
-  shape, so `list` also runs with the writer key although it only reads.
-- <a id="unpublished-build"></a>**Removal of a build that was never published** (proposed 2026-12-24):
-  `python -m rosetta.ingest.generations dispose-unpublished --progress <inventory> --collection <name>`
-  removes what a refused, stopped or abandoned run left: the publish state file that records the build
-  (and its dense reuse counts), its data collection, its `__completions` collection and every snapshot of
-  both ([steps](install_and_ops.md#remove-an-unpublished-build)). Never published means that no alias names
-  either collection and the control collection holds no tombstone: a publication gives both their immutable
-  aliases in the call that moves the serving alias, and a disposal keeps the control alias and a tombstone.
-  - The name is the one the listing prints, one per run (`E_COLLECTION`). It refuses a pair that an alias or a
-    tombstone marks (`E_PUBLISHED`), a receipt this release cannot read (`E_RECEIPT`), an unreadable sidecar or
-    one that names the build as the predecessor (`E_SIDECAR`), and an incomplete peer view (`E_PEERS_INCOMPLETE`).
-  - A dry run prints the plan, whether the sidecar records the build, and `PLAN DIGEST` over the points and
-    snapshots it read; `--execute` needs that digest, holds the publish lock and recomputes the plan
-    (`E_PLAN_CHANGED`). Aliases, tombstone, receipt and sidecar are read again before each delete.
-  - Order: the state file (no run then resumes a build that is half deleted), the data, the control
-    collection, each after its snapshots and confirmed absent on every peer. So what a stopped removal leaves
-    still carries the build's name in the listing; a new dry run and its digest finish it.
-  - Nothing serves such a build: no reader stops. Two lines in the audit record of data disposal
-    (`unpublished-started`, `unpublished-removed`) say who and when.
-- <a id="data-disposal"></a>**Data disposal of a superseded build:**
-  `python -m rosetta.ingest.generations dispose --progress <inventory>
-  --build-id <uuid>` removes one build's data unit: its data collection, its
-  data build alias and every snapshot of that collection on every peer. Its
-  `__completions` control collection (markers, manifest, receipt, catalog
-  entries), its control build alias and a retirement tombstone stay, with no
-  purge; the serving alias, the live pair, the sidecar and the inventory are
-  never touched. **Where it runs:** at the site through
-  `sh scripts/airgap/generations.sh dispose`
-  ([deploy](deploy.md#generations-job)): the Job mounts the ingest work volume
-  (the inventory, the publish lock and the sidecar) with `--progress` fixed to
-  the ingest inventory, and holds the Qdrant writer key and every peer URL.
-  With `--execute` the launcher does the reader stop below itself and sets
-  `--readers-stopped`; the operator gives the build, `--plan-digest` and
-  `--recovery-ref`. The agent is held at 0 for the run and restored
-  afterwards: schedule it as a short serving outage
-  ([expected outage](deploy.md#data-disposal-launcher)). It refuses while the
-  scheduled site evaluation can read the corpus
-  ([deploy](deploy.md#site-eval-disposal)). The module CLI on
-  a host that mounts the same volume remains the development path.
-  **Reader awareness and deploy order:** the agent refuses a build with a
-  `retiring` or `retired` tombstone (exact reads and source-listing cursors
-  answer 404 unavailable, [error contract](agent.md#2-error-contract)), also
-  while both immutable aliases still resolve. `--execute` runs only in a
-  release whose code says so (`build.READERS_REFUSE_TOMBSTONED_BUILDS`, a
-  code constant set together with that reader, never a flag, the environment
-  or a file; `E_READERS_UNAWARE` otherwise). The constant describes the
-  release that runs the command, not the agent that is deployed, so the
-  order is: (1) deploy this release's agent on every replica, (2) scale the
-  agent to 0 and confirm no pod is left, (3) run the dry run and then
-  `--execute`, (4) scale the agent back. The site launcher refuses (1) unless
-  the agent container of `deployment/rag-agent` is this release's agent image
-  by the registry digest it verified against the signed MANIFEST and every
-  running replica runs that digest, and does (2) to (4) itself
-  ([deploy](deploy.md#generations-job)); the launcher must therefore come
-  from the release the deployed agent runs. If the Job has not finished when
-  the launcher ends, it deletes the Job before (4): when the delete is
-  accepted but the Job's pod is not seen to stop within the bound, (4) runs
-  with a warning; when the delete request itself fails, the agent stays at 0
-  with its replica record and a rerun does (4) once the Job has ended. An agent older than this release does not read tombstones
-  (observed 2026-11-28 on the pinned server with the cc6c5aaf agent): it
-  still serves a `retiring` build whose two aliases are present, and answers
-  503 instead of 404 for a `retired` one; search and answers on the live
-  alias are the same in both releases. Older ingest tooling lists a retired
-  build as `data-missing` and publishes normally.
-  Contract of the command:
-  - `--progress` must be the inventory the alias was published from, for
-    `dispose` and `dispose-snapshots` alike: the publish lock of the alias
-    (`publish-<alias>.lock`) must already exist beside it and the path must
-    be the regular file itself, not a symlink; otherwise `E_PROGRESS_UNBOUND`
-    before anything is read. The lock and the sidecar are whatever sits
-    beside the given file, so another existing file, a copy in another
-    directory or a symlink would exclude no publisher. A whole work
-    directory copied with its lock file is not detected; the site launcher
-    fixes the path.
-  - One build per run, named by full build UUID. Refused unless the build is
-    `retained`, is not the serving target, has no foreign alias, is not named
-    by a readable sidecar, every peer answered, and it is older than the kept
-    set. The kept set is computed without the target: the newest `--keep`
-    retained builds that carry a content seal (default 1, floor 1,
-    `--allow-below-keep` lowers a larger value to 1); an unsealed schema-1
-    build inside that range is protected but does not count; a missing time
-    or a tie with the oldest protected build refuses. Each kept build must
-    pass `verify_publication_seal`, and a schema-3 build
-    `verify_build_catalog`, in the dry run and again under the lock (one full
-    scan with vectors per kept build).
-  - The dry run prints the plan and `PLAN DIGEST <sha256>` over the alias,
-    the live target, the build, its data point count, each peer's snapshots
-    (name, size, checksum, time), the kept builds, N and the override.
-    `--execute` needs `--plan-digest` (recomputed under the publish lock; a
-    difference refuses) and `--readers-stopped <UTC time>`, the attestation
-    that every reader (the agent, scaled to 0) was confirmed stopped; the
-    tool cannot observe pods and records the attestation, `--recovery-ref`
-    and the operator in the tombstone. `--recovery-ref <ticket>` is required
-    with `--execute` (the delete cannot be
-    undone from the cluster), also on a resume, which records its own;
-    without it the run refuses with `E_RECOVERY_REF_REQUIRED` before
-    anything is read. It stays optional for `dispose-snapshots`. Online
-    disposal is not supported.
-  - Steps under the publish lock, each reading the stored state it would
-    produce before acting: (S1) the serving alias re-read (when it names the
-    build or resolves to nothing the run refuses with `E_LIVE` and writes no
-    tombstone; a rerun once the alias is back converges), then tombstone
-    `retiring` written into the control collection and read back; (S2)
-    aliases re-read, data build alias deleted;
-    (S3) every snapshot deleted through the peer that stores it, then every
-    peer must list none; (S4) the data collection deleted and confirmed
-    absent through every peer; (S5) tombstone `retired`. Snapshots go before
-    the collection because a collection delete orphans its snapshot files
-    (they are listed again if the name is recreated). Serving target,
-    aliases, sidecar and the stored tombstone are re-read before each delete.
-  - <a id="tombstoned-serving-build"></a>Recovery from a `retiring` tombstone on the serving build. S1's re-read
-    and its write are two calls (Qdrant aliases have no compare-and-swap), so
-    a hand move of the serving alias onto the build between them stores the
-    tombstone on the serving build. S2 then refuses with `E_LIVE` and
-    nothing is deleted, but the agent answers 404 for exact reads of that
-    build until one of these is done. Search and answers keep serving it
-    meanwhile, and the agent signals the state: the warning log event
-    `serving_build_tombstoned` and `/healthz` `serving_warning` at 200
-    ([serving gate](agent.md#serving-contract)); both clear once
-    one of these is done:
-    - The move was not meant (the disposal should go on): point the serving
-      alias back at the build the dry run's `PLAN live` line named, then
-      rerun the same `--execute` command. It resumes from the tombstone and
-      ends `retired`.
-    - The build is meant to keep serving (the disposal is abandoned): no
-      command removes a tombstone. The one safe manual step deletes that
-      single point, and only while `list` shows the build `retiring` and
-      serving, with its data build alias and data collection present (S2
-      never ran, so the tombstone is the run's only write) and no publish or
-      disposal running. Never do it for a `retired` tombstone or one whose
-      build lost its data build alias. `KEY` is the full-access `api-key`
-      of the `<release>-apikey` Secret (never the read-only serving key), and
-      `$KC -n "$NS" port-forward svc/<qdrant> 16333:6333` runs in a second
-      terminal:
+The run decides under the publish lock, in this order:
 
-      ```sh
-      ID=$(python3 -c 'import sys, uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "retirement-tombstone|" + sys.argv[1]))' <control>)
-      curl -fsS -X POST -H "api-key: $KEY" -H 'Content-Type: application/json' \
-        "http://127.0.0.1:16333/collections/<control>/points/delete?wait=true" -d "{\"points\":[\"$ID\"]}"
-      ```
+1. **A build that is already recorded** for the same inputs goes on, held or not, in the form it was
+   created with. One recorded for other inputs refuses: finish it or [remove
+   it](#unpublished-build).
+2. **`--reingest` asks once.** When the build it forced is published, a record beside the inventory
+   says so. A next run with the flag still set builds nothing (`reingest_already_published`) or,
+   over a changed corpus, refuses. The first successful ordinary run clears the record.
+3. **The serving generation has other inputs:** a new generation is built. Over other extraction
+   rules that takes `--reingest`; an ordinary run refuses before any write, so that the earlier
+   release can still ingest.
+4. **The serving generation has the same inputs:** `--reingest` or a retirement builds a repair
+   generation beside it. A changed `DENSE_QUANTIZATION`, a missing phrase index or a changed [access
+   label](#access-labels) builds one by copy and carry, embedding nothing. Otherwise the run checks
+   the serving generation, writes nothing and ends with `already_live`.
 
-      `<control>` is the build's `__completions` collection from `list`.
-      Afterwards `list` shows the build `live` with no tombstone, its seal
-      verifies again (the seal predates the tombstone), and other disposals
-      are no longer refused with `E_RETIRING_PENDING`. The audit record
-      keeps the run's `started` line.
-  - The tombstone (`record_type: retirement-tombstone`, one point at a
-    deterministic id in the control collection) is the only resume evidence.
-    A rerun of the same command after a stop at any point continues and
-    converges; once a `retiring` tombstone exists the rerun is gated only by
-    delete-safety (serving target, foreign alias, sidecar, every peer
-    answering, the lock), never by keep-N or the kept set's seal, so a
-    started disposal can always finish. A resume does check the kept builds
-    the tombstone recorded: when one is no longer a retained build that
-    verifies, the dry run and the run print `WARNING: W_KEPT_UNVERIFIED`
-    and still finish. The `retired` update records the finishing run in
-    the tombstone's `completion` (whether it was a resume, its own
-    `--readers-stopped`, operator and recovery ref, and those unverified
-    kept builds); every executing run also appends a line to the audit
-    record `data-disposal-<alias>.jsonl` beside the lock when it starts or
-    resumes, and the file gets exactly one `retired` line per disposed
-    build (a run stopped after storing the `retired` tombstone leaves it to
-    the next `--execute` rerun, which writes nothing else). While one build is `retiring` no
-    other build is disposed of. A snapshot made after the plan is not in the
-    tombstone's record: the recorded digest then refuses and the dry run
-    prints a resume digest that names it. A retired build's rerun reports it
-    and writes nothing to Qdrant. The tombstone is inside the build's control seal on
-    purpose: a tombstoned build never passes a seal check and is never a
-    rollback point. It carries ids, names, counts, sizes, times and digests,
-    no per-chunk index.
-  - Publication afterwards: a retired control collection reserves its name
-    (a build whose derived name collides is allocated a suffix), and staging
-    preparation refuses to remove a control collection that holds its own
-    receipt or a tombstone. The next ordinary ingest needs no cleanup step.
-- `should_skip`: exact-sha plus (`upserted` or `skipped` always — `skipped`
-  records an earlier already-complete check — or `dry` only when
-  the current run is also dry; a real run never skips prior `dry`).
-- `load_inventory`: latest record per path; torn lines ignored; appends
-  open/close per record (crash-safe — a mid-run crash keeps every completed
-  record).
-- `spawn` context: workers re-import the tree — never switch branches
-  mid-run. Per-worker cached settings/embedder/context-client/cache/Qdrant
-  (ingest timeout); env inherited under spawn.
-- `resolve_workers`: capped to `[1, 2*CPU]`; `Settings.ingest_workers`
-  defaults to `CPU-1`; `--workers 0` means default. For the default, CPU means
-  the CPUs the process can use (`config.available_cpus`): the lowest of the affinity
-  mask (`os.process_cpu_count()`) and the cgroup CPU quota (v2 `cpu.max`
-  from the process's own cgroup up to the mount root, else v1
-  `cfs_quota_us/cfs_period_us`), rounded down, at least 1. So a Job limited
-  to 2 CPUs on a 64-core node defaults to 1 worker. Without a quota it is
-  the affinity count. The `2*CPU` cap deliberately counts the node's CPUs: it
-  bounds runaway values, it is not sizing, so an explicit `INGEST_WORKERS`
-  above the quota is used as given. Workers wait on the embedding (and
-  context) endpoints, so oversubscribing can raise throughput. Memory, not
-  CPU, is the OOM risk.
-- In-flight window `max(2, workers*2)` caps pending parse+upsert work so
-  slow upserts never let the parent hold unbounded vectors in RAM;
-  first-completed pump; upsert streams default 4 (bounds 1–8).
-- `_DocLocks`: per-revision threading locks (retained, bounded by unique
-  revisions) serialize same-revision check-delete-upsert sequences across
-  the parallel streams — coexisting revisions under one `doc_id` take
-  different locks and proceed concurrently.
-- `_parse_one` traps everything and returns a plain `InventoryRecord(status="error")`
-  (message capped at 500 chars, exception class name in `error_type`, doc id or filename
-  stem, zero pages/chunks) plus a dummy parsed doc; the future-exception path uses an
-  empty sha. One bad PDF never kills a run that has begun to parse, including a file the planner cannot read (§1); a file that is refused before its text is read [stops the run before it embeds](#refused-before-embedding). Records must stay picklable across spawn
-  IPC (no exception objects — unpicklable exceptions like `httpx2.HTTPStatusError` from
-  contextual LLM calls would crash `ProcessPoolExecutor` across process boundaries).
-- A worker that dies (e.g. OOM-killed) breaks the pool and fails every
-  in-flight parse with `BrokenProcessPool`. Those files are requeued
-  (`parse_requeued` log line) and, once the broken pool has drained, re-parsed
-  one at a time in a fresh pool before any new file starts. Each is resubmitted
-  exactly once; the one that breaks the pool alone gets a
-  `BrokenProcessPool` error record and is not retried. Like any error, it
-  blocks the migration commit and exits non-zero. A worker can also die
-  between a returned parse and the parent's next submit; that submit then
-  raises `BrokenProcessPool`. The file being submitted never reached a
-  worker: it is held, not suspected, and starts after the suspects clear,
-  while the in-flight parses fail and are requeued as above. With nothing in
-  flight the pool is rebuilt at once. Neither case aborts the run. If
-  `max(3, window)` documents in a row (floor `_MIN_PARSE_CRASH_LIMIT`) each kill a fresh
-  pool, with no parse returning in between, the run raises unpublished,
-  because the workers cannot run at all.
-- SIGTERM while the parse pool exists stops every parse worker before the
-  run dies (escaped defect 2026-10-25: the default action killed the parent
-  alone and its spawn workers and resource tracker kept running). The
-  handler terminates each multiprocessing child (killed after 5 s), restores
-  the default disposition and re-sends SIGTERM, so the exit status is still
-  death by SIGTERM (143 as a container's PID 1) and no record is appended
-  after the signal; the next run resumes from the ledger as after any crash.
-  A signal inside `pool.submit` waits for it to return, so a just-spawned
-  worker is never missed. A caller's own SIGTERM handler is left in place.
-- Result accounting: `skipped` + `upserted` both count as files-ok; only
-  `upserted` adds upserted chunks. `empty` (zero-chunk doc) and
-  `error` count as failed and exit nonzero, in a `--dry-run` as in a real run:
-  a dry run records `empty` with the same fixed message. The summary logs files-ok/failed/chunks/parse and
-  upsert seconds/pages-per-second/elapsed-ms and warns on failures;
-  exit `1` iff any failure.
-- Dry-run embeds nothing (parse + chunk only); used by ingest unit tests.
-- Logs are one JSON object per line — ids and counts only, never PDF text or
-  secrets; parse workers return records for the parent to log. A parse
-  worker starts with no logging of its own, so every pool (the first and each
-  one rebuilt after a crash) runs an initializer that installs the parent's
-  JSON handler on the stderr the worker inherits, at the parent's root level
-  (`--log-level`). What a worker logs itself, such as the `embed`
-  diagnostics of section 7, therefore reaches the ingest output once, with the
-  parent's envelope (`ts`, `level`, `logger`) and without the parent's
-  trace ids (spans are parent-only). The HTTP client's one INFO line per
-  request (logger `httpx2`) is held at WARNING in workers: contextual ingest
-  sends a request per chunk, and the `embed` lines already count requests and
-  report failures. Worker volume therefore grows with embedding calls, not
-  with chunks. Each record is one write of one line; a pipe keeps a write of
-  up to 4 KiB (PIPE_BUF) whole, and worker lines are short JSON objects of ids,
-  counts and timings, far below that.
+A change of key never asks for a new embedding: such a build is unforced even while a spent
+`--reingest` is still set (`reingest_spent`).
+
+The inputs are two fingerprints in the generation's name: the representation with the
+`--vendor/--product/--version` labels, and the walked files. The second covers path strings, so the
+same folder under another mount path makes another generation. When a kept or retired generation
+already has the name, a number is added: a published generation is never written again.
+
+With `INGEST_HOLD_BEFORE_SWITCH=true` the run stops with exit 0 once the new generation is sealed
+and checked (`publish_held`). The same run without the key switches to it and builds nothing.
+
+### Copying the serving generation
+
+A new generation starts as a copy of the serving one, points and control records, so that unchanged
+documents need no embedding. The copy goes through Qdrant's points API and compares the ids
+afterwards, because a snapshot of one peer does not hold every shard; with
+[`INGEST_COPY_SERVER_SIDE`](#server-side-copy) the peers copy instead. The representation contract
+is copied with its state (pending or committed) and never computed again: a run under a changed
+representation would otherwise certify copied vectors as its own.
+
+<a id="rebuild-copy"></a>
+**A `--reingest` over other extraction rules copies no point**, since it would replace each one. It
+first reads `doc_id`, `source_rev` and `rules_v` of every serving point. When a marker accounts for
+each, only settings, payload indexes and control records are copied (`action: rebuild_copy`,
+`result: skipped`, `staging_mode: uncopied`). Otherwise the points are copied too (`result: copied`,
+`reason` `point_without_rules_version`, `point_without_revision` or `unmarked_point`).
+
+- A served document that the run neither read nor retired still stops it: at the start where that is
+  [known then](#refused-before-embedding), else when the contract is committed, through the copied
+  marker.
+- Until such a build is sealed, the publish state holds `uncopied`. An earlier release takes every
+  new generation for a full copy and would publish it with documents missing; on that field it
+  refuses.
+
+<a id="interrupted-copy"></a>
+**A copy that a stopped run left unfinished** is finished by the next ordinary run
+([`INGEST_FINISH_INTERRUPTED_COPY`](deploy.md#interrupted-copy), on by default), so the build still
+carries. It writes every serving point again by id, but only when nothing else can have written into
+the new generation: no ingest marker there, and every id one of the serving generation's. The log
+says `action: interrupted_copy` with `result`:
+
+- `finished`;
+- `kept` with `reason` `ingest_write`, `foreign_points` or `ids_differ`: left as found, and every
+  document is embedded;
+- `failed`: the run ends with
+  `the interrupted staging copy could not be finished; nothing was deleted: run the ingest again`.
+
+When someone moved the serving alias since the crash, the run refuses with
+`live target no longer matches the recorded build predecessor`: [remove the recorded
+build](#unpublished-build) and run again.
+
+### The publish state file
+
+Which files beside the inventory (`--progress`) carry a publication from one run to the next. All
+publishers of an alias must use the same directory: the lock works only there.
+
+| File | Holds |
+|---|---|
+| `publish-<alias>.lock` | The publish lock; a second publisher refuses. A dead process holds none |
+| `publish-<alias>.json` | The unfinished build: its inputs, predecessor, approved retirements |
+| `publish-<alias>.forced-published.json` | The build that a `--reingest` already published |
+| `publish-<alias>.dense-reuse.jsonl` | Reused and embedded passages per document |
+| `<progress>.lock` | One ingest per inventory |
+| `snapshot-disposal-<alias>.jsonl`, `data-disposal-<alias>.jsonl` | Who removed what, and when |
+
+<a id="publish-state-version"></a>
+The state file has version 2, and version 3 while it holds a field that an earlier release must not
+ignore: `uncopied` ([above](#rebuild-copy)) or `deferred_optimizers`
+([below](#deferred-optimizers)). An earlier release refuses version 3 (`unrecognized publish state`)
+before any write. The field leaves the file as soon as its danger is over. A new field of this kind
+must do the same.
+
+A rerun must ask for the retirements of the recorded attempt, because they authorise a deletion. A
+damaged record refuses and stays as it is. A generation in Qdrant that no state file records is
+never continued: [remove it](#unpublished-build).
+
+### Optimizers and index building
+
+<a id="deferred-optimizers"></a>
+While Qdrant builds indexes during a load, the memory of a peer grows with every point written and
+is given back only when the writing stops, which has killed peers at their limit. So the run turns
+the optimizers of the new data collection off before its first write and on again after its last
+([`INGEST_DEFER_OPTIMIZERS`](deploy.md#deferred-optimizers), on by default).
+
+- Only the new, unsealed data collection: never the serving one, never a control collection.
+- The old `max_optimization_threads` goes into the state file (`deferred_optimizers`: `"auto"` or
+  the number) before the request that turns them off. So every rerun can restore it, with the key
+  off too.
+- The stage `index_build` restores the value and waits until every peer reports `green`, at most
+  `ingest.index_build_wait_s` (default 7,200 s). Nothing is checked, sealed, held or switched
+  before, because a generation left without optimizers would never get its indexes.
+- When the time is over the run ends with
+  `the new generation's indexes were not built in time; nothing was deleted and the alias did not move: run the ingest again`.
+  The rerun waits again and embeds nothing.
+- Log: `action: optimizers` (`result: deferred`), then `action: index_build`, once a minute with
+  `result: waiting` and at the end with `ready` and `waited_s`. A peer that restarted gets the
+  request again (`resent`).
+
+<a id="deferred-optimizers-measured"></a>
+Measured once, on generated vectors with one peer under a 3,000 MiB limit: a publish of 102,000
+points into one shard was killed at 2.81 GiB with the key off and peaked at 1.75 GiB with it on. Not
+measured: real embeddings, production sizes, more than two peers.
+
+<a id="swap-index-wait"></a>
+[`INGEST_SWAP_INDEX_WAIT_S`](deploy.md#swap-index-wait) waits once more just before the switch,
+until every peer is `green` or the time is over, and then switches either way
+(`action: swap_index_wait` with `ready`, `waited_s`, `bound_s`). It is a wait, never a refusal.
+
+<a id="dense-reuse"></a>
+### Dense reuse
+
+After a change of the extraction rules everything is embedded again, although most passages give the
+model the same text as before. With [`INGEST_DENSE_REUSE`](deploy.md#dense-reuse) at `reuse` the
+rebuild takes such a vector from the serving generation instead; `report` only counts what it could
+take. Decision and limits: [ADR-0023](adr/0023-dense-reuse-across-rules-change.md).
+
+Only a run with `--reingest` does this. It takes a vector when the point id and the stored
+[`dense_input_sha256`](#dense-input-digest) equal its own, and only after two checks at its start:
+
+1. The serving generation has the same embedding recipe, dense size and distance, but other
+   extraction rules. Else: `no_live`, `manifest_differs`, `vector_config_differs`, `rules_equal`.
+2. The endpoint still gives the stored vectors. 200 stored inputs, the 100 longest and 100 at
+   random, are embedded again; at least 150 must be usable, their median cosine at least 0.9995 and
+   their minimum 0.99. Else: `no_digest`, `guard_unusable`, `guard_failed`.
+
+When a check fails, every document is embedded. Sparse vectors are always computed.
+
+<a id="dense-reuse-take"></a>
+- After each document up to 8 taken vectors are read back and compared. A difference, or a resumed
+  attempt that may no longer reuse, revokes reuse: the next attempt deletes the build's markers and
+  embeds every document. That build never reuses again.
+- When a resumed attempt cannot run its check (no answer from the endpoint), it stops and keeps what
+  is done (proposed): one failed request must not cost the whole embedding.
+- Log: `action: dense_reuse` (`mode`, `live`, `result`, `reason`, `guard`), `dense_reuse_doc` per
+  document, `dense_reuse_done` with the counts, `dense_reuse_revoked`,
+  `dense_reuse_markers_dropped`.
+- The publication receipt keeps an object `dense_reuse` (`source`, `source_build`, `documents`,
+  `reused`, `embedded`, `guard`, and `chain`, the number of such builds in a row).
+  `generations.sh list --format json` shows it.
+
+### Retired documents
+
+Corpus deletions are NOT swept: a missing file is no request to remove its document, because a
+folder can be incomplete by accident. The run refuses until the file is back or `INGEST_RETIRE_DOCS`
+(`--retire-doc DOCID[@SOURCEREV]`) names the document. [Operator
+steps](install_and_ops.md#retire-and-delete).
+
+- Separate entries by commas or newlines, never by spaces: a revision can hold spaces.
+- A retirement is planned from the inventory under the publish lock and applied to the new
+  generation only. A file still in the folder, an unknown id or a revision the inventory does not
+  know refuses before any write. Retiring one revision leaves the others.
+- The text remains in older generations, in snapshots and in the files of the new generation until
+  these are disposed of. A server-side copy carries it on.
+
+A retired document whose file comes back is served again by the next ordinary run. The run that
+makes it live says so once: a WARNING line with `path`, `doc_id`, `alias`, `physical` and
+`action: retired_document_returned`, and `retired_returned` in its `publish` line. Not reported: a
+retired revision whose document still serves another one, and any return after the inventory was
+lost.
+
+### Rollback / disposal
+
+Nothing old is deleted by itself. Every published generation, its `__completions` control collection
+and the snapshot taken before each switch stay until an operator removes them.
+
+- **Going back:**
+  `sh scripts/airgap/retire_legacy.sh --rollback --confirm mainframe_manuals --to <generation>` is
+  the one supported way to point the alias back, while no ingest runs
+  ([steps](install_and_ops.md#going-back)).
+- **The commands below** run at the site as `sh scripts/airgap/generations.sh <command>`
+  ([launcher](deploy.md#generations-job)) and on a development host as
+  `python -m rosetta.ingest.generations <command> --progress <inventory>`. `--progress` must be the
+  inventory the alias was published from: the lock and the state file lie beside it.
+- Everything that deletes is a dry run without `--execute` and takes the publish lock with it. Exit
+  0: done; 4: refused, with a code `E_...` and what to do; 3: Qdrant or a file could not be read.
+
+<a id="retained-generations"></a>
+**`list`** only reads. It shows each build with its phase, id, points and every snapshot on every
+peer, and for a build that was never published whether the next ingest finishes it or
+`dispose-unpublished` removes it. Phases: `live`, `retained`, `sealed` (held or stopped),
+`retiring`, `retired`, and for damage `inconsistent`, `data-missing`, `tombstone-invalid`. Qdrant
+reports no disk size of a collection, so none is shown.
+
+**`dispose-snapshots --build-id <uuid>`** deletes the data snapshots of a kept build. The build
+stays and can still be gone back to. The newest `--keep` kept builds are protected (default 1, never
+0), and snapshots of control collections are never deleted.
+
+<a id="unpublished-build"></a>
+**`dispose-unpublished --collection <name>`** (proposed) removes what a refused, stopped or
+abandoned run left: the state file, the data, the control collection and their snapshots
+([steps](install_and_ops.md#remove-an-unpublished-build)). Never published means that no alias names
+the collections and no tombstone is stored; a publication creates both aliases in the call that
+moves the serving one. The state file goes first, so that no run continues half a build. The control
+collection goes last, so that `list` still names what is left.
+
+<a id="data-disposal"></a>
+**`dispose --build-id <uuid>`** deletes the data of one superseded build: data collection, data
+alias, data snapshots. Its control collection, control alias and a tombstone stay; they keep the
+name taken and tell readers that the build is gone.
+
+- It refuses the serving build, the newest kept ones and any that the state file names. Each kept
+  build must still match its content seal, or it would be no way back.
+- Every reader is stopped meanwhile, because Qdrant has no lock a reader could hold. The launcher
+  does that and passes `--readers-stopped <UTC time>` ([expected
+  outage](deploy.md#data-disposal-launcher)). `--execute` also needs `--plan-digest` from the dry
+  run and `--recovery-ref <ticket>`, because nothing brings the data back.
+- Deploy order: an agent that refuses tombstoned builds first, then the disposal. The constant
+  `READERS_REFUSE_TOMBSTONED_BUILDS` states that for this release's agent (else
+  `E_READERS_UNAWARE`); it is set only together with that reader.
+
+| Step | What it does |
+|---|---|
+| S1 | Reads the serving alias again, then stores the tombstone `retiring` |
+| S2 | Reads the aliases again and deletes the data alias |
+| S3 | Deletes each data snapshot on the peer that holds it; a deleted collection would leave the files behind, unlisted |
+| S4 | Deletes the data collection; every peer must confirm |
+| S5 | Sets the tombstone to `retired` |
+
+The tombstone alone decides how a stopped disposal goes on: the same command continues from it, and
+the keep rule no longer applies. Until then no other build is disposed of (`E_RETIRING_PENDING`). A
+kept build that has stopped matching its seal is only a warning then (`W_KEPT_UNVERIFIED`). The
+tombstone breaks the seal of the control collection on purpose: such a build is never a way back.
+
+<a id="tombstoned-serving-build"></a>
+**A `retiring` tombstone on the serving build** appears only when someone moves the alias between
+the read and the write of S1. S2 then refuses (`E_LIVE`) and nothing is deleted. Search and answers
+go on; exact reads of the build answer 404, the agent logs `serving_build_tombstoned` and `/healthz`
+shows `serving_warning` ([serving gate](agent.md#serving-contract)). Do one of these:
+
+- **The move was a mistake:** point the alias back at the build in the dry run's `PLAN live` line
+  and run the same `--execute` command again.
+- **The build is to keep serving:** delete the tombstone by hand. Do it only while `list` shows the
+  build `retiring` and serving, with its data alias and data collection present, and while nothing
+  publishes or disposes. Never do it for a `retired` one. `KEY` is the full-access `api-key` of the
+  `<release>-apikey` Secret, `<control>` the build's `__completions` collection, and
+  `$KC -n "$NS" port-forward svc/<qdrant> 16333:6333` runs in a second terminal. Afterwards `list`
+  shows `live` and no tombstone.
+
+  ```sh
+  ID=$(python3 -c 'import sys, uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "retirement-tombstone|" + sys.argv[1]))' <control>)
+  curl -fsS -X POST -H "api-key: $KEY" -H 'Content-Type: application/json' \
+    "http://127.0.0.1:16333/collections/<control>/points/delete?wait=true" -d "{\"points\":[\"$ID\"]}"
+  ```
+
+### Documents that are refused
+
+One bad document never stops the others. It gets an `error` record with a fixed text, the run ends
+with exit 1, and nothing is switched.
+
+| Record | Cause and remedy |
+|---|---|
+| `doc_id_hidden_characters` (`DocIdRefused`) | The file name holds control, direction, zero-width or tag characters. Rename the file; it is not cleaned, because the name is the document's identity |
+| `DocumentTooLarge`: `pdf_bytes`, `pages`, `chunks` | Over `ingest_max_pdf_bytes`, `ingest_max_doc_pages` or `ingest_max_doc_chunks` (0: no bound), each checked before the work it limits |
+| `DocumentTooLarge`: `text_bytes`, `text_line_chars` | A text document over `ingest_max_text_bytes` (8,388,608), or a line over `ingest_max_text_line_chars` (16,384), which would become one oversized embedding input |
+| `EmbedInputTooLarge` | A passage over `EMBED_MAX_INPUT_CHARS` ([section 7](#7-embeddings-embedpy)) |
+| `empty` | No text was found, as in a scan without recognised text |
+
+[Reading problems](#1-discovery-and-vendor-inference-walkpy) and [text
+documents](#text-documents-text_docpy) have their own codes. When the run was also changing the
+representation, the contract stays pending and only `--reingest` goes on with it.
+
+### Workers, exit code and logs
+
+- **Workers:** `INGEST_WORKERS`, by default the usable CPUs less one (affinity and cgroup quota
+  counted), at most twice the CPUs of the node. More workers than CPUs can help, because they wait
+  for the embedding endpoint; memory is the limit. At most `max(2, 2 × workers)` documents are in
+  work, so that slow writes never pile up vectors.
+- **A worker that dies**, mostly for lack of memory, breaks the pool. The documents in work are
+  parsed again one at a time (`parse_requeued`); the one that kills its worker alone gets the error
+  record. When a whole window of them (at least three) does so in a row, the run gives up.
+- **SIGTERM** stops the workers first, then the run (exit 143). The next run goes on from the
+  inventory, which is only appended to: the latest record of a path counts, a torn line is ignored.
+- **Records cross a process boundary**, so they hold plain values, never exception objects. Do not
+  switch branches during a run: `spawn` imports the code again.
+- **Exit code:** 1 when any document failed or was empty, with `--dry-run` too, else 0.
+- **Logs** are JSON lines with ids, counts and times, never text or keys. Workers write to the same
+  output, without `httpx2`'s line per request.
 
 <a id="refused-before-embedding"></a>
 ### Refused before embedding
 
-A publication asks the checks of its end whose inputs exist at its start, and refuses with the code
-`refused_before_embedding` (`ingest/early_refusal.py`, called at the end of the `resolve` stage). It does so
-under the publish lock and before the first write, the first embedding or model request (the sample of
-dense reuse included) and the first parse worker. It is read-only and logs one
-`action: refused_before_embedding` line per reason: ids, paths, labels and what to do, never manual text.
-[Operator steps](install_and_ops.md#refused-before-embedding).
+A run that its own end would refuse stops at its start with `refused_before_embedding`, before the
+first write and the first embedding request, so that hours of embedding are not lost
+(`early_refusal.py`). The log has one line per `reason`: `not_in_folder`, `other_labels`,
+`file_refused`, `settings` ([what to do](install_and_ops.md#refused-before-embedding)).
 
-- **When.** Every run that builds: ordinary, `--reingest`, with a hold, and a resumed one. Not a run that
-  only certifies live again, and not a sealed held candidate, which embeds nothing.
-- **Served documents nothing replaces** (`not_in_folder`, `other_labels`). One paged read of the completion
-  markers, one per document, never of the points; a marker that looks left over costs one more read of at
-  most one point, and counts only when its revision has points. A revision is accounted for by
-  `refresh_lineage`, by a walked file that reads as the same revision, or by the retirement plan. A resumed
-  build is judged by its staging's markers, since the first attempt already replaced some documents. Ten or more
-  of them, or more than half of the served documents, put the check of the folder's mount before any other advice. A
-  retirement is printed only as a value that the ingest command takes.
-- **Files the parse worker would refuse before it reads their text** (`file_refused`): the name of a text
-  document, a document id with hidden characters, the bounds on bytes and pages, a text line over its bound, a
-  skipped heading, a file that does not open. Any one of them leaves the run unpublished. Only files that these
-  extraction rules have not read to their end are opened, so a rules-change rebuild opens all.
-- **Collection distribution** (`settings`): an incomplete policy, or fewer peers than copies.
-- **It never replaces the end.** It refuses only what the end refuses, and the end stays the proof. Left to
-  the end: a document without text, the bounds on passages and on the embedding input (all need the whole
-  parse; `--dry-run` shows them), points without a marker (a read of every point), the state of shard copies, a
-  live build that moved meanwhile, and every read-back of what the build wrote. Files that exchanged their
-  names are left to it too: such a build can end `incomplete`, and the same command run again publishes it.
+- It applies to every run that builds, a resumed one included, not to a check of the serving
+  generation nor to a sealed build.
+- It only reads, and markers rather than points. It refuses nothing that the end would accept, and
+  never replaces the checks of the end.
+- Only the end finds: a document without text, the bounds on passages and embedding inputs, points
+  without a marker, shard copies that are not active.
 
 <a id="stage-timing"></a>
 ### Stage timing
 
-Every run (publish, full ingest, rerun of a serving generation, dry run) logs one
-line as each stage starts, one as it completes, and one summary when the run ends, also
-when it raises, exits non-zero or is interrupted from the keyboard. A killed run (SIGTERM,
-SIGKILL, an evicted pod) logs no summary and no end line for the stage it was in: its last
-`stage_start` line names that stage; no signal handler is installed. It is always on and has no key; nothing it does reads, writes or
-calls anything the run would not (`ingest/stage_timing.py`). Lines carry names,
-counts and seconds only, never document text, exception text or keys. Seconds are
-monotonic wall seconds rounded to the millisecond.
+Every run logs where its time went (`stage_timing.py`; always on; names, counts and seconds only).
 
-- **Start line:** `{"action":"stage_start","stage":<name>}`, nothing else.
-- **Stage line:** `{"action":"stage","stage":<name>,"seconds":<wall>,...}` with the
-  stage's counts; `collection` names the collection it worked on. A stage an exception
-  left logs `"failed":true` at WARNING. A stage appears only when the run reaches it.
-- **Summary:** `{"action":"stages","result":"ok"|"failed","total_seconds":...,
-  "unattributed_seconds":...,"stages":[{"stage":...,"seconds":...},...]}`, stages in
-  run order, at WARNING when `result` is `failed`: the run raised, or exits non-zero
-  (failed documents: the `done` line counts them). `failed_stage` names the stage the
-  run's exception left, by name only; it is absent when the exception came between
-  stages or the run failed on documents. `unattributed_seconds` is the total less the
-  stages: the work between them (control reads, lock and sidecar writes, alias
-  re-reads). The stages are flat, so their seconds and the unattributed rest add up to
-  `total_seconds`; rank the stages by `seconds` to find where a run spends its time.
-- **Inside the document stage:** `seconds` is the stage's wall time. `worker_seconds`
-  sums, over every document, the time parse worker processes spent per step, and
-  `stream_seconds` the time the upsert streams (threads) spent; both are sums over
-  concurrent workers, so either can exceed `seconds`. A `worker_seconds` total near
-  `workers × seconds` means the parse workers were busy all along; a `stream_seconds`
-  total near `upsert_streams × seconds` means the writes were. Counts: `documents`
-  (queued), `pages`, `chunks` (points written), `dense_requests` (POSTs to the
-  embedding endpoint that answered; a document's failed call adds none; 0 with hash
-  embeddings), `workers`, `upsert_streams`.
-  - `worker_seconds`: `parse` (private copy, parse, chunking and bounds), `context`
-    (contextual prefixes, only with `CONTEXTUAL_EMBED_ENABLED`), `dense` (waiting for
-    dense vectors: the endpoint's answers, the [waits for a busy
-    one](#embedding-endpoint-busy), or hash compute), `sparse` (local BM25,
-    including its model load once per worker). A document that failed counts the steps
-    it finished.
-  - `stream_seconds`: `lock_wait` (revision lock), `check` (completion check),
-    `delete` (old markers and points), `upsert` (point writes), `verify` (read-back of
-    the written points, and with `INGEST_DENSE_REUSE=reuse` the read-back of reused
-    vectors), `marker` (completion marker write).
-- **Other parts:** `plan` has `identity_seconds` (the identity gate again) and
-  `verify_seconds` when it verifies skips and carries in one payload pass; `copy` has `mode`, `points` and `control_points` (points copied into
-  the data and the control collection; no `points` when no data point was copied, as in
-  `uncopied`, whose one read of live's point payloads is in the stage's `seconds` and
-  in none of the request counters below), `readback_seconds` (the id-set check) and the
-  summed seconds and count of its requests, both collections together: `read_seconds`
-  and `read_requests` (reads of live: scrolls and, in a fanned-out copy, each page's
-  retrieve), `write_seconds` and `write_requests` (upserts to staging). Summed call
-  seconds can exceed the stage's wall `seconds` when requests overlap (the pipelined
-  copy writes one page while it reads the next; `INGEST_COPY_STREAMS` over 1 runs pages
-  side by side); a `write_seconds` near `seconds` means the copy waited on writes, a
-  `read_seconds` near it on reads. With `INGEST_COPY_PASSTHROUGH` on, `copy` also has
-  `passthrough_fallbacks`: how many copy passes fell back to the decoded copy (each
-  collection's copy with one stream, each copy stream with several; one per
-  `copy_passthrough` line); the field is absent with the key off, and from a `copy` stage
-  that copied no points (`fresh`, `sealed`) or failed. With `INGEST_COPY_SERVER_SIDE` on,
-  a `copy` stage that creates the staging has `server_copy_fallbacks` (1 when the data copy
-  fell back to the points API, else 0); when the peers made the copy, also on the run that
-  repeats a marked one, it has `server_copy_calls` (answered recover calls) and
-  `recover_seconds` (first call to passed proof), `readback_seconds` holds the id-set reads
-  of the proof, and the read and write fields count the control copy only.
-  `carry_seal` has `carry`; `carry_seal`,
-  `seal` and `seal_verify` have `points` (data points read with vectors) and, when the
-  pass computes in [seal schema 2](#seal-schema), `text_vectors` (value lists it kept as
-  text, data and control points together; absent from a schema 1 pass); `verify`
-  has `reused` (the migration's payload pass was reused).
+- `{"action":"stage_start","stage":<name>}`: the last such line of a killed run names the stage it
+  was in.
+- `{"action":"stage","stage":<name>,"seconds":...}` with `collection` and the counts of the stage;
+  `"failed":true` when an error left it.
+- `{"action":"stages","result":"ok"|"failed","total_seconds":...,"unattributed_seconds":...,"stages":[...]}`
+  at the end, with `failed_stage` after an error. The stages and the unattributed rest add up to the
+  total.
 
-| Stage | What it does | What makes it slow | Key that affects it |
-|---|---|---|---|
-| `scan` | Walks and hashes the corpus (publish; a dry run scans inside `plan`) | Corpus bytes, corpus volume read speed | — |
-| `identity` | Opens every document to resolve its id; collapses byte-identical copies and refuses colliding ids (publish; `plan` repeats the gate, its `identity_seconds`) | Documents opened | — |
-| `resolve` | Publish lock, live generation, sidecar, build identity, removal plan | Control reads only | — |
-| `dense_reuse` | Only a new `--reingest` build with `INGEST_DENSE_REUSE=reuse`: the eligibility check and the endpoint's sample check against live, before the copy (the sample's embedding requests are not in `dense_requests`) | Endpoint speed, sample size | `INGEST_DENSE_REUSE` |
-| `copy` | Prepares staging: copies live's points with vectors, and its controls, into the new generation (`mode` `cloned`); a `--reingest` over other extraction rules reads live's point payloads once and copies the controls only (`uncopied`, [a rebuild without the copy](#rebuild-copy)); `fresh`, `reused`, `repaired`, `sealed` copy nothing or only controls. On the rerun of a build whose data copy was interrupted, first finishes that copy in place (its `interrupted_copy` line; its reads, writes and readback count here) | Points × vector size, Qdrant write speed | `INGEST_COPY_STREAMS`, `INGEST_FINISH_INTERRUPTED_COPY`, `INGEST_COPY_PASSTHROUGH`, `INGEST_DIRECT_WRITES`, `INGEST_UNCOMPRESSED_READS`, `INGEST_COPY_SERVER_SIDE` |
-| `carry_seal` | Decides whether the build carries: a forced build first drops earlier carried markers; a resumed dense reuse build repeats its eligibility and sample check, or drops its markers when it stops reusing; an unforced build over a copied staging reads every staging point with vectors and compares it with live's seal, in the schema of that seal | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_DENSE_REUSE`, `INGEST_UNCOMPRESSED_READS`; `INGEST_SEAL_SCHEMA` of the run that published live |
-| `preflight` | Run lock, collections, rules and representation gates | Control reads only | — |
-| `plan` | Skip, carry or queue per document; verifies kept documents' points | Documents; one payload pass | — |
-| `carry_markers` | A staging marker per carried document, then its older markers deleted, one document or a batch at a time | Carried documents × control writes | `INGEST_CARRY_BATCH`, `INGEST_DIRECT_WRITES` |
-| `documents` | Parses, embeds and writes every queued document | See `worker_seconds` and `stream_seconds` | `INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`, `EMBED_REQUEST_MAX_INPUTS`, `EMBED_REQUEST_MAX_CHARS`, `CONTEXTUAL_EMBED_ENABLED`, `INGEST_DENSE_REUSE`, `INGEST_DIRECT_WRITES` |
-| `migration` | A new representation contract: proves every point belongs to a verified document, then commits | Points (payload, no vectors) | — |
-| `retire` | Applies approved removals | Points removed | `INGEST_RETIRE_DOCS` |
-| `access_labels` | Sets the [access label](#access-labels) of the documents whose stored one differs; `relabelled` counts them | Chunks of those documents | — |
-| `index_build` | Turns the new data collection's optimizers back on and waits until every peer reports it green ([deferred optimizers](#deferred-optimizers)); absent when no run turned them off | Points per shard: the server builds every index at once | `INGEST_DEFER_OPTIMIZERS` |
-| `gates` | Distribution and placement checks (cluster state, no point data) | Peers asked | — |
-| `verify` | Payload pass (or the migration's, reused) and every walked document verified | Points (payload, no vectors) | — |
-| `catalog` | Builds, writes and reads back the source catalog | Documents | — |
-| `seal` | Captures the content seal (every data and control point with vectors), writes the receipt (reading live's for its `dense_reuse` object) | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_SEAL_SCHEMA`, `INGEST_UNCOMPRESSED_READS` |
-| `seal_verify` | Recomputes a seal and checks the catalog (a rerun of the serving generation, a resumed sealed build) | Points × vector size | `INGEST_SEAL_READERS`, `INGEST_UNCOMPRESSED_READS` |
-| `index_wait` | Waits for the new collection to report green before the switch | The server's index build | `INGEST_SWAP_INDEX_WAIT_S` |
-| `snapshot` | Server-side safety snapshot of the old live generation | Its size on disk | — |
-| `swap` | The one atomic alias call | Nothing | — |
+```sh
+oc -n "$NAMESPACE" logs job/ingest | grep -E '"action":"stage(s|_start)?"'
+```
 
-Not timed apart: the pages inside a fanned-out pass (its own `copy` or `seal_read`
-line and its stage give the wall time; a fanned-out copy's request seconds are still
-summed), the dense reuse lookups of `report` and `reuse` (inside the document stage's
-wall time, in no step of it), and the server's index build after the switch,
-which is outside the run. If the timing code itself fails it logs
-`{"action":"stage_timing_failed"}` in place of the line it could not write and the run goes
-on unchanged. To read a run's split:
-`oc -n "$NAMESPACE" logs job/ingest | grep -E '"action":"stage(s|_start)?"'`.
+`documents` also sums the time of all its workers: `worker_seconds` (`parse`, `context`, `dense`,
+`sparse`) and `stream_seconds` (`lock_wait`, `check`, `delete`, `upsert`, `verify`, `marker`). A sum
+near workers × `seconds` means that these were busy all along: `dense` alone near it means that the
+embedding endpoint is the limit. `dense_requests` counts its answers.
 
-Contract tests: `tests/test_run_ingest.py` (`main`, `resolve_workers`,
-`_DocLocks`, `_parse_one`), `tests/test_ingest_robustness.py`,
-`tests/test_ingest_completion.py` (failure boundaries),
-`tests/test_ingest_publish.py` (alias publication, stage timing),
-`tests/test_ingest_identity.py` (dedup/collision planning gate),
-`tests/test_ingest_revisions.py` (revision coexistence/refresh/migration),
-`testing.md` pickle round-trip.
+`copy` has `mode`, `points`, `control_points`, `readback_seconds` (the id check) and the summed
+`read_seconds`, `read_requests`, `write_seconds`, `write_requests`. With the passthrough it adds
+`passthrough_fallbacks`, with the server-side copy `server_copy_calls`, `recover_seconds` and
+`server_copy_fallbacks`. The seal stages have `points` and, in seal schema 2, `text_vectors`.
+
+| Stage | What it does | Grows with; keys |
+|---|---|---|
+| `scan` | Walks and hashes the folder | Bytes, volume speed |
+| `identity` | Resolves every document id, refuses collisions | Documents opened |
+| `resolve` | Lock, serving generation, state file, removals, early refusal | Files opened for the early refusal |
+| `dense_reuse` | A new reuse build: the two start checks | Endpoint speed; `INGEST_DENSE_REUSE` |
+| `copy` | Prepares the new generation; `mode` is `cloned`, `uncopied`, `fresh`, `reused`, `repaired` or `sealed` | Points × vector size; `INGEST_COPY_STREAMS`, `INGEST_COPY_PASSTHROUGH`, `INGEST_COPY_SERVER_SIDE`, `INGEST_DIRECT_WRITES`, `INGEST_UNCOMPRESSED_READS` |
+| `carry_seal` | Compares the copy with the serving seal; decides carry | Points × vector size; `INGEST_SEAL_READERS`, `INGEST_UNCOMPRESSED_READS` |
+| `preflight` | Collections, rules and representation checks | — |
+| `plan` | Skip, carry or embed, per document | Documents, one payload pass |
+| `carry_markers` | Writes the markers of carried documents | Carried documents; `INGEST_CARRY_BATCH` |
+| `documents` | Parses, embeds and writes | `INGEST_WORKERS`, `EMBED_REQUEST_STREAMS`, `EMBED_REQUEST_MAX_INPUTS`, `EMBED_REQUEST_MAX_CHARS`, `CONTEXTUAL_EMBED_ENABLED` |
+| `migration` | Proves every point and commits a new contract | Points, without vectors |
+| `retire` | Applies removals | Points removed |
+| `access_labels` | Sets changed [access labels](#access-labels) | Points of those documents |
+| `index_build` | Turns optimizers on and waits for the indexes | Points per shard; `INGEST_DEFER_OPTIMIZERS` |
+| `gates` | Checks shards, copies and peers | — |
+| `verify` | Verifies every walked document | Points, without vectors |
+| `catalog` | Writes the source catalog and reads it back | Documents |
+| `seal` | Seals all content, writes the receipt | Points × vector size; `INGEST_SEAL_READERS`, `INGEST_SEAL_SCHEMA` |
+| `seal_verify` | Checks a seal again (serving generation, sealed build) | The same |
+| `index_wait` | The second wait for indexes | `INGEST_SWAP_INDEX_WAIT_S` |
+| `snapshot` | Snapshot of the old generation on its server | Its size on disk |
+| `swap` | Moves the alias | — |
 
 <a id="identity-contract"></a>
 ## Identity contract and proof boundaries
