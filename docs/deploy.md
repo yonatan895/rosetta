@@ -4746,7 +4746,9 @@ answer read without the user typing its name. Names and outcomes only: no earlie
 which a follow-up still has to read again. The list authorises nothing: the tool list, the
 ceilings and each source's allowlist decide every read as before
 ([agent contract](agent.md#tool-directed-research)); only reads of tools, Splunk templates and
-GitLab projects this request offers are listed. The cost is a longer planning prompt on
+GitLab projects this request offers are listed. Where the security product alone decides which
+data sets are read, a listed data set counts as named by the user, so the planner may ask for it,
+or for another member of that library, again (proposed 2026-12-24). The cost is a longer planning prompt on
 follow-ups (one line per listed read, computed once per turn), and at most one more prompt count
 per planning step: when the prompt with the list does not fit, the prompt without it is counted
 and sent, and that count is never started once the stage budget is spent. With

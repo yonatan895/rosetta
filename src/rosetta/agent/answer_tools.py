@@ -817,7 +817,7 @@ def held_text(
     """What a planning step holds that names a job: the searched texts, the excerpts the planning
     prompt shows (label, heading, text) and the text of the reads this turn made so far, of any
     source. A read's target and the earlier reads' lines are names the model wrote: they name
-    nothing."""
+    no job. A data set that a planning prompt listed as an earlier read is named (`run_tool_research`)."""
     return [
         *searched,
         *(f"{hit.cite}\n{hit.heading}\n{hit.text}" for hit in _usable_hits(hits)[:PLAN_MAX_EXCERPTS]),
@@ -1223,6 +1223,7 @@ async def run_tool_research(
     splunk_offers: Sequence[SplunkOffer] = (),
     gitlab_schemas: Mapping[str, Mapping[str, Any]] | None = None,
     earlier: Sequence[str] = (),
+    earlier_names: Sequence[str] = (),
     in_flight: InFlight | None = None,
     said: Sequence[str] = (),
     observation_chars: int | None = None,
@@ -1257,8 +1258,9 @@ async def run_tool_research(
     gateway lists for the agent; a GitLab action is validated against them. `splunk_offers` are the SMF templates the
     gateway lists for the agent; a Splunk action is validated against them. `earlier` are the
     prompt lines of reads earlier answers state (agent/earlier_reads.py), oldest first: each
-    planning prompt lists them while it fits, the newest half kept each time it does not, none
-    last; they are validated, counted and refused like nothing else, so they authorise nothing.
+    planning prompt lists them all while it fits and none when it does not; they are validated, counted and refused like nothing else, so they authorise nothing.
+    `earlier_names` are the z/OS targets of those lines (`earlier_reads.zos_targets`): once a prompt of
+    the turn held the list, each counts as named in the query, as its heading says, on its own system.
     With `tool_research_replan_enabled` (ADR-0017, amendment of 2026-12-19), a step that
     made no call for a reason in `REPLANNED` (a reply that is no action, or every read it named
     refused, none for a screen's trap) does not end the loop while another step and stage time
@@ -1365,6 +1367,7 @@ async def run_tool_research(
     pending: ToolStopReason | None = None
     in_a_row = False
     earlier_stops: set[ToolStopReason] = set()
+    listed_earlier = False  # whether a planning prompt of the turn held the list of earlier reads
     # Research mode's packed cap (ADR-0013 D4; the rule is `answer_research.packed_room`, on
     # research mode's own Setting): retrieved hits, the first round's and the searches', never
     # exceed it. That stage runs before neighbour expansion and this one after it, so the
@@ -1685,6 +1688,7 @@ async def run_tool_research(
         if chosen is None:
             return _bound("prompt_budget")
         messages = chosen.messages
+        listed_earlier = listed_earlier or bool(earlier) and chosen.write == 0
         if messages[0].content != plan_system_prompt(per_step, True):
             view = None  # asked as with the key off: a note would be on what this prompt did not show
         if SPLUNK_EXPLORE in forms:
@@ -1787,8 +1791,9 @@ async def run_tool_research(
                 else:
                     tool, target = checked
                     source = SOURCE_TOOLS[tool]
+                    before = [name for on, name in map(split_system, earlier_names if listed_earlier else ()) if on == system]
                     unnamed = (tool in JOB_TOOLS and not job_named(tool, target, holding)) or (
-                        unlisted and tool in DATASET_TOOLS and not dataset_named(target, naming))
+                        unlisted and tool in DATASET_TOOLS and not dataset_named(target, [*naming, *before]))
                     target = on_system(system, target)
                     if unnamed:
                         refusal = "invalid_arguments"
